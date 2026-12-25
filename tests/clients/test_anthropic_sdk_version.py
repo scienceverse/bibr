@@ -26,6 +26,24 @@ def _never_built(*_args, **_kwargs):
     pytest.fail("the SDK client was built")
 
 
+@pytest.mark.parametrize(
+    ("limit", "expected"),
+    [
+        (8192, 8192),
+        (32768, 16384),
+        (None, 16384),
+        (True, 16384),
+        (-1, 16384),
+        (0, 16384),
+        ("8192", 16384),
+    ],
+)
+def test_nonstreaming_cap_honours_only_positive_sdk_limits(monkeypatch, limit, expected):
+    constants = SimpleNamespace(MODEL_NONSTREAMING_TOKENS={"claude-haiku-5-5": limit})
+    monkeypatch.setitem(sys.modules, "anthropic._constants", constants)
+    assert _provider().call_kwargs(None, max_tokens=65536)["max_tokens"] == expected
+
+
 @pytest.mark.parametrize("version", ["1.0.0", "1.13.0", "2.0.0a1"])
 def test_sdk_from_1_0_is_refused_before_a_client_is_built(monkeypatch, version):
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(__version__=version))

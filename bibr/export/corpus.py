@@ -31,11 +31,13 @@ __all__ = [
     "ShardedJsonlZstReport",
     "ShardedJsonlZstWriter",
     "iter_jsonl_zst",
+    "jsonl_files",
     "read_nested_parquet",
     "write_nested_parquet",
 ]
 
 _SHARD_RE = re.compile(r"^part-(\d+)\.jsonl\.zst$")
+_JSONL_PART_RE = re.compile(r"^part-(\d+)\.jsonl(?:\.zst)?$")
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,10 @@ def _next_shard_index(out_dir: Path) -> int:
     return highest + 1
 
 
+class PublishedFileSyncError(OSError):
+    """The rename succeeded but the directory sync did not."""
+
+
 def _atomic_write_bytes(path: Path, data: bytes, *, fsync: bool = True) -> None:
     from bibr.local.artifacts import _fsync_directory
 
@@ -74,7 +80,12 @@ def _atomic_write_bytes(path: Path, data: bytes, *, fsync: bool = True) -> None:
                 os.fsync(handle.fileno())
         os.replace(tmp, path)
         if fsync:
-            _fsync_directory(path.parent)
+            try:
+                _fsync_directory(path.parent)
+            except OSError as exc:
+                raise PublishedFileSyncError(
+                    f"Published {path} but directory sync failed: {exc}"
+                ) from exc
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -119,14 +130,30 @@ class ShardedJsonlZstWriter:
         return self._papers
 
     @property
+    def shard_index(self) -> int:
+        """Number of the part currently being assembled."""
+        return self._shard_index
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._buffer)
+
+    @property
     def shards(self) -> tuple[Path, ...]:
         return tuple(self._shards)
+
+    @property
+    def last_shard(self) -> Path:
+        """Most recently published shard. Requires at least one successful flush."""
+        return self._shards[-1]
 
     def add(self, payload: Mapping[str, Any]) -> Path | None:
         """Append one export dict (or pre-encoded compact JSON bytes); returns shard path if flushed."""
         if self._closed:
             raise RuntimeError("ShardedJsonlZstWriter is closed")
-        line = dumps_bytes(payload) if not isinstance(payload, (bytes, bytearray)) else bytes(payload)
+        line = (
+            dumps_bytes(payload) if not isinstance(payload, (bytes, bytearray)) else bytes(payload)
+        )
         self._buffer.append(line + b"\n")
         self._papers += 1
         if len(self._buffer) >= self.shard_size:
@@ -137,12 +164,18 @@ class ShardedJsonlZstWriter:
         """Write buffered records as one atomic ``part-NNNNN.jsonl.zst`` shard."""
         if not self._buffer:
             return None
-        raw = b"".join(self._buffer)
-        self._buffer.clear()
-        compressed = zstd_compress(raw, level=self.compression_level)
+        count = len(self._buffer)
         shard_path = self.out_dir / f"part-{self._shard_index:05d}.jsonl.zst"
         self._shard_index += 1
-        _atomic_write_bytes(shard_path, compressed, fsync=self.fsync)
+        try:
+            raw = b"".join(self._buffer)
+            self._buffer.clear()
+            compressed = zstd_compress(raw, level=self.compression_level)
+            _atomic_write_bytes(shard_path, compressed, fsync=self.fsync)
+        except BaseException:
+            self._buffer.clear()
+            self._papers -= count
+            raise
         self._shards.append(shard_path)
         return shard_path
 
@@ -172,18 +205,30 @@ def _iter_jsonl_file(path: Path) -> Iterator[tuple[str, dict[str, Any]]]:
         yield f"{path}:{lineno}", payload
 
 
+def jsonl_files(directory: Path) -> list[Path]:
+    """Order numbered parts numerically even after the five-digit padding runs out."""
+
+    def order(path: Path) -> tuple[str, int, str]:
+        match = _JSONL_PART_RE.fullmatch(path.name)
+        return ("part-", int(match[1]), path.name) if match else (path.name, 0, path.name)
+
+    return sorted(
+        (
+            p
+            for p in directory.iterdir()
+            if p.name.endswith((".jsonl.zst", ".jsonl"))
+            and not p.name.startswith(".")
+            and p.is_file()
+        ),
+        key=order,
+    )
+
+
 def iter_jsonl_zst(path_or_dir: str | Path) -> Iterator[tuple[str, dict[str, Any]]]:
     """Yield ``(label, payload)`` from a ``.jsonl.zst`` / ``.jsonl`` file or shard directory."""
     target = Path(path_or_dir)
     if target.is_dir():
-        files = sorted(
-            p
-            for p in target.iterdir()
-            if p.is_file()
-            and (p.name.endswith(".jsonl.zst") or p.name.endswith(".jsonl"))
-            and not p.name.startswith(".")
-        )
-        for file_path in files:
+        for file_path in jsonl_files(target):
             yield from _iter_jsonl_file(file_path)
         return
     yield from _iter_jsonl_file(target)
@@ -271,7 +316,10 @@ def _nested_paper_schema():
         )
     )
     schema = pa.schema(
-        [pa.field(name, dtype, nullable=name not in ("paper_id", "schema_version")) for name, dtype, _ in fields]
+        [
+            pa.field(name, dtype, nullable=name not in ("paper_id", "schema_version"))
+            for name, dtype, _ in fields
+        ]
     )
     return schema, [(name, conv) for name, _, conv in fields]
 

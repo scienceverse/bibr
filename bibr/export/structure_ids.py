@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
 from bibr.export.models import EquationExport, FootnoteExport
+from bibr.structure.equation_labels import EQUATION_LABEL, display_label
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -37,9 +38,6 @@ if TYPE_CHECKING:
 
 _Float = TypeVar("_Float", bound="PaperFigure | PaperTable")
 
-# Trailing LaTeX \tag{1} or printed equation number "(1)", "(2a)", "(A.1)".
-_TAG_RE = re.compile(r"\\tag\{([^}]+)\}\s*$")
-_EQ_NUM_RE = re.compile(r"(?:^|\s)\(\s*([0-9]+[a-zA-Z]?|[A-Z]\.[0-9]+[a-zA-Z]?)\s*\)\s*$")
 # Leading section number on a heading, e.g. "2. Methods", "2.1 Participants", "A.1 Proofs".
 _SEC_NUM_RE = re.compile(
     r"^\s*(?:Section\s+|Appendix\s+)?([0-9]+(?:\.[0-9]+)*|[A-Z](?:\.[0-9]+)+)\b",
@@ -47,22 +45,8 @@ _SEC_NUM_RE = re.compile(
 )
 # Reference number/label inside an xref's printed text ("Eq. (3)", "Section 2.1", "Data S1").
 _XREF_SEC_NUM_RE = re.compile(r"\b([0-9]+(?:\.[0-9]+)*|[A-Z](?:\.[0-9]+)+)\b")
-_XREF_EQ_LABEL_RE = re.compile(r"\(?\s*([0-9]+[a-zA-Z]?|[A-Z]\.[0-9]+[a-zA-Z]?)\s*\)?")
+_XREF_EQ_LABEL_RE = re.compile(EQUATION_LABEL)
 _XREF_SUPP_LABEL_RE = re.compile(r"\b(S[0-9]+[a-zA-Z]?|[0-9]+[a-zA-Z]?)\b", re.IGNORECASE)
-
-
-def _extract_equation_label(latex: str) -> str | None:
-    """Extract a printed equation label (e.g. '1', '2a', 'A.1') if present."""
-    if not latex:
-        return None
-    m = _TAG_RE.search(latex)
-    if m:
-        cleaned = m.group(1).strip().strip("()")
-        return cleaned or None
-    m = _EQ_NUM_RE.search(latex)
-    if m:
-        return m.group(1).strip()
-    return None
 
 
 def _norm_label(raw: str | None) -> str | None:
@@ -91,10 +75,11 @@ class ExportIds:
     _footnote_by_text_id: dict[int, int]
     _footnote_internal_text_ids: frozenset[int]
     _caption_internal_text_ids: frozenset[int]
-    _equation_by_label: dict[str, int]
-    _section_by_number: dict[str, int]
+    _equation_by_text_id: dict[int, int]
+    _equation_by_label: dict[str, int | None]
+    _section_by_number: dict[str, int | None]
+    _supplement: dict[int, int]
     _supplement_by_label: dict[str, int]
-    _supplement_count: int
 
     def section_id(self, internal: int | None) -> int | None:
         """Exported id of a section; None for the root, a synthetic or an unknown one."""
@@ -139,49 +124,51 @@ class ExportIds:
             return self._table.get(xref.xref_id)
         if xtype in ("foot", "footnote"):
             return self._footnote_by_text_id.get(xref.xref_id)
+        # A supplied XML ID takes precedence even if its row is missing.
+        # Only unanchored mentions can fall back to printed labels.
+        native = xref.native_target_id
+        if native == 0:
+            return None
         if xtype == "equation":
+            if native is not None:
+                return self._equation_by_text_id.get(native)
             return self._resolve_equation(xref)
         if xtype == "section":
+            if native is not None:
+                return self.section_id(native)
             return self._resolve_section(xref)
         if xtype in ("supplementary", "supplement"):
+            if native is not None:
+                return self._supplement.get(native)
             return self._resolve_supplement(xref)
         return None
 
     def _resolve_equation(self, xref: PaperXref) -> int | None:
         if not self.equations:
             return None
-        # First match explicit label extracted from contents ("Eq. (2a)", "Equation 1").
-        contents = xref.contents or ""
-        for m in _XREF_EQ_LABEL_RE.finditer(contents):
-            key = _norm_label(m.group(1))
-            if key and key in self._equation_by_label:
-                return self._equation_by_label[key]
-        if xref.xref_id > 0:
-            key = str(xref.xref_id)
-            if key in self._equation_by_label:
-                return self._equation_by_label[key]
-            # Positional fallback only when no equation carries an explicit label.
-            if not self._equation_by_label and 1 <= xref.xref_id <= len(self.equations):
-                return xref.xref_id
+        # Detected lists have one label per member, all sharing a span.
+        # A native mention without a target can supply a single label.
+        label = xref.equation_label
+        if label is None:
+            labels = _XREF_EQ_LABEL_RE.finditer(xref.contents or "")
+            first = next(labels, None)
+            if first is not None and next(labels, None) is None:
+                label = first.group()
+        label = (label or str(xref.xref_id)).lower()
+        if self._equation_by_label or not label.isdecimal():
+            return self._equation_by_label.get(label)
+        if 1 <= xref.xref_id <= len(self.equations):
+            return xref.xref_id
         return None
 
     def _resolve_section(self, xref: PaperXref) -> int | None:
-        if not self._section_by_number:
-            return None
-        contents = xref.contents or ""
-        m = _XREF_SEC_NUM_RE.search(contents)
-        if m:
-            key = m.group(1).lower()
-            if key in self._section_by_number:
-                return self._section_by_number[key]
-        if xref.xref_id > 0:
-            key = str(xref.xref_id)
-            if key in self._section_by_number:
-                return self._section_by_number[key]
-        return None
+        # A missing subsection 2.1 must not turn into a link to section 2.
+        match = _XREF_SEC_NUM_RE.search(xref.contents or "")
+        key = match.group(1).lower() if match else str(xref.xref_id)
+        return self._section_by_number.get(key)
 
     def _resolve_supplement(self, xref: PaperXref) -> int | None:
-        if self._supplement_count == 0:
+        if not self._supplement:
             return None
         contents = xref.contents or ""
         norm_full = _norm_label(contents)
@@ -196,7 +183,7 @@ class ExportIds:
             for candidate in (str(xref.xref_id), f"s{xref.xref_id}"):
                 if candidate in self._supplement_by_label:
                     return self._supplement_by_label[candidate]
-            if not self._supplement_by_label and 1 <= xref.xref_id <= self._supplement_count:
+            if not self._supplement_by_label and 1 <= xref.xref_id <= len(self._supplement):
                 return xref.xref_id
         return None
 
@@ -210,18 +197,18 @@ def export_ids(contents: PaperContents) -> ExportIds:
     formula_sentences = [s for s in contents.sentences if s.is_display_formula]
     text_map = {s.text_id: pos for pos, s in enumerate(text_sentences, start=1)}
 
-    # Track internal text_ids per section for document ordering and caption/footnote ownership.
+    # A display equation can be a section's first or only content, but
+    # only text[] rows can own a caption or a footnote.
     held_internal: dict[int, list[int]] = {}
-    held_exported: dict[int, list[int]] = {}
-    for sentence in text_sentences:
-        held_internal.setdefault(sentence.section_id, []).append(sentence.text_id)
-        held_exported.setdefault(sentence.section_id, []).append(text_map[sentence.text_id])
-    first_internal_text_id = {
-        section_id: min(text_ids) for section_id, text_ids in held_internal.items()
-    }
-    first_exported_text_id = {
-        section_id: min(text_ids) for section_id, text_ids in held_exported.items()
-    }
+    first_internal_text_id: dict[int, int] = {}
+    first_exported_text_id: dict[int, int] = {}
+    for sentence in contents.sentences:
+        sid = sentence.section_id
+        tid = sentence.text_id
+        first_internal_text_id.setdefault(sid, tid)
+        if not sentence.is_display_formula:
+            held_internal.setdefault(sid, []).append(tid)
+            first_exported_text_id.setdefault(sid, text_map[tid])
 
     body = [s for s in contents.sections if s.section_id != 0 and s.section_id not in synthetic]
     sections = _document_order(body, first_internal_text_id)
@@ -260,9 +247,9 @@ def export_ids(contents: PaperContents) -> ExportIds:
 
     # Display equations become first-class equation[] rows.
     equations: list[EquationExport] = []
-    equation_by_label: dict[str, int] = {}
+    equation_by_label: dict[str, int | None] = {}
     for pos, sent in enumerate(formula_sentences, start=1):
-        label = _extract_equation_label(sent.text)
+        label = sent.formula_label or display_label(sent.text)
         equations.append(
             EquationExport(
                 equation_id=pos,
@@ -271,23 +258,24 @@ def export_ids(contents: PaperContents) -> ExportIds:
                 section_id=section_map.get(sent.section_id),
                 paragraph_id=sent.paragraph_id if sent.paragraph_id >= 1 else None,
                 text_id=None,
-                page_number=sent.page_number if (sent.page_number and sent.page_number >= 1) else None,
+                page_number=sent.page_number
+                if (sent.page_number and sent.page_number >= 1)
+                else None,
             )
         )
         norm = _norm_label(label)
-        if norm and norm not in equation_by_label:
-            equation_by_label[norm] = pos
+        if norm:
+            # Numbering can restart in appendices. An ambiguous label is
+            # still a label, so it must also disable positional guessing.
+            equation_by_label[norm] = pos if norm not in equation_by_label else None
 
-    # Section lookup by leading heading number ("2", "2.1", "A.1").
-    section_by_number: dict[str, int] = {}
+    # A separately printed JATS label leaves the title used for classification intact.
+    section_by_number: dict[str, int | None] = {}
     for pos, sec in enumerate(sections, start=1):
-        if not sec.header:
-            continue
-        m = _SEC_NUM_RE.match(sec.header)
+        m = _SEC_NUM_RE.match(sec.section_label or sec.header or "")
         if m:
             num = m.group(1).lower()
-            if num not in section_by_number:
-                section_by_number[num] = pos
+            section_by_number[num] = pos if num not in section_by_number else None
 
     # Supplement lookup by printed label ("Data S1", "S1", "1").
     supplements = getattr(contents, "supplements", ()) or ()
@@ -316,10 +304,11 @@ def export_ids(contents: PaperContents) -> ExportIds:
         _footnote_by_text_id=footnote_by_text_id,
         _footnote_internal_text_ids=frozenset(footnote_internal_text_ids),
         _caption_internal_text_ids=frozenset(caption_internal_text_ids),
+        _equation_by_text_id={s.text_id: pos for pos, s in enumerate(formula_sentences, 1)},
         _equation_by_label=equation_by_label,
         _section_by_number=section_by_number,
         _supplement_by_label=supplement_by_label,
-        _supplement_count=len(supplements),
+        _supplement={s.supplement_id: pos for pos, s in enumerate(supplements, 1)},
     )
 
 

@@ -146,6 +146,16 @@ def test_bundle_roundtrip_restores_all_pre_parse_artifacts(enabled_cache):
     source, cfg = _fs(), RunConfig(ocr_backend="glm-llama", ref_seg_strategy="geom")
     source.native_metadata = {"title": "Embedded title", "doi": "10.1/example"}
     source.ref_line_geometry = [{"text": "Example reference", "page": 2}]
+    source.pdf_uri_links = [
+        {
+            "page": 3,
+            "bbox": [100, 200, 300, 240],
+            "uri": "https://example.org/data",
+            "anchor": "study materials",
+            "before": "All ",
+            "after": " are available.",
+        }
+    ]
     source.pdf_outline = [OutlineItem(title="Methods", level=2, page_no=3, y_top=42.5)]
     identity = _identity(
         backend="glm-llama",
@@ -162,6 +172,7 @@ def test_bundle_roundtrip_restores_all_pre_parse_artifacts(enabled_cache):
     assert restored.ocr_regions[0][0].content == "Hello world"
     assert restored.native_metadata == source.native_metadata
     assert restored.ref_line_geometry == source.ref_line_geometry
+    assert restored.pdf_uri_links == source.pdf_uri_links
     assert restored.pdf_outline == source.pdf_outline
 
 
@@ -655,6 +666,43 @@ def _ocr_rm():
     rm.await_ocr = AsyncMock(return_value=None)
     del rm.ocr.wait_for_server
     return rm
+
+
+@pytest.mark.asyncio
+async def test_stage_retries_a_failed_ocr_region_then_caches_the_recovery(enabled_cache):
+    from PIL import Image
+
+    cfg = RunConfig(ocr_backend="glm-llama")
+    rm = _ocr_rm()
+    # One successful region keeps the partial result above the failure threshold.
+    rm.ocr.recognize.side_effect = [
+        RuntimeError("busy"),
+        "Other text.",
+        "Recovered text.",
+        "Other text.",
+    ]
+
+    async def read():
+        fs = _fs()
+        fs.page_images = [Image.new("RGB", (200, 200), "white")]
+        fs.page_indices = [0]
+        fs.layout_results = [
+            [
+                {"label": "text", "task_type": "text", "bbox_2d": [0, 0, 900, 200]},
+                {"label": "text", "task_type": "text", "bbox_2d": [0, 400, 900, 600]},
+            ]
+        ]
+        await OcrStage().run(_ctx([fs], resources=rm, config=cfg))
+        assert fs.error is None
+        return fs
+
+    failed = await read()
+    assert any(w.code == WarningCode.OCR_REGION_FAILED for w in failed.warnings)
+    for _ in range(2):
+        healthy = await read()
+        assert not healthy.warnings
+        assert healthy.ocr_regions[0][0].content == "Recovered text."
+    assert rm.ocr.recognize.await_count == 4
 
 
 @pytest.mark.asyncio

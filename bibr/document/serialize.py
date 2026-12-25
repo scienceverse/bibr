@@ -15,11 +15,14 @@ import hashlib
 import json
 import math
 from dataclasses import fields, is_dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from bibr.document import model
+
+if TYPE_CHECKING:
+    from _typeshed import DataclassInstance
 
 _TYPES: dict[str, type] = {
     cls.__name__: cls
@@ -44,16 +47,20 @@ _TYPES: dict[str, type] = {
 }
 
 
+def _encode_dataclass(value: DataclassInstance) -> dict[str, Any]:
+    encoded: dict[str, Any] = {"@": type(value).__name__}
+    for item in fields(value):
+        encoded[item.name] = _encode(getattr(value, item.name))
+    return encoded
+
+
 def _encode(value: Any) -> Any:
     if isinstance(value, np.ndarray):
         array = np.ascontiguousarray(value)
         data = base64.b64encode(array.tobytes()).decode("ascii")
         return {"@a": [array.dtype.str, list(array.shape), data]}
     if is_dataclass(value) and not isinstance(value, type):
-        encoded = {"@": type(value).__name__}
-        for item in fields(value):
-            encoded[item.name] = _encode(getattr(value, item.name))
-        return encoded
+        return _encode_dataclass(value)
     if isinstance(value, dict):
         return {"@d": [[_encode(key), _encode(item)] for key, item in sorted(value.items())]}
     if isinstance(value, tuple):
@@ -74,7 +81,10 @@ def _decode(value: Any) -> Any:
         return value
     if "@a" in value:
         dtype, shape, data = value["@a"]
-        return np.frombuffer(base64.b64decode(data), dtype=np.dtype(dtype)).reshape(shape).copy()
+        if not isinstance(shape, list) or any(type(n) is not int or n < 0 for n in shape):
+            raise ValueError("invalid array shape")
+        raw = base64.b64decode(data, validate=True)
+        return np.frombuffer(raw, dtype=np.dtype(dtype)).reshape(shape).copy()
     if "@t" in value:
         return tuple(_decode(item) for item in value["@t"])
     if "@d" in value:
@@ -86,7 +96,7 @@ def _decode(value: Any) -> Any:
 
 
 def to_dict(layer: model.DocumentLayer) -> dict[str, Any]:
-    return _encode(layer)
+    return _encode_dataclass(layer)
 
 
 def from_dict(data: dict[str, Any]) -> model.DocumentLayer:

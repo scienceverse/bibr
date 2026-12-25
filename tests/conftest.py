@@ -432,6 +432,15 @@ def _restore_settings(saved) -> None:
         inst.__pydantic_private__.update(saved["private"])
 
 
+@pytest.fixture
+def fresh_ref_models(monkeypatch):
+    """Keep model cache tests independent of previously loaded models and failures."""
+    from bibr.extract import ref_models
+
+    monkeypatch.setattr(ref_models, "_LOADED", {})
+    monkeypatch.setattr(ref_models, "_GEOM_LOAD_FAILED_KEY", None)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_global_settings(monkeypatch):
     """Each test sees pristine global Settings; its mutations die with it.

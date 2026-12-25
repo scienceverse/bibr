@@ -49,7 +49,15 @@ from bibr.utils.hosts import refuse_plaintext_llm_key
 from bibr.utils.onnx_providers import onnxruntime_gpu_reinstall_command
 
 if TYPE_CHECKING:
+    from typing import Protocol
+
     from bibr.config import GlobalSettings
+
+    class _SetupLlmServer(Protocol):
+        @property
+        def base_url(self) -> str: ...
+
+        def shutdown(self) -> None: ...
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -57,7 +65,7 @@ if TYPE_CHECKING:
 
 EXTRAS = {
     "ml": "PyTorch for bibr's local models: runs them on an NVIDIA or Apple GPU and adds the torch-only reference splitter (the default ONNX models run without it)",
-    "vllm": "Managed vLLM runtime for PaddleOCR-VL OCR and the local LLM on Linux/CUDA (Python 3.11-3.13)",
+    "vllm": "Managed vLLM runtime for PaddleOCR-VL OCR and the local LLM on Linux/CUDA (Python 3.11.5-3.13)",
     "local": "In-process local OCR/LLM runtime (vllm-mlx) for Apple Silicon",
     "local-mlx": "Local OCR optimized for Apple Silicon Macs",
     "cache": "Response caching for the HTTP API (requires Redis)",
@@ -612,6 +620,25 @@ def _plan_blocker(env: Mapping[str, str]) -> tuple[str, str] | None:
 _MANAGED_LLM_BACKENDS = ("vllm", "vllm-mlx", "rapid-mlx", "llama-cpp")
 
 
+def _start_local_llm_server(backend: str) -> "_SetupLlmServer":
+    """Load only the managed backend selected for the setup check."""
+    if backend == "vllm":
+        from bibr.local.vllm_llm import VllmLlmServer
+
+        return VllmLlmServer()
+    if backend == "vllm-mlx":
+        from bibr.local.llm import VllmMlxLlmServer
+
+        return VllmMlxLlmServer()
+    if backend == "rapid-mlx":
+        from bibr.local.rapid_mlx import RapidMlxLlmServer
+
+        return RapidMlxLlmServer()
+    from bibr.local.llama_cpp import LlamaCppLlmServer
+
+    return LlamaCppLlmServer()
+
+
 @contextlib.contextmanager
 def _quiet_internals() -> Iterator[None]:
     """Keep bibr's and the SDKs' log lines and Python warnings out of the wizard's screen.
@@ -654,7 +681,7 @@ def _build_recommended_setup(
 
     ``standard`` asks for standard mode, which runs on any machine: local models,
     no LLM and no key. Every other plan is an XL tier (OCR + LLM) and gets only
-    what the hardware allows (``viable_local``). Each plan carries its
+    what the hardware allows (``local_platform``). Each plan carries its
     ``PIPELINE_MODE``, so what setup writes says explicitly what the user chose.
 
     ``llama_server`` is the llama.cpp server found on PATH
@@ -715,8 +742,11 @@ def _build_recommended_setup(
     }
 
     # Only the optional XL (OCR + LLM) tiers need a card or an Apple chip.
-    viable_local = platform_key in {"cuda", "mlx"} and (
-        accelerator_memory_gb is None or accelerator_memory_gb >= 5
+    local_platform = (
+        platform_key
+        if platform_key in {"cuda", "mlx"}
+        and (accelerator_memory_gb is None or accelerator_memory_gb >= 5)
+        else None
     )
     if standard:
         # No OCR_BACKEND and no LLM settings: a standard run reads the PDF text layer
@@ -725,7 +755,7 @@ def _build_recommended_setup(
         extras: set[str] = set()
         if platform_key == "cuda" and _recommends_gpu_extra(sys_platform_name, machine_name):
             extras.add("gpu")
-        local = "a local model, " if viable_local else ""
+        local = "a local model, " if local_platform else ""
         from bibr.ocr.registry import TEXT_LAYER_BACKEND
 
         return RecommendedSetup(
@@ -750,14 +780,14 @@ def _build_recommended_setup(
             # A standard run: no LLM, the text layer.
             memory_mode=memory_mode_for(None, TEXT_LAYER_BACKEND),
         )
-    if viable_local and not skip_local:
+    if local_platform and not skip_local:
         ocr_backend = "paddle"
         env = {**base_env, "OCR_BACKEND": ocr_backend}
-        pair_card = _llama_pair_card(platform_key, accelerator_memory_gb, sys_platform_name)
+        pair_card = _llama_pair_card(local_platform, accelerator_memory_gb, sys_platform_name)
         llama_pair = pair_card and llama_server.qualifies
         env.update(
             _local_llm_env(
-                platform_key,
+                local_platform,
                 accelerator_memory_gb,
                 sys_platform_name,
                 llama_server_ok=llama_pair,
@@ -827,9 +857,8 @@ def _build_recommended_setup(
             extras.add("gpu")
         if "vllm" in extras and sys.version_info >= (3, 14):
             runtime += (
-                " Python 3.14 has no vLLM wheels yet, so the vllm extra installs nothing; "
-                "bibr runs vLLM through uv with a managed Python 3.13 instead (or use a "
-                "3.11-3.13 interpreter for this project)."
+                " The vllm extra installs nothing on Python 3.14. "
+                "bibr runs vLLM through uv with a managed Python 3.13 instead."
             )
         return RecommendedSetup(
             tier="fully_local",
@@ -1119,7 +1148,7 @@ def _fetch_google_models(api_key: str) -> list[str]:
 
 
 def _fetch_anthropic_models(api_key: str) -> list[str]:
-    import anthropic  # type: ignore[import-not-found]
+    import anthropic
 
     client = anthropic.Anthropic(api_key=api_key, timeout=10.0)
     response = client.models.list()
@@ -1954,7 +1983,7 @@ class SetupWizard:
                 lines.append(
                     "  [dim]bibr is not on PATH here: prefix commands with[/dim]"
                     " [cyan]uv run[/cyan][dim], or install globally with[/dim]"
-                    " [cyan]uv tool install --python 3.12 bibr[/cyan][dim].[/dim]"
+                    " [cyan]uv tool install --python 3.13 bibr[/cyan][dim].[/dim]"
                 )
         self.console.print("\n".join(lines))
 
@@ -2305,25 +2334,11 @@ class SetupWizard:
 
         Settings.llm.local_model = model
         try:
-            with self.console.status(f"Starting local server ({model}) …"), _quiet_internals():
-                if backend == "vllm":
-                    from bibr.local.vllm_llm import VllmLlmServer
-
-                    server = VllmLlmServer()
-                elif backend == "vllm-mlx":
-                    from bibr.local.llm import VllmMlxLlmServer
-
-                    server = VllmMlxLlmServer()
-                elif backend == "rapid-mlx":
-                    from bibr.local.rapid_mlx import RapidMlxLlmServer
-
-                    server = RapidMlxLlmServer()
-                else:
-                    from bibr.local.llama_cpp import LlamaCppLlmServer
-
-                    server = LlamaCppLlmServer()
-            ui.ok(self.console, f"Server healthy at {server.base_url}")
-            server.shutdown()
+            with contextlib.ExitStack() as cleanup:
+                with self.console.status(f"Starting local server ({model}) …"), _quiet_internals():
+                    server = _start_local_llm_server(backend)
+                    cleanup.callback(server.shutdown)
+                ui.ok(self.console, f"Server healthy at {server.base_url}")
         except Exception as e:  # noqa: BLE001
             from rich.markup import escape
 
@@ -3193,7 +3208,7 @@ class SetupWizard:
         except (ModuleNotFoundError, TypeError):
             resource = resources.files("bibr").joinpath("data", "sample_paper.pdf")
 
-        from bibr.api import chew
+        from bibr.api import chew_file
 
         options = self._smoke_test_options()
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -3208,7 +3223,7 @@ class SetupWizard:
                     ),
                     _quiet_internals(),
                 ):
-                    result = chew(sample_path, **options)
+                    result = chew_file(sample_path, **options)
             except Exception as exc:  # noqa: BLE001 — must never crash the wizard
                 msg = self._redact(str(exc)).strip() or type(exc).__name__
                 ui.error(self.console, f"Test extraction failed: {escape(msg)}")

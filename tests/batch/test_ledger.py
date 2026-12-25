@@ -16,6 +16,7 @@ from bibr.batch.ledger import (
     warning_key,
 )
 from bibr.batch.manifest import BatchItem, sha256_file
+from bibr.batch.runner import BatchOptions, build_plan
 
 CTX = LedgerContext(run_id="run1", executor="local", bibr_version="9.9.9", build_sha="abc123")
 
@@ -245,6 +246,108 @@ def test_a_torn_last_line_does_not_swallow_the_next_record(tmp_path):
         '{"paper_id": "z", "status": "ok"}',
         '{"paper_id": "y", "status": "ok"}',
     ]
+
+
+def test_torn_utf8_is_skipped_before_and_after_a_resumed_verdict(tmp_path, caplog):
+    ledger = Ledger(tmp_path / "outcomes.jsonl")
+    first, second = _items(tmp_path, ["résumé", "café"])
+    ledger.record(first, Outcome("ok"), context=CTX)
+    with ledger.path.open("ab") as handle:
+        handle.write(b'{"paper_id":"caf\xc3')
+
+    resumed = Ledger(ledger.path)
+    plan = resumed.plan([first, second])
+    assert plan.skipped_ok == [first]
+    assert plan.to_run == [second]
+    assert caplog.messages == [f"{ledger.path}: skipped 1 malformed ledger line(s)"]
+    caplog.clear()
+    resumed.record(second, Outcome("ok"), context=CTX)
+    assert list(Ledger(ledger.path).latest()) == ["résumé", "café"]
+    assert caplog.messages == [f"{ledger.path}: skipped 1 malformed ledger line(s)"]
+
+
+def test_resume_on_companion_addition_replacement_and_removal(tmp_path):
+    xml = tmp_path / "study.xml"
+    xml.write_text("<article/>")
+    pdf = tmp_path / "study.pdf"
+    options = BatchOptions(inputs=[str(tmp_path)], out=tmp_path / "out", tables=False)
+    ledger = Ledger(options.out / "outcomes.jsonl")
+    (original,) = build_plan(options, ledger).to_run
+    ledger.record(original, Outcome("ok"), context=CTX)
+    assert not build_plan(options, ledger).to_run
+
+    pdf.write_bytes(b"%PDF-1.4\nA")
+    (paired,) = build_plan(options, ledger).to_run
+    assert paired.path == xml and paired.companion_pdf == pdf
+    assert paired.paper_id == original.paper_id
+    start = ledger.start(paired, context=CTX)
+    verdict = ledger.record(paired, Outcome("ok"), context=CTX)
+    assert start["companion_path"] == verdict["companion_path"] == str(pdf)
+    assert start["companion_sha256"] == verdict["companion_sha256"] == sha256_file(pdf)
+    assert not build_plan(options, ledger).to_run
+
+    pdf.write_bytes(b"%PDF-1.4\nB")  # same path and size, different bytes
+    (replacement,) = build_plan(options, ledger).to_run
+    assert replacement.paper_id == original.paper_id
+    ledger.record(replacement, Outcome("ok"), context=CTX)
+    assert not build_plan(options, ledger).to_run
+
+    options.pair_pdf = False
+    separate = build_plan(options, ledger).to_run
+    assert {item.path for item in separate} == {xml, pdf}
+    assert all(item.companion_pdf is None for item in separate)
+
+    options.pair_pdf = True
+    pdf.unlink()
+    (unpaired,) = build_plan(options, ledger).to_run
+    assert unpaired.paper_id == original.paper_id and unpaired.companion_pdf is None
+
+
+def test_companion_refreshes_an_old_verdict_even_without_primary_digest(tmp_path):
+    xml = tmp_path / "study.xml"
+    xml.write_text("<article/>")
+    pdf = tmp_path / "study.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    item = BatchItem(xml, "study", "study", companion_pdf=pdf)
+    ledger = Ledger(tmp_path / "outcomes.jsonl")
+    ledger.append({"paper_id": "study", "status": "ok"})
+    assert ledger.plan([item]).to_run == [item]
+
+    # Preserve the input of this attempt if a new PDF arrives before its verdict.
+    digest = sha256_file(pdf)
+    ledger.start(item, context=CTX)
+    pdf.write_bytes(b"%PDF-1.5")
+    verdict = ledger.record(item, Outcome("ok"), context=CTX)
+    assert verdict["companion_sha256"] == digest
+    assert ledger.plan([item]).to_run == [item]
+
+
+def test_unreadable_pdf_does_not_count_as_an_unchanged_pair(tmp_path):
+    xml = tmp_path / "study.xml"
+    xml.write_text("<article/>")
+    item = BatchItem(xml, "study", "study", companion_pdf=xml.with_suffix(".pdf"))
+    ledger = Ledger(tmp_path / "outcomes.jsonl")
+    verdict = ledger.record(item, Outcome("ok"), context=CTX)
+    assert verdict["companion_sha256"] is None
+    assert ledger.plan([item]).to_run == [item]
+    standalone = BatchItem(xml, "study", "study")
+    assert ledger.plan([standalone]).to_run == [standalone]
+
+
+def test_adding_xml_keeps_the_id_reserved_for_the_existing_standalone_pdf(tmp_path):
+    pdf = tmp_path / "study.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    options = BatchOptions(inputs=[str(tmp_path)], out=tmp_path / "out", tables=False)
+    ledger = Ledger(options.out / "outcomes.jsonl")
+    (original,) = build_plan(options, ledger).to_run
+    ledger.record(original, Outcome("ok"), context=CTX)
+    xml = tmp_path / "study.xml"
+    xml.write_text("<article/>")
+    (paired,) = build_plan(options, ledger).to_run
+    assert paired.path == xml and paired.companion_pdf == pdf
+    assert paired.paper_id != original.paper_id
+    ledger.record(paired, Outcome("ok"), context=CTX)
+    assert not build_plan(options, ledger).to_run
 
 
 def test_plan_uses_the_latest_line_per_paper(tmp_path):

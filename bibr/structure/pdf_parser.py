@@ -23,19 +23,25 @@ each region is processed (heading, body text, table, formula, figure, etc.).
 The per-region treatment handlers live in cohesive mixins:
 :class:`~bibr.structure.parse_headings.HeadingHandlersMixin`,
 :class:`~bibr.structure.parse_media.MediaHandlersMixin`, and
-:class:`~bibr.structure.parse_text.TextHandlersMixin`. ``PDFParser`` owns the
-shared state, the ``_process_page`` dispatch, and running-header marking.
+:class:`~bibr.structure.parse_text.TextHandlersMixin`. ``PDFParser`` coordinates
+the ``_process_page`` dispatch, and running-header marking.
 """
 
 import logging
 import re
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from bibr.config import GlobalSettings
     from bibr.input.pdf_outline import OutlineItem
     from bibr.utils.link_targets import LinkTargets
 
-from bibr.input.consolidate_text import fix_ocr_artifacts
+from bibr.input.consolidate_text import (
+    clean_text_content,
+    fix_ocr_artifacts,
+    strip_affiliation_markers,
+)
 from bibr.ocr.markup_styles import styled_from_ocr
 from bibr.ocr.ref_patterns import (
     alnum_key,
@@ -48,40 +54,53 @@ from bibr.paper_contents import (
     FRONT_MATTER_MASTHEAD_RE,
     CanonicalSection,
     PaperContents,
-    PaperFigure,
     PaperSection,
     PaperSentence,
-    PaperTable,
     PaperURLLink,
     PaperXref,
+    Provenance,
     RegionSummary,
     is_exact_front_matter_furniture,
 )
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.assembler import DocumentAssembler
-from bibr.structure.caption_continuations import find_caption_continuations
-from bibr.structure.carry_over_manager import CarryOverState
-from bibr.structure.float_labels import LABEL, OTHER_FIGURE_WORD, OTHER_TABLE_WORD, SUPPLEMENT_WORD
+from bibr.structure.caption_continuations import find_caption_continuations, is_caption_permalink
 from bibr.structure.floats_normalize import (
     merge_figure_panels_with_remap,
     merge_table_continuations_with_remap,
     remap_caption_receipt,
 )
-from bibr.structure.footnote_buffer import FootnoteBuffer, printed_marker
+from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.parse_headings import (
     _FRONT_ABSTRACT_HEADING_ALIASES,
     HeadingHandlersMixin,
     _hint_alias_key,
+    is_short_declaration_answer,
 )
-from bibr.structure.parse_media import MediaHandlersMixin
-from bibr.structure.parse_text import TextHandlersMixin
+from bibr.structure.parse_media import (
+    declaration_box_rows,
+    table_html_without_last_rows,
+    table_note_rows,
+)
+from bibr.structure.pdf_anchors import keep_link_labels_together
+from bibr.structure.peer_reviews import parse_peer_reviews, starts_peer_reviews
+from bibr.structure.reference_boundaries import (
+    SUPPORTING_MATERIAL_RE,
+    bibliographic_entries,
+    reference_footnotes,
+)
 from bibr.structure.text_repair import (
     bbox_to_tuple,
     strip_markdown_emphasis,
 )
 from bibr.structure.xref_utils import URL_RE, detect_xrefs
 from bibr.utils.inline_markup import join_styled
-from bibr.utils.text import OCR_CORRUPTION_MIN_CHARS, TextLink, ocr_corruption_count
+from bibr.utils.text import (
+    OCR_CORRUPTION_MIN_CHARS,
+    find_text_links,
+    normalize_text,
+    ocr_corruption_count,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -207,7 +226,6 @@ def _bbox_containment_fraction(inner: list | tuple | None, outer: list | tuple |
     return overlap / inner_area
 
 
-
 # Page-margin text (header/footer regions) that is paper text: statements the
 # layout model boxed at a column foot are matched by their printed lead-in.
 _MARGIN_STATEMENT_RE = re.compile(
@@ -216,6 +234,9 @@ _MARGIN_STATEMENT_RE = re.compile(
     r"|financial support[.:]|data(?: and code)? availability(?: statement)?[.:]"
     r"|acknowledge?ments?[.:]|author contributions?[.:]|ethical standards?[.:]"
     r"|ethics statement[.:]|open practices statement[.:]|code availability[.:]"
+)
+_ARTICLE_DATES_RE = re.compile(
+    r"(?i)(?:received|revised|submitted|accepted|published(?: online)?)\s*:.*\b(?:19|20)\d{2}\b"
 )
 _MARGIN_FURNITURE_RE = re.compile(
     r"(?i)\u00a9|copyright|licen[cs]e|creative ?commons|all rights reserved|published online"
@@ -250,6 +271,16 @@ _SUPPLEMENT_NOTE_RE = re.compile(
     r"supplementary information\b.{0,80}\bonline version\b", re.IGNORECASE
 )
 _MARGIN_WORD_RE = re.compile(r"[^\W\d_]{2,}")
+# A table's note under it, boxed as a footer: it holds at least this many words,
+_MIN_TABLE_NOTE_FOOTER_WORDS = 6
+# starts within this many layout units of the table's left edge,
+_TABLE_NOTE_FOOTER_INDENT = 12.0
+# and each box from it up to the table is at most this far under the one over it,
+_TABLE_NOTE_FOOTER_GAP = 18.0
+# a note line read as body text being no taller than this,
+_TABLE_NOTE_LINE_HEIGHT = 25.0
+# with at most this many boxes between the footer and the table.
+_MAX_BOXES_UNDER_TABLE = 4
 
 
 def _margin_key(text: str) -> str:
@@ -257,7 +288,7 @@ def _margin_key(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"\d+", "#", text)).strip().lower()
 
 
-class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
+class PDFParser(HeadingHandlersMixin):
     """Parses glmocr ``json_result`` into a :class:`PaperContents` object.
 
     Sentence segmentation is always deferred — call :meth:`apply_segmentation`
@@ -266,8 +297,8 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
     Region-handler behaviour is split across
     :class:`~bibr.structure.parse_headings.HeadingHandlersMixin`,
     :class:`~bibr.structure.parse_media.MediaHandlersMixin`, and
-    :class:`~bibr.structure.parse_text.TextHandlersMixin`; this class owns the
-    shared parse state and the ``_process_page`` dispatch.
+    :class:`~bibr.structure.parse_text.TextHandlersMixin`; this class owns
+    the ``_process_page`` dispatch.
 
     Parameters
     ----------
@@ -278,131 +309,31 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         ``OcrRegionResult.from_dict``.
     """
 
-    # Regex to detect table/figure captions embedded in *content* regions.
-    # A separator (":", ".", dash, or "|") is REQUIRED here so prose like
-    # "Table 7 shows the results." is not misrouted as a caption.  The pipe
-    # covers backends that emit "Table 1 | Caption".  Case-insensitive.
-    #
-    # The id may be hierarchical ("Table 7.5: Descriptives"), so it consumes
-    # its own dotted parts BEFORE the separator alternation, and a "." only
-    # separates when it is not a decimal point.  Without that lookahead the
-    # regex is satisfied by the decimal in ordinary prose — "Table 7.5 shows
-    # the results" reads as id "7" + separator "." + caption "5 shows the
-    # results" — and ``_handle_content`` then re-routes that sentence into
-    # caption ownership, dropping it from the body text entirely.
-    #
-    # The id is any printed label (``bibr.structure.float_labels.LABEL``):
-    # "Table S2:", "Figure A1.", "TABLE IV.", "Supplementary Table 4:".
-    #
-    # Shared by the heading gate (HeadingHandlersMixin._is_implausible_heading),
-    # the content caption re-router (TextHandlersMixin._handle_content), and the
-    # loose caption discriminator (MediaHandlersMixin._handle_caption), so it
-    # stays on PDFParser and the mixins reach it via ``self``.
-    _TABLE_CAPTION_RE = re.compile(
-        rf"^({SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*(?:[:–\-—|]|\.(?!\d)).*)$",
-        re.IGNORECASE | re.DOTALL,
-    )
-    # Unpunctuated table captions printed without a separator after the number
-    # (e.g. Ubiquity Press "Table 1 Mixed Models…", Springer "Table 2 Binary
-    # probit model", Frontiers "TABLE 4 Study 2 correlations." /
-    # "TABLE 4 (Continued)").  The case-sensitive leading capital (or
-    # continuation marker) separates them from prose ("Table 1 shows…",
-    # "Supplementary Table S8 depicts…"), and callers additionally require a
-    # table region on the same page.
-    _UNPUNCTUATED_TABLE_CAPTION_RE = re.compile(
-        rf"^({SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s+"
-        r"(?:(?-i:[A-Z])|\(?\s*cont(?:inued|inuation|\.)\b).*)$",
-        re.IGNORECASE | re.DOTALL,
-    )
-    _FIGURE_CAPTION_RE = re.compile(
-        rf"^({SUPPLEMENT_WORD}?(?:Figure\s+|Fig\.\s*|Fig\s+|{OTHER_FIGURE_WORD}\s+){LABEL}"
-        r"\s*(?:[:–\-—|]|\.(?!\d)).*)$",
-        re.IGNORECASE | re.DOTALL,
-    )
-
-    # Loose discriminator used ONLY on regions the layout model already labelled
-    # as a caption (figure_title).  No separator required — some
-    # backends emit "Table 1 Overview" (space) or "Table 1 | Overview" (pipe).
-    # Any printed label counts, so "Table S1" is routed to the tables too.
-    _LOOSE_TABLE_CAPTION_RE = re.compile(
-        rf"^{SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+(?:{LABEL}|contin(?:ued|uation)\b)",
-        re.IGNORECASE,
-    )
-
     def __init__(
         self,
-        json_result: list[list[OcrRegionResult | dict]],
+        json_result: Sequence[Sequence[OcrRegionResult | dict]],
         outline: "list[OutlineItem] | None" = None,
         *,
-        settings=None,
+        settings: "GlobalSettings | None" = None,
         first_page_index: int = 0,
         link_targets: "LinkTargets | None" = None,
     ) -> None:
-        from bibr.config import snapshot_settings
-
-        self._settings = settings if settings is not None else snapshot_settings()
-        # Absolute 0-based index of the first *processed* page. OCR pads
-        # ``json_result`` with empty pages so a list index stays the absolute
-        # PDF page (export provenance depends on that), which means every
-        # front-matter heuristic phrased as ``page_number == 1`` silently
-        # never fires under page slicing (``--pages 5-12``, ``chew(pages=…)``,
-        # serve ``start_page``). Those heuristics now ask
-        # :meth:`_is_front_page` instead, so "front page" is threaded once
-        # rather than re-derived from an absolute index in five places.
-        self._first_page_index = max(0, first_page_index)
-        # The targets of the PDF's link annotations: a line break one of them runs
-        # through is inside a printed link and joins with no space.
-        self._link_targets = link_targets or None
-        # Normalize to the typed Region IR at entry: the pipeline hands over
-        # OcrRegionResult objects; dict pages (frozen eval JSONs, hand-built
-        # fixtures) go through the wire-format adapter.
-        self.json_result: list[list[OcrRegionResult]] = [
-            [r if isinstance(r, OcrRegionResult) else OcrRegionResult.from_dict(r) for r in page]
-            for page in json_result
-        ]
-        # Deferred-text buffer + sentence-emission driver shared with DocxParser.
-        # Each entry carries its own optional provenance (source-region bboxes,
-        # inherited by every sentence split from it) and region_meta (font_size,
-        # font_bold, bbox, region_type, is_italic from the
-        # first contributing layout region — used by the v4 training features —
-        # plus that region's region_page/region_index key)
-        # side-channels, so they stay aligned with the text by construction.
-        # When needs_segmentation is False the text is emitted as a single
-        # sentence (formulas, reference entries) without the sentence segmenter.
-        self.assembler = DocumentAssembler()
-
-        # Output collections
-        self.sections: list[PaperSection] = []
-        self.sentences: list[PaperSentence] = []
-        self.links: list[PaperURLLink] = []
-        # section_id -> headed as the reference list (see _detect_urls).
-        self._reference_list_sections: dict[int, bool] = {}
-        # The last sentence with a link, its last link, and that PaperURLLink
-        # (see TextHandlersMixin._detect_urls); None after a sentence with no link.
-        self._last_sentence_link: tuple[PaperSentence, TextLink, PaperURLLink] | None = None
-        self.tables: list[PaperTable] = []
-        # Pending footnotes: each record is (text, page_number,
-        # body_section_id, deferred_text_index). Converted to sections +
-        # sentences by create_content_sections().
-        self._footnotes = FootnoteBuffer()
-        self.figures: list[PaperFigure] = []
-        self.detected_headers: list[str] = []
-        self.detected_footers: list[str] = []
+        super().__init__(json_result, settings, first_page_index)
+        self._init_text(link_targets)
+        self._init_media()
+        self._init_headings(outline)
+        self._repeated_margin_text_cache: frozenset[str] | None = None
+        self._sentence_counter = 1
+        self._paragraph_counter = 0
         self.layout_hints: list[tuple[str, int]] = []
-        self.region_summaries: list[RegionSummary] = []
+        self._review_rows: list[str] = []
         # Page size in PDF points (as displayed) by 1-based page number, from
         # the native pass's ``_page_w``/``_page_h``: the frame the export
         # converts 0..1000 layout boxes into (bibr.export.geometry).
         self.page_sizes: dict[int, tuple[float, float]] = {}
         self._clean_region_content: dict[tuple[int, int], str] = {}
-        # Each region's cleaned text and its styled source (None when it
-        # prints no inline formatting), by ``(page number, box)``: the key a
-        # sentence's provenance carries. ``_styled_source`` joins the parts of
-        # a paragraph from it (see PaperSentence.styled_source).
-        self._region_styles: dict[
-            tuple[int, tuple[float, float, float, float] | None], tuple[str, str | None]
-        ] = {}
-        self._styled_sources: dict[tuple, str | None] = {}
+        self._sidebar_continuations: dict[tuple[int, int], int] = {}
+        self._merged_provenance: dict[tuple, list[Provenance]] = {}
         # Regions whose raw text carried corrupted-OCR control chars (counted
         # pre-strip in _process_page); surfaced as one OCR_CONTROL_CHARS
         # processing warning by parse().
@@ -410,96 +341,11 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         # Citation-critical regions recovered by OCR after rejecting embedded
         # private-use glyphs. Surfaced as one ordinary processing warning.
         self._native_text_pua_fallback_count = 0
-        # Table regions whose content could not be parsed into a PaperTable
-        # even after salvage; surfaced as one OCR_TABLE_DROPPED processing
-        # warning by parse().
-        self._dropped_table_count = 0
-
-        # Counters (all 1-based except section_id=0 for Root)
-        self._section_counter = 0
-        self._sentence_counter = 1
-        self._paragraph_counter = 0
-        self._table_counter = 1
-        self._figure_counter = 1
-        self._current_section_id = 0
-        # Once unmistakable publisher boilerplate closes References, later
-        # layout rows may still be mislabeled reference_content. Keep their
-        # ownership pinned to the new back-matter section until a real heading
-        # establishes a subsequent section.
-        self._terminal_reference_tail_section_id: int | None = None
-
-        # State for cross-page continuity. The C6 invariant — that
-        # section_id captured at append time survives across a heading
-        # change before flush — is enforced by ``CarryOverState``.
-        self._carry_over = CarryOverState()
-
-        # Caption-matching state: pending captions awaiting a target
-        # figure/table region, plus retro-attachment trackers for the last
-        # captionless target.
-        self._caption_candidates = []
-        self._caption_display_text_by_id: dict[str, str] = {}
-        # Every caption candidate id -> the id of the candidate that survived
-        # de-duplication for its cluster. Ids recorded at parse time can be
-        # de-duplicated away, so anything holding one must resolve it here.
-        self._caption_canonical_by_id: dict[str, str] = {}
-        self._table_caption_fragments: dict[str, str] = {}
-        self._confirmed_table_caption_owners: dict[str, int] = {}
-        self._non_caption_candidate_reasons: dict[str, tuple[str, ...]] = {}
-        # caption_id → section the candidate was printed under, recorded at
-        # capture time so an unowned candidate can be replayed as body text
-        # under its own section rather than whatever section parsing ended in.
-        self._caption_candidate_sections: dict[str, int] = {}
-        # caption_id → deferred-buffer position at capture time, so a replay
-        # lands where the caption was printed instead of at the end.
-        self._caption_candidate_positions: dict[str, int] = {}
-        # caption_id → footnotes already recorded at capture time. A footnote
-        # and a caption can record the same deferred position; this capture
-        # order says which one was printed first (see ``replay_unowned_captions``).
-        self._caption_candidate_footnote_counts: dict[str, int] = {}
-        # caption_id → whether OCR produced the candidate's text (False for
-        # the PDF text layer); rides to the sentences it becomes.
-        self._caption_candidate_from_ocr: dict[str, bool] = {}
-        self._figure_source_indices: dict[int, int] = {}
-        self._table_source_indices: dict[int, int] = {}
-        self._structure_validation_issues = []
-        self._caption_barriers: list[int] = []
-        self._source_region_index = -1
-        # A bare ``Table N`` label may compose with exactly the next content
-        # region, but that fragment stays provisional until the following
-        # parseable table confirms ownership.
-        self._pending_bare_table_label: tuple[str, list | None, int, str] | None = None
-        self._pending_table_caption_fragment: tuple | None = None
-
-        # Section hints already created (avoid duplicates)
-        self._created_hint_sections: set[str] = set()
-        # Lowercase header → section_id for fast hint section lookup
-        self._hint_section_lookup: dict[str, int] = {}
-        # Lowercase hint name → last page a region was filed under that hint.
-        self._hint_section_last_page: dict[str, int] = {}
-
-        # Section IDs created by section hints (Abstract, References, etc.)
-        # These should not act as parents for heading-created sections.
-        self._hint_section_ids: set[int] = set()
-
-        # First doc_title on page 1 (used as authoritative paper title)
-        self._detected_title: str | None = None
-        # The section a front-page split title opened, with the buffer state
-        # at capture: a second adjacent doc_title region continues the title
-        # instead of opening a stray section.
-        self._title_section_id: int | None = None
-        self._title_bbox: list | tuple | None = None
-        self._title_page: int | None = None
-        self._title_assembler_len: int = 0
-
-        # Running-header de-dupe: set of (page_idx_0based, region_index_within_page)
-        # tuples for heading regions whose normalized content appears on multiple
-        # pages — those are running headers misclassified as ``doc_title`` /
-        # ``paragraph_title`` and must not produce sections.
-        self._running_header_regions: set[tuple[int, int]] = set()
         # Page-level ``reference`` envelopes and the ``reference_content``
         # entries inside them can carry the same text. Whichever side the other
         # already covers is shadowed (see ``_mark_reference_envelopes``).
         self._shadowed_reference_regions: set[tuple[int, int]] = set()
+        self._reference_entries: set[tuple[int, int]] = set()
         # Caption regions continued by other regions (a second column, a title
         # under a bare label), and those continuation regions, which dispatch
         # skips: each caption is parsed as one region (see
@@ -507,18 +353,12 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         self._caption_continuation_parts: dict[tuple[int, int], list[tuple[int, int]]] = {}
         self._caption_continuation_regions: set[tuple[int, int]] = set()
 
-        # PDF outline (bookmarks) — the document's own declared heading
-        # hierarchy. When present AND the feature is enabled, matched headings
-        # take the bookmark level (see :meth:`_apply_outline_hierarchy`). None
-        # (the default, and for DOCX/non-native input) keeps the feature inert.
-        self._outline = outline
-
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
     @property
-    def _deferred_texts(self) -> list[tuple[str, int, int, bool, bool]]:
+    def _deferred_texts(self) -> list[tuple[str, int | None, int, bool, bool]]:
         """Legacy 5-tuple view of the deferred-text buffer (read-only).
 
         The source of truth is :attr:`assembler`; this projection keeps the
@@ -529,24 +369,6 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             (e.text, e.page_number, e.section_id, e.needs_segmentation, e.is_formula)
             for e in self.assembler.entries
         ]
-
-    @property
-    def _deferred_last_text_id(self) -> list[int | None]:
-        """Last text_id per deferred entry (footnote xref linking).
-
-        Proxies :attr:`DocumentAssembler.last_text_id`; writable so tests can
-        seed it before exercising the footnote path directly.
-        """
-        return self.assembler.last_text_id
-
-    @_deferred_last_text_id.setter
-    def _deferred_last_text_id(self, value: list[int | None]) -> None:
-        self.assembler.last_text_id = value
-
-    @property
-    def _first_page_number(self) -> int:
-        """1-based page number of the first processed page."""
-        return self._first_page_index + 1
 
     def _is_abstract_author_note(self, label: str, content: str, page_number: int) -> bool:
         """Is this region an author note printed inside the abstract's column?
@@ -588,16 +410,6 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             and bool(_AUTHOR_NOTE_EVIDENCE_RE.search(text))
         )
 
-    def _is_front_page(self, page_number: int) -> bool:
-        """Is ``page_number`` the first page this parse actually saw?
-
-        Front-matter heuristics (title capture, byline affiliation-marker
-        stripping, the page-1 decoration filter) mean "the first page we are
-        looking at", not "absolute PDF page 1". Under page slicing those
-        differ; unsliced they are identical, so the default is unchanged.
-        """
-        return page_number == self._first_page_number
-
     def parse(self) -> PaperContents:
         """Run the full parse and return :class:`PaperContents`."""
         # Create root section (section_id=0)
@@ -613,8 +425,8 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         # Identify running headers across pages so they do not break section
         # structure when the layout model labels them as ``doc_title`` or
         # ``paragraph_title``.
-        self._mark_running_headers()
         self._mark_reference_envelopes()
+        self._mark_running_headers()
         self._mark_caption_continuations()
 
         for page_idx, page_regions in enumerate(self.json_result):
@@ -687,6 +499,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
 
         # Sentences not yet created — caller must invoke
         # apply_segmentation() to populate them.
+        reviews, review_texts = parse_peer_reviews(self._review_rows)
         return PaperContents(
             sentences=[],
             sections=self.sections,
@@ -703,6 +516,8 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             detected_footers=self.detected_footers,
             layout_hints=self.layout_hints,
             region_summaries=self.region_summaries,
+            reviews=reviews,
+            review_texts=review_texts,
             page_sizes=self.page_sizes,
             processing_warnings=processing_warnings,
             structure_validation_issues=self._structure_validation_issues,
@@ -724,6 +539,11 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         reference entries) are emitted as single sentences in document
         order without consulting *all_segments*.
         """
+        if contents.pdf_uri_links:
+            all_segments = keep_link_labels_together(
+                self.assembler, all_segments, contents.pdf_uri_links
+            )
+        all_segments = _merge_runin_statement_labels(self.assembler, all_segments)
         # The shared assembler drives emission (validation, seg/pass-through
         # split, text_id/paragraph_id bookkeeping, last_text_id trail). URLs are
         # detected inline per emitted sentence via the on_sentence hook.
@@ -734,6 +554,16 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             paragraph_counter=self._paragraph_counter,
             on_sentence=self._detect_urls,
         )
+        # Styles are keyed by the postprocessed region's box. Once attached,
+        # restore the physical boxes so a link in the gap between columns
+        # cannot match a sentence spanning both.
+        if self._merged_provenance:
+            for sentence in emitted:
+                sentence.provenance = [
+                    source
+                    for prov in sentence.provenance
+                    for source in self._merged_provenance.get((prov.page_no, prov.bbox), [prov])
+                ]
         self.sentences.extend(emitted)
         if self._link_targets:
             # Check the links against the PDF's own link annotations.
@@ -748,11 +578,67 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         contents.sentences = self.sentences
         contents.links = self.links
         contents.sections_text = DocumentAssembler.build_sections_text(self.sentences)
-        contents.xrefs = detect_xrefs(self.sentences, self.tables, self.figures)
+        contents.xrefs = _filter_caption_self_xrefs(
+            self.sentences,
+            detect_xrefs(self.sentences, self.tables, self.figures),
+            receipt=contents.caption_assignment_receipt,
+            region_summaries=self.region_summaries,
+        )
 
         # Sentence/link state was rebuilt; drop any DataFrame caches built from
         # an earlier (empty) state so subsequent reads see the new sentences.
         contents.invalidate_text_caches()
+
+    def _caption_permalinks(self, contents: PaperContents) -> dict[str, str]:
+        """Recover a separate DOI line trimmed from an owned caption cluster.
+
+        The DOI may be a separate box or only visible in a larger,
+        overlapping copy. Both are intentionally left out of the caption
+        prose. Keep the printed URL if the boxes agree on a single target
+        and the canonical caption has an unambiguous owner.
+        """
+        receipt = contents.caption_assignment_receipt
+        if not receipt:
+            return {}
+        owners = {
+            a.caption_id: a.object_id
+            for a in receipt.assignments
+            if a.object_id and not a.ambiguous
+        }
+        by_object: dict[str, set[str]] = {}
+        for i, candidate in enumerate(receipt.candidates):
+            if "doi.org/" not in candidate.text.lower():
+                continue
+            tail = self._TRAILING_DOI_URL_RE.search(candidate.text)
+            if not tail:
+                continue
+            separate = not candidate.text[: tail.start()].strip()
+            source = candidate
+            if separate:
+                if not i or not is_caption_permalink(receipt.candidates[i - 1], candidate):
+                    continue
+                source = receipt.candidates[i - 1]
+            canonical = self._caption_canonical_by_id.get(source.caption_id, source.caption_id)
+            if not separate and canonical not in self._caption_display_text_by_id:
+                continue
+            if owner := owners.get(canonical):
+                for link in find_text_links(tail.group(), bare=False):
+                    by_object.setdefault(owner, set()).add(link.url)
+        return {key: next(iter(urls)) for key, urls in by_object.items() if len(urls) == 1}
+
+    def _detect_caption_urls(self, sent: PaperSentence, permalink: str | None) -> None:
+        self._detect_urls(sent)
+        if permalink and permalink not in sent.text:
+            # The DOI line isn't in the displayed sentence. Keep the association
+            # with this caption, leaving the inline span and label unset.
+            self.links.append(
+                PaperURLLink(
+                    url=permalink,
+                    section_id=sent.section_id,
+                    paragraph_id=sent.paragraph_id,
+                    text_id=sent.text_id,
+                )
+            )
 
     def create_content_sections(self, contents: PaperContents) -> None:
         """Create dedicated sections for figures, tables, and footnotes.
@@ -767,6 +653,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         so that study-ID propagation can inherit from the correct section.
         """
         caption_from_ocr = self._caption_text_from_ocr()
+        permalinks = self._caption_permalinks(contents)
 
         # --- Figure sections ---
         for fig in self.figures:
@@ -801,7 +688,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                     styled_source=self._styled_for_text(fig.caption, fig.page_number),
                 )
                 contents.sentences.append(sent)
-                self._detect_urls(sent)
+                self._detect_caption_urls(sent, permalinks.get(f"figure:{fig.figure_id}"))
                 self._sentence_counter += 1
 
         # --- Table sections ---
@@ -836,7 +723,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                     styled_source=self._styled_for_text(tbl.caption, tbl.page_number),
                 )
                 contents.sentences.append(sent)
-                self._detect_urls(sent)
+                self._detect_caption_urls(sent, permalinks.get(f"table:{tbl.table_id}"))
                 self._sentence_counter += 1
 
         # --- Footnote sections + xrefs ---
@@ -989,6 +876,8 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 native_label = region.native_label
                 label = region.label
                 effective = native_label if native_label in LABEL_TREATMENT else label
+                if (page_idx, region_idx) in self._reference_entries:
+                    effective = "reference_content"
                 clean_content = fix_ocr_artifacts(
                     region.content,
                     reference=effective in _REFERENCE_LABELS,
@@ -1122,13 +1011,15 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
 
     def _repeated_margin_texts(self) -> frozenset[str]:
         """Normalised header/footer texts printed on two or more pages."""
-        cached = getattr(self, "_repeated_margin_text_cache", None)
+        cached = self._repeated_margin_text_cache
         if cached is not None:
             return cached
         pages_of: dict[str, set[int]] = {}
         for page_idx, regions in enumerate(self.json_result):
             for region in regions:
-                label = region.native_label if region.native_label in LABEL_TREATMENT else region.label
+                label = (
+                    region.native_label if region.native_label in LABEL_TREATMENT else region.label
+                )
                 if label in ("header", "footer") and region.content:
                     pages_of.setdefault(_margin_key(region.content), set()).add(page_idx)
         cached = frozenset(key for key, pages in pages_of.items() if len(pages) >= 2)
@@ -1159,6 +1050,50 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         if label == "header":
             return len(words) >= 8 and text[0] in "\u201c\"'"
         return len(words) >= 8 and text[0].isupper() and text[-1] in ".?!)\u201d"
+
+    def _is_table_note_footer(self, page_idx: int, region_idx: int, content: str) -> bool:
+        """Whether a ``footer`` region is the note of the table right over it.
+
+        The note of a table that ends a page is where the page's foot is, and
+        the layout model boxes it, or its last lines, as ``footer``. Page
+        furniture repeats from page to page or carries furniture words, and is
+        set apart from the table. The note is set from the table's left edge,
+        right under the table or under the table's other note lines.
+        """
+        text = " ".join(content.split())
+        if (
+            _margin_key(text) in self._repeated_margin_texts()
+            or _MARGIN_FURNITURE_RE.search(text)
+            or len(_MARGIN_WORD_RE.findall(text)) < _MIN_TABLE_NOTE_FOOTER_WORDS
+        ):
+            return False
+        regions = self.json_result[page_idx]
+        footer = regions[region_idx].bbox_2d
+        if not footer:
+            return False
+        box = footer
+        for _ in range(_MAX_BOXES_UNDER_TABLE + 1):
+            over = [
+                (other, bounds)
+                for other in regions
+                if (bounds := other.bbox_2d)
+                and bounds[1] < box[1]
+                and -_TABLE_NOTE_FOOTER_GAP <= box[1] - bounds[3] <= _TABLE_NOTE_FOOTER_GAP
+                and min(box[2], bounds[2]) - max(box[0], bounds[0])
+                > 0.5 * min(box[2] - box[0], bounds[2] - bounds[0])
+            ]
+            if not over:
+                return False
+            above, box = max(over, key=lambda item: item[1][3])
+            label = above.native_label if above.native_label in LABEL_TREATMENT else above.label
+            if label == "table":
+                return abs(footer[0] - box[0]) <= _TABLE_NOTE_FOOTER_INDENT
+            line = box[3] - box[1] <= _TABLE_NOTE_LINE_HEIGHT
+            if label not in ("vision_footnote", "footnote", "footer") and not (
+                label == "text" and line
+            ):
+                return False
+        return False
 
     def _is_later_doc_title_furniture(
         self,
@@ -1245,25 +1180,96 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
         the ends of an entry box do not keep it (``covered_without_edge_fragments``).
         """
         for page_idx, regions in enumerate(self.json_result):
+            envelopes = [
+                region for region in regions if (region.native_label or region.label) == "reference"
+            ]
+            footnotes = [
+                i
+                for i, region in enumerate(regions)
+                if (region.native_label or region.label) == "footnote"
+            ]
+            promoted: set[int] = set()
+            if len(footnotes) >= 3:
+                enclosed = {
+                    i
+                    for i in footnotes
+                    if any(
+                        _bbox_containment_fraction(regions[i].bbox_2d, box.bbox_2d) >= 0.8
+                        for box in envelopes
+                    )
+                }
+                promoted = reference_footnotes(regions, enclosed)
+                self._reference_entries.update((page_idx, i) for i in promoted)
             children = [
                 (child_idx, child)
                 for child_idx, child in enumerate(regions)
                 if (child.native_label or child.label) == "reference_content"
+                or child_idx in promoted
             ]
-            if not children:
-                continue
             for region_idx, region in enumerate(regions):
                 if (region.native_label or region.label) != "reference":
                     continue
+                # The layout envelope can also wrap a supplementary file
+                # list. Its children are ordinary text and a heading mixed
+                # with reference_content. Prefer them if they cover it all.
+                if SUPPORTING_MATERIAL_RE.match(region.content or ""):
+                    parts = [
+                        part.content or ""
+                        for part in regions
+                        if (part.native_label or part.label)
+                        in {"paragraph_title", "text", "content", "reference_content"}
+                        # The filename list is often narrower than the
+                        # introductory line. Require a majority overlap;
+                        # matching the aggregate's full text is decisive.
+                        and _bbox_containment_fraction(part.bbox_2d, region.bbox_2d) > 0.5
+                    ]
+                    if parts and alnum_text_covered(
+                        alnum_key(region.content), alnum_key(" ".join(parts))
+                    ):
+                        self._shadowed_reference_regions.add((page_idx, region_idx))
+                        continue
                 contained = [
                     (child_idx, child)
                     for child_idx, child in children
                     if _bbox_containment_fraction(child.bbox_2d, region.bbox_2d) >= 0.8
                 ]
+                envelope_text = alnum_key(region.content or "")
+                # The aggregate and entry detectors can both fire, while
+                # some or all of the individual entries keep a text label.
+                # Insist on both geometric and textual containment.
+                ordinary = [
+                    (i, part)
+                    for i, part in enumerate(regions)
+                    if (part.native_label or part.label) in {"content", "text"}
+                    and len((part.content or "").strip()) >= 30
+                    and _bbox_containment_fraction(part.bbox_2d, region.bbox_2d) >= 0.8
+                ]
+                if ordinary and bibliographic_entries(
+                    [(part.content or "").strip() for _, part in contained + ordinary]
+                ):
+                    ordinary = [
+                        (i, part)
+                        for i, part in ordinary
+                        if alnum_text_covered(alnum_key(part.content or ""), envelope_text)
+                    ]
+                    contained = sorted(contained + ordinary, key=lambda pair: pair[0])
+                    self._reference_entries.update((page_idx, i) for i, _ in ordinary)
                 if not contained:
                     continue
-                envelope_text = alnum_key(region.content or "")
                 children_text = alnum_key("".join(child.content or "" for _, child in contained))
+                # A page-wide envelope can begin or end inside a running
+                # head. Those glyphs still have an owner in the margin.
+                for part in regions:
+                    label = part.native_label or part.label
+                    if (
+                        label in {"header", "footer"}
+                        and part.content
+                        and _bbox_containment_fraction(part.bbox_2d, region.bbox_2d) > 0
+                    ):
+                        margin = alnum_key(part.content)
+                        children_text = (
+                            margin + children_text if label == "header" else children_text + margin
+                        )
                 if alnum_text_covered(envelope_text, children_text):
                     self._shadowed_reference_regions.add((page_idx, region_idx))
                     continue
@@ -1376,7 +1382,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
     def _region_styled(region: OcrRegionResult) -> str | None:
         """The region's styled source: read from the text layer, or from the
         markers in its OCR text (bibr.ocr.markup_styles)."""
-        if region.native_text_used:
+        if region.native_text_used or region.styled is not None:
             return region.styled
         return styled_from_ocr(region.content)
 
@@ -1398,25 +1404,224 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                     return styled
         return None
 
-    def _styled_source(self, entry) -> str | None:
-        """The styled source of a deferred entry, joined from its regions.
+    def _recover_declaration_box(
+        self, region: OcrRegionResult, page: int, bbox: list | None, region_meta: dict | None
+    ) -> bool:
+        """Restore declarations at their printed location before table ownership is finalized."""
+        grid = region.text_layer_table_rows
+        if not grid:
+            return False
+        keep, rows = declaration_box_rows(grid)
+        if not rows:
+            return False
+        if keep:
+            from bs4 import BeautifulSoup
 
-        Every sentence split from the entry gets the same string, so the
-        export aligns them one after the other against it.
+            # Retain spans and styling in the real table's HTML as well as
+            # its grid. If the two disagree, leave the original intact.
+            html = BeautifulSoup(region.content, "html.parser")
+            trs = html.find_all("tr")
+            if len(trs) != len(grid) or (region.text_layer_table_header_rows or 0) >= keep:
+                return False
+            for tr in trs[keep:]:
+                tr.decompose()
+            self._handle_table(
+                str(html),
+                page,
+                bbox,
+                preparsed_rows=grid[:keep],
+                preparsed_header_rows=region.text_layer_table_header_rows,
+            )
+        else:
+            from bibr.structure.section_classifier import _classify_lookup
+
+            if not self.sections or self.sections[-1].section_id != self._current_section_id:
+                return False
+            section, _score = _classify_lookup(normalize_text(self.sections[-1].header))
+            if section not in {
+                CanonicalSection.OPEN_DATA,
+                CanonicalSection.FUNDING,
+                CanonicalSection.COI,
+            }:
+                return False
+        for heading, text in rows:
+            if heading:
+                self._handle_heading("paragraph_title", text, page, bbox, from_ocr=False)
+            else:
+                self._emit_content_without_promotion(
+                    text, page, bbox, region_meta=region_meta, from_ocr=False
+                )
+                # Individual credit lines often lack terminal punctuation.
+                if not keep:
+                    self._flush_carry_over()
+        return True
+
+    def _split_table_notes(
+        self, region: OcrRegionResult, content: str, regions: list[OcrRegionResult]
+    ) -> tuple[str, list[list[str]] | None, list[str]]:
+        """A table region's HTML and grid without the notes read as its last rows.
+
+        Also returns the notes that still have to be emitted: one that has a
+        region of its own on the page (a note set beside a turned table, inside
+        the table's box) is emitted from there.
         """
-        key = tuple((prov.page_no, prov.bbox) for prov in entry.provenance)
-        if key in self._styled_sources:
-            return self._styled_sources[key]
-        parts = [self._region_styles.get(part) for part in key]
-        found = [part for part in parts if part is not None]
-        styled = join_styled(found) if any(part[1] for part in found) else None
-        self._styled_sources[key] = styled
-        return styled
+        grid = region.text_layer_table_rows
+        if not grid:
+            return content, grid, []
+        keep, notes = table_note_rows(grid)
+        if not notes:
+            return content, grid, []
+        html = table_html_without_last_rows(content, len(grid), keep)
+        if html is None:
+            return content, grid, []
+
+        def _letters(text: str) -> str:
+            return re.sub(r"\W+", "", text.casefold())
+
+        elsewhere = [
+            _letters(other.content or "")
+            for other in regions
+            if other is not region and other.label != "table"
+        ]
+        unowned = [
+            note
+            for note in notes
+            if len(_letters(note)) < 20
+            or not any(_letters(note)[:80] in printed for printed in elsewhere)
+        ]
+        # What is left can be the header row alone, which only the markup still
+        # tells from a one-row grid.
+        header_only = keep < 2 or (region.text_layer_table_header_rows or 0) >= keep
+        return html, (None if header_only else grid[:keep]), unowned
+
+    def _finish_declaration_sidebar(self, page_idx: int, region_idx: int) -> None:
+        """A narrow front-page column can continue beside the body on page two.
+
+        Layout reads the sidebar before the article title. Its last line must
+        not join the title's article-type label. Only follow the sidebar onto
+        the next page when another declaration confirms the same column.
+        """
+        page = self.json_result[page_idx]
+        if region_idx + 1 >= len(page):
+            return
+        box = bbox_to_tuple(page[region_idx].bbox_2d)
+        following = bbox_to_tuple(page[region_idx + 1].bbox_2d)
+        if (
+            not box
+            or not following
+            or box[2] > 350
+            or box[3] < 700
+            or following[0] < box[2]
+            or following[1] >= box[1]
+            or not is_exact_front_matter_furniture(
+                self._clean_region_content[(page_idx, region_idx + 1)]
+            )
+        ):
+            return
+
+        next_idx = page_idx + 1
+        column = []
+        if next_idx < len(self.json_result):
+            for i, region in enumerate(self.json_result[next_idx]):
+                b = bbox_to_tuple(region.bbox_2d)
+                if b and abs(b[0] - box[0]) <= 25 and b[2] <= 350:
+                    text = self._clean_region_content[(next_idx, i)].strip()
+                    if text and (region.native_label or region.label) in _BODY_TEXT_LABELS:
+                        column.append((i, region, text))
+        if len(column) >= 2:
+            i, tail, text = column[0]
+            head, _, answer = self._clean_region_content[(page_idx, region_idx)].partition(":")
+            if (
+                tail.bbox_2d is not None
+                and tail.bbox_2d[1] < 250
+                and not is_short_declaration_answer(answer, head)
+                and not _MARGIN_STATEMENT_RE.match(text)
+                and not re.match(r"^(?:[\w-]+ ){0,3}[\w-]+:", text)
+                and _MARGIN_STATEMENT_RE.match(column[1][2])
+                and self._should_join(self._carry_over.text, text)
+            ):
+                self._emit_content_without_promotion(
+                    text,
+                    next_idx + 1,
+                    tail.bbox_2d,
+                    from_ocr=not tail.native_text_used,
+                    _aligned_sidebar=True,
+                )
+                self._sidebar_continuations[(next_idx, i)] = self._current_section_id
+        self._flush_carry_over()
+
+    def _handle_content(
+        self,
+        content: str,
+        page_number: int,
+        bbox: list | None = None,
+        region_meta: dict | None = None,
+        *,
+        from_ocr: bool = True,
+    ) -> None:
+        """Accumulate body text, handling cross-page continuity.
+
+        ``from_ocr`` is False for a region read from the PDF text layer; it
+        rides along to the sentences (``PaperSentence.from_ocr``).
+        """
+        text = clean_text_content(content.strip())
+        if not text:
+            return
+
+        # Strip affiliation markers (e.g. "Author ^{1,2}") from pre-section
+        # content on the front page (the author byline zone). These are NOT
+        # citation superscripts and would otherwise produce spurious bib
+        # xrefs.
+        if self._is_byline_zone(page_number, text):
+            text = strip_affiliation_markers(text)
+
+        self._start_terminal_back_matter(text, page_number, bbox)
+
+        # Detect table/figure captions that OCR labeled as plain content.
+        # Route them through the caption handlers so they get attached to
+        # their adjacent table/figure rather than appearing as body text.
+        if self._TABLE_CAPTION_RE.match(text) or (
+            self._UNPUNCTUATED_TABLE_CAPTION_RE.match(text)
+            and self._page_has_float_kind(page_number - 1, {"table"})
+        ):
+            self._handle_table_caption(text, bbox, page_number, from_ocr=from_ocr)
+            return
+        if self._FIGURE_CAPTION_RE.match(text):
+            self._handle_figure_caption(text, bbox, page_number, from_ocr=from_ocr)
+            return
+
+        heading = self._promotable_content_heading(text, region_meta)
+        if heading is not None:
+            # No flush here: _handle_heading flushes only for a real
+            # SECTION_HEADING, so a row demoted back to body/caption can
+            # still join the carry-over, across a barrier.
+            self._mark_carry_over_barrier()
+            self._handle_heading("paragraph_title", heading, page_number, bbox, from_ocr=from_ocr)
+            return
+
+        if self._stage_pending_table_label_fragment(
+            text, bbox, page_number, region_meta=region_meta, from_ocr=from_ocr
+        ):
+            return
+
+        self._emit_content_without_promotion(
+            text,
+            page_number,
+            bbox,
+            region_meta=region_meta,
+            from_ocr=from_ocr,
+            _already_cleaned=True,
+        )
 
     def _process_page(
         self, regions: list[OcrRegionResult], page_number: int, page_idx: int
     ) -> None:
         """Process all regions on a single page (``page_idx`` is its 0-based index)."""
+        review_page = bool(self._review_rows) or (
+            page_number > 1
+            and starts_peer_reviews(regions)
+            and any(self._is_reference_list_section(s.section_id) for s in self.sections)
+        )
         for region_idx, region in enumerate(regions):
             if region.page_w and region.page_h and page_number not in self.page_sizes:
                 self.page_sizes[page_number] = (region.page_w, region.page_h)
@@ -1463,7 +1668,7 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 label=native_label or label,
                 bbox=bbox_tuple,
                 font_size=region.font_size,
-                font_weight=region.font_weight,
+                font_weight=region.numeric_font_weight,
                 font_bold=region.font_bold,
                 content=content[:200] if content else None,
                 canonical_ocr_content=(
@@ -1484,11 +1689,26 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             self.region_summaries.append(region_summary)
             self._source_region_index = len(self.region_summaries) - 1
 
+            if review_page:
+                # Preserve the source regions without assigning reviewer
+                # words, links, citations or floats to the article.
+                treatment = LABEL_TREATMENT.get(native_label or label, "content")
+                if content and treatment not in {"structural", "abandon", "figure"}:
+                    self._review_rows.append(content)
+                continue
+
             if bbox_tuple is not None:
                 self._region_styles[(page_number, bbox_tuple)] = (
                     content,
                     self._region_styled(region),
                 )
+                if region.source_boxes:
+                    self._merged_provenance[(page_number, bbox_tuple)] = [
+                        Provenance(page_number, bbox_to_tuple(box)) for box in region.source_boxes
+                    ]
+            if key in self._sidebar_continuations:
+                region_summary.section_id = self._sidebar_continuations[key] or None
+                continue
             if key in self._shadowed_reference_regions or key in self._caption_continuation_regions:
                 region_summary.section_id = self._current_section_id or None
                 continue
@@ -1503,6 +1723,10 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             # collapses specific labels (e.g. "abstract" → "text"); native_label
             # preserves the original layout detector label.
             effective_label = native_label if native_label in LABEL_TREATMENT else label
+            if key in self._reference_entries:
+                effective_label = "reference_content"
+                # Text-layer crumbs from the line above a numbered entry.
+                content = re.sub(r"^[\s.,]+(?=\d{1,3}[.)]\s)", "", content)
             treatment = LABEL_TREATMENT.get(effective_label, "content")
             if effective_label == "vision_footnote" and self._BARE_TABLE_LABEL_RE.fullmatch(
                 content.strip()
@@ -1556,6 +1780,21 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
             # cleanup leaves its prose alone (``PaperSentence.from_ocr``).
             from_ocr = not region.native_text_used
 
+            # A brief declaration can be typeset like its heading. It can
+            # also recur under another heading, including in the margin.
+            if (
+                region_idx
+                and treatment in {"content", "heading"}
+                and self.region_summaries[-2].label in {"doc_title", "paragraph_title"}
+                and is_short_declaration_answer(content, self.region_summaries[-2].content or "")
+            ):
+                self._emit_content_without_promotion(
+                    content, page_number, bbox, region_meta=region_meta, from_ocr=from_ocr
+                )
+                self._flush_carry_over()
+                region_summary.section_id = self._current_section_id or None
+                continue
+
             # Demote running headers detected by _mark_running_headers,
             # regardless of how the layout model labeled them (doc_title /
             # paragraph_title heading OR body ``text``). Routing to
@@ -1572,6 +1811,15 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 # A statement, footnote or epigraph the layout model boxed as
                 # page furniture: kept as a footnote so its text is not lost.
                 treatment = "footnote"
+            elif (
+                treatment == "structural"
+                and effective_label == "footer"
+                and self._is_table_note_footer(page_idx, region_idx, content)
+            ):
+                # The note of a table that ends the page. Its box can start in
+                # the line over it and bring that line's last mark along.
+                treatment = "footnote"
+                content = content.lstrip(" ,.;:\r\n")
             if treatment == "structural":
                 self._handle_structural(effective_label, content)
                 continue
@@ -1595,9 +1843,28 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 )
 
             elif treatment == "content":
+                # Dates and grant numbers commonly end without punctuation.
+                # Keep separately boxed, labelled front-page fields separate.
+                front = self._is_front_page(page_number)
+                statement = front and _MARGIN_STATEMENT_RE.match(content.strip())
+                previous = self._carry_over.text
+                if (
+                    front
+                    and previous
+                    and (
+                        (statement and _ARTICLE_DATES_RE.match(previous))
+                        or (
+                            _MARGIN_STATEMENT_RE.match(previous)
+                            and re.match(r"(?i)key\s*words?\s*:", content.strip())
+                        )
+                    )
+                ):
+                    self._flush_carry_over()
                 self._handle_content(
                     content, page_number, bbox, region_meta=region_meta, from_ocr=from_ocr
                 )
+                if statement and self._carry_over.text:
+                    self._finish_declaration_sidebar(page_idx, region_idx)
 
             elif treatment == "formula":
                 self._handle_formula(
@@ -1609,18 +1876,28 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 )
 
             elif treatment == "table":
+                if self._recover_declaration_box(region, page_number, bbox, region_meta):
+                    region_summary.section_id = self._current_section_id or None
+                    continue
                 # A full-width table may sit below a two-column sentence whose
                 # continuation starts on the next page. Tables do not emit text
                 # rows, so keep an unfinished prose carry-over alive across the
                 # table; the normal heading/section and continuation guards
                 # still prevent unrelated text from being joined.
+                table_html, table_rows, table_notes = self._split_table_notes(
+                    region, content, regions
+                )
                 self._handle_table(
-                    content,
+                    table_html,
                     page_number,
                     bbox,
-                    preparsed_rows=region.text_layer_table_rows,
+                    preparsed_rows=table_rows,
                     preparsed_header_rows=region.text_layer_table_header_rows,
                 )
+                # A note the table's box took in follows the table as any note
+                # under a table does.
+                for note in table_notes:
+                    self._handle_footnote(note, page_number, from_ocr=False)
 
             elif treatment == "table_caption":
                 self._handle_table_caption(content, bbox, page_number, from_ocr=from_ocr)
@@ -1657,3 +1934,159 @@ class PDFParser(HeadingHandlersMixin, MediaHandlersMixin, TextHandlersMixin):
                 "vision_footnote",
             ) and treatment in {"footnote", "section_hint"}:
                 self.layout_hints.append((effective_label, page_number))
+
+
+_RUNIN_STATEMENT_LABEL_ONLY_RE: re.Pattern[str] | None = None
+_CAPTION_PROSE_VERB_RE = re.compile(
+    r"^(?:is|are|was|were|has|have|had|can|could|may|might|will|would|shall|should|"
+    r"shows?|showed|shown|illustrates?|presents?|depicts?|summarizes?|lists?|reports?|"
+    r"compares?|displays?|demonstrates?|reveals?|indicates?|contains?|gives?|provides?|"
+    r"describes?|highlights?|outlines?|captures?|confirms?|supports?|suggests?|also|"
+    r"clearly|further)\b",
+    re.IGNORECASE,
+)
+
+
+def _runin_label_only_pattern() -> re.Pattern[str]:
+    global _RUNIN_STATEMENT_LABEL_ONLY_RE
+    if _RUNIN_STATEMENT_LABEL_ONLY_RE is None:
+        from bibr.extract.integrity_statements import _STATEMENT_LABEL_WORDS
+
+        words = "|".join(
+            [
+                *_STATEMENT_LABEL_WORDS.values(),
+                r"consent for publication",
+                r"authors?'?\s+contributions?",
+                r"acknowledg(?:e)?ments?",
+            ]
+        )
+        _RUNIN_STATEMENT_LABEL_ONLY_RE = re.compile(
+            rf"^\W*(?:{words})(?:\s+statements?)?\s*[:.—–-]*$",
+            re.IGNORECASE,
+        )
+    return _RUNIN_STATEMENT_LABEL_ONLY_RE
+
+
+def _merge_runin_statement_labels(
+    assembler: DocumentAssembler, segments: list[list[str]]
+) -> list[list[str]]:
+    """Re-attach a bare run-in statement label to the statement prose it introduces
+    when the sentence segmenter splits them inside the same deferred paragraph."""
+    pattern = _runin_label_only_pattern()
+    result = segments.copy()
+    entries = (entry for entry in assembler if entry.needs_segmentation)
+    for i, (_entry, parts) in enumerate(zip(entries, segments, strict=False)):
+        if len(parts) < 2:
+            continue
+        joined: list[str] = []
+        changed = False
+        idx = 0
+        while idx < len(parts):
+            seg = parts[idx]
+            left = seg.rstrip()
+            if (
+                idx + 1 < len(parts)
+                and left
+                and not left.endswith((".", "?", "!"))
+                and pattern.fullmatch(left.strip())
+                and (right := parts[idx + 1].lstrip())
+            ):
+                joined.append(f"{left} {right}")
+                changed = True
+                idx += 2
+                continue
+            joined.append(seg)
+            idx += 1
+        if changed:
+            result[i] = joined
+    return result
+
+
+def _is_caption_self_xref(tail: str) -> bool:
+    """Return True when text immediately after a sentence-initial figure/table label reads like a caption."""
+    after = tail.lstrip()
+    if not after:
+        return False
+    if after[0] in ":—–|":
+        after_sep = after[1:].lstrip()
+        return bool(after_sep) and (after_sep[0].isupper() or after_sep[0].isdigit())
+    if after[0] == ".":
+        after_sep = after[1:].lstrip()
+        return bool(after_sep) and (after_sep[0].isupper() or after_sep.lower().startswith("cont"))
+    if after.lower().startswith(("cont.", "continued")):
+        return True
+    if not after[0].isupper():
+        return False
+    first_words = re.findall(r"[A-Za-z]+", after)[:5]
+    return bool(first_words) and not any(_CAPTION_PROSE_VERB_RE.match(word) for word in first_words)
+
+
+def _is_caption_provenance_sentence(
+    sent: PaperSentence,
+    unowned_boxes: set[tuple[int | None, tuple[float, ...]]],
+    unowned_texts: set[str],
+    caption_region_boxes: set[tuple[int | None, tuple[float, ...]]],
+) -> bool:
+    """Return True when *sent* came from an unowned caption candidate or caption region."""
+    for prov in sent.provenance or ():
+        if prov.bbox is not None:
+            key = (prov.page_no if prov.page_no is not None else sent.page_number, tuple(prov.bbox))
+            if key in unowned_boxes or key in caption_region_boxes:
+                return True
+    norm = " ".join(sent.text.split()).casefold()
+    return bool(norm) and (
+        norm in unowned_texts
+        or any(
+            len(cand) >= 12 and (norm.startswith(cand) or cand.startswith(norm))
+            for cand in unowned_texts
+        )
+    )
+
+
+def _filter_caption_self_xrefs(
+    sentences: list[PaperSentence],
+    xrefs: list[PaperXref],
+    *,
+    receipt=None,
+    region_summaries: list[RegionSummary] | None = None,
+) -> list[PaperXref]:
+    """Drop self-referential xrefs triggered at offset 0 of unowned caption lines."""
+    if not xrefs:
+        return xrefs
+    unowned_boxes: set[tuple[int | None, tuple[float, ...]]] = set()
+    unowned_texts: set[str] = set()
+    if receipt is not None:
+        for cand, assign in zip(receipt.candidates, receipt.assignments, strict=True):
+            if assign.object_id is not None:
+                continue
+            if cand.bbox is not None:
+                unowned_boxes.add((cand.page_number, tuple(cand.bbox)))
+            if cand.text and cand.text.strip():
+                unowned_texts.add(" ".join(cand.text.split()).casefold())
+    caption_region_boxes: set[tuple[int | None, tuple[float, ...]]] = set()
+    if region_summaries:
+        for region in region_summaries:
+            if (
+                region.label in ("figure_title", "table_title", "caption")
+                and region.bbox is not None
+            ):
+                caption_region_boxes.add((region.page, tuple(region.bbox)))
+
+    if not unowned_boxes and not unowned_texts and not caption_region_boxes:
+        return xrefs
+
+    by_id = {sent.text_id: sent for sent in sentences}
+    filtered: list[PaperXref] = []
+    for xref in xrefs:
+        if xref.start == 0 and xref.end is not None and xref.xref_type in ("figure", "table"):
+            sent = by_id.get(xref.text_id)
+            if (
+                sent is not None
+                and _is_caption_provenance_sentence(
+                    sent, unowned_boxes, unowned_texts, caption_region_boxes
+                )
+                and _is_caption_self_xref(sent.text[xref.end :])
+            ):
+                continue
+        filtered.append(xref)
+    return filtered

@@ -32,6 +32,7 @@ from bibr.document.model import (
 from bibr.document.rebuild import attach_blocks, render_budget
 from bibr.ocr.image_utils import iter_pdf_pages_with_index
 from bibr.ocr.pdf_inspection import inspect_pdf, inspection_to_dict
+from bibr.ocr.postprocess import merge_text_blocks
 from bibr.ocr.types import OcrRegionResult
 from tests.document import _linked, _pdfs
 
@@ -588,11 +589,24 @@ def _damage(data: dict, damage: str) -> None:
         page["cols"]["cp"]["@a"][0] = "<bogus"
     elif damage == "bad shape":
         page["cols"]["cp"]["@a"][1] = [10**6]
+    elif damage == "inferred shape":
+        page["cols"]["cp"]["@a"][1] = [-1]
+    elif damage == "bad base64":
+        page["cols"]["cp"]["@a"][2] += "!"
 
 
 @pytest.mark.parametrize(
     "damage",
-    ["unknown class", "no class", "unknown field", "missing field", "bad dtype", "bad shape"],
+    [
+        "unknown class",
+        "no class",
+        "unknown field",
+        "missing field",
+        "bad dtype",
+        "bad shape",
+        "inferred shape",
+        "bad base64",
+    ],
 )
 def test_a_layer_that_does_not_decode_raises_value_error(damage):
     data = json.loads(serialize.canonical_bytes(_synthetic_layer()[1]))
@@ -881,3 +895,24 @@ def test_lines_go_to_the_blocks_that_hold_them():
     first = layer.page(0)
     heading_block = first.blocks[first.cols.line_block[_line_index(first, _pdfs.HEADING)]]
     assert _pdfs.HEADING in heading_block.text["native"]
+
+
+def test_dehyphenated_block_only_claims_lines_in_its_original_columns():
+    content = (
+        _pdfs.text("Some ro-", 60, 100)
+        + _pdfs.text("bust results", 380, 690)
+        + _pdfs.text("Other paragraph", 380, 400)
+    )
+    pdf = _pdfs.build_pdf([_pdfs.PageSpec(content)])
+    boxes = [[50, 800, 400, 940], [550, 80, 900, 180], [550, 440, 900, 550]]
+    layout = [[{"label": "text", "bbox_2d": box, "content": ""} for box in boxes]]
+    inspection = _inspect(pdf, layer=True, layout=layout)
+    layer = inspection.document
+    merged = merge_text_blocks(inspection.layout_results[0])
+    attach_blocks(layer, [[OcrRegionResult.from_dict(r) for r in merged]])
+
+    page = layer.page(0)
+    joined, other = page.blocks
+    assert joined.text == {"native": "Some robust results"}
+    assert joined.lines
+    assert other.lines == (_line_index(page, "Other paragraph"),)

@@ -20,6 +20,7 @@ from typing import Any
 import pandas as pd
 
 from bibr.batch.runner import RUN_INFO_FILENAME
+from bibr.local.artifacts import chew_export_of
 from bibr.validation import payload_validation
 from evaluation.section_metrics import (
     BODY_SECTION_TYPES,
@@ -191,7 +192,9 @@ def _scored_prediction_paths(json_dir: Path, ids: set[str] | None = None) -> lis
     return [
         p
         for p in sorted(json_dir.glob("*.json"))
-        if p.name not in NON_EXPORT_JSON_NAMES and (ids is None or p.stem in ids)
+        if p.name not in NON_EXPORT_JSON_NAMES
+        and (ids is None or p.stem in ids)
+        and chew_export_of(p) is None
     ]
 
 
@@ -249,12 +252,38 @@ def expected_ids_sha256(expected_ids: Iterable[str] | None) -> str | None:
     return digest.hexdigest()
 
 
+def _provenance_text(value: object) -> str:
+    """Skip missing and malformed labels instead of counting their JSON representations."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _engine_label(extraction: dict, engine: str, key: str) -> str:
+    """Read the recorded engine, falling back to legacy settings only for absent blocks."""
+    if engine in extraction:
+        # A null engine means this run used none, even if a model was configured.
+        block = extraction[engine]
+    else:
+        block = extraction.get("settings")
+        key = f"{engine}_{key}"
+    return _provenance_text(block.get(key)) if isinstance(block, dict) else ""
+
+
+def _provenance_codes(rows: object) -> list[str]:
+    if not isinstance(rows, list):
+        return []
+    return [
+        code
+        for row in rows
+        if isinstance(row, dict) and (code := _provenance_text(row.get("code")))
+    ]
+
+
 def summarize_prediction_provenance(json_dir: Path, ids: set[str] | None = None) -> dict[str, Any]:
     """Aggregate runtime/producer/warning provenance from scored prediction exports.
 
-    Flags ``mixed_run: True`` when predictions in one directory come from more
-    than one producer, build SHA, or pipeline mode — preventing accidental
-    apples-to-oranges comparisons across mixed directories.
+    Each paper contributes at most one OCR backend, core LLM and state for
+    each named field. Multiple producers, build SHAs or pipeline modes set
+    ``mixed_run``.
     """
     producers: Counter[str] = Counter()
     modes: Counter[str] = Counter()
@@ -274,45 +303,43 @@ def summarize_prediction_provenance(json_dir: Path, ids: set[str] | None = None)
         if not isinstance(data, dict):
             continue
         papers_read += 1
-        ext = data.get("extraction") or {}
-        if isinstance(ext, dict):
-            producer = ext.get("producer")
-            if isinstance(producer, dict):
-                name = producer.get("name") or "unknown"
-                ver = producer.get("version") or ""
-                sha = producer.get("commit") or producer.get("build_sha") or ""
-                producers[f"{name}:{ver}:{sha}".rstrip(":")] += 1
-            elif isinstance(producer, str) and producer:
-                producers[producer] += 1
+        ext = data.get("extraction")
+        if not isinstance(ext, dict):
+            ext = {}
 
-            settings_blk = ext.get("settings") or {}
-            if isinstance(settings_blk, dict):
-                if settings_blk.get("mode"):
-                    modes[str(settings_blk["mode"])] += 1
-                if settings_blk.get("ocr_backend"):
-                    ocr_backends[str(settings_blk["ocr_backend"])] += 1
-                if settings_blk.get("llm_model"):
-                    llm_models[str(settings_blk["llm_model"])] += 1
+        producer = ext.get("producer")
+        if isinstance(producer, dict):
+            name = _provenance_text(producer.get("name")) or "unknown"
+            ver = _provenance_text(producer.get("version"))
+            sha = _provenance_text(producer.get("build_sha")) or _provenance_text(
+                producer.get("commit")
+            )
+            producers[f"{name}:{ver}:{sha}".rstrip(":")] += 1
+        elif label := _provenance_text(producer):
+            producers[label] += 1
 
-            for warning in ext.get("warnings") or []:
-                if isinstance(warning, dict) and warning.get("code"):
-                    warnings_by_code[str(warning["code"])] += 1
+        settings = ext.get("settings")
+        if isinstance(settings, dict) and (mode := _provenance_text(settings.get("mode"))):
+            modes[mode] += 1
+        if backend := _engine_label(ext, "ocr", "backend"):
+            ocr_backends[backend] += 1
+        if model := _engine_label(ext, "llm", "model"):
+            llm_models[model] += 1
 
-            fields_blk = ext.get("fields") or {}
-            if isinstance(fields_blk, dict):
-                for fname, state in fields_blk.items():
-                    if isinstance(state, str):
-                        field_states.setdefault(str(fname), Counter())[state] += 1
-                    elif isinstance(state, dict) and state.get("status"):
-                        field_states.setdefault(str(fname), Counter())[str(state["status"])] += 1
+        fields = ext.get("fields")
+        if isinstance(fields, dict):
+            for name, record in fields.items():
+                if isinstance(record, dict):
+                    record = record.get("state", record.get("status"))
+                if state := _provenance_text(record):
+                    field_states.setdefault(name, Counter())[state] += 1
 
-        val = payload_validation(data) or {}
-        issues = val.get("issues") or []
-        if issues:
+        warnings_by_code.update(_provenance_codes(ext.get("warnings")))
+        issues = (payload_validation(data) or {}).get("issues")
+        if isinstance(issues, list) and issues:
+            # A legacy issue can lack a code and still count toward the paper rate.
             papers_with_val_warnings += 1
-        for issue in issues:
-            if isinstance(issue, dict) and issue.get("code"):
-                validation_issues[str(issue["code"])] += 1
+            validation_issues.update(_provenance_codes(issues))
 
     mixed_run = len(producers) > 1 or len(modes) > 1
     return {
@@ -1258,8 +1285,8 @@ def score_paper(extracted: dict, ground_truth: dict) -> dict[str, object]:
         ground_truth: Dict with matching keys from ground truth DataFrame row.
 
     Returns:
-        Dict with metric names as keys and float scores as values. A score is
-        None when the ground truth lacks the field (excluded from aggregates).
+        Float scores keyed by metric, plus the reference field counts.
+        A score is None when the ground truth lacks the field.
     """
     e_title = extracted.get("title") or ""
     g_title = ground_truth.get("title") or ""
@@ -1280,7 +1307,7 @@ def score_paper(extracted: dict, ground_truth: dict) -> dict[str, object]:
     e_ref_count = extracted.get("reference_count") or 0
     g_ref_count = ground_truth.get("reference_count") or 0
 
-    scores = {
+    scores: dict[str, object] = {
         "title_soft": title_soft_match(e_title, g_title),
         "title_exact_norm": title_exact_norm(e_title, g_title),
         "doi_match": doi_match(e_doi, g_doi),
@@ -2023,7 +2050,7 @@ if __name__ == "__main__":
         type=Path,
         nargs="+",
         help=(
-            "Directories of independently prepared gold in bibr v10 JSON format. "
+            "Directories of independently prepared bibr gold exports, one JSON file per paper. "
             "Required for metadata scoring."
         ),
     )

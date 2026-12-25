@@ -12,9 +12,10 @@ import logging
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING
 
 from bibr.pipeline.progress import NullProgress
+from bibr.utils.heap import arelease_free_heap, heap_trim_mode, trim_after_chunk
 
 if TYPE_CHECKING:
     from bibr.config import GlobalSettings
@@ -79,6 +80,8 @@ class Pipeline:
     _resources: ResourceManager
     _config: RunConfig
     _settings: GlobalSettings
+    #: ``process_file`` hands freed heap back once its paper is done (bibr.utils.heap).
+    trims_after_file: bool = True
 
     def __init__(
         self,
@@ -104,20 +107,8 @@ class Pipeline:
         return self._settings
 
     def _settings_for(self, config: RunConfig) -> GlobalSettings:
-        """The settings one chunk runs under.
-
-        A standard-mode run gets the pipeline's settings with the LLM paths turned
-        off (:func:`bibr.run_mode.standard_settings`); every other run gets the
-        pipeline's own. Deciding it here, from the chunk's ``RunConfig``, lets a
-        long-lived pipeline (serve) run standard and XL requests side by side.
-        ``no_llm`` is structure only and wins over standard: it never turns the
-        front-matter tagger on, so it never loads or downloads it.
-        """
-        if config.mode != "standard" or config.no_llm:
-            return self._settings
-        from bibr.run_mode import standard_settings
-
-        return standard_settings(self._settings)
+        """The settings one chunk runs under."""
+        return config.effective_settings(self._settings)
 
     async def process_file(
         self,
@@ -154,6 +145,8 @@ class Pipeline:
             fs.caller_bytes = content
         fs.content_sha256 = content_hash
         await self.process_chunk([fs], progress=progress, config=config)
+        if self.trims_after_file:
+            await trim_after_chunk(self._settings)
         if fs.error:
             from bibr.exceptions import (
                 InputValidationError,
@@ -192,7 +185,7 @@ class Pipeline:
                 outage=outage,
             ) from fs.original_error
         assert fs.result_json is not None  # noqa: S101 — set by export stage on the success path
-        return cast(dict[str, Any], fs.result_json)
+        return fs.result_json
 
     async def process_chunk(
         self,
@@ -280,3 +273,7 @@ class Pipeline:
             await self._resources.close_models()
         except Exception:  # noqa: BLE001 — best-effort teardown
             logger.warning("Resident model shutdown failed during aclose", exc_info=True)
+        # The caller's process may live on without these models. min_interval=0:
+        # the last paper's trim may have run a moment ago, before they were closed.
+        if heap_trim_mode(self._settings) != "off":
+            await arelease_free_heap(min_interval=0)

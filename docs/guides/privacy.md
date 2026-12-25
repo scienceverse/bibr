@@ -1,40 +1,72 @@
 # What leaves your machine
 
-bibr sends nothing about a paper anywhere unless a setting below says so, and
-it has no usage reporting of its own. This page lists every route that does
-send something, so you can choose a setup that keeps your papers on your
-machine. `bibr chew paper.pdf --dry-run` shows the mode, OCR and LLM a run
-would use before it starts.
+A default local install downloads models from Hugging Face and processes the
+paper on your computer. Where you run bibr matters. A hosted demo or notebook
+receives your file even when the extraction models run locally on its server.
 
 ## Keep a paper on the machine
 
-For papers that must not leave the machine:
+For a private document, [install bibr](../getting-started/install.md) on your
+own computer. For a PDF with selectable text, preview the plan first.
 
-- Keep standard mode (the default): `PIPELINE_MODE=standard` in `.env`, or `--standard`
-  on each run.
-- Set no OCR, or set `--ocr text-layer`. A scanned PDF then needs a local OCR
-  backend (`--ocr paddle`) or an OCR server you run (`--ocr-url`).
-- Leave Crossref enrichment off (the default).
-- Set `HF_HUB_OFFLINE=1` after the first run has downloaded the models.
+```bash
+bibr chew paper.pdf --standard --no-ocr --no-crossref --dry-run
+```
+
+Look for `ocr text-layer`, `llm disabled` and `crossref disabled` in the
+plan. Then extract the paper with the same settings.
+
+```bash
+bibr chew paper.pdf --standard --no-ocr --no-crossref -o paper.json
+```
+
+- **`--standard`** turns off LLM checks for this run. An explicit OCR option
+  still applies, and `--standard` alone leaves enrichment settings in effect.
+- **`--no-ocr`** reads the PDF's own text. For an image-only scan, replace this
+  with `--ocr paddle` to use [local OCR](windows-gpu.md). Check that
+  `OCR_CONSENSUS_BACKEND` is unset so no second service receives scanned regions.
+- **`--no-crossref`** disables enrichment even if `CROSSREF_ENRICH=true` is saved.
+- **Offline use.** Download the models first using a non-confidential example.
+  Set `HF_HUB_OFFLINE=1` to use the local Hugging Face cache. This controls Hub
+  downloads only. It leaves OCR, LLM and enrichment choices unchanged.
+
+Use `bibr config show --sources` to check settings inherited from your shell
+and `.env` files. [Configuration](configuration.md#pick-a-mode) explains how
+command-line flags override them.
+
+## Hosted options
+
+| Where you run bibr | What happens to your file |
+|---|---|
+| [Public Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr) | Choosing a file uploads it to a shared server. Use the sample or a non-confidential document. Uploads and downloads become eligible for periodic cleanup after five minutes. |
+| [Google Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb) | Google hosts your runtime. Files you upload and files the notebook reads from Drive are processed there. Results saved to Drive remain there. Selecting a cloud OCR backend also sends page images to its provider. |
+| [Local web demo](demo.md#install-the-extra) | By default your browser connects to the demo on this machine. Check the same OCR, LLM and enrichment settings as for a local command. If you connect to someone else's demo, that machine receives your file. |
+
+Keep confidential papers, unpublished manuscripts and peer-review materials
+off the public Space. Check your data handling requirements before using a
+cloud notebook, a shared demo or an external provider.
 
 ## Every route
 
-What a run contacts depends on how it is set up:
+These settings can apply together. For example, a local LLM can be paired
+with cloud OCR.
 
 | Setup | What is sent | Where |
 |---|---|---|
-| Standard mode with no OCR setting (the default, or `--standard`) | Nothing from the paper | — |
-| A local OCR or LLM server that bibr starts or that you run (`--ocr paddle`, `--llm local`, `--llm vllm`, `--ocr-url`, `LLM_BASE_URL` on your own host) | Page images and text from the paper | That server only |
-| A cloud OCR model (`--ocr anthropic`, `gemini` or `openai`, also as `OCR_BACKEND` or `OCR_CONSENSUS_BACKEND`) | Images of the paper's pages, or parts of them | The OCR provider |
-| A cloud LLM (XL mode with `LLM_PROVIDER` `google`, `openai`, `anthropic` or `groq`, or an `LLM_BASE_URL` on someone else's host) | Text from the paper | The LLM provider |
-| Enrichment (`--crossref`, or `CROSSREF_ENRICH=true`; off by default) | The references' DOIs, titles and author names; affiliation strings and funder names unless `ROR_ENRICH=false`; your `CROSSREF_API_EMAIL` if set | `api.crossref.org`, `api.ror.org`, and the resolver at `BIBR_RESOLVER_URL` if you set one |
+| Default local extraction with no OCR service, LLM or enrichment | Nothing from the paper | — |
+| A local OCR or LLM server that bibr starts (`--ocr paddle`, `--llm local`, `--llm vllm`) | OCR receives page images and the LLM receives text | A server on your computer |
+| A server you specify (`--ocr-url`, `OCR_BASE_URL` with an HTTP backend, `OCR_VISION_BASE_URL` with `--ocr openai`, or `LLM_BASE_URL` with `LLM_PROVIDER=openai`) | OCR receives page images and the LLM receives text | The server at that address |
+| Dedicated reference parser (`REF_LLM_BASE_URL` and `REF_LLM_MODEL`) | Printed references selected for parsing or review | The configured reference server |
+| A cloud OCR model (`--ocr anthropic`, `gemini` or `openai`, also as `OCR_BACKEND`, `OCR_CONSENSUS_BACKEND` or `OCR_ESCALATION_BACKEND`) | Images of the paper's pages, or parts of them | The OCR provider |
+| A cloud LLM (`LLM_PROVIDER` set to `google`, `openai`, `anthropic` or `groq`) | Text from the paper | The LLM provider |
+| Enrichment (`--crossref`, or `CROSSREF_ENRICH=true`) | Bibliographic data, affiliations and funder names as described [below](#crossref-enrichment) | Crossref, ROR and any configured resolver |
 | `bibr batch --serve-url` | The whole file | The bibr server you name |
 | The MCP tool `chew_url` | A request for the URL it is given | The site that hosts it |
 
 ### LLM routes
 
-An LLM is called only in XL mode. Where the paper's text goes depends on the
-provider:
+When you request LLM checks with `--llm`, `--xl` or a saved configuration,
+the provider determines where the text goes.
 
 | `LLM_PROVIDER` or `--llm` | Where the text goes |
 |---|---|
@@ -46,42 +78,52 @@ provider:
 | `--llm local` (or `vllm`, `llama-cpp`, `vllm-mlx`, `rapid-mlx`) | A server bibr starts on this machine, listening on `127.0.0.1` |
 | `--llm llmster` | LM Studio's server on this machine, run through its `lms` CLI |
 
-bibr sends an API key over plain `http://` only to loopback and
-private-network hosts, unless you set `LLM_ALLOW_INSECURE_HTTP=true`.
+The dedicated reference parser can use a separate server. With LLM checks
+enabled, `--refs ref-llm` sends every reference to that server. With
+`--refs ner`, bibr can send uncertain references there when both
+`REF_LLM_BASE_URL` and `REF_LLM_MODEL` are set. Set `REF_NER_LLM_FALLBACK=false`
+to skip that review. Standard mode turns off both routes.
+
+bibr sends the key of an LLM server over plain `http://` only to loopback and
+private-network hosts, unless you set `LLM_ALLOW_INSECURE_HTTP=true`. An OCR server on
+another computer needs `https://`, also in a private network, unless you set
+`OCR_ALLOW_INSECURE_HTTP=true`. bibr does not check this for `REF_LLM_API_KEY`: use
+`https://` for a reference server on the internet.
 
 ### Cloud OCR
 
 The cloud OCR backends (`gemini`, `openai`, `anthropic`) send images of a
-paper's pages, or of regions of them, to that provider. An OCR server URL wins
-over a cloud `OCR_BACKEND`: with `--ocr-url`, the run uses that server as
-`paddle-http` and sends no page image to the cloud provider. When `bibr setup`
-chooses the hosted model Claude Haiku 5.5, it also sets Claude for OCR
-(`OCR_BACKEND=anthropic`), so page images go to Anthropic as well as text.
+paper's pages, or of regions of them, to that provider. An explicit
+`--ocr-url` overrides a saved cloud `OCR_BACKEND`. If you also pass an
+explicit cloud backend such as `--ocr anthropic`, the cloud backend takes
+precedence. Check the [OCR settings](configuration.md#ocr-backends) before
+processing a paper. When `bibr setup` configures the hosted Claude Haiku 5.5
+plan, it also sets Claude for OCR (`OCR_BACKEND=anthropic`), so page images
+go to Anthropic as well as text.
 
 ### Crossref enrichment
 
 Enrichment is off by default. With `--crossref` or `CROSSREF_ENRICH=true`,
-bibr looks each reference up at Crossref and sends the references' DOIs,
-titles and author names, and your `CROSSREF_API_EMAIL` if you set one.
-Affiliation strings and funder names go to ROR (`api.ror.org`) unless
-`ROR_ENRICH=false`. A resolver you set with `BIBR_RESOLVER_URL` also receives
-the lookups.
+bibr looks up the paper itself and each reference at Crossref. It sends the paper's
+DOI and the references' DOIs, titles, author names and years; for a reference without a
+title also its journal, volume and first page. Affiliation strings and funder names go
+to ROR (`api.ror.org`) unless `ROR_ENRICH=false`. Both services also receive your
+`CROSSREF_API_EMAIL` if you set one. An enabled resolver at `BIBR_RESOLVER_URL` can also
+receive the paper's DOI and reference details, including the full printed reference for
+some lookups.
 
 ## What happens without a setting of yours
 
 - **Model downloads.** The first run downloads bibr's models from the Hugging
-  Face Hub. Those requests name the models and the library versions, nothing
-  from a paper. Once the models are in the cache, `HF_HUB_OFFLINE=1` keeps bibr
-  from contacting the Hub at all.
-- **API keys in your environment.** Because `PIPELINE_MODE` defaults to `standard`,
-  a `GOOGLE_API_KEY`, `GEMINI_API_KEY` or `LLM_API_KEY` already exported in your shell
-  for another tool does **not** send paper text to the cloud on a plain `bibr chew`.
-  Those keys are used only when you opt into XL mode (`--xl`, `PIPELINE_MODE=xl`, or
-  `PIPELINE_MODE=auto`), or pass an explicit LLM flag (`--llm`, `--refs llm`,
-  `--ref-seg llm`). `--standard` forces local-only mode whatever `.env` sets.
+  Face Hub. Those requests name the models and the library versions. They
+  do not include paper content.
+- **API keys in your environment.** An API key by itself leaves default
+  extraction unchanged. A saved `PIPELINE_MODE=auto` can enable LLM checks when
+  bibr finds credentials. A saved cloud `OCR_BACKEND` can send page images
+  even with `PIPELINE_MODE=standard`.
 
-bibr turns off the usage statistics of the vLLM servers it starts
-(`VLLM_NO_USAGE_STATS`, unless you set that variable yourself); a vLLM server
-you run yourself keeps vLLM's default.
+bibr has no usage reporting of its own. It turns off the usage statistics of
+the vLLM servers it starts (`VLLM_NO_USAGE_STATS`, unless you set that variable
+yourself). A vLLM server you run yourself keeps vLLM's default.
 The web demo turns off Gradio's analytics (`GRADIO_ANALYTICS_ENABLED`) unless
 you set that variable yourself.

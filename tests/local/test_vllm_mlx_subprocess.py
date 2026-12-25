@@ -145,15 +145,33 @@ def test_vllm_mlx_launcher_imports_without_legacy_mamba_cache(monkeypatch):
     assert module is not None
 
 
+def test_vllm_mlx_launcher_disables_legacy_cache_patch_when_available(monkeypatch):
+    from types import ModuleType
+
+    from bibr.local import _vllm_mlx_server as shim
+
+    cache = ModuleType("vllm_mlx.utils.mamba_cache")
+    cache.__spec__ = importlib.util.spec_from_loader(cache.__name__, loader=None)
+    cache.ensure_mamba_support = mock.Mock(side_effect=AssertionError("legacy patch ran"))
+    monkeypatch.setitem(sys.modules, cache.__name__, cache)
+
+    shim._disable_legacy_mamba_patch()
+    cache.ensure_mamba_support()
+    assert cache._patched is True
+
+
 def test_vllm_mlx_ocr_client_construction_is_disabled():
     """glm-mlx (vllm-mlx --mllm OCR) is permanently disabled — NUL-corrupted
     text plus an uncapped vision-cache leak; see test_backend_resolution.py.
     """
     from bibr.exceptions import UpstreamServiceError
     from bibr.local import ocr as mod
+    from bibr.ocr import registry
 
     with pytest.raises(UpstreamServiceError, match="glm-rapid-mlx"):
         mod.VllmMlxOcrClient()
+    with pytest.raises(UpstreamServiceError, match="glm-rapid-mlx"):
+        registry.create("glm-mlx", model_path="ignored")
 
 
 def test_vllm_mlx_timeout_path_reraises_timeout_even_if_shutdown_fails(monkeypatch):

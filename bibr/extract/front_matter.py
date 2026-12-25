@@ -508,7 +508,7 @@ def _section_reading(contents: PaperContents, first_page: int | None) -> _Sectio
                 not front_closed
                 and section_id not in numbered
                 and section.classification_source in _GUESSED_TYPE_SOURCES
-                and section.classification_score < TRUSTED_TYPE_CONFIDENCE
+                and (section.classification_score or 0.0) < TRUSTED_TYPE_CONFIDENCE
                 and _on_page(section, first_page)
             ):
                 untyped.add(section_id)
@@ -1040,23 +1040,25 @@ def _page_head_byline_drafts(
 
     if first_page is None:
         return []
-    rows = [
-        summary
-        for summary in contents.region_summaries or []
-        if summary.page == first_page and summary.bbox is not None
-    ]
-    title_tops = [
-        summary.bbox[1] for summary in rows if (summary.label or "").casefold() == "doc_title"
-    ]
+    rows = []
+    title_tops = []
+    page_heads = []
+    for summary in contents.region_summaries or []:
+        if summary.page != first_page or summary.bbox is None:
+            continue
+        rows.append(summary)
+        label = (summary.label or "").casefold()
+        if label == "doc_title":
+            title_tops.append(summary.bbox[1])
+        elif label == "header":
+            page_heads.append((summary, summary.bbox[3]))
     if not title_tops:
         return []
     title_top = min(title_tops)
     running_heads = {_normalize_text(header) for header in contents.detected_headers or []}
     title_words = {word.casefold() for word in _WORD_RE.findall(contents.detected_title or "")}
     drafts: list[_CandidateDraft] = []
-    for summary in rows:
-        if (summary.label or "").casefold() != "header":
-            continue
+    for summary, bottom in page_heads:
         text = (summary.content or "").strip()
         if (
             not text
@@ -1069,7 +1071,7 @@ def _page_head_byline_drafts(
         # Satan: A New Version of The Fall of Lucifer."), not a name.
         if {word.casefold() for word in _WORD_RE.findall(text)} <= title_words:
             continue
-        gap = title_top - summary.bbox[3]
+        gap = title_top - bottom
         if not 0.0 <= gap <= _PAGE_HEAD_BYLINE_MAX_GAP:
             continue
         drafts.append(_page_head_draft(summary, text))
@@ -1310,7 +1312,7 @@ def _starts_with_uppercase_title(text: str) -> bool:
     if len(words) < 4:
         return False
     leading = words[: min(10, len(words))]
-    uppercase = sum(word.isupper() and len(word) > 1 for word in leading)
+    uppercase = sum(1 for word in leading if word.isupper() and len(word) > 1)
     return uppercase >= max(4, round(len(leading) * 0.6))
 
 
@@ -1612,15 +1614,56 @@ def _overloaded_abstract_section_ids(drafts: list[_CandidateDraft]) -> frozenset
     return frozenset(overloaded)
 
 
+# A row that prints a link and nothing else: "https://doi.org/10.1234/ab.12",
+# "DOI: 10.1234/ab.12", "www.example.org".
+_BARE_LINK_ROW_RE = re.compile(
+    r"^\W*(?:(?:doi|url)\s*[:\-\u2013]?\s*)?(?:https?://\S+|www\.\S+|10\.\d{4,9}/\S+)\W*$",
+    re.IGNORECASE,
+)
+# An article-type kicker printed whole on its row: a type noun with one
+# qualifier at least ("Full Length Research Paper", "Original Research
+# Article", "Brief Report"). A bare "Review" or "Editorial" can be a title.
+_ARTICLE_TYPE_KICKER_RE = re.compile(
+    r"^(?:(?:full[- ]length|original|regular|invited|short|brief|mini|rapid|research|review|"
+    r"case|technical|clinical|scientific)\s+)+"
+    r"(?:papers?|articles?|reports?|communications?|notes?)$",
+    re.IGNORECASE,
+)
+
+
 def _is_false_title_seed(draft: _CandidateDraft) -> bool:
     """Whether the row is printed journal furniture that must not root a record.
 
-    Article-type kickers, badges, and information-box headings can be misclassified as TITLE sections and split the real record. Use anchored full-string matching so substrings of genuine titles remain eligible.
+    Article-type kickers, badges, and information-box headings can be misclassified as TITLE sections and split the real record. Use anchored full-string matching so substrings of genuine titles remain eligible. A row that is nothing but a link, a qualified article-type label, or a box that opens with the bare "Abstract" heading is furniture of the same kind: neither a title nor a byline.
     """
 
-    return is_exact_front_matter_furniture(draft.raw_text) or is_author_metadata_heading(
-        draft.raw_text
+    text = " ".join(draft.raw_text.split())
+    return bool(
+        is_exact_front_matter_furniture(draft.raw_text)
+        or is_author_metadata_heading(draft.raw_text)
+        or _BARE_LINK_ROW_RE.fullmatch(text)
+        or _ARTICLE_TYPE_KICKER_RE.fullmatch(text.strip(" :.\u2013-"))
+        # The layout's own title label outranks the reading of a box: an
+        # "Abstract" kicker can sit above a title in the title's region.
+        or (
+            (draft.region_label or "").casefold() != "doc_title"
+            and _opens_with_abstract_heading(draft.raw_text)
+        )
     )
+
+
+def _opens_with_abstract_heading(text: str) -> bool:
+    """A row whose first printed line is the bare word "Abstract", with text under it.
+
+    A structured abstract set as a box can reach the resolver as one row: the
+    heading, then its part labels and text ("ABSTRACT / STUDY DESIGN / ... To
+    investigate ..."). Its capitals are no title and its labels no byline. The
+    row is given no abstract role either: that would be record anatomy, and
+    develop any heading above it into a record of its own.
+    """
+
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return len(lines) > 1 and lines[0].strip(" :.").casefold() == "abstract"
 
 
 def _candidate_roles(
@@ -2234,6 +2277,42 @@ def _block_candidates(
     by_id: dict[str, FrontMatterCandidate],
 ) -> tuple[FrontMatterCandidate, ...]:
     return tuple(by_id[candidate_id] for candidate_id in block.candidate_ids)
+
+
+def _without_back_matter_blocks(
+    blocks: tuple[FrontMatterBlock, ...],
+    by_id: dict[str, FrontMatterCandidate],
+    contents: PaperContents,
+) -> tuple[FrontMatterBlock, ...]:
+    """The blocks of a file without pages that can be a paper's title page.
+
+    A page number tells a title page from a list of cases or sources at the end
+    of the paper; the rows of a Word file have none, and under a heading of its
+    own such a list roots a second block, its entries read as the byline. Once a
+    heading has named a section of the body ("1 Introduction"), a block that
+    starts further down is back matter, unless it prints an abstract as the next
+    paper of a proceedings volume does.
+    """
+
+    order = {section.section_id: index for index, section in enumerate(contents.sections)}
+    body_start = next(
+        (
+            order[section.section_id]
+            for section in contents.sections
+            if section.level > 0
+            and section.section_type in _BODY_SECTION_TYPES
+            and section.classification_source not in _GUESSED_TYPE_SOURCES
+        ),
+        len(order),
+    )
+
+    def is_back_matter(block: FrontMatterBlock) -> bool:
+        rows = _block_candidates(block, by_id)
+        return order.get(rows[0].section_id or 0, 0) > body_start and not any(
+            _is_abstract_content(row) for row in rows
+        )
+
+    return tuple(block for block in blocks if not is_back_matter(block)) or blocks
 
 
 def _is_trusted_context_title(
@@ -3809,8 +3888,9 @@ def _select_tagger_record(
     wrong block means another paper's metadata. Standard mode's tagger reads the
     page and has already answered: a second title on its own (a translation, a
     journal masthead, a running head) costs nothing there. Two blocks that each
-    print a byline can be two papers (an abstract book, a proceedings page), so
-    those still abstain, as does a tagger answer without a title or an author,
+    print a byline can be two papers (an abstract book, a proceedings page).
+    Except for a verified disclosure cover, those still abstain, as does a
+    tagger answer without a title or an author,
     or a title that no block prints as a record: a title in a block without one
     is the tail of the article before.
     """
@@ -3820,20 +3900,46 @@ def _select_tagger_record(
         return None, ()
     tagged = getattr(contents, "front_tagger_result", None)
     title = getattr(getattr(tagged, "title_keywords", None), "title", None)
-    if not title or not getattr(getattr(tagged, "byline", None), "authors", None):
+    authors = getattr(getattr(tagged, "byline", None), "authors", None)
+    if not title or not authors:
         return None, ("tagger_record_incomplete",)
     identities = [
         _record_identity(block, order, by_id, detected_title=contents.detected_title)
         for order, block in enumerate(blocks)
     ]
     bylined = [identity for identity in identities if identity.byline]
+    families = [key for author in authors if (key := _identity_key(author.family or ""))]
+    title_key = _identity_key(title)
     if len(bylined) > 1:
+        # A disclosure statement can print a second list of names before
+        # the same article. Only the dedicated tagger window may set this
+        # flag. Require one actual title, no conflicting DOI, and the whole
+        # tagged byline printed together after the disclosures.
+        if len(identities) == 2 and getattr(tagged, "disclosure_cover", False) is True:
+            cover, paper = identities
+            printed_bylines = [
+                _identity_key(row.raw_text)
+                for row in _block_candidates(paper.block, by_id)
+                if "byline" in row.roles
+                and paper.block.pages
+                and row.page == paper.block.pages[0] + 1
+            ]
+            if (
+                not cover.titles
+                and paper.doc_title
+                and len(cover.dois | paper.dois) <= 1
+                and len(families) >= 2
+                and [_identity_key(t) for t in paper.titles] == [title_key]
+                and any(
+                    title_key in _identity_key(row.raw_text)
+                    for row in _block_candidates(cover.block, by_id)
+                )
+                and any(all(key in line for key in families) for line in printed_bylines)
+            ):
+                return paper.block, (f"tagger_record:{paper.block.block_id}", "disclosure_cover")
         return None, ("several_bylines",)
-    families = [
-        key for author in tagged.byline.authors if (key := _identity_key(author.family or ""))
-    ]
     author_keys: set[str] = set()
-    for author in tagged.byline.authors:
+    for author in authors:
         family = author.family or ""
         if not family:
             continue
@@ -3843,7 +3949,6 @@ def _select_tagger_record(
             given = ""
         if key := _identity_key(f"{given} {family}"):
             author_keys.add(key)
-    title_key = _identity_key(title)
     for idx, identity in enumerate(identities):
         printed = "".join(
             _identity_key(row.raw_text) for row in _block_candidates(identity.block, by_id)
@@ -3875,7 +3980,8 @@ def _select_tagger_record(
             # than that record and its block prints nothing of a paper of its
             # own: then it is the record's translated presentation, and the
             # record is the bylined block.
-            selected, flags = identity, (f"tagger_record:{identity.block.block_id}",)
+            selected = identity
+            flags: tuple[str, ...] = (f"tagger_record:{identity.block.block_id}",)
             if bylined and bylined[0] is not identity:
                 record = bylined[0]
                 if not _tagger_title_translates(title, identity, record, by_id):
@@ -3987,8 +4093,11 @@ def resolve_front_matter(
     )
     blocks = group_front_matter_blocks(candidates)
     toc_listing = _is_toc_listing(candidates)
-    selectable_blocks = () if toc_listing else blocks
     by_id = {candidate.candidate_id: candidate for candidate in candidates}
+    # A Word file in a standard run; an LLM run reads the record as it always has.
+    if getattr(contents, "front_tagger_asked", False) and _first_page(contents) is None:
+        blocks = _without_back_matter_blocks(blocks, by_id, contents)
+    selectable_blocks = () if toc_listing else blocks
     selected: FrontMatterBlock | None = None
     method = "no_candidates" if not blocks else "abstained"
     reason_flags: list[str] = []

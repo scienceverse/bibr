@@ -51,6 +51,19 @@ def test_mkdocs_copies_site_policy_assets(tmp_path: Path) -> None:
         ROOT / "docs" / "robots.txt"
     ).read_text(encoding="utf-8")
     assert not (site_dir / "_headers").exists()
+    assert "🦫" in (site_dir / "assets/logo.svg").read_text(encoding="utf-8")
+
+    # A strict build can still succeed when Markdown splits nested HTML.
+    # Check that every tab still pairs an excerpt with its actual JSON record.
+    from bs4 import BeautifulSoup
+
+    homepage = BeautifulSoup((site_dir / "index.html").read_bytes(), "html.parser")
+    examples = homepage.select(".bibr-home .tabbed-block")
+    assert len(examples) == 3
+    for panel in examples:
+        highlight = panel.select_one("mark").get_text()
+        record = json.loads(panel.select_one("pre").get_text())
+        assert highlight in (record.values() if isinstance(record, dict) else record)
 
     # Root docs are published from their canonical sources, and private
     # engineering records remain excluded even though the nav is broader.

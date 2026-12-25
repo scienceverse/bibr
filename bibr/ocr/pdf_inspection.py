@@ -15,7 +15,7 @@ from bibr.extract.pdf_doi_evidence import (
     _printed_char_records,
     build_pdf_doi_evidence,
 )
-from bibr.input.pdf_metadata import harvest_docinfo
+from bibr.input.pdf_metadata import harvest_docinfo, read_docinfo
 from bibr.input.pdf_outline import OutlineItem, _walk_pdfium_outline
 from bibr.ocr.native_text import (
     DEFAULT_ELIGIBLE_LABELS,
@@ -30,7 +30,7 @@ from bibr.ocr.native_text import (
     _sample_page_font_metadata,
     open_text_page,
 )
-from bibr.ocr.pdf_links import PdfUriLink, page_uri_links
+from bibr.ocr.pdf_links import PdfUriLink, link_text_spans, page_uri_links
 from bibr.ocr.ref_geometry import (
     LineRecord,
     _extract_page_chars,
@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from bibr.document.harvest import LayerBuilder, RenderBudget
     from bibr.document.model import DocumentLayer
     from bibr.ocr.text_layer import TextLayerStream
+    from bibr.ocr.types import PageTextCache
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +93,8 @@ class PdfInspection:
     # ``include_ref_geometry``.
     page_lines: list[dict[str, Any]] = field(default_factory=list)
     # URI link annotations (``page``, layout-space ``bbox``, ``uri``), same
-    # frame and capture condition as ``page_lines``.
+    # frame and capture condition as ``page_lines``. Web links with a visible
+    # label also carry the label and a little context for sentence alignment.
     uri_links: list[dict[str, Any]] = field(default_factory=list)
     # The PDF-native document layer (``bibr.document``), built with
     # ``include_doc_layer``. Never serialized with the inspection.
@@ -182,9 +184,7 @@ def inspect_pdf(
                 page_pairs = list(enumerate(page_indices))
 
             try:
-                docinfo = {
-                    key: doc.get_metadata_value(key) for key in ("Title", "Subject", "Keywords")
-                }
+                docinfo = read_docinfo(doc)
             except Exception as exc:  # noqa: BLE001 - best-effort component
                 component_errors["metadata"] = _error_text(exc)
 
@@ -218,12 +218,12 @@ def inspect_pdf(
                 furniture: list[tuple] = []
                 walk: list[tuple] | None = None
                 trace = records = page_chars = doi_printed = None
-                page_cache: dict[str, object] = {}
+                page_cache: PageTextCache = {}
                 page_links_raw: list[PdfUriLink] | None = None
                 uri_links_failed = False
                 page_link_targets: LinkTargets | None = None
                 fill_cache_ready = False
-                fallback_cache: dict[str, object] | None = None
+                fallback_cache: PageTextCache | None = None
                 capture_ref = False
 
                 page = doc[page_index]
@@ -260,11 +260,14 @@ def inspect_pdf(
                             )
                         try:
                             if layer_builder is not None:
-                                trace, records = layer_builder.records(textpage, page_index)
+                                trace, records = layer_builder.records(
+                                    textpage,
+                                    page_index,
+                                    has_legacy_math_font=page_cache.get("has_legacy_math_font"),
+                                )
                                 if trace is not None and trace.complete:
                                     page_cache["codes"] = trace.codes
                                     page_cache["boxes"] = trace.boxes
-                                    page_cache["codes_repaired"] = True
                             char_count = textpage.count_chars()
                             if reject_invisible_text_layer and char_count:
                                 try:
@@ -285,20 +288,16 @@ def inspect_pdf(
                                     or collect_doi_page
                                 )
                             ):
-                                raw_out: dict[str, object] = {}
-                                has_legacy = page_cache.get("has_legacy_math_font")
+                                raw_out: PageTextCache = {}
                                 try:
                                     records = _build_page_char_records(
                                         textpage,
                                         raw_out=raw_out,
-                                        has_legacy_math_font=(
-                                            has_legacy if isinstance(has_legacy, bool) else None
-                                        ),
+                                        has_legacy_math_font=page_cache.get("has_legacy_math_font"),
                                     )
                                     if "codes" in raw_out:
                                         page_cache["codes"] = raw_out["codes"]
                                         page_cache["boxes"] = raw_out["boxes"]
-                                        page_cache["codes_repaired"] = True
                                 except Exception:  # noqa: BLE001
                                     records = None
                             if fill_native_text and not invisible_text_layer:
@@ -339,10 +338,6 @@ def inspect_pdf(
                                     if "codes" in page_cache and "boxes" in page_cache:
                                         fallback_cache["codes"] = page_cache["codes"]
                                         fallback_cache["boxes"] = page_cache["boxes"]
-                                        if "codes_repaired" in page_cache:
-                                            fallback_cache["codes_repaired"] = page_cache[
-                                                "codes_repaired"
-                                            ]
                                     if "has_legacy_math_font" in page_cache:
                                         fallback_cache["has_legacy_math_font"] = page_cache[
                                             "has_legacy_math_font"
@@ -375,15 +370,11 @@ def inspect_pdf(
                                         if _REF_HEADER_RE.search(full_text):
                                             header_page = page_index
                                     capture_ref = header_page is not None
-                                    has_legacy = page_cache.get("has_legacy_math_font")
                                     page_chars = _extract_page_chars(
                                         textpage,
-                                        codes=page_cache.get("codes"),  # type: ignore[arg-type]
-                                        char_boxes=page_cache.get("boxes"),  # type: ignore[arg-type]
-                                        codes_repaired=bool(page_cache.get("codes_repaired")),
-                                        has_legacy_math_font=(
-                                            has_legacy if isinstance(has_legacy, bool) else None
-                                        ),
+                                        codes=page_cache.get("codes"),
+                                        char_boxes=page_cache.get("boxes"),
+                                        has_legacy_math_font=page_cache.get("has_legacy_math_font"),
                                     )
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"ref_geometry:{page_index}"] = _error_text(
@@ -402,9 +393,9 @@ def inspect_pdf(
                                             page_cache["has_invisible_text"] = has_inv
                                     doi_printed = _printed_char_records(
                                         textpage,
-                                        codes=page_cache.get("codes"),  # type: ignore[arg-type]
-                                        char_boxes=page_cache.get("boxes"),  # type: ignore[arg-type]
-                                        has_invisible_text=has_inv,  # type: ignore[arg-type]
+                                        codes=page_cache.get("codes"),
+                                        char_boxes=page_cache.get("boxes"),
+                                        has_invisible_text=has_inv,
                                     )
                                 except Exception:  # noqa: BLE001
                                     doi_evidence_failed = True
@@ -519,6 +510,7 @@ def inspect_pdf(
 
     # Pure-Python post-processing runs after releasing the process-wide
     # pdfium_lock so C++ PDFium renders on other threads can overlap it.
+    pending_pages.reverse()
     while pending_pages:
         (
             layout_slot,
@@ -535,7 +527,7 @@ def inspect_pdf(
             page_chars,
             capture_ref,
             page_links_raw,
-        ) = pending_pages.pop(0)
+        ) = pending_pages.pop()
         regions = layouts[layout_slot] if layout_slot < len(layouts) else []
         page_w_rounded = round(float(width), 2)
         page_h_rounded = round(float(height), 2)
@@ -604,6 +596,7 @@ def inspect_pdf(
                     page_index + 1,
                     crop_box,
                     rotation,
+                    page_chars,
                 )
             )
 
@@ -624,10 +617,12 @@ def inspect_pdf(
         except Exception:  # noqa: BLE001 - the layer is optional
             logger.warning("Could not finish the document layer", exc_info=True)
 
+    # Before native fill, joining the empty layout rows can yield only newlines.
+    # Verify against the now populated first page in that case, too.
     verification_text = first_page_text
-    if not verification_text and layouts:
+    if not verification_text.strip() and layouts:
         verification_text = "\n".join(str(region.get("content") or "") for region in layouts[0])
-    metadata = harvest_docinfo(docinfo, verification_text)
+    metadata = harvest_docinfo(docinfo, verification_text, pdf_bytes=pdf_bytes)
     reference_lines = [
         record_to_dict(record) for record in reference_lines_from_pages(page_lines, header_page)
     ]
@@ -749,21 +744,24 @@ def _break_wrapped_lines(
     """
     out: list[tuple[str, tuple[float, float, float, float]]] = []
     previous: tuple[float, float, float, float] | None = None
-    changed = False
-    for char, box in chars:
+    start = 0
+    for index, (char, box) in enumerate(chars):
         if char in ("\n", "\r"):
             previous = None
-        else:
-            if char == "\ufffe":
-                char = "-"
-                changed = True
-            if not char.isspace():
-                if previous is not None and box[3] <= previous[1] and box[0] < previous[0]:
+        elif not char.isspace():
+            wrap = previous is not None and box[3] <= previous[1] and box[0] < previous[0]
+            if wrap or char == "\ufffe":
+                # Most pages need few edits. Share the untouched tuples.
+                out.extend(chars[start:index])
+                if wrap:
                     out.append(("\n", box))
-                    changed = True
-                previous = box
-        out.append((char, box))
-    return out if changed else chars
+                out.append(("-", box) if char == "\ufffe" else chars[index])
+                start = index + 1
+            previous = box
+    if not start:
+        return chars
+    out.extend(chars[start:])
+    return out
 
 
 def _layout_box(
@@ -801,11 +799,18 @@ def _uri_link_dicts(
     page_number: int,
     crop_box: tuple[float, float, float, float],
     rotation: int,
+    chars: list[tuple[str, tuple[float, float, float, float]]] | None = None,
 ) -> list[dict[str, Any]]:
-    return [
+    rows = [
         {"page": page_number, "bbox": _layout_box(link.rect, crop_box, rotation), "uri": link.uri}
         for link in links
     ]
+    if chars and links:
+        for start, end, i in link_text_spans(links, chars):
+            rows[i]["anchor"] = "".join(c for c, _ in chars[start:end])
+            rows[i]["before"] = "".join(c for c, _ in chars[max(0, start - 32) : start])
+            rows[i]["after"] = "".join(c for c, _ in chars[end : end + 32])
+    return rows
 
 
 def inspection_to_dict(inspection: PdfInspection | None) -> dict[str, Any] | None:

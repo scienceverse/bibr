@@ -152,6 +152,164 @@ async def test_cap_slot_returns_once_a_dead_replicas_record_expires(harness, mon
     assert not await b._redis.sismember(b.active_key, job.job_id)
 
 
+@pytest.mark.parametrize("reap", ["poll", "create", "after_finish"])
+async def test_lost_lease_blocks_late_worker_and_preserves_retention(harness, monkeypatch, reap):
+    monkeypatch.setattr(Settings.jobs, "max_active", 1)
+    monkeypatch.setattr(Settings.jobs, "max_retained", 2)
+    clock = _Clock()
+    owner = harness.make(clock)
+    poller = harness.make(clock, replica_id="replica-b")
+    jid = (await owner.create(filename="lost.pdf")).job_id
+    assert await owner.set_running(jid)
+    redis = owner._redis
+    await redis.delete(owner.lease_key(jid))
+    if reap == "after_finish":
+        await owner.set_succeeded(jid, {"paper_id": "unleased"})
+    if reap != "create":
+        assert (await poller.get(jid)).error["error_code"] == "job_lost"
+    other = await poller.create(filename="other.pdf")
+    original = await redis.hgetall(owner.job_key(jid))
+    assert original[b"status"] == b"failed"
+    assert original[b"http_status"] == b"503"
+    assert original[b"result_size"] == b"0"
+    clock.advance(1)
+    await poller.set_succeeded(other.job_id, {"paper_id": "other"})
+    active = await poller.create(filename="active.pdf")
+    finished = await redis.zrange(owner.finished_key, 0, -1, withscores=True)
+    assert [item[0] for item in finished] == [jid.encode(), other.job_id.encode()]
+
+    clock.advance(1)
+    await owner.set_succeeded(jid, {"paper_id": "late"})
+    await owner.set_failed(jid, http_status=500, error={"detail": "late"})
+    assert await redis.hgetall(owner.job_key(jid)) == original
+    assert await redis.get(owner.result_key(jid)) is None
+    assert await redis.smembers(owner.active_key) == {active.job_id.encode()}
+    assert await redis.zrange(owner.finished_key, 0, -1, withscores=True) == finished
+    assert not await redis.exists(owner.lease_key(jid))
+    await poller.set_failed(active.job_id, http_status=422, error={})
+    assert await owner.get(jid) is None  # oldest, even after the late completions
+    assert (await owner.get(other.job_id)).result == {"paper_id": "other"}
+
+
+@pytest.mark.parametrize("reap", ["poll", "create"])
+@pytest.mark.parametrize("limit", ["max_retained", "max_retained_bytes"])
+async def test_reaping_prunes_old_results_without_waiting_for_a_worker_finish(
+    harness, monkeypatch, reap, limit
+):
+    monkeypatch.setattr(Settings.jobs, limit, 1)
+    clock = _Clock()
+    owner = harness.make(clock)
+    poller = harness.make(clock, replica_id="replica-b")
+    old = (await owner.create(filename="old.pdf")).job_id
+    await owner.set_succeeded(old, {"paper_id": "old"})
+    assert await owner._redis.exists(owner.result_key(old))
+    clock.advance(1)
+    lost = (await owner.create(filename="lost.pdf")).job_id
+    await owner._redis.delete(owner.lease_key(lost))
+    if reap == "create":
+        await poller.create(filename="new.pdf")
+    else:
+        assert (await poller.get(lost)).error["error_code"] == "job_lost"
+    assert await owner._redis.zrange(owner.finished_key, 0, -1) == [lost.encode()]
+    assert not await owner._redis.exists(owner.job_key(old), owner.result_key(old))
+
+
+async def test_only_the_owner_can_claim_or_finish_even_with_reused_replica_id(harness):
+    owner = harness.make()
+    other = harness.make(replica_id=owner.replica_id)
+    jid = (await owner.create(filename="a.pdf")).job_id
+    assert not await other.set_running(jid)
+    await other.set_failed(jid, http_status=500, error={}, required="queued")
+    assert await owner.set_running(jid)
+    assert not await owner.set_running(jid)  # duplicate claim keeps the first worker's lease
+    await owner.set_failed(jid, http_status=500, error={}, required="queued")
+    assert jid in owner._owned
+    await other.set_succeeded(jid, {"paper_id": "foreign"})
+    assert (await other.get(jid)).status == "running"
+    assert not await owner._redis.exists(owner.result_key(jid))
+    assert await owner._redis.sismember(owner.active_key, jid)
+    await owner.set_succeeded(jid, {"paper_id": "owner"})
+    assert (await other.get(jid)).result == {"paper_id": "owner"}
+
+
+async def test_replaced_lease_is_neither_renewed_nor_finalized_by_old_owner(harness):
+    owner = harness.make()
+    jid = (await owner.create(filename="a.pdf")).job_id
+    assert await owner.set_running(jid)
+    await owner._redis.set(owner.lease_key(jid), "other-owner", ex=60)
+    await owner._renew_leases()
+    assert jid not in owner._owned
+    await owner.set_succeeded(jid, {"paper_id": "stale"})
+    assert (await owner.get(jid)).status == "running"
+    assert await owner._redis.get(owner.lease_key(jid)) == b"other-owner"
+    assert not await owner._redis.exists(owner.result_key(jid))
+
+
+async def test_lost_finish_reply_does_not_restart_the_retention_window(harness, monkeypatch):
+    monkeypatch.setattr(Settings.jobs, "ttl_seconds", 120)
+    owner = harness.make(transition_retry_seconds=1.0)
+    jid = (await owner.create(filename="a.pdf")).job_id
+    finish = owner._finish_script
+    attempts = []
+
+    async def lose_first_reply(**kwargs):
+        applied = await finish(**kwargs)
+        attempts.append(applied)
+        if len(attempts) == 1:
+            await owner._redis.expire(owner.job_key(jid), 30)
+            await owner._redis.expire(owner.result_key(jid), 30)
+            raise ConnectionError
+        return applied
+
+    monkeypatch.setattr(owner, "_finish_script", lose_first_reply)
+    await owner.set_succeeded(jid, {"paper_id": "p"})
+    assert attempts == [1, 0]
+    assert (await owner.get(jid)).result == {"paper_id": "p"}
+    assert 0 < await owner._redis.ttl(owner.job_key(jid)) <= 30
+    assert 0 < await owner._redis.ttl(owner.result_key(jid)) <= 30
+
+
+@pytest.mark.parametrize("recovery", ["cancel", "heartbeat", "finish", "lost_reply"])
+async def test_uncertain_claim_reconciles_on_recovery(harness, monkeypatch, recovery):
+    clock = _Clock()
+    owner = harness.make(clock)
+    poller = harness.make(clock, replica_id="replica-b")
+    jid = (await owner.create(filename="a.pdf")).job_id
+    claim = owner._running_script
+
+    async def outage(**kwargs):
+        if recovery == "lost_reply":
+            await claim(**kwargs)
+        raise ConnectionError
+
+    monkeypatch.setattr(owner, "_running_script", outage)
+    clock.advance(1)
+    started = clock()
+    assert await owner.set_running(jid)
+    clock.advance(2)
+    if recovery == "cancel":
+        assert jobs_mod.is_cancelled(await poller.cancel(jid))
+    if recovery != "finish":
+        await owner._renew_leases()
+        if recovery != "cancel":
+            running = await poller.cancel(jid)
+            assert running.status == "running"
+            assert running.started_wall == started
+
+    await owner.set_succeeded(jid, {"paper_id": "p"})
+    done = await poller.get(jid)
+    if recovery == "cancel":
+        assert jobs_mod.is_cancelled(done)
+        assert done.result_size == 0
+        assert not await owner._redis.exists(owner.result_key(jid))
+    else:
+        assert done.result == {"paper_id": "p"}
+        assert done.started_wall == started
+    assert not await owner._redis.scard(owner.active_key)
+    assert await owner._redis.zcard(owner.finished_key) == 1
+    assert jid not in owner._owned
+
+
 async def test_retention_prunes_across_replicas(harness, monkeypatch):
     monkeypatch.setattr(Settings.jobs, "max_retained", 2)
     clock = _Clock()

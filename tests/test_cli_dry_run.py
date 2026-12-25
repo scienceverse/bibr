@@ -114,8 +114,8 @@ async def test_dry_run_paddle_automatic_chain_lists_ordered_exact_identities(
 
     out = capsys.readouterr().out
     assert "OCR backend: paddle (automatic)" in out
-    assert "1. paddle-rapid-mlx | olragon/PaddleOCR-VL-1.6-8bit | paddle" in out
-    assert "2. paddle-mlx-vlm | olragon/PaddleOCR-VL-1.6-8bit | paddle" in out
+    assert "1. paddle-rapid-mlx | mlx-community/PaddleOCR-VL-1.8-8bit | paddle" in out
+    assert "2. paddle-mlx-vlm | mlx-community/PaddleOCR-VL-1.8-8bit | paddle" in out
     assert "3. glm-rapid-mlx | mlx-community/GLM-OCR-8bit | glm" in out
     assert "4. glm-llama | ggml-org/GLM-OCR-GGUF:Q8_0 | glm" in out
 
@@ -124,7 +124,7 @@ async def test_dry_run_url_only_uses_paddle_served_model_and_profile(tmp_path, c
     from bibr.config import Settings
     from bibr.local.cli import _build_parser, _run_process
 
-    monkeypatch.setattr(Settings.ocr, "paddle_served_model", "paddle-ocr-vl-1.6")
+    monkeypatch.setattr(Settings.ocr, "paddle_served_model", "paddle-ocr-vl-1.8")
     pdf = tmp_path / "paper.pdf"
     pdf.write_bytes(_pdf_bytes())
 
@@ -135,7 +135,7 @@ async def test_dry_run_url_only_uses_paddle_served_model_and_profile(tmp_path, c
 
     out = capsys.readouterr().out
     assert "OCR backend: paddle-http" in out
-    assert "OCR model: paddle-ocr-vl-1.6" in out
+    assert "OCR model: paddle-ocr-vl-1.8" in out
     assert "OCR profile: paddle" in out
 
 
@@ -869,7 +869,9 @@ def test_dry_run_with_a_warm_cache_has_no_download_total(
 def test_dry_run_without_a_key_plans_a_standard_run(fresh_machine, tmp_path, capsys):
     out = _plan(["--ocr", "glm-llama"], tmp_path, capsys)
 
-    assert re.search(r"^  mode\s+standard: local models only, no LLM calls", out, re.MULTILINE)
+    assert re.search(
+        r"^  mode\s+standard \+ OCR: local metadata extraction, no LLM checks", out, re.MULTILINE
+    )
     assert re.search(r"^  llm\s+disabled \(standard mode\)", out, re.MULTILINE)
     assert "API key" not in out  # no credential blocker for a run that calls no LLM
     assert "Blockers" not in out
@@ -900,7 +902,9 @@ def test_dry_run_xl_names_the_llm_and_does_not_list_the_tagger(
     monkeypatch.setattr("bibr.config.Settings", GlobalSettings())
     out = _plan(["--ocr", "glm-llama", "--xl"], tmp_path, capsys)
 
-    assert re.search(r"^  mode\s+xl: adds OCR and the configured LLM", out, re.MULTILINE)
+    assert re.search(
+        r"^  mode\s+bibr XL \(OCR \+ LLM\): checks uncertain fields", out, re.MULTILINE
+    )
     assert re.search(r"^  llm\s+\S+/\S+", out, re.MULTILINE)
     assert "front-matter tagger" not in out
 

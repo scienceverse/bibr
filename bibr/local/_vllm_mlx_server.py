@@ -63,14 +63,14 @@ def _disable_legacy_mamba_patch() -> None:
     if mamba_cache_spec is None:
         return
 
-    from vllm_mlx.utils import mamba_cache
+    mamba_cache = importlib.import_module("vllm_mlx.utils.mamba_cache")
 
     def _ensure_mamba_support_noop():
         # mlx-lm >= 0.30.6: ArraysCache batches natively; the old patch breaks
         # hybrid ArraysCache + KVCache models. Mark patched without patching.
-        mamba_cache._patched = True
+        vars(mamba_cache)["_patched"] = True
 
-    mamba_cache.ensure_mamba_support = _ensure_mamba_support_noop
+    vars(mamba_cache)["ensure_mamba_support"] = _ensure_mamba_support_noop
 
 
 def _pop_served_model_name(argv: list[str]) -> str | None:
@@ -179,7 +179,7 @@ def _judge_launch_model(model: str, served_model_name: str | None) -> list[str]:
 
 def _run_server(served_model_name: str | None) -> None:
     """Run vllm-mlx's server ``main()``, its model served as *served_model_name* when given."""
-    from vllm_mlx import server
+    server = importlib.import_module("vllm_mlx.server")
 
     if served_model_name is not None:
         load_model = server.load_model
@@ -189,7 +189,7 @@ def _run_server(served_model_name: str | None) -> None:
             return load_model(*args, **kwargs)
 
         # main() looks load_model up in its module's globals when it runs.
-        server.load_model = _load_model_served_as
+        vars(server)["load_model"] = _load_model_served_as
     server.main()
 
 

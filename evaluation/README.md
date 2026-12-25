@@ -20,14 +20,18 @@ GriTS, ROUGE-L, NED).
 - `compare_runs.py`: paired A/B comparator and `--fail-on-regression` release
   gate with optional `--facets` subgroup slicing (`language`, `domain`,
   `is_scan`, `input_format`) and Markdown/JSON reporting.
-- `table_metrics.py`: Schema 12.6 `table[]` scorer (detection F1, exact
+- `table_metrics.py`: `table[]` scorer (detection F1, exact
   row/col/shape/header accuracy, numeric cell F1, LaTeX residue rate, TEDS,
   TEDS-Struct, GriTS-Top, GriTS-Con).
 - `aspect_metrics.py`: gold-free scorers for URLs, in-text citation/figure/table
   cross-references, research-integrity statements, equations/statistical
   triples, and structured author affiliations.
 
-From a development checkout, supply your own independently prepared gold JSON:
+Run from a development checkout with independently prepared gold JSON and
+a directory of per-paper predictions. For a Parquet batch, first run
+`bibr export-json batch/ -o predictions/`. Save metrics outside that
+directory. The `prediction_provenance` summary records OCR backends, LLM
+models and field states from each prediction when available.
 
 ```sh
 uv run python -m evaluation.evaluate \

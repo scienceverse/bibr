@@ -10,11 +10,13 @@ objects do not (an 80-paper CPU batch ended holding 3.8 GiB of free heap next
 to 1.6 GiB in use). ``malloc_trim(0)`` walks every arena and returns whole
 free pages from anywhere in them, in 0.1-0.6 s for a few GiB.
 
-``Settings.pipeline.heap_trim`` (``PIPELINE_HEAP_TRIM``) says when the batch
-drivers trim:
+``Settings.pipeline.heap_trim`` (``PIPELINE_HEAP_TRIM``) says when to trim:
 
 * ``"chunk"`` (default): once after each chunk of a batch (``bibr batch``,
-  ``bibr chew`` on several files, ``chew()``/``Chewer`` on a list);
+  ``bibr chew`` on several files, ``chew()``/``Chewer`` on a list), after each
+  single paper (a warm ``Chewer`` given one path at a time, the demo, the MCP
+  server), when a ``bibr serve`` worker has no request left running, and once
+  when a pipeline closes;
 * ``"window"``: also between the render/OCR windows inside a chunk, which
   keeps the footprint down inside large chunks (``--batch-size`` well above
   ``OCR_MAX_CONCURRENT_FILES``). The next window then faults the released
@@ -22,10 +24,10 @@ drivers trim:
   24-paper chunk ran 20-30% slower;
 * ``"off"``: never.
 
-Single-paper calls (a warm ``Chewer`` given one path at a time included) and
-``bibr serve`` requests never trim: neither their growth over many calls nor
-the per-call cost of a trim has been measured. It is a no-op off glibc
-(macOS, Windows, musl), where the function does not exist.
+Only the batch paths run ``gc.collect()`` before the trim. A single paper leaves
+no cyclic garbage worth collecting, and a full collection takes longer the more
+objects the caller's own program holds. macOS trims with a function of its own;
+on Windows and musl there is none, and nothing happens.
 """
 
 from __future__ import annotations
@@ -143,10 +145,10 @@ if hasattr(os, "register_at_fork"):
 async def arelease_free_heap(*, min_interval: float = MIN_INTERVAL_SECONDS) -> bool:
     """:func:`release_free_heap` off the event loop, on a thread of its own.
 
-    Without ``malloc_trim`` (macOS, Windows, musl) it returns ``False`` and
-    starts no thread. A trim that cannot be handed to its thread (no new
-    thread can start, or the interpreter is shutting down) is logged and
-    skipped (``False``). Never raises, cancellation aside.
+    Without a trim function (Windows, musl) it returns ``False`` and starts no
+    thread. A trim that cannot be handed to its thread (no new thread can start,
+    or the interpreter is shutting down) is logged and skipped (``False``).
+    Never raises, cancellation aside.
     """
     with _lock:
         available = _resolved_trim() is not None
@@ -170,7 +172,8 @@ def heap_trim_mode(settings: GlobalSettings | None) -> HeapTrimMode:
 
 
 async def trim_after_chunk(settings: GlobalSettings | None) -> bool:
-    """Trim after a batch chunk, unless ``heap_trim`` is ``"off"``."""
+    """Trim after a batch chunk, a single paper or the last running serve request,
+    unless ``heap_trim`` is ``"off"``."""
     if heap_trim_mode(settings) == "off":
         return False
     return await arelease_free_heap()
@@ -222,8 +225,7 @@ def _malloc_arenas_setting(settings: GlobalSettings | None) -> int:
         try:
             from bibr.config import PipelineOptions
 
-            # pydantic-settings fills every field from the environment; mypy cannot see that.
-            pipeline = PipelineOptions()  # type: ignore[call-arg]
+            pipeline = PipelineOptions()
         except Exception:  # noqa: BLE001 — a bad .env is reported by the CLI itself
             return 2
     count = getattr(pipeline, "malloc_arenas", 2)
@@ -231,12 +233,14 @@ def _malloc_arenas_setting(settings: GlobalSettings | None) -> int:
 
 
 def limit_arenas_for_batch(settings: GlobalSettings | None = None) -> bool:
-    """Apply ``pipeline.malloc_arenas`` (default 2) once per process, for a batch driver.
+    """Apply ``pipeline.malloc_arenas`` (default 2) once per process.
 
-    The batch commands call it before they build a pipeline, so the cap is in
-    place before model sessions and worker pools start their threads; the
-    library's batch path calls it again (a no-op by then) for callers that
-    did not come through the command line.
+    The batch commands, the ``bibr serve`` worker, the demo and the MCP server
+    call it before they build a pipeline, so the cap is in place before model
+    sessions and worker pools start their threads; the library's batch path
+    calls it again (a no-op by then) for callers that did not come through the
+    command line. A single-paper library call never does: the cap holds for the
+    caller's whole process and cannot be undone.
     """
     global _arena_limit_applied
     with _lock:
@@ -246,5 +250,5 @@ def limit_arenas_for_batch(settings: GlobalSettings | None = None) -> bool:
     count = _malloc_arenas_setting(settings)
     applied = limit_malloc_arenas(count)
     if applied:
-        logger.debug("malloc arenas capped at %s for this batch process", count)
+        logger.debug("malloc arenas capped at %s for this process", count)
     return applied

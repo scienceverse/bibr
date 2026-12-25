@@ -72,3 +72,30 @@ def test_predict_with_none_features_matches_base():
     mask = torch.ones_like(ids)
 
     assert fg.predict(ids, mask, token_features=None) == base.predict(ids, mask)
+
+
+@pytest.mark.parametrize("constrained", [True, False])
+@pytest.mark.parametrize("gated", [True, False])
+def test_decode_keeps_boolean_mask_and_restores_bio_constraints(monkeypatch, constrained, gated):
+    from bibr.ner.model import EncoderCRFModel, FeatureGatedEncoderCRF
+
+    model_class = FeatureGatedEncoderCRF if gated else EncoderCRFModel
+    model = model_class("stub", num_tags=len(BIO), bio_tags=BIO if constrained else None)
+    with torch.no_grad():
+        # Simulate a checkpoint that overwrites the constrained scores.
+        model.crf.start_transitions.zero_()
+        model.crf.transitions.zero_()
+    decode = model.crf.decode
+
+    def checked_decode(emissions, mask):
+        assert mask.dtype == torch.bool
+        assert mask.device == emissions.device
+        return decode(emissions, mask=mask)
+
+    monkeypatch.setattr(model.crf, "decode", checked_decode)
+    ids = torch.tensor([[1, 2, 0], [3, 4, 5]])
+    paths = model.predict(ids, ids.ne(0).long())
+    assert [len(path) for path in paths] == [2, 3]
+    expected = -10000.0 if constrained else 0.0
+    assert model.crf.start_transitions[2].item() == expected
+    assert model.crf.transitions[0, 2].item() == expected

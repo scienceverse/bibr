@@ -406,6 +406,25 @@ async def test_search_drops_candidates_that_are_not_objects():
     await rc.close()
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        [],
+        {},
+        {"candidates": None},
+        {"candidates": {}},
+        {"candidates": "none"},
+        {"candidates": [None]},
+        {"candidates": [{"title": "Good"}, 1]},
+    ],
+)
+async def test_strict_search_rejects_malformed_candidates(body):
+    rc = _client(lambda request: httpx.Response(200, json=body))
+    with pytest.raises(ValueError, match="candidates"):
+        await rc.search("A title", 2020, 5, raise_on_error=True)
+    await rc.close()
+
+
 # --- Busy resolver: retries and the shared in-flight cap ----------------------
 # Under batch load bibr-resolver answers 503 ("resolver backend unavailable") or
 # runs past the timeout; both used to leave the reference unmatched at once.

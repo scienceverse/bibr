@@ -137,6 +137,10 @@ class SpanLocator:
         self._matches_cache: dict[tuple[int, str], list[Span]] = {}
         self._repaired: dict[int, tuple[str, str, list[int] | None]] = {}
 
+    def text(self, text_id: int) -> str | None:
+        """The exported sentence on which offsets must be checked."""
+        return self._texts.get(text_id)
+
     def locate(
         self,
         text_id: int,
@@ -223,9 +227,9 @@ def xref_span(
 ) -> Span | None:
     """Span of one ``PaperXref``: its recorded span if it checks out, else located.
 
-    A footnote reference is never located: its mark is not in the sentence
-    text (a DOCX note mark is a field, and bibr does not find PDF marks), so a
-    search for "1" would land on any 1 in the sentence.
+    Only use a verified span for a footnote reference, as in JATS. A DOCX
+    mark occupies no text and PDF marks have no known offsets. Searching
+    for "1" could land on any 1 in the sentence.
     """
     tid = xref.text_id if text_id is None else text_id
     contents = xref.contents or ""
@@ -262,14 +266,19 @@ def xref_span(
     )
 
 
-def url_span(
-    locator: SpanLocator, link, href: str, *, text_id: int | None = None
-) -> Span | None:
+def url_span(locator: SpanLocator, link, href: str, *, text_id: int | None = None) -> Span | None:
     """Span of one link: its visible text when that differs from the URL, else the URL."""
     tid = link.text_id if text_id is None else text_id
     if tid is None:
         return None
     shown = (link.link_text or "").strip()
+    if getattr(link, "start", None) is not None:
+        # A literal search could select a label inside a longer address.
+        # A labelled annotation has already been placed using its context,
+        # so a stale hint cannot attach it to a different word.
+        span = verified_span(locator.text(tid) or "", link.start, link.end, shown or href)
+        if span is not None or (shown and not getattr(link, "completed", False)):
+            return span
     if shown and shown != href:
         return locator.locate(
             tid,

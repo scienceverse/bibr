@@ -26,8 +26,11 @@ import base64
 import io
 import logging
 import re
+from bisect import bisect_left
+from collections import deque
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
@@ -43,6 +46,7 @@ from bibr.input.docx_footnotes import (
 from bibr.input.docx_footnotes import (
     load_footnotes as _load_footnotes,
 )
+from bibr.input.docx_front import MAX_HEADING_CHARS, OpeningPages, OpeningRow
 from bibr.input.docx_omml import omml_to_text as _omml_to_text
 from bibr.input.docx_references import (
     ReferenceParagraph,
@@ -60,6 +64,7 @@ from bibr.input.heading_cues import (
     reads_as_reference_heading,
     starts_as_caption,
 )
+from bibr.input.sentence_offsets import SentenceIndex
 from bibr.paper_contents import (
     CanonicalSection,
     PaperContents,
@@ -74,12 +79,25 @@ from bibr.paper_contents import (
 )
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.assembler import DeferredText, DocumentAssembler
+from bibr.structure.equation_labels import PARENTHESIZED_LABEL
 from bibr.structure.float_labels import FIGURE_WORD, SUPPLEMENT_WORD, TABLE_WORD, caption_label
 from bibr.structure.html_table import rendered_size as _rendered_size
 from bibr.structure.section_tree import infer_level_from_numbering
 from bibr.structure.xref_utils import detect_xrefs
+from bibr.utils.frame_html import frame_html
 from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
-from bibr.utils.text import YEARISH_RE, find_text_links
+from bibr.utils.text import YEARISH_RE, CollapsedLength, normalize_unicode
+
+if TYPE_CHECKING:
+    from docx.document import Document as WordDocument
+    from docx.opc.part import Part
+    from docx.oxml.table import CT_Tbl, CT_Tc
+    from docx.oxml.text.paragraph import CT_P
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+    from lxml.etree import _Element
+
+    from bibr.extract.front_role_features import FrontRegion
 
 logger = logging.getLogger(__name__)
 
@@ -131,6 +149,7 @@ _INLINE_WRAPPERS: frozenset[str] = frozenset(
     )
 )
 _W_R = f"{{{_NS['w']}}}r"
+_DELETED_RUNS = frozenset(f"{{{_NS['w']}}}{tag}" for tag in ("del", "moveFrom"))
 _W_DRAWING = f"{{{_NS['w']}}}drawing"
 _A_BLIP = f"{{{_NS['a']}}}blip"
 _M_OMATH = f"{{{_NS['m']}}}oMath"
@@ -242,6 +261,15 @@ _NON_SECTION_HEADING_STYLES = frozenset(
 _MIN_STYLED_HEADINGS = 3
 
 _W_OUTLINE_LVL = f"{{{_NS['w']}}}pPr/{{{_NS['w']}}}outlineLvl"
+_W_JC = f"{{{_NS['w']}}}pPr/{{{_NS['w']}}}jc"
+_W_PAGE_BREAK_BEFORE = f"{{{_NS['w']}}}pPr/{{{_NS['w']}}}pageBreakBefore"
+_W_PPR_SECT_PR = f"{{{_NS['w']}}}pPr/{{{_NS['w']}}}sectPr"
+# Where a page ended when Word last laid the document out.
+_W_RENDERED_BREAK = f"{{{_NS['w']}}}lastRenderedPageBreak"
+_W_NO_BREAK_HYPHEN = f"{{{_NS['w']}}}noBreakHyphen"
+_W_RPR_SZ = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}sz"
+_W_RPR_VANISH = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}vanish"
+_W_DEFAULT_RPR = "/".join(f"{{{_NS['w']}}}{tag}" for tag in ("docDefaults", "rPrDefault"))
 _W_RPR_B = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}b"
 _W_R_STYLE = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}rStyle"
 _W_RPR_I = f"{{{_NS['w']}}}rPr/{{{_NS['w']}}}i"
@@ -255,15 +283,28 @@ _W_FLD_SIMPLE = f"{{{_NS['w']}}}fldSimple"
 _W_INSTR = f"{{{_NS['w']}}}instr"
 
 
-@dataclass
-class _Block:
-    """A document block — either a paragraph or a table."""
+@dataclass(slots=True)
+class _ParagraphBlock:
+    paragraph: Paragraph
+    # None means no picture. An empty list marks a linked or dropped
+    # picture that participates in caption placement but emits no figure.
+    images: list[Part] | None = None
 
-    kind: str  # "paragraph" | "table"
-    obj: object  # Paragraph or Table
+
+@dataclass(slots=True)
+class _TableBlock:
+    table: Table
 
 
-def _iter_blocks(doc) -> list[_Block]:
+@dataclass(slots=True)
+class _MathBlock:
+    element: _Element
+
+
+_Block = _ParagraphBlock | _TableBlock | _MathBlock
+
+
+def _iter_blocks(doc: WordDocument) -> list[_Block]:
     """Yield body paragraphs, tables, and block-level OMML in document order."""
     from docx.oxml.table import CT_Tbl
     from docx.oxml.text.paragraph import CT_P
@@ -275,11 +316,11 @@ def _iter_blocks(doc) -> list[_Block]:
     def walk(parent) -> None:
         for child in parent.iterchildren():
             if isinstance(child, CT_P):
-                out.append(_Block(kind="paragraph", obj=Paragraph(child, doc)))
+                out.append(_ParagraphBlock(Paragraph(child, doc)))
             elif isinstance(child, CT_Tbl):
-                out.append(_Block(kind="table", obj=Table(child, doc)))
+                out.append(_TableBlock(Table(child, doc)))
             elif child.tag == f"{{{_NS['m']}}}oMathPara":
-                out.append(_Block(kind="math_para", obj=child))
+                out.append(_MathBlock(child))
             elif child.tag == f"{{{_NS['w']}}}sdt":
                 # Structured document tag (content control). Word wraps whole
                 # blocks in these — cover pages, abstract boxes, citation
@@ -318,22 +359,6 @@ def _run_children(run_el):
             yield from chosen.iterchildren()
 
 
-def _image_parts(paragraph, doc) -> list:
-    """The image parts shown by a paragraph's inline ``<w:drawing>`` pictures,
-    in order; a part shown twice is listed twice."""
-    out = []
-    related = doc.part.related_parts
-    for blip in _drawing_blips(paragraph._element):
-        rid = blip.get(f"{{{_NS['r']}}}embed")
-        if rid is None:
-            continue
-        image_part = related.get(rid)
-        if image_part is None or not getattr(image_part, "blob", None):
-            continue
-        out.append(image_part)
-    return out
-
-
 def _decimal(el, default: int) -> int:
     """The ``w:val`` number of a decimal-number element, or *default* when it
     is absent or not a number."""
@@ -345,7 +370,7 @@ def _decimal(el, default: int) -> int:
         return default
 
 
-def _table_rows(tbl) -> list[list[tuple[object, int]]]:
+def _table_rows(tbl: CT_Tbl) -> list[list[tuple[CT_Tc, int]]]:
     """Each ``w:tr`` of a table as ``(w:tc, columns)`` pairs: the cell whose
     text fills that many grid columns of the row.
 
@@ -356,11 +381,11 @@ def _table_rows(tbl) -> list[list[tuple[object, int]]]:
     row resolves against the one above it. A continuation with no cell above
     at its offset reads as a cell of its own, where python-docx raised.
     """
-    rows: list[list[tuple[object, int]]] = []
-    above: dict[int, tuple[object, int]] = {}
+    rows: list[list[tuple[CT_Tc, int]]] = []
+    above: dict[int, tuple[CT_Tc, int]] = {}
     for tr in tbl.tr_lst:
-        row: list[tuple[object, int]] = []
-        here: dict[int, tuple[object, int]] = {}
+        row: list[tuple[CT_Tc, int]] = []
+        here: dict[int, tuple[CT_Tc, int]] = {}
         offset = _decimal(tr.find(_GRID_BEFORE), 0)
         for tc in tr.tc_lst:
             span = min(max(_decimal(tc.find(_GRID_SPAN), 1), 1), _MAX_GRID_SPAN)
@@ -396,9 +421,13 @@ class _Styles:
                 self._by_id.setdefault(style_id, style)
             if style.get(_W_TYPE) == "paragraph" and style.get(_W_DEFAULT) in _ON:
                 self._default = style
+        defaults = doc.styles.element.find(_W_DEFAULT_RPR)
+        # The type size of text that no style sizes; Word's own is 10 points.
+        self.default_size = (defaults is not None and _size_value(defaults)) or 10.0
         self._resolved: dict[str | None, _StyleTraits] = {}
         self._bold: dict[str | None, bool | None] = {}
         self._italic: dict[str | None, bool | None] = {}
+        self._values: dict[tuple[Any, str | None], Any] = {}
 
     def of(self, paragraph) -> tuple[str | None, bool]:
         """A paragraph's style name, and whether that is Word's Caption style
@@ -438,6 +467,16 @@ class _Styles:
             style = self._by_id.get(style_id) if style_id else None
             self._italic[style_id] = self._inherited(style, _italic_value)
         return self._italic[style_id]
+
+    def value(self, style_id: str | None, read) -> Any:
+        """What *read* finds on the style with *style_id* or, that being silent,
+        on the styles it is based on. No such style reads as the default
+        paragraph style."""
+        key = (read, style_id)
+        if key not in self._values:
+            style = self._by_id.get(style_id) if style_id else None
+            self._values[key] = self._inherited(self._default if style is None else style, read)
+        return self._values[key]
 
     def _chain(self, style):
         """*style* and the styles it is based on, nearest first."""
@@ -491,6 +530,46 @@ def _italic_value(el) -> bool | None:
     """Whether a style or run's own properties set italic (``None`` when silent)."""
     i = el.find(_W_RPR_I)
     return None if i is None else _on(i)
+
+
+def _size_value(el) -> float | None:
+    """The type size a style or run sets, in points (``w:sz`` counts halves).
+    Word sets type in 1 to 1638 points; another value sets nothing."""
+    sz = el.find(_W_RPR_SZ)
+    try:
+        size = 0.0 if sz is None else float(sz.get(_W_VAL)) / 2
+    except (TypeError, ValueError):
+        return None
+    return size if 1 <= size <= 1638 else None
+
+
+def _hidden_value(el) -> bool | None:
+    """Whether a style or run's own properties set hidden text (``None`` when silent)."""
+    vanish = el.find(_W_RPR_VANISH)
+    return None if vanish is None else _on(vanish)
+
+
+def _is_hidden(run, style_id: str | None, styles: _Styles) -> bool:
+    """Whether a run is hidden text, which Word does not print: set on the run,
+    else by its character style, else by the style of its paragraph."""
+    hidden = _hidden_value(run)
+    if hidden is None and (r_style := run.find(_W_R_STYLE)) is not None:
+        hidden = styles.value(r_style.get(_W_VAL), _hidden_value)
+    if hidden is None:
+        hidden = styles.value(style_id, _hidden_value)
+    return bool(hidden)
+
+
+def _alignment(el) -> str | None:
+    """The alignment a paragraph or style sets ("center", "both", ...)."""
+    jc = el.find(_W_JC)
+    return None if jc is None else jc.get(_W_VAL)
+
+
+def _starts_a_page(el) -> bool | None:
+    """Whether a paragraph or style sets a page break before the paragraph."""
+    toggle = el.find(_W_PAGE_BREAK_BEFORE)
+    return None if toggle is None else _on(toggle)
 
 
 def _run_style(run, styles: _Styles) -> int:
@@ -646,18 +725,37 @@ def _style_name(style) -> str | None:
     return None if value is None else BabelFish.internal2ui(value)
 
 
-def _drawing_blips(p):
-    """The ``a:blip`` pictures inside a body paragraph's ``w:drawing`` elements,
-    each once. A ``.//w:drawing//a:blip`` search lists a picture once per
-    drawing around it: a picture in a text box's drawing became two figures,
-    and 250 nested drawings made 25 million matches of 100,000 pictures."""
-    for blip in p.iter(_A_BLIP):
-        if next(blip.iterancestors(_W_DRAWING), None) is not None:
-            yield blip
+def _visible_picture_blips(p: CT_P) -> Iterator[_Element]:
+    """Visit visible pictures once, including raster fallbacks for native charts."""
+    if next(p.iter(_A_BLIP), None) is None:
+        return
 
+    def walk(el: _Element, in_drawing: bool) -> Iterator[_Element]:
+        for child in el.iterchildren():
+            tag = child.tag
+            if tag in _DELETED_RUNS:
+                continue
+            if tag == _MC_ALTERNATE_CONTENT:
+                # A chart or 3D model can have its only image in the fallback.
+                # If both branches have a picture, emit just the preferred one.
+                choice = next(child.iterchildren(_MC_CHOICE), None)
+                if choice is not None:
+                    pictures = walk(choice, in_drawing)
+                    first = next(pictures, None)
+                    if first is not None:
+                        yield first
+                        yield from pictures
+                        continue
+                fallback = next(child.iterchildren(_MC_FALLBACK), None)
+                if fallback is not None:
+                    yield from walk(fallback, in_drawing)
+            elif tag == _A_BLIP and in_drawing:
+                yield child
+            elif in_drawing or tag == _W_DRAWING:
+                yield from walk(child, True)
 
-def _has_picture(paragraph) -> bool:
-    return next(_drawing_blips(paragraph._element), None) is not None
+    for run in _wrapped_runs(p):
+        yield from walk(run, False)
 
 
 def _display_math_text(omath_para_el) -> str:
@@ -671,7 +769,7 @@ def _display_math_text(omath_para_el) -> str:
     ).strip()
 
 
-def _paragraph_text(p) -> str:
+def _paragraph_text(p: CT_P) -> str:
     """A ``w:p``'s text as python-docx's ``CT_P.text`` reads it, but with the
     runs inside inline wrappers: that read only direct runs and hyperlinks, so
     a title in a content control lost the heading, and a caption numbered by a
@@ -679,7 +777,7 @@ def _paragraph_text(p) -> str:
     return "".join(run.text for run in _wrapped_runs(p))
 
 
-def _cell_paragraph_text(p) -> str:
+def _cell_paragraph_text(p: CT_P) -> str:
     """Paragraph text inside a table cell, preserving ``m:oMath`` and ``w:noBreakHyphen``
     while keeping python-docx's ``run.text`` newline/tab conventions."""
     parts: list[str] = []
@@ -739,117 +837,125 @@ def _wrapped_runs(el):
             yield from _wrapped_runs(child)
 
 
+def _runs_and_math(el):
+    """The ``w:r`` runs and inline equations of *el* and of the inline wrappers
+    in it, in order."""
+    for child in el.iterchildren():
+        if child.tag in (_W_R, _M_OMATH):
+            yield child
+        elif child.tag in _INLINE_WRAPPERS:
+            yield from _runs_and_math(child)
+
+
+def _run_child_text(el) -> str:
+    """The text one child of a run prints, breaks aside."""
+    if el.tag == _W_T:
+        return normalize_unicode(el.text or "")
+    if el.tag == _W_NO_BREAK_HYPHEN:
+        return "-"
+    if el.tag == _W_TAB:
+        return " "
+    return _omml_to_text(el) if el.tag == _M_OMATH else ""
+
+
+def _section_ends_a_page(p) -> bool:
+    """Whether a section ends with a paragraph and the next one opens a page.
+    How a section starts is said in its own properties, which come at its end."""
+    own = p.find(_W_PPR_SECT_PR)
+    if own is None:
+        return False
+    following = next(iter(own.xpath("following::w:sectPr[1]")), None)
+    kind = None if following is None else following.find(_W_TYPE)
+    return kind is None or kind.get(_W_VAL) not in ("continuous", "nextColumn")
+
+
+def _opening_label(paragraph, traits: _StyleTraits, row: OpeningRow) -> str:
+    """The layout model's label for a row: a title or heading by its style, or
+    by bold type throughout, unless it is as long as a paragraph of text."""
+    text = row.text
+    if len(text) > MAX_HEADING_CHARS:
+        return "text"
+    if traits.name == "Title":
+        return "doc_title"
+    if _heading_level(paragraph, traits, text) is not None:
+        return "paragraph_title"
+    return "paragraph_title" if row.bold and reads_as_bold_heading(text) else "text"
+
+
 def _nearest_block(blocks: list[_Block], index: int, step: int) -> int | None:
-    """Index of the nearest block before (``step=-1``) or after (``step=1``)
-    *index* that is not an empty paragraph."""
+    """Index of the nearest block in the given direction, skipping empty paragraphs."""
     index += step
     while 0 <= index < len(blocks):
         block = blocks[index]
         if not (
-            block.kind == "paragraph"
-            and not _paragraph_text(block.obj._p).strip()
-            and not _has_picture(block.obj)
+            isinstance(block, _ParagraphBlock)
+            and not _paragraph_text(block.paragraph._p).strip()
+            and block.images is None
         ):
             return index
         index += step
     return None
 
 
-def _is_table_caption(blocks: list[_Block], index: int, styles: _Styles) -> bool:
-    """Can the block at *index*, found next to a table, be that table's caption?
-
-    It must be a Caption-styled paragraph, without a picture of its own, that
-    does not name a figure. An unlabelled one directly under a picture stays
-    the picture's caption.
-    """
+def _caption_candidate(
+    blocks: list[_Block], index: int, styles: _Styles, *, for_table: bool
+) -> CT_P | None:
+    """A Caption-styled paragraph beside a float, without a picture of its own."""
     block = blocks[index]
-    if block.kind != "paragraph" or not styles.of(block.obj)[1] or _has_picture(block.obj):
-        return False
-    text = _paragraph_text(block.obj._p).strip()
-    if not text or _FIGURE_CAPTION_START_RE.match(text):
-        return False
-    if _TABLE_CAPTION_START_RE.match(text):
-        return True
-    previous = _nearest_block(blocks, index, -1)
-    return previous is None or not (
-        blocks[previous].kind == "paragraph" and _has_picture(blocks[previous].obj)
-    )
+    if not isinstance(block, _ParagraphBlock):
+        return None
+    paragraph = block.paragraph
+    if not styles.of(paragraph)[1] or block.images is not None:
+        return None
+    text = _paragraph_text(paragraph._p).strip()
+    if not text:
+        return None
+    if not for_table:
+        return None if _TABLE_CAPTION_START_RE.match(text) else paragraph._p
+    if _FIGURE_CAPTION_START_RE.match(text):
+        return None
+    if not _TABLE_CAPTION_START_RE.match(text):
+        # An unlabelled caption directly under a picture belongs to the picture.
+        previous = _nearest_block(blocks, index, -1)
+        if previous is not None:
+            prior = blocks[previous]
+            if isinstance(prior, _ParagraphBlock) and prior.images:
+                return None
+    return paragraph._p
 
 
-def _table_caption_blocks(
-    blocks: list[_Block], kept_tables: set[int], styles: _Styles
-) -> dict[int, int]:
-    """Map each kept table block's index to that of its caption paragraph.
+def _pair_captions(
+    blocks: list[_Block],
+    indices: Iterable[int],
+    styles: _Styles,
+    *,
+    for_table: bool,
+    taken: set[CT_P],
+) -> dict[int, CT_P]:
+    """Pair each table or picture block with a neighbouring caption paragraph.
 
-    A table's caption is the Caption-styled paragraph directly above or below
-    it (empty paragraphs between are skipped). A caption between two tables
-    could be either one's, so the side that the unambiguous captions of the
-    document sit on is tried first — above, on a tie.
+    A caption between two floats could belong to either. Try the side most of
+    the unambiguous captions sit on first. Ties prefer above for tables and
+    below for figures. Each paragraph can caption only one float.
     """
-    above: dict[int, int] = {}
-    below: dict[int, int] = {}
-    # A dropped table (no cells, or too large) must not take its caption along.
-    for index in sorted(kept_tables):
+    above: dict[int, CT_P] = {}
+    below: dict[int, CT_P] = {}
+    for index in indices:
         for side, step in ((above, -1), (below, 1)):
             neighbour = _nearest_block(blocks, index, step)
-            if neighbour is not None and _is_table_caption(blocks, neighbour, styles):
-                side[index] = neighbour
-    shared = set(above.values()) & set(below.values())
-    votes_above = sum(caption not in shared for caption in above.values())
-    votes_below = sum(caption not in shared for caption in below.values())
-    captions: dict[int, int] = {}
-    taken: set[int] = set()  # a scan of captions.values() per table was quadratic
-    for side in (above, below) if votes_above >= votes_below else (below, above):
-        for table_index, caption_index in side.items():
-            if table_index not in captions and caption_index not in taken:
-                captions[table_index] = caption_index
-                taken.add(caption_index)
-    return captions
-
-
-def _is_figure_caption(
-    blocks: list[_Block], index: int, styles: _Styles, taken_table_captions: set[int]
-) -> bool:
-    """Can the block at *index* be a figure's caption paragraph?"""
-    if index in taken_table_captions:
-        return False
-    block = blocks[index]
-    if block.kind != "paragraph" or not styles.of(block.obj)[1] or _has_picture(block.obj):
-        return False
-    text = _paragraph_text(block.obj._p).strip()
-    return bool(text) and not _TABLE_CAPTION_START_RE.match(text)
-
-
-def _figure_caption_blocks(
-    blocks: list[_Block], taken_table_captions: set[int], styles: _Styles
-) -> dict[int, int]:
-    """Map each picture paragraph block index to its paired Caption block index.
-
-    Mirrors :func:`_table_caption_blocks` so manuscripts that print figure
-    captions *above* figures do not suffer an off-by-one shift onto the
-    previous figure. Ties prefer below-figure captions (the common convention).
-    """
-    above: dict[int, int] = {}
-    below: dict[int, int] = {}
-    for index, block in enumerate(blocks):
-        if block.kind != "paragraph" or not _has_picture(block.obj):
-            continue
-        for side, step in ((below, 1), (above, -1)):
-            neighbour = _nearest_block(blocks, index, step)
-            if neighbour is not None and _is_figure_caption(
-                blocks, neighbour, styles, taken_table_captions
-            ):
-                side[index] = neighbour
-    shared = set(above.values()) & set(below.values())
-    votes_above = sum(caption not in shared for caption in above.values())
-    votes_below = sum(caption not in shared for caption in below.values())
-    captions: dict[int, int] = {}
-    taken: set[int] = set()
-    for side in (above, below) if votes_above > votes_below else (below, above):
-        for fig_index, caption_index in side.items():
-            if fig_index not in captions and caption_index not in taken:
-                captions[fig_index] = caption_index
-                taken.add(caption_index)
+            if neighbour is None:
+                continue
+            candidate = _caption_candidate(blocks, neighbour, styles, for_table=for_table)
+            if candidate is not None and candidate not in taken:
+                side[index] = candidate
+    # A shared candidate contributes one vote on each side, cancelling out.
+    prefer_above = len(above) > len(below) or (for_table and len(above) == len(below))
+    captions: dict[int, CT_P] = {}
+    for side in (above, below) if prefer_above else (below, above):
+        for index, caption in side.items():
+            if index not in captions and caption not in taken:
+                captions[index] = caption
+                taken.add(caption)
     return captions
 
 
@@ -888,7 +994,7 @@ class DocxParser:
         self._title_styled: str | None = None
         self._caption_styles: dict[str, str] = {}
         # The w:p being handled, for the title's styled source.
-        self._current_paragraph = None
+        self._current_paragraph: CT_P | None = None
         # Whether the latest heading is a references heading, the section
         # open before it, and whether a reference manager's list is running.
         self._in_references = False
@@ -920,16 +1026,18 @@ class DocxParser:
         # referenced 20,000 times in a 34 KB file made 1 GB of sentences.
         self._pending_footnotes: list[tuple[str, str, str | None]] = []
         self._note_index: dict[tuple[str, str], int] = {}  # (kind, id) -> queue index
-        # One xref per (queue index, deferred_text_index) pair: each deferred
-        # entry referencing a note links to it once, however many marks it holds.
-        self._note_refs: dict[tuple[int, int], None] = {}
+        # A note can be cited by several sentences in the same paragraph.
+        # Record each (queue index, character offset) by deferred entry until
+        # segmentation supplies the source text_ids. A mark with no text of
+        # its own has no offset and follows the preceding entry.
+        self._note_marks: dict[int, list[tuple[int, int | None]]] = {}
+        self._note_refs: list[tuple[int, int]] = []  # (queue index, source text_id)
         # Hyperlink captures awaiting text_id resolution at segmentation time.
-        # Each entry: (url, link_text, section_id, deferred_text_index)
-        self._pending_url_links: list[tuple[str, str, int, int]] = []
-        # The latest text_id at or before each deferred entry, set at segmentation.
-        self._nearest_text_ids: list[int | None] = []
-        # Figures awaiting a Caption-styled paragraph immediately after
-        self._unfilled_caption_figures: list[PaperFigure] = []
+        # Each entry: (url, link_text, section_id, deferred_text_index, offset)
+        self._pending_url_links: list[tuple[str, str, int, int, int]] = []
+        # Figures still awaiting captions in the latest picture group.
+        self._unfilled_caption_figures: deque[PaperFigure] = deque()
+        self._adjacent_to_picture = False
 
         # Resource limits: each image part is encoded once and shared by the
         # figures showing it; the counters feed the warnings parse() records.
@@ -941,9 +1049,9 @@ class DocxParser:
         self._table_cells = 0
         self._table_bytes = 0
         self._tables_dropped = 0
-        self._plain_cache: dict[object, str] = {}
+        self._plain_cache: dict[CT_P, str] = {}
 
-    def _cached_plain(self, p) -> str:
+    def _cached_plain(self, p: CT_P) -> str:
         cached = self._plain_cache.get(p)
         if cached is None:
             cached = self._plain_cache[p] = _paragraph_text(p)
@@ -999,7 +1107,7 @@ class DocxParser:
         # The paragraphs above the first "Abstract" or "Introduction" are the
         # title page, when the document has one: its title lines, byline and
         # affiliations are no sections, however bold or outlined.
-        paragraphs = [block.obj for block in blocks if block.kind == "paragraph"]
+        paragraphs = [block.paragraph for block in blocks if isinstance(block, _ParagraphBlock)]
         opener = next(
             (
                 index
@@ -1033,40 +1141,56 @@ class DocxParser:
         # Read every table's cells first: which tables are kept decides which
         # paragraphs are table captions.
         table_cells = {
-            index: self._table_cells_of(block.obj)
+            index: self._table_cells_of(block.table)
             for index, block in enumerate(blocks)
-            if block.kind == "table"
+            if isinstance(block, _TableBlock)
         }
-        # A table's caption paragraph leaves the body text, as a figure's does.
-        table_captions = _table_caption_blocks(
+        pictures = self._prepare_pictures(blocks)
+        # A dropped table (no cells or too large) leaves its caption in the body.
+        caption_paragraphs: set[CT_P] = set()
+        table_captions = _pair_captions(
             blocks,
-            {index for index, cells in table_cells.items() if cells is not None},
+            (index for index, cells in table_cells.items() if cells is not None),
             self._styles,
+            for_table=True,
+            taken=caption_paragraphs,
         )
-        figure_captions = _figure_caption_blocks(blocks, set(table_captions.values()), self._styles)
-        caption_blocks = set(table_captions.values()) | set(figure_captions.values())
+        figure_captions = _pair_captions(
+            blocks, pictures, self._styles, for_table=False, taken=caption_paragraphs
+        )
+        # Missing or over-limit images still vote for the side of the
+        # caption, but their text must remain in the document body.
+        orphaned = {cap for i, cap in figure_captions.items() if not pictures[i].images}
+        caption_paragraphs.difference_update(orphaned)
         for index, block in enumerate(blocks):
-            if block.kind == "paragraph":
-                if index not in caption_blocks:
-                    fig_cap_idx = figure_captions.get(index)
-                    paired_cap = blocks[fig_cap_idx].obj._p if fig_cap_idx is not None else None
-                    self._handle_paragraph(block.obj, paired_figure_caption_p=paired_cap)
-            elif block.kind == "table":
+            if isinstance(block, _ParagraphBlock):
+                if block.paragraph._p not in caption_paragraphs:
+                    self._handle_paragraph(
+                        block.paragraph,
+                        images=block.images,
+                        paired_figure_caption_p=figure_captions.get(index)
+                        if block.images
+                        else None,
+                        orphaned_caption=block.paragraph._p in orphaned,
+                    )
+            elif isinstance(block, _TableBlock):
+                self._adjacent_to_picture = False
                 cells = table_cells[index]
                 if cells is None:
+                    self._unfilled_caption_figures.clear()
                     continue
+                # Word can place a table between a picture and its explicitly
+                # labelled figure caption. The table owns its own paired caption.
                 self._end_generated_list()
-                caption_index = table_captions.get(index)
-                caption = (
-                    _paragraph_text(blocks[caption_index].obj._p).strip()
-                    if caption_index is not None
-                    else None
-                )
-                if caption:
-                    self._remember_paragraph_style(caption, blocks[caption_index].obj._p)
+                caption_p = table_captions.get(index)
+                caption = None
+                if caption_p is not None:
+                    caption = _paragraph_text(caption_p).strip()
+                    self._remember_paragraph_style(caption, caption_p)
                 self._handle_table(cells, caption=caption)
-            elif block.kind == "math_para":
-                self._handle_math_para(block.obj)
+            else:
+                self._unfilled_caption_figures.clear()
+                self._handle_math_para(block.element)
         self._record_limit_warnings()
         native_refs, reason = reference_entries(self._reference_paragraphs)
         if self._reference_paragraphs:
@@ -1094,6 +1218,42 @@ class DocxParser:
             processing_warnings=self.processing_warnings,
             native_ref_strings=native_refs,
         )
+
+    def _prepare_pictures(self, blocks: list[_Block]) -> dict[int, _ParagraphBlock]:
+        """Resolve drawings once so pairing and rendering use the same image budget."""
+        pictures: dict[int, _ParagraphBlock] = {}
+        remaining = _MAX_FIGURES
+        for index, block in enumerate(blocks):
+            if not isinstance(block, _ParagraphBlock):
+                continue
+            paragraph = block.paragraph
+            p = paragraph._p
+            for blip in _visible_picture_blips(p):
+                if block.images is None:
+                    if (
+                        _heading_level(
+                            paragraph,
+                            self._styles.traits(paragraph),
+                            self._cached_plain(p).strip(),
+                            title_page=p in self._title_page,
+                        )
+                        is not None
+                    ):
+                        break
+                    pictures[index] = block
+                    block.images = []
+                rid = blip.get(f"{{{_NS['r']}}}embed")
+                if not rid:
+                    continue
+                part = paragraph.part.related_parts.get(rid)
+                if part is None or not getattr(part, "blob", None):
+                    continue
+                if remaining:
+                    block.images.append(part)
+                    remaining -= 1
+                else:
+                    self._figures_dropped += 1
+        return pictures
 
     def _paragraph_styled(self, p) -> str | None:
         """A ``w:p``'s text with its runs' inline formatting, as a styled source."""
@@ -1172,15 +1332,17 @@ class DocxParser:
         a literal "$n$" elsewhere in a paragraph with an equation ``n`` would
         be unwrapped too, and an equation the segmenter splits is not held.
 
-        Formula entries are intentionally left with ``is_display_formula`` at
-        its default of ``False`` (the historical DOCX behaviour).
+        The deferred buffer wraps display math in ``$$``. Replace just those
+        delimiters with the flag used by the equation exporter.
         """
         return PaperSentence(
             text_id=text_id,
-            text=text,
+            text=text[2:-2] if entry.is_formula else text,
             section_id=entry.section_id,
             paragraph_id=paragraph_id,
             page_number=entry.page_number,
+            is_display_formula=entry.is_formula,
+            formula_label=entry.formula_label,
             from_ocr=False,
             inline_math=tuple(span for span in entry.inline_math if span in text),
             styled_source=entry.styled,
@@ -1191,65 +1353,59 @@ class DocxParser:
         contents: PaperContents,
         all_segments: list[list[str]],
     ) -> None:
-        """Populate sentences from externally-segmented results.
-
-        The shared assembler drives sentence emission (also tracking the last
-        text_id per deferred entry for footnote xref linking). URL detection is
-        deferred to a second pass here so hyperlink-resolved entries can guard
-        against duplicate regex matches on the same text.
-        """
+        """Emit sentences, then match Word note fields and hyperlinks by offset."""
+        start_paragraph = self._paragraph_counter
         self.sentences, self._sentence_counter, self._paragraph_counter = self.assembler.emit(
             all_segments,
             sentence_factory=self._make_sentence,
             sentence_counter=self._sentence_counter,
             paragraph_counter=self._paragraph_counter,
         )
-        # Each link and note reference walked back over the entries that made
-        # no sentence to find its text_id; carrying it forward once is linear.
-        latest: int | None = None
-        self._nearest_text_ids = []
-        for text_id in self.assembler.last_text_id:
-            latest = latest if text_id is None else text_id
-            self._nearest_text_ids.append(latest)
-
-        # Resolve pending hyperlink captures: the deferred index points to the
-        # paragraph entry; use its last emitted sentence's text_id (or the next
-        # one if the entry itself produced no sentences). Each link scanned the
-        # sentences for its paragraph, so 100,000 links after 20,000
-        # paragraphs took 53 s; the paragraphs are now indexed once.
-        paragraph_of: dict[int, int] = {}
-        for sent in self.sentences:
-            paragraph_of.setdefault(sent.text_id, sent.paragraph_id)
-        for url, link_text, sec_id, deferred_idx in self._pending_url_links:
-            text_id = self._find_nearest_text_id(deferred_idx)
-            link_paragraph_id = paragraph_of.get(text_id)
-            self.links.append(
-                PaperURLLink(
-                    url=url,
-                    section_id=sec_id,
-                    paragraph_id=link_paragraph_id if link_paragraph_id is not None else 0,
-                    text_id=text_id,
-                    link_text=link_text,
-                )
-            )
-
-        # Second pass: regex-detect URLs in sentence text, skipping any
-        # ``(url, text_id)`` pair already covered by a resolved hyperlink so
-        # ``https://...`` displayed verbatim inside a ``w:hyperlink`` doesn't
-        # produce a duplicate ``PaperURLLink``.
-        # Limitation: ``_find_nearest_text_id`` resolves to the *last* sentence
-        # of a multi-sentence paragraph, so a URL-as-display-text hyperlink in
-        # an earlier sentence of the same paragraph can still produce a regex
-        # duplicate. In practice the fix targets URL-only paragraphs (the
-        # common case for verbatim DOI/repository links).
-        hyperlink_covered = {(link.url, link.text_id) for link in self.links}
-        for sent in self.sentences:
-            self._detect_urls(sent, hyperlink_covered)
+        index = SentenceIndex(self.assembler, self.sentences, start_paragraph)
+        fallback = self._anchor_fallbacks(index)
+        self._resolve_note_marks(index, fallback)
+        self.links.extend(index.links(self._pending_url_links, fallback=fallback))
 
         contents.sentences = self.sentences
         contents.links = self.links
         contents.sections_text = DocumentAssembler.build_sections_text(self.sentences)
         contents.xrefs = detect_xrefs(self.sentences, self.tables, self.figures)
+
+    def _anchor_fallbacks(self, index: SentenceIndex) -> dict[int, PaperSentence]:
+        """Last prose sentence before a gap, or the first after a leading gap.
+
+        Skip display equations because they leave text[] on export. Carry
+        the latest sentence forward once, even across many empty entries.
+        """
+        latest = next((s for s in self.sentences if not s.is_display_formula), None)
+        if latest is None:
+            return {}
+        fallback = {-1: latest}
+        for i in range(len(self.assembler)):
+            group = index.by_entry.get(i)
+            if group and not group[-1].is_display_formula:
+                latest = group[-1]
+            else:
+                fallback[i] = latest
+        fallback[len(self.assembler)] = latest
+        return fallback
+
+    def _resolve_note_marks(self, index: SentenceIndex, fallback: dict[int, PaperSentence]) -> None:
+        """Link each note once per citing sentence within its source entry."""
+        for i, marks in self._note_marks.items():
+            candidates = [fallback[i]] if i in fallback else index.by_entry.get(i, [])
+            if not candidates or candidates[0].is_display_formula:
+                continue
+            starts = index.starts(i) if len(candidates) > 1 else []
+            seen: set[tuple[int, int]] = set()
+            for note, offset in marks:
+                # A Word field has no width. If it coincides with the next
+                # sentence's start, it closes the preceding one.
+                pos = -1 if offset is None else max(bisect_left(starts, offset) - 1, 0)
+                key = (note, candidates[pos].text_id)
+                if key not in seen:
+                    seen.add(key)
+                    self._note_refs.append(key)
 
     def create_content_sections(self, contents: PaperContents) -> None:
         """Create dedicated sections for figures, tables, and footnotes.
@@ -1357,31 +1513,191 @@ class DocxParser:
             self._sentence_counter += 1
             note_rows.append((footnote_text_id, printed_num))
 
-        for index, deferred_idx in self._note_refs:
+        for index, source_text_id in self._note_refs:
             footnote_text_id, printed_num = note_rows[index]
             contents.xrefs.append(
                 PaperXref(
                     xref_id=footnote_text_id,
                     xref_type="foot",
                     contents=str(printed_num),
-                    text_id=self._find_nearest_text_id(deferred_idx),
+                    text_id=source_text_id,
                 )
             )
 
-    def _find_nearest_text_id(self, deferred_idx: int) -> int:
-        """Last text_id at or before ``deferred_idx`` in the deferred-texts stream."""
-        nearest = self._nearest_text_ids
-        if nearest:
-            text_id = nearest[min(max(0, deferred_idx), len(nearest) - 1)]
-            if text_id is not None:
-                return text_id
-        return self.sentences[0].text_id if self.sentences else 1
+    # ------------------------------------------------------------------
+    # The opening as page regions
+    # ------------------------------------------------------------------
+
+    def front_regions(self) -> list[FrontRegion]:
+        """The document's opening pages as regions, as the layout model gives a PDF's.
+
+        The front-matter tagger of a standard run reads them
+        (:mod:`bibr.input.docx_front`). A title page can be set in a table or in
+        text boxes, so those are read too. Running heads and the file's properties
+        are left out. A document that prints no text has no regions.
+        """
+        from docx.text.paragraph import Paragraph
+
+        from bibr.front_tagger.contract import MAX_PAGES
+        from bibr.front_tagger.runtime import ABSTRACT_WINDOW_STARTS
+
+        # The tagger reads two pages, looks for an abstract that is not on them
+        # up to two pages later, and reads one that runs off those a page on.
+        pages = OpeningPages(
+            MAX_PAGES + max(ABSTRACT_WINDOW_STARTS) + 1,
+            laid_out=next(self._doc.element.body.iter(_W_RENDERED_BREAK), None) is not None,
+        )
+        for block in _iter_blocks(self._doc):
+            if pages.full:
+                break
+            if isinstance(block, _ParagraphBlock):
+                self._add_opening_paragraph(pages, block.paragraph, boxes=True)
+            elif isinstance(block, _TableBlock):
+                for p in block.table._tbl.iter(_W_P):
+                    if pages.full:
+                        break
+                    # A text box in a cell is read with the paragraph it is anchored to.
+                    if next(p.iterancestors(_W_TXBX_CONTENT), None) is None:
+                        self._add_opening_paragraph(pages, Paragraph(p, self._doc), boxes=True)
+        return pages.regions()
+
+    def _add_opening_paragraph(
+        self, pages: OpeningPages, paragraph: Paragraph, *, boxes: bool
+    ) -> None:
+        """Add a paragraph to the opening's pages as one row.
+
+        A page break inside it splits it, and so does a line break between two
+        type sizes, as on a title page typed as one paragraph. The text of the
+        text boxes anchored in it goes above it, or below it when the anchor
+        follows text of its own.
+        """
+        p = paragraph._p
+        style_id = p.style
+        styles = self._styles
+        traits = styles.traits(paragraph)
+        align = _alignment(p) or styles.value(style_id, _alignment)
+        starts_a_page = _starts_a_page(p)
+        if starts_a_page is None:
+            starts_a_page = styles.value(style_id, _starts_a_page)
+        if starts_a_page:
+            pages.end_page()
+
+        row = OpeningRow(align=align)
+        below: list[CT_P] = []
+        last_size = 0.0
+        line_ended = page_ended = False
+
+        def close_row() -> None:
+            nonlocal row
+            if row.sizes:
+                row.label = _opening_label(paragraph, traits, row)
+                row.abstract_style = traits.name == "Abstract"
+                pages.add(row)
+            row = OpeningRow(align=align)
+
+        def add_boxed(boxed: Iterable[CT_P]) -> None:
+            for inner in boxed:
+                if pages.full:
+                    break
+                self._add_opening_paragraph(
+                    pages, type(paragraph)(inner, paragraph._parent), boxes=False
+                )
+
+        for run in _runs_and_math(p):
+            if pages.full:
+                break
+            if run.tag == _M_OMATH:
+                size = last_size or self._run_size(run, style_id)
+                row.add(_omml_to_text(run), size=size, bold=False)
+                continue
+            if _is_hidden(run, style_id, styles):
+                continue
+            size = self._run_size(run, style_id)
+            bold = _bold_value(run)
+            if bold is None and (r_style := run.find(_W_R_STYLE)) is not None:
+                bold = styles.bold(r_style.get(_W_VAL))
+            bold = traits.bold if bold is None else bold
+            run_style = _run_style(run, styles)
+            for child in _run_children(run):
+                tag = child.tag
+                if tag in (_W_DRAWING, _W_PICT):
+                    if boxes and row.sizes:
+                        below.extend(child.iter(_W_P))
+                    elif boxes:
+                        add_boxed(child.iter(_W_P))
+                    continue
+                if tag == _W_RENDERED_BREAK:
+                    # The row belongs to the page its text starts on.
+                    if row.sizes:
+                        page_ended = True
+                    else:
+                        pages.end_page()
+                    continue
+                if tag == _W_BR and child.get(_W_TYPE) == "page":
+                    close_row()
+                    pages.end_page()
+                    page_ended = line_ended = False
+                    continue
+                if tag in (_W_BR, _W_CR):
+                    line_ended = True
+                    continue
+                text = _run_child_text(child)
+                if not text:
+                    continue
+                if text.strip():
+                    if line_ended:
+                        if row.sizes and size != last_size:
+                            close_row()
+                        else:
+                            row.add("\n", size=size, bold=bold)
+                        line_ended = False
+                    last_size = size
+                row.add(text, size=size, bold=bold, style=run_style)
+        close_row()
+        add_boxed(below)
+        if page_ended or _section_ends_a_page(p):
+            pages.end_page()
+
+    def _run_size(self, run, style_id: str | None) -> float:
+        """The type size of a run in a paragraph with the style *style_id*: its own,
+        else its character style's, else the paragraph style's, else the document's
+        default."""
+        size = _size_value(run)
+        if size is None and (r_style := run.find(_W_R_STYLE)) is not None:
+            size = self._styles.value(r_style.get(_W_VAL), _size_value)
+        if size is None:
+            size = self._styles.value(style_id, _size_value)
+        return size or self._styles.default_size
 
     # ------------------------------------------------------------------
     # Block handlers
     # ------------------------------------------------------------------
 
-    def _handle_paragraph(self, paragraph, *, paired_figure_caption_p=None) -> None:
+    def _record_note_mark(
+        self, kind: str, note_id: str, deferred_idx: int, offset: int | None
+    ) -> None:
+        """Queue the note text on first use and keep each mark's position."""
+        index = self._note_index.get((kind, note_id))
+        if index is None:
+            if kind == "footnote":
+                source, styles = self._footnotes_map, self._footnote_styles_map
+            else:
+                source, styles = self._endnotes_map, self._endnote_styles_map
+            text = source.get(note_id, "").strip()
+            if not text:
+                return
+            index = self._note_index[kind, note_id] = len(self._pending_footnotes)
+            self._pending_footnotes.append((text, kind, styles.get(note_id)))
+        self._note_marks.setdefault(deferred_idx, []).append((index, offset))
+
+    def _handle_paragraph(
+        self,
+        paragraph: Paragraph,
+        *,
+        images: list[Part] | None = None,
+        paired_figure_caption_p: CT_P | None = None,
+        orphaned_caption: bool = False,
+    ) -> None:
         self._current_paragraph = paragraph._p
         traits = self._styles.traits(paragraph)
         style_name, caption_style = traits.name, traits.caption
@@ -1400,8 +1716,15 @@ class DocxParser:
         level = _heading_level(
             paragraph, traits, plain, title_page=paragraph._p in self._title_page
         )
-        if level is None and plain and not (caption_style or bibliography):
+        if level is None and plain and images is None and not (caption_style or bibliography):
             level = self._unstyled_heading_level(paragraph, traits, plain, previous_text)
+        # A new picture group or section ends the previous group's captions.
+        # After intervening prose, require an explicit figure label.
+        if images is not None or level is not None:
+            self._unfilled_caption_figures.clear()
+            self._adjacent_to_picture = bool(images)
+        elif plain and not caption_style:
+            self._adjacent_to_picture = False
         if level is not None:
             if plain:
                 self._handle_heading(plain, level, style_name)
@@ -1420,8 +1743,15 @@ class DocxParser:
             self._end_generated_list()
 
         # Caption-styled paragraph: drain pending images, attach text as caption.
-        if self._unfilled_caption_figures and plain and caption_style:
-            fig = self._unfilled_caption_figures.pop(0)
+        if (
+            self._unfilled_caption_figures
+            and plain
+            and caption_style
+            and not orphaned_caption
+            and (self._adjacent_to_picture or _FIGURE_CAPTION_START_RE.match(plain))
+            and not _TABLE_CAPTION_START_RE.match(plain)
+        ):
+            fig = self._unfilled_caption_figures.popleft()
             fig.caption = plain
             self._remember_paragraph_style(plain, paragraph._p)
             fig.label = caption_label(plain, "figure")
@@ -1439,47 +1769,62 @@ class DocxParser:
         math_buf: list[str] = []
         # The same text with its inline formatting (PaperSentence.styled_source).
         styled_buf = StyledText()
-        # (kind, id) pairs — "footnote" and "endnote" ids collide otherwise.
-        pending_note_refs: list[tuple[str, str]] = []
-        had_image = False
+        # Footnote and endnote ids are independent. Offsets count characters
+        # in the current deferred entry, starting over after display math.
+        pending_note_refs: list[tuple[str, str, int]] = []
+        pending_display: DeferredText | None = None
+        prefix = CollapsedLength()
+        measured = 0
         w = _NS["w"]
         m = _NS["m"]
 
-        def flush_body() -> None:
-            nonlocal styled_buf
+        def anchor_offset() -> int:
+            """Measure only the runs since the last anchor, including inline math."""
+            nonlocal measured
+            added = "".join(text_buf[measured:])
+            measured = len(text_buf)
+            if not prefix.last:
+                added = added.lstrip()
+            # The assembler composes Unicode across runs but preserves every
+            # interior space. Count each space as a character during measurement.
+            prefix.add(re.sub(r"\s", "_", added))
+            return prefix.length()
+
+        def flush_body(*, final: bool = False) -> None:
+            nonlocal styled_buf, prefix, measured
             txt = "".join(text_buf).strip()
             text_buf.clear()
+            prefix = CollapsedLength()
+            measured = 0
             inline_math = tuple(math_buf)
             math_buf.clear()
             styled = styled_buf.markup()
             styled_buf = StyledText()
-            if not txt:
+            # Only a plain label making up the entire tail of the same
+            # paragraph belongs to the display. Keep marked text as prose
+            # so notes and links still have an exported source sentence.
+            if (
+                final
+                and pending_display is not None
+                and not pending_note_refs
+                and (label := PARENTHESIZED_LABEL.fullmatch(txt))
+            ):
+                pending_display.formula_label = label.group(1)
                 return
-            # Footnote refs collected so far attach to this just-flushed entry.
-            deferred_idx = self.assembler.append(
-                txt,
-                None,
-                self._current_section_id,
-                True,
-                False,
-                inline_math=inline_math,
-                styled=styled,
-            )
-            for kind, note_id in pending_note_refs:
-                index = self._note_index.get((kind, note_id))
-                if index is None:
-                    source = self._footnotes_map if kind == "footnote" else self._endnotes_map
-                    note_text = source.get(note_id, "").strip()
-                    if not note_text:
-                        continue
-                    style_src = (
-                        self._footnote_styles_map
-                        if kind == "footnote"
-                        else self._endnote_styles_map
-                    )
-                    index = self._note_index[kind, note_id] = len(self._pending_footnotes)
-                    self._pending_footnotes.append((note_text, kind, style_src.get(note_id)))
-                self._note_refs[index, deferred_idx] = None
+            if txt:
+                self.assembler.append(
+                    txt,
+                    None,
+                    self._current_section_id,
+                    True,
+                    False,
+                    inline_math=inline_math,
+                    styled=styled,
+                )
+            # A paragraph containing only fields still owns its notes.
+            deferred_idx = len(self.assembler) - 1
+            for kind, note_id, offset in pending_note_refs:
+                self._record_note_mark(kind, note_id, deferred_idx, offset if txt else None)
             pending_note_refs.clear()
 
         def inline_math(math_el, extra_buf: list[str] | None) -> None:
@@ -1499,7 +1844,7 @@ class DocxParser:
             mirrored into it — used so a ``w:hyperlink`` wrapper can capture
             its display text without re-implementing this walk.
             """
-            nonlocal had_image
+            nonlocal pending_display
 
             def emit_separator() -> None:
                 """Space for markup that ends a run of text, if not already spaced."""
@@ -1523,6 +1868,8 @@ class DocxParser:
                     if extra_buf is not None:
                         extra_buf.append("-")
                 elif rt in _RUN_SEPARATORS:
+                    if rt != _W_TAB:
+                        pending_display = None
                     # A line break, tab or carriage return inside a run carries
                     # no text of its own, so dropping it fused the words on
                     # either side: a Shift+Enter title page collapsed to
@@ -1534,18 +1881,18 @@ class DocxParser:
                 elif rt == f"{{{w}}}footnoteReference":
                     fn_id = run_child.get(f"{{{w}}}id")
                     if fn_id is not None:
-                        pending_note_refs.append(("footnote", fn_id))
+                        pending_note_refs.append(("footnote", fn_id, anchor_offset()))
                 elif rt == f"{{{w}}}endnoteReference":
                     # Endnote references were dropped on the floor, so a
                     # document using endnotes (the humanities convention for
                     # bibliographies) exported none of them.
                     en_id = run_child.get(f"{{{w}}}id")
                     if en_id is not None:
-                        pending_note_refs.append(("endnote", en_id))
+                        pending_note_refs.append(("endnote", en_id, anchor_offset()))
                 elif rt == f"{{{m}}}oMath":
                     inline_math(run_child, extra_buf)
                 elif rt == f"{{{w}}}drawing" or rt == _W_PICT:
-                    had_image = had_image or rt != _W_PICT
+                    pending_display = None
                     # A drawing can be a text box rather than a picture, and
                     # its paragraphs are real document text — pull quotes,
                     # boxed methods notes, poster-style layouts. Nothing walked
@@ -1580,20 +1927,13 @@ class DocxParser:
             capture hyperlink display text for ``PaperURLLink.link_text`` while
             still keeping the text inline in the paragraph stream.
             """
+            nonlocal pending_display
             for child in parent_el.iterchildren():
                 tag = child.tag
                 if tag == f"{{{m}}}oMathPara":
                     # Display math — flush any text so far, then emit math as own entry
                     flush_body()
-                    math_text = _display_math_text(child)
-                    if math_text:
-                        self.assembler.append(
-                            f"$${math_text}$$",
-                            None,
-                            self._current_section_id,
-                            needs_segmentation=False,
-                            is_formula=True,
-                        )
+                    pending_display = self._handle_math_para(child)
                 elif tag == f"{{{m}}}oMath":
                     inline_math(child, into_buf)
                 elif tag == f"{{{w}}}r":
@@ -1601,6 +1941,7 @@ class DocxParser:
                     walk_run(child, into_buf)
                 elif tag == f"{{{w}}}hyperlink":
                     walk_hyperlink(child, into_buf)
+                    pending_display = None
                 elif tag in _INLINE_WRAPPERS:
                     # Tracked insertion, content control, field, smart tag...:
                     # walk its content as paragraph-level text.
@@ -1626,27 +1967,27 @@ class DocxParser:
                 # 250 MB of link text from a 1 MB paragraph 250 deep.
                 walk_content(link_el, into_buf)
                 return
+            deferred_idx = len(self.assembler)
+            offset = anchor_offset()
             link_text_buf: list[str] = []
             walk_content(link_el, link_text_buf)
-            link_text = "".join(link_text_buf).strip() or target_url
-            # text_id is unknown until segmentation; record the deferred
-            # entry index that *will* hold this paragraph's text. Since
-            # we have not yet flushed, the next deferred index is
-            # ``len(self._deferred_texts)`` — apply_segmentation resolves
-            # it once sentences exist.
+            display = normalize_unicode("".join(link_text_buf))
+            if offset:
+                offset += len(display) - len(display.lstrip())
             self._pending_url_links.append(
                 (
                     target_url,
-                    link_text,
+                    display.strip() or target_url,
                     self._current_section_id,
-                    len(self.assembler),
+                    deferred_idx,
+                    offset,
                 )
             )
 
         walk_content(paragraph._element)
 
         # Images: extract after the text walk so we know section context
-        if had_image:
+        if images:
             paired_caption_text = (
                 _paragraph_text(paired_figure_caption_p).strip()
                 if paired_figure_caption_p is not None
@@ -1654,10 +1995,7 @@ class DocxParser:
             )
             if paired_caption_text:
                 self._remember_paragraph_style(paired_caption_text, paired_figure_caption_p)
-            for img_pos, image_part in enumerate(_image_parts(paragraph, self._doc)):
-                if len(self.figures) >= _MAX_FIGURES:
-                    self._figures_dropped += 1
-                    continue
+            for img_pos, image_part in enumerate(images):
                 image_b64 = self._figure_image(image_part)
                 cap_for_fig = paired_caption_text if img_pos == 0 and paired_caption_text else None
                 fig = PaperFigure(
@@ -1680,7 +2018,7 @@ class DocxParser:
                     self._unfilled_caption_figures.append(fig)
                 self._figure_counter += 1
 
-        flush_body()
+        flush_body(final=True)
         if self._in_references and self._under_reference_list_name:
             texts = [e.text for e in self.assembler.entries[first_entry:] if not e.is_formula]
             if texts:
@@ -1708,11 +2046,9 @@ class DocxParser:
         equation, or a line of a table of contents.
         """
         p = paragraph._p
-        if (
-            (traits.name or "").lower().startswith("toc")
-            or _has_picture(paragraph)
-            or next(p.iter(_M_OMATH), None) is not None
-        ):
+        if (traits.name or "").lower().startswith("toc") or next(
+            p.iter(_M_OMATH), None
+        ) is not None:
             return None
         if reads_as_reference_heading(plain):
             return 1
@@ -1779,20 +2115,21 @@ class DocxParser:
         open_headings.append(section)
         self._current_section_id = self._section_counter
 
-    def _handle_math_para(self, omath_para_el) -> None:
+    def _handle_math_para(self, omath_para_el) -> DeferredText | None:
         """Block-level OMML — emit as a non-segmented formula deferred entry."""
         math_text = _display_math_text(omath_para_el)
         if not math_text:
-            return
-        self.assembler.append(
+            return None
+        index = self.assembler.append(
             f"$${math_text}$$",
             None,
             self._current_section_id,
             needs_segmentation=False,
             is_formula=True,
         )
+        return self.assembler.entries[index]
 
-    def _table_cells_of(self, table) -> list[list[str]] | None:
+    def _table_cells_of(self, table: Table) -> list[list[str]] | None:
         """A table's cell texts, one list per row padded to the widest row, or
         ``None`` when the table has no cells or is over the size limits."""
         rows = _table_rows(table._tbl)
@@ -1806,8 +2143,8 @@ class DocxParser:
 
         # A merged cell's text is read once, however many grid cells it fills,
         # and charged at its rendered size in each of them.
-        texts: dict[object, str] = {}
-        costs: dict[object, int] = {}
+        texts: dict[CT_Tc, str] = {}
+        costs: dict[CT_Tc, int] = {}
         chars = 0
         char_width = 1
         for row in rows:
@@ -1840,7 +2177,7 @@ class DocxParser:
         header_row = cell_rows[0]
         data_rows = cell_rows[1:] if len(cell_rows) > 1 else []
         df = pd.DataFrame(data_rows, columns=header_row)
-        html = df.to_html(index=False)
+        html = frame_html(df)
         self.tables.append(
             PaperTable(
                 table_id=self._table_counter,
@@ -1880,29 +2217,3 @@ class DocxParser:
                 "ascii"
             )
         return image_b64
-
-    def _detect_urls(
-        self,
-        sent: PaperSentence,
-        already_covered: set[tuple[str, int]] | None = None,
-    ) -> None:
-        """Find the URLs written out in the sentence and append PaperURLLink entries.
-
-        ``already_covered`` is an optional ``{(url, text_id)}`` guard set —
-        hits whose ``(url, text_id)`` is in the set are skipped so a
-        ``w:hyperlink`` whose display text equals its URL doesn't produce a
-        second link entry.
-        """
-        for found in find_text_links(sent.text, bare=False):
-            url = found.url
-            if already_covered is not None and (url, sent.text_id) in already_covered:
-                continue
-            self.links.append(
-                PaperURLLink(
-                    url=url,
-                    section_id=sent.section_id,
-                    paragraph_id=sent.paragraph_id,
-                    text_id=sent.text_id,
-                    link_text=None,
-                )
-            )

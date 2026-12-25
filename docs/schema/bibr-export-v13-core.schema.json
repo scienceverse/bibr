@@ -3,7 +3,7 @@
   "$defs": {
     "AffiliationExport": {
       "additionalProperties": false,
-      "description": "One distinct affiliation from the author byline.\n\nBuilt on every run from the byline strings. The parsed components come\nfrom an LLM and stay null when no LLM ran or it returned no parse.",
+      "description": "One distinct affiliation from the author byline.\n\nBuilt on every run from the byline strings. An LLM parses the components,\nor local rules in standard mode; one that is not printed, or that could not\nbe told from the rest, is null.",
       "properties": {
         "affiliation_id": {
           "description": "Primary key; 1-based position in first-seen order.",
@@ -1046,7 +1046,7 @@
           ]
         },
         "latex": {
-          "description": "Equation expression as extracted (LaTeX from OCR/formula model/XML/DOCX, or plain text when read from a PDF text layer without formula recognition).",
+          "description": "Equation expression as extracted. This can be LaTeX or plain text, including flattened MathML from XML and formulas read from the PDF text layer.",
           "title": "Latex",
           "type": "string"
         },
@@ -1249,7 +1249,7 @@
         },
         "label": {
           "default": null,
-          "description": "The printed label without the word, as printed with whitespace removed: '3', '3.1', 'S2', 'A1', 'IV'; a 'Supplementary Figure 4' caption gives 'S4'. In-text references resolve by it. Not unique: the unmerged pieces of a figure split across pages repeat it ('Figure 3. Cont.'), and references target the piece not marked as continued. Null when none was printed or detected.",
+          "description": "The printed label without the word, as printed with whitespace removed: '3', '3.1', 'S2', 'A1', 'IV'; a 'Supplementary Figure 4' caption gives 'S4'. In-text references resolve by it. Not unique: the unmerged pieces of a figure split across pages repeat it ('Figure 3. Cont.'), and references target the piece not marked as continued. A PDF figure whose caption was not found can still have the label printed next to it. Null when none was printed or detected.",
           "title": "Label",
           "type": [
             "string",
@@ -3183,7 +3183,7 @@
         },
         "start": {
           "default": null,
-          "description": "Where the printed reference starts in text[].text of text_id: a 0-based offset in Unicode code points; null when it was not located, as for every footnote reference bibr writes.",
+          "description": "Where the printed reference starts in text[].text of text_id: a 0-based offset in Unicode code points. Null when unavailable, including for DOCX note fields that occupy no characters in the text and for PDF note references.",
           "minimum": 0,
           "title": "Start",
           "type": [
@@ -3192,7 +3192,7 @@
           ]
         },
         "target_id": {
-          "description": "Primary key of the referenced row, by xref_type: bib \u2192 bib_id, figure \u2192 figure_id, table \u2192 table_id, footnote \u2192 footnote_id, supplement \u2192 supplement_id, equation \u2192 equation_id, section \u2192 section_id. A figure or table reference resolves by the label it prints; extraction.diagnostics.xref_tier says when a paper with no labels fell back to position. Null whenever the reference could not be resolved to an exported row.",
+          "description": "Primary key of the referenced row, by xref_type: bib \u2192 bib_id, figure \u2192 figure_id, table \u2192 table_id, footnote \u2192 footnote_id, supplement \u2192 supplement_id, equation \u2192 equation_id, section \u2192 section_id. A figure or table reference resolves by the label it prints; extraction.diagnostics.xref_tier says when it was linked to a float without a label instead. Null whenever the reference could not be resolved to an exported row.",
           "minimum": 1,
           "title": "Target Id",
           "type": [
@@ -3201,7 +3201,7 @@
           ]
         },
         "text_id": {
-          "description": "text[].text_id of the sentence containing the reference. A footnote reference without start and end was not located in its sentence, so its text_id is approximate. bibr locates no footnote marks: it puts a DOCX note's reference on the last sentence of the paragraph holding the mark and a PDF note's on the sentence before the note, and gives a PDF note printed without a mark no reference.",
+          "description": "text[].text_id of the sentence containing the reference. DOCX footnote and endnote fields follow their position in the paragraph. A mark at a sentence boundary belongs to the preceding sentence. A paragraph without prose can use a nearby sentence. PDF note references use the sentence before the note as an approximation. A PDF note without a printed mark has no reference.",
           "minimum": 1,
           "title": "Text Id",
           "type": "integer"

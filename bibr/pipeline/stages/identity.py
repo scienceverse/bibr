@@ -71,7 +71,7 @@ def _pdf_doi_evidence(fs: FileState) -> PdfDoiEvidence | None:
         pages = sorted(p for p in processed if isinstance(p, int))[: len(_EVIDENCE_PAGES)]
     if not pages:
         return None
-    cached = getattr(fs, "pdf_doi_evidence", None)
+    cached = fs.pdf_doi_evidence
     if cached is not None and set(pages).issubset(cached.pages):
         if tuple(pages) == cached.pages:
             return cached
@@ -171,6 +171,17 @@ class IdentityValidationStage:
                     exc=exc,
                 )
                 logger.warning("Identity validation failed for %s", fs.path.name, exc_info=True)
+                continue
+            # Labelled PDF links need the final sentence spans and selected DOI.
+            # A damaged annotation must never invalidate a successful selection.
+            paper = fs.paper
+            if paper and paper.metadata and getattr(paper.contents, "pdf_uri_links", None):
+                from bibr.structure.pdf_anchors import add_pdf_anchor_links
+
+                try:
+                    await asyncio.to_thread(add_pdf_anchor_links, paper.contents, paper.metadata)
+                except Exception:  # noqa: BLE001 - keep the links extracted from the text
+                    logger.warning("Could not match PDF link annotations", exc_info=True)
         ctx.progress.stage_end(self.name)
 
     @staticmethod

@@ -11,9 +11,17 @@ accelerator is used whenever present. Concurrent requests coalesce through
 a shared :class:`bibr.serve.batching.GpuBatcher`.
 """
 
+from __future__ import annotations
+
 import logging
+from typing import TYPE_CHECKING
 
 from bibr.segmenter_base import BaseSentenceSegmenter, _is_trivial_single_sentence
+
+if TYPE_CHECKING:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from bibr.serve.batching import GpuBatcher
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +42,8 @@ class SentenceSegmenter(BaseSentenceSegmenter):
         # (lazily built in ``_get_batcher``): a single collector + single-thread
         # executor serialize access to the non-thread-safe wtpsplit/ONNX model
         # and coalesce concurrent requests' texts into one call.
-        self._batcher = None
-        self._gpu_executor = None
+        self._batcher: GpuBatcher[str, list[str]] | None = None
+        self._gpu_executor: ThreadPoolExecutor | None = None
         super().__init__(
             model_name=model_name,
             use_gpu=use_gpu,
@@ -49,14 +57,14 @@ class SentenceSegmenter(BaseSentenceSegmenter):
         # against the local SentenceSegmenter for ResourceManager checks.
         return True
 
-    def _get_batcher(self):
+    def _get_batcher(self) -> GpuBatcher[str, list[str]]:
         """Lazily build the micro-batcher over ``_split_many``.
 
         Built on first use (not in ``__init__``) so it binds nothing to a loop
         until a request submits; rebuilt only if absent. No ``await`` here, so
         it runs atomically on the single-threaded event loop.
         """
-        batcher = getattr(self, "_batcher", None)
+        batcher: GpuBatcher[str, list[str]] | None = getattr(self, "_batcher", None)
         if batcher is None:
             from concurrent.futures import ThreadPoolExecutor
 

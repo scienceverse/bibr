@@ -11,12 +11,17 @@ belong to ``bibr.extract.core_metadata`` and ``bibr.extract.ref_extractor``.
 import logging
 import re
 import unicodedata
+from typing import SupportsIndex, SupportsInt
 
 import pandas as pd
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.extract.author_email_harvester import _CORRESPONDING_MARKER_RE
-from bibr.ocr.ref_patterns import _AUTHOR_DATE_COMMA_LEAD, _looks_like_author_date_start
+from bibr.ocr.ref_patterns import (
+    _AUTHOR_DATE_COMMA_LEAD,
+    SOURCE_LOCATOR_RE,
+    _looks_like_author_date_start,
+)
 from bibr.ocr.ref_patterns import _REF_HEADER_RE as _WHOLE_REF_HEADER_RE
 from bibr.paper_contents import CanonicalSection, PaperContents
 from bibr.structure.reference_boundaries import TERMINAL_REFERENCE_BOUNDARY_RE
@@ -85,6 +90,28 @@ def _printed_entry_number(text: str) -> int | None:
     return int(digits.group(0)) if digits else None
 
 
+def _numbered_bibliography(texts: list[str]) -> bool:
+    """Some journals print the entire bibliography under 'Notes'.
+
+    Require a continuous list from 1, nearly all entries dated and at
+    least half with a source locator. Ordinary prose notes and short-form
+    citations still go through the separate footnote-citation path.
+    """
+    entries: list[str] = []
+    for text in texts:
+        number = _printed_entry_number(text)
+        if number is not None:
+            if number != len(entries) + 1:
+                return False
+            entries.append(text)
+    if len(entries) < 5 or len(entries) * 4 < len(texts) * 3:
+        return False
+    dated = [entry for entry in entries if YEARISH_RE.search(entry)]
+    return len(dated) * 5 >= len(entries) * 4 and (
+        sum(bool(SOURCE_LOCATOR_RE.search(entry)) for entry in dated) * 2 >= len(entries)
+    )
+
+
 # Boundary-only evidence that a row opens an unnumbered author/byline entry.
 # Deliberately narrower than ``_looks_like_complete_entry_start``: journal and
 # container continuations can be capitalized and carry a later online year.
@@ -102,7 +129,7 @@ _ORCID_BARE_INLINE_RE = re.compile(r"\b\d{4}-\d{4}-\d{4}-\d{3}[\dX]\b")
 
 
 def _looks_like_complete_entry_start(text: str) -> bool:
-    s = _ENTRY_NUMBERING_RE.sub("", text.lstrip(), count=1)
+    s = _ENTRY_NUMBERING_RE.sub("", text.lstrip(), count=1).lstrip("*∗†‡•▪◦ ")
     return bool(s) and s[0].isupper() and bool(YEARISH_RE.search(text))
 
 
@@ -147,6 +174,86 @@ _REFERENCE_REGION_LABELS = frozenset({"reference", "reference_content"})
 # digit, or a closing bracket ("… Food Control 4;189-201.", "… [cited 2024].").
 # An entry that breaks off mid-title ("… used by the Codex") does not.
 _FINISHED_ENTRY_END_RE = re.compile(r"[.\d)\]]\s*$")
+
+# The heading of a part appended after the article with a list of its own: an
+# appendix or supplement, or a reference list named as the supplement's.
+_APPENDED_PART_HEADING_RE = re.compile(
+    r"^\s*(?:(?:online|electronic)\s+)?"
+    r"(?:supplement(?:ary|al)?\b|supporting\s+(?:information|material)|appendi(?:x|ces)\b"
+    r"|annex(?:e|es)?\b|SI\s+(?:references|bibliography|appendix)\b)",
+    re.IGNORECASE,
+)
+
+
+def _later_page(page: object, than: object) -> bool:
+    """Whether *page* is a later page than *than* (False when either is unknown)."""
+    current, previous = _page_index(page), _page_index(than)
+    return current is not None and previous is not None and current > previous
+
+
+# The head of a list filed outside the reference section. Between two entry
+# starts of a reclaimed head lie the other rows of one entry (its title, its
+# publisher) or the "——" repeats of its author: at most this many.
+_HEAD_MAX_CONTINUATION_ROWS = 4
+# Entry starts read at the top of the list for its order and name style, and
+# how many of them the list must show.
+_HEAD_LIST_SAMPLE = 8
+_HEAD_MIN_LIST_STARTS = 4
+_HEAD_LIST_SAMPLE_ROWS = 60
+
+
+# The initials after a family name: "A.", "A. B.", "J.-P.", or "AB" before a
+# separator.
+_INITIALS_RUN_RE = re.compile(r"(?:[A-ZÀ-ÖØ-Þ]{1,2}(?:\.|(?=[\s,;:(&]|$))[\s\-\u2010]*)+")
+_BYLINE_CONNECTORS = ("and ", "et ", "und ", "y ", "e ")
+
+
+def _family_lead(text: str) -> tuple[str, str] | None:
+    """The family name a row opens on, as a sort key, and how the name is written.
+
+    The style is "given" for a given name in full ("Chakraborty, Aishika. …")
+    and, for initials, says what follows them: "initials+byline" when the
+    byline goes on or closes on its year ("Bechtel, W., Abrahamsen, A. …",
+    "Bechtel, W. (2009). …"), "initials+colon" ("Adams, A. B.: …"),
+    "initials+end" for a bare name and "initials+text" otherwise. None when
+    the row does not open on "Family, Given".
+    """
+    collapsed = " ".join(text.split())
+    match = _AUTHOR_DATE_COMMA_LEAD.match(collapsed)
+    if match is None:
+        return None
+    family = unicodedata.normalize("NFKD", match.group("family")).casefold()
+    key = "".join(char for char in family if char.isalpha())
+    if not key:
+        return None
+    after_family = collapsed[match.end("family") :].lstrip(", ")
+    initials = _INITIALS_RUN_RE.match(after_family)
+    if initials is None:
+        return key, "given"
+    rest = after_family[initials.end() :].lstrip()
+    if not rest:
+        return key, "initials+end"
+    if rest[0] in ",;(&" or rest.startswith(_BYLINE_CONNECTORS):
+        return key, "initials+byline"
+    return key, "initials+colon" if rest[0] == ":" else "initials+text"
+
+
+def _number_shape(text: str) -> str | None:
+    """How a row prints its list number: "[#]", "#.", "(#)" or "#"."""
+    match = _ENTRY_NUMBERING_RE.match(text)
+    if match is None:
+        return None
+    return re.sub(r"\d+", "#", "".join(match.group(0).split()))
+
+
+def _page_index(page: object) -> int | None:
+    if not isinstance(page, (str, bytes, bytearray, SupportsInt, SupportsIndex)):
+        return None
+    try:
+        return int(page)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
 
 # A four-digit year, compared entry by entry between two printings of a list.
 _LIST_YEAR_RE = re.compile(r"\b(?:1[6-9]|20)\d{2}\b")
@@ -228,6 +335,46 @@ _STATEMENT_SECTION_TYPES = frozenset(
 _DISPLACED_HEADING_MAX_ENTRIES = 3
 # A statement section must hold at least this many dated entries to be the list.
 _DISPLACED_MIN_ENTRIES = 5
+
+
+# "Please cite as:" / "Cite as:" at the foot of a list, and the label a Spanish
+# journal sets there in capitals with no colon ("FORMA DE CITAR Farrell MD. …").
+# The labels that name the article ("To cite this article:", "Cite this paper
+# as:", …) come from bibr.extract.self_citation, which reads the same block on
+# the first page.
+_CITE_AS_CUE_RE = re.compile(
+    r"^\W*(?:(?:please\s+)?cite\s+as\s*:|forma\s+de\s+citar\b)", re.IGNORECASE
+)
+# The citation after the cue opens like an entry; with more dated entry starts
+# after it than this, the block sits inside the list (a sidebar read early).
+_OWN_CITATION_MAX_ENTRY_STARTS = 2
+
+
+def _opens_own_citation(text: str) -> bool:
+    """Whether a row opens the article's own citation block."""
+    from bibr.extract.self_citation import _cue
+
+    if _CITE_AS_CUE_RE.match(text):
+        return True
+    match, names_this_article = _cue(text)
+    return match is not None and names_this_article
+
+
+def _own_citation_ends_list(texts: list[str], position: int) -> bool:
+    """Whether the row at *position* is the article's own citation printed below the list.
+
+    Journals print "To cite this article: …" or "Please cite as: …" with the
+    dates and the licence under the last reference; read on, the block became
+    one more entry or ran into the last one. It ends the list when nothing
+    after it continues the list: no numbered row and at most the citation's
+    own entry start(s).
+    """
+    if not _opens_own_citation(texts[position]):
+        return False
+    after = texts[position + 1 :]
+    if any(_printed_entry_number(text) is not None for text in after):
+        return False
+    return sum(map(_is_dated_entry_start, after)) <= _OWN_CITATION_MAX_ENTRY_STARTS
 
 
 def _is_dated_entry_start(text: str) -> bool:
@@ -458,6 +605,17 @@ class RefLocator:
             for name in section_names
             if str(name) not in printed and _is_printed_reference_heading(str(name))
         ]
+        if not printed:
+            for name in section_names:
+                if str(name).strip().casefold() not in {"notes", "endnotes"}:
+                    continue
+                rows = self.sentences_df.loc[self.sentences_df["section_name"] == name, "text"]
+                if _numbered_bibliography(rows.astype(str).tolist()) and not any(
+                    _is_reference_heading(str(other)) for other in section_names
+                ):
+                    printed.append(str(name))
+                    self._add_boundary_flag("numbered_bibliography_in_notes")
+                    break
         if has_section_col:
             for section_name in printed:
                 mask = self.sentences_df["section_name"] == section_name
@@ -488,9 +646,7 @@ class RefLocator:
             model_header = self._model_reference_header()
             if model_header is not None:
                 mask = self.sentences_df["section_name"] == model_header
-                header_df: pd.DataFrame = self._drop_preceding_article_rows(
-                    self.sentences_df[mask].copy()
-                )
+                header_df = self._drop_preceding_article_rows(self.sentences_df[mask].copy())
                 if (
                     not header_df.empty
                     and not header_df["text"].astype(str).str.contains(YEARISH_RE).any()
@@ -684,7 +840,7 @@ class RefLocator:
         title_rows = df[df["section_id"].isin(title_ids) & df["page_number"].notna()]
         if title_rows.empty:
             return None
-        first = title_rows.loc[title_rows["text_id"].idxmin()]
+        first = title_rows.iloc[title_rows["text_id"].argmin()]
         if first["page_number"] != df["page_number"].dropna().min():
             return None
         return first["page_number"], int(first["text_id"])
@@ -750,7 +906,7 @@ class RefLocator:
             if dated < 3:
                 continue
             ref_df = df.iloc[rows].copy()
-            ref_df.iloc[0, ref_df.columns.get_loc("text")] = rest
+            ref_df.iat[0, list(ref_df.columns).index("text")] = rest
             if not rest:
                 ref_df = ref_df.iloc[1:]
             logger.info(
@@ -821,7 +977,10 @@ class RefLocator:
         next_id = int(df["text_id"].max()) + 1 if "text_id" in df.columns and len(df) else 1
         records: list[dict] = []
         for table in sorted(tables, key=lambda t: (t.page_number or 0, t.table_id)):
-            section = ref_sections.get(getattr(table, "_body_section_id", None))
+            section_id = getattr(table, "_body_section_id", None)
+            if section_id is None:
+                continue
+            section = ref_sections.get(section_id)
             if section is None:
                 continue
             for cells in table.contents:
@@ -861,12 +1020,15 @@ class RefLocator:
         if ref_df.empty or "text" not in ref_df.columns:
             return ref_df
         credible_starts = 0
-        for position, text in enumerate(ref_df["text"].astype(str)):
+        texts = ref_df["text"].astype(str).tolist()
+        for position, text in enumerate(texts):
             if _looks_like_terminal_reference_start(text):
                 credible_starts += 1
             if position < 2 or _ENTRY_NUMBERING_RE.match(text):
                 continue
-            if not TERMINAL_REFERENCE_BOUNDARY_RE.match(text):
+            if not TERMINAL_REFERENCE_BOUNDARY_RE.match(text) and not _own_citation_ends_list(
+                texts, position
+            ):
                 continue
             if credible_starts < 2:
                 continue
@@ -878,7 +1040,82 @@ class RefLocator:
             if "terminal_boundary_trimmed" not in flags:
                 flags.append("terminal_boundary_trimmed")
             return ref_df.iloc[:position].copy()
-        return self._trim_after_complete_numbered_list(ref_df)
+        return self._trim_after_complete_numbered_list(self._trim_appended_numbered_list(ref_df))
+
+    def _appended_part_follows(self, ref_df: pd.DataFrame) -> bool:
+        """Whether a section headed as an appendix or supplement follows the reference section."""
+        if "section_id" not in ref_df.columns:
+            return False
+        section_ids = ref_df["section_id"].dropna()
+        if section_ids.empty:
+            return False
+        last_reference_section = section_ids.max()
+        for section in self.contents.sections:
+            if section.section_id is None or section.section_id <= last_reference_section:
+                continue
+            if section.section_type == CanonicalSection.APPENDIX or _APPENDED_PART_HEADING_RE.match(
+                str(section.header or "")
+            ):
+                return True
+        return False
+
+    def _trim_appended_numbered_list(self, ref_df: pd.DataFrame) -> pd.DataFrame:
+        """Drop the numbered list an appendix or supplement prints after the article's own.
+
+        A review lists the publications it screened under "Appendix 1", and a
+        preprint carries its supplement with "SI References"; both number
+        their entries from 1 again. The layout model reads those entries as
+        references too, so their rows arrive in the reference section behind
+        the article's list. They are cut when the printed numbers open at 1
+        and reach at least 5, a row on a later page is numbered 1 again and
+        the next numbered rows count on (2, 3), and a section headed as an
+        appendix or supplement follows the references heading. Without that
+        heading a restart is kept: a bibliography printed in two scripts
+        (the original and its transliteration) or in numbered parts is one
+        list. The cut starts at the first row on a later page than the last
+        entry of the article's list, so that entry keeps its own tail and the
+        appended part's title rows go with its list.
+        """
+        if len(ref_df) < 8 or not {"text", "page_number"} <= set(ref_df.columns):
+            return ref_df
+        texts = ref_df["text"].astype(str).tolist()
+        pages = ref_df["page_number"].tolist()
+        numbered = [
+            (position, number)
+            for position, number in enumerate(_printed_entry_number(text) for text in texts)
+            if number is not None
+        ]
+        if len(numbered) < 8 or numbered[0][1] != 1:
+            return ref_df
+        highest = 1
+        for index in range(1, len(numbered) - 2):
+            position, number = numbered[index]
+            last_position = numbered[index - 1][0]
+            if (
+                number == 1
+                and highest >= 5
+                and [n for _, n in numbered[index + 1 : index + 3]] == [2, 3]
+                and _later_page(pages[position], pages[last_position])
+            ):
+                break
+            highest = max(highest, number)
+        else:
+            return ref_df
+        if not self._appended_part_follows(ref_df):
+            return ref_df
+        cut = next(
+            row
+            for row in range(last_position + 1, position + 1)
+            if _later_page(pages[row], pages[last_position])
+        )
+        logger.info(
+            "Trimmed %d row(s) of a numbered list appended after entry %d: %s",
+            len(texts) - cut,
+            highest,
+            texts[cut][:80],
+        )
+        self._add_boundary_flag("appended_numbered_list_trimmed")
+        return ref_df.iloc[:cut].copy()
 
     def _row_regions(self, ref_df: pd.DataFrame) -> list[tuple[object, object, object] | None]:
         """The layout region (page, index, label) each row was read from, when known."""
@@ -984,6 +1221,10 @@ class RefLocator:
         if ref_df.empty or "page_number" not in self.sentences_df.columns:
             return ref_df
 
+        with_head = self._reclaim_list_head(ref_df)
+        if with_head is not None:
+            return with_head
+
         first_text = str(ref_df.iloc[0]["text"])
         if _looks_like_complete_entry_start(first_text) or _opens_first_numbered_entry(first_text):
             return ref_df
@@ -1005,7 +1246,7 @@ class RefLocator:
             return ref_df
 
         # Take only the last row — the one immediately preceding references.
-        orphan = preceding.iloc[[-1]]
+        orphan: pd.DataFrame = preceding.iloc[[-1]]
         if opens_on_a_bare_name and not _AUTHOR_DATE_COMMA_LEAD.match(
             str(orphan.iloc[0]["text"]).strip()
         ):
@@ -1015,6 +1256,158 @@ class RefLocator:
             orphan.iloc[0]["text"][:80],
         )
         return pd.concat([orphan, ref_df]).sort_values("text_id")
+
+    def _reclaim_list_head(self, ref_df: pd.DataFrame) -> pd.DataFrame | None:
+        """Put back the first entries of a list that were filed outside its section.
+
+        The reference section can open after the list does: the layout model
+        labels the list's first column (or its first page) as footnotes or as
+        body text, and the section starts where the labelled entries start.
+        Two structures show that the collected rows are a list without its
+        head, and where the head is:
+
+        * a numbered list whose first printed number is above 1, with every
+          lower number on a footnote of the same or the previous page;
+        * an alphabetical list ("Family, Given …" entries in order) with an
+          unbroken run of entries in the same order and name style directly
+          above its first row.
+
+        Returns None when neither holds.
+        """
+        if "text_id" not in ref_df.columns or "text_id" not in self.sentences_df.columns:
+            return None
+        first_text = str(ref_df.iloc[0]["text"])
+        if _printed_entry_number(first_text) is not None:
+            head = self._numbered_head_rows(ref_df)
+        else:
+            head = self._alphabetical_head_rows(ref_df)
+        if head is None or head.empty:
+            return None
+        logger.info(
+            "Reclaimed %d rows of the reference list's head, from %s",
+            len(head),
+            str(head.iloc[0]["text"])[:80],
+        )
+        self._add_boundary_flag("list_head_reclaimed")
+        return pd.concat([head, ref_df])
+
+    def _numbered_head_rows(self, ref_df: pd.DataFrame) -> pd.DataFrame | None:
+        """Footnotes numbered 1 to k-1 before a list that opens at k."""
+        frame = self.sentences_df
+        if not {"section_id", "section_type", "page_number"} <= set(frame.columns):
+            return None
+        texts = ref_df["text"].astype(str).tolist()[:12]
+        numbers = [number for number in map(_printed_entry_number, texts) if number is not None]
+        first = numbers[0]
+        if first < 2 or numbers[1:3] != [first + 1, first + 2]:
+            return None
+        shape = _number_shape(texts[0])
+        first_page = _page_index(ref_df.iloc[0]["page_number"])
+        if first_page is None:
+            return None
+        notes = frame[
+            (frame["section_type"] == CanonicalSection.FOOTNOTE)
+            & ~frame["text_id"].isin(ref_df["text_id"])
+        ]
+        by_number: dict[int, pd.DataFrame] = {}
+        for _, rows in notes.groupby("section_id", sort=False):
+            opening = str(rows.iloc[0]["text"])
+            number = _printed_entry_number(opening)
+            page = _page_index(rows.iloc[0]["page_number"])
+            if (
+                number is None
+                or not 1 <= number < first
+                or _number_shape(opening) != shape
+                or page is None
+                or not first_page - 1 <= page <= first_page
+            ):
+                continue
+            if number in by_number:
+                return None
+            by_number[number] = rows
+        if sorted(by_number) != list(range(1, first)):
+            return None
+        dated = sum(
+            bool(YEARISH_RE.search(" ".join(rows["text"].astype(str))))
+            for rows in by_number.values()
+        )
+        if dated * 5 < len(by_number) * 4:
+            return None
+        return pd.concat([by_number[number] for number in range(1, first)])
+
+    def _alphabetical_head_rows(self, ref_df: pd.DataFrame) -> pd.DataFrame | None:
+        """The run of entries directly above an alphabetical list that continues it upwards.
+
+        Walking up from the list's first row, a row that opens a paragraph on
+        "Family, Given" is an entry start when its family name sorts at or
+        before the entry below it, its name is written the way the list's
+        entries write theirs (in full, or initials followed by the rest of
+        the byline) and the entry carries a year; other rows are the rest of
+        an entry. The run ends at a start that breaks the order or the style,
+        or after more rows than one entry has. Prose above the list
+        ("Additionally, Puyvelde and colleagues (2014) …") and a contribution
+        statement ("Adams, A. B.: analysis") are no such run: not directly
+        above, not in order, or not written as the list's entries are. A
+        single reclaimed entry must print its year on its first row.
+        """
+        frame = self.sentences_df
+        texts = ref_df["text"].astype(str).tolist()
+        sample = [
+            lead
+            for lead in (
+                self._entry_lead(ref_df, position)
+                for position in range(min(len(ref_df), _HEAD_LIST_SAMPLE_ROWS))
+            )
+            if lead is not None
+        ][:_HEAD_LIST_SAMPLE]
+        first = _family_lead(texts[0])
+        if first is None or len(sample) < _HEAD_MIN_LIST_STARTS or sample[0] != first:
+            return None
+        keys = [key for key, _ in sample]
+        if any(upper > lower for upper, lower in zip(keys, keys[1:], strict=False)):
+            return None
+        styles = {style for _, style in sample}
+
+        above: pd.DataFrame = frame[frame["text_id"] < ref_df.iloc[0]["text_id"]]
+        if "section_type" in above.columns:
+            above = above[
+                ~above["section_type"].isin(
+                    [CanonicalSection.FOOTNOTE, CanonicalSection.FIGURE, CanonicalSection.TABLE]
+                )
+            ]
+        bound = first[0]
+        start: int | None = None
+        entries = 0
+        pending: list[str] = []
+        for position in range(len(above) - 1, -1, -1):
+            text = str(above.iloc[position]["text"])
+            lead = self._entry_lead(above, position)
+            if lead is None:
+                pending.append(text)
+                if len(pending) > _HEAD_MAX_CONTINUATION_ROWS:
+                    break
+                continue
+            key, style = lead
+            if key > bound or style not in styles:
+                break
+            if not YEARISH_RE.search(" ".join([text, *pending])):
+                break
+            start, bound, pending = position, key, []
+            entries += 1
+        if start is None:
+            return None
+        if entries == 1 and not YEARISH_RE.search(str(above.iloc[start]["text"])):
+            return None
+        return above.iloc[start:].copy()
+
+    @staticmethod
+    def _entry_lead(rows: pd.DataFrame, position: int) -> tuple[str, str] | None:
+        """The family lead of the row at *position* when it opens its paragraph."""
+        if position > 0 and "paragraph_id" in rows.columns:
+            paragraph = rows.iloc[position]["paragraph_id"]
+            if pd.notna(paragraph) and paragraph == rows.iloc[position - 1]["paragraph_id"]:
+                return None
+        return _family_lead(str(rows.iloc[position]["text"]))
 
     def _demote_overridden_references(self, chosen: str) -> None:
         """Retype the classifier's REFERENCES sections when a heading overrides them.

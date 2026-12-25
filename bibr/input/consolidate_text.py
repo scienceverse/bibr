@@ -6,7 +6,7 @@ in text content.
 
 import logging
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
@@ -30,6 +30,10 @@ _OCR_ARTIFACT_MAP: dict[str, str] = {
     "\uff09": ")",  # full-width right parenthesis
     "\uff0c": ",",  # full-width comma
 }
+
+# "SARS-" + soft hyphen + "CoV-2": the hyphen is printed, and the soft hyphen after it
+# only marks where the line may break (every Science Advances paper).
+_BREAK_AT_HYPHEN_RE = re.compile(r"(?<=[-\u2010\u2011])\u00ad+|\u00ad+(?=[-\u2010\u2011])")
 
 # DOI/URL starters: inside such a token a printed line-end hyphen is a literal
 # part of the identifier, not hyphenation.  Public — also used by PDFParser's
@@ -73,7 +77,7 @@ _SCRIPT_LANG_RULES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
 # Latin-script diacritics that (near-)uniquely name one wordfreq lexicon.
 # Checked before the ambiguous table below, so a single "\u00df" or "\u0142" anywhere in
 # the region pins the language exactly.
-_LATIN_DIACRITIC_LANGS: dict[str, tuple[str, ...]] = (
+_LATIN_DIACRITIC_LANGS: Mapping[str, tuple[str, ...]] = (
     dict.fromkeys("\u011f\u0131", ("tr",))
     | dict.fromkeys("\u0142\u0105\u0119\u017c\u017a\u0144\u015b", ("pl",))
     | dict.fromkeys("\u00e3\u00f5", ("pt",))
@@ -90,7 +94,7 @@ _LATIN_DIACRITIC_LANGS: dict[str, tuple[str, ...]] = (
 # they DO rule English out, and leaving them undecided is not neutral: it
 # re-hyphenates every French wrap whose fragment carries an "\u00e9". Each bundle
 # stays narrow because every member costs one lazily-loaded frequency table.
-_LATIN_AMBIGUOUS_LANGS: dict[str, tuple[str, ...]] = (
+_LATIN_AMBIGUOUS_LANGS: Mapping[str, tuple[str, ...]] = (
     dict.fromkeys(
         "\u00e8\u00ea\u00e0\u00e2\u00f9\u00fb\u00ee\u00ef\u00f4\u00e7", ("fr", "it", "pt", "es")
     )
@@ -104,7 +108,7 @@ _NON_ASCII_RE = re.compile(r"[^\x00-\x7f]")
 
 # Scanned in order, so an exact pin ("ß", "ł") anywhere beats an ambiguous
 # accent that happens to appear earlier in the region.
-_LATIN_LANG_SCANS: tuple[tuple[re.Pattern[str], dict[str, tuple[str, ...]]], ...] = tuple(
+_LATIN_LANG_SCANS: tuple[tuple[re.Pattern[str], Mapping[str, tuple[str, ...]]], ...] = tuple(
     (re.compile(f"[{re.escape(''.join(table))}]"), table)
     for table in (_LATIN_DIACRITIC_LANGS, _LATIN_AMBIGUOUS_LANGS)
 )
@@ -362,7 +366,11 @@ def _stx_link_prefix(resolved_so_far: str, token_buf: str) -> str:
     return prefix[-_URL_TOKEN_WINDOW:]
 
 
-def _resolve_stx_marks(text: str, links: "LinkTargets | None" = None) -> str:
+def _resolve_stx_marks(
+    text: str,
+    links: "LinkTargets | None" = None,
+    printed_capitals: frozenset[str] = frozenset(),
+) -> str:
     """Resolve GLM-OCR STX (``\\x02``) line-end soft-hyphen marks.
 
     GLM-OCR emits STX at line-end soft-hyphen positions without joining the
@@ -446,15 +454,30 @@ def _resolve_stx_marks(text: str, links: "LinkTargets | None" = None) -> str:
             and (number := _stx_digit_compound_end(text, i)) is not None
         ):
             keep, (hyphen, resume) = True, number
-        if not decided_by_links and not keep:
+        if not decided_by_links and (not keep or printed_capitals):
             before = _STX_ALPHA_BEFORE_RE.search(text, lo, i)
             after = _STX_ALPHA_AFTER_RE.match(text, i + 1)
             if before and after:
-                keep = _stx_alpha_keep_hyphen(
-                    before.group(),
-                    after.group(),
-                    _lang_candidates(before.group() + after.group(), context_langs),
-                )
+                left, right = before.group(), after.group()
+                # An abbreviation or accession may lack a dictionary entry.
+                # Trust an unambiguous repeat on the page, after checking links.
+                # Inside an address require the same preceding path component
+                # too, as unrelated acronyms in prose are weak evidence.
+                prefix = ""
+                if in_doi_or_url:
+                    prior = token_buf[: -len(left)][-64:]
+                    if not (part := re.search(r"[\w.-]{2,}/$", prior)):
+                        prefix = "/"
+                    else:
+                        prefix = part.group()
+                joined = prefix + left + right in printed_capitals
+                hyphenated = prefix + left + "-" + right in printed_capitals
+                if joined != hyphenated:
+                    keep = hyphenated
+                elif not keep:
+                    keep = _stx_alpha_keep_hyphen(
+                        left, right, _lang_candidates(left + right, context_langs)
+                    )
         replacement = hyphen if keep else ""
         parts.append(text[pos:i])
         parts.append(replacement)
@@ -1378,9 +1401,6 @@ def _bridge_doi_space_wraps(text: str) -> str:
 # Matches ```markdown ... ``` or ``` ... ``` fenced code blocks
 _MARKDOWN_FENCE_RE = re.compile(r"^```(?:markdown)?\s*\n(.*?)\n?\s*```$", re.DOTALL)
 
-# Matches $$\text{...}$$ — LaTeX text wrappers OCR produces for non-formula regions.
-# Captures the plain text inside one or more \text{} commands.
-_LATEX_TEXT_WRAP_RE = re.compile(r"^\$\$\s*((?:\\text\s*\{[^}]*\}\s*)+)\s*\$\$$")
 # Prefix-only: locate ``\text{`` and let the balanced-brace helper find the matching ``}``.
 # Stdlib ``re`` can't do recursive groups, so a manual depth counter handles
 # nested braces (e.g. ``\text{a {b} c}``).
@@ -1425,8 +1445,7 @@ _INLINE_MATH_RE = re.compile(r"(?<!\$)\$(?!\$)\s*(.+?)\s*\$(?!\$)")
 _STRICT_INLINE_MATH_RE = re.compile(
     r"(?<![\w$\\])\$(?![\s$,;:!?)\]}])((?:[^$\\\n]|\\.)+?)(?<![\s$\\])\$(?![\w$])"
 )
-# Paddle-OCR-VL writes inline math in text regions as ``\( ... \)``. The span
-# stops at the next ``\(`` for the same reason.
+# The same as ``\( ... \)``. The span stops at the next ``\(`` for the same reason.
 _PAREN_INLINE_MATH_RE = re.compile(r"\\\(((?:[^\\\n]|\\[^()\n])+?)\\\)")
 
 # Matches LaTeX superscript affiliation markers that may leak into author names:
@@ -1477,8 +1496,8 @@ def _sub_braced(pattern: re.Pattern[str], text: str) -> str:
 _LATEX_SUB_SINGLE_RE = re.compile(r"_([A-Za-z0-9])")
 _LATEX_SUP_SINGLE_RE = re.compile(r"\^([A-Za-z0-9])")
 
-# Common LaTeX Greek letter and symbol commands -> Unicode equivalents.
-_LATEX_SYMBOL_MAP: dict[str, str] = {
+# LaTeX Greek letter and symbol commands -> the characters they print.
+LATEX_SYMBOLS: dict[str, str] = {
     r"\alpha": "\u03b1",
     r"\beta": "\u03b2",
     r"\gamma": "\u03b3",
@@ -1500,11 +1519,16 @@ _LATEX_SYMBOL_MAP: dict[str, str] = {
     r"\sigma": "\u03c3",
     r"\tau": "\u03c4",
     r"\upsilon": "\u03c5",
+    r"\varrho": "\u03c1",
+    r"\varsigma": "\u03c2",
     r"\phi": "\u03c6",
     r"\varphi": "\u03c6",
     r"\chi": "\u03c7",
     r"\psi": "\u03c8",
     r"\omega": "\u03c9",
+    r"\varpi": "\u03d6",
+    r"\varkappa": "\u03f0",
+    r"\hbar": "\u210f",
     r"\Gamma": "\u0393",
     r"\Delta": "\u0394",
     r"\varDelta": "\u0394",
@@ -1513,31 +1537,106 @@ _LATEX_SYMBOL_MAP: dict[str, str] = {
     r"\Xi": "\u039e",
     r"\Pi": "\u03a0",
     r"\Sigma": "\u03a3",
+    r"\Upsilon": "\u03a5",
     r"\Phi": "\u03a6",
     r"\Psi": "\u03a8",
     r"\Omega": "\u03a9",
+    r"\ell": "\u2113",
     r"\infty": "\u221e",
     r"\pm": "\u00b1",
+    r"\mp": "\u2213",
     r"\times": "\u00d7",
+    r"\div": "\u00f7",
     r"\cdot": "\u00b7",
+    r"\bullet": "\u2022",
+    r"\circ": "\u2218",
+    r"\ast": "*",
+    r"\star": "\u22c6",
+    r"\dagger": "\u2020",
+    r"\dag": "\u2020",
+    r"\ddagger": "\u2021",
+    r"\ddag": "\u2021",
+    r"\S": "\u00a7",
+    r"\P": "\u00b6",
+    r"\prime": "\u2032",
+    r"\degree": "\u00b0",
+    r"\le": "\u2264",
     r"\leq": "\u2264",
-    r"\geq": "\u2265",
-    # Matched longest first, so neither prints as "≤slant"
+    r"\leqq": "\u2264",
     r"\leqslant": "\u2264",
+    r"\lt": "<",
+    r"\ll": "\u226a",
+    r"\ge": "\u2265",
+    r"\geq": "\u2265",
+    r"\geqq": "\u2265",
     r"\geqslant": "\u2265",
+    r"\gt": ">",
+    r"\gg": "\u226b",
+    r"\ne": "\u2260",
     r"\neq": "\u2260",
     r"\approx": "\u2248",
+    r"\cong": "\u2245",
+    r"\equiv": "\u2261",
+    r"\propto": "\u221d",
     r"\sim": "~",
+    r"\simeq": "\u2243",
+    r"\in": "\u2208",
+    r"\notin": "\u2209",
+    r"\subset": "\u2282",
+    r"\subseteq": "\u2286",
+    r"\supset": "\u2283",
+    r"\emptyset": "\u2205",
+    r"\varnothing": "\u2205",
+    r"\cap": "\u2229",
+    r"\cup": "\u222a",
+    r"\bigcap": "\u22c2",
+    r"\bigcup": "\u22c3",
+    r"\forall": "\u2200",
+    r"\exists": "\u2203",
+    r"\neg": "\u00ac",
+    r"\wedge": "\u2227",
+    r"\vee": "\u2228",
+    r"\oplus": "\u2295",
+    r"\otimes": "\u2297",
+    r"\perp": "\u22a5",
+    r"\therefore": "\u2234",
+    r"\triangle": "\u25b3",
+    r"\checkmark": "\u2713",
+    r"\mid": "|",
+    r"\vert": "|",
+    r"\parallel": "\u2016",
+    r"\langle": "\u27e8",
+    r"\rangle": "\u27e9",
+    r"\circledR": "\u00ae",
+    r"\copyright": "\u00a9",
+    r"\to": "\u2192",
+    r"\rightarrow": "\u2192",
+    r"\longrightarrow": "\u2192",
+    r"\leftarrow": "\u2190",
+    r"\leftrightarrow": "\u2194",
+    r"\uparrow": "\u2191",
+    r"\downarrow": "\u2193",
+    r"\nearrow": "\u2197",
+    r"\searrow": "\u2198",
+    r"\mapsto": "\u21a6",
+    r"\Rightarrow": "\u21d2",
+    r"\Leftarrow": "\u21d0",
+    r"\Leftrightarrow": "\u21d4",
+    r"\ldots": "\u2026",
+    r"\dots": "\u2026",
+    r"\cdots": "\u22ef",
     r"\partial": "\u2202",
     r"\nabla": "\u2207",
     r"\sum": "\u2211",
     r"\prod": "\u220f",
+    r"\int": "\u222b",
+    r"\oint": "\u222e",
     r"\sqrt": "\u221a",
 }
 
-# Single compiled regex for all known LaTeX symbol commands (longest first).
+# Whole command names only: "\\left" is no "\\le", and "\\pmb" no "\\pm".
 _LATEX_SYMBOL_RE = re.compile(
-    "|".join(re.escape(cmd) for cmd in sorted(_LATEX_SYMBOL_MAP, key=len, reverse=True))
+    "(?:" + "|".join(re.escape(cmd) for cmd in LATEX_SYMBOLS) + ")(?![A-Za-z])"
 )
 
 # Regex matching any backslash command (e.g., \varDelta, \mathrm).
@@ -1546,7 +1645,11 @@ _LATEX_BACKSLASH_CMD_RE = re.compile(r"\\([a-zA-Z]+)")
 
 
 def fix_ocr_artifacts(
-    text: str, *, reference: bool | None = None, links: "LinkTargets | None" = None
+    text: str,
+    *,
+    reference: bool | None = None,
+    links: "LinkTargets | None" = None,
+    printed_capitals: frozenset[str] = frozenset(),
 ) -> str:
     """Replace common OCR artifacts with correct characters.
 
@@ -1563,6 +1666,8 @@ def fix_ocr_artifacts(
         links: The link targets of the text's document, from its PDF's link
             annotations, or None. A line break that one of them runs through is
             joined with no space, whatever the shape rules say of it.
+        printed_capitals: Unbroken, all-capital words and codes from the
+            same PDF page, for resolving ambiguous line-end hyphens.
 
     Returns:
         Cleaned text.
@@ -1570,9 +1675,10 @@ def fix_ocr_artifacts(
     ref_shapes = reference is not False
     text = normalize_unicode(text)
     if "\x02" in text:
-        text = _resolve_stx_marks(text, links=links)
+        text = _resolve_stx_marks(text, links=links, printed_capitals=printed_capitals)
     text = CONTROL_CHAR_RE.sub("", text)
     if not text.isascii():
+        text = _BREAK_AT_HYPHEN_RE.sub("", text)
         for artifact, replacement in _OCR_ARTIFACT_MAP.items():
             if artifact in text:
                 text = text.replace(artifact, replacement)
@@ -1610,6 +1716,26 @@ def strip_markdown_fences(text: str) -> str:
     return text
 
 
+def _latex_text_end(text: str, start: int) -> int | None:
+    r"""Closing brace of a \text argument starting just after its opening brace."""
+    depth = 1
+    pos = start
+    while pos < len(text):
+        char = text[pos]
+        if char == "\\":
+            # Escaped braces are literals. Two backslashes escape one another.
+            pos += 2
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return pos
+        pos += 1
+    return None
+
+
 def _extract_latex_text(s: str) -> str:
     r"""Extract the inner content of the FIRST ``\text{...}`` in ``s``.
 
@@ -1622,86 +1748,33 @@ def _extract_latex_text(s: str) -> str:
     m = _LATEX_TEXT_PREFIX_RE.search(s)
     if m is None:
         return s
-    start = m.end()  # one past the opening `{`
-    depth = 1
-    i = start
-    while i < len(s):
-        c = s[i]
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return s[start:i]
-        i += 1
-    # Unbalanced — return everything to end of string as a best-effort.
-    return s[start:]
-
-
-def _iter_latex_text_inners(s: str) -> list[str]:
-    r"""Return inner contents of all ``\text{...}`` blocks in ``s``.
-
-    Uses :func:`_extract_latex_text` repeatedly with balanced-brace handling
-    so a single nested-brace argument doesn't truncate at the first ``}``.
-    """
-    parts: list[str] = []
-    pos = 0
-    while True:
-        m = _LATEX_TEXT_PREFIX_RE.search(s, pos)
-        if m is None:
-            return parts
-        # Re-use the single-extraction helper on the slice from the match
-        # onward; it walks from the prefix found at position 0 of the slice.
-        inner = _extract_latex_text(s[m.start() :])
-        parts.append(inner)
-        # Advance past this block: the helper consumed prefix + inner + 1 (`}`).
-        # Slice-relative consumed length = (m.end() - m.start()) + len(inner) + 1.
-        # Convert back to absolute string offset.
-        consumed = (m.end() - m.start()) + len(inner) + 1
-        pos = m.start() + consumed
+    return s[m.end() : _latex_text_end(s, m.end())]
 
 
 def unwrap_latex_text(text: str) -> str:
-    r"""Unwrap ``$$\text{...}$$`` into plain text.
+    r"""Unwrap OCR text wholly enclosed by one or more \text arguments in $$...$$.
 
-    When the OCR engine classifies a non-formula region as a formula, it
-    wraps the content in ``\text{}``.  This extracts the plain text.
-    Returns the original string if the pattern doesn't match.
+    Scan the arguments once. An unmatched brace or any other math in the
+    display leaves the whole input intact.
     """
     stripped = text.strip()
-    m = _LATEX_TEXT_WRAP_RE.match(stripped)
-    if m:
-        parts = _iter_latex_text_inners(m.group(1))
-    else:
-        parts = _balanced_wrapped_text_inners(stripped)
-        if parts is None:
-            return text
-    return " ".join(p.strip() for p in parts if p.strip())
-
-
-def _balanced_wrapped_text_inners(text: str) -> list[str] | None:
-    r"""The ``\text{...}`` arguments of a ``$$\text{...}$$`` whose arguments
-    nest braces (``[^}]*`` in :data:`_LATEX_TEXT_WRAP_RE` stops at the first
-    ``}``), or ``None`` when *text* is not such a wrapper."""
-    if not (text.startswith("$$") and text.endswith("$$")):
-        return None
-    body, parts, pos = text[:-2], [], 2
-    while True:
-        while pos < len(body) and body[pos].isspace():
+    if not (stripped.startswith("$$") and stripped.endswith("$$")):
+        return text
+    parts: list[str] = []
+    pos, stop = 2, len(stripped) - 2
+    while pos < stop:
+        if stripped[pos].isspace():
             pos += 1
-        if pos == len(body):
-            return parts or None
-        m = _LATEX_TEXT_PREFIX_RE.match(body, pos)
+            continue
+        m = _LATEX_TEXT_PREFIX_RE.match(stripped, pos)
         if m is None:
-            return None
-        depth, i = 1, m.end()
-        while i < len(body) and depth:
-            depth += (body[i] == "{") - (body[i] == "}")
-            i += 1
-        if depth:
-            return None
-        parts.append(body[m.end() : i - 1])
-        pos = i
+            return text
+        end = _latex_text_end(stripped, m.end())
+        if end is None:
+            return text
+        parts.append(stripped[m.end() : end].strip())
+        pos = end + 1
+    return " ".join(part for part in parts if part) if parts else text
 
 
 # Digit-led inline math (e.g. ``$10^{-3}$``, ``$2^n$``, ``$3.2 \times 10^{-5}$``)
@@ -1796,10 +1869,13 @@ def _flatten_latex(text: str, *, single_char: bool) -> str:
         return result
 
     # 1. Unwrap text-mode commands: \mathrm{n=5} -> n=5
+    # 2. Replace known symbol commands with the characters they print. This has to
+    #    come before the scripts: "\eta_p" without its "_" is no known command.
     if has_backslash:
         result = _sub_braced(_LATEX_TEXT_CMD_RE, result)
+        result = _LATEX_SYMBOL_RE.sub(lambda m: LATEX_SYMBOLS[m.group()], result)
 
-    # 2. Flatten subscripts and superscripts: _{c} -> c, ^{2} -> 2
+    # 3. Flatten subscripts and superscripts: _{c} -> c, ^{2} -> 2
     if has_script or "_" in result or "^" in result:
         if "{" in result:
             result = _sub_braced(_LATEX_SUB_RE, result)
@@ -1810,12 +1886,9 @@ def _flatten_latex(text: str, *, single_char: bool) -> str:
             if "^" in result:
                 result = _LATEX_SUP_SINGLE_RE.sub(r"\1", result)
 
-    # 3. Replace known LaTeX symbol commands with Unicode equivalents.
     # 4. Strip any remaining \command sequences (remove backslash + command name).
     if "\\" in result:
-        result = _LATEX_SYMBOL_RE.sub(lambda m: _LATEX_SYMBOL_MAP[m.group()], result)
-        if "\\" in result:
-            result = _LATEX_BACKSLASH_CMD_RE.sub(r"\1", result)
+        result = _LATEX_BACKSLASH_CMD_RE.sub(r"\1", result)
 
     # 5. Clean up leftover empty brace pairs
     if "{" in result:
@@ -1901,8 +1974,8 @@ def _flatten_ocr_prose(text: str) -> str:
 
     ``^{3}``, ``\alpha`` and ``\mathrm{…}`` are flattened, but a bare ``_x``
     or ``^x`` is kept: in prose it is an identifier, a file name or an
-    exponent. Inside the ``\(…\)`` inline math Paddle-OCR-VL writes it is
-    math, so that span is flattened in full, as ``$…$`` is; its delimiters stay.
+    exponent. A ``\(…\)`` span is math and is unwrapped and flattened in full,
+    as ``$…$`` is.
     """
     if r"\(" not in text:
         return _flatten_latex(text, single_char=False)
@@ -1910,7 +1983,7 @@ def _flatten_ocr_prose(text: str) -> str:
     pos = 0
     for m in _PAREN_INLINE_MATH_RE.finditer(text):
         parts.append(_flatten_latex(text[pos : m.start()], single_char=False))
-        parts.append(f"\\({_flatten_latex(m.group(1), single_char=True)}\\)")
+        parts.append(_flatten_latex(m.group(1), single_char=True))
         pos = m.end()
     parts.append(_flatten_latex(text[pos:], single_char=False))
     return "".join(parts)

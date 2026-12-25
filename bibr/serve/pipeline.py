@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     import httpx
 
     from bibr.config import GlobalSettings
+    from bibr.pipeline.enricher import Enricher
     from bibr.utils.circuit_breaker import AsyncCircuitBreaker
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,7 @@ def serve_ocr_defaults(settings: GlobalSettings) -> tuple[str | None, str | None
     runtime — but ``paddle-http`` still says which *family* of server sits at
     ``OCR_BASE_URL``, as does an explicit ``OCR_PROFILE=paddle``. Then the
     served alias defaults to ``OCR_PADDLE_SERVED_MODEL``
-    (``paddle-ocr-vl-1.6``) and the profile to ``paddle``, instead of the GLM
+    (``paddle-ocr-vl-1.8``) and the profile to ``paddle``, instead of the GLM
     ``glm-ocr`` defaults every other value keeps (vLLM 404s on a wrong alias).
     An explicit ``OCR_MODEL`` / ``OCR_PROFILE`` always wins.
     """
@@ -97,6 +98,10 @@ class ServePipeline(Pipeline):
     the text-layer route (:func:`serve_ocr_route`), which reads each PDF's own
     text and leaves the HTTP client, semaphore and breaker unused.
     """
+
+    # Requests overlap, so the worker trims once none is left running
+    # (bibr.serve.worker), not after each paper.
+    trims_after_file = False
 
     def __init__(
         self,
@@ -176,7 +181,7 @@ class ServePipeline(Pipeline):
         # must not permanently remove the enricher.
         from bibr.pipeline.enricher import CrossrefEnricher, RorEnricher
 
-        enrichers = [CrossrefEnricher(settings=settings_snapshot)]
+        enrichers: list[Enricher] = [CrossrefEnricher(settings=settings_snapshot)]
         if settings_snapshot.ror.enrich:
             enrichers.append(RorEnricher(settings=settings_snapshot))
 

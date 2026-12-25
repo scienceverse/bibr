@@ -1,11 +1,8 @@
-"""Standard and XL run modes: which one a run takes, and what standard mode configures.
+"""Resolve the LLM extraction policy and the independent PDF reader.
 
-Standard mode (the default) runs bibr's local models alone without calling an LLM
-(the front-matter tagger reads the title, authors and abstract, and PDFs without an
-explicit OCR route are read from their text layer); XL mode runs the pipeline with
-the configured LLM and OCR backend. ``PIPELINE_MODE`` (``standard``, ``xl`` or
-``auto``) and the ``--standard`` / ``--xl`` flags choose. Legacy spellings ``lite``
-and ``fast`` are accepted as aliases for ``standard``, and ``full`` for ``xl``.
+Schema 13 and the pipeline use "standard" for local metadata extraction and
+"xl" for the LLM stages (also the legacy structure-only route). Only the
+combination of OCR and an active LLM is presented to users as bibr XL.
 """
 
 from __future__ import annotations
@@ -103,7 +100,7 @@ def resolve_run_mode(
     settings: GlobalSettings,
     *,
     explicit: str | None = None,
-    llm_backend: str | None = None,
+    llm_backend: str | bool | None = None,
     llm_flags: Sequence[str] = (),
     no_llm: bool = False,
     standard_label: str = "--standard",
@@ -114,18 +111,23 @@ def resolve_run_mode(
 
     * ``no_llm`` is a structure-only run. It stays ``xl``: its LLM stages are
       skipped by ``no_llm`` itself, and it never takes the standard overlay.
-    * ``llm_flags`` names the options given that only make sense with an LLM
-      (``--llm``, ``--refs llm``, ``--ref-seg llm``). When ``PIPELINE_MODE`` was
-      not explicitly locked to ``standard`` (unset default, or ``auto``), they
-      opt the run into ``xl`` so the credential check reports any missing key.
-      When standard mode was requested explicitly (``--standard`` or
-      ``PIPELINE_MODE=standard``), they are refused: they would make the call
-      the mode promises not to make. ``standard_label`` names how standard mode
-      was chosen when it was explicit.
+    * An explicit LLM request overrides the saved preset, including the
+      standard preset written by setup. Explicit standard on this call
+      still refuses LLM options. Reference flags alone cannot override a
+      saved standard lock.
+    * ``llm_backend=False`` keeps full local extraction without LLM checks.
     """
     if no_llm:
         return "xl"
     norm_explicit = normalize_mode(explicit)
+    if llm_backend is False:
+        if llm_flags:
+            raise ValueError(f"{', '.join(llm_flags)} requires an LLM but llm=False.")
+        return "standard"
+    if norm_explicit is None and llm_backend and llm_flags:
+        return "xl"
+    if llm_backend is True:
+        llm_backend = None
     if norm_explicit == "auto":
         if llm_flags:
             return "xl"
@@ -149,7 +151,102 @@ def resolve_run_mode(
     return mode
 
 
-def standard_settings(settings: GlobalSettings) -> GlobalSettings:
+def resolve_ocr_request(
+    settings: GlobalSettings,
+    *,
+    explicit: str | None,
+    ocr: str | bool | None,
+    url: str | None,
+    model: str | None,
+    profile: str | None,
+    no_llm: bool,
+    requested: bool | None = None,
+    llm_requested: bool = False,
+) -> tuple[str, bool]:
+    """Return the PDF reader and whether the caller chose its route.
+
+    Use the original preset, never the LLM policy inferred from --llm or
+    --refs. An explicitly configured OCR route remains an independent opt-in.
+    A named server outranks a configured cloud provider even with bare --ocr.
+    """
+    from bibr.ocr.registry import (
+        TEXT_LAYER_BACKEND,
+        ocr_route_chosen,
+        resolve_url_backend,
+        url_request,
+    )
+
+    if ocr is False or ocr == TEXT_LAYER_BACKEND:
+        return TEXT_LAYER_BACKEND, requested is not False
+    backend = ocr if isinstance(ocr, str) else None
+    configured = settings.ocr.backend if "backend" in settings.ocr.model_fields_set else None
+    if requested is None:
+        requested = ocr is True or ocr_route_chosen(
+            settings, backend=backend, url=url, model=model, profile=profile
+        )
+    if url:
+        return resolve_url_backend(url_request(backend, configured), url), requested
+    if backend and requested:
+        return backend, True
+    if ocr is True or normalize_mode(explicit) == "xl":
+        return (
+            configured if configured and configured != TEXT_LAYER_BACKEND else "paddle"
+        ), requested
+    if requested or no_llm:
+        return configured or "paddle", requested
+    # Auto's historical all-or-nothing selection applies when the user
+    # hasn't chosen the LLM independently. A saved XL preset opts into both.
+    preset = normalize_mode(explicit or settings.pipeline.mode)
+    if preset == "xl" or (preset == "auto" and not llm_requested and llm_configured(settings)):
+        return "paddle", False
+    return TEXT_LAYER_BACKEND, False
+
+
+def resolve_ref_strategies(
+    seg_override: str | None = None,
+    parse_override: str | None = None,
+    *,
+    settings: GlobalSettings | None = None,
+    llm_skipped: bool = False,
+) -> tuple[str, str]:
+    """Resolve effective ``(seg_strategy, parse_strategy)``.
+
+    Per-run overrides (carried on ``RunConfig`` from ``chew(refs=...)`` / CLI
+    ``--refs``/``--ref-seg``) win over every Settings knob, so callers never
+    need to mutate the process-global ``Settings``.
+
+    Below the overrides sit the decoupled Settings knobs
+    (``REF_SEG_STRATEGY`` / ``REF_PARSE_STRATEGY``); an explicit ``None``
+    means the built-in default — ``("geom", "ner")``, the local geometry
+    segmenter + local ModernBERT-CRF parser. Set parse=llm (CLI ``--refs
+    llm``) for full reference precision.
+
+    Segmentation defaults to the local geometry GBM (``geom``), which cascades
+    region anchors → LLM → CRF when geometry is absent or unconfident.
+    ``REF_SEG_STRATEGY=region`` makes region anchors the primary tier (still
+    falling back to LLM → CRF); ``REF_SEG_LLM_FALLBACK=false`` removes the LLM
+    tier from the cascade entirely (region → CRF only). Force the LLM
+    segmenter with ``REF_SEG_STRATEGY=llm``; the CRF segmenter is opt-in via
+    ``=crf``.
+
+    A run with no LLM (*llm_skipped*, standard mode) parses with the local parser
+    whatever was asked; the entry points refuse an LLM parse flag there, so
+    this only catches a setting or a direct caller.
+    """
+    effective = settings if settings is not None else snapshot_settings()
+    seg = seg_override if seg_override is not None else effective.REF_SEG_STRATEGY
+    parse = parse_override if parse_override is not None else effective.REF_PARSE_STRATEGY
+    if seg is None:
+        seg = "geom"
+    if parse is None:
+        parse = "ner"
+    parse = parse.lower()
+    if llm_skipped and parse not in ("ner", "off"):
+        parse = "ner"
+    return seg.lower(), parse
+
+
+def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     """A snapshot of ``settings`` with every LLM path turned off, for a standard run.
 
     The front-matter tagger answers alone (``front_tagger_mode="only"``), the

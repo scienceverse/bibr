@@ -103,7 +103,7 @@ def _printed_last_page(raw: str, first: str, last: str) -> str | None:
 def _score(match: dict) -> float:
     """Match score on the 0–1 export scale (older exports scored 0–100)."""
     score = match.get("score")
-    if not isinstance(score, (int, float)):
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 100:
         return 0.0
     return score / 100 if score > 1 else float(score)
 
@@ -111,9 +111,19 @@ def _score(match: dict) -> float:
 def _best_match(matches: list[dict]) -> dict | None:
     """The confident match to verify against: highest-precedence service first."""
     rank = {s: i for i, s in enumerate(SERVICE_PRECEDENCE)}
-    confident = [m for m in matches if _score(m) >= MIN_MATCH_SCORE]
-    confident.sort(key=lambda m: (rank.get(m.get("service"), len(rank)), -_score(m)))
-    return confident[0] if confident else None
+    best: dict | None = None
+    best_key: tuple[int, float] | None = None
+    for match in matches:
+        service = match.get("service")
+        if not isinstance(service, str) or not service.strip():
+            continue
+        score = _score(match)
+        if score < MIN_MATCH_SCORE:
+            continue
+        key = (rank.get(service, len(rank)), -score)
+        if best_key is None or key < best_key:
+            best, best_key = match, key
+    return best
 
 
 @dataclass
@@ -138,9 +148,11 @@ def _verify_one(bib: dict, match: dict, raw: str, apply: bool) -> dict[str, str]
     outcomes: dict[str, str] = {}
     for field_name in VERIFIED_FIELDS:
         record = match.get(field_name)
-        if record in (None, ""):
+        if record is None:
             continue
         record = str(record).strip()
+        if not record:
+            continue
         parsed = bib.get(field_name)
         if parsed not in (None, "") and _same(parsed, record):
             outcomes[field_name] = "agree"
@@ -168,6 +180,12 @@ def _verify_one(bib: dict, match: dict, raw: str, apply: bool) -> dict[str, str]
     return outcomes
 
 
+def _row_id(row: object, key: str) -> int | None:
+    """Only join on 1-based positions. Missing IDs and JSON true must never match."""
+    value = row.get(key) if isinstance(row, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
 def verify_bibs(data: dict, *, apply: bool = True) -> VerificationReport:
     """Check every ``bib`` row's locators against its confident ``bib_match``.
 
@@ -180,30 +198,38 @@ def verify_bibs(data: dict, *, apply: bool = True) -> VerificationReport:
     takes a value, since nothing shows the value was printed.
     """
     report = VerificationReport()
-    raw_by_id = {
-        t.get("text_id"): t.get("text") or "" for t in data.get("text") or [] if isinstance(t, dict)
-    }
+    raw_by_id: dict[int, str] = {}
+    for row in data.get("text") or []:
+        text_id = _row_id(row, "text_id")
+        if text_id is not None and isinstance(row.get("text"), str):
+            raw_by_id[text_id] = row["text"]
     matches_by_bib: dict[int, list[dict]] = {}
     for m in data.get("bib_match") or []:
-        matches_by_bib.setdefault(m.get("bib_id"), []).append(m)
+        bib_id = _row_id(m, "bib_id")
+        if bib_id is not None:
+            matches_by_bib.setdefault(bib_id, []).append(m)
 
     rows: list[dict] = []
     taken_by_bib: dict[int, list[str]] = {}
     for bib in data.get("bib") or []:
-        match = _best_match(matches_by_bib.get(bib.get("bib_id"), []))
+        bib_id = _row_id(bib, "bib_id")
+        if bib_id is None:
+            continue
+        match = _best_match(matches_by_bib.get(bib_id, []))
         if match is None:
             continue
-        raw = raw_by_id.get(bib.get("text_id"), "")
+        text_id = _row_id(bib, "text_id")
+        raw = raw_by_id.get(text_id, "") if text_id is not None else ""
         outcomes = _verify_one(bib, match, raw, apply)
         if not outcomes:
             continue
         report.checked += 1
         for field_name, outcome in outcomes.items():
             report.add(field_name, outcome)
-        rows.append({"bib_id": bib["bib_id"], "service": match.get("service"), **outcomes})
+        rows.append({"bib_id": bib_id, "service": match["service"], **outcomes})
         taken = [f for f, o in outcomes.items() if o in ("filled", "corrected")]
         if apply and taken:
-            taken_by_bib[bib["bib_id"]] = taken
+            taken_by_bib[bib_id] = taken
     _record_verification(data, rows)
     if taken_by_bib:
         record_consolidation(data, taken_by_bib)

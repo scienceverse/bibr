@@ -17,7 +17,7 @@ import unicodedata
 import pytest
 from lxml import etree
 
-from bibr.input import jats_native, pdf_outline
+from bibr.input import jats_native, pdf_outline, sentence_offsets
 from bibr.input.consolidate_text import (
     _bridge_url_linewraps,
     _resolve_stx_marks,
@@ -226,13 +226,13 @@ def test_sentence_starts_are_found_once_per_entry(monkeypatch):
     contents = parser.parse()
     texts = [e.text for e in parser.assembler.entries if e.needs_segmentation]
     calls = []
-    starts = jats_native._sentence_starts
+    starts = sentence_offsets.sentence_starts
 
     def counted(candidates, entry_text):
         calls.append(len(candidates))
         return starts(candidates, entry_text)
 
-    monkeypatch.setattr(jats_native, "_sentence_starts", counted)
+    monkeypatch.setattr(sentence_offsets, "sentence_starts", counted)
     parser.apply_segmentation(contents, [re.split(r"(?<=\.) ", t) for t in texts])
 
     assert calls == [50]
@@ -498,7 +498,10 @@ def test_a_url_with_a_long_run_of_closing_parens_is_cleaned_in_linear_time():
         ("https://www.ncbi.nlm.nih.gov/geo/)45\u201347", "https://www.ncbi.nlm.nih.gov/geo/"),
         ("https://postgis.net/[37", "https://postgis.net/"),
         ("https://x.org/a_(b)2", "https://x.org/a_(b)2"),
-        ("https://doi.org/10.1016/S0140-6736(16)00427", "https://doi.org/10.1016/S0140-6736(16)00427"),
+        (
+            "https://doi.org/10.1016/S0140-6736(16)00427",
+            "https://doi.org/10.1016/S0140-6736(16)00427",
+        ),
         ("https://x.org/data[12]", "https://x.org/data[12]"),
         ("", ""),
     ],

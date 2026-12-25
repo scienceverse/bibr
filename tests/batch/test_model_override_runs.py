@@ -38,14 +38,11 @@ PAPER_FAILURES = {"extraction_failed", "parse_failed", "chunk_error"}
 
 
 @pytest.fixture(autouse=True)
-def _fresh(monkeypatch):
-    from bibr.extract import ref_extractor
+def _fresh(monkeypatch, fresh_ref_models):
     from bibr.local.pipeline import LocalPipeline
     from bibr.pipeline.resources import ResourceManager
 
     reset_loaded_model_overrides()
-    monkeypatch.setattr(ref_extractor, "_TEXT_SEGMENTER", None)
-    monkeypatch.setattr(ref_extractor, "_TEXT_SEGMENTER_KEY", None)
     monkeypatch.setattr("bibr.batch.runner.local_build_sha", lambda: "deadbeef")
     monkeypatch.setattr(Settings.ocr, "native_text_min_chars", 4)
     monkeypatch.setattr(Settings.ml, "runtime", "onnx")
@@ -84,6 +81,12 @@ def corpus(tmp_path) -> Path:
         ]
         (papers / f"{name}.pdf").write_bytes(_build_pdf(lines))
     return papers
+
+
+@pytest.fixture
+def _one_chunk_at_a_time(monkeypatch):
+    """Finish the first two papers before the third one starts and stops the run."""
+    monkeypatch.setattr(Settings.pipeline, "overlap_chunks", False)
 
 
 def _run(corpus: Path, out: Path, **chew) -> int:
@@ -200,6 +203,7 @@ def test_a_classifier_that_opens_but_fails_its_probe_stops_before_any_paper(
     assert "type_logits of shape" in json.dumps(_run_info(out))
 
 
+@pytest.mark.usefixtures("_one_chunk_at_a_time")
 def test_papers_that_fell_back_before_a_stop_are_run_again_on_resume(
     corpus, tmp_path, monkeypatch, capsys
 ):
@@ -282,6 +286,7 @@ def test_a_statement_tagger_that_does_not_load_stops_the_run(corpus, tmp_path, m
     statement_tagger.reset_statement_tagger()
 
 
+@pytest.mark.usefixtures("_one_chunk_at_a_time")
 def test_a_statement_tagger_raising_on_three_papers_stops_the_run(corpus, tmp_path, monkeypatch):
     pytest.importorskip("onnx")
     from bibr.statement_tagger import pipeline as statement_tagger

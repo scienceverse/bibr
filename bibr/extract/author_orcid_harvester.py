@@ -218,6 +218,20 @@ def _match_author_in_context(
     word_matches = list(_NAME_WORD_RE.finditer(cleaned))
     if not word_matches:
         return None
+    # Link geometry uses the original PDF text. Its last word before the
+    # badge can still read "AnneSmith", even after a byline space repair.
+    # Match the entire nearest name, preserving case and punctuation. Without
+    # this check, a surname further left can take this badge and shift the rest.
+    if prefer_rightmost and any(c.isupper() for c in word_matches[-1][0][1:]):
+        tail = re.split(r"[,;&]", cleaned[: word_matches[-1].end()])[-1]
+        joined = "".join(tail.split())
+        matches = [
+            author
+            for author in authors
+            if author.family and "".join(((author.given or "") + author.family).split()) == joined
+        ]
+        if matches:
+            return matches[0] if len(matches) == 1 else None
     # Expand hyphenated words into sub-tokens while preserving character offsets.
     tokens: list[tuple[str, int, int]] = []
     for m in word_matches:

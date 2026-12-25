@@ -20,6 +20,7 @@ import logging
 import re
 import unicodedata
 from collections import Counter
+from typing import TypeGuard
 from urllib.parse import urlsplit
 
 from bibr.utils.metadata import is_exact_generic_article_label
@@ -75,7 +76,7 @@ def _text(v: object) -> str:
     return v.strip() if isinstance(v, str) else ""
 
 
-def _positive_number(v: object) -> bool:
+def _positive_number(v: object) -> TypeGuard[int | float]:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
 
 
@@ -215,156 +216,118 @@ def _check_bbox_space(payload: dict) -> list[ValidationIssue]:
     return []
 
 
+def _is_id(value: object) -> TypeGuard[int]:
+    # The wire format uses 1-based positions. JSON true must not resolve to 1.
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _record_ids(payload: dict, table: str) -> set[int]:
+    key = f"{table}_id"
+    return {
+        value
+        for row in _as_list(payload, table)
+        if isinstance(row, dict) and _is_id(value := row.get(key))
+    }
+
+
+def _unresolved(value: object, targets: set[int]) -> bool:
+    return not _is_id(value) or value not in targets
+
+
 def _check_dangling_ref(payload: dict) -> list[ValidationIssue]:
-    sections = _as_list(payload, "section")
-    section_ids = {s.get("section_id") for s in sections if isinstance(s, dict)}
-    texts = [t for t in _as_list(payload, "text") if isinstance(t, dict)]
-    text_ids = {t.get("text_id") for t in texts}
-    xrefs = [x for x in _as_list(payload, "xref") if isinstance(x, dict)]
-    xref_ids = {x.get("xref_id") for x in xrefs}
-    author_ids = {a.get("author_id") for a in _as_list(payload, "author") if isinstance(a, dict)}
-    affiliation_ids = {
-        a.get("affiliation_id") for a in _as_list(payload, "affiliation") if isinstance(a, dict)
-    }
-    funding_ids = {f.get("funding_id") for f in _as_list(payload, "funding") if isinstance(f, dict)}
-    figure_ids = {f.get("figure_id") for f in _as_list(payload, "figure") if isinstance(f, dict)}
-    table_ids = {t.get("table_id") for t in _as_list(payload, "table") if isinstance(t, dict)}
-    contributor_ids = {
-        c.get("contributor_id") for c in _as_list(payload, "contributor") if isinstance(c, dict)
-    }
-    review_ids = {r.get("review_id") for r in _as_list(payload, "review") if isinstance(r, dict)}
-    footnote_ids = {
-        f.get("footnote_id") for f in _as_list(payload, "footnote") if isinstance(f, dict)
-    }
-    supplement_ids = {
-        s.get("supplement_id") for s in _as_list(payload, "supplement") if isinstance(s, dict)
-    }
-    equation_ids = {
-        e.get("equation_id") for e in _as_list(payload, "equation") if isinstance(e, dict)
-    }
-    bib_ids = {b.get("bib_id") for b in _as_list(payload, "bib") if isinstance(b, dict)}
     targets = {
-        "bib": bib_ids,
-        "figure": figure_ids,
-        "table": table_ids,
-        "footnote": footnote_ids,
-        "foot": footnote_ids,  # pre-v13 payloads
-        "supplement": supplement_ids,
-        "supplementary": supplement_ids,  # pre-v13 payloads
-        "equation": equation_ids,
-        "section": section_ids,
+        table: _record_ids(payload, table)
+        for table in (
+            "section",
+            "text",
+            "xref",
+            "author",
+            "affiliation",
+            "funding",
+            "figure",
+            "table",
+            "contributor",
+            "review",
+            "footnote",
+            "supplement",
+            "equation",
+            "bib",
+        )
+    }
+    xref_tables = {
+        "bib": "bib",
+        "figure": "figure",
+        "table": "table",
+        "footnote": "footnote",
+        "foot": "footnote",  # pre-v13 payloads
+        "supplement": "supplement",
+        "supplementary": "supplement",
+        "equation": "equation",
+        "section": "section",
     }
     dangling = 0
-    for x in xrefs:
-        pool = targets.get(x.get("xref_type"))
-        xid = x.get("target_id")
-        if pool is not None and xid is not None and xid not in pool:
-            dangling += 1
-        tid = x.get("text_id")
-        if tid is not None and tid not in text_ids:
-            dangling += 1
-    for s in sections:
-        if not isinstance(s, dict):
-            continue
-        p = s.get("parent_section_id")
-        if p is not None and p not in section_ids:
-            dangling += 1
-    for t in texts:
-        sid = t.get("section_id")
-        if sid is not None and sid not in section_ids:
-            dangling += 1
-    # Rows that point at their printed text: reference entries, captions,
-    # footnotes, supplementary-file captions, links, equations and statistics.
-    for key in ("bib", "figure", "table", "footnote", "supplement", "url", "equation", "stat", "eq"):
-        for row in _as_list(payload, key):
-            if not isinstance(row, dict):
-                continue
-            tid = row.get("text_id")
-            if tid is not None and tid not in text_ids:
-                dangling += 1
-    for row in _as_list(payload, "bib_author"):
+    for row in _as_list(payload, "xref"):
         if not isinstance(row, dict):
             continue
-        bid = row.get("bib_id")
-        if bid is not None and bid not in bib_ids:
+        kind = row.get("xref_type")
+        target = xref_tables.get(kind) if isinstance(kind, str) else None
+        xid = row.get("target_id")
+        if target is not None and xid is not None and _unresolved(xid, targets[target]):
             dangling += 1
-    for row in _as_list(payload, "review"):
-        if not isinstance(row, dict):
-            continue
-        cids = row.get("contributor_ids")
-        if isinstance(cids, list):
-            dangling += sum(1 for cid in cids if cid not in contributor_ids)
-    for row in _as_list(payload, "review_text"):
-        if not isinstance(row, dict):
-            continue
-        rid = row.get("review_id")
-        if rid is not None and rid not in review_ids:
-            dangling += 1
-    # A link printed in a table cell points at its table.
-    for row in _as_list(payload, "url"):
-        if isinstance(row, dict):
-            table_id = row.get("table_id")
-            if table_id is not None and table_id not in table_ids:
-                dangling += 1
-    for key in ("figure", "table", "equation"):
-        for row in _as_list(payload, key):
-            if not isinstance(row, dict):
-                continue
-            sid = row.get("section_id")
-            if sid is not None and sid not in section_ids:
-                dangling += 1
-    for row in _as_list(payload, "affiliation"):
-        if not isinstance(row, dict):
-            continue
-        aids = row.get("author_ids")
-        if isinstance(aids, list):
-            dangling += sum(1 for aid in aids if aid not in author_ids)
-    for row in _as_list(payload, "affiliation_match"):
-        if not isinstance(row, dict):
-            continue
-        aid = row.get("affiliation_id")
-        if aid is not None and aid not in affiliation_ids:
-            dangling += 1
-    for row in _as_list(payload, "funding_match"):
-        if not isinstance(row, dict):
-            continue
-        fid = row.get("funding_id")
-        if fid is not None and fid not in funding_ids:
-            dangling += 1
-    for row in _as_list(payload, "bib_match"):
-        if not isinstance(row, dict):
-            continue
-        bid = row.get("bib_id")
-        if bid is not None and bid not in targets["bib"]:
-            dangling += 1
+
+    # Scalar links may be null when the parser could not resolve the reference.
     extraction = _as_dict(payload, "extraction")
-    for row in _as_list(extraction, "text_regions"):
-        if not isinstance(row, dict):
-            continue
-        tid = row.get("text_id")
-        if tid is not None and tid not in text_ids:
-            dangling += 1
+    diagnostics = _as_dict(extraction, "diagnostics")
+    for source, tables, field, target in (
+        (payload, ("section",), "parent_section_id", "section"),
+        (payload, ("text", "figure", "table", "equation"), "section_id", "section"),
+        (payload, ("bib_author", "bib_match"), "bib_id", "bib"),
+        (payload, ("review_text",), "review_id", "review"),
+        (payload, ("url",), "table_id", "table"),
+        (payload, ("affiliation_match",), "affiliation_id", "affiliation"),
+        (payload, ("funding_match",), "funding_id", "funding"),
+        (
+            payload,
+            (
+                "xref",
+                "bib",
+                "figure",
+                "table",
+                "footnote",
+                "supplement",
+                "url",
+                "equation",
+                "stat",
+                "eq",
+            ),
+            "text_id",
+            "text",
+        ),
+        (extraction, ("text_regions",), "text_id", "text"),
+        (diagnostics, ("section_classification",), "section_id", "section"),
+        (diagnostics, ("xref_tier",), "xref_id", "xref"),
+    ):
+        for table in tables:
+            for row in _as_list(source, table):
+                if isinstance(row, dict) and (value := row.get(field)) is not None:
+                    dangling += _unresolved(value, targets[target])
+
+    for table, field, target in (
+        ("review", "contributor_ids", "contributor"),
+        ("affiliation", "author_ids", "author"),
+    ):
+        for row in _as_list(payload, table):
+            if isinstance(row, dict):
+                dangling += sum(
+                    _unresolved(value, targets[target]) for value in _as_list(row, field)
+                )
+
     for row in _as_list(extraction, "float_parts"):
         if not isinstance(row, dict):
             continue
-        otype = row.get("object_type")
-        pool = figure_ids if otype == "figure" else table_ids if otype == "table" else None
+        kind = row.get("object_type")
         oid = row.get("object_id")
-        if pool is not None and oid is not None and oid not in pool:
-            dangling += 1
-    diagnostics = extraction.get("diagnostics")
-    diagnostics = diagnostics if isinstance(diagnostics, dict) else {}
-    for row in diagnostics.get("section_classification") or []:
-        if not isinstance(row, dict):
-            continue
-        sid = row.get("section_id")
-        if sid is not None and sid not in section_ids:
-            dangling += 1
-    for row in diagnostics.get("xref_tier") or []:
-        if not isinstance(row, dict):
-            continue
-        xid = row.get("xref_id")
-        if xid is not None and xid not in xref_ids:
+        if kind in ("figure", "table") and oid is not None and _unresolved(oid, targets[kind]):
             dangling += 1
     if dangling:
         return [
@@ -409,10 +372,10 @@ def _check_duplicate_pk(payload: dict) -> list[ValidationIssue]:
             if not isinstance(row, dict):
                 continue
             value = row.get(key)
-            if value is None or value in seen:
-                if value is not None:
-                    dups += 1
+            if value is None or isinstance(value, (dict, list)):
                 continue
+            if value in seen:
+                dups += 1
             seen.add(value)
         if dups:
             dup_tables += 1
@@ -722,28 +685,6 @@ def _check_panel_caption(payload: dict) -> list[ValidationIssue]:
     return []
 
 
-def _check_xref_zero(payload: dict) -> list[ValidationIssue]:
-    bib = _as_list(payload, "bib")
-    if len(bib) < 10:
-        return []
-    valid_bib_ids = {
-        row.get("bib_id") for row in bib if isinstance(row, dict) and row.get("bib_id") is not None
-    }
-    has_bib_target = any(
-        isinstance(x, dict) and x.get("xref_type") == "bib" and x.get("target_id") in valid_bib_ids
-        for x in _as_list(payload, "xref")
-    )
-    if not has_bib_target:
-        return [
-            ValidationIssue(
-                "VAL_XREF_ZERO",
-                "warning",
-                f"{len(bib)} references but zero in-text citation xrefs resolve to a bib",
-            )
-        ]
-    return []
-
-
 def xref_low_coverage_issue(
     bib_ids: set[int],
     linked_bib_ids: set[int],
@@ -772,22 +713,31 @@ def xref_low_coverage_issue(
     )
 
 
-def _check_xref_low_coverage(payload: dict) -> list[ValidationIssue]:
+def _check_xref_coverage(payload: dict) -> list[ValidationIssue]:
     bib = _as_list(payload, "bib")
-    bib_ids = {
-        row.get("bib_id")
-        for row in bib
-        if isinstance(row, dict) and isinstance(row.get("bib_id"), int)
-    }
+    if len(bib) < 10:
+        return []
+    bib_ids = _record_ids(payload, "bib")
     linked_bib_ids = {
-        row.get("target_id")
+        target_id
         for row in _as_list(payload, "xref")
         if isinstance(row, dict)
         and row.get("xref_type") == "bib"
-        and isinstance(row.get("target_id"), int)
+        and _is_id(target_id := row.get("target_id"))
     }
+    issues = []
+    if bib_ids.isdisjoint(linked_bib_ids):
+        issues.append(
+            ValidationIssue(
+                "VAL_XREF_ZERO",
+                "warning",
+                f"{len(bib)} references but zero in-text citation xrefs resolve to a bib",
+            )
+        )
     issue = xref_low_coverage_issue(bib_ids, linked_bib_ids, bib_count=len(bib))
-    return [issue] if issue is not None else []
+    if issue is not None:
+        issues.append(issue)
+    return issues
 
 
 def _check_ref_count_mismatch(payload: dict) -> list[ValidationIssue]:
@@ -918,8 +868,7 @@ _CHECKS = (
     _check_appendix_nesting,
     _check_caption_missing,
     _check_panel_caption,
-    _check_xref_zero,
-    _check_xref_low_coverage,
+    _check_xref_coverage,
     _check_ref_count_mismatch,
     _check_statement_orphan,
 )

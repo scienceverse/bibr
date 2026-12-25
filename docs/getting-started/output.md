@@ -1,34 +1,37 @@
 # What you get
 
-bibr turns each paper into one JSON file. This page walks through that file for someone
-who has never seen it, using the sample paper that ships with bibr:
+A single `bibr chew` export is a JSON object containing the paper and
+a record of how bibr read it. To follow along, run this command after the
+[quickstart installation](quickstart.md#1-install) or choose **Try a sample paper**
+and **Download JSON** in the [Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
+Save the file as `sample.json`.
 
 ```bash
-uv run bibr chew --sample -o sample.json
+bibr chew --sample -o sample.json
 ```
 
-The full contract, every field and its type, is in the [JSON schema reference](../reference/schema.md)
-(schema v{{ schema_version }}).
+To trace a result to the original paper, [follow the links](#following-the-links)
+between a statistic and its sentence. See the [JSON schema reference](../reference/schema.md) for all fields
+and types in schema v{{ schema_version }}.
+[Batch runs](../guides/batch.md#output-layout) write partitioned Parquet by
+default. Use `bibr batch --format json` for one JSON file per paper.
 
 !!! info "Five terms used on this page"
-    - **Standard mode**: the default. bibr's own local models read the paper; no LLM is
-      called and no API key is needed.
-    - **XL mode** (**bibr XL**): opt-in (`--xl` or `bibr setup`) with OCR and a
-      configured LLM for scanned PDFs, complex tables/equations, DOCX authors, and hard
-      front matter.
-    - **Text layer**: the text a born-digital PDF already carries. Standard mode reads it
-      instead of running OCR; a scanned PDF has none.
-    - **OCR backend**: what reads text from page images when there is no usable text
-      layer: an OCR model on your machine, a server you run, or a cloud vision model.
-    - **Enrichment**: looking references up in Crossref (and affiliations and funders in
-      ROR) after extraction. Off unless you pass `--crossref`.
+    - **Standard mode** uses bibr's local models by default. It needs no LLM or API key.
+    - **bibr XL** (`--xl`) combines OCR with a configured LLM. You can also [use either separately](../guides/configuration.md#pick-a-mode).
+    - The **text layer** is the text a born-digital PDF already carries. Standard mode
+      reads it by default. A scanned page can lack usable text.
+    - An **OCR backend** reads text from page images using a local model, a server
+      you run or a cloud vision model.
+    - **Enrichment** looks up references in Crossref and affiliations and funders in
+      ROR. It is off by default. Pass `--crossref` to enable it.
 
 ## The summary
 
-`bibr inspect` prints what a result contains and what to double-check:
+`bibr inspect` prints what a result contains and what to double-check.
 
 ```bash
-uv run bibr inspect sample.json
+bibr inspect sample.json
 ```
 
 ```text
@@ -40,177 +43,228 @@ DOI: —
 Paper type: empirical
 
 Sections: 7
-Sentences: 29
-Tables: 1   Figures: 0   Footnotes: 0   Equations: 10
+Sentences: 32
+Tables: 1   Figures: 0   Footnotes: 0   Equations: 0   Stats: 12
 
 References
   Bibliography entries: 10
-  In-text citations: not present
+  In-text citations: 22 linked → 10 of 10 references cited (100%)
   Enrichment: not present
 
 Validation
-  4 warnings to review (abstract, authors, in-text citations) · 1 processing note
-  ! abstract: abstract suspicion: non_reference_share_gt_20pct  [VAL_ABSTRACT_SUSPECT]
-  ! authors: 2 extracted author(s) could not be checked: the selected front matter carries no byline row  [VAL_AUTHOR_UNCHECKED]
-  ! in-text citations: 0/10 bibliography entries have a resolved in-text citation xref (0.0%)  [VAL_XREF_LOW_COVERAGE]
-  ! in-text citations: 10 references but zero in-text citation xrefs resolve to a bib  [VAL_XREF_ZERO]
+  clean (0 errors, 0 warnings)
 
 Processing notes
-  · 1 table(s) were rebuilt from text-layer glyph positions, not read by an OCR model  [TEXT_LAYER_TABLE_REBUILT]
+  none
 
 LLM usage
   not present
 ```
 
-The *Validation* and *Processing notes* parts are explained [below](#validation-and-warnings).
+The sample contains 12 reported statistics and no display equations.
+Model versions and settings can change these counts. See
+[Validation and warnings](#validation-and-warnings) for how to read
+the checks and processing notes.
 
 ## The JSON at a glance
 
-The file is one JSON object. Its top-level keys, in order:
+Every v13 export has all these keys. A table with no rows is `[]`.
 
 | Key | What it holds |
 |---|---|
-| `paper_id`, `schema_version`, `source` | Which paper this is: an ID (by default the file name without its extension), the schema version, and the input file's name, SHA-256 and format. |
-| `metadata` | One object with the paper-level fields: title, abstract, DOI, language, paper type, journal, dates, license, statements. |
-| `author`, `affiliation`, `funding` | The byline and who funded the work. |
-| `section`, `text` | The paper's structure and its text, one row per sentence. |
-| `bib`, `xref`, `url` | The parsed reference list, in-text cross-references, and links. |
-| `table`, `figure`, `footnote`, `eq` | Tables (with their cells), figures, footnotes, and statistics such as `d = 0.82`. |
-| `supplement`, `subject`, `contributor`, `review`, `review_text` | What a publisher's XML declares beyond the text: supplementary files, classified subject terms and badges, editors and reviewers, and the published peer review with its paragraphs (kept apart from `text`). Present only when the input declares any; read a missing one as empty. |
+| `paper_id`, `schema_version`, `source` | Paper ID, schema version and input identity (file name, SHA-256 and format). |
+| `metadata` | Paper-level fields such as title, abstract, DOI, language, paper type, journal, dates, license and statements. |
+| `author`, `affiliation`, `funding` | The byline, affiliations and funders. |
+| `section`, `text` | The section hierarchy, sentences, captions and notes. |
+| `bib`, `bib_author` | The reference list and the authors of the cited works. |
+| `xref`, `url` | Cross-references and hyperlinks. |
+| `figure`, `table`, `footnote` | Figures, tables with their cells, and notes. |
+| `equation` | Mathematical expressions such as display equations, with their labels and locations. |
+| `stat` | Comparisons reported in sentences, such as `d = 0.82` or `p < .05`. |
+| `supplement`, `subject`, `contributor`, `review`, `review_text` | Supplementary files, subject terms and badges, editors and reviewers, and published peer review with its paragraphs. |
 | `metadata_match`, `affiliation_match`, `funding_match`, `bib_match` | What external registries returned. Empty unless you turn on enrichment. |
-| `extraction` | How the result was produced: settings, timings, the OCR and LLM used, the validation result and warnings. |
+| `extraction` | Run settings, engines, timings, validation results, processing notes and other provenance. |
 
-Every table is a list of rows. Each row has an integer ID named after its table
-(`author_id`, `text_id`, `bib_id`, …), numbered from 1. Fields ending in `_id` that
-name another table point at that table's rows. A value bibr did not find is `null`,
-never an empty string. Don't use list positions as IDs.
+Content tables use integer IDs such as `author_id`, `text_id` and `bib_id`,
+numbered from 1 within each paper. Use these IDs for links across tables.
+A match row points back to the item it describes, so several matches can
+share one `bib_id`. When combining papers, include `paper_id` in the join.
+Missing scalar values such as an unknown DOI appear as `null`.
 
-## One row from each table
+## Example rows
 
-The rows below come from `sample.json`, trimmed: `"...": "..."` stands for fields left
-out. The [schema reference](../reference/schema.md#nested-record-fields) lists them all.
+These excerpts show selected fields from `sample.json`. The figure and
+display equation examples come from JATS XML. See the
+[schema reference](../reference/schema.md#nested-record-fields) for the full rows.
 
-**`metadata`** is a single object, not a list:
+**`metadata`** is one object for the whole paper.
 
 ```json
-"metadata": {
+{
   "title": "The Coefficient of Rodential Efficiency: A Synthetic Benchmark",
-  "abstract": "We introduce the Coefficient of Rodential Efficiency (CRE), a fully synthetic benchmark statistic ...",
   "doi": null,
   "language": "en",
   "paper_type": "empirical",
   "oecd_l1": "Natural Sciences",
-  "journal": null,
-  "...": "..."
+  "journal": null
 }
 ```
 
-**`author`**: one row per author, in byline order.
+**`author`** has one row per author, in byline order.
 
 ```json
 {"author_id": 1, "given": "Ada", "family": "Vole", "email": null, "corresponding": false,
- "orcid": null, "role": [], "credit_roles": [], "...": "..."}
+ "orcid": null, "role": [], "credit_roles": []}
 ```
 
-**`affiliation`**: `author_ids` lists the authors at each affiliation.
+Each **`affiliation`** row lists the authors at that affiliation in `author_ids`.
 
 ```json
 {"affiliation_id": 1,
  "text": "Department of Synthetic Studies, Institute for Fictional Research",
- "institution": null, "department": null, "city": null, "country": null,
- "author_ids": [1, 2]}
+ "institution": "Institute for Fictional Research",
+ "department": "Department of Synthetic Studies", "city": null, "country": null,
+ "author_ids": [1, 2], "ror": null}
 ```
 
-In standard mode the affiliation is kept as printed (with city and country parsed by
-local rules); splitting it into institution and department needs XL mode (`--xl`).
+`text` is the affiliation as printed. Standard mode splits it into institution,
+department, city and country with local rules; XL mode asks the LLM. A part that is
+not printed, or that the rules cannot tell from the rest, is `null`.
 
-**`section`**: headings, with a `section_type` such as `intro`, `method`, `results`
-or `references`, and `parent_section_id` for subsections.
+**`section`** gives each heading a `section_type` such as `intro`, `method`,
+`results` or `references`. A subsection points to its parent via `parent_section_id`.
 
 ```json
 {"section_id": 4, "header": "2. Methods", "level": 1, "parent_section_id": null,
  "section_type": "method"}
 ```
 
-**`text`**: one row per sentence, with the section, paragraph and page it came from.
+**`text`** holds one sentence per row for the body and the abstract. A caption, a
+note or a reference occupies one row even if it contains several sentences; from a
+PDF, one row can hold several references. Only the references of Word files are
+split into sentences.
+Use `kind` to select `body`, `abstract`, `reference`, `caption` or `footnote`.
+`page_number` can be `null` for unpaginated sources.
 
 ```json
-{"text_id": 4, "section_id": 2, "paragraph_id": 2, "page_number": 1,
- "text": "CRE separates the groups with a reported effect size of d = 0.82.",
- "formatted": "CRE separates the groups with a reported effect size of <i>d</i> = 0.82."}
+{"text_id": 3, "paragraph_id": 2, "section_id": 2, "page_number": 1, "kind": "abstract",
+ "text": "Using simulated burrowing-agent trajectories across four experimental groups, CRE separates the groups with a reported effect size of d = 0.82.",
+ "formatted": null}
 ```
 
-`text` is always plain. When the sentence prints italics, bold, subscripts or
-superscripts, `formatted` holds the same sentence with them marked up as `<i>`,
-`<b>`, `<sub>` and `<sup>`, and with `&`, `<` and `>` written `&amp;`, `&lt;` and
-`&gt;`. There are no other tags and no attributes, so removing the tags and undoing
-those three escapes gives `text` back exactly; `start` and `end` offsets elsewhere in
-the export always count characters of `text`. `formatted` is null for a sentence
-without formatting. For a display equation, whose `text` is `[equation]`, it holds
-the expression instead. A paragraph or title set entirely in italics or bold is
-taken as its typeface and not marked. `metadata.title_formatted` and
-`metadata.abstract_formatted` mark up the title and abstract the same way and are
-left out when there is nothing to mark.
+`text` is plain. The optional formatting in `formatted` uses only `<i>`, `<b>`,
+`<sub>` and `<sup>`, with no attributes. Removing the tags and decoding
+`&amp;`, `&lt;` and `&gt;` gives the original text. The same rules apply to
+`metadata.title_formatted` and `metadata.abstract_formatted`. All three
+formatted fields are `null` when there is no formatting to show.
 
-Where the formatting comes from depends on the input: the fonts and baselines of a
-PDF's text layer, the LaTeX scripts (`$R^{2}$`) and emphasis an OCR model writes,
-and the markup of JATS, HTML, ePub and Word files.
+Formatting can come from the fonts and baselines of a PDF's text layer,
+the LaTeX scripts (`$R^{2}$`) and emphasis an OCR model writes, or the markup of
+JATS, HTML, ePub and Word files. A paragraph or title set entirely in italics
+or bold is treated as a typeface choice.
 
-**`bib`**: one row per entry of the reference list, parsed into fields. `text_id` is the
-sentence row that holds the printed reference.
+**`bib`** contains one row per reference. Its `text_id` points to the printed
+entry or to the note that first cites the work. It can be `null` if bibr
+could not link the entry to a text row. Such a reference is still part of
+the list and can be cited, so keep it when you join `bib` to `text`.
 
 ```json
-{"bib_id": 1, "text_id": 19, "bib_type": "journal_article",
- "authors": "Vole, A., & Capybarov, B", "year": 2023,
+{"bib_id": 1, "text_id": 22, "bib_type": "journal_article",
+ "authors": "Vole, A., & Capybarov, B.", "year": 2023,
  "title": "Synthetic coefficients for pipeline testing",
  "container": "Journal of Fabricated Metrics", "volume": "12", "issue": "3",
- "first_page": "145", "last_page": "158", "doi": "10.9999/jfm.2023.0145", "...": "..."}
+ "first_page": "145", "last_page": "158", "doi": "10.9999/jfm.2023.0145"}
 ```
 
-**`xref`**: a place in the text that refers to something else. `xref_type` names the
-table (`bib` for a citation, `table`, `figure`, …), `target_id` the row in it, and
-`text_id` with `start` and `end` the characters of the sentence that hold the mention.
+**`bib_author`** separates the cited names in `bib.authors`. Join on `bib_id`
+and sort by `position` for author order within a reference. A group name
+can appear in `literal`.
 
 ```json
-{"xref_id": 1, "xref_type": "table", "target_id": 1, "contents": "Table 1",
- "text_id": 12, "start": 0, "end": 7}
+{"bib_author_id": 1, "bib_id": 1, "position": 1, "given": "A.", "family": "Vole",
+ "suffix": null, "literal": null}
 ```
 
-Here sentence 12 ("Table 1 reports the simulated sample characteristics …") points at
-table 1. The sample's citations were not linked to its references, which is what the
-two `VAL_XREF_*` warnings report.
-
-**`table`**: the cells as a list of rows (`contents`) and as HTML, with the caption.
-`text_id` is the caption's sentence row.
+**`xref`** records a mention and its target. The source is the row named
+by `text_id`. The destination is the row named by `target_id` in the table
+given by `xref_type`. An unresolved target has `target_id: null`.
 
 ```json
-{"table_id": 1, "label": "1", "section_id": 4, "text_id": 29, "page_number": 1,
+{"xref_id": 1, "target_id": 1, "xref_type": "table", "contents": "Table 1",
+ "text_id": 13, "start": 0, "end": 7}
+```
+
+Here sentence 13 mentions table 1. A mention with several targets produces
+a row for each. In the sample, `[1, 2]` in sentence 5 gives two rows with
+`xref_type` equal to `bib`, pointing to `bib_id` 1 and 2.
+
+A mention of a figure or table is matched to its printed `label`. If bibr
+could not read that label, the link can still be worked out from the labels
+around it: an unlabelled figure between Figures 2 and 4 is Figure 3. If no
+figure has a label, the third one is Figure 3.
+`extraction.diagnostics.xref_tier` says `position` for such links, `label` for
+the others, and `native` for links that JATS XML declares itself.
+
+**`table`** gives the cells as a list of rows (`contents`) and as HTML.
+Its `text_id` points to the caption (row 32), while `section_id` identifies
+the section where the table appears. The sample has one header row.
+
+```json
+{"table_id": 1, "label": "1", "section_id": 4, "text_id": 32, "page_number": 1,
  "caption": "Table 1. Simulated sample characteristics by group.",
- "contents": [["Group", "N", "Mean CRE", "SD"], ["A", "12", "0.91", "0.14"], "..."],
- "html": "<table><tr><td>Group</td><td>N</td>...</table>"}
+ "header_rows": 1,
+ "contents": [["Group", "N", "Mean CRE", "SD"], ["A", "12", "0.91", "0.14"],
+              ["B", "12", "0.77", "0.18"], ["C", "12", "0.69", "0.21"],
+              ["Control", "12", "0.42", "0.16"]]}
 ```
 
-**`figure`**: the sample has none; this row is from a JATS XML file. `image` stays
-`null` unless you pass `--figure-images`, and `page_number` is `null` because XML has no
-pages.
+The first row of `contents` is the header. If a PDF, HTML or ePub table
+prints several header rows, bibr joins them into that row, as in
+`Group A / Mean`. `header_rows` is the number of printed header rows that bibr
+recorded, so don't use it to skip rows of `contents`. It is `null` for Word tables
+and `1` for a table whose source marks no header cells. In JATS XML and Word files, bibr takes
+only the first printed row as the header. Further header rows stay in the data.
+If an HTML or ePub table marks no header cells with `<th>` or `<thead>`, the
+first row holds column numbers and the printed header stays in the data.
+
+**`figure`** can include an image as a data URI if you pass `--figure-images`.
+This JATS example has no page number.
 
 ```json
-{"figure_id": 1, "label": "1", "section_id": 5, "text_id": 131, "image": null,
- "caption": "Figure 1. (a) Total scope of content (abstracts and articles) available in Europe PMC. ...",
+{"figure_id": 1, "label": "1", "section_id": 3, "text_id": 5, "image": null,
+ "caption": "Figure 1 Mean scores for the two groups.",
  "page_number": null}
 ```
 
-**`eq`**: statistics and equations found in sentences, split into their parts.
+**`stat`** splits each reported comparison into its left-hand side, degrees
+of freedom (when printed), comparator and right-hand side. `grp_id` groups
+statistics reported together.
 
 ```json
-{"eq_id": 1, "text_id": 4, "start": 56, "end": 64, "grp_id": 1, "verbatim": "d = 0.82",
- "lhs": "d", "df": null, "comp": "=", "rhs": "0.82"}
+{"stat_id": 1, "text_id": 3, "start": 134, "end": 142, "grp_id": 1,
+ "verbatim": "d = 0.82", "lhs": "d", "df": null, "comp": "=", "rhs": "0.82"}
+```
+
+Statistics and cross-references use zero-based offsets into the plain text,
+counted in Unicode code points. A span includes `start` and excludes `end`,
+so `sentence["text"][134:142]` gives `d = 0.82` for sentence 3. Both offsets
+can be `null` if the exact span is unknown.
+
+**`equation`** holds mathematical expressions. A display equation occupies
+its own position in the document and has a null `text_id`. Use `paragraph_id`
+to place it among the paragraphs and `section_id` to find its heading when
+those IDs are available. The `latex` field can contain LaTeX or plain text,
+including flattened MathML and Word equations. Inline math stays in the text.
+
+```json
+{"equation_id": 1, "label": "1", "latex": "d=(x-y)/s", "section_id": 2,
+ "paragraph_id": 3, "text_id": null, "page_number": null}
 ```
 
 ### Following the links
 
-The IDs are what let you check a field against the paper. For example, to print each
-statistic with the sentence and page it came from:
+Join `stat.text_id` to `text.text_id` to print the sample's first two
+statistics with their source sentences.
 
 ```python
 import json
@@ -218,84 +272,90 @@ import json
 with open("sample.json", encoding="utf-8") as f:
     paper = json.load(f)
 
-sentences = {t["text_id"]: t for t in paper["text"]}
-for eq in paper["eq"][:2]:
-    sentence = sentences[eq["text_id"]]
-    print(eq["verbatim"], "| page", sentence["page_number"], "|", sentence["text"])
+sentences = {row["text_id"]: row for row in paper["text"]}
+for stat in paper["stat"][:2]:
+    sentence = sentences[stat["text_id"]]
+    print(stat["verbatim"], "| page", sentence["page_number"], "|", sentence["text"])
 ```
 
 ```text
-d = 0.82 | page 1 | CRE separates the groups with a reported effect size of d = 0.82.
+d = 0.82 | page 1 | Using simulated burrowing-agent trajectories across four experimental groups, CRE separates the groups with a reported effect size of d = 0.82.
 M = 0.91 | page 1 | Simulated group A showed the highest mean CRE (M = 0.91, SD = 0.14), followed by group B (M = 0.77, SD = 0.18) and group C (M = 0.69, SD = 0.21).
 ```
 
-The same pattern joins `text.section_id` to `section`, `affiliation.author_ids` to
-`author`, and `xref.target_id` to the table its `xref_type` names.
+To follow an equation reference, filter `xref` by type before looking up
+`target_id`. The sample has no display equations, so the loop below prints
+nothing for it. With the JATS example above, a mention of “Equation (1)”
+in the text leads to `d=(x-y)/s` in the Methods section.
+
+```python
+equations = {row["equation_id"]: row for row in paper["equation"]}
+sections = {row["section_id"]: row["header"] for row in paper["section"]}
+for link in paper["xref"]:
+    if link["xref_type"] == "equation" and link["target_id"] is not None:
+        equation = equations[link["target_id"]]
+        print(link["contents"], equation["latex"], sections.get(equation["section_id"]))
+```
 
 ## Validation and warnings
 
-Everything about how the result was produced lives under `extraction`. Two parts of it
-tell you how far to trust the result.
-
-**`extraction.validation`** is bibr checking its own output:
-
-```json
-"validation": {
-  "errors": 0, "warnings": 4, "blocking": 0, "promotable": true,
-  "issues": [
-    {"code": "VAL_AUTHOR_UNCHECKED", "severity": "warning",
-     "message": "2 extracted author(s) could not be checked: the selected front matter carries no byline row",
-     "origin_stage": "extract", "evidence_ids": ["reason:no_printed_byline", "author:1", "author:2"],
-     "count": 2, "blocking": false},
-    "..."
-  ]
-}
-```
-
-- A **warning** means bibr could not confirm a field, or found something unusual about
-  it. The result is still usable; check the named field against the paper before you
-  rely on it. `evidence_ids` names the rows involved (`author:1` is `author_id` 1).
-- An **error** is a more serious problem with the output. When an issue is
-  **blocking**, the result is not *promotable*: `-o` then writes it to a quarantine
-  folder instead (see [below](#files-next-to-the-result)).
-- Each issue has a stable `code`; its `message` says what was found.
-
-**`extraction.warnings`** are processing notes: things that happened during the run and
-that affect what you got, such as a skipped stage.
+The `extraction` object records how bibr produced the result.
+`extraction.validation` summarizes checks on the export. In this sample,
+all checks passed.
 
 ```json
-"warnings": [
-  {"code": "TEXT_LAYER_TABLE_REBUILT",
-   "message": "1 table(s) were rebuilt from text-layer glyph positions, not read by an OCR model"}
-]
+{"errors": 0, "warnings": 0, "blocking": 0, "promotable": true, "issues": []}
 ```
 
-Every processing-warning code is listed, with its meaning, in the
-[schema reference](../reference/schema.md#warning-codes).
+- A **warning** means bibr could not confirm a field or found something
+  unusual. Check the named field against the paper before relying on it.
+- An **error** signals a more serious problem. A **blocking** issue makes
+  `promotable` false. The CLI then writes the output to a
+  [quarantine folder](#files-next-to-the-result).
+- Each issue has a stable `code` and a `message`. The `evidence_ids` can
+  point to the rows involved (`author:1` means `author_id` 1).
 
-**`extraction.fields`** records, for the main fields, what happened to each and which
-step produced it. In the sample, `"title": {"state": "extracted", "source": "front_tagger", ...}`
-and `"doi": {"state": "absent", ...}`. The states:
+`extraction.warnings` is a separate list of processing notes. For example,
+a table rebuilt from the PDF's own text can produce this note.
 
-- `extracted`: a value was exported.
-- `absent`: bibr looked and found none, so a `null` here is an answer.
-- `abstained`: bibr found candidates but declined to choose between them.
-- `failed`: the step that produces the field failed, so the value is missing.
-- `not_attempted`: the run did not try, as with no LLM or with `--refs off`.
+```json
+{"code": "TEXT_LAYER_TABLE_REBUILT",
+ "message": "1 table(s) were rebuilt from text-layer glyph positions, not read by an OCR model"}
+```
 
-A valid file can still contain mistakes: validation checks consistency, not truth. See
-[Known limitations](../limitations.md) for how accurate each field is.
+See the [warning codes](../reference/schema.md#warning-codes) for their meanings.
+
+`extraction.fields` records what happened to each tracked field.
+For the sample, `extraction.fields.title.state` is `extracted` and
+`extraction.fields.title.source` is `front_tagger`. The DOI state is
+`absent`.
+
+| State | Meaning |
+|---|---|
+| `extracted` | A value was exported. |
+| `absent` | bibr looked and found none. |
+| `abstained` | bibr found candidates but declined to choose between them. |
+| `failed` | The step that produces the field failed. |
+| `not_attempted` | The run skipped this field. |
+
+`extraction.ocr.backend` identifies the PDF reader (`text-layer` here).
+`extraction.llm` is null in this run. When present, `extraction.llm.model`
+names the model, and `extraction.usage` can provide token counts in
+`totals` and a `breakdown` by kind of call (`label`), provider and model.
+
+Validation checks consistency. A valid file can still contain mistakes.
+See [Known limitations](../limitations.md) for how accurate each field is.
 
 ## Files next to the result
 
-With `-o sample.json`, bibr writes:
+With `-o sample.json`, bibr writes the following files.
 
 | File | What it is |
 |---|---|
 | `sample.json` | The result. |
 | `sample.core.json` | The extraction before any enrichment. Without `--crossref` (the default) it has the same content as `sample.json`. |
-| `sample.json.receipt.json` | The run's status: where the result went (`destination_path`), its `disposition` (`promotable` for a normal result) and the steps completed. |
-| `sample.json.enrichment.json` | Only with `--crossref`: what enrichment returned. |
+| `sample.json.receipt.json` | Where the result went (`destination_path`), its `disposition` (`promotable` for a normal result) and the steps completed. |
+| `sample.json.enrichment.json` | What enrichment returned when you enable `--crossref`. |
 
 A result that is not promotable, for example one with a blocking validation error, goes
 to `_quarantine/<disposition>/sample.json` beside the requested path instead (with its
@@ -306,10 +366,10 @@ disposition, and the console says where the result went.
 
 ## References and tables out of the JSON
 
-**References** for a reference manager:
+Use `bibr references` to export the bibliography for a reference manager.
 
 ```bash
-uv run bibr references sample.json -o refs.bib    # or refs.ris, or refs.json (CSL-JSON)
+bibr references sample.json -o refs.bib    # or refs.ris, or refs.json (CSL-JSON)
 ```
 
 ```text
@@ -318,7 +378,7 @@ uv run bibr references sample.json -o refs.bib    # or refs.ris, or refs.json (C
 
 ```bibtex
 @article{Vole2023,
-  author = {Vole, A. and Capybarov, B},
+  author = {Vole, A. and Capybarov, B.},
   title = {Synthetic coefficients for pipeline testing},
   journal = {Journal of Fabricated Metrics},
   year = {2023},
@@ -326,17 +386,17 @@ uv run bibr references sample.json -o refs.bib    # or refs.ris, or refs.json (C
   number = {3},
   pages = {145--158},
   doi = {10.9999/jfm.2023.0145},
-  ...
+  url = {https://doi.org/10.9999/jfm.2023.0145}
 }
 ```
 
 Point it at a folder of results to get one file for all of them.
 
-**Tables** for pandas, polars, DuckDB or R: `bibr tables` turns one or many results into
-one Parquet file per table, each row keyed by `paper_id`:
+Use `bibr tables` to write one Parquet file per table for pandas, Polars,
+DuckDB or R. Each row includes the `paper_id`.
 
 ```bash
-uv run bibr tables sample.json --out tables/
+bibr tables sample.json --out tables/
 ```
 
 This writes `tables/paper.parquet`, `tables/author.parquet`, `tables/text.parquet`,
@@ -357,5 +417,5 @@ sample_paper       2  2022               Burrowing-agent simulations for softwar
 sample_paper       3  2024 Reproducible placeholder documents for text-extraction evaluation
 ```
 
-For R, see [R and Metacheck](../guides/r.md); for corpora, [Batch runs](../guides/batch.md);
-for doing all of this from Python, the [Python library](../guides/library.md).
+See [R and Metacheck](../guides/r.md), [Batch runs](../guides/batch.md) and
+the [Python library](../guides/library.md) for working with a corpus.

@@ -102,6 +102,19 @@ class TestTableCellsKeepPrintedText:
     "007" -> "7", "1,234" -> "1234", a decimal comma "1,5" -> "15", and an int
     column with an empty cell -> "12.0". ``table[].contents`` is cell text."""
 
+    def test_short_ocr_row_exports_the_count_in_its_original_column(self):
+        html = (
+            "<table><tr><td>Label</td><td>Mean</td><td>Count</td></tr>"
+            '<tr><td>Men</td><td>0.3</td><td rowspan="2">120</td></tr>'
+            "<tr><td>Women</td></tr></table>"
+        )
+        contents = _parse([[_region(0, "table", html)]])
+
+        assert contents.tables[0].tbl_html == html
+        assert _export_contents(contents) == [
+            [["Label", "Mean", "Count"], ["Men", "0.3", "120"], ["Women", "", "120"]]
+        ]
+
     def test_ocr_html_cells_are_exported_as_printed(self):
         html = (
             "<table><tr><th>N</th><th>Code</th><th>Count</th><th>M</th><th>p</th></tr>"

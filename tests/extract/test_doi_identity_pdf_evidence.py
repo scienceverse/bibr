@@ -19,6 +19,7 @@ from bibr.extract.pdf_doi_evidence import (
     MetadataDoi,
     PdfDoiEvidence,
     TextLayerLine,
+    read_pdf_doi_evidence,
 )
 from bibr.paper_contents import (
     CanonicalSection,
@@ -29,6 +30,7 @@ from bibr.paper_contents import (
 )
 from bibr.pipeline.artifacts import ArtifactDisposition, disposition_for_issues
 from bibr.pipeline.identity import ExpectedIdentity
+from tests.extract.pdf_builder import Page, TextRun, build_pdf
 
 # A point in the right page margin, outside every layout region below.
 _MARGIN = (970.0, 500.0)
@@ -85,6 +87,162 @@ def _select(contents, evidence=None):
 
 
 _TITLE_ONLY = [(CanonicalSection.TITLE, "A study of examples", 1)]
+
+
+def _article_end(
+    *,
+    doi="10.1234/own",
+    bbox=(630, 620, 900, 640),
+    cited="https://doi.org/10.5678/cited",
+    header=None,
+):
+    line = "https://doi.org/" + doi
+    entry = "5. Authors. Title. Journal 2020;1:1-10. " + cited
+    return _contents(
+        [*_TITLE_ONLY, (CanonicalSection.REFERENCES, entry + " " + line, 5)],
+        headers=[header] if header else [],
+        regions=[
+            RegionSummary(5, 1, "reference", (500, 300, 900, 600), section_id=2),
+            RegionSummary(5, 2, "text", (500, 540, 900, 597), section_id=2, content=entry),
+            RegionSummary(5, 3, "text", bbox, section_id=2, content=line),
+        ],
+    )
+
+
+def test_standalone_publisher_line_below_completed_bibliography_survives_sentence_join():
+    candidates, selection = _select(_article_end())
+    assert selection.selected.normalized == "10.1234/own"
+    assert selection.selected.source_kind == "publication_region"
+    assert selection.selected.region_index == 3
+    assert [c.rejection_reason for c in candidates[:2]] == ["reference_candidate"] * 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"cited": ""},
+        {"cited": "https://doi.org/10.1234/own"},
+        {"bbox": (630, 580, 900, 600)},  # inside the bibliography
+        {"bbox": (630, 602, 900, 622)},  # no line gap
+        {"bbox": (500, 620, 780, 640)},  # continuation of the entry
+        {"doi": "10.5281/zenodo.12345"},
+        {"doi": "10.1234/example.s001"},
+    ],
+)
+def test_no_article_doi_from_a_reference_tail_or_component(change):
+    _, selection = _select(_article_end(**change))
+    assert selection.selected is None
+
+
+def test_detached_end_line_never_competes_with_an_article_doi():
+    candidates, selection = _select(_article_end(header="DOI: 10.1234/confirmed"))
+    assert selection.selected.normalized == "10.1234/confirmed"
+    assert not any(c.source_kind == "publication_region" for c in candidates)
+
+
+@pytest.mark.parametrize(
+    ("gap", "continuation", "repeat", "expected"),
+    [
+        (6, True, 1, None),
+        (6, False, 1, "10.1234/own"),
+        (60, True, 1, "10.1234/own"),
+        (6, True, 2, "10.1234/own"),
+    ],
+)
+def test_hanging_reference_tail_at_page_break_can_be_mislabelled_a_footer(
+    gap, continuation, repeat, expected
+):
+    line = "https://doi.org/10.1234/own"
+    regions = [
+        RegionSummary(4, 1, "text", (100, 800, 900, 850), section_id=2),
+        RegionSummary(4, 2, "footer", (150, 850 + gap, 450, 870 + gap), content=line),
+    ]
+    if continuation:
+        regions.append(RegionSummary(5, 1, "text", (100, 50, 900, 100), section_id=2))
+    contents = _contents(
+        [*_TITLE_ONLY, (CanonicalSection.REFERENCES, "Author, A. A reference.", 4)],
+        footers=[line] * repeat,
+        regions=regions,
+    )
+    candidates, selection = _select(contents)
+    if expected is None:
+        assert selection.selected is None
+        assert candidates[0].rejection_reason == "reference_candidate"
+    else:
+        assert selection.selected.normalized == expected
+
+
+@pytest.mark.parametrize(
+    ("heading", "label", "doi", "region", "selected"),
+    [
+        ("Access this article online", "DOI:", "10.1234/example.123", "image", True),
+        ("Access this article online", "DOI:", "10.1234/example.123", "table", True),
+        ("Access this article online", "DOI:", "10.1234/example.123", "reference", False),
+        ("Access this article online", "DOI:", "10.1234/example.g001", "image", False),
+        ("Access this article online", "DOI:", "10.5281/zenodo.144", "image", False),
+        ("Access this article online", "Dataset DOI:", "10.1234/example.123", "image", False),
+        ("Quick Response Code:", "DOI:", "10.1234/example.123", "image", False),
+    ],
+)
+def test_qr_box_identified_by_its_printed_heading_and_doi_label(
+    heading, label, doi, region, selected
+):
+    runs = [
+        TextRun(100, 120, heading),
+        TextRun(100, 108, "Website: https://example.org"),
+        TextRun(100, 96, label),
+        TextRun(100, 84, doi),
+    ]
+    evidence = read_pdf_doi_evidence(build_pdf([Page(runs)]), [1])
+    box = RegionSummary(1, 2, region, (100, 800, 480, 930))
+    _, selection = _select(_contents(_TITLE_ONLY, regions=[box]), evidence)
+    if selected:
+        assert selection.selected.normalized == doi
+        assert selection.selected.region_type == "publication_metadata"
+    else:
+        assert selection.selected is None
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["https://doi.org/10.", "1234/some.2026.", "123456"],
+        ["DOI: 10.", "1234/some.2026.123456"],
+        ["https://doi.org/10.1234/", "some.2026.123456"],
+    ],
+)
+def test_a_wrapped_margin_doi_keeps_its_printed_breaks_and_location(parts):
+    runs = [TextRun(450, 700 - 12 * i, text) for i, text in enumerate(parts + ["Issue 4"])]
+    evidence = read_pdf_doi_evidence(build_pdf([Page(runs)]), [1])
+    (line,) = evidence.lines
+    assert line.text == "\n".join(parts)
+    assert len(line.centers) == len(line.text)
+    assert line.centers.count(None) == len(parts) - 1
+    assert line.next_text == "Issue 4"
+    _, selection = _select(_contents(_TITLE_ONLY), evidence)
+    assert selection.selected.normalized == "10.1234/some.2026.123456"
+    assert selection.selected.raw == line.text[line.text.index("10.") :]
+
+    refs = RegionSummary(page=1, index=2, label="reference", bbox=(700, 100, 990, 200))
+    candidates, selection = _select(_contents(_TITLE_ONLY, regions=[refs]), evidence)
+    assert selection.selected is None
+    assert candidates[0].rejection_reason == "reference_candidate"
+
+
+@pytest.mark.parametrize(
+    ("prefix", "following", "x", "y"),
+    [
+        ("Row 10.", "1234/example.12", 80, 688),
+        ("DOI: 10.", "1234/example.12", 280, 688),
+        ("DOI: 10.", "1234/example.12", 80, 550),
+        ("DOI: 10.", "1234/example.12 Details", 80, 688),
+        ("DOI: 10.", "1234/example.12.", 80, 688),
+        ("DOI: 10.1234/", "References", 80, 688),
+    ],
+)
+def test_no_wrapped_doi_from_prose_different_columns_or_incomplete_suffix(prefix, following, x, y):
+    pdf = build_pdf([Page([TextRun(80, 700, prefix), TextRun(x, y, following)])])
+    assert not read_pdf_doi_evidence(pdf, [1]).lines
 
 
 @pytest.mark.parametrize(
@@ -184,6 +342,18 @@ def test_the_first_part_of_a_wrapped_doi_is_not_a_candidate():
     assert not [c for c in candidates if c.source_kind == "text_layer"]
     assert selection.selected is not None
     assert selection.selected.normalized == "10.1234/journal.pone.0279"
+
+
+@pytest.mark.parametrize("path", ["/-/DCSupplemental.", "/-/DC1", "?download=true"])
+def test_wrapped_publisher_path_does_not_invalidate_an_independently_printed_doi(path):
+    contents = _contents(_TITLE_ONLY, footers=["https://doi.org/10.1234/open.123456"])
+    lines = [
+        _line(1, "https://example.org/lookup/doi:10.1234/open.", next_text="123456" + path),
+        _line(1, "https://doi.org/10.1234/open.123456"),
+    ]
+    candidates, selection = _select(contents, _evidence(lines))
+    assert selection.selected.normalized == "10.1234/open.123456"
+    assert not any(c.rejection_reason == LINE_JOIN_OVERRUN for c in candidates)
 
 
 def test_a_partial_text_layer_reading_is_not_added():

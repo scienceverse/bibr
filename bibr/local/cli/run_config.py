@@ -5,9 +5,20 @@ import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from bibr.local.cli.parser import normalize_ocr_backend
+from bibr.pipeline.context import (
+    ConsolidationMode,
+    MemoryMode,
+    RefParseStrategy,
+    RefSegStrategy,
+    RunMode,
+)
 from bibr.utils.pages import parse_pages as _parse_pages
+
+if TYPE_CHECKING:
+    from bibr.config import GlobalSettings
 
 
 @dataclass
@@ -18,7 +29,7 @@ class ResolvedRunConfig:
     """
 
     ocr_backend: str
-    memory_mode: str
+    memory_mode: MemoryMode
     llm_backend: str
     ocr_url: str | None = None
     ocr_model: str | None = None
@@ -35,12 +46,12 @@ class ResolvedRunConfig:
     include_diagnostics: bool = False
     start_page: int | None = None
     end_page: int | None = None
-    consolidate: str | None = None
+    consolidate: ConsolidationMode | None = None
     chunk_size: int = 1
-    ref_seg: str | None = None
-    refs: str | None = None
+    ref_seg: RefSegStrategy | None = None
+    refs: RefParseStrategy | None = None
     ocr_summary_model: str | None = None
-    mode: str = "xl"
+    mode: RunMode = "xl"
     """The run mode: ``standard`` makes no LLM call, ``xl`` uses the configured LLM
     (``--no-llm`` is an ``xl`` run that skips the LLM stages, see ``skips_llm``)."""
     ocr_summary_backend: str | None = None
@@ -62,6 +73,15 @@ class ResolvedRunConfig:
     def uses_llm(self) -> bool:
         """Whether the run calls the configured LLM (an XL run without ``--no-llm``)."""
         return not self.skips_llm
+
+    @property
+    def mode_label(self) -> str:
+        """Describe the effective combination, including an OCR fallback."""
+        if self.no_llm:
+            return "structure only (--no-llm)"
+        if self.ocr_backend == "text-layer":
+            return "standard + LLM" if self.uses_llm else "standard"
+        return "bibr XL (OCR + LLM)" if self.uses_llm else "standard + OCR"
 
     @property
     def pipeline_ocr_backend(self) -> str:
@@ -109,35 +129,45 @@ def resolve_run_config(args) -> ResolvedRunConfig:
     Raises ``ValueError`` describing the offending option (``--pages``,
     ``--ocr-model``/``--ocr-profile``).
     """
-    # Determine OCR backend. ``--ocr-url`` goes through the rule LocalPipeline
-    # and the OCR runtime identity share: Paddle unless ``--ocr`` (or a
-    # configured OCR_BACKEND) asks for GLM. An explicit ``--ocr`` cloud vision
-    # backend is kept; a configured cloud OCR_BACKEND never outranks the URL.
-    ocr_backend = args.ocr
-    if args.ocr_url:
-        from bibr.config import Settings
-        from bibr.ocr.registry import resolve_url_backend, url_request
+    from bibr.config import snapshot_settings
+    from bibr.ocr.registry import TEXT_LAYER_BACKEND, resolve_backend_candidates
+    from bibr.run_mode import resolve_ocr_request, resolve_run_mode
 
-        ocr_backend = resolve_url_backend(url_request(args.ocr, Settings.ocr.backend), args.ocr_url)
-    elif ocr_backend == "paddle":
-        # ``paddle`` is a startup selector, not a concrete backend. Keep it
-        # intact for ResourceManager's transactional fallback chain.
-        pass
-    elif ocr_backend is None:
-        from bibr.config import Settings
-
-        if Settings.ocr.backend == "paddle":
-            ocr_backend = "paddle"
-        else:
-            ocr_backend = normalize_ocr_backend(Settings.ocr.backend)
-    else:
+    settings = snapshot_settings()
+    explicit = _explicit_mode(args)
+    llm_flags = _llm_only_flags(args)
+    mode = resolve_run_mode(
+        settings,
+        explicit=explicit,
+        llm_backend=args.llm,
+        llm_flags=llm_flags,
+        no_llm=args.no_llm,
+    )
+    explicit_ocr_flag = (
+        args.ocr is not None
+        or bool(args.ocr_url)
+        or bool(args.ocr_model)
+        or getattr(args, "ocr_profile", None) is not None
+    )
+    ocr_backend, ocr_requested = resolve_ocr_request(
+        settings,
+        explicit=explicit,
+        ocr=False if (explicit == "standard" and not explicit_ocr_flag) else args.ocr,
+        llm_requested=bool(llm_flags),
+        url=args.ocr_url,
+        model=args.ocr_model,
+        profile=getattr(args, "ocr_profile", None),
+        no_llm=args.no_llm,
+    )
+    if ocr_backend != "paddle":
         ocr_backend = normalize_ocr_backend(ocr_backend)
-
-    # --llm unset (None) falls back to the LLM_BACKEND setting (default "cloud").
-    from bibr.config import Settings
-
-    mode = _resolve_run_mode(args, Settings)
-    llm_backend = _resolve_llm_backend(args.llm or Settings.llm.backend)
+    text_layer = ocr_backend == TEXT_LAYER_BACKEND
+    ocr_url = None if text_layer else args.ocr_url
+    ocr_model = None if text_layer else args.ocr_model
+    ocr_profile = None if text_layer else getattr(args, "ocr_profile", None) or settings.ocr.profile
+    llm_backend = _resolve_llm_backend(
+        args.llm if isinstance(args.llm, str) else settings.llm.backend
+    )
     if mode == "standard":
         # A standard run starts no LLM server and calls no provider, so it runs with
         # the cloud backend's memory, OCR-chain and streaming semantics.
@@ -150,20 +180,10 @@ def resolve_run_config(args) -> ResolvedRunConfig:
     if args.pages:
         start_page, end_page = _parse_pages(args.pages)
 
-    from bibr.ocr.registry import TEXT_LAYER_BACKEND, resolve_backend_candidates
-
-    explicit_profile = getattr(args, "ocr_profile", None)
-    configured_profile = getattr(Settings.ocr, "profile", None)
-    if args.ocr_model and explicit_profile is None and configured_profile is None:
-        model_name = args.ocr_model.lower()
+    if ocr_model and ocr_profile is None:
+        model_name = ocr_model.lower()
         if "paddle" not in model_name and "glm" not in model_name:
             raise ValueError("Custom --ocr-model aliases require --ocr-profile {paddle,glm}.")
-
-    ocr_requested = _ocr_requested(args, Settings)
-    if mode == "standard" and not ocr_requested:
-        # Nobody chose an OCR route: a standard run reads the PDF's own text layer
-        # whatever the machine has (LocalPipeline makes the same choice).
-        ocr_backend = TEXT_LAYER_BACKEND
 
     # Determine memory mode: on a CUDA card it depends on whether a managed
     # local LLM server shares the card, and on whether the OCR route or bibr's
@@ -173,7 +193,7 @@ def resolve_run_config(args) -> ResolvedRunConfig:
         from bibr.local.pipeline import _default_memory_mode
 
         memory_mode = _default_memory_mode(
-            llm_backend=server_llm_backend, ocr_backend=ocr_backend, ocr_url=args.ocr_url
+            llm_backend=server_llm_backend, ocr_backend=ocr_backend, ocr_url=ocr_url
         )
 
     # Determine chunk size for batch processing
@@ -182,15 +202,15 @@ def resolve_run_config(args) -> ResolvedRunConfig:
     chunk_size = args.batch_size if args.batch_size > 0 else _auto_batch_size(memory_mode)
 
     summary_candidate = resolve_backend_candidates(
-        ocr_backend, Settings, llm_backend=server_llm_backend
+        ocr_backend, settings, llm_backend=server_llm_backend
     )[0]
     return ResolvedRunConfig(
         ocr_backend=ocr_backend,
         memory_mode=memory_mode,
         llm_backend=llm_backend,
-        ocr_url=args.ocr_url,
-        ocr_model=args.ocr_model,
-        ocr_profile=explicit_profile or configured_profile,
+        ocr_url=ocr_url,
+        ocr_model=ocr_model,
+        ocr_profile=ocr_profile,
         device=args.device,
         crossref=_resolve_crossref_flag(args),
         equations=not args.no_equations,
@@ -218,7 +238,7 @@ def _llm_only_flags(args) -> list[str]:
 
     flags: list[str] = []
     if getattr(args, "llm", None) is not None:
-        flags.append(f"--llm {args.llm}")
+        flags.append("--llm" if args.llm is True else f"--llm {args.llm}")
     refs = getattr(args, "refs", None)
     if refs in LLM_PARSE_STRATEGIES:
         flags.append(f"--refs {refs}")
@@ -227,45 +247,12 @@ def _llm_only_flags(args) -> list[str]:
     return flags
 
 
-def _resolve_run_mode(args, settings) -> str:
-    """The mode this run takes: ``--standard`` / ``--xl``, else ``PIPELINE_MODE`` (default ``standard``).
-
-    See :func:`bibr.run_mode.resolve_run_mode` for how ``--no-llm`` and the
-    LLM-only options (``--llm``, ``--refs llm``, ``--ref-seg llm``) take part.
-    """
-    from bibr.run_mode import resolve_run_mode
-
-    explicit = (
-        "standard"
-        if (
-            getattr(args, "standard", False)
-            or getattr(args, "lite", False)
-            or getattr(args, "fast", False)
-        )
-        else "xl"
-        if (getattr(args, "xl", False) or getattr(args, "full", False))
-        else None
-    )
-    return resolve_run_mode(
-        settings,
-        explicit=explicit,
-        llm_backend=getattr(args, "llm", None),
-        llm_flags=_llm_only_flags(args),
-        no_llm=getattr(args, "no_llm", False),
-    )
-
-
-def _ocr_requested(args, settings) -> bool:
-    """Whether the user chose the OCR route (see :func:`bibr.ocr.registry.ocr_route_chosen`)."""
-    from bibr.ocr.registry import ocr_route_chosen
-
-    return ocr_route_chosen(
-        settings,
-        backend=getattr(args, "ocr", None),
-        url=getattr(args, "ocr_url", None),
-        model=getattr(args, "ocr_model", None),
-        profile=getattr(args, "ocr_profile", None),
-    )
+def _explicit_mode(args) -> str | None:
+    if any(getattr(args, name, False) for name in ("standard", "lite", "fast")):
+        return "standard"
+    if getattr(args, "xl", False) or getattr(args, "full", False):
+        return "xl"
+    return None
 
 
 def _resolve_crossref_flag(args) -> bool | None:
@@ -420,8 +407,7 @@ def _local_llm_backend_blocker(backend: str) -> str | None:
     ):
         return (
             "vllm backend selected but neither the 'vllm' package nor 'uv' is "
-            "available. Install with: uv sync --extra vllm, or install uv "
-            "(curl -LsSf https://astral.sh/uv/install.sh | sh)."
+            "available. Install uv (https://astral.sh/uv) to run vLLM in an isolated environment."
         )
     if backend == "vllm-mlx":
         from bibr.local.vllm_mlx_runtime import vllm_mlx_unavailable_reason
@@ -539,9 +525,9 @@ def _preflight_model_overrides(config: ResolvedRunConfig, warn=None) -> str | No
             from bibr.run_mode import standard_settings
 
             settings = standard_settings(settings)
-        if getattr(config, "refs", None):
+        if config.refs:
             settings.REF_PARSE_STRATEGY = config.refs
-        if getattr(config, "ref_seg", None):
+        if config.ref_seg:
             settings.REF_SEG_STRATEGY = config.ref_seg
     except Exception as exc:  # noqa: BLE001 - the preflight reports, it never crashes
         return f"Model override problem: the run's settings could not be read ({exc})"
@@ -717,7 +703,7 @@ def _preflight_opencv() -> tuple[str, str] | None:
     return f"Layout/OCR image runtime unavailable: {reason}", repair
 
 
-def _managed_llm_model(backend: str, settings) -> str:
+def _managed_llm_model(backend: str, settings: "GlobalSettings") -> str:
     """The model a managed backend will serve — mirrors each server's own resolution."""
     if backend == "llmster":
         return settings.llm.llmster_model or settings.llm.llmster_model_id
@@ -730,7 +716,7 @@ def _managed_llm_model(backend: str, settings) -> str:
     return default_local_model(backend)
 
 
-def _managed_llm_weight_repo(backend: str, settings) -> str | None:
+def _managed_llm_weight_repo(backend: str, settings: "GlobalSettings") -> str | None:
     if backend == "llmster":
         return None
     return _managed_llm_model(backend, settings)

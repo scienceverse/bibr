@@ -118,8 +118,10 @@ def _disambiguate_shared_family(token: str, matches: list[PaperAuthor]) -> Paper
     by_init = [
         a
         for a in matches
-        if (g := _initials(a.given or ""))
-        and any(w[0].upper() == g[0] and w != _fold_name(a.family.strip()) for w in tok_words)
+        if (initials := _initials(a.given or ""))
+        and any(
+            w[0].upper() == initials[0] and w != _fold_name(a.family.strip()) for w in tok_words
+        )
     ]
     if len(by_init) == 1:
         return by_init[0]
@@ -253,9 +255,9 @@ async def extract_structured_integrity(
 
     With no LLM (standard mode), ``funding_rules`` reads the funders and award
     numbers from the funding statement with the local rules
-    (:mod:`bibr.extract.funding_rules`), and ``affiliation_rules`` the city and
-    country of each affiliation (:mod:`bibr.extract.affiliation_rules`); the
-    roles, institutions and departments stay unparsed.
+    (:mod:`bibr.extract.funding_rules`), and ``affiliation_rules`` the parts of
+    each affiliation (:mod:`bibr.extract.affiliation_rules`); the roles stay
+    unparsed.
 
     Skips the call when the funding statement, author-contributions statement,
     and (deduped) affiliation list are all empty. Populates
@@ -300,7 +302,7 @@ async def extract_structured_integrity(
         read_funders = bool(funding_rules and funding_text and not metadata.funding)
         if read_funders and funding_text:
             _apply_funding_rules(metadata, funding_text)
-        read_places = affiliation_rules and _apply_affiliation_rules(
+        read_affiliations = affiliation_rules and _apply_affiliation_rules(
             metadata, unique_affils, affil_author_ids
         )
         _keep_unparsed(
@@ -308,20 +310,18 @@ async def extract_structured_integrity(
             "skipped_standard_mode",
             skip={
                 name
-                for name, read in (("funding", read_funders), ("affiliations", read_places))
+                for name, read in (("funding", read_funders), ("affiliations", read_affiliations))
                 if read
             },
         )
-        if not (read_funders or read_places):
+        if not (read_funders or read_affiliations):
             note_skipped(contents, "integrity")
         else:
             # Record what standard mode left to XL.
             note_skipped(contents, "integrity_parts")
             if not read_funders and funding_text and not metadata.funding:
                 note_skipped(contents, "integrity_funders")
-            if read_places:
-                note_skipped(contents, "integrity_institutions")
-            elif unique_affils or metadata.affiliations:
+            if not read_affiliations and (unique_affils or metadata.affiliations):
                 note_skipped(contents, "integrity_affiliations")
         return
 
@@ -428,10 +428,10 @@ def _apply_funding_rules(metadata: PaperMetadata, funding_text: str) -> None:
 def _apply_affiliation_rules(
     metadata: PaperMetadata, unique: list[str], author_ids: list[list[int]]
 ) -> bool:
-    """Decide ``affiliations`` with the city and country the local rules read (no LLM).
+    """Decide ``affiliations`` with the parts the local rules read (no LLM).
 
     One row per byline string, and the rows already decided (the tagger's
-    affiliations that no author carries) with their places added. Rows that
+    affiliations that no author carries) with their parts added. Rows that
     already carry a parsed part are left as they are. False when there was
     nothing to read.
     """
@@ -444,24 +444,37 @@ def _apply_affiliation_rules(
     if any(a.institution or a.department or a.city or a.country for a in existing):
         return False
 
-    def places(text: str) -> dict[str, str | None]:
-        parts = parse_affiliation(text)
-        return {"city": parts["city"], "country": parts["country"]}
-
     existing_rors = {affiliation_key(a.text): a.ror for a in existing if a.ror}
     rows = [
         Affiliation(
             text=text,
             author_ids=ids,
             ror=existing_rors.get(affiliation_key(text)),
-            **places(text),
+            **parse_affiliation(text),
         )
         for text, ids in zip(unique, author_ids, strict=True)
     ]
     seen = {affiliation_key(text) for text in unique}
-    carried = [a for a in existing if affiliation_key(a.text) not in seen]
+    # A tagger span can cover several addresses which the byline has
+    # since linked separately. Keep it if it contributes any new evidence.
+    carried = [
+        a
+        for a in existing
+        if affiliation_key(a.text) not in seen
+        and (
+            a.author_ids
+            or a.ror
+            or "; " not in a.text
+            or any(
+                affiliation_key(part.removeprefix("and ")) not in seen
+                for part in a.text.split("; ")
+            )
+        )
+    ]
     rows += [
-        Affiliation(text=a.text, author_ids=list(a.author_ids), ror=a.ror, **places(a.text))
+        Affiliation(
+            text=a.text, author_ids=list(a.author_ids), ror=a.ror, **parse_affiliation(a.text)
+        )
         for a in carried
     ]
     candidate = FieldCandidate(
@@ -515,9 +528,9 @@ def _build_affiliations(
     best-effort.
     """
     by_index: dict[int, AffiliationLLM] = {}
-    for entry in parsed:
-        if 1 <= entry.index <= len(unique) and entry.index not in by_index:
-            by_index[entry.index] = entry
+    for candidate in parsed:
+        if 1 <= candidate.index <= len(unique):
+            by_index.setdefault(candidate.index, candidate)
 
     affiliations: list[Affiliation] = []
     for position, text in enumerate(unique, start=1):

@@ -323,6 +323,17 @@ def test_checkpoint_path_does_not_rematerialize_when_consolidation_is_off():
     assert out == _checkpoint_core()
 
 
+def test_core_fallback_only_for_sinks_without_a_reader():
+    from types import SimpleNamespace
+
+    from bibr.pipeline.stages.export import _load_checkpoint_core
+
+    fs = FileState(path=Path("paper.pdf"), result_json=_checkpoint_core())
+    assert _load_checkpoint_core(SimpleNamespace(), fs) is fs.result_json
+    with pytest.raises(RuntimeError, match="Checkpoint core is unavailable"):
+        _load_checkpoint_core(SimpleNamespace(read_core=lambda fs: []), fs)
+
+
 def test_enrichment_replay_carries_enrich_timings():
     """The replayed (-o) payload's extraction.timings must include the enrich
     stage that ran, matching the unsinked export. Fails on base (core

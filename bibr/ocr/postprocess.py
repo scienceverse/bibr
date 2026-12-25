@@ -465,84 +465,107 @@ def merge_formula_numbers(json_page_results: list[dict[str, Any]]) -> list[dict[
     return merged_results
 
 
+def _merged_style(left: dict[str, Any], right: dict[str, Any]) -> str | None:
+    """Join glyph styles at the same break as the text, even inside a styled run."""
+    from bibr.ocr.markup_styles import styled_from_ocr
+    from bibr.utils.inline_markup import parse, render
+
+    def runs(block: dict[str, Any]) -> tuple[str, list[int]]:
+        content = block["content"]
+        markup = block.get("_styled")
+        if not markup and not block.get("_native_text_used"):
+            markup = styled_from_ocr(content)
+        return parse(markup) if markup else (content, [0] * len(content))
+
+    # Glyph text can have different whitespace from the cleaned region. Trim
+    # the wrap in its own coordinates, leaving the export to align other edits.
+    before, styles_before = runs(left)
+    after, styles_after = runs(right)
+    before = before.rstrip()
+    if before.endswith(("-", "‐", "‑", "\x02", "\u00ad", "\ufffe")):
+        before = before[:-1]
+    start = len(after) - len(after.lstrip())
+    styles = styles_before[: len(before)] + styles_after[start:]
+    return render(before + after[start:], styles) if any(styles) else None
+
+
+def _dehyphenate_pair(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any] | None:
+    """Return one postprocessed region when consecutive text regions split a word."""
+    if left.get("label") != "text" or right.get("label") != "text":
+        return None
+    before, after = left.get("content"), right.get("content")
+    if not isinstance(before, str) or not isinstance(after, str):
+        return None
+    before = before.rstrip()
+    # OCR may still carry a discretionary hyphen as STX or U+00AD.
+    if not before.endswith(("-", "\x02", "\u00ad")):
+        return None
+    after = after.lstrip()
+    if not after or not after[0].islower():
+        return None
+    before = before[:-1]
+    words = before.rsplit(maxsplit=1)
+    if not words:
+        return None
+    from wordfreq import zipf_frequency
+
+    word = words[-1] + after.split(maxsplit=1)[0]
+    if zipf_frequency(word.lower(), "en") < 2.5:
+        return None
+
+    merged = left.copy()
+    merged["content"] = before + after
+    # OCR-only regions still have their markers in the merged content. A
+    # native style, however, exists only in the separate glyph source.
+    if left.get("_styled") or right.get("_styled"):
+        merged.pop("_styled", None)
+        if styled := _merged_style(left, right):
+            merged["_styled"] = styled
+    if not (left.get("_native_text_used") and right.get("_native_text_used")):
+        merged.pop("_native_text_used", None)
+        merged.pop("_text_layer_kind", None)
+        if left.get("_native_text_used"):
+            for key in ("_ocr_consensus", "_ocr_finish_reason"):
+                if key in right:
+                    merged[key] = right[key]
+    raw = [r["_raw_ocr_content"] for r in (left, right) if r.get("_raw_ocr_content") is not None]
+    if raw:
+        merged["_raw_ocr_content"] = "\n".join(raw)
+
+    # Export one enclosing box per postprocessed region. Keep the two
+    # physical boxes for matching annotations across a column break.
+    for key in ("bbox_2d", "_bbox_pdf_pts"):
+        boxes = [box for r in (left, right) if (box := r.get(key)) is not None and len(box) == 4]
+        if len(boxes) == 2:
+            a, b = boxes
+            merged[key] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+            if key == "bbox_2d":
+                merged["_source_boxes"] = boxes
+        elif boxes:
+            merged[key] = boxes[0]
+    if (
+        not (left.get("_page_w") and left.get("_page_h"))
+        and right.get("_page_w")
+        and right.get("_page_h")
+    ):
+        merged["_page_w"], merged["_page_h"] = right["_page_w"], right["_page_h"]
+    return merged
+
+
 def merge_text_blocks(json_page_results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Merge hyphenated text blocks if the combined word is valid.
-
-    Uses Zipf frequency >= 2.5 as the validity threshold for merged words.
-    """
-    if not json_page_results:
-        return json_page_results
-
-    zipf_frequency = None
+    """Merge adjacent text blocks split inside a word with Zipf frequency >= 2.5."""
     merged_results: list[dict[str, Any]] = []
-    skip_indices: set[int] = set()
-
-    for i, block in enumerate(json_page_results):
-        if i in skip_indices:
-            continue
-
-        if block.get("label") != "text":
-            merged_results.append(block)
-            continue
-
-        content = block.get("content", "")
-        if not isinstance(content, str):
-            merged_results.append(block)
-            continue
-
-        content_stripped = content.rstrip()
-        if not content_stripped:
-            merged_results.append(block)
-            continue
-
-        if not content_stripped.endswith("-"):
-            merged_results.append(block)
-            continue
-
-        merged = False
-        for j in range(i + 1, len(json_page_results)):
-            if json_page_results[j].get("label") == "text":
-                next_content = json_page_results[j].get("content", "")
-                if isinstance(next_content, str):
-                    next_stripped = next_content.lstrip()
-                    if next_stripped and next_stripped[0].islower():
-                        words_before = content_stripped[:-1].split()
-                        next_words = next_stripped.split()
-
-                        if words_before and next_words:
-                            word_fragment_before = words_before[-1]
-                            word_fragment_after = next_words[0]
-                            merged_word = word_fragment_before + word_fragment_after
-
-                            if zipf_frequency is None:
-                                from wordfreq import zipf_frequency
-
-                            zipf_score = zipf_frequency(merged_word.lower(), "en")
-                            if zipf_score >= 2.5:
-                                merged_content = content_stripped[:-1] + next_content.lstrip()
-                                merged_block = block.copy()
-                                merged_block["content"] = merged_content
-                                # The merged text is from the text layer only
-                                # when both halves are.
-                                if not json_page_results[j].get("_native_text_used"):
-                                    merged_block.pop("_native_text_used", None)
-
-                                merged_results.append(merged_block)
-                                skip_indices.add(j)
-                                merged = True
-                    break
-            else:
-                # Any non-text region between the hyphenated word and the
-                # candidate text block invalidates the merge — the words
-                # don't actually neighbour each other in reading order.
-                break
-
-        if not merged:
-            merged_results.append(block)
-
-    for idx, block in enumerate(merged_results):
-        block["index"] = idx
-
+    i = 0
+    while i < len(json_page_results):
+        block = json_page_results[i]
+        i += 1
+        if i < len(json_page_results) and (
+            merged := _dehyphenate_pair(block, json_page_results[i])
+        ):
+            block = merged
+            i += 1
+        block["index"] = len(merged_results)
+        merged_results.append(block)
     return merged_results
 
 

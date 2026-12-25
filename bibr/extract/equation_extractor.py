@@ -112,11 +112,11 @@ _STAT_SIMPLE_NAMES = (
     r"\d{1,2}(?:\.\d+)?\s*%\s*CI|95\s*%?\s*CI|CI"
     r"|R²|R2|adj\.\s*R²|adj\.\s*R2"  # R-squared variants
     # Eta and omega squared, partial or generalized, however the sub- and
-    # superscript are printed: "η²p", "ηp²", "ηₚ²", "ηG²", and as JATS, HTML
+    # superscript are printed: "η²p", "ηp²", "ηₚ²", "ηG²", "ηg²", and as JATS, HTML
     # and PDF text layers flatten them, "ηp2", "η2p", "η2 p", "η 2 p", "η p 2"
     # and "η 2". Read piecemeal, the p of "η 2 p = .05" was a p-value.
-    r"|η(?:\s?[²2]\s?[pPₚG]|\s?[pPₚG]\s?[²2]|\s?[²2]|[pₚ])?"
-    r"|ω(?:\s?[²2]\s?[pPₚG]|\s?[pPₚG]\s?[²2]|\s?[²2])"
+    r"|η(?:\s?[²2]\s?[pPₚGg]|\s?[pPₚGg]\s?[²2]|\s?[²2]|[pₚGg])?"
+    r"|ω(?:\s?[²2]\s?[pPₚGg]|\s?[pPₚGg]\s?[²2]|\s?[²2])"
     rf"|{_CHI_SQUARE}"  # chi-square printed without its df
     r"|OR|RR|HR"  # odds/risk/hazard ratios
     r"|AIC|BIC|VIF"  # model fit
@@ -185,7 +185,7 @@ _EXPONENT = (
 )
 
 # A whole number: not continued by a digit or a decimal fraction
-_WHOLE = r"\d+(?!\d|[.,·]\d)"
+_WHOLE = r"\d+(?!\d|[.,·⋅∙]\d)"
 
 # A power of ten ahead, whose "10" a "·" before it multiplies ("6·10−6" is
 # 6 × 10⁻⁶): its exponent is a whole number, so "0·10–0·20" is a range
@@ -204,15 +204,20 @@ _NUMBER = (
     # no decimal comma at all (_count_value).
     r"|\d+,\d+(?!\d|,[\d.…−–-])"
     r"|\d+\{,\}\d+"  # decimal comma in OCR LaTeX: "0{,}05"
-    # Mid-dot decimal, as the Lancet and Oxford journals print it: "p=0·008"
-    # was "p = 0"
-    r"|\d+·(?!" + _POWER_OF_TEN_AHEAD + r")\d+"
+    # Mid-dot decimal. PDF fonts map the raised decimal in "p=0·008" to
+    # a middle dot, dot operator or bullet operator. Keep the printed glyph.
+    r"|\d+[·⋅∙](?!" + _POWER_OF_TEN_AHEAD + r")\d+"
     r"|\d+(?:\.\d+)?"
     r"|\.\d+"
 )
 
+# A decimal coefficient followed by a negative power of ten can lose its
+# multiplication sign in the text layer. Require a real minus or a caret:
+# "1.5 10–14" could be two columns, the second a range.
+_IMPLICIT_PRODUCT = r"[1-9]\.\d+\s+10(?:\^[−–-]|−)" + _WHOLE
+
 # One printed value: a power of ten, or a number with an optional exponent
-_VALUE = r"(?:10" + _POWER + r"|(?:" + _NUMBER + r")" + _EXPONENT + r"?)"
+_VALUE = r"(?:10" + _POWER + r"|" + _IMPLICIT_PRODUCT + r"|(?:" + _NUMBER + r")" + _EXPONENT + r"?)"
 
 # A dash spaced on one side only, then a whole number: a power of ten a text
 # layer flattened, "p < 10 −9" and "P < 10− 3" from 10⁻⁹ and 10⁻³, and
@@ -304,9 +309,9 @@ _BROAD_EQUATION_RE = re.compile(
     r"([" + _BROAD_OP_CHARS + r"]{1,2})"  # group 2: comp
     r"\s*"
     r"("  # group 3: rhs
-    r"[−–-]?10" + _POWER + r"|"  #   power of ten: 10⁻⁵, 10^{-5}
+    r"[−–-]?10" + _POWER + r"|" + _IMPLICIT_PRODUCT + r"|"  #   power of ten
     #   number, e-5, × 10−5, 10 −9; a mid-dot decimal, 0·008
-    r"[0-9.,·+\-\u2212\u2013]*[0-9](?:" + _EXPONENT + r"|" + _FLATTENED_EXPONENT + r")?"
+    r"[0-9.,·⋅∙+\-\u2212\u2013]*[0-9](?:" + _EXPONENT + r"|" + _FLATTENED_EXPONENT + r")?"
     r"|\[[^\]]+\]"  #   or bracketed range
     r")",
     re.UNICODE,
@@ -419,7 +424,7 @@ def _llm_rhs_is_grounded(rhs: str | None, source_text: str) -> bool:
         return False
 
     def _compact(value: str) -> str:
-        return re.sub(r"\s+", "", value.translate(str.maketrans({"−": "-", "–": "-"})))
+        return re.sub(r"\s+", "", value.translate(str.maketrans("−–", "--")))
 
     compact_rhs = _compact(rhs)
     compact_source = _compact(source_text)
@@ -1333,7 +1338,12 @@ class EquationExtractor:
                 continue
 
             raw_lhs = m.group(1).strip()
+            raw_comp = m.group(2).strip()
             rhs = m.group(3).strip()
+
+            # Reject programming equality ("=="), e.g. pseudocode "if t (mod 10) == 0 then".
+            if raw_comp == "==":
+                continue
 
             # Skip if LHS contains a LaTeX command — these are LaTeX fragments
             # that should be handled by the LaTeX pass, not classified as stat.
@@ -1359,7 +1369,10 @@ class EquationExtractor:
             # Split parenthesized df off the LHS ("t(28)" -> "t", "28"),
             # as the structured passes do. A parenthesis of variables is a
             # function's argument: "F(x) = 3" is no F test with df "x".
+            # Modular arithmetic ("t (mod 10) = 0") is not a test statistic.
             lhs, df = _split_lhs_df(raw_lhs)
+            if df and _MOD_ARGUMENT_RE.search(df):
+                continue
             if _FUNCTION_ARGUMENT_RE.fullmatch(df):
                 lhs, df = raw_lhs, ""
             results.append(
@@ -1370,7 +1383,7 @@ class EquationExtractor:
                         grp_id=0,
                         lhs=lhs,
                         df=df,
-                        comp=_normalize_comp(m.group(2).strip()),
+                        comp=_normalize_comp(raw_comp),
                         rhs=rhs,
                     ),
                 )
@@ -1626,6 +1639,8 @@ _LHS_DF_RE = re.compile(r"^(?P<name>.*?\S)\s*\((?P<df>[^()]*)\)\s*$")
 # The variables of a function value, "x" of "F(x)" and "x, y" of "f(x, y)"; a
 # qualifier such as "FWE-corrected" of "P (FWE-corrected)" is longer.
 _FUNCTION_ARGUMENT_RE = re.compile(r"[A-Za-zα-ω](?:\s*,\s*[A-Za-zα-ω])*")
+# Modular arithmetic congruence, e.g. "t (mod 10) = 0", never a degree of freedom.
+_MOD_ARGUMENT_RE = re.compile(r"\bmod\b", re.IGNORECASE)
 
 
 def _split_lhs_df(lhs: str) -> tuple[str, str]:

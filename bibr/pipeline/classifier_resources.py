@@ -5,13 +5,15 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Generic, Protocol, TypeVar
 
 from bibr.pipeline.inference_batcher import InferenceBatcher
+from bibr.utils.async_tasks import await_owned
 from bibr.utils.locks import LOCAL_INFERENCE_LOCK, inference_lock_for
 from bibr.utils.model_overrides import (
     is_model_override,
@@ -19,6 +21,14 @@ from bibr.utils.model_overrides import (
     override_load_error,
     record_model_load,
 )
+
+if TYPE_CHECKING:
+    from bibr.config import GlobalSettings
+    from bibr.structure.paper_classifier_common import (
+        PaperClassificationPrediction,
+        PaperClassifierItem,
+    )
+    from bibr.structure.section_classifier_common import HeaderContext, SectionPrediction
 
 logger = logging.getLogger(__name__)
 _MIB = 1024 * 1024
@@ -74,8 +84,19 @@ def choose_classifier_device(
     return "cuda" if usable > estimated_peak_bytes else "cpu"
 
 
+_Item = TypeVar("_Item")
+_Prediction = TypeVar("_Prediction")
+
+
+class _BatchModel(Protocol[_Item, _Prediction]):
+    def classify_batch(self, items: list[_Item]) -> list[_Prediction]: ...
+
+
+_Loader = Callable[[str, str, str], _BatchModel[_Item, _Prediction]]
+
+
 @dataclass
-class _ManagedClassifier:
+class _ManagedClassifier(Generic[_Item, _Prediction]):
     name: str
     model_id: str | None
     revision: str
@@ -83,10 +104,46 @@ class _ManagedClassifier:
     estimated_peak_bytes: int
     batch_size: int
     batch_timeout_ms: float
-    loader: Any
+    loader: _Loader[_Item, _Prediction]
     status: ClassifierStatus = ClassifierStatus(ClassifierState.UNCONFIGURED)
-    model: Any = None
-    batcher: InferenceBatcher[Any, Any] | None = None
+    model: _BatchModel[_Item, _Prediction] | None = None
+    batcher: InferenceBatcher[_Item, _Prediction] | None = None
+    on_cpu: bool = False
+
+    async def load(
+        self, model_id: str, device: str, executor: Callable[[], ThreadPoolExecutor]
+    ) -> None:
+        model = await asyncio.to_thread(_locked_load, self.loader, model_id, self.revision, device)
+        if model is None:
+            raise RuntimeError(f"{self.name} classifier loader returned no model")
+        from bibr.utils.onnx_providers import enable_cuda_for
+
+        # The device the model got: without a CUDA library, or with the GPU's memory full,
+        # its session opens on the CPU, with the INT8 graph.
+        self.on_cpu = not enable_cuda_for(getattr(model, "device", None) or device)
+        # CPU sessions do not gain throughput from idling to coalesce single items.
+        timeout_ms = 0.0 if self.on_cpu else self.batch_timeout_ms
+        self.batcher = InferenceBatcher(
+            functools.partial(_locked_forward, model),
+            self.batch_size,
+            timeout_ms,
+            f"{self.name}-classifier",
+            executor=executor(),
+        )
+        self.model = model
+
+    def batch_group(self) -> object | None:
+        """What the items of one call share, so that a batch holds no other caller's items.
+
+        On a CPU only: its INT8 models scale a batch by the values in it, and an answer could
+        depend on the paper that is read at the same time.
+        """
+        return object() if self.on_cpu else None
+
+
+if TYPE_CHECKING:
+    _Paper = _ManagedClassifier[PaperClassifierItem, PaperClassificationPrediction]
+    _Section = _ManagedClassifier[HeaderContext, SectionPrediction]
 
 
 class ClassifierResources:
@@ -94,15 +151,15 @@ class ClassifierResources:
 
     def __init__(
         self,
-        settings,
+        settings: GlobalSettings,
         *,
         memory_mode: str,
         managed_vllm_fraction: float,
         cuda_available: bool | None = None,
         free_vram_bytes: int | None = None,
         total_vram_bytes: int | None = None,
-        paper_loader=None,
-        section_loader=None,
+        paper_loader: _Loader[PaperClassifierItem, PaperClassificationPrediction] | None = None,
+        section_loader: _Loader[HeaderContext, SectionPrediction] | None = None,
     ) -> None:
         self._settings = settings
         self._memory_mode = memory_mode
@@ -115,7 +172,7 @@ class ClassifierResources:
         self._started = False
         self._closed = False
         self._executor: ThreadPoolExecutor | None = None
-        self._paper = _ManagedClassifier(
+        self._paper: _Paper = _ManagedClassifier(
             name="paper",
             model_id=settings.ml.paper_classifier_model_id,
             revision=settings.ml.paper_classifier_revision,
@@ -125,7 +182,7 @@ class ClassifierResources:
             batch_timeout_ms=settings.ml.paper_classifier_batch_timeout_ms,
             loader=paper_loader or functools.partial(_load_paper_model, settings=settings),
         )
-        self._section = _ManagedClassifier(
+        self._section: _Section = _ManagedClassifier(
             name="section",
             model_id=settings.ml.section_classifier_model_id,
             revision=settings.ml.section_classifier_revision,
@@ -148,6 +205,13 @@ class ClassifierResources:
             if self._started:
                 self._note_use()
                 return
+            # A bad batch size is a configuration error, even for an optional
+            # classifier. Fail before starting a sibling or allocating a pool.
+            for classifier in (self._paper, self._section):
+                if classifier.model_id:
+                    InferenceBatcher.validate_options(
+                        classifier.batch_size, classifier.batch_timeout_ms
+                    )
             if self._cuda_available is None:
                 (
                     self._cuda_available,
@@ -158,15 +222,20 @@ class ClassifierResources:
             # model loaded on that device comes off the budget of the next.
             placed = 0
             # Explicitly placed models go first so the automatic pick budgets for them.
-            ordered = sorted((self._paper, self._section), key=lambda r: r.explicit_device is None)
+            ordered: list[_Paper | _Section] = [self._paper, self._section]
+            ordered.sort(key=lambda r: r.explicit_device is None)
             all_cpu = not self._cuda_available and all(
                 r.explicit_device in (None, "cpu") for r in ordered
             )
+            # A worker thread cannot be interrupted. Finish installing each
+            # started model under the lock before a retry or close can enter.
             if all_cpu:
-                await asyncio.gather(*(self._start_one(r, placed_vram_bytes=0) for r in ordered))
+                await await_owned(
+                    asyncio.gather(*(self._start_one(r, placed_vram_bytes=0) for r in ordered))
+                )
             else:
                 for resource in ordered:
-                    await self._start_one(resource, placed_vram_bytes=placed)
+                    await await_owned(self._start_one(resource, placed_vram_bytes=placed))
                     if resource.model is not None and _on_measured_device(resource.status.device):
                         placed += resource.estimated_peak_bytes
             self._started = True
@@ -183,28 +252,44 @@ class ClassifierResources:
             record_model_load(
                 self._settings,
                 env,
-                lambda d=bundle_dir: onnx_bundle_files(d) if isinstance(d, Path) else (),
+                functools.partial(onnx_bundle_files, bundle_dir)
+                if isinstance(bundle_dir, Path)
+                else (),
             )
 
-    async def classify_paper(self, item):
+    async def classify_paper(
+        self, item: PaperClassifierItem
+    ) -> PaperClassificationPrediction | None:
         await self.start()
         if self._paper.batcher is None:
             return None
-        return await self._paper.batcher.submit(item)
+        return await self._paper.batcher.submit(item, group=self._paper.batch_group())
 
-    async def classify_section(self, item):
+    async def classify_section(self, item: HeaderContext) -> SectionPrediction | None:
         await self.start()
         if self._section.batcher is None:
             return None
-        return await self._section.batcher.submit(item)
+        return await self._section.batcher.submit(item, group=self._section.batch_group())
 
-    async def classify_papers(self, items: list[Any]) -> list[Any] | None:
-        results = await asyncio.gather(*(self.classify_paper(item) for item in items))
-        return None if all(result is None for result in results) else list(results)
+    async def _classify_many(
+        self, resource: _ManagedClassifier[_Item, _Prediction], items: list[_Item]
+    ) -> list[_Prediction] | None:
+        if not items:
+            return None
+        await self.start()
+        batcher = resource.batcher
+        if batcher is None:
+            return None
+        group = resource.batch_group()
+        return await asyncio.gather(*(batcher.submit(item, group=group) for item in items))
 
-    async def classify_sections(self, items: list[Any]) -> list[Any] | None:
-        results = await asyncio.gather(*(self.classify_section(item) for item in items))
-        return None if all(result is None for result in results) else list(results)
+    async def classify_papers(
+        self, items: list[PaperClassifierItem]
+    ) -> list[PaperClassificationPrediction] | None:
+        return await self._classify_many(self._paper, items)
+
+    async def classify_sections(self, items: list[HeaderContext]) -> list[SectionPrediction] | None:
+        return await self._classify_many(self._section, items)
 
     @property
     def started(self) -> bool:
@@ -215,10 +300,12 @@ class ClassifierResources:
         return {"paper": self._paper.status, "section": self._section.status}
 
     async def close(self) -> None:
-        if self._closed:
-            return
         self._closed = True
-        # A start in flight would load its models after the teardown below.
+        # Keep draining both batchers if this caller is cancelled. A concurrent
+        # close waits on the same lock until the first teardown finishes.
+        await await_owned(self._close())
+
+    async def _close(self) -> None:
         async with self._start_lock:
             for resource in (self._paper, self._section):
                 if resource.batcher is not None:
@@ -230,7 +317,9 @@ class ClassifierResources:
                 self._executor.shutdown(wait=False)
                 self._executor = None
 
-    async def _start_one(self, resource: _ManagedClassifier, *, placed_vram_bytes: int) -> None:
+    async def _start_one(self, resource: _Paper | _Section, *, placed_vram_bytes: int) -> None:
+        if resource.status.state is ClassifierState.READY:
+            return  # A previous start was cancelled after installing this model.
         if not resource.model_id:
             resource.status = ClassifierStatus(ClassifierState.UNCONFIGURED)
             return
@@ -247,9 +336,7 @@ class ClassifierResources:
         )
         resource.status = ClassifierStatus(ClassifierState.LOADING, device)
         try:
-            resource.model = await asyncio.to_thread(
-                _locked_load, resource.loader, resource.model_id, resource.revision, device
-            )
+            await resource.load(resource.model_id, device, self._get_executor)
         except Exception as exc:  # noqa: BLE001 - sticky degraded startup state
             env = _MODEL_SETTINGS[resource.name]
             if (strict := override_load_error(self._settings, env, exc)) is not None:
@@ -267,19 +354,13 @@ class ClassifierResources:
             return
         peak_vram = _peak_vram_bytes(device)
         resource.status = ClassifierStatus(ClassifierState.READY, device, peak_vram_bytes=peak_vram)
+
+    def _get_executor(self) -> ThreadPoolExecutor:
         if self._executor is None:
             self._executor = ThreadPoolExecutor(
                 max_workers=2, thread_name_prefix="classifier-infer"
             )
-        # CPU sessions do not gain throughput from idling to coalesce single items.
-        timeout_ms = 0.0 if device == "cpu" else resource.batch_timeout_ms
-        resource.batcher = InferenceBatcher(
-            lambda items, model=resource.model: _locked_forward(model, items),
-            resource.batch_size,
-            timeout_ms,
-            f"{resource.name}-classifier",
-            executor=self._executor,
-        )
+        return self._executor
 
 
 _MODEL_SETTINGS = {
@@ -288,14 +369,18 @@ _MODEL_SETTINGS = {
 }
 
 
-def _locked_load(loader, model_id: str, revision: str, device: str):
+def _locked_load(
+    loader: _Loader[_Item, _Prediction], model_id: str, revision: str, device: str
+) -> _BatchModel[_Item, _Prediction]:
     if device == "cpu":
         return loader(model_id, revision, device)
     with LOCAL_INFERENCE_LOCK:
         return loader(model_id, revision, device)
 
 
-def _locked_forward(model, items):
+def _locked_forward(
+    model: _BatchModel[_Item, _Prediction], items: list[_Item]
+) -> list[_Prediction]:
     session = getattr(model, "session", None)
     # ONNX classifier models acquire inference_lock_for(session) tightly around
     # session.run() so CPU tokenization/softmax overlap across requests on CUDA.
@@ -369,14 +454,18 @@ def _peak_vram_bytes(device: str) -> int | None:
         return None
 
 
-def _load_paper_model(model_id: str, revision: str, device: str, settings=None):
+def _load_paper_model(
+    model_id: str, revision: str, device: str, settings: GlobalSettings | None = None
+) -> _BatchModel[PaperClassifierItem, PaperClassificationPrediction]:
     """Load the paper classifier on the runtime ``ML_RUNTIME`` selects (ONNX or torch)."""
     from bibr.structure.paper_classifier_common import load_paper_classifier
 
     return load_paper_classifier(model_id, revision=revision, device=device, settings=settings)
 
 
-def _load_section_model(model_id: str, revision: str, device: str, settings=None):
+def _load_section_model(
+    model_id: str, revision: str, device: str, settings: GlobalSettings | None = None
+) -> _BatchModel[HeaderContext, SectionPrediction]:
     """Load the section classifier on the runtime ``ML_RUNTIME`` selects (ONNX or torch)."""
     from bibr.structure.section_classifier_common import load_section_classifier
 

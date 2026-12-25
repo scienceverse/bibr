@@ -79,6 +79,24 @@ def test_a_statement_that_names_no_funding_gives_none(statement):
     assert parse_funding_statement(statement) == []
 
 
+def test_a_name_known_by_two_spellings_always_joins_the_same_funder():
+    # Eight pairs, because the order of a set of strings changes from process to process.
+    for name, short in (
+        ("National Science Foundation", "NSF"),
+        ("Medical Research Council", "MRC"),
+        ("European Research Council", "ERC"),
+        ("Australian Research Council", "ARC"),
+        ("Natural Environment Research Council", "NERC"),
+        ("Swiss National Science Foundation", "SNSF"),
+        ("Austrian Science Fund", "FWF"),
+        ("Academy of Medical Sciences", "AMS"),
+    ):
+        assert parse_funding_statement(
+            f"The study was funded by the {short} (grant 1111111). It was also funded by the "
+            f"{name} (grant 2222222). The {name} ({short}) also funded it with grant 3333333."
+        ) == [(short, ["1111111"]), (name, ["2222222", "3333333"])]
+
+
 def test_an_authors_initials_are_not_a_funder():
     statement = "JB was supported by a Wellcome Trust fellowship (204841/Z/16/Z)."
     assert parse_funding_statement(statement, [("Jane", "Brown")]) == [

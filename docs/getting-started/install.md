@@ -1,19 +1,25 @@
 # Installation
 
+Use the [command-line tool](#install-from-pypi) to run bibr from a terminal,
+or install the library in your Python project. To try the sample before
+installing anything, [open the Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
+For Google Drive batches, [open the Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
+Use non-confidential files on hosted services.
+
 ## Requirements
 
 | What | Needed? | Notes |
 |---|---|---|
-| Python 3.11, 3.12, 3.13 or 3.14 | Yes | With uv you don't need to install it yourself: `uv tool install --python 3.12 bibr` fetches Python 3.12 automatically. |
-| [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11–3.14 environment installs the same package. |
-| Disk space | Yes | About 0.7 GB for the Python environment, plus about 1.5 GB of models that bibr downloads from Hugging Face on first use. |
-| An NVIDIA GPU or Apple Silicon | Optional | Only for bibr XL (local LLM or local OCR). Standard mode, the default, runs on the CPU. |
+| Python 3.11 (3.11.5 or later), 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
+| [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11.5–3.14 environment installs the same package. |
+| Disk space | Yes | About 6 GB free on a CPU. For the bundled PDF with an empty cache, `bibr chew --sample --dry-run` estimates about 2.5 GB of models to download. The Python packages take about 0.55 GB, and bibr writes optimised copies of the model graphs to `~/.cache/bibr/ort_opt` (about 2.7 GB after the first run, 3 GB later; `BIBR_ORT_CACHE_DIR` moves the folder). NVIDIA and Apple Silicon machines keep other files. |
+| Memory | Yes | 8 GB recommended. In tests, a run on the sample peaked at about 3 GB (4.7 GB on the first run, which writes the graph copies), and a batch of 60 papers ran in 4.7 GB under an 8 GB limit. |
+| An NVIDIA GPU or Apple Silicon | Optional | Standard runs on the CPU and can use CUDA or Metal for acceleration. Local LLM and OCR serving in bibr XL have their own GPU requirements. |
 
-!!! note "Python 3.15 is not supported yet"
-    onnxruntime, which bibr's models run on, publishes no Python 3.15 wheels. On 3.15
-    (or 3.10), `pip install bibr` cannot install a current release: it fails, or picks
-    the empty early placeholder 0.0.2, after which `bibr` is not a command. The uv
-    commands below avoid this, because they pin Python 3.12.
+!!! note "Check the Python version before installing with pip"
+    On Python versions earlier than 3.11.5 or on 3.15 and later, pip may fail
+    or select an older release. The early placeholder 0.0.2 has no `bibr`
+    command. The uv commands below avoid this by pinning Python 3.13.
 
 ## Install from PyPI
 
@@ -21,7 +27,7 @@
 the `bibr` command on your `PATH`, so you can run `bibr chew` from any folder:
 
 ```bash
-uv tool install --python 3.12 bibr
+uv tool install --python 3.13 bibr
 bibr doctor
 ```
 
@@ -31,19 +37,20 @@ new terminal.
 **Python project / library.** If you want to `import bibr` in a Python project:
 
 ```bash
-uv init --bare --pin-python --python 3.12 paper-extraction
+uv init --bare --pin-python --python 3.13 paper-extraction
 cd paper-extraction
 uv add bibr
 uv run bibr doctor
 ```
 
 For an existing uv project, run `uv add bibr` in that project (and run CLI commands with
-`uv run bibr ...`). In an existing Python 3.11–3.14 environment, `python -m pip install
+`uv run bibr ...`). In an existing Python 3.11.5–3.14 environment, `python -m pip install
 bibr` installs the same package; then run `bibr` directly.
 
 This installs core bibr: the `bibr` command, the Python library, native DOCX, JATS,
 HTML and ePub parsing, LLM extraction through any OpenAI-compatible endpoint (OpenAI,
-Groq, Ollama, a local model server), and bibr's own trained models (layout
+Ollama, a local model server, or Groq with `LLM_PROVIDER=openai` and
+`LLM_BASE_URL=https://api.groq.com/openai/v1`), and bibr's own trained models (layout
 detection, sentence splitting, the section and paper classifiers, the front-matter
 and reference models). None of them needs PyTorch: the neural models run through
 **ONNX Runtime**. Core has no `torch`, no `transformers` and no OpenCV, so it installs
@@ -57,8 +64,10 @@ explains the ONNX and PyTorch runtimes.
 The Google and Anthropic SDKs are extras: `google` for `LLM_PROVIDER=google`
 (the default cloud provider in XL mode without a `.env`) and the `gemini` OCR backend,
 `anthropic` for `LLM_PROVIDER=anthropic` and the `anthropic` OCR backend. `bibr setup`
-installs the one the provider you choose needs. A run that needs a missing one stops
-before any work and names the extra, and so do `bibr doctor` and `--dry-run`.
+installs the one the provider you choose needs. A run whose LLM needs a missing one
+stops before any work and names the extra, and so do `bibr doctor` and `--dry-run`.
+For the `gemini` and `anthropic` OCR backends they check only the API key; a missing
+extra is reported when the first page needs OCR.
 
 There is no setup step: by default, bibr runs in standard mode (local models, no LLM,
 no API key). `bibr setup` is optional and sets up bibr XL (OCR + LLM); see the
@@ -67,28 +76,30 @@ no API key). `bibr setup` is optional and sets up bibr XL (OCR + LLM); see the
 ## Extras
 
 Extras add optional dependencies. Installed as a uv tool, include every extra you want in
-one command: `uv tool install --python 3.12 'bibr[<extra>]'` (several:
-`uv tool install --python 3.12 'bibr[demo,mcp]'`; `bibr setup` merges your existing
+one command: `uv tool install --python 3.13 'bibr[<extra>]'` (several:
+`uv tool install --python 3.13 'bibr[demo,mcp]'`; `bibr setup` merges your existing
 extras automatically). In a uv project, add one with `uv add 'bibr[<extra>]'`; with pip,
 `python -m pip install 'bibr[<extra>]'`; in a source checkout, `uv sync --extra <extra>`.
 
 | Extra | Adds | When you need it |
 |---|---|---|
-| `torch` | `transformers`, `torch`, `torchvision`, `pytorch-crf`, `opencv-python-headless`, `sentencepiece` | The PyTorch runtime for bibr's local models. Core already runs them through ONNX Runtime; add this for training parity, Apple MPS, `torch.compile` on the serve layout model, transformers-based OCR, OpenCV post-processing, the CRF reference segmenter (`REF_SEG_STRATEGY=crf`), and as the fallback runtime if an ONNX bundle cannot be resolved. |
+| `torch` | `transformers`, `torch`, `torchvision`, `pytorch-crf`, `opencv-python-headless`, `sentencepiece` | The PyTorch runtime for bibr's local models. Core already runs them through ONNX Runtime; add this for training parity, Apple MPS, `torch.compile` on the serve layout model, the older CRF reference segmenter (`REF_SEG_STRATEGY=crf` with `REF_TEXT_SEG_MODEL_ID=null`), and as the fallback runtime if an ONNX bundle cannot be resolved. |
 | `ml` | `bibr[torch]` | Older name for `torch`; it means the same thing. |
 | `local` | `vllm-mlx` on Apple Silicon | Local OCR and LLM serving on Apple Silicon. On Linux with an NVIDIA GPU, local serving comes from the `vllm` extra instead. |
 | `local-mlx` | `vllm-mlx` (macOS, Apple Silicon only) | Pinning the vLLM-MLX local-LLM backend directly on Apple Silicon (`local` covers this automatically on macOS). |
 | `vllm` | `vllm==0.35.0`, `openai>=2.54.0,<3` (Linux x86_64, Python <3.14) | The *managed* local vLLM server bibr starts for `--llm local` on Linux/CUDA, and the `paddle-vllm` GPU OCR backend. |
 | `gpu` | `onnxruntime-gpu[cuda,cudnn]` (Linux/Windows) | Runs bibr's ONNX models (layout, sentence splitting, the classifiers, the reference parser) on an NVIDIA GPU. It needs one more command after installing; see [GPU ONNX Runtime](#gpu-onnx-runtime). |
+| `metal` | `mlx` on Apple Silicon | Runs supported Standard models on the Mac GPU. See [Apple Silicon](../guides/model-runtime.md#apple-silicon). |
+| `openvino` | `openvino`, `nncf` | Optional [CPU layout acceleration](../guides/model-runtime.md#cpu-layout-inference). |
 | `serve` | `fastapi`, `uvicorn[standard]`, `python-multipart` | The `bibr serve` HTTP API. Without it, `bibr serve` exits with an install hint. |
 | `cache` | `redis>=5.0.0` | Redis-backed response caching for `bibr serve`; set `REDIS_URL` to enable it. |
-| `demo` | `gradio>=6.15.0` | The web demo, `bibr demo`. See [Web demo](../guides/demo.md). |
+| `demo` | `gradio>=6.34.0` | The web demo, `bibr demo`. See [Web demo](../guides/demo.md). |
 | `google` | `google-genai>=1.0.0`, `jsonref>=1.1.0` | Google Gemini: `LLM_PROVIDER=google` (the provider an XL run without a `.env` uses) and `OCR_BACKEND=gemini`. |
 | `anthropic` | `anthropic>=0.40.0,<1` | Anthropic Claude: `LLM_PROVIDER=anthropic` and `OCR_BACKEND=anthropic`, the hosted route `bibr setup` recommends. |
 | `batch` | `bibr[anthropic]` | Offline processing via the Anthropic Message Batches API. The same SDK as `anthropic`, under the name existing installs ask for. |
 | `nuextract` | `numind>=0.3,<0.3.1` | The experimental `LLM_STRUCTURED_BACKEND=nuextract-native` backend for NuExtract servers. bibr no longer installs numind otherwise, and that backend stops with an error naming this extra. |
 | `mcp` | `mcp>=2.2.0,<3` | The `bibr mcp` server: extraction as [Model Context Protocol tools](../guides/mcp.md) for agents. |
-| `all` | `anthropic` + `batch` + `cache` + `demo` + `google` + `mcp` + `serve` + `torch` | Everything useful regardless of hardware. Does **not** include `vllm`, `local`, `local-mlx` or `gpu`; add whichever match your hardware. |
+| `all` | `anthropic` + `batch` + `cache` + `demo` + `google` + `mcp` + `serve` + `torch` | Everything useful regardless of hardware. Add `vllm`, `local`, `local-mlx`, `gpu`, `metal` or `openvino` separately to match your hardware. |
 
 ## Choosing serving extras
 
@@ -124,8 +135,10 @@ uv pip install --reinstall-package onnxruntime-gpu "onnxruntime-gpu[cuda,cudnn]=
 
 `1.26.0` is the version `uv.lock` pins, the last `onnxruntime-gpu` release on
 PyPI built for CUDA 12. In a project that installed `bibr[gpu]` from PyPI, use
-the version that install chose (`uv pip show onnxruntime-gpu`). With pip, the
-command is `python -m pip install --force-reinstall --no-deps
+the version that install chose (`uv pip show onnxruntime-gpu`). For a `uv tool`
+install, add `--python "$(uv tool dir)/bibr/bin/python"` (Windows:
+`.../bibr/Scripts/python.exe`) to both `uv pip` commands, or copy the command that
+`bibr doctor` prints. With pip, the command is `python -m pip install --force-reinstall --no-deps
 "onnxruntime-gpu==<version>"`. `bibr setup` runs this step itself when it
 installs the `gpu` extra. Its recommended plan includes the extra on Linux x86_64
 with an Ampere or newer NVIDIA card, and leaves it out elsewhere.
@@ -212,9 +225,9 @@ leaves three things behind, each safe to delete:
 
 | What | Where | Remove with |
 |---|---|---|
-| Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; `bibr chew paper.pdf --dry-run` lists every model it uses. | `uv run hf cache ls` lists the cache and `uv run hf cache rm model/<repo>` removes one repository (run them before removing bibr), or delete the folders by hand. Other tools may share this cache. |
+| Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; `bibr chew paper.pdf --dry-run` lists every model it uses. | `hf cache ls` lists the cache and `hf cache rm model/<repo>` removes one repository. In a uv project, run them with `uv run` before you remove bibr; for a `uv tool` install, use `uv tool run --from huggingface-hub hf cache ls`, or delete the folders by hand. Other tools may share this cache. |
 | Your settings and presets | `~/.bibr/` (a user-wide `.env` and `presets/`), and any `.env` in your project folders | Delete them. |
-| Optional caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): the OCR and LLM response caches, which exist only if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. |
+| Caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): the models as [optimized for your processor](../guides/model-runtime.md#optimized-model-graphs), about 3 GB, and the OCR and LLM response caches, which exist only if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. |
 
 Tools you installed separately for a local LLM or OCR, such as llama.cpp, are not part
 of bibr; uninstall them the way you installed them.

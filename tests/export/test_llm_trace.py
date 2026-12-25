@@ -8,6 +8,7 @@ model and the pipeline (``_build_extraction``) level, the ``label`` join to
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from bibr.export.models import ExtractionExport, LlmTraceExport
 from tests.export.conftest import extraction_export
@@ -44,9 +45,11 @@ def test_failed_attempt_records_the_error():
 
 
 def test_row_rejects_unknown_fields():
-    """model_config = _STRICT everywhere: extra="forbid"."""
-    with pytest.raises(Exception):  # noqa: PT011, B017 — pydantic ValidationError
+    with pytest.raises(ValidationError) as exc:
         LlmTraceExport(label="x", parsed_ok=True, bogus_field=1)
+    (error,) = exc.value.errors()
+    assert error["loc"] == ("bogus_field",)
+    assert error["type"] == "extra_forbidden"
 
 
 def test_trace_labels_join_to_usage_breakdown_labels():

@@ -126,9 +126,10 @@ def _nonstreaming_cap(model: str) -> int:
         from anthropic._constants import MODEL_NONSTREAMING_TOKENS
     except ImportError:  # a private table; absent from other SDK versions
         return _NONSTREAMING_MAX_TOKENS
-    return min(
-        _NONSTREAMING_MAX_TOKENS, MODEL_NONSTREAMING_TOKENS.get(model, _NONSTREAMING_MAX_TOKENS)
-    )
+    limit = MODEL_NONSTREAMING_TOKENS.get(model)
+    if type(limit) is not int or limit <= 0:
+        return _NONSTREAMING_MAX_TOKENS
+    return min(_NONSTREAMING_MAX_TOKENS, limit)
 
 
 @functools.cache

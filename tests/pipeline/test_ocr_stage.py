@@ -1911,6 +1911,23 @@ async def test_inference_exception_does_not_attempt_a_second_backend_call():
 
 
 @pytest.mark.asyncio
+async def test_raised_numbers_reach_the_region_as_formatting():
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import _postprocess_ocr_regions, ocr_page_regions
+
+    img, regions = _corruption_page()
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return r"Ada Smith\(^{1,2}\) and Bo Vega\(^{2}\)"
+
+    out = await ocr_page_regions(img, regions, 0, "f.pdf", ocr_fn, None, profile=PADDLE_PROFILE)
+    region = _postprocess_ocr_regions([out])[0][0]
+
+    assert region["content"] == "Ada Smith1,2 and Bo Vega2"
+    assert region["_styled"] == "Ada Smith<sup>1,2</sup> and Bo Vega<sup>2</sup>"
+
+
+@pytest.mark.asyncio
 async def test_corrupt_ocr_region_retried_once():
     from bibr.pipeline.stages.ocr import ocr_page_regions
 

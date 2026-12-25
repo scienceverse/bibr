@@ -280,7 +280,12 @@ class _RecordingPipeline:
     async def process_file(self, filename, paper_id, content, config):  # noqa: ARG002
         self.configs.append(config)
         await asyncio.sleep(0)
-        return {"paper_id": paper_id, "info": {"file_name": filename}}
+        return {
+            "paper_id": paper_id,
+            "info": {"file_name": filename},
+            "refs": config.ref_parse_strategy,
+            "ref_seg": config.ref_seg_strategy,
+        }
 
 
 def _api(tmp_path, *, deployment_mode: str | None = "xl", llm: bool = True):
@@ -403,8 +408,11 @@ def test_effective_mode_resolution_order(tmp_path, monkeypatch):
 
 
 def _key(api: BibrPipelineAPI, inputs: dict, **kwargs) -> str:
+    from bibr.run_mode import standard_settings
+
     digest = hashlib.sha256(inputs["content"]).hexdigest()
-    ref_seg, refs = _resolve_ref_strategies(None, None)
+    settings = api._settings if kwargs.get("mode") == "xl" else standard_settings(api._settings)
+    ref_seg, refs = _resolve_ref_strategies(settings=settings)
     return api._cache_key(
         digest,
         None,
@@ -475,6 +483,105 @@ async def test_a_standard_deployment_keeps_the_default_key(tmp_path):
     (key,) = cache.values
     assert key.startswith("json:") and ":xl" not in key
     assert key.endswith(":fmt:pdf")
+
+
+@pytest.mark.parametrize(
+    ("field", "setting", "deployed", "process"),
+    [
+        ("refs", "REF_PARSE_STRATEGY", "off", "ner"),
+        ("refs", "REF_PARSE_STRATEGY", "ner", "off"),
+        ("ref_seg", "REF_SEG_STRATEGY", "region", "geom"),
+        ("ref_seg", "REF_SEG_STRATEGY", "geom", "region"),
+    ],
+)
+@pytest.mark.parametrize("explicit_first", [False, True])
+async def test_reference_options_use_the_deployment_defaults_for_key_and_run(
+    tmp_path, monkeypatch, field, setting, deployed, process, explicit_first
+):
+    from bibr.config import Settings
+
+    api, pipeline, cache = _api(tmp_path, deployment_mode="standard")
+    setattr(api._settings, setting, deployed)
+    monkeypatch.setattr(Settings, setting, process)
+    implicit = _inputs()
+    override = {**implicit, field: process}
+    matching = {**implicit, field: deployed}
+
+    async def predict(inputs):
+        return (await api.predict(inputs))["paper_json"][field]
+
+    if explicit_first:
+        assert await predict(override) == process
+        assert await predict(implicit) == deployed
+    else:
+        assert await predict(implicit) == deployed
+        assert await predict(override) == process
+    assert await predict(matching) == deployed
+    assert await predict(override) == process
+    assert len(pipeline.configs) == cache.set_calls == 2
+    assert field not in implicit
+    assert pipeline._config.ref_parse_strategy is pipeline._config.ref_seg_strategy is None
+
+    api._cache = None
+    assert await predict(implicit) == deployed
+    assert await predict(override) == process
+
+
+async def test_standard_requests_apply_local_reference_defaults_before_cache_lookup(tmp_path):
+    api, pipeline, cache = _api(tmp_path, deployment_mode="xl")
+    api._settings.REF_SEG_STRATEGY = "llm"
+    api._settings.REF_PARSE_STRATEGY = "llm-chunked"
+
+    await api.predict(_inputs(mode="standard"))
+    await api.predict({**_inputs(mode="standard"), "ref_seg": "geom", "refs": "ner"})
+    await api.predict(_inputs())
+
+    assert [(c.ref_seg_strategy, c.ref_parse_strategy) for c in pipeline.configs] == [
+        ("geom", "ner"),
+        ("llm", "llm-chunked"),
+    ]
+    assert cache.set_calls == 2
+
+
+async def test_reference_overrides_kept_by_preload_and_the_default_request(tmp_path):
+    from unittest.mock import patch
+
+    api, pipeline, cache = _api(tmp_path, deployment_mode="standard")
+    api._settings.pipeline.mode = "xl"
+    api._settings.ml.front_tagger_mode = "off"
+    api._settings.REF_PARSE_STRATEGY = "ner"
+    deployed = _serve_pipeline(api._settings, mode="standard")
+    pipeline._config = dataclasses.replace(
+        deployed._config, ref_seg_strategy="region", ref_parse_strategy="off"
+    )
+    with (
+        patch("bibr.front_tagger.runtime.load_front_tagger") as front,
+        patch("bibr.statement_tagger.pipeline.get_statement_tagger"),
+        patch("bibr.extract.ref_extractor._get_ner_parser") as ner,
+    ):
+        deployed._resources.preload_standard_models(config=pipeline._config)
+    front.assert_called_once()
+    ner.assert_not_called()
+    await api.predict(_inputs())
+    await api.predict({**_inputs(), "ref_seg": "region", "refs": "off"})
+    await api.predict({**_inputs(), "refs": "ner"})
+    assert [(c.ref_seg_strategy, c.ref_parse_strategy) for c in pipeline.configs] == [
+        ("region", "off"),
+        ("region", "ner"),
+    ]
+    assert cache.set_calls == 2
+
+
+async def test_direct_figure_request_deferred_to_the_deployment_uses_its_key(tmp_path):
+    api, pipeline, cache = _api(tmp_path)
+    api._settings.FIGURE_IMAGES = True
+
+    await api.predict({**_inputs(), "include_figures": None})
+    await api.predict({**_inputs(), "include_figures": True})
+    await api.predict(_inputs())
+
+    assert [c.include_figures for c in pipeline.configs] == [True, False]
+    assert cache.set_calls == 2
 
 
 # --- the deployment's own mode: ServePipeline ---------------------------------------

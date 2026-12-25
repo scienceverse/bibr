@@ -148,6 +148,133 @@ def test_authors_are_reported_unchecked_when_no_byline_was_printed():
     assert "author:1" in issues[0].evidence_ids
 
 
+@pytest.mark.parametrize(
+    ("tagged", "second", "keep"),
+    [(True, "Bo Yang", True), (False, "Bo Yang", False), (True, "Bo Young", False)],
+)
+def test_only_the_same_ordered_credit_list_confirms_a_tagger_byline(tagged, second, keep):
+    title = _candidate("c1", "A study of tides", roles=frozenset({"title"}), text_ids=(1,))
+    resolution = _resolution(title)
+    contents = _contents(
+        sentences=[
+            PaperSentence(2, "Nia Jones: Conceptualization.", 1, 1),
+            PaperSentence(3, f"{second}: Writing.", 1, 2),
+        ],
+        sections=[PaperSection(1, "Contributions", 1, None, CanonicalSection.AUTHOR_CONTRIBUTIONS)],
+    )
+    ext = _extractor(resolution, None, contents=contents)
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+    retained = ext._drop_fabricated_authors(
+        authors, "Nia Jonesa, Bo Yangb", resolution, tagged=tagged
+    )
+    assert retained == (authors if keep else [])
+
+
+@pytest.mark.parametrize(
+    ("context", "tagged", "keep"),
+    [
+        # Every name printed, each family name with its letter key glued on.
+        ("A study of tides\nNia Jonesa*, Bo Yangb", True, True),
+        ("A study of tides\nNia Jonesa,b and Bo Yangab", True, True),
+        # An LLM answer gets no allowance for keys: it can invent a near name.
+        ("A study of tides\nNia Jonesa*, Bo Yangb", False, False),
+        # One name is not printed at all.
+        ("A study of tides\nNia Jonesa and Bo Yeats", True, False),
+        # More letters than a key holds: another surname.
+        ("A study of tides\nNia Jonesberg, Bo Yangtze", True, False),
+        # The given name must be printed in full before the keyed family name.
+        ("A study of tides\nN. Jonesa, B. Yangb", True, False),
+    ],
+)
+def test_a_tagger_byline_printed_under_glued_letter_keys_is_no_fabrication(context, tagged, keep):
+    title = _candidate("c1", "A study of tides", roles=frozenset({"title"}), text_ids=(1,))
+    resolution = _resolution(title)
+    ext = _extractor(resolution, None, contents=_contents())
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+
+    retained = ext._drop_fabricated_authors(authors, context, resolution, tagged=tagged)
+
+    assert retained == (authors if keep else [])
+
+
+def _keyed_byline() -> PaperSentence:
+    """A row in which every name has a raised letter glued to it."""
+    return PaperSentence(
+        2,
+        "Nia Jonesa, Bo Yangb",
+        1,
+        1,
+        styled_source="Nia Jones<sup>a</sup>, Bo Yang<sup>b</sup>",
+    )
+
+
+@pytest.mark.parametrize(("second", "keep"), [("Yang", True), ("Yeats", True), (None, False)])
+def test_names_under_raised_keys_are_printed_names(second, keep):
+    # The row is no byline candidate, and in the plain text each name has a letter
+    # too many. One name that is printed is enough, as without keys.
+    title = _candidate("c1", "A study of tides", roles=frozenset({"title"}), text_ids=(1,))
+    resolution = _resolution(title)
+    ext = _extractor(resolution, None, contents=_contents(sentences=[_keyed_byline()]))
+    authors = (
+        [_author(1, "Nia", "Jones"), _author(2, "Bo", second)]
+        if second
+        else [_author(1, "Anika Q", "Vexler"), _author(2, "Thomas", "Henry")]
+    )
+
+    retained = ext._drop_fabricated_authors(
+        authors, "A study of tides\nNia Jonesa, Bo Yangb", resolution
+    )
+
+    assert retained == (authors if keep else [])
+
+
+def test_rows_outside_the_context_do_not_confirm_a_name():
+    title = _candidate("c1", "A study of tides", roles=frozenset({"title"}), text_ids=(1,))
+    resolution = _resolution(title)
+    ext = _extractor(resolution, None, contents=_contents(sentences=[_keyed_byline()]))
+    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang")]
+
+    assert ext._drop_fabricated_authors(authors, "A study of tides", resolution) == []
+
+
+async def test_an_llm_surname_ends_where_its_raised_key_begins():
+    title = _candidate("c1", "A Study Of Tides", roles=frozenset({"title"}), text_ids=(1,))
+    byline = _candidate("c2", _keyed_byline().text, roles=frozenset({"byline"}), text_ids=(2,))
+    ext = _extractor(
+        _resolution(title, byline),
+        CoreMetadataLLM(
+            title="A Study Of Tides",
+            authors=[
+                AuthorLLM(given="Nia", family="Jonesa"),
+                AuthorLLM(given="Bo", family="Yan"),
+            ],
+            keywords=[],
+        ),
+        contents=_contents(sentences=[_keyed_byline()]),
+    )
+
+    metadata = await ext.extract()
+
+    assert [author.family for author in metadata.authors] == ["Jones", "Yang"]
+    (issue,) = [i for i in ext.validation_issues if "raised_key" in " ".join(i.evidence_ids)]
+    assert issue.code == "VAL_AUTHOR_PARTITION_REPAIRED"
+    assert issue.count == 2
+
+
+async def test_the_words_of_the_front_matter_tagger_stay():
+    title = _candidate("c1", "A Study Of Tides", roles=frozenset({"title"}), text_ids=(1,))
+    byline = _candidate("c2", _keyed_byline().text, roles=frozenset({"byline"}), text_ids=(2,))
+    metadata = CoreMetadataLLM(
+        title="A Study Of Tides", authors=[AuthorLLM(given="Nia", family="Jonesa")], keywords=[]
+    )
+    metadata._front_tagger_parts = frozenset({"authors"})
+    ext = _extractor(
+        _resolution(title, byline), metadata, contents=_contents(sentences=[_keyed_byline()])
+    )
+
+    assert [author.family for author in (await ext.extract()).authors] == ["Jonesa"]
+
+
 def test_no_byline_and_no_authors_still_reports_a_code():
     from bibr.extract.core_metadata import assess_author_grounding, build_byline_group
 
@@ -900,3 +1027,36 @@ async def test_same_script_names_that_fail_to_ground_are_kept():
 
     assert [author.family for author in metadata.authors] == ["Петров", "Смирнова"]
     assert "VAL_AUTHOR_FABRICATED" not in [issue.code for issue in ext.validation_issues]
+
+
+@pytest.mark.parametrize(
+    ("front_page", "tagged", "keep"),
+    [
+        # The tagger read the byline in the paper's own script on the front
+        # page; the selected block is the translated presentation at the end.
+        ("Нина ПЕТРОВА доктор наук, профессор", True, True),
+        # A model's answer earns no such trust: it can write any script.
+        ("Нина ПЕТРОВА доктор наук, профессор", False, False),
+        # Not printed on the front page either: not a copied name.
+        ("Исследование Чего-То", True, False),
+    ],
+)
+def test_a_tagged_name_printed_on_the_front_page_is_no_romanisation(front_page, tagged, keep):
+    title = _candidate("c1", "A Study Of Something", roles=frozenset({"title"}), text_ids=(5,))
+    byline = _candidate("c2", "Nina PETROVA", roles=frozenset({"byline"}), text_ids=(6,))
+    resolution = _resolution(title, byline)
+    contents = _contents(
+        sentences=[
+            PaperSentence(1, front_page, 1, 1),
+            PaperSentence(5, "A Study Of Something", 1, 2),
+            PaperSentence(6, "Nina PETROVA", 1, 3),
+        ]
+    )
+    ext = _extractor(resolution, None, contents=contents)
+    authors = [_author(1, "Нина", "ПЕТРОВА")]
+
+    retained = ext._drop_transliterated_authors(
+        authors, "A Study Of Something\nNina PETROVA", resolution, tagged=tagged
+    )
+
+    assert retained == (authors if keep else [])

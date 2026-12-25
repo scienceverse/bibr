@@ -2,9 +2,8 @@
 
 :class:`TextHandlersMixin` accumulates body text with cross-page continuity
 (carry-over joins, URL-wrap bridges), buffers footnotes for relocation to
-footnote sections, and emits display formulas. Shared state
-(``self.assembler``, carry-over, counters) lives on :class:`PDFParser` and
-is reached through ``self``.
+footnote sections, and emits display formulas. The shared assembler and footnotes live on
+PDFParserState.
 """
 
 import logging
@@ -18,7 +17,6 @@ from bibr.input.consolidate_text import (
     _wrap_joins,
     clean_formula_text,
     clean_text_content,
-    strip_affiliation_markers,
 )
 from bibr.paper_contents import (
     CanonicalSection,
@@ -28,10 +26,12 @@ from bibr.paper_contents import (
     Provenance,
 )
 from bibr.structure.assembler import DeferredText
-from bibr.structure.reference_boundaries import is_publisher_note_boundary
+from bibr.structure.pdf_state import PDFParserState
+from bibr.structure.reference_boundaries import SUPPORTING_MATERIAL_RE, terminal_reference_header
 from bibr.structure.text_repair import bbox_to_tuple
 from bibr.structure.xref_utils import URL_RE
-from bibr.utils.text import find_text_links, join_link_across_sentences, normalize_text
+from bibr.utils.inline_markup import join_styled
+from bibr.utils.text import TextLink, find_text_links, join_link_across_sentences, normalize_text
 
 if TYPE_CHECKING:
     from bibr.utils.link_targets import LinkTargets
@@ -66,8 +66,48 @@ _WRAP_HYPHENS = frozenset("-‐‑")
 _WRAP_CONTEXT_CHARS = 200
 
 
-class TextHandlersMixin:
+class TextHandlersMixin(PDFParserState):
     """Content, formula, footnote, URL, and continuity handlers for ``PDFParser``."""
+
+    def _init_text(self, link_targets: "LinkTargets | None") -> None:
+        # The targets of the PDF's link annotations: a line break one of them runs
+        # through is inside a printed link and joins with no space.
+        self._link_targets = link_targets or None
+        self._section_counter = 0
+        self.sections: list[PaperSection] = []
+        self.sentences: list[PaperSentence] = []
+        self.links: list[PaperURLLink] = []
+        # section_id -> headed as the reference list (see _detect_urls).
+        self._reference_list_sections: dict[int, bool] = {}
+        # The last sentence with a link, its last link, and that PaperURLLink
+        # (see TextHandlersMixin._detect_urls); None after a sentence with no link.
+        self._last_sentence_link: tuple[PaperSentence, TextLink, PaperURLLink] | None = None
+        # Once unmistakable publisher boilerplate closes References, later
+        # layout rows may still be mislabeled reference_content. Keep their
+        # ownership pinned to the new back-matter section until a real heading
+        # establishes a subsequent section.
+        self._terminal_reference_tail_section_id: int | None = None
+        # Each region's cleaned text and its styled source (None when it
+        # prints no inline formatting), by ``(page number, box)``: the key a
+        # sentence's provenance carries. ``_styled_source`` joins the parts of
+        # a paragraph from it (see PaperSentence.styled_source).
+        self._region_styles: dict[
+            tuple[int, tuple[float, float, float, float] | None], tuple[str, str | None]
+        ] = {}
+        self._styled_sources: dict[tuple, str | None] = {}
+
+    @property
+    def _deferred_last_text_id(self) -> list[int | None]:
+        """Last text_id per deferred entry (footnote xref linking).
+
+        Proxies :attr:`DocumentAssembler.last_text_id`; writable so tests can
+        seed it before exercising the footnote path directly.
+        """
+        return self.assembler.last_text_id
+
+    @_deferred_last_text_id.setter
+    def _deferred_last_text_id(self, value: list[int | None]) -> None:
+        self.assembler.last_text_id = value
 
     def _is_byline_zone(self, page_number: int, text: str = "") -> bool:
         """True when affiliation-marker stripping applies to *text*.
@@ -90,102 +130,43 @@ class TextHandlersMixin:
             len(stripped) <= _BYLINE_SHAPED_MAX_CHARS and not self._has_terminal_punct(stripped)
         )
 
-    def _handle_content(
-        self,
-        content: str,
-        page_number: int,
-        bbox: list | None = None,
-        region_meta: dict | None = None,
-        *,
-        from_ocr: bool = True,
-    ) -> None:
-        """Accumulate body text, handling cross-page continuity.
-
-        ``from_ocr`` is False for a region read from the PDF text layer; it
-        rides along to the sentences (``PaperSentence.from_ocr``).
-        """
-        text = clean_text_content(content.strip())
-        if not text:
-            return
-
-        # Strip affiliation markers (e.g. "Author ^{1,2}") from pre-section
-        # content on the front page (the author byline zone). These are NOT
-        # citation superscripts and would otherwise produce spurious bib
-        # xrefs.
-        if self._is_byline_zone(page_number, text):
-            text = strip_affiliation_markers(text)
-
-        self._start_publisher_note_back_matter(text, page_number, bbox)
-
-        # Detect table/figure captions that OCR labeled as plain content.
-        # Route them through the caption handlers so they get attached to
-        # their adjacent table/figure rather than appearing as body text.
-        if self._TABLE_CAPTION_RE.match(text) or (
-            self._UNPUNCTUATED_TABLE_CAPTION_RE.match(text)
-            and self._page_has_float_kind(page_number - 1, {"table"})
-        ):
-            self._handle_table_caption(text, bbox, page_number, from_ocr=from_ocr)
-            return
-        if self._FIGURE_CAPTION_RE.match(text):
-            self._handle_figure_caption(text, bbox, page_number, from_ocr=from_ocr)
-            return
-
-        heading = self._promotable_content_heading(text, region_meta)
-        if heading is not None:
-            # No flush here: _handle_heading flushes only for a real
-            # SECTION_HEADING, so a row demoted back to body/caption can
-            # still join the carry-over, across a barrier.
-            self._mark_carry_over_barrier()
-            self._handle_heading("paragraph_title", heading, page_number, bbox, from_ocr=from_ocr)
-            return
-
-        if self._stage_pending_table_label_fragment(
-            text, bbox, page_number, region_meta=region_meta, from_ocr=from_ocr
-        ):
-            return
-
-        self._emit_content_without_promotion(
-            text,
-            page_number,
-            bbox,
-            region_meta=region_meta,
-            from_ocr=from_ocr,
-            _already_cleaned=True,
-        )
-
-    def _start_publisher_note_back_matter(
+    def _start_terminal_back_matter(
         self,
         text: str,
         page_number: int,
         bbox: list | None,
-    ) -> bool:
-        """End an active References section at unmistakable publisher boilerplate."""
-        if not is_publisher_note_boundary(text):
-            return False
-
-        current = next(
-            (
-                section
-                for section in reversed(self.sections)
-                if section.section_id == self._current_section_id
-            ),
-            None,
-        )
-        if current is None:
-            return False
-
-        from bibr.structure.section_classifier import _classify_lookup
-
-        current_type, _score = _classify_lookup(normalize_text(current.header))
-        if current_type != CanonicalSection.REFERENCES:
-            return False
+    ) -> None:
+        """Keep terminal notes and their files out of the bibliography."""
+        # A printed heading can already have opened the right section, but a
+        # reference-labelled file list would restore the bibliography below it.
+        if (
+            self.sections
+            and self.sections[-1].section_id == self._current_section_id
+            and SUPPORTING_MATERIAL_RE.match(text)
+            and normalize_text(self.sections[-1].header) == "supporting information"
+            and any(self._is_reference_list_section(s.section_id) for s in self.sections)
+        ):
+            self._terminal_reference_tail_section_id = self._current_section_id
+            return
+        header = terminal_reference_header(text)
+        if (
+            self._terminal_reference_tail_section_id == self._current_section_id
+            and self.sections
+            and self.sections[-1].header == "Keywords"
+            and re.match(r"^APPENDIX\b", text)
+        ):
+            # Keyword lists often have no final period. Keep the next
+            # appendix notice out of the last keyword.
+            header = "Appendix"
+        elif not header or not self._is_reference_list_section(self._current_section_id):
+            return
 
         self._flush_carry_over()
         self._section_counter += 1
         self.sections.append(
             PaperSection(
                 section_id=self._section_counter,
-                header="Publisher's Note",
+                header=header,
                 level=1,
                 parent_section_id=0,
                 provenance=[Provenance(page_no=page_number, bbox=bbox_to_tuple(bbox))],
@@ -193,8 +174,7 @@ class TextHandlersMixin:
         )
         self._current_section_id = self._section_counter
         self._terminal_reference_tail_section_id = self._current_section_id
-        logger.info("Opened Publisher's Note back matter after References on page %d", page_number)
-        return True
+        logger.info("Opened %s after References on page %d", header, page_number)
 
     def _emit_content_without_promotion(
         self,
@@ -205,6 +185,7 @@ class TextHandlersMixin:
         region_meta: dict | None = None,
         from_ocr: bool = True,
         _already_cleaned: bool = False,
+        _aligned_sidebar: bool = False,
     ) -> None:
         """Emit body text without allowing it to re-enter heading promotion."""
         text = content if _already_cleaned else clean_text_content(content.strip())
@@ -217,7 +198,7 @@ class TextHandlersMixin:
             # Check if this continues the previous text (no terminal punct + lowercase start).
             same_page = self._carry_over.last_page == page_number
             same_section = self._carry_over.section_id == self._current_section_id
-            links = getattr(self, "_link_targets", None)
+            links = self._link_targets
             is_link_wrap = self._is_url_wrap_join(
                 self._carry_over.text, text
             ) or self._links_span_regions(self._carry_over.text, text, links)
@@ -227,7 +208,12 @@ class TextHandlersMixin:
             cross_page_continuation = (
                 not same_page
                 and same_section
-                and (is_link_wrap or self._starts_with_lowercase(text))
+                and (
+                    is_link_wrap
+                    or _aligned_sidebar
+                    or self._starts_with_lowercase(text)
+                    or self._is_capitalized_cross_page_continuation(self._carry_over.text, text)
+                )
                 and (is_link_wrap or self._should_join(self._carry_over.text, text))
                 and crosses_barrier_ok
             )
@@ -394,7 +380,7 @@ class TextHandlersMixin:
         bare = not self._is_reference_list_section(sent.section_id)
         found = find_text_links(sent.text, bare=bare)
         joined_to = 0
-        last = getattr(self, "_last_sentence_link", None)
+        last = self._last_sentence_link
         if last is not None:
             prev, prev_link, prev_url = last
             if (
@@ -422,6 +408,8 @@ class TextHandlersMixin:
                     # scheme-less URL or a bare DOI.
                     link_text=link.link_text,
                     completed=link.link_text is not None,
+                    start=link.start,
+                    end=link.end,
                 )
             )
             self._last_sentence_link = (sent, link, self.links[-1])
@@ -612,6 +600,60 @@ class TextHandlersMixin:
         return next((char.islower() for char in text if char.isalpha()), False)
 
     @staticmethod
+    def _is_capitalized_cross_page_continuation(prev_text: str, next_text: str) -> bool:
+        """Return whether a capitalized next-page opening continues an unfinished clause/quote.
+
+        Guards against merging separate paragraphs (``An intentionally incomplete
+        fragment`` / ``A New Paragraph starts here.``) while allowing genuine mid-phrase
+        splits such as unclosed quotations or institutional proper-noun phrases
+        (``...of Xi'an`` -> ``Jiaotong University School’’...``).
+        """
+        prev = prev_text.rstrip()
+        nxt = next_text.lstrip()
+        if not prev or not nxt:
+            return False
+        if TextHandlersMixin._has_terminal_punct(prev) or TextHandlersMixin._ends_with_bare_url(
+            prev
+        ):
+            return False
+        # Never pull in bullets, numbered items, or float/section labels.
+        if re.match(
+            r"^(?:[►•●▪▸‣\-–*]|\(?\d{1,3}[.)]\s|(?:Figure|Fig|Table|Section|Appendix)\b)",
+            nxt,
+        ):
+            return False
+        # 1. Unclosed opening quotation or parenthesis closed before the first sentence end.
+        first_clause = re.split(r"[.!?](?:\s|$)", nxt, maxsplit=1)[0]
+        if (
+            (prev.count("‘‘") > prev.count("’’") and "’’" in first_clause)
+            or (prev.count("“") > prev.count("”") and "”" in first_clause)
+            or (prev.count("«") > prev.count("»") and "»" in first_clause)
+            or (prev.count("(") > prev.count(")") and ")" in first_clause)
+        ):
+            return True
+        # 2. Trailing lowercase connector (preposition/article/conjunction) or
+        # ``<prep> <ProperToken>`` continuing into an institutional/proper noun.
+        if re.search(
+            r"\b(?:of|in|at|by|from|to|for|with|and|or|the|de|da|do|del|der|von|van|des|du|la|le)$",
+            prev,
+        ):
+            return True
+        return bool(
+            re.search(
+                r"\b(?:of|at|in|from|by|the|for)\s+(?:the\s+)?[A-Z][A-Za-z'’\-]{1,30}$",
+                prev,
+            )
+            and re.search(
+                r"^(?:[A-Z][A-Za-z'’\-]+\s+){0,3}"
+                r"(?:University|School|College|Hospital|Institute|Academy|Center|Centre|"
+                r"Department|Committee|Laboratory|Clinic|Foundation|Ministry|"
+                r"Association|Society|Organization|Commission|Corporation|Province|"
+                r"District|County|Prefecture)\b",
+                nxt,
+            )
+        )
+
+    @staticmethod
     def _links_span_regions(prev_text: str, next_text: str, links: "LinkTargets | None") -> bool:
         """True when a document link target runs straight across the region break."""
         if not links:
@@ -697,61 +739,6 @@ class TextHandlersMixin:
         return _wrap_joins(left, right, following, reference=False)
 
     @staticmethod
-    def _is_bbox_nearby(
-        bbox_a: list | None,
-        page_a: int | None,
-        bbox_b: list | None,
-        page_b: int | None,
-        max_gap: int = 200,
-    ) -> bool:
-        """Check if two regions are close enough for caption–element matching.
-
-        Uses ``bbox_2d`` coordinates (normalised 0–1000) from glmocr regions.
-        Returns ``True`` when spatial info is missing so the parser falls back
-        to sequential order (preserving legacy behaviour). A malformed box
-        (fewer than four coordinates, from bad OCR JSON or a corrupted cache)
-        counts as missing, as it does for the region's provenance.
-        """
-        if page_a is None or page_b is None:
-            return True  # missing page info → trust sequential order
-        if page_a != page_b:
-            return False  # different pages → not nearby
-        box_a, box_b = bbox_to_tuple(bbox_a), bbox_to_tuple(bbox_b)
-        if box_a is None or box_b is None:
-            return True  # no bbox info → trust sequential order
-
-        # Vertical gap between the two bboxes (bbox format: [x1, y1, x2, y2])
-        a_top, a_bottom = box_a[1], box_a[3]
-        b_top, b_bottom = box_b[1], box_b[3]
-
-        if a_bottom <= b_top:
-            vertical_gap = b_top - a_bottom
-        elif b_bottom <= a_top:
-            vertical_gap = a_top - b_bottom
-        else:
-            vertical_gap = 0  # overlapping vertically
-
-        return bool(vertical_gap <= max_gap)
-
-    @staticmethod
-    def _merge_bboxes(a: list | None, b: list | None) -> list | None:
-        """Return the bounding box that encloses both *a* and *b*.
-
-        A malformed box counts as missing, as in ``_is_bbox_nearby``.
-        """
-        box_a, box_b = bbox_to_tuple(a), bbox_to_tuple(b)
-        if box_a is None:
-            return None if box_b is None else list(box_b)
-        if box_b is None:
-            return list(box_a)
-        return [
-            min(box_a[0], box_b[0]),
-            min(box_a[1], box_b[1]),
-            max(box_a[2], box_b[2]),
-            max(box_a[3], box_b[3]),
-        ]
-
-    @staticmethod
     def _is_copyright_notice(text: str) -> bool:
         """Return True if text looks like a copyright or permission notice.
 
@@ -791,6 +778,21 @@ class TextHandlersMixin:
     def _is_publisher_noise(cls, text: str) -> bool:
         """Return True if heading text is a known publisher running-head fragment."""
         return text.lower().strip(" .:") in cls._PUBLISHER_NOISE
+
+    def _styled_source(self, entry: DeferredText) -> str | None:
+        """The styled source of a deferred entry, joined from its regions.
+
+        Every sentence split from the entry gets the same string, so the
+        export aligns them one after the other against it.
+        """
+        key = tuple((prov.page_no, prov.bbox) for prov in entry.provenance)
+        if key in self._styled_sources:
+            return self._styled_sources[key]
+        parts = [self._region_styles.get(part) for part in key]
+        found = [part for part in parts if part is not None]
+        styled = join_styled(found) if any(part[1] for part in found) else None
+        self._styled_sources[key] = styled
+        return styled
 
     def _make_sentence(
         self,

@@ -6,6 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+# Import before patching HtmlParser. Otherwise the first ePub import
+# inside a mocked HTML stage can retain the mock in later tests.
+from bibr.input import epub_native
 from bibr.pipeline.context import PipelineContext, RunConfig
 from bibr.pipeline.progress import NullProgress
 from bibr.pipeline.stages.html import HtmlHandlingStage
@@ -86,7 +89,7 @@ async def test_native_epub_parses_directly():
     contents = MagicMock()
     parser = MagicMock()
     parser.parse.return_value = contents
-    with patch("bibr.input.epub_native.EpubParser", return_value=parser) as epub_parser:
+    with patch.object(epub_native, "EpubParser", return_value=parser) as epub_parser:
         await HtmlHandlingStage().run(_ctx([fs]))
     epub_parser.assert_called_once_with(b"epub")
     assert fs.contents is contents
@@ -101,7 +104,7 @@ async def test_native_epub_reuses_validation_artifact():
     artifact = object()
     fs.native_validation_artifact = artifact
     parser = MagicMock()
-    with patch("bibr.input.epub_native.EpubParser", return_value=parser) as epub_parser:
+    with patch.object(epub_native, "EpubParser", return_value=parser) as epub_parser:
         await HtmlHandlingStage().run(_ctx([fs]))
     epub_parser.assert_called_once_with(fs.pdf_bytes, document=artifact)
     assert fs.native_validation_artifact is None

@@ -66,7 +66,15 @@ logger = logging.getLogger(__name__)
 # Version 22: a line-end hyphen next to a digit is kept, Cyrillic wraps consult
 # the Ukrainian lexicon, a short line may carry a few unmapped glyphs, and a page
 # whose generated spaces lie out of place has them put after their glyph.
-_CACHE_FORMAT_VERSION = 23
+# Version 24 keeps inline styles on composed accents and fills the
+# remaining regions on pages where those styles previously raised.
+# Version 25 stores visible labels and nearby text on PDF URI annotations.
+# Version 26 preserves both regions' styles and geometry across dehyphenation.
+# Version 27 reads the signs of math fonts that number their glyphs, and no longer
+# drops a glyph with no character at code 2 as a hyphen.
+# Version 28 keeps a caption's label line that its layout box cuts off.
+# Version 29 reads the letters of math fonts as plain letters, false ones corrected.
+_CACHE_FORMAT_VERSION = 29
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.
@@ -241,7 +249,7 @@ def _key(
         # every region in the bundle.
         #
         # ``identity.model`` does not cover this. For every served backend it
-        # is the *alias* ("paddle-ocr-vl-1.6"), which is what the vLLM server
+        # is the *alias* ("paddle-ocr-vl-1.8"), which is what the vLLM server
         # is launched with under `--served-model-name` while `--revision` takes
         # the pin below; the alias is unchanged by a re-pin.
         f"layout_model_id={layout.model_id}",
@@ -327,7 +335,7 @@ def _read_payload(
         return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-        if payload.get("version") != _CACHE_FORMAT_VERSION:
+        if not isinstance(payload, dict) or payload.get("version") != _CACHE_FORMAT_VERSION:
             raise ValueError("cache format version mismatch")
         return payload
     except Exception as e:  # noqa: BLE001 — any bad entry is a miss, not an error

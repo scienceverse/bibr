@@ -516,19 +516,29 @@ def build_bootstrap_script(
             if not uv:
                 run([sys.executable, "-m", "pip", "install", "-q", "uv"])
                 uv = shutil.which("uv") or "uv"
-            run([uv, "venv", "--python", "3.12", str(VENV)])
+            run([uv, "venv", "--python", "3.13", str(VENV)])
             run([uv, "pip", "install", "--python", str(PY), "-e", f"{{SRC}}[local,serve]"])
             # Ensure GPU onnxruntime wins over CPU onnxruntime (Colab/pip dependency gotcha).
+            # 1.26.0 is the GPU build uv.lock pins: the last one built for CUDA 12, which
+            # every NVIDIA driver from 525 on runs (later builds need CUDA 13 and driver
+            # 580 or newer). [cuda,cudnn] installs the CUDA libraries it loads.
             run([uv, "pip", "uninstall", "--python", str(PY), "onnxruntime"], check=False)
-            run([uv, "pip", "install", "--python", str(PY), "--force-reinstall", "--no-deps", "onnxruntime-gpu"])
+            run([uv, "pip", "install", "--python", str(PY), "onnxruntime-gpu[cuda,cudnn]==1.26.0"])
 
-        out = subprocess.check_output(
-            [str(PY), "-c", "import onnxruntime as ort; print('ORT_PROVIDERS=', ort.get_available_providers())"],
-            text=True,
-        ).strip()
+        # Run a one-node graph on the GPU: a GPU build lists CUDAExecutionProvider even
+        # when its CUDA libraries cannot load, and then runs every model on the CPU.
+        cuda_check = "; ".join([
+            "import numpy as np, onnxruntime as ort",
+            "getattr(ort, 'preload_dlls', lambda: None)()",
+            "model = bytes.fromhex('08081204626962723a350a0e0a01780a017812017922034164641201675a0f0a0178120a0a08080112040a020801620f0a0179120a0a08080112040a02080142040a00100d')",
+            "s = ort.InferenceSession(model, providers=['CUDAExecutionProvider', 'CPUExecutionProvider'])",
+            "s.run(None, dict(x=np.ones(1, dtype=np.float32)))",
+            "print('ORT_SESSION_PROVIDERS=', s.get_providers())",
+        ])
+        out = subprocess.check_output([str(PY), "-c", cuda_check], text=True).strip()
         print(out, flush=True)
-        if "CUDAExecutionProvider" not in out:
-            raise RuntimeError(f"CUDAExecutionProvider missing in Colab venv: {{out}}")
+        if "ORT_SESSION_PROVIDERS= ['CUDAExecutionProvider'" not in out:
+            raise RuntimeError(f"ONNX Runtime did not run a graph on the GPU in the Colab venv: {{out}}")
         print("BOOTSTRAP_OK", flush=True)
         """
     )
@@ -685,7 +695,7 @@ def build_remote_extract_script(
                     f'Content-Disposition: form-data; name="file"; filename="{{pdf_path.name}}"\\r\\n'
                     f"Content-Type: application/pdf\\r\\n\\r\\n"
                 ).encode("utf-8") + data + f"\\r\\n--{{boundary}}--\\r\\n".encode("utf-8")
-                url = f"http://127.0.0.1:{{port}}/papers/extract?standard=true&ocr_mode=text-layer&use_crossref=false&pair_pdf=false"
+                url = f"http://127.0.0.1:{{port}}/papers/extract"
                 req = urllib.request.Request(
                     url,
                     data=body,
@@ -1264,15 +1274,23 @@ def run_local_evaluation(
     fail_on_regression: bool,
 ) -> int:
     """Score extracted JSONs locally via ``evaluation.evaluate`` and optional ``compare_runs``."""
-    score_json = output_dir / "_eval_core_v8.json"
+    # Resolve caller-relative paths before running from the repository. The
+    # evaluator treats every top-level *.json in output_dir as a prediction.
+    output_dir = output_dir.resolve()
+    score_json = output_dir / "scores" / "core_v8.json"
+    if baseline_score is not None:
+        baseline_score = baseline_score.resolve()
+        if baseline_score == score_json.resolve():
+            raise ValueError("Scoring would overwrite the baseline. Use a separate --output-dir.")
+    score_json.parent.mkdir(exist_ok=True)
     eval_cmd = [
         sys.executable,
         "-m",
         "evaluation.evaluate",
-        "--extracted-dir",
+        "--results-dir",
         str(output_dir),
         "--gold-dir",
-        str(gold_dir),
+        str(gold_dir.resolve()),
         "--output",
         str(score_json),
     ]
@@ -1391,7 +1409,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--gzip", action="store_true", help="Write .json.gz files for large-scale runs"
     )
     out_g.add_argument(
-        "--gold-dir", type=Path, help="Optional gold directory to run evaluation.evaluate"
+        "--gold-dir",
+        type=Path,
+        help="Score against this gold directory and write scores/core_v8.json under --output-dir",
     )
     out_g.add_argument(
         "--baseline-score",

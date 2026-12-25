@@ -1137,6 +1137,151 @@ class TestInferBibtype:
     def test_masters_thesis(self):
         assert _infer_bibtype(None, None, "Master's thesis, ETH Zurich") == "thesis"
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Unpublished master's thesis, Example University.",
+            "Masterthesis, Example University.",
+            "[Doctoral dissertation, McGill University]. ProQuest.",
+            "PhD diss., Example University.",
+            "Diss Abstr Int 1999;60:1234.",
+            "Master's Theses. 1234.",
+            "Tesis doctoral, Universidad de Ejemplo.",
+            "Dissertationsschrift, Universität Beispiel.",
+            "Habilitationsschrift, Universität Beispiel.",
+            "Diplomarbeit, Universität Beispiel.",
+            "Thèse de doctorat, Université Exemple.",
+            "Tese (Doutorado), Universidade Exemplo.",
+        ],
+    )
+    def test_thesis_words(self, text):
+        assert _infer_bibtype(None, None, text) == "thesis"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Testing the bigram coding hypothesis.",
+            "A qualitative meta-synthesis.",
+            "Diathesis, prosthesis and photosynthesis.",
+            "Hypotheses and syntheses.",
+            "Outcomes of micro-TESE.",
+        ],
+    )
+    def test_thesis_letters_inside_a_word_are_no_thesis(self, text):
+        assert _infer_bibtype("Cortex", None, text) == "journal_article"
+
+    @pytest.mark.parametrize(
+        ("container", "title"),
+        [
+            ("Cortex", "The doctoral dissertation as a genre."),
+            ("Neurocrit Care", "Consensus conference on monitoring."),
+            ("Mov Disord", "Louis ED, Smith J. Report of a workshop."),
+            ("Pain", "Chapter and verse."),
+            ("Child Development", "Fitting In: a symposium."),
+            ("Environ Res", "Mercury (Hg) in the emergency department (ED)."),
+            ("Angew. Chem., Int. Ed.;", "A study."),
+            ("Proceedings of the National Academy of Sciences", "A study."),
+            ("Proceedings of the Royal Society B: Biological Sciences", "A study."),
+            ("Proceedings of the IEEE", "A study."),
+            ("Proceedings of the ACM on Human-Computer Interaction", "A study."),
+            ("Proceedings of the Aristotelian Society", "Knowing how."),
+            ("Mayo Clinic Proceedings", "A study."),
+        ],
+    )
+    def test_journal_with_volume_and_pages(self, container, title):
+        text = f"{title} {container}, 12, 34-56."
+        found = _infer_bibtype(container, None, text, volume="12", first_page="34")
+        assert found == "journal_article"
+
+    @pytest.mark.parametrize(
+        "container",
+        [
+            "Proceedings of the National Academy of Sciences, 2010",
+            "Proceedings of National Academy of Sciences",
+            "Proceedings of the Royal Society of London. Series B",
+            "Proceedings of the IEEE",
+        ],
+    )
+    def test_proceedings_journal_without_volume(self, container):
+        assert _infer_bibtype(container, None, f"A study. {container}.") == "journal_article"
+
+    @pytest.mark.parametrize(
+        "container",
+        [
+            "Proceedings of the IEEE Conference on Computer Vision",
+            "Proceedings of the IEEE Computer Society Conf. on Computer Vision",
+            "Proceedings of the IEEE/CVF",
+            "Proceedings of the Int. Symp. on Biomedical Imaging",
+            "Proceedings of the Annual Convention of an Association",
+            "Proceedings of the Fourteenth Meeting",
+            "Proceedings of the 12th ISMIR",
+            "Proceedings of the 2019 ACM SIGCHI",
+            "Proceedings of the World Congress on Engineering",
+            "Proceedings of the Cognitive Science Society",
+            "Proceedings of the Human Factors and Ergonomics Society",
+            "Proceedings of the International Society for Magnetic Resonance in Medicine",
+            "Proceedings of the ACL",
+            "Proceedings of SPIE",
+        ],
+    )
+    def test_meeting_proceedings_with_volume_and_pages(self, container):
+        text = f"A study. In {container}, 12, 34-56."
+        found = _infer_bibtype(container, None, text, volume="12", first_page="34")
+        assert found == "conference_paper"
+
+    @pytest.mark.parametrize("container", ["Lecture Notes in Computer Science", "PMLR"])
+    def test_proceedings_in_a_series_with_volume_and_pages(self, container):
+        text = f"A study. Proceedings of a conference. {container} 12, 34-56."
+        found = _infer_bibtype(container, None, text, volume="12", first_page="34")
+        assert found == "conference_paper"
+
+    def test_proceedings_without_volume_or_pages(self):
+        container = "Proceedings of the Aristotelian Society"
+        assert _infer_bibtype(container, None, f"A study. {container}.") == "conference_paper"
+
+    @pytest.mark.parametrize(
+        ("container", "expected"),
+        [
+            ("SPIE Proceedings", "conference_paper"),
+            ("Leibniz International Proceedings in Informatics", "conference_paper"),
+            ("Dissertation Abstracts International", "thesis"),
+            ("Diss. Abstr. Int. B", "thesis"),
+            ("arXiv", "preprint"),
+            ("PeerJ PrePrints", "preprint"),
+            ("SSRN Electronic Journal", "preprint"),
+            ("General Technical Report", "report"),
+            ("MIT Tech. Rep.", "report"),
+            ("NBER Working Paper Series", "report"),
+        ],
+    )
+    def test_venue_that_is_no_journal_with_volume_and_pages(self, container, expected):
+        text = f"A study. {container}, 12, 34-56."
+        found = _infer_bibtype(container, None, text, volume="12", first_page="34")
+        assert found == expected
+
+    @pytest.mark.parametrize("volume", [None, "12"])
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "In: Smith J, editor. A handbook. p. 34-56.",
+            "Smith J (Ed.), A handbook, chapter 2, pp. 34-56.",
+            "In A. Jones & B. Smith (Eds.), A handbook (pp. 34-56). Berlin: Springer.",
+            "In A handbook (eds Jones, A. & Smith, B.) 34-56 (Springer, 2010).",
+            "In A handbook; Jones, A., Smith, B., Eds.; Springer, 2010; pp 34-56.",
+            "In A. Beispiel (Hrsg.), A handbook (S. 34-56). Springer.",
+        ],
+    )
+    def test_chapter_of_an_edited_book(self, text, volume):
+        found = _infer_bibtype("A handbook", None, text, volume=volume, first_page="34")
+        assert found == "book_chapter"
+
+    def test_edited_book_without_a_venue_is_no_chapter(self):
+        assert _infer_bibtype(None, None, "Smith J (Eds.). The brain: a compendium.") is None
+
+    @pytest.mark.parametrize("text", ["Neuropathic pain: a review.", "Berlin: Springer."])
+    def test_in_colon_inside_a_word_is_no_chapter(self, text):
+        assert _infer_bibtype("Pain", None, text) == "journal_article"
+
     def test_preprint_arxiv(self):
         assert _infer_bibtype(None, None, "arXiv:2301.12345") == "preprint"
 
@@ -1717,16 +1862,14 @@ class TestRefExtractionStrategy:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("fresh_ref_models")
 class TestNerLoaderSplit:
     """Segmenter and parser load independently (LLM-parse path must not load
     the parser)."""
 
-    def test_get_ner_segmenter_does_not_load_parser(self, monkeypatch):
+    def test_get_ner_segmenter_does_not_load_parser(self):
         pytest.importorskip("torch")
         import bibr.extract.ref_extractor as ex
-
-        monkeypatch.setattr(ex, "_NER_SEGMENTER", None, raising=False)
-        monkeypatch.setattr(ex, "_NER_PARSER", None, raising=False)
 
         seg_sentinel = object()
         with (
@@ -1739,6 +1882,7 @@ class TestNerLoaderSplit:
         parser_cls.assert_not_called()
 
 
+@pytest.mark.usefixtures("fresh_ref_models")
 class TestNerGetterConcurrency:
     """Concurrent calls to the lazy NER getters initialize the model once."""
 
@@ -1774,11 +1918,10 @@ class TestNerGetterConcurrency:
 
         return CountingModel, calls
 
-    def test_segmenter_initialized_once(self, monkeypatch):
+    def test_segmenter_initialized_once(self):
         pytest.importorskip("torch")
         import bibr.extract.ref_extractor as ex
 
-        monkeypatch.setattr(ex, "_NER_SEGMENTER", None, raising=False)
         counting_cls, calls = self._counting_cls()
         with mock.patch("bibr.ner.segmenter.RefSegmenter", counting_cls):
             results = self._race(ex._get_ner_segmenter)
@@ -1789,7 +1932,6 @@ class TestNerGetterConcurrency:
         pytest.importorskip("torch")
         import bibr.extract.ref_extractor as ex
 
-        monkeypatch.setattr(ex, "_NER_PARSER", None, raising=False)
         monkeypatch.setattr("bibr.ner.checkpoint.has_torch_checkpoint", lambda *a: True)
         counting_cls, calls = self._counting_cls()
         with mock.patch("bibr.ner.parser.RefParser", counting_cls):
@@ -3464,6 +3606,13 @@ class TestFinalizeReferenceFields:
     def test_bib_type_uses_the_printed_segment(self, tail, expected):
         out = self._finalize({"title": "A useful method"}, f"Smith A. A useful method. {tail}")
         assert out["bib_type"] == expected
+
+    def test_bib_type_reads_the_volume_and_page(self):
+        out = self._finalize(
+            {"title": "T", "container": "Cortex", "volume": "12", "first_page": "34"},
+            "Smith A. A conference report. Cortex 12, 34.",
+        )
+        assert out["bib_type"] == "journal_article"
 
     def test_segment_does_not_override_explicit_type(self):
         out = self._finalize(

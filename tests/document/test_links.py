@@ -603,14 +603,15 @@ def test_a_block_without_a_box_lands_nothing():
 
 
 def test_a_block_whose_box_is_not_finite_lands_nothing():
-    # A box with NaN in it compares false with any point, so such a block is never the one a
-    # destination lands in, and nothing raises.
     layer = _with_blocks()
     nan = float("nan")
     layer.page(3).blocks.insert(0, _block(9, (nan, nan, nan, nan), "Text"))
+    layer.page(3).blocks.insert(0, _block(10, (nan, 390.0, 100.0, 410.0), "Text"))
 
     assert views.block_at(layer, 3, (72.0, 662.0)).block_id == "p3.r1"
     assert views.block_at(layer, 3, (72.0, 400.0)) is None
+    # An open x would otherwise skip the comparison with the NaN coordinate.
+    assert views.block_at(layer, 3, (None, 400.0)) is None
 
 
 def test_a_destination_with_an_open_coordinate_is_placed_by_the_other_one_or_not_at_all():
@@ -836,3 +837,14 @@ def test_a_destination_at_infinity_is_open_and_a_finite_one_is_not():
     assert destinations.finite(72.0) == 72.0 and destinations.finite(0.0) == 0.0
     for value in (float("inf"), float("-inf"), float("nan")):
         assert destinations.finite(value) is None
+
+
+def test_decode_pdfium_bytes_handles_embedded_nuls_and_utf16_boms():
+    assert links._decode_pdfium_bytes(b"https://doi.org/10.1/a\x00\x00") == "https://doi.org/10.1/a"
+    assert (
+        links._decode_pdfium_bytes(b"https://doi.org/10.1/a\x00garbage") == "https://doi.org/10.1/a"
+    )
+    utf16be = b"\xfe\xff" + "https://doi.org/10.1/b\x00junk".encode("utf-16-be")
+    assert links._decode_pdfium_bytes(utf16be) == "https://doi.org/10.1/b"
+    utf16le = b"\xff\xfe" + "https://doi.org/10.1/c\x00".encode("utf-16-le")
+    assert links._decode_pdfium_bytes(utf16le) == "https://doi.org/10.1/c"

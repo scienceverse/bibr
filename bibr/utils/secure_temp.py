@@ -6,17 +6,17 @@ import os
 import tempfile
 import threading
 from pathlib import Path
-from typing import BinaryIO
+from typing import IO
 
 # Per-process logs opened with ``shared=True``, by (label, port). The handle
 # from creation stays open and each caller gets a duplicate of it: the log is
 # never reopened by path, where a temp cleaner may have removed it and, in a
 # shared /tmp, another user may since have put a link or FIFO in its place.
-_SHARED_LOGS: dict[tuple[str, int], tuple[Path, BinaryIO]] = {}
+_SHARED_LOGS: dict[tuple[str, int], tuple[Path, IO[bytes]]] = {}
 _SHARED_LOGS_LOCK = threading.Lock()
 
 
-def open_subprocess_log(label: str, port: int, *, shared: bool = False) -> tuple[Path, BinaryIO]:
+def open_subprocess_log(label: str, port: int, *, shared: bool = False) -> tuple[Path, IO[bytes]]:
     """Create a private, unpredictable log file and return its path + handle.
 
     *shared* appends to the log this process already opened for the same
@@ -50,7 +50,7 @@ def close_shared_log(label: str, port: int) -> None:
         entry[1].close()
 
 
-def _new_log(label: str, port: int) -> tuple[Path, BinaryIO]:
+def _new_log(label: str, port: int) -> tuple[Path, IO[bytes]]:
     handle = tempfile.NamedTemporaryFile(  # noqa: SIM115 - owner closes with subprocess
         mode="w+b",
         prefix=f"bibr-{label}-{port}-",
@@ -60,7 +60,7 @@ def _new_log(label: str, port: int) -> tuple[Path, BinaryIO]:
     return Path(handle.name), handle
 
 
-def _still_linked(handle: BinaryIO) -> bool:
+def _still_linked(handle: IO[bytes]) -> bool:
     """Whether the log still has a name; a removed one would swallow new output."""
     try:
         return os.fstat(handle.fileno()).st_nlink > 0

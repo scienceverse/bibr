@@ -36,7 +36,7 @@ from bibr.ocr.normalization import normalize_ocr_output
 if TYPE_CHECKING:
     from bibr.config import GlobalSettings
     from bibr.ocr.backend import OcrBackend
-    from bibr.ocr.profiles import OcrProfile
+    from bibr.ocr.profiles import OcrProfile, OcrTask
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +114,7 @@ class Recognizer:
     backend_name: str = ""
     _sem: asyncio.Semaphore | None = field(default=None, init=False, repr=False)
 
-    async def read(self, image: Any, task: str = "text") -> str:
+    async def read(self, image: Any, task: OcrTask = "text") -> str:
         if self._sem is None:
             self._sem = asyncio.Semaphore(max(1, self.concurrency))
         async with self._sem:
@@ -280,6 +280,7 @@ async def apply_consensus(
             if kept is not None and kept.backend_name:
                 meta["chosen_backend"] = kept.backend_name
             region["content"] = dict(readings)[source]
+            region.pop("_styled", None)  # the formatting of the reading just replaced
             region["_raw_ocr_content"] = primary
             report.replaced += 1
         report.escalated += 1

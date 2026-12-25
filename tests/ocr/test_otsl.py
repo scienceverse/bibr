@@ -1,5 +1,7 @@
 """Regression coverage for Paddle OTSL table decoding."""
 
+import time
+
 import pytest
 
 from bibr.ocr.otsl import check_otsl_completeness, decode_otsl
@@ -72,7 +74,7 @@ def test_check_otsl_completeness_rejects_incomplete_raw_output(raw, reason):
         ),
         (
             '<fcel>line one\nline two & <tag> "quoted" \\alpha<nl>',
-            "<table><tr><td>line one<br>line two &amp; &lt;tag&gt; &quot;quoted&quot; \\alpha</td></tr></table>",
+            "<table><tr><td>line one<br>line two &amp; &lt;tag&gt; &quot;quoted&quot; α</td></tr></table>",
         ),
         (
             r"<fcel>line one\n line two<nl>",
@@ -118,13 +120,13 @@ def test_decode_otsl_malformed_input_keeps_all_anchor_text():
 
 
 @pytest.mark.parametrize(
-    "command",
-    [r"\nu", r"\nabla", r"\neq", r"\newcommand"],
+    ("command", "printed"),
+    [(r"\nu", "ν"), (r"\nabla", "∇"), (r"\neq", "≠"), (r"\newcommand", r"\newcommand")],
 )
-def test_decode_otsl_preserves_latex_commands_starting_with_n(command):
+def test_decode_otsl_takes_no_latex_command_for_a_line_break(command, printed):
     result = decode_otsl(f"<fcel>{command}<nl>")
 
-    assert result.html == f"<table><tr><td>{command}</td></tr></table>"
+    assert result.html == f"<table><tr><td>{printed}</td></tr></table>"
 
 
 def test_decode_otsl_converts_literal_encoded_newline_before_non_command_text():
@@ -134,6 +136,29 @@ def test_decode_otsl_converts_literal_encoded_newline_before_non_command_text():
 
 
 _SPANNED = '<table><thead><tr><th colspan="2">A</th></tr></thead><tbody><tr><td>B</td><td>C</td></tr></tbody></table>'
+
+
+def test_decode_otsl_reads_inline_latex_in_cells():
+    raw = r"<fcel>Model$^{a}$<fcel>$\mathbf{\beta}$<nl><fcel>Age & sex<fcel>$7.96^{**}$, $p < .05$<nl>"
+
+    assert decode_otsl(raw).html == (
+        "<table><thead><tr><th>Model<sup>a</sup></th><th>β</th></tr></thead>"
+        "<tbody><tr><td>Age &amp; sex</td><td>7.96<sup>**</sup>, p &lt; .05</td></tr></tbody></table>"
+    )
+
+
+def test_numbers_with_raised_stars_are_no_header():
+    raw = (
+        "<ecel><fcel>(1)<fcel>(2)<nl>"
+        "<ecel><fcel>Sales<fcel>Profit<nl>"
+        "<fcel>Size<fcel>$7.9620^{**}$<fcel>$0.6359^{*}$<nl>"
+        "<ecel><fcel>(2.12)<fcel>(1.24)<nl>"
+    )
+
+    html = decode_otsl(raw).html
+
+    assert "Profit" in html.split("</thead>")[0]
+    assert "7.9620" in html.split("</thead>")[1]
 
 
 @pytest.mark.parametrize(
@@ -212,6 +237,58 @@ def test_decode_otsl_anchor_space_is_content():
 
     assert result.html == "<table><tr><td> </td></tr></table>"
     assert result.warnings == ()
+
+
+def test_the_title_of_a_group_of_rows_is_no_header():
+    result = decode_otsl(
+        "<ecel><fcel>M<fcel>SD<nl><fcel>Women<lcel><lcel><nl><fcel>Age<fcel>31.2<fcel>4.1<nl>"
+    )
+
+    assert result.html == (
+        "<table><thead><tr><th></th><th>M</th><th>SD</th></tr></thead>"
+        '<tbody><tr><td colspan="3">Women</td></tr>'
+        "<tr><td>Age</td><td>31.2</td><td>4.1</td></tr></tbody></table>"
+    )
+
+
+@pytest.mark.parametrize("rest", ["<lcel><lcel>", "<ecel><ecel> "])
+def test_a_caption_read_as_the_first_row_is_no_header(rest):
+    result = decode_otsl(
+        f"<fcel>Table 2 Self-harm & sex{rest}<nl>"
+        "<ecel><fcel>Cases<fcel>Controls<nl><fcel>Age<fcel>25.3<fcel>24.2<nl>"
+    )
+
+    assert result.html == (
+        "<table><caption>Table 2 Self-harm &amp; sex</caption>"
+        "<thead><tr><th></th><th>Cases</th><th>Controls</th></tr></thead>"
+        "<tbody><tr><td>Age</td><td>25.3</td><td>24.2</td></tr></tbody></table>"
+    )
+    assert result.warnings == ()
+
+
+@pytest.mark.parametrize(
+    "first_row",
+    [
+        "<fcel>Study 2 Cases<lcel><lcel><nl>",
+        "<fcel>Table 2<lcel><lcel><nl>",
+        "<fcel>Table 2 Cases<fcel>M<fcel>SD<nl>",
+        "<fcel>Table 2 Cases<lcel><fcel>SD<nl>",
+    ],
+)
+def test_a_first_row_that_is_no_caption_stays_in_the_table(first_row):
+    result = decode_otsl(first_row + "<ecel><fcel>M<fcel>SD<nl><fcel>Age<fcel>25.3<fcel>4.2<nl>")
+
+    assert "<caption>" not in result.html
+    assert result.html.count("<tr>") == 3
+
+
+@pytest.mark.parametrize("marker", ["<lcel>", "<nl><ucel>"])
+def test_a_model_stuck_in_continuation_marks_takes_no_long_time(marker):
+    started = time.perf_counter()
+    result = decode_otsl("<fcel>Total" + marker * 20_000 + "<nl>")
+
+    assert time.perf_counter() - started < 5
+    assert 'span="20001">Total<' in result.html
 
 
 @pytest.mark.parametrize("raw", ["", "   ", "\n\t "])

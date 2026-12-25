@@ -9,7 +9,7 @@ import pytest
 
 from bibr.config import GlobalSettings
 from bibr.extract import ref_extractor as ex
-from bibr.extract.ref_field_repair import repair_ner_reference_fields
+from bibr.extract.ref_field_repair import lone_container_as_title, repair_ner_reference_fields
 
 
 def _repair(fields: dict, text: str) -> tuple[dict, list[str]]:
@@ -990,3 +990,337 @@ def test_container_arxiv_and_in_venue_and_quote_or_vol_recovered():
     )
     assert f5["title"] == "Low Cost Strategies for employee retention"
     assert f5["container"] == "Compensation and Benefits Review"
+
+
+# --- lone_container_as_title -----------------------------------------------------
+
+
+def test_lone_container_of_an_untitled_entry_is_its_title():
+    """A dossier, database record or web page names one work and no serial."""
+    fields = {
+        "authors": "Agency for Example Substances",
+        "title": "",
+        "container": "Substance X (CAS Number 1-2-3). Registration dossier",
+        "year": 2021,
+        "url": "https://example.org/dossier/1",
+    }
+    assert lone_container_as_title(fields)
+    assert fields["title"] == "Substance X (CAS Number 1-2-3). Registration dossier"
+    assert fields["container"] is None
+
+
+@pytest.mark.parametrize("locator", ["volume", "issue", "first_page", "last_page"])
+def test_untitled_journal_citation_keeps_its_container(locator):
+    """With a volume, issue or page the container is a serial, not the work."""
+    fields = {"authors": "Smith J", "title": None, "container": "J Chem Phys", locator: "110"}
+    assert not lone_container_as_title(fields)
+    assert fields["container"] == "J Chem Phys"
+    assert not fields["title"]
+
+
+def test_titled_entry_and_wordless_container_are_left_alone():
+    titled = {"title": "A study", "container": "Report series"}
+    assert not lone_container_as_title(titled)
+    assert titled == {"title": "A study", "container": "Report series"}
+    assert not lone_container_as_title({"title": "", "container": "12 (3)"})
+    assert not lone_container_as_title({"title": "", "container": None})
+
+
+def test_ner_path_exports_the_lone_container_as_title():
+    """End to end on the NER path: the entry is titled and no longer typed by a container."""
+    from unittest import mock
+
+    from bibr.paper_contents import PaperContents
+
+    segment = (
+        "Agency for Example Substances (2021) Substance X. Registration dossier. "
+        "https://example.org/dossier/1, accessed 31 Jan 2023"
+    )
+    parsed = {
+        "authors": "Agency for Example Substances",
+        "title": "",
+        "container": "Substance X. Registration dossier",
+        "year": 2021,
+    }
+
+    class _Parser:
+        @staticmethod
+        def parse_batch(segments):
+            return [dict(parsed) for _ in segments]
+
+    contents = mock.Mock(spec=PaperContents)
+    contents.processing_warnings = []
+    extractor = ex.ReferenceExtractor(contents, llm_client=mock.Mock())
+    with mock.patch("bibr.extract.ref_extractor._get_ner_parser", return_value=_Parser()):
+        (ref,) = extractor._parse_references_ner([segment])
+    assert ref.title == "Substance X. Registration dossier"
+    assert ref.container is None
+    assert ref.bib_type != "journal_article"
+
+    journal = dict(parsed, container="J Chem Phys", volume="110", first_page="1234")
+    _Parser.parse_batch = staticmethod(lambda segments: [dict(journal) for _ in segments])
+    with mock.patch("bibr.extract.ref_extractor._get_ner_parser", return_value=_Parser()):
+        (ref,) = extractor._parse_references_ner(["Smith J (1999) J Chem Phys 110:1234"])
+    assert ref.container == "J Chem Phys"
+
+
+@pytest.mark.parametrize(
+    ("text", "title", "expected_year"),
+    [
+        (
+            "Convención Constitucional. (17 de septiembre de 1787). Constitución Política.",
+            "Constitución Política",
+            1787,
+        ),
+        (
+            "TJUE. (30 de abril de 1974). Caso 155/73. European Court Reports: 411.",
+            "Caso 155/73",
+            1974,
+        ),
+        (
+            "Parlamento Europeo. (7 de diciembre de 2000). Carta de los Derechos.",
+            "Carta de los Derechos",
+            2000,
+        ),
+        (
+            "Dupont, A. (14 juillet 1789). Déclaration historique. Paris: Presse.",
+            "Déclaration historique",
+            1789,
+        ),
+        (
+            "Müller, K. (3. Dezember 2020). Bericht über Verfahren. Berlin: Verlag.",
+            "Bericht über Verfahren",
+            2020,
+        ),
+        (
+            "Rossi, M. (5 maggio 2018). Studio comparativo. Milano: Editore.",
+            "Studio comparativo",
+            2018,
+        ),
+    ],
+)
+def test_multilingual_dates_and_connectors_recover_year(text, title, expected_year):
+    fields, fired = _repair({"title": title}, text)
+    assert fields["year"] == expected_year
+    assert "year_from_text" in fired
+
+
+def test_no_date_reference_does_not_steal_year_from_notes():
+    text = "Agency (n.d.). Environmental portal. Archived note, 2020. https://example.org/"
+    fields, fired = _repair({"authors": "Agency", "title": "Environmental portal"}, text)
+    assert "year" not in fields
+    assert "year_from_text" not in fired
+
+
+def test_page_and_paragraph_tokens_are_not_parsed_as_year():
+    text = (
+        "Arbitral Award Case (16 April 1938 and 11 March 1941) Volume III pp. 1905-1982. "
+        "P.1965. Also available on: https://example.org/case.pdf . Accessed on 19-01-2024."
+    )
+    fields = {
+        "title": "Arbitral Award Case (16 April 1938 and 11 March 1941) Volume III pp. 1905-1982",
+        "year": 1965,
+    }
+    _, fired = _repair(fields, text)
+    assert fields["year"] is None
+    assert "year_not_page_token" in fired
+
+    # Also test p. 1965 with a space in year_from_text fallback
+    text_sp = "Smith, J. Report on boundaries. p. 1965."
+    fields_sp, _ = _repair({"title": "Report on boundaries"}, text_sp)
+    assert "year" not in fields_sp
+
+
+def test_edited_volume_container_is_not_promoted_by_lone_container_as_title():
+    # Case 1: editors field populated
+    fields1 = {
+        "authors": "Ali, M., Kumar, S.",
+        "title": "",
+        "editors": "Masood Ali and Shiv Kumar",
+        "container": "Milestones in Food Legumes Research",
+        "publisher": "Indian Institute of Pulses Research",
+        "year": 2009,
+    }
+    assert not lone_container_as_title(fields1)
+    assert fields1["container"] == "Milestones in Food Legumes Research"
+    assert not fields1["title"]
+
+    # Case 2: segment carries "In: ... (Eds." even without editors field
+    segment = (
+        "Major technological advances in pulses. In: Milestones in Food Legumes Research, "
+        "(Eds. Masood Ali and Shiv Kumar). Indian Institute of Pulses Research, Kanpur."
+    )
+    fields2 = {"title": "", "container": "Milestones in Food Legumes Research", "year": 2009}
+    assert not lone_container_as_title(fields2, segment)
+    assert fields2["container"] == "Milestones in Food Legumes Research"
+    assert not fields2["title"]
+
+
+def test_container_city_publisher_tail_is_stripped_cleanly():
+    fields1, fired1 = _repair(
+        {
+            "title": "Gestão do conhecimento",
+            "container": (
+                "Revista de Administração Pública – RAP, Rio de Janeiro: Escola Brasileira de "
+                "Administração Pública e de Empresas – EBRAPE – da Fundação Getúlio Vargas – FGV"
+            ),
+        },
+        "Author (2008). Gestão do conhecimento.",
+    )
+    assert fields1["container"] == "Revista de Administração Pública – RAP"
+    assert "container_city_publisher_tail" in fired1
+
+    fields2, fired2 = _repair(
+        {
+            "title": "As tecnologias de informação",
+            "container": (
+                "Ciência e Informação, Brasília: Instituto Brasileiro de Informação em Ciência e "
+                "Tecnologia – IBICT"
+            ),
+        },
+        "Author (2003). As tecnologias de informação.",
+    )
+    assert fields2["container"] == "Ciência e Informação"
+    assert "container_city_publisher_tail" in fired2
+
+    # Legitimate series/section subtitles must stay intact.
+    for series in (
+        "Proceedings of the Royal Society of London, Series B: Biological Sciences",
+        "Quarterly Journal of Experimental Psychology, Section A: Human Experimental Psychology",
+        "Nephrology, dialysis, transplantation: official publication of the European Dialysis Association",
+    ):
+        f, fired = _repair(
+            {"title": "A study", "container": series}, f"Author (2020). A study. {series}."
+        )
+        assert f["container"] == series
+        assert "container_city_publisher_tail" not in fired
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_year"),
+    [
+        ("Smith, P. 1965. Early work on cognition. Journal A, 1, 1-10.", 1965),
+        ("Choi Y-S. 2025. Neural correlates of memory. Journal B, 2, 11-20.", 2025),
+        ("Staresina BP. 2023. Hippocampal ripples during sleep. Neuron, 111, 1-12.", 2023),
+        ("Santschi F. 1919. Fourmis nouvelles du Congo. Revue Zoologique, 6, 229-240.", 1919),
+        ("U.S. 2020. Census statistical abstract. Washington, DC.", 2020),
+    ],
+)
+def test_author_initials_not_treated_as_page_tokens(text: str, expected_year: int):
+    fields = {"title": "Study title", "year": expected_year}
+    _, fired = _repair(fields, text)
+    assert fields["year"] == expected_year
+    assert "year_not_page_token" not in fired
+
+    # Fallback year recovery when NER missed the year must also keep the year.
+    fields_missing, _ = _repair({"title": "Study title"}, text)
+    assert fields_missing["year"] == expected_year
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Smith, J. Arbitral Award Case. Volume III P.1965.",
+        "Smith, J. Report on boundaries. p. 1965.",
+        "Doe, A. Archival study. s. 1965.",
+        "Doe, A. Legal code commentary. § 1965.",
+    ],
+)
+def test_lowercase_and_glued_page_tokens_still_clear_year(text: str):
+    fields = {"title": "Report on boundaries", "year": 1965}
+    _, fired = _repair(fields, text)
+    assert fields["year"] is None
+    assert "year_not_page_token" in fired
+
+
+def test_ambiguous_multilingual_abbr_months_require_period():
+    # English words "out", "set", "ago", "gen" without a period must not count as month tokens.
+    for prose in (
+        "Author (2022). Report on outcomes out of 2020 survey data.",
+        "Author (2022). Benchmark evaluation on the validation set 2020 benchmark.",
+        "Author (2022). Developments from years ago 2020 overview.",
+        "Author (2022). Analysis of next gen 2020 hardware.",
+    ):
+        fields, _ = _repair({"title": "Report"}, prose)
+        assert fields["year"] == 2022
+
+    # Standalone prose without punctuation before 2020 must not extract 2020 via month rule.
+    for prose in (
+        "Report on outcomes out of 2020.",
+        "Evaluation on the validation set 2020.",
+        "Developments from years ago 2020.",
+        "Analysis of next gen 2020.",
+    ):
+        fields, _ = _repair({"title": "Item"}, prose)
+        assert "year" not in fields
+
+    # With a trailing period, multilingual abbreviated months are recognized as dated tokens.
+    for dated_text, expected_pub in (
+        ("Author. Noticia. 15 out. 2020.", 2020),
+        ("Author. Informes. 12 set. 2021.", 2021),
+        ("Author. Artículo. 8 ago. 2019.", 2019),
+    ):
+        fields, _ = _repair({"title": "Item"}, dated_text)
+        assert fields["year"] == expected_pub
+
+
+def test_author_nd_initials_do_not_block_year_recovery():
+    for text in (
+        "Smith, N. D. (1996). Child development and growth. Journal of Psychology, 12, 1-10.",
+        "Smith, N.D. (1996). Child development and growth. Journal of Psychology, 12, 1-10.",
+    ):
+        fields, fired = _repair({"title": "Child development and growth"}, text)
+        assert fields["year"] == 1996
+        assert "year_from_text" in fired
+
+    for undated_text in (
+        "Smith, J. (n.d.). Child development, 1996. Retrieved from https://example.org/",
+        "Smith, J. (N.D.). Child development, 1996. Retrieved from https://example.org/",
+        "Smith, J., n.d. Child development, 1996. Retrieved from https://example.org/",
+    ):
+        fields, _ = _repair({"title": "Child development, 1996"}, undated_text)
+        assert "year" not in fields
+
+
+def test_container_descriptive_journal_subtitles_preserved():
+    for subtitle_container in (
+        "Nephrology, Dialysis, Transplantation: Official Publication of the European Dialysis Association",
+        "Heart, Lung and Circulation: Journal of the Australian and New Zealand Society of Cardiac Surgeons",
+    ):
+        fields, fired = _repair(
+            {"title": "Clinical study", "container": subtitle_container},
+            f"Author (2020). Clinical study. {subtitle_container}.",
+        )
+        assert fields["container"] == subtitle_container
+        assert "container_city_publisher_tail" not in fired
+
+
+def test_lone_container_as_title_ignores_org_urls():
+    for url in (
+        "https://www.example.org.uk/advice",
+        "https://example.org.",
+        "www.example.org.uk/guidance",
+    ):
+        segment = f"Agency (2021). Public health guidance report. {url}"
+        fields = {"title": "", "container": "Public health guidance report", "year": 2021}
+        assert lone_container_as_title(fields, segment)
+        assert fields["title"] == "Public health guidance report"
+        assert fields["container"] is None
+
+    # Real Portuguese "(Org.)" editorial cue outside URLs still blocks promotion.
+    org_segment = "Silva, J. (2020). Capítulo. In: Coletânea temática, João Pessoa (Org.)."
+    org_fields = {"title": "", "container": "Coletânea temática", "year": 2020}
+    assert not lone_container_as_title(org_fields, org_segment)
+    assert org_fields["container"] == "Coletânea temática"
+
+    # A sentence-ending period on a URL before "In: <Container>" preserves the boundary.
+    in_proc_segment = (
+        "Liu Y. (2019). Analysis of www.example.com. In: Proceedings of the Web Conference."
+    )
+    in_proc_fields = {
+        "title": "",
+        "container": "Proceedings of the Web Conference",
+        "year": 2019,
+    }
+    assert not lone_container_as_title(in_proc_fields, in_proc_segment)
+    assert in_proc_fields["container"] == "Proceedings of the Web Conference"

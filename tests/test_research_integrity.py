@@ -811,6 +811,25 @@ def test_tagger_affiliation_rows_export_beside_the_byline_rows_with_no_authors()
     ]
 
 
+@pytest.mark.parametrize(
+    ("span", "ror", "keep"),
+    [
+        ("Univ X; and Univ Y", None, False),
+        ("Univ X; Univ Y", "https://ror.org/012345678", True),
+        ("Univ X; and Univ Z", None, True),
+    ],
+)
+def test_joined_tagger_span_only_survives_if_it_contributes_evidence(span, ror, keep):
+    from bibr.extract.research_integrity import _apply_affiliation_rules
+    from bibr.models import Affiliation
+
+    metadata = PaperMetadata(doi="", title="T", affiliations=[Affiliation(text=span, ror=ror)])
+    assert _apply_affiliation_rules(metadata, ["Univ X", "Univ Y"], [[1], [1, 2]])
+    assert [a.text for a in metadata.affiliations] == ["Univ X", "Univ Y"] + (
+        [span] if keep else []
+    )
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 

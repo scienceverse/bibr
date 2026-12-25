@@ -76,9 +76,10 @@ clients configured for the sessionless `2026-07-28` protocol must enable automat
 or legacy negotiation. The stdio server also supports the newer protocol because
 its process already belongs to a single client.
 
-Exports and query results use schema v12. `get_metadata` returns its paper fields
-under `metadata`; summaries expose LLM `usage` as `totals` and `breakdown` within
-the existing `llm_usage` summary field.
+Exports use schema v{{ schema_version }}. `get_metadata` returns paper fields
+under `metadata`. Summaries count mathematical expressions in `counts.equations`
+and reported comparisons in `counts.stats`. The `llm_usage` summary field
+contains `totals` and `breakdown` when usage is available.
 
 ## The tool surface
 
@@ -242,7 +243,9 @@ Three differences from the stdio server:
 
 - **`chew_paper` takes an upload, not a path** — `filename` plus base64
   `content_base64`, because client paths don't exist on the server (and the
-  server never reads its own filesystem for clients). Per-call options match
+  server never reads its own filesystem for clients). The server names the paper:
+  it ignores a `paper_id` that you pass to `chew_paper` or `chew_url`. Per-call
+  options match
   `POST /papers/extract`: `start_page`/`end_page`, `refs`, `ref_seg`,
   `consolidate`, `mode`, and `crossref` (`true`/`false`; omit to follow the server's
   `CROSSREF_ENRICH`, which is off by default).

@@ -90,8 +90,10 @@ async def test_section_and_paper_classifiers_unlock_cpu_onnx(monkeypatch) -> Non
             seen["paper_free"] = _lock_free_from_other_thread()
             return []
 
-    monkeypatch.setattr(sc_mod, "_model_cache", _CpuSection())
-    monkeypatch.setattr(pc_mod, "_paper_model_cache", _CpuPaper())
+    monkeypatch.setattr(
+        sc_mod, "_get_trained_model_async", mock.AsyncMock(return_value=_CpuSection())
+    )
+    monkeypatch.setattr(pc_mod, "_get_paper_model_async", mock.AsyncMock(return_value=_CpuPaper()))
 
     assert await sc_mod._classify_trained_batch([object()]) == []
     assert await pc_mod.classify_paper_async("Title", "Abstract") is None

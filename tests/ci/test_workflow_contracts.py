@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -42,13 +43,13 @@ def action_references(text: str) -> list[str]:
     return re.findall(r"^\s*uses:\s*([^\s#]+)", text, flags=re.MULTILINE)
 
 
-def test_ci_runs_for_main_only() -> None:
-    # The retired `dev` branch (February, Ray-era) used to trigger the whole
-    # suite on every push; it is pruned, not maintained.
+def test_ci_runs_for_main_and_dev() -> None:
+    # Development PRs integrate into `dev` first, then promote to `main` for
+    # production docs/edge deployment and releases.
     ci = workflow("ci.yml")
 
-    assert ci["on"]["push"]["branches"] == ["main"]
-    assert ci["on"]["pull_request"]["branches"] == ["main"]
+    assert ci["on"]["push"]["branches"] == ["main", "dev"]
+    assert ci["on"]["pull_request"]["branches"] == ["main", "dev"]
     assert "workflow_dispatch" in ci["on"]
 
 
@@ -107,6 +108,16 @@ def test_primary_suite_installs_and_runs_the_mcp_extra() -> None:
     runs = [step.get("run", "") for step in workflow("ci.yml")["jobs"]["test-primary"]["steps"]]
     assert any("uv sync" in run and "--extra mcp" in run for run in runs)
     assert any("pytest" in run and "--extra mcp" in run for run in runs)
+
+
+def test_primary_suite_measures_coverage_with_the_fast_core() -> None:
+    # With branch coverage, coverage.py falls back to the slow C tracer on
+    # Python 3.13 and only warns about it.
+    steps = workflow("ci.yml")["jobs"]["test-primary"]["steps"]
+    suite = next(step for step in steps if "--cov-fail-under" in step.get("run", ""))
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert suite["env"]["COVERAGE_CORE"] == "sysmon"
+    assert config["tool"]["coverage"]["run"]["branch"] is False
 
 
 def test_dependabot_keeps_coverage_gate_without_uploading_with_missing_secrets() -> None:
@@ -203,13 +214,38 @@ def test_ci_exposes_one_stable_required_aggregator() -> None:
     assert set(required["needs"]) == expected_needs
 
 
+@pytest.mark.parametrize(
+    ("filename", "key"),
+    [
+        ("ci.yml", "PRIMARY_PYTHON"),
+        ("maintenance.yml", "PYTHON_VERSION"),
+        ("fresh-install.yml", "PYTHON_VERSION"),
+        ("release.yml", "PYTHON_VERSION"),
+        ("docker.yml", "PYTHON_VERSION"),
+    ],
+)
+def test_workflow_python_follows_checkout(filename: str, key: str) -> None:
+    default = (ROOT / ".python-version").read_text(encoding="utf-8").strip()
+    assert default == "3.13"
+    config = workflow(filename)
+    assert config["env"][key] == default
+    for job_id, job in config["jobs"].items():
+        for step in job.get("steps", []):
+            if not step.get("uses", "").startswith("astral-sh/setup-uv@"):
+                continue
+            expected = "${{ env." + key + " }}"
+            if job_id == "core-compat":
+                expected = "${{ matrix.python-version }}"
+            assert step["with"]["python-version"] == expected, job_id
+
+
 def test_ci_runs_one_full_primary_and_boundary_compatibility() -> None:
     jobs = workflow("ci.yml")["jobs"]
     primary = jobs["test-primary"]
     compatibility = jobs["core-compat"]
     primary_text = yaml.dump(primary)
 
-    assert "3.12" in primary_text
+    assert "Python 3.13" in primary["name"]
     assert "--extra all" in primary_text
     assert set(compatibility["strategy"]["matrix"]["python-version"]) == {"3.11", "3.14"}
 
@@ -249,7 +285,7 @@ def test_maintenance_runs_cross_platform_core_coverage_weekly() -> None:
         "macos-15",
         "windows-latest",
     }
-    assert "3.12" in yaml.dump(compatibility)
+    assert "Python 3.13" in compatibility["name"]
 
 
 def test_secret_scan_covers_the_tree_and_the_event_commit_range() -> None:
@@ -284,13 +320,49 @@ def test_force_push_classifies_every_surface() -> None:
     assert '"$FORCED_PUSH" == "true"' in classify["run"].split("--all")[0]
 
 
-def test_maintenance_names_full_mypy_as_advisory_and_rechecks_security() -> None:
+def test_primary_suite_requires_full_package_type_check() -> None:
+    job = workflow("ci.yml")["jobs"]["test-primary"]
+    check = next(
+        step
+        for step in job["steps"]
+        if step.get("run") == "uv run --locked --extra all --extra mcp mypy bibr"
+    )
+    assert "if" not in check
+    assert not check.get("continue-on-error")
+    assert not job.get("continue-on-error")
+
+
+def test_maintenance_rechecks_security() -> None:
     jobs = workflow("maintenance.yml")["jobs"]
 
-    assert jobs["full-mypy-advisory"]["name"] == "Advisory / full mypy debt"
-    assert "continue-on-error: true" in yaml.dump(jobs["full-mypy-advisory"])
     assert "audit_dependencies.py" in yaml.dump(jobs["security"])
     assert all("timeout-minutes" in job for job in jobs.values())
+
+
+def test_the_public_version_reads_the_sample_paper_every_day() -> None:
+    # As in the README: no version, no lock file, no cache, so that a dependency
+    # that breaks new installs is noticed the next morning.
+    fresh = workflow("fresh-install.yml")
+    text = workflow_text("fresh-install.yml")
+
+    assert fresh["on"]["schedule"] == [{"cron": "41 5 * * *"}]
+    assert "workflow_dispatch" in fresh["on"]
+    assert fresh["permissions"] == {"contents": "read"}
+    assert all("timeout-minutes" in job for job in fresh["jobs"].values())
+    assert re.search(r"uv tool install --python \S+ bibr$", text, flags=re.MULTILINE)
+    assert "chew --sample" in text
+    assert "scripts/ci/check_sample_export.py" in text
+    assert "actions/cache" not in text
+    assert "enable-cache: true" not in text
+
+
+def test_release_reads_the_sample_paper_with_the_wheel_before_it_is_uploaded() -> None:
+    names = [step["name"] for step in workflow("release.yml")["jobs"]["build-dist"]["steps"]]
+    install = names.index("Install wheel into a clean environment")
+    read = names.index("Read the sample paper with the wheel")
+
+    assert install < read < names.index("Upload exact distributions")
+    assert "scripts/ci/check_sample_export.py" in workflow_text("release.yml")
 
 
 def test_dependabot_covers_uv_actions_and_docker() -> None:

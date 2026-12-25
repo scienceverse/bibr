@@ -206,6 +206,104 @@ def test_unmarked_affiliations_link_by_position():
     assert got.byline_reasons(0.9) == []
 
 
+def _interleaved_byline(affiliations, *, rules, untagged=None):
+    rows = [("doc_title", "A study of tides")]
+    fields = [("TITLE", "A study of tides")]
+    names = [("Ann", "Lee"), ("Bo", "Kim"), ("Elena", "Garcia")]
+    for (given, family), affiliation in zip(names, affiliations, strict=True):
+        rows.extend([("text", f"{given} {family}"), ("text", affiliation)])
+        fields.extend([("GIVEN", given), ("FAMILY", family)])
+        if family != untagged:
+            fields.append(("AFFILIATION", affiliation))
+    inp = tagger_input(*rows)
+    return assemble(inp, label(inp, *fields), _ones(inp), rules=rules)
+
+
+@pytest.mark.parametrize("rules", [False, True])
+@pytest.mark.parametrize(
+    "affiliations",
+    [
+        ["West University", "West University", "East University"],
+        ["West University", "East University", "West University"],
+        ["West University", "East University", "East University"],
+    ],
+)
+def test_repeated_affiliations_keep_their_positions(affiliations, rules):
+    got = _interleaved_byline(affiliations, rules=rules)
+    assert [(a.family, a.affiliation) for a in got.byline.authors] == list(
+        zip(["Lee", "Kim", "Garcia"], affiliations, strict=True)
+    )
+    assert got.byline_reasons(0.9) == []
+    assert got.unattached_affiliations == []
+
+
+@pytest.mark.parametrize("untagged", [None, "Kim"])
+def test_rules_reuse_the_first_spelling_at_each_occurrence(untagged):
+    west = "West University, 12345 York"
+    got = _interleaved_byline(
+        [west, "West University, York", "East University"], rules=True, untagged=untagged
+    )
+    assert [a.affiliation for a in got.byline.authors] == [west, west, "East University"]
+    assert got.byline_reasons(0.9) == (["untagged_byline_word"] if untagged else [])
+    assert got.unattached_affiliations == []
+
+
+@pytest.mark.parametrize("rules", [False, True])
+def test_repeated_shared_affiliation_after_the_byline_remains_unambiguous(rules):
+    inp = tagger_input(
+        ("text", "Ann Lee, Bo Kim"),
+        ("text", "West University"),
+        ("text", "West University"),
+    )
+    tags = label(
+        inp,
+        ("GIVEN", "Ann"),
+        ("FAMILY", "Lee"),
+        ("GIVEN", "Bo"),
+        ("FAMILY", "Kim"),
+        ("AFFILIATION", "West University"),
+        ("AFFILIATION", "West University"),
+    )
+    got = assemble(inp, tags, _ones(inp), rules=rules)
+    assert [a.affiliation for a in got.byline.authors] == ["West University"] * 2
+    assert got.byline_reasons(0.9) == []
+
+
+@pytest.mark.parametrize("rules", [False, True])
+def test_affiliation_marks_outrank_the_order_of_repeated_institutions(rules):
+    inp = tagger_input(
+        ("text", "Ann Lee3, Bo Kim1, Elena Garcia2"),
+        ("text", "1 West University"),
+        ("text", "2 West University"),
+        ("text", "3 East University"),
+    )
+    tags = label(
+        inp,
+        ("GIVEN", "Ann"),
+        ("FAMILY", "Lee"),
+        ("AUTHOR_MARK", "3"),
+        ("GIVEN", "Bo"),
+        ("FAMILY", "Kim"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Elena"),
+        ("FAMILY", "Garcia"),
+        ("AUTHOR_MARK", "2"),
+        ("AFF_MARK", "1"),
+        ("AFFILIATION", "West University"),
+        ("AFF_MARK", "2"),
+        ("AFFILIATION", "West University"),
+        ("AFF_MARK", "3"),
+        ("AFFILIATION", "East University"),
+    )
+    got = assemble(inp, tags, _ones(inp), rules=rules)
+    assert [a.affiliation for a in got.byline.authors] == [
+        "East University",
+        "West University",
+        "West University",
+    ]
+    assert got.byline_reasons(0.9) == []
+
+
 def test_unmarked_affiliations_after_the_byline_are_ambiguous():
     inp = tagger_input(
         ("doc_title", "Title words"),
@@ -1649,7 +1747,7 @@ def test_rules_read_the_rest_of_a_name_and_a_last_author_from_print():
 def test_rules_read_given_names_before_a_family_name_over_tight_hyphens():
     inp = tagger_input(
         ("doc_title", "A title here"),
-        ("text", "Haangik Park1, Myeong‑Ha Hwang1, Prof. Mark Shrime2"),
+        ("text", "Haangik Park1, Myeong\u2010Ha Hwang1, Prof. Mark Shrime2"),
     )
     tags = label(
         inp,
@@ -1661,7 +1759,7 @@ def test_rules_read_given_names_before_a_family_name_over_tight_hyphens():
     )
     assert _names(inp, tags) == [
         ("Haangik", "Park"),
-        ("Myeong‑Ha", "Hwang"),
+        ("Myeong\u2010Ha", "Hwang"),
         ("Mark", "Shrime"),
     ]
 

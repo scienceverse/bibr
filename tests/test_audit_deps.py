@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from packaging.markers import Marker, default_environment
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.version import Version
 
 ROOT = Path(__file__).parents[1]
@@ -76,7 +77,7 @@ def _env(platform: str, python: str) -> dict[str, str]:
         sys_platform=sys_platform,
         platform_machine=machine,
         python_version=python,
-        python_full_version=f"{python}.0",
+        python_full_version="3.11.5" if python == "3.11" else f"{python}.0",
     )
     return env
 
@@ -86,6 +87,23 @@ SUPPORTED_ENVS = [
     for platform in ("linux", "darwin", "win32")
     for python in ("3.11", "3.12", "3.13", "3.14")
 ]
+
+
+def test_all_supported_pythons_require_patched_soupsieve():
+    project = _pyproject()["project"]
+    python = SpecifierSet(project["requires-python"])
+    assert "3.11.4" not in python and "3.11.5" in python
+    assert "3.14.0" in python and "3.15.0" not in python
+
+    (requirement,) = (r for r in map(Requirement, project["dependencies"]) if r.name == "soupsieve")
+    assert requirement.marker is None
+    assert "2.10" not in requirement.specifier and "4.0" in requirement.specifier
+    assert all(Version(p["version"]) >= Version("4.0") for p in _locked()["soupsieve"])
+
+
+def test_locked_gradio_does_not_require_orjson():
+    for package in _locked()["gradio"]:
+        assert "orjson" not in {d["name"] for d in package["dependencies"]}
 
 
 def test_vllm_extra_pins_a_release_clear_of_the_known_advisories():

@@ -48,16 +48,16 @@ def _local(tag: Any) -> str:
     return tag.rsplit("}", 1)[-1].lower()
 
 
-def _mi_style(el: Any, attr: Callable[[Any, str], str | None]) -> int:
-    variant = (attr(el, "mathvariant") or "").lower()
-    if variant:
-        style = 0
-        if "italic" in variant:
-            style |= ITALIC
-        if "bold" in variant:
-            style |= BOLD
-        return style
-    return ITALIC
+def _mi_style(variant: object) -> int:
+    if not isinstance(variant, str) or not variant:
+        return ITALIC
+    variant = variant.lower()
+    style = 0
+    if "italic" in variant:
+        style |= ITALIC
+    if "bold" in variant:
+        style |= BOLD
+    return style
 
 
 def styled_from_xml(
@@ -82,9 +82,6 @@ def styled_from_xml(
     separated = set(separate)
     builder = StyledText()
 
-    def attr(node: Any, name: str) -> str | None:
-        return node.get(name)
-
     # Explicit stack: (node, style, phase) where phase 0 = enter, 1 = tail.
     stack: list[tuple[Any, int, int]] = [(el, 0, 0)]
     while stack:
@@ -100,7 +97,7 @@ def styled_from_xml(
         if name == "mi":
             text = "".join(node.itertext()).strip()
             if len(text) == 1 and text.isalpha():
-                own |= _mi_style(node, attr)
+                own |= _mi_style(node.get("mathvariant"))
         # The tail is read in the parent's style, after the children.
         stack.append((node, style, 1))
         if name in separated:
@@ -183,7 +180,7 @@ def styled_from_soup(tag: Any, *, separate: Callable[[str], bool] | None = None)
             if name == "mi":
                 text = node.get_text().strip()
                 if len(text) == 1 and text.isalpha():
-                    own |= _mi_style(node, lambda n, k: n.get(k))
+                    own |= _mi_style(node.get("mathvariant"))
             if sep:
                 builder.add(" ")
             stack.append((node, style, 1))

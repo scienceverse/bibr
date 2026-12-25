@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import time
+
 import pandas as pd
 import pypdfium2
+import pytest
 
 from bibr.export.json_export import export_paper_to_json
 from bibr.export.models import PaperExport, PaperExportReader
@@ -14,6 +17,7 @@ from bibr.ocr.math_font_repair import (
 )
 from bibr.ocr.otsl import decode_otsl
 from bibr.ocr.table_headers import (
+    _is_numeric_cell,
     count_html_header_rows,
     detect_header_rows,
     flatten_dataframe_columns,
@@ -26,7 +30,7 @@ from bibr.ocr.text_layer_tables import (
     extract_page_ruling_lines,
 )
 from bibr.paper_contents import PaperTable
-from bibr.structure.parse_media import MediaHandlersMixin
+from bibr.structure.pdf_parser import PDFParser
 from evaluation.table_metrics import check_html_contents_consistency
 
 
@@ -56,8 +60,9 @@ class TestSharedTableHeadersAndFlattening:
             ["Metric", "Mean", "SD", "Mean", "SD"],
             ["Accuracy", "0.92", "0.04", "0.85", "0.06"],
         ]
+        treatments = [(0, 0, 1, 2, 1.0), (0, 0, 3, 4, 1.0)]
         assert detect_header_rows(grid_2, h_rule_after_row=[False, True, False]) == 2
-        assert detect_header_rows(grid_2, row_has_span=[True, False, False]) == 2
+        assert detect_header_rows(grid_2, treatments) == 2
 
         grid_3 = [
             ["", "Phase 1", "Phase 1"],
@@ -89,9 +94,7 @@ class TestSharedTableHeadersAndFlattening:
                 "−0.68 [−1.64, 0.31]a",
             ],
         ]
-        assert detect_header_rows(grid, row_has_span=[True, False, False, False, False]) == 3
-
-        from bibr.ocr.table_headers import _is_numeric_cell
+        assert detect_header_rows(grid, [(0, 0, 1, 2, 1.0), (0, 0, 3, 4, 1.0)]) == 3
 
         for pos in (
             "−20.4 [‐40.5, −0.2]",
@@ -106,6 +109,22 @@ class TestSharedTableHeadersAndFlattening:
             assert _is_numeric_cell(pos), f"expected numeric: {pos!r}"
         for neg in ("[95%CI]", "(N=528)", "(n=198)", "n (%)", "18–65 , people", "POST4 vs 24POST"):
             assert not _is_numeric_cell(neg), f"expected non-numeric: {neg!r}"
+
+    @pytest.mark.parametrize(
+        "line",
+        ["31 (" + "7, " * 24, "31 [" + "111," * 18, "1" + " ± 2" * 24 + " x"],
+        ids=["open bracket", "without spaces", "chain"],
+    )
+    def test_number_check_does_not_backtrack_exponentially(self, line):
+        started = time.perf_counter()
+        assert not _is_numeric_cell(line)
+        assert time.perf_counter() - started < 1.0
+
+    @pytest.mark.parametrize(
+        "cell", ["31 (7, 8, 9,10)", "5 [2;-1,0.53]", "5 (2,1,234,5.5)", "5 (2;12,3456)"]
+    )
+    def test_number_check_reads_every_comma_in_brackets(self, cell):
+        assert _is_numeric_cell(cell)
 
     def test_detect_header_rows_does_not_cross_rowspan_in_otsl(self):
         # 2-row table where col 0 has rowspan=2 across the whole table -> 0 header rows.
@@ -133,13 +152,7 @@ class TestSharedTableHeadersAndFlattening:
             ["Category", "Sub B", "12.3"],
             ["Other", "Sub C", "45.6"],
         ]
-        assert (
-            detect_header_rows(
-                grid_into_numeric,
-                rowspan_crosses_after=[True, True, False, False],
-            )
-            == 0
-        )
+        assert detect_header_rows(grid_into_numeric, [(0, 2, 0, 0, 1.0)]) == 0
 
         # Rowspan crossing past cap (default max_header_rows=4) across concise rows.
         grid_past_cap = [
@@ -150,13 +163,7 @@ class TestSharedTableHeadersAndFlattening:
             ["Stub", "Sub 7", "Sub 8"],
             ["Body", "1.0", "2.0"],
         ]
-        assert (
-            detect_header_rows(
-                grid_past_cap,
-                rowspan_crosses_after=[True, True, True, True, False, False],
-            )
-            == 0
-        )
+        assert detect_header_rows(grid_past_cap, [(0, 4, 0, 0, 1.0)]) == 0
 
         # Rowspan starting on row 1 (leaving row 0 unspanned) and crossing into
         # numeric row 3 must shrink back to row 1 (header_rows=1), not hang.
@@ -167,14 +174,7 @@ class TestSharedTableHeadersAndFlattening:
             ["Block", "Sub C", "9.8"],
             ["Next", "Sub D", "7.6"],
         ]
-        assert (
-            detect_header_rows(
-                grid_after_row0,
-                row_has_span=[True, False, False, False, False],
-                rowspan_crosses_after=[False, True, True, False, False],
-            )
-            == 1
-        )
+        assert detect_header_rows(grid_after_row0, [(1, 3, 0, 0, 1.0)]) == 1
 
         # OTSL end-to-end with a 3-row <ucel> spanning from row 0 into numeric body.
         otsl_hang_repro = (
@@ -188,20 +188,21 @@ class TestSharedTableHeadersAndFlattening:
         assert 'rowspan="3"' in res.html
 
         # Exhaustive combinatorial termination & invariant check across all
-        # 5-row rowspan/numeric/span patterns.
+        # 5-row rowspan/numeric patterns, below a title over two columns.
         import itertools
 
         text_row = ["Stub", "Label A", "Label B"]
         num_row = ["Item", "1.23", "4.56"]
         for num_mask in itertools.product((False, True), repeat=5):
             grid = [num_row if is_num else text_row for is_num in num_mask]
-            for cross_mask in itertools.product((False, True), repeat=5):
-                hdr = detect_header_rows(
-                    grid,
-                    row_has_span=[True, False, False, False, False],
-                    rowspan_crosses_after=list(cross_mask),
-                    max_header_rows=3,
-                )
+            for cross_mask in itertools.product((False, True), repeat=4):
+                spans = [(0, 0, 1, 2, 1.0)]
+                top = 0
+                for row, crosses in enumerate([*cross_mask, False]):
+                    if not crosses:
+                        spans.append((top, row, 0, 0, 1.0))
+                        top = row + 1
+                hdr = detect_header_rows(grid, spans, max_header_rows=3)
                 assert 0 <= hdr <= 3
                 if hdr > 0:
                     assert not cross_mask[hdr - 1]
@@ -246,6 +247,26 @@ class TestSharedTableHeadersAndFlattening:
         assert chk["consistent"] == 1.0
         assert chk["has_multiindex_tuple_header"] == 0.0
         assert count_html_header_rows(tbl.tbl_html, df) == 2
+
+    @pytest.mark.parametrize(
+        ("html", "rows"),
+        [
+            ("<table><THEAD class='a'><tr><th>p</th></tr><TR></TR></THEAD><tr></tr></table>", 2),
+            ("<table><thead><tr></tr></thead><thead><tr></tr><tr></tr></thead></table>", 1),
+            ("<table><thead></thead><tr></tr></table>", None),
+            ("<table><thead><tr></tr></table>", None),
+            ("<table><thead", None),
+            ("<table><theader><tr></tr></theader></table>", None),
+            ("</thead><table><tr></tr></table>", None),
+        ],
+    )
+    def test_header_rows_are_the_rows_of_the_first_closed_thead(self, html, rows):
+        assert count_html_header_rows(html) == rows
+
+    @pytest.mark.parametrize("tag", ["<thead>", "<thead", "<thead><tr>"])
+    def test_unclosed_thead_tags_are_read_once(self, tag):
+        # Looking for the closing tag again from each of them would take hours.
+        assert count_html_header_rows("<table>" + tag * 200_000 + "</table>") is None
 
 
 class TestTableBuilderBugfixes:
@@ -514,6 +535,7 @@ class TestB9AndB10AndSchema127:
 
     def test_b10_math_font_repair_maps_legacy_fonts_and_preserves_standard_fonts(self):
         assert normalize_pdf_font_name("ABCDEF+AdvP4C4E74") == "advp4c4e74"
+        assert normalize_pdf_font_name("ABCDEF+GHIJKL+ AdvP4C4E74") == "advp4c4e74"
         assert font_repair_map("Times-Roman") is None
         assert chr(repair_legacy_math_code("ABCDEF+AdvP4C4E74", ord("¼"))) == "="
         assert chr(repair_legacy_math_code("ABCDEF+AdvP4C4E74", ord("ð"))) == "("
@@ -567,26 +589,9 @@ class TestB9AndB10AndSchema127:
             ["Acc", "0.92", "0.04"],
         ]
 
-        class _Harness(MediaHandlersMixin):
-            def __init__(self):
-                self.tables = []
-                self._table_counter = 1
-                self._current_section_id = 1
-                self._source_region_index = 0
-                self._table_source_indices = {}
-                self._confirmed_table_caption_owners = {}
-                self._dropped_table_count = 0
-
-            def _rollback_pending_table_caption_fragment(self):
-                pass
-
-            def _expire_pending_table_label_fragment(self):
-                pass
-
-            def _confirm_pending_table_caption_fragment(self, bbox, page_number):
-                return None
-
-        h = _Harness()
+        h = PDFParser([])
+        h._current_section_id = 1
+        h._source_region_index = 0
         h._handle_table(
             html,
             1,

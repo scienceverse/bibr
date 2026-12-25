@@ -244,6 +244,54 @@ def test_caption_without_a_caption_start_reads_the_whole_box():
     assert read.layout_results[0][0]["content"] == "Mean scores\r\nNotes on the data."
 
 
+@pytest.mark.parametrize("top", [437, 443], ids=["below the label", "through the label"])
+def test_caption_box_takes_in_the_label_line_it_cuts_off(top):
+    pdf = build_pdf(
+        [
+            PageSpec(
+                text("0.5", 200, 455)
+                + text("Figure 4", 72, 440)
+                + text("Reading speed in the two groups.", 72, 426)
+            )
+        ]
+    )
+    figure = _region("image", _box(60, 438, 400, 600), "skip")
+    caption = _region("figure_title", _box(60, 420, 400, top))
+
+    read = read_text_layer(pdf, [[figure, caption]])
+
+    assert read.layout_results[0][1]["content"] == "Figure 4\r\nReading speed in the two groups."
+    assert read.layout_results[0][1]["bbox_2d"] == caption["bbox_2d"]
+
+
+@pytest.mark.parametrize(
+    ("above", "y", "caption"),
+    [
+        pytest.param("Reading speed", 440, "in the two groups.", id="no label"),
+        pytest.param("Figure 4", 460, "Reading speed in the two groups.", id="further away"),
+        pytest.param("Figure 4", 440, "Table 2. Reading speed.", id="caption has a label"),
+    ],
+)
+def test_caption_box_leaves_other_lines_above_it_out(above, y, caption):
+    pdf = build_pdf([PageSpec(text(above, 72, y) + text(caption, 72, 426))])
+
+    read = read_text_layer(pdf, [[_region("figure_title", _box(60, 420, 400, 437))]])
+
+    assert read.layout_results[0][0]["content"] == caption
+
+
+def test_caption_box_leaves_out_a_label_that_another_region_reads():
+    pdf = build_pdf([PageSpec(text("Figure 4", 72, 440) + text("Reading speed.", 72, 426))])
+    regions = [
+        _region("paragraph_title", _box(60, 438, 400, 450)),
+        _region("figure_title", _box(60, 420, 400, 437)),
+    ]
+
+    read = read_text_layer(pdf, [regions])
+
+    assert [r["content"] for r in read.layout_results[0]] == ["Figure 4", "Reading speed."]
+
+
 # --- Tables ------------------------------------------------------------------
 
 _TABLE_ROWS = [("Name", "Age", "Score"), ("Ann", "31", "0.82"), ("Bob", "27", "0.75")]
@@ -279,6 +327,30 @@ def test_three_by_three_table_becomes_html_the_table_parser_reads():
     assert list(frame.columns) == ["Name", "Age", "Score"]
     assert frame.values.tolist() == [["Ann", "31", "0.82"], ["Bob", "27", "0.75"]]
     assert [w.code for w in read.warnings] == [WarningCode.TEXT_LAYER_TABLE_REBUILT]
+
+
+@pytest.mark.parametrize(
+    ("line", "first_name"),
+    [("Table 1 Scores by age", "Name"), ("Scores by age", "Scores by age Name")],
+)
+def test_a_caption_inside_the_box_of_its_table_is_no_row(line, first_name):
+    # The layout model's box of a table can hold the caption printed close above it. A heading
+    # inside a table gets the caption's label, too, and has to stay.
+    rows = b"".join(
+        text(cell, 100 + 100 * col, 600 - 15 * row)
+        for row, cells in enumerate(_TABLE_ROWS)
+        for col, cell in enumerate(cells)
+    )
+    pdf = build_pdf([PageSpec(text(line, 100, 615) + rows)])
+    caption = _region("figure_title", _box(90, 611, 360, 626))
+    table = _region("table", _box(90, 560, 360, 626), task="table")
+
+    read = read_text_layer(pdf, [[caption, table]])
+
+    caption, table = read.layout_results[0]
+    assert caption["content"] == line
+    (_, *names), *rest = map(list, _TABLE_ROWS)
+    assert _cells(table["content"]) == [[first_name, *names], *rest]
 
 
 def _glyphs(word: str, x: float, y: float, *, width: float = 6.0, height: float = 10.0):
@@ -666,6 +738,87 @@ def test_page_with_nothing_to_read_and_no_text_layer_passes():
     assert read.warnings == []
 
 
+def test_native_author_declarations_in_an_otherwise_empty_image_page_are_read():
+    lines = [
+        "Corresponding author: A. Example",
+        "Competing interests: The authors have no competing interests.",
+        "Grant information: The work received support from the Trust.",
+    ]
+    pdf = build_pdf([PageSpec(_lines(lines))])
+    layout = [[_region("image", _paragraph_box(len(lines)), task="skip")]]
+
+    read = read_text_layer(pdf, layout)
+
+    (region,) = read.layout_results[0]
+    assert region["label"] == region["task_type"] == "text"
+    assert region["content"].splitlines() == lines
+    assert read.filled == {"text": 1}
+    assert layout[0][0]["label"] == "image"
+
+
+def test_native_sidebar_preserves_only_separately_boxed_disclosures():
+    pdf = build_pdf(
+        [
+            PageSpec(
+                text("Competing interests: None.", 72, 700)
+                + text("For more information visit us online.", 72, 640)
+                + text("Funding: The Trust supported this work.", 72, 580)
+            )
+        ]
+    )
+    layout = [
+        [
+            _region("aside_text", _paragraph_box(1), task="abandon"),
+            _region("aside_text", _paragraph_box(1, top=640), task="abandon"),
+            _region("aside_text", _paragraph_box(1, top=580), task="abandon"),
+            _region("text", _paragraph_box(1, top=580)),
+        ]
+    ]
+
+    read = read_text_layer(pdf, layout)
+
+    assert [r["content"] for r in read.layout_results[0]] == [
+        "Competing interests: None.",
+        "",
+        "",
+        "Funding: The Trust supported this work.",
+    ]
+
+
+def test_native_sidebar_keeps_a_grant_number_just_above_a_disclosure():
+    lines = ["Science Council (grant No. SC202602).", "Competing interests: None."]
+    pdf = build_pdf([PageSpec(_lines(lines, step=26))])
+    layout = [
+        _region("aside_text", _paragraph_box(1, top=top), task="abandon") for top in [700, 674]
+    ]
+
+    read = read_text_layer(pdf, [layout])
+
+    assert [r["content"] for r in read.layout_results[0]] == lines
+
+
+@pytest.mark.parametrize(
+    ("lines", "caption"),
+    [
+        (["Funding: industry", "Conflict of interest: Yes"], False),
+        (["Corresponding author: A. Example", "Funding: No funding"], False),
+        (["Correspondence: A. Example", "Competing interests: none", "Funding: none"], True),
+    ],
+)
+def test_figure_labels_or_a_captioned_example_remain_an_image(lines, caption):
+    contents = _lines(lines)
+    regions = [_region("image", _paragraph_box(len(lines)), task="skip")]
+    if caption:
+        contents += text("Figure 1. Sample disclosure form.", 72, 600)
+        regions.append(_region("figure_title", _box(60, 585, 550, 618)))
+
+    read = read_text_layer(build_pdf([PageSpec(contents)]), [regions])
+
+    image = read.layout_results[0][0]
+    assert image["label"] == "image"
+    assert image["content"] == ""
+
+
 def test_a_stray_stamp_over_a_scan_is_low_coverage():
     pdf = build_pdf([PageSpec(text("Downloaded from example.org on 1 May 2020", 72, 770, size=7))])
     layout = [
@@ -679,6 +832,36 @@ def test_a_stray_stamp_over_a_scan_is_low_coverage():
 
     assert read.pages[0].reason == "low_coverage"
     assert [region["content"] for region in read.layout_results[0]] == ["", ""]
+
+
+@pytest.mark.parametrize(
+    "caption,extra_uncovered,full_page,keep",
+    [
+        ("Figure 2. Survey responses by country.", False, False, True),
+        ("Downloaded on Tuesday.", False, False, False),
+        ("Fig. 1. Study design.", True, False, False),
+        ("Figure 2. Survey responses by country.", False, True, False),
+    ],
+)
+def test_missing_panel_labels_inside_a_bitmap_do_not_erase_its_printed_caption(
+    caption, extra_uncovered, full_page, keep
+):
+    from tests.document._pdfs import image
+
+    bitmap = image(PAGE_W, PAGE_H) if full_page else image(460, 360, 60, 300)
+    pdf = build_pdf([PageSpec(bitmap + text(caption, 72, 270))])
+    regions = [
+        _region("figure_title", _box(80, 310, 280, 400)),
+        _region("figure_title", _box(80, 420, 280, 520)),
+        _region("figure_title", _box(80, 530, 280, 620)),
+        _region("figure_title", _box(60, 265, 530, 290)),
+    ]
+    if extra_uncovered:
+        regions.append(_region("text", _box(60, 100, 550, 170)))
+    read = read_text_layer(pdf, [regions])
+    assert read.pages[0].reason == (None if keep else "low_coverage")
+    assert read.layout_results[0][3]["content"] == (caption if keep else "")
+    assert all(not r["content"] for r in read.layout_results[0][:3])
 
 
 def test_cid_codes_in_most_regions_are_a_corrupt_text_layer():
@@ -969,6 +1152,19 @@ def test_sparse_unmapped_glyphs_do_not_excuse_a_long_paragraph(monkeypatch):
     assert "_unmapped_glyphs" not in region
 
 
+def test_isolated_marks_preserve_a_long_byline_without_loosening_word_internal_gate(monkeypatch):
+    text = "Lina Morn a,b, Dara M. Stewart \x01 b, Kai J. Romero c, " * 5
+    assert len(text) > 200 and text.count("\x01") > len(text) // 100
+
+    outcome, region = _fill_with_text_layer(monkeypatch, text)
+
+    assert outcome == "filled"
+    assert region["content"] == text.replace("\x01", "�")
+    assert region["_unmapped_glyphs"] == 5
+    damaged = text.replace("Stewart \x01", "Stew\x01rt", 1)
+    assert _fill_with_text_layer(monkeypatch, damaged)[0] == "rejected"
+
+
 def test_marking_does_not_excuse_the_other_usability_gates(monkeypatch):
     text = "(cid:12) (cid:13) a line that a broken font left behind in the layer \x01"
 
@@ -1242,3 +1438,56 @@ def test_recover_unmapped_ligatures_uses_document_vocabulary_and_skips_tables():
     assert "0\ufffd6" in text_out
     assert "Ume\ufffda" in text_out
     assert "e\ufffdect" in result.layout_results[0][1]["content"]
+
+
+def test_table_cells_render_pdfium_hyphen_without_changing_math_minus():
+    from bibr.ocr.text_layer_tables import build_table_grid
+
+    chars = _glyphs("well\ufffe", 0, 0) + _glyphs("−2", 150, 0)
+    assert build_table_grid(chars) == (
+        "<table><tr><td>well-</td><td>−2</td></tr></table>",
+        [["well-", "−2"]],
+    )
+
+
+def test_table_words_replace_pdfium_hyphen_inside_multi_char_tokens():
+    from bibr.ocr.text_layer_tables import _words
+
+    chars = [("p\ufffevalue", 10.0, 10.0, 40.0, 20.0)]
+    assert [w.text for w in _words(chars, height=10.0, width=10.0)] == ["p-value"]
+
+
+def test_table_words_keep_baseline_punctuation_attached_to_tall_glyphs():
+    from bibr.ocr.text_layer_tables import _words
+
+    # Lowercase x-height is 5.9, while digits are ~7.6 tall and '.' is 1.1 tall at the baseline:
+    # the centre delta (~3.2) exceeds 0.5 * 5.9, but '.' vertically overlaps the adjacent digits.
+    chars = [
+        ("0", 10.0, 100.0, 16.0, 107.6),
+        (".", 17.8, 106.4, 19.0, 107.6),
+        ("1", 20.5, 100.0, 26.0, 107.6),
+        ("9", 27.0, 100.0, 33.0, 107.6),
+        (" ", 33.5, 107.5, 34.0, 107.6),
+        (".", 40.0, 106.4, 41.2, 107.6),
+        ("0", 43.0, 100.0, 49.0, 107.6),
+        ("5", 50.0, 100.0, 56.0, 107.6),
+    ]
+    assert [w.text for w in _words(chars, height=5.9, width=5.4)] == ["0.19", ".05"]
+
+
+def test_detached_decimal_point_only_joins_in_numeric_cells():
+    from bibr.ocr.text_layer_tables import _cell_text
+
+    assert _cell_text([". 69"]) == ".69"
+    assert _cell_text([". 002"]) == ".002"
+    assert _cell_text([". 05*"]) == ".05*"
+    assert _cell_text(["< . 001"]) == "< .001"
+    assert _cell_text(["p = . 16"]) == "p = .16"
+    assert _cell_text(["−. 05"]) == "−.05"
+    assert _cell_text(["(. 69)"]) == "(.69)"
+    assert _cell_text([". 05", "(. 02)"]) == ".05 (.02)"
+    assert _cell_text(["Note. 69"]) == "Note. 69"
+    assert _cell_text([". 69 patients"]) == ". 69 patients"
+    assert _cell_text([".", "69"]) == ". 69"
+    assert _cell_text(["2 . 36-month child behavior"]) == "2 . 36-month child behavior"
+    assert _cell_text(["(Martin et al . 2020)"]) == "(Martin et al . 2020)"

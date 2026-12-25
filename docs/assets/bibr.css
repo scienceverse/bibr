@@ -1,0 +1,61 @@
+/* Material's deep purple palette with the reader's own system fonts. */
+:root {
+  --md-text-font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+  --md-code-font: ui-monospace, "SFMono-Regular", Menlo, Consolas;
+}
+[data-md-color-scheme] {
+  --bibr-tint: #7e56c226;
+  --md-typeset-mark-color: var(--bibr-tint);
+  --md-code-hl-color: transparent;
+  --md-code-hl-color--light: var(--bibr-tint);
+  --md-footer-bg-color: transparent;
+  --md-footer-bg-color--dark: transparent;
+  --md-footer-fg-color: var(--md-default-fg-color);
+  --md-footer-fg-color--light: var(--md-default-fg-color--light);
+  --md-footer-fg-color--lighter: var(--md-default-fg-color--light);
+}
+/* The stock secondary text is just under 4.5:1 on code blocks. */
+[data-md-color-scheme="default"] { --md-default-fg-color--light: #000000a3; }
+[data-md-color-scheme="slate"] {
+  --bibr-tint: #a682e340;
+  --md-default-fg-color--light: hsla(225, 15%, 90%, .72);
+  --md-code-hl-number-color: #ee8478;
+  --md-code-hl-constant-color: #a99cf0;
+}
+
+.md-typeset :is(h1, h2, h3) {
+  color: var(--md-default-fg-color);
+  font-weight: 600;
+  letter-spacing: -.015em;
+}
+.md-typeset h1 { margin-bottom: .8em; }
+.md-typeset :is(p, li, td, dd) a:not(.md-button) {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: .2em;
+}
+.md-typeset :is(p, li, td, dd) a:hover { text-decoration-color: currentColor; }
+/* The shell lexer colours only the "3" of a version such as 3.13. */
+.md-typeset .highlight .m { color: inherit; }
+.md-typeset .hll span { color: inherit; }
+
+.md-header--shadow { box-shadow: none; }
+:is(.md-tabs__link, .md-source__facts) { opacity: .9; }
+.md-tabs__item--active { box-shadow: inset 0 -2px currentColor; }
+.md-footer { border-top: 1px solid var(--md-default-fg-color--lightest); }
+
+.bibr-home { max-width: 38rem; margin: 1rem auto 3rem; }
+.bibr-home h2 { margin-top: 2.2em; }
+.md-typeset .bibr-home blockquote { color: inherit; border-left-width: 2px; }
+.bibr-options dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: .6rem 1.4rem;
+  margin: 1.6rem 0;
+}
+.bibr-options dt { font-weight: 600; }
+.md-typeset .bibr-options dl :is(dt, dd, p) { margin: 0; }
+@media (max-width: 44em) {
+  .bibr-options dl { grid-template-columns: 1fr; gap: 0; }
+  .md-typeset .bibr-options dl dd:not(:last-child) { margin-bottom: .8rem; }
+}

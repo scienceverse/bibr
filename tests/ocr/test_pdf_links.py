@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from bibr.ocr.pdf_links import PdfUriLink, doi_from_uri, read_uri_links
+from bibr.ocr.pdf_links import PdfUriLink, doi_from_uri, link_text_spans, read_uri_links
 
 
 def _pdf_with_links(
-    links: list[tuple[tuple[int, int, int, int], str]], *, blank_pages_before: int = 0
+    links: list[tuple[tuple[int, int, int, int], str]],
+    *,
+    blank_pages_before: int = 0,
+    stream: bytes = b"",
 ) -> bytes:
     """A 200 x 200 pt PDF whose last page carries the given URI link annotations.
 
@@ -28,10 +31,11 @@ def _pdf_with_links(
     ]
     for _ in range(blank_pages_before):
         objects.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+    contents = f"/Contents {first_annot + len(links)} 0 R" if stream else ""
     objects.append(
         (
             f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] "
-            f"/Resources << /Font << /F1 3 0 R >> >> /Annots [{annots}] >>"
+            f"/Resources << /Font << /F1 3 0 R >> >> /Annots [{annots}] {contents} >>"
         ).encode()
     )
     for (x0, y0, x1, y1), uri in links:
@@ -41,6 +45,8 @@ def _pdf_with_links(
                 f"/A << /S /URI /URI ({uri}) >> >>"
             ).encode()
         )
+    if stream:
+        objects.append(f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream")
     out = bytearray(b"%PDF-1.4\n")
     offsets = []
     for number, body in enumerate(objects, start=1):
@@ -97,3 +103,46 @@ def test_reader_returns_each_uri_link_with_its_page_and_rectangle():
 )
 def test_doi_from_uri_reads_only_doi_resolver_links(uri, doi):
     assert doi_from_uri(uri) == doi
+
+
+def test_inspection_reads_a_label_wrapped_across_two_link_rectangles():
+    from bibr.ocr.pdf_inspection import inspect_pdf
+
+    url = "https://example.org/data"
+    pdf = _pdf_with_links(
+        [((29, 148, 80, 160), url), ((10, 128, 45, 140), url)],
+        stream=b"BT /F1 10 Tf 10 150 Td (See research) Tj 0 -20 Td (archive here.) Tj ET",
+    )
+    inspection = inspect_pdf(
+        pdf,
+        [[{"label": "text", "bbox_2d": [0, 0, 1000, 1000], "content": ""}]],
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=True,
+        min_chars=1,
+        min_printable_ratio=0.5,
+    )
+    first, second = inspection.uri_links
+    assert first["anchor"].split() == ["research", "archive"]
+    assert first["before"].strip() == "See"
+    assert first["after"].strip() == "here."
+    assert "anchor" not in second
+    assert first["page"] == 1
+    assert first["bbox"] == [145, 200, 400, 260]
+
+
+def test_clipped_lines_disjoint_runs_and_degenerate_boxes_are_not_labels():
+    url = "https://example.org"
+    chars = [
+        ("A", (1, 2, 4, 8)),
+        ("B", (5, 9, 8, 17)),  # a line whose edge clips the rectangle
+        ("C", (9, 2, 12, 8)),
+    ]
+    links = [
+        PdfUriLink(0, (0, 0, 4, 10), url),
+        PdfUriLink(0, (0, 0, 13, 10), url),
+        PdfUriLink(0, (0, 0, 13, 200), url),
+        PdfUriLink(0, (9, float("nan"), 13, 10), url),
+        PdfUriLink(0, (9, 0, 13, 10), "mailto:review@example.org"),
+    ]
+    assert link_text_spans(links, chars) == [(0, 1, 0)]

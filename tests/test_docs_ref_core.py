@@ -49,6 +49,18 @@ def test_cli_md_covers_subcommands_and_flags(core):
     assert "`-o" in md or "`--output" in md
 
 
+def test_cli_md_protects_path_placeholders_and_globs_from_html_and_emphasis(core):
+    md = core.render_cli_md()
+    batch = md.split("## bibr batch\n", 1)[1].split("\n## ", 1)[0]
+    description, options = batch.split("| Flag |", 1)
+    path = "`<out>/tables/<table>/part-*.parquet`"
+    assert path in description
+    assert path in options
+    assert "`<out>/shards/part-*.jsonl.zst`" in options
+    assert "`<name>.json.receipt.json`" in md
+    assert "`*_match`" in md and "`extraction_*`" in md
+
+
 def test_cli_md_includes_delegated_help_and_demo_flags(core):
     md = core.render_cli_md()
     assert "bibr setup --advanced" in md
@@ -282,6 +294,8 @@ def test_cli_cheat_sheet_commands_exist(core):
     root = _build_parser()
     md = core.render_cli_md()
     sheet = md.split("## Common tasks\n", 1)[1].split("\n## ", 1)[0]
+    assert "Parquet by default" in sheet
+    assert "`bibr export-json corpus/ -o papers-json/`" in sheet
     assert len(core.CLI_CHEAT_SHEET) >= 10
     for task, command in core.CLI_CHEAT_SHEET:
         assert f"| {task} | `{command}` |" in sheet

@@ -46,6 +46,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=7860, help="Port to bind to")
     parser.add_argument("--share", action="store_true", help="Create a public Gradio share link")
     parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Do not open the demo URL in a browser on startup",
+    )
+    parser.add_argument(
         "--allow-unauthenticated",
         action="store_true",
         help=(
@@ -148,6 +153,12 @@ def main():
         # Gradio logs each request it makes to itself through httpx: noise here.
         logging.getLogger("httpx").setLevel(max(level, logging.WARNING))
 
+    # This process is bibr's own and serves paper after paper: cap the malloc
+    # arenas before any model or page thread starts (PIPELINE_MALLOC_ARENAS).
+    from bibr.utils.heap import limit_arenas_for_batch
+
+    limit_arenas_for_batch()
+
     # Gradio sends usage analytics to its maintainers unless this is off. bibr
     # keeps it off for the demo; a value already in the environment wins.
     os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
@@ -177,12 +188,22 @@ def main():
         DEMO_JS,
         _cache_lifetime,
         _max_file_size_mb,
+        _max_pages,
+        _queue_max_size,
+        _warmup_enabled,
+        _zerogpu_duration,
+        _zerogpu_enabled,
         create_local_demo,
     )
 
     for read_setting, hint in (
         (_cache_lifetime, "Leave it unset to delete files after an hour."),
         (_max_file_size_mb, "Leave it unset for the 10 MB default."),
+        (_max_pages, "Leave it unset or set 0 for no page limit."),
+        (_queue_max_size, "Leave it unset or set 0 for Gradio's default queue."),
+        (_warmup_enabled, "Leave it unset, or set true, false, or background."),
+        (_zerogpu_enabled, "Leave it unset to run on this machine, or set true/false."),
+        (_zerogpu_duration, "Leave it unset for the 60-second ZeroGPU default."),
     ):
         try:
             read_setting()
@@ -195,34 +216,34 @@ def main():
             ui.error(Console(stderr=True), escape(str(e)), hint=hint)
             sys.exit(1)
 
+    from bibr.utils.hosts import is_loopback_host
+
+    loopback = is_loopback_host(args.host)
     password = os.environ.get("GRADIO_PASSWORD", "")
     username = os.environ.get("GRADIO_USERNAME", "demo")
-    if not password and not args.allow_unauthenticated:
-        from bibr.utils.hosts import is_loopback_host
+    if not password and not args.allow_unauthenticated and (args.share or not loopback):
+        from rich.console import Console
+        from rich.markup import escape
 
-        if args.share or not is_loopback_host(args.host):
-            from rich.console import Console
-            from rich.markup import escape
+        from bibr.local.cli import ui
 
-            from bibr.local.cli import ui
-
-            # A share link or a network-visible bind lets anyone run papers on
-            # the operator's LLM quota, and with --presets switch the
-            # server-wide configuration.
-            exposure = "--share" if args.share else f"--host {args.host}"
-            ui.error(
-                Console(stderr=True),
-                escape(f"Refusing to start an unauthenticated demo with {exposure}."),
-                hint="Set GRADIO_PASSWORD (and GRADIO_USERNAME), or pass "
-                "--allow-unauthenticated to run it open to anyone who reaches it.",
-            )
-            sys.exit(2)
+        # A share link or a network-visible bind lets anyone run papers on
+        # the operator's LLM quota, and with --presets switch the
+        # server-wide configuration.
+        exposure = "--share" if args.share else f"--host {args.host}"
+        ui.error(
+            Console(stderr=True),
+            escape(f"Refusing to start an unauthenticated demo with {exposure}."),
+            hint="Set GRADIO_PASSWORD (and GRADIO_USERNAME), or pass "
+            "--allow-unauthenticated to run it open to anyone who reaches it.",
+        )
+        sys.exit(2)
 
     launch_kwargs = {
         "server_name": args.host,
         "server_port": args.port,
         "share": args.share,
-        "inbrowser": True,
+        "inbrowser": not args.no_browser and loopback,
         "theme": gr.themes.Soft(),
         "css": DEMO_CSS,
         "js": DEMO_JS,
@@ -247,6 +268,7 @@ def main():
             presets_enabled=args.presets,
             refs=args.refs,
             mode="standard" if args.standard else "xl" if args.xl else None,
+            defer_warmup=True,
         )
     except ValueError as e:
         # --standard together with --llm or --refs llm.
@@ -275,6 +297,9 @@ def main():
                 hint=f"Stop the other one, or pick another port: bibr demo --port {args.port + 1}",
             )
             sys.exit(2)
+        start_warmup = getattr(demo, "start_background_warmup", None)
+        if callable(start_warmup):
+            start_warmup()
         _print_banner(demo, args, username if password else None)
         _wait_until_stopped(demo)
     except KeyboardInterrupt:

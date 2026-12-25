@@ -11,8 +11,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-import threading
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
 from pydantic import BaseModel, Field, model_validator
@@ -30,11 +28,16 @@ from bibr.paper_contents import (
     is_section_furniture_heading,
 )
 from bibr.processing_warnings import ProcessingWarning, WarningCode
-
-# Pure-Python bucket helper, shared with both classifier runtimes (torch-free
-# module, so building the composite dedup key never forces torch).
-from bibr.structure.section_classifier_common import _position_bucket
-from bibr.utils.locks import LOCAL_INFERENCE_LOCK, inference_lock_for
+from bibr.structure import section_classifier_common
+from bibr.structure._classifier_cache import ClassifierCache
+from bibr.structure.section_classifier_common import (
+    HeaderContext as HeaderContext,
+)
+from bibr.structure.section_classifier_common import (
+    SectionPrediction,
+    _position_bucket,
+)
+from bibr.utils.locks import inference_lock_for
 from bibr.utils.model_overrides import note_inference_failure, note_inference_success
 from bibr.utils.text import normalize_text
 
@@ -43,7 +46,7 @@ if TYPE_CHECKING:
 
     from bibr.clients.llm_protocol import LlmClient
     from bibr.pipeline.classifier_resources import ClassifierResources
-    from bibr.structure.section_classifier_model import SectionClassifierModel
+    from bibr.structure.section_classifier_common import SectionClassifier
 
 logger = logging.getLogger(__name__)
 
@@ -103,103 +106,18 @@ def _normalize_header_echo(header: str | None) -> str:
     return re.sub(r"\s+", " ", (header or "").strip().rstrip(".:").casefold()).strip()
 
 
-@dataclass
-class HeaderContext:
-    """Lightweight context row for the trained section-classifier template."""
-
-    heading: str
-    body: str
-    relative_position: float = 0.5
-    prev_heading: str = ""
-    next_heading: str = ""
+_model_cache: ClassifierCache[SectionClassifier] = ClassifierCache("section")
 
 
-# Process-wide cache of the loaded trained classifier. Sentinel ``False`` means
-# we've checked and there's no configured model id (skip the lookup again).
-_model_cache: SectionClassifierModel | None | bool = None
-# Single-flight guard for the first load: without it, concurrent first
-# callers (asyncio.gather across files → to_thread) each download and load
-# the model — duplicate work and 2× weights in memory. A threading.Lock
-# (not asyncio.Lock) because callers reach this from worker threads.
-_model_load_lock = threading.Lock()
-
-
-def _get_trained_model(settings: GlobalSettings | None = None) -> SectionClassifierModel | None:
-    """Lazy-load the trained MiniLM section classifier (thread-safe).
-
-    Returns None when ``Settings.ml.section_classifier_model_id`` is unset.
-    The model is loaded once per process; subsequent calls return the cache.
-    Blocking: downloads + loads weights on first call — async callers must
-    use :func:`_get_trained_model_async` to keep the event loop free.
-    """
-    global _model_cache
-    effective = settings if settings is not None else snapshot_settings()
-    cached = _model_cache
-    if cached is not None:
-        return None if cached is False else cached  # type: ignore[return-value]
-    with _model_load_lock:
-        if _model_cache is not None:
-            return None if _model_cache is False else _model_cache  # type: ignore[return-value]
-        model_id = effective.ml.section_classifier_model_id
-        if not model_id:
-            _model_cache = False
-            return None
-        from bibr.exceptions import ConfigurationError
-        from bibr.structure.section_classifier_common import load_section_classifier
-
-        revision = effective.ml.section_classifier_revision
-        device = effective.ml.section_classifier_device
-        logger.info(
-            "Loading trained section classifier %s@%s (device=%s)", model_id, revision, device
-        )
-        try:
-            _model_cache = load_section_classifier(
-                model_id, revision=revision, device=device, settings=effective
-            )
-        except Exception as e:
-            # An overridden classifier that cannot be loaded stops the run, whatever
-            # the reason (bibr.utils.model_overrides); nothing is cached for it.
-            from bibr.utils.model_overrides import override_load_error
-
-            if (strict := override_load_error(effective, _SECTION_SETTING, e)) is not None:
-                raise strict from e
-            if not isinstance(e, (ImportError, ConfigurationError)):
-                raise
-            # No usable runtime (core install without a published ONNX bundle,
-            # or the torch extra missing). Fall back to the LLM classifier
-            # rather than aborting the structure stage.
-            logger.warning("Trained section classifier unavailable (%s); using LLM fallback", e)
-            _model_cache = False
-            return None
-        return _model_cache  # type: ignore[return-value]
-
-
-_SECTION_SETTING = "ML_SECTION_CLASSIFIER_MODEL_ID"
+def _get_trained_model(settings: GlobalSettings | None = None) -> SectionClassifier | None:
+    """Load the configured classifier. Async callers must use _get_trained_model_async."""
+    return _model_cache.get(section_classifier_common.load_section_classifier, settings)
 
 
 async def _get_trained_model_async(
     settings: GlobalSettings | None = None,
-) -> SectionClassifierModel | None:
-    """Async wrapper for :func:`_get_trained_model` — the first load
-    (download + weights) runs off-loop; cached calls only pay a thread hop.
-
-    The load takes the shared inference lock (OUTSIDE ``_model_load_lock`` —
-    lock order matters): loading weights onto MPS while a sibling thread runs
-    another local model's forward intermittently segfaulted the process (see
-    bibr.utils.locks).
-    """
-
-    cached = _model_cache
-    if cached is not None:
-        return None if cached is False else cached  # type: ignore[return-value]
-
-    def _locked_load() -> SectionClassifierModel | None:
-        with LOCAL_INFERENCE_LOCK:
-            if settings is None:
-                return _get_trained_model()
-            return _get_trained_model(settings)
-
-    return await asyncio.to_thread(_locked_load)
+) -> SectionClassifier | None:
+    return await _model_cache.get_async(section_classifier_common.load_section_classifier, settings)
 
 
 # Collapse thresholds for an unset ``ml.section_classifier_min_confidence``.
@@ -249,8 +167,6 @@ async def _classify_trained_batch(
     effective = settings if settings is not None else snapshot_settings()
     if classifier_resources is not None:
         preds = await classifier_resources.classify_sections(items)
-        if preds is None:
-            return []
     else:
         model = (
             await _get_trained_model_async()
@@ -260,11 +176,13 @@ async def _classify_trained_batch(
         if model is None:
             return []
 
-        def _locked_classify():
+        def _locked_classify() -> list[SectionPrediction]:
             with inference_lock_for(getattr(model, "session", None)):
                 return model.classify_batch(items)
 
         preds = await asyncio.to_thread(_locked_classify)
+    if preds is None:
+        return []
     threshold = _min_confidence(effective)
     out: list[tuple[CanonicalSection, float, bool | None]] = []
     for p in preds:
@@ -350,6 +268,27 @@ def _llm_section_type_prompt_block() -> str:
 _ALIAS_EXACT_LOOKUP: dict[str, CanonicalSection] = {
     alias: section for section, aliases in CANONICAL_SECTION_ALIASES.items() for alias in aliases
 }
+# The subject of a disclosure matters. Match these labels in full so a
+# topical heading such as "Attitudes toward AI disclosure" stays eligible
+# for body classification.
+_ALIAS_EXACT_LOOKUP.update(
+    {
+        "grant disclosure": CanonicalSection.FUNDING,
+        "grant disclosures": CanonicalSection.FUNDING,
+        "ai disclosure": CanonicalSection.ENDNOTE,
+        "generative ai disclosure": CanonicalSection.ENDNOTE,
+        "use of ai disclosure": CanonicalSection.ENDNOTE,
+        "artificial intelligence disclosure": CanonicalSection.ENDNOTE,
+    }
+)
+
+# Some topics share the classifier's vocabulary with interest declarations.
+# Retain an explicit reference to interests even under one of these headings.
+_DISCLOSURE_TOPIC = re.compile(
+    r"\bself[-\s]disclosur|^theme\b.*\bdisclosur|"
+    r"\bcompeting (?:explanations?|hypotheses|theories|models?|risks?)\b",
+    re.IGNORECASE,
+)
 
 
 def _build_alias_substring_re() -> re.Pattern[str]:
@@ -1017,6 +956,12 @@ async def classify_headers_batch_async(
 
             for idx, text in zip(unknown_indices, unknown_texts, strict=True):
                 results[idx] = unique_map_by_text[text]
+
+    for i, result in enumerate(results):
+        if result is not None and result[0] == CanonicalSection.COI:
+            header = header_texts[i]
+            if _DISCLOSURE_TOPIC.search(header) and "interest" not in header.casefold():
+                results[i] = (CanonicalSection.UNKNOWN, 0.0, None, None)
 
     # All slots are filled by this point — either by lookup, the trained model,
     # the LLM, or the empty-string short-circuit. mypy can't see that, so the

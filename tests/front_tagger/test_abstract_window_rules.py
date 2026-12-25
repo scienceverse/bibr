@@ -49,6 +49,77 @@ def _front(*rows, page=0):
     return regions(*rows, page=page)
 
 
+def _disclosure_paper():
+    title = "Counting reeds along the quiet rivers of the plain"
+    rows = _front(("text", f"Disclosures of competing interests\n{title}"))
+    rows += _front(
+        ("doc_title", title),
+        ("text", "Consulting: River Board"),
+        ("text", "Research funding: National Society"),
+        page=1,
+    )
+    rows += _front(
+        ("text", "Ana Ruiz and Zoe Lin"),
+        ("text", "1Department of Geography"),
+        ("text", "2Department of Biology"),
+        ("paragraph_title", "Abstract"),
+        ("abstract", LONG),
+        page=2,
+    )
+    tagger = _WindowTagger(
+        {
+            1: [
+                ("TITLE", title, 1.0),
+                ("GIVEN", "Ana", 1.0),
+                ("FAMILY", "Ruiz", 1.0),
+                ("GIVEN", "Zoe", 1.0),
+                ("FAMILY", "Lin", 1.0),
+                ("ABSTRACT", LONG, 1.0),
+            ],
+        }
+    )
+    return rows, tagger
+
+
+def test_title_interrupting_a_disclosure_statement_is_read_with_the_following_byline():
+    rows, tagger = _disclosure_paper()
+    got = tag_front_matter(tagger, rows, rules=True)
+    assert got.disclosure_cover
+    assert got.title_keywords.title == rows[1].text
+    assert [a.family for a in got.byline.authors] == ["Ruiz", "Lin"]
+    assert got.title_keywords.abstract == LONG
+    assert tagger.windows == [1]
+
+
+@pytest.mark.parametrize(
+    ("index", "changes"),
+    [
+        (0, {"text": "Disclosures of competing interests\nAn entirely different title"}),
+        (0, {"label": "doc_title"}),
+        (2, {"label": "abstract"}),
+        (3, {"text": "Background and methods"}),
+        (6, {"text": "No institution"}),
+    ],
+)
+def test_incomplete_or_conflicting_disclosure_evidence_keeps_the_first_window(index, changes):
+    rows, tagger = _disclosure_paper()
+    rows[index] = replace(rows[index], **changes)
+    got = tag_front_matter(tagger, rows, rules=True)
+    assert not got.disclosure_cover
+    assert tagger.windows[0] == 0
+
+
+def test_no_disclosure_retry_without_rules_or_when_the_later_byline_is_absent():
+    rows, tagger = _disclosure_paper()
+    assert not tag_front_matter(tagger, rows).disclosure_cover
+    assert tagger.windows[0] == 0
+    rows, tagger = _disclosure_paper()
+    rows[4] = replace(rows[4], text="Supplementary material")
+    tagger.by_page[1] = [tagger.by_page[1][0], tagger.by_page[1][-1]]
+    assert not tag_front_matter(tagger, rows, rules=True).disclosure_cover
+    assert tagger.windows[:2] == [1, 0]
+
+
 # --- a short abstract the tagger is unsure of
 
 

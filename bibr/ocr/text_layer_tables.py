@@ -45,11 +45,13 @@ import ctypes
 import html
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple
 
-from bibr.ocr.table_headers import detect_header_rows
+from bibr.ocr.table_headers import complete_header, detect_header_rows
+from bibr.utils.inline_markup import SUB, SUP
+from bibr.utils.inline_markup import transfer as transfer_inline_markup
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +99,11 @@ _ROW_CENTRE_TOLERANCE = 0.5
 # ends a word even where the text layer has no space. Tight glyph boxes leave
 # a third of a height between digits ("1" is narrow), so this is wider.
 _WORD_GAP = 0.8
+# Two chars whose boxes agree within this many layout units are one glyph (a ligature).
+_SAME_GLYPH_TOLERANCE = 0.05
+# A glyph that shares at least this share of its height, or of the word's if that is
+# lower, with the word before it is on the word's line, wherever its centre sits.
+_SAME_LINE_OVERLAP = 0.5
 # A column separator is at least this share of the median glyph height wide.
 _MIN_COLUMN_GAP = 0.8
 # Height over width of an A4 page, the shape the gaps above were set on.
@@ -116,6 +123,7 @@ class _Word:
     y0: float
     x1: float
     y1: float
+    html_text: str | None = None
 
     @property
     def x_centre(self) -> float:
@@ -133,27 +141,119 @@ def _median(values: Sequence[float]) -> float:
     return ordered[len(ordered) // 2]
 
 
-def _words(chars: Sequence[Glyph], height: float, width: float) -> list[_Word]:
+def _render_script_runs(runs: list[tuple[str, int]]) -> str | None:
+    """Render glyph ``(text, style)`` runs with ``<sup>``/``<sub>`` tags, or None if unstyled."""
+    if not any(st for _, st in runs):
+        return None
+    parts: list[str] = []
+    cur_tag: str | None = None
+    buf: list[str] = []
+
+    def _flush() -> None:
+        if not buf:
+            return
+        escaped = html.escape("".join(buf))
+        parts.append(f"<{cur_tag}>{escaped}</{cur_tag}>" if cur_tag else escaped)
+        buf.clear()
+
+    for ch, st in runs:
+        tag = "sup" if (st & SUP) else ("sub" if (st & SUB) else None)
+        if tag != cur_tag:
+            _flush()
+            cur_tag = tag
+        buf.append(ch)
+    _flush()
+    return "".join(parts)
+
+
+def _cell_html(plain_text: str, word_lines: list[list[_Word]]) -> str:
+    """HTML for a cell: preserves ``<sup>``/``<sub>`` while matching *plain_text* verbatim."""
+    if not plain_text:
+        return ""
+    if not any(w.html_text is not None for line in word_lines for w in line):
+        return html.escape(plain_text)
+    source = "\n".join(
+        " ".join(w.html_text if w.html_text is not None else html.escape(w.text) for w in line)
+        for line in word_lines
+    )
+    transferred = transfer_inline_markup(plain_text, source)
+    return transferred if transferred is not None else html.escape(plain_text)
+
+
+def _words(
+    chars: Sequence[Glyph],
+    height: float,
+    width: float,
+    *,
+    script_by_box: Mapping[tuple[float, float, float, float], int] | None = None,
+) -> list[_Word]:
     """Words in text-layer order: split at whitespace, line changes and wide gaps."""
     words: list[_Word] = []
+    word_runs: list[list[tuple[str, int]]] | None = [] if script_by_box else None
     current: _Word | None = None
+    current_runs: list[tuple[str, int]] | None = None
+    last_box: tuple[float, float, float, float] | None = None
     for ch, x0, y0, x1, y1 in chars:
+        # PDFium marks line-end hyphens with U+FFFE, which breaks R text matching.
+        # Collapsed rotated headers can carry U+FFFE inside a multi-char token.
+        if "\ufffe" in ch:
+            ch = ch.replace("\ufffe", "-")
         if not ch or ch.isspace() or x1 <= x0 or y1 <= y0:
             current = None
+            current_runs = None
+            last_box = None
             continue
-        if current is not None:
+        box = (x0, y0, x1, y1)
+        # One glyph that stands for several chars (an "fi" or "ffl" ligature) comes
+        # as those chars with the glyph's box each: the second starts where the
+        # first did, which is no step back along the line.
+        same_glyph = last_box is not None and all(
+            abs(a - b) <= _SAME_GLYPH_TOLERANCE for a, b in zip(box, last_box, strict=True)
+        )
+        last_box = box
+        if current is not None and not same_glyph:
             same_line = abs((y0 + y1) / 2.0 - current.y_centre) <= _ROW_CENTRE_TOLERANCE * height
+            if not same_line:
+                overlap = min(y1, current.y1) - max(y0, current.y0)
+                if (y1 - y0) < 0.5 * height or (current.y1 - current.y0) < 0.5 * height:
+                    # Small punctuation (a decimal point, comma, dash) sits at the baseline
+                    # or cap height rather than the line centre; keep it attached when its
+                    # vertical span still overlaps the adjacent glyph.
+                    same_line = overlap > 0
+                else:
+                    # Glyph boxes are tight: a "y" hangs under the letters before it and
+                    # a "d" stands over them, so their centres part by more than the
+                    # tolerance where most glyphs are as low as an "a". On one line the
+                    # two still share most of the lower one's height; a line under this
+                    # one shares none of it.
+                    same_line = overlap >= _SAME_LINE_OVERLAP * min(
+                        y1 - y0, current.y1 - current.y0
+                    )
             gap = x0 - current.x1
             if not same_line or gap > _WORD_GAP * width or gap < -_WORD_GAP * width:
                 current = None
+                current_runs = None
+        script = (
+            script_by_box.get((round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)), 0)
+            if script_by_box
+            else 0
+        )
         if current is None:
             current = _Word(ch, x0, y0, x1, y1)
             words.append(current)
+            if word_runs is not None:
+                current_runs = [(ch, script)]
+                word_runs.append(current_runs)
         else:
             current.text += ch
             current.x1 = max(current.x1, x1)
             current.y0 = min(current.y0, y0)
             current.y1 = max(current.y1, y1)
+            if current_runs is not None:
+                current_runs.append((ch, script))
+    if word_runs is not None:
+        for word, runs in zip(words, word_runs, strict=True):
+            word.html_text = _render_script_runs(runs)
     return words
 
 
@@ -266,22 +366,160 @@ def _spans_columns(phrases: list[list[_Word]], bounds: list[float]) -> bool:
 def _rotation(visible: Sequence[Glyph]) -> int:
     """+1 when the table is printed turned a quarter anticlockwise (its text runs up the page),
     -1 when turned clockwise (text runs down), 0 when upright."""
+    # A mark (a decimal point, a comma) sits at the foot of its line: the step to it
+    # and from it is as much across the line as along it, whichever way the line runs,
+    # and a table of decimals turned a quarter would be voted upright by its points.
+    typical = _median([max(g[3] - g[1], g[4] - g[2]) for g in visible])
+    visible = [g for g in visible if max(g[3] - g[1], g[4] - g[2]) >= 0.5 * typical]
     up = down = across = 0
+    h_word_ys: list[float] = []
+    h_run_len = 1 if visible else 0
+    h_run_y = (visible[0][2] + visible[0][4]) / 2.0 if visible else 0.0
+
+    def _flush_h_run() -> None:
+        if h_run_len >= 3:
+            h_word_ys.append(h_run_y)
+
     for a, b in zip(visible, visible[1:], strict=False):
+        same_glyph = all(
+            abs(ca - cb) <= _SAME_GLYPH_TOLERANCE for ca, cb in zip(a[1:], b[1:], strict=True)
+        )
+        if same_glyph:
+            continue
         dx = (b[1] + b[3]) / 2.0 - (a[1] + a[3]) / 2.0
         dy = (b[2] + b[4]) / 2.0 - (a[2] + a[4]) / 2.0
         size = max(a[3] - a[1], a[4] - a[2], b[3] - b[1], b[4] - b[2])
         if abs(dx) > 2 * size or abs(dy) > 2 * size or (dx == 0 and dy == 0):
+            _flush_h_run()
+            h_run_len = 1
+            h_run_y = (b[2] + b[4]) / 2.0
             continue
         if abs(dy) > abs(dx):
             up += dy < 0
             down += dy > 0
+            _flush_h_run()
+            h_run_len = 1
+            h_run_y = (b[2] + b[4]) / 2.0
         else:
             across += 1
+            y_ov = min(a[4], b[4]) - max(a[2], b[2])
+            min_h = min(a[4] - a[2], b[4] - b[2])
+            if (
+                dx > 0
+                and b[1] - a[3] <= _WORD_GAP * size
+                and min_h > 0
+                and y_ov >= _SAME_LINE_OVERLAP * min_h
+            ):
+                h_run_len += 1
+                h_run_y = (h_run_y * (h_run_len - 1) + (b[2] + b[4]) / 2.0) / h_run_len
+            else:
+                _flush_h_run()
+                h_run_len = 1
+                h_run_y = (b[2] + b[4]) / 2.0
+    _flush_h_run()
+
+    # An upright table with rotated/vertical column headers and sparse or
+    # symbolic body cells still prints genuine >=3-glyph horizontal words across
+    # multiple row bands; a genuinely turned table (even with 2-glyph
+    # subscripts) prints its words vertically.
+    h_ybands: list[float] = []
+    for y in sorted(h_word_ys):
+        if not h_ybands or y - h_ybands[-1] >= 0.5 * typical:
+            h_ybands.append(y)
+    if len(h_ybands) >= 2:
+        return 0
+
     pairs = up + down + across
     if pairs < 8 or across > 0.4 * pairs:
         return 0
     return 1 if up >= down else -1
+
+
+# The marks a dotted or dashed rule is set with, as text.
+_LEADER_MARKS = frozenset(".\u00b7\u2026_-\u2010\u2013\u2014")
+# A rule is at least this many of one mark in a row ...
+_MIN_LEADER_RUN = 6
+# ... each within this many heights of the table's text from the one before: more
+# than dots set with a space between them step, less than one line is from the next.
+_LEADER_STEP = 1.5
+
+
+def _drop_leader_rules(chars: Sequence[Glyph], aspect: float | None = None) -> list[Glyph]:
+    """The chars without the dotted and dashed rules that are set as text.
+
+    Some tables are ruled with runs of full stops or dashes instead of drawn
+    lines, one run under every row. They are no part of any cell, and there can
+    be more of them than of everything else: the median glyph would then be a
+    dot, and every measure taken from it (what is one line, what is one word)
+    would tear the text apart. A rule is a run, in text-layer order, of at
+    least :data:`_MIN_LEADER_RUN` of one mark, each a short step from the one
+    before, with no text set against either end. Cells that hold one dash each,
+    one under the other, are a row's height apart and stay, and so does a run
+    inside a word ("ACGT------ACGT") or after one ("and so on......").
+    """
+    marks = [
+        i for i, g in enumerate(chars) if g[0] in _LEADER_MARKS and g[3] > g[1] and g[4] > g[2]
+    ]
+    if len(marks) < _MIN_LEADER_RUN:
+        return list(chars)
+    # A y unit of layout space is longer than an x unit by the page's shape; sizes
+    # and steps are compared in x units, whichever way the table is turned.
+    tall = aspect or _A4_ASPECT
+    text_size = _median(
+        [
+            max(g[3] - g[1], (g[4] - g[2]) * tall)
+            for g in chars
+            if g[0] and not g[0].isspace() and g[0] not in _LEADER_MARKS and g[3] > g[1]
+        ]
+    )
+    if text_size <= 0:
+        return list(chars)
+    reach = _LEADER_STEP * text_size
+
+    def _step(a: Glyph, b: Glyph) -> float:
+        return max(
+            abs((a[1] + a[3]) - (b[1] + b[3])) / 2.0,
+            abs((a[2] + a[4]) - (b[2] + b[4])) / 2.0 * tall,
+        )
+
+    def _text_against(mark: int, neighbour: int) -> bool:
+        if not 0 <= neighbour < len(chars):
+            return False
+        g = chars[neighbour]
+        if not g[0] or g[0].isspace() or g[0] in _LEADER_MARKS or g[3] <= g[1] or g[4] <= g[2]:
+            return False
+        return _step(chars[mark], g) <= text_size
+
+    drop: set[int] = set()
+    run: list[int] = []
+
+    def _close() -> None:
+        if (
+            len(run) >= _MIN_LEADER_RUN
+            and not _text_against(run[0], run[0] - 1)
+            and not _text_against(run[-1], run[-1] + 1)
+        ):
+            drop.update(run)
+        run.clear()
+
+    previous = -1
+    for i in marks:
+        g = chars[i]
+        if run:
+            last = chars[run[-1]]
+            between = chars[previous + 1 : i]
+            if (
+                g[0] != last[0]
+                or _step(g, last) > reach
+                or any(not c[0].isspace() for c in between if c[0])
+            ):
+                _close()
+        run.append(i)
+        previous = i
+    _close()
+    if not drop:
+        return list(chars)
+    return [g for i, g in enumerate(chars) if i not in drop]
 
 
 def _turn(g: Glyph, turn: int) -> Glyph:
@@ -1126,13 +1364,29 @@ def _detect_row_colspans(
     return accepted
 
 
+_DETACHED_DECIMAL_AFTER_OP_RE = re.compile(r"(?P<prefix>[=<>≤≥±−–—\-(\[]\s*)\. (?=\d)")
+_DETACHED_DECIMAL_LEADING_RE = re.compile(r"^\. (?=\d)")
+_PROSE_WORD_RE = re.compile(r"[A-Za-z]{2,}")
+
+
+def _repair_detached_decimals(line: str) -> str:
+    """Rejoin a decimal point split from its digits by a literal space in a numeric cell."""
+    if ". " not in line:
+        return line
+    out = _DETACHED_DECIMAL_AFTER_OP_RE.sub(r"\g<prefix>.", line)
+    if out.startswith(". ") and not _PROSE_WORD_RE.search(out):
+        out = _DETACHED_DECIMAL_LEADING_RE.sub(".", out)
+    return out
+
+
 def _cell_text(lines: list[str]) -> str:
     """One cell's text from its lines, with words broken at a line end joined again."""
-    if len(lines) == 1:
-        return lines[0]
+    repaired = [_repair_detached_decimals(line) for line in lines]
+    if len(repaired) == 1:
+        return repaired[0]
     from bibr.input.consolidate_text import _dehyphenate_word_linewraps, _resolve_stx_marks
 
-    return _dehyphenate_word_linewraps(_resolve_stx_marks("\n".join(lines))).replace("\n", " ")
+    return _dehyphenate_word_linewraps(_resolve_stx_marks("\n".join(repaired))).replace("\n", " ")
 
 
 def _collapse_vertical_header_runs(
@@ -1145,9 +1399,9 @@ def _collapse_vertical_header_runs(
     In dense upright tables whose column headers are printed vertically (text
     running up the page in text-layer order), leaving the glyphs as-is turns
     each header word into a stack of single-letter rows. When >=2 distinct
-    upward vertical runs of >=3 letters sit in the header band strictly above
-    the first horizontal multi-glyph row, each run is replaced by a single
-    upright glyph token centered on its x-column at the header band's bottom y.
+    upward vertical runs of >=3 letters sit in header band(s) alongside upright
+    body/stub text, each run is replaced by a single upright glyph token on its
+    x-column within its horizontal band.
     """
     visible_indices = [
         i
@@ -1157,37 +1411,52 @@ def _collapse_vertical_header_runs(
     if len(visible_indices) < 6:
         return list(chars)
 
-    # Identify upward vertical runs in text-layer order: same x column, dy < 0.
+    step_limit = max(width, height)
+    # Identify upward vertical runs in text-layer order: same x column, dy > 0 upward.
     runs: list[list[int]] = []
     cur_run: list[int] = []
+    last_tall_idx: int | None = None
     for ci in visible_indices:
         g = chars[ci]
+        is_small = max(g[3] - g[1], g[4] - g[2]) < 0.5 * height
         if cur_run:
-            prev = chars[cur_run[-1]]
+            ref_idx = last_tall_idx if last_tall_idx is not None else cur_run[-1]
+            prev = chars[ref_idx]
             dx = abs((g[1] + g[3]) / 2.0 - (prev[1] + prev[3]) / 2.0)
             dy = (prev[2] + prev[4]) / 2.0 - (g[2] + g[4]) / 2.0  # > 0 when running upward
-            if dx <= 0.65 * max(width, height) and 0.0 < dy <= 1.8 * max(width, height):
+            x_ov = min(g[3], prev[3]) - max(g[1], prev[1]) > 0
+            x_ok = dx <= (1.2 * step_limit if is_small and x_ov else 0.65 * step_limit)
+            y_ok = (
+                0.0
+                < dy
+                <= (
+                    2.5 * step_limit if last_tall_idx is not None and is_small else 1.8 * step_limit
+                )
+            )
+            # Also allow small word spaces (a single space glyph between two upward glyphs)
+            # within ~2.6 * step_limit when there is a space in chars[cur_run[-1]+1 : ci].
+            if not y_ok and not is_small and 0.0 < dy <= 2.6 * step_limit:
+                between = chars[cur_run[-1] + 1 : ci]
+                if any(c[0] and c[0].isspace() for c in between):
+                    y_ok = True
+            if x_ok and y_ok:
                 cur_run.append(ci)
+                if not is_small:
+                    last_tall_idx = ci
                 continue
             if len(cur_run) >= 3:
                 runs.append(cur_run)
         cur_run = [ci]
+        last_tall_idx = None if is_small else ci
     if len(cur_run) >= 3:
         runs.append(cur_run)
 
     if len(runs) < 2:
         return list(chars)
 
-    # Only keep runs sitting in the top header band (no upright multi-char word above them).
     run_idx_set = {ci for run in runs for ci in run}
-    # Find lowest bottom y of all vertical runs and check that upright body sits below them.
-    run_y_max = max(chars[ci][4] for ci in run_idx_set)
     body_glyphs = [chars[ci] for ci in visible_indices if ci not in run_idx_set]
     if not body_glyphs:
-        return list(chars)
-    # Require that most body glyphs sit below the vertical header band.
-    below_count = sum(1 for g in body_glyphs if (g[2] + g[4]) / 2.0 >= run_y_max - 0.5 * height)
-    if below_count < 0.7 * len(body_glyphs):
         return list(chars)
 
     # Require >=2 distinct x-columns among the vertical runs.
@@ -1195,17 +1464,87 @@ def _collapse_vertical_header_runs(
     if max(run_xs) - min(run_xs) < 1.5 * width:
         return list(chars)
 
-    # Replace each vertical run with one horizontal token at the bottom of the header band.
-    band_y1 = run_y_max
-    band_y0 = band_y1 - height
-    run_start_map = {run[0]: run for run in runs}
+    # Require either that most body glyphs sit below the vertical header band OR
+    # that body glyphs contain horizontal multi-glyph words (upright stub/body
+    # alongside multi-row vertical headers).
+    run_y_max = max(chars[ci][4] for ci in run_idx_set)
+    below_count = sum(1 for g in body_glyphs if (g[2] + g[4]) / 2.0 >= run_y_max - 0.5 * height)
+    if below_count < 0.7 * len(body_glyphs):
+        h_pairs = 0
+        for a, b in zip(body_glyphs, body_glyphs[1:], strict=False):
+            dx = (b[1] + b[3]) / 2.0 - (a[1] + a[3]) / 2.0
+            dy = (b[2] + b[4]) / 2.0 - (a[2] + a[4]) / 2.0
+            sz = max(a[3] - a[1], a[4] - a[2], b[3] - b[1], b[4] - b[2])
+            if 0 < dx <= 2 * sz and abs(dy) <= abs(dx) and min(a[4], b[4]) > max(a[2], b[2]):
+                h_pairs += 1
+        if h_pairs < 3:
+            return list(chars)
+
+    # Group runs into horizontal row bands by y-interval overlap so multi-level
+    # vertical rows stay in separate bands without collapsing across tiers.
+    run_boxes = [
+        (
+            min(chars[ci][1] for ci in run),
+            min(chars[ci][2] for ci in run),
+            max(chars[ci][3] for ci in run),
+            max(chars[ci][4] for ci in run),
+        )
+        for run in runs
+    ]
+    bands: list[tuple[float, float]] = []
+    run_band = [0] * len(runs)
+    for idx in sorted(range(len(runs)), key=lambda i: run_boxes[i][1]):
+        _, y0, _, y1 = run_boxes[idx]
+        matched = None
+        for b_idx, (by0, by1) in enumerate(bands):
+            if min(y1, by1) - max(y0, by0) > 0:
+                matched = b_idx
+                bands[b_idx] = (min(by0, y0), max(by1, y1))
+                break
+        if matched is None:
+            matched = len(bands)
+            bands.append((y0, y1))
+        run_band[idx] = matched
+
+    # Merge consecutive runs in the same band and x-column (e.g. a wrapped or
+    # space-separated multi-word vertical header cell).
+    merged_runs: list[tuple[list[int], int]] = []
+    for r_idx, run in enumerate(runs):
+        b_idx = run_band[r_idx]
+        xc = sum((chars[ci][1] + chars[ci][3]) / 2.0 for ci in run) / len(run)
+        if merged_runs and merged_runs[-1][1] == b_idx:
+            prev_run, _ = merged_runs[-1]
+            prev_xc = sum((chars[ci][1] + chars[ci][3]) / 2.0 for ci in prev_run) / len(prev_run)
+            prev_top = min(chars[ci][2] for ci in prev_run)
+            cur_bot = max(chars[ci][4] for ci in run)
+            if (
+                abs(xc - prev_xc) <= 0.65 * step_limit
+                and 0.0 <= prev_top - cur_bot <= 3.5 * step_limit
+            ):
+                prev_run.extend(run)
+                continue
+        merged_runs.append((list(run), b_idx))
+
+    run_idx_set = {ci for run, _ in merged_runs for ci in run}
+    run_start_map = {run[0]: (run, b_idx) for run, b_idx in merged_runs}
     out: list[Glyph] = []
     for i, g in enumerate(chars):
         if i in run_start_map:
-            run = run_start_map[i]
-            text = "".join(chars[ci][0] for ci in run)
+            run, b_idx = run_start_map[i]
+            parts: list[str] = []
+            for pos, ci in enumerate(run):
+                if pos > 0:
+                    prev_ci = run[pos - 1]
+                    if any(c[0] and c[0].isspace() for c in chars[prev_ci + 1 : ci]) or (
+                        chars[prev_ci][2] - chars[ci][4] > 0.6 * step_limit
+                    ):
+                        parts.append(" ")
+                parts.append(chars[ci][0])
+            text = "".join(parts)
             x0 = min(chars[ci][1] for ci in run)
             x1 = max(chars[ci][3] for ci in run)
+            band_y1 = bands[b_idx][1]
+            band_y0 = band_y1 - height
             out.append((text, x0, band_y0, x1, band_y1))
         elif i in run_idx_set:
             continue
@@ -1240,12 +1579,28 @@ def build_table_structure(
     *,
     rules: Sequence[RulingLine] | None = None,
     tsr_meta: dict[str, Any] | None = None,
+    script_styles: Mapping[tuple[float, float], int] | None = None,
 ) -> RebuiltTable | None:
     """Rebuild HTML (with explicit ``<thead>``/``<tbody>``), 2D cell grid, and header count."""
+    chars = _drop_leader_rules(chars, aspect)
     visible = [g for g in chars if g[0] and not g[0].isspace() and g[3] > g[1] and g[4] > g[2]]
     if not visible:
         return None
     turn = _rotation(visible)
+    script_by_box: dict[tuple[float, float, float, float], int] | None = None
+    if script_styles:
+        mapped: dict[tuple[float, float, float, float], int] = {}
+        for g in chars:
+            if not g[0] or g[0].isspace() or g[3] <= g[1] or g[4] <= g[2]:
+                continue
+            st = script_styles.get((round((g[1] + g[3]) * 0.5, 2), round((g[2] + g[4]) * 0.5, 2)))
+            if st and (st & (SUP | SUB)):
+                tg = _turn(g, turn) if turn else g
+                mapped[(round(tg[1], 2), round(tg[2], 2), round(tg[3], 2), round(tg[4], 2))] = (
+                    st & (SUP | SUB)
+                )
+        if mapped:
+            script_by_box = mapped
     if turn:
         chars = [_turn(g, turn) for g in chars]
         visible = [_turn(g, turn) for g in visible]
@@ -1269,7 +1624,7 @@ def build_table_structure(
     else:
         chars = _collapse_vertical_header_runs(chars, height, width)
 
-    lines = _lines(_words(chars, height, width), height)
+    lines = _lines(_words(chars, height, width, script_by_box=script_by_box), height)
     if not lines:
         return None
     ws_bounds = _column_bounds(lines, width)
@@ -1291,7 +1646,7 @@ def build_table_structure(
     # First pass: resolve cell spans and cell text for every row.
     row_specs: list[list[tuple[int, str]]] = []  # per row: list of (colspan, text)
     grid: list[list[str]] = []
-    row_has_span: list[bool] = []
+    merged: list[tuple[int, int, int, int, float]] = []
     for row_idx, row_lines in enumerate(rows):
         spans = (
             _detect_row_colspans(
@@ -1322,43 +1677,54 @@ def build_table_structure(
                 c = sp[1] + 1
 
             slot_lines: dict[tuple[int, int], list[str]] = {sp: [] for sp in slot_order}
+            slot_word_lines: dict[tuple[int, int], list[list[_Word]]] = {
+                sp: [] for sp in slot_order
+            }
             for line in row_lines:
-                per_slot: dict[tuple[int, int], list[str]] = {}
+                per_slot: dict[tuple[int, int], list[_Word]] = {}
                 for word in line:
                     col = _column(word.x_centre, bounds)
                     sp = col_to_span.get(col, (col, col))
-                    per_slot.setdefault(sp, []).append(word.text)
+                    per_slot.setdefault(sp, []).append(word)
                 for sp, words in per_slot.items():
-                    slot_lines[sp].append(" ".join(words))
+                    slot_lines[sp].append(" ".join(w.text for w in words))
+                    slot_word_lines[sp].append(words)
 
             row_grid = [""] * ncols
             spec: list[tuple[int, str]] = []
             for sp in slot_order:
                 text = _cell_text(slot_lines[sp]) if slot_lines[sp] else ""
+                cell_markup = _cell_html(text, slot_word_lines[sp]) if text else ""
                 span_len = sp[1] - sp[0] + 1
                 for col in range(sp[0], sp[1] + 1):
                     row_grid[col] = text
-                spec.append((span_len, text))
+                spec.append((span_len, cell_markup))
             row_specs.append(spec)
             grid.append(row_grid)
-            row_has_span.append(True)
+            merged.extend((row_idx, row_idx, left, right, 1.0) for left, right in spans)
             continue
 
         cells: list[list[str]] = [[] for _ in range(ncols)]
+        cell_word_lines: list[list[list[_Word]]] = [[] for _ in range(ncols)]
         for line in row_lines:
-            parts: dict[int, list[str]] = {}
+            parts: dict[int, list[_Word]] = {}
             if _spans_columns(_phrases(line, width), bounds):
                 # One cell, in the column the line starts in.
-                parts[_column(line[0].x_centre, bounds)] = [w.text for w in line]
+                parts[_column(line[0].x_centre, bounds)] = list(line)
             else:
                 for word in line:
-                    parts.setdefault(_column(word.x_centre, bounds), []).append(word.text)
+                    parts.setdefault(_column(word.x_centre, bounds), []).append(word)
             for column, words in parts.items():
-                cells[column].append(" ".join(words))
+                cells[column].append(" ".join(w.text for w in words))
+                cell_word_lines[column].append(words)
         row_texts = [_cell_text(cell) if cell else "" for cell in cells]
         grid.append(row_texts)
-        row_specs.append([(1, text) for text in row_texts])
-        row_has_span.append(False)
+        row_specs.append(
+            [
+                (1, _cell_html(text, cell_word_lines[col]) if text else "")
+                for col, text in enumerate(row_texts)
+            ]
+        )
 
     # Second pass: shared header-row detection (booktabs midrule -> colspan -> numeric jump).
     h_rule_after_row = [
@@ -1368,18 +1734,17 @@ def build_table_structure(
         for i in range(len(rows))
     ]
     header_rows = detect_header_rows(
-        grid,
-        row_has_span=row_has_span,
-        h_rule_after_row=h_rule_after_row if h_rules else None,
+        grid, merged, h_rule_after_row=h_rule_after_row if h_rules else None
     )
+    header_rows = complete_header(header_rows, grid, merged)
 
     def _render_row(spec: list[tuple[int, str]], tag: str) -> str:
         parts = ["<tr>"]
-        for span_len, text in spec:
+        for span_len, cell_markup in spec:
             if span_len > 1:
-                parts.append(f'<{tag} colspan="{span_len}">{html.escape(text)}</{tag}>')
+                parts.append(f'<{tag} colspan="{span_len}">{cell_markup}</{tag}>')
             else:
-                parts.append(f"<{tag}>{html.escape(text)}</{tag}>")
+                parts.append(f"<{tag}>{cell_markup}</{tag}>")
         parts.append("</tr>")
         return "".join(parts)
 
@@ -1395,9 +1760,13 @@ def build_table_structure(
     out.append("</table>")
     if tsr_meta is not None:
         tsr_meta["words_turned"] = [(w.text, w.x0, w.y0, w.x1, w.y1) for w in all_words]
+        if any(w.html_text is not None for w in all_words):
+            tsr_meta["words_html"] = [w.html_text for w in all_words]
         tsr_meta["turn"] = turn
         tsr_meta["n_h_rules"] = len(h_rules)
-        tsr_meta["tl_has_spans"] = any(row_has_span)
+        tsr_meta["h_rules"] = h_rules
+        tsr_meta["v_rules"] = v_rules
+        tsr_meta["tl_has_spans"] = bool(merged)
     return RebuiltTable("".join(out), grid, header_rows)
 
 

@@ -164,8 +164,8 @@ class VllmOcrServer:
             logger.warning(
                 "vLLM is not installed in this environment; launching PaddleOCR-VL through an "
                 "isolated `uv tool run --from vllm==0.35.0` environment instead. The first run "
-                "downloads several GB and can take minutes before OCR starts. Install it once "
-                "with `uv sync --extra vllm` to skip this bootstrap."
+                "downloads several GB and can take minutes before OCR starts. "
+                "On Python 3.11.5 through 3.13, `uv sync --extra vllm` skips this bootstrap."
             )
             cmd = ["uv", "tool", "run"]
             if sys.version_info >= (3, 14):

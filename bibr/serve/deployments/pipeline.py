@@ -16,7 +16,7 @@ import time
 import weakref
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from fastapi import HTTPException
 
@@ -28,7 +28,10 @@ from bibr.serve.jobs import _sanitize_request_id
 from bibr.serve.logsetup import configure_worker_logging
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from bibr.cache import ResponseCache
+    from bibr.pipeline.context import RefParseStrategy, RefSegStrategy, RunConfig, RunMode
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +511,10 @@ class BibrPipelineAPI:
             }:
                 preload_fn = getattr(self._pipeline._resources, "preload_standard_models", None)
                 if callable(preload_fn):
-                    preload_fn(text_layer_route=(self._pipeline.ocr_route == "text-layer"))
+                    preload_fn(
+                        config=self._pipeline._config,
+                        text_layer_route=(self._pipeline.ocr_route == "text-layer"),
+                    )
 
         self._cache: ResponseCache | None = None
         self._cache_inited = False
@@ -693,6 +699,33 @@ class BibrPipelineAPI:
             raise HTTPException(status_code=400, detail=error)
         return normalized
 
+    def _request_config(self, inputs: dict) -> RunConfig:
+        """Resolve the request once, before cache lookup or waiting for another worker."""
+        deployment = self._pipeline._config
+        base = dataclasses.replace(
+            deployment,
+            mode=self._effective_mode(inputs.get("mode")),
+            ref_seg_strategy=inputs.get("ref_seg") or deployment.ref_seg_strategy,
+            ref_parse_strategy=inputs.get("refs") or deployment.ref_parse_strategy,
+        )
+        settings = base.effective_settings(self._settings)
+        ref_seg, refs = base.reference_strategies(settings)
+        figures = inputs["include_figures"]
+        crossref = inputs.get("crossref")
+        return dataclasses.replace(
+            base,
+            start_page=inputs["start_page"],
+            end_page=inputs["end_page"],
+            include_figures=settings.FIGURE_IMAGES if figures is None else figures,
+            include_regions=inputs["include_regions"],
+            include_region_meta=bool(inputs.get("include_region_meta", False)),
+            include_diagnostics=bool(inputs.get("include_diagnostics", False)),
+            consolidate=inputs["consolidate"] or settings.crossref.consolidate,
+            crossref=base.crossref if crossref is None else crossref,
+            ref_seg_strategy=cast("RefSegStrategy", ref_seg),
+            ref_parse_strategy=cast("RefParseStrategy", refs),
+        )
+
     async def predict(self, inputs: dict) -> dict:
         self._ensure_cache()
         # PIPELINE_TIMEOUT bounds the whole request: the waits for an
@@ -701,37 +734,7 @@ class BibrPipelineAPI:
         deadline = asyncio.get_running_loop().time() + self._settings.pipeline.timeout
 
         filename = inputs["filename"]
-        content = inputs["content"]
-        start_page = inputs["start_page"]
-        end_page = inputs["end_page"]
-        include_figures = inputs["include_figures"]
-        include_regions = inputs["include_regions"]
-        # Optional keys: direct embedders' inputs may predate these fields.
-        include_region_meta = bool(inputs.get("include_region_meta", False))
-        include_diagnostics = bool(inputs.get("include_diagnostics", False))
-        # Effective mode (request field wins, else server-side setting) is used
-        # for the cache key so cached entries can't leak across deployments that
-        # differ only in CROSSREF_CONSOLIDATE. The RunConfig keeps the raw
-        # request value — None defers to the setting at export time.
-        consolidate = inputs["consolidate"]
-        effective_consolidate = consolidate or self._settings.crossref.consolidate
-        # Same for enrichment: the cache key carries the *effective* switch so
-        # a ``crossref=true`` request never reads back a cached unenriched
-        # result (or vice versa) under the same file hash.
-        effective_crossref = self._effective_crossref(inputs.get("crossref"))
-        # Per-request ref-strategy overrides (None → server-side settings). The
-        # RunConfig keeps the raw request values (None defers at run time); the
-        # cache key uses the *effective* resolved strategies so a refs=off pass
-        # can't collide with a full-reference result under the same file hash.
-        refs = inputs.get("refs")
-        ref_seg = inputs.get("ref_seg")
-        from bibr.extract.ref_extractor import _resolve_ref_strategies
-
-        eff_ref_seg, eff_refs = _resolve_ref_strategies(ref_seg, refs)
-        # The effective run mode, for the same reason: a deployment can change
-        # mode, and a request can name either, so a standard result must never
-        # answer an XL request.
-        effective_mode = self._effective_mode(inputs.get("mode"))
+        config = self._request_config(inputs)
 
         # decode_request computes this while streaming. Direct embedders that
         # bypass decode retain a compatibility fallback.
@@ -739,7 +742,7 @@ class BibrPipelineAPI:
         if digest is None:
             import hashlib
 
-            digest = await asyncio.to_thread(lambda: hashlib.sha256(content).hexdigest())
+            digest = (await asyncio.to_thread(hashlib.sha256, inputs["content"])).hexdigest()
         file_hash = digest[:16]
         # The cache is shared by every caller, so it is keyed on the full
         # SHA-256: 64 bits can be collided on purpose, and the colliding upload
@@ -747,25 +750,28 @@ class BibrPipelineAPI:
         # picks the parser, so the same bytes as .html and .xml are two results.
         cache_key = self._cache_key(
             digest,
-            start_page,
-            end_page,
-            include_figures,
-            include_regions,
-            effective_consolidate,
-            refs=eff_refs,
-            ref_seg=eff_ref_seg,
-            crossref=effective_crossref,
+            config.start_page,
+            config.end_page,
+            bool(config.include_figures),
+            config.include_regions,
+            config.consolidate,
+            refs=config.ref_parse_strategy,
+            ref_seg=config.ref_seg_strategy,
+            crossref=config.enrichment_enabled(self._settings),
             input_format=Path(filename).suffix,
-            include_region_meta=include_region_meta,
-            include_diagnostics=include_diagnostics,
-            mode=effective_mode,
-            ocr_route=getattr(getattr(self, "_pipeline", None), "ocr_route", None),
+            include_region_meta=config.include_region_meta,
+            include_diagnostics=config.include_diagnostics,
+            mode=config.mode,
+            ocr_route=getattr(self._pipeline, "ocr_route", None),
         )
 
-        if not self._cache:
+        async def run_pipeline() -> dict:
             return await self._run_pipeline(
-                inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
+                inputs, config=config, file_hash=file_hash, cache_key=cache_key, deadline=deadline
             )
+
+        if not self._cache:
+            return await run_pipeline()
 
         cache_start = time.perf_counter()
         allow_raw_hit = bool(inputs.get("_release_content"))
@@ -804,6 +810,7 @@ class BibrPipelineAPI:
                     return cached_response
                 return await self._run_distributed_singleflight(
                     inputs,
+                    run_pipeline=run_pipeline,
                     file_hash=file_hash,
                     cache_key=cache_key,
                     filename=filename,
@@ -819,6 +826,7 @@ class BibrPipelineAPI:
         self,
         inputs: dict,
         *,
+        run_pipeline: Callable[[], Awaitable[dict]],
         file_hash: str,
         cache_key: str,
         filename: str,
@@ -832,9 +840,7 @@ class BibrPipelineAPI:
                 cache_key=cache_key,
                 settings=self._settings,
             )
-            return await self._run_pipeline(
-                inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-            )
+            return await run_pipeline()
 
         assert self._cache is not None  # predict() returns early without a cache
         try:
@@ -854,9 +860,7 @@ class BibrPipelineAPI:
                 cache_key=cache_key,
                 settings=self._settings,
             )
-            return await self._run_pipeline(
-                inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-            )
+            return await run_pipeline()
 
         if lease is not None:
             _emit_singleflight_metric(
@@ -866,9 +870,7 @@ class BibrPipelineAPI:
             )
             renew_task = asyncio.create_task(self._renew_cache_lease(lease, cache_key))
             try:
-                return await self._run_pipeline(
-                    inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-                )
+                return await run_pipeline()
             finally:
                 renew_task.cancel()
                 await asyncio.gather(renew_task, return_exceptions=True)
@@ -916,9 +918,7 @@ class BibrPipelineAPI:
                         cache_key=cache_key,
                         settings=self._settings,
                     )
-                    return await self._run_pipeline(
-                        inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-                    )
+                    return await run_pipeline()
                 if raw_cached:
                     cached_response = await self._decode_cached_response(
                         cache_key,
@@ -956,9 +956,7 @@ class BibrPipelineAPI:
                         cache_key=cache_key,
                         settings=self._settings,
                     )
-                    return await self._run_pipeline(
-                        inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-                    )
+                    return await run_pipeline()
                 if cached_response is not None:
                     _emit_singleflight_metric(
                         "waiter_hit",
@@ -980,9 +978,7 @@ class BibrPipelineAPI:
                         cache_key=cache_key,
                         settings=self._settings,
                     )
-                    return await self._run_pipeline(
-                        inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-                    )
+                    return await run_pipeline()
             if not lease_alive:
                 # The owner's publish and lease release may both have landed
                 # between this poll's cache read and the lease check — re-read
@@ -1006,9 +1002,7 @@ class BibrPipelineAPI:
                         cache_key=cache_key,
                         settings=self._settings,
                     )
-                    return await self._run_pipeline(
-                        inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-                    )
+                    return await run_pipeline()
                 if cached_response is not None:
                     _emit_singleflight_metric(
                         "waiter_hit",
@@ -1037,9 +1031,7 @@ class BibrPipelineAPI:
                         cache_key=cache_key,
                         settings=self._settings,
                     )
-                    return await self._run_pipeline(
-                        inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-                    )
+                    return await run_pipeline()
                 if takeover is None:
                     continue
                 _emit_singleflight_metric(
@@ -1049,9 +1041,7 @@ class BibrPipelineAPI:
                 )
                 renew_task = asyncio.create_task(self._renew_cache_lease(takeover, cache_key))
                 try:
-                    return await self._run_pipeline(
-                        inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-                    )
+                    return await run_pipeline()
                 finally:
                     renew_task.cancel()
                     await asyncio.gather(renew_task, return_exceptions=True)
@@ -1071,9 +1061,7 @@ class BibrPipelineAPI:
             cache_key=cache_key,
             settings=self._settings,
         )
-        return await self._run_pipeline(
-            inputs, file_hash=file_hash, cache_key=cache_key, deadline=deadline
-        )
+        return await run_pipeline()
 
     async def _renew_cache_lease(self, lease, cache_key: str) -> None:
         """Keep an owned lease alive; losing it never cancels extraction."""
@@ -1132,6 +1120,7 @@ class BibrPipelineAPI:
         from bibr.utils.compression import is_zstd, zstd_compress, zstd_decompress
         from bibr.utils.json_fast import dumps_bytes, loads_bytes
 
+        assert self._cache is not None
         # Fast zero-decompress cache envelope ``BZ1\n[filename, raw_size]\n<zstd_bytes>``.
         # When called from the serve worker (``allow_raw_hit=True``) and the filename
         # matches, forward the stored Zstd bytes directly over IPC with zero decompression,
@@ -1199,6 +1188,8 @@ class BibrPipelineAPI:
         # other in-flight requests on the worker's event loop.
         try:
             paper_json, raw_json_bytes, zstd_bytes = await asyncio.to_thread(_parse, cached)
+            if not isinstance(paper_json, dict):
+                raise ValueError("Expected a paper JSON object")
         except (ValueError, UnicodeDecodeError, TypeError, OSError):
             logger.warning("Corrupt response cache entry %s; deleting", cache_key, exc_info=True)
             await self._bounded_cache_call(self._cache.delete(cache_key), what="delete")
@@ -1206,7 +1197,7 @@ class BibrPipelineAPI:
         # v11+: the input artifact's identity lives at the root ``source`` block.
         # When the cached filename already matches, preserve raw/zstd bytes so
         # worker.py skips re-serialization completely.
-        source = paper_json.get("source") if isinstance(paper_json, dict) else None
+        source = paper_json.get("source")
         encoded_reuse: bytes | None = raw_json_bytes
         zstd_reuse: bytes | None = zstd_bytes
         if isinstance(source, dict) and source.get("file_name") != filename:
@@ -1214,6 +1205,7 @@ class BibrPipelineAPI:
             encoded_reuse = None
             zstd_reuse = None
             if allow_raw_hit:
+
                 def _repack() -> tuple[bytes, bytes]:
                     raw_out = dumps_bytes(paper_json, allow_nan=False)
                     return raw_out, zstd_compress(raw_out, level=3)
@@ -1255,6 +1247,7 @@ class BibrPipelineAPI:
         job_id: str | None = None,
         allow_raw_hit: bool = False,
     ) -> dict | None:
+        assert self._cache is not None
         cached = await self._bounded_cache_call(self._cache.get(cache_key), what="get")
         if not cached:
             return None
@@ -1286,43 +1279,15 @@ class BibrPipelineAPI:
         return HTTPException(status_code=504, detail="Pipeline processing timed out")
 
     async def _run_pipeline(
-        self, inputs: dict, *, file_hash: str, cache_key: str, deadline: float
+        self,
+        inputs: dict,
+        *,
+        config: RunConfig,
+        file_hash: str,
+        cache_key: str,
+        deadline: float,
     ) -> dict:
         filename = inputs["filename"]
-        content = inputs["content"]
-        start_page = inputs["start_page"]
-        end_page = inputs["end_page"]
-        include_figures = inputs["include_figures"]
-        include_regions = inputs["include_regions"]
-        include_region_meta = bool(inputs.get("include_region_meta", False))
-        include_diagnostics = bool(inputs.get("include_diagnostics", False))
-        consolidate = inputs["consolidate"]
-        refs = inputs.get("refs")
-        ref_seg = inputs.get("ref_seg")
-        crossref = inputs.get("crossref")
-        mode = inputs.get("mode")
-
-        # Per-request fields ride on a fresh RunConfig; the pipeline is shared.
-        overrides: dict[str, object] = {
-            "start_page": start_page,
-            "end_page": end_page,
-            "include_figures": include_figures,
-            "include_regions": include_regions,
-            "include_region_meta": include_region_meta,
-            "include_diagnostics": include_diagnostics,
-            "consolidate": consolidate,
-            "ref_seg_strategy": ref_seg,
-            "ref_parse_strategy": refs,
-        }
-        # Only an explicit request value replaces the deployment's tri-state
-        # ``crossref``; an absent field keeps whatever the pipeline was built
-        # with (normally None → CROSSREF_ENRICH).
-        if crossref is not None:
-            overrides["crossref"] = crossref
-        # Likewise the mode: absent keeps the deployment's.
-        if mode is not None:
-            overrides["mode"] = mode
-        config = dataclasses.replace(self._pipeline._config, **overrides)
 
         # Gate entry into the expensive pipeline run. The async loop dispatches
         # unbounded concurrent predicts per worker; without this, a flood of
@@ -1333,7 +1298,7 @@ class BibrPipelineAPI:
         gate = inflight_sem if inflight_sem is not None else _NULL_GATE
         process_kwargs = {
             "paper_id": file_hash,
-            "content": content,
+            "content": inputs["content"],
             "config": config,
         }
         if inputs.get("content_hash") is not None:
@@ -1454,28 +1419,17 @@ class BibrPipelineAPI:
         # stamp.
         return output["paper_json"]
 
-    def _effective_crossref(self, requested: bool | None) -> bool:
-        """Resolve a request's tri-state ``crossref`` the way the pipeline will."""
-        if requested is not None:
-            return bool(requested)
-        pipeline = getattr(self, "_pipeline", None)
-        config = getattr(pipeline, "_config", None)
-        deployment_default = getattr(config, "crossref", None)
-        if deployment_default is not None:
-            return bool(deployment_default)
-        return bool(self._settings.crossref.enrich)
-
-    def _effective_mode(self, requested: str | None) -> str:
+    def _effective_mode(self, requested: str | None) -> RunMode:
         """Resolve a request's ``mode`` the way the pipeline will: its value, else the deployment's."""
         from bibr.run_mode import normalize_mode, resolve_mode
 
         norm_requested = normalize_mode(requested)
         if norm_requested in ("standard", "xl"):
-            return norm_requested
+            return cast("RunMode", norm_requested)
         pipeline = getattr(self, "_pipeline", None)
         deployment_mode = normalize_mode(getattr(getattr(pipeline, "_config", None), "mode", None))
         if deployment_mode in ("standard", "xl"):
-            return deployment_mode
+            return cast("RunMode", deployment_mode)
         return resolve_mode(self._settings, backend="cloud")
 
     @staticmethod

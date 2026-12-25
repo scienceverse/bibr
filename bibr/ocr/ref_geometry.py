@@ -51,40 +51,39 @@ def group_chars_into_lines(
     ``font_size`` is the median glyph height.
     """
     lines: list[LineRecord] = []
-    buf: list[tuple[str, tuple[float, float, float, float]]] = []
+    buf: list[str] = []
+    heights: list[float] = []
+    x0 = y_bottom = float("inf")
+    x1 = y_top = float("-inf")
 
     def flush() -> None:
+        nonlocal x0, y_bottom, x1, y_top
         if not buf:
             return
-        text = "".join(c for c, _ in buf).strip()
-        if text:
-            x0 = float("inf")
-            x1 = float("-inf")
-            y_bottom = float("inf")
-            y_top = float("-inf")
-            heights: list[float] = []
-            for c, b in buf:
-                if b[0] < x0:
-                    x0 = b[0]
-                if not c.isspace():
-                    if b[2] > x1:
-                        x1 = b[2]
-                    if b[1] < y_bottom:
-                        y_bottom = b[1]
-                    if b[3] > y_top:
-                        y_top = b[3]
-                    heights.append(b[3] - b[1])
-            if heights:
-                heights.sort()
-                fs = heights[len(heights) // 2]
-                lines.append(LineRecord(text, page, x0, y_top, x1, y_bottom, fs))
+        if heights:
+            heights.sort()
+            fs = heights[len(heights) // 2]
+            lines.append(LineRecord("".join(buf).strip(), page, x0, y_top, x1, y_bottom, fs))
+            heights.clear()
         buf.clear()
+        x0 = y_bottom = float("inf")
+        x1 = y_top = float("-inf")
 
     for ch, box in chars:
         if ch in ("\n", "\r"):
             flush()
         elif ch:
-            buf.append((ch, box))
+            buf.append(ch)
+            if box[0] < x0:
+                x0 = box[0]
+            if not ch.isspace():
+                if box[2] > x1:
+                    x1 = box[2]
+                if box[1] < y_bottom:
+                    y_bottom = box[1]
+                if box[3] > y_top:
+                    y_top = box[3]
+                heights.append(box[3] - box[1])
     flush()
     return lines
 
@@ -97,23 +96,23 @@ def _extract_page_chars(
     *,
     codes: list[int] | None = None,
     char_boxes: list[tuple[float, float, float, float] | None] | None = None,
-    codes_repaired: bool = False,
     has_legacy_math_font: bool | None = None,
 ) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """The page's chars with their tight boxes, in pdfium's order.
+
+    *codes* are the page's codes from ``_build_page_char_records``, which holds
+    the signs of math fonts already. A glyph with no character that pdfium
+    leaves out of its page text is U+0001 here, so that a table can mark it.
+    """
     import pypdfium2 as pdfium
 
-    from bibr.ocr.math_font_repair import REPAIRABLE_CODES, PageMathFontRepair
+    from bibr.ocr.math_font_repair import math_font_repairs
     from bibr.ocr.native_text import _SPACING_ACCENTS, compose_spacing_accents
 
     n_chars = textpage.count_chars()
     if not n_chars:
         return []
 
-    need_repair = has_legacy_math_font is not False
-    math_repair = PageMathFontRepair(textpage, enabled=need_repair)
-    repair_at = math_repair.repair_at
-    repair_active = math_repair._enabled
-    repairable_codes = REPAIRABLE_CODES
     spacing_accents = _SPACING_ACCENTS
     ascii_chars = _ASCII_CHARS
 
@@ -121,8 +120,12 @@ def _extract_page_chars(
     raw = textpage.raw
     get_unicode = pdfium_c.FPDFText_GetUnicode
     get_text_idx = pdfium_c.FPDFText_GetTextIndexFromCharIndex
-    use_codes = codes is not None and len(codes) == n_chars
-    use_boxes = char_boxes is not None and len(char_boxes) == n_chars
+    has_map_error = pdfium_c.FPDFText_HasUnicodeMapError
+    if codes is not None and len(codes) != n_chars:
+        codes = None
+    math_signs = math_font_repairs(textpage, enabled=has_legacy_math_font) if codes is None else {}
+    if char_boxes is not None and len(char_boxes) != n_chars:
+        char_boxes = None
 
     # Bulk-read the page's UCS-2 text buffer once instead of calling
     # textpage.get_text_range(i, 1) (which allocates a ctypes buffer and decodes
@@ -134,7 +137,7 @@ def _extract_page_chars(
     is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
     if is_real_tp:
         active = textpage._get_active_text_range(0, n_chars - 1)
-        if active is None:
+        if not active:
             # No active BMP text chars; still check non-BMP if any exist.
             bulk_arr = ()
             bulk_len = 0
@@ -154,7 +157,7 @@ def _extract_page_chars(
                     t_start == 0 and l_passive == 0 and r_passive == 0 and bulk_len == n_chars
                 )
 
-    if is_real_tp and not use_boxes:
+    if is_real_tp and char_boxes is None:
         _c_l = ctypes.c_double()
         _c_r = ctypes.c_double()
         _c_b = ctypes.c_double()
@@ -165,21 +168,15 @@ def _extract_page_chars(
         _b_t = ctypes.byref(_c_t)
         _get_box = pdfium_c.FPDFText_GetCharBox
 
-        def _box(idx: int) -> tuple[float, float, float, float]:
-            if _get_box(raw, idx, _b_l, _b_r, _b_b, _b_t):
-                return (_c_l.value, _c_b.value, _c_r.value, _c_t.value)
-            return textpage.get_charbox(idx)
-    elif use_boxes:
-
-        def _box(idx: int) -> tuple[float, float, float, float]:
+    def _box(idx: int) -> tuple[float, float, float, float]:
+        if char_boxes is not None:
             cached = char_boxes[idx]
             if cached is not None:
                 return cached
-            return textpage.get_charbox(idx)
-    else:
-
-        def _box(idx: int) -> tuple[float, float, float, float]:
-            return textpage.get_charbox(idx)
+        elif is_real_tp and _get_box(raw, idx, _b_l, _b_r, _b_b, _b_t):
+            return (_c_l.value, _c_b.value, _c_r.value, _c_t.value)
+        left, bottom, right, top = textpage.get_charbox(idx)
+        return left, bottom, right, top
 
     out: list[tuple[str, tuple[float, float, float, float]]] = []
     out_append = out.append
@@ -189,10 +186,12 @@ def _extract_page_chars(
         # get_text_range is UCS-2: it drops a char beyond the BMP, whether
         # pdfium holds it as one code or as a UTF-16 surrogate pair. Read
         # those from the codes, as the native char records do.
-        code = codes[i] if use_codes else get_unicode(raw, i)
+        code = codes[i] if codes is not None else get_unicode(raw, i)
+        if i in math_signs:
+            code = math_signs[i]
         width = 1
         if 0xD800 <= code <= 0xDBFF and i + 1 < n_chars:
-            low = codes[i + 1] if use_codes else get_unicode(raw, i + 1)
+            low = codes[i + 1] if codes is not None else get_unicode(raw, i + 1)
             if 0xDC00 <= low <= 0xDFFF:
                 code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
                 width = 2
@@ -213,50 +212,32 @@ def _extract_page_chars(
                 out_append((chr(code), box))
             i += width
             continue
-        if bulk_arr is not None:
-            if bulk_direct_1to1 and bulk_arr[i] == code and not (0xD800 <= code <= 0xDFFF):
-                u = (
-                    code
-                    if codes_repaired or not repair_active or code not in repairable_codes
-                    else repair_at(i, code)
-                )
-                ch = ascii_chars[u] if u < 128 else chr(u)
-                if ch in spacing_accents:
-                    has_spacing_accent = True
-                if use_boxes:
-                    b = char_boxes[i]
-                    box = b if b is not None else textpage.get_charbox(i)
-                else:
-                    box = _box(i)
-                out_append((ch, box))
-            else:
-                tidx = get_text_idx(raw, i)
-                if tidx >= 0:
-                    pos = tidx - bulk_t_start
-                    if 0 <= pos < bulk_len:
-                        u = bulk_arr[pos]
-                        if not (0xD800 <= u <= 0xDFFF):
-                            if repair_active and u in repairable_codes:
-                                u = repair_at(i, u)
-                            ch = ascii_chars[u] if u < 128 else chr(u)
-                            if ch in spacing_accents:
-                                has_spacing_accent = True
-                            if use_boxes:
-                                b = char_boxes[i]
-                                box = b if b is not None else textpage.get_charbox(i)
-                            else:
-                                box = _box(i)
-                            out_append((ch, box))
-        else:
+        if (
+            bulk_direct_1to1
+            and bulk_arr is not None
+            and bulk_arr[i] == code
+            and not (0xD800 <= code <= 0xDFFF)
+        ):
+            ch = ascii_chars[code] if code < 128 else chr(code)
+        elif code != get_unicode(raw, i):
+            # A math font's sign: pdfium's page text has the bare code or leaves it out.
+            ch = chr(code)
+        elif bulk_arr is None:
             ch = textpage.get_text_range(i, 1)
-            if ch:
-                if len(ch) == 1:
-                    o = ord(ch)
-                    if repair_active and o in repairable_codes:
-                        ch = chr(repair_at(i, o))
-                if ch in spacing_accents:
-                    has_spacing_accent = True
-                out_append((ch, _box(i)))
+        else:
+            ch = ""
+            pos = get_text_idx(raw, i) - bulk_t_start
+            if 0 <= pos < bulk_len and not (0xD800 <= bulk_arr[pos] <= 0xDFFF):
+                ch = chr(bulk_arr[pos])
+        if not ch and is_real_tp and get_text_idx(raw, i) < 0 and has_map_error(raw, i) == 1:
+            # pdfium leaves some codes out of its page text, 2 and 3 among them, also
+            # where a glyph has them.
+            ch = "\x01"
+        if ch:
+            if ch in spacing_accents:
+                has_spacing_accent = True
+            cached = char_boxes[i] if char_boxes is not None else None
+            out_append((ch, cached if cached is not None else _box(i)))
         i += 1
     if not has_spacing_accent:
         return out

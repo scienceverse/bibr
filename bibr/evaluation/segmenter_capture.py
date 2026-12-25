@@ -23,7 +23,8 @@ class CapturedParagraph:
 def _bbox_key(value: Any) -> tuple[float, float, float, float] | None:
     if not isinstance(value, list | tuple) or len(value) != 4:
         return None
-    return tuple(float(part) for part in value)
+    left, top, right, bottom = value
+    return float(left), float(top), float(right), float(bottom)
 
 
 def capture_segmenter_inputs(ocr_regions: list[list[dict]]) -> list[CapturedParagraph]:

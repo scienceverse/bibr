@@ -11,10 +11,10 @@ import logging
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Concatenate, Literal, ParamSpec, TypeVar, cast
 
 from bibr.clients.pointer_outputs import UNUSED_ANCHORS, expand_authors, resolve_title_keywords
 from bibr.clients.prompts import PROMPTS, fence_boundary
@@ -33,6 +33,7 @@ from bibr.exceptions import (
     UpstreamServiceError,
 )
 from bibr.schemas import (
+    AbstractResponse,
     AuthorLLM,
     AuthorsLLM,
     AuthorsPointerLLM,
@@ -47,10 +48,23 @@ from bibr.schemas import (
 from bibr.utils.transient import is_transient_network_error
 
 if TYPE_CHECKING:
+    from typing import Protocol, TypeGuard
+
+    import instructor
+    from openai.types.chat import ChatCompletionMessageParam
+    from pydantic import BaseModel
+
+    from bibr.clients.llm_cache import LlmResponseCache
     from bibr.clients.providers.base import LlmProvider
     from bibr.clients.structured import StructuredBackend
     from bibr.front_tagger.assemble import TaggedFrontMatter
     from bibr.utils.rate_limiter import AsyncLocalRateLimiter, AsyncRedisRateLimiter
+
+    class _OpenAIAdapter(LlmProvider, Protocol):
+        def build_client(
+            self, *, mode_override: instructor.Mode | None = None
+        ) -> instructor.AsyncInstructor: ...
+
 
 logger = logging.getLogger(__name__)
 
@@ -353,19 +367,26 @@ def _is_blank_completion_error(exc: BaseException) -> bool:
     return False
 
 
-def _extract_cached_tokens(usage) -> int:
+def _usage_tokens(usage: object, *fields: str) -> int:
+    """Ignore invalid provider counters before doing arithmetic on them."""
+    for field in fields:
+        value = getattr(usage, field, None)
+        if type(value) is int and value > 0:
+            return value
+    return 0
+
+
+def _extract_cached_tokens(usage: object) -> int:
     """Cached-input-token count from a provider usage object, 0 if unreported.
 
     Shapes: google-genai ``cached_content_token_count``, Anthropic
     ``cache_read_input_tokens``, OpenAI ``prompt_tokens_details.cached_tokens``.
     """
-    cached = getattr(usage, "cached_content_token_count", None) or getattr(
-        usage, "cache_read_input_tokens", None
-    )
+    cached = _usage_tokens(usage, "cached_content_token_count", "cache_read_input_tokens")
     if cached:
         return cached
     details = getattr(usage, "prompt_tokens_details", None)
-    return getattr(details, "cached_tokens", None) or 0 if details is not None else 0
+    return _usage_tokens(details, "cached_tokens")
 
 
 def _is_anthropic_usage(usage) -> bool:
@@ -386,7 +407,14 @@ def _is_anthropic_usage(usage) -> bool:
     )
 
 
-def _create_client(mode_override=None, settings: "GlobalSettings | None" = None):
+def _is_openai_adapter(provider: "LlmProvider") -> "TypeGuard[_OpenAIAdapter]":
+    """The registered name identifies the mode-aware adapter, including wrappers."""
+    return getattr(provider, "name", None) == "openai"
+
+
+def _create_client(
+    mode_override: "instructor.Mode | None" = None, settings: GlobalSettings | None = None
+) -> "instructor.AsyncInstructor":
     """Construct an async Instructor client for the configured provider.
 
     Dispatch is delegated to ``bibr.clients.providers`` — each provider
@@ -399,7 +427,7 @@ def _create_client(mode_override=None, settings: "GlobalSettings | None" = None)
     expose a mode knob, so the override is ignored for them.
     """
     provider, _ = _get_provider(settings)
-    if mode_override is not None and getattr(provider, "name", None) == "openai":
+    if mode_override is not None and _is_openai_adapter(provider):
         return provider.build_client(mode_override=mode_override)
     return provider.build_client()
 
@@ -743,9 +771,22 @@ async def _ready(value):
     return value
 
 
+def _raise_fanout_errors(results: Sequence[object]) -> None:
+    """Propagate cancellation and protocol errors before handling ordinary failures."""
+    for result in results:
+        if isinstance(result, BaseException) and not isinstance(result, Exception):
+            raise result
+    for result in results:
+        if isinstance(result, ProcessingError):
+            raise result
+
+
+_Response = TypeVar("_Response", bound=AbstractResponse)
+
+
 def _recover_finished_response(
-    exc: BaseException, response_model: type, *, task: str
-) -> Any | None:
+    exc: BaseException, response_model: type[_Response], *, task: str
+) -> _Response | None:
     """Recover a finished response that Instructor rejected, or return ``None``.
 
     Only an invalid-output failure qualifies, never a truncation, a decoder
@@ -766,6 +807,8 @@ def _recover_finished_response(
         return None
     except Exception:  # noqa: BLE001 - a validator bug must not replace the typed error
         logger.debug("Local %s recovery failed", response_model.__name__, exc_info=True)
+        return None
+    if not isinstance(recovered.value, response_model):
         return None
     logger.warning(
         "Recovered the %s response locally after it failed validation "
@@ -1115,12 +1158,19 @@ def usage_file_context(key: str | None):
         _usage_file_hash.reset(token)
 
 
-def track_llm_usage(func):
+_Client = TypeVar("_Client", bound="LLMClient")
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
+
+
+def track_llm_usage(
+    func: Callable[Concatenate[_Client, _Params], Awaitable[_Result]],
+) -> Callable[Concatenate[_Client, _Params], Coroutine[Any, Any, _Result]]:
     """Decorator that logs the token usage of each call, labeled with the method name."""
 
     @functools.wraps(func)
-    async def wrapper(self, *args, **kwargs):
-        async def call():
+    async def wrapper(self: _Client, /, *args: _Params.args, **kwargs: _Params.kwargs) -> _Result:
+        async def call() -> _Result:
             # The input is cut while the prompt is built, so the server's
             # window must be known first.
             await self.ensure_server_context()
@@ -1167,12 +1217,12 @@ def _sha256_text(s: str) -> str:
 
 
 @functools.lru_cache(maxsize=64)
-def _schema_json_for_type(model_cls: type) -> str:
+def _schema_json_for_type(model_cls: "type[BaseModel]") -> str:
     return json.dumps(model_cls.model_json_schema(), sort_keys=True)
 
 
 @functools.lru_cache(maxsize=64)
-def _schema_sha256_for_type(model_cls: type) -> str:
+def _schema_sha256_for_type(model_cls: "type[BaseModel]") -> str:
     return _sha256_text(
         json.dumps(model_cls.model_json_schema(), sort_keys=True, ensure_ascii=False)
     )
@@ -1270,12 +1320,15 @@ class InstructorBackend:
             self._owner._settings,
             attempts=self._validation_attempts,
         )
+        # Instructor annotates all providers with the OpenAI message type.
+        # Keep provider-specific content blocks intact at that boundary.
+        sdk_messages = cast("list[ChatCompletionMessageParam]", full_messages)
         if want_completion:
             if on_dispatch is not None:
                 on_dispatch()
             result, completion = await client.create_with_completion(
                 response_model=response_model,
-                messages=full_messages,
+                messages=sdk_messages,
                 max_retries=validation_retry,
                 **call_kwargs,
             )
@@ -1295,7 +1348,7 @@ class InstructorBackend:
             on_dispatch()
         result = await client.create(
             response_model=response_model,
-            messages=full_messages,
+            messages=sdk_messages,
             max_retries=validation_retry,
             **call_kwargs,
         )
@@ -1336,13 +1389,13 @@ class LLMClient:
         self._backend_explicit = backend is not None
         self._backend_kind: str | None = None
         self._backend: StructuredBackend = backend if backend is not None else self._make_backend()
-        self._client = None  # Lazy-init instructor client
+        self._client: instructor.AsyncInstructor | None = None
         self._client_sig: tuple | None = None
         # Second, free-JSON-mode client for the empty-author / null-classification
         # re-roll (see _get_json_mode_client). Lazy-init, rebuilt on settings change.
-        self._json_client = None
+        self._json_client: instructor.AsyncInstructor | None = None
         self._json_client_sig: tuple | None = None
-        self._markdown_json_client = None
+        self._markdown_json_client: instructor.AsyncInstructor | None = None
         self._markdown_json_client_sig: tuple | None = None
         self._limiter: AsyncRedisRateLimiter | AsyncLocalRateLimiter | None = None
         # Guards lazy-init across concurrent first callers; otherwise both
@@ -1352,7 +1405,7 @@ class LLMClient:
         self._limiter_init_lock: asyncio.Lock | None = None
         self._limiter_init_loop: asyncio.AbstractEventLoop | None = None
         self._concurrency_sem: asyncio.Semaphore | None = None
-        self._llm_cache = None  # Lazy-init structured-response cache (CACHE_LLM)
+        self._llm_cache: LlmResponseCache | None = None
         self._track_usage = self._settings.llm.track_usage
         self._usage: dict[str, dict[str, int]] = {}
         self._usage_by_file: dict[str, dict[str, dict[str, int]]] = {}
@@ -1685,7 +1738,7 @@ class LLMClient:
             self._settings.llm.model,
         )
 
-    def _get_client(self):
+    def _get_client(self) -> "instructor.AsyncInstructor":
         """Return the (cached) instructor async client. Rebuilds when relevant
         settings change (e.g. when a local LLM server reconfigures the
         provider mid-process)."""
@@ -1713,7 +1766,7 @@ class LLMClient:
         spending it.
         """
         provider, _ = _get_provider(self._settings)
-        return getattr(provider, "name", None) == "openai"
+        return _is_openai_adapter(provider)
 
     def _pointer_outputs_enabled(self) -> bool:
         """``LLM_POINTER_OUTPUTS`` is on and the backend answers in free JSON.
@@ -1725,7 +1778,7 @@ class LLMClient:
         self._ensure_backend_current()
         return self._backend_protocol(self._backend) != "nuextract-native"
 
-    def _get_json_mode_client(self):
+    def _get_json_mode_client(self) -> "instructor.AsyncInstructor":
         """Return a (cached) instructor client forced to free-JSON mode.
 
         Used for the empty-author / null-classification re-roll: a paper whose
@@ -1745,7 +1798,7 @@ class LLMClient:
             self._json_client_sig = sig
         return self._json_client
 
-    def _get_markdown_json_client(self):
+    def _get_markdown_json_client(self) -> "instructor.AsyncInstructor":
         """Validate JSON in Python without requesting a server-side grammar."""
         import instructor
 
@@ -2019,7 +2072,9 @@ class LLMClient:
         except Exception:  # noqa: BLE001 — trace capture must not affect extraction
             logger.debug("Failed to capture LLM trace row", exc_info=True)
 
-    async def _run_labeled_call(self, label: str, call):
+    async def _run_labeled_call(
+        self, label: str, call: Callable[[], Awaitable[_Result]]
+    ) -> _Result:
         if not self._track_usage:
             return await call()
         call_usage: dict[str, dict[str, int]] = {}
@@ -2138,7 +2193,7 @@ class LLMClient:
             lbucket["cached_input_tokens"] += cached_tokens
             lbucket["calls"] += 1
 
-    def _record_usage(self, completion) -> None:
+    def _record_usage(self, completion: object) -> None:
         """Record token usage from an Instructor completion object.
 
         Understands three raw provider shapes:
@@ -2155,33 +2210,20 @@ class LLMClient:
         if usage is None:
             return
 
-        input_tokens = (
-            getattr(usage, "input_tokens", 0)
-            or getattr(usage, "prompt_tokens", 0)
-            or getattr(usage, "prompt_token_count", 0)
-            or 0
+        input_tokens = _usage_tokens(usage, "input_tokens", "prompt_tokens", "prompt_token_count")
+        output_tokens = _usage_tokens(
+            usage, "output_tokens", "completion_tokens", "candidates_token_count"
         )
-        output_tokens = (
-            getattr(usage, "output_tokens", 0)
-            or getattr(usage, "completion_tokens", 0)
-            or getattr(usage, "candidates_token_count", 0)
-            or 0
-        )
-        total_tokens = (
-            getattr(usage, "total_tokens", 0)
-            or getattr(usage, "total_token_count", 0)
-            or (input_tokens + output_tokens)
-        )
+        total_tokens = _usage_tokens(usage, "total_tokens", "total_token_count")
         if _is_anthropic_usage(usage):
             # Recorded input includes cached tokens, as for the other shapes.
-            input_tokens += (getattr(usage, "cache_read_input_tokens", 0) or 0) + (
-                getattr(usage, "cache_creation_input_tokens", 0) or 0
-            )
+            input_tokens += _usage_tokens(usage, "cache_read_input_tokens")
+            input_tokens += _usage_tokens(usage, "cache_creation_input_tokens")
             total_tokens = input_tokens + output_tokens
         self._record_usage_counts(
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            total_tokens=total_tokens,
+            total_tokens=total_tokens or input_tokens + output_tokens,
             cached_input_tokens=_extract_cached_tokens(usage),
         )
 
@@ -2504,7 +2546,7 @@ class LLMClient:
             return recovered
 
     @property
-    def _response_cache(self):
+    def _response_cache(self) -> "LlmResponseCache | None":
         """The opt-in structured-response cache, or ``None`` when disabled."""
         if not self._settings.cache.llm:
             return None
@@ -2524,54 +2566,31 @@ class LLMClient:
         reasoning_effort: str | None,
         client_override: Any,
         max_tokens: int | None,
-    ) -> tuple[Any, str | None]:
+    ) -> "tuple[LlmResponseCache | None, str | None]":
         """Resolve ``(cache, key)`` for one request, or ``(None, None)``."""
         cache = self._response_cache
         if cache is None:
             return None, None
-        from bibr.clients.llm_cache import endpoint_identity, request_key
+        from bibr.clients.llm_cache import provider_identity, request_key
 
         try:
-            flat = _flatten_content_parts(messages)
-            user_text = "".join(m["content"] for m in flat if isinstance(m.get("content"), str))
-            llm = self._settings.llm
-            provider = llm.provider.strip().lower()
-            fingerprint = {
-                "provider": provider,
-                "endpoint": endpoint_identity(
-                    llm.ollama_base_url if provider == "ollama" else llm.base_url
-                ),
-                "instructor_mode": llm.instructor_mode,
-                # The native backend sends LLM_TEMPERATURE whatever the provider.
-                "temperature": llm.temperature,
-                # As the adapter resolves them: a None cap or effort falls
-                # back to LLM_MAX_TOKENS / LLM_REASONING_EFFORT here.
-                "params": _build_call_kwargs(
-                    reasoning_effort=reasoning_effort,
-                    max_tokens=max_tokens,
-                    settings=self._settings,
-                ),
-            }
-            if llm.model == llm.llmster_model_id:
-                # Managed llmster serves whatever LLM_LLMSTER_MODEL loads under
-                # this one alias, at the same URL.
-                fingerprint["weights"] = llm.llmster_model
-            call_json = json.dumps(fingerprint, sort_keys=True, default=str)
+            # Resolve inherited token limits and reasoning effort as for dispatch.
+            params = _build_call_kwargs(
+                reasoning_effort=reasoning_effort,
+                max_tokens=max_tokens,
+                settings=self._settings,
+            )
             key = request_key(
                 model=self._settings.llm.model,
                 schema_name=getattr(response_model, "__name__", str(response_model)),
                 system=system_prompt,
-                user_text=user_text,
+                messages=messages,
                 max_tokens=max_tokens,
                 reasoning_effort=reasoning_effort,
-                # A caller-supplied client is the JSON-mode re-roll, which
-                # resends identical text expecting a different answer.
+                # The JSON-mode re-roll expects a different answer to identical text.
                 mode=f"{protocol}:{'override' if client_override is not None else 'default'}",
                 schema_json=_cached_schema_json(response_model),
-                chat_template_json=json.dumps(
-                    self._settings.llm.chat_template_kwargs, sort_keys=True
-                ),
-                call_json=call_json,
+                call_json=provider_identity(self._settings.llm, params),
             )
         except Exception:  # noqa: BLE001 — caching is best-effort, never fatal
             logger.debug("LLM cache key construction failed; proceeding uncached", exc_info=True)
@@ -2756,7 +2775,7 @@ class LLMClient:
             # whole record's title/keywords fields.
             recovered = _recover_finished_response(e, TitleKeywordsLLM, task="title/keywords")
             if recovered is not None:
-                return cast("TitleKeywordsLLM", recovered)
+                return recovered
             logger.error(
                 f"LLM title/keywords extraction failed (hash={file_hash}): {e}",
                 exc_info=True,
@@ -3058,7 +3077,7 @@ class LLMClient:
         except Exception as e:
             recovered = _recover_finished_response(e, CoreMetadataLLM, task="core metadata")
             if recovered is not None:
-                return cast("CoreMetadataLLM", recovered)
+                return recovered
             logger.error(
                 f"Merged LLM core metadata extraction failed (hash={file_hash}): {e}",
                 exc_info=True,
@@ -3149,13 +3168,7 @@ class LLMClient:
         # Invalid structured output is a typed protocol failure, never an
         # optional title/author/classification miss. Inspect the entire fan-out
         # before applying the ordinary upstream degradation policy.
-        for result in results:
-            if isinstance(result, ProcessingError):
-                raise result
-        # A cancelled call is not a failed call.
-        for result in results:
-            if isinstance(result, BaseException) and not isinstance(result, Exception):
-                raise result
+        _raise_fanout_errors(results)
 
         # Response fields of a failed call, with the failure's error code.
         field_failures: dict[str, str] = {}
@@ -3326,25 +3339,12 @@ class LLMClient:
                         f"LLM-reported ref indices invalid ({reported}) — re-indexing "
                         f"positionally (hash={file_hash}, start_index={start_index})"
                     )
-                # Position N of the output is only input N when the LLM
-                # returned one ref per numbered entry, in order. Two separate
-                # things break that:
-                #   - the count disagrees, so an entry was dropped or merged;
-                #   - an index repeats, which means the model was not tracking
-                #     entries one-to-one even where the count happens to line
-                #     up — 15 rows labelled 1,2,3,3,5,… for 15 entries.
-                # The second was checked for ``trusted`` but not here, so a
-                # duplicate with a matching count took the positional path with
-                # backfills left *on*.
-                # Either way the mapping has slipped: mark these so downstream
-                # segment-anchored backfills (issue recovery, DOI rescue) stay
-                # off rather than copying the neighbouring segment's printed
-                # DOI onto the wrong reference. Indices that are merely out of
-                # range — a batch numbered 1..n instead of from start_index —
-                # are a renumbering, which positional re-indexing fixes exactly,
-                # so they deliberately do not count as slipped.
-                repeated = len(set(reported)) != len(reported)
-                slipped = bool(expected) and (repeated or len(extracted_refs) != len(expected))
+                # Positional repair is reliable for a complete batch numbered
+                # from a different start (e.g. 1..n). A gap, reversal or repeat
+                # breaks that correspondence even when the count agrees. Keep
+                # guessed positions out of native links and segment backfills.
+                consecutive = all(b == a + 1 for a, b in itertools.pairwise(reported))
+                slipped = bool(expected) and (not consecutive or len(reported) != len(expected))
                 for offset, ref in enumerate(extracted_refs):
                     ref.index = start_index + offset
                     if slipped:
@@ -3465,13 +3465,12 @@ class LLMClient:
                 *(self._segment_window(w) for w in windows),
                 return_exceptions=True,
             )
-            for result in per_window:
-                if isinstance(result, ProcessingError):
-                    raise result
+            _raise_fanout_errors(per_window)
+            anchors: list[str] = []
             for result in per_window:
                 if isinstance(result, BaseException):
                     raise result
-            anchors = [anchor for win_anchors in per_window for anchor in win_anchors]
+                anchors.extend(result)
             logger.info(
                 f"Segmented references into {len(anchors)} anchors "
                 f"across {len(windows)} window(s) (hash={file_hash})"
@@ -3665,9 +3664,9 @@ class LLMClient:
         try:
             sent_lines = []
             text_id_map = {}
-            for i, (text_id, text) in enumerate(sentences):
-                sent_lines.append(f"  [{i}] (text_id={text_id}): {text}")
-                text_id_map[i] = text_id
+            for i, (source_id, text) in enumerate(sentences):
+                sent_lines.append(f"  [{i}] (text_id={source_id}): {text}")
+                text_id_map[i] = source_id
             sent_block = "\n".join(sent_lines)
 
             spec = PROMPTS["equations"]
@@ -3685,17 +3684,12 @@ class LLMClient:
 
             llm_eqs = result.equations
             paper_eqs = []
-            default_text_id = sentences[0][0] if sentences else None
             for eq in llm_eqs:
                 if not (eq.lhs or "").strip() or not (eq.rhs or "").strip():
                     continue
-                if eq.sentence_index is not None:
-                    text_id = text_id_map.get(eq.sentence_index)
-                    if text_id is None:
-                        continue
-                elif default_text_id is not None:
-                    text_id = default_text_id
-                else:
+                index = eq.sentence_index if eq.sentence_index is not None else 0
+                text_id = text_id_map.get(index)
+                if text_id is None:
                     continue
                 paper_eqs.append(
                     PaperEquation(
@@ -3716,22 +3710,37 @@ class LLMClient:
         except Exception as e:
             raise llm_call_error("Failed to extract equations", e) from e
 
-    async def close(self):
+    async def close(self) -> None:
         """Close the rate limiter and the SDK clients, and clean up resources."""
-        self._usage.clear()
-        self._usage_by_file.clear()
-        self._labels_by_file.clear()
-        self._traces_by_file.clear()
-        if self._limiter:
-            await self._limiter.close()
-        # Rebuilt on next use, so a closed client is never handed out again.
-        for attr in ("_client", "_json_client", "_markdown_json_client"):
-            client = getattr(self, attr, None)
-            setattr(self, attr, None)
-            await _aclose_sdk_client(getattr(client, "client", None))
-        # An injected backend is the caller's to close.
-        backend = None if getattr(self, "_backend_explicit", True) else self._backend
-        native_client = getattr(backend, "_client", None)
-        if native_client is not None:
-            backend._client = None
-            await _aclose_sdk_client(native_client)
+        # A partial client may have only some of these buckets installed.
+        for attr in (
+            "_usage",
+            "_usage_by_file",
+            "_labels_by_file",
+            "_protocol_hashes_by_file",
+            "_traces_by_file",
+        ):
+            bucket = getattr(self, attr, None)
+            if bucket is not None:
+                bucket.clear()
+        # Detach owned clients before the first await. Close every pool even
+        # if the limiter fails or one of the close calls is cancelled.
+        async with contextlib.AsyncExitStack() as stack:
+            for attr in ("_client", "_json_client", "_markdown_json_client"):
+                client = getattr(self, attr, None)
+                setattr(self, attr, None)
+                stack.push_async_callback(_aclose_sdk_client, getattr(client, "client", None))
+            if (
+                not getattr(self, "_backend_explicit", True)
+                and getattr(self, "_backend_kind", None) == "nuextract-native"
+            ):
+                from bibr.clients.nuextract import NuExtractNativeBackend
+
+                backend = getattr(self, "_backend", None)
+                if isinstance(backend, NuExtractNativeBackend):
+                    stack.push_async_callback(_aclose_sdk_client, backend._client)
+                    backend._client = None
+            limiter = getattr(self, "_limiter", None)
+            self._limiter = None
+            if limiter is not None:
+                await limiter.close()

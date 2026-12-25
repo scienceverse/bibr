@@ -20,13 +20,21 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 
 if TYPE_CHECKING:
+    from typing import TypedDict
+
+    from bibr.config import GlobalSettings
     from bibr.extract.front_matter import FrontMatterResolution
     from bibr.paper_contents import PaperContents
+    from bibr.pipeline.classifier_resources import ClassifierResources
+    from bibr.structure.paper_classifier_model import PaperClassifierModel
+    from bibr.structure.paper_classifier_onnx import OnnxPaperClassifierModel
+
+    PaperClassifier: TypeAlias = PaperClassifierModel | OnnxPaperClassifierModel
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +94,15 @@ class PaperClassificationInput:
 
 
 PaperClassifierItem = tuple[str, str] | PaperClassificationInput
+
+if TYPE_CHECKING:
+
+    class PaperClassifierOptions(TypedDict, total=False):
+        """Optional arguments shared by callers of classify_paper_async."""
+
+        classifier_resources: ClassifierResources | None
+        settings: GlobalSettings
+        paper_input: PaperClassificationInput
 
 
 @dataclass
@@ -273,7 +290,7 @@ def extract_paper_classification_input(
     *,
     title: str,
     abstract: str,
-    keywords: list[str] | None = None,
+    keywords: list[str] | tuple[str, ...] | None = None,
     journal: str | None = None,
     front_matter_resolution: FrontMatterResolution | None = None,
     article_type: str | None = None,
@@ -510,7 +527,7 @@ def extract_paper_classification_input(
 def _softmax_np(x: np.ndarray, axis: int = -1) -> np.ndarray:
     shifted = x - x.max(axis=axis, keepdims=True)
     e = np.exp(shifted)
-    return e / np.maximum(e.sum(axis=axis, keepdims=True), 1e-12)
+    return np.asarray(e / np.maximum(e.sum(axis=axis, keepdims=True), 1e-12))
 
 
 def _safe_temp(t: float) -> float:
@@ -635,8 +652,11 @@ def apply_paper_classification_gates(
 
 
 def load_paper_classifier(
-    model_id: str, revision: str = "main", device: str | None = None, settings: Any = None
-):
+    model_id: str,
+    revision: str = "main",
+    device: str | None = None,
+    settings: GlobalSettings | None = None,
+) -> PaperClassifier:
     """Load the paper classifier on the runtime ``ML_RUNTIME`` selects.
 
     Returns an object exposing ``classify_batch(items)`` —
@@ -652,7 +672,7 @@ def load_paper_classifier(
         from bibr.config import snapshot_settings
 
         settings = snapshot_settings()
-    runtime, bundle = resolve_runtime(
+    resolved = resolve_runtime(
         "paper classifier",
         settings=settings,
         # An override tells a network failure from a missing bundle (bibr.utils.model_overrides).
@@ -664,9 +684,10 @@ def load_paper_classifier(
         ),
         bundle_hint=hub_bundle_hint("ML_PAPER_CLASSIFIER_MODEL_ID", model_id, revision),
     )
-    if runtime == "onnx":
+    if resolved[0] == "onnx":
         from bibr.structure.paper_classifier_onnx import OnnxPaperClassifierModel
 
+        bundle = resolved[1]
         logger.info("Paper classifier runtime: onnx")
         logger.debug("Paper classifier bundle: %s", bundle)
         model = OnnxPaperClassifierModel(bundle, device=device)

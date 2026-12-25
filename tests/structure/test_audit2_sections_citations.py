@@ -94,7 +94,8 @@ def _equations(text: str) -> list[tuple[int, str]]:
         ("Equations (2) and (3) are exact.", [2, 3], "Equations (2) and (3)"),
         ("From Eqs. (4), (5) and (7) we get it.", [4, 5, 7], "Eqs. (4), (5) and (7)"),
         ("From eqs. (4) & (6) we get it.", [4, 6], "eqs. (4) & (6)"),
-        ("See Eq. (2.3) and (2.4) here.", [2], "Eq. (2.3) and (2.4)"),
+        # Both xrefs have major number 2. Their full labels select distinct rows.
+        ("See Eq. (2.3) and (2.4) here.", [2, 2], "Eq. (2.3) and (2.4)"),
     ],
 )
 def test_parenthesised_equation_lists_keep_every_number(text, expected_ids, contents):

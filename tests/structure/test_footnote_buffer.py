@@ -10,6 +10,16 @@ def test_buffer_starts_empty():
     assert list(fb) == []
 
 
+def test_overlap_keeps_the_notice_and_one_doi_on_the_same_page():
+    from bibr.structure.footnote_buffer import FootnoteBuffer
+
+    fb = FootnoteBuffer()
+    doi, notice = "https://doi.org/10.5678/j.article.321", "1234-567X/© 2025 The authors"
+    for page, text in [(1, doi), (1, doi + notice), (2, doi + notice)]:
+        fb.record(text=text, page_number=page, body_section_id=1, deferred_text_index=0)
+    assert [row[0] for row in fb] == [doi, notice, doi + notice]
+
+
 def test_record_adds_entry():
     from bibr.structure.footnote_buffer import FootnoteBuffer
 

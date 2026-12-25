@@ -41,12 +41,13 @@ def chew_options_from_config(config: Any) -> dict[str, Any]:
     Mirrors the ``LocalPipeline(...)`` construction in ``bibr chew`` field for
     field, through the public option names ``bibr.api`` accepts.
     """
+    # Leave an unrequested automatic chain unset, including after a
+    # fallback, so the pipeline can mark each affected file. An LLM-only
+    # run must carry its text-layer choice across the "xl" mode boundary.
+    backend = config.pipeline_ocr_backend
+    carry_reader = config.ocr_requested or (config.mode == "xl" and backend == "text-layer")
     options: dict[str, Any] = {
-        # An OCR route nobody chose stays unset, so a standard run can tell the
-        # automatic chain from a request to bootstrap vLLM. After the text-layer
-        # fallback the pipeline gets the automatic backend back, so it marks the
-        # files it reads from the text layer (ResolvedRunConfig).
-        "ocr_backend": config.pipeline_ocr_backend if config.ocr_requested else None,
+        "ocr_backend": backend if carry_reader else None,
         "memory_mode": config.memory_mode,
         "ocr_url": config.ocr_url,
         "ocr_model": config.ocr_model,
@@ -249,6 +250,7 @@ def _local_options(args: Any, console: Any) -> Any:
             problem = _preflight_ocr_runtime(config)
             if problem is not None:
                 return problem
+        if any(f.suffix.lower() in (".pdf", ".docx") for f in files):
             problem = _preflight_front_tagger(config)
             if problem is not None:
                 return problem
@@ -317,7 +319,8 @@ def _run_batch(args: Any) -> int:
         ui.error(console, "--out DIR is required.")
         return 2
 
-    from bibr.batch.runner import BatchOptions, parse_deadline, run_batch
+    from bibr.batch import DEFAULT_SHARD_SIZE
+    from bibr.batch.runner import BatchOptions, OutputFormat, parse_deadline, run_batch
     from bibr.utils.heap import limit_arenas_for_batch
 
     # Before any pipeline exists, so the cap holds for every thread it starts.
@@ -330,19 +333,15 @@ def _run_batch(args: Any) -> int:
             ui.error(console, str(exc))
             return 2
 
-    raw_format = getattr(args, "format", None)
-    if raw_format == "parquet" and args.no_tables:
+    output_format: OutputFormat | None = getattr(args, "format", None)
+    if output_format == "parquet" and args.no_tables:
         ui.error(
             console,
             "--no-tables cannot be combined with --format parquet.",
             hint="Use --format json --no-tables or --format jsonl-zst instead.",
         )
         return 2
-    if raw_format is None:
-        output_format = "json" if args.no_tables else "parquet"
-    else:
-        output_format = raw_format
-    shard_size = int(getattr(args, "shard_size", 1000) or 1000)
+    shard_size = int(getattr(args, "shard_size", 0) or DEFAULT_SHARD_SIZE)
     if shard_size < 1:
         ui.error(console, f"--shard-size must be >= 1, got {shard_size}")
         return 2

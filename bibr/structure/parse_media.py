@@ -3,14 +3,15 @@
 :class:`MediaHandlersMixin` owns caption accounting end to end: collecting
 candidates, de-duplicating overlaps, grouping panel evidence and
 continuation tables, assigning captions to floats globally, reserving
-printed ids, and replaying unowned captions as body text. Shared state
-(``self.tables``, ``self.figures``, caption trackers, counters) lives on
-:class:`PDFParser` and is reached through ``self``.
+printed ids, and replaying unowned captions as body text.
 """
 
+import html as html_lib
 import logging
+import math
 import re
-from typing import Literal
+from bisect import bisect_left
+from typing import Literal, NamedTuple
 
 import pandas as pd
 
@@ -23,13 +24,17 @@ from bibr.paper_contents import (
     PaperTable,
     PaperTablePart,
     Provenance,
+    RegionSummary,
 )
 from bibr.structure.caption_matcher import (
     CaptionTarget,
+    _horizontal_gap,
     _horizontal_overlap,
+    _vertical_gap,
     _vertical_overlap,
     assign_captions,
 )
+from bibr.structure.figure_groups import Box, figure_groups, single_figure_regions
 from bibr.structure.float_images import composite_panel_image
 from bibr.structure.float_labels import (
     LABEL,
@@ -37,11 +42,20 @@ from bibr.structure.float_labels import (
     OTHER_TABLE_WORD,
     SUPPLEMENT_WORD,
     caption_label,
+    named_otherwise,
     normalize_label,
+    opening_label,
 )
-from bibr.structure.floats_normalize import _continuation_pieces, _header_key
+from bibr.structure.floats_normalize import (
+    _EDITORIAL_COLOPHON_TABLE_RE,
+    _continuation_pieces,
+    _header_key,
+)
+from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.html_table import HtmlParserName, html_table_frame, resolved_html_parser
+from bibr.structure.pdf_state import PDFParserState
 from bibr.structure.text_repair import bbox_to_tuple
+from bibr.utils.frame_html import frame_html
 from bibr.validation import IssueSeverity, ValidationIssue
 
 logger = logging.getLogger(__name__)
@@ -61,6 +75,150 @@ _TABLE_DATA_CELL_RE = re.compile(
 )
 _SPAN_INT_RE = re.compile(r"\s*\+?(\d+)")
 _MAX_SPANNER_HEADER_DEPTH = 4
+
+_CREDIT_HEADING = re.compile(r"authors?[’']? contributions?:?", re.I)
+_DECLARATION_HEADING = re.compile(
+    r"acknowledg(?:e)?ments?|funding|competing interests?|conflicts? of interest|"
+    r"data availability(?: statement)?|availability of data(?: and materials)?",
+    re.I,
+)
+
+
+def declaration_box_rows(grid: list[list[str]]) -> tuple[int, list[tuple[bool, str]]]:
+    """Split a text-layer table into a retained grid and declarations in reading order.
+
+    A list of credit roles can be mistaken for a table. A real table (e.g.
+    abbreviations) can also extend into several declarations below it. A
+    spanning cell is repeated across columns by the table recognizer.
+    """
+    if len(grid) < 4:
+        return 0, []
+    # Wider grids qualify only if *every* row is a single piece of text
+    # repeated across a span or padded with empty cells.
+    wide = any(len(row) > 2 for row in grid)
+    cells = []
+    for row in grid:
+        values = list(dict.fromkeys(s.strip() for s in row if s.strip()))
+        if wide and len(values) > 1:
+            return 0, []
+        cells.append(values)
+    lines = [" ".join(row) for row in cells]
+    authors = next((i for i, line in enumerate(lines) if _CREDIT_HEADING.fullmatch(line)), None)
+    if authors is None or _EDITORIAL_COLOPHON_TABLE_RE.search(" ".join(lines)):
+        return 0, []
+    headings = {i for i, line in enumerate(lines) if _DECLARATION_HEADING.fullmatch(line)}
+    headings.add(authors)
+    if authors <= 1:
+        # A first sentence may belong to the preceding availability section.
+        if sum(len(row) == 2 for row in cells) * 2 >= len(grid):
+            return 0, []
+        roles = lines[authors + 1 :]
+        if sum(bool(re.match(r"^[A-Za-z][A-Za-z –—-]{2,44}:\s+\S", s)) for s in roles) < 3:
+            return 0, []
+        start = 0
+    else:
+        # Split an actual table only at a sequence of stand-alone headings
+        # followed by prose, with no tabular rows interspersed.
+        start = min(headings)
+        if (
+            start < 2
+            or len(headings) < 3
+            or not any("availability" in lines[i].lower() for i in headings)
+            or any(len(row) > 1 for row in cells[start:])
+            or any(i + 1 >= len(lines) or i + 1 in headings for i in headings)
+        ):
+            return 0, []
+    result = []
+    for i, line in enumerate(lines[start:], start):
+        if i in headings:
+            result.append((True, line.replace("’", "'").rstrip(":")))
+            continue
+        if match := re.match(r"^(conf\s*licts? of interest)\b[: ]*", line, re.I):
+            # A ligature sometimes leaves a spurious space inside "conflicts".
+            result.append((True, re.sub(r"(?i)(conf)\s+(licts?)", r"\1\2", match[1])))
+            line = line[match.end() :]
+        if line:
+            appendix = bool(re.fullmatch(r"(?:multimedia )?appendix \d+", line, re.I))
+            result.append((appendix, line))
+    return start, result
+
+
+# A table note says what it is with its first word ...
+_TABLE_NOTE_LABEL_RE = re.compile(r"(?:abbreviations?|notes?|nota|sources?)\s*[:.]\s*\S", re.I)
+# ... or opens with the mark the cells point to it with: a symbol, or one of the
+# first letters set before a sentence ("a At least two of ...").
+_TABLE_NOTE_MARK_RE = re.compile(
+    r"[*\u2020\u2021\u00a7\u00b6#]{1,3}\s*(?=[A-Za-z])|[a-h]\s+(?=[A-Z])"
+)
+_MIN_MARKED_NOTE_WORDS = 4
+
+
+def _opens_table_note(text: str) -> bool:
+    if _TABLE_NOTE_LABEL_RE.match(text):
+        return True
+    return bool(_TABLE_NOTE_MARK_RE.match(text)) and len(text.split()) >= _MIN_MARKED_NOTE_WORDS
+
+
+def table_note_rows(grid: list[list[str]]) -> tuple[int, list[str]]:
+    """Split the notes read as a table's last rows off its grid.
+
+    A note set right under its table, with nothing between them the layout
+    model takes for an edge, ends up inside the table's box. The recognizer
+    reads it as a last row that spans the table, so its text fills every column
+    it spans. Returns how many leading rows are the table, and the notes under
+    them in order; ``(len(grid), [])`` when the table ends in no note.
+
+    Only the rows at the foot of the table that hold a single text are looked
+    at, from the first of them that opens as a note does. A spanning row inside
+    the table is a group heading, and one at its foot that opens as no note (a
+    line of fit statistics, a total) is the table's own.
+    """
+    if len(grid) < 2 or max(len(row) for row in grid) < 2:
+        return len(grid), []
+    foot: dict[int, str] = {}
+    start = len(grid)
+    while start > 1:
+        values = list(dict.fromkeys(s.strip() for s in grid[start - 1] if s and s.strip()))
+        if len(values) != 1:
+            break
+        start -= 1
+        foot[start] = values[0]
+    first = next((i for i in range(start, len(grid)) if _opens_table_note(foot[i])), None)
+    if first is None:
+        return len(grid), []
+    notes: list[str] = []
+    for i in range(first, len(grid)):
+        if notes and not _opens_table_note(foot[i]):
+            # A note's own next line, read as a row of its own.
+            notes[-1] = f"{notes[-1]} {foot[i]}"
+        else:
+            notes.append(foot[i])
+    return first, notes
+
+
+def table_html_without_last_rows(html: str, rows: int, keep: int) -> str | None:
+    """A table's HTML cut down to its first *keep* of *rows* rows.
+
+    None when the markup has another number of rows than the grid it was read
+    with, when a cell of a kept row reaches down into the rows that go, or
+    when all that would be left is a single row of plain cells, which is no
+    table.
+    """
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    trs = soup.find_all("tr")
+    if len(trs) != rows or not 1 <= keep < rows:
+        return None
+    for at, tr in enumerate(trs[:keep]):
+        for cell in tr.find_all(["td", "th"]):
+            if at + _parse_span_attr(cell.get("rowspan")) > keep:
+                return None
+    if keep == 1 and trs[0].find("th") is None:
+        return None
+    for tr in trs[keep:]:
+        tr.decompose()
+    return str(soup)
 
 
 def _parse_span_attr(raw: object) -> int:
@@ -138,16 +296,77 @@ def _infer_spanner_header_depth(html: str, *, parser: HtmlParserName = "lxml") -
     return depth
 
 
-class MediaHandlersMixin:
+class _TableNote(NamedTuple):
+    """A potential table row with a known position and the full footnote text."""
+
+    source_index: int
+    bbox: Box
+    text: str
+    record_index: int | None
+
+
+class _CaptionFragment(NamedTuple):
+    """A provisional caption and the information needed to replay it as prose."""
+
+    label: tuple[str, list | None, int, str]
+    content: str
+    bbox: list | None
+    page: int
+    region_meta: dict | None
+    source_label: str
+    source_index: int
+    from_ocr: bool
+
+
+class MediaHandlersMixin(PDFParserState):
     """Table, figure, and caption handlers for ``PDFParser``."""
 
-    # Caption-fragment ownership, initialised in ``PDFParser.__init__`` and
-    # re-keyed to canonical caption ids in ``_finalize_media``.
-    _table_caption_fragments: dict[str, str]
-    _confirmed_table_caption_owners: dict[str, int]
-    # Footnotes recorded before each caption candidate, initialised in
-    # ``PDFParser.__init__`` (tie-break for ``replay_unowned_captions``).
-    _caption_candidate_footnote_counts: dict[str, int]
+    # Regex to detect table/figure captions embedded in *content* regions.
+    # A separator (":", ".", dash, or "|") is REQUIRED here so prose like
+    # "Table 7 shows the results." is not misrouted as a caption.  The pipe
+    # covers backends that emit "Table 1 | Caption".  Case-insensitive.
+    #
+    # The id may be hierarchical ("Table 7.5: Descriptives"), so it consumes
+    # its own dotted parts BEFORE the separator alternation, and a "." only
+    # separates when it is not a decimal point.  Without that lookahead the
+    # regex is satisfied by the decimal in ordinary prose — "Table 7.5 shows
+    # the results" reads as id "7" + separator "." + caption "5 shows the
+    # results" — and ``_handle_content`` then re-routes that sentence into
+    # caption ownership, dropping it from the body text entirely.
+    #
+    # The id is any printed label (``bibr.structure.float_labels.LABEL``):
+    # "Table S2:", "Figure A1.", "TABLE IV.", "Supplementary Table 4:".
+    #
+    _TABLE_CAPTION_RE = re.compile(
+        rf"^({SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*(?:[:–\-—|]|\.(?!\d)).*)$",
+        re.IGNORECASE | re.DOTALL,
+    )
+    # Unpunctuated table captions printed without a separator after the number
+    # (e.g. Ubiquity Press "Table 1 Mixed Models…", Springer "Table 2 Binary
+    # probit model", Frontiers "TABLE 4 Study 2 correlations." /
+    # "TABLE 4 (Continued)").  The case-sensitive leading capital (or
+    # continuation marker) separates them from prose ("Table 1 shows…",
+    # "Supplementary Table S8 depicts…"), and callers additionally require a
+    # table region on the same page.
+    _UNPUNCTUATED_TABLE_CAPTION_RE = re.compile(
+        rf"^({SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s+"
+        r"(?:(?-i:[A-Z])|\(?\s*cont(?:inued|inuation|\.)\b).*)$",
+        re.IGNORECASE | re.DOTALL,
+    )
+    _FIGURE_CAPTION_RE = re.compile(
+        rf"^({SUPPLEMENT_WORD}?(?:Figure\s+|Fig\.\s*|Fig\s+|{OTHER_FIGURE_WORD}\s+){LABEL}"
+        r"\s*(?:[:–\-—|]|\.(?!\d)).*)$",
+        re.IGNORECASE | re.DOTALL,
+    )
+
+    # Loose discriminator used ONLY on regions the layout model already labelled
+    # as a caption (figure_title).  No separator required — some
+    # backends emit "Table 1 Overview" (space) or "Table 1 | Overview" (pipe).
+    # Any printed label counts, so "Table S1" is routed to the tables too.
+    _LOOSE_TABLE_CAPTION_RE = re.compile(
+        rf"^{SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+(?:{LABEL}|contin(?:ued|uation)\b)",
+        re.IGNORECASE,
+    )
 
     # Panel/sub-figure markers: "(a)", "(A)", "A", "A.", "b)", "(c) With BN".
     # A single letter (either case) with an optional paren/dot marker and an
@@ -163,6 +382,10 @@ class MediaHandlersMixin:
     # making html5lib see an unknown tag. Rewriting table-family tags to their
     # bare form recovers the structure when rows/cells survived.
     _TABLE_TAG_RE = re.compile(r"<(/?)(table|thead|tbody|tr|t[dh])\b[^>]*>", re.IGNORECASE)
+    # The caption of a table whose OCR text holds it, too (``bibr.ocr.otsl``).
+    _HTML_CAPTION_RE = re.compile(
+        r"\s*<table\b[^>]*>\s*<caption\b[^>]*>(.*?)</caption>", re.IGNORECASE | re.DOTALL
+    )
     # Captions that print a label (``bibr.structure.float_labels.LABEL``):
     # "Table 3", "Table 3.1", "Table S2", "Figure A1", "TABLE IV", and the
     # "Supplementary Table 4" spelling.
@@ -227,15 +450,12 @@ class MediaHandlersMixin:
     # Same 0..1000 page space as the decoration bounds above.
     # A figure region at least this much inside a larger one is part of it.
     _NESTED_FIGURE_CONTAINMENT = 0.9
-    # Caption-anchored grouping (``_group_figures_by_caption``): how far from
-    # the caption the first region may sit, how far from the group a further
-    # region may sit, and how far around the group a panel label may sit.
-    _ANCHOR_SEED_GAP = 60.0
-    _ANCHOR_GROW_GAP = 100.0
-    _ANCHOR_LABEL_MARGIN = 30.0
     # Body regions this long between a region and the group keep them apart.
     _ANCHOR_BODY_LABELS = frozenset({"text", "content", "paragraph_title", "abstract"})
     _ANCHOR_BODY_MIN_CHARS = 80
+    # A figure without a caption takes a label printed at most this far from it,
+    # in 0..1000 page space.
+    _NEARBY_LABEL_GAP = 80.0
     # An explicit figure caption for anchoring: the figure word followed by
     # anything, so "Fig.2" and named labels anchor too.
     _FIGURE_ANCHOR_RE = re.compile(
@@ -257,6 +477,51 @@ class MediaHandlersMixin:
     # Regions between two table parts that end the first table: a figure, or
     # a table note (notes are printed at a table's end).
     _TABLE_RUN_ENDING_LABELS = frozenset({"image", "chart", "vision_footnote"})
+
+    def _init_media(self) -> None:
+        self._empty_table_regions: list[tuple[int, Box, int, int]] = []
+        self._figure_source_labels: dict[int, str | None] = {}
+        self.tables: list[PaperTable] = []
+        self.figures: list[PaperFigure] = []
+        self.region_summaries: list[RegionSummary] = []
+        self._table_counter = 1
+        self._figure_counter = 1
+        self._dropped_table_count = 0
+        # Caption-matching state: pending captions awaiting a target
+        # figure/table region, plus retro-attachment trackers for the last
+        # captionless target.
+        self._caption_candidates: list[CaptionCandidate] = []
+        self._caption_display_text_by_id: dict[str, str] = {}
+        # Every caption candidate id -> the id of the candidate that survived
+        # de-duplication for its cluster. Ids recorded at parse time can be
+        # de-duplicated away, so anything holding one must resolve it here.
+        self._caption_canonical_by_id: dict[str, str] = {}
+        self._table_caption_fragments: dict[str, str] = {}
+        self._confirmed_table_caption_owners: dict[str, int] = {}
+        self._non_caption_candidate_reasons: dict[str, tuple[str, ...]] = {}
+        # caption_id → section the candidate was printed under, recorded at
+        # capture time so an unowned candidate can be replayed as body text
+        # under its own section rather than whatever section parsing ended in.
+        self._caption_candidate_sections: dict[str, int] = {}
+        # caption_id → deferred-buffer position at capture time, so a replay
+        # lands where the caption was printed instead of at the end.
+        self._caption_candidate_positions: dict[str, int] = {}
+        # caption_id → footnotes already recorded at capture time. A footnote
+        # and a caption can record the same deferred position; this capture
+        # order says which one was printed first (see ``replay_unowned_captions``).
+        self._caption_candidate_footnote_counts: dict[str, int] = {}
+        # caption_id → whether OCR produced the candidate's text (False for
+        # the PDF text layer); rides to the sentences it becomes.
+        self._caption_candidate_from_ocr: dict[str, bool] = {}
+        self._figure_source_indices: dict[int, int] = {}
+        self._table_source_indices: dict[int, int] = {}
+        self._structure_validation_issues: list[ValidationIssue] = []
+        self._caption_barriers: list[int] = []
+        self._source_region_index = -1
+        # A bare ``Table N`` label may compose with exactly the next content
+        # region, but that fragment stays provisional until the following
+        # parseable table confirms ownership.
+        self._pending_table_caption_fragment: _CaptionFragment | None = None
 
     def _add_caption_candidate(
         self,
@@ -314,6 +579,10 @@ class MediaHandlersMixin:
         if not text:
             self._rollback_pending_table_caption_fragment()
             self._expire_pending_table_label_fragment()
+            if (bbox_tuple := bbox_to_tuple(bbox)) is not None:
+                self._empty_table_regions.append(
+                    (page_number, bbox_tuple, self._source_region_index, self._current_section_id)
+                )
             return
 
         # Detect format and parse accordingly. For HTML input, keep the source
@@ -350,7 +619,7 @@ class MediaHandlersMixin:
                         and len(padded) >= 3
                         and "colspan" in source_html.lower()
                     ):
-                        settings = getattr(self, "_settings", None)
+                        settings = self._settings
                         html_parser = resolved_html_parser(settings)
                         header_depth = _infer_spanner_header_depth(source_html, parser=html_parser)
                     if 1 < header_depth < len(padded):
@@ -370,15 +639,17 @@ class MediaHandlersMixin:
                             padded[1:], columns=[str(v) for v in padded[0]], dtype=str
                         )
         elif text.lstrip().startswith("<table") or text.lstrip().startswith("<TABLE"):
-            settings = getattr(self, "_settings", None)
+            settings = self._settings
             html_parser = resolved_html_parser(settings)
             parse_kwargs = {"parser": html_parser} if html_parser != "lxml" else {}
-            df = self._parse_html_table(text, **parse_kwargs)
+            df, header_rows = self._parse_html_table_with_header_depth(text, **parse_kwargs)
             source_html = text
             if df is None or len(df.columns) == 0:
                 salvaged = self._TABLE_TAG_RE.sub(r"<\1\2>", text)
                 if salvaged != text:
-                    df = self._parse_html_table(salvaged, **parse_kwargs)
+                    df, header_rows = self._parse_html_table_with_header_depth(
+                        salvaged, **parse_kwargs
+                    )
                     source_html = salvaged
         else:
             df = self._parse_markdown_table(text)
@@ -396,7 +667,7 @@ class MediaHandlersMixin:
             return
 
         # Markdown input has no source HTML; render it from the DataFrame.
-        html = source_html if source_html is not None else df.to_html(index=False)
+        html = source_html if source_html is not None else frame_html(df)
         if header_rows is None:
             header_rows = count_html_header_rows(html, df)
 
@@ -468,13 +739,6 @@ class MediaHandlersMixin:
         )
         self.figures.append(figure)
         self._figure_source_indices[id(figure)] = self._source_region_index
-        # The region label is only in scope here, and the decoration post-pass
-        # needs it after grouping has already rearranged ``self.figures``. The
-        # mixin does not own ``PDFParser.__init__``, so the map is created on
-        # first use — the same defensive access ``_pending_bare_table_label``
-        # gets through ``getattr`` below.
-        if not hasattr(self, "_figure_source_labels"):
-            self._figure_source_labels: dict[int, str | None] = {}
         self._figure_source_labels[id(figure)] = source_label
 
         self._figure_counter += 1
@@ -499,10 +763,6 @@ class MediaHandlersMixin:
         if self._BARE_TABLE_LABEL_RE.fullmatch(text):
             self._pending_bare_table_label = pending
 
-    def _expire_pending_table_label_fragment(self) -> None:
-        """End the one-region composition window for a bare table label."""
-        self._pending_bare_table_label = None
-
     def _stage_pending_table_label_fragment(
         self,
         content: str,
@@ -514,7 +774,7 @@ class MediaHandlersMixin:
         from_ocr: bool = True,
     ) -> bool:
         """Buffer the next adjacent fragment until a table confirms ownership."""
-        pending = getattr(self, "_pending_bare_table_label", None)
+        pending = self._pending_bare_table_label
         self._pending_bare_table_label = None
         if pending is None:
             return False
@@ -527,7 +787,7 @@ class MediaHandlersMixin:
         if self._TABLE_CAPTION_RE.match(content) or self._FIGURE_CAPTION_RE.match(content):
             return False
 
-        self._pending_table_caption_fragment = (
+        self._pending_table_caption_fragment = _CaptionFragment(
             pending,
             content,
             bbox,
@@ -543,79 +803,60 @@ class MediaHandlersMixin:
         self, table_bbox: list | None, page_number: int
     ) -> str | None:
         """Commit a staged label/fragment pair when the next table owns it."""
-        staged = getattr(self, "_pending_table_caption_fragment", None)
+        staged = self._pending_table_caption_fragment
         self._pending_table_caption_fragment = None
         self._pending_bare_table_label = None
         if staged is None:
             return None
 
-        (
-            pending,
-            fragment,
-            fragment_bbox,
-            fragment_page,
-            _region_meta,
-            _source_label,
-            fragment_source_index,
-            fragment_from_ocr,
-        ) = staged
-        label, label_bbox, label_page, caption_id = pending
-        composed_bbox = self._merge_bboxes(label_bbox, fragment_bbox)
-        if fragment_page != page_number or not self._is_bbox_nearby(
+        _, label_bbox, label_page, caption_id = staged.label
+        composed_bbox = self._merge_bboxes(label_bbox, staged.bbox)
+        if staged.page != page_number or not self._is_bbox_nearby(
             composed_bbox, label_page, table_bbox, page_number
         ):
             self._replay_table_caption_fragment(staged)
             return None
 
         fragment_id = self._add_caption_candidate(
-            fragment,
+            staged.content,
             "table",
-            fragment_bbox,
-            fragment_page,
-            source_index=fragment_source_index,
-            from_ocr=fragment_from_ocr,
+            staged.bbox,
+            staged.page,
+            source_index=staged.source_index,
+            from_ocr=staged.from_ocr,
         )
         self._table_caption_fragments[caption_id] = fragment_id
         return caption_id
 
     def _rollback_pending_table_caption_fragment(self) -> None:
         """Replay an unowned provisional fragment through normal content handling."""
-        staged = getattr(self, "_pending_table_caption_fragment", None)
+        staged = self._pending_table_caption_fragment
         self._pending_table_caption_fragment = None
         self._pending_bare_table_label = None
         if staged is not None:
             self._replay_table_caption_fragment(staged)
 
-    def _replay_table_caption_fragment(self, staged: tuple) -> None:
-        (
-            _pending,
-            content,
-            bbox,
-            page_number,
-            region_meta,
-            source_label,
-            source_index,
-            from_ocr,
-        ) = staged
-        if source_label == "figure_title":
+    def _replay_table_caption_fragment(self, staged: _CaptionFragment) -> None:
+        if staged.source_label == "figure_title":
             self._handle_figure_caption(
-                content,
-                bbox,
-                page_number,
-                source_index=source_index,
-                from_ocr=from_ocr,
+                staged.content,
+                staged.bbox,
+                staged.page,
+                source_index=staged.source_index,
+                from_ocr=staged.from_ocr,
             )
         else:
             self._handle_content(
-                content, page_number, bbox, region_meta=region_meta, from_ocr=from_ocr
+                staged.content,
+                staged.page,
+                staged.bbox,
+                region_meta=staged.region_meta,
+                from_ocr=staged.from_ocr,
             )
 
     def _prepare_table_caption_state_for_region(self, treatment: str, content: str) -> None:
         """Advance provisional caption state at every OCR region boundary."""
-        if (
-            getattr(self, "_pending_table_caption_fragment", None) is not None
-            and treatment != "table"
-        ):
+        if self._pending_table_caption_fragment is not None and treatment != "table":
             self._rollback_pending_table_caption_fragment()
         if not content or treatment not in {"caption", "content", "table"}:
             self._expire_pending_table_label_fragment()
@@ -788,7 +1029,7 @@ class MediaHandlersMixin:
                 True,
                 provenance=(
                     [Provenance(page_no=candidate.page_number, bbox=candidate.bbox)]
-                    if candidate.bbox is not None
+                    if candidate.bbox is not None and candidate.page_number is not None
                     else None
                 ),
                 from_ocr=self._caption_candidate_from_ocr.get(candidate.caption_id, True),
@@ -1155,7 +1396,11 @@ class MediaHandlersMixin:
         return [
             CaptionAssignment(
                 caption_id=item.caption_id,
-                object_id=remapped_ids.get(item.object_id, item.object_id),
+                object_id=(
+                    remapped_ids.get(item.object_id, item.object_id)
+                    if item.object_id is not None
+                    else None
+                ),
                 score=item.score,
                 reasons=item.reasons,
                 ambiguous=item.ambiguous,
@@ -1470,27 +1715,17 @@ class MediaHandlersMixin:
         outer box's crop already shows the inner one, so the inner figure is
         dropped; the outer takes its reading-order position when it is later.
         """
-        single = [
-            figure
-            for figure in self.figures
-            if len(figure.parts) == 1
-            and figure.parts[0].bbox is not None
-            and figure.parts[0].page_number is not None
-        ]
+        single = list(single_figure_regions(self.figures))
         dropped: set[int] = set()
-        for inner in single:
-            inner_part = inner.parts[0]
-            inner_box = inner_part.bbox
+        for inner, inner_page, inner_box in single:
             inner_area = (inner_box[2] - inner_box[0]) * (inner_box[3] - inner_box[1])
             if inner_area <= 0:
                 continue
-            for outer in single:
-                outer_part = outer.parts[0]
-                outer_box = outer_part.bbox
+            for outer, outer_page, outer_box in single:
                 if (
                     outer is inner
                     or id(outer) in dropped
-                    or outer_part.page_number != inner_part.page_number
+                    or outer_page != inner_page
                     or (outer_box[2] - outer_box[0]) * (outer_box[3] - outer_box[1]) <= inner_area
                 ):
                     continue
@@ -1514,14 +1749,8 @@ class MediaHandlersMixin:
         :meth:`_group_panel_figures` needs one panel letter per region and only
         looks before the caption in reading order, so unlettered panels, fewer
         letters than boxes, or a caption printed above its figure all stay one
-        figure per box. Here every explicit caption no grouping has claimed
-        anchors a figure: it is seeded with the regions directly above it
-        (else directly below), within ``_ANCHOR_SEED_GAP`` and overlapping it
-        horizontally, and grows to regions within ``_ANCHOR_GROW_GAP`` of the
-        group on that side. Body text of ``_ANCHOR_BODY_MIN_CHARS`` or more, or
-        another explicit caption, between a region and the group stops it, and
-        a region another explicit caption sits closer to stays with that one,
-        so side-by-side and stacked figures with their own captions stay apart.
+        figure per box. The geometry pass finds groups next to each explicit
+        caption and the area where panel labels can belong to that group.
 
         The caption itself still goes through the global solve, which sees the
         group's union box. Short panel labels inside the group (or inside a
@@ -1532,32 +1761,18 @@ class MediaHandlersMixin:
         figure's identity with its panel labels, whose descriptions are
         appended to the caption only when the solve gives it that figure.
         """
-        anchors = [
-            item
-            for item in candidates
-            if item.object_type == "figure"
-            and item.bbox is not None
-            and item.page_number is not None
-            and (
-                self._EXPLICIT_FIGURE_RE.match(item.text) or self._FIGURE_ANCHOR_RE.match(item.text)
-            )
-        ]
-        rivals = [
-            item
-            for item in candidates
-            if item.object_type == "figure"
-            and item.bbox is not None
-            and item.page_number is not None
-            and item not in anchors
-            and self._OTHER_FLOAT_CAPTION_RE.match(item.text)
-        ]
-        free_anchors = sorted(
-            (item for item in anchors if item.caption_id not in taken),
-            key=lambda item: item.source_index,
-        )
-        if not free_anchors:
+        anchors: list[CaptionCandidate] = []
+        rivals: list[CaptionCandidate] = []
+        for item in candidates:
+            if item.object_type != "figure":
+                continue
+            if self._EXPLICIT_FIGURE_RE.match(item.text) or self._FIGURE_ANCHOR_RE.match(item.text):
+                anchors.append(item)
+            elif self._OTHER_FLOAT_CAPTION_RE.match(item.text):
+                rivals.append(item)
+        if not anchors:
             return {}, {}
-        body_boxes: dict[int, list[tuple[float, float, float, float]]] = {}
+        body_boxes: dict[int, list[Box]] = {}
         for region in self.region_summaries:
             if (
                 region.label in self._ANCHOR_BODY_LABELS
@@ -1565,165 +1780,27 @@ class MediaHandlersMixin:
                 and len(region.content or "") >= self._ANCHOR_BODY_MIN_CHARS
             ):
                 body_boxes.setdefault(region.page, []).append(region.bbox)
-        owning_figures = set(taken.values())
-        single = [
-            figure
-            for figure in self.figures
-            if len(figure.parts) == 1
-            and figure.parts[0].bbox is not None
-            and figure.parts[0].page_number is not None
-            and id(figure) not in owning_figures
-        ]
-        if not single:
-            return {}, {}
-
-        def overlap(left: tuple, right: tuple) -> float:
-            width = max(0.0, min(left[2], right[2]) - max(left[0], right[0]))
-            return width / max(1.0, min(left[2] - left[0], right[2] - right[0]))
-
-        def side_gap(figure_box: tuple, anchor_box: tuple, side: str) -> float | None:
-            """Gap from the caption to a region on *side* of it, None when not on it."""
-            if side == "above":
-                return anchor_box[1] - figure_box[3] if figure_box[3] <= anchor_box[1] + 8 else None
-            return figure_box[1] - anchor_box[3] if figure_box[1] >= anchor_box[3] - 8 else None
-
-        def blocked(page: int, first: tuple, second: tuple, anchor: CaptionCandidate) -> bool:
-            """Body text or another explicit caption printed between two boxes."""
-            low, high = min(first[3], second[3]), max(first[1], second[1])
-            if high <= low:
-                return False
-            span = (min(first[0], second[0]), 0.0, max(first[2], second[2]), 0.0)
-            between = [
-                *body_boxes.get(page, []),
-                *(
-                    item.bbox
-                    for item in (*anchors, *rivals)
-                    if item.page_number == page and item is not anchor
-                ),
-            ]
-            return any(
-                other[1] >= low - 2 and other[3] <= high + 2 and overlap(other, span) >= 0.3
-                for other in between
-            )
-
-        def beside_gap(figure_box: tuple, anchor_box: tuple) -> float | None:
-            """Gap to a caption printed beside the region (a side legend), else None."""
-            height = max(0.0, min(figure_box[3], anchor_box[3]) - max(figure_box[1], anchor_box[1]))
-            if height < 0.5 * max(1.0, anchor_box[3] - anchor_box[1]):
-                return None
-            gap = max(anchor_box[0] - figure_box[2], figure_box[0] - anchor_box[2])
-            return gap if 0 <= gap <= self._ANCHOR_SEED_GAP else None
-
-        # The explicit caption each region sits closest to among those above
-        # or below it (overlapping it horizontally) or beside it; None when
-        # no caption does.
-        preferred: dict[int, str | None] = {}
-        for figure in single:
-            figure_box = figure.parts[0].bbox
-            best: tuple[float, str] | None = None
-            for anchor in (*anchors, *rivals):
-                if anchor.page_number != figure.parts[0].page_number:
-                    continue
-                if overlap(figure_box, anchor.bbox) < 0.2:
-                    gap = beside_gap(figure_box, anchor.bbox)
-                    if gap is None:
-                        continue
-                else:
-                    gap = side_gap(figure_box, anchor.bbox, "above")
-                    if gap is None:
-                        gap = side_gap(figure_box, anchor.bbox, "below")
-                gap = float("inf") if gap is None else gap
-                if best is None or gap < best[0]:
-                    best = (gap, anchor.caption_id)
-            preferred[id(figure)] = best[1] if best else None
-
         panel_owners: dict[str, int] = {}
         anchor_groups: dict[str, tuple[int, list[str]]] = {}
-        used: set[int] = set()
         members: set[int] = set()
-        for anchor in free_anchors:
-            page, anchor_box = anchor.page_number, anchor.bbox
-            pool = [
-                figure
-                for figure in single
-                if id(figure) not in used
-                and figure.parts[0].page_number == page
-                and preferred[id(figure)] in (None, anchor.caption_id)
-            ]
-            if not pool:
-                continue
-            cluster: list[PaperFigure] = []
-            side = "above"
-            for side in ("above", "below"):
-                cluster = [
-                    figure
-                    for figure in pool
-                    if (gap := side_gap(figure.parts[0].bbox, anchor_box, side)) is not None
-                    and gap <= self._ANCHOR_SEED_GAP
-                    and overlap(figure.parts[0].bbox, anchor_box) >= 0.2
-                    and not blocked(page, figure.parts[0].bbox, anchor_box, anchor)
-                ]
-                if cluster:
-                    break
-            if not cluster:
-                continue
-            grew = True
-            while grew:
-                grew = False
-                union = self._figure_union_box(cluster)
-                for figure in pool:
-                    figure_box = figure.parts[0].bbox
-                    if figure in cluster or side_gap(figure_box, anchor_box, side) is None:
-                        continue
-                    vertical_gap = max(
-                        0.0, max(figure_box[1], union[1]) - min(figure_box[3], union[3])
-                    )
-                    horizontal_gap = max(
-                        0.0, max(figure_box[0], union[0]) - min(figure_box[2], union[2])
-                    )
-                    if (
-                        vertical_gap <= self._ANCHOR_GROW_GAP
-                        and horizontal_gap <= self._ANCHOR_GROW_GAP
-                        and not blocked(page, figure_box, union, anchor)
-                    ):
-                        cluster.append(figure)
-                        grew = True
-            # A single region still takes the panel labels printed inside
-            # it, so a letter cannot outscore the caption for it.
-            union = self._figure_union_box(cluster)
-            if any(
-                self._stacked_captions(anchor, other, union, side, self._ANCHOR_SEED_GAP)
-                for other in anchors
-            ):
-                # Two explicit captions printed together beside one block
-                # (a legend list under stacked figures): which regions belong
-                # to which caption is not readable from geometry, so the
-                # solve keeps one region per caption as before.
-                continue
+        for anchor, cluster, reach in figure_groups(
+            self.figures, anchors, rivals, body_boxes, taken
+        ):
             cluster.sort(key=lambda item: self._figure_source_indices[id(item)])
             primary = cluster[0]
             for member in cluster[1:]:
                 primary.parts.extend(member.parts)
                 primary.provenance.extend(member.provenance)
                 members.add(id(member))
-            used.update(id(item) for item in cluster)
             primary.image_b64 = composite_panel_image(primary.parts) or primary.image_b64
             self._figure_source_indices[id(primary)] = max(
                 self._figure_source_indices[id(item)] for item in cluster
-            )
-            # Panel labels printed between the group and its caption count too.
-            margin = self._ANCHOR_LABEL_MARGIN
-            reach = (
-                union[0] - margin,
-                (min(union[1], anchor_box[3]) if side == "below" else union[1]) - margin,
-                union[2] + margin,
-                (max(union[3], anchor_box[1]) if side == "above" else union[3]) + margin,
             )
             labels = [
                 item
                 for item in candidates
                 if item.object_type == "figure"
-                and item.page_number == page
+                and item.page_number == anchor.page_number
                 and item.bbox is not None
                 and item is not anchor
                 and item.caption_id not in taken
@@ -1776,35 +1853,6 @@ class MediaHandlersMixin:
             claimed.append(assignment)
         return claimed
 
-    @staticmethod
-    def _stacked_captions(
-        anchor: CaptionCandidate,
-        other: CaptionCandidate,
-        group: tuple[float, float, float, float],
-        side: str,
-        max_gap: float,
-    ) -> bool:
-        """Is *other* a second caption printed with *anchor* on the same side of *group*?"""
-        if other is anchor or other.page_number != anchor.page_number or other.bbox is None:
-            return False
-        box, anchor_box = other.bbox, anchor.bbox
-        width = max(0.0, min(box[2], group[2]) - max(box[0], group[0]))
-        if width / max(1.0, min(box[2] - box[0], group[2] - group[0])) < 0.2:
-            return False
-        same_side = group[3] <= box[1] + 8 if side == "above" else group[1] >= box[3] - 8
-        vertical_gap = max(0.0, max(box[1], anchor_box[1]) - min(box[3], anchor_box[3]))
-        return same_side and vertical_gap <= max_gap
-
-    @staticmethod
-    def _figure_union_box(figures: list[PaperFigure]) -> tuple[float, float, float, float]:
-        boxes = [part.bbox for figure in figures for part in figure.parts if part.bbox is not None]
-        return (
-            min(item[0] for item in boxes),
-            min(item[1] for item in boxes),
-            max(item[2] for item in boxes),
-            max(item[3] for item in boxes),
-        )
-
     def _is_short_panel_candidate(self, candidate: CaptionCandidate) -> bool:
         text = self._caption_useful_text(candidate.text)
         return bool(
@@ -1833,13 +1881,9 @@ class MediaHandlersMixin:
         ]
         table_targets = self._table_targets()
         preliminary: list[CaptionAssignment] = []
-        for page_number in sorted(
-            {
-                item.page_number
-                for item in [*table_candidates, *table_targets]
-                if item.page_number is not None
-            }
-        ):
+        pages = {item.page_number for item in table_candidates if item.page_number is not None}
+        pages.update(item.page_number for item in table_targets if item.page_number is not None)
+        for page_number in sorted(pages):
             preliminary.extend(
                 assign_captions(
                     [item for item in table_candidates if item.page_number == page_number],
@@ -1884,6 +1928,7 @@ class MediaHandlersMixin:
         grouped: list[PaperTable] = []
         group_last_source: dict[int, int] = {}
         pending_frames: dict[int, list[pd.DataFrame]] = {}
+        pending_html_parts: dict[int, list[tuple[str, int]]] = {}
         for table in self.tables:
             if not grouped:
                 grouped.append(table)
@@ -1956,6 +2001,7 @@ class MediaHandlersMixin:
             run_ended = self._ends_table_run(previous_last_source, current_source, candidates)
             uncaptioned_part = bool(
                 current_candidate is None
+                and self._caption_inside(table) is None
                 and same_column_count
                 and (
                     (
@@ -2005,11 +2051,15 @@ class MediaHandlersMixin:
             frames = pending_frames.get(pid)
             if frames is None:
                 frames = pending_frames[pid] = [previous.df]
+                pending_html_parts[pid] = [(previous.tbl_html, 0)]
             pieces = _continuation_pieces(previous.df.columns, table.df)
             if pieces is not None:
                 frames.extend(pieces)
+                strip_rows = (table.header_rows or 1) if len(pieces) == 1 else 0
+                pending_html_parts[pid].append((table.tbl_html, strip_rows))
             else:
                 frames.append(table.df)
+                pending_html_parts[pid].append((table.tbl_html, 0))
             self._table_source_indices[pid] = min(
                 self._table_source_indices[pid], self._table_source_indices[id(table)]
             )
@@ -2022,10 +2072,13 @@ class MediaHandlersMixin:
                 table.df = pd.concat(frames, ignore_index=True)
                 # Keep each printed piece's source markup (rowspans, multi-level
                 # headers) rather than re-rendering the merged frame, which is lossy
-                # (see ``_handle_table``); the merged frame still feeds ``contents``.
-                table.tbl_html = "\n".join(
-                    part.tbl_html for part in table.parts if part.tbl_html
-                ) or table.df.to_html(index=False)
+                # (see ``_handle_table``), while stripping repeated header rows that
+                # ``_continuation_pieces`` already dropped from ``table.df``.
+                table.tbl_html = (
+                    self._merge_continuation_table_html(pending_html_parts.get(id(table), []))
+                    or "\n".join(part.tbl_html for part in table.parts if part.tbl_html)
+                    or frame_html(table.df)
+                )
         self.tables = grouped
         fragment_owners = {
             self._table_caption_fragments[candidate.caption_id]: id(table)
@@ -2040,6 +2093,59 @@ class MediaHandlersMixin:
             and candidate.caption_id in self._confirmed_table_caption_owners
         }
         return continuation_owners, fragment_owners, confirmed_owners
+
+    @classmethod
+    def _caption_inside(cls, table: PaperTable) -> str | None:
+        """The labelled caption that was read as a part of *table*."""
+        match = cls._HTML_CAPTION_RE.match(table.tbl_html or "")
+        text = html_lib.unescape(re.sub(r"<[^<>]*>", "", match[1])).strip() if match else ""
+        return text if caption_label(text, "table") else None
+
+    @staticmethod
+    def _merge_continuation_table_html(parts: list[tuple[str, int]]) -> str:
+        """Merge multi-page table HTML pieces into one ``<table>``, dropping repeated headers."""
+        non_empty = [
+            (html_str, strip) for html_str, strip in parts if html_str and html_str.strip()
+        ]
+        if not non_empty:
+            return ""
+        if len(non_empty) == 1:
+            return non_empty[0][0]
+        from bs4 import BeautifulSoup
+
+        base_soup = BeautifulSoup(non_empty[0][0], "html.parser")
+        base_tbl = base_soup.find("table")
+        if base_tbl is None:
+            return "\n".join(html_str for html_str, _ in non_empty)
+        base_tbody = base_tbl.find("tbody")
+        append_target = base_tbody if base_tbody is not None else base_tbl
+
+        for part_html, strip_rows in non_empty[1:]:
+            part_soup = BeautifulSoup(part_html, "html.parser")
+            part_tbl = part_soup.find("table")
+            if part_tbl is None:
+                continue
+            remaining_strip = strip_rows
+            if remaining_strip > 0:
+                thead = part_tbl.find("thead")
+                if thead is not None:
+                    for tr in list(thead.find_all("tr")):
+                        if remaining_strip <= 0:
+                            break
+                        tr.decompose()
+                        remaining_strip -= 1
+                    if not thead.find("tr"):
+                        thead.decompose()
+                if remaining_strip > 0:
+                    for tr in list(part_tbl.find_all("tr"))[:remaining_strip]:
+                        tr.decompose()
+            for tr in list(part_tbl.find_all("tr")):
+                if strip_rows == 0:
+                    for th in tr.find_all("th"):
+                        th.name = "td"
+                tr.extract()
+                append_target.append(tr)
+        return str(base_soup)
 
     @staticmethod
     def _tables_horizontally_aligned(
@@ -2113,7 +2219,7 @@ class MediaHandlersMixin:
         is never decoration: parts are only ever joined by panel grouping,
         which is itself caption evidence.
         """
-        if self._figure_source_labels_map().get(id(figure)) not in self._DECORATION_LABELS:
+        if self._figure_source_labels.get(id(figure)) not in self._DECORATION_LABELS:
             return False
         if len(figure.parts) != 1:
             return False
@@ -2142,10 +2248,6 @@ class MediaHandlersMixin:
                 and max(x2 - x1, height) < self._DECORATION_ICON_MAX_SIDE
             )
         )
-
-    def _figure_source_labels_map(self) -> dict[int, str | None]:
-        """Region label per figure identity, empty when no figure was handled."""
-        return getattr(self, "_figure_source_labels", {})
 
     def _assignment_veto_reason(
         self,
@@ -2188,6 +2290,526 @@ class MediaHandlersMixin:
         ):
             return "heading_boundary"
         return None
+
+    def _recover_unowned_captions(
+        self,
+        finalized: list[CaptionAssignment],
+        candidate_by_id: dict[str, CaptionCandidate],
+        figure_by_id: dict[str, PaperFigure],
+        table_by_id: dict[str, PaperTable],
+        figure_id_by_identity: dict[int, str],
+        table_id_by_identity: dict[int, str],
+    ) -> None:
+        """Bind unowned explicit captions to uncaptioned same-page floats or mislabeled regions.
+
+        Handles three generalizable layout-model failures without inventing floats
+        when no physical float evidence exists on the page:
+        1. Same-page uncaptioned float of the same type left unclaimed due to
+           side-margin bounds or multi-target tie-breaking against already-claimed floats.
+        2. Unowned explicit figure caption on a page with empty ``table`` region(s)
+           (raster figures/diagrams with no text layer misclassified as ``table``).
+        3. Unowned explicit table caption adjacent to a contiguous stack of
+           ``footnote``/``vision_footnote`` rows misclassified by layout.
+        """
+        taken = {item.object_id for item in finalized if item.object_id is not None}
+        owned_labels: dict[str, set[str]] = {"figure": set(), "table": set()}
+        for fig in self.figures:
+            if fig.caption and (lbl := caption_label(fig.caption, "figure")):
+                owned_labels["figure"].add(normalize_label(lbl))
+        for tbl in self.tables:
+            if tbl.caption and (lbl := caption_label(tbl.caption, "table")):
+                owned_labels["table"].add(normalize_label(lbl))
+
+        target_by_id = {t.object_id: t for t in [*self._figure_targets(), *self._table_targets()]}
+        empty_tables = self._empty_table_regions
+        used_empty_tables: set[int] = set()
+        used_footnote_srcs: set[int] = set()
+        next_fig_num = max((f.figure_id for f in self.figures), default=0) + 1
+        next_tbl_num = max((t.table_id for t in self.tables), default=0) + 1
+
+        def _spatial_gap(
+            cap_box: tuple[float, float, float, float],
+            tgt_box: tuple[float, float, float, float],
+        ) -> float | None:
+            h_ov = _horizontal_overlap(cap_box, tgt_box)
+            v_ov = _vertical_overlap(cap_box, tgt_box)
+            if h_ov >= 0.15:
+                gap = max(0.0, cap_box[1] - tgt_box[3], tgt_box[1] - cap_box[3])
+                return gap if gap <= 250.0 else None
+            if v_ov >= 0.35:
+                gap = max(0.0, cap_box[0] - tgt_box[2], tgt_box[0] - cap_box[2])
+                return gap if gap <= 250.0 else None
+            return None
+
+        def _blocked_by_heading(src_a: int, src_b: int, box_a: tuple, box_b: tuple) -> bool:
+            if _horizontal_overlap(box_a, box_b) < 0.2 and _vertical_overlap(box_a, box_b) >= 0.35:
+                return False
+            lo, hi = min(src_a, src_b), max(src_a, src_b)
+            return any(lo < barrier < hi for barrier in self._caption_barriers)
+
+        # Pre-collect all eligible unowned explicit captions so each caption can
+        # respect closer competing captions on the same page before consuming
+        # shared empty regions or footnote stacks.
+        eligible_cands: dict[int, tuple[CaptionCandidate, bool, bool, str | None]] = {}
+        for idx, item in enumerate(finalized):
+            if (
+                item.object_id is not None
+                or item.caption_id in self._non_caption_candidate_reasons
+                or any(reason.startswith("duplicate_of:") for reason in item.reasons)
+            ):
+                continue
+            cand = candidate_by_id.get(item.caption_id)
+            if cand is None or cand.bbox is None or cand.page_number is None:
+                continue
+            is_fig = cand.object_type == "figure" and bool(
+                self._EXPLICIT_FIGURE_RE.match(cand.text)
+            )
+            is_tbl = cand.object_type == "table" and bool(self._TABLE_LABEL_RE.match(cand.text))
+            if not (is_fig or is_tbl) or self._CONTINUED_MARKER_RE.search(cand.text):
+                continue
+            printed_lbl = self._caption_printed_label(cand)
+            if printed_lbl is not None and printed_lbl in owned_labels[cand.object_type]:
+                continue
+            eligible_cands[idx] = (cand, is_fig, is_tbl, printed_lbl)
+        resolved_idxs: set[int] = set()
+
+        def _competing_cands(
+            cur_idx: int, obj_type: str, page_number: int
+        ) -> list[CaptionCandidate]:
+            return [
+                c
+                for c_idx, (c, _f, _t, _lbl) in eligible_cands.items()
+                if c_idx != cur_idx
+                and c_idx not in resolved_idxs
+                and c.object_type == obj_type
+                and c.page_number == page_number
+            ]
+
+        def _table_run_gap(
+            cap_cand: CaptionCandidate,
+            first_src: int,
+            first_bbox: tuple[float, float, float, float],
+        ) -> float | None:
+            if cap_cand.bbox is None:
+                return None
+            if _blocked_by_heading(cap_cand.source_index, first_src, cap_cand.bbox, first_bbox):
+                return None
+            side_by_side = (
+                _horizontal_overlap(cap_cand.bbox, first_bbox) < 0.2
+                and _vertical_overlap(cap_cand.bbox, first_bbox) >= 0.35
+            )
+            if side_by_side:
+                g = max(0.0, cap_cand.bbox[0] - first_bbox[2], first_bbox[0] - cap_cand.bbox[2])
+                return g if g <= 100.0 else None
+            if _horizontal_overlap(cap_cand.bbox, first_bbox) >= 0.15:
+                g = first_bbox[1] - cap_cand.bbox[3]
+                return g if 0.0 <= g <= 60.0 else None
+            return None
+
+        def _has_tabular_evidence(texts: list[str]) -> bool:
+            if any("\t" in t or "|" in t or re.search(r"\S\s{3,}\S", t) for t in texts):
+                return True
+            if all(printed_marker(t) is None for t in texts):
+                # Bullet/itemized table rows (e.g. "+ - ..." / "- ...").
+                bullet_rows = sum(1 for t in texts if re.match(r"^[+\-•*]\s+\S", t))
+                if bullet_rows >= max(2, len(texts) // 2):
+                    return True
+                # Reject sentence-like prose declarations (e.g. COI/funding notes
+                # ending in terminal punctuation) when no explicit delimiters exist.
+                if any(t.rstrip().endswith((".", "!", "?")) for t in texts):
+                    return False
+                # Key-value rows ("Metric: 42") or short non-sentence item labels.
+                kv_rows = sum(1 for t in texts if re.match(r"^[^.!?]{1,40}:\s+\S", t))
+                if kv_rows >= max(2, len(texts) // 2):
+                    return True
+                if all(1 <= len(t.split()) <= 5 for t in texts):
+                    return True
+            return False
+
+        def _caption_separates_boxes(
+            page_number: int,
+            box_a: tuple[float, float, float, float],
+            box_b: tuple[float, float, float, float],
+            own_caption_id: str,
+        ) -> bool:
+            top_lo = min(box_a[3], box_b[3])
+            bot_hi = max(box_a[1], box_b[1])
+            left_lo = min(box_a[2], box_b[2])
+            right_hi = max(box_a[0], box_b[0])
+            for c in candidate_by_id.values():
+                if (
+                    c.caption_id == own_caption_id
+                    or c.page_number != page_number
+                    or c.bbox is None
+                    or c.object_type != "figure"
+                    or not self._EXPLICIT_FIGURE_RE.match(c.text)
+                ):
+                    continue
+                cy = (c.bbox[1] + c.bbox[3]) / 2.0
+                cx = (c.bbox[0] + c.bbox[2]) / 2.0
+                if top_lo <= cy <= bot_hi and (
+                    _horizontal_overlap(c.bbox, box_a) >= 0.15
+                    or _horizontal_overlap(c.bbox, box_b) >= 0.15
+                ):
+                    return True
+                if left_lo <= cx <= right_hi and (
+                    _vertical_overlap(c.bbox, box_a) >= 0.25
+                    or _vertical_overlap(c.bbox, box_b) >= 0.25
+                ):
+                    return True
+            return False
+
+        def _is_panel_companion(
+            cap_cand: CaptionCandidate,
+            primary_bbox: tuple[float, float, float, float],
+            other_bbox: tuple[float, float, float, float],
+        ) -> bool:
+            assert cap_cand.bbox is not None and cap_cand.page_number is not None
+            if _caption_separates_boxes(
+                cap_cand.page_number, primary_bbox, other_bbox, cap_cand.caption_id
+            ):
+                return False
+            # Side-by-side panels in the same horizontal band.
+            if _vertical_overlap(primary_bbox, other_bbox) >= 0.35:
+                h_gap = max(0.0, primary_bbox[0] - other_bbox[2], other_bbox[0] - primary_bbox[2])
+                return h_gap <= 60.0
+            # Tightly stacked panels on the exact same vertical side of the caption.
+            if _horizontal_overlap(primary_bbox, other_bbox) >= 0.35:
+                v_gap = max(0.0, primary_bbox[1] - other_bbox[3], other_bbox[1] - primary_bbox[3])
+                if v_gap > 35.0:
+                    return False
+                same_above = (
+                    primary_bbox[3] <= cap_cand.bbox[1] + 5.0
+                    and other_bbox[3] <= cap_cand.bbox[1] + 5.0
+                )
+                same_below = (
+                    primary_bbox[1] >= cap_cand.bbox[3] - 5.0
+                    and other_bbox[1] >= cap_cand.bbox[3] - 5.0
+                )
+                return same_above or same_below
+            return False
+
+        for idx, (cand, is_fig, is_tbl, printed_lbl) in eligible_cands.items():
+            assert cand.bbox is not None and cand.page_number is not None
+            if printed_lbl is not None and printed_lbl in owned_labels[cand.object_type]:
+                continue
+
+            text = self._caption_display_text_by_id.get(cand.caption_id, cand.text)
+            if is_tbl and (frag_id := self._table_caption_fragments.get(cand.caption_id)):
+                text = f"{text} {candidate_by_id[frag_id].text}".strip()
+
+            # 1. Bind to an existing uncaptioned same-type float on the same page.
+            pool: dict[str, PaperFigure] | dict[str, PaperTable] = (
+                figure_by_id if is_fig else table_by_id
+            )
+            candidates_3a: list[tuple[float, int, str]] = []
+            for obj_id in pool:
+                if obj_id in taken:
+                    continue
+                tgt = target_by_id.get(obj_id)
+                if (
+                    tgt is None
+                    or tgt.page_number != cand.page_number
+                    or tgt.bbox is None
+                    or self._assignment_veto_reason(cand, tgt) is not None
+                ):
+                    continue
+                gap = _spatial_gap(cand.bbox, tgt.bbox)
+                if gap is not None:
+                    candidates_3a.append((gap, tgt.source_index, obj_id))
+            candidates_3a.sort()
+            if candidates_3a and (
+                len(candidates_3a) == 1 or candidates_3a[1][0] - candidates_3a[0][0] > 15.0
+            ):
+                best_id = candidates_3a[0][2]
+                pool[best_id].caption = text
+                taken.add(best_id)
+                resolved_idxs.add(idx)
+                if printed_lbl is not None:
+                    owned_labels[cand.object_type].add(printed_lbl)
+                finalized[idx] = CaptionAssignment(
+                    cand.caption_id,
+                    best_id,
+                    0.0,
+                    ("same_page", "recovered_unowned"),
+                )
+                continue
+
+            # 2. For unowned figure captions, promote empty `table` region(s) on the page,
+            # reserving any region closer to another unowned explicit figure caption and
+            # requiring positive panel evidence before grouping multiple regions.
+            if is_fig and empty_tables:
+                competing_figs = _competing_cands(idx, "figure", cand.page_number)
+                matches: list[tuple[float, int, tuple[float, float, float, float], int, int]] = []
+                for r_idx, (r_page, r_bbox, r_src, r_sec) in enumerate(empty_tables):
+                    if (
+                        r_idx in used_empty_tables
+                        or r_page != cand.page_number
+                        or _blocked_by_heading(cand.source_index, r_src, cand.bbox, r_bbox)
+                    ):
+                        continue
+                    gap = _spatial_gap(cand.bbox, r_bbox)
+                    if gap is None:
+                        continue
+                    reserved_for_competitor = any(
+                        other.bbox is not None
+                        and not _blocked_by_heading(other.source_index, r_src, other.bbox, r_bbox)
+                        and (og := _spatial_gap(other.bbox, r_bbox)) is not None
+                        and og < gap - 1e-6
+                        for other in competing_figs
+                    )
+                    if not reserved_for_competitor:
+                        matches.append((gap, r_idx, r_bbox, r_src, r_sec))
+                if matches:
+                    matches.sort()
+                    best_gap, _, best_bbox, _, _ = matches[0]
+                    chosen = [matches[0]]
+                    for m in matches[1:]:
+                        if m[0] <= best_gap + 60.0 and _is_panel_companion(cand, best_bbox, m[2]):
+                            chosen.append(m)
+                    for _, r_idx, _, _, _ in chosen:
+                        used_empty_tables.add(r_idx)
+                    parts = [
+                        PaperFigurePart(
+                            page_number=cand.page_number,
+                            bbox=r_bbox,
+                            image_b64=None,
+                            provenance=[Provenance(page_no=cand.page_number, bbox=r_bbox)],
+                        )
+                        for _, _, r_bbox, _, _ in chosen
+                    ]
+                    provs = [p.provenance[0] for p in parts if p.provenance]
+                    sec_id = self._caption_candidate_sections.get(cand.caption_id, chosen[0][4])
+                    fig = PaperFigure(
+                        figure_id=next_fig_num,
+                        section_id=sec_id,
+                        image_b64=None,
+                        caption=text,
+                        page_number=cand.page_number,
+                        provenance=provs,
+                        parts=parts,
+                    )
+                    next_fig_num += 1
+                    fig_src = max(m[3] for m in chosen)
+                    self._figure_source_indices[id(fig)] = fig_src
+                    insert_at = next(
+                        (
+                            pos
+                            for pos, existing in enumerate(self.figures)
+                            if self._figure_source_indices.get(id(existing), 10**9) > fig_src
+                        ),
+                        len(self.figures),
+                    )
+                    self.figures.insert(insert_at, fig)
+                    obj_id = f"figure:{fig.figure_id}"
+                    figure_by_id[obj_id] = fig
+                    figure_id_by_identity[id(fig)] = obj_id
+                    taken.add(obj_id)
+                    resolved_idxs.add(idx)
+                    if printed_lbl is not None:
+                        owned_labels["figure"].add(printed_lbl)
+                    finalized[idx] = CaptionAssignment(
+                        cand.caption_id,
+                        obj_id,
+                        0.0,
+                        ("same_page", "recovered_empty_table_figure"),
+                    )
+                    continue
+
+            # 3. For unowned table captions, recover adjacent mislabeled footnote-row stacks,
+            # skipping consumed region indices, numbered/marked prose footnotes, and stacks
+            # closer to a competing unowned table caption.
+            if is_tbl:
+                # Resolve each summary against ``self._footnotes._records`` on this
+                # page so rows > 200 chars retain full untruncated text (RegionSummary.content
+                # is capped at 200 chars) and exact record indices can be removed.
+                matched_rec_indices: set[int] = set()
+
+                def _resolve_note_text_and_rec(
+                    raw_summary: str,
+                    page_num: int,
+                    _matched: set[int] = matched_rec_indices,
+                ) -> tuple[str, int | None]:
+                    stripped = raw_summary.strip()
+                    norm_prefix = " ".join(stripped.split())
+                    if not norm_prefix:
+                        return "", None
+                    # Prefer an exact normalized match first.
+                    for r_i, (r_txt, r_page, *_rest) in enumerate(self._footnotes._records):
+                        if r_i in _matched or r_page != page_num:
+                            continue
+                        if " ".join(r_txt.split()) == norm_prefix:
+                            _matched.add(r_i)
+                            return r_txt.strip(), r_i
+                    # Fall back to prefix match when RegionSummary truncated at 200 chars.
+                    if len(raw_summary) >= 200:
+                        for r_i, (r_txt, r_page, *_rest) in enumerate(self._footnotes._records):
+                            if r_i in _matched or r_page != page_num:
+                                continue
+                            if " ".join(r_txt.split()).startswith(norm_prefix):
+                                _matched.add(r_i)
+                                return r_txt.strip(), r_i
+                    return stripped, None
+
+                page_notes: list[_TableNote] = []
+                for src_idx, reg in enumerate(self.region_summaries):
+                    if (
+                        src_idx in used_footnote_srcs
+                        or reg.page != cand.page_number
+                        or reg.label not in {"footnote", "vision_footnote"}
+                        or reg.bbox is None
+                        or not (reg.content or "").strip()
+                    ):
+                        continue
+                    full_txt, rec_idx = _resolve_note_text_and_rec(
+                        reg.content or "", cand.page_number
+                    )
+                    if full_txt:
+                        page_notes.append(_TableNote(src_idx, reg.bbox, full_txt, rec_idx))
+
+                runs: list[list[_TableNote]] = []
+                cur_run: list[_TableNote] = []
+                for note in page_notes:
+                    note_txt = note.text
+                    has_cols = bool(
+                        "\t" in note_txt or "|" in note_txt or re.search(r"\S\s{3,}\S", note_txt)
+                    )
+                    if _opens_table_note(note_txt) or (
+                        printed_marker(note_txt) is not None and not has_cols
+                    ):
+                        if len(cur_run) >= 2:
+                            runs.append(cur_run)
+                        cur_run = []
+                        continue
+                    if not cur_run:
+                        cur_run = [note]
+                        continue
+                    previous = cur_run[-1]
+                    v_gap = note.bbox[1] - previous.bbox[3]
+                    if (
+                        note.source_index == previous.source_index + 1
+                        and -5.0 <= v_gap <= 30.0
+                        and _horizontal_overlap(previous.bbox, note.bbox) >= 0.25
+                    ):
+                        cur_run.append(note)
+                    else:
+                        if len(cur_run) >= 2:
+                            runs.append(cur_run)
+                        cur_run = [note]
+                if len(cur_run) >= 2:
+                    runs.append(cur_run)
+
+                competing_tbls = _competing_cands(idx, "table", cand.page_number)
+                best_run = None
+                best_run_gap = float("inf")
+                for run in runs:
+                    run_texts_cand = [note.text for note in run]
+                    if not _has_tabular_evidence(run_texts_cand):
+                        continue
+                    first = run[0]
+                    g = _table_run_gap(cand, first.source_index, first.bbox)
+                    if g is None:
+                        continue
+                    reserved_for_competitor = any(
+                        (og := _table_run_gap(other, first.source_index, first.bbox)) is not None
+                        and og < g - 1e-6
+                        for other in competing_tbls
+                    )
+                    if not reserved_for_competitor and g < best_run_gap:
+                        best_run_gap = g
+                        best_run = run
+
+                if best_run is not None:
+                    row_texts = [note.text for note in best_run]
+                    union_box = (
+                        min(reg.bbox[0] for reg in best_run),
+                        min(reg.bbox[1] for reg in best_run),
+                        max(reg.bbox[2] for reg in best_run),
+                        max(reg.bbox[3] for reg in best_run),
+                    )
+                    df = pd.DataFrame(
+                        [[t] for t in row_texts[1:]], columns=[row_texts[0]], dtype=str
+                    )
+                    tbl_html = (
+                        "<table><tbody>"
+                        + "".join(f"<tr><td>{html_lib.escape(t)}</td></tr>" for t in row_texts)
+                        + "</tbody></table>"
+                    )
+                    prov = [Provenance(page_no=cand.page_number, bbox=union_box)]
+                    part = PaperTablePart(
+                        page_number=cand.page_number,
+                        bbox=union_box,
+                        tbl_html=tbl_html,
+                        df=df.copy(deep=True),
+                        provenance=list(prov),
+                    )
+                    sec_id = self._caption_candidate_sections.get(
+                        cand.caption_id, self._current_section_id
+                    )
+                    tbl = PaperTable(
+                        table_id=next_tbl_num,
+                        df=df,
+                        tbl_html=tbl_html,
+                        section_id=sec_id,
+                        caption=text,
+                        page_number=cand.page_number,
+                        provenance=prov,
+                        parts=[part],
+                        header_rows=0,
+                    )
+                    next_tbl_num += 1
+                    tbl_src = best_run[0].source_index
+                    self._table_source_indices[id(tbl)] = tbl_src
+                    insert_at = next(
+                        (
+                            pos
+                            for pos, existing in enumerate(self.tables)
+                            if self._table_source_indices.get(id(existing), 10**9) > tbl_src
+                        ),
+                        len(self.tables),
+                    )
+                    self.tables.insert(insert_at, tbl)
+                    obj_id = f"table:{tbl.table_id}"
+                    table_by_id[obj_id] = tbl
+                    table_id_by_identity[id(tbl)] = obj_id
+                    taken.add(obj_id)
+                    resolved_idxs.add(idx)
+                    used_footnote_srcs.update(row.source_index for row in best_run)
+                    if printed_lbl is not None:
+                        owned_labels["table"].add(printed_lbl)
+                    finalized[idx] = CaptionAssignment(
+                        cand.caption_id,
+                        obj_id,
+                        0.0,
+                        ("same_page", "recovered_footnote_table"),
+                    )
+                    consumed_keys = {(" ".join(t.split()), cand.page_number) for t in row_texts}
+                    removed_indices = {
+                        row.record_index for row in best_run if row.record_index is not None
+                    }
+                    removed_indices.update(
+                        r_i
+                        for r_i, rec in enumerate(self._footnotes._records)
+                        if rec[1] == cand.page_number
+                        and (" ".join(rec[0].split()), rec[1]) in consumed_keys
+                    )
+                    if removed_indices:
+                        removed_sorted = sorted(removed_indices)
+                        self._footnotes._records = [
+                            rec
+                            for r_i, rec in enumerate(self._footnotes._records)
+                            if r_i not in removed_indices
+                        ]
+                        for cid, prev_count in list(
+                            self._caption_candidate_footnote_counts.items()
+                        ):
+                            self._caption_candidate_footnote_counts[cid] = prev_count - bisect_left(
+                                removed_sorted, prev_count
+                            )
+                    remaining_keys = {
+                        (" ".join(rec[0].split()), rec[1]) for rec in self._footnotes._records
+                    }
+                    self._footnotes._seen -= consumed_keys - remaining_keys
 
     def _suppress_unowned_decoration_figures(
         self,
@@ -2232,6 +2854,39 @@ class MediaHandlersMixin:
         # later statement cannot resolve a figure that is no longer exported.
         for figure in dropped:
             figure_by_id.pop(f"figure:{figure.figure_id}", None)
+
+    def _take_nearby_labels(self) -> None:
+        """Give a figure whose caption was not found the label printed next to it.
+
+        Layout can take a caption for a note or for running text, so any region
+        that opens like a figure caption counts. The nearest pair comes first; a
+        figure takes one label, and none that another figure has. A caption with
+        such figures above and below it may be either's, so neither takes it.
+        """
+        waiting = [f for f in self.figures if not f.label and not named_otherwise(f.caption)]
+        taken = {normalize_label(figure.label) for figure in self.figures if figure.label}
+        nearby: list[tuple[float, int, str]] = []
+        for region in self.region_summaries if waiting else ():
+            label = opening_label(region.content, "figure")
+            if label is None or region.bbox is None:
+                continue
+            near: list[tuple[float, int, str]] = []
+            sides: set[str] = set()
+            for index, figure in enumerate(waiting):
+                for part in figure.parts:
+                    if part.page_number != region.page or part.bbox is None:
+                        continue
+                    rise, side = _vertical_gap(region.bbox, part.bbox, 0)
+                    gap = math.hypot(rise, _horizontal_gap(region.bbox, part.bbox))
+                    if gap <= self._NEARBY_LABEL_GAP:
+                        near.append((gap, index, label))
+                        sides.add(side)
+            if not sides >= {"caption_before", "caption_after"}:
+                nearby += near
+        for _gap, index, label in sorted(nearby):
+            if not waiting[index].label and normalize_label(label) not in taken:
+                waiting[index].label = label
+                taken.add(normalize_label(label))
 
     def _finalize_media(self) -> CaptionAssignmentReceipt:
         """Group explicit multipart media, assign captions globally, and retain abstentions."""
@@ -2472,17 +3127,27 @@ class MediaHandlersMixin:
             finalized.append(assignment)
 
         finalized.extend(duplicate_assignments)
+        self._recover_unowned_captions(
+            finalized,
+            candidate_by_id,
+            figure_by_id,
+            table_by_id,
+            figure_id_by_identity,
+            table_id_by_identity,
+        )
         # Every caption is attached now. Its printed label is what in-text
         # mentions resolve by (``detect_xrefs``); the ids stay provisional.
         for figure in self.figures:
             figure.label = caption_label(figure.caption, "figure")
         for table in self.tables:
+            table.caption = table.caption or self._caption_inside(table)
             table.label = caption_label(table.caption, "table")
         # ``finalized`` is complete here, so unowned means unowned. Delete
         # before ``_reconcile_media_ids`` renumbers, and it renumbers the
         # survivors only; no assignment can name a deleted figure, so the list
         # it rewrites needs no repair.
         self._suppress_unowned_decoration_figures(finalized, figure_by_id)
+        self._take_nearby_labels()
         finalized = self._reconcile_media_ids(finalized, candidate_by_id)
         duplicate_ids = {item.caption_id for item in duplicate_assignments}
         ownership_failures = [
@@ -2554,6 +3219,24 @@ class MediaHandlersMixin:
         return df
 
     @classmethod
+    def _parse_html_table_with_header_depth(
+        cls, html: str, *, parser: HtmlParserName = "lxml"
+    ) -> tuple[pd.DataFrame | None, int | None]:
+        """Parse an HTML ``<table>`` and preserve any inferred multi-row spanner header depth."""
+        try:
+            frame = html_table_frame(html, parser=parser)
+            header_depth = 1
+            unnamed = frame is not None and all(isinstance(c, (int, float)) for c in frame.columns)
+            if frame is not None and len(frame) >= 3 and unnamed:
+                header_depth = _infer_spanner_header_depth(html, parser=parser)
+            df = cls._promote_unnamed_table_header(frame, header_depth=header_depth)
+            inferred = header_depth if (df is not None and unnamed and header_depth > 1) else None
+            return df, inferred
+        except Exception:
+            logger.debug("HTML table parse failed, falling back to markdown parser")
+        return None, None
+
+    @classmethod
     def _parse_html_table(
         cls, html: str, *, parser: HtmlParserName = "lxml"
     ) -> pd.DataFrame | None:
@@ -2563,19 +3246,8 @@ class MediaHandlersMixin:
         :func:`~bibr.structure.html_table.html_table_frame`, so every cell is
         the text as printed.  Returns ``None`` on any parse failure.
         """
-        try:
-            frame = html_table_frame(html, parser=parser)
-            header_depth = 1
-            if (
-                frame is not None
-                and len(frame) >= 3
-                and all(isinstance(c, (int, float)) for c in frame.columns)
-            ):
-                header_depth = _infer_spanner_header_depth(html, parser=parser)
-            return cls._promote_unnamed_table_header(frame, header_depth=header_depth)
-        except Exception:
-            logger.debug("HTML table parse failed, falling back to markdown parser")
-        return None
+        df, _ = cls._parse_html_table_with_header_depth(html, parser=parser)
+        return df
 
     @classmethod
     def _parse_markdown_table(cls, markdown: str) -> pd.DataFrame | None:

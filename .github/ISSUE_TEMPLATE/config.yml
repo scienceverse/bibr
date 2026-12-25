@@ -3,6 +3,9 @@ contact_links:
   - name: Security vulnerability
     url: https://github.com/scienceverse/bibr/security/advisories/new
     about: Report security problems privately, not in a public issue.
-  - name: Online demo
-    url: https://try.bibr.org
-    about: Try bibr on a PDF without installing anything.
+  - name: Try bibr on Hugging Face
+    url: https://huggingface.co/spaces/thesanogoeffect/bibr
+    about: Run the sample or upload a non-confidential paper with selectable text.
+  - name: Open the Google Colab notebook
+    url: https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb
+    about: Process a folder of papers or configure OCR for scans.

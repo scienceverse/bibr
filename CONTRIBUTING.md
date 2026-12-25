@@ -20,8 +20,8 @@ uv run bibr setup
 
 ### Prerequisites
 
-- Python 3.11–3.14 (3.12 is the primary CI version; optional serving runtimes
-  may require a narrower version range)
+- Python 3.11.5–3.14. The checkout and primary CI jobs use 3.13 by default.
+  Optional serving runtimes may require a narrower version range.
 - [uv](https://docs.astral.sh/uv/) package manager
 - Live extraction works out of the box in standard mode (local models, no LLM, no key).
   An OCR backend or an LLM is needed only for scanned PDFs or XL mode; the
@@ -71,6 +71,23 @@ uv run ruff format .
 uv run ruff format --check .
 ```
 
+### Type checking
+
+The pull request workflow checks three dependency environments.
+
+```bash
+uv run --locked mypy
+uv run --locked --extra serve --extra mcp mypy bibr/serve bibr/mcp_server.py
+uv run --locked --extra all --extra mcp mypy bibr
+```
+
+The first command checks the targets listed under `[tool.mypy]` in
+`pyproject.toml`, including the typing fixtures and selected evaluation scripts,
+with only the core and development dependencies. The second checks serving and
+MCP against their installed frameworks. The third checks the entire `bibr`
+package in the same environment as the primary test suite. Use that environment
+for a full scan so mypy can resolve the model, demo and provider imports.
+
 ### Code style
 
 - Line length: 100 characters
@@ -100,24 +117,25 @@ uv run pre-commit install
 - **Public API**: use `bibr.chew()` / `bibr.achew()` for one-off extraction and
   `bibr.Chewer` for a reusable session. The typed `chew_file()` / `chew_many()`
   helpers and their async equivalents provide fixed single/batch return types.
-  `Result.model` exposes the validated `PaperExport`; batch failures retain
-  their input position as `ChewFailure`. `LocalPipeline`, `Pipeline`,
+  `Result.model` exposes the validated `PaperExport`. A `BatchResults` list
+  holds one `Result` or `ChewFailure` per paper. Use `results.by_input` for
+  each input path, including paired PDFs. `LocalPipeline`, `Pipeline`,
   `GlobalSettings`, and `Settings` remain available for lower-level control.
   Top-level exports use lazy `__getattr__` so imports stay light.
 - **Lazy `__getattr__` imports** in `__init__.py` files for subpackages with heavy dependencies (transformers, torch). Follow this pattern when adding new subpackages.
 - **Settings**: `bibr/config.py` lazily exposes `GlobalSettings` through `Settings`, with sub-models accessed as `Settings.ocr.backend`, `Settings.llm.provider`, etc. Explicit settings can be passed to pipelines for isolated configurations. Reads from `.env` or environment variables.
-- **Exception hierarchy**: `BibrError` base class with `InputValidationError`, `UpstreamServiceError`, `ProcessingError`.
-- **Async pipeline**: `Pipeline.process_chunk()` uses `asyncio.gather` with a semaphore for batch concurrency. Tests use `pytest-asyncio` with `asyncio_mode = "auto"`.
-- **Module singletons**: Lazy-initialized with `_ensure_initialized()` and `threading.Lock()` for thread safety.
+- **Exception hierarchy**: `BibrError` base class with `InputValidationError`, `UpstreamServiceError`, `ProcessingError` and `ConfigurationError`.
+- **Async pipeline**: `Pipeline.process_chunk()` runs its stages one after the other. Stages such as `PostParseStage` and `OcrStage` use `asyncio.gather` with semaphores for the papers of a batch. Tests use `pytest-asyncio` with `asyncio_mode = "auto"`.
+- **Module singletons**: Initialized on first use by a module-level function such as `get_client()` or `load_front_tagger()`, guarded by a `threading.Lock()`.
 
 ## Architecture overview
 
 bibr processes papers through six pipeline stages:
 
 1. **Validate** -- MIME type and corruption checks
-2. **Input** -- native DOCX, XML/JATS, HTML, and ePub parsing; bounded PDF page windows combine layout detection, embedded-text reconstruction, and OCR for regions that need it
-3. **Structure** -- section classification, sentence segmentation, citation linking
-4. **Extract** -- LLM metadata extraction plus configured local classifiers and independent reference segmentation/parsing strategies
+2. **Input** -- native DOCX, XML/JATS, HTML, and ePub parsing; for PDFs, layout detection, embedded-text reconstruction, and OCR for regions that need it (local runs take the files in small groups)
+3. **Structure** -- heading hierarchy, tables and figures, footnotes, links, mentions of figures and tables, sentence segmentation
+4. **Extract** -- section and paper classification, front matter (local tagger and rules, or an LLM), independent reference segmentation/parsing strategies, equations, citation linking
 5. **Enrich** -- optional Crossref reference enrichment
 6. **Export** -- JSON serialization (versioned schema -- see the [JSON schema reference](https://bibr.org/reference/schema/))
 
@@ -125,7 +143,7 @@ See the [Architecture docs](https://bibr.org/guides/architecture/) for details.
 
 ## Pull request guidelines
 
-1. Branch from `main`; use descriptive branch names without `codex/` or `claude/` prefixes
+1. Branch from `dev` and open pull requests against `dev` (`dev` is validated and promoted to `main` for releases); use descriptive branch names without `codex/` or `claude/` prefixes
 2. Write tests for new functionality
 3. Run the relevant non-slow tests, Ruff checks, and strict docs build before submitting
 4. Use descriptive commit messages without `Co-authored-by` trailers
@@ -157,7 +175,7 @@ for rehearsals, Trusted Publishing, and recovery from a partial release.
 ## Testing conventions
 
 - Use `pytest.importorskip()` for optional dependencies (`fastapi`, `redis`)
-- `tests/conftest.py` sets environment variables at module level so `GlobalSettings` doesn't fail
+- `tests/conftest.py` sets environment variables at module level (no `.env`, placeholder keys, offline and XL-mode settings); remove them with `monkeypatch.delenv` when a test needs the real defaults
 - Mark integration tests with `@pytest.mark.slow`
 - Mock heavy models in unit tests; use `sys.modules` patching where needed
 - Keep unit tests offline: the autouse socket guard fails any test that opens

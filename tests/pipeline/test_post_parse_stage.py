@@ -1357,3 +1357,29 @@ async def test_stage_threads_memory_mode_to_post_parse():
         await PostParseStage().run(ctx)
 
     assert mk.await_args.kwargs["memory_mode"] == "aggressive"
+
+
+async def test_processing_error_reports_outage_to_batch_callers():
+    from bibr.exceptions import ProcessingError
+
+    fs = FileState(path=Path("x.pdf"), contents=_minimal_contents())
+    error = ProcessingError("classifier down", outage=True)
+    with patch("bibr.pipeline.stages.post_parse.post_parse", AsyncMock(side_effect=error)):
+        await PostParseStage().run(_ctx([fs]))
+
+    assert fs.error_outage is True
+    assert fs.original_error is error
+    assert fs.error_code == "extraction_failed"
+
+
+async def test_missing_contents_fail_only_that_file_before_extraction():
+    missing = FileState(path=Path("empty.pdf"))
+    parsed = FileState(path=Path("ok.pdf"), contents=_minimal_contents())
+    paper = MagicMock()
+    with patch("bibr.pipeline.stages.post_parse.post_parse", AsyncMock(return_value=paper)) as fn:
+        await PostParseStage().run(_ctx([missing, parsed]))
+
+    fn.assert_awaited_once()
+    assert missing.error_code == "extraction_failed"
+    assert missing.failed_stage == "extract"
+    assert parsed.paper is paper

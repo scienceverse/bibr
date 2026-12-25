@@ -26,7 +26,9 @@ CORE_SCHEMA_VERSION = "13.0"
 # Each major is a clean break: a v12 core cannot be replayed into a v13
 # payload, so the gate accepts only the current schema version.
 SUPPORTED_CORE_SCHEMA_VERSIONS = frozenset({CORE_SCHEMA_VERSION})
-CROSSREF_ENRICHMENT_SCHEMA_REVISION = "crossref-v1"
+# v1 did not identify the resolver corpora. A current replay must reject
+# those digests even when today's configuration uses the default sources.
+CROSSREF_ENRICHMENT_SCHEMA_REVISION = "crossref-v2"
 
 
 class RunState(StrEnum):
@@ -46,6 +48,28 @@ class ArtifactDisposition(StrEnum):
     BLOCKED = "blocked"
 
 
+class ArtifactReplayError(ValueError):
+    """An enrichment sidecar is invalid or does not match the requested core/configuration."""
+
+
+_Completeness = Literal["partial", "complete"]
+
+
+def _validate_completeness(value: object) -> _Completeness:
+    # Arrays and objects from malformed JSON are unhashable.
+    if value not in ("partial", "complete"):
+        raise ArtifactReplayError("invalid enrichment completeness")
+    return value
+
+
+def _replay_array(value: object, field: str) -> list | tuple:
+    # JSON supplies lists, while an in-memory sink can retain the original
+    # tuples. A falsey scalar or object must not silently erase the rows.
+    if not isinstance(value, (list, tuple)):
+        raise ArtifactReplayError(f"{field} must be an array")
+    return value
+
+
 @dataclass(frozen=True)
 class EnrichmentSidecar:
     """The minimum external-enrichment delta needed to replay a core payload."""
@@ -53,7 +77,7 @@ class EnrichmentSidecar:
     schema_version: str
     core_sha256: str
     settings_digest: str
-    completeness: Literal["partial", "complete"]
+    completeness: _Completeness
     bib_match: tuple[dict, ...] = ()
     metadata_match: tuple[dict, ...] = ()
     affiliation_match: tuple[dict, ...] = ()
@@ -73,19 +97,27 @@ class EnrichmentSidecar:
 
     @classmethod
     def from_dict(cls, value: dict) -> EnrichmentSidecar:
+        def items(field: str) -> tuple:
+            return tuple(_replay_array(value.get(field, ()), field))
+
+        raw_warnings = items("warnings")
+        try:
+            warnings = tuple(
+                ProcessingWarning(warning.code, warning.message[:512])
+                for warning in map(ProcessingWarning.from_dict, raw_warnings)
+            )
+        except ValueError as exc:
+            raise ArtifactReplayError("invalid enrichment processing warning") from exc
         return cls(
             schema_version=str(value.get("schema_version", "")),
             core_sha256=str(value.get("core_sha256", "")),
             settings_digest=str(value.get("settings_digest", "")),
-            completeness=value.get("completeness"),
-            bib_match=tuple(value.get("bib_match") or ()),
-            metadata_match=tuple(value.get("metadata_match") or ()),
-            affiliation_match=tuple(value.get("affiliation_match") or ()),
-            funding_match=tuple(value.get("funding_match") or ()),
-            warnings=tuple(
-                ProcessingWarning(warning.code, warning.message[:512])
-                for warning in map(ProcessingWarning.from_dict, value.get("warnings") or ())
-            ),
+            completeness=_validate_completeness(value.get("completeness")),
+            bib_match=items("bib_match"),
+            metadata_match=items("metadata_match"),
+            affiliation_match=items("affiliation_match"),
+            funding_match=items("funding_match"),
+            warnings=warnings,
             detail=(str(value["detail"])[:512] if value.get("detail") is not None else None),
         )
 
@@ -100,10 +132,6 @@ class ArtifactSink(Protocol):
     def materialize(self, fs: FileState, payload: dict) -> None: ...
 
     def record(self, fs: FileState, state: RunState, *, detail: str | None = None) -> None: ...
-
-
-class ArtifactReplayError(ValueError):
-    """An enrichment sidecar does not belong to the requested core/configuration."""
 
 
 def canonical_json_bytes(value: object) -> bytes:
@@ -133,6 +161,7 @@ def enrichment_settings_digest(ctx: PipelineContext) -> str:
         "enabled": ctx.config.enrichment_enabled(ctx.settings),
         "consolidate": ctx.config.consolidate or crossref.consolidate,
         "verify": crossref.verify,
+        "bulk_doi_lookup": crossref.bulk_doi_lookup,
         "enrich_concurrency": crossref.enrich_concurrency,
         "enrich_timeout": crossref.enrich_timeout,
         "request_timeout": crossref.request_timeout,
@@ -140,20 +169,30 @@ def enrichment_settings_digest(ctx: PipelineContext) -> str:
         "cache_size": crossref.cache_size,
         "redis_cache": crossref.redis_cache,
         "cache_ttl_seconds": crossref.cache_ttl_seconds,
+        "not_found_ttl_seconds": crossref.not_found_ttl_seconds,
         "resolver": {
             "url": resolver.url,
             "enabled": bool(resolver.enrich),
             "timeout": resolver.timeout,
             "retries": resolver.retries,
+            "retry_backoff": resolver.retry_backoff,
+            "max_concurrency": resolver.max_concurrency,
             "limit": resolver.limit,
             "search_concurrency": resolver.search_concurrency,
             "authoritative": resolver.authoritative,
+            "sources": resolver.sources,
+            "fallback_sources": resolver.effective_fallback_sources,
+            "fallback_search_concurrency": resolver.fallback_search_concurrency,
+            "fallback_timeout": resolver.fallback_timeout,
             "raw_search": resolver.raw_search,
         },
         "ror": {
             "enabled": bool(ror.enrich),
             "url": ror.url,
+            "requests_per_5min": ror.requests_per_5min,
+            "request_timeout": ror.request_timeout,
             "enrich_timeout": ror.enrich_timeout,
+            "cache_size": ror.cache_size,
         },
     }
     return canonical_json_sha256(settings)
@@ -234,7 +273,7 @@ def make_enrichment_sidecar(
     *,
     core_sha256: str,
     settings_digest: str,
-    completeness: Literal["partial", "complete"],
+    completeness: _Completeness,
     warnings: tuple[ProcessingWarning, ...] = (),
     detail: str | None = None,
 ) -> EnrichmentSidecar:
@@ -278,6 +317,54 @@ def make_enrichment_sidecar(
     )
 
 
+def _validate_replay_rows(sidecar: EnrichmentSidecar, core_warnings: list) -> None:
+    """Check typed rows before using external services and IDs as set keys."""
+
+    from pydantic import ValidationError
+
+    from bibr.export.models import (
+        AffiliationMatchExport,
+        BibMatchExport,
+        FundingMatchExport,
+        MetadataMatchExport,
+        WarningExport,
+    )
+
+    try:
+        for field, rows, model in (
+            ("bib_match", sidecar.bib_match, BibMatchExport),
+            ("metadata_match", sidecar.metadata_match, MetadataMatchExport),
+            ("affiliation_match", sidecar.affiliation_match, AffiliationMatchExport),
+            ("funding_match", sidecar.funding_match, FundingMatchExport),
+        ):
+            for row in _replay_array(rows, field):
+                if not isinstance(row, dict):
+                    raise ArtifactReplayError("invalid typed enrichment row")
+                model.model_validate(row, strict=True)
+        for warning in _replay_array(sidecar.warnings, "warnings"):
+            if not isinstance(warning, ProcessingWarning):
+                raise ArtifactReplayError("invalid enrichment warning")
+            WarningExport.model_validate(warning.to_dict(), strict=True)
+    except ValidationError as exc:
+        raise ArtifactReplayError("invalid typed enrichment row") from exc
+    try:
+        for row in core_warnings:
+            WarningExport.model_validate(row, strict=True)
+    except ValidationError as exc:
+        raise ArtifactReplayError("core payload has invalid warnings") from exc
+
+
+def _core_ids(core_payload: dict, table: str) -> set[int]:
+    key = f"{table}_id"
+    ids = set()
+    for row in _replay_array(core_payload.get(table, ()), table):
+        value = row.get(key) if isinstance(row, dict) else None
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise ArtifactReplayError(f"core payload has invalid {key}")
+        ids.add(value)
+    return ids
+
+
 def replay_enrichment_sidecar(
     core_payload: dict,
     sidecar: EnrichmentSidecar,
@@ -288,14 +375,15 @@ def replay_enrichment_sidecar(
 
     if sidecar.schema_version != ENRICHMENT_SIDECAR_SCHEMA_VERSION:
         raise ArtifactReplayError("unsupported enrichment sidecar schema")
-    if core_payload.get("schema_version") not in SUPPORTED_CORE_SCHEMA_VERSIONS:
+    version = core_payload.get("schema_version")
+    if not isinstance(version, str) or version not in SUPPORTED_CORE_SCHEMA_VERSIONS:
         raise ArtifactReplayError("core payload schema does not match replay contract")
     if sidecar.core_sha256 != canonical_json_sha256(core_payload):
         raise ArtifactReplayError("enrichment sidecar core hash mismatch")
     if sidecar.settings_digest != expected_settings_digest:
         raise ArtifactReplayError("enrichment sidecar settings digest mismatch")
-    if sidecar.completeness not in {"partial", "complete"}:
-        raise ArtifactReplayError("invalid enrichment completeness")
+    # An artifact sink can supply a sidecar directly, bypassing from_dict.
+    _validate_completeness(sidecar.completeness)
     # v11 hangs the completeness receipt and the enrichment diagnostics off
     # ``extraction``. Without that block they would be dropped silently and a
     # partial enrichment would read as clean, so treat its absence as the
@@ -308,79 +396,37 @@ def replay_enrichment_sidecar(
     core_warnings = core_payload["extraction"].get("warnings", [])
     if not isinstance(core_warnings, list):
         raise ArtifactReplayError("core payload has invalid warnings")
-    if not all(isinstance(warning, ProcessingWarning) for warning in sidecar.warnings):
-        raise ArtifactReplayError("invalid enrichment warning")
+    _validate_replay_rows(sidecar, core_warnings)
 
-    core_bib_ids = {
-        row.get("bib_id")
-        for row in core_payload.get("bib") or []
-        if isinstance(row, dict) and row.get("bib_id") is not None
-    }
-    seen_bib_services: set[tuple[object, object]] = set()
+    core_bib_ids = _core_ids(core_payload, "bib")
+    seen_bib_services: set[tuple[int, str]] = set()
     for row in sidecar.bib_match:
-        if not isinstance(row, dict) or not row.get("service"):
-            raise ArtifactReplayError("invalid bibliography enrichment row")
-        if row.get("bib_id") not in core_bib_ids:
+        if row["bib_id"] not in core_bib_ids:
             raise ArtifactReplayError("bibliography enrichment references unknown bib_id")
-        key = (row.get("bib_id"), row.get("service"))
+        key = (row["bib_id"], row["service"])
         if key in seen_bib_services:
             raise ArtifactReplayError("duplicate bibliography enrichment service row")
         seen_bib_services.add(key)
-    seen_metadata_services: set[object] = set()
+    seen_metadata_services: set[str] = set()
     for row in sidecar.metadata_match:
-        if not isinstance(row, dict) or not row.get("service"):
-            raise ArtifactReplayError("invalid paper enrichment row")
         if row["service"] in seen_metadata_services:
             raise ArtifactReplayError("duplicate paper enrichment service row")
         seen_metadata_services.add(row["service"])
-    for table, id_key, rows in (
-        ("affiliation", "affiliation_id", sidecar.affiliation_match),
-        ("funding", "funding_id", sidecar.funding_match),
+    for table, rows in (
+        ("affiliation", sidecar.affiliation_match),
+        ("funding", sidecar.funding_match),
     ):
-        core_ids = {
-            row.get(id_key) for row in core_payload.get(table) or [] if isinstance(row, dict)
-        }
-        seen_ids: set[object] = set()
+        id_key = f"{table}_id"
+        core_ids = _core_ids(core_payload, table)
+        seen_ids: set[int] = set()
         for row in rows:
-            if not isinstance(row, dict) or row.get(id_key) not in core_ids:
+            if row[id_key] not in core_ids:
                 raise ArtifactReplayError(f"{table} enrichment references unknown {id_key}")
             if row[id_key] in seen_ids:
                 raise ArtifactReplayError(f"duplicate {table} enrichment row")
             seen_ids.add(row[id_key])
 
-    # Identity checks alone do not make external rows safe to publish. Apply
-    # the same strict, extra-forbid models used by the public export so bad
-    # scalar/container types and unknown fields fail before replay can clear
-    # the pending gate or reach materialization.
-    from pydantic import ValidationError
-
-    from bibr.export.json_export import (
-        AffiliationMatchExport,
-        BibMatchExport,
-        FundingMatchExport,
-        MetadataMatchExport,
-        append_payload_warning,
-    )
-    from bibr.export.models import WarningExport
-
-    try:
-        for row in sidecar.bib_match:
-            BibMatchExport.model_validate(row, strict=True)
-        for row in sidecar.metadata_match:
-            MetadataMatchExport.model_validate(row, strict=True)
-        for row in sidecar.affiliation_match:
-            AffiliationMatchExport.model_validate(row, strict=True)
-        for row in sidecar.funding_match:
-            FundingMatchExport.model_validate(row, strict=True)
-        for warning in sidecar.warnings:
-            WarningExport.model_validate(warning.to_dict(), strict=True)
-    except ValidationError as exc:
-        raise ArtifactReplayError("invalid typed enrichment row") from exc
-    try:
-        for row in core_warnings:
-            WarningExport.model_validate(row, strict=True)
-    except ValidationError as exc:
-        raise ArtifactReplayError("core payload has invalid warnings") from exc
+    from bibr.export.json_export import append_payload_warning
 
     replayed = copy.deepcopy(core_payload)
     replayed["bib_match"] = copy.deepcopy(list(sidecar.bib_match))
@@ -392,11 +438,7 @@ def replay_enrichment_sidecar(
     # presence the contract checks above already guaranteed.
     extraction = replayed["extraction"]
     if bibliography:
-        matched_ids = {
-            row.get("bib_id")
-            for row in sidecar.bib_match
-            if isinstance(row, dict) and row.get("bib_id") is not None
-        }
+        matched_ids = {row["bib_id"] for row in sidecar.bib_match}
         extraction["enrichment"] = {
             "complete": sidecar.completeness == "complete",
             "refs_enriched": len(matched_ids),

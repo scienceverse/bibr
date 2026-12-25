@@ -30,15 +30,14 @@ class _SequencePipeline:
         return self._results.pop(0)
 
 
-_DEGRADED = _payload(
-    warnings=[{"code": "CROSSREF_ENRICHMENT_FAILED", "message": "Crossref enrichment failed"}]
-)
 _CLEAN = _payload(warnings=[])
 
 
-async def test_degraded_result_is_not_cached_and_the_next_request_reruns(tmp_path):
+@pytest.mark.parametrize("code", ["CROSSREF_ENRICHMENT_FAILED", "OCR_SPECIALIST_FAILED"])
+async def test_degraded_result_is_not_cached_and_the_next_request_reruns(tmp_path, code):
     api = BibrPipelineAPI(upload_root=tmp_path)
-    pipeline = _SequencePipeline([_DEGRADED, _CLEAN, _CLEAN])
+    degraded = _payload(warnings=[{"code": code, "message": "Temporary failure"}])
+    pipeline = _SequencePipeline([degraded, _CLEAN, _CLEAN])
     cache = _MemoryCache()
     api._pipeline, api._cache, api._cache_inited, api._inflight_sem = pipeline, cache, True, None
 

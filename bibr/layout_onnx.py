@@ -41,20 +41,30 @@ and ``successor_order_logits``. Either way the result dicts feed
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import functools
 import logging
 import threading
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import numpy as np
+from numpy.typing import NDArray
 from PIL import Image
 
 from bibr.exceptions import ConfigurationError
 from bibr.utils.ml_runtime import ONNX_MODEL, read_onnx_manifest
 from bibr.utils.onnx_providers import available_cpu_count
+
+if TYPE_CHECKING:
+    from onnxruntime import IOBinding
+
+try:
+    from _bibr_resize import resize as _native_resize  # type: ignore[import-not-found]
+except ImportError:
+    _native_resize = None
 
 logger = logging.getLogger(__name__)
 
@@ -124,11 +134,11 @@ def _resize_plan(
     uint8 plan keeps the float64 arithmetic its V3 parity was measured with.
     """
     if float_kernel:
-        scale = np.float32(in_size) / np.float32(out_size)
+        scale_f32 = np.float32(in_size) / np.float32(out_size)
         dst = np.arange(out_size, dtype=np.float32) + np.float32(0.5)
         # fma(scale, dst, -0.5): the float64 product of two float32 values is
         # exact, so subtracting there and rounding once reproduces it.
-        src = (np.float64(scale) * dst.astype(np.float64) - 0.5).astype(np.float32)
+        src = (np.float64(scale_f32) * dst.astype(np.float64) - 0.5).astype(np.float32)
         base = np.floor(src)
         t = src - base
         rest = np.float32(1.0) - t  # ATen evaluates the far taps at (1 - t) and (1 - t) + 1
@@ -157,17 +167,17 @@ def _resize_plan(
     return idx, weights_f32
 
 
-def _cubic_near(x: np.ndarray, a: np.float32) -> np.ndarray:
+def _cubic_near(x: NDArray[np.float32], a: np.float32) -> NDArray[np.float32]:
     """``cubic_convolution1`` (``|x| <= 1``) in the dtype of ``x``."""
     return ((a + np.float32(2)) * x - (a + np.float32(3))) * x * x + np.float32(1)
 
 
-def _cubic_far(x: np.ndarray, a: np.float32) -> np.ndarray:
+def _cubic_far(x: NDArray[np.float32], a: np.float32) -> NDArray[np.float32]:
     """``cubic_convolution2`` (``1 < |x| < 2``) in the dtype of ``x``."""
     return ((a * x - np.float32(5) * a) * x + np.float32(8) * a) * x - np.float32(4) * a
 
 
-def _to_uint8(x: np.ndarray) -> np.ndarray:
+def _to_uint8(x: NDArray[np.float32]) -> NDArray[np.float32]:
     return np.clip(np.rint(x), 0, 255)
 
 
@@ -189,6 +199,19 @@ def _bicubic_passes(src: np.ndarray, out_h: int, out_w: int, *, round_between: b
     return out
 
 
+def _run_resize_rows(height: int, resize: Callable[[int, int], None], *, parallel: bool) -> None:
+    """Assign disjoint row ranges to workers, or run inline when parallelizing across pages."""
+    workers = min(_RESIZE_THREADS, max(1, height // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
+    if workers == 1:
+        resize(0, height)
+        return
+    bounds = [round(height * i / workers) for i in range(workers + 1)]
+    pool = _get_resize_pool()
+    futures = [pool.submit(resize, bounds[b], bounds[b + 1]) for b in range(workers)]
+    for future in futures:
+        future.result()
+
+
 def _x_pass(src: np.ndarray, out_w: int, ix: np.ndarray, wx: np.ndarray) -> np.ndarray:
     """Column scaling, row blocks across threads when the image is tall.
 
@@ -197,25 +220,16 @@ def _x_pass(src: np.ndarray, out_w: int, ix: np.ndarray, wx: np.ndarray) -> np.n
     the strided gathers, which is where the time goes.
     """
     c, h, _w = src.shape
-    workers = min(_RESIZE_THREADS, max(1, h // _RESIZE_ROWS_PER_THREAD))
     tmp = np.empty((c, h, out_w), dtype=np.float32)
-    bounds = [round(h * i / workers) for i in range(workers + 1)]
 
-    def block(b: int) -> None:
-        lo, hi = bounds[b], bounds[b + 1]
+    def block(lo: int, hi: int) -> None:
         part = src[:, lo:hi, :]
         acc = np.zeros((c, hi - lo, out_w), dtype=np.float32)
         for k in range(4):
             acc += part[:, :, ix[:, k]] * wx[None, None, :, k]
         tmp[:, lo:hi, :] = acc
 
-    if workers == 1:
-        block(0)
-    else:
-        pool = _get_resize_pool()
-        futures = [pool.submit(block, b) for b in range(workers)]
-        for fut in futures:
-            fut.result()
+    _run_resize_rows(h, block, parallel=True)
     return tmp
 
 
@@ -316,6 +330,54 @@ def resize_bicubic_float(chw: np.ndarray, out_h: int, out_w: int) -> np.ndarray:
     return _bicubic_passes(src, out_h, out_w, round_between=False)
 
 
+class _U8ResizeBlock:
+    """One worker's reusable bicubic scratch space, allocated on first use per channel shape."""
+
+    def __init__(self, rows: int, width: int) -> None:
+        self._shape = (rows, width)
+        self._buffers: dict[
+            tuple[int, ...], tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.uint8]]
+        ] = {}
+
+    def resize(
+        self,
+        src: NDArray[np.uint8],
+        indices: NDArray[np.int64],
+        weights: NDArray[np.float32],
+        *,
+        axis: Literal[0, 1],
+    ) -> NDArray[np.uint8] | NDArray[np.float32]:
+        """Filter one active block. The returned view is valid until the next call."""
+        shape = self._shape + src.shape[2:]
+        if shape not in self._buffers:
+            self._buffers[shape] = (
+                np.empty(shape, dtype=np.float32),
+                np.empty(shape, dtype=np.float32),
+                np.empty(shape, dtype=np.uint8),
+            )
+        rows = indices.shape[0] if axis == 0 else src.shape[0]
+        acc_buf, term_buf, taps_buf = self._buffers[shape]
+        acc, term, taps = acc_buf[:rows], term_buf[:rows], taps_buf[:rows]
+
+        # Vertical weights broadcast over columns; RGB weights also broadcast over channels.
+        if axis == 0:
+            weights = weights[:, :, None]
+        if src.ndim == 3:
+            weights = weights[..., None]
+        for k in range(4):
+            np.take(src, indices[:, k], axis=axis, out=taps)
+            np.multiply(taps, weights[:, k], out=acc if k == 0 else term)
+            if k:
+                acc += term
+        np.rint(acc, out=acc)
+        np.clip(acc, 0, 255, out=acc)
+        if src.ndim == 2:
+            # Convert grayscale only once before broadcasting to all three channels.
+            taps[:] = acc
+            return taps[:, :, None]
+        return acc
+
+
 def _resize_u8_hwc(
     hwc: np.ndarray, out_h: int, out_w: int, *, parallel: bool = False
 ) -> np.ndarray:
@@ -332,29 +394,14 @@ def _resize_u8_hwc(
     src = np.ascontiguousarray(hwc)
     ix, wx = _resize_plan(in_w, out_w)
     iy, wy = _resize_plan(in_h, out_h)
-    ix0, ix1, ix2, ix3 = ix[:, 0], ix[:, 1], ix[:, 2], ix[:, 3]
-    wx_taps = (wx[:, 0], wx[:, 1], wx[:, 2], wx[:, 3])
-    wx_taps_3 = (wx[:, 0, None], wx[:, 1, None], wx[:, 2, None], wx[:, 3, None])
-    ix_taps = (ix0, ix1, ix2, ix3)
-
     mid = np.empty((in_h, out_w, c), dtype=np.uint8)
     white_rows = np.zeros(in_h, dtype=bool)
     gray_rows = np.zeros(in_h, dtype=bool)
 
     def _x_range(row_lo: int, row_hi: int) -> None:
-        buf_h = min(_U8_RESIZE_BLOCK, row_hi - row_lo)
-        if buf_h <= 0:
-            return
-        acc3_buf: np.ndarray | None = None
-        term3_buf: np.ndarray | None = None
-        taps3_buf: np.ndarray | None = None
-        acc1_buf: np.ndarray | None = None
-        term1_buf: np.ndarray | None = None
-        taps1_buf: np.ndarray | None = None
-
+        scratch = _U8ResizeBlock(min(_U8_RESIZE_BLOCK, row_hi - row_lo), out_w)
         for lo in range(row_lo, row_hi, _U8_RESIZE_BLOCK):
             hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
-            bh = hi - lo
             block = src[lo:hi]
             if (
                 c == 3
@@ -362,190 +409,46 @@ def _resize_u8_hwc(
                 and np.array_equal(block[:, :, 0], block[:, :, 2])
             ):
                 gray_rows[lo:hi] = True
-                b1 = np.ascontiguousarray(block[:, :, 0])
-                row_white = b1.min(axis=1) == 255
-                white_rows[lo:hi] = row_white
-                if row_white.all():
-                    mid[lo:hi] = 255
+                block = np.ascontiguousarray(block[:, :, 0])
+                white = block.min(axis=1) == 255
+            else:
+                white = block.min(axis=(1, 2)) == 255
+            white_rows[lo:hi] = white
+            if white.any():
+                mid[lo:hi] = 255
+                if white.all():
                     continue
-                if acc1_buf is None:
-                    acc1_buf = np.empty((buf_h, out_w), dtype=np.float32)
-                    term1_buf = np.empty_like(acc1_buf)
-                    taps1_buf = np.empty((buf_h, out_w), dtype=np.uint8)
-                if row_white.any():
-                    mid[lo:hi] = 255
-                    nw = np.flatnonzero(~row_white)
-                    sub = b1[nw]
-                    nb = int(nw.size)
-                else:
-                    nw = None
-                    sub = b1
-                    nb = bh
-                acc1 = acc1_buf[:nb]
-                term1 = term1_buf[:nb]
-                taps1 = taps1_buf[:nb]
-                for k in range(4):
-                    np.take(sub, ix_taps[k], axis=1, out=taps1)
-                    if k == 0:
-                        np.multiply(taps1, wx_taps[k], out=acc1)
-                    else:
-                        np.multiply(taps1, wx_taps[k], out=term1)
-                        acc1 += term1
-                np.rint(acc1, out=acc1)
-                np.clip(acc1, 0, 255, out=acc1)
-                taps1[:] = acc1
-                if nw is None:
-                    mid[lo:hi] = taps1[:, :, None]
-                else:
-                    mid[lo + nw] = taps1[:, :, None]
-                continue
-
-            row_white = block.min(axis=(1, 2)) == 255
-            white_rows[lo:hi] = row_white
-            if row_white.all():
-                mid[lo:hi] = 255
-                continue
-            if acc3_buf is None:
-                acc3_buf = np.empty((buf_h, out_w, c), dtype=np.float32)
-                term3_buf = np.empty_like(acc3_buf)
-                taps3_buf = np.empty((buf_h, out_w, c), dtype=np.uint8)
-            if row_white.any():
-                mid[lo:hi] = 255
-                nw = np.flatnonzero(~row_white)
-                sub3 = block[nw]
-                nb = int(nw.size)
+                active = np.flatnonzero(~white)
+                mid[lo + active] = scratch.resize(block[active], ix, wx, axis=1)
             else:
-                nw = None
-                sub3 = block
-                nb = bh
-            acc = acc3_buf[:nb]
-            term = term3_buf[:nb]
-            taps = taps3_buf[:nb]
-            for k in range(4):
-                np.take(sub3, ix_taps[k], axis=1, out=taps)
-                if k == 0:
-                    np.multiply(taps, wx_taps_3[k], out=acc)
-                else:
-                    np.multiply(taps, wx_taps_3[k], out=term)
-                    acc += term
-            np.rint(acc, out=acc)
-            np.clip(acc, 0, 255, out=acc)
-            if nw is None:
-                mid[lo:hi] = acc
-            else:
-                mid[lo + nw] = acc
+                mid[lo:hi] = scratch.resize(block, ix, wx, axis=1)
 
-    workers = min(_RESIZE_THREADS, max(1, in_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
-    if workers == 1:
-        _x_range(0, in_h)
-    else:
-        bounds = [round(in_h * i / workers) for i in range(workers + 1)]
-        pool = _get_resize_pool()
-        futures = [pool.submit(_x_range, bounds[b], bounds[b + 1]) for b in range(workers)]
-        for fut in futures:
-            fut.result()
+    _run_resize_rows(in_h, _x_range, parallel=parallel)
 
     out = np.empty((out_h, out_w, c), dtype=np.uint8)
     all_gray = c == 3 and bool(gray_rows.all())
     mid1 = np.ascontiguousarray(mid[:, :, 0]) if all_gray else None
 
     def _y_range(row_lo: int, row_hi: int) -> None:
-        buf_h = min(_U8_RESIZE_BLOCK, row_hi - row_lo)
-        if buf_h <= 0:
-            return
-        y_acc3_buf: np.ndarray | None = None
-        y_term3_buf: np.ndarray | None = None
-        y_taps3_buf: np.ndarray | None = None
-        y_acc1_buf: np.ndarray | None = None
-        y_term1_buf: np.ndarray | None = None
-        y_taps1_buf: np.ndarray | None = None
-
+        scratch = _U8ResizeBlock(min(_U8_RESIZE_BLOCK, row_hi - row_lo), out_w)
         for lo in range(row_lo, row_hi, _U8_RESIZE_BLOCK):
             hi = min(lo + _U8_RESIZE_BLOCK, row_hi)
-            bh = hi - lo
-            iy_blk = iy[lo:hi]
-            y_white = white_rows[iy_blk].all(axis=1)
-            if y_white.all():
+            indices = iy[lo:hi]
+            white = white_rows[indices].all(axis=1)
+            if white.all():
                 out[lo:hi] = 255
                 continue
-            use_gray = all_gray or (c == 3 and bool(gray_rows[iy_blk].all()))
-            if use_gray:
-                if y_acc1_buf is None:
-                    y_acc1_buf = np.empty((buf_h, out_w), dtype=np.float32)
-                    y_term1_buf = np.empty_like(y_acc1_buf)
-                    y_taps1_buf = np.empty((buf_h, out_w), dtype=np.uint8)
-                src_y1 = mid1 if mid1 is not None else mid[:, :, 0]
-                if y_white.any():
-                    out[lo:hi] = 255
-                    nw = np.flatnonzero(~y_white)
-                    iy_use = iy_blk[nw]
-                    wy_use = wy[lo + nw]
-                    nb = int(nw.size)
-                else:
-                    nw = None
-                    iy_use = iy_blk
-                    wy_use = wy[lo:hi]
-                    nb = bh
-                acc1 = y_acc1_buf[:nb]
-                term1 = y_term1_buf[:nb]
-                taps1 = y_taps1_buf[:nb]
-                for k in range(4):
-                    np.take(src_y1, iy_use[:, k], axis=0, out=taps1)
-                    if k == 0:
-                        np.multiply(taps1, wy_use[:, k, None], out=acc1)
-                    else:
-                        np.multiply(taps1, wy_use[:, k, None], out=term1)
-                        acc1 += term1
-                np.rint(acc1, out=acc1)
-                np.clip(acc1, 0, 255, out=acc1)
-                taps1[:] = acc1
-                if nw is None:
-                    out[lo:hi] = taps1[:, :, None]
-                else:
-                    out[lo + nw] = taps1[:, :, None]
-                continue
-
-            if y_acc3_buf is None:
-                y_acc3_buf = np.empty((buf_h, out_w, c), dtype=np.float32)
-                y_term3_buf = np.empty_like(y_acc3_buf)
-                y_taps3_buf = np.empty((buf_h, out_w, c), dtype=np.uint8)
-            if y_white.any():
+            block = mid
+            if all_gray or (c == 3 and bool(gray_rows[indices].all())):
+                block = mid1 if mid1 is not None else mid[:, :, 0]
+            if white.any():
                 out[lo:hi] = 255
-                nw = np.flatnonzero(~y_white)
-                iy_use = iy_blk[nw]
-                wy_use = wy[lo + nw]
-                nb = int(nw.size)
+                active = lo + np.flatnonzero(~white)
+                out[active] = scratch.resize(block, iy[active], wy[active], axis=0)
             else:
-                nw = None
-                iy_use = iy_blk
-                wy_use = wy[lo:hi]
-                nb = bh
-            acc = y_acc3_buf[:nb]
-            term = y_term3_buf[:nb]
-            taps = y_taps3_buf[:nb]
-            for k in range(4):
-                np.take(mid, iy_use[:, k], axis=0, out=taps)
-                if k == 0:
-                    np.multiply(taps, wy_use[:, k, None, None], out=acc)
-                else:
-                    np.multiply(taps, wy_use[:, k, None, None], out=term)
-                    acc += term
-            np.rint(acc, out=acc)
-            np.clip(acc, 0, 255, out=acc)
-            if nw is None:
-                out[lo:hi] = acc
-            else:
-                out[lo + nw] = acc
+                out[lo:hi] = scratch.resize(block, indices, wy[lo:hi], axis=0)
 
-    y_workers = min(_RESIZE_THREADS, max(1, out_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
-    if y_workers == 1:
-        _y_range(0, out_h)
-    else:
-        y_bounds = [round(out_h * i / y_workers) for i in range(y_workers + 1)]
-        pool = _get_resize_pool()
-        futures = [pool.submit(_y_range, y_bounds[b], y_bounds[b + 1]) for b in range(y_workers)]
-        for fut in futures:
-            fut.result()
+    _run_resize_rows(out_h, _y_range, parallel=parallel)
     return out
 
 
@@ -679,15 +582,7 @@ def _resize_float_from_u8_hwc(
             else:
                 mid[dst_rows] = acc
 
-    workers = min(_RESIZE_THREADS, max(1, in_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
-    if workers == 1:
-        _x_range(0, in_h)
-    else:
-        bounds = [round(in_h * i / workers) for i in range(workers + 1)]
-        pool = _get_resize_pool()
-        futures = [pool.submit(_x_range, bounds[b], bounds[b + 1]) for b in range(workers)]
-        for fut in futures:
-            fut.result()
+    _run_resize_rows(in_h, _x_range, parallel=parallel)
 
     out = np.empty((out_h, out_w, c), dtype=np.uint8)
     out_row_all_white = (
@@ -737,15 +632,7 @@ def _resize_float_from_u8_hwc(
             else:
                 out[active] = acc
 
-    y_workers = min(_RESIZE_THREADS, max(1, out_h // _RESIZE_ROWS_PER_THREAD)) if parallel else 1
-    if y_workers == 1:
-        _y_range(0, out_h)
-    else:
-        y_bounds = [round(out_h * i / y_workers) for i in range(y_workers + 1)]
-        pool = _get_resize_pool()
-        futures = [pool.submit(_y_range, y_bounds[b], y_bounds[b + 1]) for b in range(y_workers)]
-        for fut in futures:
-            fut.result()
+    _run_resize_rows(out_h, _y_range, parallel=parallel)
     return out
 
 
@@ -780,6 +667,7 @@ def preprocess_images(
     luts = [
         (np.arange(256, dtype=np.float32) * factor - mean[c, 0, 0]) / std[c, 0, 0] for c in range(3)
     ]
+    native_lut = np.stack(luts) if rescale_before_resize and _native_resize is not None else None
     # Parallelize across pages for multi-page batches, or across row blocks for a single page.
     batch_parallel = n > 1 and _RESIZE_THREADS > 1
     inner_parallel = allow_inner_parallel and not batch_parallel and _RESIZE_THREADS > 1
@@ -792,6 +680,15 @@ def preprocess_images(
 
     def _process_one(i: int) -> None:
         hwc = np.asarray(rgb_images[i], dtype=np.uint8)
+        if native_lut is not None and hwc.shape[:2] != size:
+            _native_resize(
+                hwc,
+                *_resize_plan(hwc.shape[1], out_w, float_kernel=True),
+                *_resize_plan(hwc.shape[0], out_h, float_kernel=True),
+                native_lut,
+                batch[i],
+            )
+            return
         if rescale_before_resize:
             resized = _resize_float_from_u8_hwc(hwc, out_h, out_w, parallel=inner_parallel)
         else:
@@ -1008,21 +905,17 @@ def _topological_sort(
         if len(candidates) == 1:
             best = candidates[0]
         else:
-            best, best_score = None, -1.0
+            # If every vote is NaN (fp16 overflow), keep the smallest index
+            # instead of failing the whole layout batch.
+            best = min(candidates)
+            best_score = -1.0
             for candidate in candidates:
                 score = sum(
                     relative_scores[candidate][other] for other in candidates if other != candidate
                 )
-                if score > best_score or (
-                    score == best_score and (best is None or candidate < best)
-                ):
+                if score > best_score or (score == best_score and candidate < best):
                     best_score = score
                     best = candidate
-            if best is None:
-                # Every count is NaN (fp16 overflow in the order head). The
-                # reference raises here; take the smallest index instead of
-                # failing the whole layout batch. Finite scores never get here.
-                best = min(candidates)
         candidates.remove(best)
         order.append(best)
         for neighbour in graph[best]:
@@ -1221,7 +1114,7 @@ def decode_detections_v4(
         scale = np.asarray([width, height], dtype=np.float32)
         keep = scores[b] >= threshold
         rescued = np.zeros_like(keep)
-        if rescue is not None:
+        if rescue is not None and np.any(~keep & (scores[b] >= rescue[0])):
             rescue_at, rescue_labels = rescue
             page_corners = corners[b][queries[b]] * scale
             page_boxes = np.concatenate(
@@ -1242,8 +1135,8 @@ def decode_detections_v4(
         unique_queries, inverse = np.unique(b_queries, return_inverse=True)
         submatrix = np.ix_(unique_queries, unique_queries)
         ranks = decode_reading_order(
-            relative_order_logits[b].astype(np.float32)[submatrix],
-            successor_order_logits[b].astype(np.float32)[submatrix],
+            relative_order_logits[b][submatrix].astype(np.float32, copy=False),
+            successor_order_logits[b][submatrix].astype(np.float32, copy=False),
         )
         order_seq = ranks[inverse.reshape(-1)]
         sort_idx = np.argsort(order_seq, kind="stable")
@@ -1361,6 +1254,14 @@ def _build_v4_gpu_preprocessor_bytes(out_h: int, out_w: int, rescale_factor: flo
     return _enc_tag(1, 0) + _enc_varint(9) + _enc_ld(7, graph) + _enc_ld(8, opset)
 
 
+class _GpuPreprocessor(Protocol):
+    """I/O binding shared by the raw ONNX session and its arena-shrinking wrapper."""
+
+    def io_binding(self) -> IOBinding: ...
+
+    def run_with_iobinding(self, iobinding: IOBinding) -> None: ...
+
+
 class OnnxLayoutBackend:
     """ORT session + numpy pre/post-processing behind ``BaseLayoutDetector``."""
 
@@ -1399,7 +1300,8 @@ class OnnxLayoutBackend:
         self._model_path = model_path
         self._cpu_session = None
         self._cpu_session_lock = threading.Lock()
-        self._gpu_pre_session = None
+        # None is uninitialized. Cache a failed initialization as False for CPU resizing.
+        self._gpu_pre_session: _GpuPreprocessor | Literal[False] | None = None
         self._gpu_pre_lock = threading.Lock()
         self._gpu_device_id = 0
         self.session, self.device = create_session(
@@ -1441,12 +1343,11 @@ class OnnxLayoutBackend:
         return self.session is not None
 
     def close(self) -> None:
-        import contextlib
-
         for sess in (self.session, self._cpu_session, self._gpu_pre_session):
-            if sess is not None and hasattr(sess, "close"):
+            close = getattr(sess, "close", None)
+            if callable(close):
                 with contextlib.suppress(Exception):
-                    sess.close()
+                    close()
         self.session = None
         self._cpu_session = None
         self._gpu_pre_session = None
@@ -1464,7 +1365,7 @@ class OnnxLayoutBackend:
             and _gpu_layout_preprocess_enabled()
         )
 
-    def _get_gpu_preprocessor(self):
+    def _get_gpu_preprocessor(self) -> _GpuPreprocessor | Literal[False]:
         sess = self._gpu_pre_session
         if sess is not None:
             return sess
@@ -1487,8 +1388,6 @@ class OnnxLayoutBackend:
                 opts.log_severity_level = 3
                 use_shared = self._gpu_device_id in _REGISTERED_CUDA_ARENAS
                 if use_shared:
-                    import contextlib
-
                     with contextlib.suppress(Exception):
                         opts.add_session_config_entry("session.use_env_allocators", "1")
                 provs = get_ort_providers(
@@ -1498,9 +1397,10 @@ class OnnxLayoutBackend:
                     cuda_device_id=self._gpu_device_id,
                 )
                 raw_pre_sess = ort.InferenceSession(model_bytes, sess_options=opts, providers=provs)
-                self._gpu_pre_session = shrink_arena_after_runs(
+                preprocessor: _GpuPreprocessor = shrink_arena_after_runs(
                     raw_pre_sess, shared_cuda_arena=use_shared
                 )
+                self._gpu_pre_session = preprocessor
             except Exception:  # noqa: BLE001 — fail closed to CPU preprocess
                 logger.debug("GPU layout preprocessor init failed; using CPU resize", exc_info=True)
                 self._gpu_pre_session = False
@@ -1541,18 +1441,76 @@ class OnnxLayoutBackend:
         pre_sess.run_with_iobinding(pre_io)
         pv_gpu = pre_io.get_outputs()[0]
 
+        return self._detect_gpu_pixels(pv_gpu, actual_b, fixed_batch if padded else 0)
+
+    def _detect_gpu_pixels(
+        self, pv_gpu: Any, actual_b: int, fixed_batch: int
+    ) -> tuple[np.ndarray, ...]:
         det_io = self.session.io_binding()
         det_io.bind_ortvalue_input(self._input_name, pv_gpu)
         for out_name in self.output_names:
             det_io.bind_output(out_name, device_type="cpu")
         self.session.run_with_iobinding(det_io)
         outs = tuple(ov.numpy() for ov in det_io.get_outputs())
-        if padded:
+        if actual_b < fixed_batch:
             outs = tuple(
                 arr[:actual_b] if arr.ndim > 0 and arr.shape[0] == fixed_batch else arr
                 for arr in outs
             )
         return outs
+
+    def run_u8_pages(
+        self, pages: list[np.ndarray], *, fixed_batch: int = 0
+    ) -> list[dict[str, Any]]:
+        """Resize separate RGB pages directly into one CUDA detector batch.
+
+        Bind each page's output at its own offset, even when the sizes match.
+        This avoids stacking full-resolution pages in host memory. Padding
+        repeats the last page to keep the detector's cuDNN plan stable.
+        """
+        if not pages:
+            return []
+        pre = self._get_gpu_preprocessor()
+        if not pre:
+            return self.run(
+                [Image.fromarray(page) for page in pages],
+                session=self.session,
+                fixed_batch=fixed_batch,
+            )
+
+        import onnxruntime as ort
+
+        from bibr.utils.onnx_providers import defer_arena_shrink
+
+        sizes = [(page.shape[0], page.shape[1]) for page in pages]
+        count = max(len(pages), fixed_batch)
+        height, width = self.size
+        shape = (count, 3, height, width)
+        device = self._gpu_device_id
+        pixels = ort.OrtValue.ortvalue_from_shape_and_type(shape, np.float32, "cuda", device)
+        stride = 3 * height * width * np.dtype(np.float32).itemsize
+        # Each synchronous resize writes disjoint, whole pages. Keep the
+        # owning OrtValue alive until the detector has finished reading it.
+        for i in range(count):
+            page = pages[min(i, len(pages) - 1)]
+            feed = np.ascontiguousarray(page[None])
+            io = pre.io_binding()
+            io.bind_cpu_input("img_u8", feed)
+            io.bind_output(
+                "pixel_values",
+                "cuda",
+                device,
+                np.float32,
+                (1, 3, height, width),
+                pixels.data_ptr() + i * stride,
+            )
+            # Reuse the same resize workspace until the size changes. Release
+            # unused blocks on the last page, including any repeated padding.
+            reuse = i + 1 < count and page.shape == pages[min(i + 1, len(pages) - 1)].shape
+            with defer_arena_shrink(pre) if reuse else contextlib.nullcontext():
+                pre.run_with_iobinding(io)
+        outputs = self._detect_gpu_pixels(pixels, len(pages), fixed_batch)
+        return self._decode_v4(outputs, sizes)
 
     def run_u8_batch(
         self,
@@ -1565,13 +1523,11 @@ class OnnxLayoutBackend:
         """Execute zero-copy GPU resize + forward + decode on a ``(B, H, W, 3)`` uint8 batch."""
         outputs = self._forward_gpu_u8(u8_batch, session=session, fixed_batch=fixed_batch)
         if outputs is None:
-            from PIL import Image as PilImage
-
-            imgs = [PilImage.fromarray(u8_batch[i], mode="RGB") for i in range(u8_batch.shape[0])]
-            return self.run_preprocessed(self.preprocess(imgs), orig_sizes, session=session)
-        if self.architecture == PP_DOCLAYOUT_V4:
-            return self._decode_v4(outputs, orig_sizes)
-        return decode_detections(*outputs, orig_sizes, self.threshold)
+            images = [Image.fromarray(page) for page in u8_batch]
+            return self.run_preprocessed(
+                self.preprocess(images), orig_sizes, session=session, fixed_batch=fixed_batch
+            )
+        return self._decode(outputs, orig_sizes)
 
     def _session_on_cpu(self):
         """A CPU session on the same graph, opened on first use (GPU OOM last resort)."""
@@ -1638,6 +1594,14 @@ class OnnxLayoutBackend:
             allow_inner_parallel=allow_inner_parallel,
         )
 
+    def _decode(
+        self, outputs: Sequence[np.ndarray], orig_sizes: list[tuple[int, int]]
+    ) -> list[dict[str, Any]]:
+        if self.architecture == PP_DOCLAYOUT_V4:
+            return self._decode_v4(outputs, orig_sizes)
+        logits, pred_boxes, order_logits = outputs
+        return decode_detections(logits, pred_boxes, order_logits, orig_sizes, self.threshold)
+
     def _decode_v4(
         self, outputs: Sequence[np.ndarray], orig_sizes: list[tuple[int, int]]
     ) -> list[dict[str, Any]]:
@@ -1670,9 +1634,7 @@ class OnnxLayoutBackend:
     ) -> list[dict[str, Any]]:
         """Execute forward + decode on pre-resized ``pixel_values``."""
         outputs = self.forward(pixel_values, session=session, fixed_batch=fixed_batch)
-        if self.architecture == PP_DOCLAYOUT_V4:
-            return self._decode_v4(outputs, orig_sizes)
-        return decode_detections(*outputs, orig_sizes, self.threshold)
+        return self._decode(outputs, orig_sizes)
 
     def run(
         self,

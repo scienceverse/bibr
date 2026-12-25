@@ -117,6 +117,7 @@ def build_front_regions(
                     text=str(_region_attr(region, "content") or ""),
                     font_size=float(font_size) if isinstance(font_size, (int, float)) else None,
                     font_bold=font_bold if isinstance(font_bold, bool) else None,
+                    styled=_region_attr(region, "styled"),
                 )
             )
     return rows
@@ -162,7 +163,7 @@ class FrontRoleClassifier:
             probs = dict.fromkeys(self.roles, 0.0)
             for col, cls in enumerate(classes):
                 probs[self.roles[cls]] = float(row[col])
-            top = max(probs, key=probs.get)
+            top = max(probs, key=probs.__getitem__)
             out.append(RoleScores(probs=probs, top=top, confidence=probs[top]))
         return out
 
@@ -253,7 +254,9 @@ def load_front_role_classifier(settings: GlobalSettings) -> FrontRoleClassifier 
     return _note_use(settings, clf)
 
 
-def _note_use(settings: GlobalSettings, clf: FrontRoleClassifier | None):
+def _note_use(
+    settings: GlobalSettings, clf: FrontRoleClassifier | None
+) -> FrontRoleClassifier | None:
     """Write an overridden classifier into the run's record (:mod:`bibr.utils.model_overrides`)."""
     if clf is not None:
         from bibr.utils.model_overrides import is_model_override, record_model_load

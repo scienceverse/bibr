@@ -3,18 +3,23 @@
 :class:`HeadingHandlersMixin` classifies heading regions (section boundary,
 caption, body-text demotion, publisher-noise drop), opens sections with
 numbering-aware levels, reuses hint-created Abstract/References sections,
-and joins split front-page titles. Shared state (``self.sections``,
-counters, caption/hint trackers) lives on :class:`PDFParser` and is reached
-through ``self``.
+and joins split front-page titles. A heading can turn out to be body text or a
+caption, so the heading handler builds on both lower-level handlers.
 """
 
 import logging
 import re
 from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from bibr.input.pdf_outline import OutlineItem
 
 from bibr.input.consolidate_text import strip_affiliation_markers
 from bibr.paper_contents import CanonicalSection, PaperSection, Provenance
 from bibr.structure.float_labels import LABEL, SUPPLEMENT_WORD
+from bibr.structure.parse_media import MediaHandlersMixin
+from bibr.structure.parse_text import TextHandlersMixin
 from bibr.structure.section_tree import STUDY_MARKER_RE, infer_level_from_numbering
 from bibr.structure.text_repair import (
     bbox_to_tuple,
@@ -84,6 +89,7 @@ _HINT_REUSE_ALIASES: dict[str, frozenset[str]] = {
             "referências",
             "referências bibliográficas",
             "références",
+            "références bibliographiques",
             "riferimenti bibliografici",
             "литература",
             "список литературы",
@@ -126,6 +132,27 @@ _HINT_CANONICAL: dict[str, CanonicalSection] = {
     "abstract": CanonicalSection.ABSTRACT,
     "references": CanonicalSection.REFERENCES,
 }
+
+
+def is_short_declaration_answer(text: str, heading: str) -> bool:
+    """A one-line answer to a declaration, even when bold or repeated."""
+    if not re.fullmatch(
+        r"(?:none(?: declared)?|not (?:applicable|required|available)|n/a)\.?",
+        text.strip(),
+        re.I,
+    ):
+        return False
+    from bibr.structure.section_classifier import _classify_lookup
+
+    header = normalize_text(heading)
+    section, _score = _classify_lookup(header)
+    return section in {
+        CanonicalSection.OPEN_DATA,
+        CanonicalSection.COI,
+        CanonicalSection.ETHICS,
+        CanonicalSection.FUNDING,
+        CanonicalSection.ACKNOWLEDGMENT,
+    } or header.startswith("availability of ")
 
 
 def _hint_alias_key(header: str) -> str:
@@ -292,18 +319,41 @@ class HeadingDisposition(StrEnum):
     DROP_PUBLISHER_NOISE = "drop_publisher_noise"
 
 
-class HeadingHandlersMixin:
+class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
     """Heading, section-hint, and outline-hierarchy handlers for ``PDFParser``."""
 
-    # Parser state, initialised in ``PDFParser.__init__``.
-    _current_section_id: int
-    _title_section_id: int | None
-    _title_bbox: list | tuple | None
-    _title_page: int | None
-    _title_assembler_len: int
-    # Reading-order positions of printed references headings, computed on
-    # first use by ``_printed_reference_heading_positions``.
-    _reference_heading_positions: list[int] | None = None
+    def _init_headings(self, outline: "list[OutlineItem] | None") -> None:
+        self._outline = outline
+        self.detected_headers: list[str] = []
+        self.detected_footers: list[str] = []
+        # Section hints already created (avoid duplicates)
+        self._created_hint_sections: set[str] = set()
+        # Lowercase header → section_id for fast hint section lookup
+        self._hint_section_lookup: dict[str, int] = {}
+        # Lowercase hint name → last page a region was filed under that hint.
+        self._hint_section_last_page: dict[str, int] = {}
+
+        # Section IDs created by section hints (Abstract, References, etc.)
+        # These should not act as parents for heading-created sections.
+        self._hint_section_ids: set[int] = set()
+
+        # First doc_title on page 1 (used as authoritative paper title)
+        self._detected_title: str | None = None
+        # The section a front-page split title opened, with the buffer state
+        # at capture: a second adjacent doc_title region continues the title
+        # instead of opening a stray section.
+        self._title_section_id: int | None = None
+        self._title_bbox: list | tuple | None = None
+        self._title_page: int | None = None
+        self._title_assembler_len: int = 0
+
+        # Running-header de-dupe: set of (page_idx_0based, region_index_within_page)
+        # tuples for heading regions whose normalized content appears on multiple
+        # pages — those are running headers misclassified as ``doc_title`` /
+        # ``paragraph_title`` and must not produce sections.
+        self._running_header_regions: set[tuple[int, int]] = set()
+        self._reference_heading_positions: list[int] | None = None
+        self._early_reference_limit = -1
 
     def _handle_structural(self, label: str, content: str) -> None:
         """Record headers/footers as metadata."""
@@ -635,15 +685,7 @@ class HeadingHandlersMixin:
 
         if hint_name == "References":
             text = content.strip()
-            if self._start_publisher_note_back_matter(text, page_number, bbox):
-                self._emit_content_without_promotion(
-                    text,
-                    page_number,
-                    bbox,
-                    region_meta=region_meta,
-                    from_ocr=from_ocr,
-                )
-                return
+            self._start_terminal_back_matter(text, page_number, bbox)
             if self._terminal_reference_tail_section_id is not None:
                 self._current_section_id = self._terminal_reference_tail_section_id
                 if text:
@@ -847,7 +889,55 @@ class HeadingHandlersMixin:
                             positions.append(position)
                     position += 1
             self._reference_heading_positions = positions
+            if positions and self._source_region_index < positions[0]:
+                self._early_reference_limit = self._body_before_bibliography(positions[0])
         return self._reference_heading_positions
+
+    def _body_before_bibliography(self, heading: int) -> int:
+        """Find strong evidence of article prose before the first bibliography.
+
+        A preferred citation, taxonomic synonym or source in a footnote
+        can look exactly like a bibliography entry. Don't open the list
+        there if two pages of prose and another main article heading still
+        intervene. A supplement may have its own methods and bibliography.
+        """
+        from bibr.structure.section_classifier import _classify_lookup
+
+        position = 0
+        prose_pages: list[int] = []
+        body_heading = -1
+        for page_idx, regions in enumerate(self.json_result):
+            page_start = position
+            prose = 0
+            has_refs = False
+            for region_idx, region in enumerate(regions):
+                if position >= heading:
+                    return min(body_heading, prose_pages[-2]) if len(prose_pages) >= 2 else -1
+                here = position
+                position += 1
+                if (page_idx, region_idx) in self._running_header_regions:
+                    continue
+                label = region.native_label or region.label
+                text = (region.content or "").strip()
+                if label in {"reference", "reference_content"}:
+                    has_refs = True
+                elif label in {"text", "content"} and len(text) >= 80:
+                    prose += 1
+                elif label in _HEADING_LEVELS:
+                    key = _hint_alias_key(strip_markdown_emphasis(text))
+                    if re.match(r"(?:appendix|appendices|supplement\w*)\b", key):
+                        return -1
+                    kind, _ = _classify_lookup(key)
+                    if kind in {
+                        CanonicalSection.INTRODUCTION,
+                        CanonicalSection.METHODS,
+                        CanonicalSection.RESULTS,
+                        CanonicalSection.DISCUSSION,
+                    }:
+                        body_heading = here
+            if prose >= 2 and not has_refs:
+                prose_pages.append(page_start)
+        return -1
 
     def _reference_region_is_section_text(self, content: str) -> bool:
         """Whether a ``reference`` region is prose of the printed section it follows.
@@ -860,7 +950,8 @@ class HeadingHandlersMixin:
         when no reference hint section exists yet, the current section opened
         at a printed heading that does not name the references, a printed
         references heading follows later in reading order, and the text has
-        no year, "et al." or DOI that a reference entry would carry. A singular
+        no year, "et al." or DOI that a reference entry would carry, or
+        the article body still intervenes before its first list. A singular
         "Reference" heading names the references: an empty region after it
         opens the section on the next page of the list (osf_p736e).
         """
@@ -868,8 +959,6 @@ class HeadingHandlersMixin:
             return False
         current_id = self._current_section_id
         if not current_id or current_id in self._hint_section_ids:
-            return False
-        if _REFERENCE_ENTRY_SIGNAL_RE.search(content):
             return False
         current = next(
             (section for section in reversed(self.sections) if section.section_id == current_id),
@@ -885,7 +974,10 @@ class HeadingHandlersMixin:
         if _hint_alias_key(current.header) in _SINGULAR_REFERENCE_HEADINGS:
             return False
         here = self._source_region_index
-        return any(position > here for position in self._printed_reference_heading_positions())
+        positions = self._printed_reference_heading_positions()
+        if not any(position > here for position in positions):
+            return False
+        return here < self._early_reference_limit or not _REFERENCE_ENTRY_SIGNAL_RE.search(content)
 
     def _promotable_content_heading(self, text: str, region_meta: dict | None = None) -> str | None:
         """Return repaired heading text when a body row is a trusted section.

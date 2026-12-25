@@ -59,6 +59,33 @@ def test_font_metadata_in_to_dict():
     assert d["_font_bold"] is True
 
 
+@pytest.mark.parametrize(
+    ("wire", "numeric"),
+    [
+        ("normal", 400),
+        ("bold", 700),
+        (" Bold ", 700),
+        (500, 500),
+        ("600", 600),
+        (450.0, 450),
+        (None, None),
+        ("unknown", None),
+        (True, None),
+        (0, 0),
+        (450.5, 450.5),
+        ("520.5", 520.5),
+        (float("inf"), None),
+        ("NaN", None),
+        ([], None),
+    ],
+)
+def test_numeric_font_weight_preserves_wire_value(wire, numeric):
+    region = OcrRegionResult.from_dict({"_font_weight": wire})
+    assert region.numeric_font_weight == numeric
+    assert type(region.numeric_font_weight) is type(numeric)
+    assert region.to_dict().get("_font_weight") == wire
+
+
 def test_from_layout_region_copies_font_metadata():
     """from_layout_region constructs a result by carrying font keys from the
     source layout region dict (the producers' current pattern)."""
@@ -82,6 +109,19 @@ def test_from_layout_region_copies_font_metadata():
     assert r.font_size == 11.0
     assert r.font_weight == "normal"
     assert r.font_bold is False
+
+
+def test_the_formatting_comes_from_what_filled_the_region():
+    layout = {"label": "text", "bbox_2d": [0, 0, 1, 1], "_styled": "x<sup>2</sup>"}
+    read = OcrRegionResult.from_layout_region(
+        layout, slot_idx=0, content="x3", styled="x<sup>3</sup>"
+    )
+    assert read.to_dict()["_styled"] == "x<sup>3</sup>"
+    layout["_native_text_used"] = True
+    native = OcrRegionResult.from_layout_region(
+        layout, slot_idx=0, content="x2", styled="x<sup>3</sup>"
+    )
+    assert native.styled == "x<sup>2</sup>"
 
 
 def test_from_layout_region_maps_formula_native_labels():

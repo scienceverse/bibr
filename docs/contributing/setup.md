@@ -2,9 +2,9 @@
 
 ## Clone and install
 
-Use Python 3.11–3.14 and [uv](https://docs.astral.sh/uv/). Python 3.12 is
-the primary CI environment; some optional model-serving runtimes have narrower
-Python and platform support.
+Use Python 3.11.5–3.14 and [uv](https://docs.astral.sh/uv/). The checkout and
+primary CI jobs default to Python 3.13. Some optional model-serving runtimes
+have narrower Python and platform support.
 
 ```bash
 git clone https://github.com/scienceverse/bibr.git
@@ -14,9 +14,12 @@ uv sync --locked --extra all --all-groups
 ```
 
 `--extra all` selects the cloud + ML superset (`anthropic`, `batch`, `cache`,
-`demo`, `google`, `mcp`, `serve`, `torch`). The hardware-specific serving extras (`local`, `vllm`,
-`local-mlx`, `gpu`) are opt-in; `--all-extras` also resolves if you want
-every one, subject to their platform markers. `local` is an Apple Silicon
+`demo`, `google`, `mcp`, `serve`, `torch`). The hardware-specific serving
+and acceleration extras (`local`, `vllm`, `local-mlx`, `gpu`, `metal`, `openvino`)
+are opt-in; `--all-extras` also resolves if you want every one, subject to their
+platform markers. On Linux and Windows, `gpu` needs its ONNX Runtime wheel
+installed again after `uv sync`; see
+[GPU ONNX Runtime](../getting-started/install.md#gpu-onnx-runtime). `local` is an Apple Silicon
 serving extra; it does not install a universal in-process OCR engine. The
 `nuextract` extra, needed only by the experimental
 `LLM_STRUCTURED_BACKEND=nuextract-native` backend, is opt-in too.
@@ -59,6 +62,15 @@ uv run ruff format --check .  # non-mutating CI check
 bibr uses [Ruff](https://docs.astral.sh/ruff/) for both. Line length is 100
 characters, double quotes, Python 3.11+ target.
 
+CI also checks the types with [mypy](https://mypy-lang.org/), with three sets of
+dependencies:
+
+```bash
+uv run --locked mypy
+uv run --locked --extra serve --extra mcp mypy bibr/serve bibr/mcp_server.py
+uv run --locked --extra all --extra mcp mypy bibr
+```
+
 ## Previewing the docs
 
 ```bash
@@ -71,12 +83,14 @@ Some reference pages (`reference/settings.md`, `reference/cli.md`,
 reading live code and docstrings — don't edit the built output directly. To
 change what those pages say, edit `scripts/docs_ref_core.py` or the
 docstrings/field descriptions it reads from. The docs build also validates
-internal links; add pages to `mkdocs.yml` when they should appear in navigation.
+internal links. List every new page in `nav` in `mkdocs.yml`:
+`scripts/docs_public_guard.py` stops the build for a page that is not listed, and
+for a file such as an image that is missing from its `PUBLIC_ASSETS`.
 
-For the documentation contracts and CLI examples:
+For the documentation contracts, the generated reference pages and the CLI examples:
 
 ```bash
-uv run --locked pytest tests/test_docs_sync.py
+uv run --locked pytest tests/test_docs_sync.py tests/test_docs_ref_core.py tests/test_docs_public_guard.py tests/test_docs_macros.py
 ```
 
 ## Conventions
@@ -144,10 +158,11 @@ and repository Actions access, then verify anonymous pulls for public images.
 Do not expose a legacy private package's old versions as part of that setup.
 See [Docker deployment](../guides/deployment.md#docker-deployment).
 
-1. Update the package version, lockfile, changelog, and public documentation on
-   `main`. Update `version` and `date-released` in `CITATION.cff` for the release,
-   and check its authors and license. Wait for `CI / required` to pass on the
-   exact commit to be released.
+1. Prepare the package version, lockfile, changelog, and public documentation
+   in a pull request targeting `dev`. Update `version` and `date-released` in
+   `CITATION.cff` and check its authors and license. After validation, promote
+   `dev` to `main` through a reviewed pull request. Wait for `CI / required`
+   to pass on the exact commit to be released.
 2. Rehearse the release from `main` with
    `gh workflow run release.yml --repo scienceverse/bibr --ref main`. Wait for
    the Ubuntu, macOS, Windows, and distribution checks to pass. A manual rehearsal
@@ -199,8 +214,9 @@ listed version; remove or update it when preparing a different release. See
 
 ## Submitting a pull request
 
-- Branch from `main`, keep PRs focused on a single concern, and use descriptive
-  branch names without `codex/` or `claude/` prefixes
+- Branch from `dev` and open pull requests against `dev`. Keep them focused on a
+  single concern, and use descriptive branch names without `codex/` or `claude/`
+  prefixes
 - Add tests for new functionality
 - CI must be green, including the strict docs build (`mkdocs build --strict`)
 - Update user-facing docs when CLI options, defaults, input formats, output

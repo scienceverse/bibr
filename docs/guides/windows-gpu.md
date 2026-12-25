@@ -5,22 +5,20 @@ You do not need this page to get started. By default, bibr runs in
 their own text layer. That works the same on Windows, macOS and Linux, with or
 without a GPU (see the [quickstart](../getting-started/quickstart.md)).
 
-Read on when you want one of these:
+Use this guide to set up a local model or speed up extraction.
 
-- **Scanned PDFs read on your own machine.** A scan has no text layer, so bibr
-  needs an OCR model (optical character recognition: a model that reads the
-  page image). Local OCR models need an NVIDIA GPU or an Apple Silicon Mac.
-- **A local LLM (bibr XL).** XL mode adds OCR and an LLM that checks what the local
-  models are unsure of. A local LLM keeps the paper on your machine and needs the same
-  hardware.
-- **Faster standard mode on Linux with an NVIDIA GPU.** The `gpu` extra runs
-  bibr's own models on the card ([below](#nvidia-on-linux)).
+- **Read scans.** `bibr chew scan.pdf --standard --ocr paddle` adds optical
+  character recognition (OCR), which reads text from page images.
+- **Check uncertain fields.** `bibr chew paper.pdf --llm local` uses a local
+  language model. Add `--ocr paddle` if you also need local OCR.
+- **Accelerate standard mode.** The `gpu` extra runs bibr's own models
+  on an NVIDIA card ([Linux setup](#nvidia-on-linux)).
 
-If you only have a few scans, you can skip local OCR: `--ocr anthropic` sends
-the page images to a cloud model, `--ocr-url` points at an OCR server you run,
-and the hosted demo at [try.bibr.org](https://try.bibr.org) reads one paper at
-a time. See [what leaves your machine](privacy.md) before you choose a cloud
-route.
+If you only have a few scans, `--ocr-url` points at an OCR server you run
+and `--ocr anthropic` sends page images to Anthropic. For non-confidential
+files, you can also choose an OCR backend in the
+[Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
+Check [what leaves your machine](privacy.md) before choosing a service.
 
 ## What bibr runs on your hardware
 
@@ -33,7 +31,7 @@ local plan it picks these runtimes:
 | Windows, NVIDIA GPU with 5 GB or more | GLM-OCR on llama.cpp (`glm-llama`) | bibr extract 4B, GGUF build, on llama.cpp |
 | Linux, NVIDIA GPU (Ampere or newer), 12 GB or more | PaddleOCR-VL on vLLM (`paddle-vllm`) | bibr extract 4B on vLLM (bf16 from 20 GB, 4-bit W4A16 below) |
 | Linux, NVIDIA GPU (Ampere or newer), 10–11 GB | PaddleOCR-VL on vLLM, or GLM-OCR on llama.cpp when setup finds a suitable CUDA `llama-server` | 4B W4A16 on vLLM, or the 4B GGUF build on llama.cpp in that case |
-| Linux, NVIDIA GPU with 5–9 GB, or older than Ampere at any size | GLM-OCR on llama.cpp (`glm-llama`) | 4B GGUF build on llama.cpp |
+| Linux, NVIDIA GPU with 5–9 GB, or older than Ampere with 5 GB or more | GLM-OCR on llama.cpp (`glm-llama`) | 4B GGUF build on llama.cpp |
 | Apple Silicon Mac | PaddleOCR-VL on Rapid-MLX or MLX-VLM, with GLM-OCR fallbacks | 4B 8-bit MLX build on Rapid-MLX, else vllm-mlx (experimental) |
 | No NVIDIA GPU, or one below 5 GB | none recommended: cloud OCR or an OCR server you run | a hosted model (Claude Haiku 5.5) or a server you run |
 
@@ -104,7 +102,7 @@ case on Linux ([below](#nvidia-on-linux)).
 ### 3. Run setup
 
 ```powershell
-uv run bibr setup
+bibr setup
 ```
 
 Answer no to the first question (keeping standard mode) to get the local XL plan. On an NVIDIA
@@ -114,7 +112,7 @@ mode, and if llama.cpp is not installed yet, setup says so and prints the
 install command. The first run downloads
 the OCR and LLM weights, several GB.
 
-Use `uv run bibr setup --advanced` to choose each part yourself, for example
+Use `bibr setup --advanced` to choose each part yourself, for example
 local OCR with a hosted LLM. A hosted LLM receives the paper's text.
 
 Setup writes `.env` in the current folder. Run bibr from that folder, or the
@@ -148,7 +146,7 @@ llama.cpp instead, which you install yourself:
    [upstream build instructions](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md)).
    A CPU-only build works but is very slow.
 2. Put `llama-server` on your `PATH`.
-3. Run `uv run bibr setup`, answer no to keeping standard mode, and accept the local XL plan.
+3. Run `bibr setup`, answer no to keeping standard mode, and accept the local XL plan.
 
 On a 10 or 11 GB card (Ampere or newer), setup runs both models on llama.cpp
 only when it finds a CUDA build of `llama-server` of build 11282 or newer on
@@ -161,8 +159,8 @@ start vLLM, which cannot serve the GGUF build. See
 
 On an M-series Mac, `bibr setup`'s local plan installs the `local` extra
 (vllm-mlx) and uses Rapid-MLX instead when the `rapid-mlx` command is on your
-`PATH`. The MLX builds of bibr's models have only been smoke-tested, so setup
-marks them experimental. A full local extraction takes minutes per paper with
+`PATH`. The MLX builds of bibr's models have only been smoke-tested, so
+`bibr setup --advanced` marks them experimental. A full local extraction takes minutes per paper with
 Rapid-MLX and can take much longer with vllm-mlx; setup says which you will get.
 Macs with 8 GB of memory or less use the `aggressive` memory mode.
 
@@ -175,14 +173,14 @@ OCR routes that mode needs, the compute device and ONNX Runtime. It processes
 no paper. With nothing configured it reports standard mode:
 
 ```text
-$ uv run bibr doctor
+$ bibr doctor
 Mode
   ✓ Mode: standard (default); local models only, no LLM calls (pass --xl for OCR + LLM)
 LLM
   ✓ LLM: not used in standard mode (no provider or key checked)
 OCR
   ✓ OCR backend: text-layer — no OCR model; born-digital PDFs are read from
-    their embedded text layer. A scanned PDF needs an OCR route: ...
+    their embedded text layer. A scanned PDF needs an OCR backend. ...
 Pipeline
   ✓ Device: cpu
   ✓ ONNX Runtime: CPU build 1.31.0
@@ -205,9 +203,9 @@ It ends with a **Blockers** section and exit status 1 when the real run would
 fail. For example, asking for local OCR on a machine without llama.cpp:
 
 ```text
-$ uv run bibr chew --dry-run paper.pdf --ocr glm-llama
+$ bibr chew --dry-run paper.pdf --ocr glm-llama
 Plan
-  mode       standard: local models only, no LLM calls (pass --xl for OCR + LLM)
+  mode       standard + OCR: local metadata extraction, no LLM checks
   ocr        glm-llama · ggml-org/GLM-OCR-GGUF:Q8_0 · cpu
   llm        disabled (standard mode)
   refs       seg geom · parse ner
@@ -225,8 +223,8 @@ Once both are clean, process the first three pages of a real paper, then the
 whole paper:
 
 ```bash
-uv run bibr chew paper.pdf --pages 1-3 -o test.json
-uv run bibr inspect test.json
+bibr chew paper.pdf --pages 1-3 -o test.json
+bibr inspect test.json
 ```
 
 The first run downloads the model weights and is much slower than later runs.

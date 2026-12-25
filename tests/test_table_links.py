@@ -15,7 +15,14 @@ from bibr.paper_contents import (
     PaperTablePart,
     PaperURLLink,
 )
-from bibr.structure.table_links import add_table_links, repair_links_from_targets
+from bibr.structure.table_links import add_table_links, repair_links_from_targets, web_target
+
+
+def test_decode_explicit_entities_without_corrupting_query_parameter_names():
+    assert web_target("https://example.org/?x=3&amp;copy=1&reg=data&notin=1&#38;c=4") == (
+        "https://example.org/?x=3&copy=1&reg=data&notin=1&c=4"
+    )
+    assert web_target("https://example.org/x&notanentity;") == "https://example.org/x&notanentity;"
 
 
 def _table(table_id: int, rows: list[list[str]], *, page=None, bbox=None) -> PaperTable:
@@ -298,6 +305,17 @@ def test_dash_in_a_target_is_kept(dash):
     assert (link.url, link.link_text) == (target, printed)
 
 
+def test_a_clickable_access_date_is_not_part_of_the_address():
+    printed = "https://example.org/stable/document"
+    contents = _contents(
+        sentences=[_sentence(1, f"See {printed}. Accessed 26 June 2024.")],
+        links=[_link(printed)],
+        uri_links=_uris(printed + ".%20Accessed%2026%20June%202024"),
+    )
+    repair_links_from_targets(contents)
+    assert contents.links[0].url == printed
+
+
 def test_shorter_link_is_not_completed_unless_the_sentence_prints_the_rest():
     contents = _contents(
         sentences=[_sentence(1, "See https://github.com/org-name/repo and the wiki.")],
@@ -327,3 +345,16 @@ def test_table_links_and_documents_without_targets_are_left_alone():
     plain = _contents(links=[_link("https://example.org/data-set-one")])
     repair_links_from_targets(plain)
     assert plain.links[0].url == "https://example.org/data-set-one"
+
+
+def test_table_link_targets_strip_trailing_nul_and_reject_embedded_controls():
+    table = _table(1, [["Strain"], ["Reference"]], page=1, bbox=(0.0, 0.0, 500.0, 500.0))
+    uri_links = [
+        {"page": 1, "bbox": [10, 10, 90, 20], "uri": "http://dx.doi.org/10.1601/nm.3874\x00"},
+        {"page": 1, "bbox": [10, 30, 90, 40], "uri": "http://dx.doi.org/10.1601/\x00nm.9999"},
+    ]
+    contents = _contents(tables=[table], uri_links=uri_links)
+
+    add_table_links(contents)
+
+    assert _table_links(contents) == [(1, "http://dx.doi.org/10.1601/nm.3874")]

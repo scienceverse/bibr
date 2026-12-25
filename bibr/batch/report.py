@@ -33,6 +33,7 @@ EXPECTED_WARNINGS = frozenset({WarningCode.LLM_SKIPPED})
 WARNING_PHRASES = {
     "OCR_REGION_FAILED": "OCR region failed",
     "OCR_PAGE_FAILED": "OCR page failed",
+    "OCR_SPECIALIST_FAILED": "formula or table recognition failed",
     "OCR_OUTPUT_TRUNCATED": "OCR output cut off",
     "OCR_TABLE_DROPPED": "table dropped",
     "OCR_TEXT_LAYER_FALLBACK": "OCR fell back to the text layer",

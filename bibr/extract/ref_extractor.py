@@ -8,6 +8,7 @@ anchor-emit → CRF cascade, plus marker-split last resort) followed by parsing
 Module-level helpers cover the strategy-independent finalize steps (DOI/author
 rescue, vol/issue normalization, bib_type inference, bib_id sequencing).
 
+Shared model loading lives in ``bibr.extract.ref_models``.
 Locating the reference rows lives in ``bibr.extract.ref_locator``; training
 capture in ``bibr.extract.training_capture``.
 """
@@ -19,9 +20,9 @@ import copy
 import dataclasses
 import logging
 import re
-import threading
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Sequence
 from typing import Any
 from urllib.parse import unquote
 
@@ -51,8 +52,18 @@ from bibr.extract.footnote_citations import (
     usable_reference,
     year_led_title,
 )
-from bibr.extract.merge_split import _onset_finder_for_bibliography, split_merged_refs
-from bibr.extract.ref_field_repair import _IN_PRESS_RE, repair_ner_reference_fields
+from bibr.extract.merge_split import (
+    _entries_by_marker,
+    _onset_finder_for_bibliography,
+    _repeats_listed_entry,
+    _unnumbered_entries,
+    split_merged_refs,
+)
+from bibr.extract.ref_field_repair import (
+    _IN_PRESS_RE,
+    lone_container_as_title,
+    repair_ner_reference_fields,
+)
 from bibr.extract.ref_line_stream import (
     StreamSegmentation,
     _match_key,
@@ -65,6 +76,22 @@ from bibr.extract.ref_line_stream import (
     typical_entry_length,
 )
 from bibr.extract.ref_locator import _ENTRY_NUMBERING_RE
+from bibr.extract.ref_models import (
+    _get_geom_segmenter,
+    _get_geom_tagger,
+    _get_ner_parser,
+    _get_ner_segmenter,
+    _get_text_segmenter,
+)
+from bibr.extract.ref_models import (
+    ner_parser_loaded as ner_parser_loaded,
+)
+from bibr.extract.ref_models import (
+    resolve_ner_device as resolve_ner_device,
+)
+from bibr.extract.ref_models import (
+    unload_ner_parser as unload_ner_parser,
+)
 from bibr.extract.region_seg import (
     _CHUNK_TARGET_CHARS,
     region_anchor_texts,
@@ -81,19 +108,16 @@ from bibr.paper_contents import (
     ReferenceYieldReceipt,
 )
 from bibr.processing_warnings import ProcessingWarning, WarningCode
+from bibr.run_mode import resolve_ref_strategies as _resolve_ref_strategies
 from bibr.schemas import PaperReferenceLLM
 from bibr.utils.json_salvage import salvage_array_objects
 from bibr.utils.locks import LOCAL_INFERENCE_LOCK, inference_lock_for
 from bibr.utils.model_overrides import (
-    is_model_override,
     note_inference_failure,
     note_inference_success,
-    override_load_error,
-    record_model_load,
 )
 from bibr.utils.printed_locator import read_prefixed_locator
 from bibr.utils.text import collapse_ws, normalize_doi
-from bibr.utils.transient import is_transient_network_error
 from bibr.validation import IssueSeverity, ValidationIssue
 
 try:
@@ -158,6 +182,13 @@ _STREAM_OVERRIDE_MARGIN = 0.15
 # share of the section's credible entry starts.
 _STREAM_CREDIBLE_START_YIELD = 0.6
 _STREAM_MIN_EVIDENCE = 5
+# A tagger answer is final unless one of its segments reads as a run of
+# entries: far longer than the list's typical entry and holding several years.
+# The stream then stands in when it resolves the run into more entries.
+_RUN_ON_MIN_CHARS = 900
+_RUN_ON_MEDIAN_FACTOR = 4
+_RUN_ON_MIN_YEARS = 3
+_RUN_ON_YEAR_RE = re.compile(r"(?<!\d)(?:1[6-9]|20)\d{2}(?!\d)")
 # The cascade's segments outnumber its selected tier's spans by this factor
 # when the merged-reference splitter made most of them.
 _STREAM_SPLIT_REPAIR_RATIO = 1.5
@@ -303,8 +334,10 @@ def _prepare_segment_candidates(
     ref_text: str,
     segments: list[str],
     located_spans: tuple[tuple[int, int] | None, ...],
+    *,
+    authoritative: bool = False,
 ) -> tuple[list[str], tuple[tuple[int, int], ...], float, tuple[str, ...]]:
-    """Keep unlocated segments, but deduplicate proven identical source spans."""
+    """Deduplicate identical source spans unless markup establishes distinct entries."""
     if len(segments) != len(located_spans):
         raise ValueError("segments and located_spans must stay positionally aligned")
     kept_segments: list[str] = []
@@ -324,7 +357,7 @@ def _prepare_segment_candidates(
         located_count += 1
         identity = _normalized_reference_identity(ref_text[start:end])
         key = (span, identity)
-        if key in seen_spans:
+        if not authoritative and key in seen_spans:
             duplicate_count += 1
             reasons.add("duplicate_source_span")
             continue
@@ -567,111 +600,6 @@ def _rescue_authors_from_segment(segment: str | None) -> str | None:
     return candidate
 
 
-_NER_SEGMENTER = None
-_NER_PARSER = None
-_NER_SEGMENTER_KEY: tuple[str, str, str] | None = None
-_NER_PARSER_KEY: tuple[str, str | None, str] | None = None
-_NER_LOCK = threading.Lock()
-
-
-def _get_ner_segmenter(settings: GlobalSettings | None = None):
-    """Lazy-load the CRF segmenter singleton (no parser).
-
-    Known follow-up (deferred): unlike the parser above, this still loads
-    with settings.NER_DEVICE and has no aggressive-mode unload hook.
-    """
-    global _NER_SEGMENTER, _NER_SEGMENTER_KEY
-    settings = settings if settings is not None else snapshot_settings()
-    key = (settings.NER_SEG_CKPT, settings.NER_DEVICE, settings.NER_SEG_REVISION)
-    if _NER_SEGMENTER is None or key != _NER_SEGMENTER_KEY:
-        with _NER_LOCK:
-            if _NER_SEGMENTER is None or key != _NER_SEGMENTER_KEY:
-                from bibr.ner.segmenter import RefSegmenter
-
-                logger.info("loading NER segmenter: %s", settings.NER_SEG_CKPT)
-                try:
-                    segmenter = RefSegmenter(
-                        settings.NER_SEG_CKPT,
-                        device=settings.NER_DEVICE,
-                        revision=settings.NER_SEG_REVISION,
-                    )
-                except Exception as e:
-                    # An override that cannot be loaded stops the run, whatever the
-                    # reason; the default goes on without the CRF as before.
-                    if (strict := override_load_error(settings, "NER_SEG_CKPT", e)) is not None:
-                        raise strict from e
-                    raise
-                _NER_SEGMENTER = segmenter
-                _NER_SEGMENTER_KEY = key
-    if is_model_override(settings, "NER_SEG_CKPT"):
-        record_model_load(settings, "NER_SEG_CKPT", lambda: [_seg_checkpoint(settings)])
-    return _NER_SEGMENTER
-
-
-def _seg_checkpoint(settings: GlobalSettings):
-    from bibr.ner.checkpoint import resolve_checkpoint
-
-    return resolve_checkpoint(settings.NER_SEG_CKPT, revision=settings.NER_SEG_REVISION)
-
-
-_GEOM_SEGMENTER = None
-_GEOM_LOAD_FAILED = False
-_GEOM_SEGMENTER_KEY: tuple[str, str] | None = None
-_GEOM_LOAD_FAILED_KEY: tuple[str, str] | None = None
-
-
-def _get_geom_segmenter(settings: GlobalSettings | None = None):
-    """Lazy-load the geometry segmenter singleton.
-
-    Returns ``None`` (failure cached) when the artifact or its deps (the ``ml``
-    extra) are unavailable, so callers cascade to the LLM once rather than
-    retrying the load on every paper — geom is the default segmenter, so this
-    path is hit by every core install without the ``ml`` extra.
-    """
-    global _GEOM_LOAD_FAILED, _GEOM_LOAD_FAILED_KEY, _GEOM_SEGMENTER, _GEOM_SEGMENTER_KEY
-    settings = settings if settings is not None else snapshot_settings()
-    key = (settings.REF_GEOM_SEG_MODEL_ID, settings.REF_GEOM_SEG_REVISION)
-    failed_for_key = _GEOM_LOAD_FAILED and key == _GEOM_LOAD_FAILED_KEY
-    if (_GEOM_SEGMENTER is None or key != _GEOM_SEGMENTER_KEY) and not failed_for_key:
-        with _NER_LOCK:
-            if (_GEOM_SEGMENTER is None or key != _GEOM_SEGMENTER_KEY) and not (
-                _GEOM_LOAD_FAILED and key == _GEOM_LOAD_FAILED_KEY
-            ):
-                from bibr.extract.geom_segmenter import GeomSegmenter
-
-                logger.info("loading geom segmenter: %s", settings.REF_GEOM_SEG_MODEL_ID)
-                try:
-                    segmenter = GeomSegmenter(
-                        settings.REF_GEOM_SEG_MODEL_ID,
-                        revision=settings.REF_GEOM_SEG_REVISION,
-                    )
-                    _GEOM_SEGMENTER = segmenter
-                    _GEOM_SEGMENTER_KEY = key
-                except Exception as e:  # noqa: BLE001 — unavailable deps/artifact → cascade
-                    # An overridden model never cascades past itself: the run
-                    # would measure the next tier under the candidate's name.
-                    strict = override_load_error(settings, "REF_GEOM_SEG_MODEL_ID", e)
-                    if strict is not None:
-                        raise strict from e
-                    # Only a *definitive* failure is cached. A missing extra or
-                    # absent artifact will fail identically forever, so the
-                    # sticky flag saves repeated load attempts. A network-shaped
-                    # failure will not: caching it disabled the default
-                    # segmentation strategy for the whole process lifetime over
-                    # one blip, silently cascading every later paper to the LLM
-                    # tier.
-                    if not is_transient_network_error(e):
-                        _GEOM_LOAD_FAILED = True
-                        _GEOM_LOAD_FAILED_KEY = key
-                    logger.warning(
-                        "geom segmenter unavailable (%r); cascading to LLM segmentation", e
-                    )
-    loaded = _GEOM_SEGMENTER is not None and key == _GEOM_SEGMENTER_KEY
-    if loaded and is_model_override(settings, "REF_GEOM_SEG_MODEL_ID"):
-        record_model_load(settings, "REF_GEOM_SEG_MODEL_ID", [_GEOM_SEGMENTER.path])
-    return _GEOM_SEGMENTER
-
-
 def _gbm_lock_for(segmenter) -> contextlib.AbstractContextManager:
     """Pure-NumPy TreeEnsemble bundles need no global lock; anything else keeps it."""
     from bibr.utils.gbm_bundle import TreeEnsemble
@@ -679,212 +607,6 @@ def _gbm_lock_for(segmenter) -> contextlib.AbstractContextManager:
     if isinstance(getattr(segmenter, "model", None), TreeEnsemble):
         return contextlib.nullcontext()
     return LOCAL_INFERENCE_LOCK
-
-
-_GEOM_TAGGER = None
-_GEOM_TAGGER_KEY: tuple[str, str | None] | None = None
-
-
-def _get_geom_tagger(settings: GlobalSettings | None = None):
-    """The geometry line tagger (``REF_GEOM_TAGGER_MODEL_ID``), or ``None``.
-
-    ``None`` when it is null. An override that cannot be loaded, for any reason
-    (a Hub that cannot be reached with the files not cached included), raises
-    :class:`~bibr.exceptions.ModelOverrideError`; the shipped default that cannot
-    be loaded is ``None`` for this paper, with a warning in the log.
-    """
-    global _GEOM_TAGGER, _GEOM_TAGGER_KEY
-    settings = settings if settings is not None else snapshot_settings()
-    path = getattr(settings, "REF_GEOM_TAGGER_MODEL_ID", None)
-    if not isinstance(path, str) or not path:
-        return None
-    revision = getattr(settings, "REF_GEOM_TAGGER_REVISION", None)
-    revision = revision if isinstance(revision, str) and revision else None
-    key = (path, revision)
-    if _GEOM_TAGGER is None or key != _GEOM_TAGGER_KEY:
-        with _NER_LOCK:
-            if _GEOM_TAGGER is None or key != _GEOM_TAGGER_KEY:
-                from bibr.extract.geom_tagger import GeomLineTagger
-
-                logger.info("loading geometry line tagger: %s", path)
-                try:
-                    # A candidate's graph is probed at load; the shipped default is not.
-                    tagger = GeomLineTagger(
-                        path,
-                        revision,
-                        probe=is_model_override(settings, "REF_GEOM_TAGGER_MODEL_ID"),
-                    )
-                except Exception as e:
-                    if (
-                        strict := override_load_error(settings, "REF_GEOM_TAGGER_MODEL_ID", e)
-                    ) is not None:
-                        raise strict from e
-                    logger.warning(
-                        "geometry line tagger %s unavailable (%r); this paper runs without it",
-                        path,
-                        e,
-                    )
-                    return None
-                _GEOM_TAGGER = tagger
-                _GEOM_TAGGER_KEY = key
-    record_model_load(settings, "REF_GEOM_TAGGER_MODEL_ID", _GEOM_TAGGER.files)
-    return _GEOM_TAGGER
-
-
-_TEXT_SEGMENTER = None
-_TEXT_SEGMENTER_KEY: tuple[str, str | None] | None = None
-
-
-def _get_text_segmenter(settings: GlobalSettings | None = None):
-    """The text segmenter (``REF_TEXT_SEG_MODEL_ID``), or ``None``.
-
-    ``None`` when it is null. An override that cannot be loaded, for any reason
-    (a Hub that cannot be reached with the files not cached included), raises
-    :class:`~bibr.exceptions.ModelOverrideError`, as does setting it together
-    with an overridden ``NER_SEG_CKPT``; the shipped default that cannot be
-    loaded is ``None`` for this paper, with a warning in the log.
-    """
-    global _TEXT_SEGMENTER, _TEXT_SEGMENTER_KEY
-    settings = settings if settings is not None else snapshot_settings()
-    path = getattr(settings, "REF_TEXT_SEG_MODEL_ID", None)
-    if not isinstance(path, str) or not path:
-        return None
-    from bibr.utils.model_overrides import text_segmenter_conflict
-
-    if (conflict := text_segmenter_conflict(settings)) is not None:
-        raise ModelOverrideError(conflict)
-    revision = getattr(settings, "REF_TEXT_SEG_REVISION", None)
-    revision = revision if isinstance(revision, str) and revision else None
-    key = (path, revision)
-    if _TEXT_SEGMENTER is None or key != _TEXT_SEGMENTER_KEY:
-        with _NER_LOCK:
-            if _TEXT_SEGMENTER is None or key != _TEXT_SEGMENTER_KEY:
-                from bibr.extract.text_segmenter import OnnxTextSegmenter
-
-                logger.info("loading text reference segmenter: %s", path)
-                try:
-                    # A candidate's graph is probed at load; the shipped default is not.
-                    segmenter = OnnxTextSegmenter(
-                        path,
-                        revision,
-                        probe=is_model_override(settings, "REF_TEXT_SEG_MODEL_ID"),
-                    )
-                except Exception as e:
-                    if (
-                        strict := override_load_error(settings, "REF_TEXT_SEG_MODEL_ID", e)
-                    ) is not None:
-                        raise strict from e
-                    logger.warning(
-                        "text reference segmenter %s unavailable (%r); this paper goes on "
-                        "without it",
-                        path,
-                        e,
-                    )
-                    return None
-                _TEXT_SEGMENTER = segmenter
-                _TEXT_SEGMENTER_KEY = key
-    record_model_load(settings, "REF_TEXT_SEG_MODEL_ID", _TEXT_SEGMENTER.files)
-    return _TEXT_SEGMENTER
-
-
-def _get_ner_parser(settings: GlobalSettings | None = None, memory_mode: str | None = None):
-    """Lazy-load the CRF parser singleton (no segmenter).
-
-    ``memory_mode`` selects the parser device through
-    :func:`resolve_ner_device` (aggressive mode forces CPU, mirroring the
-    classifier device policy); ``None`` falls back to
-    ``settings.pipeline.memory_mode``. The resolved device is part of the
-    cache key, so pipelines with different modes do not share a session.
-    """
-    global _NER_PARSER, _NER_PARSER_KEY
-    settings = settings if settings is not None else snapshot_settings()
-    device = resolve_ner_device(settings, memory_mode)
-    key = (
-        settings.NER_PARSER_CKPT,
-        device,
-        settings.NER_PARSER_REVISION,
-        settings.NER_PARSER_ENCODER,
-        settings.NER_PARSER_ENCODER_REVISION,
-    )
-    if _NER_PARSER is None or key != _NER_PARSER_KEY:
-        # A load runs under the shared inference lock (taken before _NER_LOCK, the
-        # order every caller uses); a cached parser is returned without it.
-        with LOCAL_INFERENCE_LOCK, _NER_LOCK:
-            if _NER_PARSER is None or key != _NER_PARSER_KEY:
-                from bibr.ner.runtime import load_ref_parser
-
-                logger.info("loading NER parser: %s", settings.NER_PARSER_CKPT)
-                try:
-                    parser = load_ref_parser(
-                        settings.NER_PARSER_CKPT,
-                        device=device,
-                        revision=settings.NER_PARSER_REVISION,
-                        settings=settings,
-                    )
-                except Exception as e:
-                    if (strict := override_load_error(settings, "NER_PARSER_CKPT", e)) is not None:
-                        raise strict from e
-                    raise
-                _NER_PARSER = parser
-                _NER_PARSER_KEY = key
-    if is_model_override(settings, "NER_PARSER_CKPT"):
-        parser = _NER_PARSER
-        record_model_load(settings, "NER_PARSER_CKPT", lambda: _parser_files(parser, settings))
-    return _NER_PARSER
-
-
-def _parser_files(parser, settings: GlobalSettings) -> list:
-    """The files a loaded reference parser was read from (its ONNX bundle, or the checkpoint)."""
-    bundle_dir = getattr(parser, "bundle_dir", None)
-    if bundle_dir is not None:
-        from bibr.utils.model_overrides import onnx_bundle_files
-
-        return onnx_bundle_files(bundle_dir)
-    from bibr.ner.checkpoint import resolve_checkpoint
-
-    return [resolve_checkpoint(settings.NER_PARSER_CKPT, revision=settings.NER_PARSER_REVISION)]
-
-
-def resolve_ner_device(settings: GlobalSettings, memory_mode: str | None = None) -> str | None:
-    """Device for the NER reference parser.
-
-    An explicit ``NER_DEVICE`` always wins. Otherwise aggressive memory mode
-    forces ``"cpu"``, mirroring the classifier device policy in
-    ``choose_classifier_device``: the ~1 GB parser must not pin VRAM (or an
-    unbounded CUDA arena) that aggressive mode reserved for the OCR/LLM
-    handoff. ``None`` keeps the previous auto behavior (CUDA when available).
-    """
-    if "NER_DEVICE" in settings.model_fields_set:
-        return settings.NER_DEVICE
-    mode = memory_mode if memory_mode is not None else settings.pipeline.memory_mode
-    if mode == "aggressive":
-        return "cpu"
-    return settings.NER_DEVICE
-
-
-def ner_parser_loaded() -> bool:
-    """Whether the NER reference-parser singleton is loaded (``unload_ner_parser`` drops it)."""
-    return _NER_PARSER is not None
-
-
-def unload_ner_parser() -> None:
-    """Drop the cached NER parser singleton reference, if one is loaded.
-
-    Only clears the module-global reference (and its key) under
-    ``_NER_LOCK``; an in-flight ``parse_batch`` holding its own reference
-    keeps using its session, and the object is freed once all holders
-    finish. Never closes the shared object: closing its session while
-    another pipeline parses would break that parse. The aggressive-mode
-    hook in ``PostParseStage`` calls this after post-parse so the parser's
-    ~1 GB does not stay resident through the next chunk's OCR/LLM phases;
-    ``ResourceManager.close_models`` calls it in aggressive mode only.
-    Reload is lazy on next use.
-    """
-    global _NER_PARSER, _NER_PARSER_KEY
-    with _NER_LOCK:
-        _NER_PARSER = None
-        _NER_PARSER_KEY = None
-    logger.info("NER parser unloaded")
 
 
 def _page_range(ref_df: pd.DataFrame) -> tuple[int, int] | None:
@@ -961,50 +683,6 @@ def _salvage_truncated_batch(exc: BaseException, offset: int) -> list[PaperRefer
         except ValidationError:
             break
     return salvaged
-
-
-def _resolve_ref_strategies(
-    seg_override: str | None = None,
-    parse_override: str | None = None,
-    *,
-    settings: GlobalSettings | None = None,
-    llm_skipped: bool = False,
-) -> tuple[str, str]:
-    """Resolve effective ``(seg_strategy, parse_strategy)``.
-
-    Per-run overrides (carried on ``RunConfig`` from ``chew(refs=...)`` / CLI
-    ``--refs``/``--ref-seg``) win over every Settings knob, so callers never
-    need to mutate the process-global ``Settings``.
-
-    Below the overrides sit the decoupled Settings knobs
-    (``REF_SEG_STRATEGY`` / ``REF_PARSE_STRATEGY``); an explicit ``None``
-    means the built-in default — ``("geom", "ner")``, the local geometry
-    segmenter + local ModernBERT-CRF parser. Set parse=llm (CLI ``--refs
-    llm``) for full reference precision.
-
-    Segmentation defaults to the local geometry GBM (``geom``), which cascades
-    region anchors → LLM → CRF when geometry is absent or unconfident.
-    ``REF_SEG_STRATEGY=region`` makes region anchors the primary tier (still
-    falling back to LLM → CRF); ``REF_SEG_LLM_FALLBACK=false`` removes the LLM
-    tier from the cascade entirely (region → CRF only). Force the LLM
-    segmenter with ``REF_SEG_STRATEGY=llm``; the CRF segmenter is opt-in via
-    ``=crf``.
-
-    A run with no LLM (*llm_skipped*, standard mode) parses with the local parser
-    whatever was asked; the entry points refuse an LLM parse flag there, so
-    this only catches a setting or a direct caller.
-    """
-    effective = settings if settings is not None else snapshot_settings()
-    seg = seg_override if seg_override is not None else effective.REF_SEG_STRATEGY
-    parse = parse_override if parse_override is not None else effective.REF_PARSE_STRATEGY
-    if seg is None:
-        seg = "geom"
-    if parse is None:
-        parse = "ner"
-    parse = parse.lower()
-    if llm_skipped and parse not in ("ner", "off"):
-        parse = "ner"
-    return seg.lower(), parse
 
 
 def _is_in_press(year_str: str | None) -> bool:
@@ -1123,11 +801,63 @@ def _normalize_vol_issue(
     return vol, iss
 
 
+# A thesis word. "thesis" stands alone or closes a compound ("Masterthesis"):
+# "hypothesis" and "synthesis" name no thesis, nor does "micro-TESE".
+_THESIS_RE = re.compile(
+    r"dissertation|\b(?-i:[Dd]iss)(?:\.| abstr)"
+    r"|\b(?:(?:phd|doctoral|master|bachelor|diploma)s?)?thes[ie]s\b"
+    r"|\b(?:tesis|(?-i:[Tt]ese)|thèse|dissertação|habilitationsschrift"
+    r"|(?:doktor|diplom|magister|master)arbeit)\b",
+    re.IGNORECASE,
+)
+# Journals called "Proceedings", also for an entry printed without volume or pages.
+_PROCEEDINGS_JOURNAL_RE = re.compile(
+    r"\bproceedings of (?:the )?(?:national academy|royal society|nutrition society|ieee\W*$)"
+    r"|\bmayo clinic proceedings\b",
+    re.IGNORECASE,
+)
+# A venue that is no journal even with a volume and pages: a meeting (its word,
+# number, year or name: "Proceedings of the ACL", "Proceedings of Interspeech")
+# or its series, a list of dissertations, a preprint server, a series of reports.
+_NO_JOURNAL_RE = re.compile(
+    r"\b(?:conf(?:erences?)?|workshops?|symp(?:osi(?:um|a))?|congress|convention|meetings?"
+    r"|spie|pmlr|lecture notes|proceedings in|\d+(?:st|nd|rd|th)|(?:19|20)\d\d)\b"
+    r"|\bproceedings of (?:(?!the\b)|the (?:international|cognitive science|human factors"
+    r"|(?-i:(?!(?:IEEE|IEE|IRE)\W*$|ACM on\b)[A-Z]{3,}))\b)"
+    r"|\b(?:diss(?:ertation|\.? abstr)|preprint|ssrn|working paper|tech(?:nical|\.) rep)|rxiv\b",
+    re.IGNORECASE,
+)
+# A chapter's entry names the editors of the book or opens a part on "In:"
+# ("Fitting In: …" is a title, "Louis ED," an author).
+_CHAPTER_RE = re.compile(r"(?<![a-z]\s)\bIn\s*:|\((?:[Ee]ds?|[Hh]rsg)\b|, Eds?\.;")
+
+
+def _is_journal_article(
+    container: str | None, volume: str | None, first_page: str | None, bib_text: str
+) -> bool:
+    """True when the printed venue is a journal, whatever words the title has:
+    a venue with a volume and a page or article number, or one of the journals
+    called "Proceedings"."""
+    if not container:
+        return False
+    if _PROCEEDINGS_JOURNAL_RE.search(container):
+        return True
+    return bool(
+        volume
+        and first_page
+        and not _NO_JOURNAL_RE.search(container)
+        and not _CHAPTER_RE.search(bib_text)
+    )
+
+
 def _infer_bibtype(
     container: str | None,
     isbn: str | None,
     bib_text: str,
     crossref_type: str | None = None,
+    *,
+    volume: str | None = None,
+    first_page: str | None = None,
 ) -> str | None:
     """Infer reference type from available fields.
 
@@ -1139,17 +869,22 @@ def _infer_bibtype(
 
     if isbn:
         return BibType.BOOK.value
+    if _is_journal_article(container, volume, first_page, bib_text):
+        return BibType.JOURNAL_ARTICLE.value
     text_lower = bib_text.lower()
     if any(kw in text_lower for kw in ("proceedings", "conference", "workshop", "symposium")):
         return BibType.CONFERENCE_PAPER.value
-    if any(kw in text_lower for kw in ("thesis", "dissertation")):
+    if _THESIS_RE.search(bib_text):
         return BibType.THESIS.value
     if any(kw in text_lower for kw in ("preprint", "arxiv", "biorxiv", "medrxiv", "ssrn")):
         return BibType.PREPRINT.value
     if any(kw in text_lower for kw in ("technical report", "working paper", "tech. rep.")):
         return BibType.REPORT.value
-    if "chapter" in text_lower or (
-        "in:" in text_lower and not any(kw in text_lower for kw in ("proceedings", "conference"))
+    # "in:" as a word: "pain:" and "Berlin:" mark no chapter.
+    if (
+        "chapter" in text_lower
+        or re.search(r"\bin:", text_lower)
+        or (container and _CHAPTER_RE.search(bib_text))
     ):
         return BibType.BOOK_CHAPTER.value
     if container:
@@ -1414,7 +1149,13 @@ def _finalize_reference_fields(fields: dict[str, Any], segment: str | None) -> d
     )
     fields["bib_type"] = migrate_bib_type(
         fields.get("bib_type")
-        or _infer_bibtype(fields.get("container"), None, segment or fields.get("title") or "")
+        or _infer_bibtype(
+            fields.get("container"),
+            None,
+            segment or fields.get("title") or "",
+            volume=fields.get("volume"),
+            first_page=fields.get("first_page"),
+        )
     )
     return fields
 
@@ -1481,8 +1222,7 @@ def _is_stub_reference(ref: PaperReference) -> bool:
 
 
 def _sequence_references(refs: list[PaperReference]) -> list[PaperReference]:
-    """Drop stub refs (no title AND no authors), then assign contiguous
-    1-based ``bib_id``s — the single filter/sequence point for all paths."""
+    """Drop stubs and assign dense IDs to a list without native source positions."""
     kept = [ref for ref in refs if not _is_stub_reference(ref)]
     for i, ref in enumerate(kept, start=1):
         ref.bib_id = i
@@ -1498,7 +1238,7 @@ def _sequence_references(refs: list[PaperReference]) -> list[PaperReference]:
 _REPEAT_AUTHOR_RE = re.compile(r"^\s*(?:[‒–—―-]\s*){3,}")
 
 
-def _resolve_repeated_authors(refs: list[PaperReference]) -> None:
+def _resolve_repeated_authors(refs: Sequence[PaperReference | None]) -> None:
     """Expand the em-dash "same author as previous entry" placeholder in place.
 
     Chicago / older-APA / many economics & humanities bibliographies replace a
@@ -1517,6 +1257,9 @@ def _resolve_repeated_authors(refs: list[PaperReference]) -> None:
     """
     prev: str | None = None
     for ref in refs:
+        if ref is None:
+            prev = None
+            continue
         authors = (ref.authors or "").strip()
         m = _REPEAT_AUTHOR_RE.match(authors) if authors else None
         if m is None:
@@ -1537,6 +1280,39 @@ def _resolve_repeated_authors(refs: list[PaperReference]) -> None:
         resolved = re.sub(r"\s+([,;.)])", r"\1", f"{prev} {suffix}") if suffix else prev
         ref.authors = resolved
         prev = resolved
+
+
+_HYPHENATED_CONTAINER_WORD_RE = re.compile(r"\b([^\W\d_]{2,})[-\u2010\u2011]([^\W\d_]{2,})\b")
+
+
+def _restore_container_dehyphenation(refs: list[PaperReference], source_ref_text: str) -> None:
+    """Restore dehyphenated words in ``container`` from the source sentence text.
+
+    The line-stream path parses raw region lines where a line-wrap hyphen like
+    ``Hand-\\nbook`` can survive as ``Hand-book``, whereas the sentence-stream
+    ``source_ref_text`` already dehyphenated it with full document context
+    (``Handbook``). Only closes a hyphen when the joined word appears verbatim
+    in ``source_ref_text`` and the hyphenated form does not.
+    """
+    if not source_ref_text:
+        return
+    for ref in refs:
+        container = ref.container
+        if not container or (
+            "-" not in container and "\u2010" not in container and "\u2011" not in container
+        ):
+            continue
+
+        def _dehyphenate(m: re.Match[str]) -> str:
+            joined = f"{m.group(1)}{m.group(2)}"
+            hyphenated = m.group(0)
+            if joined in source_ref_text and hyphenated not in source_ref_text:
+                return joined
+            return hyphenated
+
+        updated = _HYPHENATED_CONTAINER_WORD_RE.sub(_dehyphenate, container)
+        if updated != container:
+            ref.container = updated
 
 
 # The "same author" dash convention: an entry that opens with a dash run and
@@ -2055,6 +1831,25 @@ _REPEAT_MIN_RATIO = 97
 _YEAR_TOKEN = re.compile(r"(?<!\d)(?:1[6-9]|20)\d\d(?!\d)")
 
 
+def _run_on_length(segments: list[str]) -> int | None:
+    """Length of the longest segment when it reads as a run of entries, else None.
+
+    A run-on is at least ``_RUN_ON_MIN_CHARS`` long, at least
+    ``_RUN_ON_MEDIAN_FACTOR`` times the list's median segment, and prints at
+    least ``_RUN_ON_MIN_YEARS`` distinct years. One long entry (a consortium's
+    author list) has one year and is not a run.
+    """
+    lengths = sorted(len(segment) for segment in segments if segment.strip())
+    if len(lengths) < 3:
+        return None
+    longest = max(segments, key=len)
+    if len(longest) < max(_RUN_ON_MIN_CHARS, _RUN_ON_MEDIAN_FACTOR * lengths[len(lengths) // 2]):
+        return None
+    if len(set(_RUN_ON_YEAR_RE.findall(longest))) < _RUN_ON_MIN_YEARS:
+        return None
+    return len(longest)
+
+
 def _distinct_count(segments: list[str]) -> int:
     """Segments that do not repeat an earlier one, exactly or nearly."""
     from rapidfuzz import fuzz, process
@@ -2169,7 +1964,8 @@ class ReferenceExtractor:
         source_rows = ref_df["text"].astype(str).tolist()
         source_record_count = sum(bool(collapse_ws(row)) for row in source_rows)
         self._source_record_count = source_record_count
-        ref_text = _build_ref_text(source_rows)
+        source_ref_text = _build_ref_text(source_rows)
+        ref_text = source_ref_text
         logger.info(
             f"Reference extraction: {len(ref_text)} chars "
             f"(seg={seg_strategy}, parse={parse_strategy})"
@@ -2178,7 +1974,8 @@ class ReferenceExtractor:
         raw_ref_strings = await self._segment_references(ref_text, seg_strategy)
         raw_spans = self._selected_segmentation_spans
         ref_strings = raw_ref_strings
-        if not self._authoritative_native_selected():
+        authoritative = self._authoritative_native_selected()
+        if not authoritative:
             ref_strings = drop_non_reference_segments(ref_strings)
             ref_strings = self._maybe_split_merged(ref_strings)
         if ref_strings == raw_ref_strings and len(raw_spans) == len(ref_strings):
@@ -2186,7 +1983,9 @@ class ReferenceExtractor:
         else:
             located_spans = _locate_segment_spans(ref_text, ref_strings)
         ref_strings, selected_spans, duplicate_rate, duplicate_reasons = (
-            _prepare_segment_candidates(ref_text, ref_strings, located_spans)
+            _prepare_segment_candidates(
+                ref_text, ref_strings, located_spans, authoritative=authoritative
+            )
         )
         stream_choice = await asyncio.to_thread(
             self._consider_line_stream, ref_df, ref_text, ref_strings, seg_strategy
@@ -2203,9 +2002,7 @@ class ReferenceExtractor:
                     )
                 )
         logger.info(f"Segmented {len(ref_strings)} references")
-        if parse_strategy in ("ner", "ref-llm") and not (
-            self._authoritative_native_selected() and self.contents.native_partial_references
-        ):
+        if parse_strategy in ("ner", "ref-llm") and not authoritative:
             # The receipt keeps the segmentation's spans; only the parser
             # input gains the dash entries run on inside a segment, the
             # later works of a same-byline entry and the works of a numbered
@@ -2228,27 +2025,11 @@ class ReferenceExtractor:
                 self._stream_reason_flags.add("numbered_works_split")
                 logger.info("Split %d later work(s) out of numbered entries", later_works)
 
-        partial_native = (
-            self.contents.native_partial_references
-            if self._authoritative_native_selected()
-            and self.contents.native_partial_references
-            and len(ref_strings) == len(raw_ref_strings)
-            and not later_works
-            else None
-        )
-        parse_positions: list[int] | None = None
-        if partial_native is not None:
-            parse_positions = [
-                pos for pos in range(1, len(ref_strings) + 1) if pos not in partial_native
-            ]
-            parse_ref_strings = [ref_strings[pos - 1] for pos in parse_positions]
-        else:
-            parse_ref_strings = ref_strings
-
-        parser = REF_PARSE_STRATEGIES.get(parse_strategy, REF_PARSE_STRATEGIES["llm"])
         later_refs: list[PaperReference] = []
-        if not parse_ref_strings:
-            parsed_subset: list[PaperReference] = []
+        if authoritative:
+            all_refs = await self._parse_native_references(ref_strings, parse_strategy)
+        elif not ref_strings:
+            all_refs = []
         elif parse_strategy == "ref-llm" or (
             parse_strategy == "ner"
             and self._settings.REF_NER_LLM_FALLBACK
@@ -2257,55 +2038,37 @@ class ReferenceExtractor:
             and not self._llm_skipped
         ):
             aligned = (
-                await self._parse_references_ref_llm_aligned(parse_ref_strings)
+                await self._parse_references_ref_llm_aligned(ref_strings)
                 if parse_strategy == "ref-llm"
-                else await self._parse_references_ner_review_aligned(parse_ref_strings)
+                else await self._parse_references_ner_review_aligned(ref_strings)
             )
-            if link_dois is not None and partial_native is None:
+            if link_dois is not None:
                 self._fill_link_dois(aligned, link_dois)
             if later_works:
                 later_refs = [ref for ref in aligned[-later_works:] if ref is not None]
-            parsed_subset = _sequence_references([ref for ref in aligned if ref is not None])
+            all_refs = _sequence_references([ref for ref in aligned if ref is not None])
         elif later_works:
-            parsed_subset, later_refs = await asyncio.to_thread(
+            all_refs, later_refs = await asyncio.to_thread(
                 self._parse_references_ner_with_later_works,
-                parse_ref_strings,
+                ref_strings,
                 link_dois,
                 later_works,
             )
-        elif parse_strategy == "ner" and link_dois and any(link_dois) and partial_native is None:
-            parsed_subset = await asyncio.to_thread(
-                self._parse_references_ner_with_links, parse_ref_strings, link_dois
+        elif parse_strategy == "ner" and link_dois and any(link_dois):
+            all_refs = await asyncio.to_thread(
+                self._parse_references_ner_with_links, ref_strings, link_dois
             )
         else:
-            subset_text = ref_text if partial_native is None else _build_ref_text(parse_ref_strings)
-            parsed_subset = await parser(self, subset_text, parse_ref_strings)
+            parser = REF_PARSE_STRATEGIES.get(parse_strategy, REF_PARSE_STRATEGIES["llm"])
+            all_refs = await parser(self, ref_text, ref_strings)
 
-        if partial_native is not None and parse_positions is not None:
-            # Merge pre-structured native entries with parsed unstructured
-            # entries in exact 1..N bib_id order so native <xref> targets stay
-            # aligned.
-            parsed_by_pos: dict[int, PaperReference] = {}
-            for idx, ref in enumerate(parsed_subset):
-                if idx < len(parse_positions):
-                    pos = parse_positions[idx]
-                    parsed_by_pos[pos] = ref.model_copy(update={"bib_id": pos})
-            all_refs = [
-                entry
-                for pos in range(1, len(ref_strings) + 1)
-                if (entry := partial_native.get(pos) or parsed_by_pos.get(pos)) is not None
-            ]
-        else:
-            all_refs = parsed_subset
-
-        # Resolve the em-dash "same author as above" convention on the fully
-        # ordered list — a cross-reference step every parse strategy shares.
-        _resolve_repeated_authors(all_refs)
-        # A later work of a numbered entry gets no row: its entry's row opens
-        # with the entry's printed number, which the citation linker would
-        # then find on two references and link to neither.
-        later_ids = {id(ref) for ref in later_refs}
-        _map_bib_text_ids([ref for ref in all_refs if id(ref) not in later_ids], self.contents)
+        _restore_container_dehyphenation(all_refs, source_ref_text)
+        if not authoritative:
+            _resolve_repeated_authors(all_refs)
+            # A later work of a numbered entry gets no row. Its printed
+            # number would otherwise apply to two different references.
+            later_ids = {id(ref) for ref in later_refs}
+            _map_bib_text_ids([ref for ref in all_refs if id(ref) not in later_ids], self.contents)
         self._record_yield_receipt(
             ref_text,
             selected_spans,
@@ -2316,6 +2079,67 @@ class ReferenceExtractor:
         )
         logger.info(f"Extracted {len(all_refs)} references")
         return all_refs
+
+    async def _parse_native_references(
+        self, strings: list[str], strategy: str
+    ) -> list[PaperReference]:
+        """Join JATS entries by source position before assigning dense bib IDs.
+
+        Only the plain-text subset goes to the parser. Its indices count that
+        subset, while a native xref counts every <ref>, including failed ones.
+        """
+        structured = self.contents.native_partial_references or {}
+        positions = [pos for pos in range(1, len(strings) + 1) if pos not in structured]
+        subset = [strings[pos - 1] for pos in positions]
+        aligned: list[PaperReference | None]
+        if not subset:
+            aligned = []
+        elif strategy == "ref-llm":
+            aligned = await self._parse_references_ref_llm_aligned(subset)
+        elif strategy == "ner":
+            aligned = await self._parse_references_ner_review_aligned(subset)
+        else:
+            # Even for llm-chunked, use numbered batches here. A free-form
+            # chunk has no trustworthy way to identify a missing <ref>.
+            positioned = await self._parse_references_llm_positioned(
+                _build_ref_text(subset), subset, require_trusted=True
+            )
+            if not structured and all(_is_stub_reference(ref) for _, ref in positioned):
+                raise UpstreamServiceError("LLM", "No JATS reference could be aligned or recovered")
+            by_index = dict(positioned)
+            aligned = [by_index.get(i) for i in range(1, len(subset) + 1)]
+
+        slots = [
+            structured[pos].model_copy() if pos in structured else None
+            for pos in range(1, len(strings) + 1)
+        ]
+        for pos, ref in zip(positions, aligned, strict=True):
+            if ref is not None and not _is_stub_reference(ref):
+                slots[pos - 1] = ref
+
+        # A lost entry also breaks the "same author as above" chain.
+        _resolve_repeated_authors(slots)
+        # Each XML row is one sentence. Resolve by position even if several
+        # entries have the same title or an earlier one was lost.
+        text_ids = {
+            sent.native_reference.position: sent.text_id
+            for sent in self.contents.sentences
+            if sent.native_reference is not None
+        }
+        refs: list[PaperReference] = []
+        for pos, entry in enumerate(slots, 1):
+            if entry is not None:
+                entry._native_position = pos
+                entry.text_id = text_ids.get(pos)
+                entry.bib_id = len(refs) + 1
+                refs.append(entry)
+        if len(refs) < len(slots):
+            self._record_warning(
+                WarningCode.REF_PARSE_LOST,
+                f"{len(slots) - len(refs)} of {len(slots)} JATS references could not be "
+                "parsed. Citations to those entries were left unresolved.",
+            )
+        return refs
 
     # ------------------------------------------------------------------
     # References from the paper's notes (bibr.extract.footnote_citations)
@@ -3065,7 +2889,8 @@ class ReferenceExtractor:
         checkpoint), try a zero-LLM marker split; if that also fails on a
         substantial region, surface a HIGH-severity warning instead of 0 refs.
         """
-        strategy, flags = "crf", ()
+        strategy = "crf"
+        flags: tuple[str, ...] = ()
         if getattr(self._settings, "REF_TEXT_SEG_MODEL_ID", None):
             strategy = "text_tagger"
             ref_strings, failure_reason, flags = self._text_tagger_segment(ref_text)
@@ -3300,6 +3125,14 @@ class ReferenceExtractor:
         self, ref_text: str, ref_strings: list[str]
     ) -> list[PaperReference]:
         """Parse pre-segmented references in concurrent batches of ≤N."""
+        positioned = await self._parse_references_llm_positioned(ref_text, ref_strings)
+        ordered = [ref for _, ref in sorted(positioned, key=lambda item: item[0])]
+        return _sequence_references(ordered)
+
+    async def _parse_references_llm_positioned(
+        self, ref_text: str, ref_strings: list[str], *, require_trusted: bool = False
+    ) -> list[tuple[int, PaperReference]]:
+        """Keep each numbered input index through retries and NER recovery."""
         batch_size = max(1, self._settings.REF_PARSE_BATCH_SIZE)
         batches = list(_chunk(ref_strings, batch_size))
         numbered_batches: list[str] = []
@@ -3338,6 +3171,7 @@ class ReferenceExtractor:
         # while a *transient* failure (5xx/429 under concurrent-batch load) is
         # retried once and only then falls back.
         ner_recovered: list[tuple[int, PaperReference]] = []
+        ner_attempted: set[int] = set()
 
         async def _fallback_to_ner(offset: int, segs: list[str], cause: BaseException) -> None:
             """Recover a failed span's refs via the NER parser, tagged with
@@ -3347,6 +3181,8 @@ class ReferenceExtractor:
                 raise cause
             failures.append(cause)
             last_index = offset + len(segs) - 1
+            if require_trusted:
+                ner_attempted.update(range(offset, last_index + 1))
             try:
                 # Same offload as _parse_refs_via_ner: keep the CRF forward
                 # pass off the shared serve event loop. The *aligned* variant
@@ -3399,7 +3235,8 @@ class ReferenceExtractor:
                     # An output-cap truncation still delivered the complete
                     # leading refs in its raw completion; keep those and shrink
                     # the batch to the un-parsed tail before splitting / NER.
-                    salvaged = _salvage_truncated_batch(res, off)
+                    # A surplus object must not occupy a later batch's slot.
+                    salvaged = _salvage_truncated_batch(res, off)[: len(b)]
                     if salvaged:
                         llm_refs.extend(salvaged)
                         self._record_warning(
@@ -3474,7 +3311,9 @@ class ReferenceExtractor:
                 )
             llm_refs.extend(res)
 
-        if tasks and not llm_refs and not ner_recovered:
+        # With XML anchors even an empty reply can go through aligned recovery.
+        # The caller checks for total failure including the structured entries.
+        if tasks and not llm_refs and not ner_recovered and not require_trusted:
             # Nothing recovered at all (every batch failed the LLM *and* its NER
             # fallback) — an empty result here would be indistinguishable from a
             # paper without references, so fail loud. If NER recovered any batch,
@@ -3491,6 +3330,18 @@ class ReferenceExtractor:
                 cause,
             ) from cause
 
+        if require_trusted:
+            # The client marks positional guesses after invalid numbering.
+            # Give those slots to NER, just like missing or duplicate indices.
+            counts = Counter(ref.index for ref in llm_refs)
+            counts.update(index for index, _ in ner_recovered)
+            llm_refs = [
+                ref
+                for ref in llm_refs
+                if ref.index_trusted
+                and 1 <= ref.index <= len(ref_strings)
+                and counts[ref.index] == 1
+            ]
         self._save_ref_training_data(ref_text, llm_refs, settings=self._settings)
 
         all_refs = []
@@ -3531,20 +3382,20 @@ class ReferenceExtractor:
             )
             all_refs.append(PaperReference.model_validate(fields))
 
-        # Merge the LLM-parsed refs with any NER-recovered refs from hard-failed
-        # batches, ordered by document position, then filter + sequence bib_ids.
+        # Recovered references carry their input position separately because
+        # each NER call numbers its own batch from one.
         positioned: list[tuple[int, PaperReference]] = [
             (lref.index, built) for lref, built in zip(llm_refs, all_refs, strict=True)
         ]
         positioned.extend(ner_recovered)
-        await self._recover_skipped_segments(positioned, ref_strings)
-        ordered = [ref for _, ref in sorted(positioned, key=lambda item: item[0])]
-        return _sequence_references(ordered)
+        await self._recover_skipped_segments(positioned, ref_strings, ner_attempted)
+        return positioned
 
     async def _recover_skipped_segments(
         self,
         positioned: list[tuple[int, PaperReference]],
         ref_strings: list[str],
+        ner_attempted: set[int],
     ) -> None:
         """Re-parse segments no batch ever returned a reference for, in place.
 
@@ -3574,7 +3425,9 @@ class ReferenceExtractor:
                 )
             return
         covered = {index for index, ref in positioned if not _is_stub_reference(ref)}
-        missing = [i for i in range(1, len(ref_strings) + 1) if i not in covered]
+        missing = [
+            i for i in range(1, len(ref_strings) + 1) if i not in covered and i not in ner_attempted
+        ]
         if not missing:
             return
         try:
@@ -3765,8 +3618,6 @@ class ReferenceExtractor:
     async def _parse_references_ner_review_aligned(
         self, ref_strings: list[str]
     ) -> list[PaperReference | None]:
-        from collections import Counter
-
         from bibr.clients.ref_llm import parse_batch
         from bibr.extract.ref_review import fold, improves, reasons
 
@@ -3866,7 +3717,7 @@ class ReferenceExtractor:
                 aligned[index] = self._ref_llm_record(segment, fields, index)
             except (ValueError, TypeError):
                 continue
-        missing = [i for i, ref in enumerate(aligned) if ref is None]
+        missing = [i for i, ref in enumerate(aligned) if ref is None or _is_stub_reference(ref)]
         if missing:
             self._record_warning(
                 WarningCode.REF_PARSE_NER_FALLBACK,
@@ -3980,6 +3831,11 @@ class ReferenceExtractor:
                 },
                 ref_text,
             )
+            if lone_container_as_title(ref_fields, ref_text):
+                # The type was inferred from a container the entry does not have.
+                ref_fields["bib_type"] = migrate_bib_type(
+                    _infer_bibtype(None, None, ref_text or ref_fields["title"])
+                )
             aligned.append(PaperReference.model_validate(ref_fields))
             parsed_count += 1
         return aligned
@@ -4034,10 +3890,12 @@ class ReferenceExtractor:
         self, ref_df: pd.DataFrame, ref_text: str, ref_strings: list[str]
     ) -> _StreamChoice | None:
         tier, tier_spans = self._cascade_selected_tier()
-        if tier == "geom_tagger":
+        run_on = _run_on_length(ref_strings) if tier == "geom_tagger" else None
+        if tier == "geom_tagger" and run_on is None:
             # An accepted tagger answer is final: skip GBM probabilities, stream
             # segmentation, and shingle quality scoring, and only build the line
             # stream when the PDF actually carries DOI link annotations to borrow.
+            # It is not final when one of its segments is a run of entries.
             link_dois: list[str | None] = [None] * len(ref_strings)
             uri_links = getattr(self.contents, "pdf_uri_links", None)
             if uri_links:
@@ -4092,6 +3950,15 @@ class ReferenceExtractor:
             trigger, selected = "fewer_entries", False
         elif ref_strings and stream.rotated:
             trigger, selected = "rotated_page", False
+        elif run_on is not None:
+            # The tagger read a run of entries as one. The stream stands in
+            # when it yields more entries and none of its own is such a run.
+            trigger = "tagger_run_on"
+            selected = (
+                len(entries) > len(ref_strings)
+                and 2 * max(map(len, entries)) <= run_on
+                and stream_quality > 0
+            )
         elif tier is None or tier in _STREAM_FALLBACK_TIERS or not ref_strings:
             trigger = "cascade_fallback"
             selected = stream_quality >= cascade_quality and stream_quality > 0
@@ -4195,11 +4062,13 @@ class ReferenceExtractor:
         if not self._settings.REF_SPLIT_MERGED_REFS or not entries:
             return entries, protected, dois, 0
         find_onsets = _onset_finder_for_bibliography(entries)
+        listed = _entries_by_marker(entries)
+        unnumbered = _unnumbered_entries(entries)
         split_entries: list[str] = []
         split_protected: list[bool] = []
         split_dois: list[str | None] = []
         added = 0
-        for entry, numbered, doi in zip(entries, protected, dois, strict=True):
+        for idx, (entry, numbered, doi) in enumerate(zip(entries, protected, dois, strict=True)):
             try:
                 offsets = find_onsets(entry)
             except Exception:  # noqa: BLE001 — never fail extraction over a split
@@ -4207,10 +4076,16 @@ class ReferenceExtractor:
             bounds = [0, *offsets, len(entry)]
             pieces = [entry[a:b].strip() for a, b in zip(bounds, bounds[1:], strict=False)]
             if len(pieces) > 1 and all(pieces):
-                split_entries.extend(pieces)
-                split_protected.extend([numbered] + [False] * (len(pieces) - 1))
-                split_dois.extend([None] * len(pieces))
-                added += len(pieces) - 1
+                kept_pieces = [pieces[0]]
+                kept_pieces.extend(
+                    piece
+                    for piece in pieces[1:]
+                    if not _repeats_listed_entry(piece, listed, unnumbered, source_index=idx)
+                )
+                split_entries.extend(kept_pieces)
+                split_protected.extend([numbered] + [False] * (len(kept_pieces) - 1))
+                split_dois.extend([None] * len(kept_pieces))
+                added += len(kept_pieces) - 1
             else:
                 split_entries.append(entry)
                 split_protected.append(numbered)

@@ -39,7 +39,7 @@ its CPU/ONNX models. Allow several GB of GPU memory and a first-run base-model
 download. Adjust memory allocation to fit your other running models.
 
 ```bash
-uv venv --python 3.12 .ref-model-venv
+uv venv --python 3.13 .ref-model-venv
 uv pip install --python .ref-model-venv/bin/python 'vllm==0.31.0'
 VLLM_USE_FLASHINFER_SAMPLER=0 .ref-model-venv/bin/vllm serve Qwen/Qwen3.5-0.8B \
   --revision 2fc06364715b967f1860aea9cf38778875588b17 \
@@ -59,7 +59,10 @@ connection. bibr sends only the selected printed references to this endpoint.
 
 ## Enable automatic routing
 
-Add these settings to the environment used by the CLI, library, REST or MCP server:
+The review runs only where bibr may call an LLM: with `--llm`, `--xl` or
+`PIPELINE_MODE=xl`, and with a language model configured for the front matter. Standard
+mode, the default, never calls the reference model. Add these settings to the
+environment used by the CLI, library, REST or MCP server:
 
 ```dotenv
 REF_PARSE_STRATEGY=ner
@@ -69,10 +72,11 @@ REF_NER_LLM_FALLBACK=true
 # REF_LLM_API_KEY=your-server-key
 ```
 
-Automatic review is enabled by default when both the endpoint and model are set.
+In such a run, automatic review is on when both the endpoint and the model are set.
 Without them, NER continues locally. `REF_NER_LLM_FALLBACK=false` disables review.
-`bibr doctor` reports whether the configuration enables review; it does not certify
-server reachability or successful adapter loading.
+`bibr doctor` checks that both are set. It does not look at the run mode, so it can
+print `automatic NER review=on` for Standard mode, too. It also does not check that the
+server answers or has loaded the adapter.
 
 Review defaults to at most 32 entries per parsing batch, four concurrent requests,
 a 30-second per-call timeout and a 120-second overall deadline. Use
@@ -90,6 +94,8 @@ latency. Reference parsing can still make mistakes; source grounding does not
 prove that a printed value was assigned to the correct field.
 
 To send every reference to the fine-tuned model with aligned NER recovery instead,
-use `bibr chew paper.pdf --refs ref-llm`, `chew("paper.pdf", refs="ref-llm")`, or
-the REST/MCP `refs="ref-llm"` option. Keep model weights immutable and change the
+use `bibr chew paper.pdf --refs ref-llm`, `chew("paper.pdf", refs="ref-llm")`,
+`refs=ref-llm` in a request to `bibr serve` (REST or MCP; with `mode=xl` if the server
+runs in Standard mode), or `bibr mcp --refs ref-llm` for the local MCP server. This, too,
+needs a language model for the front matter. Keep model weights immutable and change the
 alias when changing adapters so cached results remain attributable.

@@ -128,6 +128,24 @@ async def test_identity_stage_clears_unrepresented_metadata_doi_without_manifest
     assert state.paper.metadata.doi == ""
 
 
+async def test_damaged_pdf_link_keeps_selected_doi(monkeypatch, caplog):
+    from bibr.pipeline.stages.identity import IdentityValidationStage
+    from bibr.structure import pdf_anchors
+
+    paper = _paper("doi:10.1234/selected")
+    paper.contents.pdf_uri_links = [{"page": 1, "uri": "https://example.org"}]
+    state = FileState(path=Path("paper.pdf"), paper=paper)
+    match = MagicMock(side_effect=ValueError("broken link"))
+    monkeypatch.setattr(pdf_anchors, "add_pdf_anchor_links", match)
+
+    await IdentityValidationStage().run(_ctx(state))
+
+    match.assert_called_once()
+    assert "Could not match PDF link annotations" in caplog.text
+    assert state.error is None
+    assert paper.metadata.doi == "10.1234/selected"
+
+
 async def test_identity_stage_exports_additive_expected_identity_and_candidate_receipt():
     from bibr.pipeline.stages.export import _build_extraction
     from bibr.pipeline.stages.identity import IdentityValidationStage

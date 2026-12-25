@@ -19,12 +19,12 @@ import copy
 import functools
 import operator
 from types import UnionType
-from typing import Annotated, Any, ClassVar, Literal, Union, cast, get_args, get_origin
+from typing import Annotated, Any, ClassVar, Final, Literal, Union, cast, get_args, get_origin
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from pydantic.fields import FieldInfo
 
-_SCHEMA_VERSION = "13.0"
+_SCHEMA_VERSION: Final = "13.0"
 
 
 # ---------------------------------------------------------------------------
@@ -355,7 +355,12 @@ _SCHEMA_VERSION = "13.0"
 # ---------------------------------------------------------------------------
 
 
-_STRICT = ConfigDict(extra="forbid", populate_by_name=True)
+class _ExportModel(BaseModel):
+    """Producer defaults shared by runtime validation and constructor type checks."""
+
+    # The mypy plugin reads ConfigDict on a model, including inherited
+    # settings. A module-level configuration variable hides the extra-key rule.
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
 # ---------------------------------------------------------------------------
@@ -566,14 +571,12 @@ Box = Annotated[list[float], Field(min_length=4, max_length=4)]
 # ---------------------------------------------------------------------------
 
 
-class SourceExport(BaseModel):
+class SourceExport(_ExportModel):
     """Identity of the input file — not of the paper.
 
     In a converted export (``extraction.converter`` set), the file the
     producer extracted from, such as the PDF GROBID read, when the converter
     has it; else the file the converter read, such as GROBID's TEI."""
-
-    model_config = _STRICT
 
     file_name: str = Field(description="Name of the input file, without directories.")
     sha256: str | None = Field(
@@ -593,14 +596,12 @@ class SourceExport(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class MetadataExport(BaseModel):
+class MetadataExport(_ExportModel):
     """Paper-level metadata, as printed in the paper.
 
     Flat scalars (plus ``keywords``, the one string list). How the values were
     produced lives under ``extraction``; the input file under ``source``.
     """
-
-    model_config = _STRICT
 
     title: str | None = Field(description="Paper title; null when none was found.")
     title_formatted: str | None = Field(
@@ -724,13 +725,11 @@ class MetadataExport(BaseModel):
     )
 
 
-class AuthorExport(BaseModel):
+class AuthorExport(_ExportModel):
     """One author of the paper, in byline order.
 
     Affiliations are in ``affiliation[]``, linked by ``author_ids``.
     """
-
-    model_config = _STRICT
 
     author_id: Id = Field(description="Primary key; 1-based position in the byline.")
     given: str | None = Field(
@@ -767,14 +766,13 @@ class AuthorExport(BaseModel):
     )
 
 
-class AffiliationExport(BaseModel):
+class AffiliationExport(_ExportModel):
     """One distinct affiliation from the author byline.
 
-    Built on every run from the byline strings. The parsed components come
-    from an LLM and stay null when no LLM ran or it returned no parse.
+    Built on every run from the byline strings. An LLM parses the components,
+    or local rules in standard mode; one that is not printed, or that could not
+    be told from the rest, is null.
     """
-
-    model_config = _STRICT
 
     affiliation_id: Id = Field(description="Primary key; 1-based position in first-seen order.")
     text: str = Field(description="The affiliation string, verbatim from the byline.")
@@ -795,10 +793,8 @@ class AffiliationExport(BaseModel):
     )
 
 
-class FundingExport(BaseModel):
+class FundingExport(_ExportModel):
     """One funder parsed from the funding statement."""
-
-    model_config = _STRICT
 
     funding_id: Id = Field(description="Primary key; 1-based position.")
     funder: str = Field(description="Funder name, as printed.")
@@ -815,15 +811,13 @@ class FundingExport(BaseModel):
     )
 
 
-class TextExport(BaseModel):
+class TextExport(_ExportModel):
     """One row of the document text, in reading order: a sentence of the body,
     abstract or reference list, or a whole caption or footnote.
 
     Display equations are no longer placed here — they live in ``equation[]``
     with their ``paragraph_id`` preserving document reading order.
     """
-
-    model_config = _STRICT
 
     text_id: Id = Field(
         description="Primary key; 1-based reading-order position. Caption and footnote rows "
@@ -856,7 +850,7 @@ class TextExport(BaseModel):
     )
 
 
-class SectionExport(BaseModel):
+class SectionExport(_ExportModel):
     """One section of the paper, with its place in the section tree.
 
     The sections the paper has: its printed headings, the title when it is
@@ -864,8 +858,6 @@ class SectionExport(BaseModel):
     such as an unheaded abstract. Captions and footnotes are not sections;
     ``figure[]``, ``table[]`` and ``footnote[]`` point at their text rows.
     """
-
-    model_config = _STRICT
 
     section_id: Id = Field(description="Primary key; 1-based position in document order.")
     header: str | None = Field(
@@ -884,10 +876,8 @@ class SectionExport(BaseModel):
     )
 
 
-class UrlExport(BaseModel):
+class UrlExport(_ExportModel):
     """One hyperlink found in the text, in a table cell, or in page furniture."""
-
-    model_config = _STRICT
 
     url_id: Id = Field(description="Primary key; 1-based position.")
     href: str = Field(
@@ -926,15 +916,13 @@ class UrlExport(BaseModel):
     )
 
 
-class BibExport(BaseModel):
+class BibExport(_ExportModel):
     """One entry of the paper's reference list, parsed from the printed entry.
 
     Values are as printed unless consolidation filled or replaced them from
     ``bib_match``; the field names it took are listed per ``bib_id`` in
     ``extraction.diagnostics.consolidation``.
     """
-
-    model_config = _STRICT
 
     bib_id: Id = Field(description="Primary key; 1-based position in the reference list.")
     text_id: Id | None = Field(
@@ -1002,15 +990,13 @@ class BibExport(BaseModel):
     note: str | None = Field(default=None, description="Trailing free-text note.")
 
 
-class BibAuthorExport(BaseModel):
+class BibAuthorExport(_ExportModel):
     """One structured author parsed from a reference entry's printed ``bib[].authors`` string.
 
     Kept as a flat relational table keyed by ``(bib_id, position)`` so ``bib[]``
     stays flat for R/SQL/Parquet consumers while still exposing structured cited
     names for bibliometrics and citation networks.
     """
-
-    model_config = _STRICT
 
     bib_author_id: Id = Field(description="Primary key; 1-based position across the paper.")
     bib_id: Id = Field(description="bib[].bib_id of the reference entry.")
@@ -1029,7 +1015,7 @@ class BibAuthorExport(BaseModel):
     )
 
 
-class XrefExport(BaseModel):
+class XrefExport(_ExportModel):
     """One in-text reference from a sentence to a reference-list entry,
     table, figure, footnote, equation, supplement or section.
 
@@ -1037,15 +1023,13 @@ class XrefExport(BaseModel):
     per target; the rows share ``contents`` and the span.
     """
 
-    model_config = _STRICT
-
     xref_id: Id = Field(description="Primary key; 1-based position.")
     target_id: Id | None = Field(
         description="Primary key of the referenced row, by xref_type: bib → bib_id, figure → "
         "figure_id, table → table_id, footnote → footnote_id, supplement → supplement_id, "
         "equation → equation_id, section → section_id. A figure or table reference resolves "
-        "by the label it prints; extraction.diagnostics.xref_tier says when a paper with no "
-        "labels fell back to position. Null whenever the reference could not be resolved to an "
+        "by the label it prints; extraction.diagnostics.xref_tier says when it was linked to a "
+        "float without a label instead. Null whenever the reference could not be resolved to an "
         "exported row."
     )
     xref_type: XrefTypeLiteral = Field(
@@ -1055,18 +1039,18 @@ class XrefExport(BaseModel):
         description="The citation or reference as printed, e.g. '(Smith, 2020)' or 'Table 2'."
     )
     text_id: Id = Field(
-        description="text[].text_id of the sentence containing the reference. A footnote "
-        "reference without start and end was not located in its sentence, so its text_id is "
-        "approximate. bibr locates no footnote marks: it puts a DOCX note's reference on the "
-        "last sentence of the paragraph holding the mark and a PDF note's on the sentence before "
-        "the note, and gives a PDF note printed without a mark no reference."
+        description="text[].text_id of the sentence containing the reference. DOCX footnote "
+        "and endnote fields follow their position in the paragraph. A mark at a sentence "
+        "boundary belongs to the preceding sentence. A paragraph without prose can use a "
+        "nearby sentence. PDF note references use the sentence before the note as an "
+        "approximation. A PDF note without a printed mark has no reference."
     )
     start: int | None = Field(
         default=None,
         ge=0,
         description="Where the printed reference starts in text[].text of text_id: a 0-based "
-        "offset in Unicode code points; null when it was not located, as for every footnote "
-        "reference bibr writes.",
+        "offset in Unicode code points. Null when unavailable, including for DOCX note "
+        "fields that occupy no characters in the text and for PDF note references.",
     )
     end: int | None = Field(
         default=None,
@@ -1075,10 +1059,8 @@ class XrefExport(BaseModel):
     )
 
 
-class FigureExport(BaseModel):
+class FigureExport(_ExportModel):
     """One figure."""
-
-    model_config = _STRICT
 
     figure_id: Id = Field(description="Primary key; 1-based position in document order.")
     label: str | None = Field(
@@ -1087,7 +1069,8 @@ class FigureExport(BaseModel):
         "'3', '3.1', 'S2', 'A1', 'IV'; a 'Supplementary Figure 4' caption gives 'S4'. In-text "
         "references resolve by it. Not unique: the unmerged pieces of a "
         "figure split across pages repeat it ('Figure 3. Cont.'), and references target "
-        "the piece not marked as continued. Null when none was printed or detected.",
+        "the piece not marked as continued. A PDF figure whose caption was not found can "
+        "still have the label printed next to it. Null when none was printed or detected.",
     )
     section_id: Id | None = Field(
         default=None,
@@ -1114,10 +1097,8 @@ class FigureExport(BaseModel):
     page_number: Id | None = Field(description="1-based page the figure starts on.")
 
 
-class TableExport(BaseModel):
+class TableExport(_ExportModel):
     """One table."""
-
-    model_config = _STRICT
 
     table_id: Id = Field(description="Primary key; 1-based position in document order.")
     label: str | None = Field(
@@ -1167,11 +1148,9 @@ class TableExport(BaseModel):
     )
 
 
-class FootnoteExport(BaseModel):
+class FootnoteExport(_ExportModel):
     """One footnote or endnote. Its text is a row of ``text[]``, after the body;
     the row may start with the printed mark, which ``label`` holds on its own."""
-
-    model_config = _STRICT
 
     footnote_id: Id = Field(description="Primary key; 1-based position in document order.")
     label: str | None = Field(
@@ -1181,12 +1160,10 @@ class FootnoteExport(BaseModel):
     text_id: Id = Field(description="text[].text_id of the note's text row.")
 
 
-class SupplementExport(BaseModel):
+class SupplementExport(_ExportModel):
     """One supplementary file the input lists (JATS supplementary-material, a
     publisher's list of files). Its caption, when printed, is a row of
     ``text[]`` after the body, so links in it are in ``url[]``."""
-
-    model_config = _STRICT
 
     supplement_id: Id = Field(description="Primary key; 1-based position in document order.")
     label: str | None = Field(
@@ -1206,11 +1183,9 @@ class SupplementExport(BaseModel):
     )
 
 
-class SubjectExport(BaseModel):
+class SubjectExport(_ExportModel):
     """One classified subject term the input declares, with the scheme it
     belongs to. Author keywords stay in ``metadata.keywords``."""
-
-    model_config = _STRICT
 
     subject_id: Id = Field(description="Primary key; 1-based position in document order.")
     scheme: str = Field(
@@ -1224,11 +1199,9 @@ class SubjectExport(BaseModel):
     code: str | None = Field(default=None, description="The term's code, when the input gives one.")
 
 
-class ContributorExport(BaseModel):
+class ContributorExport(_ExportModel):
     """One person or group credited on the paper who is not an author: an
     editor or a reviewer. Names follow ``author[]``."""
-
-    model_config = _STRICT
 
     contributor_id: Id = Field(description="Primary key; 1-based position in document order.")
     given: str | None = Field(default=None, description="Given name(s) or initials.")
@@ -1249,12 +1222,10 @@ class ContributorExport(BaseModel):
     affiliation: str | None = Field(default=None, description="Affiliation, as printed.")
 
 
-class ReviewExport(BaseModel):
+class ReviewExport(_ExportModel):
     """One peer-review document published with the paper: a decision letter,
     referee report, author response or assessment. Its paragraphs are in
     ``review_text[]``, never in ``text[]``."""
-
-    model_config = _STRICT
 
     review_id: Id = Field(description="Primary key; 1-based position in document order.")
     review_type: ReviewTypeLiteral = Field(description="What the document is.")
@@ -1275,12 +1246,10 @@ class ReviewExport(BaseModel):
     )
 
 
-class ReviewTextExport(BaseModel):
+class ReviewTextExport(_ExportModel):
     """One paragraph of a peer-review document, in reading order. Kept apart
     from ``text[]`` so that checks on the paper's text never read a
     reviewer's words as the paper's."""
-
-    model_config = _STRICT
 
     review_text_id: Id = Field(description="Primary key; 1-based reading-order position.")
     review_id: Id = Field(description="review[].review_id of the document.")
@@ -1288,14 +1257,12 @@ class ReviewTextExport(BaseModel):
     text: str = Field(description="The paragraph as plain text.")
 
 
-class EquationExport(BaseModel):
+class EquationExport(_ExportModel):
     """One mathematical equation (e.g. a display LaTeX formula).
 
     Kept apart from ``text[]`` (no ``"[equation]"`` sentinel) and from
     ``stat[]`` (reported inline statistics such as ``t(28) = 2.10``).
     """
-
-    model_config = _STRICT
 
     equation_id: Id = Field(description="Primary key; 1-based position in document order.")
     label: str | None = Field(
@@ -1304,8 +1271,8 @@ class EquationExport(BaseModel):
         "or '2a'; null when unlabeled.",
     )
     latex: str = Field(
-        description="Equation expression as extracted (LaTeX from OCR/formula model/XML/DOCX, "
-        "or plain text when read from a PDF text layer without formula recognition)."
+        description="Equation expression as extracted. This can be LaTeX or plain text, "
+        "including flattened MathML from XML and formulas read from the PDF text layer."
     )
     section_id: Id | None = Field(
         default=None,
@@ -1328,11 +1295,9 @@ class EquationExport(BaseModel):
     )
 
 
-class StatExport(BaseModel):
+class StatExport(_ExportModel):
     """One reported statistical or mathematical comparison found in a sentence,
     e.g. ``t(28) = 2.10`` or ``p < .001``."""
-
-    model_config = _STRICT
 
     stat_id: Id = Field(description="Primary key; 1-based position.")
     text_id: Id = Field(description="text[].text_id of the sentence containing the statistic.")
@@ -1375,10 +1340,8 @@ EqExport = StatExport
 # ---------------------------------------------------------------------------
 
 
-class MatchOrganizationExport(BaseModel):
+class MatchOrganizationExport(_ExportModel):
     """An organization named on an external-service record."""
-
-    model_config = _STRICT
 
     name: str | None = Field(
         default=None, description="Organization name, as the service gives it."
@@ -1390,10 +1353,8 @@ class MatchOrganizationExport(BaseModel):
     )
 
 
-class MatchFunderExport(BaseModel):
+class MatchFunderExport(_ExportModel):
     """A funder named on an external-service record."""
-
-    model_config = _STRICT
 
     name: str | None = Field(default=None, description="Funder name, as the service gives it.")
     funder_doi: str | None = Field(
@@ -1409,14 +1370,12 @@ class MatchFunderExport(BaseModel):
     award_ids: list[str] = Field(default_factory=list, description="Award numbers, as recorded.")
 
 
-class PersonNameExport(BaseModel):
+class PersonNameExport(_ExportModel):
     """One structured person name from an external service.
 
     ``literal`` holds corporate/unsplittable names whole; when it is set,
     ``family``/``given`` are absent. Absent parts are omitted.
     """
-
-    model_config = _STRICT
 
     family: str | None = Field(default=None, description="Family name.")
     given: str | None = Field(default=None, description="Given name(s) or initials.")
@@ -1462,10 +1421,8 @@ class PersonNameExport(BaseModel):
         return {k: v for k, v in data.items() if v is not None}
 
 
-class _WorkMatchBase(BaseModel):
+class _WorkMatchBase(_ExportModel):
     """Shared bibliographic match fields for ``metadata_match[]`` and ``bib_match[]``."""
-
-    model_config = _STRICT
 
     service: MatchServiceLiteral = Field(description="External service that returned the record.")
     service_id: str | None = Field(
@@ -1529,14 +1486,12 @@ class MetadataMatchExport(_WorkMatchBase):
     """One external-service record matched to the paper itself (self-DOI lookup)."""
 
 
-class AffiliationMatchExport(BaseModel):
+class AffiliationMatchExport(_ExportModel):
     """The ROR organization matched to one affiliation string.
 
     Only ROR's own recommended match (``chosen``) is kept; an affiliation
     without one has no row.
     """
-
-    model_config = _STRICT
 
     affiliation_id: Id = Field(description="affiliation[].affiliation_id this record matches.")
     service: MatchServiceLiteral = Field(description="External service that returned the record.")
@@ -1558,14 +1513,12 @@ class AffiliationMatchExport(BaseModel):
     )
 
 
-class FundingMatchExport(BaseModel):
+class FundingMatchExport(_ExportModel):
     """The ROR organization matched to one printed funder name.
 
     Only ROR's own recommended match (``chosen``) is kept; a funder without
     one has no row.
     """
-
-    model_config = _STRICT
 
     funding_id: Id = Field(description="funding[].funding_id this record matches.")
     service: MatchServiceLiteral = Field(description="External service that returned the record.")
@@ -1598,10 +1551,8 @@ class FundingMatchExport(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class RegionExport(BaseModel):
+class RegionExport(_ExportModel):
     """One layout region of a page (opt-in ``include_regions`` debug payload)."""
-
-    model_config = _STRICT
 
     page: Id = Field(description="1-based page number.")
     index: int = Field(
@@ -1671,11 +1622,9 @@ class RegionExport(BaseModel):
         return data
 
 
-class TextRegionExport(BaseModel):
+class TextRegionExport(_ExportModel):
     """Layout features of one text[] row (opt-in ``include_region_meta``;
     training and debug payload)."""
-
-    model_config = _STRICT
 
     text_id: Id = Field(description="text[].text_id these features describe.")
     font_size: float | None = Field(default=None, description="Font size, in points.")
@@ -1690,21 +1639,17 @@ class TextRegionExport(BaseModel):
     region_type: str | None = Field(default=None, description="Layout class of the source region.")
 
 
-class PageExport(BaseModel):
+class PageExport(_ExportModel):
     """Size of one page of the input document, the frame of every bounding box."""
-
-    model_config = _STRICT
 
     page_number: Id = Field(description="1-based page number.")
     width: float = Field(description="Width of the page as displayed, in PDF points (1/72 inch).")
     height: float = Field(description="Height of the page as displayed, in PDF points.")
 
 
-class FloatPartExport(BaseModel):
+class FloatPartExport(_ExportModel):
     """Where one physical piece of a figure or table was printed: a panel crop,
     or one page of a table continued across pages."""
-
-    model_config = _STRICT
 
     object_type: Literal["figure", "table"] = Field(description="'figure' or 'table'.")
     object_id: Id = Field(description="figure[].figure_id or table[].table_id, by object_type.")
@@ -1716,10 +1661,8 @@ class FloatPartExport(BaseModel):
     )
 
 
-class ExpectedIdentityExport(BaseModel):
+class ExpectedIdentityExport(_ExportModel):
     """What the caller said the input should be (queue-driven runs)."""
-
-    model_config = _STRICT
 
     queue_record_id: str = Field(description="Caller's record identifier.")
     expected_doi: str | None = Field(default=None, description="DOI the caller expected.")
@@ -1738,7 +1681,7 @@ class ExpectedIdentityExport(BaseModel):
     )
 
 
-class DoiCandidateExport(BaseModel):
+class DoiCandidateExport(_ExportModel):
     """One source-visible DOI and where it was read.
 
     ``page`` and ``region_index`` name the layout region the DOI was read
@@ -1770,8 +1713,6 @@ class DoiCandidateExport(BaseModel):
     part in the selection (``rejection_reason`` ``agreement_only``) and record
     what the PDF says beside its print.
     """
-
-    model_config = _STRICT
 
     raw: str = Field(description="The DOI as printed.")
     normalized: str = Field(description="The DOI normalized for comparison.")
@@ -1820,10 +1761,8 @@ class DoiCandidateExport(BaseModel):
     )
 
 
-class IdentityReceiptExport(BaseModel):
+class IdentityReceiptExport(_ExportModel):
     """Which DOI was chosen as the paper's own, and from which candidates."""
-
-    model_config = _STRICT
 
     selected: DoiCandidateExport | None = Field(
         default=None, description="The chosen candidate; null when none qualified."
@@ -1836,10 +1775,8 @@ class IdentityReceiptExport(BaseModel):
     )
 
 
-class IdentityExport(BaseModel):
+class IdentityExport(_ExportModel):
     """Caller-supplied expectations and the DOI-selection receipt."""
-
-    model_config = _STRICT
 
     expected: ExpectedIdentityExport | None = Field(
         default=None, description="What the caller expected; omitted when nothing was supplied."
@@ -1859,12 +1796,10 @@ class IdentityExport(BaseModel):
         return data
 
 
-class EnrichmentExport(BaseModel):
+class EnrichmentExport(_ExportModel):
     """Reference-enrichment completeness — lets a consumer distinguish a
     partial (timed-out) enrichment from a complete one without scanning
     ``extraction.warnings``."""
-
-    model_config = _STRICT
 
     complete: bool = Field(
         description="False when enrichment stopped before every reference was looked up, "
@@ -1874,10 +1809,8 @@ class EnrichmentExport(BaseModel):
     refs_total: int = Field(ge=0, description="References in bib[].")
 
 
-class CitationCandidateExport(BaseModel):
+class CitationCandidateExport(_ExportModel):
     """One in-text citation the detector considered."""
-
-    model_config = _STRICT
 
     text_id: Id = Field(description="text[].text_id of the sentence.")
     start: int = Field(ge=0, description="Start character offset within the sentence.")
@@ -1891,10 +1824,8 @@ class CitationCandidateExport(BaseModel):
     rejection_reasons: list[str] = Field(description="Why a rejected candidate was dropped.")
 
 
-class CitationLinkingExport(BaseModel):
+class CitationLinkingExport(_ExportModel):
     """Evidence-bearing receipt for inline citation linking (opt-in ``include_diagnostics``)."""
-
-    model_config = _STRICT
 
     style_scores: dict[str, float] = Field(description="Score per citation style for this paper.")
     candidates: list[CitationCandidateExport] = Field(description="Every candidate considered.")
@@ -1910,10 +1841,8 @@ class CitationLinkingExport(BaseModel):
     )
 
 
-class CaptionCandidateExport(BaseModel):
+class CaptionCandidateExport(_ExportModel):
     """One caption found in the source."""
-
-    model_config = _STRICT
 
     caption_id: str = Field(description="Receipt-local caption identifier.")
     text: str = Field(description="Caption text.")
@@ -1926,10 +1855,8 @@ class CaptionCandidateExport(BaseModel):
     source_index: int = Field(ge=0, description="Position of the caption in the source order.")
 
 
-class CaptionAssignmentExport(BaseModel):
+class CaptionAssignmentExport(_ExportModel):
     """One caption-to-float decision."""
-
-    model_config = _STRICT
 
     caption_id: str = Field(description="caption_id of the caption.")
     object_id: str | None = Field(
@@ -1941,19 +1868,15 @@ class CaptionAssignmentExport(BaseModel):
     ambiguous: bool = Field(default=False, description="Whether another float scored as well.")
 
 
-class CaptionAssignmentReceiptExport(BaseModel):
+class CaptionAssignmentReceiptExport(_ExportModel):
     """How captions were matched to figures and tables."""
-
-    model_config = _STRICT
 
     candidates: list[CaptionCandidateExport] = Field(description="Every caption found.")
     assignments: list[CaptionAssignmentExport] = Field(description="Every assignment decision.")
 
 
-class ReferenceSegmentationAttemptExport(BaseModel):
+class ReferenceSegmentationAttemptExport(_ExportModel):
     """One attempt at splitting the reference section into entries."""
-
-    model_config = _STRICT
 
     strategy: str = Field(description="Segmentation strategy tried.")
     spans: list[list[int]] = Field(description="Character spans [start, end] of the entries found.")
@@ -1962,10 +1885,8 @@ class ReferenceSegmentationAttemptExport(BaseModel):
     reason_flags: list[str] = Field(description="Why the attempt was or was not selected.")
 
 
-class ReferenceReviewExport(BaseModel):
+class ReferenceReviewExport(_ExportModel):
     """Bounded fine-tuned review of flagged NER references; no confidence claim."""
-
-    model_config = _STRICT
 
     model: str | None = Field(description="Served fine-tuned model or immutable adapter alias.")
     status: Literal["configured", "not_configured"] = Field(
@@ -1996,11 +1917,9 @@ class ReferenceReviewExport(BaseModel):
         return self
 
 
-class ReferenceYieldExport(BaseModel):
+class ReferenceYieldExport(_ExportModel):
     """How many references were found, and how the reference section was split
     (opt-in ``include_diagnostics``)."""
-
-    model_config = _STRICT
 
     credible_source_starts: int | None = Field(
         ge=0,
@@ -2023,10 +1942,8 @@ class ReferenceYieldExport(BaseModel):
     reason_flags: list[str] = Field(description="Yield warnings, e.g. suspected under-extraction.")
 
 
-class SectionClassificationExport(BaseModel):
+class SectionClassificationExport(_ExportModel):
     """How one section's ``section_type`` was decided."""
-
-    model_config = _STRICT
 
     section_id: Id = Field(description="section[].section_id.")
     score: float | None = Field(
@@ -2064,25 +1981,22 @@ class SectionClassificationExport(BaseModel):
         return data
 
 
-class XrefTierExport(BaseModel):
+class XrefTierExport(_ExportModel):
     """How one bibliography, figure or table xref was linked."""
-
-    model_config = _STRICT
 
     xref_id: Id = Field(description="xref[].xref_id.")
     tier: XrefTierLiteral = Field(
         description="How the link was made: 'native' when declared directly by input markup "
         "(such as JATS <xref>); for a detected bib reference, the citation detector that "
         "found it; for a detected figure or table reference, 'label' (matched against the "
-        "printed labels) or 'position' (no float of that kind has a label, so the printed "
-        "number was taken as a position)."
+        "printed labels) or 'position' (no label was read for the target: it is the only one "
+        "that its labelled neighbours leave for the number or, when nothing of its kind has a "
+        "label, the one that the number counts to)."
     )
 
 
-class PaperClassificationExport(BaseModel):
+class PaperClassificationExport(_ExportModel):
     """Confidence of the paper-level classifications in ``metadata``."""
-
-    model_config = _STRICT
 
     paper_type_confidence: float | None = Field(
         default=None, ge=0, le=1, description="Confidence of metadata.paper_type, 0–1."
@@ -2092,10 +2006,8 @@ class PaperClassificationExport(BaseModel):
     )
 
 
-class ConsolidationExport(BaseModel):
+class ConsolidationExport(_ExportModel):
     """Fields of one reference that consolidation took from ``bib_match``."""
-
-    model_config = _STRICT
 
     bib_id: Id = Field(description="bib[].bib_id of the modified entry.")
     fields: list[str] = Field(description="bib[] field names filled or replaced, in field order.")
@@ -2104,7 +2016,7 @@ class ConsolidationExport(BaseModel):
 VerificationOutcomeLiteral = Literal["agree", "filled", "corrected", "disagree"]
 
 
-class VerificationExport(BaseModel):
+class VerificationExport(_ExportModel):
     """How one reference's parsed locators compare with its matched record.
 
     Each field is 'agree' (same value), 'filled' (the parser found none and the
@@ -2114,8 +2026,6 @@ class VerificationExport(BaseModel):
     value is not printed; bib[] keeps the parsed value). A field the record
     does not carry is omitted.
     """
-
-    model_config = _STRICT
 
     bib_id: Id = Field(description="bib[].bib_id of the checked entry.")
     service: MatchServiceLiteral = Field(description="Service of the bib_match record checked.")
@@ -2139,10 +2049,8 @@ class VerificationExport(BaseModel):
         return data
 
 
-class FieldRecordExport(BaseModel):
+class FieldRecordExport(_ExportModel):
     """What happened to one field (``extraction.fields``)."""
-
-    model_config = _STRICT
 
     state: FieldStateLiteral = Field(
         description="'extracted' (a value was exported), 'absent' (the extractor ran and found "
@@ -2182,10 +2090,8 @@ class FieldRecordExport(BaseModel):
         return data
 
 
-class FieldStatesExport(BaseModel):
+class FieldStatesExport(_ExportModel):
     """State of each tracked field, keyed by its export name."""
-
-    model_config = _STRICT
 
     title: FieldRecordExport = Field(description="metadata.title.")
     author: FieldRecordExport = Field(description="The author table.")
@@ -2229,14 +2135,12 @@ SelfCitationFieldLiteral = Literal[
 ]
 
 
-class SelfCitationAgreementExport(BaseModel):
+class SelfCitationAgreementExport(_ExportModel):
     """Whether the printed citation and the extraction agree, per field both carry.
 
     Values as extracted, before the citation filled anything. A field one side
     lacks is omitted.
     """
-
-    model_config = _STRICT
 
     title: AgreementLiteral | None = Field(
         default=None,
@@ -2276,10 +2180,8 @@ class SelfCitationAgreementExport(BaseModel):
         return data
 
 
-class SelfCitationExport(BaseModel):
+class SelfCitationExport(_ExportModel):
     """The citation the paper prints of itself on its first page, and what bibr took from it."""
-
-    model_config = _STRICT
 
     text_ids: list[Id] = Field(
         description="text[].text_id of the rows the citation was read from, its label's row first."
@@ -2311,7 +2213,7 @@ class SelfCitationExport(BaseModel):
     )
 
 
-class DiagnosticsExport(BaseModel):
+class DiagnosticsExport(_ExportModel):
     """Outcome flags and stage receipts — never raw payloads.
 
     ``regions``, ``text_regions`` and ``trace`` are deliberately NOT here: they
@@ -2319,8 +2221,6 @@ class DiagnosticsExport(BaseModel):
     diagnostics consumer to reason about size. Receipts are omitted when their
     stage did not run.
     """
-
-    model_config = _STRICT
 
     text_quality: float | None = Field(
         default=None,
@@ -2397,34 +2297,28 @@ class DiagnosticsExport(BaseModel):
         return data
 
 
-class OcrEngineExport(BaseModel):
+class OcrEngineExport(_ExportModel):
     """Which OCR engine produced this output. ``null`` on the native-parse path."""
-
-    model_config = _STRICT
 
     backend: str | None = Field(default=None, description="OCR backend.")
     model: str | None = Field(default=None, description="OCR model identifier.")
     profile: Literal["paddle", "glm"] | None = Field(default=None, description="OCR profile.")
 
 
-class LlmEngineExport(BaseModel):
+class LlmEngineExport(_ExportModel):
     """The CORE extraction LLM. ``null`` when the run deliberately had none.
 
     ``usage.breakdown`` is authoritative for every engine that actually ran;
     when the two disagree (multi-engine run), breakdown wins.
     """
 
-    model_config = _STRICT
-
     provider: str | None = Field(default=None, description="LLM provider.")
     model: str | None = Field(default=None, description="Model identifier.")
     backend: str | None = Field(default=None, description="Structured-output backend.")
 
 
-class ModelFileExport(BaseModel):
+class ModelFileExport(_ExportModel):
     """One file of a local model, by its name in the model's directory and its content."""
-
-    model_config = _STRICT
 
     name: str = Field(
         min_length=1, description="The file's path inside the model's directory, e.g. 'onnx/x'."
@@ -2434,10 +2328,8 @@ class ModelFileExport(BaseModel):
     )
 
 
-class ModelProvenanceExport(BaseModel):
+class ModelProvenanceExport(_ExportModel):
     """One model the run was set to load, by the setting that names it and its identity."""
-
-    model_config = _STRICT
 
     setting: str = Field(
         min_length=1, description="The setting that names the model, e.g. 'NER_PARSER_CKPT'."
@@ -2476,10 +2368,8 @@ class ModelProvenanceExport(BaseModel):
         return data
 
 
-class ExtractionSettingsExport(BaseModel):
+class ExtractionSettingsExport(_ExportModel):
     """Per-run resolutions of the reference/enrichment knobs."""
-
-    model_config = _STRICT
 
     ref_seg: str = Field(description="Reference segmentation strategy used.")
     ref_parse: str = Field(description="Reference parsing strategy used.")
@@ -2530,7 +2420,7 @@ class ExtractionSettingsExport(BaseModel):
         return data
 
 
-class TimingsExport(BaseModel):
+class TimingsExport(_ExportModel):
     """Per-stage wall-clock seconds (the export stage's own time is excluded —
     it is still running when this is built).
 
@@ -2539,16 +2429,12 @@ class TimingsExport(BaseModel):
     null fields. The ``| None`` types are structural only.
     """
 
-    model_config = _STRICT
-
     stages: dict[str, float] | None = Field(default=None, description="Seconds per stage.")
     total_seconds: float | None = Field(default=None, description="Seconds for the whole run.")
 
 
-class UsageRowExport(BaseModel):
+class UsageRowExport(_ExportModel):
     """One ``(label, provider, model)`` LLM usage row."""
-
-    model_config = _STRICT
 
     label: str = Field(description="Call site, e.g. 'extract_authors'.")
     provider: str | None = Field(default=None, description="LLM provider.")
@@ -2562,10 +2448,8 @@ class UsageRowExport(BaseModel):
     total_tokens: int = Field(ge=0, description="Input plus output tokens.")
 
 
-class UsageTotalsExport(BaseModel):
+class UsageTotalsExport(_ExportModel):
     """Aggregate of every ``breakdown`` row — denormalized deliberately."""
-
-    model_config = _STRICT
 
     calls: int = Field(ge=0, description="Number of calls.")
     input_tokens: int = Field(ge=0, description="Input tokens, including cached ones.")
@@ -2576,10 +2460,8 @@ class UsageTotalsExport(BaseModel):
     total_tokens: int = Field(ge=0, description="Input plus output tokens.")
 
 
-class UsageExport(BaseModel):
+class UsageExport(_ExportModel):
     """LLM token usage for the run."""
-
-    model_config = _STRICT
 
     totals: UsageTotalsExport = Field(description="Sum over all breakdown rows.")
     breakdown: list[UsageRowExport] = Field(
@@ -2587,7 +2469,7 @@ class UsageExport(BaseModel):
     )
 
 
-class LlmTraceExport(BaseModel):
+class LlmTraceExport(_ExportModel):
     """One LLM call's captured prompt and raw response.
 
     Capture is opt-in via ``LLM_CAPTURE_TRACE`` (default off). Traces are joined
@@ -2602,8 +2484,6 @@ class LlmTraceExport(BaseModel):
     Consequently ``attempt`` is currently always 1; failure fields do not
     constitute a complete retry history.
     """
-
-    model_config = _STRICT
 
     label: str = Field(description="Call site.")
     provider: str | None = Field(default=None, description="LLM provider.")
@@ -2628,10 +2508,8 @@ class LlmTraceExport(BaseModel):
     error: str | None = Field(default=None, description="Error message of a failed call.")
 
 
-class ValidationIssueExport(BaseModel):
+class ValidationIssueExport(_ExportModel):
     """One finding of the output validation gate."""
-
-    model_config = _STRICT
 
     code: str = Field(
         pattern=WARNING_CODE_PATTERN,
@@ -2647,10 +2525,8 @@ class ValidationIssueExport(BaseModel):
     blocking: bool = Field(default=False, description="Whether it prevents promotion.")
 
 
-class ValidationExport(BaseModel):
+class ValidationExport(_ExportModel):
     """Output validation gate result and promotion disposition."""
-
-    model_config = _STRICT
 
     errors: int = Field(ge=0, description="Issues with severity 'error'.")
     warnings: int = Field(ge=0, description="Issues with severity 'warning'.")
@@ -2659,12 +2535,10 @@ class ValidationExport(BaseModel):
     issues: list[ValidationIssueExport] = Field(description="Every finding.")
 
 
-class ProducerExport(BaseModel):
+class ProducerExport(_ExportModel):
     """A piece of software: the extractor of the content
     (``extraction.producer``) or the converter that wrote it into this format
     (``extraction.converter``)."""
-
-    model_config = _STRICT
 
     name: str = Field(
         min_length=1,
@@ -2679,10 +2553,8 @@ class ProducerExport(BaseModel):
     )
 
 
-class WarningExport(BaseModel):
+class WarningExport(_ExportModel):
     """One non-fatal processing warning."""
-
-    model_config = _STRICT
 
     code: str = Field(
         pattern=WARNING_CODE_PATTERN,
@@ -2697,7 +2569,7 @@ class WarningExport(BaseModel):
     )
 
 
-class ExtractionExport(BaseModel):
+class ExtractionExport(_ExportModel):
     """How this output was produced — everything that is not the paper itself.
 
     Built by ``ExportStage._build_extraction`` from the pipeline context; the
@@ -2706,8 +2578,6 @@ class ExtractionExport(BaseModel):
     a Paper exported outside the pipeline gets a minimal block (producer,
     export time, the diagnostics the Paper carries, validation).
     """
-
-    model_config = _STRICT
 
     producer: ProducerExport = Field(
         description="The software that extracted the content: 'bibr', or another extractor "
@@ -2883,7 +2753,7 @@ class CoreExtractionExport(BaseModel):
     OMITTED_WHEN_ABSENT: ClassVar[tuple[str, ...]] = ("fields", "validation")
 
 
-class PaperExport(BaseModel):
+class PaperExport(_ExportModel):
     """A research paper as extracted by bibr (export schema v13).
 
     ``extraction`` holds everything about how the output was produced.
@@ -2896,11 +2766,10 @@ class PaperExport(BaseModel):
     paper says; the ``*_match`` tables hold what external registries returned
     for the paper, its affiliations, funders and references.
 
-    Every record table has an integer primary key named ``<table>_id``,
-    1-based, as its first field; the other ``*_id`` columns are foreign keys to
-    the table they name. Absent values are ``null``, never an empty-string or
-    zero sentinel. Every root key is always present; record tables may be
-    empty. Readers dispatch on the presence of the root ``schema_version``.
+    Use content IDs within one paper, not as array positions. Match rows
+    refer to the paper or the content they enrich (e.g. ``bib_match.bib_id``).
+    Absent values are ``null``. Every root key is present, with empty lists
+    for tables without rows. Check the major version in ``schema_version``.
     Character offsets count Unicode code points of the exported text. Every
     score and confidence is 0–1. Identifiers use each registry's canonical
     form: DOIs bare and lowercase, ORCID iDs and ROR IDs as https URIs. Every
@@ -2913,8 +2782,6 @@ class PaperExport(BaseModel):
     producer's ``extraction.producer``. A rewrite keeps ``schema_version`` and
     every key, including those of a later 13.x that the tool does not know.
     """
-
-    model_config = _STRICT
 
     paper_id: str = Field(
         min_length=1,

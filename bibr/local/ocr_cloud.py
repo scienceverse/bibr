@@ -14,11 +14,11 @@ import math
 import os
 import random
 import time
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, TypedDict, Unpack
 
 from pydantic import BaseModel
 
-from bibr.config import snapshot_settings
+from bibr.config import GlobalSettings, snapshot_settings
 from bibr.ocr.profiles import cloud_vision_model
 from bibr.ocr.registry import register
 
@@ -74,7 +74,7 @@ class OcrResult(BaseModel):
 _MANAGED_LOCAL_PLACEHOLDER_KEYS = frozenset({"not-needed", "lm-studio"})
 
 
-def _api_key_for_provider(provider: str, settings: Any) -> str | None:
+def _api_key_for_provider(provider: str, settings: GlobalSettings) -> str | None:
     """Credential for a vision provider, without cross-provider contamination.
 
     ``settings.llm.api_key`` is used only when it is a real key for the SAME
@@ -163,7 +163,9 @@ class CloudOcrClient:
     _REGION_PIXELS_PER_TOKEN: ClassVar[int] = 32
     _REGION_MIN_TOKENS: ClassVar[int] = 2048
 
-    def __init__(self, provider: str = "google", settings=None, **_kw: object):
+    def __init__(
+        self, provider: str = "google", settings: GlobalSettings | None = None, **_kw: object
+    ):
         from bibr.clients.sdk_extras import missing_ocr_sdk
 
         missing = missing_ocr_sdk(provider)
@@ -197,8 +199,8 @@ class CloudOcrClient:
         logger.info("CloudOcrClient ready (provider=%s)", provider)
 
     @property
-    def _effective_settings(self):
-        settings = getattr(self, "_settings", None)
+    def _effective_settings(self) -> GlobalSettings:
+        settings: GlobalSettings | None = getattr(self, "_settings", None)
         return settings if settings is not None else snapshot_settings()
 
     async def _aget_client(self):
@@ -250,7 +252,7 @@ class CloudOcrClient:
             return cap
         # Fewer pixels show the same text at a lower DPI.
         pixels_per_token = self._REGION_PIXELS_PER_TOKEN * (settings.layout.dpi / 200) ** 2
-        budget = math.ceil(size[0] * size[1] / pixels_per_token)
+        budget: int = math.ceil(size[0] * size[1] / pixels_per_token)
         return min(cap, max(self._REGION_MIN_TOKENS, budget))
 
     def _resolve_prompt(self, glm_prompt: str) -> str:
@@ -443,13 +445,17 @@ class CloudOcrClient:
 # ---------------------------------------------------------------------------
 
 
-def _make_provider_backend(provider_name: str) -> type:
+class _CloudOptions(TypedDict, total=False):
+    settings: GlobalSettings | None
+
+
+def _make_provider_backend(provider_name: str) -> type[CloudOcrClient]:
     """Create a CloudOcrClient subclass bound to a specific provider."""
 
     class _Cls(CloudOcrClient):
         name: ClassVar[str] = provider_name
 
-        def __init__(self, **kw: object):
+        def __init__(self, **kw: Unpack[_CloudOptions]):
             super().__init__(provider=provider_name, **kw)
 
     _Cls.__name__ = f"CloudOcrClient_{provider_name}"

@@ -36,6 +36,10 @@ class RefSegmenter:
         stride: int = 1536,
         revision: str | None = None,
     ) -> None:
+        # The one-token alignment shift leaves the first token of each
+        # window without a prediction. Its predecessor must cover that token.
+        if not 0 < stride < window:
+            raise ValueError("RefSegmenter needs overlapping windows: 0 < stride < window")
         if device is None:
             from bibr.utils.device import detect_torch_device
 
@@ -82,7 +86,7 @@ class RefSegmenter:
         all_offsets = enc["offset_mapping"]
         n = len(all_ids)
 
-        global_tags: list[str | None] = [None] * n
+        global_tags = ["O"] * n
         global_trust: list[int] = [-1] * n
 
         start = 0

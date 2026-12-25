@@ -2,8 +2,13 @@
 
 import pytest
 
-from bibr.paper_contents import PaperSentence, PaperURLLink
-from bibr.structure.annotation_links import add_annotated_links, clean_target, repair_links
+from bibr.paper_contents import PaperContents, PaperSentence, PaperURLLink
+from bibr.structure.annotation_links import (
+    add_annotated_links,
+    add_furniture_links,
+    clean_target,
+    repair_links,
+)
 
 
 def _not_refs(section_id):
@@ -79,6 +84,28 @@ def test_a_printed_target_no_link_covers_is_added():
     )
 
 
+@pytest.mark.parametrize(
+    ("printed", "target"),
+    [
+        ("https://doi.org/10.1234/XYZ", "http://dx.doi.org/10.1234/xyz"),
+        ("https://doi.org/10.17605/OSF.IO/AB12C", "https://osf.io/ab12c"),
+        ("https://example.org/preprints/10.1234/XYZ", "https://doi.org/10.1234/XYZ"),
+    ],
+)
+def test_link_inside_a_printed_url_is_not_another_mention(printed, target):
+    links = [_link(printed)]
+    assert add_annotated_links(links, [_sent(0, printed)], [target], _not_refs) == 0
+    assert [link.url for link in links] == [printed]
+
+
+def test_link_also_printed_independently_is_recovered():
+    url = "https://doi.org/10.17605/OSF.IO/AB12C"
+    links = [_link(url)]
+    sentences = [_sent(0, url), _sent(1, "See osf.io/ab12c.")]
+    assert add_annotated_links(links, sentences, ["https://osf.io/ab12c"], _not_refs) == 1
+    assert links[-1].text_id == 1
+
+
 def test_a_link_cut_short_of_a_target_its_sentence_prints_whole_is_completed():
     target = "https://osf.io/uak97/?view_only=80b0fdb3859545dd9760d4f60f257878"
     links = [_link("https://osf.io/uak97/?view_only=80b0fdb3859545")]
@@ -87,6 +114,62 @@ def test_a_link_cut_short_of_a_target_its_sentence_prints_whole_is_completed():
     ]
     assert add_annotated_links(links, sents, [target], _not_refs) == 1
     assert [link.url for link in links] == [target]
+
+
+@pytest.mark.parametrize(("section_id", "formula"), [(9, False), (0, True)])
+def test_short_link_in_an_excluded_sentence_is_not_completed(section_id, formula):
+    short = "https://example.org/shared"
+    target = short + "-dataset"
+    links = [_link(short, section_id=section_id)]
+    sent = _sent(0, short + "- dataset", section_id)
+    sent.is_display_formula = formula
+    assert add_annotated_links(links, [sent], [target], _not_refs) == 0
+    assert links[0].url == short
+
+
+@pytest.mark.parametrize(
+    ("found", "printed"),
+    [
+        ("https://doi.or", "https://doi.or g/10.1002/sim.784-x"),
+        ("https://doi.org/", "https://doi. org/ 10. 1002/sim. 784-x"),
+    ],
+)
+def test_a_reference_link_cut_inside_its_host_is_completed(found, printed):
+    target = "https://doi.org/10.1002/sim.784-x"
+    links = [_link(found, text_id=0, section_id=9), _link(found, text_id=1, section_id=9)]
+    sents = [_sent(0, f"Chinn, S. {printed}", 9), _sent(1, "Doe, J. https://doi. org/", 9)]
+    assert add_annotated_links(links, sents, [target], _not_refs) == 1
+    assert [link.url for link in links] == [target, found]
+
+
+@pytest.mark.parametrize(("section_id", "formula"), [(9, False), (0, True)])
+def test_excluded_prefix_does_not_hide_a_target_printed_in_the_body(section_id, formula):
+    short = "https://osf.io/abcd?view_only=80b0"
+    target = short + "123456789abc"
+    excluded = _sent(0, short + " 123456789abc", section_id)
+    excluded.is_display_formula = formula
+    body = _sent(1, f"See {target}.", section_id=2)
+    links = [_link(short, section_id=section_id)]
+
+    assert add_annotated_links(links, [excluded, body], [target], _not_refs) == 1
+    assert [(link.url, link.text_id) for link in links] == [(short, 0), (target, 1)]
+    assert add_annotated_links(links, [excluded, body], [target], _not_refs) == 0
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        _link("https://example.org/shared"),
+        _link("https://example.org/shared", text_id=None, table_id=1),
+        PaperURLLink(url="https://example.org/shared", section_id=0, where="furniture"),
+    ],
+)
+def test_body_and_non_sentence_prefixes_still_cover_a_longer_target(prefix):
+    target = "https://example.org/shared/data"
+    sentences = [_sent(0, prefix.url), _sent(1, target)]
+    links = [prefix]
+    assert add_annotated_links(links, sentences, [target], _not_refs) == 0
+    assert [link.url for link in links] == ["https://example.org/shared"]
 
 
 @pytest.mark.parametrize(
@@ -120,6 +203,10 @@ def test_nothing_is_added_for_a_target_not_printed_or_covered(sentences, links):
         ("https://doi.org/10.1234/abc.def\x00", "https://doi.org/10.1234/abc.def"),
         ("http://10.17605/OSF.IO/ABCDE", "https://doi.org/10.17605/OSF.IO/ABCDE"),
         ("http://doi.org/https://doi.org/10.1234/xyz.12", "https://doi.org/10.1234/xyz.12"),
+        (
+            "https://archive.example.org/https://example.org/path",
+            "https://archive.example.org/https://example.org/path",
+        ),
         ("https://example.org/a%2Db%2Ec%26d", "https://example.org/a-b.c%26d"),
         ("mailto:someone@example.org", None),
         ("https://a.co", None),
@@ -153,9 +240,6 @@ def test_no_repair_to_a_longer_or_encoded_target(printed, target):
 
 
 def test_add_furniture_links_deduplicates_skips_body_and_ignores_bare_dois():
-    from bibr.paper_contents import PaperContents
-    from bibr.structure.annotation_links import add_furniture_links
-
     contents = PaperContents(
         sections=[],
         sentences=[],
@@ -198,3 +282,22 @@ def test_add_furniture_links_deduplicates_skips_body_and_ignores_bare_dois():
     assert all(link.text_id is None and link.table_id is None for link in furn)
     # Idempotent on repeat call.
     assert add_furniture_links(contents) == 0
+
+
+@pytest.mark.parametrize("in_body", [False, True])
+def test_header_links_remain_unique_after_ocr_repair(in_body):
+    target = "https://BioRender.com/ra0oidx"
+    contents = PaperContents(
+        sections=[],
+        sentences=[],
+        tables=[],
+        sections_text={},
+        links=[_link(target)] if in_body else [],
+        detected_headers=["https://BioRender.com/raOoidx", "https://BioRender.com/ra0oidy"],
+        pdf_uri_links=[{"uri": None}, {"uri": target}],
+    )
+    assert add_furniture_links(contents) == (0 if in_body else 1)
+    assert add_furniture_links(contents) == 0
+    assert [(link.url, link.where) for link in contents.links] == [
+        (target, None if in_body else "furniture")
+    ]

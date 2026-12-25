@@ -125,6 +125,18 @@ class TestUtils:
         pages = list(iter_pdf_pages(sample_pdf_bytes, dpi=72, end_page=total + 50))
         assert len(pages) == total
 
+    @pytest.mark.parametrize("device", ["cuda", "mps"])
+    def test_release_gpu_cache_calls_only_selected_backend(self, monkeypatch, device):
+        from unittest.mock import Mock
+
+        from bibr.ocr.utils import release_gpu_cache
+
+        torch = Mock()
+        monkeypatch.setattr("bibr.utils.device.torch", torch)
+        release_gpu_cache(device)
+        getattr(torch, device).empty_cache.assert_called_once_with()
+        getattr(torch, "mps" if device == "cuda" else "cuda").empty_cache.assert_not_called()
+
     def test_release_gpu_cache_none_is_noop(self):
         from bibr.ocr.utils import release_gpu_cache
 

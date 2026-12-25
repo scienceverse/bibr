@@ -32,6 +32,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from pydantic import BaseModel
+
 from bibr.schemas import (
     AuthorsLLM,
     AuthorsPointerLLM,
@@ -129,7 +131,7 @@ class PromptSpec:
 
     name: str
     system: str
-    response_model: type
+    response_model: type[BaseModel]
     build_user: Callable[..., list[dict]]
 
 

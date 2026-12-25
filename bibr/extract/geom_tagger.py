@@ -290,7 +290,7 @@ class GeomLineTagger:
         z = np.asarray(logits, dtype=np.float64) / self.temperature
         z = z - z.max(axis=1, keepdims=True)
         e = np.exp(z)
-        return e[:, 1] / e.sum(axis=1)
+        return np.asarray(e[:, 1] / e.sum(axis=1), dtype=np.float64)
 
     def confidence(self, probs: np.ndarray) -> float:
         """Calibrated paper confidence, compared with :attr:`threshold` (NaN never passes)."""

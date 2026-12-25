@@ -122,9 +122,10 @@ fits (it needs 17.25 GiB, and about 17.7 are free) with an 11.3 GiB budget,
 below MTP's minimum; with a desktop on the card as well it does not, and its
 W4A16 build does. When the share does not fit, the start fails at once with an
 error that says how much memory was free and how much it needs, that chunk's
-papers fail, and the next chunk tries again. Set `LLM_LOCAL_MEM_FRACTION`, or
-`--gpu-memory-utilization` in `LLM_VLLM_EXTRA_ARGS`, to start the LLM server at
-exactly that share instead.
+papers fail, and the next chunk tries again. Set `LLM_LOCAL_MEM_FRACTION` to start the
+LLM server at exactly that share instead. `--gpu-memory-utilization` in
+`LLM_VLLM_EXTRA_ARGS` sets the share too, but bibr does not take it into account when it
+judges whether the OCR server fits beside the LLM.
 
 ### Checks before each chunk
 
@@ -180,8 +181,8 @@ whose LLM server bibr manages get the aggressive memory mode
 (`PIPELINE_MEMORY_MODE=aggressive`, 3 papers a chunk), which unloads bibr's
 own models before each start of the LLM; with a cloud or remote LLM, only
 cards of 8 GB or less do, and not even those when nothing in the run can load
-onto the card (no OCR engine to start, and an install without a CUDA
-onnxruntime or torch). A managed llama.cpp LLM server stops before each
+onto the card (an install without a CUDA onnxruntime or torch that reads the text
+layer, uses cloud OCR, or gets `--ocr-url` for the run; `OCR_BASE_URL` does not count). A managed llama.cpp LLM server stops before each
 start of GLM-OCR on llama.cpp in the aggressive mode, and in the others only
 when the memory free cannot also hold GLM-OCR (2.25 GiB) and 1 GiB for bibr's
 models. In the balanced mode, when the memory free cannot
@@ -339,11 +340,11 @@ own pair of settings, `LAYOUT_ONNX_MODEL_ID` and `LAYOUT_ONNX_REVISION`.
 The paper-classifier pin is the v2 multilingual hierarchical model
 (`jhu-clsp/mmBERT-small`), which replaced both the PyTorch weights and the ONNX
 bundle; set
-`ML_PAPER_CLASSIFIER_REVISION=600ef07f4f9c7c88fd66939a79d15274cc8049e4` to keep
-the 0.9 v1 MiniLM model or
+`ML_PAPER_CLASSIFIER_REVISION=600ef07f7e03a6d20e15da9bb28c6ed5b3eb45d3` to keep
+the v1 MiniLM model of 0.9.0 to 0.9.3 or
 `ML_PAPER_CLASSIFIER_REVISION=6046171b3198a255acb1f07f81a586a32f399ac4` to keep
 0.8.0's. The reference-parser pin
-is the v7 parser (mmBERT-small encoder), published as an ONNX bundle alone: it
+is the v8 parser (mmBERT-small encoder), published as an ONNX bundle alone: it
 runs on ONNX Runtime whatever `ML_RUNTIME` says, as the front-matter tagger
 does, and needs no custom code. Set
 `NER_PARSER_CKPT=scienceverse/bibr-parser-v5-1-ultrabert` and
@@ -363,29 +364,34 @@ not stop a run: the paper goes on without it, as described below, and the
 log says so. `NER_PARSER_ENCODER` (and
 `NER_PARSER_ENCODER_REVISION`) override the encoder for a checkpoint that does
 not ship one; an encoder with its own modeling code runs it only from a local
-directory or a commit SHA. The section-classifier pin is the model retrained in 0.7.1; set
-`ML_SECTION_CLASSIFIER_REVISION=ee1a83db01ce947e3a5eb87dfde7221328f4b207` to
-keep the previous one.
+directory or a commit SHA. The section-classifier pin is the v6
+multilingual model (`scienceverse/bibr-section-classifier-v6-mmbert-base`). To keep
+the MiniLM model of 0.7.1 to 0.9.3, set both
+`ML_SECTION_CLASSIFIER_MODEL_ID=scienceverse/bibr-section-classifier` and
+`ML_SECTION_CLASSIFIER_REVISION=cf7c2d8530f8b596ccb0a4c67c1db82537121100`.
 
 ### Execution providers
 
-Execution providers come from the same chain the sentence segmenter uses
-(CUDA → CPU), so with `bibr[gpu]` these models can run on the GPU too, not
-just segmentation. `--device cpu` runs these models on the CPU provider alone, and
-`device="cuda:1"` in the Python API puts them on that GPU.
+With `bibr[gpu]`, these models use the same CUDA → CPU provider order as
+the sentence segmenter, except the geometry line tagger, which always runs on the
+CPU. `--device cpu` (in the Python API also `device="cuda:1"`) applies to the layout
+model, the front-matter tagger, and the formula and table specialists. The
+classifiers, the reference parser and the statement tagger have settings of their own
+(such as `NER_DEVICE` and `ML_SECTION_CLASSIFIER_DEVICE`), and the sentence segmenter
+has `SEGMENTER_USE_GPU`. To choose one GPU for every ONNX model, set
+`CUDA_VISIBLE_DEVICES=1`; to keep them all on the CPU, set `CUDA_VISIBLE_DEVICES=""`.
 
-On a Mac these models run on the CPU provider. CoreML is opt-in, because it may
-compute in FP16: set a model's own device to `mps`, such as `NER_DEVICE=mps` or
-`ML_SECTION_CLASSIFIER_DEVICE=mps`. The layout model stays on the CPU provider
-even then, because it fails on CoreML.
+On [Apple Silicon](#apple-silicon), supported models can use MLX on Metal
+even when routed to the CPU. To compare with the CPU provider alone, set
+`BIBR_MLX=0` and use the default ONNX Runtime backend. Core ML is opt-in
+because it can compute in FP16. Select it for a model with `NER_DEVICE=mps`
+or `ML_SECTION_CLASSIFIER_DEVICE=mps`. Layout skips Core ML.
 
 ### The serve image
 
-`Dockerfile.serve` sets `ML_RUNTIME=torch` explicitly. That image exists for the
-PyTorch stack — `torch.compile` on the layout model in particular — and since the
-classifier revisions it bakes now also carry an `onnx/` bundle, leaving the
-setting unset would let `auto` move serve onto ONNX Runtime the next time the
-image is built. Switching it is a deliberate choice, not a build-time accident.
+`Dockerfile.serve` builds the image without PyTorch and sets `ML_RUNTIME=onnx`. With
+`--build-arg ML_STACK=torch` it installs PyTorch, for `torch.compile` on the layout
+model in particular, and sets `ML_RUNTIME=torch`.
 
 ## Running a candidate model
 
@@ -452,10 +458,10 @@ DOIs that a line break split:
   with `error_code` `model_override_failed`, and so does every later one it
   raises on, until a paper it runs on without an error ends the row.
 - **Checked first.** `bibr chew` and `bibr batch` check model overrides before
-  the first paper, whatever the input (PDF, DOCX, XML or HTML): `--dry-run`
-  validates override paths and settings without loading weights, and real runs
-  load every override this run will use (given its mode, `--no-llm`, `--refs`
-  and `--ref-seg`), local or Hub. Every overridden ONNX model (the reference parser, the
+  the first paper, whatever the input (PDF, DOCX, XML or HTML). `bibr chew
+  --dry-run` checks the paths and settings of local overrides and downloads nothing.
+  `bibr batch --dry-run` and real runs load every override the run will use (given
+  its mode, `--no-llm`, `--refs` and `--ref-seg`), local or Hub. Every overridden ONNX model (the reference parser, the
   text segmenter, the geometry tagger, the front-matter tagger, the section
   and paper classifiers and the statement tagger) is also run at the preflight
   and whenever the run loads it on inputs built as a paper's are (its
@@ -471,9 +477,10 @@ DOIs that a line break split:
   models without `--ref-seg geom`, any reference model under `--refs off`) is
   neither checked nor loaded: the run warns once at the start, naming the
   setting and why, and records it as `not used in this run`.
-  `bibr serve` checks the files of every local-path override at startup and
-  loads a model when a request first needs it; an override that fails there
-  answers `500` with `error_code` `model_override_failed`.
+  `bibr serve` checks the files of every local-path override at startup. A section or
+  paper classifier that does not load, local or Hub, keeps the worker from starting.
+  bibr loads the other overrides when the worker starts or when a request first needs
+  them; one that fails then answers `500` with `error_code` `model_override_failed`.
 - **Recorded per run.** Each loaded override logs the sha256 of every file it
   read, and `bibr batch` writes one record per override to `run_info.json`
   under `model_overrides`: setting, value, revision (null for a local model),
@@ -498,12 +505,14 @@ directory, so write a local copy as a path (`./org/name`). With
 `REF_SEG_STRATEGY=geom` the tagger is asked first, and its answer is taken when
 its calibrated paper confidence reaches the threshold in its `gate.json` and
 the geometry tier's own checks (alignment yield, segment count against the
-layout's reference onsets) pass. An answer it takes is final: the reference
-line stream does not replace it. Otherwise, including an error on one paper,
+layout's reference onsets) pass. An answer it takes is final, with one exception: if
+one of its segments looks like several references in one (at least 900 characters,
+four times the median length, three different years), the reference line stream
+replaces it where that gives more references. Otherwise, including an error on one paper,
 the shipped geometry segmenter and the rest of the cascade run exactly as
 without the tagger: a declined answer has no effect on the references. It is
-not invisible, though: the export's reference diagnostics list each attempt,
-declined or not, in `reference_yield.attempts` as `geom_tagger`, with its
+not invisible, though: with `--diagnostics`, the export's reference diagnostics list each
+attempt, declined or not, in `reference_yield.attempts` as `geom_tagger`, with its
 reason (`final`, `low_confidence_or_empty`, `tagger_error`, ...), confidence
 and counts in `reason_flags`; a declined attempt carries no spans or credible
 starts. An error (`tagger_error`) also adds a `MODEL_OVERRIDE_INFERENCE_FAILED`
@@ -536,16 +545,17 @@ list that was only guessed from the layout (`REF_SECTION_INFERRED`) and holds
 no reference start is declined instead, with
 `inferred_list_without_reference_start` in the receipt: the text is not
 exported as a reference, the marker split runs, and the citations in the
-paper's notes can stand in for the list. The export's reference
+paper's notes can stand in for the list. With `--diagnostics`, the export's reference
 diagnostics list it as `text_tagger`, with its token and window counts, the
 references it opened, an uncalibrated `expected_entry_precision` and the
 lowest opening probability in `reason_flags`. When an override cannot be loaded, the Hub being out
 of reach included, the run stops. An error on one paper is
 a `segmentation_error` with a `REF_SEG_CRF_ERROR` warning, as for the CRF, and
 a `MODEL_OVERRIDE_INFERENCE_FAILED` warning; errors on three papers in a row
-stop the run. The preflight checks the files, the manifest and the tokenizer,
-and runs the graph once on a full window of tokenised reference text,
-checking that it returns three label scores per token.
+stop the run. The preflight checks the files, the manifest and the tokenizer; `bibr
+chew --dry-run` stops there. Loading an override also runs the graph on a full window
+of tokenised reference text and on a short one, and checks that it returns three
+label scores per token.
 
 `ML_STATEMENT_TAGGER_MODEL_ID` adds a source to statement resolution. It takes a local directory or a Hub repo id (with
 `ML_STATEMENT_TAGGER_REVISION`; `bibr_onnx.json`, `model.onnx` and
@@ -582,32 +592,142 @@ one batch size or one length is refused there. An error on one paper leaves that
 and, for an override, a `MODEL_OVERRIDE_INFERENCE_FAILED` warning; errors of an
 override on three papers in a row stop the run.
 
+## Optional native acceleration
+
+From a bibr source checkout, build the optional Cython extensions with a
+C compiler and Python development headers. The following command builds the
+extensions in a temporary environment and runs Standard with them enabled.
+
+```bash
+uv run --extra serve --with ./native bibr serve --standard --ocr text-layer
+```
+
+Add `--extra metal` on Apple Silicon or `--extra openvino` to try the CPU
+layout backend below. For an existing environment, run
+`python -m pip install ./native` from the checkout. The regular bibr wheel
+works without the extensions. They are a separate build from source.
+
+The extensions read character boxes and font object identities in bulk
+through the current PDFium library, run the two bicubic resize passes and
+normalization for the V4 CPU preprocessor, and decode Viterbi paths for the
+front-matter and reference models. They use the existing models, thresholds,
+and text repair rules. Unsupported PDFium bindings use the Python reader.
+CUDA preprocessing stays on the GPU. These steps can be a small fraction
+of a complete extraction, so measure whole papers on your target machine.
+
+PDF inspection still runs on the CPU when the models use CUDA or Metal.
+In an existing CUDA environment, install `./native` into the same environment
+as the GPU runtime and restart the server. Each `bibr serve` process has its
+own PDFium worker pool. If several servers share one machine, try
+`BIBR_PDFIUM_POOL_WORKERS=2` per server and check memory use under load.
+For example, three servers with that setting run six PDFium workers.
+The workers collect cyclic garbage less often during extraction. This
+leaves the main application's garbage collection settings unchanged.
+
+## Apple Silicon
+
+Install the `metal` extra with a native arm64 Python to run Standard on the
+Mac GPU. The locked MLX wheels require macOS 14 or later. The following
+commands start a server for PDFs with a text layer.
+
+```bash
+uv tool install --python 3.13 'bibr[metal,serve]'
+bibr serve --standard --ocr text-layer
+```
+
+With the default ONNX model bundles, bibr automatically uses MLX for supported
+layout, ModernBERT and sentence segmentation models. Look for MLX in the
+startup log. The first run converts and caches weights locally. Set
+`BIBR_MLX=0` before startup to compare with ONNX Runtime. The `local-mlx`
+extra is for serving generative models and is optional for Standard.
+
+Long ModernBERT inputs use overlapping windows for local attention. Global
+layers still attend to the whole sequence. The layout decoder uses a Metal
+kernel for bilinear sampling with zero padding. Both paths keep float32
+arithmetic. For an 8 GB Mac, try `BIBR_PDFIUM_POOL_WORKERS=1` and two
+concurrent requests per server. The MLX buffer cache defaults to 64 MiB on
+these machines. If memory pressure stays low, compare with
+`BIBR_MLX_CACHE_LIMIT_MB=256` to allow more buffer reuse.
+
+## CPU layout inference
+
+For CPU inference, leave `LAYOUT_BATCH_SIZE` unset or set it to `1`. This lets
+bibr work on independent pages in parallel. Carrying over a larger CUDA
+batch size can slow CPU inference. On a machine with a CUDA wheel, set
+`CUDA_VISIBLE_DEVICES=""` before startup to select CPU execution and CPU
+thread settings from the start. If you previously relied on the CUDA
+provider failing over to CPU, recheck sentence boundaries and extracted
+fields. Selecting CPU up front also selects the CPU graph optimizations.
+
+ONNX Runtime is the default CPU engine. To try OpenVINO for layout alone,
+install the `openvino` extra and set `BIBR_OPENVINO_LAYOUT` in the environment.
+
+```bash
+uv tool install --python 3.13 'bibr[openvino,serve]'
+CUDA_VISIBLE_DEVICES="" BIBR_OPENVINO_LAYOUT=fp32 bibr serve --standard --ocr text-layer
+```
+
+| `BIBR_OPENVINO_LAYOUT` | Behavior |
+|---|---|
+| Unset or `off` | Use the usual backend selection. |
+| `fp32` | Compile the original layout graph for one page in float32. |
+| `bf16` | Experimental reduced precision. Requires OpenVINO CPU support for BF16. |
+
+The two explicit modes take precedence over MLX and prebuilt INT8 layout
+graphs on the CPU path. They leave CUDA and language model selection alone.
+OpenVINO uses up to two independently compiled single-stream detectors,
+each with the CPU thread budget below. This isolates concurrent requests
+at the cost of extra startup time and memory.
+An unavailable runtime or unsupported precision raises an error at startup.
+
+Test on the target CPU first. The same static layout graph ran faster on
+a Ryzen 7 9800X3D and slower on a Core i7-13700H in local tests.
+Compare representative extractions before switching engines. Even float32
+can move a box across a detection threshold. BF16 can change reading order,
+text, tables and metadata. Compare throughput at the same request concurrency
+and exclude model loading and warmup from steady-state measurements.
+
+## INT8 text models on a CPU
+
+On a CPU the sentence splitter, the reference parser, the front-matter and
+statement taggers and the section and paper classifiers run with INT8
+weights. ONNX Runtime's fast INT8 kernels clip large sums on x86 processors
+without VNNI instructions (AMD before Zen 4 and many Intel processors before
+2021). bibr checks for that when it opens the first model and uses exact
+kernels there. Such a processor gives the same results as one with VNNI, apart
+from the last digits of a few confidence values, and needs more CPU time.
+
+Processors with AVX-512 can still differ from others in a few sentences and
+references. Their floating-point kernels give other last digits, and rounding
+to INT8 magnifies the difference. Compare two versions of bibr on the same
+machine.
+
+## Optimized model graphs
+
+bibr optimizes each model once for the processor it runs on and keeps the
+result in `~/.cache/bibr/ort_opt`, about 3 GB for Standard mode.
+A graph has its weights in a file of their own. bibr maps that file instead of
+copying it, which saves 0.6 to 0.8 GB of memory in each process.
+
+`BIBR_ORT_CACHE_DIR` names another folder. If your home directory is on a
+network drive, take one on a local disk, because bibr reads the weights from
+it as long as it runs. You can delete the folder while bibr is not running; the
+next start writes it again. Whenever bibr writes a graph, it removes those that
+nobody has used for 30 days.
+
 ## CPU threads
 
-On the CPU provider every ONNX model (layout, sentence segmenter, reference
-parser, line tagger, text segmenter, statement tagger, section and paper
-classifiers, front-matter tagger) opens its own
-onnxruntime session with its own thread pool. onnxruntime sizes each pool from
-the machine's CPU count and ignores a CPU affinity mask (`taskset`, Slurm, a
-cpuset container) and a container CPU quota (`docker --cpus`, Kubernetes
-limits), so a process pinned to four CPUs on a 16-thread machine still runs
-sixteen workers per session. Its idle workers also spin-wait for the next
-operator, which keeps cores busy between calls. bibr sizes each CPU session to
-the CPUs the process may use and lets idle workers block:
+bibr sizes CPU thread pools using the available logical CPUs, accounting for
+affinity masks and cgroup quotas. Idle ONNX Runtime workers block by default.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `ML_ONNX_THREADS` | `0` | Intra-op threads per CPU session. `0` uses the CPUs this process may run on: the machine's CPU count cut by the affinity mask and by any cgroup CPU quota (rounded up). |
-| `ML_ONNX_SPINNING` | `false` | `true` restores onnxruntime's spin-wait. |
+| `ML_ONNX_THREADS` | `0` | Intra-op threads per CPU session. Automatic mode uses up to four threads for most models and up to six for a large single pass such as the front-matter tagger. |
+| `ML_ONNX_SPINNING` | `false` | `true` restores ONNX Runtime's spin-wait. |
 
-Each session gets the whole CPU budget, and sessions can overlap: papers are
-parsed and post-processed concurrently, and with a hosted LLM one window's back
-half can run beside the next window's layout. Overlaps can briefly oversubscribe
-the budget. To run several `bibr batch` processes side by side, pin each one
-(`taskset -c 0-3 bibr batch …`) or set `ML_ONNX_THREADS` to its share of the
-machine. Neither setting
-changes a result: thread count and spinning only change how the same operators
-are scheduled. CUDA sessions are not touched.
+Sessions can overlap while bibr works on multiple pages or papers. When
+running several `bibr batch` processes, pin each one to its share of the
+machine with `taskset` or set `ML_ONNX_THREADS` explicitly.
 
 ## CPU memory arenas
 
@@ -620,7 +740,7 @@ pass and unused blocks return to the OS after each run:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `ML_ONNX_CPU_ARENA` | `true` | Keep onnxruntime's CPU memory arena on bibr's CPU ONNX sessions. Set to `false` to disable the arena completely. Layout and the sentence segmenter run without one either way: their arenas alone held gigabytes. |
+| `ML_ONNX_CPU_ARENA` | `true` | Keep onnxruntime's CPU memory arena on bibr's CPU ONNX sessions. Set to `false` to disable the arena completely. Layout and the sentence segmenter run without one either way: their arenas alone held gigabytes. So do the section classifier, the table specialist and the tree models. |
 | `ML_ONNX_CPU_ARENA_SHRINK` | `true` | Shrink the CPU arena after each `session.run()` call. Set to `false` to keep blocks allocated across calls. |
 
 Neither setting changes a result, only where tensors are allocated. CUDA sessions are not
@@ -634,7 +754,7 @@ groups a paper's paragraphs into calls therefore decides how much of the model's
 | Setting | Default | Meaning |
 |---|---|---|
 | `SEGMENTER_CPU_SUB_BATCH_SIZE` | `1` | Texts per call on a CPU session. With `1` each text is split on its own. |
-| `SEGMENTER_SUB_BATCH_SIZE` | `32` | Texts per call on a CUDA session, shortest first so a call holds texts of similar length. Also the most texts `bibr serve` gathers into one splitter batch. |
+| `SEGMENTER_SUB_BATCH_SIZE` | `32` | Texts per call on a CUDA session, shortest first so a call holds texts of similar length. Also the most texts `bibr serve` gathers into one splitter batch, unless the splitter runs on the CPU: then `SEGMENTER_CPU_SUB_BATCH_SIZE` counts. |
 
 On a CPU the padding costs more than batching saves. On 20 born-digital papers (1,080
 paragraphs) the splitter took 41 s on four cores with one text per call, 52 s in groups of 8
@@ -653,6 +773,12 @@ speed setting: a value above `1` can move such a break. On the 20 papers one tex
 returned the same sentences as groups of 32 for every paragraph, and groups of 8 moved two
 breaks.
 
+On an RTX 5090, reducing the CUDA batch size from 32 to 24 saved about 7%
+of the token positions but changed sentence boundaries in six of 8,437
+paragraphs reconstructed from 60 papers. Groups of 16 changed five and
+needed 554 model calls, up from 299. When tuning this setting, compare
+the actual sentence boundaries as well as the runtime.
+
 ## Layout model generation
 
 bibr's default layout model is PP-DocLayoutV4, and it can still run
@@ -660,33 +786,32 @@ PP-DocLayoutV3. V4 keeps V3's 25 region labels but predicts a quadrilateral per
 region (bibr uses the rectangle enclosing it) and decodes reading order from a
 successor head as well as V3's relative-order head. PaddlePaddle released its
 weights on 3 December 2026 (`PaddlePaddle/PP-DocLayoutV4_safetensors`,
-Apache-2.0) as the layout model of PaddleOCR-VL-1.8. To run V3, set
-`LAYOUT_ONNX_REVISION=2bcb16a65f5128fd9e61ac6c503204721cf01ce0` (ONNX) or
-`LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors` with
-`LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e` (PyTorch).
+Apache-2.0) as the layout model of PaddleOCR-VL-1.8. To run V3 on ONNX, set
+`LAYOUT_ONNX_REVISION=2bcb16a65f5128fd9e61ac6c503204721cf01ce0`. To run it on PyTorch
+(with the `torch` extra), set `ML_RUNTIME=torch`,
+`LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors` and
+`LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e`.
 
 Each runtime selects the generation on its own:
 
 - **ONNX** (the default runtime): the bundle's `bibr_onnx.json` names the
   architecture it was exported from, and that picks the pre- and
   post-processing. The default bundle is a V4 export;
-  `scripts/export_onnx_layout.py --model-id PaddlePaddle/PP-DocLayoutV4_safetensors
-  --revision <sha>` writes one and checks it against transformers (5.25 or later,
+  `python scripts/export_onnx_layout.py --out <dir> --model-id
+  PaddlePaddle/PP-DocLayoutV4_safetensors --revision <sha>` writes one and checks it against transformers (5.25 or later,
   in the environment that runs the export; the bundle itself runs on the core
   install).
 - **PyTorch**: `LAYOUT_MODEL_ID` and `LAYOUT_MODEL_REVISION` name the V4
-  checkpoint by default. It needs transformers 5.25 or later; bibr refuses an
-  older one, whose V4 preprocessing differs from the one the released weights
-  expect. The `vllm` extra holds transformers below 5.20, so an environment with
-  it runs V4 on ONNX, or V3 on PyTorch.
+  checkpoint by default. It needs transformers 5.25 or later. bibr does not check the
+  version: an older one cannot load the checkpoint, or prepares the page in another way
+  than the released weights expect.
 
 The released checkpoint also predicts the page's geometry: its roll, shear and
-perspective. The export keeps that output (`warp_params`) in the bundle, but
-bibr does not rotate or rectify pages with it.
+perspective. bibr does not use that output: it does not rotate or straighten pages.
 
 Under the ONNX runtime `LAYOUT_MODEL_ID` and `LAYOUT_MODEL_REVISION` are not
-used, and bibr logs a warning when they name a different checkpoint than the
-bundle was exported from. bibr refuses a V4 bundle or checkpoint whose label
+used. bibr logs a warning when `LAYOUT_MODEL_ID` names another repository than the one
+the bundle was exported from. bibr refuses a V4 bundle or checkpoint whose label
 list differs from the one it maps, or a V4 bundle that declares none, since
 every downstream rule keys on the label names. The OCR disk cache keys on all
 four layout settings and on `ML_RUNTIME`, so switching either never replays

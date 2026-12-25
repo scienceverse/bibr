@@ -242,6 +242,15 @@ class TestMergeFigurePanels:
         out = merge_figure_panels([far, target])
         assert len(out) == 2
 
+    @pytest.mark.parametrize("caption", [None, "A"])
+    @pytest.mark.parametrize(("label", "left"), [(None, 1), ("2", 2)])
+    def test_a_figure_that_got_its_label_from_the_page_is_no_panel(self, caption, label, left):
+        """Layout can miss the caption of a figure that stands next to another."""
+        near = _fig_at(1, 4, caption, (100, 100, 500, 300))
+        near.label = label
+        target = _fig_at(2, 4, "Figure 3: Correct", (100, 320, 500, 500))
+        assert len(merge_figure_panels([near, target])) == left
+
     def test_uncaptioned_figure_beyond_page1_is_kept(self):
         figures = [_fig(1, 5, None)]
         out = merge_figure_panels(figures)
@@ -522,3 +531,35 @@ class TestPrintedLabelsSurviveMerging:
 
         assert len(out) == 1
         assert [p.page_number for p in out[0].parts] == [4, 5]
+
+    def test_captionless_editorial_colophon_and_backmatter_boxes_are_dropped(self):
+        real_df = pd.DataFrame([["1", "0.02"]], columns=["Group", "p"])
+        colophon_df = pd.DataFrame(
+            [
+                [
+                    "Edited by J Torous; submitted 12.Jun.2026; peer-reviewed by A Smith; accepted 11.Jul.2026; published 01.Sep.2026",
+                    "Please cite as: Example JMIR Ment Health 2026;13:e104316 doi: 10.2196/104316",
+                ]
+            ],
+            columns=["Col1", "Col2"],
+        )
+        decl_df = pd.DataFrame(
+            [
+                [
+                    "Authors’ Contributions: AB conceptualized.",
+                    "Conflicts of Interest: None declared.",
+                ]
+            ],
+            columns=["Col1", "Col2"],
+        )
+        captioned_colophon = _tbl(4, 15, "Table 2 Editorial timeline", colophon_df)
+        tables = [
+            _tbl(1, 5, "Table 1 Results", real_df),
+            _tbl(2, 12, None, decl_df),
+            _tbl(3, 15, None, colophon_df),
+            captioned_colophon,
+        ]
+        out, remap = merge_table_continuations_with_remap(tables)
+        assert [t.caption for t in out] == ["Table 1 Results", "Table 2 Editorial timeline"]
+        assert [t.table_id for t in out] == [1, 2]
+        assert remap["table:4"] == "table:2"

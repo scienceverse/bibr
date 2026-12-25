@@ -2,7 +2,10 @@
 
 from pathlib import Path
 
+from bibr.config import GlobalSettings
 from bibr.config_introspect import iter_setting_docs
+from bibr.ocr.profiles import resolve_ocr_runtime_identity
+from bibr.pipeline.context import RunConfig
 
 
 def test_every_setting_has_a_description():
@@ -29,10 +32,10 @@ def test_current_docs_describe_the_paddle_first_ocr_contract():
     content = "\n".join((root / path).read_text(encoding="utf-8") for path in docs)
 
     for required in (
-        "PaddleOCR-VL-1.6",
+        "PaddleOCR-VL-1.8",
         "OCR_PROFILE",
-        "paddle-ocr-vl-1.6",
-        "olragon/PaddleOCR-VL-1.6-8bit",
+        "paddle-ocr-vl-1.8",
+        "mlx-community/PaddleOCR-VL-1.8-8bit",
         "startup-only",
         "GLM fallback",
         "OTSL",
@@ -54,9 +57,28 @@ def test_automatic_paddle_examples_do_not_pin_fallback_overrides():
         assert "OCR_BACKEND=paddle\nOCR_PROFILE=" not in content
         assert "OCR_BACKEND=paddle\nOCR_MODEL=" not in content
 
+
+def test_paddle_server_example_asks_the_server_for_the_name_it_sets(monkeypatch):
+    """The example for a server with its own model name must reach that model."""
+    root = Path(__file__).resolve().parents[1]
+    example = (
+        "OCR_BACKEND=paddle-http",
+        "OCR_BASE_URL=https://ocr.example.org",
+        "OCR_PADDLE_SERVED_MODEL=team-science-ocr",
+    )
     configuration = (root / "docs/guides/configuration.md").read_text(encoding="utf-8")
-    assert (
-        "OCR_BACKEND=paddle-http\nOCR_MODEL=paddle-ocr-vl-1.6\nOCR_PROFILE=paddle" in configuration
+    assert "\n".join(example) in configuration
+
+    for name in ("OCR_MODEL", "OCR_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    for line in example:
+        monkeypatch.setenv(*line.split("=", 1))
+    settings = GlobalSettings()
+    identity = resolve_ocr_runtime_identity(RunConfig(ocr_backend=settings.ocr.backend), settings)
+    assert (identity.backend, identity.model, identity.profile) == (
+        "paddle-http",
+        "team-science-ocr",
+        "paddle",
     )
 
 

@@ -250,6 +250,11 @@ class ExternalMatch(_Base):
 class PaperReference(_Base):
     """Parsed reference entry."""
 
+    # JATS <xref> targets count <ref> elements, including failed parses.
+    # Keep that source position through linking, separate from the dense
+    # bib_id used by exports and enrichment.
+    _native_position: int | None = PrivateAttr(default=None)
+
     bib_id: int  # position in the paper (ordered)
     title: str  # full title
     first_page: str | None

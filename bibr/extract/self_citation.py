@@ -37,14 +37,14 @@ import unicodedata
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from bibr.export.names import PrintedName, split_printed_names
+from bibr.export.names import split_printed_names
 from bibr.paper_contents import CanonicalSection
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.utils.printed_locator import read_prefixed_locator
 from bibr.utils.text import collapse_ws, normalize_doi
 
 if TYPE_CHECKING:
-    from bibr.models import PaperReference
+    from bibr.models import PaperAuthor, PaperReference
 
 logger = logging.getLogger(__name__)
 
@@ -278,13 +278,6 @@ def _same_family(left: str | None, right: str | None) -> bool:
 _ET_AL_RE = re.compile(r"[,;]?\s*(?:\.{2,}|…)?\s*\bet\.?\s*al\b.*$", re.IGNORECASE | re.DOTALL)
 
 
-def _person_family(name: PrintedName) -> str | None:
-    """The family name of a person the splitter read whole, its suffix kept ("King Jr.")."""
-    if name.literal or not name.family or not name.given:
-        return None
-    return f"{name.family} {name.suffix}" if name.suffix else name.family
-
-
 def _first_family(authors: str | None) -> str | None:
     """The first author's family name in a citation's author string."""
     names, _ = split_printed_names(collapse_ws(authors or ""))
@@ -319,7 +312,9 @@ def _printed_pages(reference: PaperReference, line_text: str) -> tuple[str | Non
     """
     first = _clean(reference.first_page)
     last = _clean(reference.last_page)
-    pair = read_prefixed_locator(first, last) if first and last else None
+    if not first or not last:
+        return first, last
+    pair = read_prefixed_locator(first, last)
     if pair is None:
         return first, last
     if pair.last is None:
@@ -409,20 +404,24 @@ def _decided_rule(metadata, name: str) -> str | None:
     return decision.rule if decision is not None else None
 
 
-def _filled_authors(reference: PaperReference) -> list | None:
+def _filled_authors(reference: PaperReference) -> list[PaperAuthor] | None:
     from bibr.models import PaperAuthor
 
     names, et_al = split_printed_names(collapse_ws(reference.authors or ""))
-    families = [_person_family(name) for name in names]
     # A list cut short by "et al.", or one with a name the splitter could not
     # read (an organization, or a list it left whole), would be a wrong author
     # list, not a partial one.
-    if et_al or not names or None in families or len(names) > _MAX_FILLED_AUTHORS:
+    if et_al or not names or len(names) > _MAX_FILLED_AUTHORS:
         return None
-    return [
-        PaperAuthor(author_id=position, given=name.given, family=family, affiliation="")
-        for position, (name, family) in enumerate(zip(names, families, strict=True), start=1)
-    ]
+    authors = []
+    for position, name in enumerate(names, start=1):
+        if name.literal or not name.family or not name.given:
+            return None
+        family = f"{name.family} {name.suffix}" if name.suffix else name.family
+        authors.append(
+            PaperAuthor(author_id=position, given=name.given, family=family, affiliation="")
+        )
+    return authors
 
 
 def _fill(metadata, reference: PaperReference, line: PrintedCitation) -> list[str]:
@@ -494,7 +493,7 @@ def apply_printed_citation(paper) -> dict | None:
     metadata = paper.metadata
     if contents is None or metadata is None:
         return None
-    existing = getattr(contents, "printed_citation_receipt", None)
+    existing: dict | None = getattr(contents, "printed_citation_receipt", None)
     if existing is not None:
         return existing
     line: PrintedCitation | None = getattr(contents, "printed_citation", None)

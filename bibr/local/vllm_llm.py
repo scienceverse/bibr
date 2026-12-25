@@ -334,7 +334,7 @@ class VllmLlmServer:
                 "vLLM is not installed in this environment; launching the local LLM through "
                 "an isolated `uv tool run --from vllm==0.35.0` environment instead. The first "
                 "run downloads several GB and can take minutes before the model loads. "
-                "Install it once with `uv sync --extra vllm` to skip this bootstrap."
+                "On Python 3.11.5 through 3.13, `uv sync --extra vllm` skips this bootstrap."
             )
             cmd = ["uv", "tool", "run"]
             if sys.version_info >= (3, 14):
@@ -364,7 +364,7 @@ class VllmLlmServer:
             "       curl -LsSf https://astral.sh/uv/install.sh | sh\n"
             "     Then bibr launches vLLM automatically via `uv tool run`.\n"
             "  2. Install vllm into bibr's env:\n"
-            "       uv sync --extra vllm    # if using uv\n"
+            "       uv sync --extra vllm    # Python 3.11.5 through 3.13\n"
             "       pip install vllm        # if using plain pip",
         )
 

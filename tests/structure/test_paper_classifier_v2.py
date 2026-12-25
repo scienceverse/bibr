@@ -403,7 +403,6 @@ class TestCoreMetadataV2Wiring:
         monkeypatch.setattr(Settings.ml, "paper_classifier_l1_min_confidence", 0.6)
         monkeypatch.setattr(Settings.ml, "paper_classifier_l2_min_confidence", 0.5)
         monkeypatch.setattr(Settings.ml, "paper_classifier_min_confidence", 0.5)
-        monkeypatch.setattr(paper_classifier, "_paper_model_cache", object())
 
         captured: list[PaperClassificationInput | None] = []
 

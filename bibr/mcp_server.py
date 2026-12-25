@@ -575,8 +575,9 @@ def _register_query_tools(server: MCPServer, get_store: Callable[[Context], _Pap
         CSL-JSON (Zotero, Mendeley, Pandoc), BibTeX or RIS. Values are as printed,
         and a field a reference does not print stays empty (prefer="record" takes a
         matched registry record's values first and fills the gaps from it, noting
-        which values came from the record). A note on each reference says what the check found when it is
-        not matched, and names a retraction or withdrawal of its record."""
+        which values came from the record). A note names the fields that differ
+        when the title, first author, year or DOI clearly differs from the matched
+        record, or when two smaller details do. bibr does not check for retractions."""
         entry = get_store(ctx).get(paper_id)
         return await asyncio.to_thread(_render_reference_list, paper_id, entry.data, format, prefer)
 
@@ -969,10 +970,16 @@ def build_server(
 
 def run_mcp(args: argparse.Namespace) -> int:
     """CLI entry for ``bibr mcp``: build the server from flags, serve stdio."""
+    # The process stays up between tool calls and is bibr's own: cap the malloc
+    # arenas before the models start their threads (PIPELINE_MALLOC_ARENAS).
+    from bibr.utils.heap import limit_arenas_for_batch
+
+    limit_arenas_for_batch()
+
     options: ChewOptions = {}
     for opt in ("ocr", "llm", "memory", "device", "ocr_url", "ocr_model", "ocr_profile"):
         value = getattr(args, opt, None)
-        if value:
+        if value is not None:
             options[opt] = value
     if getattr(args, "crossref", False):
         options["crossref"] = True

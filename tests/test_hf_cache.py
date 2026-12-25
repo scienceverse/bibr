@@ -69,6 +69,14 @@ def test_hf_hub_download_retries_windows_symlink_privilege_error(monkeypatch):
     ]
 
 
+def test_a_hub_download_requires_a_path_result(monkeypatch):
+    from bibr.utils.hf_cache import hf_hub_download_no_symlink
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda **kwargs: object())
+    with pytest.raises(TypeError, match="path"):
+        hf_hub_download_no_symlink(repo_id="org/repo", filename="file")
+
+
 # --- pinned-cache-first: a warm run makes no request -----------------------------
 
 from bibr.utils import hf_cache  # noqa: E402

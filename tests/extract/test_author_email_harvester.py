@@ -1513,6 +1513,234 @@ def test_nature_communications_back_matter_correspondence_flags_recipients_and_s
     assert _flags(authors) == [False, True, True]
 
 
+def _late_contacts(authors, lines, *, header="", section_type="endnote"):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    doc = _contents_by_section([("title", ["Study of tides"]), (section_type, lines)])
+    doc.sections[1].header = header
+    for row in doc.sentences[1:]:
+        row.page_number = 8
+    scoped = _contents_by_section([("title", ["Study of tides"])])
+    AuthorEmailHarvester(scoped, document=doc).harvest(authors)
+
+
+def test_dotted_recipients_must_each_identify_one_author():
+    authors = _authors(("Jia-Hui", "Li"), ("Mei", "Li"), ("Şule", "Yılmaz"))
+    _late_contacts(authors, ["Correspondence should be addressed to J.-H.L. or S.Y."])
+    assert _flags(authors) == [True, False, True]
+
+    authors = _authors(("Jia-Hui", "Li"), ("Jin", "Liu"), ("Şule", "Yılmaz"))
+    _late_contacts(authors, ["Correspondence should be addressed to J.L. or S.Y."])
+    assert _flags(authors) == [False, False, False]
+
+
+def test_degree_is_not_a_dotted_recipient_list():
+    authors = _authors(("Min", "Deng"), ("Mina", "Reed"))
+    _late_contacts(authors, ["Address correspondence to Mina Reed, M.D., Ph.D."])
+    assert _flags(authors) == [False, True]
+
+
+def test_late_correspondence_header_associates_each_full_name_with_its_own_entry():
+    authors = _authors(("Jia-Hui", "Li"), ("Mei", "Li"), ("Márta", "Kovács"))
+    _late_contacts(
+        authors,
+        [
+            "Mei Li − Polar Institute, Lagos; E-mail: office@ polar.example",
+            "Marta Kovacs − Lunar Institute, Oslo;",
+            "Email: mk@lunar.example",
+        ],
+        header="Corresponding Authors",
+    )
+    assert _flags(authors) == [False, True, True]
+    assert [a.email for a in authors] == [None, "office@polar.example", "mk@lunar.example"]
+
+
+def test_selected_late_biography_does_not_hide_the_correspondence_section_on_that_page():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    doc = _contents_by_section(
+        [
+            ("title", [_TRIO_BYLINE, "Correspondence: Alice Lee, wrong@outside.example"]),
+            ("footnote", ["Hui-Kai Tan − West College; Email: contact@west.example"]),
+            ("footnote", ["Omar Reyes − North University"]),
+        ]
+    )
+    doc.sections[1].header = "Corresponding author"
+    doc.sections[2].header = "Authors"
+    doc.sentences[2].page_number = doc.sentences[3].page_number = 9
+    scoped = SimpleNamespace(sections=doc.sections, sentences=[doc.sentences[0], doc.sentences[3]])
+    authors = _trio()
+    AuthorEmailHarvester(scoped, document=doc).harvest(authors)
+    assert _flags(authors) == [False, True, False]
+    assert [a.email for a in authors] == [None, "contact@west.example", None]
+
+
+def test_merged_correspondence_note_keeps_earlier_addresses_without_promoting_them():
+    authors = _trio()
+    _harvest(
+        [
+            (
+                "title",
+                [
+                    _TRIO_BYLINE,
+                    "West University; lee@west.org * Correspondence: tan@east.org",
+                ],
+            ),
+        ],
+        authors,
+    )
+    assert [a.email for a in authors] == ["lee@west.org", "tan@east.org", None]
+    assert _flags(authors) == [False, True, False]
+
+
+def test_distinct_labelled_notes_can_share_a_sentence():
+    authors = _trio()
+    _harvest(
+        [("title", [_TRIO_BYLINE, "CONTACT lee@west.org * Correspondence: tan@east.org"])],
+        authors,
+    )
+    assert _flags(authors) == [True, True, False]
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "* Correspondence: desk@east.org",
+        "*CORRESPONDENCE\nHui-Kai Tan\ndesk@east.org †Present address: Alice Lee, West University",
+    ],
+)
+def test_correspondence_star_takes_precedence_over_a_nearby_surname(note):
+    authors = _trio()
+    authors[1].corresponding = True
+    _harvest(
+        [("title", ["Alice Lee, Hui-Kai Tan*, Omar Reyes", note])],
+        authors,
+    )
+    assert [a.email for a in authors] == [None, "desk@east.org", None]
+    assert _flags(authors) == [False, True, False]
+
+
+def test_one_unclaimed_address_remains_for_two_starred_recipients():
+    authors = _trio()
+    authors[2].corresponding = True
+    authors[2].email = "oreyes@north.org"
+    _harvest(
+        [
+            (
+                "title",
+                [
+                    "Alice Lee, Hui-Kai Tan*, Omar Reyes*",
+                    "* Correspondence: Desk@east.org or oreyes@north.org",
+                ],
+            ),
+        ],
+        authors,
+    )
+    assert [a.email for a in authors] == [None, "Desk@east.org", "oreyes@north.org"]
+    assert _flags(authors) == [False, True, True]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "desk@east.org (A.L.)",
+        "desk@east.org (A. Lee)",
+        "alice.lee@west.org",
+        "desk@east.org or b@east.org",
+    ],
+)
+def test_star_pairing_rejects_another_named_contact_or_ambiguous_directory(address):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    authors = _trio()
+    authors[1].corresponding = True
+    lines = ["Alice Lee, Hui-Kai Tan*, Omar Reyes", "* Correspondence: " + address]
+    AuthorEmailHarvester._match_starred_contact(
+        authors, _contents_by_section([("title", lines)]).sentences
+    )
+    assert all(not a.email for a in authors)
+
+
+@pytest.mark.parametrize("separator", ["\n", None])
+def test_single_corresponding_star_distinguishes_named_email_directory(separator):
+    authors = _trio()
+    lines = [
+        "* Corresponding author.",
+        "E-mail addresses: opaque@west.org (A. Lee), desk@east.org (H.-K. Tan), "
+        "oreyes@north.org (O. Reyes).",
+    ]
+    if separator:
+        lines = [separator.join(lines)]
+    _harvest([("title", ["Alice Lee a, Hui-Kai Tan a,b,* and Omar Reyes c", *lines])], authors)
+    assert [a.email for a in authors] == ["opaque@west.org", "desk@east.org", "oreyes@north.org"]
+    assert _flags(authors) == [False, True, False]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    ["* Corresponding authors.", "* Corresponding author. ** Corresponding author."],
+)
+def test_plural_or_repeated_correspondence_cues_cover_multiple_named_addresses(heading):
+    authors = _trio()
+    _harvest(
+        [
+            (
+                "title",
+                [
+                    _TRIO_BYLINE,
+                    heading + " E-mail addresses: lee@west.org (A. Lee), tan@east.org (H.-K. Tan).",
+                ],
+            ),
+        ],
+        authors,
+    )
+    assert _flags(authors) == [True, True, False]
+
+
+@pytest.mark.parametrize(
+    ("text", "email"),
+    [
+        ("Dr Hui-Kai Tan, East College; E-mail: hktan@college. edu.", "hktan@college.edu"),
+        ("Hui-Kai Tan, School of Arts. Email: hui. tan@uni.example.", "hui.tan@uni.example"),
+    ],
+)
+def test_late_address_for_correspondence_can_restore_line_wrapped_addresses(text, email):
+    authors = _trio()
+    _late_contacts(authors, ["ADDRESS FOR CORRESPONDENCE: " + text], section_type="coi")
+    assert _flags(authors) == [False, True, False]
+    assert authors[1].email == email
+
+
+@pytest.mark.parametrize(
+    ("text", "header", "section_type"),
+    [
+        ("Alice Lee − West College. Email: contact@college.org", "Authors", "endnote"),
+        (
+            "Alice Lee − West College. Email: contact@college.org",
+            "Corresponding author",
+            "references",
+        ),
+        ("Address for correspondence: Alice Lee, Email: a@univ.org and b@univ.org", "", "body"),
+        ("Correspondence: Alice Lee, Email: omar.reyes@univ.org", "", "endnote"),
+        ("Correspondence: Alice Lee, Omar Reyes, Email: desk@univ.org", "", "endnote"),
+        ("Correspondence: Alice Lee, Email: editorial office a@univ.org", "", "endnote"),
+        ("Some correspondence: Alice Lee, Email: contact@college.org", "", "body"),
+        ("Address for correspondence: A. Lee, Email: contact@college.org", "", "body"),
+    ],
+)
+def test_late_contact_requires_unambiguous_name_and_address(text, header, section_type):
+    authors = _trio()
+    _late_contacts(authors, [text], header=header, section_type=section_type)
+    assert all(not a.email and not a.corresponding for a in authors)
+
+
+def test_no_space_repair_across_a_title_or_sentence_break():
+    from bibr.extract.author_email_harvester import _repair_wrapped_emails
+
+    text = "Email: Dr. lee@uni.fr. in this document, contact J. zhou@uni.org"
+    assert _repair_wrapped_emails(text) == text
+
+
 def test_repairs_soft_hyphen_and_newline_wrapped_emails():
     from bibr.extract.author_email_harvester import AuthorEmailHarvester
 
@@ -1720,3 +1948,798 @@ def test_plos_dropped_star_standalone_email_flags_starred_author_unless_equal_co
     ]
     AuthorEmailHarvester(contents_eq).harvest(authors_eq)
     assert [a.corresponding for a in authors_eq] == [False, False, False]
+
+
+def test_multi_author_page1_footnote_directory_without_cue_does_not_flag_all():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2, header=None, section_type=CanonicalSection.FOOTNOTE, page_number=1
+        ),
+    ]
+    sentences = [
+        SimpleNamespace(
+            text="Multi-author Directory Study", section_id=1, page_number=1, text_id=1
+        ),
+        SimpleNamespace(
+            text="Ada Kell, Bea Moss, Ivo Marn, Tea Roth", section_id=1, page_number=1, text_id=2
+        ),
+        SimpleNamespace(
+            text="Ada Kell akell@uni.edu\nBea Moss bmoss@uni.edu\nIvo Marn imarn@uni.edu\nTea Roth troth@uni.edu",
+            section_id=2,
+            page_number=1,
+            text_id=3,
+        ),
+    ]
+    contents = SimpleNamespace(sections=sections, sentences=sentences)
+    doc = SimpleNamespace(sections=sections, sentences=sentences)
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+        PaperAuthor(author_id=3, given="Ivo", family="Marn", affiliation=""),
+        PaperAuthor(author_id=4, given="Tea", family="Roth", affiliation=""),
+    ]
+    AuthorEmailHarvester(contents, document=doc).harvest(authors)
+    assert [a.email for a in authors] == [
+        "akell@uni.edu",
+        "bmoss@uni.edu",
+        "imarn@uni.edu",
+        "troth@uni.edu",
+    ]
+    assert [a.corresponding for a in authors] == [False, False, False, False]
+
+
+def test_multi_author_footnote_directory_does_not_block_back_matter_correspondence():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2, header=None, section_type=CanonicalSection.FOOTNOTE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=3,
+            header="Additional information",
+            section_type=CanonicalSection.ENDNOTE,
+            page_number=8,
+        ),
+    ]
+    front_sents = [
+        SimpleNamespace(text="Nature-style Study", section_id=1, page_number=1, text_id=1),
+        SimpleNamespace(
+            text="Ada Kell akell@uni.edu\nBea Moss bmoss@uni.edu\nIvo Marn imarn@uni.edu\nTea Roth troth@uni.edu",
+            section_id=2,
+            page_number=1,
+            text_id=2,
+        ),
+    ]
+    all_sents = front_sents + [
+        SimpleNamespace(
+            text="Correspondence and requests for materials should be addressed to Ada Kell.",
+            section_id=3,
+            page_number=8,
+            text_id=3,
+        )
+    ]
+    contents = SimpleNamespace(sections=sections[:2], sentences=front_sents)
+    doc = SimpleNamespace(sections=sections, sentences=all_sents)
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation="", email="akell@uni.edu"),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation="", email="bmoss@uni.edu"),
+        PaperAuthor(author_id=3, given="Ivo", family="Marn", affiliation="", email="imarn@uni.edu"),
+        PaperAuthor(author_id=4, given="Tea", family="Roth", affiliation="", email="troth@uni.edu"),
+    ]
+    AuthorEmailHarvester(contents, document=doc).harvest(authors)
+    assert [a.corresponding for a in authors] == [True, False, False, False]
+
+
+def test_marvosym_b_envelope_in_footnote_flags_only_matching_author():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2, header=None, section_type=CanonicalSection.FOOTNOTE, page_number=1
+        ),
+    ]
+    sentences = [
+        SimpleNamespace(text="Ecological Model", section_id=1, page_number=1, text_id=1),
+        SimpleNamespace(
+            text="B Alexandru Hening ahening@tamu.edu\nDylan J. Baker dbaker@tamu.edu\nBea Moss bmoss@tamu.edu",
+            section_id=2,
+            page_number=1,
+            text_id=2,
+        ),
+    ]
+    contents = SimpleNamespace(sections=sections, sentences=sentences)
+    doc = SimpleNamespace(sections=sections, sentences=sentences)
+    authors = [
+        PaperAuthor(author_id=1, given="Alexandru", family="Hening", affiliation=""),
+        PaperAuthor(author_id=2, given="Dylan J.", family="Baker", affiliation=""),
+        PaperAuthor(author_id=3, given="Bea", family="Moss", affiliation=""),
+    ]
+    AuthorEmailHarvester(contents, document=doc).harvest(authors)
+    assert [a.corresponding for a in authors] == [True, False, False]
+
+
+def test_single_author_with_correspondence_cue_attaches_opaque_email_and_flags():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(
+        [
+            "Solo Author Paper",
+            "Jennifer Randall",
+            "Correspondence\nJennifer Randall, School of Education, University of Michigan.\nEmail: jennrand@umich.edu",
+        ]
+    )
+    authors = [PaperAuthor(author_id=1, given="Jennifer", family="Randall", affiliation="")]
+    AuthorEmailHarvester(contents).harvest(authors)
+    assert authors[0].corresponding is True
+    assert authors[0].email == "jennrand@umich.edu"
+
+    contents_no_email = _make_contents_with_text(
+        [
+            "Solo Author Cue Without Email",
+            "Keith W. Condon",
+            "Corresponding Author: Keith W. Condon, Indiana University School of Medicine.",
+        ]
+    )
+    authors_no_email = [PaperAuthor(author_id=1, given="Keith W.", family="Condon", affiliation="")]
+    AuthorEmailHarvester(contents_no_email).harvest(authors_no_email)
+    assert authors_no_email[0].corresponding is True
+
+
+def test_plural_corresponding_authors_multi_sentence_block():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(
+        [
+            "Imaging Study",
+            "Sarah E. Bohndiek, Ivo Marn, Rita Horvath",
+            "Corresponding authors:\nSarah E. Bohndiek, Dept of Physics, Cambridge, UK. Email: seb53@cam.ac.uk",
+            "Rita Horvath, Dept of Clinical Neurosciences, Cambridge, UK. Email: rh732@medschl.cam.ac.uk",
+        ]
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Sarah E.", family="Bohndiek", affiliation=""),
+        PaperAuthor(author_id=2, given="Ivo", family="Marn", affiliation=""),
+        PaperAuthor(author_id=3, given="Rita", family="Horvath", affiliation=""),
+    ]
+    AuthorEmailHarvester(contents).harvest(authors)
+    assert [a.corresponding for a in authors] == [True, False, True]
+    assert authors[0].email == "seb53@cam.ac.uk"
+    assert authors[2].email == "rh732@medschl.cam.ac.uk"
+
+
+def test_late_starred_author_under_authors_and_affiliations_and_multi_entry_correspondence():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    # Case 1: Springer late "Authors and Affiliations" section with "* Name\nemail"
+    sections_sp = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2,
+            header="Authors and Affiliations",
+            section_type=CanonicalSection.ENDNOTE,
+            page_number=10,
+        ),
+    ]
+    front_sp = [SimpleNamespace(text="Pharmacy Practice", section_id=1, page_number=1, text_id=1)]
+    doc_sp = front_sp + [
+        SimpleNamespace(
+            text="* Henrik Cam\nhenrik.cam@uu.se", section_id=2, page_number=10, text_id=2
+        ),
+        SimpleNamespace(text="Anna Lind\nanna.lind@uu.se", section_id=2, page_number=10, text_id=3),
+        SimpleNamespace(
+            text="Omar Reyes\nomar.reyes@uu.se", section_id=2, page_number=10, text_id=4
+        ),
+    ]
+    authors_sp = [
+        PaperAuthor(author_id=1, given="Henrik", family="Cam", affiliation=""),
+        PaperAuthor(author_id=2, given="Anna", family="Lind", affiliation=""),
+        PaperAuthor(author_id=3, given="Omar", family="Reyes", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=[sections_sp[0]], sentences=front_sp),
+        document=SimpleNamespace(sections=sections_sp, sentences=doc_sp),
+    ).harvest(authors_sp)
+    assert [a.corresponding for a in authors_sp] == [True, False, False]
+    assert authors_sp[0].email == "henrik.cam@uu.se"
+
+    # Case 2: Late multi-sentence "Correspondence to:" block + shared authorship note
+    sections_el = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2, header=None, section_type=CanonicalSection.FOOTNOTE, page_number=8
+        ),
+    ]
+    front_el = [SimpleNamespace(text="Clinical Case", section_id=1, page_number=1, text_id=1)]
+    doc_el = front_el + [
+        SimpleNamespace(
+            text="Qianjin Lu and Yonghong Lu share corresponding authorship.",
+            section_id=2,
+            page_number=8,
+            text_id=2,
+        ),
+        SimpleNamespace(
+            text="Correspondence to: Qianjin Lu, MD, Department of Dermatology, Changsha.",
+            section_id=2,
+            page_number=8,
+            text_id=3,
+        ),
+        SimpleNamespace(text="Changsha, China.", section_id=2, page_number=8, text_id=4),
+        SimpleNamespace(text="E-mail: qianlu5860@163.com", section_id=2, page_number=8, text_id=5),
+        SimpleNamespace(
+            text="Yonghong Lu, MD, Department of Dermatology, Changsha.",
+            section_id=2,
+            page_number=8,
+            text_id=6,
+        ),
+        SimpleNamespace(text="E-mail: 121749034@qq.com", section_id=2, page_number=8, text_id=7),
+    ]
+    authors_el = [
+        PaperAuthor(author_id=1, given="Qianjin", family="Lu", affiliation=""),
+        PaperAuthor(author_id=2, given="Yonghong", family="Lu", affiliation=""),
+        PaperAuthor(author_id=3, given="Wei", family="Zhang", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=[sections_el[0]], sentences=front_el),
+        document=SimpleNamespace(sections=sections_el, sentences=doc_el),
+    ).harvest(authors_el)
+    assert [a.corresponding for a in authors_el] == [True, True, False]
+    assert authors_el[0].email == "qianlu5860@163.com"
+    assert authors_el[1].email == "121749034@qq.com"
+
+    # Case 3: Plural correspondence footnote with section_id=None and un-scoped trailing entry
+    sec_none = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        )
+    ]
+    lead_corr = SimpleNamespace(
+        text="Corresponding authors: Sarah E. Bohndiek, Cancer Research UK Institute, Cambridge. Email: seb53@cam.ac.uk",
+        section_id=None,
+        page_number=1,
+        text_id=2,
+    )
+    front_none = [
+        SimpleNamespace(text="Imaging", section_id=1, page_number=1, text_id=1),
+        lead_corr,
+    ]
+    doc_none = front_none + [
+        SimpleNamespace(
+            text="Rita Horvath, Department of Clinical Neurosciences, Cambridge. Email: rh732@medschl.cam.ac.uk",
+            section_id=None,
+            page_number=1,
+            text_id=3,
+        ),
+    ]
+    authors_none = [
+        PaperAuthor(author_id=1, given="Ivo", family="Marn", affiliation=""),
+        PaperAuthor(author_id=2, given="Sarah E.", family="Bohndiek", affiliation=""),
+        PaperAuthor(author_id=3, given="Rita", family="Horvath", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=sec_none, sentences=front_none),
+        document=SimpleNamespace(sections=sec_none, sentences=doc_none),
+    ).harvest(authors_none)
+    assert [a.corresponding for a in authors_none] == [False, True, True]
+    assert authors_none[2].email == "rh732@medschl.cam.ac.uk"
+
+    # Case 4: Springer late "Authors and Affiliations" starred byline line + standalone email line
+    doc_sp_byline = front_sp + [
+        SimpleNamespace(
+            text="Henrik Cam*1 · Anna Lind1 · Omar Reyes2",
+            section_id=2,
+            page_number=10,
+            text_id=2,
+        ),
+        SimpleNamespace(text="henrik.cam@uu.se", section_id=2, page_number=10, text_id=3),
+    ]
+    authors_sp2 = [
+        PaperAuthor(author_id=1, given="Henrik", family="Cam", affiliation=""),
+        PaperAuthor(author_id=2, given="Anna", family="Lind", affiliation=""),
+        PaperAuthor(author_id=3, given="Omar", family="Reyes", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=[sections_sp[0]], sentences=front_sp),
+        document=SimpleNamespace(sections=sections_sp, sentences=doc_sp_byline),
+    ).harvest(authors_sp2)
+    assert [a.corresponding for a in authors_sp2] == [True, False, False]
+    assert authors_sp2[0].email == "henrik.cam@uu.se"
+
+
+def test_marvosym_b_envelope_also_flags_author_whose_given_name_starts_with_b():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2, header=None, section_type=CanonicalSection.FOOTNOTE, page_number=1
+        ),
+    ]
+    sentences = [
+        SimpleNamespace(text="Study Title", section_id=1, page_number=1, text_id=1),
+        SimpleNamespace(
+            text="B Brian Smith bsmith@uni.edu\nAlex Chen achen@uni.edu",
+            section_id=2,
+            page_number=1,
+            text_id=2,
+        ),
+    ]
+    authors = [
+        PaperAuthor(author_id=1, given="Brian", family="Smith", affiliation=""),
+        PaperAuthor(author_id=2, given="Alex", family="Chen", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=sections, sentences=sentences),
+        document=SimpleNamespace(sections=sections, sentences=sentences),
+    ).harvest(authors)
+    assert [a.corresponding for a in authors] == [True, False]
+
+
+def test_unselected_front_page_authors_section_starred_email_does_not_leak():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2,
+            header="Authors and Affiliations",
+            section_type=CanonicalSection.ENDNOTE,
+            page_number=1,
+        ),
+    ]
+    front = [SimpleNamespace(text="Selected Title", section_id=1, page_number=1, text_id=1)]
+    unselected = [
+        SimpleNamespace(text="Brian Smith*1", section_id=2, page_number=1, text_id=2),
+        SimpleNamespace(text="bsmith@outside.example", section_id=2, page_number=1, text_id=3),
+    ]
+    authors = [PaperAuthor(author_id=1, given="Brian", family="Smith", affiliation="")]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=[sections[0]], sentences=front),
+        document=SimpleNamespace(sections=sections, sentences=front + unselected),
+    ).harvest(authors)
+    assert authors[0].email is None
+    assert authors[0].corresponding is False
+
+
+def test_front_page_lookahead_does_not_cross_into_unselected_email_line():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2, header=None, section_type=CanonicalSection.FOOTNOTE, page_number=1
+        ),
+    ]
+    front = [
+        SimpleNamespace(text="Study Title", section_id=1, page_number=1, text_id=1),
+        SimpleNamespace(
+            text="Corresponding author: Ada Kell", section_id=2, page_number=1, text_id=2
+        ),
+    ]
+    unselected = [
+        SimpleNamespace(
+            text="Email: office@outside.example", section_id=2, page_number=1, text_id=3
+        ),
+    ]
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=sections, sentences=front),
+        document=SimpleNamespace(sections=sections, sentences=front + unselected),
+    ).harvest(authors)
+    assert authors[0].email is None
+
+
+def test_consecutive_explicit_correspondence_cues_in_same_section_each_parse_cleanly():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2,
+            header="Correspondence",
+            section_type=CanonicalSection.ENDNOTE,
+            page_number=6,
+        ),
+    ]
+    front = [SimpleNamespace(text="Study Title", section_id=1, page_number=1, text_id=1)]
+    back = [
+        SimpleNamespace(
+            text="Corresponding author: Ada Kell, West University. Email: akell@u.edu",
+            section_id=2,
+            page_number=6,
+            text_id=2,
+        ),
+        SimpleNamespace(
+            text="Corresponding author: Omar Reyes, East College. Email: oreyes@u.edu",
+            section_id=2,
+            page_number=6,
+            text_id=3,
+        ),
+    ]
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+        PaperAuthor(author_id=3, given="Omar", family="Reyes", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=[sections[0]], sentences=front),
+        document=SimpleNamespace(sections=sections, sentences=front + back),
+    ).harvest(authors)
+    assert [a.corresponding for a in authors] == [True, False, True]
+    assert [a.email for a in authors] == ["akell@u.edu", None, "oreyes@u.edu"]
+
+
+def test_singular_correspondence_prefix_does_not_bypass_front_page_scope():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2, header=None, section_type=CanonicalSection.FOOTNOTE, page_number=1
+        ),
+    ]
+    front = [
+        SimpleNamespace(text="Study Title", section_id=1, page_number=1, text_id=1),
+        SimpleNamespace(text="Correspondence: Ada Kell", section_id=2, page_number=1, text_id=2),
+    ]
+    unselected = [
+        SimpleNamespace(
+            text="Email: office@outside.example", section_id=2, page_number=1, text_id=3
+        ),
+    ]
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=sections, sentences=front),
+        document=SimpleNamespace(sections=sections, sentences=front + unselected),
+    ).harvest(authors)
+    assert authors[0].email is None
+
+
+def test_failed_lookahead_does_not_skip_subsequent_valid_correspondence_line():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2,
+            header="Corresponding author",
+            section_type=CanonicalSection.ENDNOTE,
+            page_number=6,
+        ),
+    ]
+    front = [SimpleNamespace(text="Study Title", section_id=1, page_number=1, text_id=1)]
+    back = [
+        SimpleNamespace(
+            text="Please direct all questions to:",
+            section_id=2,
+            page_number=6,
+            text_id=2,
+        ),
+        SimpleNamespace(
+            text="Ada Kell, West College. Email: akell@u.edu",
+            section_id=2,
+            page_number=6,
+            text_id=3,
+        ),
+    ]
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=[sections[0]], sentences=front),
+        document=SimpleNamespace(sections=sections, sentences=front + back),
+    ).harvest(authors)
+    assert authors[0].email == "akell@u.edu"
+    assert [a.corresponding for a in authors] == [True, False]
+
+
+def test_bare_correspondence_block_stops_at_unrelated_funding_sentence():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(
+        [
+            "Study Title",
+            "Ada Kell, Bea Moss",
+            "Correspondence:",
+            "Ada Kell, Email: akell@u.edu",
+            "Funding: Bea Moss was supported by an NIH grant.",
+        ]
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+    ]
+    AuthorEmailHarvester(contents).harvest(authors)
+    assert [a.corresponding for a in authors] == [True, False]
+
+
+def test_named_plural_correspondence_without_email_stops_at_funding_declaration():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(
+        [
+            "Study Title",
+            "Ada Kell, Bea Moss, Rita Smith",
+            "Corresponding authors: Ada Kell and Rita Smith",
+            "Funding: Bea Moss was supported by an NIH grant.",
+        ]
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+        PaperAuthor(author_id=3, given="Rita", family="Smith", affiliation=""),
+    ]
+    AuthorEmailHarvester(contents).harvest(authors)
+    assert [a.corresponding for a in authors] == [True, False, True]
+
+
+def test_plural_correspondence_alternating_name_and_standalone_email_lines():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(
+        [
+            "Study Title",
+            "Ada Kell, Bea Moss, Ivo Marn",
+            "Corresponding authors:",
+            "Ada Kell",
+            "x123@u.edu",
+            "Bea Moss",
+            "z432@u.edu",
+        ]
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+        PaperAuthor(author_id=3, given="Ivo", family="Marn", affiliation=""),
+    ]
+    AuthorEmailHarvester(contents).harvest(authors)
+    assert [a.corresponding for a in authors] == [True, True, False]
+    assert [a.email for a in authors] == ["x123@u.edu", "z432@u.edu", None]
+
+
+def test_fresh_explicit_cue_after_plural_heading_still_enforces_front_page_scope():
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2, header=None, section_type=CanonicalSection.FOOTNOTE, page_number=1
+        ),
+    ]
+    front = [
+        SimpleNamespace(text="Study Title", section_id=1, page_number=1, text_id=1),
+        SimpleNamespace(text="For correspondence:", section_id=2, page_number=1, text_id=2),
+    ]
+    unselected = [
+        SimpleNamespace(
+            text="Correspondence: Ada Kell, Email: outside@other.edu",
+            section_id=2,
+            page_number=1,
+            text_id=3,
+        ),
+    ]
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+    ]
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=sections, sentences=front),
+        document=SimpleNamespace(sections=sections, sentences=front + unselected),
+    ).harvest(authors)
+    assert authors[0].email is None
+    assert authors[0].corresponding is False
+
+
+def _paper_with_an_address_behind_every_affiliation(
+    byline, *notes, later=(), footers=(), header="", mails="abc", count=4
+):
+    """A byline whose affiliations are footnotes with an address each, as chemistry journals do.
+
+    ``notes`` follow on the first page under ``header`` and ``later`` on the last one;
+    ``footers`` are lines the parser took for page footers.
+    """
+    footnotes = [
+        ("a", "West College. E-mail: ada.kell@west.edu"),
+        ("b", "East College. E-mail: bea.moss@east.edu"),
+        ("c", "South College. E-mail: ivo.marn@south.edu"),
+        ("d", "Hill College."),
+    ]
+    blocks = [("title", "", 1, [byline])]
+    blocks += [("footnote", "", 1, [f"{key} {text}"]) for key, text in footnotes]
+    blocks += [("unknown", header, 1, list(notes)), ("unknown", "", 9, list(later))]
+    sections = [
+        SimpleNamespace(section_id=i, section_type=kind, header=head, page_number=page)
+        for i, (kind, head, page, _) in enumerate(blocks)
+    ]
+    lines = [(i, page, text) for i, (_, _, page, texts) in enumerate(blocks) for text in texts]
+    sentences = [
+        SimpleNamespace(text=text, section_id=i, page_number=page, text_id=n)
+        for n, (i, page, text) in enumerate(lines)
+    ]
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+        PaperAuthor(author_id=3, given="Ivo", family="Marn", affiliation=""),
+        PaperAuthor(author_id=4, given="Tea", family="Roth", affiliation=""),
+    ][:count]
+    for author, (key, text) in zip(authors, footnotes, strict=False):
+        if key in mails:
+            author.email = text.split(": ")[1]
+    contents = SimpleNamespace(
+        sections=sections, sentences=sentences, detected_headers=[], detected_footers=list(footers)
+    )
+    return contents, authors
+
+
+@pytest.mark.parametrize(
+    ("last", "expected"), [("Tea Roth*d", ["Moss", "Roth"]), ("Tea Roth,d", ["Moss"])]
+)
+def test_a_byline_star_no_note_explains_marks_the_corresponding_authors(last, expected):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    # The dagger's note and the star of a later table say nothing about the byline's star.
+    contents, authors = _paper_with_an_address_behind_every_affiliation(
+        f"Ada Kell,†a Bea Moss *b Ivo Marn,†c and {last}",
+        "† These authors contributed equally.",
+        later=["* p < .05."],
+    )
+    AuthorEmailHarvester(contents).harvest(authors)
+    assert [a.family for a in authors if a.corresponding] == expected
+
+
+@pytest.mark.parametrize(
+    "paper",
+    [
+        {"notes": ["* These authors contributed equally."]},
+        {"notes": ["* On leave."]},
+        {"notes": ["* Author to whom correspondence should be addressed."]},
+        {"notes": ["Ada Kell, West College"], "header": "Correspondence"},
+        {"later": ["Correspondence and requests for materials should be addressed to A. Kell."]},
+        {"later": ["* Deceased 4 May 2026."]},
+        {"later": ["Bea Moss and Tea Roth contributed equally to this work."]},
+        {"later": ["Bea Moss and Tea Roth share first authorship."]},
+        {"footers": ["* On leave."]},
+        # Every author has a star, or none of the starred ones an address.
+        {"byline": "Ada Kell*a and Bea Moss*b", "count": 2},
+        {"mails": "a"},
+    ],
+)
+def test_a_byline_star_is_left_alone_when_it_may_mean_something_else(paper):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    byline = "Ada Kell,a Bea Moss *b Ivo Marn,c and Tea Roth*d"
+    paper = {"byline": byline, "notes": (), **paper}
+    contents, authors = _paper_with_an_address_behind_every_affiliation(
+        paper.pop("byline"), *paper.pop("notes"), **paper
+    )
+    assert not AuthorEmailHarvester(contents)._flag_unexplained_stars(authors, contents.sentences)
+    assert not any(a.corresponding for a in authors)
+
+
+def test_a_byline_star_does_not_contradict_an_author_already_flagged():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents, authors = _paper_with_an_address_behind_every_affiliation(
+        "Ada Kell,a Bea Moss *b Ivo Marn,c and Tea Roth,d"
+    )
+    authors[0].corresponding = True
+    assert not AuthorEmailHarvester(contents)._flag_unexplained_stars(authors, contents.sentences)
+    assert [a.corresponding for a in authors] == [True, False, False, False]
+
+
+def _flagged_by_the_footnote(*lines, byline="Ada Kell, Bea Moss and Ivo Marn"):
+    """Who is corresponding when the first page ends in a footnote with these lines."""
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(["Study Title", byline])
+    contents.sections.append(
+        SimpleNamespace(section_id=1, section_type="footnote", header="Footnote 1")
+    )
+    contents.sentences.extend(
+        SimpleNamespace(text=text, section_id=1, text_id=n, page_number=1)
+        for n, text in enumerate(lines, start=2)
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Ada", family="Kell", affiliation=""),
+        PaperAuthor(author_id=2, given="Bea", family="Moss", affiliation=""),
+        PaperAuthor(author_id=3, given="Ivo", family="Marn", affiliation=""),
+    ]
+    AuthorEmailHarvester(contents).harvest(authors)
+    return [a.family for a in authors if a.corresponding]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["* Ada Kell \r\nada.kell@west.edu; \r\nakell7@mail.example"],
+        ["* Ada Kell", "E-mail: ada.kell@west.edu; akell7@mail.example"],
+    ],
+)
+def test_two_addresses_behind_one_starred_name_mark_that_author(lines):
+    assert _flagged_by_the_footnote(*lines) == ["Kell"]
+    starred = "Ada Kell*, Bea Moss and Ivo Marn"
+    assert _flagged_by_the_footnote(*lines, byline=starred) == ["Kell"]
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # Two people, once with both names and once with the second one left out.
+        ["* Ada Kell, Bea Moss \r\nada.kell@west.edu; bea.moss@east.edu"],
+        ["* Ada Kell \r\nada.kell@west.edu; bea.moss@east.edu"],
+        # No star, or a note that says something else about the author.
+        ["Ada Kell \r\nada.kell@west.edu; akell7@mail.example"],
+        ["* Ada Kell is now at South College \r\nada.kell@west.edu; akell7@mail.example"],
+    ],
+)
+def test_two_addresses_in_a_footnote_mark_nobody_unless_it_is_one_starred_name(lines):
+    assert _flagged_by_the_footnote(*lines) == []

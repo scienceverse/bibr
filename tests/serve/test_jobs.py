@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock, call
 
 import pytest
 
@@ -15,6 +16,12 @@ from bibr.config import Settings
 from bibr.serve import jobs as jobs_mod
 from bibr.serve.ingress import UploadStore
 from bibr.serve.jobs import JobCapacityError, JobStore, MemoryJobStore, register_job_routes
+
+
+def test_job_result_rejects_non_object_in_storage():
+    job = jobs_mod.Job(job_id="1", filename="a.pdf", result_json=b"[]")
+    with pytest.raises(ValueError, match="JSON object"):
+        _ = job.result
 
 
 class _Clock:
@@ -172,6 +179,40 @@ class TestJobStore:
         assert got.http_status == 422
         assert got.status_dict()["error"] == {"detail": "bad parse"}
         assert got.result_size == 0
+
+    @pytest.mark.parametrize("first", ["succeeded", "failed", "cancelled"])
+    async def test_first_terminal_transition_keeps_its_verdict_and_expiry(
+        self, harness, monkeypatch, first
+    ):
+        monkeypatch.setattr(Settings.jobs, "ttl_seconds", 100)
+        clock = _Clock()
+        store = harness.make(clock)
+        jid = (await store.create(filename="a.pdf")).job_id
+        if first == "cancelled":
+            await store.cancel(jid)
+        else:
+            assert await store.set_running(jid)
+            if first == "succeeded":
+                await store.set_succeeded(jid, {"paper_id": "original"})
+            else:
+                await store.set_failed(jid, http_status=422, error={"detail": "bad parse"})
+        original = await store.get(jid)
+        status = original.status_dict()
+        body = original.raw_json_bytes()
+        size = original.result_size
+
+        clock.advance(50)
+        assert not await store.set_running(jid)
+        await store.set_succeeded(jid, {"paper_id": "late"})
+        await store.set_failed(jid, http_status=503, error={"detail": "late"})
+        await store.set_failed(jid, http_status=500, error={}, required=original.status)
+        await store.cancel(jid)
+        done = await store.get(jid)
+        assert done.status_dict() == status
+        assert done.raw_json_bytes() == body
+        assert done.result_size == size
+        clock.advance(51)
+        assert await store.get(jid) is None
 
     async def test_ttl_purge_on_access(self, harness, monkeypatch):
         monkeypatch.setattr(Settings.jobs, "ttl_seconds", 100)
@@ -724,6 +765,44 @@ def _poll_until(client: TestClient, job_id: str, target: str, tries: int = 100) 
 
 
 class TestJobRoutes:
+    @pytest.mark.parametrize("disable_bulk", [False, True])
+    def test_bulk_routes_resolve_optional_get_many_on_store_proxy(self, monkeypatch, disable_bulk):
+        store = MemoryJobStore()
+        job = asyncio.run(store.create(filename="a.pdf"))
+        asyncio.run(store.set_succeeded(job.job_id, {"paper_id": "paper-a"}))
+        read_many = AsyncMock(wraps=store.get_many)
+        monkeypatch.setattr(store, "get_many", read_many)
+
+        class StoreProxy:
+            def __getattr__(self, name):
+                return getattr(store, name)
+
+        proxy = StoreProxy()
+        if disable_bulk:
+            proxy.get_many = False
+
+        ids = [job.job_id, "missing"]
+        client = _client(proxy)
+        try:
+            with client:
+                status = client.post("/papers/jobs/status", json={"job_ids": ids})
+                results = client.post(
+                    "/papers/jobs/results", json={"job_ids": ids, "format": "jsonl"}
+                )
+        finally:
+            asyncio.run(client.app.state.upload_store.close())
+
+        assert status.json()["jobs"][job.job_id]["status"] == "succeeded"
+        assert status.json()["missing"] == ["missing"]
+        assert results.json() == {"paper_id": "paper-a"}
+        if disable_bulk:
+            read_many.assert_not_awaited()
+        else:
+            assert read_many.await_args_list == [
+                call(ids, include_result=False),
+                call(ids, include_result=True),
+            ]
+
     def test_submission_openapi_documents_202_multipart_contract(self):
         """Catches explicit parsing losing the async route's documented status/body."""
         store = MemoryJobStore()

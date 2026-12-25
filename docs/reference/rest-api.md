@@ -43,9 +43,9 @@ fields; the `file` bytes within it are limited to 50 MiB (with `MCP_ENABLED`
 the body cap grows to fit a 50 MiB file in base64 form — see the MCP guide).
 At most 1 MiB of the upload remains in API memory before the multipart spool
 rolls to disk.
-Exactly one `file` part is accepted. The ten optional fields below must each
+Exactly one `file` part is accepted. The eleven optional fields below must each
 appear at most once and are capped at 64 bytes; duplicate parts, a second file,
-a file part under another name or more than 25 text parts in all return `400`.
+a file part under another name or more than 27 text parts in all return `400`.
 A text field the route does not know is ignored, and up to 16 of them fit
 alongside every field below.
 
@@ -56,27 +56,37 @@ alongside every field below.
 | `end_page` | int | No | End page for PDFs (0-indexed, inclusive) |
 | `include_figures` | bool | No | Emit figure images as `data:` URIs (default: `false`) |
 | `include_regions` | bool | No | Emit the `extraction.regions` layout debug payload (default: `false`). Contains per-region geometry and recognition content; response size depends on the document. |
-| `include_region_meta` | bool | No | Emit `extraction.text_regions`: the page, box (PDF points from the top-left), font and region type of each `text` row, keyed by `text_id` (default: `false`). This is what a viewer needs to highlight a sentence on the source PDF; it adds about a fifth to the response. Text without page layout (DOCX input, a scanned PDF without a native text layer) has no row. |
+| `include_region_meta` | bool | No | Emit `extraction.text_regions`: the page, box (PDF points from the top-left), font and region type of each `text` row, keyed by `text_id` (default: `false`). This is what a viewer needs to highlight a sentence on the source PDF; it adds about a fifth to the response. Text without page layout (DOCX, XML, HTML and ePub input) has no row, and neither have captions and footnotes. For a scanned PDF read by OCR the fonts are `null`. |
+| `include_diagnostics` | bool | No | Emit the candidate details of citations, captions and reference yield in `extraction.diagnostics` (default: `false`). |
 | `crossref` | bool | No | Run Crossref/resolver reference enrichment for this request (`true`) or skip it (`false`). Omit to follow the server's `CROSSREF_ENRICH` setting, which is off by default. The response cache keys on the effective value. |
 | `consolidate` | `fill` \| `replace` | No | Merge accepted Crossref matches into `bib` before export (`fill` fills only missing fields, `replace` also overwrites disagreeing ones, but only from a match carrying the reference's printed DOI; a match's catch-all `bib_type` `other` fills a missing type but never replaces a printed one). Omit to defer to the server's `CROSSREF_CONSOLIDATE` setting. |
-| `refs` | `ner` \| `llm` \| `llm-chunked` \| `ref-llm` \| `off` | No | Per-request override of the reference-parsing strategy (`REF_PARSE_STRATEGY`). |
-| `ref_seg` | `geom` \| `region` \| `llm` \| `crf` | No | Per-request override of the reference-segmentation strategy (`REF_SEG_STRATEGY`). |
+| `refs` | `ner` \| `llm` \| `llm-chunked` \| `ref-llm` \| `off` | No | Per-request override of the reference-parsing strategy (`REF_PARSE_STRATEGY`). `llm`, `llm-chunked` and `ref-llm` call an LLM: in Standard mode the server refuses them with `400`, unless you also send `mode=xl`. |
+| `ref_seg` | `geom` \| `region` \| `llm` \| `crf` | No | Per-request override of the reference-segmentation strategy (`REF_SEG_STRATEGY`). `llm` needs `mode=xl` in the same way. |
 | `mode` | `standard` \| `xl` \| `auto` | No | Run mode for this request: `standard` makes no LLM call, `xl` uses the server's LLM, `auto` (or omitted) follows the server's mode (`PIPELINE_MODE`, default `standard`). `xl` on a server with no LLM configured is refused with `400`. Legacy aliases `lite`, `fast` and `full` are also accepted. |
 
-**Response:** JSON conforming to the bibr v{{ schema_version }} schema. Top-level keys, grouped by role: the paper and its input file — `paper_id`, `schema_version` (its presence at the root is how readers dispatch v11 and later from earlier versions), `source` (input-file identity: file name, SHA-256, format); what the paper says — `metadata` (scalar paper-level metadata), `author`, `affiliation`, `funding`, `text`, `section`, `url`, `bib`, `bib_author`, `xref`, `figure`, `table`, `footnote`, `equation`, `stat`; what a publisher's XML declares beyond the text — `supplement`, `subject`, `contributor`, `review`, `review_text`; what external registries returned — `metadata_match` (matches for the paper's own identity), `affiliation_match` and `funding_match` (ROR organizations), `bib_match`; how the output was produced — `extraction` (engines, per-run settings, timings, LLM usage, enrichment completeness, identity receipts, qualification provenance, the output-validation result (`extraction.validation`: error/warning counts, promotion disposition and issue list), diagnostics receipts, the state of each tracked field (`extraction.fields`, since 12.1: whether `title`, `author`, `abstract`, `keywords`, `doi`, `published`, `journal`, `funding_statement`, `funding`, `paper_type` and `bib` were `extracted`, `absent`, `abstained`, `failed` or `not_attempted`, with the producing step, the rule of the field's decision and the codes that explain the state), figure/table piece locations and warnings (`{code, message}` objects); `regions` is added there when `include_regions=true`, and `text_regions` when `include_region_meta=true`). Every top-level key is always present (empty tables as `[]`), and content rows carry no processing fields. Figure and table rows describe the whole object.
+The response follows the [v{{ schema_version }} JSON schema](schema.md).
+All root keys are present and empty record tables are `[]`.
 
-`paper_id` is the first 16 hex characters of the file's SHA-256 (`source.sha256`),
-so the same file gets the same id whatever it is called. `bibr chew`, `bibr batch`
-and `bibr.chew()` use the file name without its extension instead: join their
-results with this API's by `source.sha256`.
+**Top-level keys, grouped by role** — identity (`paper_id`, `schema_version`, `source`), paper details (`metadata`, `author`, `affiliation`, `funding`), content (`section`, `text`, `url`, `xref`, `figure`, `table`, `footnote`, `equation`, `stat`), references (`bib`, `bib_author`), publisher data (`supplement`, `subject`, `contributor`, `review`, `review_text`), registry matches (`metadata_match`, `affiliation_match`, `funding_match`, `bib_match`) and processing details (`extraction`).
 
-`metadata` is scalar-only by design — pipeline telemetry lives under `extraction` and the input file's identity under `source` — so R consumers can call `as.data.frame(metadata)` cleanly.
+- `paper_id` is the first 16 hex characters of `source.sha256`. The CLI
+  and Python library normally derive IDs from filenames, so use `source.sha256`
+  to match the same file across interfaces.
+- `metadata` includes scalar fields such as `title` and lists such as `keywords`.
+  Content tables use IDs local to the paper. Join `stat.text_id` to
+  `text.text_id` for reported comparisons. Standalone formulas in `equation`
+  have a null `text_id` and can carry a `paragraph_id`.
+- `bib` holds the printed references and `bib_author` their structured names.
+  The `*_match` tables hold results from external registries. See the
+  [output guide](../getting-started/output.md) for all content tables.
+- `extraction` records engines, settings, timings, usage, enrichment,
+  diagnostics and warnings. Optional blocks include `extraction.validation`
+  (counts, disposition and issues) and `extraction.fields` (each tracked
+  field's `state`, source and reasons). Request `regions` with
+  `include_regions=true` and `text_regions` with `include_region_meta=true`.
 
-Within major version 12 the schema is additive-only: new optional fields and
-new enum values may appear in any `12.x` release, and clients should ignore
-keys they don't recognize and accept enum values they don't know. Dispatch on the *presence* of the root `schema_version` key, never
-on parsing its value — pre-v11 responses have no such key at all. See
-`CHANGELOG.md` for the v12 break and forward-versioning policy.
+Check the major version in `schema_version` and allow new fields and enum
+values in minor releases. See [schema compatibility](../guides/architecture.md#schema-compatibility).
 
 **Example:**
 
@@ -185,7 +195,7 @@ Jobs are held in an in-process store and purged after `JOBS_TTL_SECONDS`
 (default `3600`); `JOBS_MAX_ACTIVE` (default `32`) caps concurrently
 active jobs, returning `429` past the cap, and `JOBS_MAX_RUNNING` (default
 `8`) caps how many run at once. Completed results are also evicted
-oldest-first beyond `JOBS_MAX_RETAINED` results (default `128`) or
+oldest-first beyond `JOBS_MAX_RETAINED` results (default `1024`) or
 `JOBS_MAX_RETAINED_BYTES` of encoded JSON (default 256 MiB; `0` disables the
 byte budget); the newest result is always kept, so a fetch of `/result` can
 answer `404` once a result has been evicted. The whole async API can be
@@ -198,8 +208,8 @@ and the active-job cap spans all replicas — see
 Each status carries `replica`, the instance executing the job; with the Redis
 store unreachable the job routes answer `503`. A job whose replica stopped before
 it finished is failed with `503`, so the client resubmits it: with `error_code`
-`job_lost` when the replica died (by the first upload after its one-minute lease in
-Redis runs out), or `{"detail": "replica shut down before the job finished"}` after
+`job_lost` when the replica died (by the first poll or upload after its one-minute
+lease in Redis runs out), or `{"detail": "replica shut down before the job finished"}` after
 a clean shutdown. The service always pins one HTTP
 API process per instance—even with jobs disabled—because upload ownership and
 dispatch tracking are process-local. A job running when the inference worker
@@ -236,14 +246,18 @@ successful extraction responses that are final: a response shaped by a failure
 a retry could avoid is not cached, so the next request runs the extraction
 again. That covers a blocking validation issue other than a front-matter
 abstention (`VAL_METADATA_MULTI_ITEM`), incomplete enrichment, and warnings
-such as `OCR_REGION_FAILED`, `CROSSREF_ENRICHMENT_TIMEOUT` or an LLM task's
+such as `OCR_REGION_FAILED`, `OCR_SPECIALIST_FAILED`,
+`CROSSREF_ENRICHMENT_TIMEOUT` or an LLM task's
 `*_LLM_FAILED`. A deterministic failure, such as `REF_SEG_FAILED`, fails the
 same way on every run, so its response is cached. Keys distinguish file
 content (its full SHA-256), the file extension (which picks the parser), page
-range, figure/region output, consolidation, and reference-strategy overrides.
-The cache namespace also includes a settings fingerprint and code version.
-Identical concurrent cache misses are coalesced; failed Redis operations are
-bounded and extraction continues without the cache.
+range, figure/region output, consolidation and reference strategies.
+An omitted `refs` or `ref_seg` uses the deployment's default for the
+requested mode. Supplying the same strategy explicitly shares the entry.
+The cache namespace includes a settings fingerprint and code version.
+If you pin `CACHE_VERSION`, change it when upgrading to avoid reusing
+older results. Identical concurrent misses share one extraction.
+Redis operations have a timeout so extraction can continue without the cache.
 
 Configure caching:
 

@@ -42,9 +42,12 @@ from bibr.ocr.registry import TEXT_LAYER_BACKEND, TEXT_LAYER_MODEL, register
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
 if TYPE_CHECKING:
+    import numpy as np
+
     from bibr.config import GlobalSettings
-    from bibr.ocr.text_layer_quality import PageGateResult
+    from bibr.ocr.text_layer_quality import Box, PageGateResult
     from bibr.ocr.text_layer_tables import RulingLine
+    from bibr.ocr.types import PageTextCache
 
 __all__ = [
     "TEXT_LAYER_BACKEND",
@@ -67,7 +70,7 @@ logger = logging.getLogger(__name__)
 
 # A text-layer region may carry one unmapped glyph, or one per this many characters ...
 _CHARS_PER_UNMAPPED_GLYPH = 100
-# ... or, in a region of at most this many characters (a byline or a heading)
+# ... or, for isolated symbols or a short region (a byline or a heading)
 # where no two of them stand side by side, one per this many.
 _MAX_SPARSE_UNMAPPED_GLYPH_CHARS = 200
 _CHARS_PER_SPARSE_UNMAPPED_GLYPH = 20
@@ -156,8 +159,6 @@ def is_text_layer_mode(ctx: Any) -> bool:
 _UNREAD_TASKS = frozenset({"skip", "abandon"})
 _FORMULA_LABELS = frozenset({"formula", "display_formula", "inline_formula"})
 _CAPTION_LABELS = frozenset({"figure_title", "table_title", "chart_title"})
-# Layout labels of reference entries and lists (see ``fix_ocr_artifacts``).
-_REFERENCE_LABELS = frozenset({"reference", "reference_content"})
 # Formula numbers ("(3)") and one-symbol formulas are shorter than the
 # three-character allowance every other region gets.
 _FORMULA_MIN_CHARS = 1
@@ -240,18 +241,36 @@ class _PageText:
     # Vector horizontal/vertical ruling lines in 0..1000 layout space (for table rebuilding).
     ruling_lines: tuple[RulingLine, ...] = ()
     links: Any = field(default=None, repr=False, compare=False)
+    # Detached image extents in PDF points, from the existing page object walk.
+    image_boxes: list[tuple[float, float, float, float]] = field(
+        default_factory=list, repr=False, compare=False
+    )
     _glyphs_cache: list[tuple[str, tuple[float, float, float, float]]] | None = field(
         default=None, repr=False, compare=False
     )
+    _coverage_boxes: np.ndarray | None = field(default=None, repr=False, compare=False)
 
-    def _materialize(self, broken_lines: list[Any] | None = None) -> None:
+    def _materialize(
+        self, broken_lines: list[Any] | None = None, *, need_chars: bool = True
+    ) -> None:
         raw = self._raw_chars
         if raw is None:
             return
         self._raw_chars = None
         self._glyphs_cache = None
+        if not need_chars and self.rotation == 0:
+            # Tables need individual layout chars. Ordinary text uses PDF
+            # records, and only the page gate needs projected glyph boxes.
+            from bibr.ocr.text_layer_quality import _coverage_boxes
+
+            self._coverage_boxes = _coverage_boxes(raw, self.crop_box)
         self.chars, self.lines = _build_layout_chars_and_lines(
-            raw, self.index, self.crop_box, self.rotation, broken_lines=broken_lines
+            raw,
+            self.index,
+            self.crop_box,
+            self.rotation,
+            broken_lines=broken_lines,
+            project_chars=self._coverage_boxes is None,
         )
 
     @property
@@ -275,6 +294,7 @@ def _build_layout_chars_and_lines(
     rotation: int,
     *,
     broken_lines: list[Any] | None = None,
+    project_chars: bool = True,
 ) -> tuple[
     list[tuple[str, tuple[float, float, float, float]]],
     list[tuple[str, tuple[float, float, float, float], float]],
@@ -291,7 +311,7 @@ def _build_layout_chars_and_lines(
     if rotation == 0:
         layout_chars: list[tuple[str, tuple[float, float, float, float]]] = []
         append_char = layout_chars.append
-        for ch, box in chars:
+        for ch, box in chars if project_chars else ():
             if not ch:
                 continue
             left, bottom, right, top = box
@@ -374,6 +394,7 @@ def _load_page(
     read_ocr_layer: bool = False,
     defer_lines: bool = False,
     include_ruling_lines: bool = True,
+    include_image_boxes: bool = False,
 ) -> _PageText:
     """Read one page's text layer under the (caller-held) PDFium lock.
 
@@ -400,7 +421,7 @@ def _load_page(
             page_links = None
         textpage = open_text_page(page)
         try:
-            return _page_text(
+            result = _page_text(
                 page,
                 textpage,
                 page_index,
@@ -411,6 +432,12 @@ def _load_page(
                 include_ruling_lines=include_ruling_lines,
                 links=page_links,
             )
+            if include_image_boxes and result.char_count and not result.invisible:
+                # The standalone reader does not have the inspection cache.
+                from bibr.ocr.native_text import _page_image_boxes
+
+                result.image_boxes = _page_image_boxes(page)
+            return result
         finally:
             textpage.close()
     finally:
@@ -427,7 +454,7 @@ def _page_text(
     read_ocr_layer: bool,
     records: list[tuple[str, float, float, bool]] | None = None,
     chars: list[tuple[str, tuple[float, float, float, float]]] | None = None,
-    page_cache: dict[str, object] | None = None,
+    page_cache: PageTextCache | None = None,
     defer_lines: bool = False,
     include_ruling_lines: bool = True,
     links: Any = None,
@@ -440,9 +467,9 @@ def _page_text(
     from bibr.ocr.char_styles import page_char_styles
     from bibr.ocr.native_text import (
         _build_page_char_records,
+        _cached_image_coverage,
+        _cached_invisible_share,
         _coverage_qualifies,
-        _invisible_text_share,
-        _page_image_coverage,
         _share_qualifies,
     )
     from bibr.ocr.ref_geometry import _extract_page_chars
@@ -450,87 +477,60 @@ def _page_text(
     char_count = textpage.count_chars()
     if not char_count:
         return _PageText(page_index, crop_box, rotation, 0, False, [], [], [])
-    if page_cache is not None and "invisible_share" in page_cache:
-        invisible = _share_qualifies(page_cache["invisible_share"])  # type: ignore[arg-type]
-    else:
-        try:
-            # Mostly invisible text is a hidden OCR layer, not printed text.
-            # The native pass also asks for a page-sized image; scans
-            # cropped to their text block have smaller ones (dev scans:
-            # 0.55 and 0.67 of the page), and no OCR reads them here.
-            codes = page_cache.get("codes") if page_cache is not None else None
-            share = _invisible_text_share(
-                textpage,
-                codes=codes,  # type: ignore[arg-type]
-                page=page,
-                page_cache=page_cache,
-            )
-            if page_cache is not None:
-                page_cache["invisible_share"] = share
-            invisible = _share_qualifies(share)
-        except Exception:  # noqa: BLE001 - an unreadable check keeps the layer
-            logger.debug("Invisible-layer check failed on page %d", page_index, exc_info=True)
-            invisible = False
+    cache: PageTextCache = {} if page_cache is None else page_cache
+    try:
+        # Mostly invisible text is a hidden OCR layer, not printed text.
+        # The native pass also asks for a page-sized image; scans
+        # cropped to their text block have smaller ones (dev scans:
+        # 0.55 and 0.67 of the page), and no OCR reads them here.
+        invisible = _share_qualifies(_cached_invisible_share(page, textpage, cache))
+    except Exception:  # noqa: BLE001 - an unreadable check keeps the layer
+        logger.debug("Invisible-layer check failed on page %d", page_index, exc_info=True)
+        invisible = False
     ocr_layer = False
     if invisible and read_ocr_layer:
-        if page_cache is not None and "image_coverage" in page_cache:
-            ocr_layer = _coverage_qualifies(page_cache["image_coverage"])  # type: ignore[arg-type]
-        else:
-            try:
-                coverage = _page_image_coverage(page, crop_box)
-                if page_cache is not None:
-                    page_cache["image_coverage"] = coverage
-                ocr_layer = _coverage_qualifies(coverage)
-            except Exception:  # noqa: BLE001 - an unreadable check leaves the page unread
-                logger.debug("Image-coverage check failed on page %d", page_index, exc_info=True)
+        try:
+            ocr_layer = _coverage_qualifies(_cached_image_coverage(page, crop_box, cache))
+        except Exception:  # noqa: BLE001 - an unreadable check leaves the page unread
+            logger.debug("Image-coverage check failed on page %d", page_index, exc_info=True)
     if invisible and not ocr_layer:
         return _PageText(page_index, crop_box, rotation, char_count, True, [], [], [])
-    raw_out: dict[str, object] | None = None
+    raw_out: PageTextCache | None = None
     if records is None:
         if chars is None:
             raw_out = {}
-        records = _build_page_char_records(textpage, raw_out=raw_out)
+        records = _build_page_char_records(
+            textpage, raw_out=raw_out, has_legacy_math_font=cache.get("has_legacy_math_font")
+        )
+    raw = raw_out or cache
     if chars is None:
-        codes = (
-            raw_out.get("codes")
-            if raw_out is not None
-            else (page_cache.get("codes") if page_cache is not None else None)
+        chars = _extract_page_chars(
+            textpage,
+            codes=raw.get("codes"),
+            char_boxes=raw.get("boxes"),
+            has_legacy_math_font=cache.get("has_legacy_math_font"),
         )
-        boxes = (
-            raw_out.get("boxes")
-            if raw_out is not None
-            else (page_cache.get("boxes") if page_cache is not None else None)
-        )
-        chars = _extract_page_chars(textpage, codes=codes, char_boxes=boxes)  # type: ignore[arg-type]
 
     # Skip inline font-style extraction on hidden scanner OCR text layers
     # (their invisible overlay fonts carry arbitrary/unreliable bold/italic flags),
     # and reuse page_cache["char_styles"] when native_text already computed it.
-    if ocr_layer:
-        char_styles: dict[tuple[float, float], int] = {}
-    else:
-        cached_styles = page_cache.get("char_styles") if page_cache is not None else None
-        if cached_styles is not None:
-            char_styles = cached_styles  # type: ignore[assignment]
-        else:
-            char_styles = page_char_styles(
-                textpage,
-                codes=(raw_out or page_cache or {}).get("codes"),  # type: ignore[arg-type]
-                boxes=(raw_out or page_cache or {}).get("boxes"),  # type: ignore[arg-type]
-            )
-            if page_cache is not None:
-                page_cache["char_styles"] = char_styles
+    char_styles: dict[tuple[float, float], int] = {}
     ruling_lines: tuple[RulingLine, ...] = ()
-    if include_ruling_lines and not ocr_layer:
-        cached_rules = page_cache.get("ruling_lines") if page_cache is not None else None
-        if cached_rules is not None:
-            ruling_lines = cached_rules  # type: ignore[assignment]
-        else:
-            from bibr.ocr.text_layer_tables import extract_page_ruling_lines
+    if not ocr_layer:
+        if "char_styles" not in cache:
+            cache["char_styles"] = page_char_styles(
+                textpage,
+                codes=raw.get("codes"),
+                boxes=raw.get("boxes"),
+                parent_scales=cache.get("text_parent_scales"),
+            )
+        char_styles = cache["char_styles"]
+        if include_ruling_lines:
+            if "ruling_lines" not in cache:
+                from bibr.ocr.text_layer_tables import extract_page_ruling_lines
 
-            ruling_lines = extract_page_ruling_lines(page, crop_box, rotation)
-            if page_cache is not None:
-                page_cache["ruling_lines"] = ruling_lines
+                cache["ruling_lines"] = extract_page_ruling_lines(page, crop_box, rotation)
+            ruling_lines = cache["ruling_lines"]
     if defer_lines:
         return _PageText(
             page_index,
@@ -565,18 +565,36 @@ def _page_text(
     )
 
 
-def _snapped_caption_box(page: _PageText, bbox: Sequence[float]) -> list[float] | None:
-    """The caption region's box shrunk to its caption lines, or None to keep it.
+def _snapped_caption_box(
+    page: _PageText, bbox: Sequence[float], page_regions: Sequence[dict[str, Any]] = ()
+) -> list[float] | None:
+    """The caption region's box fitted to its caption lines, or None to keep it.
 
     A caption box often reaches up into the figure. When the region's lines
     include a caption start ("Figure 2", "Table 1"), the smaller-font lines
-    above it are figure text and are left out.
+    above it are figure text and are left out. A box can also cut the caption
+    start off at its upper edge. It then grows by that line, unless another
+    region reads it.
     """
     inside = sorted(
         (line for line in page.lines if _centre_in(line[1], bbox)), key=lambda line: line[1][1]
     )
     start = next((k for k, line in enumerate(inside) if _CAPTION_START_RE.match(line[0])), None)
     if not start:
+        others = [
+            r["bbox_2d"]
+            for r in page_regions
+            if r.get("bbox_2d") and r["bbox_2d"] != bbox and _region_task(r) not in _UNREAD_TASKS
+        ]
+        for text, line, _size in page.lines if start is None else inside[:1]:
+            x0, y0, x1, y1 = line
+            if (
+                y0 < bbox[1] <= y1 + (y1 - y0)
+                and bbox[0] <= (x0 + x1) / 2 <= bbox[2]
+                and _CAPTION_START_RE.match(text)
+                and not any(_centre_in(line, other) for other in others)
+            ):
+                return [min(bbox[0], x0 - 1.0), y0 - 1.0, max(bbox[2], x1 + 1.0), bbox[3]]
         return None
     caption_size = inside[start][2]
     kept = [
@@ -600,7 +618,9 @@ def _read_text(page: _PageText, bbox: Sequence[float]) -> str:
     left, bottom, right, top = _normalized_bbox_to_pdf_points(
         list(bbox), page.crop_box, page.rotation
     )
-    return _reconstruct_text_from_records(page.records, left, bottom, right, top)
+    return _reconstruct_text_from_records(
+        page.records, left, bottom, right, top, complete_lines=True
+    )
 
 
 def _drop_private_use(text: str) -> tuple[str, int, int]:
@@ -613,7 +633,9 @@ def _drop_private_use(text: str) -> tuple[str, int, int]:
     separately as *inside a word*: the text may have changed there. Rejecting
     the region instead loses whole paragraphs and reference lists for a few glyphs.
     """
-    if not any(unicodedata.category(ch) == "Co" for ch in text):
+    from bibr.ocr.native_text import _PRIVATE_USE_RE
+
+    if _PRIVATE_USE_RE.search(text) is None:
         return text, 0, 0
     kept: list[str] = []
     dropped = inside = 0
@@ -638,7 +660,8 @@ def _mark_unmapped_glyphs(text: str) -> tuple[str, int]:
     as "W m1"), so the mark stays in their place. No OCR follows on this route, so
     rejecting the region would lose the whole paragraph for one symbol.
 
-    A short line takes a few more, see :func:`_sparse_unmapped_glyphs`.
+    A short line or stand-alone symbols allow a few more, see
+    :func:`_sparse_unmapped_glyphs`.
     """
     from bibr.ocr.native_text import _is_disallowed_control_char
 
@@ -647,15 +670,15 @@ def _mark_unmapped_glyphs(text: str) -> tuple[str, int]:
     if not count:
         return text, 0
     if count > max(1, len(text) // _CHARS_PER_UNMAPPED_GLYPH) and not _sparse_unmapped_glyphs(
-        unmapped
+        text, unmapped
     ):
         return text, 0
     marked = (_UNMAPPED_GLYPH if bad else ch for ch, bad in zip(text, unmapped, strict=True))
     return "".join(marked), count
 
 
-def _sparse_unmapped_glyphs(unmapped: Sequence[bool]) -> bool:
-    """Whether the unmapped glyphs (*unmapped* flags each char) are a few single letters.
+def _sparse_unmapped_glyphs(text: str, unmapped: Sequence[bool]) -> bool:
+    """Whether the unmapped glyphs (*unmapped* flags each char) are isolated.
 
     A byline or a heading set in a font that maps every letter but its
     accented ones reads "Ana Mar\x03a Lo\x04pez" among its names: two marks in a
@@ -666,13 +689,19 @@ def _sparse_unmapped_glyphs(unmapped: Sequence[bool]) -> bool:
     leaves rejected. Only a short line (:data:`_MAX_SPARSE_UNMAPPED_GLYPH_CHARS`
     characters at most) takes them: a paragraph that shows a mark every few
     words ("e\x0ecient") is body text in a font with a broken ligature, which
-    the one-per-hundred limit rejects.
+    the one-per-hundred limit rejects. In a long byline, however, several
+    authors can each carry an unmapped mark set off by spaces. Keeping the
+    replacement marks leaves all words intact in this case.
     """
     count = sum(unmapped)
-    if len(unmapped) > _MAX_SPARSE_UNMAPPED_GLYPH_CHARS:
-        return False
     if count > len(unmapped) // _CHARS_PER_SPARSE_UNMAPPED_GLYPH:
         return False
+    if len(unmapped) > _MAX_SPARSE_UNMAPPED_GLYPH_CHARS:
+        return all(
+            (i == 0 or text[i - 1].isspace()) and (i + 1 == len(text) or text[i + 1].isspace())
+            for i, bad in enumerate(unmapped)
+            if bad
+        )
     return not any(a and b for a, b in zip(unmapped, unmapped[1:], strict=False))
 
 
@@ -822,6 +851,32 @@ def _expanded_table_bbox(
     return [nx0, ny0, nx1, ny1]
 
 
+def _chars_outside_captions(
+    page: _PageText, table: dict[str, Any], page_regions: Sequence[dict[str, Any]]
+) -> Sequence[tuple[str, tuple[float, float, float, float]]]:
+    """The page's characters without those of a caption that reaches into the table's box.
+
+    A caption can stand so close to its table that the box holds the lower parts of its letters, or
+    all of it. They would become the table's first row and break the names of the columns.
+    """
+    x0, y0, x1, y1 = table["bbox_2d"][:4]
+    captions = [
+        box
+        for other in page_regions
+        if other is not table
+        and str(other.get("label") or "") in _CAPTION_LABELS
+        and (box := other.get("bbox_2d"))
+        and box[0] < x1
+        and box[2] > x0
+        and box[1] < y1
+        and box[3] > y0
+        and _CAPTION_START_RE.match(_read_text(page, box))
+    ]
+    if not captions:
+        return page.chars
+    return [char for char in page.chars if not any(_centre_in(char[1], box) for box in captions)]
+
+
 def _collect_table_chars(
     page_chars: Sequence[tuple[str, tuple[float, float, float, float]]],
     *,
@@ -887,13 +942,13 @@ def _fill_region(
     page_regions: Sequence[dict[str, Any]] = (),
 ) -> str:
     """Fill one region from the text layer: "filled", "rejected" or "empty"."""
-    from bibr.input.consolidate_text import fix_ocr_artifacts
     from bibr.ocr.char_styles import styled_text_in_box
     from bibr.ocr.native_text import (
         _SHORT_NATIVE_TEXT_MIN_CHARS,
         STYLED_LABELS,
         _is_native_text_usable,
         _normalized_bbox_to_pdf_points,
+        _resolve_region_hyphens,
     )
     from bibr.ocr.text_layer_tables import build_table_structure, ruling_lines_in_box
 
@@ -906,7 +961,7 @@ def _fill_region(
         # Whitespace stays in, wherever it sits: it only ever ends a word.
         chars = _clean_table_chars(
             _collect_table_chars(
-                page.chars,
+                _chars_outside_captions(page, region, page_regions),
                 x0=table_bbox[0],
                 y0=float(bbox[1]),
                 x1=table_bbox[2],
@@ -925,9 +980,34 @@ def _fill_region(
         region_rules = (
             ruling_lines_in_box(page.ruling_lines, table_bbox) if page.ruling_lines else None
         )
+        table_script_styles: dict[tuple[float, float], int] | None = None
+        page_styles = getattr(page, "char_styles", None)
+        if page_styles:
+            from bibr.utils.inline_markup import SUB, SUP
+
+            script_mask = SUP | SUB
+            if any(st & script_mask for st in page_styles.values()):
+                mapped_scripts: dict[tuple[float, float], int] = {}
+                for g in chars:
+                    if not g[0] or g[0].isspace() or g[3] <= g[1] or g[4] <= g[2]:
+                        continue
+                    pl, pb, pr, pt = _normalized_bbox_to_pdf_points(
+                        [g[1], g[2], g[3], g[4]], page.crop_box, page.rotation
+                    )
+                    st = page_styles.get((round((pl + pr) * 0.5, 2), round((pb + pt) * 0.5, 2)), 0)
+                    if st & script_mask:
+                        mapped_scripts[
+                            (round((g[1] + g[3]) * 0.5, 2), round((g[2] + g[4]) * 0.5, 2))
+                        ] = st & script_mask
+                if mapped_scripts:
+                    table_script_styles = mapped_scripts
         tsr_meta: dict[str, Any] = {}
         rebuilt = build_table_structure(
-            chars, aspect=_page_aspect(page), rules=region_rules or None, tsr_meta=tsr_meta
+            chars,
+            aspect=_page_aspect(page),
+            rules=region_rules or None,
+            tsr_meta=tsr_meta,
+            script_styles=table_script_styles,
         )
         if rebuilt is None:
             return "empty"
@@ -942,10 +1022,10 @@ def _fill_region(
         return "filled"
     read_box = bbox
     if label in _CAPTION_LABELS:
-        read_box = _snapped_caption_box(page, bbox) or bbox
+        read_box = _snapped_caption_box(page, bbox, page_regions) or bbox
     text = _read_text(page, read_box)
     if "\x02" in text:
-        text = fix_ocr_artifacts(text, reference=label in _REFERENCE_LABELS, links=page.links)
+        text = _resolve_region_hyphens(text, label, page.records, page.links)
     if not text.strip():
         return "empty"
     is_formula = label in _FORMULA_LABELS or _region_task(region) == "formula"
@@ -1005,6 +1085,42 @@ def _fill_region(
     return "filled"
 
 
+def _captioned_raster(page: _PageText, prose: list[dict[str, Any]], covered: list[bool]) -> bool:
+    """Are all the missing text boxes inside the artwork of a captioned figure?
+
+    The layout detector can give each panel, axis or legend of a single
+    bitmap its own text box. A printed caption outside the image anchors
+    the page. A stamp over a scan or one missing paragraph outside the
+    artwork must still fail the coverage gate.
+    """
+    from bibr.ocr.native_text import (
+        _coverage_qualifies,
+        _image_coverage_from_boxes,
+        _pdf_points_to_normalized_bbox,
+    )
+
+    if (
+        page.ocr_layer
+        or not page.image_boxes
+        or _coverage_qualifies(_image_coverage_from_boxes(page.image_boxes, page.crop_box))
+    ):
+        return False
+    images = [
+        _pdf_points_to_normalized_bbox(b, page.crop_box, page.rotation) for b in page.image_boxes
+    ]
+    caption = False
+    for region, hit in zip(prose, covered, strict=True):
+        x0, y0, x1, y1 = region["bbox_2d"][:4]
+        x, y = (x0 + x1) / 2, (y0 + y1) / 2
+        if any(left <= x <= right and top <= y <= bottom for left, top, right, bottom in images):
+            continue
+        if not hit:
+            return False
+        if _CAPTION_START_RE.match(region.get("content") or ""):
+            caption = True
+    return caption
+
+
 def _judge(
     page: _PageText,
     regions: list[dict[str, Any]],
@@ -1027,8 +1143,13 @@ def _judge(
         return PageGateResult("no_text_layer" if readable else None)
     if page.invisible:
         return PageGateResult("invisible_ocr_layer")
-    prose_boxes = [tuple(float(v) for v in r["bbox_2d"][:4]) for r in prose]
-    glyph_boxes = [box for _, box in page.glyphs if 0 <= box[0] <= 1000 and 0 <= box[1] <= 1000]
+    prose_boxes: list[Box] = []
+    for region in prose:
+        x0, y0, x1, y1 = region["bbox_2d"][:4]
+        prose_boxes.append((float(x0), float(y0), float(x1), float(y1)))
+    glyph_boxes: list[Box] | np.ndarray | None = page._coverage_boxes
+    if glyph_boxes is None:
+        glyph_boxes = [box for _, box in page.glyphs if 0 <= box[0] <= 1000 and 0 <= box[1] <= 1000]
     covered = covered_regions(prose_boxes, glyph_boxes)
     total_area = sum(_area(box) for box in prose_boxes)
     coverage = (
@@ -1042,13 +1163,21 @@ def _judge(
     lexical = lexical_profile(
         str(r.get("content") or "") for r in prose if outcomes.get(id(r)) == "filled"
     )
-    return judge_page(
+    verdict = judge_page(
         coverage=coverage,
         rejected_regions=rejected,
         read_regions=len(read),
         lexical=lexical,
         region_coverage=region_coverage,
     )
+    if verdict.reason == "low_coverage" and _captioned_raster(page, prose, covered):
+        # Keep the original coverage diagnostics. The lexical and corruption
+        # checks still apply and each empty box is reported as unread.
+        quality = judge_page(
+            coverage=None, rejected_regions=rejected, read_regions=len(read), lexical=lexical
+        )
+        return PageGateResult(quality.reason, verdict.metrics)
+    return verdict
 
 
 def _page_ranges(numbers: Sequence[int]) -> str:
@@ -1116,8 +1245,12 @@ def read_text_layer(
                     read_ocr_layer=read_ocr_layer,
                     defer_lines=True,
                     include_ruling_lines=has_tables,
+                    include_image_boxes=any(
+                        r.get("label") in {"image", "chart", "figure_title", "vision_footnote"}
+                        for r in layouts[slot]
+                    ),
                 )
-            page._materialize()
+            page._materialize(need_chars=has_tables)
             regions = layouts[slot]
             verdict = _read_page(page, regions, result, min_printable_ratio=min_printable_ratio)
             result.pages.append(verdict)
@@ -1168,7 +1301,7 @@ class TextLayerStream:
         *,
         records: list[tuple[str, float, float, bool]] | None = None,
         chars: list[tuple[str, tuple[float, float, float, float]]] | None = None,
-        page_cache: dict[str, object] | None = None,
+        page_cache: PageTextCache | None = None,
         copy_regions: bool = True,
         links: Any = None,
     ) -> None:
@@ -1201,6 +1334,8 @@ class TextLayerStream:
                 include_ruling_lines=has_tables,
                 links=links,
             )
+            if page_cache is not None and "image_boxes" in page_cache:
+                text.image_boxes = page_cache["image_boxes"]
             stored_regions = deepcopy(regions) if copy_regions else regions
         except Exception:  # noqa: BLE001 - the caller reads the text layer again
             logger.debug("Streamed text-layer read failed on page %d", page_index, exc_info=True)
@@ -1215,12 +1350,18 @@ class TextLayerStream:
             return
         pending = self._pending
         self._pending = []
-        for slot, page_index, text, regions, already_copied in pending:
+        # Release each page's records before projecting the next page.
+        pending.reverse()
+        while pending:
+            slot, page_index, text, regions, already_copied = pending.pop()
             try:
                 broken_lines = (
                     broken_lines_by_slot.get(slot) if broken_lines_by_slot is not None else None
                 )
-                text._materialize(broken_lines=broken_lines)
+                text._materialize(
+                    broken_lines=broken_lines,
+                    need_chars=any(_region_task(r) == "table" for r in regions),
+                )
                 copied = regions if already_copied else deepcopy(regions)
                 verdict = _read_page(
                     text, copied, self._result, min_printable_ratio=self._min_printable_ratio
@@ -1415,6 +1556,66 @@ def _finish_read(result: TextLayerRead) -> TextLayerRead:
     return result
 
 
+_COI_LINE = re.compile(r"(?im)^[ \t]*(?:competing interests?|conflicts? of interest):[ \t]*\S")
+_GRANT_LINE = re.compile(
+    r"(?im)^[ \t]*(?:grant information|funding(?: information)?|financial support):[ \t]*\S"
+)
+_GRANT_NUMBER = re.compile(r"(?i)\b(?:grant|award)\s+(?:no\.?|number|#)\s*[:#]?\s*[\w-]*\d")
+
+
+def _recover_declarations(page: _PageText, regions: list[dict[str, Any]]) -> None:
+    """Keep author declarations that layout boxed as asides or one uncaptioned image."""
+    from bibr.scan.page_kind import _TEXT_LABELS
+
+    prose = [r for r in regions if r.get("label") in _TEXT_LABELS]
+    declaration = None
+    for aside in reversed(regions):
+        if aside.get("label") != "aside_text":
+            continue
+        box = aside.get("bbox_2d")
+        if (
+            not box
+            or len(box) < 4
+            or any(_centre_in(box, r["bbox_2d"]) for r in prose if r.get("bbox_2d"))
+        ):
+            continue
+        text = _read_text(page, box).strip()
+        # A grant statement carried from the previous page can start in
+        # mid-sentence above the competing-interests statement.
+        grant_tail = (
+            declaration is not None
+            and abs(box[0] - declaration[0]) <= 25
+            and 0 <= declaration[1] - box[3] <= 25
+            and _GRANT_NUMBER.search(text)
+        )
+        if _COI_LINE.match(text) or _GRANT_LINE.match(text) or grant_tail:
+            aside.update(label="text", task_type="text")
+            prose.append(aside)
+            declaration = box
+
+    if prose:
+        return
+    images = [r for r in regions if r.get("label") == "image"]
+    if len(images) != 1:
+        return
+    image = images[0]
+    bbox = image.get("bbox_2d")
+    if not bbox or len(bbox) < 4 or _region_task(image) != "skip":
+        return
+    # Require a labelled author block and both declarations on separate
+    # lines. A graphic about conflicts or grant funding is still a figure.
+    text = _read_text(page, bbox).strip()
+    if (
+        re.match(
+            r"(?i)(?:corresponding authors?|correspondence|author (?:roles|contributions)):[ \t]*\S",
+            text,
+        )
+        and _COI_LINE.search(text)
+        and _GRANT_LINE.search(text)
+    ):
+        image.update(label="text", task_type="text")
+
+
 def _read_page(
     page: _PageText,
     regions: list[dict[str, Any]],
@@ -1422,6 +1623,8 @@ def _read_page(
     *,
     min_printable_ratio: float,
 ) -> TextLayerPage:
+    if page.index < 3 and page.char_count and not page.invisible:
+        _recover_declarations(page, regions)
     readable = [r for r in regions if _region_task(r) not in _UNREAD_TASKS]
     outcomes: dict[int, str] = {}
     failed: Counter = Counter()
@@ -1762,9 +1965,10 @@ async def read_file_text_layer(
         return
     # Unset, not off: OCR_TEXT_LAYER_READ_OCR_LAYER=false keeps the refusal.
     if settings.ocr.text_layer_read_ocr_layer is None:
-        read, fs.text_layer_ocr_layer_refusal = await asyncio.to_thread(
+        selected, fs.text_layer_ocr_layer_refusal = await asyncio.to_thread(
             _read_ocr_layer_instead, fs, settings, read
         )
+        read = selected
     apply_text_layer_read(fs, read)
     failed = [page for page in read.pages if not page.ok]
     logger.info(

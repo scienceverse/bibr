@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Sequence
+from functools import partial
 from numbers import Integral
 from pathlib import Path
 
@@ -38,7 +39,7 @@ RUNTIME_MAX_LENGTH = 256
 def _softmax(x: np.ndarray, axis: int = -1) -> np.ndarray:
     shifted = x - x.max(axis=axis, keepdims=True)
     e = np.exp(shifted)
-    return e / e.sum(axis=axis, keepdims=True)
+    return np.asarray(e / e.sum(axis=axis, keepdims=True))
 
 
 class OnnxSectionClassifierModel:
@@ -146,7 +147,7 @@ class OnnxSectionClassifierModel:
             type_logits, top_logits = run_probe(
                 self._model_path,
                 shape,
-                lambda feeds=feeds: self.session.run(["type_logits", "top_level_logits"], feeds),
+                partial(self.session.run, ["type_logits", "top_level_logits"], feeds),
             )
             n = len(contexts)
             check_output(

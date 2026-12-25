@@ -1,10 +1,12 @@
 """Tests for the lazy, thread-safe paper-classifier orchestration entry.
 
-Mirrors section_classifier._get_trained_model_async. No real HF model — a fake
-PaperClassifierModel is injected via the module-level cache.
+Mirrors section_classifier._get_trained_model_async. No real HF model — the asynchronous
+model lookup is stubbed for prediction tests.
 """
 
 from __future__ import annotations
+
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -14,9 +16,7 @@ from bibr.structure import paper_classifier as pc
 
 @pytest.fixture(autouse=True)
 def _reset_cache(monkeypatch):
-    monkeypatch.setattr(pc, "_paper_model_cache", None)
-    yield
-    monkeypatch.setattr(pc, "_paper_model_cache", None)
+    monkeypatch.setattr(pc._paper_model_cache, "_entry", None)
 
 
 class _FakePrediction:
@@ -52,7 +52,7 @@ async def test_get_model_async_returns_none_when_unset(monkeypatch):
 async def test_classify_returns_full_tuple_when_configured(monkeypatch):
     fake = _FakeModel()
     monkeypatch.setattr(Settings.ml, "paper_classifier_model_id", "fake/repo")
-    monkeypatch.setattr(pc, "_paper_model_cache", fake)
+    monkeypatch.setattr(pc, "_get_paper_model_async", AsyncMock(return_value=fake))
 
     result = await pc.classify_paper_async("My Title", "My abstract")
 
@@ -68,11 +68,9 @@ async def test_classify_returns_full_tuple_when_configured(monkeypatch):
     assert fake.calls == [[("My Title", "My abstract")]]
 
 
-async def test_sentinel_false_short_circuits(monkeypatch):
-    """After a first miss the cache holds sentinel False; no reload attempt."""
+async def test_disabled_classifier_short_circuits(monkeypatch):
     monkeypatch.setattr(Settings.ml, "paper_classifier_model_id", None)
-    # Prime the cache the way _get_paper_model does on a miss.
-    monkeypatch.setattr(pc, "_paper_model_cache", False)
+    assert pc._get_paper_model() is None
     assert await pc._get_paper_model_async() is None
     assert await pc.classify_paper_async("t", "a") is None
 
@@ -84,7 +82,6 @@ async def test_managed_resource_is_used_instead_of_lazy_singleton(monkeypatch):
         async def classify_paper(self, item):
             return fake.classify_batch([item])[0]
 
-    monkeypatch.setattr(pc, "_paper_model_cache", None)
     result = await pc.classify_paper_async(
         "Managed",
         "batch",
@@ -102,7 +99,7 @@ async def test_empty_title_and_abstract_returns_none_without_running_model(monke
     path with the full classification text."""
     fake = _FakeModel()
     monkeypatch.setattr(Settings.ml, "paper_classifier_model_id", "fake/repo")
-    monkeypatch.setattr(pc, "_paper_model_cache", fake)
+    monkeypatch.setattr(pc, "_get_paper_model_async", AsyncMock(return_value=fake))
 
     assert await pc.classify_paper_async("", "") is None
     assert await pc.classify_paper_async("   ", "  ") is None
@@ -129,7 +126,7 @@ async def test_nonempty_title_with_empty_abstract_still_runs_model(monkeypatch):
     a real title with no abstract still goes to the model."""
     fake = _FakeModel()
     monkeypatch.setattr(Settings.ml, "paper_classifier_model_id", "fake/repo")
-    monkeypatch.setattr(pc, "_paper_model_cache", fake)
+    monkeypatch.setattr(pc, "_get_paper_model_async", AsyncMock(return_value=fake))
 
     assert await pc.classify_paper_async("Some title", "") is not None
     assert fake.calls == [[("Some title", "")]]

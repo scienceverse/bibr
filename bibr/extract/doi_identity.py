@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from dataclasses import replace
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING
@@ -46,6 +47,23 @@ EDGE_TRUNCATED = "edge_truncated"
 
 _DOI_RE = DOI_CANDIDATE_RE
 _REFERENCE_PREFIX_RE = re.compile(r"^\s*(?:\[\d+[A-Za-z]?\]|\d+[.)]\s)")
+# A front-page credit can give the entire citation, including many authors,
+# between this label and its DOI. The label must introduce the line.
+_RELATED_ARTICLE_LABEL_RE = re.compile(
+    r"^\W*(?:related|companion|linked)\s+(?:research\s+)?(?:articles?|papers?|works?)\s*:",
+    re.IGNORECASE,
+)
+_REGISTRATION_LABEL_RE = re.compile(
+    r"^\W*(?:trial|study|protocol)\s+(?:pre[- ]?)?registration\s*:", re.IGNORECASE
+)
+# A separate field can start even when the previous item had no DOI. A
+# bare "DOI:" after the title of a companion paper still belongs to it.
+_ARTICLE_FIELD_RE = re.compile(
+    r"(?:^|[.;|\n])\s*(?:our\s+doi|(?:article|paper)\s+doi"
+    r"|(?:doi\s+of\s+)?this\s+(?:article|paper)(?:\s+doi)?"
+    r"|(?:how\s+to\s+|please\s+)?cite\s+this\s+(?:article|paper))\s*:",
+    re.IGNORECASE,
+)
 # Component and supplement DOIs extend the article DOI they belong to. PLOS
 # numbers a figure, table or supporting file with a zero-padded suffix
 # (``.g001``, ``.t002``, ``.s003``); the padding is what separates it from the
@@ -155,6 +173,18 @@ def doi_sha256(value: str) -> str:
 # label in front ("Journal DOI: www.doi.org/…") is left stranded on the prefix
 # and every marker pattern below misses.
 _DOI_HOST = r"(?:https?://)?(?:www\.)?(?:dx\.)?doi\.org/"
+_EMPTY_REGISTRATION_RE = re.compile(
+    rf"\s*(?:not\s+applicable|none|n/?a)\s*[.;|]?\s*doi\s*:\s*(?:{_DOI_HOST})?\s*",
+    re.IGNORECASE,
+)
+# Some journals put the publication history and a bare DOI at the very
+# end, after the reference list, without opening a new section.
+_ARTICLE_DATE = r"(?:(?:\d{1,2}\s+[^\W\d_]+|[^\W\d_]+\s+\d{1,2},?)\s+(?:19|20)\d{2})"
+_PUBLICATION_HISTORY_RE = re.compile(
+    rf"\s*(?:submitted|received):?\s+{_ARTICLE_DATE}\s+accepted:?\s+{_ARTICLE_DATE}\s+"
+    rf"published(?:\s+online)?:?\s+{_ARTICLE_DATE}\s+(?:doi:\s*|{_DOI_HOST})?",
+    re.IGNORECASE,
+)
 
 
 def _marker_kind(text: str, start: int) -> str:
@@ -274,6 +304,24 @@ def _in_front_matter(
     )
 
 
+def _leading_notice(text: str, start: int) -> str | None:
+    """Which front-page notice, if any, still owns the DOI at *start*?"""
+    registration = _REGISTRATION_LABEL_RE.match(text)
+    if not registration and not _RELATED_ARTICLE_LABEL_RE.match(text):
+        return None
+    first = _DOI_RE.search(text, 0, start)
+    between = text[first.end() if first else 0 : start]
+    if _ARTICLE_FIELD_RE.search(between) or (first and _SELF_CITATION_RE.search(between)):
+        return None
+    if not registration:
+        return "related"
+    # "Trial registration: not applicable. DOI: ..." is two fields. A
+    # registration naming a registry or protocol keeps its DOI.
+    if _EMPTY_REGISTRATION_RE.fullmatch(text, registration.end(), start):
+        return None
+    return "registration"
+
+
 def _candidate_from_match(
     text: str,
     match: re.Match[str],
@@ -303,11 +351,19 @@ def _candidate_from_match(
     in_front = _in_front_matter(
         source_kind=source_kind, section_type=section_value, page=page, front_block=front_block
     )
+    publication_history = (
+        source_kind == "sentence"
+        and region_type == "text"
+        and _PUBLICATION_HISTORY_RE.fullmatch(text, 0, match.start())
+        and not text[match.end() :].strip()
+    )
 
+    notice = _leading_notice(text, match.start())
     rejection_reason = None
     if (
-        section_value == CanonicalSection.REFERENCES.value
+        (section_value == CanonicalSection.REFERENCES.value and not publication_history)
         or (_REFERENCE_PREFIX_RE.match(text) and not _YEAR_LED_CITATION_RE.match(text))
+        or notice == "related"
         or marker_kind == "reference_doi"
     ):
         semantic_context = "reference"
@@ -317,7 +373,7 @@ def _candidate_from_match(
         semantic_context = "parent_or_component"
         rejection_reason = "component_candidate"
         tier = 0
-    elif marker_kind == "data_doi":
+    elif marker_kind == "data_doi" or notice == "registration":
         semantic_context = "data_or_code"
         rejection_reason = "data_or_code_candidate"
         tier = 0
@@ -348,6 +404,10 @@ def _candidate_from_match(
         semantic_context = "parent_or_component"
         rejection_reason = "component_candidate"
         tier = 0
+    elif publication_history:
+        marker_kind = "publication_history"
+        semantic_context = "article_self"
+        tier = EXPLICIT_SELF_ID
     elif marker_kind == "explicit_doi" and in_front:
         semantic_context = "article_self"
         tier = EXPLICIT_SELF_ID
@@ -450,13 +510,12 @@ _RESYNC_REACH = 512
 # can become a hyphen) are set aside before the walk, which cannot see across
 # a long one.
 _DELETED_RUN_RE = re.compile(rf"(?:(?!\x02){CONTROL_CHAR_RE.pattern}){{{_RESYNC_WIDTH},}}")
-_SPACE_RUN_RE = re.compile(r"\s+")
 _LONG_SPACE_RE = re.compile(rf"\s{{{_RESYNC_WIDTH},}}")
 
 _Opcode = tuple[str, int, int, int, int]
 
 
-def _shifted(ops: list[_Opcode], i: int, j: int) -> list[_Opcode]:
+def _shifted(ops: Sequence[_Opcode], i: int, j: int) -> list[_Opcode]:
     return [(tag, i + a1, i + a2, j + b1, j + b2) for tag, a1, a2, b1, b2 in ops]
 
 
@@ -517,10 +576,9 @@ def _repaired_stretch(source: str, i: int, cleaned: str, j: int) -> tuple[list[_
     # A wrap or URL bridge took out a whitespace run the window cannot see
     # past: it is deleted whole, and no alignment of the window crosses one
     # the repaired text lacks.
+    if not b[0].isspace() and (run := _LONG_SPACE_RE.match(source, i)):
+        return [("delete", i, run.end(), j, j)], run.end(), j
     space = _LONG_SPACE_RE.search(source, i, i + width + _RESYNC_WIDTH)
-    if space is not None and space.start() == i and not b[0].isspace():
-        end = _SPACE_RUN_RE.match(source, i).end()
-        return [("delete", i, end, j, j)], end, j
     cut = len(source)
     if space is not None and not _LONG_SPACE_RE.search(cleaned, j, j + width + _RESYNC_WIDTH):
         cut = space.start()
@@ -856,7 +914,11 @@ def _promote_self_citation(
     key = (sentence.section_id, sentence.paragraph_id)
     cue, strong = _citation_cue(text)
     carried = open_cues.pop(key, None)
-    if carried is not None and cue is None and _ANOTHER_WORK_RE.search(text):
+    if (
+        carried is not None
+        and cue is None
+        and (_ANOTHER_WORK_RE.search(text) or _RELATED_ARTICLE_LABEL_RE.match(text))
+    ):
         return found
     target = None
     if carried is not None and found:
@@ -959,6 +1021,175 @@ def _promote_before_citation_cue(
     return promoted
 
 
+def _resolve_printed_version(contents, candidates: list[DoiCandidate]) -> None:
+    """Disambiguate a version history with the title's own peer-review tag.
+
+    An earlier version PDF can list a newer version's DOI alongside its
+    own. Require one title section, one printed version, and identical DOI
+    stems. Repetitions elsewhere in the front matter must agree with the
+    title. Never manufacture a missing DOI or override a self-citation.
+    """
+    title: list[int] = []
+    other: set[str] = set()
+    for i, candidate in enumerate(candidates):
+        if candidate.selection_tier == EXPLICIT_SELF_ID:
+            return
+        if candidate.selection_tier < FRONT_MATTER_OR_REPEATED_FURNITURE:
+            continue
+        if candidate.page == 1 and candidate.section_type == CanonicalSection.TITLE.value:
+            title.append(i)
+        else:
+            other.add(candidate.normalized)
+    if len(title) < 2 or len({candidates[i].section_id for i in title}) != 1:
+        return
+    values = {candidates[i].normalized for i in title}
+    if len(values) < 2 or len({v.rpartition(".")[0] for v in values}) != 1:
+        return
+    if not all(v.rpartition(".")[2].isdigit() for v in values):
+        return
+    from bibr.extract.title_marks import printed_review_version
+
+    versions = {
+        version
+        for sentence in contents.sentences
+        if sentence.page_number == 1
+        and sentence.section_id == candidates[title[0]].section_id
+        and (version := printed_review_version(sentence.text or ""))
+    }
+    if len(versions) != 1:
+        return
+    suffix = "." + versions.pop()
+    for i in title:
+        candidate = candidates[i]
+        if candidate.normalized.endswith(suffix) and other.issubset({candidate.normalized}):
+            candidates[i] = replace(
+                candidate,
+                marker_kind="printed_version",
+                semantic_context="article_self",
+                selection_tier=EXPLICIT_SELF_ID,
+            )
+
+
+def _reference_footer_lines(contents, section_map) -> set[str]:
+    """Isolated reference continuations mislabelled as page footers.
+
+    The list must continue on the following page. Require a hanging indent
+    and ordinary line spacing under the preceding reference, unlike a page
+    footer separated by white space or aligned with the page edge.
+    """
+    if not any(_LONE_DOI_LINE_RE.fullmatch(line.strip()) for line in contents.detected_footers):
+        return set()
+    regions = getattr(contents, "region_summaries", ()) or ()
+    tails = set()
+    for i, line in enumerate(regions):
+        if not i or line.label != "footer" or not line.bbox or not line.content:
+            continue
+        text = line.content.strip()
+        if not _LONE_DOI_LINE_RE.fullmatch(text):
+            continue
+        above = regions[i - 1]
+        if (
+            above.page != line.page
+            or not above.bbox
+            or _section_type(section_map.get(above.section_id), above.page)
+            != CanonicalSection.REFERENCES.value
+        ):
+            continue
+        x1, top, x2, bottom = line.bbox
+        if (
+            0 <= top - above.bbox[3] < bottom - top
+            and above.bbox[0] < x1 < x2 < above.bbox[2]
+            and any(
+                row.page == line.page + 1 and row.section_id == above.section_id
+                for row in regions[i + 1 :]
+            )
+        ):
+            tails.add(text)
+    return tails
+
+
+def _post_reference_doi(contents, candidates: list[DoiCandidate]) -> DoiCandidate | None:
+    """Recover a detached publication line joined to the last reference.
+
+    Some short papers print their own DOI below the bibliography. The
+    sentence parser can append that line to the last entry. Require both a
+    distinct DOI already ending that entry and a separate, right-aligned
+    resolver outside the reference box. Keep the sentence readings rejected.
+    """
+    if any(c.rejection_reason is None for c in candidates):
+        return None
+    resolution = getattr(contents, "front_matter_resolution", None)
+    if resolution is not None and (
+        resolution.selected_block_id is None or len(resolution.blocks) != 1
+    ):
+        return None
+    refs = [
+        c
+        for c in candidates
+        if c.source_kind == "sentence" and c.section_type == CanonicalSection.REFERENCES.value
+    ]
+    if len(refs) < 2:
+        return None
+    entry, tail = refs[-2:]
+    if (
+        entry.text_id != tail.text_id
+        or entry.normalized == tail.normalized
+        or tail.marker_kind != "doi_url"
+        or tail.region_index is None
+    ):
+        return None
+    regions = [
+        r
+        for r in getattr(contents, "region_summaries", ()) or ()
+        if r.label not in {"header", "footer", "page_number"}
+    ]
+    if not regions:
+        return None
+    line = regions[-1]
+    text = (line.content or "").strip()
+    if (
+        line.label != "text"
+        or line.page != tail.page
+        or line.section_id != tail.section_id
+        or line.bbox is None
+        or line.native_text_edge_cut
+        or len(text) >= 200
+        or not _LONE_DOI_LINE_RE.fullmatch(text)
+    ):
+        return None
+    left, top, right, bottom = line.bbox
+    height = bottom - top
+    if height <= 0 or not any(
+        box.label == "reference"
+        and box.page == line.page
+        and box.section_id == line.section_id
+        and box.bbox is not None
+        and box.index <= tail.region_index < line.index
+        and left - box.bbox[0] > height
+        and abs(right - box.bbox[2]) < height
+        and top - box.bbox[3] >= height / 2
+        for box in regions
+    ):
+        return None
+    found = _candidates_from_text(
+        text,
+        source_kind="publication_region",
+        page=line.page,
+        section_id=line.section_id,
+        section_type=None,
+        region_index=line.index,
+        region_type=line.label,
+        text_id=None,
+    )
+    if len(found) != 1 or found[0].rejection_reason or found[0].normalized != tail.normalized:
+        return None
+    return replace(
+        found[0],
+        semantic_context="structural_furniture",
+        selection_tier=FRONT_MATTER_OR_REPEATED_FURNITURE,
+    )
+
+
 def collect_doi_candidates(
     contents, pdf_evidence: PdfDoiEvidence | None = None
 ) -> tuple[DoiCandidate, ...]:
@@ -1007,19 +1238,22 @@ def collect_doi_candidates(
         ("footer", line) for line in contents.detected_footers
     ]
     counts = Counter(line.strip().casefold() for _, line in furniture)
+    reference_tails = _reference_footer_lines(contents, section_map)
     cut_texts, cut_regions = _edge_cut_sources(contents)
     cut: set[int] = set()
     for source_kind, line in furniture:
+        repeated = counts[line.strip().casefold()]
+        reference = source_kind == "footer" and repeated == 1 and line.strip() in reference_tails
         found = _candidates_from_text(
             line,
             source_kind=source_kind,
             page=None,
             section_id=None,
-            section_type=None,
+            section_type=CanonicalSection.REFERENCES.value if reference else None,
             region_index=None,
             region_type=source_kind,
             text_id=None,
-            repeated_count=counts[line.strip().casefold()],
+            repeated_count=repeated,
         )
         if _summary_key(line) in cut_texts:
             cut.update(id(candidate) for candidate in found)
@@ -1032,11 +1266,12 @@ def collect_doi_candidates(
     )
 
     preparsed = getattr(contents, "preparsed_metadata", None)
-    structured_doi = _canonical_doi(getattr(preparsed, "doi", None))
+    raw_doi = getattr(preparsed, "doi", None)
+    structured_doi = _canonical_doi(raw_doi)
     if structured_doi:
         candidates.append(
             DoiCandidate(
-                raw=str(preparsed.doi),
+                raw=str(raw_doi),
                 normalized=structured_doi,
                 source_kind="structured_metadata",
                 page=None,
@@ -1054,9 +1289,12 @@ def collect_doi_candidates(
     candidates.extend(_publication_table_doi_candidates(contents))
     if pdf_evidence is not None:
         candidates = _with_pdf_evidence(contents, candidates, pdf_evidence, section_map)
+    if publication_line := _post_reference_doi(contents, candidates):
+        candidates.append(publication_line)
     candidates = _reject_page_number_overruns(candidates)
     if cut:
         candidates = _reject_edge_cuts(candidates, cut)
+    _resolve_printed_version(contents, candidates)
     return tuple(candidates)
 
 
@@ -1262,6 +1500,16 @@ def _text_layer_candidates(
             )
             region = _region_at(regions, center)
         section_id, section_type = _region_context(region, section_map)
+        region_type = region.label if region is not None else None
+        if (
+            line.article_access_box
+            and region_type in {"image", "table"}
+            and _section_type(section_map.get(section_id), line.page)
+            != CanonicalSection.REFERENCES.value
+        ):
+            # The DOI and its access heading were printed beside a QR code.
+            # Keep all ordinary component, funder and data DOI exclusions.
+            region_type, section_type = "publication_metadata", None
         candidate = _candidate_from_match(
             cleaned,
             match,
@@ -1271,7 +1519,7 @@ def _text_layer_candidates(
             section_id=section_id,
             section_type=section_type,
             region_index=region.index if region is not None else None,
-            region_type=region.label if region is not None else None,
+            region_type=region_type,
             text_id=None,
         )
         if candidate is None:
@@ -1372,6 +1620,10 @@ def _overruns_line(
     if not rest or not joined.startswith(rest):
         return None
     after = joined[len(rest) : len(rest) + 1]
+    # A wrapped publisher URL can still carry its supplement path or query
+    # after the DOI. Apply the same end rule as for an unwrapped URL.
+    if after in {"/", "?"} and _canonical_doi(reading.normalized + joined) == parsed.normalized:
+        return False
     return bool(after) and not after.isspace() and after not in _DOI_CLOSERS
 
 

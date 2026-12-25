@@ -268,6 +268,53 @@ async def test_resolver_unexpected_error_falls_through_to_crossref():
     crossref.search.assert_called_once()
 
 
+async def test_authoritative_prefetch_only_falls_back_for_bad_replies():
+    """Run the real search client and prefetch with a hit, a miss and two errors."""
+    import json
+
+    import httpx
+
+    from bibr.clients.resolver import ResolverClient
+    from bibr.enrich.references import enrich_references
+
+    hit, miss, malformed, unavailable = refs = [
+        _make_ref(bib_id=i, title=f"Testing the resolver with {kind}")
+        for i, kind in enumerate(("a match", "no matches", "bad JSON", "no connection"), 1)
+    ]
+
+    def handle(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        title = json.loads(request.content)["title"]
+        if title == unavailable.title:
+            raise httpx.ConnectError("unavailable")
+        candidates = {
+            hit.title: [_candidate(title=hit.title, doi="10.1234/primary")],
+            miss.title: [],
+            malformed.title: None,
+        }
+        return httpx.Response(200, json={"candidates": candidates[title]})
+
+    crossref = _mock_crossref()
+    crossref.search.return_value = {"message": {"items": []}}
+    async with httpx.AsyncClient(
+        base_url="https://resolver.invalid", transport=httpx.MockTransport(handle)
+    ) as client:
+        await enrich_references(
+            refs,
+            crossref_client=crossref,
+            resolver_client=ResolverClient(str(client.base_url), client=client),
+            settings=_fallback_settings(fallback_sources=[]),
+        )
+    assert hit.match[MatchSource.OPENALEX].id == "10.1234/primary"
+    assert not miss.match
+    assert crossref.search.await_count == 2
+    assert {call.kwargs["query"] for call in crossref.search.await_args_list} == {
+        malformed.title,
+        unavailable.title,
+    }
+
+
 async def test_authoritative_resolver_search_miss_skips_crossref(monkeypatch):
     """In authoritative mode the resolver is backed by the same corpus as CrossRef,
     so a clean title-search miss must NOT re-query CrossRef."""

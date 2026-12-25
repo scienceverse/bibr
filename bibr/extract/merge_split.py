@@ -50,8 +50,15 @@ _INTITLE_REACH = 120
 
 _TOKEN = re.compile(r"\S+")
 _CAP_TOKEN = re.compile(r"[A-Z][\w.''\-]*$")
+_CAP_TOKEN_BODY = re.compile(r"[\w.''\-]+$")
 _CONNECTOR = {"and", "of", "for", "the", "&", "de", "van", "von", "der"}
 _MAX_LEAD = 60
+
+
+def _is_cap_token(clean: str) -> bool:
+    """True when ``clean`` opens with a Unicode uppercase letter and has word/name syntax."""
+    return bool(clean) and clean[0].isupper() and bool(_CAP_TOKEN_BODY.match(clean))
+
 
 # Bare-year reference onset (arXiv / ACL / Springer "FirstName LastName, ...
 # YEAR. Title." style). Unlike _DATE_ANCHOR the year is unparenthesized, so the
@@ -122,6 +129,72 @@ _NUM_EDITION_AFTER = re.compile(
 # Any letter: the title text that separates two references' date anchors.
 _LETTER = re.compile(r"[^\W\d_]")
 
+# Prepositions and citation-cue verbs that open an in-title/in-note citation
+# ("From Brown (1958) to today", "See Smith (2001)", "In Jones (2010)") rather
+# than a new reference's author lead, unless closed by sentence punctuation and
+# followed by explicit author syntax (comma, "&", or initials).
+_LEAD_PREPOSITION_OR_CUE = frozenset(
+    {
+        "about",
+        "after",
+        "against",
+        "around",
+        "as",
+        "before",
+        "between",
+        "beyond",
+        "by",
+        "cf",
+        "compare",
+        "despite",
+        "during",
+        "following",
+        "for",
+        "from",
+        "in",
+        "into",
+        "like",
+        "on",
+        "over",
+        "per",
+        "see",
+        "since",
+        "through",
+        "to",
+        "toward",
+        "towards",
+        "under",
+        "unlike",
+        "upon",
+        "using",
+        "via",
+        "with",
+        "within",
+        "without",
+    }
+)
+_SENTENCE_CLOSE_CHARS = '.?!)]"”'
+_LEAD_FIRST_WORD_RE = re.compile(r"[^\W\d_]+")
+_LEAD_INITIALS_RE = re.compile(r"(?:^|[\s,])[A-ZÀ-ÖØ-Þ]\.")
+
+# Bare-year byline and post-year title guards: reject single-word org/venue
+# acronyms ("IEEE", "SPECOM", "Springer") without multi-word or initialed author
+# syntax, and reject post-year tails that open with a page range, link
+# boilerplate ("Publisher Full Text"), or a web/access locator rather than a
+# work title.
+_BYLINE_CONJUNCTION_RE = re.compile(r"\b(?:and|et|und)\b", re.IGNORECASE)
+_BYLINE_WORDS_RE = re.compile(r"[^\W\d_]+")
+_NON_TITLE_AFTER_YEAR_RE = re.compile(
+    r"^(?:"
+    r"(?:pp?\.\s*)?\d{1,6}\s*[-–—]\s*\d{1,6}(?:\s*[.,;|]|$)"
+    r"|pp?\.\s*\d+"
+    r"|(?:Publisher\s+Full\s+Text|PubMed\s+Abstract|PubMed\s+Central|Google\s+Scholar|CrossRef)\b"
+    r"|(?:also\s+)?(?:available\s+(?:at|from|on|online)|retrieved\s+(?:from|on)"
+    r"|accessed(?:\s+on)?|https?://|www\.|doi\s*:)"
+    r")",
+    re.IGNORECASE,
+)
+
 
 def _last_cap_run_start(
     s: str, tokens: list[tuple[int, int]], token_starts: list[int], end: int, reach: int
@@ -140,8 +213,14 @@ def _last_cap_run_start(
         off, tok_end = tokens[i]
         if off < reach and start is None:
             return None
-        clean = s[off : min(tok_end, end)].strip(".,;&")
-        if not (_CAP_TOKEN.match(clean) or (start is not None and clean.lower() in _CONNECTOR)):
+        raw_tok = s[off : min(tok_end, end)]
+        clean = raw_tok.strip(".,;&")
+        if start is not None and raw_tok.endswith(".") and not _is_initials_token(raw_tok):
+            break
+        if not (
+            _is_cap_token(clean)
+            or (start is not None and (raw_tok in {"&", "…", "..."} or clean.lower() in _CONNECTOR))
+        ):
             break
         if off < reach:
             return None
@@ -149,15 +228,33 @@ def _last_cap_run_start(
     return start
 
 
+_BYLINE_CONTINUATION_BEFORE_RE = re.compile(
+    r"(?:[,&…]|\.\.\.|\b(?:and|et|und))$",
+    re.IGNORECASE,
+)
+
+
 def _is_author_like(lead: str) -> bool:
     """True when ``lead`` looks like a short author/org name, not prose or a title."""
-    if not lead or len(lead) > _MAX_LEAD or not lead[:1].isupper():
+    max_len = _MAX_BYLINE_LEAD if ("," in lead or "&" in lead or "…" in lead) else _MAX_LEAD
+    if not lead or len(lead) > max_len or not lead[:1].isupper():
         return False
     words = re.findall(r"[^\W\d_]+", lead)
-    if not words:
+    if not words or (len(words) == 1 and len(words[0]) < 2):
         return False
     capped = sum(1 for w in words if w[:1].isupper())
     return capped / len(words) >= 0.6
+
+
+# What can stand right before an author lead and is no part of it: a web address or
+# DOI with its label, which closes the reference before, and the label of the box
+# with the article's own citation, read in the middle of the list ("TO CITE THIS
+# ARTICLE: Gilbert, R. A. (2022)").
+_BEFORE_LEAD_RE = re.compile(
+    r"(?:\bdoi\s*:\s*|https?://|www\.|\b10\.\d{4,9}/)\S+"
+    r"|\bcite\s+this\s+(?:article|paper)(?:\s+as)?\s*:",
+    re.IGNORECASE,
+)
 
 
 def _lead_start(
@@ -170,30 +267,51 @@ def _lead_start(
     trailing capitalized-token run (the softening for URL-ended prior refs like
     "...fungus-strain United Nations. (n.d.)"). Among the candidates whose lead is
     author-like, returns the smallest offset so a leading "U.S." is not dropped.
+    A lead never reaches back over a link, which belongs to the reference before
+    it ("..., 87, 16-37. DOI: https://doi.org/... Gilbert, R. A. (2022)"), or over
+    the label of the article's own citation.
     ``tokens``/``token_starts`` are ``s``'s whitespace-separated spans.
 
-    Only the text a lead of ``_MAX_LEAD`` characters can span is read, so a
-    string of many merged references stays linear.
+    Only the text a lead of ``_MAX_BYLINE_LEAD`` characters can span is read, so
+    a string of many merged references stays linear.
     """
     end = anchor_pos
     while end > 0 and s[end - 1].isspace():
         end -= 1
     # The lead is s[c:anchor_pos].strip(" ."): one that starts before ``reach``
-    # keeps a character more than _MAX_LEAD before its end, too long to qualify.
+    # keeps a character more than _MAX_BYLINE_LEAD before its end, too long to qualify.
     lead_end = anchor_pos
     while lead_end > 0 and s[lead_end - 1] in " .":
         lead_end -= 1
-    reach = max(0, lead_end - _MAX_LEAD)
+    reach = max(0, lead_end - _MAX_BYLINE_LEAD)
     while reach > 0 and s[reach - 1] in " .":
         reach -= 1
     candidates: set[int] = set()
-    term = s.rfind(". ", max(0, reach - 2), end)
-    if term != -1:
+    search_end = end
+    while search_end > max(0, reach - 2):
+        term = s.rfind(". ", max(0, reach - 2), search_end)
+        if term == -1:
+            break
+        prev_toks = s[max(0, term - 32) : term].rsplit(None, 1)
+        if prev_toks and _is_initials_token(prev_toks[-1]):
+            search_end = term
+            continue
         candidates.add(term + 2)
+        break
     cap = _last_cap_run_start(s, tokens, token_starts, end, reach)
     if cap is not None:
         candidates.add(cap)
-    valid = [c for c in candidates if c > 0 and _is_author_like(s[c:anchor_pos].strip(" ."))]
+    floor = max((m.end() for m in _BEFORE_LEAD_RE.finditer(s, reach, end)), default=0)
+    while floor < end and s[floor].isspace():
+        floor += 1
+    candidates = {max(c, floor) for c in candidates}
+    valid = [
+        c
+        for c in candidates
+        if c > 0
+        and not _BYLINE_CONTINUATION_BEFORE_RE.search(s[max(0, c - 32) : c].rstrip())
+        and _is_author_like(s[c:anchor_pos].strip(" ."))
+    ]
     return min(valid) if valid else None
 
 
@@ -246,6 +364,20 @@ def _bracketed_interior_onsets(ref_string: str) -> list[int]:
     return offsets
 
 
+def _is_preposition_lead(ref_string: str, start: int, anchor_pos: int) -> bool:
+    """True when the apparent lead opens with a preposition or citation cue
+    ("From Brown", "See Smith", "In Jones") without a sentence-ending close
+    and explicit author structure ("See, K.", "From, A., & Brown, B.")."""
+    lead = ref_string[start:anchor_pos].strip(" .")
+    m = _LEAD_FIRST_WORD_RE.match(lead)
+    if m is None or m.group(0).casefold() not in _LEAD_PREPOSITION_OR_CUE:
+        return False
+    before = ref_string[max(0, start - 16) : start].rstrip()
+    has_sentence_close = bool(before) and before[-1] in _SENTENCE_CLOSE_CHARS
+    has_author_structure = "," in lead or "&" in lead or _LEAD_INITIALS_RE.search(lead) is not None
+    return not (has_sentence_close and has_author_structure)
+
+
 def _parendate_interior_onsets(ref_string: str) -> list[int]:
     """Char offsets (>0) where a new PARENTHESIZED-date reference begins inside
     ``ref_string`` — the author-date onset shape ("Author, A. (YEAR). ..."). An
@@ -279,6 +411,8 @@ def _parendate_interior_onsets(ref_string: str) -> list[int]:
         start = _lead_start(ref_string, at, tokens, token_starts)
         if start is None or start <= 0 or start in offsets:
             continue
+        if _is_preposition_lead(ref_string, start, at):
+            continue
         if not _LETTER.search(ref_string, head.end(), start):
             continue
         offsets.append(start)
@@ -301,6 +435,34 @@ def _looks_like_byline(lead: str) -> bool:
     return namey / len(words) >= 0.8
 
 
+_INITIALS_SEPARATOR = re.compile(r"[.\-\u2010\u2011]+")
+
+
+def _is_initials_token(token: str) -> bool:
+    """True for a given-name initial or a compound of initials before a family name.
+
+    "K", "M.-A", "J.R" and "J-P" (trailing full stop already cut off or not):
+    single capital letters joined by full stops and hyphens. An empty token
+    (a stray full stop) counts too, as it did before compound initials were
+    read. A word, a number or a page range does not.
+    """
+    parts = [part for part in _INITIALS_SEPARATOR.split(token.strip(".")) if part]
+    return all(len(part) == 1 and part.isupper() for part in parts)
+
+
+def _has_bareyear_author_syntax(byline: str) -> bool:
+    """Require multi-word or initialed/punctuated author syntax for bare-year splits.
+
+    Rejects single-word organization/publisher acronyms and conference venue
+    tails ("IEEE", "SPECOM", "Springer") before "YEAR. <pages>".
+    """
+    if "," in byline or "&" in byline or _BYLINE_CONJUNCTION_RE.search(byline):
+        return True
+    if any(_is_initials_token(tok) for tok in byline.split()):
+        return True
+    return len(_BYLINE_WORDS_RE.findall(byline)) >= 2
+
+
 def _bareyear_interior_onsets(ref_string: str) -> list[int]:
     """Char offsets (>0) where a new BARE-YEAR reference begins inside
     ``ref_string``.
@@ -314,8 +476,10 @@ def _bareyear_interior_onsets(ref_string: str) -> list[int]:
     at least ``_MIN_INTERIOR_OFFSET`` chars in. Precision guards: the byline must
     open a new reference — the preceding text must end at a full ". " boundary
     (not the whole string's start, and not on a lone author initial like
-    "K. Toutanova. 2019."), and the byline span must read as names, not a title
-    (which keeps a title's own embedded year from firing)."""
+    "K. Toutanova. 2019."), must carry multi-word/initialed author syntax, the
+    post-year text must open like a title rather than a page range or link
+    boilerplate, and the byline span must read as names, not a title (which
+    keeps a title's own embedded year from firing)."""
     offsets: list[int] = []
     for m in _BARE_YEAR_ONSET.finditer(ref_string):
         year = int(m.group(1))
@@ -323,19 +487,24 @@ def _bareyear_interior_onsets(ref_string: str) -> list[int]:
             continue
         # m.start() sits on the whitespace after the byline-terminating period.
         byline_end = m.start()
-        term = ref_string.rfind(". ", 0, byline_end)
+        term = ref_string.rfind(". ", max(0, byline_end - _MAX_BYLINE_LEAD - 4), byline_end)
         if term == -1:
             continue  # first reference — its byline opens the whole string
         byline_start = term + 2
         if byline_start < _MIN_INTERIOR_OFFSET:
             continue
-        # A lone-initial boundary ("... and K. Toutanova. 2019.") pauses inside a
-        # single byline, not between references — the year is that ref's own.
-        prev_toks = ref_string[:term].rsplit(None, 1)
-        if prev_toks and len(prev_toks[-1].strip(".")) <= 1:
+        # A boundary on an author's initials ("... and K. Toutanova. 2019.",
+        # "... and M.-A. Selosse. 2005.", "... J.R. Smith. 2019.") pauses
+        # inside a single byline, not between references — the year is that
+        # ref's own.
+        prev_toks = ref_string[max(0, term - 32) : term].rsplit(None, 1)
+        if prev_toks and _is_initials_token(prev_toks[-1]):
             continue
         byline = ref_string[byline_start:byline_end].strip(" .")
-        if not _looks_like_byline(byline):
+        if not _has_bareyear_author_syntax(byline) or not _looks_like_byline(byline):
+            continue
+        after_year = ref_string[m.end() : m.end() + 64].lstrip()
+        if not _LETTER.search(after_year) or _NON_TITLE_AFTER_YEAR_RE.match(after_year):
             continue
         if byline_start not in offsets:
             offsets.append(byline_start)
@@ -391,8 +560,9 @@ def split_merged_refs(ref_strings: list[str]) -> tuple[list[str], int]:
     """
     find_onsets = _onset_finder_for_bibliography(ref_strings)
     listed = _entries_by_marker(ref_strings)
+    unnumbered = _unnumbered_entries(ref_strings)
     out: list[str] = []
-    for s in ref_strings:
+    for idx, s in enumerate(ref_strings):
         try:
             offsets = find_onsets(s)
         except Exception:  # noqa: BLE001 — never fail extraction over a split
@@ -404,7 +574,11 @@ def split_merged_refs(ref_strings: list[str]) -> tuple[list[str], int]:
         pieces = [s[a:b].strip() for a, b in zip(bounds, bounds[1:], strict=False)]
         if all(pieces):
             out.append(pieces[0])
-            out.extend(piece for piece in pieces[1:] if not _repeats_listed_entry(piece, listed))
+            out.extend(
+                piece
+                for piece in pieces[1:]
+                if not _repeats_listed_entry(piece, listed, unnumbered, source_index=idx)
+            )
         else:
             out.append(s)
     return out, len(out) - len(ref_strings)
@@ -420,20 +594,41 @@ def split_merged_refs(ref_strings: list[str]) -> tuple[list[str], int]:
 _MARKER_START = re.compile(r"\s*(?:\[(\d{1,3})\]|(\d{1,3})\.)\s")
 _REPEAT_PREFIX_CHARS = 60
 _REPEAT_MIN_CHARS = 20
+_REPEAT_OCR_MIN_CHARS = 32
+_REPEAT_UNNUMBERED_MIN_CHARS = 40
+_REPEAT_UNNUMBERED_POST_YEAR_CHARS = 15
+_REPEAT_UNNUMBERED_BUCKET_CHARS = 20
+_YEAR_4D_RE = re.compile(r"(?<!\d)(?:1[6-9]|20)\d\d(?!\d)")
 
 
 def _match_text(segment: str) -> str:
     return re.sub(r"\W+", "", segment).casefold()
 
 
-def _entries_by_marker(ref_strings: list[str]) -> dict[str, list[str]]:
+_OCR_VOWELLESS_RE = re.compile(r"\b[b-df-hj-np-tv-xz]{3,}\b")
+_OCR_SINGLE_LETTER_RE = re.compile(r"\b[b-hj-z]\b")
+_OCR_MIXED_CASE_RE = re.compile(r"\b[a-z]{2,}[A-Z]{2,}[a-z]*\b")
+
+
+def _entries_by_marker(ref_strings: list[str]) -> dict[str, list[tuple[int, str]]]:
     """Comparison text of every segment that opens with a list marker, by marker number."""
-    listed: dict[str, list[str]] = {}
-    for segment in ref_strings:
+    listed: dict[str, list[tuple[int, str]]] = {}
+    for idx, segment in enumerate(ref_strings):
         m = _MARKER_START.match(segment)
         if m is not None:
-            listed.setdefault(m.group(1) or m.group(2), []).append(_match_text(segment))
+            listed.setdefault(m.group(1) or m.group(2), []).append((idx, _match_text(segment)))
     return listed
+
+
+def _unnumbered_entries(ref_strings: list[str]) -> dict[str, list[tuple[int, str]]]:
+    """Comparison text of standalone unnumbered segments bucketed by leading prefix."""
+    buckets: dict[str, list[tuple[int, str]]] = {}
+    for idx, segment in enumerate(ref_strings):
+        if _MARKER_START.match(segment) is None:
+            text = _match_text(segment)
+            if len(text) >= _REPEAT_UNNUMBERED_MIN_CHARS:
+                buckets.setdefault(text[:_REPEAT_UNNUMBERED_BUCKET_CHARS], []).append((idx, text))
+    return buckets
 
 
 def _part_at_a_number(a: str, b: str) -> bool:
@@ -442,15 +637,101 @@ def _part_at_a_number(a: str, b: str) -> bool:
     return i is not None and a[i].isdigit() and b[i].isdigit()
 
 
-def _repeats_listed_entry(piece: str, listed: dict[str, list[str]]) -> bool:
-    """Whether ``piece`` opens with the marker and the first words of an entry
-    that already starts its own segment, and does not part from it at a number."""
-    m = _MARKER_START.match(piece)
-    if m is None:
+def _common_prefix_len(a: str, b: str) -> int:
+    """Length of the shared prefix of *a* and *b*."""
+    limit = min(len(a), len(b))
+    for i in range(limit):
+        if a[i] != b[i]:
+            return i
+    return limit
+
+
+def _raw_tail_from_norm_prefix(piece: str, norm_len: int) -> str:
+    """Slice ``piece`` after ``norm_len`` normalized characters."""
+    seen = 0
+    for pos, ch in enumerate(piece):
+        if ch.isalnum() or ch == "_":
+            seen += len(ch.casefold())
+            if seen >= norm_len:
+                return piece[pos + 1 :]
+    return ""
+
+
+def _is_ocr_noise_tail(piece: str, lcp: int) -> bool:
+    """True when the unshared tail of ``piece`` looks like OCR gibberish, not real pub details."""
+    tail = _raw_tail_from_norm_prefix(piece, lcp)
+    if not tail:
         return False
+    low = tail.lower()
+    if any(ch.isdigit() for ch in tail) or "doi" in low or "http" in low:
+        return False
+    return bool(
+        _OCR_VOWELLESS_RE.search(tail)
+        or len(_OCR_SINGLE_LETTER_RE.findall(tail)) >= 2
+        or _OCR_MIXED_CASE_RE.search(tail)
+    )
+
+
+def _repeats_listed_entry(
+    piece: str,
+    listed: dict[str, list[tuple[int, str]]] | dict[str, list[str]],
+    unnumbered: dict[str, list[tuple[int, str]]] | dict[str, list[str]] | None = None,
+    *,
+    source_index: int | None = None,
+) -> bool:
+    """Whether ``piece`` repeats an entry that already starts its own segment.
+
+    Handles both marker-opened entries (allowing a shorter >=32-char prefix
+    when ``piece`` lacks a year and turns to OCR noise before 60 chars) and
+    unnumbered author-date entries that match another segment cleanly across
+    title/tail (or high-prefix + OCR-garbled tail), never comparing a piece
+    against its own originating segment.
+    """
+    m = _MARKER_START.match(piece)
     text = _match_text(piece)
-    for other in listed.get(m.group(1) or m.group(2), ()):
-        n = min(len(text), len(other), _REPEAT_PREFIX_CHARS)
-        if n >= _REPEAT_MIN_CHARS and text[:n] == other[:n] and not _part_at_a_number(text, other):
+    if m is not None:
+        has_year = _YEAR_4D_RE.search(piece) is not None
+        for entry in listed.get(m.group(1) or m.group(2), ()):
+            other_idx, other = entry if isinstance(entry, tuple) else (None, entry)
+            if source_index is not None and other_idx == source_index:
+                continue
+            n = min(len(text), len(other), _REPEAT_PREFIX_CHARS)
+            if (
+                n >= _REPEAT_MIN_CHARS
+                and text[:n] == other[:n]
+                and not _part_at_a_number(text, other)
+            ):
+                return True
+            if (
+                not has_year
+                and len(text) < len(other)
+                and min(len(text), len(other)) >= _REPEAT_OCR_MIN_CHARS
+                and text[:_REPEAT_OCR_MIN_CHARS] == other[:_REPEAT_OCR_MIN_CHARS]
+                and not _part_at_a_number(text, other)
+            ):
+                return True
+        return False
+    if not unnumbered:
+        return False
+    ym = _YEAR_4D_RE.search(piece)
+    if ym is None:
+        return False
+    prefix_to_year = _match_text(piece[: ym.end()])
+    min_match = max(
+        _REPEAT_UNNUMBERED_MIN_CHARS,
+        len(prefix_to_year) + _REPEAT_UNNUMBERED_POST_YEAR_CHARS,
+    )
+    if len(text) < min_match:
+        return False
+    for entry in unnumbered.get(text[:_REPEAT_UNNUMBERED_BUCKET_CHARS], ()):
+        other_idx, other = entry if isinstance(entry, tuple) else (None, entry)
+        if source_index is not None and other_idx == source_index:
+            continue
+        if len(text) > len(other) or _part_at_a_number(text, other):
+            continue
+        lcp = _common_prefix_len(text, other)
+        if lcp < min_match:
+            continue
+        if lcp == len(text) or (lcp * 4 >= len(text) * 3 and _is_ocr_noise_tail(piece, lcp)):
             return True
     return False

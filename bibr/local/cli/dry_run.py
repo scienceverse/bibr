@@ -7,6 +7,7 @@ ones the real run already does via ``resolve_run_config``/``_default_memory_mode
 """
 
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 from rich.markup import escape
@@ -28,7 +29,7 @@ from bibr.ocr.profiles import GLM_SERVED_MODEL_ALIAS
 # preview cannot drift from what the run actually asks the server for.
 _OCR_HTTP_DEFAULT_SERVED_NAME = {
     "glm-http": GLM_SERVED_MODEL_ALIAS,
-    "paddle-http": "paddle-ocr-vl-1.6",
+    "paddle-http": "paddle-ocr-vl-1.8",
     "serve-http": GLM_SERVED_MODEL_ALIAS,
 }
 
@@ -95,7 +96,9 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     # _hf_cache_status's ``bare_repo_id``).
     "THUDM/GLM-OCR": "2.7 GB",
     "PaddlePaddle/PaddleOCR-VL-1.6": "1.8 GB",
+    "PaddlePaddle/PaddleOCR-VL-1.8": "1.8 GB",
     "olragon/PaddleOCR-VL-1.6-8bit": "1.0 GB",
+    "mlx-community/PaddleOCR-VL-1.8-8bit": "1.0 GB",
     "mlx-community/GLM-OCR-bf16": "2.7 GB",
     "mlx-community/GLM-OCR-8bit": "1.4 GB",
     "ggml-org/GLM-OCR-GGUF": "1-2 GB",
@@ -209,26 +212,23 @@ def _dry_run_llm_label(config: ResolvedRunConfig) -> str:
 def _dry_run_mode_label(config: ResolvedRunConfig) -> str:
     """The run mode and what it runs, as the real run's mode line puts it."""
     if config.no_llm:
-        return "structure only (--no-llm): skips authors, references, equations and Crossref"
-    if config.mode == "standard":
-        return "standard: local models only, no LLM calls (pass --xl for OCR + LLM)"
-    return "xl: adds OCR and the configured LLM for uncertain fields"
+        return f"{config.mode_label}: skips authors, references, equations and Crossref"
+    if config.uses_llm:
+        return f"{config.mode_label}: checks uncertain fields with the configured LLM"
+    if config.ocr_backend != "text-layer":
+        return f"{config.mode_label}: local metadata extraction, no LLM checks"
+    return "standard: local models only, no LLM calls (add --ocr, --llm or both with --xl)"
 
 
 def _dry_run_ref_strategies(config: ResolvedRunConfig) -> tuple[str, str]:
     """``(segmentation, parse)`` the run uses, with the LLM ones swapped out in a standard run."""
-    from bibr.extract.ref_extractor import _resolve_ref_strategies
-    from bibr.run_mode import LLM_PARSE_STRATEGIES
+    from bibr.run_mode import resolve_ref_strategies, standard_settings
 
-    seg, parse = _resolve_ref_strategies(config.ref_seg, config.refs)
-    if config.mode == "standard" and not config.no_llm:
-        # What ``standard_settings`` does to the setting-level strategies; a per-run
-        # LLM strategy was refused when the options were resolved.
-        if seg == "llm":
-            seg = "geom"
-        if parse in LLM_PARSE_STRATEGIES:
-            parse = "ner"
-    return seg, parse
+    standard = config.mode == "standard" and not config.no_llm
+    settings = standard_settings() if standard else None
+    return resolve_ref_strategies(
+        config.ref_seg, config.refs, settings=settings, llm_skipped=standard
+    )
 
 
 def _dry_run_memory_mode_label(args, config: ResolvedRunConfig) -> str:
@@ -536,7 +536,9 @@ def _download_total(statuses: list[str]) -> str:
     return f"{len(statuses)} {noun} (about {total}{extra})"
 
 
-def pending_downloads(config: ResolvedRunConfig, files: list[Path]) -> list[tuple[str, str, str]]:
+def pending_downloads(
+    config: ResolvedRunConfig, files: Sequence[Path]
+) -> list[tuple[str, str, str]]:
     """``(label, repo_id, status)`` for each model this run would download, nothing fetched.
 
     The same rows ``--dry-run`` lists under Models, kept to the ones whose cache
@@ -583,7 +585,7 @@ def format_download_notice(pending: list[tuple[str, str, str]]) -> list[str]:
     return lines
 
 
-def announce_downloads(config: ResolvedRunConfig, files: list[Path], console) -> None:
+def announce_downloads(config: ResolvedRunConfig, files: Sequence[Path], console) -> None:
     """Say what is about to be downloaded, with the total, before the first byte moves.
 
     Silent on a warm cache. When something is pending and stderr is a terminal,
@@ -593,7 +595,7 @@ def announce_downloads(config: ResolvedRunConfig, files: list[Path], console) ->
     """
     from bibr.utils.hf_cache import name_download_bars
 
-    pending = pending_downloads(config, list(files))
+    pending = pending_downloads(config, files)
     for line in format_download_notice(pending):
         console.print(line, soft_wrap=True)
     if pending:

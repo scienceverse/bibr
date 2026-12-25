@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from bibr.paper_contents import CaptionAssignment, CaptionCandidate
-from bibr.structure.float_labels import OTHER_FIGURE_WORD, OTHER_TABLE_WORD
+from bibr.structure.float_labels import OTHER_FIGURE_WORD, OTHER_TABLE_WORD, caption_label
 
 _ROMAN_BODY = (
     r"(?:m{1,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
@@ -193,20 +193,19 @@ def _score_edge(
     )
     in_right_margin = (
         caption.bbox[0] >= 680 and target.bbox[2] <= caption.bbox[0] + 10 and horizontal_gap <= 320
+    ) or (
+        caption.bbox[0] >= 450 and target.bbox[2] <= caption.bbox[0] + 10 and horizontal_gap <= 120
     )
     in_left_margin = (
-        caption.bbox[2] <= 350
-        and target.bbox[0] >= caption.bbox[2] - 10
-        and target.bbox[0] <= 420
-        and horizontal_gap <= 120
+        caption.bbox[2] <= 480 and target.bbox[0] >= caption.bbox[2] - 10 and horizontal_gap <= 120
     )
     margin_side_caption = bool(
         not rotated_side_caption
         and page_delta == 0
         and overlap < 0.2
         and number_match is not None
-        and caption_width <= 260
-        and caption_height >= 15
+        and caption_width <= 420
+        and caption_height >= 12
         and rotated_overlap >= 0.5
         and (in_right_margin or in_left_margin)
         and (horizontal_gap <= 80 or edge_aligned or rotated_overlap >= 0.8)
@@ -279,7 +278,7 @@ def _score_edge(
         + 0.3
         - 0.75 * intervening
     )
-    reasons = (
+    reasons: tuple[str, ...] = (
         "same_page" if page_delta == 0 else "adjacent_page",
         "vertical_overlap" if side_caption else "horizontal_overlap",
         direction,
@@ -334,11 +333,11 @@ def _maximum_weight_assignment(rows: list[dict[int, float]], column_count: int) 
         claimed_best: set[int] = set()
         fast_selected: list[int] = []
         uncontested = True
-        for row in rows:
+        for weights in rows:
             best_col = -1
             best_val = 0.0
             tied = False
-            for col, val in row.items():
+            for col, val in weights.items():
                 if val > best_val:
                     best_val = val
                     best_col = col
@@ -408,8 +407,8 @@ def _maximum_weight_assignment(rows: list[dict[int, float]], column_count: int) 
             if column == 0:
                 break
     selected = [-1] * row_count
-    for column in np.flatnonzero(matched_row[1:]) + 1:
-        selected[int(matched_row[column]) - 1] = int(column) - 1
+    for matched_column in np.flatnonzero(matched_row[1:]) + 1:
+        selected[int(matched_row[matched_column]) - 1] = int(matched_column) - 1
     return selected
 
 
@@ -489,6 +488,76 @@ def _number_offsets(
     return offsets
 
 
+def _resolve_stacked_tables(
+    captions: tuple[CaptionCandidate, ...],
+    targets: tuple[CaptionTarget, ...],
+    edges: list[dict[int, _ScoredEdge]],
+    ambiguous: set[int],
+) -> None:
+    """Resolve close scores in a complete, aligned run of numbered tables.
+
+    On a dense page a caption can be only slightly closer to its table
+    than to the preceding table. Require a clear endpoint and independent
+    agreement of reading order, printed numbers and every best edge.
+    """
+    pages = {captions[i].page_number for i in ambiguous if captions[i].object_type == "table"}
+    if not pages:
+        return
+    labels: dict[int, list[int]] = defaultdict(list)
+    tables: dict[int, list[int]] = defaultdict(list)
+    for i, caption in enumerate(captions):
+        if (
+            caption.object_type == "table"
+            and caption.page_number in pages
+            and caption.page_number is not None
+        ):
+            labels[caption.page_number].append(i)
+    for j, target in enumerate(targets):
+        if (
+            target.object_type == "table"
+            and target.page_number in pages
+            and target.page_number is not None
+        ):
+            tables[target.page_number].append(j)
+    for page, indices in labels.items():
+        if len(indices) < 3 or len(indices) != len(tables[page]):
+            continue
+        if indices[0] in ambiguous and indices[-1] in ambiguous:
+            continue
+        previous = None
+        for i, j in zip(indices, tables[page], strict=True):
+            cap, table = captions[i], targets[j]
+            a, b = cap.bbox, table.bbox
+            edge = edges[i].get(j)
+            label = re.fullmatch(r"([A-Za-z]?)([0-9]+)", caption_label(cap.text, "table") or "")
+            if not (a and b and edge and label):
+                break
+            if any(other.score >= edge.score for k, other in edges[i].items() if k != j):
+                break
+            side = table.source_index - cap.source_index
+            gap = b[1] - a[3] if side == 1 else a[1] - b[3]
+            if abs(side) != 1 or not 0 <= gap <= 40 or _horizontal_overlap(a, b) < 0.8:
+                break
+            prefix, number = label[1].casefold(), int(label[2])
+            if previous is not None:
+                prev_box, prev_side, prev_prefix, prev_number = previous
+                if (
+                    (side, prefix, number) != (prev_side, prev_prefix, prev_number + 1)
+                    or prev_box[3] > b[1]
+                    or _horizontal_overlap(prev_box, b) < 0.8
+                ):
+                    break
+            previous = b, side, prefix, number
+        else:
+            for i, j in zip(indices, tables[page], strict=True):
+                if i in ambiguous:
+                    ambiguous.remove(i)
+                    edge = edges[i][j]
+                    edges[i] = {
+                        j: _ScoredEdge(edge.score, (*edge.reasons, "stacked_table_sequence"))
+                    }
+
+
 def assign_captions(
     captions: list[CaptionCandidate] | tuple[CaptionCandidate, ...],
     targets: list[CaptionTarget] | tuple[CaptionTarget, ...],
@@ -545,14 +614,18 @@ def assign_captions(
         ranked = sorted((edge.score for edge in row.values()), reverse=True)
         if len(ranked) >= 2 and ranked[0] - ranked[1] <= ambiguity_margin:
             forced_ambiguous.add(caption_index)
-            row = {}
         edges.append(row)
+
+    if forced_ambiguous:
+        _resolve_stacked_tables(ordered_captions, ordered_targets, edges, forced_ambiguous)
+        for index in forced_ambiguous:
+            edges[index] = {}
 
     # Exact fast path for assign_captions: empty rows never receive a target
     # regardless of which dummy column Hungarian assigns them, so if every
     # non-empty row has a strictly unique positive best target and no two
     # claim the same target, the optimal caption assignment is unique.
-    fast_selected: list[int] | None = [-1] * len(edges)
+    selected = [-1] * len(edges)
     claimed_targets: set[int] = set()
     for row_idx, row in enumerate(edges):
         if not row:
@@ -569,18 +642,14 @@ def assign_captions(
             elif val == best_val and best_col >= 0:
                 tied = True
         if best_col < 0 or tied or best_col in claimed_targets:
-            fast_selected = None
+            selected = _maximum_weight_assignment(
+                [{column: edge.score for column, edge in row.items()} for row in edges],
+                len(ordered_targets) + len(ordered_captions),
+            )
             break
         claimed_targets.add(best_col)
-        fast_selected[row_idx] = best_col
+        selected[row_idx] = best_col
 
-    if fast_selected is not None:
-        selected = fast_selected
-    else:
-        selected = _maximum_weight_assignment(
-            [{column: edge.score for column, edge in row.items()} for row in edges],
-            len(ordered_targets) + len(ordered_captions),
-        )
     assignments: list[CaptionAssignment] = []
     for caption_index, caption in enumerate(ordered_captions):
         column = selected[caption_index]

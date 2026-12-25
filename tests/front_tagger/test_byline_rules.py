@@ -721,3 +721,464 @@ def test_credit_statement_role_surname_and_clipped_duplicate_author_guards():
         ("FAMILY", "Wibowo"),
     )
     assert _names(inp3, tags3) == [("Hendy", "Wibowo"), ("Habib", "Adjie")]
+
+
+# Author cards stacked down a preprint cover.
+
+
+def _card_stack():
+    return tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn ( orla@norland.example )\nNorland Tide Office"),
+        ("text", "Ivo Marn\nNorland Tide Office"),
+        ("text", "Bea Moss Dahl\nHarbour Survey Bureau, Inc."),
+        ("text", "Tea Roth\nNorland Tide Office"),
+        ("text", "Research Article"),
+    )
+
+
+def test_author_cards_skipped_between_two_cards_are_read():
+    inp = _card_stack()
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("EMAIL", "orla@norland.example"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+    )
+    assert _names(inp, tags, rules=False) == [("Orla", "Venn"), ("Tea", "Roth")]
+    assert _names(inp, tags) == [
+        ("Orla", "Venn"),
+        ("Ivo", "Marn"),
+        ("Bea Moss", "Dahl"),
+        ("Tea", "Roth"),
+    ]
+
+
+def test_a_name_alone_in_its_region_above_an_affiliation_is_a_card():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn"),
+        ("text", "Norland Tide Office"),
+        ("text", "Ivo Marn"),
+        ("text", "Harbour Survey Bureau"),
+        ("text", "Tea Roth\nNorland Tide Office"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("AFFILIATION", "Norland Tide Office"),
+        ("AFFILIATION", "Harbour Survey Bureau"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+    )
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Ivo", "Marn"), ("Tea", "Roth")]
+
+
+def test_a_two_word_heading_between_cards_is_no_author():
+    # The lines under it are prose: no affiliation, no institution, nothing a
+    # card prints under its name.
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn\nNorland Tide Office"),
+        ("text", "Plain Summary\nTides move sand along the shelf."),
+        ("text", "Tea Roth\nNorland Tide Office"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+    )
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth")]
+
+
+def test_a_card_after_other_text_between_the_cards_is_not_read():
+    # An abstract between the two tagged names: the byline is no stack of cards.
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn\nNorland Tide Office"),
+        ("text", "Ivo Marn\nNorland Tide Office"),
+        ("abstract", "Tides move sand along the northern shelf in two seasons of the year."),
+        ("text", "Tea Roth\nNorland Tide Office"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("ABSTRACT", "Tides move sand along the northern shelf in two seasons of the year."),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+    )
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth")]
+
+
+def test_names_in_a_separated_list_are_no_cards():
+    # Two tagged names share a region: the rule for cards does not apply, and
+    # the untagged line under them is left to the list rules.
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn, Tea Roth"),
+        ("text", "Ivo Marn\nNorland Tide Office"),
+        ("text", "Bea Moss\nNorland Tide Office"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+    )
+    assert ("Ivo", "Marn") not in _names(inp, tags)
+
+
+def test_a_card_after_the_last_one_read_needs_the_line_a_read_card_prints():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn\nNorland Tide Office\norla@norland.example"),
+        ("text", "Tea Roth\nNorland Tide Office\ntea@norland.example"),
+        ("text", "Risna\nNorland Tide Office\nrisna@norland.example"),
+        ("text", "Bea Moss\nHarbour Survey Bureau"),
+        ("text", "Received: 4 May 2021"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("EMAIL", "orla@norland.example"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+        ("EMAIL", "tea@norland.example"),
+        ("EMAIL", "risna@norland.example"),
+    )
+    # The mononym's card repeats the read cards' line; the card after it prints
+    # another institution, which after the last read card is not sign enough.
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth"), ("", "Risna")]
+
+
+def test_one_word_between_cards_over_another_line_is_no_author():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn\nNorland University"),
+        ("text", "Norland\nHarbour Institute of Tides"),
+        ("text", "Tea Roth\nNorland University"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("AFFILIATION", "Norland University"),
+        ("AFFILIATION", "Harbour Institute of Tides"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+        ("AFFILIATION", "Norland University"),
+    )
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth")]
+
+
+def test_separatorless_all_caps_byline_splits_merged_tokens():
+    # Mode A: leading O token absorbed into over-long GIVEN before FAMILY.
+    inp_a = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "LI ZHENG ZHENTAO ZUO"),
+    )
+    tags_a = label(
+        inp_a,
+        ("TITLE", _TITLE),
+        ("GIVEN", "ZHENG ZHENTAO"),
+        ("FAMILY", "ZUO"),
+    )
+    assert _names(inp_a, tags_a) == [("LI", "ZHENG"), ("ZHENTAO", "ZUO")]
+
+    # Mode B: multi-pair all-caps run with over-long GIVEN + trailing O words.
+    inp_b = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "JINTAO SONG LI ZHENG ZHENTAO ZUO TIANGANG ZHOU YAN ZHUO"),
+    )
+    tags_b = label(
+        inp_b,
+        ("TITLE", _TITLE),
+        ("GIVEN", "JINTAO SONG LI"),
+        ("FAMILY", "ZHENG"),
+        ("GIVEN", "ZHENTAO"),
+        ("FAMILY", "ZUO"),
+        ("GIVEN", "TIANGANG"),
+        ("FAMILY", "ZHOU"),
+    )
+    assert _names(inp_b, tags_b) == [
+        ("JINTAO", "SONG"),
+        ("LI", "ZHENG"),
+        ("ZHENTAO", "ZUO"),
+        ("TIANGANG", "ZHOU"),
+        ("YAN", "ZHUO"),
+    ]
+
+    # Single 4-token author without O keeps compound given/family intact.
+    inp_c = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "JOSE MARIA GARCIA LOPEZ"),
+    )
+    tags_c = label(
+        inp_c,
+        ("TITLE", _TITLE),
+        ("GIVEN", "JOSE MARIA"),
+        ("FAMILY", "GARCIA LOPEZ"),
+    )
+    assert _names(inp_c, tags_c) == [("JOSE MARIA", "GARCIA LOPEZ")]
+
+    # Mode B >=6-token multi-author all-caps with 3-word GIVEN + FAMILY merged.
+    inp_d = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "JINTAO SONG LI ZHENG ZHENTAO ZUO"),
+    )
+    tags_d = label(
+        inp_d,
+        ("TITLE", _TITLE),
+        ("GIVEN", "JINTAO SONG LI"),
+        ("FAMILY", "ZHENG"),
+        ("GIVEN", "ZHENTAO"),
+        ("FAMILY", "ZUO"),
+    )
+    assert _names(inp_d, tags_d) == [("JINTAO", "SONG"), ("LI", "ZHENG"), ("ZHENTAO", "ZUO")]
+
+    # Mode B 4-token all-caps: 1 tagged pair + 2 trailing O tokens.
+    inp_e = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "TIANGANG ZHOU YAN ZHUO"),
+    )
+    tags_e = label(
+        inp_e,
+        ("TITLE", _TITLE),
+        ("GIVEN", "TIANGANG"),
+        ("FAMILY", "ZHOU"),
+    )
+    assert _names(inp_e, tags_e) == [("TIANGANG", "ZHOU"), ("YAN", "ZHUO")]
+
+    # 4-token all-caps single author (B-GIVEN I-GIVEN I-GIVEN B-FAMILY, no O tokens) stays whole.
+    inp_f = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "SVEIN ÅGE KJØS JOHNSEN"),
+    )
+    tags_f = label(
+        inp_f,
+        ("TITLE", _TITLE),
+        ("GIVEN", "SVEIN ÅGE KJØS"),
+        ("FAMILY", "JOHNSEN"),
+    )
+    assert _names(inp_f, tags_f) == [("SVEIN ÅGE KJØS", "JOHNSEN")]
+
+    # All-O capitalized banner line without any name tags is never split into fake authors.
+    inp_g = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Ada Kell, Bea Moss"),
+        ("text", "ALL RIGHTS RESERVED WORLDWIDE"),
+    )
+    tags_g = label(
+        inp_g,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("GIVEN", "Bea"),
+        ("FAMILY", "Moss"),
+    )
+    assert _names(inp_g, tags_g) == [("Ada", "Kell"), ("Bea", "Moss")]
+
+    # Multi-author line with complete (GIVEN<=2, FAMILY<=2) compound name stays intact.
+    inp_h = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "JOSE MARIA GARCIA LOPEZ LENA SILVA"),
+    )
+    tags_h = label(
+        inp_h,
+        ("TITLE", _TITLE),
+        ("GIVEN", "JOSE MARIA"),
+        ("FAMILY", "GARCIA LOPEZ"),
+        ("GIVEN", "LENA"),
+        ("FAMILY", "SILVA"),
+    )
+    assert _names(inp_h, tags_h) == [("JOSE MARIA", "GARCIA LOPEZ"), ("LENA", "SILVA")]
+
+
+def test_a_name_with_a_non_breaking_hyphen_is_one_name():
+    inp = tagger_input(
+        ("doc_title", "Long\u2011term tides"),
+        ("text", "Orla Venn\u2011Dray1 · Bo\u2011Ake Marn1"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Long\u2011term tides"),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn\u2011Dray"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Bo\u2011Ake"),
+        ("FAMILY", "Marn"),
+        ("AUTHOR_MARK", "1"),
+    )
+    assert _names(inp, tags) == [("Orla", "Venn\u2011Dray"), ("Bo\u2011Ake", "Marn")]
+
+
+# A byline stacked one name per region, with a label between or below the names.
+
+
+_APA = (
+    "To cite this article: Venn, O.{} (2021). Tidal patterns of the northern shelf. Shelf Letters"
+)
+
+
+def _stacked(*regions, title=_TITLE, cite=None):
+    """The names read from a stack under the title; the tagger found "ORLA VENN" alone."""
+    rows = [("doc_title", title), ("text", "ORLA VENN"), *(("text", r) for r in regions)]
+    rows += [("paragraph_title", "ABSTRACT"), ("text", "Tides were read at nine sites.")]
+    rows += [("text", text) for text in ([cite] if isinstance(cite, str) else cite or ())]
+    inp = tagger_input(*rows)
+    tags = label(
+        inp,
+        ("TITLE", title),
+        ("GIVEN", "ORLA"),
+        ("FAMILY", "VENN"),
+        ("ABSTRACT", "Tides were read at nine sites."),
+    )
+    return _names(inp, tags)
+
+
+def test_a_stacked_label_the_papers_own_citation_does_not_name_is_no_author():
+    assert _stacked("EYE OPENER", cite=_APA.format("")) == [("ORLA", "VENN")]
+    # The label alone in its region, and a Vancouver citation after it.
+    vancouver = "Venn O. Tidal patterns of the northern shelf. Shelf Letters. 2021;4(2):1-9."
+    assert _stacked("METHODS NOTE", cite=("TO CITE THIS ARTICLE:", vancouver)) == [("ORLA", "VENN")]
+
+
+def test_a_stacked_label_that_shares_a_word_with_the_title_is_no_author():
+    title = "Methods and a note on tides"
+    cite = "To cite this article: Venn, O. (2021). Methods and a note on tides. Shelf Letters"
+    assert _stacked("METHODS NOTE", title=title, cite=cite) == [("ORLA", "VENN")]
+
+
+def test_a_skipped_author_the_papers_own_citation_names_is_read_past_a_label():
+    both = [("ORLA", "VENN"), ("BO ÅGE", "MARN-ØST")]
+    cite = _APA.format(", & Marn-Øst, B. Å.")
+    assert _stacked("BO ÅGE MARN-ØST", cite=cite) == both
+    assert _stacked("EYE OPENER", "BO ÅGE MARN-ØST", cite=cite) == both
+    # The citation stands in a narrow column.
+    assert _stacked("BO ÅGE MARN-ØST", cite=cite.replace("Marn-", "Marn-\r\n")) == both
+
+
+def test_a_skipped_stacked_author_is_read_when_no_citation_can_tell():
+    both = [("ORLA", "VENN"), ("BO", "MARN")]
+    assert _stacked("RESEARCH ARTICLE", "BO MARN") == both
+    # A list cut short, and another work's citation.
+    assert _stacked("BO MARN", cite=_APA.format(", et al.")) == both
+    assert _stacked("BO MARN", cite="Citation: Kell, A. (2019). Dunes. Shelf Letters") == both
+
+
+def test_how_to_cite_fixes_compound_surname_boundary():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Rodrigo Moisés de Almeida Leite"),
+        ("text", "Corresponding author: rodrigoleite@uni.edu"),
+        (
+            "text",
+            "How to cite this article: Moisés de Almeida Leite R, "
+            "Tidal patterns of the northern shelf. Cureus 18(1): e121115.",
+        ),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Rodrigo Moisés de Almeida"),
+        ("FAMILY", "Leite"),
+        ("EMAIL", "rodrigoleite@uni.edu"),
+    )
+    assert _names(inp, tags) == [("Rodrigo", "Moisés de Almeida Leite")]
+
+
+def test_email_local_part_fixes_compound_surname_boundary():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Conor Sinclair Smith"),
+        ("text", "Corresponding author: conorsmith@uvic.ca"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Conor"),
+        ("FAMILY", "Sinclair Smith"),
+        ("EMAIL", "conorsmith@uvic.ca"),
+    )
+    assert _names(inp, tags) == [("Conor Sinclair", "Smith")]
+
+    # Multi-word given name whose first letter+middle initial match does NOT shift boundary.
+    inp2 = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Jane Mary Doe"),
+        ("text", "Corresponding author: jmdoe@uni.edu"),
+    )
+    tags2 = label(
+        inp2,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Jane Mary"),
+        ("FAMILY", "Doe"),
+        ("EMAIL", "jmdoe@uni.edu"),
+    )
+    assert _names(inp2, tags2) == [("Jane Mary", "Doe")]
+
+
+def test_cyrillic_coauthor_recovers_untagged_first_cyrillic_affiliation():
+    # Single untagged Cyrillic affiliation is recognized in untagged_affiliations.
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Иванов И. И., Петров П. П."),
+        ("text", "ФГБОУ ВО Кубанский государственный медицинский университет, Краснодар, Россия"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("FAMILY", "Иванов"),
+        ("GIVEN", "И. И."),
+        ("FAMILY", "Петров"),
+        ("GIVEN", "П. П."),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert len(got.byline.authors) == 2
+    assert got.untagged_affiliations == [
+        "ФГБОУ ВО Кубанский государственный медицинский университет, Краснодар, Россия"
+    ]
+
+    # When the first author's Cyrillic affiliation is untagged and the second's is tagged,
+    # both authors receive their respective affiliations in order.
+    inp2 = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Иванов И. И."),
+        ("text", "ФГБОУ ВО Кубанский государственный медицинский университет, Краснодар, Россия"),
+        ("text", "Петров П. П."),
+        ("text", "Уральский государственный педагогический университет, Екатеринбург, Россия"),
+    )
+    tags2 = label(
+        inp2,
+        ("TITLE", _TITLE),
+        ("FAMILY", "Иванов"),
+        ("GIVEN", "И. И."),
+        ("FAMILY", "Петров"),
+        ("GIVEN", "П. П."),
+        (
+            "AFFILIATION",
+            "Уральский государственный педагогический университет, Екатеринбург, Россия",
+        ),
+    )
+    got2 = assemble(inp2, tags2, [1.0] * len(tags2), rules=True)
+    assert [a.affiliation for a in got2.byline.authors] == [
+        "ФГБОУ ВО Кубанский государственный медицинский университет, Краснодар, Россия",
+        "Уральский государственный педагогический университет, Екатеринбург, Россия",
+    ]

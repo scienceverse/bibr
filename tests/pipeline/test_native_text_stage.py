@@ -1,7 +1,7 @@
 """NativeTextStage — pre-fill layout regions from native PDF text.
 
-These tests mock ``fill_regions_from_native_text`` so they don't depend on
-pypdfium2 or any real PDF bytes.  They verify wiring:
+Most tests mock the native text helpers. The worker and fallback tests
+also exercise PDFium with a synthetic one-page document. They verify
 
 * feature-flag gating
 * skip files without layout_results / pdf_bytes
@@ -127,6 +127,42 @@ async def test_stage_uses_one_inspection_for_all_pdf_components(monkeypatch):
     assert fs.native_metadata == inspection.metadata
     assert fs.pdf_outline == inspection.outline
     assert fs.ref_line_geometry == inspection.reference_lines
+
+
+@pytest.mark.parametrize("worker_available", [True, False])
+async def test_text_layer_inspection_keeps_stream_local_to_worker_or_fallback(
+    monkeypatch, worker_available
+):
+    import bibr.pipeline.stages.native_text as stage_mod
+    from bibr.ocr import pdfium_pool, text_layer
+    from tests import test_pipeline_smoke as smoke
+
+    monkeypatch.setattr(stage_mod, "inspect_pdf", stage_mod._DEFAULT_INSPECT_PDF)
+    monkeypatch.setattr(text_layer, "is_text_layer_mode", lambda ctx: True)
+    monkeypatch.setattr(Settings.pipeline, "document_layer", False)
+    monkeypatch.setattr(pdfium_pool, "pdfium_pool_active", lambda: True)
+    calls = []
+
+    async def inspect_in_pool(pdf_bytes, layout, *, inspect_kwargs, text_layer_cfg):
+        calls.append((inspect_kwargs, text_layer_cfg))
+        if worker_available:
+            return pdfium_pool._worker_inspect_pdf(
+                pdf_bytes, layout, inspect_kwargs, text_layer_cfg
+            )
+        return None
+
+    monkeypatch.setattr(pdfium_pool, "inspect_pdf_in_pool", inspect_in_pool)
+    fs = FileState(path=Path("paper.pdf"), pdf_bytes=smoke._build_pdf(smoke._LINES))
+    fs.page_indices = [0]
+    fs.layout_results = [deepcopy(smoke._REGIONS)]
+    await NativeTextStage().run(_ctx([fs]))
+
+    [(options, stream_config)] = calls
+    assert "text_layer" not in options
+    assert options["page_indices"] == stream_config[0] == [0]
+    assert fs.pdf_inspection is not None
+    assert fs.text_layer_read
+    assert fs.layout_results[0][0]["content"] == smoke._TITLE
 
 
 @pytest.mark.asyncio

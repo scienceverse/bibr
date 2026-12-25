@@ -21,15 +21,16 @@ by ``paper_id`` so the whole corpus joins cleanly on ``(paper_id, <table>_id)``:
 Two write layouts are supported:
 
 - **Flat** (:func:`write_tables`): one ``<table>.parquet`` file per table,
-  atomic staged replacement of *out_dir*.
+  staged and replaced individually.
 - **Partitioned streaming** (:class:`StreamingTablesWriter`): chunk-sharded
   ``<table>/part-00001.parquet``, ``<table>/part-00002.parquet``, … written
   incrementally with O(1) append cost and resumable shard numbering (default
   for ``bibr batch``).
 
-Both layouts are readable transparently by DuckDB, Polars, PyArrow Dataset,
-R ``arrow::open_dataset()``, and by :func:`read_paper_from_tables` /
-:func:`iter_papers_from_tables` for lossless v13.0 JSON reconstruction.
+Both layouts are readable by DuckDB, Polars, PyArrow Dataset and R
+``arrow::open_dataset()``. Raw scans of partitioned tables include history.
+:func:`read_paper_from_tables` and :func:`iter_papers_from_tables` reconstruct
+each paper using only the latest committed paper part and its matching children.
 """
 
 from __future__ import annotations
@@ -201,8 +202,16 @@ _PAPER_COLUMNS: list[tuple[str, tuple[str, ...], Any]] = [
     ("ref_parse", ("extraction", "settings", "ref_parse"), str | None),
     ("crossref_enrich", ("extraction", "settings", "crossref_enrich"), bool | None),
     ("consolidate", ("extraction", "settings", "consolidate"), str | None),
-    ("native_text_header_footer", ("extraction", "settings", "native_text_header_footer"), bool | None),
-    ("native_text_formula_number", ("extraction", "settings", "native_text_formula_number"), bool | None),
+    (
+        "native_text_header_footer",
+        ("extraction", "settings", "native_text_header_footer"),
+        bool | None,
+    ),
+    (
+        "native_text_formula_number",
+        ("extraction", "settings", "native_text_formula_number"),
+        bool | None,
+    ),
     ("mode", ("extraction", "settings", "mode"), str | None),
     ("total_seconds", ("extraction", "timings", "total_seconds"), float | None),
     ("enrichment_complete", ("extraction", "enrichment", "complete"), bool | None),
@@ -359,7 +368,9 @@ def _format_timestamp(value: Any) -> str | None:
     if isinstance(value, str):
         return value
     if isinstance(value, _dt.datetime):
-        dt = value.astimezone(_dt.UTC) if value.tzinfo is not None else value.replace(tzinfo=_dt.UTC)
+        dt = (
+            value.astimezone(_dt.UTC) if value.tzinfo is not None else value.replace(tzinfo=_dt.UTC)
+        )
         return dt.isoformat().replace("+00:00", "Z")
     return str(value)
 
@@ -536,7 +547,11 @@ class _Table:
 
         if self.writer is None:
             writer_kwargs: dict[str, Any] = {"compression": self.compression}
-            if self.compression_level is not None and self.compression in ("zstd", "gzip", "brotli"):
+            if self.compression_level is not None and self.compression in (
+                "zstd",
+                "gzip",
+                "brotli",
+            ):
                 writer_kwargs["compression_level"] = self.compression_level
             self.writer = pq.ParquetWriter(self.path, self.schema, **writer_kwargs)
         batch_len = self.buffered_rows
@@ -739,16 +754,45 @@ def _payloads(sources: Iterable[Any]) -> Iterator[tuple[str, Mapping[str, Any] |
         yield str(path), None if reason else payload, reason
 
 
-def _flush_tables(tables: Iterable[_Table], labels: list[str]) -> None:
+def _flush_tables(tables: Iterable[_Table], labels: list[str], *, close: bool = False) -> None:
     """Flush every table in *tables*, naming the table and its buffered papers on failure."""
     for table in tables:
         try:
-            table.flush()
+            if close:
+                table.close()
+            else:
+                table.flush()
         except Exception as exc:  # noqa: BLE001 — re-raised naming table and papers
             papers = ", ".join(labels[:5])
             if len(labels) > 5:
                 papers += f", … ({len(labels)} papers)"
             raise ValueError(f"table {table.name} (papers {papers}): {exc}") from exc
+
+
+def _discard_writers(tables: Iterable[_Table]) -> None:
+    """Release staging files without flushing buffers or masking the original failure."""
+    for table in tables:
+        if table.writer is not None:
+            try:
+                table.writer.close()
+            except Exception:  # noqa: BLE001
+                logger.debug("closing %s failed", table.path, exc_info=True)
+
+
+def _table_layout(root: Path) -> Literal["flat", "partitioned"] | None:
+    """Choose one layout for the whole corpus, including partial directories."""
+    if not root.is_dir():
+        return None
+    names = (PAPER_TABLE, *TABLES)
+    flat = any((root / f"{name}.parquet").is_file() for name in names)
+    partitioned = (root / PAPER_TABLE).is_dir() or any(
+        (root / name).is_dir() and any((root / name).glob("part-*.parquet")) for name in TABLES
+    )
+    if flat and partitioned:
+        raise ValueError(f"{root} contains both flat and partitioned Parquet tables")
+    if flat:
+        return "flat"
+    return "partitioned" if partitioned else None
 
 
 def write_tables(
@@ -775,6 +819,8 @@ def write_tables(
     from bibr.export.models import PaperExportReader
 
     out = Path(out_dir)
+    if _table_layout(out) == "partitioned":
+        raise ValueError(f"Cannot write flat tables into partitioned Parquet directory {out}")
     created = not out.exists()
     out.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".bibr-tables-", dir=out))
@@ -823,14 +869,7 @@ def write_tables(
         if require_exports and not papers:
             raise NoExportsError(tuple(skipped))
         for table in all_tables:
-            try:
-                table.close()
-            except Exception as exc:  # noqa: BLE001 — re-raised naming table and papers
-                p_labels = pending_by_table[table.name]
-                names = ", ".join(p_labels[:5])
-                if len(p_labels) > 5:
-                    names += f", … ({len(p_labels)} papers)"
-                raise ValueError(f"table {table.name} (papers {names}): {exc}") from exc
+            _flush_tables([table], pending_by_table[table.name], close=True)
         files = {}
         for table in all_tables:
             files[table.name] = out / table.path.name
@@ -838,12 +877,7 @@ def write_tables(
         completed = True
     finally:
         if not completed:
-            for table in all_tables:
-                if table.writer is not None:
-                    try:
-                        table.writer.close()
-                    except Exception:  # noqa: BLE001 - the original error is the one to raise
-                        logger.debug("closing %s failed", table.path, exc_info=True)
+            _discard_writers(all_tables)
         shutil.rmtree(staging, ignore_errors=True)
         if not completed and created:
             try:
@@ -862,16 +896,52 @@ def write_tables(
 # ── Streaming partitioned Parquet writer (O(1) batch appends) ───────────
 
 
-def _next_parquet_shard_index(out_dir: Path) -> int:
-    paper_dir = out_dir / PAPER_TABLE
+@dataclass(frozen=True)
+class _Part:
+    """One paper file and its corresponding child files. Flat tables use index 0."""
+
+    root: Path
+    index: int
+    filename: str | None = None
+
+    def path(self, table: str) -> Path:
+        if self.filename is None:
+            return self.root / f"{table}.parquet"
+        return self.root / table / self.filename
+
+
+def _partitioned_parts(root: Path) -> list[_Part]:
+    """Only a paper part commits a shard. Ignore orphaned children and staging."""
+    paper_dir = root / PAPER_TABLE
     if not paper_dir.is_dir():
-        return 1
-    highest = 0
-    for entry in paper_dir.iterdir():
-        match = _PART_FILE_RE.match(entry.name)
-        if match:
-            highest = max(highest, int(match.group(1)))
-    return highest + 1
+        return []
+    parts: dict[int, _Part] = {}
+    for path in paper_dir.iterdir():
+        if path.name.startswith(".") or path.suffix != ".parquet" or not path.is_file():
+            continue
+        match = _PART_FILE_RE.fullmatch(path.name)
+        if not match:
+            raise ValueError(f"Expected a part-NNNNN.parquet file, got {path}")
+        index = int(match.group(1))
+        if index in parts:
+            raise ValueError(f"Ambiguous Parquet part number {index} in {paper_dir}")
+        parts[index] = _Part(root, index, path.name)
+    return [parts[i] for i in sorted(parts)]
+
+
+def _discard_unpublished_children(parent: Path, moved: list[Path]) -> None:
+    """Best-effort cleanup of this writer's files if the commit marker is absent."""
+    try:
+        parent.stat()
+    except FileNotFoundError:
+        for path in moved:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("could not remove unpublished %s", path, exc_info=True)
+    except OSError:
+        # If publication is uncertain, keep every file for recovery.
+        logger.warning("could not check publication of %s", parent, exc_info=True)
 
 
 class StreamingTablesWriter:
@@ -882,6 +952,8 @@ class StreamingTablesWriter:
     staging directory, and atomically moves them into ``<out_dir>/<table>/part-NNNNN.parquet``
     (committing ``paper`` last so readers never see partial shards). Resuming
     into an existing directory automatically continues from the next shard index.
+    A writer accepts duplicate IDs across shards when ``allow_duplicate_ids=True``.
+    Call ``commit_shard()`` before adding another version of a buffered ID.
     """
 
     def __init__(
@@ -897,18 +969,22 @@ class StreamingTablesWriter:
         if papers_per_shard < 1:
             raise ValueError(f"papers_per_shard must be >= 1, got {papers_per_shard}")
         self.out_dir = Path(out_dir)
+        if _table_layout(self.out_dir) == "flat":
+            raise ValueError(
+                f"Cannot write partitioned tables into flat Parquet directory {self.out_dir}"
+            )
         self.papers_per_shard = papers_per_shard
         self.validate = validate
         self.compression = compression
         self.compression_level = compression_level
         self.allow_duplicate_ids = allow_duplicate_ids
 
-        self._shard_index = _next_parquet_shard_index(self.out_dir)
+        parts = _partitioned_parts(self.out_dir)
+        self._shard_index = parts[-1].index + 1 if parts else 1
         self._paths = {name: path for name, (path, _) in TABLES.items()}
         self._total_rows: dict[str, int] = dict.fromkeys((PAPER_TABLE, *TABLES), 0)
         self._seen: dict[str, str] = {}
-        self._papers_total = 0
-        self._papers_in_shard = 0
+        self._pending: dict[str, str] = {}
         self._shards_written = 0
         self._closed = False
 
@@ -923,14 +999,23 @@ class StreamingTablesWriter:
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
 
+    @property
+    def shard_index(self) -> int:
+        """Number of the current or next shard."""
+        return self._shard_index
+
+    @property
+    def pending_count(self) -> int:
+        """Number of papers buffered for publication in the current shard."""
+        return len(self._pending)
+
     def _open_shard(self) -> None:
         if self._staging is not None:
             return
         self.out_dir.mkdir(parents=True, exist_ok=True)
-        self._staging = self.out_dir / f".bibr-shard-{uuid.uuid4().hex[:12]}"
-        self._staging.mkdir(parents=True, exist_ok=True)
+        staging = self.out_dir / f".bibr-shard-{uuid.uuid4().hex[:12]}"
         self._paper_table = _paper_table(
-            self._staging,
+            staging,
             compression=self.compression,
             compression_level=self.compression_level,
         )
@@ -938,7 +1023,7 @@ class StreamingTablesWriter:
             name: _row_table(
                 name,
                 model,
-                self._staging,
+                staging,
                 compression=self.compression,
                 compression_level=self.compression_level,
             )
@@ -948,12 +1033,28 @@ class StreamingTablesWriter:
             PAPER_TABLE: [],
             **{name: [] for name in self._row_tables},
         }
-        self._papers_in_shard = 0
+        staging.mkdir()
+        self._staging = staging
+
+    def _reset_shard(self, *, discard: bool) -> None:
+        """Remove staging after publication or a failed row-group flush or commit."""
+        assert self._staging is not None and self._paper_table is not None
+        if discard:
+            _discard_writers((self._paper_table, *self._row_tables.values()))
+        shutil.rmtree(self._staging, ignore_errors=True)
+        self._staging = None
+        self._paper_table = None
+        self._row_tables = {}
+        self._pending_by_table = {}
+        self._pending.clear()
+        self._shard_index += 1
 
     def add(self, payload: Mapping[str, Any], *, label: str = "<dict>") -> bool:
         """Buffer one paper export; commits a shard when ``papers_per_shard`` is reached.
 
         Returns ``True`` if a shard was committed by this call.
+        A conversion failure rolls back only this paper. A failed row-group
+        flush or publication discards the whole shard and resets ``pending_count``.
         """
         if self._closed:
             raise RuntimeError("StreamingTablesWriter is closed")
@@ -969,84 +1070,94 @@ class StreamingTablesWriter:
         else:
             data = payload
         paper_id = str(data["paper_id"])
-        if not self.allow_duplicate_ids and paper_id in self._seen:
+        if paper_id in self._pending:
+            raise ValueError(
+                f"paper_id {paper_id!r} appears twice in the same shard "
+                f"({self._pending[paper_id]} and {label})"
+            )
+        if paper_id in self._seen:
             raise ValueError(
                 f"paper_id {paper_id!r} appears in both {self._seen[paper_id]} and {label}; "
                 "paper_id joins the tables, so it must be unique across the corpus"
             )
-        self._seen[paper_id] = label
 
         self._open_shard()
         assert self._paper_table is not None
+        tables = (self._paper_table, *self._row_tables.values())
+        # Converters can fail midway through a row. No buffers flush until
+        # the whole paper has converted, so one checkpoint per table suffices.
+        checkpoints = [table.buffered_rows for table in tables]
         try:
             _append_paper(data, paper_id, self._paper_table, self._row_tables, self._paths)
-        except Exception as exc:  # noqa: BLE001
+        except BaseException as exc:
+            for table, count in zip(tables, checkpoints, strict=True):
+                for values in table.col_data.values():
+                    del values[count:]
+            if not isinstance(exc, Exception):
+                raise
             raise ValueError(f"{label} (paper_id {paper_id}): {exc}") from exc
 
-        self._papers_total += 1
-        self._papers_in_shard += 1
-        paper_label = f"{label} (paper_id {paper_id})" if label == "<dict>" else label
-        for t in (self._paper_table, *self._row_tables.values()):
-            self._pending_by_table[t.name].append(paper_label)
-            if t.buffered_rows >= _ROWS_PER_ROW_GROUP:
-                _flush_tables([t], self._pending_by_table[t.name])
-                self._pending_by_table[t.name] = []
+        self._pending[paper_id] = label
+        try:
+            paper_label = f"{label} (paper_id {paper_id})" if label == "<dict>" else label
+            for t in tables:
+                self._pending_by_table[t.name].append(paper_label)
+                if t.buffered_rows >= _ROWS_PER_ROW_GROUP:
+                    _flush_tables([t], self._pending_by_table[t.name])
+                    self._pending_by_table[t.name] = []
+        except BaseException:
+            # Some row groups may already have reached the staging files.
+            self._reset_shard(discard=True)
+            raise
 
-        if self._papers_in_shard >= self.papers_per_shard:
+        if self.pending_count >= self.papers_per_shard:
             self.commit_shard()
             return True
         return False
 
     def commit_shard(self) -> int | None:
         """Atomically finalize and publish the currently buffered shard."""
-        if self._staging is None or self._paper_table is None:
+        if not self._pending:
             return None
-        staging = self._staging
-        paper_table = self._paper_table
-        row_tables = self._row_tables
-        all_tables = [*row_tables.values(), paper_table]  # paper committed last
+        assert self._paper_table is not None
+        all_tables = [*self._row_tables.values(), self._paper_table]  # paper committed last
         shard_num = self._shard_index
         part_name = f"part-{shard_num:05d}.parquet"
+        moved: list[Path] = []
         completed = False
         try:
             for table in all_tables:
-                try:
-                    table.close()
-                except Exception as exc:  # noqa: BLE001
-                    p_labels = self._pending_by_table.get(table.name, [])
-                    names = ", ".join(p_labels[:5])
-                    if len(p_labels) > 5:
-                        names += f", … ({len(p_labels)} papers)"
-                    raise ValueError(f"table {table.name} (papers {names}): {exc}") from exc
+                _flush_tables([table], self._pending_by_table[table.name], close=True)
+                # A power cut soon after the rename could otherwise leave an empty
+                # file. A resumed batch stops at an empty `paper` file, and only
+                # reading the results shows one of another table.
+                with table.path.open("rb+") as handle:
+                    os.fsync(handle.fileno())
             for table in all_tables:
                 table_dir = self.out_dir / table.name
                 table_dir.mkdir(parents=True, exist_ok=True)
-                os.replace(table.path, table_dir / part_name)
+                target = table_dir / part_name
+                os.replace(table.path, target)
+                moved.append(target)
+            for table in all_tables:
                 self._total_rows[table.name] += table.n_rows
-            self._shard_index += 1
+            if not self.allow_duplicate_ids:
+                self._seen.update(self._pending)
             self._shards_written += 1
             completed = True
             return shard_num
         finally:
-            if not completed:
-                for table in all_tables:
-                    if table.writer is not None:
-                        try:
-                            table.writer.close()
-                        except Exception:  # noqa: BLE001
-                            logger.debug("closing %s failed", table.path, exc_info=True)
-            shutil.rmtree(staging, ignore_errors=True)
-            self._staging = None
-            self._paper_table = None
-            self._row_tables = {}
-            self._pending_by_table = {}
-            self._papers_in_shard = 0
+            if not completed and moved:
+                _discard_unpublished_children(self.out_dir / PAPER_TABLE / part_name, moved)
+            self._reset_shard(discard=not completed)
 
     def close(self) -> TablesReport:
         """Commit any remaining buffered papers and return a :class:`TablesReport`."""
         if not self._closed:
-            if self._papers_in_shard > 0:
+            if self._pending:
                 self.commit_shard()
+            elif self._staging is not None:  # the first conversion failed
+                self._reset_shard(discard=True)
             self._closed = True
         files = {
             name: self.out_dir / name
@@ -1057,7 +1168,7 @@ class StreamingTablesWriter:
             out_dir=self.out_dir,
             files=files,
             rows=dict(self._total_rows),
-            papers=self._papers_total,
+            papers=self._total_rows[PAPER_TABLE],
             shards=self._shards_written,
         )
 
@@ -1076,57 +1187,67 @@ def _table_source_path(tables_dir: Path, table_name: str) -> Path | None:
     return None
 
 
-def _read_table_rows(
-    tables_dir: Path,
-    table_name: str,
+def _latest_parts(
+    root: Path,
     *,
     paper_id: str | None = None,
-) -> list[dict[str, Any]]:
-    """Read rows for *table_name* from either flat or partitioned Parquet.
-
-    When reading partitioned shards (``<table>/part-*.parquet``), files are
-    read in shard-index order so duplicate ``paper_id``s from ``--force``
-    re-runs deterministically keep the newest shard's rows.
-    """
+    skip_incomplete: bool = False,
+) -> dict[str, _Part]:
+    """Resolve versions once, using only the paper_id column of committed parents."""
     import pyarrow.dataset as ds
 
-    src = _table_source_path(tables_dir, table_name)
-    if src is None:
-        return []
-    filt = ds.field("paper_id") == paper_id if paper_id is not None else None
-    if src.is_file():
-        dataset = ds.dataset(src, format="parquet")
-        return list(dataset.to_table(filter=filt).to_pylist())
+    if _table_layout(root) == "flat":
+        parts = [_Part(root, 0)] if (root / f"{PAPER_TABLE}.parquet").is_file() else []
+    else:
+        parts = _partitioned_parts(root)
 
-    parts = sorted(
-        (p for p in src.iterdir() if p.is_file() and p.suffix == ".parquet" and not p.name.startswith(".")),
-        key=lambda p: (
-            int(match.group(1)) if (match := _PART_FILE_RE.match(p.name)) else 0,
-            p.name,
-        ),
-    )
-    if not parts:
-        return []
-    # Deduplicate per paper_id by keeping rows from the latest shard that wrote
-    # that paper_id (handles resumed ``--force`` re-runs cleanly).
-    by_paper: dict[str, list[dict[str, Any]]] = {}
-    order: list[str] = []
+    # Single-paper requests can stop at the first hit in reverse commit order.
+    # Bulk requests preserve first appearance of each ID for list_paper_ids.
+    filt = ds.field("paper_id") == paper_id if paper_id is not None else None
+    if paper_id is not None:
+        parts.reverse()
+    latest: dict[str, _Part] = {}
+    ambiguous: set[str] = set()
     for part in parts:
-        rows = ds.dataset(part, format="parquet").to_table(filter=filt).to_pylist()
-        if not rows:
-            continue
-        shard_groups: dict[str, list[dict[str, Any]]] = {}
-        for row in rows:
-            pid = str(row["paper_id"])
-            shard_groups.setdefault(pid, []).append(row)
-        for pid, group in shard_groups.items():
-            if pid not in by_paper:
-                order.append(pid)
-            by_paper[pid] = group
-    out: list[dict[str, Any]] = []
-    for pid in order:
-        out.extend(by_paper[pid])
-    return out
+        dataset = ds.dataset(part.path(PAPER_TABLE), format="parquet")
+        ids = dataset.to_table(columns=["paper_id"], filter=filt).column("paper_id")
+        for pid in ids.to_pylist():
+            if latest.get(pid) is part:
+                ambiguous.add(pid)
+            else:
+                ambiguous.discard(pid)
+                latest[pid] = part
+        if paper_id is not None and latest:
+            break
+
+    # An older broken version can have been repaired by a later write. Check
+    # only the winning versions, and never fall back to a superseded part.
+    for pid in ambiguous:
+        if not skip_incomplete:
+            raise ValueError(f"duplicate paper_id {pid!r} in {latest[pid].path(PAPER_TABLE)}")
+        del latest[pid]
+    incomplete: set[_Part] = set()
+    for part in set(latest.values()):
+        for name in TABLES:
+            path = part.path(name)
+            if not path.is_file():
+                if not skip_incomplete:
+                    raise FileNotFoundError(f"Missing Parquet child table: {path}")
+                incomplete.add(part)
+                break
+    if incomplete:
+        return {pid: part for pid, part in latest.items() if part not in incomplete}
+    return latest
+
+
+def latest_paper_shards(tables_dir: str | Path, *, skip_incomplete: bool = False) -> dict[str, int]:
+    """Map each paper to its latest committed shard number (flat tables use zero).
+
+    Resume uses ``skip_incomplete=True`` to retry papers with missing child
+    files or duplicate parent rows in their latest part.
+    """
+    latest = _latest_parts(Path(tables_dir), skip_incomplete=skip_incomplete)
+    return {pid: part.index for pid, part in latest.items()}
 
 
 def _strip_omitted_row(row: dict[str, Any], model: type[BaseModel]) -> dict[str, Any]:
@@ -1287,7 +1408,11 @@ def _reconstruct_paper(
         )
         diag["ref_seg_fallback_used"] = bool(paper_row.get("ref_seg_fallback_used") or False)
         for sub_key, tname, model in (
-            ("section_classification", "extraction_section_classification", m.SectionClassificationExport),
+            (
+                "section_classification",
+                "extraction_section_classification",
+                m.SectionClassificationExport,
+            ),
             ("xref_tier", "extraction_xref_tier", m.XrefTierExport),
             ("consolidation", "extraction_consolidation", m.ConsolidationExport),
             ("verification", "extraction_verification", m.VerificationExport),
@@ -1295,9 +1420,7 @@ def _reconstruct_paper(
             raw_sub = table_rows.get(tname, ())
             if raw_sub or f"diagnostics.{sub_key}" in present:
                 diag[sub_key] = [
-                    _strip_omitted_row(
-                        {k: v for k, v in r.items() if k != "paper_id"}, model
-                    )
+                    _strip_omitted_row({k: v for k, v in r.items() if k != "paper_id"}, model)
                     for r in raw_sub
                 ]
         if (
@@ -1383,29 +1506,35 @@ def _reconstruct_paper(
 
 
 def list_paper_ids_from_tables(tables_dir: str | Path) -> list[str]:
-    """Return every distinct ``paper_id`` in *tables_dir* (reads only the ``paper_id`` column)."""
+    """Return distinct paper IDs in first-appearance order, reading only the ID column."""
+    return list(_latest_parts(Path(tables_dir)))
+
+
+def _iter_latest_papers(root: Path, paper_id: str | None = None) -> Iterator[dict[str, Any]]:
     import pyarrow.dataset as ds
 
-    root = Path(tables_dir)
-    src = _table_source_path(root, PAPER_TABLE)
-    if src is None:
-        return []
-    if src.is_file():
-        col = ds.dataset(src, format="parquet").to_table(columns=["paper_id"]).column("paper_id")
-        return list(dict.fromkeys(col.to_pylist()))
-    parts = sorted(
-        (p for p in src.iterdir() if p.is_file() and p.suffix == ".parquet" and not p.name.startswith(".")),
-        key=lambda p: (
-            int(match.group(1)) if (match := _PART_FILE_RE.match(p.name)) else 0,
-            p.name,
-        ),
-    )
-    seen: dict[str, None] = {}
-    for part in parts:
-        col = ds.dataset(part, format="parquet").to_table(columns=["paper_id"]).column("paper_id")
-        for pid in col.to_pylist():
-            seen[str(pid)] = None
-    return list(seen)
+    latest = _latest_parts(root, paper_id=paper_id)
+    filt = ds.field("paper_id") == paper_id if paper_id is not None else None
+    for part in sorted(set(latest.values()), key=lambda p: p.index):
+        # Read exactly the files committed with this parent. A child table
+        # without rows for this ID means the new version has no such children.
+        parent = ds.dataset(part.path(PAPER_TABLE), format="parquet")
+        papers = [
+            row
+            for row in parent.to_table(filter=filt).to_pylist()
+            if latest.get(row["paper_id"]) is part
+        ]
+        grouped: dict[str, dict[str, list[dict[str, Any]]]] = {
+            row["paper_id"]: {} for row in papers
+        }
+        for name in TABLES:
+            child = ds.dataset(part.path(name), format="parquet")
+            for row in child.to_table(filter=filt).to_pylist():
+                bucket = grouped.get(row["paper_id"])
+                if bucket is not None:
+                    bucket.setdefault(name, []).append(row)
+        for row in papers:
+            yield _reconstruct_paper(row, grouped[row["paper_id"]])
 
 
 def read_paper_from_tables(tables_dir: str | Path, paper_id: str) -> dict[str, Any]:
@@ -1416,32 +1545,12 @@ def read_paper_from_tables(tables_dir: str | Path, paper_id: str) -> dict[str, A
     Raises :class:`KeyError` when *paper_id* is not present.
     """
     root = Path(tables_dir)
-    paper_rows = _read_table_rows(root, PAPER_TABLE, paper_id=paper_id)
-    if not paper_rows:
-        raise KeyError(f"paper_id {paper_id!r} not found in {root}")
-    paper_row = paper_rows[-1]
-    table_rows = {
-        tname: _read_table_rows(root, tname, paper_id=paper_id) for tname in TABLES
-    }
-    return _reconstruct_paper(paper_row, table_rows)
+    try:
+        return next(_iter_latest_papers(root, paper_id))
+    except StopIteration:
+        raise KeyError(f"paper_id {paper_id!r} not found in {root}") from None
 
 
 def iter_papers_from_tables(tables_dir: str | Path) -> Iterator[dict[str, Any]]:
-    """Yield every paper in *tables_dir* reconstructed as a lossless v13.0 export dict."""
-    root = Path(tables_dir)
-    paper_rows = _read_table_rows(root, PAPER_TABLE)
-    if not paper_rows:
-        return
-    # Group every child table by paper_id once (linear scan per table, zero N*T overhead).
-    grouped: dict[str, dict[str, list[dict[str, Any]]]] = {
-        str(p["paper_id"]): {} for p in paper_rows
-    }
-    for tname in TABLES:
-        for row in _read_table_rows(root, tname):
-            pid = str(row["paper_id"])
-            bucket = grouped.get(pid)
-            if bucket is not None:
-                bucket.setdefault(tname, []).append(row)
-    for paper_row in paper_rows:
-        pid = str(paper_row["paper_id"])
-        yield _reconstruct_paper(paper_row, grouped[pid])
+    """Yield the latest version of each paper, one committed part at a time."""
+    yield from _iter_latest_papers(Path(tables_dir))

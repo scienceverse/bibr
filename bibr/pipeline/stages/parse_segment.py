@@ -6,8 +6,10 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from functools import partial
+from typing import TYPE_CHECKING, Any
 
 from bibr.exceptions import ModelOverrideError
 from bibr.processing_warnings import ProcessingWarning, WarningCode
@@ -44,7 +46,7 @@ def _parse_pdf(ocr_regions, outline=None, *, settings=None, first_page_index=0, 
     return parser, contents
 
 
-async def _gather_cancelling(*aws):
+async def _gather_cancelling(*jobs: Callable[[], Awaitable[Any]] | None) -> list[Any]:
     """``asyncio.gather``, except that a failure cancels the rest and waits for them.
 
     A bare gather raises the first error and leaves the others running with no
@@ -53,7 +55,13 @@ async def _gather_cancelling(*aws):
     that is already running cannot be stopped; this stops a call still queued
     for the pool and the later steps of a coroutine.
     """
-    tasks = [asyncio.ensure_future(aw) for aw in aws]
+
+    # The parse may fail and cancel this group before its first event-loop
+    # turn. Only create a coroutine once there is a task to await it.
+    async def run(job: Callable[[], Awaitable[Any]] | None) -> Any:
+        return await job() if job is not None else None
+
+    tasks = [asyncio.create_task(run(job)) for job in jobs]
     try:
         return await asyncio.gather(*tasks)
     except BaseException:
@@ -162,7 +170,9 @@ async def _tag_front_matter(
 
     Never raises, except for an overridden tagger that cannot be loaded, or that
     raised on several papers in a row; an overridden tagger's error on this
-    paper adds a warning to ``warnings``.
+    paper adds a warning to ``warnings``. ``front_regions`` are the regions
+    built from ``ocr_regions``, or what reads a Word file's (its parser's
+    ``front_regions``), called off the loop as well.
 
     ``settings`` are the run's: a standard run turns the tagger on for itself, so
     the resource manager's own settings would leave it off. Loading the tagger
@@ -181,20 +191,28 @@ async def _tag_front_matter(
         rules = bool(getattr(settings, "FRONT_TAGGER_RULES", False))
         min_confidence = getattr(getattr(settings, "ml", None), "front_tagger_min_confidence", None)
         from bibr.extract.front_role import build_front_regions
+        from bibr.front_tagger.contract import MAX_PAGES
         from bibr.front_tagger.runtime import tag_front_matter
+        from bibr.input.docx_front import checked_front_matter
 
         def run():
-            regions = (
-                front_regions
-                if front_regions is not None
-                else build_front_regions(ocr_regions, first_page_index=first_page_index)
-            )
-            return tag_front_matter(
+            word_file = callable(front_regions)
+            if front_regions is None:
+                regions = build_front_regions(ocr_regions, first_page_index=first_page_index)
+            else:
+                regions = front_regions() if word_file else front_regions
+            answer = tag_front_matter(
                 tagger,
                 regions,
                 first_page_index=first_page_index,
                 rules=rules,
                 min_confidence=min_confidence,
+            )
+            if not word_file:
+                return answer
+            return replace(
+                checked_front_matter(answer, regions, min_confidence),
+                opening_text="\n".join(row.text for row in regions if row.page < MAX_PAGES),
             )
 
         tagged = await asyncio.to_thread(run)
@@ -330,10 +348,15 @@ class ParseSegmentStage:
             try:
                 fs_t0 = time.monotonic()
                 native_parser = getattr(fs, "_native_parser", None)
+                native_info = getattr(fs, "native_metadata", None)
+                if not isinstance(native_info, dict) or not getattr(
+                    ctx.settings, "FRONT_TAGGER_RULES", False
+                ):
+                    native_info = {}
                 first_page = ctx.config.start_page or 0
-                doc_layer_coro = None
-                roles_coro = None
-                tagger_coro = None
+                doc_layer_job = None
+                roles_job = None
+                tagger_job = None
                 role_warnings: list[ProcessingWarning] = []
                 tagger_warnings: list[ProcessingWarning] = []
                 scanned = False
@@ -342,6 +365,21 @@ class ParseSegmentStage:
                 if native_parser is not None:
                     parser = native_parser
                     contents = fs.contents
+                    # A standard run reads the title page of a Word file as it
+                    # reads a PDF's first pages; an LLM run reads its text.
+                    title_page = getattr(native_parser, "front_regions", None)
+                    if title_page is not None and ctx.settings.ml.front_tagger_mode == "only":
+                        tagger_job = partial(
+                            _tag_front_matter,
+                            rm,
+                            (),
+                            first_page_index=0,
+                            settings=ctx.settings,
+                            warnings=tagger_warnings,
+                            paper=paper_key(fs),
+                            front_regions=title_page,
+                        )
+                        side_task = asyncio.create_task(_gather_cancelling(None, None, tagger_job))
                 else:
                     if ctx.settings.pipeline.scan_article_split is True and fs.ocr_regions:
                         _split_scanned_articles(fs)
@@ -355,20 +393,13 @@ class ParseSegmentStage:
                     parse_args = (fs.ocr_regions,) if outline is None else (fs.ocr_regions, outline)
                     # The PDF's link targets ride along only when it has any.
                     links = LinkTargets.from_uri_dicts(getattr(fs, "pdf_uri_links", None))
-                    parse_coro = asyncio.to_thread(
-                        _parse_pdf,
-                        *parse_args,
-                        settings=ctx.settings,
-                        first_page_index=first_page,
-                        **({"link_targets": links} if links else {}),
-                    )
-
                     # Document layer, front-role classifier, and front-matter
                     # tagger depend only on fs.ocr_regions (not on _parse_pdf),
                     # so run them concurrently with _parse_pdf and share the
                     # built FrontRegion list between role and tagger models.
                     if ctx.settings.pipeline.document_layer is True:
-                        doc_layer_coro = _document_layer(
+                        doc_layer_job = partial(
+                            _document_layer,
                             fs,
                             ctx.settings,
                             start_page=ctx.config.start_page,
@@ -382,7 +413,8 @@ class ParseSegmentStage:
                             fs.ocr_regions, first_page_index=first_page
                         )
                         pkey = paper_key(fs)
-                        roles_coro = _predict_front_roles(
+                        roles_job = partial(
+                            _predict_front_roles,
                             rm,
                             fs.ocr_regions,
                             first_page_index=first_page,
@@ -400,32 +432,47 @@ class ParseSegmentStage:
                                 fs.path.name,
                             )
                         else:
-                            tagger_coro = _tag_front_matter(
+                            # The role classifier and the source text keep the
+                            # original page. Restore verified spaces only in the
+                            # tagger's byline so its tokens can carry names.
+                            byline_regions = front_regions
+                            if repairs := native_info.get("_author_spaces"):
+                                from bibr.input.pdf_metadata import restore_author_spaces
+
+                                byline_regions = [
+                                    replace(
+                                        region, text=restore_author_spaces(region.text, repairs)
+                                    )
+                                    if region.page == first_page
+                                    else region
+                                    for region in front_regions
+                                ]
+                            tagger_job = partial(
+                                _tag_front_matter,
                                 rm,
                                 fs.ocr_regions,
                                 first_page_index=first_page,
                                 settings=ctx.settings,
                                 warnings=tagger_warnings,
                                 paper=pkey,
-                                front_regions=front_regions,
+                                front_regions=byline_regions,
                             )
-
-                    async def _noop_none():
-                        return None
 
                     # Launch the independent side tasks (document layer,
                     # front-role GBM, front-matter tagger) alongside PDF
                     # parsing, and overlap them behind sentence segmentation
                     # instead of blocking segment_batch on the tagger.
                     side_task = asyncio.create_task(
-                        _gather_cancelling(
-                            doc_layer_coro if doc_layer_coro is not None else _noop_none(),
-                            roles_coro if roles_coro is not None else _noop_none(),
-                            tagger_coro if tagger_coro is not None else _noop_none(),
-                        )
+                        _gather_cancelling(doc_layer_job, roles_job, tagger_job)
                     )
                     try:
-                        parser, contents = await parse_coro
+                        parser, contents = await asyncio.to_thread(
+                            _parse_pdf,
+                            *parse_args,
+                            settings=ctx.settings,
+                            first_page_index=first_page,
+                            **({"link_targets": links} if links else {}),
+                        )
                         fs.contents = contents
                     except BaseException:
                         side_task.cancel()
@@ -439,6 +486,8 @@ class ParseSegmentStage:
                         contents.ref_line_geometry = getattr(fs, "ref_line_geometry", None)
                         contents.ref_page_lines = getattr(fs, "ref_page_lines", None)
                         contents.pdf_uri_links = getattr(fs, "pdf_uri_links", None)
+                        if creators := native_info.get("_pdf_creators"):
+                            contents.pdf_creator_names = tuple(creators)
 
                     assembler = parser.assembler
                     if len(assembler):
@@ -472,11 +521,12 @@ class ParseSegmentStage:
                         if tagger_warnings:
                             fs.warnings.extend(tagger_warnings)
                         if contents is not None:
-                            if doc_layer_coro is not None:
+                            if doc_layer_job is not None:
                                 contents.document = doc_layer
                             if predictions is not None:
                                 contents.front_role_predictions = predictions
-                            if tagger_coro is not None:
+                            if tagger_job is not None:
+                                contents.front_tagger_asked = True
                                 if tagged is not None and scanned:
                                     tagged = replace(
                                         tagged, problems=[*tagged.problems, "scanned_front_page"]

@@ -9,12 +9,12 @@ a different replica than the upload still answers.
 
 - ``{prefix}:job:{id}`` — a hash: ``status``, ``filename``, ``created_at`` /
   ``started_at`` / ``finished_at`` (wall-clock epoch seconds), ``http_status``,
-  ``error`` (JSON), ``replica``, ``result_size`` (encoded JSON bytes).
+  ``error`` (JSON), ``replica``, ``owner`` (store token), ``result_size`` (encoded JSON bytes).
 - ``{prefix}:result:{id}`` — the paper JSON, rendered once at completion and
-  zlib-compressed. Kept apart from the hash so a status poll never drags the
+  compressed. Kept apart from the hash so a status poll never drags the
   body across the wire.
-- ``{prefix}:lease:{id}`` — the owner lease of a queued/running job: a short-TTL
-  key the owning replica renews while it holds the job.
+- ``{prefix}:lease:{id}`` — the owner token with a short TTL that the owning
+  replica renews while it holds the job.
 - ``{prefix}:active`` — SET of queued/running ids, the global cap.
 - ``{prefix}:finished`` — ZSET of finished ids scored by ``finished_at``, the
   global ``JOBS_MAX_RETAINED`` / ``JOBS_MAX_RETAINED_BYTES`` eviction order.
@@ -27,7 +27,9 @@ insert, whichever replica runs it. Lua was chosen over
 WATCH/MULTI because the reconcile-then-count step is a read-modify-write
 over a whole set, which WATCH cannot express without retries. The finish
 transition (status, TTLs, result, cap release, retention pruning) is a second
-script, so pruning runs under the same global order every replica sees.
+script, so pruning runs under the same global order every replica sees. Only
+the current lease holder may record an outcome for an active job. Any replica
+may cancel a queued job. Both paths preserve existing terminal verdicts.
 
 **TTLs and leases.** Finished job + result keys expire after
 ``JOBS_TTL_SECONDS``, the same window the memory store uses, and ``get`` treats
@@ -35,7 +37,7 @@ a record past that window as gone even before Redis reaps it. A queued/running
 record carries an owner lease (``LEASE_TTL_SECONDS``, 60 s by default) that the
 owning replica renews from a background heartbeat while it holds the job. When
 the lease lapses — the replica died, or gave up recording the job's outcome —
-the next ``create`` on any replica fails the record (``503``, ``error_code``
+the next poll or ``create`` on any replica fails the record (``503``, ``error_code``
 ``job_lost``) and its cap slot returns. Lease keys live in Redis, so no replica
 compares its clock with another's. Records also keep a generous safety TTL
 (24 h): records written by a replica without leases (an older release during a
@@ -50,8 +52,9 @@ as a first fence). ``create``/``get``/``cancel`` raise
 ``503``. The runner's transitions never raise: ``set_succeeded``/``set_failed``
 retry with backoff for up to ``TRANSITION_RETRY_SECONDS`` (a blip as a job
 finishes must not lose its result), then log and drop the job, whose lease
-lapses so a later ``create`` fails it; ``set_running``/``discard`` log and
-swallow after one attempt (the lease covers what they leave behind).
+lapses so a later ``create`` fails it. A worker runs through a failed claim
+request and reconciles the start time on its next heartbeat or completion
+if another replica has not already cancelled or reaped the job.
 
 **Clocks.** The memory store measures durations and TTL on the monotonic
 clock. Replicas cannot share a monotonic clock, so this store records wall
@@ -110,83 +113,143 @@ LOST_ERROR = {"detail": "replica lost the job before it finished", "error_code":
 DEFAULT_CONNECT_TIMEOUT = 2.0
 DEFAULT_SOCKET_TIMEOUT = 5.0
 
-# KEYS[1] = active set, KEYS[2] = job hash, KEYS[3] = job lease, KEYS[4] = finished zset
-# ARGV[1] = max_active, ARGV[2] = job id, ARGV[3] = active safety TTL (s),
-# ARGV[4] = key prefix, ARGV[5] = lease TTL (s), ARGV[6] = now (wall clock),
-# ARGV[7] = finished-record TTL (s), ARGV[8] = lost-job http_status,
-# ARGV[9] = lost-job error JSON, ARGV[10..] = hash field/value pairs
-# Returns {admitted (0/1), active count after the call}.
-_CREATE_SCRIPT = """
-local active_set, finished = KEYS[1], KEYS[4]
-local prefix, now = ARGV[4], ARGV[6]
-local active = 0
-for _, id in ipairs(redis.call('SMEMBERS', active_set)) do
-  local job_key = prefix .. ':job:' .. id
-  if redis.call('EXISTS', job_key) == 0 then
-    redis.call('SREM', active_set, id)
-  elseif redis.call('HEXISTS', job_key, 'leased') == 1
-      and redis.call('EXISTS', prefix .. ':lease:' .. id) == 0 then
-    -- The owner stopped renewing the lease: it died, or gave up recording the
-    -- outcome. Fail the job so it stops holding a slot. (Unleased records come
-    -- from replicas that predate leases and wait for the safety TTL.)
-    redis.call('SREM', active_set, id)
-    redis.call('HSET', job_key,
-      'status', 'failed', 'finished_at', now,
-      'http_status', ARGV[8], 'error', ARGV[9], 'result_size', 0)
-    redis.call('EXPIRE', job_key, ARGV[7])
-    redis.call('ZADD', finished, now, id)
-  else
-    active = active + 1
+# Every script that can finish jobs shares these keys, arguments and eviction
+# rules. A create that reaps several lost jobs prunes only once, after the scan.
+# KEYS = active set, job hash, lease, finished zset.
+# ARGV[1..6] = prefix, wall clock, finished TTL (s), max retained, byte budget, job ID.
+_RETENTION = """
+local active_set, job_key, lease_key, finished = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
+local prefix, now, ttl, job_id = ARGV[1], ARGV[2], ARGV[3], ARGV[6]
+
+local function prune_finished()
+  local function drop(id)
+    redis.call('DEL', prefix .. ':job:' .. id, prefix .. ':result:' .. id)
+    redis.call('ZREM', finished, id)
+  end
+
+  -- Past the TTL window (the keys carry EXPIRE too; this keeps the index honest).
+  local cutoff = tonumber(now) - tonumber(ttl)
+  for _, id in ipairs(redis.call('ZRANGEBYSCORE', finished, '-inf', cutoff)) do
+    drop(id)
+  end
+
+  -- Oldest-first beyond the count or byte budget; the newest result always stays.
+  local live, sizes, total = {}, {}, 0
+  for _, id in ipairs(redis.call('ZRANGE', finished, 0, -1)) do
+    local size = redis.call('HGET', prefix .. ':job:' .. id, 'result_size')
+    if size == false then
+      drop(id)
+    else
+      live[#live + 1] = id
+      sizes[#live] = tonumber(size) or 0
+      total = total + sizes[#live]
+    end
+  end
+  local max_retained, max_bytes = tonumber(ARGV[4]), tonumber(ARGV[5])
+  local count, evict = #live, 0
+  while evict < count do
+    local remaining = count - evict
+    local over_count = remaining > max_retained
+    local over_bytes = max_bytes > 0 and total > max_bytes and remaining > 1
+    if not (over_count or over_bytes) then
+      break
+    end
+    total = total - sizes[evict + 1]
+    evict = evict + 1
+  end
+  for i = 1, evict do
+    drop(live[i])
   end
 end
-if active >= tonumber(ARGV[1]) then
+"""
+
+# ARGV[7..8] = lost-job HTTP status and error JSON.
+_REAP = (
+    _RETENTION
+    + """
+local function reap_if_lost(id)
+  local key = prefix .. ':job:' .. id
+  local status = redis.call('HGET', key, 'status')
+  if status ~= 'queued' and status ~= 'running' then
+    -- Drop stale active entries without changing a terminal verdict.
+    redis.call('SREM', active_set, id)
+    return false
+  end
+  -- Records from replicas that predate leases wait for the safety TTL.
+  if redis.call('HEXISTS', key, 'leased') == 0
+      or redis.call('EXISTS', prefix .. ':lease:' .. id) == 1 then
+    return false
+  end
+  redis.call('SREM', active_set, id)
+  redis.call('HSET', key, 'status', 'failed', 'finished_at', now,
+    'http_status', ARGV[7], 'error', ARGV[8], 'result_size', 0)
+  redis.call('EXPIRE', key, ttl)
+  redis.call('ZADD', finished, now, id)
+  return true
+end
+"""
+)
+
+# ARGV[9..11] = max active, active safety TTL (s), lease TTL (s).
+# ARGV[12..] = hash field/value pairs.
+# Returns {admitted (0/1), active count after the call}.
+_CREATE_SCRIPT = (
+    _REAP
+    + """
+local reaped = false
+for _, id in ipairs(redis.call('SMEMBERS', active_set)) do
+  if reap_if_lost(id) then
+    reaped = true
+  end
+end
+if reaped then
+  prune_finished()
+end
+local active = redis.call('SCARD', active_set)
+if active >= tonumber(ARGV[9]) then
   return {0, active}
 end
-redis.call('SADD', active_set, ARGV[2])
-for i = 10, #ARGV, 2 do
-  redis.call('HSET', KEYS[2], ARGV[i], ARGV[i + 1])
+redis.call('SADD', active_set, job_id)
+for i = 12, #ARGV, 2 do
+  redis.call('HSET', job_key, ARGV[i], ARGV[i + 1])
 end
-redis.call('EXPIRE', KEYS[2], ARGV[3])
-redis.call('SET', KEYS[3], '1', 'EX', ARGV[5])
+redis.call('EXPIRE', job_key, ARGV[10])
+redis.call('SET', lease_key, redis.call('HGET', job_key, 'owner'), 'EX', ARGV[11])
 return {1, active + 1}
 """
+)
 
-# KEYS[1] = active set, KEYS[2] = job hash, KEYS[3] = job lease, KEYS[4] = finished zset
-# ARGV[1] = job id, ARGV[2] = now (wall clock), ARGV[3] = finished-record TTL (s),
-# ARGV[4] = lost-job http_status, ARGV[5] = lost-job error JSON
-# Returns 1 if the active leased job had lost its lease and was marked failed, else 0.
-_REAP_LEASE_SCRIPT = """
-local active_set, job_key, lease_key, finished = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
-local job_id, now, ttl = ARGV[1], ARGV[2], ARGV[3]
-if redis.call('EXISTS', job_key) == 0 then
+# Returns 1 if this poll failed the job as lost, else 0.
+_REAP_LEASE_SCRIPT = (
+    _REAP
+    + """
+if not reap_if_lost(job_id) then
   return 0
 end
-local status = redis.call('HGET', job_key, 'status')
-if status ~= 'queued' and status ~= 'running' then
-  return 0
-end
-if redis.call('HEXISTS', job_key, 'leased') ~= 1 or redis.call('EXISTS', lease_key) ~= 0 then
-  return 0
-end
-redis.call('SREM', active_set, job_id)
-redis.call('HSET', job_key,
-  'status', 'failed', 'finished_at', now,
-  'http_status', ARGV[4], 'error', ARGV[5], 'result_size', 0)
-redis.call('EXPIRE', job_key, ttl)
-redis.call('ZADD', finished, now, job_id)
+prune_finished()
 return 1
 """
+)
 
-# ARGV[1] = key prefix, ARGV[2] = lease TTL (s), ARGV[3..] = ids the replica holds.
-# Renews (or restores, after a blip) the lease of each job that is still active and
-# returns the ids that are not, which the replica stops renewing.
+# ARGV[1] = key prefix, ARGV[2] = lease TTL (s), ARGV[3] = owner token,
+# ARGV[4..] = pairs of held job ID and unconfirmed start time ('' if none).
+# Restore a missing lease only while its original owner still holds the job.
 _RENEW_SCRIPT = """
-local prefix, ttl = ARGV[1], ARGV[2]
+local prefix, ttl, owner = ARGV[1], ARGV[2], ARGV[3]
 local gone = {}
-for i = 3, #ARGV do
-  local id = ARGV[i]
-  if redis.call('SISMEMBER', prefix .. ':active', id) == 1 then
-    redis.call('SET', prefix .. ':lease:' .. id, '1', 'EX', ttl)
+for i = 4, #ARGV, 2 do
+  local id, started = ARGV[i], ARGV[i + 1]
+  local job_key, lease_key = prefix .. ':job:' .. id, prefix .. ':lease:' .. id
+  local lease = redis.call('GET', lease_key)
+  local status = redis.call('HGET', job_key, 'status')
+  if (status == 'queued' or status == 'running')
+      and redis.call('SISMEMBER', prefix .. ':active', id) == 1
+      and redis.call('HGET', job_key, 'owner') == owner
+      and (not lease or lease == owner) then
+    redis.call('SET', lease_key, owner, 'EX', ttl)
+    if started ~= '' and status == 'queued' then
+      redis.call('HSET', job_key, 'status', 'running', 'started_at', started)
+    end
   else
     gone[#gone + 1] = id
   end
@@ -194,99 +257,70 @@ end
 return gone
 """
 
-# KEYS[1] = job hash; ARGV[1] = started_at. Never resurrects a missing record.
-# Returns 1 = claimed, 0 = no record, -1 = no longer queued (cancelled: skip it).
+# KEYS = job hash, lease, active set. ARGV = started_at, owner token, job ID.
+# Returns 1 = claimed, 0 = no longer ours, -1 = already running on this owner.
 _RUNNING_SCRIPT = """
-if redis.call('EXISTS', KEYS[1]) == 0 then
+if redis.call('SISMEMBER', KEYS[3], ARGV[3]) == 0
+    or redis.call('HGET', KEYS[1], 'owner') ~= ARGV[2]
+    or redis.call('GET', KEYS[2]) ~= ARGV[2] then
   return 0
 end
 local status = redis.call('HGET', KEYS[1], 'status')
-if status and status ~= 'queued' then
+if status == 'running' then
   return -1
+end
+if status ~= 'queued' then
+  return 0
 end
 redis.call('HSET', KEYS[1], 'status', 'running', 'started_at', ARGV[1])
 return 1
 """
 
-# KEYS[1] = job hash, KEYS[2] = result key, KEYS[3] = active set, KEYS[4] = finished zset
-# ARGV[1] = job id, ARGV[2] = status, ARGV[3] = finished_at, ARGV[4] = ttl (s),
-# ARGV[5] = http_status ('' = none), ARGV[6] = error JSON ('' = none),
-# ARGV[7] = result_size, ARGV[8] = compressed result body ('' for failures),
-# ARGV[9] = key prefix, ARGV[10] = max_retained, ARGV[11] = max_retained_bytes,
-# ARGV[12] = the status the record must have now ('' = any; a cancel passes 'queued'),
-# ARGV[13] = optional CRC-32 of uncompressed result_json ('' when unavailable)
-# Returns 1, or 0 when ARGV[12] is set and the record is missing or in another status
-# (then nothing changes). A transition that applies also drops the job's lease.
-_FINISH_SCRIPT = """
-local job_key, result_key, active_set, finished = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
-local job_id, status, finished_at, ttl = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
-local prefix = ARGV[9]
-local required = ARGV[12]
-if required and required ~= '' and redis.call('HGET', job_key, 'status') ~= required then
+# KEYS[5] = result key.
+# ARGV[7..11] = status, HTTP status, error JSON, result size, compressed body.
+# ARGV[12] = optional required active status (a cancel passes 'queued'),
+# ARGV[13] = optional CRC-32 of uncompressed result_json ('' when unavailable),
+# ARGV[14] = owner token ('' for a public cancellation),
+# ARGV[15] = unconfirmed start time ('' if none).
+# Returns 1 = applied, 0 = gone or no longer ours, -1 = required status mismatch.
+_FINISH_SCRIPT = (
+    _RETENTION
+    + """
+local status = ARGV[7]
+local required, crc32, owner, started = ARGV[12], ARGV[13], ARGV[14], ARGV[15]
+local current = redis.call('HGET', job_key, 'status')
+if (current ~= 'queued' and current ~= 'running')
+    or redis.call('SISMEMBER', active_set, job_id) == 0 then
   return 0
+end
+if owner ~= '' and (redis.call('HGET', job_key, 'owner') ~= owner
+    or redis.call('GET', lease_key) ~= owner) then
+  return 0
+end
+if required ~= '' and current ~= required then
+  return -1
 end
 
 redis.call('SREM', active_set, job_id)
-redis.call('DEL', prefix .. ':lease:' .. job_id)
-if redis.call('EXISTS', job_key) == 1 then
-  local crc32 = ARGV[13]
-  if crc32 and crc32 ~= '' then
-    redis.call('HSET', job_key,
-      'status', status, 'finished_at', finished_at,
-      'http_status', ARGV[5], 'error', ARGV[6], 'result_size', ARGV[7],
-      'result_crc32', crc32)
-  else
-    redis.call('HSET', job_key,
-      'status', status, 'finished_at', finished_at,
-      'http_status', ARGV[5], 'error', ARGV[6], 'result_size', ARGV[7])
-  end
-  redis.call('EXPIRE', job_key, ttl)
-  if status == 'succeeded' then
-    redis.call('SET', result_key, ARGV[8], 'EX', ttl)
-  end
-  redis.call('ZADD', finished, finished_at, job_id)
+redis.call('DEL', lease_key)
+redis.call('HSET', job_key,
+  'status', status, 'finished_at', now,
+  'http_status', ARGV[8], 'error', ARGV[9], 'result_size', ARGV[10])
+if started ~= '' and current == 'queued' then
+  redis.call('HSET', job_key, 'started_at', started)
 end
-
-local function drop(id)
-  redis.call('DEL', prefix .. ':job:' .. id, prefix .. ':result:' .. id)
-  redis.call('ZREM', finished, id)
+if crc32 ~= '' then
+  redis.call('HSET', job_key, 'result_crc32', crc32)
 end
-
--- Past the TTL window (the keys carry EXPIRE too; this keeps the index honest).
-local cutoff = tonumber(finished_at) - tonumber(ttl)
-for _, id in ipairs(redis.call('ZRANGEBYSCORE', finished, '-inf', cutoff)) do
-  drop(id)
+redis.call('EXPIRE', job_key, ttl)
+if status == 'succeeded' then
+  redis.call('SET', KEYS[5], ARGV[11], 'EX', ttl)
 end
-
--- Oldest-first beyond the count or byte budget; the newest result always stays.
-local live, sizes, total = {}, {}, 0
-for _, id in ipairs(redis.call('ZRANGE', finished, 0, -1)) do
-  local size = redis.call('HGET', prefix .. ':job:' .. id, 'result_size')
-  if size == false then
-    drop(id)
-  else
-    live[#live + 1] = id
-    sizes[#live] = tonumber(size) or 0
-    total = total + sizes[#live]
-  end
-end
-local max_retained, max_bytes = tonumber(ARGV[10]), tonumber(ARGV[11])
-local count, evict = #live, 0
-while evict < count do
-  local remaining = count - evict
-  local over_count = remaining > max_retained
-  local over_bytes = max_bytes > 0 and total > max_bytes and remaining > 1
-  if not (over_count or over_bytes) then
-    break
-  end
-  total = total - sizes[evict + 1]
-  evict = evict + 1
-end
-for i = 1, evict do
-  drop(live[i])
-end
+redis.call('ZADD', finished, now, job_id)
+prune_finished()
 return 1
 """
+)
 
 
 _GZIP_HEADER = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
@@ -350,6 +384,8 @@ class RedisJobStore:
     ) -> None:
         self._prefix = key_prefix.rstrip(":") or DEFAULT_KEY_PREFIX
         self._replica_id = replica_id or default_replica_id()
+        # A configured replica name can be reused across process restarts.
+        self._owner_token = uuid.uuid4().hex
         self._wall_clock = wall_clock
         self._active_ttl = max(1, int(active_ttl_seconds))
         self._lease_ttl = max(1, int(lease_ttl_seconds))
@@ -374,6 +410,7 @@ class RedisJobStore:
         # Jobs this replica created and has not let go of: the heartbeat renews
         # their leases.
         self._owned: set[str] = set()
+        self._unconfirmed_starts: dict[str, str] = {}
         self._heartbeat: asyncio.Task | None = None
         self._renew_failing = False
         self._closed = False
@@ -478,6 +515,10 @@ class RedisJobStore:
                 renewed = False
             delay = interval if renewed else min(interval, _RENEW_RETRY_SECONDS)
 
+    def _release(self, job_id: str) -> None:
+        self._owned.discard(job_id)
+        self._unconfirmed_starts.pop(job_id, None)
+
     async def _renew_leases(self) -> bool:
         """Renew the lease of every job this replica holds; forget the ones that ended.
 
@@ -486,11 +527,11 @@ class RedisJobStore:
         if not self._owned:
             return True
         held = sorted(self._owned)
+        args: list[Any] = [self._prefix, self._lease_ttl, self._owner_token]
+        for job_id in held:
+            args.extend((job_id, self._unconfirmed_starts.get(job_id, "")))
         try:
-            gone = await self._bounded(
-                "renew leases",
-                self._renew_script(args=[self._prefix, self._lease_ttl, *held]),
-            )
+            gone = await self._bounded("renew leases", self._renew_script(args=args))
         except JobStoreUnavailableError as exc:
             # Retried every second during an outage: warn once per outage.
             log = logger.debug if self._renew_failing else logger.warning
@@ -498,8 +539,9 @@ class RedisJobStore:
             self._renew_failing = True
             return False
         self._renew_failing = False
-        for job_id in gone:
-            self._owned.discard(_text(job_id))
+        for raw in gone:
+            if gone_id := _text(raw):
+                self._release(gone_id)
         return True
 
     def _job_from_fields(self, job_id: str, fields: dict) -> Job:
@@ -530,7 +572,25 @@ class RedisJobStore:
     def _expired(self, job: Job) -> bool:
         if job.finished_wall is None:
             return False
-        return (self._wall_clock() - job.finished_wall) > Settings.jobs.ttl_seconds
+        return (self._wall_clock() - job.finished_wall) > int(Settings.jobs.ttl_seconds)
+
+    def _transition_call(self, job_id: str, now: float) -> tuple[list[str], list[Any]]:
+        """Shared KEYS and ARGV for the Lua retention rules."""
+        keys = [self.active_key, self.job_key(job_id), self.lease_key(job_id), self.finished_key]
+        args: list[Any] = [
+            self._prefix,
+            repr(now),
+            max(1, int(Settings.jobs.ttl_seconds)),
+            Settings.jobs.max_retained,
+            Settings.jobs.max_retained_bytes,
+            job_id,
+        ]
+        return keys, args
+
+    def _reap_call(self, job_id: str, now: float) -> tuple[list[str], list[Any]]:
+        keys, args = self._transition_call(job_id, now)
+        args.extend((LOST_HTTP_STATUS, json.dumps(LOST_ERROR)))
+        return keys, args
 
     # -- JobStore protocol ---------------------------------------------------
 
@@ -542,24 +602,15 @@ class RedisJobStore:
             "filename": filename,
             "created_at": repr(now),
             "replica": self._replica_id,
+            "owner": self._owner_token,
             # Marks a record whose lease create may enforce (see _CREATE_SCRIPT).
             "leased": "1",
         }
         max_active = Settings.jobs.max_active
-        args: list[Any] = [
-            max_active,
-            job_id,
-            self._active_ttl,
-            self._prefix,
-            self._lease_ttl,
-            repr(now),
-            max(1, int(Settings.jobs.ttl_seconds)),
-            LOST_HTTP_STATUS,
-            json.dumps(LOST_ERROR),
-        ]
+        keys, args = self._reap_call(job_id, now)
+        args.extend((max_active, self._active_ttl, self._lease_ttl))
         for key, value in fields.items():
             args.extend((key, value))
-        keys = [self.active_key, self.job_key(job_id), self.lease_key(job_id), self.finished_key]
         admitted, active = await self._bounded("create", self._create_script(keys=keys, args=args))
         if not int(admitted):
             raise JobCapacityError(f"active job cap reached ({int(active)}/{max_active})")
@@ -582,24 +633,9 @@ class RedisJobStore:
             and (b"leased" in fields or "leased" in fields)
         ):
             now = self._wall_clock()
-            ttl = max(1, int(Settings.jobs.ttl_seconds))
+            keys, args = self._reap_call(job_id, now)
             reaped = await self._bounded(
-                "reap expired lease",
-                self._reap_lease_script(
-                    keys=[
-                        self.active_key,
-                        self.job_key(job_id),
-                        self.lease_key(job_id),
-                        self.finished_key,
-                    ],
-                    args=[
-                        job_id,
-                        repr(now),
-                        ttl,
-                        str(LOST_HTTP_STATUS),
-                        json.dumps(LOST_ERROR, separators=(",", ":")),
-                    ],
-                ),
+                "reap expired lease", self._reap_lease_script(keys=keys, args=args)
             )
             if int(reaped):
                 job.status = "failed"
@@ -637,7 +673,9 @@ class RedisJobStore:
             try:
                 job.result_json = await asyncio.to_thread(self._decompress_result, raw)
             except (zlib.error, OSError, ValueError):
-                logger.error("job %s: stored result is not valid compressed data; dropping it", job_id)
+                logger.error(
+                    "job %s: stored result is not valid compressed data; dropping it", job_id
+                )
         return job
 
     async def get_many(
@@ -670,6 +708,7 @@ class RedisJobStore:
             if include_result and replies[base + 2] is not None:
                 raw_blobs[job_id] = replies[base + 2]
         if raw_blobs:
+
             def _decode_all() -> dict[str, bytes | None]:
                 out: dict[str, bytes | None] = {}
                 for jid, blob in raw_blobs.items():
@@ -701,16 +740,15 @@ class RedisJobStore:
         if self._expired(job):
             return None
         if raw is not None:
-            if (
-                is_zstd(raw)
-                and (job.result_size_hint is None or job.result_size_hint >= min_bytes)
-            ):
+            if is_zstd(raw) and (job.result_size_hint is None or job.result_size_hint >= min_bytes):
                 job.result_zstd = raw
                 return job
             try:
                 job.result_json = await asyncio.to_thread(self._decompress_result, raw)
             except (zlib.error, OSError, ValueError):
-                logger.error("job %s: stored result is not valid compressed data; dropping it", job_id)
+                logger.error(
+                    "job %s: stored result is not valid compressed data; dropping it", job_id
+                )
         return job
 
     async def get_with_gzip(self, job_id: str, *, min_bytes: int = 0) -> Job | None:
@@ -750,7 +788,9 @@ class RedisJobStore:
             try:
                 job.result_json = await asyncio.to_thread(self._decompress_result, raw)
             except (zlib.error, OSError, ValueError):
-                logger.error("job %s: stored result is not valid compressed data; dropping it", job_id)
+                logger.error(
+                    "job %s: stored result is not valid compressed data; dropping it", job_id
+                )
         return job
 
     async def get_result_gzip(self, job_id: str) -> bytes | None:
@@ -766,7 +806,7 @@ class RedisJobStore:
 
     async def discard(self, job_id: str) -> None:
         # Let go first: a record left behind is failed once its lease lapses.
-        self._owned.discard(job_id)
+        self._release(job_id)
         pipe = self._redis.pipeline(transaction=True)
         pipe.srem(self.active_key, job_id)
         pipe.delete(self.job_key(job_id), self.result_key(job_id), self.lease_key(job_id))
@@ -776,20 +816,26 @@ class RedisJobStore:
             logger.error("job %s: could not discard the job record (%s)", job_id, exc)
 
     async def set_running(self, job_id: str) -> bool:
+        started = repr(self._wall_clock())
         try:
             claimed = await self._bounded(
                 "set_running",
-                self._running_script(keys=[self.job_key(job_id)], args=[repr(self._wall_clock())]),
+                self._running_script(
+                    keys=[self.job_key(job_id), self.lease_key(job_id), self.active_key],
+                    args=[started, self._owner_token, job_id],
+                ),
             )
         except JobStoreUnavailableError as exc:
-            # Run it anyway; its lease (still renewed) keeps the record from going stale.
+            # Run our job through an outage. Confirm the claim atomically with
+            # the next renew or finish, unless a cancellation won the race.
             logger.error("job %s: could not record the running state (%s)", job_id, exc)
+            if job_id not in self._owned:
+                return False
+            self._unconfirmed_starts[job_id] = started
             return True
-        # 1 = claimed; -1 = no longer queued; 0 = the record is gone (evicted).
-        if int(claimed) != 1:
-            self._owned.discard(job_id)
-            return False
-        return True
+        if int(claimed) == 0:
+            self._release(job_id)
+        return int(claimed) == 1
 
     async def cancel(self, job_id: str) -> Job | None:
         keys, args = self._finish_call(
@@ -800,9 +846,10 @@ class RedisJobStore:
             result=b"",
             result_size=0,
             required="queued",
+            cancel=True,
         )
-        if int(await self._bounded("cancel", self._finish_script(keys=keys, args=args))):
-            self._owned.discard(job_id)
+        if int(await self._bounded("cancel", self._finish_script(keys=keys, args=args))) == 1:
+            self._release(job_id)
         return await self.get(job_id, include_result=False)
 
     def _render(self, result: object) -> tuple[int, bytes, int | None]:
@@ -811,9 +858,7 @@ class RedisJobStore:
 
         if self._compression == "zstd":
             if isinstance(result, PreEncodedJson) and result.zstd is not None:
-                raw_size = (
-                    result.raw_size if result.raw_size is not None else len(result.data)
-                )
+                raw_size = result.raw_size if result.raw_size is not None else len(result.data)
                 return raw_size, result.zstd, None
             encoded = encode_result(result)
             return len(encoded), zstd_compress(encoded, level=self._compress_level), None
@@ -872,10 +917,10 @@ class RedisJobStore:
             required=required,
             result_crc32=result_crc32,
         )
+        outcome = 0
         try:
-            # The script is idempotent (the same finished_at on every attempt), so a
-            # retry after a lost reply rewrites the same outcome.
-            await self._retrying(
+            # A retry after a lost reply finds the terminal verdict and changes nothing.
+            outcome = await self._retrying(
                 f"set_{status} (job {job_id})",
                 lambda: self._finish_script(keys=keys, args=args),
             )
@@ -887,8 +932,10 @@ class RedisJobStore:
                 exc,
             )
         finally:
-            # The runner is done with the job either way: stop renewing its lease.
-            self._owned.discard(job_id)
+            # A conditional shutdown write can miss a still-running job. Keep
+            # its lease until the owning worker finishes or gives up.
+            if outcome != -1:
+                self._release(job_id)
 
     def _finish_call(
         self,
@@ -901,30 +948,24 @@ class RedisJobStore:
         result_size: int,
         required: str = "",
         result_crc32: int | None = None,
+        cancel: bool = False,
     ) -> tuple[list[str], list[Any]]:
         """KEYS and ARGV for ``_FINISH_SCRIPT``."""
-        ttl = max(1, int(Settings.jobs.ttl_seconds))
-        args: list[Any] = [
-            job_id,
-            status,
-            repr(self._wall_clock()),
-            ttl,
-            "" if http_status is None else str(http_status),
-            "" if error is None else json.dumps(error),
-            result_size,
-            result,
-            self._prefix,
-            Settings.jobs.max_retained,
-            Settings.jobs.max_retained_bytes,
-            required,
-            "" if result_crc32 is None else str(result_crc32),
-        ]
-        keys = [
-            self.job_key(job_id),
-            self.result_key(job_id),
-            self.active_key,
-            self.finished_key,
-        ]
+        keys, args = self._transition_call(job_id, self._wall_clock())
+        keys.append(self.result_key(job_id))
+        args.extend(
+            (
+                status,
+                "" if http_status is None else str(http_status),
+                "" if error is None else json.dumps(error),
+                result_size,
+                result,
+                required,
+                "" if result_crc32 is None else str(result_crc32),
+                "" if cancel else self._owner_token,
+                "" if cancel else self._unconfirmed_starts.get(job_id, ""),
+            )
+        )
         return keys, args
 
     async def ping(self) -> None:

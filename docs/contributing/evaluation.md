@@ -6,6 +6,10 @@ plus paper-level pass rates and cohort coverage. **Primary** metrics participate
 in the optional `--threshold` mean gate. **Diagnostic** metrics support analysis
 and do not participate in that gate.
 
+For ongoing runs with only a sample of independently checked papers, see
+[Monitoring extraction quality](extraction-quality.md). It covers how to
+count failures, sample for review and compare automated checks with reviewers.
+
 !!! note "Source checkout required"
     Run `uv run python -m evaluation.evaluate` from a source checkout with the
     development dependencies installed. The harness is not part of the
@@ -27,9 +31,12 @@ uv run python -m evaluation.evaluate \
 ```
 
 Gold directories contain one bibr-shaped JSON export per paper. The harness
-matches predictions by filename (exact basename or stem) first, falling back to
-normalized DOI only when filename matching fails, with strict 1-to-1 gold
-consumption so a hallucinated DOI can never mis-join onto another paper's gold.
+matches each prediction by filename (exact basename or stem) first, and by
+normalized DOI only when its filename matches no gold. It scores each gold record
+once: the first prediction, in the order of the filenames, takes it. So keep
+predictions without a gold record out of the folder. Such a file that carries the
+DOI of another paper can take that paper's gold, and the paper's own prediction is
+then skipped as a duplicate.
 Keep gold independent of the predictions being evaluated;
 copying an extraction into gold would preserve the same errors on both sides.
 
@@ -81,11 +88,19 @@ uv run python -m evaluation.evaluate \
     --gold-dirs /path/to/gold
 ```
 
-A `bibr batch --out` directory works as `--results-dir` too. The evaluator
-reads every `*.json` file in it except `run_info.json`, the batch's own run
-record, and `validation_report.json`. They are not scored, not listed as
-predictions and not part of `predictions_tree_sha256`. The batch's other
-records (`outcomes.jsonl`, `runs.jsonl`, `tables/`) are not `*.json` files.
+For a batch, supply per-paper JSON to `--results-dir`. Either run
+`bibr batch papers/ --out outputs/local/ --format json` or convert a
+partitioned Parquet or JSONL batch first.
+
+```bash
+uv run bibr export-json outputs/batch/ -o outputs/local/
+```
+
+Use a fresh directory for each set of predictions and write scores outside
+it. The evaluator reads top-level `*.json` files, skipping `run_info.json`,
+`validation_report.json` and the core, receipt and enrichment files written
+alongside `bibr chew` exports. The same selection controls the prediction
+digest and provenance counts.
 
 ## Metrics reference
 
@@ -123,7 +138,7 @@ no version 6.
 
 | Metric | Tier | Description |
 |---|---|---|
-| `abstract_rouge_l` | primary | ROUGE-L F1 score using whitespace tokenization and longest common subsequence |
+| `abstract_rouge_l` | primary | ROUGE-L F1 score using the same tokenizer as section-text evaluation (see below) and longest common subsequence |
 | `abstract_ned` | diagnostic | Normalized Edit Distance similarity (1 - NED), following OmniDocBench methodology |
 
 Predictions are scored from `metadata.abstract` only. Exports older than schema
@@ -151,7 +166,7 @@ Per-author front-matter fields (`affiliation_sim`, `email_f1`, `orcid_f1`, `corr
 | `ref_year_acc` | primary | Among matched GT references that have years, fraction with a correct year |
 | `ref_doi_recall` | primary | Among **all** gold references with DOIs, fraction recovered with the correct DOI. Unmatched gold references with DOIs count as misses. |
 | `ref_count_ratio` | diagnostic | min/max ratio of reference counts |
-| `ref_author_acc` | diagnostic | Among matched gold references with authors, fraction where every gold surname is recalled |
+| `ref_author_acc` | diagnostic | Among matched gold references with authors, fraction where every gold surname is recalled and the F1 of the author names is at least 0.65, so a list with many extra authors fails. `ref_author_recall` checks the recall alone; `ref_author_f1` is the average F1 |
 | `ref_journal_acc` | diagnostic | Among matched GT references with a container/journal, fraction correct |
 | `ref_volume_acc` | diagnostic | Among matched GT references with a volume, fraction correct |
 | `ref_pages_acc` | diagnostic | Among matched GT references with page ranges, fraction correct |
@@ -177,6 +192,7 @@ is null and counts in neither.
 |---|---|
 | `metrics_version`, `generated_at`, `bibr_commit` | Metric definitions, scoring timestamp, and commit of the evaluator checkout |
 | `predictions_dir`, `predictions_tree_sha256` | Prediction source and content digest; the evaluator commit alone does not identify the code that produced these predictions |
+| `prediction_provenance` | Counts of producers, modes, recorded OCR backends, LLM models, per-field states and issue codes. Multiple producers, builds or modes set `mixed_run`. |
 | `papers_attempted`, `papers_evaluated`, `papers_missing`, `missing_ids` | Cohort accounting, including missing expected predictions |
 | `papers_unmatched`, `unmatched_ids` | Predictions that matched no gold record and were excluded from aggregates |
 | `metrics` | Per-metric mean, p10, median, min, max, and non-null count `n`, with additional abstention and reference-coverage fields where applicable |
@@ -227,12 +243,12 @@ scripts stay inside their word. Scripts written without spaces between words
   win/loss/tie counts, top-N paper regressions, paired bootstrap 95% CIs, exact
   McNemar p-values, optional `--facets` stratified slicing, and
   `--fail-on-regression` exit gating.
-- **Table extraction (`evaluation.table_metrics`)**: scores Schema 12.6
+- **Table extraction (`evaluation.table_metrics`)**: scores
   `table[]` exports using simple metrics (detection F1, exact row/column/shape
   and header-row accuracy, cell text F1, numeric cell F1, raw LaTeX residue
   rate) paired with TEDS, TEDS-Struct, GriTS-Top, and GriTS-Con.
-- **Additional aspects (`evaluation.aspect_metrics`)**: gold-free scorers for
-  URLs (`score_urls`), cross-references (`score_xrefs`), research-integrity
+- **Additional aspects (`evaluation.aspect_metrics`)**: scorers that compare with
+  your own gold, for URLs (`score_urls`), cross-references (`score_xrefs`), research-integrity
   statements (`score_statements`), equations & statistical triples
   (`score_equations`), and structured affiliations (`score_affiliations`).
 

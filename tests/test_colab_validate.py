@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
+import os
 import sys
 import tarfile
+import urllib.request
 from pathlib import Path
+from unittest.mock import MagicMock, Mock
 
 import pytest
+
+from bibr.export.json_export import export_paper_to_json
+from tests.export.conftest import _demo_paper
 
 _SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "colab_validate.py"
 _SPEC = importlib.util.spec_from_file_location("colab_validate", _SCRIPT_PATH)
@@ -106,6 +113,8 @@ def test_build_bootstrap_and_extract_scripts_contain_required_guards():
     )
     assert '"CROSSREF_ENRICH": "false"' in ext
     assert '"OCR_MODE": "text-layer"' in ext
+    assert "/papers/extract?" not in ext
+    compile(ext, "<remote extract>", "exec")
     assert "/content/bibr-work/runs/val120" in ext
     assert "ML_FRONT_TAGGER_MODEL_ID" in ext
     assert "[EXTRACT_DONE]" in ext
@@ -119,3 +128,119 @@ def test_split_bytes_and_helpers():
     assert colab_validate.parse_extra_env(["A=1", "B=x=y"]) == {"A": "1", "B": "x=y"}
     with pytest.raises(ValueError, match="KEY=VAL"):
         colab_validate.parse_extra_env(["NO_EQUALS"])
+
+
+def test_local_evaluation_rescores_only_predictions_from_outside_checkout(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    output = Path("run")
+    gold = Path("gold")
+    output.mkdir()
+    gold.mkdir()
+    payload = export_paper_to_json(_demo_paper(with_refs=True))
+    for folder in (output, gold):
+        (folder / "demo.json").write_text(json.dumps(payload))
+
+    baseline = Path("baseline.json")
+    score = output / "scores" / "core_v8.json"
+    for previous in (None, baseline):
+        assert (
+            colab_validate.run_local_evaluation(
+                output_dir=output,
+                gold_dir=gold,
+                baseline_score=previous,
+                fail_on_regression=True,
+            )
+            == 0
+        )
+        result = json.loads(score.read_text())
+        assert result["papers_evaluated"] == 1
+        assert result["papers_unmatched"] == 0
+        assert result["prediction_provenance"]["papers_inspected"] == 1
+        if previous is None:
+            baseline.write_bytes(score.read_bytes())
+    assert (
+        result["predictions_tree_sha256"]
+        == json.loads(baseline.read_text())["predictions_tree_sha256"]
+    )
+
+
+def test_local_evaluation_wont_overwrite_baseline(tmp_path):
+    baseline = tmp_path / "scores" / "core_v8.json"
+    baseline.parent.mkdir()
+    baseline.write_text("original")
+    with pytest.raises(ValueError, match="overwrite the baseline"):
+        colab_validate.run_local_evaluation(
+            output_dir=tmp_path, gold_dir=tmp_path, baseline_score=baseline, fail_on_regression=True
+        )
+    assert baseline.read_text() == "original"
+
+
+def test_validation_notebook_triage_and_scoring(tmp_path, monkeypatch):
+    path = _SCRIPT_PATH.parents[1] / "notebooks" / "colab_large_scale_validation.ipynb"
+    cells = {c["id"]: "".join(c["source"]) for c in json.loads(path.read_text())["cells"]}
+    (tmp_path / "logs").mkdir()
+    output = tmp_path / "run"
+    output.mkdir()
+    issues = {
+        "blocked": [{"code": "VAL_METADATA_MULTI_ITEM", "blocking": True}],
+        "warning": [{"code": "VAL_METADATA_MULTI_ITEM", "blocking": False}],
+        "other": [{"code": "VAL_OTHER", "blocking": True}],
+        "none": [],
+    }
+    for stem in issues:
+        (tmp_path / f"{stem}.pdf").write_bytes(b"synthetic upload")
+
+    def fake_open(request, timeout):
+        if isinstance(request, str):
+            return MagicMock(**{"__enter__.return_value.status": 200})
+        assert request.full_url == "http://127.0.0.1:8200/papers/extract"
+        stem = next(name for name in issues if f'"{name}.pdf"'.encode() in request.data)
+        extraction = {"validation": {"issues": issues[stem]}} if issues[stem] else {}
+        return io.BytesIO(json.dumps({"extraction": extraction}).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_open)
+    baseline = tmp_path / "baseline.json"
+    baseline.touch()
+    sh = Mock()
+    namespace = {
+        "Path": Path,
+        "os": os,
+        "subprocess": Mock(),
+        "BIBR": "bibr",
+        "PY": sys.executable,
+        "MODE": "drive_pdfs",
+        "LOCAL_WORK": tmp_path,
+        "RUN_OUT_DIR": output,
+        "PDF_DIR_ON_DRIVE": tmp_path,
+        "WORKERS": 1,
+        "CONCURRENCY": 1,
+        "LIMIT_PAPERS": 0,
+        "GZIP_OUTPUT": False,
+        "sh": sh,
+        "SRC": tmp_path / "src",
+        "GOLD_DIR_ON_DRIVE": tmp_path,
+        "SCORE_DIR": tmp_path / "scores",
+        "BASELINE_SCORE_JSON": baseline,
+    }
+    for cell in ("extract-cell", "triage-cell", "evaluate-and-gate-cell"):
+        # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+        exec(cells[cell], namespace)  # noqa: S102 - repository notebook with mocked HTTP and processes
+    assert len(namespace["ok_rows"]) == len(issues)
+    assert namespace["abstained"] == ["blocked"]
+    evaluate, compare = sh.call_args_list
+    args = evaluate.args[0]
+    assert args[1:5] == ["-m", "evaluation.evaluate", "--results-dir", str(output)]
+    assert compare.args[0][1:] == [
+        "-m",
+        "evaluation.compare_runs",
+        str(baseline),
+        args[-1],
+        "--fail-on-regression",
+    ]
+    assert evaluate.kwargs["cwd"] == compare.kwargs["cwd"] == namespace["SRC"]
+
+    namespace["BASELINE_SCORE_JSON"] = args[-1]
+    with pytest.raises(ValueError, match="overwrite the baseline"):
+        # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+        exec(cells["evaluate-and-gate-cell"], namespace)  # noqa: S102 - mocked commands
+    assert sh.call_count == 2

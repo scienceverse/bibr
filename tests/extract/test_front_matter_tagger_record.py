@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
+
+import pytest
 
 from bibr.config import GlobalSettings
 from bibr.extract.front_matter import resolve_front_matter
-from bibr.paper_contents import PaperContents
+from bibr.paper_contents import CanonicalSection, PaperContents, PaperSentence
 from bibr.pipeline.identity import ExpectedIdentity
 from bibr.run_mode import standard_settings
 
 from .test_front_matter_record_agreement import _contents, _row, _two_abstracts
+from .test_front_matter_record_agreement import _section as _titled_section
+from .test_front_matter_section_reading import _contents as _section_contents
+from .test_front_matter_section_reading import _root, _section
 
 FIRST_TITLE = "Loneliness Among Older Immigrants in Urban Neighbourhoods"
 SECOND_TITLE = "Social Technology Use and Loneliness During the Pandemic"
@@ -74,6 +80,124 @@ def test_two_blocks_with_bylines_keep_abstaining_in_standard_mode():
     assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
 
 
+CASES = (
+    "G 2/08 Dosage regime/INVENTED RESPIRATORY [2010] OJ EPO 456",
+    "Sample, In re 858 F 2d 731 (Fed Cir 1988)",
+)
+
+
+def _word_file(
+    late: tuple[str, ...] = CASES,
+    *,
+    late_abstract: str | None = None,
+    body_source: str = "exact_alias",
+    asked: bool = True,
+) -> PaperContents:
+    """A Word file has no pages: a title page, a body, then *late* under a heading of its own."""
+    sections = [
+        _section(1, FIRST_TITLE, CanonicalSection.TITLE, source="title", score=1.0),
+        _section(2, "Abstract", CanonicalSection.ABSTRACT, source="exact_alias", score=1.0),
+        _section(3, "Introduction", CanonicalSection.INTRODUCTION, source=body_source, score=0.9),
+        _section(4, "Further material"),
+        _section(5, "Abstract", CanonicalSection.ABSTRACT, source="exact_alias", score=1.0),
+    ]
+    rows = [
+        (1, "Mei Lin, Jordan Smith"),
+        (2, "We interviewed older immigrants about loneliness."),
+        (3, "Loneliness is common in later life."),
+        *((4, text) for text in late),
+        *([(5, late_abstract)] if late_abstract else []),
+    ]
+    contents = _section_contents(
+        [_root(), *(replace(section, provenance=[]) for section in sections)],
+        [
+            PaperSentence(text_id=n, text=text, section_id=section_id, paragraph_id=n)
+            for n, (section_id, text) in enumerate(rows, start=1)
+        ],
+        title=FIRST_TITLE,
+    )
+    contents.front_tagger_asked = asked
+    return _tagged(contents)
+
+
+def test_a_list_after_the_body_of_a_word_file_is_no_second_title_page():
+    resolution, issues = resolve_front_matter(
+        _word_file(), target_required=True, settings=_standard()
+    )
+
+    assert resolution.selected_block_id == "front-matter-block-1"
+    assert resolution.selection_method == "unique_block"
+    assert issues == ()
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        _word_file(
+            (SECOND_TITLE.upper(), "Ana Reader, Bo Writer"),
+            late_abstract="We surveyed adults about social technology use.",
+        ),
+        _word_file(body_source="model"),
+        _word_file(asked=False),
+    ],
+    ids=["the next paper of a volume", "no heading names the body", "the tagger was not asked"],
+)
+def test_other_late_blocks_of_a_word_file_keep_abstaining(contents):
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id is None
+    assert "several_bylines" in resolution.reason_flags
+    assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
+
+
+def test_disclosure_cover_requires_one_title_one_doi_and_one_complete_printed_byline():
+    from bibr.extract.front_matter import (
+        _select_tagger_record,
+        collect_front_matter_candidates,
+        group_front_matter_blocks,
+    )
+
+    contents = _tagged(
+        _contents(
+            [
+                _row(1, "Published in final form. doi:10.1234/own", y=10.0),
+                _row(2, "Bill Poole, Mira Moss", y=60.0),
+                _row(
+                    3,
+                    f"Disclosures of competing interest {FIRST_TITLE} readers@example.org",
+                    y=100.0,
+                ),
+                _row(4, FIRST_TITLE, y=10.0, label="doc_title", page=2),
+                _row(5, "Ana Ruiz, Zoe Lin", y=10.0, page=3),
+                _row(6, "Abstract", y=60.0, label="abstract", page=3),
+            ]
+        ),
+        authors=("Lin", "Ruiz"),
+    )
+    candidates = tuple(
+        replace(row, roles=frozenset({"title", "affiliation", "byline"}))
+        if row.raw_text.startswith("Disclosures")
+        else row
+        for row in collect_front_matter_candidates(contents)
+    )
+    blocks = group_front_matter_blocks(candidates)
+
+    def select(index=None, text=""):
+        by_id = {
+            row.candidate_id: replace(row, raw_text=text) if i == index else row
+            for i, row in enumerate(candidates)
+        }
+        return _select_tagger_record(blocks, by_id, contents=contents, settings=_standard())
+
+    abstain = (None, ("several_bylines",))
+    assert select() == abstain
+    contents.front_tagger_result.disclosure_cover = True
+    assert select() == (blocks[1], ("tagger_record:front-matter-block-2", "disclosure_cover"))
+    assert select(0, "doi:10.1234/own doi:10.1234/another") == abstain
+    assert select(2, f"Disclosures for {SECOND_TITLE} readers@example.org") == abstain
+    assert select(4, "Mira Moss, Zoe Lin") == abstain
+
+
 def test_a_title_beside_another_blocks_byline_keeps_abstaining():
     # The tagger missed the first paper's title and read the second's: the one
     # byline and the first abstract belong to the first paper.
@@ -132,6 +256,36 @@ def test_a_translated_title_beside_the_byline_reads_the_bylined_record():
     assert resolution.selected_block_id == "front-matter-block-1"
     assert "tagger_title_translated:front-matter-block-2" in resolution.reason_flags
     assert issues == ()
+
+
+def _translation_with_a_heading(heading: str) -> PaperContents:
+    # The translated title and abstract, then the paper's dates under a heading.
+    contents = _translated_presentation("We interviewed older immigrants about loneliness.")
+    contents.sections.append(_titled_section(1, heading, bbox=(60.0, 200.0, 460.0, 215.0), page=2))
+    contents.sentences.append(
+        _row(6, "Received 4 May 2020 Accepted 9 June 2020", y=220.0, section_id=1, page=2)
+    )
+    return _tagged(contents, authors=("Lin", "Smith"))
+
+
+def test_an_article_history_label_is_no_second_byline():
+    contents = _translation_with_a_heading("ARTICLE HISTORY")
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id == "front-matter-block-1"
+    assert "several_bylines" not in resolution.reason_flags
+    assert issues == ()
+
+
+def test_a_name_where_the_label_stands_is_a_second_byline():
+    contents = _translation_with_a_heading("ARTHUR HOLLOWAY")
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id is None
+    assert "several_bylines" in resolution.reason_flags
+    assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
 
 
 def test_a_translated_title_printed_before_the_record_keeps_abstaining():
