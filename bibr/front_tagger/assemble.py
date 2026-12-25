@@ -1803,6 +1803,11 @@ def _printed_key(text: str) -> str | None:
     return key if _LONE_LETTER_RE.fullmatch(key) or _NUMBER_KEY_RE.fullmatch(key) else None
 
 
+# A note about the work of its authors, not about where they are.
+_EQUAL_NOTE_RE = re.compile(
+    r"\bcontribut\w*\s+equally|\bequal(?:ly)?\s+contribut|\b(?:shared|joint|co-?)\s?first\s+author",
+    re.IGNORECASE,
+)
 _KEY_LIST_SEPARATORS = frozenset({",", "-", "–", "—", "and", "&"})
 # The longest part of a degree behind a name ("MBBS", "FRCPC").
 _MAX_DEGREE_LETTERS = 5
@@ -1821,10 +1826,25 @@ def _split_glued_digit_keys(token: str) -> tuple[list[str], str] | None:
     return (keys, m.group(2)) if keys else None
 
 
-def _note_key(inp: TaggerInput, tags, start: int) -> str | None:
-    """The raised number that opens the note in which an address starts at word ``start``.
+def _keys_the_address(inp: TaggerInput, tags, i: int) -> bool:
+    """Whether the number at word ``i`` is the next address's: "Bea Till. ¹Department of X".
 
-    "¹Ada Kell (ada@west.edu), Department of X": the name stands between the two.
+    Behind a name and set off from the address it is the name's: "Bea Till¹ Department of X".
+    """
+    words = inp.words
+    return (
+        i + 1 < len(words)
+        and words[i + 1].region == words[i].region
+        and _field(tags[i + 1]) == "AFFILIATION"
+        and not (i > 0 and words[i - 1].end == words[i].start and words[i].end < words[i + 1].start)
+    )
+
+
+def _note_key(inp: TaggerInput, tags, start: int) -> str | None:
+    """The raised number that keys the address which starts at word ``start`` inside a block.
+
+    It stands right in front of the address ("Bea Till. ¹Department of X"), or it opens the
+    note and the name stands between the two ("¹Ada Kell (ada@west.edu), Department of X").
     """
     words = inp.words
     first = start
@@ -1836,11 +1856,20 @@ def _note_key(inp: TaggerInput, tags, start: int) -> str | None:
     def raised_number(i: int) -> bool:
         return (_printed_key(words[i].text) or "").isdigit() and all(_raised(inp, i))
 
-    # "¹Equal contribution. ²Correspondence: Department of X": a second note begins between them.
+    if (
+        first < start
+        and tags[start - 1] == "O"
+        and raised_number(start - 1)
+        and _keys_the_address(inp, tags, start - 1)
+    ):
+        return _printed_key(words[start - 1].text)
+    # "¹Equal contribution. ²Correspondence: Department of X", "¹Equal contribution. *Corresponding
+    # author at: Department of X": a second note begins between them.
     if (
         tags[first] != "O"
         or not raised_number(first)
-        or any(raised_number(i) for i in range(first + 1, start))
+        or any(raised_number(i) or words[i].text in _SYMBOL_MARKS for i in range(first + 1, start))
+        or _EQUAL_NOTE_RE.search(inp.text[words[first].end : words[start].start])
     ):
         return None
     return _printed_key(words[first].text)
@@ -2097,7 +2126,7 @@ def _read_marks_in_front(
     if (
         len(numbered) < 2
         or not read[0][0]
-        or is_number(i, region)
+        or (is_number(i, region) and not _keys_the_address(inp, tags, i))
         or not any(number in keys for numbers in numbered for number in numbers)
     ):
         return False

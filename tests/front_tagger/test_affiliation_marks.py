@@ -1144,6 +1144,25 @@ def test_numbers_in_front_of_the_names_and_behind_them(byline, linked):
     ]
 
 
+@pytest.mark.parametrize("end", [". ", ", ", "; ", "\n", ", PhD\n", " "])
+def test_numbers_in_front_of_the_names_with_the_addresses_in_the_same_block(end):
+    """ "¹Lena Silva, ²Omar Morn, ³Bea Tilman. ¹Department of ...": the last "1" is the address's."""
+    addresses = [address[2:] for address in _THREE_ADDRESSES]
+    text = "1Lena Silva, 2Omar Morn, 3Bea Tilman" + end
+    text += " ".join(f"{number}{address}" for number, address in enumerate(addresses, start=1))
+    row = {
+        "label": "text",
+        "content": text,
+        "_styled": re.sub(r"(\d)", r"<sup>\1</sup>", text),
+    }
+    inp = build_tagger_input(build_front_regions([[row]]))
+    names = [("GIVEN", "Lena"), ("FAMILY", "Silva"), ("GIVEN", "Omar"), ("FAMILY", "Morn")]
+    names += [("GIVEN", "Bea"), ("FAMILY", "Tilman")]
+    tags = label(inp, *names, *(("AFFILIATION", address) for address in addresses))
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [author.affiliation for author in got.byline.authors] == addresses
+
+
 def test_a_sign_in_front_of_a_name_is_not_the_mark_of_the_name_before():
     authors = _link_byline(
         "1Lena Silva, 2*Omar Morn, 3Bea Tilman", "*Corresponding author", marked="*"
@@ -1151,9 +1170,16 @@ def test_a_sign_in_front_of_a_name_is_not_the_mark_of_the_name_before():
     assert [author.corresponding for author in authors] == [False, True, False]
 
 
-def test_the_second_note_of_a_footnote_does_not_key_its_address_for_the_first():
+@pytest.mark.parametrize(
+    "note",
+    [
+        "1 Equal contribution. 2 Correspondence: Department of Ships, East University",
+        "1 Joint work. *Corresponding author at: Department of Ships, East University",
+        "1 These authors contributed equally. Correspondence: Department of Ships, East University",
+    ],
+)
+def test_the_second_note_of_a_footnote_does_not_key_its_address_for_the_first(note):
     """ "¹Equal contribution. ²Correspondence: Department of Ships": the address is the second's."""
-    note = "1 Equal contribution. 2 Correspondence: Department of Ships, East University"
     rows = [
         {"label": "text", "content": "Lena Silvaa,1, Omar Mornb,1", "_styled": None},
         {"label": "text", "content": "a Department of Soils, West University"},
