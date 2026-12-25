@@ -319,6 +319,19 @@ all checks passed.
 - Each issue has a stable `code` and a `message`. The `evidence_ids` can
   point to the rows involved (`author:1` means `author_id` 1).
 
+One warning names the tables that standard mode found hard to read. Check them
+against the PDF before you use their numbers.
+
+```json
+{"code": "VAL_TABLE_SUSPECT", "severity": "warning",
+ "message": "check Table 2 (page 5) and Table S1 (page 9) against the PDF: some values may stand in the wrong row or column",
+ "origin_stage": "export", "evidence_ids": ["table:2", "table:4"], "count": 2,
+ "blocking": false}
+```
+
+Nearly half of the tables it names have a mistake. A table that it does not name can
+have one too, see [Known limitations](../limitations.md).
+
 `extraction.warnings` is a separate list of processing notes. For example,
 a table rebuilt from the PDF's own text can produce this note.
 

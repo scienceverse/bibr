@@ -553,6 +553,11 @@ Known caveats:
 - Long tables, and tables printed sideways, go wrong more often. In our tests of standard
   mode, a table with 25 rows or more had a mistake twice as often as a shorter one, and a
   sideways table three times as often as an upright one.
+- Standard mode names tables that are hard to read in the warning `VAL_TABLE_SUSPECT`.
+  Check them first, but not only them. In our tests on 712 papers, nearly half of the
+  named tables had a mistake, such as a number in the wrong row or under a wrong column
+  name, and so had one in ten of the others. The warning finds about half of the tables
+  with a mistake.
 - A whole table can be missing. This happened in 6 of the 252 new papers with numbered
   tables in standard mode, and in 4 with `--ocr` or `--xl`. Compare the number of
   tables with the paper.
