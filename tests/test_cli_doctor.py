@@ -70,6 +70,22 @@ def test_reference_model_doctor_does_not_claim_adapter_probe(monkeypatch):
     assert "automatic NER review=on" in rec.calls[0][1]
 
 
+def test_reference_model_doctor_refuses_a_key_over_public_http(monkeypatch):
+    from bibr.config import Settings
+    from bibr.local.cli.doctor import _check_reference_model
+
+    monkeypatch.setattr(Settings, "REF_PARSE_STRATEGY", "ner")
+    monkeypatch.setattr(Settings, "REF_NER_LLM_FALLBACK", True)
+    monkeypatch.setattr(Settings, "REF_LLM_BASE_URL", "http://ref.example.org/v1")
+    monkeypatch.setattr(Settings, "REF_LLM_MODEL", "trained")
+    monkeypatch.setattr(Settings, "REF_LLM_API_KEY", "ref-key-placeholder")
+    monkeypatch.setattr(Settings.llm, "allow_insecure_http", False)
+    rec = _Recorder()
+    _check_reference_model(rec.ok, rec.fail)
+    assert [status for status, _msg, _hint in rec.calls] == ["fail"]
+    assert "over plain HTTP to the public host 'ref.example.org'" in rec.calls[0][1]
+
+
 def _run_check_device(rec: _Recorder) -> None:
     from bibr.local.cli import _check_device
 
@@ -1171,14 +1187,16 @@ def test_doctor_without_env_file_is_ok_not_a_warning(monkeypatch):
 
 
 def test_doctor_unconfigured_redis_is_ok_not_a_warning(monkeypatch):
-    """Only the bibr serve cache uses Redis; not having it is the normal setup."""
+    """bibr serve and the shared rate limits use Redis; not having it is the normal setup."""
     import bibr.config
 
     monkeypatch.setattr(bibr.config.Settings.redis, "url", "")
 
     lines, code, _fake = _run_doctor_lines(monkeypatch)
 
-    assert "✓ Redis: not configured (only the bibr serve cache uses it)" in lines
+    assert (
+        "✓ Redis: not configured (optional; for bibr serve and rate limits shared between processes)"
+    ) in lines
     assert not any(line.startswith("!") and "Redis" in line for line in lines)
     assert code == 0
 
@@ -1192,6 +1210,41 @@ def test_doctor_redis_without_a_password_still_warns(monkeypatch):
     lines, _code, _fake = _run_doctor_lines(monkeypatch)
 
     assert "! Redis: configured (no password)" in lines
+
+
+def test_doctor_sees_the_password_in_the_redis_url(monkeypatch):
+    import bibr.config
+
+    monkeypatch.setattr(bibr.config.Settings.redis, "url", "redis://:hunter2@localhost:6379")
+    monkeypatch.setattr(bibr.config.Settings.redis, "password", "")
+
+    lines, _code, _fake = _run_doctor_lines(monkeypatch)
+
+    assert "✓ Redis: configured (localhost:6379)" in lines
+
+
+def test_doctor_asks_for_redis_password_in_production(monkeypatch):
+    """A production server refuses to start without it, whatever the URL holds."""
+    import bibr.config
+
+    monkeypatch.setattr(bibr.config.Settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(bibr.config.Settings.redis, "url", "redis://:hunter2@localhost:6379")
+    monkeypatch.setattr(bibr.config.Settings.redis, "password", "")
+
+    lines, _code, _fake = _run_doctor_lines(monkeypatch)
+
+    at = lines.index("! Redis: configured (REDIS_PASSWORD is not set)")
+    assert "Set REDIS_PASSWORD for production" in lines[at + 1]
+
+
+def test_doctor_warns_about_a_redis_url_it_cannot_read(monkeypatch):
+    import bibr.config
+
+    monkeypatch.setattr(bibr.config.Settings.redis, "url", "redis://[::1:6379/0")
+
+    lines, _code, _fake = _run_doctor_lines(monkeypatch)
+
+    assert "! Redis: REDIS_URL cannot be read" in lines
 
 
 def test_provider_message_extracts_the_sentence_from_a_quoted_error_body():
@@ -1508,6 +1561,55 @@ def test_doctor_reports_standard_by_default_even_with_a_stray_key(monkeypatch):
     assert "no LLM calls" in mode_line
 
 
+def _reference_lines(monkeypatch, **settings) -> list[str]:
+    configured = _mode_settings(monkeypatch)
+    for name, value in settings.items():
+        setattr(configured, name, value)
+    lines, _code, _fake = _run_doctor_lines(monkeypatch)
+    return [line for line in _section(lines, "Pipeline") if "Reference" in line]
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        {"REF_LLM_BASE_URL": "http://localhost:9/v1", "REF_LLM_MODEL": "trained"},
+        {"REF_LLM_MODEL": "trained"},
+    ],
+)
+def test_doctor_reports_no_reference_review_in_standard_mode(monkeypatch, server):
+    """A standard run never calls the reference server, whole or half configured."""
+    assert _reference_lines(monkeypatch, **server)[1:] == [
+        "✓ Reference model: configured but not used; automatic NER review=off"
+    ]
+
+
+def test_doctor_reports_the_reference_strategies_a_standard_run_takes(monkeypatch):
+    lines = _reference_lines(monkeypatch, REF_SEG_STRATEGY="llm", REF_PARSE_STRATEGY="ref-llm")
+
+    assert len(lines) == 1
+    assert "seg=geom, parse=ner" in lines[0]
+
+
+def test_doctor_names_no_ocr_when_xl_reads_the_text_layer(monkeypatch):
+    _mode_settings(monkeypatch, key="test-key", mode="xl", ocr="text-layer")
+
+    lines, _code, _fake = _run_doctor_lines(monkeypatch)
+
+    (mode_line,) = _section(lines, "Mode")
+    assert mode_line.endswith("adds the configured LLM for uncertain fields")
+
+
+def test_doctor_does_not_call_a_chosen_ocr_route_local(monkeypatch):
+    """OCR_BACKEND=anthropic sends page images to a provider in standard mode too."""
+    _mode_settings(monkeypatch, ocr="anthropic")
+
+    lines, _code, _fake = _run_doctor_lines(monkeypatch)
+
+    (mode_line,) = _section(lines, "Mode")
+    assert "local models only" not in mode_line and "no LLM calls" not in mode_line
+    assert "no LLM checks" in mode_line
+
+
 def test_doctor_reports_standard_when_auto_has_no_llm_configured(monkeypatch):
     _mode_settings(monkeypatch, mode="auto")
 
@@ -1540,7 +1642,8 @@ def test_doctor_names_a_pipeline_mode_override(monkeypatch, setting, key):
 
 def test_doctor_in_standard_mode_does_not_fail_on_the_llm(monkeypatch):
     """No key, no provider: the LLM section does not fail the report in standard mode."""
-    _mode_settings(monkeypatch)
+    # The local reference parser of a standard run needs no torch.
+    _mode_settings(monkeypatch).ml.runtime = "auto"
 
     lines, code, fake = _run_doctor_lines(monkeypatch)
 

@@ -95,10 +95,14 @@ number can stand for its position when the paper has no equation labels.
 
 **HTML and ePub limits.** An HTML file over 48 MiB is rejected at validation
 as invalid input, before the HTML parser (`lxml`, or `html5lib` with
-`PIPELINE_HTML_PARSER=html5lib`) reads it. HTML is read in the encoding its byte-order mark names (UTF-8, or UTF-16 as Word's
-"Save as Unicode" writes it), else its `<meta charset>`, else as UTF-8 when
-the bytes decode as UTF-8 and as windows-1252 when they do not; an ePub
-chapter in the encoding its byte-order mark or XML declaration names.
+`PIPELINE_HTML_PARSER=html5lib`) reads it. HTML is read in the encoding its
+byte-order mark names (UTF-8, or UTF-16 as Word's "Save as Unicode" writes it),
+else as UTF-8 when the bytes decode as UTF-8, else in the encoding its `<meta charset>` or XML declaration names. A page that
+names none is read as windows-1252, with two exceptions: when its letters
+clearly fit a Central European, Baltic or Turkish alphabet better, it is read as
+windows-1250, ISO-8859-2, windows-1257 or windows-1254; when it is mostly in
+another script, the encoding is guessed from its bytes. An ePub chapter is read
+in the encoding its byte-order mark or XML declaration names.
 
 **Headings and reference lists in DOCX and HTML.** DOCX headings come from
 Word's heading styles (`Title`, `Heading 1`-`6`) and outline levels; HTML
@@ -425,8 +429,8 @@ silent per-request GLM fallback after a concrete runtime has passed startup.
 
 OCR cache entries retain page-attempt and page-failure counts with extraction
 warnings. Cache hits apply the current `OCR_MIN_SUCCESS_RATE`, so tightening
-the threshold also rejects cached OCR that falls below it. Cache format 10,
-which stores the warnings with their codes, invalidates older entries.
+the threshold also rejects cached OCR that falls below it. After an update
+that changes the cache format, papers are read again.
 
 Paddle table output uses OTSL markers (such as `<fcel>`, `<lcel>`, `<nl>`, and
 `<ecel>`) that bibr decodes into canonical HTML. In text and table cells the
