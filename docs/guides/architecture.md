@@ -237,7 +237,8 @@ has a table and says where the rows, columns, header and merged cells are. It
 does not read text: every word and number comes from the PDF. Where the printed
 words show more than the model found, bibr corrects it. It adds missed rows and
 columns, divides printed rows that share a box, counts all lines of the header,
-and gives a note below the last row a row of its own. The table rebuilt from glyph
+and gives a note below the last row a row of its own. In a list without a header,
+such as one of abbreviations, each entry is a row. The table rebuilt from glyph
 positions stays when the model finds no rows and columns, or when more than a
 fifth of the letters found no cell.
 

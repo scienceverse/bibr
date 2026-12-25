@@ -1,8 +1,8 @@
 """Rows, columns and merged cells of a table, from the page image (pure ONNX Runtime).
 
 In standard mode the words of a table come from the PDF's text layer. AE3-TL
-(``APEXE3HQ/ae3-tl``, Apache 2.0, 124 MB), a D-FINE detector trained on PubTables-1M
-and PubTables-v2, says where the rows and columns are: it looks at the page that
+(``APEXE3HQ/ae3-tl``, 124 MB), a D-FINE detector trained on PubTables-1M and
+PubTables-v2, says where the rows and columns are: it looks at the page that
 ``LayoutStage`` rendered and gives boxes for rows, columns, column headers, headings
 of row groups and merged cells. The words are then put into the cells that these
 boxes form. The model never reads text, so it cannot change a number.

@@ -298,6 +298,12 @@ class TestLinesOfACell:
                 "η p 2",
                 "η <sub>p</sub> <sup>2</sup>",
             ),
+            # Beside it, the marks keep their order.
+            (
+                [("x", 1, 10, 6, 20), ("a", 6, 5, 9, 12), ("p", 9.5, 16.7, 12.5, 23.7)],
+                "x a p",
+                "x <sup>a</sup> <sub>p</sub>",
+            ),
             (
                 [("5", 1, 13, 4, 20), ("(2)", 6, 10, 12, 20), ("7", 1, 25, 4, 32)]
                 + [("(3)", 6, 22, 12, 32)],
@@ -400,11 +406,11 @@ class TestPlaceOnThePage:
 
     def test_only_objects_that_lie_mostly_in_the_table_belong_to_it(self):
         table = (0.0, 0.0, 1000.0, 500.0)
-        inside = TableObject(2, 0.9, 0.1, 0.30, 0.9, 0.54)
-        other_table = TableObject(2, 0.9, 0.1, 0.46, 0.9, 0.60)
+        inside = TableObject(2, 0.9, 0.1, 0.38, 0.9, 0.58)  # 60% of it
+        other_table = TableObject(2, 0.9, 0.1, 0.41, 0.9, 0.61)  # 45%
         empty = TableObject(2, 0.9, 0.1, 0.30, 0.1, 0.30)
         found = objects_in_table([inside, other_table, empty], table)
-        assert [round(o.y0, 6) for o in found] == [0.6]
+        assert [round(o.y0, 6) for o in found] == [0.76]
 
 
 _A = ["A", "12.5", "0.02"]
@@ -533,6 +539,7 @@ class TestRowsOfPrintedLines:
             (["(years)", "(4.1)", ""], ["Age (years)", "12.5 (4.1)", "0.02"]),
             (["(years)", "P = 0.3", ""], ["Age (years)", "12.5 P = 0.3", "0.02"]),
             (["", "14.8", ""], ["Age", "12.5 14.8", "0.02"]),
+            (["", "0.31", "***"], ["Age", "12.5 0.31", "0.02 ***"]),
         ],
     )
     def test_the_second_line_of_a_row_stays_with_it(self, second, joined):
@@ -643,6 +650,22 @@ class TestRowsOfPrintedLines:
         ]
         rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3), (0.3, 0.4), (0.4, 0.5)]
         assert self._table(lines, rows).header_rows == read
+
+    @pytest.mark.parametrize(
+        ("texts", "header", "read"),
+        [
+            ([["A", "12.5"]], 0.1, 0),
+            ([["Group", "Mean"], ["A", "12.5"]], 0.1, 1),
+            ([["Group", ""], ["", "Mean"], ["A", "12.5"]], 0.1, 2),
+            # A row counts when more than half of it lies in the model's header.
+            ([["Group", ""], ["", "year 1"], ["A", "12.5"]], 0.16, 2),
+            ([["Group", ""], ["", "year 1"], ["A", "12.5"]], 0.14, 1),
+        ],
+    )
+    def test_the_header_of_a_small_table(self, texts, header, read):
+        lines = [(0.1 * n + 0.02, row) for n, row in enumerate(texts)]
+        rows = [(0.1 * n, 0.1 * n + 0.1) for n in range(len(texts))]
+        assert self._table(lines, rows, header=header).header_rows == read
 
     def test_a_row_that_the_model_missed_is_added(self):
         lines = [
@@ -784,6 +807,28 @@ class TestRowsOfPrintedLines:
         read = self._read(lines, rows, header=(0.3, 0.4))
         assert read == [*(t for _, t in lines[1:]), ["Appendix"] * 3]
 
+    @pytest.mark.parametrize(
+        ("last", "is_row"),
+        [(["", "12", ""], True), (["", "", "12"], True), (["12", "", ""], False)],
+    )
+    def test_a_number_below_the_last_row(self, last, is_row):
+        # In the first column it is the number of the page.
+        lines = [(0.02, ["Group", "Mean", "p"]), (0.12, _A), (0.22, _C), (0.32, last)]
+        read = self._read(lines, [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3)])
+        assert read[3:] == [last if is_row else ["12"] * 3]
+
+    def test_a_merged_cell_outside_the_rows_is_ignored(self):
+        dets = [(1, 0.99, (0.0, 0.0, 0.5, 1.0)), (1, 0.99, (0.5, 0.0, 1.0, 1.0))]
+        dets += [(2, 0.99, (0.0, top, 1.0, top + 0.2)) for top in (0.2, 0.4)]
+        dets.append((5, 0.99, (0.0, 0.7, 1.0, 0.9)))
+        words = [
+            (text, x, top + 0.05, x + 0.1, top + 0.15)
+            for top, texts in ((0.2, ("A", "12.5")), (0.4, ("C", "18.3")))
+            for x, text in zip((0.1, 0.6), texts, strict=True)
+        ]
+        grid = decode_table_objects(table_objects(dets), words).rebuilt.grid
+        assert grid == [["A", "12.5"], ["C", "18.3"]]
+
     def test_names_of_columns_without_a_row_are_the_header(self):
         lines = [
             (0.12, ["", "Mean", ""]),
@@ -815,6 +860,11 @@ class TestRowsOfPrintedLines:
             assert read == [entries[0], *joined, *entries[5:]]
         else:
             assert len(read) == 2
+
+    def test_a_list_can_explain_its_names_in_small_letters(self):
+        entries = [["AIC", "akaike criterion"], ["CI", "interval"], ["OR", "odds ratio"]]
+        lines = [(0.1 * n + 0.02, entry) for n, entry in enumerate(entries)]
+        assert self._read(lines, [(0.0, 1.0)], header=0.0) == entries
 
     def test_a_bracket_that_closes_in_the_next_row_joins_them(self):
         # The model takes each line of the long intervals for a row. The short ones stand between.
@@ -1047,8 +1097,9 @@ class TestWhichReadingIsKept:
 
     def test_no_grid(self):
         assert self._choice(rows=0) == "no_grid"
-        # One row with everything else below it is no table either.
+        # One row with everything else below it is no table either, but two rows are one.
         assert self._choice(rows=1) == "no_grid"
+        assert self._choice(rows=2) is None
 
     @pytest.mark.parametrize(("letters", "choice"), [(4, None), (5, "words_lost")])
     def test_a_fifth_of_the_words_can_stand_outside_all_columns(self, letters, choice):

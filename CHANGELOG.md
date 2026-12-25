@@ -29,7 +29,8 @@ column name.
   from 24% to 14%.
 - bibr corrects the model where the printed words show more than it found. It adds
   missed rows and columns, divides rows that share a box, and counts all lines of a
-  header as header rows. Raised and lowered marks stay with the word they belong to.
+  header as header rows. In a list of abbreviations, each entry is a row. Raised and
+  lowered marks stay with the word they belong to.
 - A name in the first column that stands for several rows is more often one merged
   cell. `contents` repeats it in each of these rows, where it often left the later
   rows empty.
