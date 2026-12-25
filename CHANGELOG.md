@@ -13,6 +13,9 @@ column name.
 
 - bibr downloads a new table model (124 MB) when it first reads a PDF with a table.
   The old one is no longer used.
+- A computer without internet access needs this model first. Read a PDF with a table
+  while it is online, or copy the model there. Without it, bibr only warns and rebuilds
+  tables from the positions of the words alone, which is much worse.
 - Papers in the OCR cache are read again once.
 - If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old model, remove the
   setting. bibr cannot use that model any more: it logs a warning and rebuilds tables
