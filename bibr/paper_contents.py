@@ -780,10 +780,10 @@ class PaperSection:
     # serialized (json_export builds SectionExport from named fields).
     outline_level_authoritative: bool = False
     # Transient, never serialized: the type the heading is set in, read from the
-    # PDF text layer as (size in points, weight 4-8, upright, centred). None for a heading
-    # OCR read and for formats without pages. Consumed by ``nest_by_print`` in
-    # ``heading_styles.py``.
-    print_style: tuple[float, int, bool, bool] | None = None
+    # PDF text layer as (size in points, weight 4-8, upright, centred); "centred" is None
+    # where the heading fills its lines. None for a heading OCR read and for formats
+    # without pages. Consumed by ``nest_by_print`` in ``heading_styles.py``.
+    print_style: tuple[float, int, bool, bool | None] | None = None
     provenance: list[Provenance] = field(default_factory=list)
     children: list[PaperSection] = field(default_factory=list, repr=False, compare=False)
     # Internal provenance: an inferred label is not text printed in the document.

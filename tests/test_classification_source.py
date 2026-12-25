@@ -216,6 +216,37 @@ def test_guessed_title_on_a_body_heading_becomes_its_parts_type():
     ]
 
 
+def test_what_a_wrongly_guessed_title_holds_follows_it():
+    """Layout levels put "Recruitment" below a heading that the model took for a title."""
+    secs = [
+        _typed(1, "A Review of Treatment", CanonicalSection.TITLE, "title"),
+        _typed(2, "Methods", CanonicalSection.METHODS, "exact_alias"),
+        _typed(3, "THE CLINIC AND ITS PATIENTS", CanonicalSection.TITLE, "model", 2, 2),
+        _typed(4, "Recruitment", CanonicalSection.UNKNOWN, None, 3, 3, score=0.0),
+        _typed(5, "First contact", CanonicalSection.UNKNOWN, None, 4, 4, score=0.0),
+        _typed(6, "Outside", CanonicalSection.UNKNOWN, None, score=0.0),
+    ]
+    _gate_non_imrad_section_types(secs, "empirical", review_body=True)
+    assert [section.section_type for section in secs[1:]] == [
+        *[CanonicalSection.METHODS] * 4,
+        CanonicalSection.UNKNOWN,
+    ]
+
+
+def test_a_discussion_of_the_results_stays_one_below_the_results():
+    secs = [
+        _typed(1, "Results", CanonicalSection.RESULTS, "exact_alias", score=1.0),
+        _typed(2, "Discussion of the results", CanonicalSection.DISCUSSION, "model", 1, 2),
+        _typed(3, "Principal findings", CanonicalSection.DISCUSSION, "model", 1, 2),
+    ]
+    _inherit_child_section_types(secs)
+    assert [section.section_type for section in secs] == [
+        CanonicalSection.RESULTS,
+        CanonicalSection.DISCUSSION,
+        CanonicalSection.RESULTS,
+    ]
+
+
 def test_guessed_title_on_the_printed_paper_title_is_kept():
     """A masthead before the title heading does not cost the title its type
     (and does not keep it either); a body heading that opens the title and a
@@ -464,6 +495,17 @@ def test_review_body_guesses_become_discussion():
         (CanonicalSection.DISCUSSION, "positional"),
         (CanonicalSection.DISCUSSION, "exact_alias"),
         (CanonicalSection.DISCUSSION, "positional"),
+    ]
+
+
+def test_the_topics_below_an_introduction_bibr_added_are_the_body_of_a_review():
+    secs = _review_sections()
+    secs[0].header_is_synthetic = True
+    secs[3].parent_section_id = 1
+    _gate_non_imrad_section_types(secs, "review", review_body=True)
+    assert [section.section_type for section in secs] == [
+        CanonicalSection.INTRODUCTION,
+        *[CanonicalSection.DISCUSSION] * 5,
     ]
 
 

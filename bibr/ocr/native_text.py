@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
 from bibr.ocr import _pdfium_bulk
-from bibr.ocr.char_styles import page_char_styles, styled_text_in_box
+from bibr.ocr.char_styles import HeadingLine, page_char_styles, styled_text_in_box
 from bibr.ocr.utils import pdfium_lock
 
 if TYPE_CHECKING:
@@ -1618,6 +1618,9 @@ _HEADING_LABELS = frozenset({"doc_title", "paragraph_title"})
 _LINE_LABELS = frozenset({"text", "content"})
 _LINE_MAX_HEIGHT = 36.0  # PDF points: two lines
 _COLUMN_LABELS = _LINE_LABELS | {"abstract", "reference", "reference_content"}
+# In PDF points: two lines are not lower than this, and sizes closer than this are one.
+_TWO_LINES_MIN_HEIGHT = 15.0
+_SAME_TYPE_SIZE = 0.35
 _FONT_SAMPLE_SIZE = 15
 _FONT_BBOX_TOLERANCE = 5.0  # PDF points
 # Line breaks, space and tab carry no glyph metrics to sample.
@@ -1871,6 +1874,73 @@ def _char_boxes(textpage, n_chars: int) -> list[tuple[float, float, float, float
         except Exception:  # noqa: BLE001 - as in _sample_font_metadata_in_bbox
             boxes.append(None)
     return boxes
+
+
+def _in_another_type(above: HeadingLine, below: HeadingLine) -> bool:
+    """Whether two lines differ in size, weight or slant, or in capitals."""
+    size, weight, upright = above.type
+    other_size, other_weight, other_upright = below.type
+    return (
+        abs(size - other_size) > _SAME_TYPE_SIZE
+        or weight != other_weight
+        or upright != other_upright
+        or above.text.isupper() != below.text.isupper()
+    )
+
+
+def _part_stacked_headings(
+    textpage,
+    crop_box: tuple[float, float, float, float],
+    n_chars: int,
+    regions: list[dict],
+    page_cache: PageTextCache,
+) -> None:
+    """Part a box that holds two headings: "Methods" and, right below it, "Study site".
+
+    Layout often takes the name of a part and its first subsection for one
+    heading of two lines. They are two where the name fills its lines and the
+    next line is set in another type. Changes *regions* in place, before their
+    text is read. For a page that is not turned.
+    """
+    from bibr.ocr.char_styles import heading_lines
+    from bibr.structure.section_tree import is_part_heading
+
+    boxes = page_cache.get("boxes")
+    for region in list(regions):
+        bbox = region.get("bbox_2d")
+        if region.get("label") != "paragraph_title" or not bbox:
+            continue
+        box = _normalized_bbox_to_pdf_points(bbox, crop_box)
+        if box[3] - box[1] < _TWO_LINES_MIN_HEIGHT:
+            continue
+        if boxes is None or len(boxes) != n_chars:
+            boxes = _char_boxes(textpage, n_chars)
+        lines = heading_lines(textpage, box, boxes)
+        for count in range(1, len(lines)):
+            above, below = lines[count - 1], lines[count]
+            # Wiley prints a bar behind the number: "2 | METHODS".
+            name = " ".join(line.text for line in lines[:count]).replace("|", " ")
+            if (
+                is_part_heading(" ".join(name.split()))
+                and (below.text[0].isupper() or below.text[0].isdigit())
+                and _in_another_type(above, below)
+            ):
+                x0, y0, x1, y1 = bbox[:4]
+                between = (box[0], box[1], box[2], (above.bottom + below.top) / 2)
+                middle = _pdf_points_to_normalized_bbox(between, crop_box)[1]
+                second = [x0, middle, x1, y1]
+                region["bbox_2d"] = [x0, y0, x1, middle]
+                # The layout can have the second heading in a box of its own, too.
+                if not any(
+                    other is not region
+                    and other.get("label") == "paragraph_title"
+                    and other.get("bbox_2d")
+                    and _overlap_share(other["bbox_2d"], second) >= 0.5
+                    for other in regions
+                ):
+                    place = next(k for k, other in enumerate(regions) if other is region)
+                    regions.insert(place + 1, {**region, "bbox_2d": second})
+                break
 
 
 def _sample_page_font_metadata(

@@ -235,6 +235,7 @@ def _inherit_child_section_types(
     from bibr.structure.section_tree import (
         IMRAD_ANCHORS,
         is_part_heading,
+        names_discussion_part,
         numbering_parent_ids,
     )
 
@@ -311,6 +312,11 @@ def _inherit_child_section_types(
             or source.section_type not in IMRAD_ANCHORS
             or source.section_type == section.section_type
             or (section.section_type in late_types and source.section_type in early_types)
+            # "Discussion of the results", printed as the last subsection of "Results".
+            or (
+                section.section_type == CanonicalSection.DISCUSSION
+                and names_discussion_part(section.header or "")
+            )
         ):
             continue
         section.section_type = source.section_type
@@ -479,6 +485,10 @@ def _gate_non_imrad_section_types(
             section.classification_score = 0.0
             retitled.add(section.section_id)
     if retitled:
+        for section in body:
+            # What they hold waited for their type.
+            if section.parent_section_id in retitled:
+                retitled.add(section.section_id)
         _inherit_child_section_types(sections, only_ids=retitled)
 
     if not review_body:
@@ -498,11 +508,13 @@ def _gate_non_imrad_section_types(
     # ("4. Literature review" > "4.1") or guessed introduction on their own
     # ("Introduction" > "Scope of this review"). A heading that only follows
     # the Introduction in an unnumbered commentary got its type from that
-    # parent, and is body.
+    # parent, and is body. So is one below an introduction whose heading bibr
+    # added.
     intro_roots = {
         s.section_id
         for s in body
         if s.section_type == CanonicalSection.INTRODUCTION
+        and not s.header_is_synthetic
         and (s.section_id == first_intro or s.classification_source in _HEADING_TYPE_SOURCES)
     }
     numbered_parents = numbering_parent_ids(sections)

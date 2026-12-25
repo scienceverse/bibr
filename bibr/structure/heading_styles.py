@@ -19,6 +19,7 @@ APA style sets both in 12 pt bold, but only the part in the middle of the page.
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable
+from itertools import pairwise
 from typing import NamedTuple
 
 from bibr.paper_contents import (
@@ -49,6 +50,7 @@ _BY_NAME = ("exact_alias", "substring_alias")
 _DATE_LABEL_RE = re.compile(
     r"(?:received|revised|submitted|accepted|published(?: online)?)\s*:", re.IGNORECASE
 )
+_ABBREVIATIONS_RE = re.compile(r"(?:list of )?abbreviations(?: used)?\s*[:.]?$", re.IGNORECASE)
 _FRONT_TYPES = frozenset(
     {CanonicalSection.TITLE, CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS}
 )
@@ -108,16 +110,14 @@ def _next_introduction(
     """Where the body begins when the introduction at *start* is the one of the abstract.
 
     The body has the same heading again, or an "Introduction" where the abstract
-    opens with "Background": on the same page or the one after, often in another
-    type. Behind an abstract there can be one page more between the two (the
-    author summary of PLOS Medicine).
+    opens with "Background", often in another type: on the same page, on the next one,
+    or behind a page with the author summary (PLOS Medicine).
     """
     first = sections[start]
     page = _page(first)
     if page is None or _part(first) != CanonicalSection.INTRODUCTION:
         return start
-    in_abstract = any(sec.section_type == CanonicalSection.ABSTRACT for sec in sections[:start])
-    pages = range(page, page + (3 if in_abstract else 2))
+    pages = range(page, page + 3)
     other = start
     for index, sec in enumerate(sections[start + 1 :], start + 1):
         if sec.section_id in marker_ids:
@@ -243,6 +243,22 @@ def _styles(headings: list[PaperSection], marker_ids: Collection[int]) -> dict[i
     if headings and _part(headings[0]) == CanonicalSection.INTRODUCTION:
         # Its heading can be the title of the paper, which fills the line.
         centred.add(headings[0].section_id)
+    # So can the title of a study. Two that stand at the left, each over its "Method",
+    # hold these parts all the same.
+    studies = [
+        sec.section_id
+        for sec, behind in pairwise(styled)
+        if sec.section_id in marker_ids
+        and _part(behind) in (CanonicalSection.INTRODUCTION, CanonicalSection.METHODS)
+    ]
+    centred.update(studies if len(studies) >= 2 else ())
+    centred.update(
+        sec.section_id
+        for sec in styled
+        if sec.section_id in marker_ids
+        and sec.print_style is not None
+        and sec.print_style[3] is None
+    )
     return {
         sec.section_id: _Style(
             *types[sec.section_id],
@@ -313,6 +329,7 @@ def _stands_outside(sec: PaperSection, stack: list[_Open]) -> bool:
         or is_section_furniture_heading(sec.header)
         or is_exact_front_matter_furniture(sec.header)
         or _DATE_LABEL_RE.match(sec.header) is not None
+        or _ABBREVIATIONS_RE.match(sec.header) is not None
     )
     return (statement or box) and not any(
         CanonicalSection.METHODS in (open_.part, open_.section.section_type) for open_ in stack
@@ -323,6 +340,11 @@ def _names_whole_discussion(sec: PaperSection) -> bool:
     return sec.header.casefold().startswith(("general discussion", "overall discussion"))
 
 
+def _is_line_of_text(sec: PaperSection) -> bool:
+    """The end of a sentence that layout took for a heading ("familiar – she said.")."""
+    return sec.header[:1].islower() and sec.header.rstrip().endswith(".")
+
+
 def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()) -> set[int]:
     """Give the headings without numbers the level and the parent their type shows.
 
@@ -331,8 +353,8 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
     a heading without a readable type and for the back matter: what follows the
     discussion is set in many types, and none of them is a level.
 
-    Returns the headings before the first part that are printed lower than the
-    parts, for :func:`nest_below_introduction`.
+    Returns the headings that are printed lower than the parts and lie below none,
+    for :func:`nest_below_introduction`.
     """
     lower: set[int] = set()
     headings = _body(sections, marker_ids)
@@ -354,10 +376,21 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
             return 2, style
         return int(style == top), style
 
+    by_id = {sec.section_id: sec for sec in sections}
+
+    def is_in_appendix(sec: PaperSection, style: _Style) -> bool:
+        """Printed like the "Appendix 2" above it, a "Questionnaire" is what that holds."""
+        appendix = by_id.get(sec.parent_section_id or 0)
+        return (
+            appendix is not None
+            and appendix.section_type == CanonicalSection.APPENDIX
+            and rank(style) >= rank(styles.get(appendix.section_id, style))
+        )
+
     placed: set[int] = set()
     stack: list[_Open] = []
     smallest = top.size
-    after_discussion = after_references = in_supplement = in_body = False
+    after_discussion = after_references = in_supplement = False
     for sec in headings:
         part = _part(sec)
         style = styles.get(sec.section_id)
@@ -365,10 +398,11 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
             if _name(sec, marker_ids) is None:
                 continue
             style = top
+        if part is None and (_is_line_of_text(sec) or is_in_appendix(sec, style)):
+            continue
         if part == CanonicalSection.REFERENCES:
             # The reference list ends the body.
             after_discussion = after_references = True
-            in_supplement = False
             stack.clear()
             continue
         if style != top and _stands_outside(sec, stack):
@@ -409,9 +443,12 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
                     break
         sec.level = min(len(stack) + 1, _MAX_LEVEL)
         sec.parent_section_id = stack[-1].section.section_id if stack else 0
-        if part is not None or rank(style) >= rank(top):
-            in_body = True
-        elif not in_body and not stack:
+        if (
+            part is None
+            and not stack
+            and rank(style) < rank(top)
+            and sec.section_type not in _FRONT_TYPES
+        ):
             lower.add(sec.section_id)
         placed.add(sec.section_id)
         stack.append(_Open(sec, style, part))
@@ -420,7 +457,6 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
 
     # A heading that kept its place stays one level below its parent.
     moved = set(placed)
-    by_id = {sec.section_id: sec for sec in sections}
     for sec in sections:
         parent = by_id.get(sec.parent_section_id or 0)
         if sec.section_id not in placed and parent is not None and parent.section_id in moved:

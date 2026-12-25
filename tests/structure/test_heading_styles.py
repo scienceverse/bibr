@@ -599,7 +599,101 @@ def test_studies_and_topics_in_the_middle_hold_the_headings_at_the_left():
     assert levels == [1, 2, 1, 2, 2, 1, 1]
 
 
-@pytest.mark.parametrize("label", ["ARTICLE HISTORY", "Submitted: 05-May-2026"])
+def _two_studies(study: tuple, method: tuple, subsection: tuple) -> list[int]:
+    rows = [("Introduction", CENTRED)]
+    for title in ("Study 1: Recall of words", "Study 2: Recall of pictures"):
+        rows += [(title, study), ("Method", method), ("Participants", subsection)]
+        rows += [("Results", method), ("Discussion", method)]
+    rows += [("General Discussion", CENTRED), ("References", CENTRED)]
+    return [level for _, level, _ in _tree(rows)]
+
+
+def test_the_title_of_a_study_can_fill_its_line():
+    """It does not show then whether it is centred. The others in its type are."""
+    filled = (*MIDDLE, None)
+    in_two_levels = [1, *[1, 2, 3, 2, 2] * 2, 1, 1]
+    assert _two_studies(CENTRED, MIDDLE, ITALIC) == in_two_levels
+    assert _two_studies(filled, MIDDLE, ITALIC) == in_two_levels
+
+
+def test_a_study_without_a_readable_type_holds_its_parts():
+    """Its title can be an image."""
+    rows = [("Introduction", BIG), ("Study 1", BIG), ("Method", MIDDLE), ("Results", MIDDLE)]
+    rows += [("Study 2", None), ("Method", MIDDLE), ("Results", MIDDLE), ("References", BIG)]
+    assert _tree(rows)[4:7] == [
+        ("Study 2", 1, ""),
+        ("Method", 2, "Study 2"),
+        ("Results", 2, "Study 2"),
+    ]
+
+
+def test_studies_at_the_left_over_centred_parts_are_in_none_of_them():
+    beside = [1, *[1, 1, 2, 1, 1] * 2, 1, 1]
+    assert _two_studies(CENTRED, CENTRED, MIDDLE) == beside
+    assert _two_studies(MIDDLE, CENTRED, MIDDLE) == beside
+    # At the left over their parts in italics, they hold them.
+    assert _two_studies(MIDDLE, ITALIC, (12.0, 4, False)) == [1, *[1, 2, 3, 2, 2] * 2, 1, 1]
+
+
+def test_the_results_of_a_study_at_the_left_are_in_the_centred_results():
+    rows = [("Introduction", CENTRED), ("Results", CENTRED), ("Study 1: Words", MIDDLE)]
+    rows += [("Study 2: Pictures", MIDDLE), ("Methods", CENTRED), ("Participants", MIDDLE)]
+    levels = [level for _, level, _ in _tree([*rows, ("References", CENTRED)])]
+    assert levels == [1, 1, 2, 2, 1, 2, 1]
+
+    rows = [("Introduction", CENTRED)]
+    for part in ("Methods", "Results", "Discussion"):
+        rows += [(part, CENTRED), ("Study 1", MIDDLE), ("Study 2", MIDDLE)]
+    levels = [level for _, level, _ in _tree([*rows, ("References", CENTRED)])]
+    assert levels == [1, *[1, 2, 2] * 3, 1]
+
+
+def test_a_long_subsection_that_fills_its_line_is_not_centred():
+    rows = [("Introduction", CENTRED), ("Method", CENTRED), ("Participants", MIDDLE)]
+    rows += [("Effects of the cue and of the delay on the recall of words", (*MIDDLE, None))]
+    levels = [
+        level for _, level, _ in _tree([*rows, ("Results", CENTRED), ("References", CENTRED)])
+    ]
+    assert levels == [1, 1, 2, 2, 1, 1]
+
+
+def test_a_heading_printed_like_its_appendix_is_in_it():
+    rows = [("Introduction", BIG), ("Methods", BIG), ("Sample", MIDDLE), ("Discussion", BIG)]
+    rows += [("References", BIG), ("Appendix 1", BIG), ("Questionnaire", BIG)]
+    rows += [("Items", MIDDLE), ("Appendix 2", BIG), ("Interview guide", MIDDLE)]
+    rows += [("Opening questions", ITALIC)]
+    assert _tree(rows)[5:] == [
+        ("Appendix 1", 1, ""),
+        ("Questionnaire", 2, "Appendix 1"),
+        ("Items", 2, "Appendix 1"),
+        ("Appendix 2", 1, ""),
+        ("Interview guide", 2, "Appendix 2"),
+        ("Opening questions", 3, "Interview guide"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "holder"),
+    [
+        ("familiar – said one of them.", "Results"),
+        ("mRNA of the two groups", "mRNA of the two groups"),
+        ("Themes of the interviews.", "Themes of the interviews."),
+    ],
+)
+def test_a_line_of_text_taken_for_a_heading_holds_nothing(header: str, holder: str):
+    rows = [("Introduction", BIG), ("Results", BIG), (header, MIDDLE)]
+    rows += [("Family", ITALIC), ("Work", ITALIC), ("Discussion", BIG)]
+    assert [(name, parent) for name, _, parent in _tree(rows)[2:5]] == [
+        (header, "Results"),
+        ("Family", holder),
+        ("Work", holder),
+    ]
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["ARTICLE HISTORY", "Submitted: 05-May-2026", "Abbreviations", "List of abbreviations:"],
+)
 def test_a_label_beside_the_introduction_is_not_its_subsection(label):
     """The introduction goes on behind the label, in the next column."""
     rows = [("Background", BIG), (label, SMALL), ("Methods", BIG), ("Participants", MIDDLE)]
@@ -690,6 +784,19 @@ def test_an_introduction_without_a_heading_gets_its_subsections():
         ("Results", 1, ""),
         ("References", 1, ""),
     ]
+
+
+def test_a_label_of_the_first_page_is_not_in_the_added_introduction():
+    """The box "Abbreviations" of FEBS Open Bio, and a label that a model calls keywords."""
+    for header in ("Abbreviations", "Subject terms"):
+        sections = _sections(
+            [UNTITLED_INTRODUCTION[0], (header, SMALL), *UNTITLED_INTRODUCTION[4:]]
+        )
+        sections[1].section_type = CanonicalSection.KEYWORDS
+        sections[1].classification_source = "model"
+        lower = nest_by_print(sections)
+        _add_introduction(sections)
+        assert nest_below_introduction(sections, lower) == set(), header
 
 
 def test_a_heading_printed_like_the_parts_stands_beside_the_introduction():

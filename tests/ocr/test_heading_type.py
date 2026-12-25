@@ -12,6 +12,7 @@ from bibr.ocr.native_text import fill_font_metadata
 from bibr.ocr.pdf_inspection import inspect_pdf
 
 PAGE = 400.0
+BOLD, OBLIQUE = b"Helvetica-Bold", b"Helvetica-Oblique"
 
 
 def _pdf(*texts: tuple[str, bytes, float, float, float], middle: float | None = None) -> bytes:
@@ -115,9 +116,11 @@ BOX = [100, 215, 900, 260]
 TEXT = [100, 300, 900, 400]
 
 
-def _is_centred(pdf: bytes, *texts: list[int], heading: list[int] = BOX) -> bool:
+def _is_centred(
+    pdf: bytes, *texts: list[int], heading: list[int] = BOX, label: str = "text"
+) -> bool | None:
     regions = [{"label": "paragraph_title", "bbox_2d": heading, "content": ""}]
-    regions += [{"label": "text", "bbox_2d": box, "content": ""} for box in texts]
+    regions += [{"label": label, "bbox_2d": box, "content": ""} for box in texts]
     fill_font_metadata(pdf, [regions])
     return regions[0]["_print_style"][3]
 
@@ -133,6 +136,28 @@ def test_a_heading_in_the_middle_of_its_column_is_centred():
     assert _is_centred(_pdf(*HEADING, middle=200), [100, 50, 900, 150])
 
 
+@pytest.mark.parametrize("label", ["abstract", "reference", "reference_content"])
+def test_the_abstract_and_the_references_show_the_column_too(label: str):
+    assert _is_centred(_pdf(*HEADING, middle=200), TEXT, label=label)
+    assert not _is_centred(_pdf(*HEADING, middle=200), TEXT, label="table")
+
+
+def test_a_heading_on_a_turned_page_is_not_centred():
+    """Its letters stand one above the other in the file, beside those of the next column."""
+    doc = pypdfium2.PdfDocument(
+        _pdf(*[(c, BOLD, 12, 1, 200 + 8 * k) for k, c in enumerate("CRAM")])
+    )
+    doc[0].set_rotation(90)
+    out = io.BytesIO()
+    doc.save(out)
+    doc.close()
+    # Turned: the heading at the top, 45 pt from the left edge, the text around it.
+    regions = [{"label": "paragraph_title", "bbox_2d": [490, 90, 600, 140], "content": ""}]
+    regions += [{"label": "text", "bbox_2d": [50, 20, 400, 200], "content": ""}]
+    fill_font_metadata(out.getvalue(), [regions])
+    assert regions[0]["_print_style"] == (12.0, 7, True, False)
+
+
 def test_every_line_of_a_centred_heading_is_in_the_middle():
     long = (
         "Effects of the treatment on the recall of the words and",
@@ -145,7 +170,8 @@ def test_every_line_of_a_centred_heading_is_in_the_middle():
     assert _is_centred(_pdf(long, short, middle=200), TEXT)
     assert not _is_centred(_pdf(long, short), TEXT)
     # A line that fills its column can be either.
-    assert not _is_centred(_pdf(long), TEXT)
+    assert _is_centred(_pdf(long), TEXT) is None
+    assert _is_centred(_pdf(short), TEXT) is False
 
 
 def test_the_column_is_that_of_the_next_text_of_two_lines():
@@ -202,15 +228,76 @@ def _with_a_picture(pdf: bytes, side: float) -> bytes:
 def test_the_sizes_an_ocr_engine_guessed_are_no_type(side: float, style):
     """A scan can hold the recognised text in letters of many sizes."""
     pdf = _with_a_picture(_pdf(("Methods", b"Helvetica-Bold", 14, 1, 200)), side)
-    region = {"label": "paragraph_title", "bbox_2d": [0, 400, 1000, 600], "content": ""}
-    pages = inspect_pdf(
+    (region,) = _inspect(pdf, [0, 400, 1000, 600])
+    assert region.get("_print_style") == style
+
+
+def _inspect(pdf: bytes, *headings: list[int]) -> list[dict]:
+    """The regions of the page after its text is read."""
+    regions = [{"label": "paragraph_title", "bbox_2d": box, "content": ""} for box in headings]
+    return inspect_pdf(
         pdf,
-        [[region]],
+        [regions],
         fill_native_text=True,
         include_outline=False,
         include_ref_geometry=False,
         min_chars=3,
         min_printable_ratio=0.85,
         reject_invisible_text_layer=True,
-    ).layout_results
-    assert pages[0][0].get("_print_style") == style
+    ).layout_results[0]
+
+
+TWO_LINES = [50, 430, 950, 530]
+
+
+@pytest.mark.parametrize(
+    ("above", "below"),
+    [
+        ("MATERIAL AND METHODS", "Study site"),
+        ("2 | METHODS", "2.1 | Participants"),
+        ("Results", "3.1 Main effects"),
+    ],
+)
+def test_a_part_and_its_first_subsection_in_one_box_are_two_headings(above: str, below: str):
+    pdf = _pdf((above, BOLD, 12, 1, 212), (below, OBLIQUE, 11, 1, 196))
+    first, second, after = _inspect(pdf, TWO_LINES, [50, 700, 950, 760])
+    assert (first["content"], first["_print_style"]) == (above, (12.0, 7, True, False))
+    assert (second["content"], second["_print_style"]) == (below, (11.0, 4, False, False))
+    assert first["bbox_2d"][3] == second["bbox_2d"][1]
+    assert after["bbox_2d"] == [50, 700, 950, 760]
+
+
+def test_a_subsection_with_a_box_of_its_own_is_printed_once():
+    pdf = _pdf(("METHODS", BOLD, 12, 1, 212), ("Study site", OBLIQUE, 11, 1, 196))
+    regions = _inspect(pdf, TWO_LINES, [90, 484, 400, 524])
+    assert [region["content"] for region in regions] == ["METHODS", "Study site"]
+
+
+@pytest.mark.parametrize(
+    ("above", "font", "size"),
+    [
+        ("METHODS", BOLD, 12),  # capitals
+        ("Methods", BOLD, 11),
+        ("Methods", b"Helvetica", 12),
+        ("Methods", b"Helvetica-BoldOblique", 12),
+    ],
+)
+def test_one_difference_in_type_tells_the_two_apart(above: str, font: bytes, size: int):
+    pdf = _pdf((above, BOLD, 12, 1, 212), ("Study site", font, size, 1, 196))
+    assert [region["content"] for region in _inspect(pdf, TWO_LINES)] == [above, "Study site"]
+
+
+@pytest.mark.parametrize(
+    ("above", "below", "font"),
+    [
+        ("Materials and", "Methods", BOLD),
+        ("Results", "and discussion", OBLIQUE),
+        # In one type, the layout is right more often than not.
+        ("Discussion", "Limitations", BOLD),
+        ("Effects on mice", "Study site", OBLIQUE),
+    ],
+)
+def test_other_headings_of_two_lines_stay_one(above: str, below: str, font: bytes):
+    pdf = _pdf((above, BOLD, 12, 1, 212), (below, font, 12, 1, 196))
+    (region,) = _inspect(pdf, TWO_LINES)
+    assert region["bbox_2d"] == TWO_LINES

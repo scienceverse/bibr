@@ -28,6 +28,7 @@ from bibr.ocr.native_text import (
     _is_invisible_text_layer_page_cached,
     _page_crop_box,
     _page_rotation,
+    _part_stacked_headings,
     _pdf_points_to_normalized_bbox,
     _prepare_page_fill_cache,
     _sample_page_font_metadata,
@@ -305,6 +306,15 @@ def inspect_pdf(
                                 except Exception:  # noqa: BLE001
                                     records = None
                             if fill_native_text and not invisible_text_layer:
+                                try:
+                                    if not rotation:
+                                        _part_stacked_headings(
+                                            textpage, crop_box, char_count, regions, page_cache
+                                        )
+                                except Exception as exc:  # noqa: BLE001
+                                    component_errors[f"font_metadata:{page_index}"] = _error_text(
+                                        exc
+                                    )
                                 try:
                                     records = _prepare_page_fill_cache(
                                         page,
