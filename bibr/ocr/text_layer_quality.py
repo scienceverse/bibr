@@ -45,8 +45,10 @@ Box = tuple[float, float, float, float]
 #: A page fails when less than this share of its text regions holds
 #: text-layer glyphs, both by area and by count.
 MIN_TEXT_COVERAGE = 0.5
-#: A text region counts as covered when it holds at least this many glyphs.
+#: A text region counts as covered when it holds at least this many glyphs, or one
+#: when it is no larger than MAX_LETTER_REGION: the letter of a figure's panel.
 MIN_REGION_GLYPHS = 2
+MAX_LETTER_REGION = 30.0
 #: The lexical gate reads pages with at least this many letters, at least
 #: this share of them Latin script ...
 MIN_LEXICAL_LETTERS = 200
@@ -164,7 +166,8 @@ def covered_regions(
     covered: list[bool] = []
     for box in region_boxes:
         inside = (cx >= box[0]) & (cx <= box[2]) & (cy >= box[1]) & (cy <= box[3])
-        covered.append(int(inside.sum()) >= MIN_REGION_GLYPHS)
+        is_letter = max(box[2] - box[0], box[3] - box[1]) <= MAX_LETTER_REGION
+        covered.append(int(inside.sum()) >= (1 if is_letter else MIN_REGION_GLYPHS))
     return covered
 
 

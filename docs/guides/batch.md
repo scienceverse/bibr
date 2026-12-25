@@ -504,7 +504,7 @@ bibr batch report · results/
   stage share  ocr 63% · extract 24% · enrich 8% · parse 3% · layout 2%
   llm tokens   41,220,118 total · 100,049 / paper
   references   19,870 refs · 17,102 matched (86%) · 48.2 / paper
-  failures     poll_timeout ×5 · http_413 ×3 · OCR_EMPTY ×1 | stage: ocr ×1
+  failures     poll_timeout ×5 · http_413 ×3 · scan_needs_ocr ×1 | stage: ocr ×1
   warnings     140 papers · OCR region failed ×212 · STATEMENT_LEXICAL_FALLBACK ×31
 ```
 

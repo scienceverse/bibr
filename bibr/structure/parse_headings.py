@@ -16,7 +16,13 @@ if TYPE_CHECKING:
     from bibr.input.pdf_outline import OutlineItem
 
 from bibr.input.consolidate_text import strip_affiliation_markers
-from bibr.paper_contents import CanonicalSection, PaperSection, Provenance
+from bibr.ocr.ref_patterns import alnum_key
+from bibr.paper_contents import (
+    CanonicalSection,
+    PaperSection,
+    Provenance,
+    is_cover_sheet_label,
+)
 from bibr.structure.float_labels import LABEL, SUPPLEMENT_WORD
 from bibr.structure.parse_media import MediaHandlersMixin
 from bibr.structure.parse_text import TextHandlersMixin
@@ -37,6 +43,10 @@ _CONTENT_HEADING_MAX_WORDS = 8
 # A body row that opens with a list-bullet glyph — never a heading, even bold.
 _BULLET_ROW_RE = re.compile(r"^[-•*‣·]\s")
 _BOLD_HEADING_MAX_WORDS = 6
+# A candidate with more words that ends like a sentence is prose.
+_HEADING_MAX_SENTENCE_WORDS = 12
+# "Research question 2: ...", "H1a. ..."
+_NUMBERED_STATEMENT_RE = re.compile(r"(?:[^\W\d_]+\s+){0,2}[^\W\d_]*\s?\d+[a-z]?\s*[:.)]")
 
 # Heading label → level (H1 or H2)
 _HEADING_LEVELS: dict[str, int] = {
@@ -134,25 +144,60 @@ _HINT_CANONICAL: dict[str, CanonicalSection] = {
 }
 
 
-def is_short_declaration_answer(text: str, heading: str) -> bool:
-    """A one-line answer to a declaration, even when bold or repeated."""
-    if not re.fullmatch(
-        r"(?:none(?: declared)?|not (?:applicable|required|available)|n/a)\.?",
-        text.strip(),
-        re.I,
-    ):
-        return False
-    from bibr.structure.section_classifier import _classify_lookup
-
-    header = normalize_text(heading)
-    section, _score = _classify_lookup(header)
-    return section in {
+_SHORT_ANSWER = r"(?:none(?: declared)?|not (?:applicable|required|available)|n/?a)\.?"
+_SHORT_ANSWER_RE = re.compile(_SHORT_ANSWER, re.IGNORECASE)
+_RUN_ON_ANSWER_RE = re.compile(rf"\s({_SHORT_ANSWER})$", re.IGNORECASE)
+_DECLARATION_TYPES = frozenset(
+    {
         CanonicalSection.OPEN_DATA,
         CanonicalSection.COI,
         CanonicalSection.ETHICS,
         CanonicalSection.FUNDING,
         CanonicalSection.ACKNOWLEDGMENT,
-    } or header.startswith("availability of ")
+    }
+)
+
+
+def is_short_declaration_answer(text: str, heading: str) -> bool:
+    """A one-line answer to a declaration, even when bold or repeated."""
+    if not _SHORT_ANSWER_RE.fullmatch(text.strip()):
+        return False
+    from bibr.structure.section_classifier import _classify_lookup
+
+    header = normalize_text(heading)
+    section, _score = _classify_lookup(header)
+    return section in _DECLARATION_TYPES or header.startswith("availability of ")
+
+
+def _names_declaration(heading: str) -> bool:
+    """Whether a heading is the name of a declaration, or of two joined by "and"."""
+    from bibr.extract.integrity_statements import _STATEMENT_LABEL_WORDS
+    from bibr.structure.section_classifier import _classify_lookup
+
+    label = rf"(?:{'|'.join(_STATEMENT_LABEL_WORDS.values())})(?: statements?)?"
+
+    def is_name(text: str) -> bool:
+        section, score = _classify_lookup(text)
+        return (section in _DECLARATION_TYPES and score == 1.0) or bool(re.fullmatch(label, text))
+
+    header = normalize_text(heading)
+    return is_name(header) or all(map(is_name, header.split(" and ")))
+
+
+def _split_short_answer(text: str) -> tuple[str, str]:
+    """A declaration heading and the answer printed in its line ("" when none is).
+
+    "Consent for publication Not applicable." is one region when both share a
+    line; kept whole, it is a heading without text. "When Informed Consent Is
+    Not Required" and "Funding not available" are phrases: the words before the
+    answer have to be a declaration's name, and the answer starts with a capital.
+    """
+    match = _RUN_ON_ANSWER_RE.search(text)
+    if match and match[1][0].isupper():
+        heading = text[: match.start()].rstrip(" :.")
+        if _names_declaration(heading):
+            return heading, match[1]
+    return text, ""
 
 
 def _hint_alias_key(header: str) -> str:
@@ -357,7 +402,6 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
 
     def _handle_structural(self, label: str, content: str) -> None:
         """Record headers/footers as metadata."""
-        self._expire_pending_table_label_fragment()
         text = content.strip()
         if not text:
             return
@@ -400,6 +444,14 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         # Strip LaTeX affiliation markers (e.g. "Title $ ^{1} $" → "Title")
         text = strip_affiliation_markers(text)
 
+        if label == "paragraph_title":
+            heading, answer = _split_short_answer(text)
+            if answer:
+                self._handle_heading(label, heading, page_number, bbox, from_ocr=from_ocr)
+                self._emit_content_without_promotion(answer, page_number, bbox, from_ocr=from_ocr)
+                self._flush_carry_over()
+                return
+
         disposition = self._classify_heading_disposition(label, text)
         if disposition == HeadingDisposition.DROP_PUBLISHER_NOISE:
             logger.info("Dropping heading %r as publisher noise (page %d)", text, page_number)
@@ -411,6 +463,9 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             self._handle_figure_caption(text, bbox, page_number, from_ocr=from_ocr)
             return
         if disposition == HeadingDisposition.BODY_TEXT:
+            if self._is_pull_quote(text, page_number):
+                logger.debug("Dropping pull quote, already in the text: %r", text[:80])
+                return
             logger.debug("Heading gate: demoting implausible heading to content: %r", text[:80])
             self._emit_content_without_promotion(text, page_number, bbox, from_ocr=from_ocr)
             return
@@ -421,17 +476,20 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         self._flush_carry_over()
         # Only a real section boundary invalidates stale caption tracking.
         self._caption_barriers.append(self._source_region_index)
+        self._caption_barrier_boxes[self._source_region_index] = bbox_to_tuple(bbox)
         self._terminal_reference_tail_section_id = None
 
         # Capture doc_title on page 1 as the detected paper title.
-        # Skip text that looks like a copyright/permission/license notice
-        # (these sometimes precede the actual title on page 1).
+        # Skip text that looks like a copyright/permission/license notice or a
+        # cover-sheet label ("Disclaimer: This manuscript is confidential ...");
+        # these sometimes precede the actual title on page 1.
         captured_title = False
         if (
             label == "doc_title"
             and self._is_front_page(page_number)
             and self._detected_title is None
             and not self._is_copyright_notice(text)
+            and not is_cover_sheet_label(text)
         ):
             # OCR sometimes merges an Open-Practices badge glyph (rendered " TC")
             # from the icon row beneath the title into the doc_title region.
@@ -499,7 +557,10 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             and not self._is_byline_continuation(text)
         ):
             continuation = _TITLE_BADGE_GLYPH_RE.sub("", text)
-            self._detected_title = f"{self._detected_title} {continuation}".strip()
+            # As within a region (``repair_heading_artifacts``): a slash set
+            # against its word binds it to the next line.
+            joint = "" if re.search(r"\S/$", self._detected_title) else " "
+            self._detected_title = f"{self._detected_title}{joint}{continuation}".strip()
             for section in self.sections:
                 if section.section_id == self._title_section_id:
                     section.header = self._detected_title
@@ -617,6 +678,27 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             return HeadingDisposition.BODY_TEXT
         return HeadingDisposition.SECTION_HEADING
 
+    def _is_pull_quote(self, text: str, page_number: int) -> bool:
+        """Whether a body row of the page already prints this whole sentence.
+
+        A pull quote repeats a sentence of the article in display type; kept,
+        it would stand in the text twice. One that shortens or rewords its
+        sentence is text of its own and stays. So does a question or a numbered
+        statement ("Hypothesis 2: ..."), which says what the text under it is about.
+        """
+        if (
+            len(text.split()) <= _HEADING_MAX_SENTENCE_WORDS
+            or text.rstrip().endswith("?")
+            or _NUMBERED_STATEMENT_RE.match(text)
+        ):
+            return False
+        key = alnum_key(text)
+        return any(
+            key in alnum_key(region.content or "")
+            for region in self.json_result[page_number - 1]
+            if (region.native_label or region.label) in ("text", "content")
+        )
+
     def _is_implausible_heading(self, text: str) -> bool:
         """Return True when a ``paragraph_title`` candidate should be demoted to
         content instead of opening a section.
@@ -665,9 +747,14 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             if section == CanonicalSection.UNKNOWN:
                 return True
 
-        # (e) Long sentence-like candidate: >12 words ending in sentence
+        # (e) A copyright line ("© The Author(s) 2026"), which would take the
+        # rows printed after it out of their section.
+        if stripped.startswith("©"):
+            return True
+
+        # (f) Long sentence-like candidate: >12 words ending in sentence
         # punctuation is prose, not a heading.
-        return len(words) > 12 and stripped[-1] in ".!?"
+        return len(words) > _HEADING_MAX_SENTENCE_WORDS and stripped[-1] in ".!?"
 
     def _handle_section_hint(
         self,
@@ -893,6 +980,11 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
                 self._early_reference_limit = self._body_before_bibliography(positions[0])
         return self._reference_heading_positions
 
+    def _printed_reference_heading_follows(self) -> bool:
+        """Whether a printed references heading is still to come in reading order."""
+        here = self._source_region_index
+        return any(position > here for position in self._printed_reference_heading_positions())
+
     def _body_before_bibliography(self, heading: int) -> int:
         """Find strong evidence of article prose before the first bibliography.
 
@@ -973,11 +1065,12 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             return False
         if _hint_alias_key(current.header) in _SINGULAR_REFERENCE_HEADINGS:
             return False
-        here = self._source_region_index
-        positions = self._printed_reference_heading_positions()
-        if not any(position > here for position in positions):
+        if not self._printed_reference_heading_follows():
             return False
-        return here < self._early_reference_limit or not _REFERENCE_ENTRY_SIGNAL_RE.search(content)
+        return (
+            self._source_region_index < self._early_reference_limit
+            or not _REFERENCE_ENTRY_SIGNAL_RE.search(content)
+        )
 
     def _promotable_content_heading(self, text: str, region_meta: dict | None = None) -> str | None:
         """Return repaired heading text when a body row is a trusted section.

@@ -112,22 +112,17 @@ def _pages() -> list[list[dict]]:
             ("paragraph_title", "References", 230, 250),
             (
                 "reference_content",
-                "Otterly, C. (2019). Sorting buttons by hand. Journal of Invented Results, "
-                "4(2), 11-19. https://doi.org/10.1234/jir.2019.011",
+                "Otterly, C. (2019). Sorting buttons by hand.",
                 260,
-                290,
+                270,
             ),
             (
                 "reference_content",
+                "Journal of Invented Results, 4(2), 11-19. https://doi.org/10.1234/jir.2019.011 "
                 "Badgerov, D., & Marmotte, E. (2021). Practice and the quick sorter. "
-                "Journal of Invented Results, 6(1), 40-52. https://doi.org/10.1234/jir.2021.040",
-                295,
-                325,
-            ),
-            (
-                "reference_content",
+                "Journal of Invented Results, 6(1), 40-52. https://doi.org/10.1234/jir.2021.040 "
                 "Marmotte, E. (1998). A drawer of buttons. Invented Press.",
-                330,
+                275,
                 350,
             ),
         ],
@@ -144,8 +139,10 @@ def _pages() -> list[list[dict]]:
 def _references() -> list[PaperReference]:
     """The reference list as parsed, before bibr links it to the text.
 
-    The parser found no title in the second and third entries. bibr finds a
-    reference's text row by its title, so these two keep ``text_id`` null.
+    The parser found no title in the second and third entries, and the layout put
+    both into one box that opens with the end of the first. bibr finds a
+    reference's text row by its title, or by the authors the row opens with, so
+    these two keep ``text_id`` null.
     """
     return [
         PaperReference(

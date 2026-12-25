@@ -11,7 +11,9 @@ line-start and scoring heuristics; the ordered path excludes them by
 construction.
 """
 
-from bibr.extract.anchor_snap import align_line_starts
+import pytest
+
+from bibr.extract.anchor_snap import align_line_starts, starts_to_spans
 
 REF_TEXT = (
     "Smith, J. (2020). A study of things. Journal of Things, 1, 1-10.\n"
@@ -176,6 +178,71 @@ def test_repeated_openings_claim_successive_occurrences():
     lines = [f"{shared}(2020a). First study.", f"{shared}(2020b). Second study."]
     starts = align_line_starts(text, lines, [True, True])
     assert starts == [0, text.index(shared, 1)]
+
+
+@pytest.mark.parametrize("rest", ["003. Elsevier Ltd.", "33. PubMed PMID: 26365896."])
+def test_a_line_that_continues_a_number_opens_no_reference(rest):
+    """A DOI printed over a line break: the second line opens with digits and a
+    full stop, as a list number does, but the text joins it to the first line.
+    """
+    first = "28. Smith J, Doe A. A study of things. 2016;10(1):73. https://doi.org/10.1000/x.08"
+    last = "29. Roe B. Third study. 2018;3:21."
+    text = f"{first}{rest}\n{last}"
+    assert align_line_starts(text, [first, rest, last], [True] * 3) == [0, text.index(last)]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("7. Collins GS, Reitsma JB. https://doi.org/10.7326/M14-0697", "8. von Elm E, Altman DG."),
+        (
+            "11) 佐藤一郎. 高血圧の研究. https://doi.org/10.1000/abc12",
+            "12) 山田太郎. 糖尿病の臨床研究. 2019.",
+        ),
+        ("33. Roe B, Doe A. doi: 10.1111/jocn.16900.", "34. “Dizziness” and falls. 2007."),
+    ],
+)
+def test_a_list_number_joined_to_the_doi_before_it_opens_a_reference(first, second):
+    starts = align_line_starts(first + second, [first, second], [True, True])
+    assert starts == [0, len(first)]
+
+
+def test_a_bullet_line_snapped_onto_a_number_opens_no_reference():
+    """The same reference in a bulleted list elsewhere in the paper: the bullet
+    is not in the text, so the search lands on the last digit of the DOI before.
+    """
+    text = (
+        "Smith, J. (2020). A study of the many things. https://doi.org/10.1000/acp.3770\n"
+        "Teovanović, P., Purić, D. Živanović, M. (2024). Another study."
+    )
+    lines = [
+        "Smith, J. (2020). A study of the many things.",
+        "• Teovanović, P., Purić, D. Živanović, M.",
+        "Teovanović, P., Purić, D. Živanović, M. (2024).",
+    ]
+    starts = align_line_starts(text, lines, [True, True, True])
+    assert [text[start:end] for start, end in starts_to_spans(text, starts)] == text.split("\n")
+
+
+@pytest.mark.parametrize(
+    ("entry", "line"),
+    [
+        # The spaces of the printed line are read differently in the two texts.
+        (
+            "Poole, L., & Hackett, R. A. (2024). Diabetes distress: The psychological burden.",
+            "Poole, L., & Hackett,R.A.(2024). Diabetes distress:The psychological burden.",
+        ),
+        (
+            "50 Q. D. Do, et al., Effect of extraction solvent on total phenol content, 2014.",
+            "50 Q. D. Do, et al.,Effect of extraction solvent on total phenol content, 2014.",
+        ),
+    ],
+)
+def test_a_fuzzy_match_keeps_the_first_letters_of_its_line(entry, line):
+    first = "Nguyen, T. (2015). The burden of things. https://doi.org/10.2147/ppa.S106821"
+    text = f"{first}\n{entry}"
+    starts = align_line_starts(text, [first, line], [True, True])
+    assert [text[start:end] for start, end in starts_to_spans(text, starts)] == [first, entry]
 
 
 def test_empty_inputs():

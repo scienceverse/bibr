@@ -166,6 +166,51 @@ class TestLabelTreatment:
 
         assert contents.detected_title == "Real Title Subtitle or Author"
 
+    @pytest.mark.parametrize(
+        "regions",
+        [
+            pytest.param(
+                [
+                    _region(
+                        0,
+                        "doc_title",
+                        "Observation versus Therapy in Cranial Tumours (CRAN/",
+                        bbox=[100, 60, 900, 100],
+                    ),
+                    _region(
+                        1,
+                        "doc_title",
+                        "NORD-2040): a randomised trial",
+                        bbox=[100, 105, 900, 145],
+                    ),
+                    _region(2, "text", "Body text.", bbox=[100, 200, 900, 240]),
+                ],
+                id="split-doc-title-regions",
+            ),
+            pytest.param(
+                [
+                    _region(
+                        0,
+                        "doc_title",
+                        "Observation versus Therapy in Cranial Tumours (CRAN/\n"
+                        "NORD-2040): a randomised trial",
+                        bbox=[100, 60, 900, 145],
+                    ),
+                    _region(1, "text", "Body text.", bbox=[100, 200, 900, 240]),
+                ],
+                id="line-break-in-doc-title",
+            ),
+        ],
+    )
+    def test_doc_title_trailing_slash_joins_without_space(self, mock_wtpsplit, regions):
+        """A title wrapped after a trailing '/' joins without inserting a space."""
+        contents = _parse_and_segment([regions])
+
+        assert (
+            contents.detected_title
+            == "Observation versus Therapy in Cranial Tumours (CRAN/NORD-2040): a randomised trial"
+        )
+
     def test_doc_title_first_wins_when_far_apart(self, mock_wtpsplit):
         """A second doc_title far from the title section still opens its own
         section instead of extending the title."""
@@ -194,6 +239,64 @@ class TestLabelTreatment:
         contents = _parse_and_segment(json_result)
 
         assert contents.detected_title == "The Actual Paper Title"
+
+    def test_disclaimer_and_manuscript_number_above_the_title_are_not_the_title(
+        self, mock_wtpsplit
+    ):
+        """A cover-sheet review disclaimer labelled doc_title above the actual
+        title must not capture detected_title and become the title section."""
+        json_result = [
+            [
+                _region(
+                    0,
+                    "doc_title",
+                    "Disclaimer: This is an unedited manuscript accepted for publication.",
+                    bbox=[100, 60, 900, 95],
+                ),
+                _region(
+                    1,
+                    "paragraph_title",
+                    "Manuscript Number: JMED-2026-0412",
+                    bbox=[100, 110, 500, 130],
+                ),
+                _region(
+                    2,
+                    "doc_title",
+                    "Sleep Deprivation Impairs Memory Consolidation in Adults",
+                    bbox=[100, 180, 900, 215],
+                ),
+                _region(3, "text", "Body text.", bbox=[100, 250, 900, 290]),
+            ]
+        ]
+        contents = _parse_and_segment(json_result)
+
+        assert contents.detected_title == "Sleep Deprivation Impairs Memory Consolidation in Adults"
+
+    async def test_disclaimer_above_the_title_is_not_typed_as_the_title(self, mock_wtpsplit):
+        """A cover-sheet disclaimer labelled doc_title on page 1 must not be
+        captured as detected_title or bypass section classification as TITLE."""
+        from bibr.paper_contents import CanonicalSection
+        from bibr.pipeline.stages.post_parse import _classify_sections
+
+        disclaimer = (
+            "Disclaimer: This accepted manuscript and its contents are confidential "
+            "and intended for peer review only."
+        )
+        title = "Ventricular Remodelling and Arrhythmic Risk in Non-Ischaemic Cardiomyopathy"
+        json_result = [
+            [
+                _region(0, "doc_title", disclaimer, bbox=[100, 60, 900, 120]),
+                _region(1, "doc_title", title, bbox=[100, 360, 900, 420]),
+                _region(2, "text", "Body text.", bbox=[100, 450, 900, 500]),
+            ]
+        ]
+        contents = _parse_and_segment(json_result)
+        await _classify_sections(contents, layout_hints=None, no_llm=True, llm_client=None)
+
+        assert contents.detected_title == title
+        by_header = {section.header: section for section in contents.sections}
+        assert by_header[disclaimer].section_type == CanonicalSection.UNKNOWN
+        assert by_header[title].section_type == CanonicalSection.TITLE
 
     @pytest.mark.parametrize(
         ("kicker", "title"),
@@ -444,6 +547,32 @@ class TestLabelTreatment:
         assert "Journal of Science" in contents.detected_headers
         assert "Page 1" in contents.detected_footers
         assert len(contents.sentences) == 1
+
+    @pytest.mark.parametrize(
+        "between",
+        [[], [_region(1, "paragraph_title", "Manuscript Number: JMED-0412", [100, 110, 500, 130])]],
+        ids=["title_next", "manuscript_number_between"],
+    )
+    async def test_cover_sheet_disclaimer_is_not_the_title(self, between):
+        """A manuscript's cover sheet prints "Disclaimer: ..." in large type above the title."""
+        from bibr.paper_contents import CanonicalSection
+        from tests.layout_pages import post_parse_pages
+
+        disclaimer = "Disclaimer: This manuscript and its contents are confidential."
+        title = "Sleep Deprivation Impairs Memory Consolidation in Adults"
+        page = [
+            _region(0, "doc_title", disclaimer, [100, 60, 900, 95]),
+            *between,
+            _region(2, "doc_title", title, [100, 360, 900, 420]),
+            _region(3, "text", "Body text.", [100, 450, 900, 500]),
+        ]
+
+        paper = await post_parse_pages([page])
+
+        assert paper.metadata.title == title
+        type_of = {section.header: section.section_type for section in paper.contents.sections}
+        assert type_of[title] == CanonicalSection.TITLE
+        assert type_of.get(disclaimer, CanonicalSection.UNKNOWN) == CanonicalSection.UNKNOWN
 
 
 # ---------------------------------------------------------------------------
@@ -2279,6 +2408,17 @@ class TestRegionMetaLayoutBbox:
         assert contents.page_sizes == {1: (612.0, 792.0)}
         assert sent.provenance[0].bbox == (100.0, 200.0, 900.0, 250.0)
 
+    def test_a_drawn_envelope_is_kept_for_a_region_with_one_address(self, mock_wtpsplit):
+        texts = [
+            "Ada Kell\nada@west.edu",
+            "Bea Moss\nbea@west.edu",
+            "Ivo Marn ivo@west.edu, Tea Roth tea@west.edu",
+        ]
+        regions = [_region(n, "footnote", text) for n, text in enumerate(texts)]
+        regions[0]["_envelope"] = regions[2]["_envelope"] = True
+        contents = _parse_and_segment([regions])
+        assert [region.envelope for region in contents.region_summaries] == [True, False, False]
+
     def test_no_page_size_without_the_native_pass(self, mock_wtpsplit):
         region = _region(0, "text", "Hello world.", bbox=[100, 200, 900, 250])
         contents = _parse_and_segment([[region]])
@@ -2508,3 +2648,96 @@ class TestTypedRegionSeam:
         c_typed = PDFParser(typed).parse()
         assert c_dict.detected_title == c_typed.detected_title == "A Title"
         assert [s.header for s in c_dict.sections] == [s.header for s in c_typed.sections]
+
+
+class TestPanelHeadingOrder:
+    def test_panel_heading_after_lower_same_column_text_owns_its_text(self):
+        """Lancet-style 'Research in context' panel where the layout model emits
+        the right column's body text before the heading directly above it."""
+        json_result = [
+            [
+                _region(
+                    0,
+                    "doc_title",
+                    "Early Screening for Atrial Fibrillation: a Randomised Trial",
+                    bbox=[50, 80, 950, 140],
+                ),
+                _region(1, "text", "Opening trial summary.", bbox=[50, 180, 950, 260]),
+            ],
+            [
+                _region(0, "paragraph_title", "Research in context", bbox=[50, 80, 480, 105]),
+                _region(
+                    1,
+                    "paragraph_title",
+                    "Evidence before this study",
+                    bbox=[50, 115, 480, 140],
+                ),
+                _region(
+                    2,
+                    "text",
+                    "We searched PubMed and Embase for randomised trials published before 2026.",
+                    bbox=[50, 145, 480, 300],
+                ),
+                # Right column out of sequence: body text emitted before the heading above it.
+                _region(
+                    3,
+                    "text",
+                    "Targeted screening should be considered for older adults at elevated stroke risk.",
+                    bbox=[510, 145, 950, 280],
+                ),
+                _region(
+                    4,
+                    "paragraph_title",
+                    "Implications of all the available evidence",
+                    bbox=[510, 115, 950, 140],
+                ),
+                _region(
+                    5, "paragraph_title", "Added value of this study", bbox=[50, 310, 480, 335]
+                ),
+                _region(
+                    6,
+                    "text",
+                    "This multicentre trial provides five-year clinical stroke outcomes.",
+                    bbox=[50, 340, 480, 440],
+                ),
+            ],
+        ]
+
+        contents = _parse_and_segment(json_result)
+        by_header = {
+            s.header: contents.sections_text.get(s.section_id, "") for s in contents.sections
+        }
+
+        assert by_header["Evidence before this study"] == (
+            "We searched PubMed and Embase for randomised trials published before 2026."
+        )
+        assert by_header["Implications of all the available evidence"] == (
+            "Targeted screening should be considered for older adults at elevated stroke risk."
+        )
+        assert by_header["Added value of this study"] == (
+            "This multicentre trial provides five-year clinical stroke outcomes."
+        )
+
+    @pytest.mark.parametrize("text_top", [120, 113])
+    def test_panel_listed_after_the_text_below_it_keeps_its_order(self, text_top):
+        """A box at the head of a column can be listed after the whole column; the
+        paragraph under the box is not the box's. The frames of a heading and its
+        text can overlap a little."""
+        json_result = [
+            [
+                _region(0, "paragraph_title", "Introduction", bbox=[50, 80, 480, 105]),
+                _region(1, "text", "Screening may lower stroke risk.", bbox=[50, 110, 480, 900]),
+                _region(2, "text", "It is still debated.", bbox=[510, 400, 950, 900]),
+                _region(3, "paragraph_title", "Key messages", bbox=[530, 90, 930, 115]),
+                _region(
+                    4, "text", "Screening lowered stroke risk.", bbox=[530, text_top, 930, 300]
+                ),
+            ],
+        ]
+
+        contents = _parse_and_segment(json_result)
+
+        assert [contents.sections_text.get(s.section_id) for s in contents.sections[1:]] == [
+            "Screening may lower stroke risk. It is still debated.",
+            "Screening lowered stroke risk.",
+        ]

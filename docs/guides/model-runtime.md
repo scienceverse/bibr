@@ -568,8 +568,17 @@ statement type; a block is of a type at or above that type's threshold in
 Where it finds a funding, competing interests, ethics or data availability
 statement, that field takes the tagger's statements (all of them, in reading
 order, each cut at the next statement label in its rows) instead of the
-rules'; a field it finds nothing for keeps the rules' value, and so does a
-field whose statements it reads exactly as the rules did (whitespace aside).
+rules'. From the introduction, methods or results an ethics statement takes only
+the sentences about the approval or consent and those between them, and a
+funding statement takes only the sentences about funding from the
+acknowledgments. Text that is not in English is not cut. For funding, competing
+interests and ethics, a block with an e-mail address or a numbered affiliation
+and no word of the field is not taken as a statement. Introduction, methods or
+results text without such a word is left out where another statement is found. So
+is a "Disclosure" that says only that the funder had no role, or that the account
+is honest, where another section is headed by conflicts of interest. A field it
+finds nothing for keeps the rules' value, and so does a field whose statements
+it reads exactly as the rules did (whitespace aside).
 Otherwise the field's source in `extraction.fields` is `statement_tagger`.
 When the paper has no acknowledgments or author contributions section and
 the tagger finds one, its paragraphs become that section: a section all of
@@ -577,7 +586,8 @@ whose rows it tagged is retyped, unless its printed heading is one bibr's
 heading lookup reads as a body section (an introduction, methods, results,
 discussion or appendix heading; the section then stays as it is, and its
 rows still give the statement fields their values), otherwise the rows move
-to a new section with a synthetic heading right after the one they were in;
+to a new section right after the one they were in, headed by the label they
+open with ("Acknowledgements:") or else by a synthetic heading;
 `classification_source` is `statement_tagger` either way. Each field or section it supplied adds a
 `STATEMENT_TAGGER` warning. A `--no-llm` run does not use it. When the shipped
 tagger cannot be loaded, the paper keeps the rules' statements; a bundle that

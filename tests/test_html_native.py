@@ -366,6 +366,21 @@ def test_html_figcaption_label_resolves_mentions():
     ]
 
 
+def test_a_caption_refers_to_another_figure():
+    html = b"""<!doctype html><html><body><article>
+      <h1>Results</h1>
+      <figure><img src="a.png"><figcaption>Figure 1. Main.</figcaption></figure>
+      <figure><img src="b.png"><figcaption>Figure 2. Colours as in Figure 1.</figcaption></figure>
+    </article></body></html>"""
+    parser = HtmlParser(html)
+    parser._contents = parser.parse()
+    contents = _segment(parser)
+
+    assert [(x.xref_type, x.xref_id, x.contents) for x in contents.xrefs] == [
+        ("figure", 1, "Figure 1")
+    ]
+
+
 def test_html_sentences_are_not_ocr_text_and_keep_their_prose():
     """Late cleanup assumed OCR input and fused "a 2 x 2 design" into "a2x2"
     and dropped the underscores from ``age_group`` and email addresses."""

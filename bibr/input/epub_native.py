@@ -18,7 +18,7 @@ from urllib.parse import unquote
 
 import webencodings  # html5lib's encoding table (a dependency of html5lib)
 
-from bibr.input.html_native import HtmlParser
+from bibr.input.html_native import XML_DECLARED_ENCODING_RE, HtmlParser
 from bibr.input.xml_entities import parse_xml
 from bibr.input.zip_limits import (
     ZipExpansionLimitError,
@@ -46,10 +46,6 @@ _EPUB_MAX_MEMBER_BYTES = 64 * 1024 * 1024
 # accumulates, independently of how the archive is packed.
 _EPUB_MAX_SPINE_DOCUMENTS = 2_000
 _EPUB_MAX_SPINE_BYTES = 64 * 1024 * 1024
-# The encoding an XML declaration names, when the declaration reads as ASCII.
-_XML_DECLARED_ENCODING_RE = re.compile(
-    rb"""\s*<\?xml\s[^>]*?\bencoding\s*=\s*["']([A-Za-z0-9._:-]+)["']"""
-)
 
 
 # A self-closing tag in XHTML is an empty element; HTML ignores the slash, so
@@ -152,7 +148,7 @@ def _decode_spine_document(data: bytes) -> str:
         encoding = "utf-16le"
     elif data.startswith(b"\x00<\x00?"):
         encoding = "utf-16be"
-    elif match := _XML_DECLARED_ENCODING_RE.match(data, 0, 1024):
+    elif match := XML_DECLARED_ENCODING_RE.match(data, 0, 1024):
         declared = webencodings.lookup(match.group(1).decode("ascii"))
         if declared is not None and not declared.name.startswith("utf-16"):
             encoding = declared.name
