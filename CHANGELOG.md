@@ -24,8 +24,10 @@ column name.
 ### Changed
 
 - Standard mode finds the rows and columns of tables with another model,
-  [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl). It looks at the whole page, the
-  old one only at the cut-out table. All words and numbers still come from the PDF.
+  [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl) by APEX:E3. bibr loads it from
+  [our unchanged copy](https://huggingface.co/scienceverse/bibr-ae3-tl). It looks at the
+  whole page, the old one only at the cut-out table. All words and numbers still come
+  from the PDF.
   In the [300 new papers](LIMITATIONS.md#on-300-new-papers), 13% of the tables now have
   a number in the wrong row, or a wrong row or column name; in 0.10.0 it was 26%. We
   also used these papers to improve the reading. In 300 other papers, the share fell

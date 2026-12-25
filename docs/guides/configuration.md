@@ -556,7 +556,7 @@ These bundles are published, so a core install needs no configuration (the front
 | Statement tagger | `scienceverse/bibr-statement-tagger-v2` | `2c6cf05a` |
 | Front-matter tagger | `scienceverse/bibr-front-tagger` | `3af857ad` |
 | Formula specialist | `strangelab/pix2text-mfr-1.5-onnx-cache` | `876b9db2` |
-| Table structure specialist | `APEXE3HQ/ae3-tl` | `d48bccd0` |
+| Table structure specialist | `scienceverse/bibr-ae3-tl` | `14d6d8bb` |
 
 `--device cpu` runs the layout detector, the front-matter tagger, the formula
 specialist and the table structure specialist on the CPU. To keep every model off an

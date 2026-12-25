@@ -1,11 +1,14 @@
 """Rows, columns and merged cells of a table, from the page image (pure ONNX Runtime).
 
-In standard mode the words of a table come from the PDF's text layer. AE3-TL
-(``APEXE3HQ/ae3-tl``, 124 MB), a D-FINE detector trained on PubTables-1M and
-PubTables-v2, says where the rows and columns are: it looks at the page that
-``LayoutStage`` rendered and gives boxes for rows, columns, column headers, headings
-of row groups and merged cells. The words are then put into the cells that these
-boxes form. The model never reads text, so it cannot change a number.
+In standard mode the words of a table come from the PDF's text layer. AE3-TL, a
+D-FINE detector trained on PubTables-1M and PubTables-v2, says where the rows and
+columns are: it looks at the page that ``LayoutStage`` rendered and gives boxes for
+rows, columns, column headers, headings of row groups and merged cells. The words are
+then put into the cells that these boxes form. The model never reads text, so it cannot
+change a number.
+
+bibr loads ``scienceverse/bibr-ae3-tl`` (124 MB), an unchanged copy of the page model in
+``APEXE3HQ/ae3-tl`` (Team APEX:E3, Apache License 2.0).
 
 It needs only ``onnxruntime``, ``numpy`` and ``PIL``, all core ``bibr`` dependencies.
 """
@@ -32,8 +35,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-TSR_DEFAULT_MODEL_ID = "APEXE3HQ/ae3-tl"
-TSR_DEFAULT_REVISION = "d48bccd05164f70bdb6442476c6d4da93569ab08"
+TSR_DEFAULT_MODEL_ID = "scienceverse/bibr-ae3-tl"
+TSR_DEFAULT_REVISION = "14d6d8bbdc89b0d5ccf7eb832b8ccc2fbd323c4f"
 TSR_MODEL_FILE = "weights/ae3tl_pages_v3_ep1_fp32_opset17.onnx"
 # Part of the OCR cache key: raise it when the same boxes give another table.
 TSR_NORMALIZER_VERSION = "ae3-tl-v1"

@@ -59,7 +59,7 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     # Pix2Text MFR 1.5 ONNX display-formula specialist (encoder + merged KV-cache decoder).
     "strangelab/pix2text-mfr-1.5-onnx-cache": "120 MB",
     # AE3-TL page model, FP32 ONNX table-structure specialist.
-    "APEXE3HQ/ae3-tl": "124 MB",
+    "scienceverse/bibr-ae3-tl": "124 MB",
     # MiniLM two-head section classifier, ~22M params (legacy v5).
     "scienceverse/bibr-section-classifier": "90 MB",
     # jhu-clsp/mmBERT two-head multilingual section classifiers (v6 ONNX).

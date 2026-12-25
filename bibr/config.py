@@ -1166,12 +1166,13 @@ class OcrOptions(_BibrSettings):
         '"off" always rebuilds them from glyph positions.',
     )
     table_specialist_model_id: str = Field(
-        "APEXE3HQ/ae3-tl",
+        "scienceverse/bibr-ae3-tl",
         description="HF Hub repo id (or local directory/file path) of the AE3-TL page model "
-        "(ONNX) for the local table-structure specialist.",
+        "(ONNX) for the local table-structure specialist. The default is an unchanged copy "
+        "of the one in APEXE3HQ/ae3-tl.",
     )
     table_specialist_revision: str = Field(
-        "d48bccd05164f70bdb6442476c6d4da93569ab08",
+        "14d6d8bbdc89b0d5ccf7eb832b8ccc2fbd323c4f",
         description="HF Hub revision (commit SHA or branch) of OCR_TABLE_SPECIALIST_MODEL_ID "
         "to load. Pinned so a Hub push cannot change table structure output; 'main' tracks head.",
     )
