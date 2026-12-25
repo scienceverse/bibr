@@ -151,6 +151,8 @@ def _emitted(text: str, segments: list[str], styled: str | None) -> list[str]:
         ("It fell by 40.5%.", "7", "“Craving” was rated twice."),
         ("It raises the risk of MDD.", "2,3", "In 2021, p < .05 was found."),
         ("It depends on where one lives.", "46,47", ""),
+        ("It supports regular activity.", "10 11", "Findings of a review differ."),
+        ("It converged on one position.", "5 7–9", ""),
     ],
 )
 def test_a_sentence_ends_after_its_raised_citation_number(first, number, second):
@@ -163,6 +165,9 @@ def test_a_sentence_ends_after_its_raised_citation_number(first, number, second)
         assert _emitted(text, segments, markup) == expected
     # The bold and italic of a font around the number do not matter.
     assert _emitted(text, [text], markup.replace("<sup>", "<b><i><sup>")) == expected
+    # Each number of a list can be raised by itself.
+    alone = markup.replace(number, number.replace(" ", "</sup> <sup>"))
+    assert _emitted(text, [text], alone) == expected
 
 
 @pytest.mark.parametrize(
@@ -179,6 +184,8 @@ def test_a_sentence_ends_after_its_raised_citation_number(first, number, second)
         "Müller A.<sup>1</sup> Meyer, M.Sc.<sup>2</sup> Schmidt and others",
         # The next word does not open a sentence.
         "It was kept at the sites.<sup>16</sup> and moved later.",
+        # The number behind the raised one opens the next sentence.
+        "It was seen in vivo.<sup>16</sup> 24 Participants came.",
     ],
 )
 def test_a_number_that_ends_no_sentence_makes_no_break(markup):
@@ -231,6 +238,10 @@ def test_append_normalizes_unicode_to_nfc():
         (["It holds.11–13", "A later survey."], ["It holds.11–13", "A later survey."]),
         (["BJK: Writing", "PAA: Funding"], ["BJK: Writing", "PAA: Funding"]),
         (["Kampala, Uganda", "6 Pukka Services"], ["Kampala, Uganda", "6 Pukka Services"]),
+        # A number with a point in it is no item, and the number of a note opens its text.
+        (["See RealConsent", "2.0 Facilitators."], ["See RealConsent2.0 Facilitators."]),
+        (["1", "Of course, it may."], ["1Of course, it may."]),
+        (["2 ", "Univ A, Norland"], ["2 Univ A, Norland"]),
         # The letter of a panel opens the sentence behind it.
         (
             ["(D) ", "Response times. ", "(E) ", "Accuracy."],

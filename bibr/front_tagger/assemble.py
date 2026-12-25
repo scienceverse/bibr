@@ -5035,6 +5035,8 @@ _HEAD_OF_INST_PREFIX_RE = re.compile(
 )
 _INLINE_LETTER_SPLIT_RE = re.compile(r"(?<=[.;])\s+([a-h])(?=[A-ZÀ-Þ][a-zà-ÿ]{2,})")
 _INLINE_SPACED_LETTER_SPLIT_RE = re.compile(r"(?<=[.;])\s+([a-h])\s+(?=[A-ZÀ-Þ])")
+# A letter key that stands apart from its address, tagged as a part of it: "e Faculty of Medicine".
+_APART_LETTER_RE = re.compile(r"([a-z])\s+(?=[A-ZÀ-Þ])")
 _INLINE_DIGIT_GLUED_SPLIT_RE = re.compile(
     r"(?<=[.,;])\s*([1-9]\d?)(?=[A-ZÀ-Þ](?:[a-zà-ÿ]{2,}|[A-Z]{2,}\b))"
 )
@@ -5332,6 +5334,14 @@ def _affiliations(
                 elif glued := _split_glued_digit_keys(words[prev_i].text):
                     keys, word_rest = glued
                     text = f"{word_rest} {text}"
+        if (
+            rules
+            and not keys
+            and (apart := _APART_LETTER_RE.match(text))
+            and apart[1] in confirmed_keys
+            and apart[1] not in by_mark
+        ):
+            keys, text = [apart[1]], text[apart.end() :]
         if (
             rules
             and not keys

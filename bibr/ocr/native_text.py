@@ -343,6 +343,8 @@ _TIGHT_GAP_BEFORE = frozenset("([")
 # (their gaps are at most the second number).
 _TIGHTEST_GAP_MIN = 0.072
 _TOUCHING_GAP = 0.01
+# The most glyphs looked at to find where a list of raised marks begins.
+_RAISED_LIST_MAX = 24
 # The two gaps around a word of one letter are alike. This is the most by which they differ.
 _ONE_LETTER_WORD_RATIO = 1.1
 # Gaps outside this range (in line heights) are not neighbours on one line.
@@ -533,6 +535,8 @@ def _is_tight_word_gap(
             return False  # "f (x)"
         if before.isupper() and after.isalpha() and (left is None or before not in "AI"):
             return False  # "M agnetic"
+        if before == "a" and after == "r" and right is not None and right[1] == "X":
+            return False  # "a rXiv"
     if gap < _TIGHT_GAP_MIN:
         return (
             after.islower()
@@ -540,6 +544,25 @@ def _is_tight_word_gap(
             and max(map(abs, in_word)) <= _TOUCHING_GAP
         )
     return gap >= _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR)
+
+
+def _in_raised_list(
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
+) -> bool:
+    """Whether glyph *k* is a comma in a list of raised marks ("Su¹,²", "found³,⁴").
+
+    The gap behind it is the comma's own, and the marks are read as one list.
+    """
+    if glyphs[k][1] not in ",;":
+        return False
+    for j in range(k, max(0, k - _RAISED_LIST_MAX), -1):
+        before, _, base = glyphs[j - 1]
+        index, _, mark = glyphs[j]
+        if index != before + 1 or base is None or mark is None:
+            return False
+        if _same_line_gap(base, mark) is None:
+            return _rising_script(base, mark)
+    return False
 
 
 def _repair_word_boundaries(
@@ -644,7 +667,7 @@ def _repair_word_boundaries(
                     if neighbour is not None:
                         near[side] = neighbour, cj if side else ci
             if gap < word_gap_min:
-                if not _is_tight_word_gap(gap, ca, cb, *near):
+                if not _is_tight_word_gap(gap, ca, cb, *near) or _in_raised_list(glyphs, k):
                     continue
             else:
                 in_word = [n[0] for n in near if n is not None and n[0] < word_gap_min]

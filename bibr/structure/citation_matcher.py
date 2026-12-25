@@ -36,7 +36,7 @@ from bibr.utils.text import IN_PRESS_LABEL, collapse_ws
 # ---------------------------------------------------------------------------
 
 # Capitalized name token — allows hyphens, apostrophes, Latin extended.
-_FAMILY_CORE = r"[A-Z][a-zA-ZÀ-ɏ'\-]+"
+_FAMILY_CORE = r"[A-Z][a-zA-ZÀ-ɏḀ-ỿ'\-]+"
 _HYPHENATED_INITIALS_RE = re.compile(r"[A-Z]\.?(?:[-\u2010\u2011][A-Z]\.?)+")
 
 
@@ -103,7 +103,7 @@ def _is_caps_name_end(tokens: list[str]) -> bool:
 
 # "Lohmann J Butz MV": initials after a name end it, so what follows them is
 # the next author, whose comma was lost.
-_LOST_COMMA_RE = re.compile(r"((?<=[a-zß-ɏ]) [A-Z]{1,3})\s+(?=[A-ZÀ-Þ][a-zß-ɏ'’\-]+ )")
+_LOST_COMMA_RE = re.compile(r"((?<=[a-zß-ɏḀ-ỿ]) [A-Z]{1,3})\s+(?=[A-ZÀ-Þ][a-zß-ɏḀ-ỿ'’\-]+ )")
 
 
 def extract_families(authors_str: str | None, *, rules: bool = False) -> list[str]:
@@ -457,14 +457,14 @@ _IN_PRESS_RE = re.compile(r"\b(" + IN_PRESS_LABEL + r")\b", re.IGNORECASE)
 # "(American Diabetes Association, n.d.)": a work without a year.
 _NO_DATE_RE = re.compile(r"\bn\.\s?d\.")
 _IN_PRESS_PAREN_RE = re.compile(r"\(\s*(" + IN_PRESS_LABEL + r")\s*\)", re.IGNORECASE)
-_UPPER_LATIN_CLS = r"[A-Z\u00C0-\u00D6\u00D8-\u00DE\u0100-\u024F]"
+_UPPER_LATIN_CLS = r"[A-Z\u00C0-\u00D6\u00D8-\u00DE\u0100-\u024F\u1E00-\u1EFF]"
 _SENTENCE_BOUNDARY_RE = re.compile(r"[.!?]\s+(?=" + _UPPER_LATIN_CLS + ")")
 
 # Character class fragment covering Latin-extended letters plus all apostrophe variants.
 # NOTE: byte-identical to bibr.utils.text.NAME_CHAR_CLS. Unify with it in the
 # deferred Task 1b — left separate for now because this feeds LIVE in-text
 # citation matching and there is no xref P/R/F1 gate yet to catch a recall shift.
-_NAME_CHAR_CLS = "[a-zA-ZÀ-ɏ" + _APOS + r"\-]"
+_NAME_CHAR_CLS = "[a-zA-ZÀ-ɏḀ-ỿ" + _APOS + r"\-]"
 
 _PARTICLES_PAT = "|".join(sorted(_NAME_PARTICLES, key=len, reverse=True))
 _CAPITALIZED_FAMILY_PAT = _UPPER_LATIN_CLS + _NAME_CHAR_CLS + "+"

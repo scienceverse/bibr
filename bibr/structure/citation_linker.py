@@ -572,15 +572,15 @@ def _flattened_local_context_reasons(text: str, start: int, end: int) -> tuple[s
 
 
 # Tier 3: Parenthetical author-year (Smith, 2020), (Öztürk & Álvarez, 2020; Brown, 2019)
-_UPPER_INIT = r"[A-Z\u00C0-\u00D6\u00D8-\u00DE\u0100-\u024F]"
+_UPPER_INIT = r"[A-Z\u00C0-\u00D6\u00D8-\u00DE\u0100-\u024F\u1E00-\u1EFF]"
 PAREN_AUTHOR_YEAR_RE = re.compile(
     r"\("
-    r"(" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F'\-]+"
-    r"(?:\s+(?:&|and)\s+" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F'\-]+)?"
+    r"(" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF'\-]+"
+    r"(?:\s+(?:&|and)\s+" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF'\-]+)?"
     r"(?:\s+et\s+al\.?)?)"
     r",?\s*(\d{4}[a-z]?)"
-    r"((?:\s*;\s*" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F'\-]+"
-    r"(?:\s+(?:&|and)\s+" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F'\-]+)?"
+    r"((?:\s*;\s*" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF'\-]+"
+    r"(?:\s+(?:&|and)\s+" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF'\-]+)?"
     r"(?:\s+et\s+al\.?)?,?\s*\d{4}[a-z]?)*)"
     r"\)"
 )
@@ -589,8 +589,8 @@ PAREN_AUTHOR_YEAR_RE = re.compile(
 # A name is at most 64 characters: unbounded, a long capitalised run was
 # rescanned to its end from each of its capitals (quadratic in its length).
 NARRATIVE_AUTHOR_YEAR_RE = re.compile(
-    r"(" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F'\-]{1,64}"
-    r"(?:\s+(?:&|and)\s+" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F'\-]{1,64})?"
+    r"(" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF'\-]{1,64}"
+    r"(?:\s+(?:&|and)\s+" + _UPPER_INIT + r"[a-zA-Z\u00C0-\u024F\u1E00-\u1EFF'\-]{1,64})?"
     r"(?:\s+et\s+al\.?)?)"
     r"\s*\((\d{4}[a-z]?)\)"
 )

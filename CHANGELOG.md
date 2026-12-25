@@ -80,7 +80,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (2020)", "Vorms and colleagues (2022)", "Perea et al.'s (2018)", "Arnheim
   (1954/2004)" and "(Lee, 2015a; 2015b)" are read, a book without authors is found by
   its editors, and an organisation by its whole name, also with "n.d.", or by its
-  initials. A citation that a page break cuts in two is linked, and a reference whose
+  initials. So is one by a name with a letter such as "ỳ" or "ễ" ("Nguyễn et al., 2020").
+  A citation that a page break cuts in two is linked, and a reference whose
   number could not be read takes the one between its neighbours' numbers.
 - Citations in figure and table captions and in footnotes are linked for PDF, Word
   and web pages too: by author and year, in square brackets, as raised numbers, and
@@ -183,7 +184,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `title_formatted` marks only letters that are printed so. In two of five papers that have
   this field, it had italics and raised letters in the wrong places ("Th<sup>e</sup>
   ro<i>le of the</i> …").
-- A raised citation number after a full stop ("sites.16 Country") ends its sentence.
+- A raised citation number after a full stop ("sites.16 Country") ends its sentence. So
+  does a list of them with only a space between, as BMJ's journals print it ("activity.10 11
+  Findings").
   Before, some of these sentences were joined to the next one, and the number could
   start the next sentence or stand in a row of its own. A sentence no longer ends inside
   a word ("Huatuo" / "GPT-o1") or behind the letter of a panel ("(D)").

@@ -216,9 +216,14 @@ def _repair_line(text: str, gap: float = 3.0) -> str:
     """Repair one 12 pt line of 6 pt wide glyphs.
 
     "|" is a generated line break at a 3 pt gap and "~" a *gap* in pt with nothing in it.
+    What stands between two "^" is raised and smaller.
     """
     records, glyphs, breaks, x = [], [], set(), 72.0
+    y0, y1 = 698.0, 710.0
     for ch in text:
+        if ch == "^":
+            y0, y1 = (702.0, 712.0) if y1 == 710.0 else (698.0, 710.0)
+            continue
         if ch == "~":
             x += gap
             continue
@@ -227,7 +232,7 @@ def _repair_line(text: str, gap: float = 3.0) -> str:
             records += [("\r", 0.0, 0.0, True), ("\n", 0.0, 0.0, True)]
             x += 3.0
             continue
-        glyphs.append((len(records), ch, (x, 698.0, x + 6.0, 710.0)))
+        glyphs.append((len(records), ch, (x, y0, x + 6.0, y1)))
         records.append((ch, x + 3.0, 704.0, False))
         x += 6.0
     return "".join(record[0] for record in _repair_word_boundaries(records, glyphs, breaks))
@@ -269,6 +274,7 @@ def test_generated_break_between_letters_inside_a_link_joins(line, expected):
         ("in~24~h,~then~100~μM", "in 24 h, then 100 μM"),
         ("in~95%~of~them~(see~Table~2)", "in 95% of them (see Table 2)"),
         ("M~agnetic", "Magnetic"),  # a capital before its small capitals
+        ("a~pH of 7, see a~rXiv", "a pH of 7, see arXiv"),
         ("G~(r) over the~(r)", "G(r) over the (r)"),
         ("R~E~S~U~L~T~S", "RESULTS"),
         ("SYSTEMAT~I~C", "SYSTEMATIC"),
@@ -279,6 +285,21 @@ def test_generated_break_between_letters_inside_a_link_joins(line, expected):
 )
 def test_the_narrow_word_gaps_of_a_tight_line_get_a_space(line, expected):
     """At 1/12 of the line height, only a gap between two words or numbers counts."""
+    assert _repair_line(line, gap=1.0) == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("Guangxu Su^1,~2^ and", "Guangxu Su1,2 and"),
+        ("Ann Example^a,~b,~c^", "Ann Examplea,b,c"),
+        ("was found.^12,~14–16^ It", "was found.12,14–16 It"),
+        ("in Tables 1,~2", "in Tables 1, 2"),
+        ("at 10^2^, 3,~4", "at 102, 3, 4"),
+    ],
+)
+def test_a_list_of_raised_marks_stays_together(line, expected):
+    """The gap behind a comma between raised marks is no word gap; on the line it is one."""
     assert _repair_line(line, gap=1.0) == expected
 
 

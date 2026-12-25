@@ -27,11 +27,13 @@ from bibr.utils.inline_markup import escape
 from bibr.utils.text import normalize_unicode
 
 # A number set directly after a full stop, before a capital or at the end of the text
-# ("UK sites.16 Country-specific approval").
+# ("UK sites.16 Country-specific approval"), or a list of them ("sites.16,18–20", "sites.16 18").
 _NUMBER_AFTER_STOP_RE = re.compile(
-    r"(?<!\S)(?P<word>\S+?)[.!?][)”\"’]?(?P<number>(?P<first>\d{1,3})(?:\s?[,–-]\s?\d{1,3})*)"
+    r"(?<!\S)(?P<word>\S+?)[.!?][)”\"’]?"
+    r"(?P<number>(?P<first>\d{1,3})(?:(?:\s?[,–-]\s?|\s)\d{1,3})*)"
     r"(?:\s+(?=[“\"‘]?[A-ZÀ-ÖØ-Þ])|\s*$)"
 )
+_SPACE_IN_NUMBER_RE = re.compile(r"\d\s+\d")
 # Words whose full stop ends no sentence: shortened ones, initials, and "M.Sc" or "e.g".
 _SHORTENED_WORD_RE = re.compile(
     r"\W*(?:(?i:al|approx|cf|co|corp|dr|inc|jr|ltd|sr|vs)|[^\W\d_]|.*[^\W\d_]\..*)"
@@ -54,9 +56,14 @@ def _break_after_citations(text: str, segments: list[str], styled: str | None) -
     for match in _NUMBER_AFTER_STOP_RE.finditer(text):
         start = match.start("number")
         before = escape(text[max(match.start(), start - 4) : start])
-        if (
-            not _SHORTENED_WORD_RE.fullmatch(match["word"])
-            and f"{before}<sup>{match['first']}" in markup
+        if _SPACE_IN_NUMBER_RE.search(match["number"]):
+            # "in vivo.16 18 It": all of them are raised, or the last one opens the sentence.
+            parts = match["number"].split()
+            lists = [f"{gap.join(parts)}</sup>" for gap in (" ", "</sup> <sup>")]
+        else:
+            lists = [match["first"]]
+        if not _SHORTENED_WORD_RE.fullmatch(match["word"]) and any(
+            f"{before}<sup>{number}" in markup for number in lists
         ):
             numbers.append((start, match.end()))
     if not numbers:
@@ -79,8 +86,10 @@ def _break_after_citations(text: str, segments: list[str], styled: str | None) -
 _PANEL_LETTER_RE = re.compile(r"\(?[A-Za-z][).,]?")
 # The panels behind the number of their figure: "Figures 2" + "A–C show".
 _PANELS_RE = re.compile(r"[A-Z](?![\w\s])")
-# The next item of a list or line of affiliations: "2. Second", "6 Pukka".
-_NEXT_ITEM_RE = re.compile(r"\d[\d.,;–-]*\)?\s+[A-Z]")
+# The next item of a list or line of affiliations: "2. Second", "6 Pukka". No item: "2.0 Facilitators".
+_NEXT_ITEM_RE = re.compile(r"\d+(?:[,;–-]\d+)*\.?\)?\s+[A-Z]")
+# The number of a note or an address, alone in front of its text: "1" + "Of course, this".
+_NOTE_NUMBER_RE = re.compile(r"\d{1,2}")
 _WORD_RE = re.compile(r"[^\W_]+")
 
 
@@ -111,10 +120,10 @@ def _inside_word(text: str, at: int, words: Counter[str]) -> bool:
 
 
 def _mend_cuts(text: str, segments: list[str], words: Counter[str]) -> list[str]:
-    """Join what a limit inside a word or behind the letter of a panel cut apart.
+    """Join what a limit inside a word, behind a panel's letter or a note's number cut apart.
 
     The sentence model sets such a limit now and then: "Huatuo|GPT-o1 is a model",
-    "(D) | Response times by group."
+    "(D) | Response times by group.", "1|Of course, this is one view."
     """
     mended: list[str] = []
     end = 0
@@ -126,6 +135,7 @@ def _mend_cuts(text: str, segments: list[str], words: Counter[str]) -> list[str]
         if mended and (
             (start == end and _inside_word(text, end, words))
             or _PANEL_LETTER_RE.fullmatch(mended[-1])
+            or (len(mended) == 1 and _NOTE_NUMBER_RE.fullmatch(mended[0]))
         ):
             mended[-1] += text[end:start] + segment
         else:

@@ -1613,3 +1613,25 @@ class TestGroupAuthors:
 
         refs = [_ref(1, "Wang H and Ou N", year=2014)]
         assert resolve_citations_by_rules([(1, "(WHO, 2014)")], refs)[0][2] == ()
+
+
+@pytest.mark.parametrize(
+    ("authors", "text", "cited"),
+    [
+        # BibTeX from Google Scholar writes "Chromý" so.
+        (
+            "Chromỳ, J., & Brand, J. L.",
+            "It holds in Czech (Chromỳ & Brand, 2020).",
+            "(Chromỳ & Brand, 2020)",
+        ),
+        (
+            "Nguyễn, T. H., Trần, V., & Lê, A.",
+            "It holds, as Nguyễn et al. (2020) show.",
+            "Nguyễn et al. (2020)",
+        ),
+        ("Ṣerban, A.", "It was seen (Ṣerban, 2020).", "(Ṣerban, 2020)"),
+    ],
+)
+def test_a_name_with_a_letter_of_latin_extended_additional_is_linked(authors, text, cited):
+    xrefs = _rule_xrefs([_sent(1, text)], [_ref(7, authors)])
+    assert [(x.xref_id, x.contents) for x in xrefs] == [(7, cited)]

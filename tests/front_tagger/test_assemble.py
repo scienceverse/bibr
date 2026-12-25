@@ -1054,6 +1054,46 @@ def test_a_mark_glued_to_an_affiliation_keys_it_by_its_letter():
     assert "affiliation_mark_unresolved" not in got.problems
 
 
+def test_a_letter_key_that_stands_apart_keys_the_address_behind_it():
+    # The "b" ends its line, and the model read it as a part of the address on the next one.
+    inp = tagger_input(
+        ("doc_title", "Title words"),
+        ("text", "Lena Morna, Omar Tessb, Ines Quilc"),
+        ("text", "aUniv A, Norland; b Faculty B, Norland; cCollege C, Norland"),
+    )
+    got = _with_rules(
+        inp,
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Morna"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Tessb"),
+        ("GIVEN", "Ines"),
+        ("FAMILY", "Quilc"),
+        ("AFF_MARK", "aUniv"),
+        ("AFFILIATION", "A, Norland"),
+        ("AFFILIATION", "b Faculty B, Norland"),
+        ("AFF_MARK", "cCollege"),
+        ("AFFILIATION", "C, Norland"),
+    )
+    assert [(a.family, a.affiliation) for a in got.byline.authors] == [
+        ("Morn", "Univ A, Norland"),
+        ("Tess", "Faculty B, Norland"),
+        ("Quil", "College C, Norland"),
+    ]
+
+
+def test_a_letter_no_author_carries_stays_a_part_of_the_address():
+    inp = tagger_input(
+        ("doc_title", "Title words"),
+        ("text", "Lena Morn"),
+        ("text", "e Ventures Lab, Norland"),
+    )
+    got = _with_rules(
+        inp, ("GIVEN", "Lena"), ("FAMILY", "Morn"), ("AFFILIATION", "e Ventures Lab, Norland")
+    )
+    assert got.byline.authors[0].affiliation == "e Ventures Lab, Norland"
+
+
 def test_a_key_line_opens_after_a_footnote_symbol():
     inp = tagger_input(
         ("doc_title", "Title words"),

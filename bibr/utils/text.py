@@ -1125,11 +1125,12 @@ YEARISH_RE = re.compile(
 # can't silently normalize the curly glyphs to a plain ASCII apostrophe.
 _NAME_APOS = chr(0x27) + chr(0x2018) + chr(0x2019)
 # Latin name characters for in-text author-year patterns: ASCII letters,
-# Latin-1/Extended-A/B accented letters (À-ɏ == U+00C0–U+024F), the three
+# Latin-1/Extended-A/B accented letters (À-ɏ == U+00C0–U+024F) and those of
+# Latin Extended Additional (Ḁ-ỿ == U+1E00–U+1EFF: "Nguyễn", "Chromỳ"), the three
 # apostrophe variants above, and the hyphen. A *superset* of the per-module
 # classes it consolidates, so a surname matched in one detector is matched in
 # every detector ("Müller", "O'Brien", "O'Brien").
-NAME_CHAR_CLS = "[a-zA-ZÀ-ɏ" + _NAME_APOS + r"\-]"
+NAME_CHAR_CLS = "[a-zA-ZÀ-ɏḀ-ỿ" + _NAME_APOS + r"\-]"
 
 
 # In-text "in press" / "forthcoming" citation label, shared by the two in-text
