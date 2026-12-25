@@ -238,6 +238,7 @@ def _inherit_child_section_types(
         names_discussion_part,
         numbering_parent_ids,
     )
+    from bibr.utils.text import normalize_text
 
     inheriting = IMRAD_ANCHORS | {CanonicalSection.UNKNOWN, CanonicalSection.ENDNOTE, None}
     # A results or discussion guess is not pulled back into the introduction
@@ -313,9 +314,14 @@ def _inherit_child_section_types(
             or source.section_type == section.section_type
             or (section.section_type in late_types and source.section_type in early_types)
             # "Discussion of the results", printed as the last subsection of "Results".
+            # A "Focus group discussion" is a topic.
             or (
                 section.section_type == CanonicalSection.DISCUSSION
                 and names_discussion_part(section.header or "")
+                and (
+                    is_part_heading(section.header or "")
+                    or normalize_text(section.header or "").startswith("discussion")
+                )
             )
         ):
             continue

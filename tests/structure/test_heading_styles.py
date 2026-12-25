@@ -379,6 +379,17 @@ def test_more_headings_in_italics_do_not_hide_the_one_type_of_a_manuscript(names
     assert _place(rows, *names) == [(2, "Method"), (2, "Method")]
 
 
+def test_a_name_with_digits_and_capitals_is_not_a_heading_in_capitals():
+    """Science Advances prints "MATERIALS AND METHODS" and what is in it in one type."""
+    rows = [("INTRODUCTION", SMALL), ("RESULTS", SMALL), ("Curing of the resin", SMALL)]
+    rows += [("DISCUSSION", SMALL), ("MATERIALS AND METHODS", SMALL), ("Materials", SMALL)]
+    rows += [("2D-HSQC NMR", SMALL), ("FTIR microscopy", SMALL), ("Drying of the films", SMALL)]
+    assert (
+        _place(rows, "2D-HSQC NMR", "FTIR microscopy", "Drying of the films")
+        == [(2, "MATERIALS AND METHODS")] * 3
+    )
+
+
 def test_two_acronyms_do_not_make_one_type_of_two():
     rows = [
         ("METHODS", SMALL),
@@ -616,6 +627,21 @@ def test_the_title_of_a_study_can_fill_its_line():
     assert _two_studies(filled, MIDDLE, ITALIC) == in_two_levels
 
 
+def test_a_study_that_fills_its_line_is_where_the_other_studies_are():
+    title = "Study 2: Effects of the cue and of the delay on the recall of the words"
+    # The other one is centred, over what it holds.
+    rows = [("Introduction", CENTRED), ("Study 1: Words", CENTRED), ("Participants", MIDDLE)]
+    rows += [(title, (*MIDDLE, None)), ("Participants", MIDDLE), ("General Discussion", CENTRED)]
+    levels = [level for _, level, _ in _tree([*rows, ("References", CENTRED)])]
+    assert levels == [1, 1, 2, 1, 2, 1, 1]
+    # The other one is at the left, inside the results.
+    rows = [("Introduction", CENTRED), ("Method", CENTRED), ("Participants", MIDDLE)]
+    rows += [("Results", CENTRED), ("Study 1: Words", MIDDLE), ("Coding", ITALIC)]
+    rows += [(title, (*MIDDLE, None)), ("Coding", ITALIC), ("References", CENTRED)]
+    levels = [level for _, level, _ in _tree(rows)]
+    assert levels == [1, 1, 2, 1, 2, 3, 2, 3, 1]
+
+
 def test_a_study_without_a_readable_type_holds_its_parts():
     """Its title can be an image."""
     rows = [("Introduction", BIG), ("Study 1", BIG), ("Method", MIDDLE), ("Results", MIDDLE)]
@@ -669,6 +695,19 @@ def test_a_heading_printed_like_its_appendix_is_in_it():
         ("Appendix 2", 1, ""),
         ("Interview guide", 2, "Appendix 2"),
         ("Opening questions", 3, "Interview guide"),
+    ]
+
+
+def test_only_the_heading_right_behind_an_appendix_can_be_its_title():
+    rows = [("Introduction", BIG), ("Methods", BIG), ("Sample", MIDDLE), ("Discussion", BIG)]
+    rows += [("References", BIG), ("Appendix 1", BIG), ("Appendix 2", BIG)]
+    rows += [("Search terms", MIDDLE), ("Glossary of Māori words", BIG), ("Plants", MIDDLE)]
+    assert _tree(rows)[5:] == [
+        ("Appendix 1", 1, ""),
+        ("Appendix 2", 1, ""),
+        ("Search terms", 2, "Appendix 2"),
+        ("Glossary of Māori words", 1, ""),
+        ("Plants", 2, "Glossary of Māori words"),
     ]
 
 

@@ -50,6 +50,7 @@ _BY_NAME = ("exact_alias", "substring_alias")
 _DATE_LABEL_RE = re.compile(
     r"(?:received|revised|submitted|accepted|published(?: online)?)\s*:", re.IGNORECASE
 )
+_DIGIT_AT_CAPITAL_RE = re.compile(r"\d[A-Z]|[A-Z]\d")
 _ABBREVIATIONS_RE = re.compile(r"(?:list of )?abbreviations(?: used)?\s*[:.]?$", re.IGNORECASE)
 _FRONT_TYPES = frozenset(
     {CanonicalSection.TITLE, CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS}
@@ -210,13 +211,13 @@ def _styles(headings: list[PaperSection], marker_ids: Collection[int]) -> dict[i
     }
     styled = [sec for sec in headings if sec.section_id in types]
     # One word in capitals under the methods or results that names no part is an
-    # acronym ("HADS").
+    # acronym ("HADS"). So is one with a digit in it ("2D-HSQC NMR").
     by_id = {sec.section_id: sec for sec in headings}
 
     def is_acronym(sec: PaperSection) -> bool:
         parent = by_id.get(sec.parent_section_id or 0)
         return (
-            len(sec.header.split()) == 1
+            (len(sec.header.split()) == 1 or _DIGIT_AT_CAPITAL_RE.search(sec.header) is not None)
             and _part(sec) is None
             and parent is not None
             and _part(parent) in (CanonicalSection.METHODS, CanonicalSection.RESULTS)
@@ -252,13 +253,12 @@ def _styles(headings: list[PaperSection], marker_ids: Collection[int]) -> dict[i
         and _part(behind) in (CanonicalSection.INTRODUCTION, CanonicalSection.METHODS)
     ]
     centred.update(studies if len(studies) >= 2 else ())
-    centred.update(
-        sec.section_id
-        for sec in styled
-        if sec.section_id in marker_ids
-        and sec.print_style is not None
-        and sec.print_style[3] is None
-    )
+    # Others that fill the line are centred where none stands at the left.
+    others = [
+        sec for sec in styled if sec.section_id in marker_ids and sec.section_id not in centred
+    ]
+    if not any(sec.print_style is not None and sec.print_style[3] is False for sec in others):
+        centred.update(sec.section_id for sec in others)
     return {
         sec.section_id: _Style(
             *types[sec.section_id],
@@ -376,14 +376,12 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
             return 2, style
         return int(style == top), style
 
-    by_id = {sec.section_id: sec for sec in sections}
-
-    def is_in_appendix(sec: PaperSection, style: _Style) -> bool:
-        """Printed like the "Appendix 2" above it, a "Questionnaire" is what that holds."""
-        appendix = by_id.get(sec.parent_section_id or 0)
+    def is_title_of(appendix: PaperSection | None, sec: PaperSection, style: _Style) -> bool:
+        """Printed like the "Appendix 2" right above it, a "Questionnaire" is what that holds."""
         return (
             appendix is not None
             and appendix.section_type == CanonicalSection.APPENDIX
+            and appendix.section_id == sec.parent_section_id
             and rank(style) >= rank(styles.get(appendix.section_id, style))
         )
 
@@ -391,14 +389,14 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
     stack: list[_Open] = []
     smallest = top.size
     after_discussion = after_references = in_supplement = False
-    for sec in headings:
+    for before, sec in zip([None, *headings], headings, strict=False):
         part = _part(sec)
         style = styles.get(sec.section_id)
         if style is None:
             if _name(sec, marker_ids) is None:
                 continue
             style = top
-        if part is None and (_is_line_of_text(sec) or is_in_appendix(sec, style)):
+        if part is None and (_is_line_of_text(sec) or is_title_of(before, sec, style)):
             continue
         if part == CanonicalSection.REFERENCES:
             # The reference list ends the body.
@@ -456,6 +454,7 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
             after_discussion = True
 
     # A heading that kept its place stays one level below its parent.
+    by_id = {sec.section_id: sec for sec in sections}
     moved = set(placed)
     for sec in sections:
         parent = by_id.get(sec.parent_section_id or 0)

@@ -2162,6 +2162,12 @@ def _in_another_type(above: HeadingLine, below: HeadingLine) -> bool:
     )
 
 
+def _is_a_level_below(above: HeadingLine, below: HeadingLine) -> bool:
+    """Whether the lower line is clearly smaller, as a subsection is, and no text ("None.")."""
+    size, smaller = above.type[0], below.type[0]
+    return 0.7 * size <= smaller <= 0.9 * size and not below.text.endswith(".")
+
+
 def _part_stacked_headings(
     textpage,
     crop_box: tuple[float, float, float, float],
@@ -2171,10 +2177,11 @@ def _part_stacked_headings(
 ) -> None:
     """Part a box that holds two headings: "Methods" and, right below it, "Study site".
 
-    Layout often takes the name of a part and its first subsection for one
-    heading of two lines. They are two where the name fills its lines and the
-    next line is set in another type. Changes *regions* in place, before their
-    text is read. For a page that is not turned.
+    Layout can take the name of a part and its first subsection for one heading
+    of two lines. They are two where the first lines hold the name and nothing
+    else, and the next one is set in another type. Below other headings, the next
+    line has to be clearly smaller. Changes *regions* in place, before their text
+    is read. For a page that is not turned.
     """
     from bibr.ocr.char_styles import heading_lines
     from bibr.structure.section_tree import is_part_heading
@@ -2194,22 +2201,23 @@ def _part_stacked_headings(
             above, below = lines[count - 1], lines[count]
             # Wiley prints a bar behind the number: "2 | METHODS".
             name = " ".join(line.text for line in lines[:count]).replace("|", " ")
-            if (
-                is_part_heading(" ".join(name.split()))
-                and (below.text[0].isupper() or below.text[0].isdigit())
-                and _in_another_type(above, below)
+            if (below.text[0].isupper() or below.text[0].isdigit()) and (
+                _is_a_level_below(above, below)
+                or (is_part_heading(" ".join(name.split())) and _in_another_type(above, below))
             ):
                 x0, y0, x1, y1 = bbox[:4]
                 between = (box[0], box[1], box[2], (above.bottom + below.top) / 2)
                 middle = _pdf_points_to_normalized_bbox(between, crop_box)[1]
                 second = (x0, middle, x1, y1)
                 region["bbox_2d"] = [x0, y0, x1, middle]
-                # The layout can have the second heading in a box of its own, too.
+                # The layout can have the second heading in a box of its own, too,
+                # if not always all of its lines.
                 if not any(
                     other is not region
                     and other.get("label") == "paragraph_title"
-                    and other.get("bbox_2d")
-                    and _overlap_share(other["bbox_2d"], second) >= 0.5
+                    and (own := other.get("bbox_2d"))
+                    and _overlap_share(own, second) >= 0.5
+                    and min(own[3], y1) - max(own[1], middle) >= 0.6 * (y1 - middle)
                     for other in regions
                 ):
                     place = next(k for k, other in enumerate(regions) if other is region)

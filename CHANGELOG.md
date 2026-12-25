@@ -98,9 +98,9 @@ column name, and names the tables to check first.
   APA style is found, too. That needs a PDF with a text layer. Scans, papers that number
   their headings, theses with chapters, and papers that print parts and subsections
   alike are read as before.
-- The name of a part and the first subsection right below it ("Methods" over "Study
-  site") are two headings when they are printed in different type. bibr often read
-  them as one, "Methods Study site".
+- A heading and the first subsection right below it ("Methods" over "Study site") are
+  two headings where print shows it. bibr read some of them as one, "Methods Study
+  site".
 - A numbered study inside a part ("3.1 Study 1" under "3 Experiments") is a subsection
   of that part, not a part of its own.
 - A subsection of a subsection takes the `section_type` of the part it lies in, as a

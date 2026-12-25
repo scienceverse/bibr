@@ -7,6 +7,8 @@ section so the JSON export can surface it.
 
 from __future__ import annotations
 
+import pytest
+
 from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection
 from bibr.pipeline.stages.post_parse import (
     _classify_sections,
@@ -245,6 +247,24 @@ def test_a_discussion_of_the_results_stays_one_below_the_results():
         CanonicalSection.DISCUSSION,
         CanonicalSection.RESULTS,
     ]
+
+
+@pytest.mark.parametrize(
+    ("header", "kept"),
+    [
+        ("Discussion of Study 1", True),
+        ("Summary and discussion", True),
+        ("Focus group discussion", False),
+        ("Team discussion and shared decision making", False),
+    ],
+)
+def test_a_discussion_that_was_studied_has_the_type_of_its_part(header: str, kept: bool):
+    secs = [
+        _typed(1, "Results", CanonicalSection.RESULTS, "exact_alias", score=1.0),
+        _typed(2, header, CanonicalSection.DISCUSSION, "model", 1, 2),
+    ]
+    _inherit_child_section_types(secs)
+    assert (secs[1].section_type == CanonicalSection.DISCUSSION) == kept
 
 
 def test_guessed_title_on_the_printed_paper_title_is_kept():

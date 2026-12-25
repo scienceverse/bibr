@@ -273,6 +273,22 @@ def test_a_subsection_with_a_box_of_its_own_is_printed_once():
     assert [region["content"] for region in regions] == ["METHODS", "Study site"]
 
 
+def test_a_heading_in_the_other_column_is_not_the_subsection():
+    pdf = _pdf(("METHODS", BOLD, 12, 1, 212), ("Study site", OBLIQUE, 11, 1, 196))
+    regions = _inspect(pdf, [50, 430, 475, 530], [525, 484, 950, 524])
+    assert [region["content"] for region in regions] == ["METHODS", "Study site", ""]
+
+
+def test_a_box_that_holds_one_line_of_the_subsection_costs_no_word():
+    lines = [("METHODS", BOLD, 12, 1, 218), ("Study site and", OBLIQUE, 11, 1, 204)]
+    pdf = _pdf(*lines, ("participants", OBLIQUE, 11, 1, 190))
+    first, second, _ = _inspect(pdf, [50, 430, 950, 550], [90, 470, 500, 506])
+    assert (first["content"], second["content"].split()) == (
+        "METHODS",
+        ["Study", "site", "and", "participants"],
+    )
+
+
 @pytest.mark.parametrize(
     ("above", "font", "size"),
     [
@@ -285,6 +301,29 @@ def test_a_subsection_with_a_box_of_its_own_is_printed_once():
 def test_one_difference_in_type_tells_the_two_apart(above: str, font: bytes, size: int):
     pdf = _pdf((above, BOLD, 12, 1, 212), ("Study site", font, size, 1, 196))
     assert [region["content"] for region in _inspect(pdf, TWO_LINES)] == [above, "Study site"]
+
+
+def test_a_smaller_line_below_a_topic_is_a_heading_of_its_own():
+    pdf = _pdf(("Effects on mice", BOLD, 12, 1, 212), ("Study site", BOLD, 10, 1, 196))
+    assert [region["content"] for region in _inspect(pdf, TWO_LINES)] == [
+        "Effects on mice",
+        "Study site",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("below", "size"),
+    [
+        ("Study site", 11),  # nearly as large
+        ("Study site", 8),  # a line of small print
+        ("in the study site", 10),
+        ("None.", 10),
+    ],
+)
+def test_other_smaller_lines_below_a_topic_stay_in_its_box(below: str, size: int):
+    pdf = _pdf(("Effects on mice", BOLD, 12, 1, 212), (below, BOLD, size, 1, 196))
+    (region,) = _inspect(pdf, TWO_LINES)
+    assert region["bbox_2d"] == TWO_LINES
 
 
 @pytest.mark.parametrize(
