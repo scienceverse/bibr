@@ -120,6 +120,25 @@ def test_a_label_set_as_a_heading_names_the_rows_under_it():
     assert find_printed_citation(contents) is None
 
 
+def test_a_label_in_a_row_is_surer_than_a_heading():
+    """A paper on citation counts has a section "Citations" on its first page."""
+    contents = _contents(
+        (TITLE, 1, 1),
+        ("Citations are counted in many ways, and each of them has a cost.", 1, 2, 2),
+        ("Citation: Moreau L (2026) Glacier notes. J Ice 12:345. doi: 10.5555/own.1", 1, 3, 2),
+        sections=[
+            PaperSection(0, "Root", 0, None, CanonicalSection.UNKNOWN),
+            PaperSection(1, "Front", 1, 0, CanonicalSection.TITLE),
+            PaperSection(2, "Citations", 1, 0, CanonicalSection.UNKNOWN),
+        ],
+    )
+    assert find_printed_citation(contents).text_ids == (3,)
+    # The rows under a heading "Cite this article" can begin with a date.
+    contents.sections[2].header = "Cite this article"
+    contents.sentences[1].text = "Received 3 May 2026"
+    assert find_printed_citation(contents).text_ids == (3,)
+
+
 def test_the_block_stops_at_another_label_and_at_the_paragraph_end():
     contents = _contents(
         ("To cite this article: Moreau L (2019) Glacier survey notes.", 1, 1),
@@ -395,6 +414,37 @@ def test_an_article_number_keeps_the_printed_string():
     assert metadata.first_page == "e00376-18"
     assert metadata.last_page is None
     assert metadata.volume == "3"
+
+
+@pytest.mark.parametrize(
+    ("printed", "fields"),
+    [
+        ("Polar Records, 53:3, 332-345, DOI: 10.5555/ice.1", ("53", "3", "332", "345")),
+        ("Polar Rec 2026;38(4):316-23. doi: 10.5555/ice.1", ("38", "4", "316", "323")),
+        ("Polar Records 9, no. 3 (2026): e73524, https://doi.org/x", ("9", "3", "e73524", None)),
+        (
+            "Polar Records, Vol. 36, No. 3 (2026) 211-230. https://doi.org/x",
+            ("36", "3", "211", "230"),
+        ),
+        (
+            "Polar Records, Volume 45, Issue 3, 2026, Pages 211-230, https://x",
+            ("45", "3", "211", "230"),
+        ),
+        # In words no form knows, the parser's reading stays.
+        ("Polar Records, Volume 45, 2026, on pages 211 to 230", ("45", None, "211", "230")),
+    ],
+)
+def test_the_forms_of_the_line_keep_what_the_parser_read(printed, fields):
+    volume, issue, first, last = fields
+    metadata = _fill_from(
+        _reference(volume=volume, issue=issue, first_page=first, last_page=last), printed
+    )
+    assert (
+        metadata.volume,
+        metadata.issue,
+        metadata.first_page,
+        metadata.last_page,
+    ) == fields
 
 
 def test_a_different_doi_rejects_the_line_whatever_else_agrees():

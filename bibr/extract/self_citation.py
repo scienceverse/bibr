@@ -37,7 +37,7 @@ import difflib
 import logging
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from bibr.export.names import split_printed_names
@@ -197,7 +197,7 @@ def find_printed_citation(contents) -> PrintedCitation | None:
         if match is not None:
             label = sentence.text[: match.end()].strip()
             cue = (index, label, sentence.text[match.end() :], strong)
-        elif index in headings:
+        elif index in headings and not _STOP_RE.match(sentence.text.strip()):
             label, strong = headings[index]
             cue = (index, label, None, strong)
         else:
@@ -205,7 +205,8 @@ def find_printed_citation(contents) -> PrintedCitation | None:
         if strong:
             found = cue
             break
-        if found is None:
+        if found is None or (found[2] is None and cue[2] is not None):
+            # A label in a row is surer than a heading ("Citations" can be a section).
             found = cue
     if found is None:
         return None
@@ -370,17 +371,24 @@ def _printed_locator(reference: PaperReference, line_text: str) -> PrintedLocato
     reference parser reads the others. The forms know an article number from
     the pages of the PDF that some journals print after it.
     """
-    in_form = read_locators(line_text)
-    if in_form:
-        # The title stands before the journal and can hold numbers of its own.
-        return in_form[-1]
     first_page, last_page = _printed_pages(reference, line_text)
-    return PrintedLocator(
+    parsed = PrintedLocator(
         volume=_clean(reference.volume) or "",
         issue=_clean(reference.issue),
         first_page=first_page,
         last_page=last_page,
     )
+    in_form = read_locators(line_text)
+    if not in_form:
+        return parsed
+    # The title stands before the journal and can hold numbers of its own.
+    printed = in_form[-1]
+    if printed.volume != parsed.volume and printed.volume == parsed.issue:
+        return parsed
+    if printed.first_page is None and printed.volume == parsed.volume and first_page != "1":
+        # The form ended before the pages.
+        return replace(printed, first_page=first_page, last_page=last_page)
+    return printed
 
 
 def _same_locator(left: Any, right: Any) -> bool:

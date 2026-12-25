@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 LOCATOR_FIELDS = ("volume", "issue", "first_page", "last_page")
 
-_DASH = r"[-\u2010-\u2015]"
+_DASH = r"[-\u2010-\u2015\u2212\uff0d~\uff5e]"
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.?"
 _YEAR = r"(?P<year>(?:19|20)\d\d)"
 _VOLUME = r"(?P<volume>\d{1,4})"
@@ -45,15 +45,19 @@ _ISSUE_NUMBER = rf"(?P<issue>\d{{1,3}}(?:\s?(?:{_DASH}|/)\s?\d{{1,3}})?|s\d{{1,3
 _IN_BRACKETS = rf"\s?\({_ISSUE_NUMBER}\)"
 _ISSUE = rf"(?:{_IN_BRACKETS})?"
 _FIRST = r"(?P<first>[a-z]{0,6}\d{1,17})"
-_PAGES = rf"{_FIRST}(?:\s?{_DASH}\s?(?P<last>[a-z]{{0,3}}\d{{1,7}}))?"
+_PAGES = rf"(?:pp\.?\s?|pages\s)?{_FIRST}(?:\s?{_DASH}\s?(?P<last>[a-z]{{0,3}}\d{{1,7}}))?"
 # After nothing but a space, a short number is the page of the PDF ("2026:22   7").
 _CLEAR_PAGES = (
     rf"(?:(?P<first_of>[a-z]{{0,3}}\d{{1,7}})\s?{_DASH}\s?(?P<last>[a-z]{{0,3}}\d{{1,7}})"
-    rf"|(?P<first>[a-z]{{1,6}}\d{{1,17}}|\d{{4,17}}))"
+    rf"|(?P<first>[a-z]{{1,6}}\d{{1,17}}|\d{{5,17}}))"
 )
 _BAR = r"\s?[,|\u2022\u00b7]\s?"
 _START = r"(?<![\w./:-])"
-_END = rf"(?!\w|(?:[./]|\s?{_DASH}\s?)\w)"
+# "68 (2026) 3, 211-220", "2026, 35, 3, 345-351": a number with a page range after it is the issue.
+_END = (
+    rf"(?!\w|(?:[./]|\s?{_DASH}\s?)\w)"
+    rf"(?!\s?[,:]\s?(?:pp?\.?\s?|S\.\s?)?(?!1\s?{_DASH})\d+\s?{_DASH}\s?\d)"
+)
 _VOLUME_WORD = rf"vol(?:ume|\.)?\s?{_VOLUME}"
 _ISSUE_WORD = (
     rf"(?:{_IN_BRACKETS}|(?:{_BAR}|\s)(?:no|iss|issue|number)\.?\s?"
@@ -61,10 +65,27 @@ _ISSUE_WORD = (
 )
 _BEFORE_DOI = r"[.,;]?\s*(?=doi\b|https?://|10\.\d{4}|$)"
 
+# Pages after an issue: a range that starts at 1 counts the pages of the PDF, after an article number.
+_RANGE = (
+    rf"(?!1\s?{_DASH})(?P<first>[a-z]{{0,3}}\d{{1,7}})\s?{_DASH}\s?(?P<last>[a-z]{{0,3}}\d{{1,7}})"
+)
+
 # One form per line, each with the line of a journal that prints it.
 _FORMS = tuple(
     re.compile(form, re.IGNORECASE)
     for form in (
+        # HemaSphere (2026) 10:3(e521)
+        rf"\({_YEAR}\)\s?{_VOLUME}:(?P<issue>\d{{1,3}})\({_FIRST}\)",
+        # Tijdschrift voor Psychiatrie 68 (2026) 3, 211-220
+        rf"{_START}{_VOLUME}\s?\({_YEAR}\),?\s(?P<issue>\d{{1,2}})[,:]\s?{_RANGE}{_END}",
+        # Adv Clin Exp Med 2026, 35, 3, 345-351 / Arch Med Sci 2026; 22, 3: 433-438
+        rf"{_START}{_YEAR}\s?[,;]\s?{_VOLUME},\s?(?P<issue>\d{{1,2}})\s?[,:]\s?{_RANGE}{_END}",
+        # Health Science Reports 9, no. 3 (2026): e73524 / Int. J. Neural Syst. Vol. 36, No. 3 (2026) 2650012
+        rf"{_START}{_VOLUME},?\s(?:no|nr|iss|issue|number)\.?\s?{_ISSUE_NUMBER}\s?\({_YEAR}\)"
+        rf"\s?[:,]?\s?{_PAGES}{_END}",
+        # J. Glaciol., Vol. 45, No. 3, 211-230 (2026)
+        rf"{_START}{_VOLUME},?\s(?:no|nr|iss|issue|number)\.?\s?{_ISSUE_NUMBER}[,:]\s?{_PAGES}"
+        rf"(?:\s?\({_YEAR}\)|,\s{_YEAR.replace('year>', 'year_b>')}){_END}",
         # BMC Psychology (2026) 14:1934 / Eur Heart J Digit Health (2026) 7, ztag193
         rf"\({_YEAR}\)\s?{_VOLUME}{_ISSUE}\s?[:,]\s?{_PAGES}{_END}",
         # Regenerative Therapy 34 (2027) 101209
@@ -81,6 +102,8 @@ _FORMS = tuple(
         rf"{_START}{_VOLUME}{_ISSUE},\s?{_PAGES}\s?\({_YEAR}\)",
         # iScience 29, 118292 December 22, 2026
         rf"{_START}{_VOLUME}{_ISSUE},\s?{_PAGES},?\s{_MONTH}\s\d{{1,2}},\s?{_YEAR}{_END}",
+        # Atmos. Chem. Phys., 26, 1234-1250, 2026
+        rf"(?<=[a-z.],\s){_VOLUME},\s?{_PAGES},\s?{_YEAR}{_END}",
         # Molecular Medicine Reports 35: 30, 2027
         rf"{_START}{_VOLUME}{_ISSUE}\s?:\s?{_PAGES},\s?{_YEAR}{_END}",
         # Medical Education Online 2026, VOL. 31, NO. 1, 2769635 / JMIR Form Res 2026 | vol. 10 | e96104
@@ -88,20 +111,38 @@ _FORMS = tuple(
         rf"(?:{_BAR}(?:e?article\s|pp?\.\s?)?{_PAGES}|\s{_CLEAR_PAGES.replace('first>', 'first_b>').replace('last>', 'last_b>')})?{_END}",
         # Imaging Neuroscience, Volume 4, 2026 / Nature Aging | Volume 6 | December 2026 | 1234-1245
         rf"\b{_VOLUME_WORD}{_ISSUE_WORD}?(?:{_BAR}|\s?\()(?:\d{{1,2}}\s)?(?:{_MONTH}\s)?{_YEAR}\)?"
-        rf"(?:{_BAR}(?:e?article\s|pp?\.\s?)?{_PAGES})?{_END}",
+        rf"(?:(?:{_BAR}|(?<=\)):?\s?)(?:e?article\s|pp?\.\s?)?{_PAGES})?{_END}",
+        # Glacier Letters Vol. 45, Issue 3: 211-230. https://doi.org/...
+        rf"\b{_VOLUME_WORD}{_ISSUE_WORD}\s?[:,]\s?{_PAGES}{_BEFORE_DOI}",
+        # Journal of Open Psychology Data, 14: 11, pp. 1-21. DOI: ...
+        rf"{_START}{_VOLUME}\s?:\s?{_FIRST},\s?pp?\.\s?1\s?{_DASH}\s?\d{{1,4}}{_BEFORE_DOI}",
         # Front. Neurol. 17:1989778. doi: ... / Journal of Cognition 9(1): 12, 1-20. DOI: ...
-        rf"{_START}{_VOLUME}{_ISSUE}\s?:\s?{_FIRST},\s?(?:pp?\.\s?)?\d{{1,4}}\s?{_DASH}\s?\d{{1,4}}{_BEFORE_DOI}",
+        rf"{_START}{_VOLUME}(?:{_IN_BRACKETS}\s?:\s?{_FIRST}|\s?:\s?(?P<first_b>[a-z]{{1,6}}\d{{1,17}}|\d{{3,17}}))"
+        rf",\s?(?:pp?\.\s?)?1\s?{_DASH}\s?\d{{1,4}}{_BEFORE_DOI}",
         rf"{_START}{_VOLUME}{_ISSUE}\s?:\s?{_PAGES}{_BEFORE_DOI}",
         # Medical Education Online, 31:1, 2769635, DOI: ...
         rf"{_START}{_VOLUME}:(?P<issue>\d{{1,2}}),\s?{_PAGES}{_BEFORE_DOI}",
     )
 )
 
+# The number a form would take for the volume is the issue: "Vol. 36, No. 3 (2026) 2650012",
+# "98, no. 3 (2026): 211", "2026; 22, 3: 433", "68 (2026) 3: 211".
+_ISSUE_BEFORE_RE = re.compile(
+    r"(?:(?:\b(?:no|nr|num|number|iss|issue|heft|fasc|suppl|supplement|part|pt)\.?|\bn[.º°o]|№)\s?"
+    r"|(?<![\w./:-])(?!(?:19|20)\d\d\b)\d{1,4}\s?,\s?)$",
+    re.IGNORECASE,
+)
+_VOLUME_BEFORE_RE = re.compile(r"(?:^|[\s,])\d{1,4}\s?$")
+# The text of a template that its users left standing.
+_TEMPLATE_RE = re.compile(r"latex\s+class\s+files|journal\s+not\s+specified", re.IGNORECASE)
+
 # A line about another work than the paper it is printed in.
 _OTHER_WORK_RE = re.compile(
     r"\b(?:re-?print(?:s|ed)?\s+(?:of|from)|re-?published|"
     r"(?:see|related)\s+(?:the\s+)?(?:also|related|accompanying|companion|article|commentary|"
     r"comment|editorial|page|pp?\.)|"
+    r"(?:linked|companion|the\s+original)\s+(?:article|paper|research|editorial|comment(?:ary)?)|"
+    r"comment\s+in|discussion\s+of|has\s+been\s+corrected|"
     r"comment(?:ary)?\s+on|respon(?:se|ds?)\s+to|reply\s+to|in\s+reply|refers?\s+to|"
     r"correct(?:ion|s)\s+(?:to|of|for)|corrigendum|erratum|retract(?:s|ion|ed)|"
     r"(?:originally|previously|first)\s+(?:published|appeared)\s+(?:in|as)|presented\s+at)\b",
@@ -116,10 +157,20 @@ _SMALL_WORDS_RE = re.compile(
     r"(?:an?|and|at|by|de[rs]?|di|du|el?|en|et|for|für|in?|la|le|of|on|the|to|und|y|&)",
     re.IGNORECASE,
 )
-# What stands before the name in a running head: the authors, codes, a page number.
+# What stands before the name in a running head: the authors, the kind of article, codes, a page number.
 _NOT_A_NAME_RE = re.compile(
-    r"\bet\s?al\b\.?|\b(?:[pe]-?)?ISSN\b[\s:]*[\dX-]+|\b(?:doi\b|https?://|10\.\d{4})\S*|"
+    r"\bet\s?al\b\.?|\b(?:(?:original|research|review)\s(?:article|paper|report)|original\sresearch|"
+    r"(?:brief|short)\s(?:report|communication)|case\sreport|systematic\sreview)\b|\b(?:[pe]-?)?ISSN\b[\s:]*[\dX-]+|\b(?:doi\b|https?://|10\.\d{4})\S*|"
     r"(?:19|20)\d\d\b|^\d+\s|[|©\u2022\u00b7/]",
+    re.IGNORECASE,
+)
+# A publisher before the name ("Rockefeller University Press J. Exp. Med.").
+_PUBLISHER_RE = re.compile(
+    r"\b(?:press|publish(?:ers?|ing)|publications|inc|ltd|llc)\b\.?", re.IGNORECASE
+)
+# Who holds the copyright ("© 2026 American College of Surgery. ") is not the journal.
+_HOLDER_RE = re.compile(
+    r"(?:©|\bcopyright\b)\W{0,3}(?:(?:19|20)\d\d\W{1,3})?(?:[^\W\d_]+\s+)+[^\W\d_]{3,}\.\s",
     re.IGNORECASE,
 )
 # The year on the page can be the volume's, one after the year of publication.
@@ -157,8 +208,13 @@ def _pages(first: str | None, last: str | None) -> tuple[str | None, str | None]
     pair = read_prefixed_locator(first, last)
     if pair is not None:
         return pair.first, pair.last
-    if first.isdigit() and last.isdigit() and len(last) >= len(first) and int(last) < int(first):
-        return first, None
+    if first.isdigit() and last.isdigit():
+        if len(last) < len(first):
+            # "316-23" is printed for 316-323.
+            whole = first[: -len(last)] + last
+            return (first, whole) if int(whole) > int(first) else (first, None)
+        if int(last) < int(first):
+            return first, None
     return first, last
 
 
@@ -168,13 +224,26 @@ def _locator(match: re.Match[str]) -> PrintedLocator | None:
     def one_of(*names: str) -> str | None:
         return next((groups[name] for name in names if groups.get(name)), None)
 
-    volume, year = groups["volume"], groups.get("year")
+    volume, year = groups["volume"], one_of("year", "year_b")
     if int(volume) == 0:
         return None
     if len(volume) == 4 and volume[:2] in ("19", "20") and volume != year:
         # A year, unless the journal numbers its volumes by the year ("2026; 2026:4378460").
         return None
     first, last = _pages(one_of("first", "first_b", "first_of"), one_of("last", "last_b"))
+    if first and first.isdigit() and int(first) == 0:
+        # "Sensors 2023, 1, 0" stands in the publisher's template.
+        return None
+    if (
+        first
+        and last is None
+        and first.isdigit()
+        and len(first) <= 4
+        and re.match(r"(?:\d{4}.{0,3})?vol", match[0], re.IGNORECASE)
+        and not re.search(r"article\s|\bpp?\.", match[0], re.IGNORECASE)
+    ):
+        # "Nature | Vol 649 | 4 January 2026 | 47": the number of the page it is printed on.
+        first = None
     return PrintedLocator(
         volume=volume.lstrip("0"),
         issue=(one_of("issue", "issue_no") or "").strip() or None,
@@ -190,6 +259,11 @@ def _matches(text: str) -> Iterator[tuple[int, PrintedLocator]]:
         for match in form.finditer(text):
             start, end = match.span()
             if any(start < other_end and other_start < end for other_start, other_end in taken):
+                continue
+            opens_with_volume = match.start("volume") == start
+            if opens_with_volume and _ISSUE_BEFORE_RE.search(text[:start]):
+                continue
+            if text[start] == "(" and _VOLUME_BEFORE_RE.search(text[:start]):
                 continue
             taken.append((start, end))
             locator = _locator(match)
@@ -208,7 +282,7 @@ def read_page_heads(lines: Iterable[str]) -> tuple[PageHead, ...]:
     heads = []
     for raw in lines:
         line = collapse_ws((raw or "")[:_MAX_LINE_CHARS])
-        if not line or _OTHER_WORK_RE.search(line):
+        if not line or _OTHER_WORK_RE.search(line) or _TEMPLATE_RE.search(line):
             continue
         for start, locator in _matches(line):
             name = " ".join(line[:start].split()[-_MAX_NAME_WORDS:])
@@ -222,6 +296,18 @@ def _names_journal(name: str, journal: str | None) -> bool:
     if not re.search(r"[A-Za-z]{2}", name) or not re.search(r"[A-Za-z]{2}", journal or ""):
         return False
     return journal_coherent(name, journal)
+
+
+def _prints_doi(line: str, doi: str) -> bool:
+    """Whether the line prints this DOI, not a longer one; it can be broken anywhere."""
+    return re.search(r"\s*".join(map(re.escape, doi)) + r"(?!\w)", line, re.IGNORECASE) is not None
+
+
+def _prints_another_doi(line: str, doi: str) -> bool:
+    """Whether the first DOI of the line is another one; the line can break off inside it."""
+    found = re.search(r"\b10\.\d{4,9}/\S+", line)
+    printed = (normalize_doi(found.group()) or "").casefold() if found else ""
+    return bool(printed) and not doi.startswith(printed) and not printed.startswith(doi)
 
 
 def _agreed(ranked: list[tuple[int, tuple]]) -> tuple | None:
@@ -252,12 +338,16 @@ def choose_page_head(
         printed[head.locator] = printed.get(head.locator, 0) + 1
     ranked: list[tuple[int, PrintedLocator]] = []
     for head in heads:
-        if own_doi and own_doi in re.sub(r"\s+", "", head.line).casefold():
+        if own_doi and _prints_doi(head.line, own_doi):
             ranked.append((_BY_DOI, head.locator))
+        elif own_doi and _prints_another_doi(head.line, own_doi):
+            continue
         elif _names_journal(head.name, journal):
             ranked.append((_BY_JOURNAL, head.locator))
         elif head.locator.year is not None and (
-            printed[head.locator] > 1 or (not journal and year is not None and head.name)
+            # "VOLUME 4, 2016" alone, without any journal, is the text of a template.
+            (printed[head.locator] > 1 and (head.name or journal))
+            or (not journal and year is not None and head.name)
         ):
             ranked.append((_BY_REPETITION, head.locator))
     volume = _agreed([(rank, (locator.volume,)) for rank, locator in ranked])
@@ -322,7 +412,10 @@ def _printed_journal(name: str, families: Iterable[str | None]) -> str | None:
     """
     from bibr.extract.self_citation import _plain
 
-    name = re.sub(r"^\W+|[^\w.]+$", "", _NOT_A_NAME_RE.split(name)[-1])
+    if _HOLDER_RE.search(name):
+        return None
+    name = _PUBLISHER_RE.split(_NOT_A_NAME_RE.split(name)[-1])[-1]
+    name = re.sub(r"^\W+|[^\w.]+$", "", name)
     words = name.split()
     if not words or len(words) > _MAX_JOURNAL_WORDS or not re.search(r"[^\W\d_]{3}", name):
         return None
@@ -363,7 +456,7 @@ def apply_page_heads(paper) -> list[str]:
     disagree on one they both carry, none is taken. The journal is filled from
     the name printed before them when the record has none.
     """
-    from bibr.extract.self_citation import _abstained, _same_locator, _year_of
+    from bibr.extract.self_citation import _abstained, _plain, _same_locator, _year_of
 
     contents, metadata = paper.contents, paper.metadata
     heads = getattr(contents, "page_heads", ()) if contents is not None else ()
@@ -375,6 +468,13 @@ def apply_page_heads(paper) -> list[str]:
     if locator is None:
         return []
     named = not (metadata.journal or "").strip() and _fill_journal(metadata, heads, locator)
+    if (
+        _plain(metadata.journal) in {"medicine", "medicine baltimore"}
+        and (locator.first_page or "").isdigit()
+        and locator.last_page is None
+    ):
+        # "Medicine (2026) 105:49": this journal prints the issue there on every page.
+        locator = replace(locator, issue=locator.issue or locator.first_page, first_page=None)
     if metadata.issue and locator.first_page and _same_locator(metadata.issue, locator.first_page):
         # "Medicine (2026) 105:49" prints the issue where others print the page.
         locator = replace(locator, first_page=None, last_page=None)

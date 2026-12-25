@@ -76,6 +76,31 @@ def _read(line: str) -> list[tuple]:
             ("6", None, "1234", "1245", 2026),
         ),
         ("Cureus 18(11): e120323. DOI 10.5555/x", ("18", "11", "e120323", None, None)),
+        # The issue stands between the volume and the year or the pages.
+        (
+            "Neural Systems, Vol. 36, No. 3 (2026) 2650012 (15 pages)",
+            ("36", "3", "2650012", None, 2026),
+        ),
+        ("Jurnal Psikologi, Vol. 12 No. 3 (2026): 211-230", ("12", "3", "211", "230", 2026)),
+        ("J. Glaciol., Vol. 45, No. 3, 211–230 (2026)", ("45", "3", "211", "230", 2026)),
+        ("J. Glaciol., Vol. 45, No. 3: 211-230, 2026", ("45", "3", "211", "230", 2026)),
+        ("Health Science Reports 9, no. 3 (2026): e73524", ("9", "3", "e73524", None, 2026)),
+        ("Arch Med Sci 2026; 22, 3: 433–438", ("22", "3", "433", "438", 2026)),
+        ("Adv Clin Exp Med 2026, 35, 3, 345–351", ("35", "3", "345", "351", 2026)),
+        ("Psihologijske teme, 35 (2026), 3, 427-445", ("35", "3", "427", "445", 2026)),
+        ("tijdschrift voor psychiatrie 68 (2026) 3, 211-220", ("68", "3", "211", "220", 2026)),
+        ("Journal of Glaciology, 53:3, 332-345, DOI: 10.5555/x", ("53", "3", "332", "345", None)),
+        (
+            "Journal of Glaciology, Volume 45, Issue 3, 2026, Pages 211-230, https://x",
+            ("45", "3", "211", "230", 2026),
+        ),
+        ("Glacier Letters (2026) 194, pp123–130", ("194", None, "123", "130", 2026)),
+        ("Glacier Letters Vol. 45, Issue 3: 211-230. https://x", ("45", "3", "211", "230", None)),
+        ("HemaSphere (2026) 10:3(e521)", ("10", "3", "e521", None, 2026)),
+        ("Atmos. Chem. Phys., 26, 1234–1250, 2026", ("26", None, "1234", "1250", 2026)),
+        # A last page can be shortened, and the dash can be a minus sign.
+        ("Korean J Med Educ 2026; 38(4): 316-23", ("38", "4", "316", "323", 2026)),
+        ("J. Am. Chem. Soc. 2026, 148, 1234\u22121250", ("148", None, "1234", "1250", 2026)),
     ],
 )
 def test_the_forms_journals_print(line, expected):
@@ -88,11 +113,19 @@ def test_the_forms_journals_print(line, expected):
         # The pages of the PDF after the article number.
         ("Journal of Cognition, 9(1): 12, pp. 1–20. DOI: https://x", ("9", "1", "12", None)),
         ("Annals of Global Health. 2026; 92(1): 134, 1–10.", ("92", "1", "134", None)),
+        (
+            "Journal of Open Psychology Data, 14: 11, pp. 1–21. DOI: https://x",
+            ("14", None, "11", None),
+        ),
         # ... and instead of it.
         ("SLEEP Advances, 2026, 7, 1–16", ("7", None, None, None)),
-        # A bare number after a space is the page number.
+        ("J. Am. Chem. Soc. 2026, 148, 1\u221216", ("148", None, None, None)),
+        # A bare number at the end is the number of the printed page.
         ("Vascular Health 2026 Vol. 40 7", ("40", None, None, None)),
+        ("Nature | Vol 649 | 4 January 2026 | 47", ("649", None, None, None)),
+        ("JAMA December 15, 2026 Volume 336, Number 23 2345", ("336", "23", None, None)),
         ("Medical Education Online, 31:1, 2769635, DOI: 10.5555/x", ("31", "1", "2769635", None)),
+        ("Journal of Glaciology, 53:1, 1-15, DOI: 10.5555/x", ("53", "1", None, None)),
     ],
 )
 def test_the_pages_of_the_pdf_are_not_the_place_in_the_volume(line, expected):
@@ -113,6 +146,7 @@ def test_the_pages_of_the_pdf_are_not_the_place_in_the_volume(line, expected):
         "Vascular Health and Risk Management 2026:22 7",
         "Aquaculture Nutrition, 2026",
         "Data collected at 10:30, 12 March 2026",
+        "Sensors 2023, 1, 0",
         "",
     ],
 )
@@ -127,6 +161,7 @@ def _choose(*lines, doi="10.5555/own.1", journal="BMC Psychology", year=2026):
 def test_a_head_that_names_the_journal_is_the_papers():
     found = _choose("Moreau and Okafor BMC Psychology (2026) 14:1934")
     assert (found.volume, found.first_page) == ("14", "1934")
+    assert _choose("ORIGINAL ARTICLE BMC Psychology (2026) 14:1934") == found
     assert (
         _choose("J. Clin. Med. 2026, 15, 9561", journal="Journal of Clinical Medicine").volume
         == "15"
@@ -139,13 +174,16 @@ def test_a_head_of_another_journal_needs_the_doi_or_a_second_page():
     assert _choose(line, line).volume == "3"
     assert _choose(f"{line} https://doi.org/10.5555/own.1").volume == "3"
     assert _choose(f"{line} https://doi.org/10.5555/other.2") is None
+    assert _choose(f"{line} https://doi.org/10.5555/own.12") is None
+    assert _choose(f"{line} https://doi.org/10.5555/ own.1").volume == "3"
 
 
 def test_the_only_head_counts_when_no_journal_is_known():
     line = "Psychiatry Investig 2026;23(12):1583-1593"
     assert _choose(line, journal=None).last_page == "1593"
-    # Without a date of publication nothing speaks for it.
+    # Without a date of publication nothing speaks for it, and with another DOI it is another paper.
     assert _choose(line, journal=None, year=None) is None
+    assert _choose(f"{line}. doi:10.5555/other.2", journal=None) is None
 
 
 @pytest.mark.parametrize(
@@ -155,6 +193,9 @@ def test_the_only_head_counts_when_no_journal_is_known():
         "See related article, BMC Psychology (2026) 14:1900",
         "Correction to: BMC Psychology (2026) 14:12",
         "This is a commentary on BMC Psychology (2026) 14:12",
+        "Linked Comment: BMC Psychology (2026) 14:9",
+        "Companion paper: BMC Psychology (2026) 14:1900",
+        "For the original article see BMC Psychology (2026) 14:12",
     ],
 )
 def test_a_line_about_another_work_is_left_out(line):
@@ -241,6 +282,19 @@ def test_an_issue_printed_in_the_place_of_the_page():
     assert _place(paper) == ("105", "49", None, None)
 
 
+def test_the_journal_medicine_prints_its_issue_in_the_place_of_the_page():
+    """Without the citation line of page 1, its heads alone would give page 49."""
+    paper = _paper("Lu et al. • Medicine (2026) 105:49", journal="Medicine")
+    assert apply_page_heads(paper) == ["volume", "issue"]
+    assert _place(paper) == ("105", "49", None, None)
+
+
+def test_the_text_of_a_template_is_nothing():
+    for head in ("JOURNAL OF LATEX CLASS FILES, VOL. 14, NO. 8, AUGUST 2021", "VOLUME 9, 2021"):
+        paper = _paper(head, head, head, published="2022-03-01")
+        assert apply_page_heads(paper) == []
+
+
 def test_the_setting_and_declared_metadata_turn_it_off():
     contents = PaperContents(
         sentences=[],
@@ -267,6 +321,8 @@ def test_the_setting_and_declared_metadata_turn_it_off():
         ("J Korean Med Sci. 2026 Nov 30;41(46):e290", "J Korean Med Sci"),
         ("Jiang et al., Sci. Adv. 12, eaei9139 (2026)", "Sci. Adv."),
         ("1528 Psychiatry Investig 2026;23(12):1521-1530", "Psychiatry Investig"),
+        ("Original Article Psychiatry Investig 2026;23(12):1521-1530", "Psychiatry Investig"),
+        ("Journal of Medical Case Reports (2026) 20:345", "Journal of Medical Case Reports"),
         (
             "pISSN 2383-6415 · eISSN 2383-6423 J Korean Biol Nurs Sci 2026;28(4):500-511",
             "J Korean Biol Nurs Sci",
@@ -275,6 +331,9 @@ def test_the_setting_and_declared_metadata_turn_it_off():
             "Vascular Health and Risk Management 2026:22 638981",
             "Vascular Health and Risk Management",
         ),
+        ("Rockefeller University Press J. Exp. Med. 2027 Vol. 224 No. 1 e20251149", "J. Exp. Med."),
+        ("e-ISSN 1643-3750 © Med Sci Monit, 2026; 32: e955555", "Med Sci Monit"),
+        ("Copyright © 2026 American College of Ice. J Bar Med 2026;12:345-350", None),
         # The authors' names stand before the journal's: where they end is not clear.
         ("Moreau and Okafor Glacier Letters (2026) 3:17", None),
         ("What melts first? Glacier Letters (2026) 3:17", None),
