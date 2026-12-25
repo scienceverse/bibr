@@ -25,6 +25,7 @@ import heapq
 import logging
 import math
 import re
+import statistics
 import threading
 import unicodedata
 import weakref
@@ -343,8 +344,15 @@ _TIGHT_GAP_BEFORE = frozenset("([")
 # (their gaps are at most the second number).
 _TIGHTEST_GAP_MIN = 0.072
 _TOUCHING_GAP = 0.01
+# Two words, or two numbers, are at least this part of the line's usual word space apart. A
+# narrower gap between their letters or digits is uneven letter spacing or a thin space.
+_WORD_SPACE_SHARE = 0.5
+# A line with fewer spaces than one in this many glyphs has lost some of them.
+_GLYPHS_PER_SPACE_MAX = 15
 # The most glyphs looked at to find where a list of raised marks begins.
 _RAISED_LIST_MAX = 24
+# The middle of a raised mark is at least this part of the line height above that of the line.
+_RAISED_MARK_RISE = 0.1
 # The capitals looked at on either side to tell spaced capitals from words.
 _SPACED_CAPITALS_REACH = 8
 # The two gaps around a word of one letter are alike. This is the most by which they differ.
@@ -518,6 +526,8 @@ def _is_tight_word_gap(
         and (after.isalnum() or after in _TIGHT_GAP_BEFORE)
     ):
         return False
+    if _is_cjk(before) or _is_cjk(after):
+        return False  # Japanese type sets a quarter of an em around a number ("2010|年").
     in_word = []
     for near, glyph in ((left, before), (right, after)):
         if near is None:
@@ -525,6 +535,8 @@ def _is_tight_word_gap(
         distance, beyond = near
         if distance < _TIGHTEST_GAP_MIN:
             in_word.append(distance)
+        elif glyph.isdigit() and beyond.isdigit():
+            return False  # The digits are spaced out ("doi.org/10.1017/s|0|1|4").
         elif glyph.isalpha() and beyond.isalpha():
             # Around "a" or "I" this is a word gap, too. Otherwise the letters are spaced out.
             alone = glyph == "a" or (glyph in "AI" and beyond.islower())
@@ -532,6 +544,8 @@ def _is_tight_word_gap(
                 return False
     if not in_word:
         return False
+    if right is not None and right[0] >= _TIGHTEST_GAP_MIN and right[1] in _NO_SPACE_BEFORE:
+        return False  # "2|0,": no word ends before a comma, so these are spaced out, too.
     if left is None or left[0] >= _TIGHTEST_GAP_MIN:  # *before* opens its word
         if after in _TIGHT_GAP_BEFORE:
             return False  # "f (x)"
@@ -546,6 +560,46 @@ def _is_tight_word_gap(
             and max(map(abs, in_word)) <= _TOUCHING_GAP
         )
     return gap >= _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR)
+
+
+def _usual_word_space(
+    records: list[tuple[str, float, float, bool]],
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]],
+    k: int,
+    known: dict[int, float | None],
+) -> float | None:
+    """The usual space between two words on the line of glyph *k*, in line heights.
+
+    It is the median of the gaps with whitespace in them. A line with hardly any has lost
+    them, so there its other wide gaps count, too. None where fewer than two gaps besides the
+    one behind glyph *k* show how wide the spaces are. *known* keeps the answer for all the
+    glyphs of the line, so each line is measured once.
+    """
+    if k in known:
+        return known[k]
+    start = k
+    while start > 0 and _same_line_gap(glyphs[start - 1][2], glyphs[start][2]) is not None:
+        start -= 1
+    spaces: list[float] = []
+    others: list[float] = []
+    end = start
+    while end + 1 < len(glyphs):
+        (ra, _, la), (rb, _, lb) = glyphs[end], glyphs[end + 1]
+        gap = _same_line_gap(la, lb)
+        if gap is None:
+            break
+        if any(records[index][0].isspace() for index in range(ra + 1, rb)):
+            spaces.append(gap)
+        elif gap >= _TIGHTEST_GAP_MIN:
+            others.append(gap)
+        end += 1
+    needed = 2
+    if _GLYPHS_PER_SPACE_MAX * len(spaces) < end - start:
+        spaces += others
+        needed += 1  # The gap behind glyph *k* is one of them.
+    usual = statistics.median(spaces) if len(spaces) >= needed else None
+    known.update(dict.fromkeys(range(start, end + 1), usual))
+    return usual
 
 
 def _in_spaced_capitals(
@@ -606,20 +660,30 @@ def _groups_a_number(
 def _in_raised_list(
     glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
 ) -> bool:
-    """Whether glyph *k* is a comma in a list of raised marks ("Su¹,²", "found³,⁴").
+    """Whether glyph *k* is a comma in a list of raised marks ("Su¹,²", "Wang ᶜ,ᵈ").
 
     The gap behind it is the comma's own, and the marks are read as one list.
     """
     if glyphs[k][1] not in ",;":
         return False
     for j in range(k, max(0, k - _RAISED_LIST_MAX), -1):
-        before, _, base = glyphs[j - 1]
+        before, letter, base = glyphs[j - 1]
         index, _, mark = glyphs[j]
-        if index != before + 1 or base is None or mark is None:
+        if base is None or mark is None:
             return False
         if _same_line_gap(base, mark) is None:
-            # A bracket or a sign from a taller font ("(1, 192, 224)") reaches higher itself.
-            return mark[3] > base[3] and _rising_script(base, mark)
+            height = base[3] - base[1]
+            rise = (mark[1] + mark[3] - base[1] - base[3]) / 2
+            # No mark follows a bracket or a sign. They come from a taller font: "(1, 192)".
+            return (
+                (letter.isalnum() or letter in _CLOSING_PUNCTUATION)
+                and 0 < mark[3] - mark[1] < height
+                and rise >= _RAISED_MARK_RISE * height
+                and mark[1] < base[3]
+                and _LINE_GAP_RANGE[0] <= (mark[0] - base[2]) / height <= _LINE_GAP_RANGE[1]
+            )
+        if index != before + 1:
+            return False
     return False
 
 
@@ -641,7 +705,7 @@ def _repair_word_boundaries(
     a space when the gap is word-sized), and a missing space is inserted when
     the gap is at least ``_WORD_GAP_MIN`` of the line height and
     ``_WORD_GAP_RATIO`` times an in-word gap next to it, or parts two words of a
-    tight line (:func:`_is_tight_word_gap`). Printed whitespace
+    tight line (:func:`_is_tight_word_gap`, :func:`_usual_word_space`). Printed whitespace
     and printed line breaks are never touched, and no space goes into a
     URL, DOI or e-mail address. *glyphs* holds the record index, char and
     loose box of every non-whitespace glyph, in order; the records in
@@ -661,6 +725,7 @@ def _repair_word_boundaries(
     # ("mail jane@uni.edu"). Preserve that space inside the matched run.
     marked: set[int] = set()
     word_gap_min = _WORD_GAP_MIN
+    word_spaces: dict[int, float | None] = {}
     for k in range(n_pairs):
         ra, ca, la = glyphs[k]
         rb, cb, lb = glyphs[k + 1]
@@ -732,6 +797,10 @@ def _repair_word_boundaries(
                     or _groups_a_number(glyphs, k)
                 ):
                     continue
+                if (ca.isalpha() and cb.isalpha()) or (ca.isdigit() and cb.isdigit()):
+                    usual = _usual_word_space(records, glyphs, k, word_spaces)
+                    if usual is None or gap < _WORD_SPACE_SHARE * usual:
+                        continue
             else:
                 in_word = [n[0] for n in near if n is not None and n[0] < word_gap_min]
                 if not in_word or gap < _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR):

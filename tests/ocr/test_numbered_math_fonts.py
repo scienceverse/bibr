@@ -624,6 +624,7 @@ def test_the_large_and_small_signs_of_mathtime():
         # The ring of an operator, before a letter that begins a word, or in a font of text.
         ("STIXTwoMath", "f ", "∘", " g", "f ∘ g"),
         ("CMSY10", "h ", "∘", " Cx", "h ∘ Cx"),
+        ("TeX_CM_Maths_Symbols", "x1 ", "◦", " x2", "x1 ◦ x2"),
         ("Times-Roman", "30 ", "◦", "C", "30 ◦C"),
     ],
 )

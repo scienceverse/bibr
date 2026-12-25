@@ -36,7 +36,6 @@ import re
 import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from itertools import islice
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -283,8 +282,8 @@ LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
     "wingdings-regular": _WINGDINGS_MAP,
 }
 
-# The ring that TeX's authors raise for a degree sign: "30 ◦C". Behind a digit or before
-# the C it stands for nothing else. Elsewhere it is an operator.
+# The ring that TeX's authors raise for a degree sign: "90◦", "30 ◦C". Right behind a digit or
+# before the C it stands for nothing else. Elsewhere it is an operator: "x1 ◦ x2".
 _RINGS = (0x25E6, 0x2218)
 _RING_FONT_RE = re.compile(r"cm_(?:bold_)?maths|cmsy|mtsy|math")
 _RING_MAP: dict[int, int] = dict.fromkeys(_RINGS, 0x00B0)
@@ -603,17 +602,29 @@ def _document_signs(pdf: Any) -> _Signs:
     return signs
 
 
-def _is_degree_sign(unicode_at: Callable[[int], int], index: int, count: int) -> bool:
-    """Whether the ring at *index* stands behind a digit or before the C of "°C"."""
+def _is_degree_sign(
+    unicode_at: Callable[[int], int],
+    box_at: Callable[[int], tuple[float, float, float, float]],
+    index: int,
+    count: int,
+) -> bool:
+    """Whether the ring at *index* stands right behind a digit or before the C of "°C".
 
-    def neighbours(places: range) -> str:
-        """The next two printed characters."""
-        codes = (unicode_at(place) for place in places)
-        return "".join(islice((chr(code) for code in codes if not chr(code).isspace()), 2))
-
-    before = neighbours(range(index - 1, max(-1, index - 5), -1))
-    after = neighbours(range(index + 1, min(count, index + 5)))
-    return before[:1].isdecimal() or after[:1] in ("C", "F") and not after[1:].isalnum()
+    pdfium can set a line break before a raised ring, so the digit before one counts where
+    the two overlap in height. The ring of a list stands below the line that ends there.
+    """
+    place = index - 1
+    while place >= 0 and unicode_at(place) in (0x0A, 0x0D):
+        place -= 1
+    if place >= 0 and chr(unicode_at(place)).isdecimal():
+        if place == index - 1:
+            return True
+        (_, low, _, high), (_, ring_low, _, ring_high) = box_at(place), box_at(index)
+        if ring_low < high and low < ring_high:
+            return True
+    places = range(index + 1, min(count, index + 5))
+    after = "".join(chr(unicode_at(place)) for place in places).lstrip()
+    return after[:1] in ("C", "F") and not after[1:2].isalnum()
 
 
 def math_font_repairs(textpage: Any, *, enabled: bool | None = None) -> dict[int, int]:
@@ -686,7 +697,12 @@ def math_font_repairs(textpage: Any, *, enabled: bool | None = None) -> dict[int
                 repairs[index] = ord(sign)
         elif code in fixed and (
             code not in _RINGS
-            or _is_degree_sign(lambda place: raw.FPDFText_GetUnicode(handle, place), index, count)
+            or _is_degree_sign(
+                lambda place: raw.FPDFText_GetUnicode(handle, place),
+                textpage.get_charbox,
+                index,
+                count,
+            )
         ):
             repairs[index] = fixed[code]
     return repairs

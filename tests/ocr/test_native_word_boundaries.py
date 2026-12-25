@@ -10,11 +10,14 @@ gaps without a space character, word groups split around punctuation.
 
 from __future__ import annotations
 
+import re
+
 import pypdfium2
 import pytest
 
 from bibr.ocr.native_text import (
     _build_page_char_records,
+    _in_raised_list,
     _reconstruct_text_from_records,
     _repair_word_boundaries,
     get_native_text_in_bbox,
@@ -212,8 +215,10 @@ def test_link_on_the_next_line_leaves_the_words_above_alone():
     assert "first.last@example.edu" in text
 
 
-def _repair_line(text: str, gap: float = 3.0, *, tall_bracket: bool = False) -> str:
-    """Repair one 12 pt line of 6 pt wide glyphs.
+def _repair_line(
+    text: str, gap: float = 3.0, *, space: float = 3.0, tall_bracket: bool = False
+) -> str:
+    """Repair one 12 pt line of 6 pt wide glyphs with a printed *space* between its words.
 
     "|" is a generated line break at a 3 pt gap and "~" a *gap* in pt with nothing in it.
     What stands between two "^" is raised and smaller. "(" comes from a font with a taller box
@@ -222,6 +227,10 @@ def _repair_line(text: str, gap: float = 3.0, *, tall_bracket: bool = False) -> 
     records, glyphs, breaks, x = [], [], set(), 72.0
     y0, y1 = 698.0, 710.0
     for ch in text:
+        if ch == " ":
+            records.append((ch, x + 1.5, 704.0, False))
+            x += space
+            continue
         if ch == "^":
             y0, y1 = (702.0, 712.0) if y1 == 710.0 else (698.0, 710.0)
             continue
@@ -276,7 +285,7 @@ def test_generated_break_between_letters_inside_a_link_joins(line, expected):
         ("in~24~h,~then~100~μM", "in 24 h, then 100 μM"),
         ("in~95%~of~them~(see~Table~2)", "in 95% of them (see Table 2)"),
         ("M~agnetic", "Magnetic"),  # a capital before its small capitals
-        ("a~pH of 7, see a~rXiv", "a pH of 7, see arXiv"),
+        ("a~pH~of~7,~see~a~rXiv", "a pH of 7, see arXiv"),
         ("G~(r) over the~(r)", "G(r) over the (r)"),
         ("R~E~S~U~L~T~S", "RESULTS"),
         ("SYSTEMAT~I~C", "SYSTEMATIC"),
@@ -284,15 +293,54 @@ def test_generated_break_between_letters_inside_a_link_joins(line, expected):
         ("THE~EFFECT~OF~ICE", "THE EFFECT OF ICE"),
         ("were matched~with~11~360~of~12~015~664.", "were matched with 11360 of 12015664."),
         ("(n=11~360)~and~p=0.000~12", "(n=11360) and p=0.00012"),
-        ("in~2019~120 and~1~20", "in 2019 120 and 1 20"),
-        ("when~I~was", "when I was"),
+        ("in~2019~120~of~them~and~14~20", "in 2019 120 of them and 14 20"),
+        ("when~I~was~there", "when I was there"),
         ("at~p~=~0.05~or~−~80", "at p=0.05 or−80"),  # the space around a sign
-        ("at~https://osf.io/~abc", "at https://osf.io/abc"),
+        ("see~data~at~https://osf.io/~abc", "see data at https://osf.io/abc"),
+        ("（昭和~47）年~4~月に~Tokyo", "（昭和47）年4月にTokyo"),
     ],
 )
 def test_the_narrow_word_gaps_of_a_tight_line_get_a_space(line, expected):
     """At 1/12 of the line height, only a gap between two words or numbers counts."""
     assert _repair_line(line, gap=1.0) == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "wide", "narrow"),
+    [
+        ("worsening of~symptoms in the group", "of symptoms", "ofsymptoms"),
+        ("the standar~d deviation of the data", "standar d", "standard"),
+        ("a sum of 20~19 cases in all", "20 19", "2019"),
+        # A thin space beside a number or a sign is meant.
+        ("in 95%~of them after 24~h", "95% of them after 24 h", "95% of them after 24 h"),
+    ],
+)
+def test_a_word_gap_is_at_least_half_as_wide_as_the_spaces_of_the_line(line, wide, narrow):
+    """Older PDFs set some letters 1/12 of the line height apart inside a word."""
+    assert wide in _repair_line(line, gap=1.0, space=1.9)
+    assert narrow in _repair_line(line, gap=1.0, space=3.0)
+
+
+@pytest.mark.parametrize("line", ["standar~d", "El~ectroni~c", "the standar~d"])
+def test_a_line_with_too_few_spaces_to_compare_with_stays(line):
+    assert _repair_line(line, gap=1.0, space=1.5) == line.replace("~", "")
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "10.1017/s0140525x03000104",
+        "https://doi.org/10.1177/1745691620974769",
+        "https://doi.org/10.1037/a0015631",
+        "10.1016/s0093-934x(03)00041-7",
+        "in 2019/20, as in 2016/17",
+    ],
+)
+def test_no_space_goes_into_evenly_spaced_letters_beside_a_tight_slash(link):
+    """MIT Press sets reference lines loosely, but "/" stands close to the next glyph."""
+    line = re.sub(r"(?<=[^/ ])(?=[^ ])", "~", link)
+
+    assert _repair_line(f"see {line} for more", gap=1.0, space=5.5) == f"see {link} for more"
 
 
 @pytest.mark.parametrize(
@@ -303,11 +351,24 @@ def test_the_narrow_word_gaps_of_a_tight_line_get_a_space(line, expected):
         ("was found.^12,~14–16^ It", "was found.12,14–16 It"),
         ("in Tables 1,~2", "in Tables 1, 2"),
         ("at 10^2^, 3,~4", "at 102, 3, 4"),
+        ("Weibing Wang ^c,~d^", "Weibing Wang c,d"),
+        ("one,~two ^c^", "one, two c"),
     ],
 )
 def test_a_list_of_raised_marks_stays_together(line, expected):
     """The gap behind a comma between raised marks is no word gap; on the line it is one."""
     assert _repair_line(line, gap=1.0) == expected
+
+
+def test_a_raised_mark_need_not_reach_above_the_line():
+    """In "Morano²,³" the marks end where the box of the letters does."""
+    boxes = [(380.0, 620.9, 386.9, 633.1), (387.3, 625.8, 391.0, 633.0)]
+    boxes += [(391.0, 625.8, 392.7, 633.0), (393.3, 625.8, 397.0, 633.0)]
+    glyphs = [(index, ch, box) for index, (ch, box) in enumerate(zip("o2,3", boxes, strict=True))]
+
+    assert _in_raised_list(glyphs, 2)
+    glyphs[0] = (0, "(", boxes[0])  # a bracket from a taller font: "(x, t)"
+    assert not _in_raised_list(glyphs, 2)
 
 
 def test_a_number_behind_a_tall_bracket_is_not_raised():
@@ -318,7 +379,11 @@ def test_a_number_behind_a_tall_bracket_is_not_raised():
 
 @pytest.mark.parametrize(
     ("line", "expected"),
-    [("sex~to~greater", "sex to greater"), ("in 3~weeks", "in 3 weeks"), ("BF1~0", "BF10")],
+    [
+        ("of~sex~to~greater", "of sex to greater"),
+        ("in 3~weeks", "in 3 weeks"),
+        ("BF1~0", "BF10"),
+    ],
 )
 def test_a_still_narrower_gap_counts_only_before_a_small_letter(line, expected):
     assert _repair_line(line, gap=0.9) == expected
