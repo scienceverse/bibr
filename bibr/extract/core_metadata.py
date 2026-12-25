@@ -233,6 +233,8 @@ _BACK_MATTER_AFFILIATIONS_RE = re.compile(
 _AFFILIATION_INITIALS_RE = re.compile(
     r"\((?P<codes>[A-Z][A-Z.]{1,6}(?:,\s*[A-Z][A-Z.]{1,6})*)\)\s*(?P<end>[.;]|$)"
 )
+# The people an address in a list belongs to: "West University, Perth (Kell, B. Moss);".
+_AFFILIATION_PEOPLE_RE = re.compile(r"\((?P<people>[^()]+)\)\s*(?:[;.]|$)")
 _DISCLOSURE_RE = re.compile(
     r"\b(?:grant\w*|funding|funded|supported|disclosure\w*|thanks?|equal(?:ly)?|contributed"
     r"|conflicts?|interest|patent\w*|reports?|received)\b",
@@ -2757,6 +2759,26 @@ def _initialled_affiliation_note(text: str, codes: dict[str, int]) -> list[tuple
     return [(owner, "; ".join(dict.fromkeys(values))) for owner, values in assignments.items()]
 
 
+def _bracketed_affiliation_list(text: str, families: dict[str, list]) -> list[tuple[int, str]]:
+    """Read "West University, Perth (Kell, Moss); East Institute, Oslo (B. Till)".
+
+    JAMA's journals print family names, with initials where two authors share one, and the
+    CDC's initials and family names. A name that fits no author, or two, gets nothing.
+    """
+    listed: dict[int, list[str]] = {}
+    start = 0
+    for group in _AFFILIATION_PEOPLE_RE.finditer(text):
+        institution = _clean_affiliation_value(text[start : group.start()])
+        start = group.end()
+        for person in re.split(r",\s*|\s+(?:and|&)\s+", group["people"]):
+            fits = _authors_named(person, families) or [
+                author for author, _ in families.get(_fold(person), ())
+            ]
+            if len(fits) == 1 and institution and "@" not in institution:
+                listed.setdefault(fits[0].author_id, []).append(institution)
+    return [(owner, "; ".join(dict.fromkeys(values))) for owner, values in listed.items()]
+
+
 def _orcid_note_owner(line: str, names: dict[str, int]) -> int | None:
     """A standalone full name followed by its ORCID in an address directory."""
     if "orcid.org/" not in line.casefold():
@@ -2856,9 +2878,11 @@ def _reconcile_affiliation_notes(authors: list[PaperAuthor], frame: pd.DataFrame
             for code in _author_initial_codes(author):
                 index.setdefault(code, set()).add(author.author_id)
     unique = {key: next(iter(ids)) for key, ids in index.items() if len(ids) == 1}
+    families = _index_authors_by_family(authors)
     found: dict[int, set[str]] = {}
     pending: tuple[str, int] | None = None
-    for row in frame.itertuples(index=False):
+    rows = list(frame.itertuples(index=False))
+    for row, following in zip(rows, [*rows[1:], None], strict=True):
         previous, pending = pending, None
         if not isinstance(row.text, str):
             continue
@@ -2902,6 +2926,11 @@ def _reconcile_affiliation_notes(authors: list[PaperAuthor], frame: pd.DataFrame
                 # whole byline distinguishes initials from other acronyms.
                 if not labelled and len({owner for owner, _ in entries}) != len(authors):
                     continue
+            if not entries and labelled and _AFFILIATION_PEOPLE_RE.search(part):
+                if following and isinstance(following.text, str) and part[-1] not in ".;)":
+                    # The column ends within an address: the list goes on in the next one.
+                    part = f"{part} {_normalize_affiliation_match_text(following.text)}"
+                entries = _bracketed_affiliation_list(part, families)
             for owner, value in entries:
                 found.setdefault(owner, set()).add(value)
     resolved = {owner: next(iter(values)) for owner, values in found.items() if len(values) == 1}
@@ -4281,7 +4310,7 @@ class CoreMetadataExtractor:
         (:meth:`extract`), which has the ``PaperContents`` handle.
         """
         authors: list[PaperAuthor] = []
-        seen: set[tuple[str, str]] = set()
+        seen: dict[tuple[str, str], PaperAuthor] = {}
         for a in llm_authors:
             given = _strip_email_fragments(strip_affiliation_markers(a.given))
             family = _strip_email_fragments(strip_affiliation_markers(a.family))
@@ -4314,11 +4343,12 @@ class CoreMetadataExtractor:
                 and not _CONSORTIUM_NAME_RE.search(family_s)
             ):
                 continue
-            # (c) exact-duplicate (given, family) pair — collapse, keep first.
+            # (c) exact-duplicate (given, family) pair — collapse, keep first. A byline
+            # printed twice can have its affiliations under the second copy only.
             key = (given_s.casefold(), family_s.casefold())
             if key in seen:
+                seen[key].affiliation = seen[key].affiliation or a.affiliation or ""
                 continue
-            seen.add(key)
 
             authors.append(
                 PaperAuthor.model_validate(
@@ -4331,6 +4361,7 @@ class CoreMetadataExtractor:
                     }
                 )
             )
+            seen[key] = authors[-1]
 
         # (d) runaway repetition loop — keep the leading distinct run.
         if cap is not None and len(authors) > cap:

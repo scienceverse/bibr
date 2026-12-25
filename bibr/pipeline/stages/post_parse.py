@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from bibr.config import GlobalSettings
     from bibr.extract.front_matter import FrontMatterResolution
     from bibr.models import PaperMetadata
-    from bibr.paper import Paper
+    from bibr.paper import Paper, PaperAuthor
     from bibr.paper_contents import CitationLinkingReceipt, PaperContents, PaperSection
     from bibr.pipeline.classifier_resources import ClassifierResources
     from bibr.pipeline.context import PipelineContext
@@ -1632,6 +1632,23 @@ def _decide_record_fields(paper_metadata, *, native: bool, doc_info_authors=None
         )
 
 
+def _lists_linked_affiliations(text: str, authors: list[PaperAuthor]) -> bool:
+    """Whether *text* is a list that has gone to its authors: "West University (Kell); East ...".
+
+    The tagger can read such a list as one affiliation, which no author carries.
+    """
+    from bibr.extract.research_integrity import affiliation_key
+
+    rest = affiliation_key(text)
+    linked = {affiliation_key(t) for a in authors for t in (a.affiliation or "").split("; ")}
+    found = 0
+    for key in sorted(linked - {""}, key=len, reverse=True):
+        if key in rest:
+            rest = rest.replace(key, " ")
+            found += 1
+    return found > 1
+
+
 def _apply_front_matter_rules(contents, paper_metadata, *, abstained: bool = False) -> None:
     """What the local front-matter rules add to the tagger's answer, in a run with no LLM.
 
@@ -1660,6 +1677,7 @@ def _apply_front_matter_rules(contents, paper_metadata, *, abstained: bool = Fal
         return
     tagged = getattr(contents, "front_tagger_result", None)
     rows = tagged.affiliation_rows() if tagged is not None else []
+    rows = [row for row in rows if not _lists_linked_affiliations(row.text, paper_metadata.authors)]
     if rows and not paper_metadata.affiliations:
         apply_decision(
             paper_metadata,

@@ -292,6 +292,35 @@ def test_a_fully_reconciled_lettered_byline_does_not_export_clipped_anonymous_ro
     assert metadata.authors[0].affiliation == "Department of Biology, East University"
 
 
+def test_a_list_that_went_to_its_authors_is_no_affiliation_without_an_author():
+    from bibr.front_tagger.assemble import TaggedFrontMatter
+    from bibr.paper import PaperAuthor
+    from bibr.pipeline.stages.post_parse import _apply_front_matter_rules
+
+    west, east = "West University, Perth", "Department of Law, East University, Oslo"
+    tagged = TaggedFrontMatter(
+        title_keywords=None,
+        byline=None,
+        unattached_affiliations=[
+            f"{west} (L. Silva); {east} (O. Morn)",
+            # An address of its own, though it ends like one that has an author.
+            "Museum of Law, East University, Oslo",
+            "School of Tides, West University, Perth",
+        ],
+    )
+    metadata, contents = _front_matter(tagged=tagged)
+    metadata.authors = [
+        PaperAuthor(author_id=1, given="Lena", family="Silva", affiliation=west),
+        PaperAuthor(author_id=2, given="Omar", family="Morn", affiliation=f"{east}; {west}"),
+        PaperAuthor(author_id=3, given="Bea", family="Till", affiliation="East University, Oslo"),
+    ]
+    _apply_front_matter_rules(contents, metadata)
+    assert [a.text for a in metadata.affiliations] == [
+        "Museum of Law, East University, Oslo",
+        "School of Tides, West University, Perth",
+    ]
+
+
 async def test_reconciling_affiliation_letters_preserves_orcid_links_on_the_printed_spelling():
     from bibr.schemas import AuthorLLM
     from tests.pipeline.test_standard_mode import _tagged, _tagger_alone_extractor
