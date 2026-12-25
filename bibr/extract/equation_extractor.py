@@ -369,7 +369,9 @@ _COEFFICIENT_RE = re.compile(
 _COUNT_NAMES = frozenset({"n", "N", "k"})
 _SPACED_THOUSANDS_RE = re.compile(
     r"(?:[ \u00a0\u2009\u202f]\d{3})++"
-    r"(?!\d|\.\d|\s?(?:[%°]|(?:[cmnkµμ]?[gmlLMs]|Hz|min|h)\b))"  # "n = 12 100 mg"
+    # Not a second value with its unit or its range: "n = 12 100 mg", "n = 12 120–140 kg".
+    r"(?!\d|\.\d|\s?[–−-]\s?\d|\s?(?:[%°]|(?:[cmnkµμp]?(?:[gmlLMs]|mol)|[kMG]?(?:Hz|Pa)|k?(?:cal|Da)"
+    r"|[mkM][WJV]|mmHg|I?U|rpm|min|h)\b))"
 )
 _THOUSANDS_RE = re.compile(r"[−–-]?\s*\d{1,3}(?:,\d{3})+(?!\d)")
 
@@ -415,7 +417,8 @@ def _count_value(lhs: str, rhs: str, text: str, end: int) -> str:
     if lhs not in _COUNT_NAMES or _THOUSANDS_RE.match(rhs):
         return rhs
     if re.fullmatch(r"[1-9]\d{0,2}", rhs) and (m := _SPACED_THOUSANDS_RE.match(text, end)):
-        return rhs + m.group()
+        # Three groups of three digits are a list: "n = 120 130 115 in the three arms".
+        return rhs if len(rhs) == 3 and len(m.group()) > 4 else rhs + m.group()
     whole = _INTEGER_RE.match(rhs)
     if whole and rhs.startswith((",", "{,}"), whole.end()) and whole.group().strip("−–- 0"):
         return whole.group()

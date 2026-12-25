@@ -345,6 +345,8 @@ _TIGHTEST_GAP_MIN = 0.072
 _TOUCHING_GAP = 0.01
 # The most glyphs looked at to find where a list of raised marks begins.
 _RAISED_LIST_MAX = 24
+# The capitals looked at on either side to tell spaced capitals from words.
+_SPACED_CAPITALS_REACH = 8
 # The two gaps around a word of one letter are alike. This is the most by which they differ.
 _ONE_LETTER_WORD_RATIO = 1.1
 # Gaps outside this range (in line heights) are not neighbours on one line.
@@ -549,14 +551,27 @@ def _is_tight_word_gap(
 def _in_spaced_capitals(
     glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
 ) -> bool:
-    """Whether glyph *k* ends a kerned pair in a word of spaced capitals ("RESULT|S")."""
-    if k < 2 or not all(glyphs[j][1].isupper() for j in range(k - 2, k + 2)):
+    """Whether the gap behind glyph *k* is inside a word of spaced capitals ("RESULT|S").
+
+    The two letters before it can stand close ("LT"). Most gaps around it are wide then;
+    in "EFFECT OF|ICE" only those between the words are.
+    """
+    if not (glyphs[k][1].isupper() and glyphs[k + 1][1].isupper()):
         return False
-    (ra, _, la), (rb, _, lb) = glyphs[k - 2], glyphs[k - 1]
-    if rb != ra + 1 or la is None or lb is None:
-        return False
-    gap = _same_line_gap(la, lb)
-    return gap is not None and gap >= _TIGHTEST_GAP_MIN
+    wide = tight = 0
+    for j, step in ((k, -1), (k + 1, 1)):
+        for _ in range(_SPACED_CAPITALS_REACH):
+            beyond = j + step
+            if not (0 <= beyond < len(glyphs) and glyphs[beyond][1].isupper()):
+                break
+            (ra, _, la), (rb, _, lb) = glyphs[min(j, beyond)], glyphs[max(j, beyond)]
+            gap = _same_line_gap(la, lb) if rb == ra + 1 else None
+            if gap is None:
+                break
+            wide += gap >= _TIGHTEST_GAP_MIN
+            tight += gap < _TIGHTEST_GAP_MIN
+            j = beyond
+    return wide > tight
 
 
 def _groups_a_number(
@@ -603,7 +618,8 @@ def _in_raised_list(
         if index != before + 1 or base is None or mark is None:
             return False
         if _same_line_gap(base, mark) is None:
-            return _rising_script(base, mark)
+            # A bracket or a sign from a taller font ("(1, 192, 224)") reaches higher itself.
+            return mark[3] > base[3] and _rising_script(base, mark)
     return False
 
 

@@ -169,8 +169,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "-induced" and similar endings usually keep their hyphen.
 - Words that a PDF sets close together get their space: whole lines of some Taylor &
   Francis papers were one word ("tointerpretcautiously"), and Wiley's papers lost the thin
-  space before a unit ("24h", "50μm"). In 512 recent papers 1,200 spaces came back, in 84
-  papers. A number whose digits stand in groups ("11 360") stays one number.
+  space before a unit ("24h", "50μm"). In 512 recent papers more than 1,100 spaces came
+  back, in 81 papers. A number whose digits stand in groups ("11 360") stays one number.
 - A sample size with a space in it is read whole: "n = 11 360" was `n = 11`.
 - A hyphen at a line end that waits for the next word keeps its space: "pre- and
   post-test", not "pre-and post-test" or "mesoand micro-level".

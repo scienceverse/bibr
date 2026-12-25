@@ -683,6 +683,11 @@ class TestCompleteValues:
             ("Group one (n = 12 100% female) and more.", [("n", "", "=", "12")]),
             ("Group one, n = 12 100 mg of it.", [("n", "", "=", "12")]),
             ("Group one, n = 12 100.5 of it.", [("n", "", "=", "12")]),
+            ("Group one, n = 12 200 nmol of it.", [("n", "", "=", "12")]),
+            ("Group one, n = 24 120 mmHg at rest.", [("n", "", "=", "24")]),
+            ("Group one, n = 12 120–140 kg each.", [("n", "", "=", "12")]),
+            ("We had n = 120 130 115 in the three arms.", [("n", "", "=", "120")]),
+            ("We had n = 120 130 people in all.", [("n", "", "=", "120 130")]),
             # "n = 9" is too small to be told from an index, and so is "n = 9,7"
             ("Recordings came from n = 9,7 cells.", []),
             # A 0 before the comma makes it a decimal, not a count

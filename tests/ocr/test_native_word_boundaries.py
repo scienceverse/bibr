@@ -212,11 +212,12 @@ def test_link_on_the_next_line_leaves_the_words_above_alone():
     assert "first.last@example.edu" in text
 
 
-def _repair_line(text: str, gap: float = 3.0) -> str:
+def _repair_line(text: str, gap: float = 3.0, *, tall_bracket: bool = False) -> str:
     """Repair one 12 pt line of 6 pt wide glyphs.
 
     "|" is a generated line break at a 3 pt gap and "~" a *gap* in pt with nothing in it.
-    What stands between two "^" is raised and smaller.
+    What stands between two "^" is raised and smaller. "(" comes from a font with a taller box
+    where *tall_bracket* is set.
     """
     records, glyphs, breaks, x = [], [], set(), 72.0
     y0, y1 = 698.0, 710.0
@@ -232,7 +233,8 @@ def _repair_line(text: str, gap: float = 3.0) -> str:
             records += [("\r", 0.0, 0.0, True), ("\n", 0.0, 0.0, True)]
             x += 3.0
             continue
-        glyphs.append((len(records), ch, (x, y0, x + 6.0, y1)))
+        box = (x, 694.8, x + 6.0, 714.8) if tall_bracket and ch == "(" else (x, y0, x + 6.0, y1)
+        glyphs.append((len(records), ch, box))
         records.append((ch, x + 3.0, 704.0, False))
         x += 6.0
     return "".join(record[0] for record in _repair_word_boundaries(records, glyphs, breaks))
@@ -279,6 +281,7 @@ def test_generated_break_between_letters_inside_a_link_joins(line, expected):
         ("R~E~S~U~L~T~S", "RESULTS"),
         ("SYSTEMAT~I~C", "SYSTEMATIC"),
         ("R~E~S~U~LT~S and", "RESULTS and"),  # "LT" is kerned
+        ("THE~EFFECT~OF~ICE", "THE EFFECT OF ICE"),
         ("were matched~with~11~360~of~12~015~664.", "were matched with 11360 of 12015664."),
         ("(n=11~360)~and~p=0.000~12", "(n=11360) and p=0.00012"),
         ("in~2019~120 and~1~20", "in 2019 120 and 1 20"),
@@ -305,6 +308,12 @@ def test_the_narrow_word_gaps_of_a_tight_line_get_a_space(line, expected):
 def test_a_list_of_raised_marks_stays_together(line, expected):
     """The gap behind a comma between raised marks is no word gap; on the line it is one."""
     assert _repair_line(line, gap=1.0) == expected
+
+
+def test_a_number_behind_a_tall_bracket_is_not_raised():
+    """ "(1, 192, 224)" lost the space behind its first comma and read as 1,192."""
+    for tall in (False, True):
+        assert _repair_line("size=(1,~192,~224)", 1.0, tall_bracket=tall) == "size=(1, 192, 224)"
 
 
 @pytest.mark.parametrize(
