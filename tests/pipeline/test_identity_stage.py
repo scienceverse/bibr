@@ -516,3 +516,20 @@ async def test_identity_stage_takes_nothing_from_a_citation_with_another_doi():
         [],
     )
     assert paper.metadata.journal is None
+
+
+async def test_a_running_head_reaches_the_record_through_both_stages():
+    """Post-parse collects the heads that print a volume, the identity stage fills the record."""
+    from bibr.pipeline.stages.identity import IdentityValidationStage
+    from bibr.pipeline.stages.post_parse import post_parse
+
+    contents = _paper("Article DOI: 10.1234/paper").contents
+    contents.detected_headers = ["Journal of Tests (2026) 14:1934"] * 2
+    paper = await post_parse(contents=contents, file_name="x.pdf", file_hash="a" * 16, no_llm=True)
+    assert (paper.metadata.volume, paper.metadata.first_page) == (None, None)
+    state = FileState(path=Path("paper.pdf"), paper=paper)
+
+    await IdentityValidationStage().run(_ctx(state))
+
+    assert (paper.metadata.volume, paper.metadata.first_page) == ("14", "1934")
+    assert paper.metadata.journal == "Journal of Tests"

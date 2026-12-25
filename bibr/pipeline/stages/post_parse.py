@@ -1509,6 +1509,24 @@ async def _read_printed_citation(
         logger.warning("Reading the printed citation failed", exc_info=True)
 
 
+def _read_page_heads(contents: PaperContents, settings: GlobalSettings) -> None:
+    """Collect the running heads that print the paper's volume (``page_head_citation``).
+
+    With ``SELF_CITATION_METADATA`` on, on an input that does not declare its own
+    metadata. No model reads them, so it needs neither an LLM nor the parser.
+    """
+    if (
+        getattr(settings, "SELF_CITATION_METADATA", False) is not True
+        or getattr(contents, "preparsed_metadata", None) is not None
+    ):
+        return
+    from bibr.extract.page_head_citation import read_page_heads
+
+    contents.page_heads = read_page_heads(
+        [*(contents.detected_headers or ()), *(contents.detected_footers or ())]
+    )
+
+
 def _decide_record_fields(paper_metadata, *, native: bool, doc_info_authors=None) -> None:
     """Decide the fields the core extractor decides, when it did not run.
 
@@ -2200,6 +2218,8 @@ async def post_parse(
 
         def on_core_ready(metadata: Any) -> None:
             _prefetch_ror_for(metadata, include_funders=False)
+
+    _read_page_heads(contents, effective_settings)
 
     # The client is shared across concurrently-processed files; the contextvar
     # scopes usage attribution to this file's task tree (no snapshot diffing).

@@ -76,6 +76,17 @@ column name, and names the tables to check first.
   refuse to start without it, and warns about a `REDIS_URL` it cannot read.
 - "Created with BioRender.com" below a figure is no longer listed as a link. An
   address with a path (`BioRender.com/m3o0ecx`) still is.
+- **A paper's own volume and pages.** Standard mode left `metadata.volume` empty for two
+  of three papers, although most print it on their pages: "BMC Psychology (2026) 14:1934",
+  "J. Clin. Med. 2026, 15, 9498". bibr now reads the volume, the issue and the pages or
+  article number from the running heads, and the journal when it found none. A line about
+  another work ("Reprinted from ...") is left out, and a value that was found is never
+  replaced. `SELF_CITATION_METADATA=false` turns it off.
+- The citation under a heading that says only "CITATION", as Frontiers prints it, is read
+  like one after "Citation:".
+- An article number is no longer replaced by the pages of the PDF printed after it
+  ("9(1): 12, pp. 1-20" is article 12, not page 1). Pages from 1 without an issue
+  ("2026, 7, 1-16") count the PDF as well and are left out.
 
 **Sections and headings**
 

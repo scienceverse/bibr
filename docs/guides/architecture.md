@@ -341,8 +341,15 @@ only what the extraction left empty (journal, volume, issue, pages, year; the
 title and authors only when none were found), through
 `field_decisions.fill_empty` for the decided fields, and records the check,
 the fields filled and where the two agree in
-`extraction.diagnostics.self_citation`. `SELF_CITATION_METADATA=false` turns
-it off; it runs only with the `ner` parse strategy.
+`extraction.diagnostics.self_citation`. It runs only with the `ner` parse
+strategy.
+
+The running heads come after that line (`bibr/extract/page_head_citation.py`).
+Post-parse collects the ones that print a volume, in the forms journals use; the
+identity stage takes the one that is the paper's own (it prints the paper's DOI
+or journal, or stands on two pages, and its year fits) and fills what is still
+empty of the volume, issue and pages, and the journal when none was found. No
+model reads them. `SELF_CITATION_METADATA=false` turns both off.
 
 Extraction and enrichment have separate completion evidence, so a failed or delayed
 external lookup need not force OCR and extraction to run again. The

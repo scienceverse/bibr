@@ -135,15 +135,19 @@ def _apply_printed_citation(paper) -> None:
     """Fill empty metadata from the paper's printed citation, now that its DOI is known.
 
     Post-parse found and parsed the line (``bibr.extract.self_citation``); its
-    DOI is compared with the DOI selected here. A failure leaves the metadata
-    as extracted.
+    DOI is compared with the DOI selected here. The volume, issue and pages it
+    does not give are read from the running heads
+    (``bibr.extract.page_head_citation``). A failure leaves the metadata as
+    extracted.
     """
+    from bibr.extract.page_head_citation import apply_page_heads
     from bibr.extract.self_citation import apply_printed_citation
 
-    try:
-        apply_printed_citation(paper)
-    except Exception:  # noqa: BLE001 - a second source must never fail the paper
-        logger.warning("Could not apply the printed citation", exc_info=True)
+    for apply in (apply_printed_citation, apply_page_heads):
+        try:
+            apply(paper)
+        except Exception:  # noqa: BLE001 - a second source must never fail the paper
+            logger.warning("Could not apply the printed citation", exc_info=True)
 
 
 def doi_field_source(source_kind: str) -> str:
