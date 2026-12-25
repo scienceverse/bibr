@@ -163,12 +163,12 @@ _SMALL_WORDS_RE = re.compile(
 _NOT_A_NAME_RE = re.compile(
     r"\bet\s?al\b\.?|\b(?:(?:original|research|review)\s(?:article|paper|report)|original\sresearch|"
     r"(?:brief|short)\s(?:report|communication)|case\sreport|systematic\sreview)\b|\b(?:[pe]-?)?ISSN\b[\s:]*[\dX-]+|\b(?:doi\b|https?://|10\.\d{4})\S*|"
-    r"(?:19|20)\d\d\b|^\d+\s|[|©\u2022\u00b7/]",
+    r"(?:19|20)\d\d\b|^\d+\s|[|©\u2022\u00b7]|\s/|/\s",
     re.IGNORECASE,
 )
-# A publisher before the name ("Rockefeller University Press J. Exp. Med.").
+# A publisher before the name ("Rockefeller University Press J. Exp. Med."), not "Publications of the ...".
 _PUBLISHER_RE = re.compile(
-    r"\b(?:university\spress|publishers?|publications|inc|ltd|llc)\b\.?", re.IGNORECASE
+    r"\b(?:university\spress|publishers?|publications(?!\sof\b)|inc|ltd|llc)\b\.?", re.IGNORECASE
 )
 # The same right before the citation ("© 2026 American Psychological Association 2026, Vol. 111").
 _SOCIETY_RE = re.compile(
@@ -176,11 +176,19 @@ _SOCIETY_RE = re.compile(
     r"(?:association|society|college|academy|institute|federation|university|foundation|union)\W*$",
     re.IGNORECASE,
 )
-# The kind of article before the name ("Editorial Psychiatry Investig"), not "Review of Psychology".
+# The kind of article before the name ("Editorial Psychiatry Investig", "REVIEW Journal of Neurology"),
+# not "Review of Psychology", "Review and Expositor" or "Review Journal of Autism".
 _KIND_RE = re.compile(
-    r"^\W*(?:editorial|commentary|(?:invited\s|mini-?\s?|narrative\s|scoping\s)?review|perspective|"
-    r"letters?\sto\sthe\seditors?|meta-?analysis)\b\W*(?=(?!of\b)[^\W\d_][\w.]*\s+\w)",
+    r"^\W*(?!(?-i:Review)\sJournal\b)(?:editorial|commentary|(?:invited\s|mini-?\s?|narrative\s|scoping\s)?review|"
+    r"perspective|letters?\sto\sthe\seditors?|meta-?analysis)\b\W*(?=(?!(?:of|and)\b)[^\W\d_][\w.]*\s+\w)",
     re.IGNORECASE,
+)
+# The months of the issue after the name ("AERA Open January-December 2026, Vol. 12").
+_FULL_MONTH = (
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+)
+_ISSUE_MONTHS_RE = re.compile(
+    rf"[\s,]+{_FULL_MONTH}(?:\s?(?:{_DASH}|/)\s?{_FULL_MONTH})?[\s,]*$", re.IGNORECASE
 )
 # Who holds the copyright ("© 2026 American College of Surgery. ") is not the journal.
 _HOLDER_RE = re.compile(
@@ -435,6 +443,7 @@ def _printed_journal(name: str, families: Iterable[str | None]) -> str | None:
     if _HOLDER_RE.search(name) or _SOCIETY_RE.search(name):
         return None
     name = re.sub(r"[\s,]*\bvol(?:ume|\.)?\s*$", "", name, flags=re.IGNORECASE)
+    name = _ISSUE_MONTHS_RE.sub("", name)
     name = _PUBLISHER_RE.split(_NOT_A_NAME_RE.split(name)[-1])[-1]
     name = _KIND_RE.sub("", name)
     name = re.sub(r"^\W+|[^\w.]+$", "", name)

@@ -351,6 +351,22 @@ def test_the_setting_and_declared_metadata_turn_it_off():
         ("Editorial Psychiatry Investig 2026;23(12):1521-1530", "Psychiatry Investig"),
         ("Invited Review J Clin Neurol 2026;22(3):211-230", "J Clin Neurol"),
         ("Review of Glacier Studies 2026;22(3):211-230", "Review of Glacier Studies"),
+        ("Review and Expositor 2026, Vol. 123(1) 12–25", "Review and Expositor"),
+        ("REVIEW Journal of Glaciology (2026) 273:123–145", "Journal of Glaciology"),
+        (
+            "Review Journal of Autism and Developmental Disorders (2026) 13:123–145",
+            "Review Journal of Autism and Developmental Disorders",
+        ),
+        (
+            "Publications of the Astronomical Society of Japan (2026) 78, 123–140",
+            "Publications of the Astronomical Society of Japan",
+        ),
+        ("AERA Open January-December 2026, Vol. 12, No. 1, pp. 1–16", "AERA Open"),
+        (
+            "IEEE/ACM TRANSACTIONS ON NETWORKING, VOL. 34, NO. 1, FEBRUARY 2026",
+            "IEEE/ACM TRANSACTIONS ON NETWORKING",
+        ),
+        ("J. Hennert et al. / Cognitive Science 50 (2026) e70297", "Cognitive Science"),
         # The authors' names stand before the journal's: where they end is not clear.
         ("Moreau and Okafor Glacier Letters (2026) 3:17", None),
         ("What melts first? Glacier Letters (2026) 3:17", None),
