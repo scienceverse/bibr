@@ -6,9 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+Standard mode puts fewer numbers of a table into the wrong row or under the wrong
+column name, and names the tables to check first.
+
 **When you upgrade**
 
+- bibr downloads a new table model (124 MB) when it first reads a PDF with a table.
+  The old one is no longer used.
+- A computer without internet access needs this model first. Read a PDF with a table
+  while it is online, or copy the model there. Without it, bibr only warns and rebuilds
+  tables from the positions of the words alone, which is much worse.
 - Papers in the OCR cache are read again once.
+- If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old model, remove the
+  setting. bibr cannot use that model any more: it logs a warning and rebuilds tables
+  from the positions of the words alone.
+
+### Added
+
+- Standard mode names the tables whose numbers may stand in the wrong row or column.
+  The new warning `VAL_TABLE_SUSPECT` in `extraction.validation.issues` gives their
+  numbers and pages, and `evidence_ids` their `table_id` (`table:2`). `bibr chew`,
+  `bibr inspect` and the demo show it. It never holds back a result. In our tests it
+  named 15% of the tables. Nearly half of these had a mistake, and one in ten of the
+  others.
+
+### Changed
+
+- Standard mode finds the rows and columns of tables with another model,
+  [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl) by APEX:E3. bibr loads it from
+  [our unchanged copy](https://huggingface.co/scienceverse/bibr-ae3-tl). It looks at the
+  whole page, the old one only at the cut-out table. All words and numbers still come
+  from the PDF.
+  In the [300 new papers](LIMITATIONS.md#on-300-new-papers), 13% of the tables now have
+  a number in the wrong row, or a wrong row or column name; in 0.10.0 it was 26%. We
+  also used these papers to improve the reading. In 300 other papers, the share fell
+  from 24% to 14%.
+- bibr corrects the model where the printed words show more than it found. It adds
+  missed rows and columns, divides rows that share a box, and counts all lines of a
+  header as header rows. In a list of abbreviations, each entry is a row. Raised and
+  lowered marks stay with the word they belong to.
+- A name in the first column that stands for several rows is more often one merged
+  cell. `contents` repeats it in each of these rows, where it often left the later
+  rows empty.
+- A note below the last row that belongs to the table's area gets a row of its own.
+  Before, its words ran into the cells above.
 
 ### Fixed
 

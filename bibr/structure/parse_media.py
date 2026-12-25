@@ -589,6 +589,7 @@ class MediaHandlersMixin(PDFParserState):
         *,
         preparsed_rows: list[list[str]] | None = None,
         preparsed_header_rows: int | None = None,
+        doubtful: bool = False,
     ) -> None:
         """Parse a table (HTML or markdown) into a PaperTable."""
         from bibr.ocr.table_headers import count_html_header_rows, flatten_header_levels
@@ -701,6 +702,7 @@ class MediaHandlersMixin(PDFParserState):
             tbl_html=html,
             df=df.copy(deep=True),
             provenance=list(provenance),
+            doubtful=doubtful,
         )
         table = PaperTable(
             table_id=self._table_counter,

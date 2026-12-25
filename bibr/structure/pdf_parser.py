@@ -1716,6 +1716,7 @@ class PDFParser(HeadingHandlersMixin):
                 bbox,
                 preparsed_rows=grid[:keep],
                 preparsed_header_rows=region.text_layer_table_header_rows,
+                doubtful=bool(region.text_layer_table_doubtful),
             )
         else:
             from bibr.structure.section_classifier import _classify_lookup
@@ -2195,6 +2196,7 @@ class PDFParser(HeadingHandlersMixin):
                     bbox,
                     preparsed_rows=table_rows,
                     preparsed_header_rows=region.text_layer_table_header_rows,
+                    doubtful=bool(region.text_layer_table_doubtful),
                 )
                 # A note the table's box took in follows the table as any note
                 # under a table does.

@@ -14,6 +14,8 @@ from types import ModuleType
 import pytest
 import yaml
 
+from bibr.ocr.table_tsr import TSR_MODEL_FILE
+
 ROOT = Path(__file__).parents[1]
 SPACE_DIR = ROOT / "spaces" / "huggingface"
 SYNC_SCRIPT = ROOT / "scripts" / "ci" / "sync_hf_space.py"
@@ -259,10 +261,10 @@ def test_space_prefetch_names_only_the_files_standard_mode_loads():
     specs = {repo: patterns for repo, _rev, patterns in prefetch.standard_model_files()}
 
     # The classifier repos keep 0.6 GB and 1.2 GB of PyTorch weights beside the
-    # ONNX bundle the runtime opens, and the table repo seven exports of one model.
+    # ONNX bundle the runtime opens, and the table repo several versions of its model.
     assert specs["scienceverse/bibr-section-classifier-v6-mmbert-base"] == ("onnx/*",)
     assert specs["scienceverse/bibr-paper-classifier"] == ("onnx/*",)
-    assert specs["Xenova/table-transformer-structure-recognition-v1.1-all"] == ("onnx/model.onnx",)
+    assert specs["scienceverse/bibr-ae3-tl"] == (TSR_MODEL_FILE,)
     assert all(revision for _repo, revision, _patterns in prefetch.standard_model_files())
     assert (
         prefetch._repo_of_snapshot(

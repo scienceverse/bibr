@@ -234,12 +234,28 @@ table and formula values to `table_tsr` and `formula_latex`.
 **Formula and table recognition.** On eligible text-layer pages,
 `bibr/pipeline/ocr_specialists.py` can upgrade display formulas to LaTeX
 and refine table structure. A failed batch gets a second attempt one
-region at a time. If a specialist is unavailable or a crop or prediction
-still fails, bibr keeps the affected region's text-layer reading and
-adds `OCR_SPECIALIST_FAILED` to that paper. Both the OCR disk cache and
+formula or page at a time. If a specialist is unavailable or a crop or
+prediction still fails, bibr keeps the affected region's text-layer reading
+and adds `OCR_SPECIALIST_FAILED` to that paper. Both the OCR disk cache and
 the serving cache skip the affected paper. Other papers in the batch
 remain eligible. A prediction rejected by the quality checks is a
 completed decision and can be cached.
+
+The table model (`bibr/ocr/table_tsr.py`) looks at the image of a page that
+has a table and says where the rows, columns, header and merged cells are. It
+does not read text: every word and number comes from the PDF. Where the printed
+words show more than the model found, bibr corrects it. It adds missed rows and
+columns, divides printed rows that share a box, counts all lines of the header,
+and gives a note below the last row a row of its own. In a list without a header,
+such as one of abbreviations, each entry is a row. The table rebuilt from glyph
+positions stays when the model finds no rows and columns, or when more than a
+fifth of the letters found no cell.
+
+Five signs show that a table was hard: a row or a column that the model is unsure
+about or that bibr added, more than 150 cells, more than three merged cells, and a
+cell with words in a column of numbers. A table with two of them is named in the
+warning `VAL_TABLE_SUSPECT` of the export. So is a table rebuilt from glyph
+positions that has a column of numbers.
 
 **Scan path (`bibr/scan/`).** Each inspected page is classed as born-digital,
 born-digital with a broken text layer (most of its text regions failed the
