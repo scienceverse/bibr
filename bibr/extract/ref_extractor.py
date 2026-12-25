@@ -3774,11 +3774,17 @@ class ReferenceExtractor:
         if selected:
             recorder = getattr(self.llm_client, "record_reference_usage", None)
             parser_inputs = _strip_enum_markers(ref_strings)
-            records = await parse_batch(
-                [parser_inputs[i] for i, _ in selected],
-                self._settings,
-                usage_recorder=recorder if callable(recorder) else None,
-            )
+            records: list[dict[str, Any] | None] = [None] * len(selected)
+            try:
+                records = await parse_batch(
+                    [parser_inputs[i] for i, _ in selected],
+                    self._settings,
+                    usage_recorder=recorder if callable(recorder) else None,
+                )
+            except ValueError as exc:
+                # A key that may not be sent (refuse_plaintext_key). The local
+                # parses stand, as after a failed review.
+                logger.error("Reference review not sent: %s", exc)
             for (index, _flags), fields in zip(selected, records, strict=True):
                 if fields is None:
                     receipt["failed"] += 1

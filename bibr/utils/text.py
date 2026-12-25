@@ -496,9 +496,12 @@ _WRAPPED_DOI_SUFFIX_RE = re.compile(r"(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{
 # Known hosts read as a link with no path, where a paper names the place it
 # deposited or registered something ("preregistered at aspredicted.org"). The
 # DOI, handle and short-link resolvers are left out: on its own their name points
-# to nothing.
+# to nothing. So is BioRender: "Created with BioRender.com" credits the program a
+# figure was drawn with.
 _BARE_KNOWN_HOSTS = tuple(
-    host for host in _SCHEMELESS_KNOWN_HOSTS if host not in {"bit.ly", "doi.org", "hdl.handle.net"}
+    host
+    for host in _SCHEMELESS_KNOWN_HOSTS
+    if host not in {"biorender.com", "bit.ly", "doi.org", "hdl.handle.net"}
 )
 _BARE_KNOWN_HOST_RE = re.compile(
     r"(?<![\w@/.:=~%+#&?\-])((?:www\.)?(?:"

@@ -12,6 +12,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Numbers with "11" in a table stay whole. In some fonts the two ones stand far
+  apart, and bibr read "0.311" as "0.31 1" and "11.4" as "1 1.4". This concerned
+  about one table in 40, in journals of Dove, BMC and SpringerOpen.
+- A comma in a table stays with its number or word. In some fonts bibr read "1,614" as
+  "1 , 614" and "adults," as "adults ,". This concerned about one paper in ten, mostly
+  in its texts.
+- The last row of a table keeps its decimal points and commas. When the detected
+  table ended in the middle of that row, bibr read "0.855" as "0 855" and "2,4" as
+  "24". This concerned about one paper in 200.
+- A saved web page that does not name its encoding keeps its accents. It is read as
+  windows-1252, and as a Central European, Baltic or Turkish encoding only when its
+  letters fit one of those clearly better. The parser's guess, used until now, was
+  wrong for 72 of 112 papers written this way. The encoding a page names is found
+  anywhere in the page, and a UTF-8 page with a few foreign bytes keeps its letters.
+- `REF_LLM_API_KEY` follows the rule for the other keys: bibr no longer sends it over
+  plain `http://` to a public host unless `LLM_ALLOW_INSECURE_HTTP=true`. A run with
+  `--refs ref-llm` stops before the first paper; a run that only reviews references
+  goes on with its local ones.
+- `bibr doctor` shows the reference settings a Standard run uses, and says when a
+  configured server is not used. It asks for `REDIS_PASSWORD` where the server would
+  refuse to start without it, and warns about a `REDIS_URL` it cannot read.
+- "Created with BioRender.com" below a figure is no longer listed as a link. An
+  address with a path (`BioRender.com/m3o0ecx`) still is.
+
 **Sections and headings**
 
 - The Introduction stays whole when a box or a margin column ("Highlights",

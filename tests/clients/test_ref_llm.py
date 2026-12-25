@@ -20,7 +20,7 @@ def record(**fields):
 
 def settings(**overrides):
     return GlobalSettings(
-        REF_LLM_BASE_URL="http://reference.test/v1",
+        REF_LLM_BASE_URL="https://reference.test/v1",
         REF_LLM_MODEL="trained-ref",
         **overrides,
     )

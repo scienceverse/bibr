@@ -1883,6 +1883,76 @@ def test_table_words_keep_baseline_punctuation_attached_to_tall_glyphs():
     assert [w.text for w in _words(chars, height=5.9, width=5.4)] == ["0.19", ".05"]
 
 
+def test_table_words_keep_two_ones_together_among_low_letters():
+    from bibr.ocr.text_layer_tables import _words
+
+    # The glyphs of "(11.3)" in a Dove paper. The narrow boxes of the ones leave 5.3 units
+    # between them, more than the 4.8 at which a word ends in this table.
+    chars = [
+        ("(", 549.2, 420.7, 552.5, 430.1),
+        ("1", 555.3, 420.8, 556.5, 427.8),
+        ("1", 561.8, 420.8, 563.1, 427.8),
+        (".", 566.3, 426.7, 567.9, 427.9),
+        ("3", 569.4, 420.7, 574.1, 427.9),
+        (")", 575.3, 420.7, 578.5, 430.1),
+    ]
+    assert [w.text for w in _words(chars, height=6.54, width=5.98)] == ["(11.3)"]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "start", "words"),
+    [
+        ("1", "1", 561.8, ["11"]),
+        ("1", "1", 563.5, ["1", "1"]),
+        ("l", "l", 561.8, ["l", "l"]),
+        ("1", "l", 561.8, ["1", "l"]),
+    ],
+    ids=["one number", "next column", "letters", "digit and letter"],
+)
+def test_table_words_give_only_digits_the_wider_gap(first, second, start, words):
+    from bibr.ocr.text_layer_tables import _words
+
+    chars = [(first, 555.3, 420.8, 556.5, 427.8), (second, start, 420.8, start + 1.3, 427.8)]
+    assert [w.text for w in _words(chars, height=6.54, width=5.98)] == words
+
+
+def test_table_words_keep_a_high_comma_with_its_number():
+    from bibr.ocr.text_layer_tables import _words
+
+    # The glyphs of "3,61" in a table where most letters are low. The comma is higher than half
+    # of them and hangs below the digits.
+    chars = [
+        ("3", 241.7, 138.9, 246.9, 145.2),
+        (",", 247.6, 143.9, 250.2, 147.2),
+        ("6", 251.8, 138.9, 257.0, 145.2),
+        ("1", 258.2, 138.9, 261.0, 145.2),
+    ]
+    assert [w.text for w in _words(chars, height=6.23, width=8.8)] == ["3,61"]
+    # A comma of the next line stays there.
+    below = (",", 247.6, 155.9, 250.2, 159.2)
+    assert [w.text for w in _words([chars[0], below], height=6.23, width=8.8)] == ["3", ","]
+
+
+@pytest.mark.parametrize("edge", [79.5, 83.0])
+def test_a_table_keeps_the_points_of_a_last_row_that_its_box_cuts(edge):
+    from bibr.ocr.text_layer import _fill_region, _PageText
+
+    # The last row stands at 74 to 84 with its points at the foot. The star of the note below
+    # it is as small. The box of the "§" is broken: it covers the row and the note.
+    small = {".": (8.5, 10.2), "*": (0.0, 3.0), "§": (-40.0, 60.0)}
+    glyphs = _table_glyphs(_SMALL_TABLE) + _glyphs("§", 440, 64) + _glyphs("*p", 100, 90)
+    chars = [
+        (ch, (x0, y0 + small[ch][0], x1, y0 + small[ch][1]) if ch in small else (x0, y0, x1, y1))
+        for ch, x0, y0, x1, y1 in glyphs
+    ]
+    page = _PageText(0, (0, 0, 595, 842), 0, len(chars), False, [], chars, [])
+    region = _region("table", [90, 5, 450, edge], task="table")
+
+    assert _fill_region(page, region, min_printable_ratio=0.85) == "filled"
+
+    assert " ".join(_cells(region["content"])[-1]) == "G3 12 0.93 0.14 §"
+
+
 def test_detached_decimal_point_only_joins_in_numeric_cells():
     from bibr.ocr.text_layer_tables import _cell_text
 
