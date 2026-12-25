@@ -218,10 +218,15 @@ def _words(
             same_line = abs((y0 + y1) / 2.0 - current.y_centre) <= _ROW_CENTRE_TOLERANCE * height
             if not same_line:
                 overlap = min(y1, current.y1) - max(y0, current.y0)
-                if (y1 - y0) < 0.5 * height or (current.y1 - current.y0) < 0.5 * height:
+                if (
+                    ch == ","
+                    or (y1 - y0) < 0.5 * height
+                    or (current.y1 - current.y0) < 0.5 * height
+                ):
                     # Small punctuation (a decimal point, comma, dash) sits at the baseline
                     # or cap height rather than the line centre; keep it attached when its
-                    # vertical span still overlaps the adjacent glyph.
+                    # vertical span still overlaps the adjacent glyph. A comma can be higher
+                    # than half of the low letters, and most of it hangs below the line.
                     same_line = overlap > 0
                 else:
                     # Glyph boxes are tight: a "y" hangs under the letters before it and

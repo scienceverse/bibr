@@ -74,7 +74,7 @@ logger = logging.getLogger(__name__)
 # drops a glyph with no character at code 2 as a hyphen.
 # Version 28 keeps a caption's label line that its layout box cuts off.
 # Version 29 reads the letters of math fonts as plain letters, false ones corrected.
-# Version 30 keeps the two ones of "11" together in table cells.
+# Version 30 keeps the two ones of "11" together in table cells, and the points of a last row.
 _CACHE_FORMAT_VERSION = 30
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
