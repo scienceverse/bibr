@@ -8,6 +8,8 @@ emission loop's text_id / paragraph_id / last_text_id bookkeeping.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from bibr.paper_contents import PaperSentence, Provenance
@@ -192,6 +194,28 @@ def test_a_number_that_ends_no_sentence_makes_no_break(markup):
     text = markup.replace("<sup>", "").replace("</sup>", "")
 
     assert _emitted(text, [text], markup) == [text]
+
+
+@pytest.mark.parametrize(
+    ("styled", "expected"),
+    [
+        # Addresses with their numbers. No space is printed before the 3.
+        (
+            "<sup>1</sup> Univ A, Oslo. <sup>2</sup> Univ B, Rome.<sup>3</sup> Univ C, Bonn.",
+            ["1 Univ A, Oslo.", "2 Univ B, Rome.", "3 Univ C, Bonn."],
+        ),
+        # A new page can begin with the citation of a sentence before it.
+        (
+            "<sup>16</sup> Later came more. <sup>2</sup> It was done in Rome.<sup>3</sup> We agree.",
+            ["16 Later came more.", "2 It was done in Rome.3", "We agree."],
+        ),
+    ],
+)
+def test_in_a_list_that_counts_on_a_raised_number_belongs_to_the_words_behind_it(styled, expected):
+    text = styled.replace("<sup>", "").replace("</sup>", "")
+    segments = re.split(r"(?<=\.)\s?(?=\d)|(?<=\d)\s(?=We)", text)
+
+    assert _emitted(text, segments, styled) == expected
 
 
 def test_a_raised_number_changes_no_segments_that_are_not_the_text():

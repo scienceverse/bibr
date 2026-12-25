@@ -849,6 +849,26 @@ def test_joined_tagger_span_only_survives_if_it_contributes_evidence(span, ror, 
     )
 
 
+@pytest.mark.parametrize(
+    ("row", "keep"),
+    [
+        # The first address again, with its street.
+        ("Department of Physics, University of Oslo, 24 Sem Road, Oslo 0371, Norway", False),
+        ("Department of Physics, University of Bergen, 24 Sem Road, Oslo 0371, Norway", True),
+        ("Department of Chemistry, University of Oslo, 24 Sem Road, Oslo 0371, Norway", True),
+        ("Department of Physics, University of Oslo, 24 Sem Road, Bergen 5007, Norway", True),
+    ],
+)
+def test_a_postal_address_for_correspondence_is_no_affiliation_of_its_own(row, keep):
+    from bibr.extract.research_integrity import _apply_affiliation_rules
+    from bibr.models import Affiliation
+
+    metadata = PaperMetadata(doi="", title="T", affiliations=[Affiliation(text=row)])
+    listed = "Department of Physics, University of Oslo, Oslo, Norway"
+    assert _apply_affiliation_rules(metadata, [listed], [[1]])
+    assert [a.text for a in metadata.affiliations] == [listed] + ([row] if keep else [])
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
 

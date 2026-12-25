@@ -907,6 +907,24 @@ async def test_entries_of_a_page_with_one_column_run_from_top_to_bottom(boxes, e
     assert [ref.text_id for ref in refs] == [text_ids[name] for name in expected]
 
 
+async def test_an_entry_in_a_paragraph_from_the_page_before_stays_at_the_head_of_its_page():
+    texts = list(_COLUMN_ENTRIES.values())
+    foot, head, below = (45.0, 840.0, 560.0, 890.0), (45.0, 60.0, 560.0, 100.0), (45, 300, 560, 340)
+    contents = _contents(
+        [(1, foot, "text", texts[0]), (2, head, "text", texts[1]), (2, below, "text", texts[2])], []
+    )
+    # A paragraph over a page break: its second row carries both of its boxes.
+    contents.sentences[1].provenance.insert(0, Provenance(page_no=1, bbox=foot))
+
+    def spans(ref_text: str) -> list[tuple[int, int]]:
+        found = [(ref_text.find(text), text) for text in texts]
+        return [(start, start + len(text)) for start, text in sorted(found)]
+
+    refs, _receipt = await _extract_with_geom_spans(contents, spans)
+
+    assert [ref.title.split(",")[0] for ref in refs] == ["Adams", "Baker", "Clark"]
+
+
 async def test_stream_with_the_full_numbering_beats_a_confident_result_with_a_merged_pair():
     # Entry 10 ends without a full stop and geom misses the start of entry 11.
     # One pair in twelve costs too little quality for the override margin, but

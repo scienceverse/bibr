@@ -39,6 +39,21 @@ _SHORTENED_WORD_RE = re.compile(
     r"\W*(?:(?i:al|approx|cf|co|corp|dr|inc|jr|ltd|sr|vs)|[^\W\d_]|.*[^\W\d_]\..*)"
 )
 _FONT_TAG_RE = re.compile(r"</?[bi]>")
+_RAISED_NUMBER_RE = re.compile(r"<sup>\s*(\d{1,3})")
+
+
+def _counts_its_items(markup: str) -> bool:
+    """Whether a paragraph is a list with raised numbers: "¹ Univ A, Oslo. ² Univ B, Rome.³ Univ C".
+
+    It opens with such a number, and the others count on from there. Each belongs to the
+    words behind it, also where no space is printed before it.
+    """
+    numbers = [int(number) for number in _RAISED_NUMBER_RE.findall(markup)]
+    return (
+        len(numbers) > 1
+        and _RAISED_NUMBER_RE.match(markup.lstrip()) is not None
+        and all(after == before + 1 for before, after in pairwise(numbers))
+    )
 
 
 def _break_after_citations(text: str, segments: list[str], styled: str | None) -> list[str]:
@@ -52,6 +67,8 @@ def _break_after_citations(text: str, segments: list[str], styled: str | None) -
     if not styled or "<sup>" not in styled:
         return segments
     markup = _FONT_TAG_RE.sub("", styled)
+    if _counts_its_items(markup):
+        return segments
     numbers = []
     for match in _NUMBER_AFTER_STOP_RE.finditer(text):
         start = match.start("number")

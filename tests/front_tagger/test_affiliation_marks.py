@@ -1027,3 +1027,70 @@ def test_an_address_with_raised_keys_in_it_is_cut_at_them(print_styles, addresse
     )
     got = assemble(inp, tags, [1.0] * len(tags), rules=True)
     assert [a.affiliation for a in got.byline.authors] == addresses
+
+
+@pytest.mark.parametrize("tagged", [True, False])
+@pytest.mark.parametrize(
+    ("byline", "address", "linked"),
+    [
+        ("Lena Silva1, Omar Morn2", "1,2 Department of Ships, West University", (1, 1)),
+        # The numbers stand in front of the names. Read as usual, "2" is the first author's.
+        ("1Lena Silva & 2 Prof. Omar Morn", "1,2 Department of Ships, West University", (1, 1)),
+        ("1Lena Silva, 2Omar Morn", "2 Department of Ships, West University", (0, 1)),
+        ("Lena Silva2, 1Omar Morn", "2 Department of Ships, West University", (1, 0)),
+    ],
+)
+def test_the_numbers_of_an_address_link_its_authors(byline, address, linked, tagged):
+    """The tagger can read "1,2 Department" as the address, or mark the numbers as keys."""
+    rows = [
+        {
+            "label": "text",
+            "content": text,
+            "_styled": re.sub(r"([12](?:,[12])?)", r"<sup>\1</sup>", text),
+        }
+        for text in (byline, address)
+    ]
+    inp = build_tagger_input(build_front_regions([rows]))
+    keys, _, name = address.partition(" ")
+    fields = {"Lena": "GIVEN", "Omar": "GIVEN", "Silva": "FAMILY", "Morn": "FAMILY"}
+    names = re.findall(r"Lena|Silva|Omar|Morn|(?<!^)\d", byline)
+    tags = label(
+        inp,
+        *((fields.get(word, "AUTHOR_MARK"), word) for word in names),
+        *([("AFF_MARK", keys), ("AFFILIATION", name)] if tagged else [("AFFILIATION", address)]),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.affiliation for a in got.byline.authors] == [name if one else "" for one in linked]
+
+
+@pytest.mark.parametrize("raised", [True, False])
+def test_a_raised_key_in_front_of_the_name_in_a_note_keys_the_address_behind_it(raised):
+    """ "¹Lena Silva (lena@west.edu), Department of Soils": the name stands between the two."""
+    notes = [
+        "1Lena Silva (lena@west.edu), Department of Soils, West University",
+        "2 Department of Ships, East University",
+    ]
+    rows = [{"label": "text", "content": "Lena Silva1, Omar Morn2"}]
+    rows += [{"label": "footnote", "content": note} for note in notes]
+    if raised:
+        rows[0]["_styled"] = "Lena Silva<sup>1</sup>, Omar Morn<sup>2</sup>"
+        for row, note in zip(rows[1:], notes, strict=True):
+            row["_styled"] = f"<sup>{note[0]}</sup>{note[1:]}"
+    inp = build_tagger_input(build_front_regions([rows]))
+    tags = label(
+        inp,
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Silva"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Morn"),
+        ("AUTHOR_MARK", "2"),
+        ("AFFILIATION", "Department of Soils, West University"),
+        ("AFF_MARK", "2"),
+        ("AFFILIATION", "Department of Ships, East University"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.affiliation for a in got.byline.authors] == [
+        "Department of Soils, West University" if raised else "",
+        "Department of Ships, East University",
+    ]

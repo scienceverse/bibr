@@ -643,16 +643,18 @@ def _in_column_order(ref_df: pd.DataFrame, contents: PaperContents) -> pd.DataFr
 
     The layout model can read the foot of such a page before its head. With
     several columns the boxes do not give the order: those rows stay as they are.
+    A row can also carry the box of the page its paragraph began on; only one on
+    its own page counts.
     """
     if not {"text_id", "page_number"} <= set(ref_df.columns):
         return ref_df
-    boxes = {
-        sentence.text_id: sentence.provenance[0].bbox
-        for sentence in contents.sentences
-        if sentence.provenance
-    }
+    boxes: dict[tuple[int, int], tuple[float, float, float, float]] = {}
+    for sentence in contents.sentences:
+        for place in sentence.provenance or ():
+            if place.bbox:
+                boxes.setdefault((sentence.text_id, place.page_no), place.bbox)
     rows = [
-        (page, boxes.get(text_id), position)
+        (page, boxes.get((text_id, page)), position)
         for position, (page, text_id) in enumerate(
             zip(ref_df["page_number"], ref_df["text_id"], strict=True)
         )

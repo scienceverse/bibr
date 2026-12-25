@@ -1819,6 +1819,23 @@ def _split_glued_digit_keys(token: str) -> tuple[list[str], str] | None:
     return (keys, m.group(2)) if keys else None
 
 
+def _note_key(inp: TaggerInput, tags, start: int) -> str | None:
+    """The raised number that opens the note in which an address starts at word ``start``.
+
+    "¹Ada Kell (ada@west.edu), Department of X": the name stands between the two.
+    """
+    words = inp.words
+    first = start
+    while first and words[first - 1].region == words[start].region:
+        first -= 1
+        if _field(tags[first]) == "AFFILIATION":
+            return None
+    key = _printed_key(words[first].text)
+    if key is None or not key.isdigit() or tags[first] != "O" or not all(_raised(inp, first)):
+        return None
+    return key
+
+
 def _untagged_line_keys(
     inp: TaggerInput, tags, unmarked: list[tuple[int, str]]
 ) -> dict[str, tuple[int, str]]:
@@ -1828,7 +1845,8 @@ def _untagged_line_keys(
     or "1) Department", or ranges/lists like "1, 2 Department" / "1-2 Department".
     The affiliation follows the key directly, and the key opens the line or
     follows a tagged word (a name, a mark, the affiliation before it): a number
-    inside untagged prose keys nothing.
+    inside untagged prose keys nothing. Only a raised number that opens a note
+    keys the first address in it wherever that stands (:func:`_note_key`).
     """
     words = inp.words
     keyed: dict[str, tuple[int, str]] = {}
@@ -1893,6 +1911,10 @@ def _untagged_line_keys(
         ):
             for k in keys:
                 keyed.setdefault(k, (start, text))
+    found = {start for start, _ in keyed.values()}
+    for start, text in unmarked:
+        if start not in found and (key := _note_key(inp, tags, start)):
+            keyed.setdefault(key, (start, text))
     return keyed
 
 
@@ -1991,6 +2013,46 @@ def _read_detached_marks(authors: list[_Author], inp: TaggerInput, keys: Collect
         author.marks = group
 
 
+def _read_marks_in_front(
+    authors: list[_Author], inp: TaggerInput, tags, keys: Collection[str]
+) -> bool:
+    """Read the numbers of a byline that sets them in front of the names: "¹Ada Kell, ²Omar Moss".
+
+    Read as usual, each is the mark of the name before it, and the last author has none. So
+    every name must have one in front, also the first, and none may follow the last.
+    """
+    words = inp.words
+
+    def number(i: int, region: int) -> bool:
+        if not 0 <= i < len(words) or words[i].region != region:
+            return False
+        key = _printed_key(words[i].text)
+        return key is not None and key.isdigit() and _field(tags[i]) in (None, "AUTHOR_MARK")
+
+    read: list[list[str]] = []
+    for author in authors:
+        region = words[author.first_word].region
+        i = author.first_word - 1
+        # "²Prof. Omar Moss"
+        while i >= 0 and tags[i] == "O" and words[i].text.casefold() in {".", *_HONORIFICS}:
+            i -= 1
+        marks: list[str] = []
+        while number(i, region) or (marks and i >= 0 and words[i].text == ","):
+            marks.insert(0, words[i].text)
+            i -= 1
+        if not marks:
+            return False
+        read.append(_mark_keys(marks))
+    last = authors[-1].last_word if authors else 0
+    if len(authors) < 2 or number(last + 1, words[last].region):
+        return False
+    if not any(mark in keys for marks in read for mark in marks):
+        return False
+    for author, marks in zip(authors, read, strict=True):
+        author.marks = [*marks, *filter(_is_symbol, author.marks)]
+    return True
+
+
 def _keyed_by_print(
     authors: list[_Author],
     by_mark: dict[str, str],
@@ -2013,8 +2075,9 @@ def _keyed_by_print(
     if not line_keys and not by_mark:
         return by_mark, unmarked
     keys = {*by_mark, *line_keys}
-    _read_untagged_marks(authors, inp, tags, keys)
-    _read_detached_marks(authors, inp, keys)
+    if not _read_marks_in_front(authors, inp, tags, keys):
+        _read_untagged_marks(authors, inp, tags, keys)
+        _read_detached_marks(authors, inp, keys)
     carried = {mark for author in authors for mark in author.marks}
     taken = {
         key: entry for key, entry in line_keys.items() if key in carried and key not in by_mark
@@ -5229,24 +5292,34 @@ def _cut_at_raised_keys(
 
     The tagger can read several addresses on one line as a single one. A raised
     number that an author carries is never a part of an address, so it opens
-    the next one. Returns the text before the first key and the keyed rows.
+    the next one, with the numbers listed beside it ("<sup>1,2</sup> Department").
+    Returns the text before the first key and the keyed rows.
     """
     words = inp.words
+    lists: list[list[int]] = []
+    for i in span.words:
+        key = _printed_key(words[i].text)
+        if key is None or not key.isdigit() or not all(_raised(inp, i)):
+            continue
+        if lists and all(
+            words[j].text in _KEY_LIST_SEPARATORS for j in range(lists[-1][-1] + 1, i)
+        ):
+            lists[-1].append(i)
+        else:
+            lists.append([i])
+    opened = []
+    for numbers in lists:
+        keys = _mark_keys([words[i].text for i in range(numbers[0], numbers[-1] + 1)])
+        if any(key in confirmed_keys for key in keys):
+            opened.append((numbers[0], numbers[-1], keys))
     rows: list[tuple[list[str], str]] = []
     stop = span.words[-1] + 1
-    for i in reversed(span.words):
-        key = _printed_key(words[i].text)
-        if key is None or not key.isdigit() or key not in confirmed_keys:
-            continue
-        if not all(_raised(inp, i)):
-            continue
-        text = _clean(inp.text[words[i].end : words[stop - 1].end]) or ""
+    for first, last, keys in reversed(opened):
+        text = _clean(inp.text[words[last].end : words[stop - 1].end]) or ""
         text = _strip_leading_role_prefixes(re.sub(r"\s+(?:and|&)$", "", text))
         if text:
-            rows.insert(0, ([key], text))
-        elif rows:
-            rows[0][0].insert(0, key)
-        stop = i
+            rows.insert(0, (keys, text))
+        stop = first
     if not rows:
         return span.text, []
     return inp.text[words[span.words[0]].start : words[stop].start], rows

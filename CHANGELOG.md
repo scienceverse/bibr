@@ -114,10 +114,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   that narrow columns break up are read as one list, a marker that cannot be read no
   longer drops the affiliations after it, and an address printed beside, below or
   above a name goes to that author. Affiliations are also found when a dash follows
-  their number ("2−Department"), or when several stand in one line ("Departments of
-  ¹Medicine and ⁴Surgery"). In the same 112 papers 40 authors get an
-  affiliation they lacked and 15 a complete one, and 14 addresses are new; none is
-  lost.
+  their number ("2−Department"), when several stand in one line ("Departments of
+  ¹Medicine and ⁴Surgery") and when the numbers stand in front of the names ("¹Ada
+  Kell, ²Omar Moss"). In the same 112 papers 40 authors get an affiliation they lacked
+  and 15 a complete one, and 14 addresses are new; none is lost.
+- The postal address for correspondence is no affiliation of its own when it only
+  repeats a listed one with its street.
 - Authors get the affiliation of the raised letter behind their name also when it
   follows a post ("Medical Student") or when another author shows no letter. The
   address in "Edited by ..." is no affiliation of the authors.
@@ -170,7 +172,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Words that a PDF sets close together get their space: whole lines of some Taylor &
   Francis papers were one word ("tointerpretcautiously"), and Wiley's papers lost the thin
   space before a unit ("24h", "50μm"). In 512 recent papers more than 1,100 spaces came
-  back, in 81 papers. A number whose digits stand in groups ("11 360") stays one number.
+  back, in 79 papers. A number whose digits stand in groups ("11 360") stays one number.
 - A sample size with a space in it is read whole: "n = 11 360" was `n = 11`.
 - A hyphen at a line end that waits for the next word keeps its space: "pre- and
   post-test", not "pre-and post-test" or "mesoand micro-level".
