@@ -1334,6 +1334,35 @@ def test_a_body_heading_does_not_compete_with_a_record_without_abstract():
     assert issues == ()
 
 
+def test_a_search_strategy_in_an_appendix_does_not_compete_with_the_record():
+    query = (
+        "CINAHL Complete #7 #5 OR #6 #6 #1 AND #2 AND #4 #5 #1 AND #2 AND #3 AND #4 "
+        "#4 ‘sleep quality’/exp OR ‘anxiety’/exp OR ‘shift work’/exp"
+    )
+    contents = _contents(
+        [
+            _row(1, TITLE, y=60.0, label="doc_title"),
+            _row(2, BYLINE, y=100.0),
+            _row(3, f"https://doi.org/{DOI}", y=140.0),
+            _row(4, "Abstract: Households recalled their losses.", y=160.0, label="abstract"),
+            _row(5, query, y=60.0, page=16),
+        ]
+    )
+
+    resolution, issues = resolve_front_matter(contents, target_required=True)
+
+    assert issues == ()
+    assert TITLE in _selected_text(resolution)
+
+
+def test_odds_ratios_and_a_title_in_capitals_are_no_search_strategy():
+    operators = front_matter._QUERY_OPERATOR_RE.findall
+    assert operators("sleep AND (stress OR anxiety) NOT children") == [" AND ", " OR ", " NOT "]
+    assert operators("S6 S1 AND S2 AND S4") == [" AND ", " AND "]
+    assert not operators("lower odds (adjusted OR 0.6; crude OR = 0.7; pooled OR 0.8)")
+    assert not operators("SLEEP AND STRESS AND DIET AND WORK by Alma Example AND Bruno Sample")
+
+
 def _old_article(*, page: int, text_id: int = 11, y: float = 60.0) -> list[PaperSentence]:
     """An old article's title, author line and first body heading, without an abstract."""
 

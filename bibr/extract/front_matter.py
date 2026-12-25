@@ -2846,6 +2846,11 @@ _URL_OR_EMAIL_RE = re.compile(r"(?<!\S)[^\s@]*+@\S*|https?://\S*|www\.\S*", re.I
 # "1. Introduction", "2. MATERIALS AND METHODS", "IV. Results": numbered
 # body headings are never the article title.
 _NUMBERED_HEADING_RE = re.compile(r"^\s*(?:\d+(?:\.\d+)*[.)]?|[IVX]+[.)])\s+\S")
+# A database search joins its terms with operators in capitals: "sleep AND
+# (stress OR anxiety)". An odds ratio ("OR 1.2") is none, and between other
+# words in capitals "AND" is only a word of a title.
+_QUERY_OPERATOR_RE = re.compile(r"(?<=[^A-Z\s])\s+(?:AND|OR|NOT)\s+(?=[^A-Z\s\d=]|S\d)")
+_QUERY_OPERATORS_MIN = 3
 # Rows that open a cover page, a repository landing page or a citation box.
 # Such a block repeats the article's identity; it ranks below the article's
 # own title page.
@@ -3019,6 +3024,10 @@ def _is_identity_title(candidate: FrontMatterCandidate, detected_title: str | No
         _detected_match(candidate, detected_title) == "exact"
     ):
         return True
+    # The search strategy that a review prints in its appendix, with its commas
+    # and capitals, can read as a title with authors.
+    if len(_QUERY_OPERATOR_RE.findall(text)) >= _QUERY_OPERATORS_MIN:
+        return False
     # An affiliation-bearing title is an institution line, unless it is the
     # proceedings composite that also carries the byline.
     if "affiliation" in roles and "byline" not in roles:

@@ -104,6 +104,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 **Authors, journal, date and licence**
 
+- A review that prints its search strategy ("#1 AND #2 AND (sleep OR …)") in an appendix
+  keeps its title, authors and abstract. bibr took the strategy for the title of a second
+  paper and left all of them empty.
 - More affiliations and e-mail addresses. Affiliation lists at the end of an article
   that narrow columns break up are read as one list, a marker that cannot be read no
   longer drops the affiliations after it, and an address printed beside, below or
