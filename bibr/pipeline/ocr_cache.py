@@ -75,7 +75,10 @@ logger = logging.getLogger(__name__)
 # Version 28 keeps a caption's label line that its layout box cuts off.
 # Version 29 reads the letters of math fonts as plain letters, false ones corrected.
 # Version 30 keeps the two ones of "11" together in table cells, and the points of a last row.
-_CACHE_FORMAT_VERSION = 30
+# Version 31 settles line-end hyphens by the words of the whole document, reads the
+# signs of more publishers' math fonts, and reads the lines of a page turned by /Rotate
+# as the page is shown.
+_CACHE_FORMAT_VERSION = 31
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

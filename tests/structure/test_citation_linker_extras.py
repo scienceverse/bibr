@@ -120,10 +120,11 @@ async def test_resolved_map_round_trips_with_normalization():
     )
 
 
-def test_reversed_numeric_range_recovered():
+def test_a_reversed_numeric_range_names_no_reference():
     from bibr.structure.citation_linker import _expand_numeric_range
 
-    assert _expand_numeric_range("5-3") == [3, 4, 5]
+    # "10−4": a power of ten whose exponent lost its raised print.
+    assert _expand_numeric_range("5-3") == []
     # Single-element ranges still work.
     assert _expand_numeric_range("7-7") == [7]
 

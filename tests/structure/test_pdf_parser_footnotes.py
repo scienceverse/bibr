@@ -1,5 +1,7 @@
 """Tests for footnote handling in PDFParser."""
 
+import pytest
+
 
 def test_footnote_xref_targets_the_footnote_text():
     """A footnote xref points at the footnote's own text row (``text_id``), the
@@ -52,7 +54,7 @@ def test_a_note_without_a_mark_is_referenced_from_nowhere():
         deferred_text_index=0,
     )
     parser._footnotes.record(
-        text="* Both authors contributed equally.",
+        text="* All prices are in euros.",
         page_number=1,
         body_section_id=0,
         deferred_text_index=0,
@@ -65,6 +67,46 @@ def test_a_note_without_a_mark_is_referenced_from_nowhere():
     notes = [s for s in contents.sections if s.synthetic_kind == "footnote"]
     assert [n.footnote_label for n in notes] == [None, "*"]
     assert [x.contents for x in contents.xrefs if x.xref_type == "foot"] == ["*"]
+
+
+@pytest.mark.parametrize(
+    ("note", "page", "referenced"),
+    [
+        ("4 Department of Medicine, Nord University, Bodø, Norway", 1, False),
+        ("9 Northwell Health, Manhasset, NY, USA", 2, False),
+        ("* Corresponding author. 149 College Street, Toronto, Canada.", 1, False),
+        ("* Jane Doe j.doe@uni.example", 1, False),
+        ("* Jane‑Ann Doe j.doe@uni.example; doe@mail.example", 1, False),
+        ("† Jane Doe and Max Roe contributed equally to this work.", 1, False),
+        ("1 The interviews were held at the University of Haifa.", 1, True),
+        ("1 This work was supported by the Ministry of Health.", 1, True),
+        ("1 The data can be had from j.doe@uni.example", 1, True),
+        ("2 Both factors contributed equally to the variance.", 1, True),
+        # A source is a list of names and places as well.
+        ("1 Jane Doe, A History of Towns (London: Faber, 1990), 5.", 1, True),
+        ("2 National Archives, London, Colonial Office Papers.", 2, True),
+        ("3 Ministry of Health, Annual Report (Oslo, 1990).", 1, True),
+        ("4 Ministry of Health, Annual Report, Oslo, 12–14.", 1, True),
+        # Later in a paper an institution is the source of something.
+        ("12 Ministry of Health, Annual Report, Oslo", 7, True),
+        ("* Fisher’s exact test, t test, and chi-square test.", 1, True),
+    ],
+)
+def test_the_mark_of_an_author_note_is_no_reference_from_the_text(note, page, referenced):
+    from bibr.paper_contents import PaperContents, PaperSentence
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(json_result=[])
+    contents = PaperContents(sentences=[], sections=[], tables=[], links=[], sections_text={})
+    parser.sentences = [PaperSentence(1, "A sentence.", 0, 1, page_number=1)]
+    parser._footnotes.record(text=note, page_number=page, body_section_id=0, deferred_text_index=0)
+    parser._deferred_last_text_id = [1]
+    parser._sentence_counter = 100
+
+    parser.create_content_sections(contents)
+
+    assert [s.text for s in contents.sentences] == [note]
+    assert [x.xref_type for x in contents.xrefs] == (["foot"] if referenced else [])
 
 
 def test_footnote_xref_skips_display_formula_anchor():
@@ -187,3 +229,31 @@ def test_paper_figure_has_body_section_id_field():
     tbl_fields = {f.name for f in fields(PaperTable)}
     assert "_body_section_id" in fig_fields
     assert "_body_section_id" in tbl_fields
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: a note whose box overlaps the caption box is exported in the caption and "
+        "again as a footnote"
+    ),
+)
+def test_vision_footnote_overlapping_caption_box_is_not_duplicated():
+    from tests.layout_pages import parse_pages, region
+
+    note = "Asterisks indicate p < 0.05."
+    # The note's box lies half outside the caption's, so the layout step keeps both.
+    contents = parse_pages(
+        [
+            [
+                region("doc_title", "Test Paper", (50, 20, 950, 60)),
+                region("paragraph_title", "Results", (50, 65, 950, 85)),
+                region("text", "See Figure 1.", (50, 90, 950, 115)),
+                region("image", "", (100, 120, 900, 400)),
+                region("figure_title", f"Figure 1. Survival curves. {note}", (100, 410, 900, 480)),
+                region("vision_footnote", note, (100, 450, 900, 505)),
+            ]
+        ]
+    )
+
+    assert sum(note in sentence.text for sentence in contents.sentences) == 1

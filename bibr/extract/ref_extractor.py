@@ -23,6 +23,7 @@ import re
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from itertools import groupby
 from typing import Any
 from urllib.parse import unquote
 
@@ -38,7 +39,7 @@ from bibr.exceptions import (
     ProcessingError,
     UpstreamServiceError,
 )
-from bibr.extract.anchor_snap import find_anchor_starts, segment_by_anchors
+from bibr.extract.anchor_snap import ANCHOR_LEN, find_anchor_starts, segment_by_anchors
 from bibr.extract.footnote_citations import (
     MAX_LISTED_REFERENCES,
     NoteCitations,
@@ -55,12 +56,13 @@ from bibr.extract.footnote_citations import (
 from bibr.extract.merge_split import (
     _entries_by_marker,
     _onset_finder_for_bibliography,
-    _repeats_listed_entry,
     _unnumbered_entries,
+    kept_pieces,
     split_merged_refs,
 )
 from bibr.extract.ref_field_repair import (
     _IN_PRESS_RE,
+    drop_container_stops,
     lone_container_as_title,
     repair_ner_reference_fields,
 )
@@ -69,6 +71,7 @@ from bibr.extract.ref_line_stream import (
     _match_key,
     _roman_value,
     build_line_stream,
+    has_full_numbering,
     link_dois_for_segments,
     segment_line_stream,
     segmentation_quality,
@@ -170,9 +173,10 @@ _MARKER_LINE_RE = re.compile(r"(?m)^\s*(?:\[\d{1,3}\]|\d{1,3}[.)])\s+")
 # segments from the merged-reference splitter, or under-yielded against its
 # credible starts, provided the stream's quality is at least the cascade's;
 # it replaces a selected geom or LLM-anchor result only when its quality is
-# higher by the override margin. It never replaces a non-empty result with
-# fewer entries than that result has distinct ones, nor on a paper with a
-# rotated reference page. Quality is ``segmentation_quality``: section
+# higher by the override margin, or at least as high with more entries that
+# print the numbers from 1 to their count. It never replaces a non-empty result with
+# fewer entries than that result has distinct ones, nor on a paper whose
+# reference page shows its text sideways. Quality is ``segmentation_quality``: section
 # coverage times the share of entries that look like one complete reference,
 # scored alike for both. Module constants on purpose, like the geom gates
 # above.
@@ -189,6 +193,9 @@ _RUN_ON_MIN_CHARS = 900
 _RUN_ON_MEDIAN_FACTOR = 4
 _RUN_ON_MIN_YEARS = 3
 _RUN_ON_YEAR_RE = re.compile(r"(?<!\d)(?:1[6-9]|20)\d{2}(?!\d)")
+# One work prints its year and perhaps a few more (an access date, a period in
+# the title). A section with this many distinct years is a list.
+_ONE_SPAN_LIST_YEARS = 5
 # The cascade's segments outnumber its selected tier's spans by this factor
 # when the merged-reference splitter made most of them.
 _STREAM_SPLIT_REPAIR_RATIO = 1.5
@@ -208,9 +215,21 @@ def _build_ref_text(row_texts: list[str]) -> str:
     Collapsing each row to single spaces and joining with newlines yields clean
     anchor-snappable text while preserving the one-reference-per-line structure
     that boundary detection relies on. A no-op on already-clean rows.
+
+    Layout boxes can overlap. The line they share stands in both rows and would
+    double the volume or the authors of its reference; it is read once.
     """
-    cleaned = (collapse_ws(t) for t in row_texts)
-    return "\n".join(t for t in cleaned if t)
+    cleaned: list[str] = []
+    before: list[str] = []
+    for text in row_texts:
+        lines = [line for line in map(collapse_ws, text.splitlines()) if line]
+        # A line that continues the row before opens no reference.
+        if len(before) > 1 and lines and lines[0] == before[-1] and len(lines[0]) >= ANCHOR_LEN:
+            del lines[0]
+        if lines:
+            cleaned.append(" ".join(lines))
+            before = lines
+    return "\n".join(cleaned)
 
 
 def _marker_split_refs(ref_text: str) -> list[str]:
@@ -617,6 +636,39 @@ def _page_range(ref_df: pd.DataFrame) -> tuple[int, int] | None:
     if pages.empty:
         return None
     return int(pages.min()), int(pages.max())
+
+
+def _in_column_order(ref_df: pd.DataFrame, contents: PaperContents) -> pd.DataFrame:
+    """*ref_df* with the rows of every page that has one column from top to bottom.
+
+    The layout model can read the foot of such a page before its head. With
+    several columns the boxes do not give the order: those rows stay as they are.
+    A row can also carry the box of the page its paragraph began on; only one on
+    its own page counts.
+    """
+    if not {"text_id", "page_number"} <= set(ref_df.columns):
+        return ref_df
+    boxes: dict[tuple[int, int], tuple[float, float, float, float]] = {}
+    for sentence in contents.sentences:
+        for place in sentence.provenance or ():
+            if place.bbox:
+                boxes.setdefault((sentence.text_id, place.page_no), place.bbox)
+    rows = [
+        (page, boxes.get((text_id, page)), position)
+        for position, (page, text_id) in enumerate(
+            zip(ref_df["page_number"], ref_df["text_id"], strict=True)
+        )
+    ]
+    ordered: list[int] = []
+    for _page, group in groupby(rows, key=lambda row: row[0]):
+        page_rows = list(group)
+        page_boxes = {position: box for _, box, position in page_rows if box}
+        if len(page_boxes) == len(page_rows) and (
+            max(box[0] for box in page_boxes.values()) < min(box[2] for box in page_boxes.values())
+        ):
+            page_rows.sort(key=lambda row: page_boxes[row[2]][1])
+        ordered.extend(position for _, _, position in page_rows)
+    return ref_df.iloc[ordered]
 
 
 def _chunk(items: list, n: int):
@@ -1719,6 +1771,54 @@ def _map_bib_text_ids(refs: list[PaperReference], contents: PaperContents) -> No
         ref.text_id = sent_text_ids[chosen]
         taken.add(ref.text_id)
 
+    _map_rows_between_neighbours(refs, sent_lower_texts, sent_text_ids)
+
+
+# This many letters and digits of an entry's opening words identify it among
+# the few rows between its neighbours, and still fit in the entry's first row.
+_OPENING_KEY_CHARS = 40
+
+
+def _map_rows_between_neighbours(
+    refs: list[PaperReference], rows: list[str], text_ids: list[int]
+) -> None:
+    """Find the row of the references no title led to, in place.
+
+    The parser read no title in the entry, or the title runs on into a second
+    row where a column or a page ends. The list and the rows are both in printed
+    order, so the entry starts between the rows of its neighbours, in the one free
+    row that opens with its authors (its title, when it names none). An entry whose
+    row cannot be told that way keeps none, and so does one that shares its
+    opening words with another entry without a row before the same neighbour: in
+    a list without titles the only row that fits can be that of a later work.
+    """
+    index: dict[int | None, int] = {text_id: i for i, text_id in enumerate(text_ids)}
+    # How far each reference may reach: up to the next one that has a row.
+    ends = [len(rows)] * len(refs)
+    for n in range(len(refs) - 1, 0, -1):
+        ends[n - 1] = index.get(refs[n].text_id, ends[n])
+    openings: dict[int, str] = {}
+    rivals: dict[int, list[str]] = defaultdict(list)
+    for n, ref in enumerate(refs):
+        opening = _match_key(ref.authors or ref.title or "")[:_OPENING_KEY_CHARS]
+        if ref.text_id is None and opening:
+            openings[n] = opening
+            rivals[ends[n]].append(opening)
+    if not openings:
+        return
+    taken = {ref.text_id for ref in refs}
+    keys = [
+        "" if text_id in taken else _match_key(row).lstrip("0123456789")
+        for row, text_id in zip(rows, text_ids, strict=True)
+    ]
+    start = 0
+    for n, (ref, end) in enumerate(zip(refs, ends, strict=True)):
+        if n in openings:
+            fits = [i for i in range(start, end) if keys[i].startswith(openings[n])]
+            if len(fits) == 1 and sum(map(keys[fits[0]].startswith, rivals[end])) == 1:
+                ref.text_id = text_ids[fits[0]]
+        start = index.get(ref.text_id, start - 1) + 1
+
 
 def _group_segments_into_chunks(ref_strings: list[str], target_chars: int) -> list[str]:
     """Fallback chunking when regions decline: greedy-join segmented refs."""
@@ -1850,6 +1950,14 @@ def _run_on_length(segments: list[str]) -> int | None:
     return len(longest)
 
 
+def _one_span_over_a_list(spans: Sequence[tuple[int, int]], ref_text: str) -> bool:
+    """Whether a geometry tier took a whole list for one entry.
+
+    The region floor cannot tell when the layout labelled the entries ``text``.
+    """
+    return len(spans) == 1 and len(set(_YEAR_TOKEN.findall(ref_text))) >= _ONE_SPAN_LIST_YEARS
+
+
 def _distinct_count(segments: list[str]) -> int:
     """Segments that do not repeat an earlier one, exactly or nearly."""
     from rapidfuzz import fuzz, process
@@ -1954,6 +2062,7 @@ class ReferenceExtractor:
         self._credible_source_starts = None
         self._source_record_count = None
         self._reference_pages = _page_range(ref_df)
+        ref_df = _in_column_order(ref_df, self.contents)
 
         seg_strategy, parse_strategy = _resolve_ref_strategies(
             self._ref_seg_strategy,
@@ -2607,6 +2716,19 @@ class ReferenceExtractor:
                 f"{min_region_ratio:.2f} × {region_onsets} region onsets",
             )
             return None
+        if _one_span_over_a_list(spans, ref_text):
+            self._record_segmentation_attempt(
+                "geom",
+                ref_text,
+                spans=spans,
+                credible_starts=aligned_starts,
+                selected=False,
+                reason_flags=("one_span_over_a_list",),
+            )
+            self._record_warning(
+                WarningCode.REF_SEG_GEOM_CASCADE, "geom found one entry in a list of many years"
+            )
+            return None
         ref_strings = [ref_text[s:e] for s, e in spans]
         if ref_strings and confidence >= self._settings.REF_GEOM_SEG_CASCADE_THRESHOLD:
             self._record_segmentation_attempt(
@@ -2694,6 +2816,9 @@ class ReferenceExtractor:
         region_onsets, _receipt_onsets, min_region_ratio = self._geom_region_floor(ref_text)
         if region_onsets and len(spans) < min_region_ratio * region_onsets:
             self._decline_geom_tagger(ref_text, "low_segment_count", *counts)
+            return None
+        if _one_span_over_a_list(spans, ref_text):
+            self._decline_geom_tagger(ref_text, "one_span_over_a_list", *counts)
             return None
         # ``accepts`` is False for a NaN confidence.
         if not spans or not tagger.accepts(confidence):
@@ -3786,13 +3911,15 @@ class ReferenceExtractor:
                 f"{truncated} reference(s) longer than the NER parser's input window; "
                 "their trailing fields were not parsed",
             )
+        # Deterministic field-boundary repairs over the tagger's output
+        # (untitled web refs, run-on titles, access-date years); see
+        # bibr.extract.ref_field_repair.
+        for parser_text, fields in zip(parser_inputs, parsed, strict=True):
+            repair_ner_reference_fields(fields, parser_text)
+        drop_container_stops(parsed)
         aligned: list[PaperReference | None] = []
         parsed_count = 0
-        for ref_text, parser_text, fields in zip(ref_strings, parser_inputs, parsed, strict=True):
-            # Deterministic field-boundary repairs over the tagger's output
-            # (untitled web refs, run-on titles, access-date years); see
-            # bibr.extract.ref_field_repair.
-            repair_ner_reference_fields(fields, parser_text)
+        for ref_text, fields in zip(ref_strings, parsed, strict=True):
             title = fields.get("title") or ""
             authors = fields.get("authors")
             if not title and not authors:
@@ -3976,6 +4103,11 @@ class ReferenceExtractor:
         elif self._cascade_under_yield(ref_text, len(ref_strings)):
             trigger = "cascade_under_yield"
             selected = stream_quality >= cascade_quality
+        elif len(entries) > len(ref_strings) and has_full_numbering(entries):
+            # The printed numbers say how many entries there are; one merged
+            # pair in a long list costs less quality than the margin asks for.
+            trigger = "full_numbering"
+            selected = stream_quality >= cascade_quality
         else:
             trigger = "quality_margin"
             selected = stream_quality >= cascade_quality + _STREAM_OVERRIDE_MARGIN
@@ -4082,16 +4214,11 @@ class ReferenceExtractor:
             bounds = [0, *offsets, len(entry)]
             pieces = [entry[a:b].strip() for a, b in zip(bounds, bounds[1:], strict=False)]
             if len(pieces) > 1 and all(pieces):
-                kept_pieces = [pieces[0]]
-                kept_pieces.extend(
-                    piece
-                    for piece in pieces[1:]
-                    if not _repeats_listed_entry(piece, listed, unnumbered, source_index=idx)
-                )
-                split_entries.extend(kept_pieces)
-                split_protected.extend([numbered] + [False] * (len(kept_pieces) - 1))
-                split_dois.extend([None] * len(kept_pieces))
-                added += len(kept_pieces) - 1
+                kept = kept_pieces(pieces, listed, unnumbered, source_index=idx)
+                split_entries.extend(kept)
+                split_protected.extend([numbered] + [False] * (len(kept) - 1))
+                split_dois.extend([None] * len(kept))
+                added += len(kept) - 1
             else:
                 split_entries.append(entry)
                 split_protected.append(numbered)

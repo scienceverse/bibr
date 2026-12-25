@@ -6,7 +6,7 @@ import re
 import string
 from typing import TYPE_CHECKING
 
-from bibr.extract.affiliation_rules import _DEPT, _names_org
+from bibr.extract.affiliation_rules import _DEPT, _names_org, parse_affiliation
 from bibr.extract.deferred_authors import _split_name_parts
 from bibr.extract.research_integrity import affiliation_key
 from bibr.paper import PaperAuthor
@@ -20,6 +20,8 @@ _ENTRY_RE = re.compile(r",\s*(?=(?:and )?[A-ZÀ-Þ])")
 _KEY_RE = re.compile(r"[a-z]|[0-9]{1,2}|[†‡*⁎]+")
 _ADDRESS_RE = re.compile(r"(?:^|[; ]|(?<=[a-zà-ÿ]\.) *)(?:and )?([a-z]) *(?=[A-ZÀ-Þ])")
 _NOTE_RE = re.compile(r"([a-z]) *These authors contributed equally\b")
+# The letters of the ORCID icon behind an author's marks: "Lucia Marsha,b,1 ID , Carl Reedb ID".
+_ORCID_ICON_RE = re.compile(r"(?<=[a-z0-9*†‡]) +iD(?= *(?:,|$)| +and\b)", re.I)
 
 
 def _read_byline(line: str) -> list[tuple[str, str, list[str]]]:
@@ -58,7 +60,12 @@ def _institutions(lines: list[str], keys: set[str]) -> dict[str, str]:
     for i, marker in enumerate(markers):
         end = markers[i + 1].start() if i + 1 < len(markers) else len(block)
         value = block[marker.end() : end].strip(" ;.")
-        if "," not in value or "@" in value or not (_names_org(value) or _DEPT.search(value)):
+        # "Complexity Science Hub Vienna, Vienna, Austria": the country speaks for the name.
+        if (
+            "," not in value
+            or "@" in value
+            or not (_names_org(value) or _DEPT.search(value) or parse_affiliation(value)["country"])
+        ):
             return {}
         values[marker[1]] = value
     return values
@@ -82,12 +89,13 @@ def reconcile_letter_byline(
         for line in frame.loc[frame["page_number"] == front, "text"]
         if isinstance(line, str)
     ]
+    # Only in the byline: an address may end in "Boise ID".
+    first = authors[0].given + " "
+    opening = [_ORCID_ICON_RE.sub("", s) if s.startswith(first) else s for s in opening]
     candidates = [
         (s, entries)
         for s in opening
-        if s.startswith(authors[0].given + " ")
-        and "," in s
-        and len(entries := _read_byline(s)) >= len(authors)
+        if s.startswith(first) and "," in s and len(entries := _read_byline(s)) >= len(authors)
     ]
     if len(candidates) != 1:
         return []

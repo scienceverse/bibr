@@ -36,6 +36,9 @@ _FLAG_ITALIC = 1 << 6
 _FLAG_FORCE_BOLD = 1 << 18
 # A subset font's name starts with six capitals and a plus ("ABCDEF+Times-Bold").
 _SUBSET_PREFIX_RE = re.compile(r"^[A-Z]{6}\+")
+# Advent keeps the glyphs beyond Latin-1 in fonts of their own, each named after its block
+# of Unicode: "AdvOT2e364b11.I+fb" has the "fi" and "fl" of an italic.
+_BLOCK_SUFFIX_RE = re.compile(r"\+[0-9a-f]{2}$")
 _ITALIC_NAME_RE = re.compile(
     r"ital|oblique|slant|kursiv"
     # Adobe "-It", "-BoldIt", "-SemiboldIt", "-ItDisp"; Advent ".I", ".BI"
@@ -95,7 +98,7 @@ def _key(x: float, y: float) -> tuple[float, float]:
 
 def font_name_style(name: str) -> int:
     """Italic and bold bits from a font's name alone."""
-    lowered = _SUBSET_PREFIX_RE.sub("", name).lower()
+    lowered = _BLOCK_SUFFIX_RE.sub("", _SUBSET_PREFIX_RE.sub("", name).lower())
     style = 0
     if _ITALIC_NAME_RE.search(lowered):
         style |= ITALIC

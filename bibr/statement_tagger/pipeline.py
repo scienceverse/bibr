@@ -8,17 +8,20 @@ adds what they missed:
 
 * **Blocks** (:func:`content_blocks`): the post-parse rows grouped into their
   paragraphs, in row order, each section's printed heading a block of its own
-  before its first paragraph; display formulas, empty rows and the rows of the
-  reference list are left out.
+  before its first paragraph; display formulas, empty rows, the entries of a
+  list of abbreviations or additional files that was boxed as a table and the
+  rows of the reference list are left out.
 * **Funding, competing interests, ethics, data availability** (the four
   statement fields): where the tagger found statements of a field's type, the
   field takes them, all of them in reading order, each trimmed to its own label
-  when its paragraph holds another statement before it and cut at the next
-  end-matter label (:func:`statement_rows`); the rules' candidates stay in the
-  resolution, unselected. A field the tagger found nothing for keeps the rules'
-  value, and so does a field whose tagger statements read exactly as the
-  rules' (whitespace aside): its candidates and source stay the rules', with no
-  warning. The candidate says where it came from (method ``statement_tagger``,
+  when its paragraph holds another statement or an address before it and cut at
+  the next end-matter label (:func:`statement_rows`), without those tagged by
+  mistake (:func:`_field_statements`) and without the text around an approval in
+  the body or around the funding in an acknowledgment (``rows_of_statement``);
+  the rules' candidates stay in the resolution, unselected. A field the tagger
+  found nothing for keeps the rules' value, and so does a field whose tagger
+  statements read exactly as the rules' (whitespace aside): its candidates and
+  source stay the rules', with no warning. The candidate says where it came from (method ``statement_tagger``,
   its score, ``replaces_rules`` or ``rules_found_none``) and the field's source
   is ``statement_tagger``. (Chosen on development papers with publisher-tagged
   statements: where both had a statement, the tagger's was the right one about
@@ -27,12 +30,13 @@ adds what they missed:
   has no section of the type, the tagger's paragraphs of that type become one:
   a section whose rows all carry the type is retyped, unless its printed
   heading reads as a body section (it then stays as it is); otherwise the rows
-  move to a new section right after the one they sat in, with a synthetic
-  heading. A footnote's rows stay where they are. A printed author-metadata
-  heading ("Author details", "Author affiliations"), typed footnote, is not a
-  footnote in that sense: publishers print statements under it without a
-  heading of their own, so its tagged rows move out like any section's, and
-  the section itself is never retyped.
+  move to a new section right after the one they sat in, headed by the label
+  the first row opens with, else by a synthetic heading. A footnote's rows
+  stay where they are. A printed author-metadata heading ("Author details",
+  "Author affiliations"), typed footnote, is not a footnote in that sense:
+  publishers print statements under it without a heading of their own, so its
+  tagged rows move out like any section's, and the section itself is never
+  retyped.
   Either way ``classification_source`` is ``statement_tagger``.
 * Each statement the tagger supplied adds a ``STATEMENT_TAGGER`` warning naming
   the field or section type.
@@ -162,6 +166,9 @@ def content_blocks(contents: PaperContents) -> list[ContentBlock]:
             continue
         if section is not None and section.section_type in _SKIPPED_SECTION_TYPES:
             continue
+        # "IRB Institutional Review Board" in a list of abbreviations declares nothing.
+        if (sentence.region_meta or {}).get("list_entry"):
+            continue
         if sentence.section_id not in opened:
             opened.add(sentence.section_id)
             header = " ".join((section.header or "").split()) if section is not None else ""
@@ -203,10 +210,15 @@ def statement_rows(
 
     The rows of its paragraph blocks, from the first row that opens the field's
     own label when a row before it opens another statement's label (a
-    paragraph "Funding: ... Conflicts of interest: ..."), up to the next row
-    that opens other end matter.
+    paragraph "Funding: ... Conflicts of interest: ...") or the rows before it
+    are the address of the corresponding author, up to the next row that opens
+    other end matter.
     """
-    from bibr.extract.integrity_statements import _STATEMENT_LABEL, _opens_other_end_matter
+    from bibr.extract.integrity_statements import (
+        _STATEMENT_LABEL,
+        _opens_other_end_matter,
+        is_bare_address,
+    )
 
     ids = [i for block in blocks[statement.start : statement.end + 1] for i in block.text_ids]
     texts = [" ".join(rows_by_id[i].text.split()) for i in ids]
@@ -214,7 +226,12 @@ def statement_rows(
     # There may be a byline or address before the first declaration. If we
     # stop at that other label we return the byline instead of this statement.
     label = next((k for k, text in enumerate(texts) if own.match(text)), 0)
-    start = label if any(_opens_other_end_matter(field, t) for t in texts[:label]) else 0
+    start = (
+        label
+        if any(_opens_other_end_matter(field, t) for t in texts[:label])
+        or is_bare_address(field, [rows_by_id[i] for i in ids[:label]])
+        else 0
+    )
     end = len(texts)
     for k in range(start + 1, len(texts)):
         if _opens_other_end_matter(field, texts[k]):
@@ -227,6 +244,51 @@ def statement_rows(
     )
 
 
+def _field_statements(
+    field: str,
+    statements: Sequence[TaggedStatement],
+    blocks: Sequence[ContentBlock],
+    rows_by_id: dict[int, PaperSentence],
+    sections: dict[int, PaperSection],
+) -> list[tuple[TaggedStatement, list[PaperSentence]]]:
+    """The statements of a field with their rows, without those tagged by mistake.
+
+    An address without a word of the field is none. Text of another section
+    without such a word (a Methods paragraph), and a "Disclosure" that tells no
+    interest, are left out when there is another statement.
+    """
+    from bibr.extract.integrity_statements import (
+        _answer_to_other_heading,
+        _theory_without_ethics,
+        discloses_other_matter,
+        is_bare_address,
+        is_other_text,
+    )
+
+    found: list[tuple[TaggedStatement, list[PaperSentence]]] = []
+    aside: list[tuple[TaggedStatement, list[PaperSentence]]] = []
+    for statement in statements:
+        rows = [rows_by_id[i] for i in statement_rows(field, statement, blocks, rows_by_id)]
+        if not rows:
+            continue
+        section = sections.get(rows[0].section_id)
+        if len(rows) == 1 and _answer_to_other_heading(field, section, rows[0].text):
+            continue
+        if (
+            field == "ethics_statement"
+            and len({row.section_id for row in rows}) == 1
+            and _theory_without_ethics(section, rows)
+        ):
+            continue
+        if is_bare_address(field, rows):
+            continue
+        beside = is_other_text(field, section, rows) or (
+            field == "coi_statement" and discloses_other_matter(section, rows, sections.values())
+        )
+        (aside if beside else found).append((statement, rows))
+    return found or aside
+
+
 def _field_candidates(
     contents: PaperContents,
     resolution: IntegrityStatementResolution,
@@ -236,33 +298,21 @@ def _field_candidates(
     """Tagger candidates per statement field, all of the tagger's statements of its type."""
     from bibr.extract.integrity_statements import (
         IntegrityStatementCandidate,
-        _answer_to_other_heading,
-        _theory_without_ethics,
+        answers_by_label,
+        rows_of_statement,
     )
 
     rows_by_id = {row.text_id: row for row in contents.sentences}
     sections = {section.section_id: section for section in contents.sections}
+    answered = answers_by_label(contents.sentences)
     out: list[tuple[str, IntegrityStatementCandidate]] = []
     for tagger_type, field in FIELD_TYPES.items():
+        if field in answered:
+            continue  # the rules paired the label with its answer
         flag = "replaces_rules" if resolution.candidate_indices(field) else "rules_found_none"
-        for statement in statements:
-            if statement.type != tagger_type:
-                continue
-            ids = statement_rows(field, statement, blocks, rows_by_id)
-            if not ids:
-                continue
-            rows = [rows_by_id[i] for i in ids]
-            if len(rows) == 1 and _answer_to_other_heading(
-                field, sections.get(rows[0].section_id), rows[0].text
-            ):
-                continue
-            section_ids = tuple(dict.fromkeys(row.section_id for row in rows))
-            if (
-                field == "ethics_statement"
-                and len(section_ids) == 1
-                and _theory_without_ethics(sections.get(section_ids[0]), rows)
-            ):
-                continue
+        own = [statement for statement in statements if statement.type == tagger_type]
+        for statement, whole in _field_statements(field, own, blocks, rows_by_id, sections):
+            rows = rows_of_statement(field, whole, sections)
             # A heading is the statement's own only when its heading block is in the run.
             first = next(
                 (
@@ -279,8 +329,8 @@ def _field_candidates(
                         field=field,
                         method=METHOD,
                         heading=first.header if first is not None else None,
-                        section_ids=section_ids,
-                        text_ids=ids,
+                        section_ids=tuple(dict.fromkeys(row.section_id for row in rows)),
+                        text_ids=tuple(row.text_id for row in rows),
                         paragraph_ids=tuple(dict.fromkeys(row.paragraph_id for row in rows)),
                         pages=tuple(
                             dict.fromkeys(r.page_number for r in rows if r.page_number is not None)
@@ -359,6 +409,7 @@ def apply_section_statements(
     """
     from bibr.structure.implicit_sections import _insert_after_source, _rebuild_sections_text
     from bibr.structure.section_classifier import classify_header
+    from bibr.structure.statement_sections import statement_label, statement_place
 
     present = {section.section_type for section in contents.sections}
     sections = {section.section_id: section for section in contents.sections}
@@ -401,13 +452,15 @@ def apply_section_statements(
                 source.classification_score = score
                 changed = True
                 continue
+            printed = statement_label([rows_by_id[i] for i in members[:2]])
+            level, parent_section_id = statement_place(source, sections)
             new = PaperSection(
                 section_id=next_id,
-                header=_SYNTHETIC_HEADERS[section_type],
-                level=max(1, source.level),
-                parent_section_id=source.parent_section_id
-                if source.level > 0
-                else source.section_id,
+                header=printed[1]
+                if printed is not None and printed[0] == section_type
+                else _SYNTHETIC_HEADERS[section_type],
+                level=level,
+                parent_section_id=parent_section_id,
                 section_type=section_type,
                 classification_score=score,
                 classification_source=METHOD,
