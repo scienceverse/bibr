@@ -249,20 +249,24 @@ def _print_actual_ocr_summary(console, resources) -> None:
         )
 
 
-def _cloud_credential_problem(config: ResolvedRunConfig) -> str | None:
-    """Why the cloud LLM this run needs cannot be called, or ``None``.
+def _llm_credential_problem(config: ResolvedRunConfig) -> str | None:
+    """Why an LLM this run needs cannot be called with its key, or ``None``.
 
     The provider would otherwise raise only on the first LLM call, after the
     user already sat through OCR. A standard run calls no LLM and needs no key
     (it is the default), so only an XL run is asked. This builds a real provider
     client but makes no network call.
     """
-    if not (config.uses_llm and config.llm_backend == "cloud"):
+    if not config.uses_llm:
         return None
-    try:
-        from bibr.clients.llm import preflight_credentials
+    from bibr.clients.llm import preflight_credentials
+    from bibr.clients.ref_llm import preflight_key
+    from bibr.config import snapshot_settings
 
-        preflight_credentials()
+    try:
+        if config.llm_backend == "cloud":
+            preflight_credentials()
+        preflight_key(snapshot_settings(), config.refs)
     except ValueError as e:
         return str(e)
     return None
@@ -723,7 +727,7 @@ async def _run_process(args) -> None:
         if ocr_reason is not None:
             # A full run with no LLM set up is missing that first: say so
             # before the OCR runtime, which this user may never need.
-            credential_problem = _cloud_credential_problem(config)
+            credential_problem = _llm_credential_problem(config)
             if credential_problem is not None:
                 _report_missing_llm(console, credential_problem)
             ui.error(console, escape(ocr_reason))
@@ -762,7 +766,7 @@ async def _run_process(args) -> None:
     # provider client (no network call, but --dry-run previews the plan without
     # touching any client/model machinery at all — see ``_print_dry_run_plan``).
     if not args.dry_run:
-        credential_problem = _cloud_credential_problem(config)
+        credential_problem = _llm_credential_problem(config)
         if credential_problem is not None:
             _report_missing_llm(console, credential_problem)
             sys.exit(1)

@@ -33,9 +33,11 @@ import logging
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
+from itertools import pairwise
+from statistics import median
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from bibr.ocr.registry import TEXT_LAYER_BACKEND, TEXT_LAYER_MODEL, register
@@ -241,6 +243,8 @@ class _PageText:
     # Vector horizontal/vertical ruling lines in 0..1000 layout space (for table rebuilding).
     ruling_lines: tuple[RulingLine, ...] = ()
     links: Any = field(default=None, repr=False, compare=False)
+    # The words of all pages read, set before the first region is.
+    document_words: Mapping[str, int] | None = field(default=None, repr=False, compare=False)
     # Detached image extents in PDF points, from the existing page object walk.
     image_boxes: list[tuple[float, float, float, float]] = field(
         default_factory=list, repr=False, compare=False
@@ -574,7 +578,8 @@ def _snapped_caption_box(
     include a caption start ("Figure 2", "Table 1"), the smaller-font lines
     above it are figure text and are left out. A box can also cut the caption
     start off at its upper edge. It then grows by that line, unless another
-    region reads it.
+    region reads it. It then starts under that line, whose low letters ("ae" of
+    "Table 1") would otherwise open its text.
     """
     inside = sorted(
         (line for line in page.lines if _centre_in(line[1], bbox)), key=lambda line: line[1][1]
@@ -592,15 +597,19 @@ def _snapped_caption_box(
                 y0 < bbox[1] <= y1 + (y1 - y0)
                 and bbox[0] <= (x0 + x1) / 2 <= bbox[2]
                 and _CAPTION_START_RE.match(text)
-                and not any(_centre_in(line, other) for other in others)
             ):
-                return [min(bbox[0], x0 - 1.0), y0 - 1.0, max(bbox[2], x1 + 1.0), bbox[3]]
+                if not any(_centre_in(line, other) for other in others):
+                    return [min(bbox[0], x0 - 1.0), y0 - 1.0, max(bbox[2], x1 + 1.0), bbox[3]]
+                if inside and bbox[1] < y1:
+                    return [bbox[0], y1, bbox[2], bbox[3]]
         return None
-    caption_size = inside[start][2]
+    _, label_box, caption_size = inside[start]
+    # Text beside the label is on the caption's first line, however tall its letters are.
     kept = [
         line
-        for k, line in enumerate(inside)
-        if k >= start or line[2] >= _CAPTION_SMALL_FONT_RATIO * caption_size
+        for line in inside
+        if line[1][3] > (label_box[1] + label_box[3]) / 2
+        or line[2] >= _CAPTION_SMALL_FONT_RATIO * caption_size
     ]
     if len(kept) == len(inside):
         return None
@@ -647,6 +656,19 @@ def _drop_private_use(text: str) -> tuple[str, int, int]:
         if index + 1 < len(text) and text[index + 1].isalnum():
             inside += 1
     return "".join(kept), dropped, inside
+
+
+def _drop_filled_private_use(region: dict[str, Any]) -> None:
+    """Drop the private-use code points that the native pass left in a region it filled.
+
+    It sets body text and references aside for them, but not a title, a heading,
+    an abstract or a footnote.
+    """
+    text, dropped, inside = _drop_private_use(str(region.get("content") or ""))
+    if dropped:
+        region["content"] = text if text.strip() else ""
+        region["_private_use_dropped"] = dropped
+        region["_private_use_inside"] = inside
 
 
 def _mark_unmapped_glyphs(text: str) -> tuple[str, int]:
@@ -749,7 +771,7 @@ def _clean_table_chars(chars: list[_TableChar], region: dict[str, Any]) -> list[
     or digit follows it. A control character is a glyph with no character map
     (a bracket or a sign in a math font) and shows as U+FFFD in its cell
     however many there are: a table is numbers and labels, and rejecting it for
-    its symbols would lose every cell.
+    its symbols would lose every cell (but see :func:`_words_unmapped`).
     """
     from bibr.ocr.native_text import _is_disallowed_control_char
 
@@ -779,6 +801,23 @@ def _clean_table_chars(chars: list[_TableChar], region: dict[str, Any]) -> list[
         region["_unmapped_glyphs"] = unmapped
     return kept
 
+
+def _words_unmapped(grid: list[list[str]]) -> bool:
+    """Whether most words in a table's cells hold an unmapped glyph.
+
+    Such a font has no character map at all, and the letters it does hand out
+    are wrong too ("WDVN\ufffdKWPO" for "task.html"). Brackets and signs stand
+    beside short words ("SD") or none; a rating of four stars is no word.
+    """
+    words = [
+        w for row in grid for cell in row for w in cell.split() if sum(map(str.isalpha, w)) > 2
+    ]
+    return 2 * sum(_UNMAPPED_GLYPH in word for word in words) > len(words)
+
+
+# The stars, boxes, ticks, crosses and dots that mark a table's cells. The text
+# gate counts symbols as the sign of a broken font; a table of ticks is none.
+_TABLE_MARK_RE = re.compile("[\u2605\u2606\u2610-\u2612\u2713-\u2718\u25a0-\u25ff]")
 
 # B9: small outward horizontal pad (in 0..1000 layout space) around detected
 # table boxes so edge glyphs sitting 1-3 units outside a 100 DPI layout box are
@@ -892,11 +931,14 @@ def _collect_table_chars(
     taller ascenders (``V``, ``t``, ``l``) on the *same* baseline can have their
     centres 1-3 units outside ``[y0, y1]``. Recovering only glyphs whose
     baseline matches an existing edge line restores clipped table rows without
-    ever pulling in a separate caption line printed above the table.
+    ever pulling in a separate caption line printed above the table. The points
+    and commas of the last row can lie wholly below such an edge. They come back
+    because they start within the height of the row's characters.
     """
     core_box = (x0, y0, x1, y1)
     top_baselines: list[float] = []
     bot_tops: list[float] = []
+    last_row: list[tuple[float, float]] = []
     for ch, box in page_chars:
         if ch.isspace():
             continue
@@ -905,6 +947,17 @@ def _collect_table_chars(
                 top_baselines.append(box[3])
             if box[3] >= y1 - 12.0:
                 bot_tops.append(box[1])
+                last_row.append((box[1], box[3]))
+
+    # A glyph with a broken box can be many lines high.
+    row_height = median([bottom - top for top, bottom in last_row] or [0.0])
+    last_row = [(top, bottom) for top, bottom in last_row if bottom - top < 2.0 * row_height]
+
+    def _is_mark_of_last_row(box: tuple[float, float, float, float]) -> bool:
+        """Whether a small glyph starts within the height of the last row."""
+        return box[3] - box[1] < 0.5 * row_height and any(
+            top < box[1] < bottom for top, bottom in last_row
+        )
 
     out: list[tuple[str, float, float, float, float]] = []
     for ch, box in page_chars:
@@ -929,6 +982,7 @@ def _collect_table_chars(
                 and bot_tops
                 and any(abs(box[1] - bt) <= _TABLE_VERTICAL_BASELINE_TOL for bt in bot_tops)
             )
+            or (cy > y1 and _is_mark_of_last_row(box))
         ):
             out.append((ch, *box))
     return out
@@ -975,7 +1029,7 @@ def _fill_region(
             # The other gates judge the text around the marks, which are not its own fault;
             # a U+FFFD the text layer itself carries still counts.
             text = text.replace(_UNMAPPED_GLYPH, "", region["_unmapped_glyphs"])
-        if not _is_native_text_usable(text, min_printable_ratio):
+        if not _is_native_text_usable(_TABLE_MARK_RE.sub("", text), min_printable_ratio):
             region["_native_gate"] = "usability"
             return "rejected"
         region_rules = (
@@ -1012,6 +1066,9 @@ def _fill_region(
         )
         if rebuilt is None:
             return "empty"
+        if region.get("_unmapped_glyphs") and _words_unmapped(rebuilt.grid):
+            region["_native_gate"] = "usability"
+            return "rejected"
         tsr_meta["crop_bbox"] = [table_bbox[0], float(bbox[1]), table_bbox[2], float(bbox[3])]
         region["content"] = rebuilt.html
         region["_text_layer_table_rows"] = rebuilt.grid
@@ -1029,7 +1086,7 @@ def _fill_region(
         read_box = _snapped_caption_box(page, bbox, page_regions) or bbox
     text = _read_text(page, read_box)
     if "\x02" in text:
-        text = _resolve_region_hyphens(text, label, page.records, page.links)
+        text = _resolve_region_hyphens(text, label, page.records, page.links, page.document_words)
     if not text.strip():
         return "empty"
     is_formula = label in _FORMULA_LABELS or _region_task(region) == "formula"
@@ -1211,6 +1268,32 @@ def _blank(region: dict[str, Any]) -> None:
     region["_text_layer_unread"] = True
 
 
+def _document_words(doc: Any, page_indices: Sequence[int]) -> Mapping[str, int]:
+    """The words the pages print, to settle the line-end hyphens of each page by.
+
+    They are counted before the first page is read, in PDFium's own text of the pages:
+    reading every page twice as the regions need it would double the time, and keeping
+    all pages would take gigabytes in a long scan.
+    """
+    from bibr.input.consolidate_text import count_printed_words
+    from bibr.ocr.native_text import open_text_page
+    from bibr.ocr.utils import pdfium_lock
+
+    texts: list[str] = []
+    for page_index in page_indices:
+        with pdfium_lock:
+            page = doc[page_index]
+            try:
+                textpage = open_text_page(page)
+                try:
+                    texts.append(textpage.get_text_range())
+                finally:
+                    textpage.close()
+            finally:
+                page.close()
+    return count_printed_words("\n".join(texts))
+
+
 def read_text_layer(
     pdf_bytes: bytes,
     layout_results: list[list[dict[str, Any]]],
@@ -1239,6 +1322,7 @@ def read_text_layer(
     with pdfium_lock:
         doc = pypdfium2.PdfDocument(pdf_bytes)
     try:
+        document_words = _document_words(doc, indices[: len(layouts)])
         for slot, page_index in enumerate(indices):
             if slot >= len(layouts):
                 break
@@ -1255,6 +1339,7 @@ def read_text_layer(
                         for r in layouts[slot]
                     ),
                 )
+            page.document_words = document_words
             page._materialize(need_chars=has_tables)
             regions = layouts[slot]
             verdict = _read_page(page, regions, result, min_printable_ratio=min_printable_ratio)
@@ -1348,8 +1433,15 @@ class TextLayerStream:
             return
         self._pending.append((slot, page_index, text, stored_regions, copy_regions))
 
-    def process_pending(self, broken_lines_by_slot: dict[int, list[Any]] | None = None) -> None:
-        """Run the deferred pure-Python text-layer reading & gating outside ``pdfium_lock``."""
+    def process_pending(
+        self,
+        broken_lines_by_slot: dict[int, list[Any]] | None = None,
+        document_words: Mapping[str, int] | None = None,
+    ) -> None:
+        """Run the deferred pure-Python text-layer reading & gating outside ``pdfium_lock``.
+
+        *document_words* are the words of all pages, to settle line-end hyphens by.
+        """
         if self._failed or not self._pending:
             self._pending.clear()
             return
@@ -1359,6 +1451,7 @@ class TextLayerStream:
         pending.reverse()
         while pending:
             slot, page_index, text, regions, already_copied = pending.pop()
+            text.document_words = document_words
             try:
                 broken_lines = (
                     broken_lines_by_slot.get(slot) if broken_lines_by_slot is not None else None
@@ -1621,6 +1714,238 @@ def _recover_declarations(page: _PageText, regions: list[dict[str, Any]]) -> Non
         image.update(label="text", task_type="text")
 
 
+# What layout boxes as a table and is none: a list under the heading
+# "Abbreviations", a list of the paper's additional files
+# ("Supplementary Material 1"), and the first page's box with the address for
+# correspondence.
+_LIST_HEADING_RE = re.compile(
+    r"(?i)(?:list of )?(?:abbreviations|acronyms)(?: and (?:abbreviations|acronyms))?(?: used)?:?"
+)
+_ADDITIONAL_FILES_RE = re.compile(
+    r"(?i)(?:(?:supplementary (?:material|file|information|data)|additional file) S?\d{1,2}[.:]?\s*){2,}"
+)
+_ADDRESS_LINE_RE = re.compile(
+    r"(?i)(?:address for )?(?:correspondence(?: to| address)?|corresponding authors?)\s*:\s*\S"
+)
+# Two lines start at one left edge if they start this close, in 0..1000 layout space.
+_LEFT_EDGE_TOL = 10.0
+
+
+def _read_boxed_text(page: _PageText, regions: list[dict[str, Any]]) -> None:
+    """Read a list of abbreviations or additional files, or an address box, as text.
+
+    Publishers mark these up as a glossary, links and an author note, not as
+    tables. The text layer has them line by line, where a table reader has to
+    find the rows again and often runs lines together. Each entry of a list
+    becomes a region of its own.
+    """
+    for region in list(regions):
+        box = region.get("bbox_2d")
+        if _region_task(region) != "table" or not box or len(box) < 4:
+            continue
+        lines = sorted(
+            (line for line in page.lines if box[0] <= (line[1][0] + line[1][2]) / 2 <= box[2]),
+            key=lambda line: line[1][1],
+        )
+        printed = [text.strip() for text, line, _size in lines if _centre_in(line, box)]
+        if page.index == 0 and any(map(_ADDRESS_LINE_RE.match, printed)):
+            region.update(label="text", task_type="text")
+        elif _ADDITIONAL_FILES_RE.fullmatch("\n".join(printed)):
+            _part_into_entries(regions, region, lines)
+        elif heading := _list_heading(lines, box):
+            region["bbox_2d"] = [box[0], max(box[1], heading[3]), box[2], box[3]]
+            _title_list(page, regions, region, heading)
+            _part_into_entries(regions, region, lines)
+
+
+def _part_into_entries(
+    regions: list[dict[str, Any]],
+    region: dict[str, Any],
+    lines: Sequence[tuple[str, tuple[float, float, float, float], float]],
+) -> None:
+    """Replace a list's box by one text region per entry.
+
+    An entry starts with a line at the list's left edge. A line that starts
+    further right is its meaning, or the rest of it.
+    """
+    x0, y0, x1, y1 = region["bbox_2d"][:4]
+    inside = [line for _text, line, _size in lines if _centre_in(line, region["bbox_2d"])]
+    left = min((line[0] for line in inside), default=x0)
+    starts = [line[1] for line in inside if line[0] <= left + _LEFT_EDGE_TOL]
+    tops = [y0, *starts[1:], y1]
+    k = next(k for k, other in enumerate(regions) if other is region)
+    regions[k : k + 1] = [
+        {
+            **region,
+            "label": "text",
+            "task_type": "text",
+            "bbox_2d": [x0, top, x1, bottom],
+            "_list_entry": True,
+        }
+        for top, bottom in pairwise(tops)
+    ]
+
+
+def _title_list(
+    page: _PageText,
+    regions: list[dict[str, Any]],
+    region: dict[str, Any],
+    heading: tuple[float, float, float, float],
+) -> None:
+    """Make the heading over a list a title region, unless another text holds it."""
+    title = {"label": "paragraph_title", "task_type": "text"}
+    for other in regions:
+        if (
+            other is not region
+            and _region_task(other) not in _UNREAD_TASKS
+            and other.get("bbox_2d")
+            and _centre_in(heading, other["bbox_2d"])
+        ):
+            if _LIST_HEADING_RE.fullmatch(_read_text(page, other["bbox_2d"]).strip()):
+                other.update(title)
+            return
+    x0, y0, x1, y1 = heading
+    k = next(k for k, other in enumerate(regions) if other is region)
+    regions.insert(k, {**title, "bbox_2d": [x0 - 1.0, y0 - 1.0, x1 + 1.0, y1 + 1.0]})
+
+
+def _list_heading(
+    lines: list[tuple[str, tuple[float, float, float, float], float]], box: Sequence[float]
+) -> tuple[float, float, float, float] | None:
+    """The heading "Abbreviations" right over a table's box, or its first line.
+
+    None for a numbered table: the words under "Table 1" or a caption of a few
+    lines are its title or the name of a column, as are words with others beside
+    them in the box.
+    """
+    for k, (text, line, _size) in enumerate(lines):
+        height = line[3] - line[1]
+        if not _LIST_HEADING_RE.fullmatch(text.strip()) or abs(line[3] - box[1]) > 2 * height:
+            continue
+        beside = _centre_in(line, box) and any(
+            other is not line and other[1] < (line[1] + line[3]) / 2 < other[3]
+            for _text, other, _other_size in lines
+        )
+        captioned = any(
+            _CAPTION_START_RE.match(above) and line[1] - other[3] <= 6 * height
+            for above, other, _other_size in lines[max(0, k - 4) : k]
+        )
+        return None if beside or captioned else line
+    return None
+
+
+# A caption stands this close to its table, in 0..1000 layout space.
+_CAPTION_MAX_GAP = 30.0
+
+
+def _split_tables_at_captions(page: _PageText, regions: list[dict[str, Any]]) -> None:
+    """Part a table's box where a caption beside it names the next table.
+
+    A caption in the margin column starts beside the top of its table. Where a
+    second one with another label stands beside the same box, layout took two
+    tables as one. The cut goes through the blank band over the row beside it.
+    A caption right over or under another table is that table's.
+    """
+    from bibr.structure.float_labels import opening_label
+
+    tables = [r["bbox_2d"] for r in regions if _region_task(r) == "table" and r.get("bbox_2d")]
+    for table in list(regions):
+        box = table.get("bbox_2d")
+        if _region_task(table) != "table" or not box or len(box) < 4:
+            continue
+        beside = sorted(
+            (other[1], label)
+            for region in regions
+            if _region_task(region) not in _UNREAD_TASKS | {"table"}
+            and (other := region.get("bbox_2d"))
+            and (other[0] >= box[2] or other[2] <= box[0])
+            and other[1] < box[3]
+            and other[3] > box[1]
+            and not any(
+                own[0] < other[2]
+                and own[2] > other[0]
+                and max(own[1] - other[3], other[1] - own[3]) <= _CAPTION_MAX_GAP
+                for own in tables
+            )
+            and (label := opening_label(_read_text(page, other), "table"))
+        )
+        rows = sorted(line[1::2] for _text, line, _size in page.lines if _centre_in(line, box))
+        for (_top, before), (top, label) in pairwise(beside):
+            above = max((y1 for y0, y1 in rows if (y0 + y1) / 2 < top), default=None)
+            below = min((y0 for y0, y1 in rows if (y0 + y1) / 2 >= top), default=None)
+            if label == before or above is None or below is None or below <= above:
+                continue
+            gaps = (b0 - a1 for (_a0, a1), (b0, _b1) in pairwise(rows) if b0 > a1)
+            if below - above < 2 * median(gaps):
+                continue
+            cut = (above + below) / 2
+            k = next(k for k, region in enumerate(regions) if region is table)
+            rest = {**table, "bbox_2d": [box[0], cut, box[2], box[3]]}
+            table["bbox_2d"] = [box[0], box[1], box[2], cut]
+            regions.insert(k + 1, rest)
+            table, box = rest, rest["bbox_2d"]
+
+
+_SENTENCE_END_RE = re.compile(r"[.!?:;][)\]\"'\u201d\u2019]*\s*$")
+
+
+def _box_missed_captions(page: _PageText, regions: list[dict[str, Any]]) -> None:
+    """Box a printed caption that layout left out, such as one alone in the margin.
+
+    No region reads its lines, or a side note does, which is not kept. The text
+    would be lost and the table or figure beside it would have no label. A line
+    that goes on a sentence of running text ("as shown in / Table 2. The") is none.
+    """
+    from bibr.structure.float_labels import opening_label
+
+    kept = [r for r in regions if r.get("bbox_2d") and r.get("label") != "aside_text"]
+    floats = [r for r in kept if _region_task(r) == "table" or r.get("label") in {"image", "chart"}]
+    if not floats:
+        return
+    boxes = [
+        (r.get("label") in _CAPTION_LABELS and _snapped_caption_box(page, r["bbox_2d"], regions))
+        or r["bbox_2d"]
+        for r in kept
+    ]
+    free = sorted(
+        (line for line in page.lines if not any(_centre_in(line[1], box) for box in boxes)),
+        key=lambda line: line[1][1],
+    )
+    for k, (text, first, _size) in enumerate(free):
+        if not (opening_label(text, "table") or opening_label(text, "figure")):
+            continue
+        x0, y0, x1, y1 = first
+        if any(
+            abs(line[0] - x0) <= _LEFT_EDGE_TOL
+            and 0 <= y0 - line[3] <= 2 * (y1 - y0)
+            and not _SENTENCE_END_RE.search(above)
+            and any(_centre_in(line, r["bbox_2d"]) for r in kept if r.get("label") == "text")
+            for above, line, _line_size in page.lines
+        ):
+            continue
+        for _text, line, _line_size in free[k + 1 :]:
+            if abs(line[0] - first[0]) <= _LEFT_EDGE_TOL and 0 <= line[1] - y1 <= 1.5 * (
+                line[3] - line[1]
+            ):
+                x1, y1 = max(x1, line[2]), line[3]
+        nearest = min(
+            floats,
+            key=lambda r: (
+                max(r["bbox_2d"][0] - x1, x0 - r["bbox_2d"][2], 0)
+                + max(r["bbox_2d"][1] - y1, y0 - r["bbox_2d"][3], 0)
+            ),
+        )
+        box = [x0 - 1.0, y0 - 1.0, x1 + 1.0, y1 + 1.0]
+        # A line that runs over a region is a sideways page's, whose lines are mixed up.
+        if any(_centre_in(r["bbox_2d"], box) for r in kept):
+            continue
+        after = y0 >= nearest["bbox_2d"][1]
+        regions.insert(
+            next(i for i, region in enumerate(regions) if region is nearest) + after,
+            {"label": "figure_title", "task_type": "text", "bbox_2d": box},
+        )
+
+
 def _read_page(
     page: _PageText,
     regions: list[dict[str, Any]],
@@ -1630,12 +1955,17 @@ def _read_page(
 ) -> TextLayerPage:
     if page.index < 3 and page.char_count and not page.invisible:
         _recover_declarations(page, regions)
+    if page.char_count and not page.invisible:
+        _read_boxed_text(page, regions)
+        _split_tables_at_captions(page, regions)
+        _box_missed_captions(page, regions)
     readable = [r for r in regions if _region_task(r) not in _UNREAD_TASKS]
     outcomes: dict[int, str] = {}
     failed: Counter = Counter()
     failed_ids: set[int] = set()
     if page.char_count and not page.invisible:
         for region in readable:
+            _drop_filled_private_use(region)
             if region.get("_native_text_used") and region.get("content"):
                 outcomes[id(region)] = "filled"
                 continue

@@ -8,7 +8,6 @@ printed ids, and replaying unowned captions as body text.
 
 import html as html_lib
 import logging
-import math
 import re
 from bisect import bisect_left
 from typing import Literal, NamedTuple
@@ -27,18 +26,21 @@ from bibr.paper_contents import (
     RegionSummary,
 )
 from bibr.structure.caption_matcher import (
+    Box,
     CaptionTarget,
-    _horizontal_gap,
     _horizontal_overlap,
     _vertical_gap,
     _vertical_overlap,
     assign_captions,
+    box_gap,
+    box_union,
 )
-from bibr.structure.figure_groups import Box, figure_groups, single_figure_regions
+from bibr.structure.figure_groups import figure_groups, single_figure_regions
 from bibr.structure.float_images import composite_panel_image
 from bibr.structure.float_labels import (
     LABEL,
     OTHER_FIGURE_WORD,
+    OTHER_FLOAT_CAPTION_RE,
     OTHER_TABLE_WORD,
     SUPPLEMENT_WORD,
     caption_label,
@@ -411,6 +413,20 @@ class MediaHandlersMixin(PDFParserState):
     # ``floats_normalize._CONTINUED_RE`` (whose merger resolves exactly the
     # claims suppressed below — keep the two in step).
     _CONTINUED_MARKER_RE = re.compile(r"[(\[]\s*continued\s*[)\]]", re.IGNORECASE)
+    # The label over a table's next part, in brackets as a whole: "(Table 1 continued)".
+    _CONTINUED_LABEL_RE = re.compile(
+        rf"\(\s*((?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*,?\s*continued)\s*\.?\)\.?", re.IGNORECASE
+    )
+    # A cell of numbers and signs only: "69", ".92*", "4 (0-6)". A year names a column.
+    _NUMBER_CELL_RE = re.compile(
+        r"(?=.*\d)(?!(?:19|20)\d\d$)[\d\s.,;()\[\]%<>=*+/\u00b1\u2212\u2013-]+"
+    )
+    # What a page says under a table that goes on: "(Contd.)", "(Continues)".
+    _TABLE_GOES_ON_RE = re.compile(
+        rf"\(?\s*(?:(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*,?\s*)?"
+        r"cont(?:inued|inues|['’]?d)?\.?(?:\s+on\s+(?:the\s+)?next\s+page)?\s*\)?\.?",
+        re.IGNORECASE,
+    )
     _DOI_URL_RE = re.compile(r"https?://doi\.org/[^\s]+", re.IGNORECASE)
     _TRAILING_DOI_URL_RE = re.compile(
         r"(?:\s*https?://doi\.org/[^\s]+)+\s*$",
@@ -453,6 +469,10 @@ class MediaHandlersMixin(PDFParserState):
     # Body regions this long between a region and the group keep them apart.
     _ANCHOR_BODY_LABELS = frozenset({"text", "content", "paragraph_title", "abstract"})
     _ANCHOR_BODY_MIN_CHARS = 80
+    # A page with a figure and nothing else holds none of the first, and its margins can
+    # print the second at any length (see ``_uncaptioned_plate``).
+    _TABLE_AND_REFERENCE_LABELS = frozenset({"table", "reference", "reference_content"})
+    _PAGE_FURNITURE_LABELS = frozenset({"header", "footer", "number", "aside_text"})
     # A figure without a caption takes a label printed at most this far from it,
     # in 0..1000 page space.
     _NEARBY_LABEL_GAP = 80.0
@@ -460,14 +480,6 @@ class MediaHandlersMixin(PDFParserState):
     # anything, so "Fig.2" and named labels anchor too.
     _FIGURE_ANCHOR_RE = re.compile(
         rf"^{SUPPLEMENT_WORD}?Fig(?:ure|ura|uur|uren|ur)?s?\.?(?![a-z])\s*\S", re.IGNORECASE
-    )
-    # A figure-kind caption for another kind of float ("Scheme 1.", "Box 2")
-    # anchors no group of its own, but it keeps its regions out of a
-    # neighbouring Figure's group.
-    _OTHER_FLOAT_CAPTION_RE = re.compile(
-        r"^(?:Scheme|Box|Chart|Plate|Exhibit|Graph|Map|Diagram|Illustration|Photo)s?\.?"
-        r"\s*(?:\d|[IVX]+\b|[A-Z]\b)",
-        re.IGNORECASE,
     )
 
     # ---- Table parts ----------------------------------------------------------
@@ -513,10 +525,14 @@ class MediaHandlersMixin(PDFParserState):
         # caption_id → whether OCR produced the candidate's text (False for
         # the PDF text layer); rides to the sentences it becomes.
         self._caption_candidate_from_ocr: dict[str, bool] = {}
+        # Captions printed after a paragraph that stops inside a sentence.
+        self._captions_after_open_text: set[str] = set()
         self._figure_source_indices: dict[int, int] = {}
         self._table_source_indices: dict[int, int] = {}
         self._structure_validation_issues: list[ValidationIssue] = []
         self._caption_barriers: list[int] = []
+        # The box of each heading in ``_caption_barriers`` (see ``_stands_beside``).
+        self._caption_barrier_boxes: dict[int, Box | None] = {}
         self._source_region_index = -1
         # A bare ``Table N`` label may compose with exactly the next content
         # region, but that fragment stays provisional until the following
@@ -551,6 +567,8 @@ class MediaHandlersMixin(PDFParserState):
         self._caption_candidate_footnote_counts[caption_id] = len(self._footnotes)
         # Likewise whether OCR produced the text (``PaperSentence.from_ocr``).
         self._caption_candidate_from_ocr[caption_id] = from_ocr
+        if self._carry_over.has_pending():
+            self._captions_after_open_text.add(caption_id)
         self._caption_candidates.append(
             CaptionCandidate(
                 caption_id=caption_id,
@@ -858,6 +876,8 @@ class MediaHandlersMixin(PDFParserState):
 
     def _prepare_table_caption_state_for_region(self, treatment: str, content: str) -> None:
         """Advance provisional caption state at every OCR region boundary."""
+        if treatment == "structural":
+            return  # a running header is no part of the text it is read in
         if self._pending_table_caption_fragment is not None and treatment != "table":
             self._rollback_pending_table_caption_fragment()
         if not content or treatment not in {"caption", "content", "table"}:
@@ -884,6 +904,8 @@ class MediaHandlersMixin(PDFParserState):
         text = content.strip()
         if not text:
             return
+        if continued := self._CONTINUED_LABEL_RE.fullmatch(text):
+            content = text = continued[1]
         if not self._LOOSE_TABLE_CAPTION_RE.match(
             text
         ) and self._stage_pending_table_label_fragment(
@@ -980,6 +1002,16 @@ class MediaHandlersMixin(PDFParserState):
             if assignment.object_id is not None
         }
         assigned_keys.discard("")
+        # A heading inside a table that the layout model boxed as a caption is in
+        # the table's names or cells; only a printed label makes it a caption there.
+        table_cells = [
+            (part.page_number, part.bbox, cells)
+            for table in self.tables
+            for cells in [
+                _header_key("".join(map(str, [*table.df.columns, *table.df.to_numpy().ravel()])))
+            ]
+            for part in table.parts
+        ]
         replayed = 0
         pending: list[tuple[int, CaptionCandidate, CaptionAssignment]] = []
         for candidate, assignment in zip(receipt.candidates, receipt.assignments, strict=True):
@@ -999,6 +1031,17 @@ class MediaHandlersMixin(PDFParserState):
                 or (bool(semantic_key) and semantic_key in assigned_keys)
                 or canonical_id != candidate.caption_id
                 or candidate.caption_id in self._non_caption_candidate_reasons
+                or (
+                    not self._EXPLICIT_FIGURE_RE.match(text)
+                    and not self._TABLE_LABEL_RE.match(text)
+                    and any(
+                        page == candidate.page_number
+                        and self._caption_overlap(candidate.bbox, box)
+                        >= self._NESTED_FIGURE_CONTAINMENT
+                        and _header_key(text) in cells
+                        for page, box, cells in table_cells
+                    )
+                )
             ):
                 continue
             pending.append(
@@ -1083,11 +1126,12 @@ class MediaHandlersMixin(PDFParserState):
         for left_index, left in enumerate(candidates):
             for right_index in range(left_index + 1, len(candidates)):
                 right = candidates[right_index]
-                if (
-                    left.object_type != right.object_type
-                    or left.page_number != right.page_number
-                    or self._caption_overlap(left.bbox, right.bbox) < 0.9
-                ):
+                if left.object_type != right.object_type or left.page_number != right.page_number:
+                    continue
+                overlap = self._caption_overlap(left.bbox, right.bbox)
+                # A table's label on a line of its own is boxed alone and once
+                # more with the title under it, whose box reaches into its line.
+                if overlap < (0.9 if not self._is_label_of(left, right) else 0.1):
                     continue
                 left_label = explicit_labels[left_index]
                 right_label = explicit_labels[right_index]
@@ -1242,6 +1286,14 @@ class MediaHandlersMixin(PDFParserState):
                 total += current
                 previous = current
         return total or None
+
+    @classmethod
+    def _is_label_of(cls, left: CaptionCandidate, right: CaptionCandidate) -> bool:
+        """Is one of two table captions no more than the label the other opens with?"""
+        short, long = sorted((left.text.strip(), right.text.strip()), key=len)
+        return bool(cls._BARE_TABLE_LABEL_RE.fullmatch(short)) and cls._caption_key_prefix_overlap(
+            cls._caption_semantic_key(short), cls._caption_semantic_key(long)
+        )
 
     @staticmethod
     def _caption_key_prefix_overlap(left: str, right: str) -> bool:
@@ -1743,6 +1795,107 @@ class MediaHandlersMixin(PDFParserState):
         if dropped:
             self.figures = [figure for figure in self.figures if id(figure) not in dropped]
 
+    def _drop_tables_of_figures(self, captions: list[tuple[str | None, Box | None]]) -> None:
+        """Drop an uncaptioned table that is a piece of a figure.
+
+        The layout model boxes a row of axis labels between two panels as a
+        table, or the frame a figure is drawn in. A box inside a figure is the
+        figure's. So is one around several pictures if the caption of one of
+        them stands right under the box; a caption inside the box belongs to a
+        picture in a cell. *captions* pairs each labelled figure caption's box
+        with the id of the figure that owns it.
+        """
+        figures = [
+            (target, len(figure.parts))
+            for figure, target in zip(self.figures, self._figure_targets(), strict=True)
+        ]
+        for table in list(self.tables):
+            box = table.parts[0].bbox if len(table.parts) == 1 else None
+            if table.caption or box is None:
+                continue
+            nested = [
+                (target, pictures)
+                for target, pictures in figures
+                if target.page_number == table.parts[0].page_number
+                and self._caption_overlap(box, target.bbox) >= self._NESTED_FIGURE_CONTAINMENT
+            ]
+            inside = any(
+                target.bbox and self._box_area(box) < self._box_area(target.bbox)
+                for target, _ in nested
+            )
+            owners = {target.object_id for target, _ in nested}
+            framed = sum(pictures for _, pictures in nested) > 1 and any(
+                owner in owners and self._stands_under(caption, box) for owner, caption in captions
+            )
+            if inside or framed:
+                self.tables.remove(table)
+
+    @staticmethod
+    def _box_area(box: Box) -> float:
+        return (box[2] - box[0]) * (box[3] - box[1])
+
+    def _stands_under(self, caption: Box | None, box: Box | None) -> bool:
+        """Is a caption printed right under a table's or figure's box?"""
+        return bool(
+            caption
+            and box
+            and 0 <= caption[1] - box[3] <= self._TABLE_BLOCK_MAX_GAP
+            and _horizontal_overlap(caption, box) >= 0.5
+        )
+
+    def _take_figures_boxed_as_tables(self, candidates: list[CaptionCandidate]) -> None:
+        """Turn an uncaptioned table that stands right over a figure caption into its figure.
+
+        A figure drawn like a table (a grid of words in a frame) is boxed as
+        one, and its caption then takes the next figure on the page. That is
+        told by a page whose other figures each stand right over a caption of
+        their own. On any other page the figure of the caption may be missing
+        or printed on the next page, and the table's cells would be lost. So
+        would those of a table whose own caption has found no table.
+        """
+        for table in list(self.tables):
+            box = table.parts[0].bbox if len(table.parts) == 1 else None
+            if table.caption or self._caption_inside(table) or box is None:
+                continue
+            page = table.parts[0].page_number
+            on_page = [item for item in candidates if item.page_number == page]
+            captions = [
+                item.bbox
+                for item in on_page
+                if item.object_type == "figure" and self._EXPLICIT_FIGURE_RE.match(item.text)
+            ]
+            owned = {item.caption for item in self.tables}
+            boxes = [
+                box,
+                *(figure.parts[0].bbox for figure in self.figures if figure.page_number == page),
+            ]
+            if (
+                not 1 < len(boxes) <= len(captions)
+                or any(
+                    item.object_type == "table"
+                    and self._TABLE_LABEL_RE.match(item.text)
+                    and item.text not in owned
+                    for item in on_page
+                )
+                or not all(
+                    any(self._stands_under(caption, over) for caption in captions) for over in boxes
+                )
+            ):
+                continue
+            figure = PaperFigure(
+                figure_id=len(self.figures) + 1,
+                section_id=table.section_id,
+                image_b64=None,
+                caption=None,
+                page_number=page,
+                provenance=table.provenance,
+                parts=[PaperFigurePart(page, box, None, table.parts[0].provenance)],
+            )
+            self._figure_source_indices[id(figure)] = self._table_source_indices[id(table)]
+            self.figures.append(figure)
+            self.figures.sort(key=lambda item: self._figure_source_indices[id(item)])
+            self.tables.remove(table)
+
     def _group_figures_by_caption(
         self, candidates: list[CaptionCandidate], taken: dict[str, int]
     ) -> tuple[dict[str, int], dict[str, tuple[int, list[str]]]]:
@@ -1770,7 +1923,9 @@ class MediaHandlersMixin(PDFParserState):
                 continue
             if self._EXPLICIT_FIGURE_RE.match(item.text) or self._FIGURE_ANCHOR_RE.match(item.text):
                 anchors.append(item)
-            elif self._OTHER_FLOAT_CAPTION_RE.match(item.text):
+            elif OTHER_FLOAT_CAPTION_RE.match(item.text):
+                # It anchors no group of its own, but it keeps its regions out
+                # of a neighbouring Figure's group.
                 rivals.append(item)
         if not anchors:
             return {}, {}
@@ -1855,6 +2010,25 @@ class MediaHandlersMixin(PDFParserState):
             claimed.append(assignment)
         return claimed
 
+    def _leave_out_figure_lettering(self, candidates: list[CaptionCandidate]) -> None:
+        """Take no single word inside a figure ("EVs" over a drawing) for a caption.
+
+        It is a part of the picture, like the names of its axes.
+        """
+        figures = [target for target in self._figure_targets() if target.bbox is not None]
+        for item in candidates:
+            if (
+                item.object_type == "figure"
+                and re.fullmatch(r"\w{2,}", item.text.strip())
+                and any(
+                    target.page_number == item.page_number
+                    and self._caption_overlap(item.bbox, target.bbox)
+                    >= self._NESTED_FIGURE_CONTAINMENT
+                    for target in figures
+                )
+            ):
+                self._non_caption_candidate_reasons[item.caption_id] = ("figure_lettering",)
+
     def _is_short_panel_candidate(self, candidate: CaptionCandidate) -> bool:
         text = self._caption_useful_text(candidate.text)
         return bool(
@@ -1879,7 +2053,9 @@ class MediaHandlersMixin(PDFParserState):
         table_candidates = [
             item
             for item in candidates
-            if item.object_type == "table" and item.caption_id not in fragment_ids
+            if item.object_type == "table"
+            and item.caption_id not in fragment_ids
+            and item.caption_id not in self._confirmed_table_caption_owners
         ]
         table_targets = self._table_targets()
         preliminary: list[CaptionAssignment] = []
@@ -1941,9 +2117,10 @@ class MediaHandlersMixin(PDFParserState):
             current_candidate = base_candidate_by_identity.get(id(table))
             previous_label = self._table_label(previous.caption)
             current_label = self._table_label(table.caption)
-            same_column_count = len(previous.df.columns) == len(table.df.columns)
+            part_df = self._with_empty_last_columns(table.df, previous.df)
+            same_column_count = len(previous.df.columns) == len(part_df.columns)
             previous_header_keys = [_header_key(item) for item in previous.df.columns]
-            current_header_keys = [_header_key(item) for item in table.df.columns]
+            current_header_keys = [_header_key(item) for item in part_df.columns]
             same_headers = same_column_count and previous_header_keys == current_header_keys
             has_named_headers = len(previous_header_keys) >= 2 and any(previous_header_keys)
             adjacent_page = (
@@ -2000,20 +2177,41 @@ class MediaHandlersMixin(PDFParserState):
                 and page_edge_continuation
                 and no_new_table_label
             )
-            run_ended = self._ends_table_run(previous_last_source, current_source, candidates)
+            stacked = self._is_stacked_table_block(previous_bbox, current_bbox, previous, table)
+            # Over a block with column names of its own, the words are its title.
+            unnamed = same_headers or any(
+                self._NUMBER_CELL_RE.fullmatch(str(name)) for name in part_df.columns[1:]
+            )
+            rows_between = [
+                item
+                for item in candidates
+                if unnamed
+                and previous_last_source < item.source_index < current_source
+                and self._is_row_between(item, previous_bbox, current_bbox)
+            ]
+            run_ended = self._ends_table_run(
+                previous_last_source,
+                current_source,
+                [item for item in candidates if item not in rows_between],
+            )
+            # A caption printed under a table stands under its last part only. The note
+            # that ends the part before tells them from two tables with the same columns.
+            captioned_last = bool(
+                previous.caption is None
+                and current_candidate is not None
+                and any(
+                    self._TABLE_GOES_ON_RE.fullmatch((region.content or "").strip())
+                    for region in self.region_summaries[previous_last_source + 1 : current_source]
+                )
+            )
             uncaptioned_part = bool(
-                current_candidate is None
+                (current_candidate is None or captioned_last)
                 and self._caption_inside(table) is None
                 and same_column_count
                 and (
                     (
                         previous_label is not None
-                        and (
-                            (adjacent_page and page_edge_continuation)
-                            or self._is_stacked_table_block(
-                                previous_bbox, current_bbox, previous, table
-                            )
-                        )
+                        and ((adjacent_page and page_edge_continuation) or stacked)
                     )
                     or (
                         previous_label is None
@@ -2054,7 +2252,13 @@ class MediaHandlersMixin(PDFParserState):
             if frames is None:
                 frames = pending_frames[pid] = [previous.df]
                 pending_html_parts[pid] = [(previous.tbl_html, 0)]
-            pieces = _continuation_pieces(previous.df.columns, table.df)
+            for item in rows_between:
+                row = [item.text, *[""] * (len(previous.df.columns) - 1)]
+                frames.append(pd.DataFrame([row], columns=previous.df.columns))
+                cell = f'<td colspan="{len(row)}">{html_lib.escape(item.text)}</td>'
+                pending_html_parts[pid].append((f"<table><tr>{cell}</tr></table>", 0))
+                self._non_caption_candidate_reasons[item.caption_id] = ("table_row",)
+            pieces = _continuation_pieces(previous.df.columns, part_df)
             if pieces is not None:
                 frames.extend(pieces)
                 strip_rows = (table.header_rows or 1) if len(pieces) == 1 else 0
@@ -2066,7 +2270,11 @@ class MediaHandlersMixin(PDFParserState):
                 self._table_source_indices[pid], self._table_source_indices[id(table)]
             )
             group_last_source[pid] = current_source
-            if current_candidate is not None and (explicit_continuation or same_explicit_label):
+            if current_candidate is not None and captioned_last:
+                previous.caption = table.caption
+                base_candidate_by_identity[pid] = current_candidate
+                self._confirmed_table_caption_owners[current_candidate.caption_id] = pid
+            elif current_candidate is not None and (explicit_continuation or same_explicit_label):
                 continuation_owners[current_candidate.caption_id] = pid
         for table in grouped:
             frames = pending_frames.get(id(table))
@@ -2150,6 +2358,23 @@ class MediaHandlersMixin(PDFParserState):
         return str(base_soup)
 
     @staticmethod
+    def _with_empty_last_columns(df: pd.DataFrame, first: pd.DataFrame) -> pd.DataFrame:
+        """A table's next part with the last columns that only its *first* part has.
+
+        A last column with neither a name nor a cell is a strip of the page that
+        the first part's box took in. Boxed without it, the next part would have
+        another number of columns and count as a table of its own.
+        """
+        extra = first.iloc[:, len(df.columns) :]
+        if (
+            not len(extra.columns)
+            or any(map(_header_key, extra.columns))
+            or extra.astype(str).ne("").any(axis=None)
+        ):
+            return df
+        return pd.concat([df, extra.iloc[:0].reindex(df.index, fill_value="")], axis=1)
+
+    @staticmethod
     def _tables_horizontally_aligned(
         previous_bbox: tuple[float, float, float, float] | None,
         current_bbox: tuple[float, float, float, float] | None,
@@ -2200,7 +2425,8 @@ class MediaHandlersMixin(PDFParserState):
 
         A caption of any kind, a figure, a table note, or a body paragraph
         between them means the second part is a table of its own (one whose
-        caption the layout model missed), not a continuation.
+        caption the layout model missed), not a continuation. A note that the
+        table goes on ("(Contd.)") says the opposite.
         """
         if any(previous_source < item.source_index < current_source for item in candidates):
             return True
@@ -2211,6 +2437,21 @@ class MediaHandlersMixin(PDFParserState):
                 and len(region.content or "") >= self._ANCHOR_BODY_MIN_CHARS
             )
             for region in self.region_summaries[previous_source + 1 : current_source]
+            if not self._TABLE_GOES_ON_RE.fullmatch((region.content or "").strip())
+        )
+
+    def _is_row_between(self, item: CaptionCandidate, above: Box | None, below: Box | None) -> bool:
+        """Is a short unlabelled caption box a row printed between two blocks of one table?"""
+        slack = self._TABLE_BLOCK_MAX_GAP / 6
+        return bool(
+            item.bbox
+            and above
+            and below
+            and self._is_short_panel_candidate(item)
+            and item.bbox[1] >= above[3] - slack
+            and item.bbox[3] <= below[1] + slack
+            and item.bbox[0] >= min(above[0], below[0]) - slack
+            and item.bbox[2] <= max(above[2], below[2]) + slack
         )
 
     def _is_decoration_shaped(self, figure: PaperFigure) -> bool:
@@ -2280,6 +2521,8 @@ class MediaHandlersMixin(PDFParserState):
             and _horizontal_overlap(candidate.bbox, target.bbox) < 0.2
             and _vertical_overlap(candidate.bbox, target.bbox) >= 0.5
         )
+        # Nor does a heading beside the caption separate the two: reading order
+        # went to the body and back, as for a caption in the margin column.
         if (
             not bare_table_label_nearby
             and not same_page_side_by_side
@@ -2287,11 +2530,19 @@ class MediaHandlersMixin(PDFParserState):
                 min(candidate.source_index, target.source_index)
                 < barrier
                 < max(candidate.source_index, target.source_index)
+                and not self._stands_beside(
+                    self._caption_barrier_boxes.get(barrier), candidate.bbox
+                )
                 for barrier in self._caption_barriers
             )
         ):
             return "heading_boundary"
         return None
+
+    @staticmethod
+    def _stands_beside(heading: Box | None, caption: Box | None) -> bool:
+        """Is a heading printed level with a caption, so in another column?"""
+        return bool(heading and caption and _vertical_overlap(heading, caption) >= 0.5)
 
     def _recover_unowned_captions(
         self,
@@ -2342,6 +2593,45 @@ class MediaHandlersMixin(PDFParserState):
                 gap = max(0.0, cap_box[0] - tgt_box[2], tgt_box[0] - cap_box[2])
                 return gap if gap <= 250.0 else None
             return None
+
+        def _is_last_pair(cap_idx: int) -> bool:
+            """Are one figure caption and one figure left on the page?"""
+            page_number = eligible_cands[cap_idx][0].page_number
+            figures = [
+                fig
+                for obj_id, fig in figure_by_id.items()
+                if obj_id not in taken
+                and (target := target_by_id.get(obj_id)) is not None
+                and target.page_number == page_number
+            ]
+            empty = [
+                r_idx
+                for r_idx, region in enumerate(empty_tables)
+                if region[0] == page_number and r_idx not in used_empty_tables
+            ]
+            return (
+                page_number is not None
+                and len(figures) + len(empty) == 1
+                and not any(self._is_decoration_shaped(fig) for fig in figures)
+                and not _competing_cands(cap_idx, "figure", page_number)
+            )
+
+        def _separated(page_number: int, cap_box: Box, box: Box) -> bool:
+            """Does text stand between a caption and a figure? In two columns, a
+            caption or a figure that stands between them parts them, too."""
+            area = box_union(cap_box, box)
+            one_column = _horizontal_overlap(cap_box, box) >= 0.15
+            return any(
+                region.page == page_number
+                and region.bbox is not None
+                and not (one_column and region.label in {"image", "chart", "figure_title"})
+                and _horizontal_overlap(region.bbox, area) > 0
+                and _vertical_overlap(region.bbox, area) > 0
+                # What lies inside one of the two is a part of it.
+                and box_union(region.bbox, cap_box) != cap_box
+                and box_union(region.bbox, box) != box
+                for region in self.region_summaries
+            )
 
         def _blocked_by_heading(src_a: int, src_b: int, box_a: tuple, box_b: tuple) -> bool:
             if _horizontal_overlap(box_a, box_b) < 0.2 and _vertical_overlap(box_a, box_b) >= 0.35:
@@ -2500,6 +2790,9 @@ class MediaHandlersMixin(PDFParserState):
             if is_tbl and (frag_id := self._table_caption_fragments.get(cand.caption_id)):
                 text = f"{text} {candidate_by_id[frag_id].text}".strip()
 
+            # A page's last figure and last caption belong together at any distance.
+            last_pair = is_fig and _is_last_pair(idx)
+
             # 1. Bind to an existing uncaptioned same-type float on the same page.
             pool: dict[str, PaperFigure] | dict[str, PaperTable] = (
                 figure_by_id if is_fig else table_by_id
@@ -2517,6 +2810,12 @@ class MediaHandlersMixin(PDFParserState):
                 ):
                     continue
                 gap = _spatial_gap(cand.bbox, tgt.bbox)
+                if (
+                    gap is None
+                    and last_pair
+                    and not _separated(cand.page_number, cand.bbox, tgt.bbox)
+                ):
+                    gap = 0.0
                 if gap is not None:
                     candidates_3a.append((gap, tgt.source_index, obj_id))
             candidates_3a.sort()
@@ -2551,6 +2850,12 @@ class MediaHandlersMixin(PDFParserState):
                     ):
                         continue
                     gap = _spatial_gap(cand.bbox, r_bbox)
+                    if (
+                        gap is None
+                        and last_pair
+                        and not _separated(cand.page_number, cand.bbox, r_bbox)
+                    ):
+                        gap = 0.0
                     if gap is None:
                         continue
                     reserved_for_competitor = any(
@@ -2878,17 +3183,101 @@ class MediaHandlersMixin(PDFParserState):
                 for part in figure.parts:
                     if part.page_number != region.page or part.bbox is None:
                         continue
-                    rise, side = _vertical_gap(region.bbox, part.bbox, 0)
-                    gap = math.hypot(rise, _horizontal_gap(region.bbox, part.bbox))
+                    gap = box_gap(region.bbox, part.bbox)
                     if gap <= self._NEARBY_LABEL_GAP:
                         near.append((gap, index, label))
-                        sides.add(side)
+                        sides.add(_vertical_gap(region.bbox, part.bbox, 0)[1])
             if not sides >= {"caption_before", "caption_after"}:
                 nearby += near
         for _gap, index, label in sorted(nearby):
             if not waiting[index].label and normalize_label(label) not in taken:
                 waiting[index].label = label
                 taken.add(normalize_label(label))
+
+    def _uncaptioned_plate(self, page: int) -> PaperFigure | None:
+        """The first figure of a page that holds only figures without a caption."""
+        figures = [figure for figure in self.figures if figure.page_number == page]
+        if any(figure.caption or figure.label for figure in figures) or any(
+            region.label in self._TABLE_AND_REFERENCE_LABELS
+            or (
+                region.label not in self._PAGE_FURNITURE_LABELS
+                and len(region.content or "") >= self._ANCHOR_BODY_MIN_CHARS
+            )
+            for region in self.region_summaries
+            if region.page == page
+        ):
+            return None
+        return figures[0] if figures else None
+
+    def _take_unowned_legends(
+        self,
+        finalized: list[CaptionAssignment],
+        candidate_by_id: dict[str, CaptionCandidate],
+    ) -> None:
+        """Give figures without a caption the legends that no figure has.
+
+        A manuscript lists its legends apart from its figures. A figure with a
+        printed label takes the one legend with that label. Without labels, the
+        figures take the legends in order, but only where nothing else can be
+        meant: the list numbers at least two figures, from 1 on, and is followed by
+        as many pages, each with a figure and nothing else, to the end of the paper.
+        """
+
+        def is_waiting(figure: PaperFigure) -> bool:
+            return not figure.caption or len(figure.caption.split()) <= 2
+
+        def legend(index: int) -> CaptionCandidate:
+            return candidate_by_id[finalized[index].caption_id]
+
+        def goes_on(candidate: CaptionCandidate) -> bool:
+            """Is it a paragraph that goes on with a sentence ("... are given in" /
+            "Fig. 2. The yield rose")?"""
+            return (
+                candidate.caption_id in self._captions_after_open_text
+                and self.region_summaries[candidate.source_index].label in self._ANCHOR_BODY_LABELS
+            )
+
+        def give(figure: PaperFigure, index: int) -> None:
+            caption_id, text = legend(index).caption_id, legend(index).text
+            figure.caption = self._caption_display_text_by_id.get(caption_id, text)
+            figure.label = opening_label(text, "figure")
+            finalized[index] = CaptionAssignment(
+                caption_id, f"figure:{figure.figure_id}", 0.0, ("legend_list",)
+            )
+
+        owned = {
+            normalize_label(figure.label)
+            for figure in self.figures
+            if figure.label and not is_waiting(figure)
+        }
+        found: dict[str, list[int]] = {}
+        for index, item in enumerate(finalized):
+            text = legend(index).text
+            label = normalize_label(opening_label(text, "figure") or "")
+            if (
+                label
+                and label not in owned
+                and item.object_id is None
+                and not goes_on(legend(index))
+                and not any(reason.startswith("duplicate_of:") for reason in item.reasons)
+            ):
+                found.setdefault(label, []).append(index)
+        legends = {label: indices[0] for label, indices in found.items() if len(indices) == 1}
+
+        for figure in self.figures:
+            label = normalize_label(figure.label or "")
+            if label in legends and is_waiting(figure):
+                give(figure, legends.pop(label))
+
+        ordered = sorted(legends, key=lambda label: legend(legends[label]).source_index)
+        if len(ordered) < 2 or ordered != [str(n + 1) for n in range(len(ordered))]:
+            return
+        last = legend(legends[ordered[-1]]).page_number or 0
+        pages = range(last + 1, max(region.page for region in self.region_summaries) + 1)
+        plates = [plate for page in pages if (plate := self._uncaptioned_plate(page)) is not None]
+        if len(pages) == len(plates) == len(ordered):
+            for plate, label in zip(plates, ordered, strict=True):
+                give(plate, legends[label])
 
     def _finalize_media(self) -> CaptionAssignmentReceipt:
         """Group explicit multipart media, assign captions globally, and retain abstentions."""
@@ -2926,6 +3315,10 @@ class MediaHandlersMixin(PDFParserState):
             fragment_owners,
             confirmed_table_caption_owners,
         ) = self._group_continuation_tables(active_candidates)
+        self._take_figures_boxed_as_tables(active_candidates)
+        self._leave_out_figure_lettering(
+            [item for item in active_candidates if item.caption_id not in panel_owner_ids]
+        )
 
         # The matcher compares a printed figure number with these provisional
         # ids. A badge or icon on a page with no caption (it can own none:
@@ -2969,12 +3362,17 @@ class MediaHandlersMixin(PDFParserState):
         captioned = {
             f"figure:{figure.figure_id}" for figure in self.figures if id(figure) in panel_captioned
         }
+        # Nor is a table whose label and title were confirmed at parse time:
+        # it would take the next table's label.
+        confirmed = set(confirmed_table_caption_owners.values())
+        captioned |= {f"table:{table.table_id}" for table in self.tables if id(table) in confirmed}
         assignments = list(
             assign_captions(
                 matching_candidates,
                 [
-                    *(t for t in self._figure_targets() if t.object_id not in captioned),
-                    *self._table_targets(),
+                    target
+                    for target in (*self._figure_targets(), *self._table_targets())
+                    if target.object_id not in captioned
                 ],
                 same_page_only=True,
             )
@@ -3063,10 +3461,9 @@ class MediaHandlersMixin(PDFParserState):
             text = self._caption_display_text_by_id.get(
                 caption_id, candidate_by_id[caption_id].text
             )
-            fragment_id = self._table_caption_fragments[caption_id]
-            table_by_id[
-                table_id_by_identity[owner_id]
-            ].caption = f"{text} {candidate_by_id[fragment_id].text}".strip()
+            if table_fragment_id := self._table_caption_fragments.get(caption_id):
+                text = f"{text} {candidate_by_id[table_fragment_id].text}".strip()
+            table_by_id[table_id_by_identity[owner_id]].caption = text
         for caption_id, owner_id in panel_caption_owner_ids.items():
             text = self._caption_display_text_by_id.get(
                 caption_id, candidate_by_id[caption_id].text
@@ -3144,12 +3541,20 @@ class MediaHandlersMixin(PDFParserState):
         for table in self.tables:
             table.caption = table.caption or self._caption_inside(table)
             table.label = caption_label(table.caption, "table")
+        self._drop_tables_of_figures(
+            [
+                (item.object_id, candidate_by_id[item.caption_id].bbox)
+                for item in finalized
+                if self._EXPLICIT_FIGURE_RE.match(candidate_by_id[item.caption_id].text)
+            ]
+        )
         # ``finalized`` is complete here, so unowned means unowned. Delete
         # before ``_reconcile_media_ids`` renumbers, and it renumbers the
         # survivors only; no assignment can name a deleted figure, so the list
         # it rewrites needs no repair.
         self._suppress_unowned_decoration_figures(finalized, figure_by_id)
         self._take_nearby_labels()
+        self._take_unowned_legends(finalized, candidate_by_id)
         finalized = self._reconcile_media_ids(finalized, candidate_by_id)
         duplicate_ids = {item.caption_id for item in duplicate_assignments}
         ownership_failures = [

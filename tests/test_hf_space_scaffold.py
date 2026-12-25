@@ -264,7 +264,7 @@ def test_space_prefetch_names_only_the_files_standard_mode_loads():
     # ONNX bundle the runtime opens, and the table repo several versions of its model.
     assert specs["scienceverse/bibr-section-classifier-v6-mmbert-base"] == ("onnx/*",)
     assert specs["scienceverse/bibr-paper-classifier"] == ("onnx/*",)
-    assert specs["APEXE3HQ/ae3-tl"] == (TSR_MODEL_FILE,)
+    assert specs["scienceverse/bibr-ae3-tl"] == (TSR_MODEL_FILE,)
     assert all(revision for _repo, revision, _patterns in prefetch.standard_model_files())
     assert (
         prefetch._repo_of_snapshot(

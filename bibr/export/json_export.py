@@ -406,7 +406,7 @@ def _export_author(author) -> AuthorExport:
         family=family,
         suffix=getattr(author, "suffix", None),
         literal=literal,
-        email=author.email,
+        email=_or_none(author.email),
         corresponding=author.corresponding,
         orcid=_conformed(canonicalize_orcid(author.orcid), _ORCID_RE, "orcid"),
         role=roles,

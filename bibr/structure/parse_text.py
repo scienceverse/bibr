@@ -53,9 +53,10 @@ _TRAILING_SUPERSCRIPT_RE = re.compile(
 # are far shorter; a longer tail is simply left in place (not terminal).
 _TRAILING_SUPERSCRIPT_WINDOW = 80
 # Minimum width (layout space, 0-1000) of the region a carry-over ends in
-# for a join across a barrier: body columns are 280+ wide even in
-# three-column layouts; narrower rows are sidebar boxes or figure labels.
-_BARRIER_MIN_REGION_WIDTH = 200
+# for a join across a barrier, or into a wider region of the next page: body
+# columns are 280+ wide even in three-column layouts; narrower rows are sidebar
+# boxes, margin columns or figure labels.
+_MIN_BODY_COLUMN_WIDTH = 200
 # A byline-shaped row is short and unterminated ("Jane Doe^{1,2} and John
 # Roe^{3}"); body prose usually ends in terminal punctuation. Only rows of
 # this shape are stripped on a sliced front page before its first heading.
@@ -215,6 +216,14 @@ class TextHandlersMixin(PDFParserState):
                     or self._is_capitalized_cross_page_continuation(self._carry_over.text, text)
                 )
                 and (is_link_wrap or self._should_join(self._carry_over.text, text))
+                # A margin column ends with its page: the text column of the
+                # next page does not go on from it.
+                and (
+                    is_link_wrap
+                    or _aligned_sidebar
+                    or not self._is_narrow(self._carry_over.provenance[-1].bbox)
+                    or self._is_narrow(prov.bbox)
+                )
                 and crosses_barrier_ok
             )
             same_page_join = (
@@ -457,8 +466,12 @@ class TextHandlersMixin(PDFParserState):
             return True
         if not self._starts_with_lowercase(text) or self._ends_with_bare_url(carry.text):
             return False
-        last_bbox = carry.provenance[-1].bbox if carry.provenance else None
-        return last_bbox is None or last_bbox[2] - last_bbox[0] >= _BARRIER_MIN_REGION_WIDTH
+        return not self._is_narrow(carry.provenance[-1].bbox if carry.provenance else None)
+
+    @staticmethod
+    def _is_narrow(bbox: tuple[float, float, float, float] | None) -> bool:
+        """Whether a region is narrower than any body column."""
+        return bbox is not None and bbox[2] - bbox[0] < _MIN_BODY_COLUMN_WIDTH
 
     def _mark_carry_over_barrier(self) -> None:
         """Record that a non-text region interrupted the pending carry-over."""

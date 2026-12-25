@@ -13,8 +13,9 @@ import difflib
 import logging
 import re
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
+from itertools import chain, zip_longest
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -23,9 +24,10 @@ from rapidfuzz.fuzz import partial_ratio
 from bibr.clients.skipped import is_skipped
 from bibr.config import snapshot_settings
 from bibr.exceptions import ModelOverrideError, ProcessingError, UpstreamServiceError
-from bibr.extract.affiliation_rules import _KNOWN_ORG
+from bibr.extract.affiliation_rules import _KNOWN_ORG, parse_affiliation
 from bibr.extract.archive_cover import reground_title_off_archive_cover
 from bibr.extract.author_email_harvester import (
+    _CORRESPONDENCE_PHRASE_RE,
     _CORRESPONDING_MARKER_RE,
     AuthorEmailHarvester,
     _author_initial_codes,
@@ -45,7 +47,7 @@ from bibr.extract.field_decisions import (
     decide_value,
     with_transforms,
 )
-from bibr.extract.front_matter import AFFILIATION_MARKER_RE
+from bibr.extract.front_matter import AFFILIATION_MARKER_RE, BYLINE_PROBATION_ROLE
 from bibr.extract.letter_affiliations import (
     AFFILIATIONS_LABEL_RE,
     LETTERED_BYLINE,
@@ -64,7 +66,12 @@ from bibr.extract.title_subtitle import drop_parallel_title, fold_printed_subtit
 from bibr.input.consolidate_text import strip_affiliation_markers
 from bibr.models import ORGANIZATION_ROLE, ErrorCode
 from bibr.paper import PaperAuthor, PaperMetadata
-from bibr.paper_contents import FRONT_MATTER_FURNITURE_LABELS, CanonicalSection, PaperContents
+from bibr.paper_contents import (
+    FRONT_MATTER_FURNITURE_LABELS,
+    CanonicalSection,
+    PaperContents,
+    PaperSentence,
+)
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.schemas import AuthorsLLM, CoreMetadataLLM, PaperClassificationLLM, TitleKeywordsLLM
 from bibr.utils.metadata import EXACT_GENERIC_ARTICLE_LABELS
@@ -117,9 +124,16 @@ _CORRECTION_NOTICE_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# An institution can open with a figure of its own: "2nd Department of Medicine",
+# "3R Imaging Network". "2 3rd Ring Road" is a street.
+_FIGURE_IN_NAME = (
+    r"\d{1,2}(?:st|nd|rd|th)\s(?=[^,]*(?:Department|Facult|Clinic|Hospital|Institut|School|Universit))"
+    r"|\d[A-Z]+\s"
+)
 # A house number like "10-3 Midori" is part of an address, never marker 3.
 _NUMBERED_AFFILIATION_RE = re.compile(
-    r"(?<![\w,/\-\u2010-\u2015])(?P<number>\d{1,2})\s+(?=[A-Z\u00c0-\u00d6\u00d8-\u00de])"
+    r"(?<![\w,/\-\u2010-\u2015])(?P<number>\d{1,2})\s+"
+    rf"(?=(?:{_FIGURE_IN_NAME})?[A-Z\u00c0-\u00d6\u00d8-\u00de])"
 )
 # What follows a glued marker: a capitalised word or a dotted acronym
 # ("5E.T.S. de Ingenieria"), never a bare capital ("3D Printing", "3M").
@@ -141,13 +155,21 @@ _CONTACT_DETAILS_RE = re.compile(r"correspond|e-?mail", re.IGNORECASE)
 # A late-tier line has to open with its marker ("3 Nord University", "3Nord"),
 # as an end-of-article affiliation list does. Acknowledgment and funding prose
 # ("We thank the 2 University hospitals in Oslo") mentions numbers mid-sentence.
-_LATE_DEFINITION_LINE_RE = re.compile(r"\s*\d{1,2}\s*[A-Z\u00c0-\u00de]")
+# Rows without one are read only in a list that is known as one (``_late_definition_lines``).
+_LATE_DEFINITION_LINE_RE = re.compile(
+    rf"\s*(?P<number>\d{{1,2}})(?:\s*|\s+(?:{_FIGURE_IN_NAME}))[A-Z\u00c0-\u00de]"
+)
+# "A full list of affiliations appears at the end of the paper", "For numbered affiliations
+# see end of article", "Extended author information available on the last page of the article".
 _END_AFFILIATIONS_RE = re.compile(
-    r"\baffiliations?\s+(?:appears?|(?:are|is)\s+(?:given|available|listed|provided))"
-    r"\s+at\s+the\s+end\s+of\s+(?:this|the)\s+(?:paper|article)\b",
+    r"\b(?:affiliations?|author\s+information)\s+(?:see|appears?|(?:(?:are|is)\s+)?"
+    r"(?:given|available|listed|provided))\s+(?:(?:at|on)\s+)?(?:the\s+)?(?:end|last\s+page)"
+    r"\s+of\s+(?:(?:this|the)\s+)?(?:paper|article)\b",
     re.IGNORECASE,
 )
 _EQUAL_CONTRIBUTION_RE = re.compile(r"These authors contributed equally\b", re.IGNORECASE)
+# What the LLM remarks about a page without affiliations: "(Note: Paper just says '1' ...".
+_MODEL_REMARK_RE = re.compile(r"\(?\s*Note\s*:", re.IGNORECASE)
 # What a byline may print between an author's name and their affiliation
 # numbers: degrees ("Doe MSci1,2", "Roe, MD,1"), one comma ("Poe ,1,2,3" where an
 # ORCID icon was dropped) and symbol markers ("Moe#*1", "Hale*,\u2020,1").
@@ -177,7 +199,9 @@ _AFFILIATION_MATCH_TRANSLATION = str.maketrans(
 # when the classifier does not call it author_contributions. Unknown (the body
 # fallback), footnote and endnote are left out: body prose such as "In
 # Experiment 2 University students ..." reads like a definition. Lines must
-# also open with their marker (``_LATE_DEFINITION_LINE_RE``).
+# also open with their marker (``_LATE_DEFINITION_LINE_RE``). Two exceptions are
+# made where they are read: a footnote on the page of a headed list, and the rows
+# behind the references when page 1 says that the list is at the end.
 _LATE_AFFILIATION_SECTION_TYPES = (
     CanonicalSection.ACKNOWLEDGMENT,
     CanonicalSection.FUNDING,
@@ -529,6 +553,22 @@ def author_table_context(contents: PaperContents, resolution: FrontMatterResolut
     return "\n".join(texts)
 
 
+def _framed_contact_notes(contents: PaperContents, front_page: int | None) -> list[PaperSentence]:
+    """The front page's correspondence notes that the layout took for a table.
+
+    A frame around "Address for correspondence: ..." looks like a table, and the cells of a
+    table are in no sentence.
+    """
+    return [
+        PaperSentence(text_id=-1, text=cell, section_id=-1, paragraph_id=-1, page_number=front_page)
+        for table in getattr(contents, "tables", None) or ()
+        if front_page is not None and table.page_number == front_page and not table.caption
+        for row in table.contents
+        for cell in row
+        if _CORRESPONDENCE_PHRASE_RE.match(cell)
+    ]
+
+
 @dataclass(frozen=True)
 class BylineGroup:
     """Selected-block byline evidence used to assess extracted authors."""
@@ -549,10 +589,16 @@ class BylineGroup:
 def build_byline_group(resolution: FrontMatterResolution) -> BylineGroup:
     """Collect byline candidates from the selected block, including headings."""
 
+    # A row that only probation reads as a byline can be a contact line ("E-mail:
+    # a.smith@uni.edu, Alice Smith"): it names one author, not all of them.
     candidates = tuple(
         candidate
         for candidate in _selected_block_candidates(resolution)
         if "byline" in candidate.roles
+        and not (
+            BYLINE_PROBATION_ROLE in candidate.roles
+            and _CONTACT_DETAILS_RE.match(candidate.raw_text.lstrip("*\u2217\u2709 "))
+        )
     )
     return BylineGroup(
         candidate_ids=tuple(candidate.candidate_id for candidate in candidates),
@@ -2511,16 +2557,107 @@ def _ungrounded_affiliation_components(
     return total, missing
 
 
+def _without_house_numbers(line: str, markers: list[re.Match[str]]) -> list[re.Match[str]]:
+    """The markers of a list, without a number of an address: "Level 1, 8 Verdun Street".
+
+    "1 Lake University, 2 Hill College" prints its markers after a comma as well, but those
+    count up by one. The number before can be printed without being recognised ("1 Lake
+    University, 2 icddr,b, 3 Hill College").
+    """
+    kept: list[re.Match[str]] = []
+    printed: set[str] = set()  # the numbers from the last kept marker on
+    end = 0
+    for marker in markers:
+        between = line[end : marker.start()]
+        end = marker.end()
+        printed.update(re.findall(r"\d+", between))
+        before = str(int(marker["number"]) - 1)
+        if kept and between.rstrip().endswith(",") and before not in printed:
+            printed.add(marker["number"])
+            continue
+        kept.append(marker)
+        printed = {marker["number"]}
+    return kept
+
+
+def _names_country(value: str) -> bool:
+    """Whether an affiliation ends in a country, as a reference or a sentence seldom does."""
+    return parse_affiliation(value)["country"] is not None
+
+
+def _late_definition_lines(rows: Iterable[str]) -> list[str]:
+    """The definitions of an end-of-article list, one per line, from its rows.
+
+    Narrow columns break such a list up: a definition runs over two rows, or a marker is lost.
+    The list counts up by one, so a row without a marker is the rest of definition n when n+1
+    follows it, and definition n+1 itself when it stands alone between a complete n and n+2.
+    After the last definition only a row that ends in a country belongs to it, and only behind
+    a comma. A row that fits none of these is left out, and so are all but the first three
+    behind a marker.
+    """
+    entries: list[tuple[int, str, list[str]]] = []
+    for row in rows:
+        text = " ".join(row.split())
+        if marker := _LATE_DEFINITION_LINE_RE.match(text):
+            number = int(marker["number"])
+            rest = text[marker.end("number") :].lstrip()
+            if entries and entries[-1][0] == number - 1 and re.match(r"[A-Z]{2,}\b", rest):
+                # The count vouches for a marker glued to an acronym: "15CAS Key Laboratory".
+                text = f"{number} {rest}"
+            entries.append((number, text, []))
+        elif entries and len(entries[-1][2]) < 3 and any(char.isalpha() for char in text):
+            entries[-1][2].append(text)
+    lines: list[str] = []
+    for (number, line, loose), following in zip_longest(entries, entries[1:]):
+        after = following[0] if following else None
+        while loose and not _names_country(line):
+            if after == number + 1:
+                goes_on = line.endswith(",") or not _looks_like_affiliation(line)
+            else:
+                goes_on = line.endswith(",") and _names_country(loose[0])
+            if not goes_on:
+                break
+            line = f"{line} {loose.pop(0)}"
+        lines.append(line)
+        if (
+            after == number + 2
+            and len(loose) == 1
+            and _names_country(line)
+            and _names_country(loose[0])
+        ):
+            lines.append(f"{number + 1} {loose[0]}")
+    return lines
+
+
+def _numbered_runs(rows: Iterable[str]) -> list[list[str]]:
+    """Runs of rows that open with ascending markers from 1 on.
+
+    An affiliation list under no heading of its own looks like that. One row between two
+    markers may have lost its own.
+    """
+    runs: list[list[str]] = []
+    last = 0  # the marker the current run has come to; 0 outside a run
+    gap = False
+    for row in rows:
+        marker = _LATE_DEFINITION_LINE_RE.match(row)
+        number = int(marker["number"]) if marker else None
+        if number == 1:
+            runs.append([])
+        elif not last or (gap if number is None else number <= last):
+            last = 0
+            continue
+        runs[-1].append(row)
+        gap = number is None
+        last = number or last
+    return runs
+
+
 def _runs_into_another_definition(value: str) -> bool:
     """True when a captured definition still holds a marker with an institution
     on both sides of it: two definitions read as one, which must not replace
     the LLM's per-author value."""
-    for marker in _EMBEDDED_AFFILIATION_MARKER_RE.finditer(value):
-        if _AFFILIATION_ORG_EVIDENCE_RE.search(
-            value[: marker.start()]
-        ) and _AFFILIATION_ORG_EVIDENCE_RE.search(value[marker.end() :]):
-            return True
-    return False
+    pieces = _EMBEDDED_AFFILIATION_MARKER_RE.split(value)
+    return sum(bool(_AFFILIATION_ORG_EVIDENCE_RE.search(piece)) for piece in pieces) > 1
 
 
 def _ungrounded_affiliation_issue(dropped: list[tuple[int, str]]) -> ValidationIssue:
@@ -2895,6 +3032,7 @@ class CoreMetadataExtractor:
                 links=[],
                 sections_text={},
             )
+            scoped_contents.sentences += _framed_contact_notes(contents, single_front_page)
             self._email_harvester = AuthorEmailHarvester(scoped_contents, document=contents)
 
     async def extract(self) -> PaperMetadata:
@@ -3135,7 +3273,9 @@ class CoreMetadataExtractor:
             # Keep the complete frame so affiliation footnotes and repeated-name reconciliation
             # can inspect evidence on later pages.
             affiliations_before = [author.affiliation for author in usable]
-            self._reconcile_numbered_affiliations(usable, self.sentences_df)
+            self._reconcile_numbered_affiliations(
+                usable, self.sentences_df, getattr(self.contents, "detected_footers", None) or ()
+            )
             self._reconcile_repeated_name_affiliations(usable, self.sentences_df)
             _reconcile_back_matter_affiliations(usable, self.sentences_df)
             _reconcile_affiliation_notes(usable, self.sentences_df)
@@ -4209,8 +4349,14 @@ class CoreMetadataExtractor:
         }
 
     @staticmethod
-    def _reconcile_numbered_affiliations(authors: list[PaperAuthor], meta_df: pd.DataFrame) -> None:
-        """Resolve page-one numeric bylines against eligible affiliation blocks."""
+    def _reconcile_numbered_affiliations(
+        authors: list[PaperAuthor], meta_df: pd.DataFrame, footers: Iterable[str] = ()
+    ) -> None:
+        """Resolve page-one numeric bylines against eligible affiliation blocks.
+
+        *footers* are the page footers, which are no rows of the frame: Nature's journals
+        print their pointer to the list there.
+        """
         required = {"text", "page_number"}
         if not authors or not required.issubset(meta_df.columns):
             return
@@ -4228,7 +4374,7 @@ class CoreMetadataExtractor:
             if "@" not in text:
                 byline_lines.append(text)
 
-        author_numbers: dict[int, list[int]] = {}
+        names: dict[int, re.Pattern[str]] = {}
         for author in authors:
             full_name = " ".join(part.strip() for part in (author.given, author.family) if part)
             normalized_name = _normalize_affiliation_match_text(full_name)
@@ -4255,17 +4401,33 @@ class CoreMetadataExtractor:
             # contact line ("Jane Doe, 77 Massachusetts Avenue"), while the
             # stray comma of a byline is glued to the numbers ("Poe ,1,2,3",
             # "Roe, MD,1", "Hale*,\u2020,1").
-            marker_re = re.compile(
+            names[author.author_id] = re.compile(
                 rf"(?<!\w){name_pattern}\.?{_BYLINE_MARKER_GAP_PATTERN}"
                 r"(?<!,\s)(?P<numbers>\d{1,2}(?:\s*[,;]\s*\d{1,2})*)(?![\d@])",
                 re.IGNORECASE,
             )
-            for line in byline_lines:
-                match = marker_re.search(line)
-                if match:
-                    author_numbers[author.author_id] = [
-                        int(number) for number in re.findall(r"\d{1,2}", match.group("numbers"))
-                    ]
+
+        def _markers(lines: list[str]) -> dict[int, list[int]]:
+            found: dict[int, list[int]] = {}
+            for author_id, marker_re in names.items():
+                if match := next(filter(None, map(marker_re.search, lines)), None):
+                    found[author_id] = [int(n) for n in re.findall(r"\d{1,2}", match["numbers"])]
+            return found
+
+        author_numbers = _markers(byline_lines)
+        nothing = pd.Series(None, index=meta_df.index, dtype=object)
+        texts = meta_df["text"].map(lambda text: text if isinstance(text, str) else "")
+        kinds = meta_df.get("section_type", nothing)
+        headings = meta_df.get("section_name", nothing)
+        later = meta_df["page_number"] > _front_page(meta_df)
+        # A comment prints its byline without markers and repeats it, with them, over the
+        # addresses at its end, where it is read as a heading.
+        closing_byline = None
+        if not author_numbers:
+            for name in headings[later].dropna().unique():
+                closing = _markers([_normalize_affiliation_match_text(str(name))])
+                if closing and len(closing) == len(authors):
+                    author_numbers, closing_byline = closing, name
                     break
 
         wanted = {number for numbers in author_numbers.values() for number in numbers}
@@ -4306,6 +4468,7 @@ class CoreMetadataExtractor:
                     ],
                     key=lambda found_match: found_match.start(),
                 )
+                matches = _without_house_numbers(line, matches)
                 for index, match in enumerate(matches):
                     number = int(match.group("number"))
                     if number not in wanted:
@@ -4359,43 +4522,63 @@ class CoreMetadataExtractor:
         # page-1 and author-contributions behaviour is unchanged.
         # The block's own heading ("Author details") admits it as well: a run
         # with no LLM types that section unknown.
-        late = pd.Series(False, index=meta_df.index)
-        if "section_type" in meta_df.columns:
-            late |= meta_df["section_type"].isin(_LATE_AFFILIATION_SECTION_TYPES)
-        if "section_name" in meta_df.columns:
-            late |= meta_df["section_name"].map(
-                lambda name: (
-                    isinstance(name, str)
-                    and _LATE_AFFILIATION_HEADING_RE.fullmatch(name) is not None
-                )
+        headed = later & headings.map(
+            lambda name: (
+                isinstance(name, str)
+                and (name == closing_byline or bool(_LATE_AFFILIATION_HEADING_RE.fullmatch(name)))
             )
-        late_rows = meta_df.loc[late & (meta_df["page_number"] > _front_page(meta_df))]
-        late_lines = [str(value) for value in late_rows["text"].values if pd.notna(value)]
+        ).astype(bool)
+        typed = later & ~headed & kinds.isin(_LATE_AFFILIATION_SECTION_TYPES)
         late_definitions = _definitions(
-            [line for line in late_lines if _LATE_DEFINITION_LINE_RE.match(line)]
-        )
-        # A deferred list may be typeset as a single footnote on the final
-        # page. Only follow an explicit front-page pointer to such a list.
-        # Require the block itself to account for every byline marker,
-        # including any numbered equal-contribution note after the addresses.
-        note_numbers: set[int] = set()
-        if "section_type" in meta_df.columns and any(
-            _END_AFFILIATIONS_RE.search(line) for line in marker_lines
-        ):
-            footnotes = meta_df.loc[
-                (meta_df["page_number"] > _front_page(meta_df))
-                & (meta_df["section_type"] == CanonicalSection.FOOTNOTE),
-                "text",
+            [
+                *(row for row in texts[typed] if _LATE_DEFINITION_LINE_RE.match(row)),
+                *_late_definition_lines(texts[headed]),
             ]
-            for line in footnotes:
-                if not isinstance(line, str) or not _LATE_DEFINITION_LINE_RE.match(line):
-                    continue
+        )
+        # The layout model takes single definitions of the list for footnotes. A note of the
+        # text can stand on the same page, so they fill only what the list leaves open.
+        footnotes = later & (kinds == CanonicalSection.FOOTNOTE)
+        beside = footnotes & meta_df["page_number"].isin(meta_df.loc[headed, "page_number"])
+        single = _definitions([row for row in texts[beside] if _LATE_DEFINITION_LINE_RE.match(row)])
+        for number, entries in single.items():
+            if all(_note_institution(entry) and _names_country(entry) for entry in entries):
+                late_definitions.setdefault(number, entries)
+        # A deferred list may be typeset as a single footnote on the final page. Only follow an
+        # explicit front-page pointer to such a list. Require the block itself to account for
+        # every byline marker, including any numbered equal-contribution note after the
+        # addresses. Behind the references the list may also stand in rows under no heading of
+        # its own: under none at all, or under "Additional information" in Nature's journals.
+        # There one row may be unreadable, but every definition has to end in a country, which
+        # keeps references out.
+        note_numbers: set[int] = set()
+        defined = {*page1_definitions, *backmatter_definitions, *late_definitions}
+        if any(_END_AFFILIATIONS_RE.search(line) for line in (*marker_lines, *footers)):
+            # The rows of each block, and how many of its definitions may be unreadable.
+            blocks = [([row], 0) for row in texts[footnotes]]
+            if not headed.any():
+                references = kinds == CanonicalSection.REFERENCES
+                untyped = kinds.isna() | kinds.isin(
+                    (CanonicalSection.UNKNOWN, CanonicalSection.ENDNOTE)
+                )
+                unheaded = references.cummax() & (references | untyped)
+                # The layout model can take the list's own heading for a loose line. The list
+                # is then in the section that ends on that page.
+                label = later & texts.map(
+                    lambda text: bool(_LATE_AFFILIATION_HEADING_RE.fullmatch(text))
+                ).astype(bool)
+                unheaded |= meta_df["page_number"].isin(meta_df.loc[label, "page_number"])
+                closing_rows = texts[later & unheaded]
+                blocks += [(run, 1) for run in _numbered_runs(closing_rows)]
+            for rows, unreadable in blocks:
                 notes: set[int] = set()
-                block = _definitions([line], contribution_notes=notes)
-                if len(block) < 2 or wanted != block.keys() | notes:
+                block = _definitions(_late_definition_lines(rows), contribution_notes=notes)
+                missing = wanted - block.keys() - notes
+                if len(block) < 2 or len(missing) > unreadable or {1, max(wanted)} & missing:
                     continue
-                for number, entries in block.items():
-                    late_definitions.setdefault(number, []).extend(entries)
+                if unreadable and not all(map(_names_country, chain.from_iterable(block.values()))):
+                    continue
+                for number in block.keys() - defined:
+                    late_definitions.setdefault(number, []).extend(block[number])
                 note_numbers.update(notes)
             note_numbers.difference_update(
                 page1_definitions, backmatter_definitions, late_definitions
@@ -4515,7 +4698,11 @@ class CoreMetadataExtractor:
             previous: str | None = None
             for raw in (author.affiliation or "").split("; "):
                 part = _clean_affiliation_value(raw)
-                if not _AFFILIATION_ALPHA_RUN_RE.search(part) or _EQUAL_CONTRIBUTION_RE.match(part):
+                if (
+                    not _AFFILIATION_ALPHA_RUN_RE.search(part)
+                    or _EQUAL_CONTRIBUTION_RE.match(part)
+                    or _MODEL_REMARK_RE.match(part)
+                ):
                     previous = None
                     continue
                 if previous is not None and not _looks_like_affiliation(part):

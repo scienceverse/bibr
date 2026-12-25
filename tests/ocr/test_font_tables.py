@@ -17,6 +17,7 @@ import pytest
 from bibr.fusion import fuse
 from bibr.ocr import _lzw, font_tables
 from bibr.ocr.font_tables import _stix_two_math, _write_table, repaired_font_tables
+from bibr.ocr.native_text import get_native_text_in_bbox
 from bibr.pipeline.context import PipelineContext, RunConfig
 from bibr.pipeline.progress import NullProgress
 from bibr.pipeline.stages.validate import ValidateStage
@@ -282,9 +283,19 @@ def test_a_joined_glyph_without_a_character_is_read():
     assert _read(repaired_font_tables(pdf)) == "different"
 
 
+def test_a_joined_glyph_with_a_wrong_letter_is_read():
+    characters = {ord(ch): ch for ch in "ects"} | {0x0B: "R"}
+    pdf = _named_pdf(b"e\x0bects", b"11/f_f", _stream(_table(characters, digits=2)))
+    assert _read(pdf) == "eRects"
+
+    assert _read(repaired_font_tables(pdf)) == "effects"
+
+
 @pytest.mark.parametrize(
     ("names", "characters"),
     [
+        # Glyphs made of several that are one character of their own.
+        (b"1/a_e/s_s/hyphen_hyphen/exclam_equal", "æß–≠"),
         (b"1/f_i/one/two/three", "fa c"),
         # Nothing shows whether these names are true. The glyphs can well be spaces.
         (b"1/a/b", "  "),
@@ -343,6 +354,72 @@ def test_the_private_codes_of_chemistry_journals(name, text):
     pdf = _pdf(_table({1: "\ue103", 2: "\ue104", 3: "\ue09d"}, digits=2), [1, 2, 3], name)
 
     assert _read(repaired_font_tables(pdf)) == text
+
+
+def test_the_signs_that_hindawis_symbol_font_leaves_out():
+    """Its table has U+FFFD for some codes. They are TeX's places, counted from 1."""
+    signs = {1: "\ufffd", 3: "×", 7: "\ufffd", 0xBC: "=", 0xBD: "\ufffd"}
+    line = [1, 3, 7, 0xBC, 0xBD]
+    pdf = _pdf(_table(signs, digits=2), line, b"ABCDEF+TeX_CM_Maths_Symbols")
+
+    assert _read(repaired_font_tables(pdf)) == "−×±=\ufffd"
+
+    other = _pdf(_table(signs, digits=2), line, b"ABCDEF+CambriaMath")
+    assert repaired_font_tables(other) is other
+
+
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize(
+    ("name", "places", "text"),
+    [
+        (b"ABCDEF+TeX_CM_Roman", [19, 20, 24, 94, 126, 127, 12, 65], "´ˇ¸ˆ˜¨fiA"),
+        (b"ABCDEF+TeX_CM_Maths_Italic", [11, 26, 33, 58, 59, 61, 97], "αρω.,/a"),
+        (b"ABCDEF+TeX_CM_Maths_Symbols", [6, 20, 33, 49, 78], "±≤→∞N"),
+        (b"ABCDEF+TeX_CM_Bold_Maths_Symbols", [1, 2], "·×"),
+    ],
+)
+def test_texs_fonts_with_a_table_like_a_font_of_text(first, name, places, text):
+    """Elsevier's tables know no accent and no Greek letter: "Mu€ller", "Iba\ufffdn~ez"."""
+    signs = {first + place: chr(place) if place > 31 else "\ufffd" for place in range(1, 127)}
+    signs[first + 127] = "€"
+    pdf = _pdf(_table(signs, digits=2), [first + place for place in places], name)
+
+    assert _read(repaired_font_tables(pdf)) == text
+
+
+def test_a_typed_power_in_a_tex_font_stays_one():
+    """The sign at the place of the hat is a "^" that the author typed ("R^2", "10^-4")."""
+    signs = {1 + place: chr(place) if place > 31 else "\ufffd" for place in range(1, 127)}
+    for text in ("R^2=0.049", "p=10^-4"):
+        line = [1 + ord(char) for char in text]
+        pdf = repaired_font_tables(_pdf(_table(signs, digits=2), line, b"ABCDEF+TeX_CM_Roman"))
+        assert get_native_text_in_bbox(pdf, 0, [0, 0, 1000, 1000]) == text
+
+
+def test_a_table_that_two_tex_fonts_share():
+    """ "Ibá" is in the roman font and "λ < b" in the italic one, by the same table."""
+    signs = {1 + place: chr(place) if place > 31 else "\ufffd" for place in range(1, 127)}
+    line = [1 + place for place in (*b"Ib", 19, *b"a", 32, 21, 32, *b"<", 32, *b"b")]
+    objects = _objects(_table(signs, digits=2), line, b"ABCDEF+TeX_CM_Roman")
+    roman, italic = (
+        b"BT /%s 10 Tf %d 700 Td <%s> Tj ET" % (font, x, b"".join(b"%04X" % code for code in codes))
+        for font, x, codes in ((b"M", 72, line[:4]), (b"I", 100, line[4:]))
+    )
+    objects[3] = _stream(roman + b" " + italic)
+    objects[2] = objects[2].replace(b"/M %d 0 R" % _FONT, b"/M %d 0 R /I 9 0 R" % _FONT)
+    for font, end in ((objects[_FONT - 1], b"[10 0 R]"), (objects[_FONT], b"")):
+        font = font.replace(b"TeX_CM_Roman", b"TeX_CM_Maths_Italic")
+        objects.append(font.replace(b"[6 0 R]", end))
+    pdf = repaired_font_tables(serialize_pdf(objects))
+
+    assert get_native_text_in_bbox(pdf, 0, [0, 0, 1000, 1000]).split() == ["Ib´a", "λ", "<", "b"]
+
+
+def test_a_right_table_of_a_tex_font_stays():
+    signs = {1: "·", 2: "×", 0x41: "𝒜", 0x88: "="}
+    pdf = _pdf(_table(signs, digits=2), [1, 2, 0x88], b"ABCDEF+TeX_CM_Maths_Symbols")
+
+    assert _read(repaired_font_tables(pdf)) == "·×="
 
 
 def test_a_new_table_is_as_short_as_one_with_ranges():
@@ -466,3 +543,38 @@ def test_the_pdf_of_a_jats_file_is_repaired(monkeypatch):
     fuse.fuse_jats_with_pdf(MagicMock(), _pdf(_table(_FALSE), _LINE))
 
     assert _read(seen[0]) == "F(2, 41) = 7.36, p < .001"
+
+
+async def test_a_ligature_mapped_to_a_wrong_letter_is_read_as_printed():
+    """The text may be put right in the font table, in the text layer or in the parsed text."""
+    from bibr.ocr.pdf_inspection import inspect_pdf
+    from tests.layout_pages import post_parse_pages, region
+
+    characters = {ord(letter): letter for letter in "Thect wrsmalinbog."}
+    characters[0x0B] = "R"
+    line = b"The e\x0bects were small in both groups."
+    pdf = _named_pdf(line, b"11 /f_f", _stream(_table(characters, digits=2)))
+    box = (50, 50, 950, 200)
+    inspection = inspect_pdf(
+        repaired_font_tables(pdf),
+        [[region("text", "", box)]],
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=False,
+        min_chars=3,
+        min_printable_ratio=0.85,
+    )
+    printed = inspection.layout_results[0][0]["content"]
+
+    paper = await post_parse_pages(
+        [
+            [
+                region("doc_title", "Sleep and Memory in Two Groups of Adults", (50, 10, 950, 40)),
+                region("text", printed, box),
+            ]
+        ]
+    )
+
+    assert [row.text for row in paper.contents.sentences] == [
+        "The effects were small in both groups."
+    ]

@@ -26,9 +26,10 @@ bibr chew paper.pdf --standard --no-ocr --no-crossref -o paper.json
   with `--ocr paddle` to use [local OCR](windows-gpu.md). Check that
   `OCR_CONSENSUS_BACKEND` is unset so no second service receives scanned regions.
 - **`--no-crossref`** disables enrichment even if `CROSSREF_ENRICH=true` is saved.
-- **Offline use.** Download the models first using a non-confidential example.
-  Set `HF_HUB_OFFLINE=1` to use the local Hugging Face cache. This controls Hub
-  downloads only. It leaves OCR, LLM and enrichment choices unchanged.
+- **Offline use.** Download the models first using a non-confidential example that
+  has a table and an equation. bibr downloads the models for these two only when a
+  PDF needs them. Set `HF_HUB_OFFLINE=1` to use the local Hugging Face cache. This
+  controls Hub downloads only. It leaves OCR, LLM and enrichment choices unchanged.
 
 Use `bibr config show --sources` to check settings inherited from your shell
 and `.env` files. [Configuration](configuration.md#pick-a-mode) explains how
@@ -84,11 +85,11 @@ enabled, `--refs ref-llm` sends every reference to that server. With
 `REF_LLM_BASE_URL` and `REF_LLM_MODEL` are set. Set `REF_NER_LLM_FALLBACK=false`
 to skip that review. Standard mode turns off both routes.
 
-bibr sends the key of an LLM server over plain `http://` only to loopback and
-private-network hosts, unless you set `LLM_ALLOW_INSECURE_HTTP=true`. An OCR server on
-another computer needs `https://`, also in a private network, unless you set
-`OCR_ALLOW_INSECURE_HTTP=true`. bibr does not check this for `REF_LLM_API_KEY`: use
-`https://` for a reference server on the internet.
+bibr sends the key of an LLM server or a reference server over plain `http://` only
+to loopback and private-network hosts, unless you set `LLM_ALLOW_INSECURE_HTTP=true`.
+An OCR server on another computer needs `https://`, also in a private network, unless
+you set `OCR_ALLOW_INSECURE_HTTP=true`. The Docker Compose file sets it to `true`, for
+the OCR server it starts on Docker's private network.
 
 ### Cloud OCR
 

@@ -7,6 +7,8 @@ abstracts). The alias must be adjacent to the hint region: a later
 "Summary", "Author summary" or "Supplementary references" is its own section.
 """
 
+import pytest
+
 from bibr.structure.pdf_parser import PDFParser
 
 
@@ -541,3 +543,96 @@ def test_a_region_labelled_abstract_pages_later_is_body_text():
 
     assert _section_of(parser, "mere possibility").header == "Abstract"
     assert _section_of(parser, "novel prediction").header == "Introduction"
+
+
+async def test_printed_riassunto_owns_summary_without_synthetic_abstract():
+    """The layout region under "RIASSUNTO" opened an "Abstract" of its own; the empty
+    printed heading lost its type to it (#108)."""
+    from bibr.clients.skipped import SkippedLlmClient
+    from bibr.config import snapshot_settings
+    from bibr.paper_contents import CanonicalSection
+    from bibr.pipeline.stages.post_parse import (
+        _attach_front_matter_resolution,
+        _classify_sections,
+        _normalize_section_structure,
+    )
+
+    summary = "Gli autori descrivono un raro caso clinico di iperplasia bronchiale focale."
+    parser, contents = _parse(
+        [
+            [
+                _region("doc_title", "Causa rara di noduli polmonari: uno studio clinico", 40),
+                _region("paragraph_title", "RIASSUNTO", 100),
+                _region("abstract", summary, 140),
+                _region("paragraph_title", "DISCUSSIONE E CONCLUSIONI", 300),
+                _region("text", "Il quadro clinico conferma i rilievi della letteratura.", 340),
+            ]
+        ]
+    )
+    texts = [text for text, _, _, needs_seg, _ in parser._deferred_texts if needs_seg]
+    parser.apply_segmentation(contents, [[text] for text in texts])
+    parser.create_content_sections(contents)
+
+    settings = snapshot_settings()
+    await _classify_sections(contents, None, no_llm=True, llm_client=None, settings=settings)
+    _attach_front_matter_resolution(contents, metadata_llm_active=False, settings=settings)
+    await _normalize_section_structure(
+        contents,
+        no_llm=False,
+        llm_client=SkippedLlmClient(),
+        file_hash="riassunto-case",
+        settings=settings,
+    )
+
+    abstracts = [
+        section
+        for section in contents.sections
+        if section.level > 0 and section.section_type == CanonicalSection.ABSTRACT
+    ]
+    assert len(abstracts) == 1
+    assert abstracts[0].header == "RIASSUNTO"
+    assert abstracts[0].header_is_synthetic is False
+    assert summary in contents.sections_text.get(abstracts[0].section_id, "")
+    assert not any(
+        section.header_is_synthetic and section.header == "Abstract"
+        for section in contents.sections
+    )
+
+
+@pytest.mark.parametrize(
+    "printed, extra",
+    [
+        ("Graphical abstract", None),
+        ("Significance Statement", None),
+        # A second printed heading: the text can be either one's.
+        ("RESUMEN", "abstract"),
+        # The printed heading does not stand empty.
+        ("RESUMEN", "figure"),
+        ("RESUMEN", "subsection"),
+        ("RESUMEN", "between"),
+    ],
+)
+def test_the_abstract_keeps_its_name_when_the_empty_heading_is_not_its_own(printed, extra):
+    from bibr.paper_contents import CanonicalSection, PaperContents, PaperFigure, PaperSection
+    from bibr.pipeline.stages.post_parse import _join_empty_abstract_heading
+
+    abstract = CanonicalSection.ABSTRACT
+    sections = [
+        PaperSection(1, printed, 1, 0, abstract, 1.0, "exact_alias"),
+        PaperSection(2, "Abstract", 1, 0, abstract, 1.0, "exact_alias", header_is_synthetic=True),
+        PaperSection(3, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    contents = PaperContents(sentences=[], sections=sections, tables=[], links=[], sections_text={})
+    if extra == "abstract":
+        sections.insert(2, PaperSection(4, "ABSTRACT", 1, 0, abstract, 1.0, "exact_alias"))
+    elif extra == "figure":
+        contents.figures = [PaperFigure(1, 5, None, "Fig. 1", _body_section_id=1)]
+    elif extra == "subsection":
+        sections[2].parent_section_id = 1
+    elif extra == "between":
+        sections.insert(1, sections.pop())
+    before = [(s.section_id, s.header) for s in sections]
+
+    _join_empty_abstract_heading(contents, {2, 3})
+
+    assert [(s.section_id, s.header) for s in contents.sections] == before

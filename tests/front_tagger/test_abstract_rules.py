@@ -133,6 +133,22 @@ def test_a_separate_untagged_box_heading_delimits_the_abstract(heading):
     assert _abstract(inp, tags) == f"{BODY}."
 
 
+@pytest.mark.parametrize(
+    ("box", "rest", "dropped"),
+    [
+        ("Key Points\nQuestion Do the reeds grow?", f"Findings {SECOND}.", True),
+        ("Key Points\nQuestion Do the reeds grow?", f"Relevance statement {SECOND}.", True),
+        # The box floats beside an abstract that goes on.
+        ("Key Points\nQuestion Do the reeds grow?", f"{SECOND}.", False),
+        ("Correspondence: Ada Kell", f"Findings {SECOND}.", False),
+    ],
+)
+def test_the_rest_of_a_key_points_box_on_the_next_page_is_no_abstract(box, rest, dropped):
+    inp = tagger_input(TITLE, ("abstract", f"{BODY}."), ("text", box), ("text", rest))
+    tags = _titled(inp, ("ABSTRACT", f"{BODY}."), ("ABSTRACT", rest))
+    assert _abstract(inp, tags) == (f"{BODY}." if dropped else f"{BODY}. {rest}")
+
+
 @pytest.mark.parametrize("heading", ["Take-home messages", "Significance", "Key points"])
 def test_an_inline_heading_inside_a_structured_abstract_is_retained(heading):
     closing = f"{heading}: {SECOND}."

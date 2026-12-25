@@ -166,6 +166,7 @@ def test_from_layout_region_copies_region_meta_and_native_flag():
         "_page_w": 595.0,
         "_page_h": 842.0,
         "_native_text_used": True,
+        "_list_entry": True,
     }
     r = OcrRegionResult.from_layout_region(layout, slot_idx=0, content="x")
     assert r.is_italic is True
@@ -177,6 +178,7 @@ def test_from_layout_region_copies_region_meta_and_native_flag():
     assert d["_page_w"] == 595.0
     assert d["_page_h"] == 842.0
     assert d["_native_text_used"] is True
+    assert d["_list_entry"] is True
 
 
 def test_region_meta_fields_omitted_when_none():
@@ -184,7 +186,14 @@ def test_region_meta_fields_omitted_when_none():
     absence vs explicit None matters to PDFParser (mirrors font-key behaviour)."""
     r = OcrRegionResult(index=0, native_label="text", label="text", content="x", bbox_2d=None)
     d = r.to_dict()
-    for key in ("_is_italic", "_page_w", "_page_h", "_native_text_used", "_bbox_pdf_pts"):
+    for key in (
+        "_is_italic",
+        "_page_w",
+        "_page_h",
+        "_native_text_used",
+        "_bbox_pdf_pts",
+        "_list_entry",
+    ):
         assert key not in d
 
 
@@ -336,3 +345,11 @@ def test_native_rejection_provenance_roundtrips_losslessly():
     assert serialized["_native_text_rejection_reason"] == "private_use"
     assert serialized["_raw_ocr_content"] == raw_ocr
     assert OcrRegionResult.from_dict(serialized) == region
+
+
+@pytest.mark.parametrize("mark", [None, True])
+def test_a_drawn_envelope_survives_the_page_cache(mark):
+    """Without the mark a paper read again would lose its corresponding author."""
+    layout = {"label": "footnote", "_envelope": mark}
+    region = OcrRegionResult.from_layout_region(layout, slot_idx=0, content="ada@west.edu")
+    assert OcrRegionResult.from_dict(region.to_dict()).envelope is mark
