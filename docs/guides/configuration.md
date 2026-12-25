@@ -255,13 +255,14 @@ the server runs a smaller context than it reports. Caps you set yourself
 (`LLM_MAX_INPUT_CHARS`, `LLM_MAX_TOKENS`, `LLM_REF_SEG_WINDOW_CHARS`) are
 kept, with a warning when they exceed the cap for a known window.
 
-An `LLM_BASE_URL` (or `OCR_VISION_BASE_URL`) that receives an API key may use
-plain `http://` for loopback and private-network hosts — a local vLLM or
-Ollama, a GPU box on the LAN or tailnet. For a public host bibr refuses to
-send the key over plain HTTP unless `LLM_ALLOW_INSECURE_HTTP=true`; the
-pipeline, `bibr setup` and `bibr doctor` apply the same rule. The vision
-endpoint receives the LLM provider's key, so the LLM setting governs it too,
-not `OCR_ALLOW_INSECURE_HTTP`.
+An `LLM_BASE_URL` (or `OCR_VISION_BASE_URL`, or `REF_LLM_BASE_URL` with
+`REF_LLM_API_KEY`) that receives an API key may use plain `http://` for
+loopback and private-network hosts — a local vLLM or Ollama, a GPU box on the
+LAN or tailnet. For a public host bibr refuses to send the key over plain HTTP
+unless `LLM_ALLOW_INSECURE_HTTP=true`; the pipeline, `bibr setup` and
+`bibr doctor` apply the same rule. The vision endpoint receives the LLM
+provider's key, so the LLM setting governs it too, not
+`OCR_ALLOW_INSECURE_HTTP`.
 
 ### Local models
 
@@ -431,9 +432,14 @@ the journal, volume, issue, pages and publication year the extraction left
 empty, and the title and authors when it found none, once the line is shown
 to be about this paper (same DOI, else same title, else a matching first
 author, else a label that names this article). It never replaces a value;
-`extraction.diagnostics.self_citation` says what it did. Set
-`SELF_CITATION_METADATA=false` to turn it off. The other strategies, and
-`--no-llm`, do not read the line.
+`extraction.diagnostics.self_citation` says what it did. The other strategies,
+and `--no-llm`, do not read the line.
+
+Most journals print the volume and the pages in the running heads too
+("BMC Psychology (2026) 14:1934"). bibr reads from there what is still
+missing of the journal, volume, issue and pages, with every strategy, when the
+head names the paper's journal or DOI or stands on two pages. Set
+`SELF_CITATION_METADATA=false` to turn both off.
 
 ### Dedicated fine-tuned reference parser
 
@@ -556,7 +562,7 @@ These bundles are published, so a core install needs no configuration (the front
 | Statement tagger | `scienceverse/bibr-statement-tagger-v2` | `2c6cf05a` |
 | Front-matter tagger | `scienceverse/bibr-front-tagger` | `3af857ad` |
 | Formula specialist | `strangelab/pix2text-mfr-1.5-onnx-cache` | `876b9db2` |
-| Table structure specialist | `Xenova/table-transformer-structure-recognition-v1.1-all` | `76c3afa1` |
+| Table structure specialist | `scienceverse/bibr-ae3-tl` | `14d6d8bb` |
 
 `--device cpu` runs the layout detector, the front-matter tagger, the formula
 specialist and the table structure specialist on the CPU. To keep every model off an

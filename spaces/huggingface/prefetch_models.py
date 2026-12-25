@@ -21,6 +21,7 @@ from pathlib import Path
 from huggingface_hub import snapshot_download
 
 from bibr.config import GlobalSettings
+from bibr.ocr.table_tsr import TSR_MODEL_FILE
 from bibr.segmenter_base import (
     base_tokenizer_dir,
     materialize_hub_snapshot,
@@ -53,8 +54,8 @@ def standard_model_files(settings: GlobalSettings | None = None) -> list[ModelFi
             ocr.formula_specialist_revision,
             ("encoder_model.onnx", "decoder_model_merged.onnx", "tokenizer.json"),
         ),
-        # One of seven exports of the table model in this repo.
-        (ocr.table_specialist_model_id, ocr.table_specialist_revision, ("onnx/model.onnx",)),
+        # One of several versions of the table model in this repo.
+        (ocr.table_specialist_model_id, ocr.table_specialist_revision, (TSR_MODEL_FILE,)),
         (ml.front_role_model_id, ml.front_role_revision, ("front_role.json", "front_role.npz")),
         (
             settings.REF_GEOM_TAGGER_MODEL_ID,

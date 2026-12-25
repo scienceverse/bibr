@@ -71,6 +71,10 @@ _COMPACT_STUDY_MARKER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A line that ends in a slash set against its word ("ROAM/\nEORTC-1308"): the
+# next line goes on with the other half of the pair.
+_SLASH_LINE_END_RE = re.compile(r"(?<=\S/)[^\S\r\n]*[\r\n]\s*")
+
 _MD_EMPHASIS_RE = re.compile(r"^(\*{1,3}|_{1,3})(.+?)\1$", re.DOTALL)
 
 
@@ -118,6 +122,7 @@ def repair_heading_artifacts(text: str) -> str:
     (``Study1`` / ``GeneralDiscussion``). This repairs only trusted, short
     section-label shapes.
     """
+    text = _SLASH_LINE_END_RE.sub("", text)
     text = re.sub(r"\s+", " ", text).strip()
     if not text:
         return text
@@ -164,6 +169,12 @@ _LETTER_TAKING_WORD_RE = re.compile(
 # leading integer above any plausible section number.
 _GUTTER_NUMBER_RE = re.compile(r"^(\d{2,4})\s+(?=[^\W\d])")
 _MAX_SECTION_NUMBER = 50
+# The heading as the PDF outline spells it, its number glued on, before the
+# heading as printed ("22Loading Tests 2.2. Loading Tests").
+_OUTLINE_PREFIX_RE = re.compile(
+    r"^(?P<glued>\d+)(?P<word>[^\W\d]\S*)(?:\s.*?)?\s"
+    r"(?=(?P<number>\d+(?:\.\d+)+|\d+(?=\.))\.?\s+(?P=word)(?:\s|$))"
+)
 # Section names and furniture labels by their letters alone, for closing up a
 # letter-spaced heading whose word gaps were lost ("A R T I C L E I N F O").
 # Where two names share their letters ("key words", "keywords"), the one with
@@ -187,13 +198,17 @@ def _despace_letters(line: str) -> str:
     Words stay apart where the line has two or more spaces between letters;
     with single spaces only, the letters must spell a known section name or
     furniture label, whose word breaks are then restored ("A R T I C L E I N
-    F O" → "ARTICLE INFO"). Anything else is returned unchanged.
+    F O" → "ARTICLE INFO"). So must the letters of a line that is only cut
+    into pieces ("DATA AVA ILAB IL ITY" → "DATA AVAILABILITY"). Anything else
+    is returned unchanged.
     """
     tokens = line.split()
-    if len(tokens) < 4 or not all(len(token) == 1 and token.isalpha() for token in tokens):
+    if not all(token.isalpha() for token in tokens):
+        return line
+    if min(map(len, tokens), default=0) > 2:  # words, not pieces ("Foot notes")
         return line
     words = re.split(r"\s{2,}", line.strip())
-    if len(words) > 1:
+    if len(words) > 1 and len(tokens) >= 4 and all(len(token) == 1 for token in tokens):
         return " ".join(word.replace(" ", "") for word in words)
     letters = "".join(tokens)
     name = _COMPACT_HEADING_NAMES.get(letters.lower())
@@ -242,6 +257,8 @@ def strip_heading_watermark_text(text: str) -> str:
       heading keeps its trailing letter (``"Treatment arm\\nB"``);
     - a leading integer above 50 is dropped when the rest is a known section
       name (``"668 References"`` → ``"References"``);
+    - the outline's copy of the heading, its number glued on, is dropped before
+      the printed one (``"4Conclusions 4. Conclusions"`` → ``"4. Conclusions"``);
     - letter-spaced lines are closed up (``"A B S T R A C T"`` →
       ``"ABSTRACT"``);
     - a heading printed several times over (``"2.1. Loading Tests 2.1.
@@ -270,6 +287,11 @@ def strip_heading_watermark_text(text: str) -> str:
 
     m = _GUTTER_NUMBER_RE.match(joined)
     if m and int(m.group(1)) > _MAX_SECTION_NUMBER and _is_alias(joined[m.end() :]):
+        joined = joined[m.end() :]
+        changed = True
+
+    m = _OUTLINE_PREFIX_RE.match(joined)
+    if m and m.group("glued") == m.group("number").replace(".", ""):
         joined = joined[m.end() :]
         changed = True
 

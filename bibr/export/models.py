@@ -670,8 +670,8 @@ class MetadataExport(_ExportModel):
     issue: str | None = Field(
         default=None,
         description="The paper's own issue, as printed. A standard run leaves it empty unless the "
-        "input declares it or the paper's printed citation gives it "
-        "(extraction.diagnostics.self_citation).",
+        "input declares it, or the paper's printed citation "
+        "(extraction.diagnostics.self_citation) or a running head gives it.",
     )
     first_page: str | None = Field(
         default=None, description="The paper's own first page or article number, as printed."
@@ -2061,7 +2061,8 @@ class FieldRecordExport(_ExportModel):
     source: str | None = Field(
         description="The step that produced the value, e.g. 'llm', 'layout_title', "
         "'front_matter_candidate', 'doc_info', 'keywords_section', 'identity', 'classifier', "
-        "'self_citation' (the citation the paper prints of itself), "
+        "'self_citation' (the citation the paper prints of itself, on its first page or in "
+        "its running heads), "
         "'native' (declared by the input); for doi, the selected identity candidate's "
         "source_kind; for a failed field the step that failed. Null when unknown or when "
         "nothing was produced."
@@ -2184,7 +2185,8 @@ class SelfCitationExport(_ExportModel):
     """The citation the paper prints of itself on its first page, and what bibr took from it."""
 
     text_ids: list[Id] = Field(
-        description="text[].text_id of the rows the citation was read from, its label's row first."
+        description="text[].text_id of the rows the citation was read from, its label's row "
+        "first; a label set as a heading has no row."
     )
     cue: Literal["strong", "weak"] = Field(
         description="'strong' when the label names this article ('To cite this article:', 'How "

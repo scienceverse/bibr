@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from bibr.document.model import DocumentLayer
     from bibr.extract.front_matter import FrontMatterResolution
     from bibr.extract.front_role import FrontRolePredictions
+    from bibr.extract.page_head_citation import PageHead
     from bibr.extract.self_citation import PrintedCitation
     from bibr.front_tagger.assemble import TaggedFrontMatter
     from bibr.models import PaperMetadata, PaperReference
@@ -582,6 +583,7 @@ FRONT_MATTER_FURNITURE_LABELS = frozenset(
         "original research",
         "research article",
         "short communication",
+        "to cite this article",
         "you may also like",
     }
 )
@@ -641,7 +643,7 @@ SECTION_CONTAINER_HEADINGS = frozenset(
 # LLM guess a title or an abstract.
 _SECTION_FURNITURE_RE = re.compile(
     r"^(?:word counts?|running (?:title|head)|short title|posted date|"
-    r"manuscript (?:number|no|id)|authors?|corresponding authors?|disclaimer)\s*(?::.*)?$"
+    r"manuscript (?:number|no|id)|author(?:s|\(s\))?|corresponding authors?|disclaimer)\s*(?::.*)?$"
     r"|^responsible editor\b"
 )
 
@@ -671,6 +673,22 @@ _AUTHOR_METADATA_HEADING_RE = re.compile(
 )
 
 
+# More box headings, which the classifier is still asked about. The front-matter
+# record ends at the first heading typed as body: with no type here, it would run
+# on through the box into an article that opens without a heading. Once the
+# record is built, a body type is taken from them as well.
+_BOX_HEADINGS = frozenset(
+    {
+        "how this study might affect research, practice or policy",
+        "what is the central question of this study",
+        "what is the main finding and its importance",
+        "highlights",
+        "article highlights",
+        "key points",
+    }
+)
+
+
 def _heading_key(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
 
@@ -680,9 +698,25 @@ def is_section_container_heading(text: str) -> bool:
     return _heading_key(text).strip(" :.?!") in SECTION_CONTAINER_HEADINGS
 
 
+def is_foreign_abstract_heading(text: str) -> bool:
+    """Whether a heading is the abstract's name in another language ("RIASSUNTO")."""
+    names = _NON_ENGLISH_SECTION_ALIASES[CanonicalSection.ABSTRACT]
+    return _heading_key(text).strip(" :.") in names
+
+
+def is_box_heading(text: str) -> bool:
+    """Whether a heading opens a box that says what the paper adds (``_BOX_HEADINGS``)."""
+    return _heading_key(text).strip(" :.?!∙•") in _BOX_HEADINGS
+
+
 def is_author_metadata_heading(text: str) -> bool:
     """Whether a heading labels author metadata (correspondence, details, affiliations, ORCID)."""
     return _AUTHOR_METADATA_HEADING_RE.match(_heading_key(text).strip(" .")) is not None
+
+
+def is_cover_sheet_label(text: str) -> bool:
+    """Whether a line is a cover-sheet label ("Running title: ...", "Disclaimer: ...")."""
+    return _SECTION_FURNITURE_RE.match(_heading_key(text).strip(" .")) is not None
 
 
 def is_section_furniture_heading(text: str) -> bool:
@@ -691,11 +725,7 @@ def is_section_furniture_heading(text: str) -> bool:
     Neither opens body text. The classifier answers UNKNOWN for a cover-sheet
     label and FOOTNOTE for an author-metadata label.
     """
-    key = _heading_key(text).strip(" .")
-    return (
-        _SECTION_FURNITURE_RE.match(key) is not None
-        or _AUTHOR_METADATA_HEADING_RE.match(key) is not None
-    )
+    return is_cover_sheet_label(text) or is_author_metadata_heading(text)
 
 
 @dataclass
@@ -829,7 +859,7 @@ class PaperSentence:
     # Training-side region metadata sourced from the first contributing layout region.
     # Keys: font_size, font_bold, is_italic, bbox (0..1000 layout space),
     # region_type, plus region_page/region_index: that region's RegionSummary
-    # ``(page, index)``.
+    # ``(page, index)``, and list_entry (OcrRegionResult.list_entry).
     # None for DOCX-native input or when font metadata was not extracted.
     region_meta: dict | None = None
     # Whether any of the text may come from OCR. ``finalize_text`` repairs OCR
@@ -888,6 +918,9 @@ class RegionSummary:
     # A text-layer region whose box cuts a printed line (its text may end
     # mid-token); see bibr.ocr.native_text._box_cuts_a_line.
     native_text_edge_cut: bool = False
+    # A region with one e-mail address and an envelope drawn at its left edge; see
+    # bibr.ocr.envelope_icons.
+    envelope: bool = False
 
 
 @dataclass
@@ -924,6 +957,8 @@ class PaperTablePart:
     tbl_html: str | None
     df: pd.DataFrame
     provenance: list[Provenance] = field(default_factory=list)
+    # True when some values may well stand in the wrong row or column.
+    doubtful: bool = False
 
     @property
     def contents(self) -> list[list[str]]:
@@ -959,6 +994,11 @@ class PaperTable:
     # Printed label without the word ("3", "3.1", "S2", "IV"), from the
     # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
     label: str | None = None
+
+    @property
+    def doubtful(self) -> bool:
+        """Whether some values of any part may well stand in the wrong row or column."""
+        return any(part.doubtful for part in self.parts)
 
     @property
     def contents(self) -> list[list[str]]:
@@ -1275,12 +1315,19 @@ class PaperContents:
     # PostParse (``DocumentLayer.columns_freed``). Keyword-only so positional
     # callers and the receipt staying last are unaffected; never exported.
     document: DocumentLayer | None = field(default=None, compare=False, repr=False, kw_only=True)
+    # The running heads that print the paper's volume and pages
+    # (``bibr.extract.page_head_citation``), used by the identity stage for
+    # what the labelled citation line does not give.
+    page_heads: tuple[PageHead, ...] = field(default=(), kw_only=True)
     # The paper's own citation line on its first page and its parse
     # (``bibr.extract.self_citation``), read in post-parse; the identity stage
     # compares it with the extraction and records what it filled in the
     # receipt, exported as ``extraction.diagnostics.self_citation``.
     printed_citation: PrintedCitation | None = field(default=None, kw_only=True)
     printed_citation_receipt: dict | None = field(default=None, kw_only=True)
+    # The licence that the paper prints for itself on any of its pages
+    # (``bibr.extract.printed_licence``), used when the front matter gave none.
+    printed_licence: str | None = field(default=None, kw_only=True)
     # Schema 12.6 publisher-XML tables (populated by native XML parsers when declared).
     # Keyword-only before caption_assignment_receipt so positional callers and
     # the trailing receipt contract stay intact.

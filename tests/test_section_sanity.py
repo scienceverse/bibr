@@ -29,6 +29,18 @@ class TestAbstractSanity:
         assert sections[3].section_type == CanonicalSection.UNKNOWN
         assert sections[3].classification_score == 0.0
 
+    def test_heading_without_text_does_not_start_the_body(self):
+        # The article type "METHODS NOTE" over the abstract is typed Methods.
+        sections = [
+            _sec(1, "METHODS NOTE", CanonicalSection.METHODS),
+            _sec(2, "ABSTRACT", CanonicalSection.ABSTRACT),
+            _sec(3, "METHODS", CanonicalSection.METHODS),
+            _sec(4, "Summary", CanonicalSection.ABSTRACT),
+        ]
+        enforce_section_sanity(sections, populated_ids={2, 3, 4})
+        assert sections[1].section_type == CanonicalSection.ABSTRACT
+        assert sections[3].section_type == CanonicalSection.UNKNOWN
+
     def test_front_matter_abstract_kept(self):
         sections = [
             _sec(1, "Abstract", CanonicalSection.ABSTRACT),

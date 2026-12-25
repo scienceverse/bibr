@@ -524,9 +524,9 @@ class LlmOptions(_BibrSettings):
     allow_insecure_http: bool = Field(
         False,
         description="Send the LLM API key over plain http:// to a public LLM_BASE_URL or "
-        "OCR_VISION_BASE_URL host. Loopback and private-network hosts (RFC 1918 or tailnet "
-        "addresses, single-label names, .local/.internal/.lan/.ts.net) never need it; public "
-        "hosts default to HTTPS-only.",
+        "OCR_VISION_BASE_URL host, and REF_LLM_API_KEY to a public REF_LLM_BASE_URL. Loopback "
+        "and private-network hosts (RFC 1918 or tailnet addresses, single-label names, "
+        ".local/.internal/.lan/.ts.net) never need it; public hosts default to HTTPS-only.",
     )
     chat_template_kwargs: Annotated[dict[str, Any], NoDecode] = Field(
         default_factory=dict,
@@ -1159,19 +1159,20 @@ class OcrOptions(_BibrSettings):
     )
     table_specialist: Literal["auto", "off"] = Field(
         "auto",
-        description="Lightweight local ONNX table-structure recognizer used with the text-layer "
-        'backend: "auto" (default, lazy-loads and auto-downloads TATR v1.1 FP32 on demand when '
-        "a PDF contains tables, snapping exact PDF words into predicted cells behind an "
-        "arbitration gate and degrading to geometry-rebuilt tables if offline before first fetch) "
-        'or "off" (rebuild tables from text-layer glyph positions only).',
+        description="Local ONNX model that finds the rows and columns of tables, used with the "
+        'text-layer backend: "auto" (default) downloads and loads AE3-TL when a PDF has tables '
+        "and puts the words of the text layer into the cells it finds, or rebuilds tables from "
+        "glyph positions alone when the model is not available; "
+        '"off" always rebuilds them from glyph positions.',
     )
     table_specialist_model_id: str = Field(
-        "Xenova/table-transformer-structure-recognition-v1.1-all",
-        description="HF Hub repo id (or local directory/file path) holding onnx/model.onnx for "
-        "the local table-structure specialist.",
+        "scienceverse/bibr-ae3-tl",
+        description="HF Hub repo id (or local directory/file path) of the AE3-TL page model "
+        "(ONNX) for the local table-structure specialist. The default is an unchanged copy "
+        "of the one in APEXE3HQ/ae3-tl.",
     )
     table_specialist_revision: str = Field(
-        "76c3afa174a0f36bafa9438934f57dcdb6e486a5",
+        "14d6d8bbdc89b0d5ccf7eb832b8ccc2fbd323c4f",
         description="HF Hub revision (commit SHA or branch) of OCR_TABLE_SPECIALIST_MODEL_ID "
         "to load. Pinned so a Hub push cannot change table structure output; 'main' tracks head.",
     )
@@ -2949,9 +2950,11 @@ class GlobalSettings(_BibrSettings):
         "cite this article: ...') with the reference parser, and fill the journal, volume, issue, "
         "pages and publication year the extraction left empty, and the title and authors when it "
         "found none, when the line is about this paper (same DOI, else same title, else a "
-        "matching first author, else a label that names this article). Never overwrites a "
-        "value. Runs with the local reference parser (REF_PARSE_STRATEGY=ner), not without an "
-        "LLM (--no-llm).",
+        "matching first author, else a label that names this article). What is still missing "
+        "of the journal, volume, issue and pages is read from the running heads ('BMC "
+        "Psychology (2026) 14:1934'). Never overwrites a value. The line on the first page is "
+        "read with the local reference parser (REF_PARSE_STRATEGY=ner), not without an LLM "
+        "(--no-llm); the running heads need no model.",
     )
     FIGURE_IMAGES: bool = Field(False, description="Extract figure images from PDFs.")
     # Reference extraction strategy — DECOUPLED segmentation + parsing axes

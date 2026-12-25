@@ -20,6 +20,7 @@ from itertools import pairwise
 from bibr.paper_contents import (
     CanonicalSection,
     PaperSection,
+    is_box_heading,
     is_exact_front_matter_furniture,
     is_section_container_heading,
     is_section_furniture_heading,
@@ -400,9 +401,13 @@ _TOC_HEADERS: frozenset[str] = frozenset({"contents", "table of contents"})
 
 # Heading-shape classifiers for the lettered-appendix repair pass. Order
 # matters at the call site: appendix-marker, then dotted child, then bare root.
+# A phrase that opens with the article ("A gene for ...", "A Priori Strategy")
+# and a letter-spaced word ("A U T H O R S") have no root letter.
 _APPENDIX_MARKER_RE = re.compile(r"^\s*appendi(?:x|ces)\b\s*([A-Za-z0-9]{1,3})?", re.IGNORECASE)
 _LETTER_DOTTED_HEAD_RE = re.compile(r"^\s*([A-Z])(?:\.\d+)+")
-_LETTER_ROOT_HEAD_RE = re.compile(r"^\s*([A-Z])(?:[\s.:]|$)")
+_LETTER_ROOT_HEAD_RE = re.compile(
+    r"^\s*([A-Z])(?!\s+(?:[a-z]|(?:Priori|Posteriori)\b|[A-Z]\s[A-Z]\b))(?:[\s.:]|$)"
+)
 
 
 def _appendix_head_info(header: str) -> tuple[str | None, str | None]:
@@ -522,13 +527,16 @@ def repair_appendix_hierarchy(sections: list[PaperSection]) -> set[int]:
     # REFERENCES (a Frontiers "Citation" box above the title) anchors nothing.
     # With no body section typed before any REFERENCES section (an essay whose
     # headings name no IMRaD part, or Methods printed after the references),
-    # the first REFERENCES section anchors.
+    # the first REFERENCES section after the paper's title anchors: a list above
+    # the title ends the previous article.
     references_idx: int | None = None
     first_references_idx: int | None = None
     body_seen = False
     for i, s in enumerate(sections):
         if s.section_type in IMRAD_ANCHORS:
             body_seen = True
+        elif s.section_type == CanonicalSection.TITLE and s.classification_source == "title":
+            first_references_idx = None
         elif s.section_type == CanonicalSection.REFERENCES:
             if first_references_idx is None:
                 first_references_idx = i
@@ -549,6 +557,20 @@ def repair_appendix_hierarchy(sections: list[PaperSection]) -> set[int]:
         else (None, None)
         for s in sections
     ]
+
+    if references_idx is not None:
+        # Letters after the references number appendices when they start at A,
+        # when two of them follow each other, or beside an "Appendix" heading or
+        # a numbered part ("B.2"). Others open a name ("J. Biol. Chem.",
+        # "C. elegans strains").
+        tail = infos[references_idx + 1 :]
+        letters = [letter for _, letter in tail if letter is not None]
+        if not (
+            letters[:1] == ["A"]
+            or any(ord(b) - ord(a) == 1 for a, b in pairwise(letters))
+            or any(kind in ("appendix_marker", "dotted") for kind, _ in tail)
+        ):
+            references_idx = None
 
     i = 0
     while i < n:
@@ -586,7 +608,7 @@ _TRUSTED_ALIAS_SOURCES = frozenset({"exact_alias", "substring_alias"})
 # Numbering schemes of body parts; lettered appendices ("A.1") are not body.
 _BODY_NUMBER_KINDS = frozenset({"arabic", "roman", "chapter"})
 # BMC and Springer group their statements under one printed heading; the
-# statement headings printed after it are its subsections.
+# statements printed after it are its subsections.
 _DECLARATIONS_HEADINGS = frozenset({"declarations", "statements and declarations"})
 _STATEMENT_TYPES = frozenset(
     {
@@ -706,10 +728,17 @@ _CLOSES_PARTS_RE = re.compile(r"^(?:general discussion|conclu|concluding|overall
 _CHAPTER_WORD_RE = re.compile(r"^\s*chapter\b", re.IGNORECASE)
 
 
+def is_declarations_heading(text: str) -> bool:
+    """Whether a heading groups the statements printed after it ("Declarations")."""
+    return _part_name_key(text) in _DECLARATIONS_HEADINGS
+
+
 def _is_panel_heading(text: str) -> bool:
     """A boxed panel ("Research in context", "Key messages"): printed beside
     the body, so it holds no body headings."""
-    return is_section_container_heading(text) and _part_name_key(text) not in _DECLARATIONS_HEADINGS
+    return is_box_heading(text) or (
+        is_section_container_heading(text) and not is_declarations_heading(text)
+    )
 
 
 def _is_all_caps(text: str) -> bool:
@@ -1023,7 +1052,7 @@ def assign_hierarchy_from_top_level(
             if (
                 last_body is not None
                 and (sec.section_type in _STATEMENT_TYPES or is_ai_statement(header))
-                and _part_name_key(last_body.header or "") in _DECLARATIONS_HEADINGS
+                and is_declarations_heading(last_body.header or "")
             ):
                 sec.level = min(last_body.level + 1, _MAX_LEVEL)
                 sec.parent_section_id = last_body.section_id
@@ -1039,6 +1068,11 @@ def assign_hierarchy_from_top_level(
                 # Past the numbered body only back matter follows.
                 last_body = sec
             continue
+        # Beside the opening a box ("Highlights") stands on its own; "Key points"
+        # printed in a later part belongs to that part.
+        is_opening_box = is_box_heading(header) and (
+            last_body is None or last_body.section_type == CanonicalSection.INTRODUCTION
+        )
         if doc.caps_mode:
             # The casing is the document's own level-1 typography: it
             # outranks type guesses. Some papers set two levels in capitals
@@ -1049,12 +1083,14 @@ def assign_hierarchy_from_top_level(
             opens_section = (
                 _is_part_name(header)
                 or is_section_container_heading(header)
+                or is_opening_box
                 or (_is_all_caps(header) and anchor is None)
             )
         else:
             opens_section = (
                 _is_part_name(header)
                 or is_section_container_heading(header)
+                or is_opening_box
                 or first_of_type
                 or getattr(sec, "is_top_level_predicted", None) is True
             )

@@ -99,6 +99,9 @@ _ROW_CENTRE_TOLERANCE = 0.5
 # ends a word even where the text layer has no space. Tight glyph boxes leave
 # a third of a height between digits ("1" is narrow), so this is wider.
 _WORD_GAP = 0.8
+# Between two digits a word ends at this share of a digit's own height. The box of a
+# "1" is narrow: the two of "11" stand up to 0.82 apart, two columns of numbers 1.5 or more.
+_DIGIT_GAP = 1.0
 # Two chars whose boxes agree within this many layout units are one glyph (a ligature).
 _SAME_GLYPH_TOLERANCE = 0.05
 # A glyph that shares at least this share of its height, or of the word's if that is
@@ -215,10 +218,15 @@ def _words(
             same_line = abs((y0 + y1) / 2.0 - current.y_centre) <= _ROW_CENTRE_TOLERANCE * height
             if not same_line:
                 overlap = min(y1, current.y1) - max(y0, current.y0)
-                if (y1 - y0) < 0.5 * height or (current.y1 - current.y0) < 0.5 * height:
+                if (
+                    ch == ","
+                    or (y1 - y0) < 0.5 * height
+                    or (current.y1 - current.y0) < 0.5 * height
+                ):
                     # Small punctuation (a decimal point, comma, dash) sits at the baseline
                     # or cap height rather than the line centre; keep it attached when its
-                    # vertical span still overlaps the adjacent glyph.
+                    # vertical span still overlaps the adjacent glyph. A comma can be higher
+                    # than half of the low letters, and most of it hangs below the line.
                     same_line = overlap > 0
                 else:
                     # Glyph boxes are tight: a "y" hangs under the letters before it and
@@ -230,7 +238,10 @@ def _words(
                         y1 - y0, current.y1 - current.y0
                     )
             gap = x0 - current.x1
-            if not same_line or gap > _WORD_GAP * width or gap < -_WORD_GAP * width:
+            limit = _WORD_GAP * width
+            if ch.isdigit() and current.text[-1].isdigit():
+                limit = max(limit, _DIGIT_GAP * (y1 - y0) * width / height)
+            if not same_line or gap > limit or gap < -_WORD_GAP * width:
                 current = None
                 current_runs = None
         script = (
@@ -1763,10 +1774,6 @@ def build_table_structure(
         if any(w.html_text is not None for w in all_words):
             tsr_meta["words_html"] = [w.html_text for w in all_words]
         tsr_meta["turn"] = turn
-        tsr_meta["n_h_rules"] = len(h_rules)
-        tsr_meta["h_rules"] = h_rules
-        tsr_meta["v_rules"] = v_rules
-        tsr_meta["tl_has_spans"] = bool(merged)
     return RebuiltTable("".join(out), grid, header_rows)
 
 

@@ -406,7 +406,7 @@ def _export_author(author) -> AuthorExport:
         family=family,
         suffix=getattr(author, "suffix", None),
         literal=literal,
-        email=author.email,
+        email=_or_none(author.email),
         corresponding=author.corresponding,
         orcid=_conformed(canonicalize_orcid(author.orcid), _ORCID_RE, "orcid"),
         role=roles,
@@ -1410,6 +1410,28 @@ def _float_part_groups(
         yield "table", position, table.parts
 
 
+def _suspect_tables(ids: ExportIds) -> list[ValidationIssue]:
+    """One finding that names the tables that were hard to read, if there are any."""
+    suspect = [(n, table) for n, table in enumerate(ids.tables, start=1) if table.doubtful]
+    if not suspect:
+        return []
+    names = [
+        (f"Table {table.label}" if table.label else f"the table with table_id {n}")
+        + (f" (page {table.page_number})" if table.page_number else "")
+        for n, table in suspect
+    ]
+    listed = " and ".join(part for part in (", ".join(names[:-1]), names[-1]) if part)
+    return [
+        ValidationIssue(
+            "VAL_TABLE_SUSPECT",
+            IssueSeverity.WARNING,
+            f"check {listed} against the PDF: some values may stand in the wrong row or column",
+            evidence_ids=tuple(f"table:{n}" for n, _ in suspect),
+            count=len(suspect),
+        )
+    ]
+
+
 def _front_styled(sentences: list[PaperSentence]) -> str | None:
     """Collect each front-matter paragraph's styled source once, in reading order."""
     rows: list[tuple[str, str | None]] = []
@@ -2276,7 +2298,9 @@ def _export_paper_payload(
 
     payload = export.model_dump(by_alias=True)
     if validate:
-        payload = _apply_output_validation(payload, paper.validation_issues)
+        payload = _apply_output_validation(
+            payload, [*paper.validation_issues, *_suspect_tables(ids)]
+        )
     return cast(dict[str, Any], _sanitize_json_strings(payload))
 
 

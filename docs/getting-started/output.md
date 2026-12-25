@@ -220,6 +220,10 @@ the section where the table appears. The sample has one header row.
               ["Control", "12", "0.42", "0.16"]]}
 ```
 
+`contents` repeats a merged cell in every row and column that it covers. A
+p-value printed once for three rows is there three times. `html` has the cell
+once, with `rowspan` or `colspan`.
+
 The first row of `contents` is the header. If a PDF, HTML or ePub table
 prints several header rows, bibr joins them into that row, as in
 `Group A / Mean`. `header_rows` is the number of printed header rows that bibr
@@ -316,6 +320,19 @@ all checks passed.
   [quarantine folder](#files-next-to-the-result).
 - Each issue has a stable `code` and a `message`. The `evidence_ids` can
   point to the rows involved (`author:1` means `author_id` 1).
+
+One warning names the tables that standard mode found hard to read. Check them
+against the PDF before you use their numbers.
+
+```json
+{"code": "VAL_TABLE_SUSPECT", "severity": "warning",
+ "message": "check Table 2 (page 5) and Table S1 (page 9) against the PDF: some values may stand in the wrong row or column",
+ "origin_stage": "export", "evidence_ids": ["table:2", "table:4"], "count": 2,
+ "blocking": false}
+```
+
+Nearly half of the tables it names have a mistake. A table that it does not name can
+have one too, see [Known limitations](../limitations.md).
 
 `extraction.warnings` is a separate list of processing notes. For example,
 a table rebuilt from the PDF's own text can produce this note.

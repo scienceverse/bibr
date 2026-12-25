@@ -106,6 +106,8 @@ class OcrRegionResult:
     # A text-layer header/footer whose box cuts a printed line, so its text
     # may end mid-token (native_text._box_cuts_a_line).
     native_text_edge_cut: bool | None = None
+    # An envelope is drawn at the region's left edge (bibr.ocr.envelope_icons).
+    envelope: bool | None = None
     # "text_layer" for a formula read from the PDF text layer by the
     # text-layer backend (bibr.ocr.text_layer): plain text, not LaTeX.
     formula_source: str | None = None
@@ -121,8 +123,13 @@ class OcrRegionResult:
     # parse_media can skip the HTML parse round-trip on rebuilt text-layer tables.
     text_layer_table_rows: list[list[str]] | None = None
     text_layer_table_header_rows: int | None = None
+    # Whether some values of the table may well stand in the wrong row or column.
+    text_layer_table_doubtful: bool | None = None
     # Original layout-space boxes when dehyphenation joins two regions.
     source_boxes: list[list[float]] | None = None
+    # An entry of a list that layout boxed as a table (text_layer._part_into_entries):
+    # a paragraph of its own, though it ends without a full stop.
+    list_entry: bool | None = None
 
     @property
     def numeric_font_weight(self) -> float | None:
@@ -189,11 +196,14 @@ class OcrRegionResult:
             native_text_candidate=layout.get("_native_text_candidate"),
             native_text_rejection_reason=layout.get("_native_text_rejection_reason"),
             native_text_edge_cut=layout.get("_native_text_edge_cut"),
+            envelope=layout.get("_envelope"),
             formula_source=layout.get("_formula_source"),
             text_layer_kind=layout.get("_text_layer_kind"),
             styled=layout.get("_styled") if layout.get("_native_text_used") else styled,
             text_layer_table_rows=layout.get("_text_layer_table_rows"),
             text_layer_table_header_rows=layout.get("_text_layer_table_header_rows"),
+            list_entry=layout.get("_list_entry"),
+            text_layer_table_doubtful=layout.get("_text_layer_table_doubtful"),
         )
 
     @classmethod
@@ -227,12 +237,15 @@ class OcrRegionResult:
             native_text_rejection_reason=d.get("_native_text_rejection_reason"),
             ocr_consensus=d.get("_ocr_consensus"),
             native_text_edge_cut=d.get("_native_text_edge_cut"),
+            envelope=d.get("_envelope"),
             formula_source=d.get("_formula_source"),
             text_layer_kind=d.get("_text_layer_kind"),
             styled=d.get("_styled"),
             text_layer_table_rows=d.get("_text_layer_table_rows"),
             text_layer_table_header_rows=d.get("_text_layer_table_header_rows"),
+            text_layer_table_doubtful=d.get("_text_layer_table_doubtful"),
             source_boxes=d.get("_source_boxes"),
+            list_entry=d.get("_list_entry"),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -276,6 +289,8 @@ class OcrRegionResult:
             out["_ocr_consensus"] = self.ocr_consensus
         if self.native_text_edge_cut is not None:
             out["_native_text_edge_cut"] = self.native_text_edge_cut
+        if self.envelope is not None:
+            out["_envelope"] = self.envelope
         if self.formula_source is not None:
             out["_formula_source"] = self.formula_source
         if self.text_layer_kind is not None:
@@ -286,6 +301,10 @@ class OcrRegionResult:
             out["_text_layer_table_rows"] = self.text_layer_table_rows
         if self.text_layer_table_header_rows is not None:
             out["_text_layer_table_header_rows"] = self.text_layer_table_header_rows
+        if self.text_layer_table_doubtful is not None:
+            out["_text_layer_table_doubtful"] = self.text_layer_table_doubtful
         if self.source_boxes is not None:
             out["_source_boxes"] = self.source_boxes
+        if self.list_entry is not None:
+            out["_list_entry"] = self.list_entry
         return out

@@ -255,6 +255,7 @@ We are grateful to the open-source projects that bibr builds on:
 - [GROBID](https://github.com/kermitt2/grobid) — a major source of inspiration for structured scientific document parsing
 - [FastAPI](https://fastapi.tiangolo.com) and [Uvicorn](https://www.uvicorn.org) — the `bibr serve` HTTP API
 - [PP-DocLayoutV4](https://github.com/PaddlePaddle/PaddleOCR) (PaddlePaddle) — document layout analysis
+- [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl) (APEX:E3) — rows and columns of tables in standard mode
 - [wtpsplit](https://github.com/segment-any-text/wtpsplit) — sentence segmentation
 - [Crossref](https://www.crossref.org/) — reference metadata enrichment
 

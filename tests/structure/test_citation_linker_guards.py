@@ -7,6 +7,7 @@ from bibr.paper import PaperReference
 from bibr.paper_contents import CanonicalSection, PaperSection, PaperSentence
 from bibr.schemas import CitationMatch
 from bibr.structure.citation_linker import (
+    _citation_number_to_bib_id,
     cited_reference_numbers,
     detect_bib_xrefs_with_receipt,
     reanchor_xrefs,
@@ -1191,3 +1192,345 @@ def test_pct_paren_pair_scan_is_linear_on_long_digit_runs():
     elapsed = time.perf_counter() - started
     assert [m.group(1) for m in matches] == ["6"]
     assert elapsed < 0.05
+
+
+# ---------------------------------------------------------------------------
+# Numbers that are no citations, and citations printed in two places
+# ---------------------------------------------------------------------------
+
+_BRACKET_STYLE = [f"Prior study {i} confirmed the finding [{i}]." for i in range(1, 11)]
+
+
+async def test_a_raised_bracket_with_a_number_read_as_unraised_is_linked():
+    xrefs, _, _ = await _link_numbered(
+        [
+            *_BRACKET_STYLE,
+            "The scan took half the time.<sup>[17-</sup>19]",
+            "It needs no expert on site.<sup>[14</sup>,15]",
+        ],
+        20,
+        styled=True,
+    )
+    assert [link for link in _links(xrefs) if link[0] >= 10] == [
+        (10, 17),
+        (10, 18),
+        (10, 19),
+        (11, 14),
+        (11, 15),
+    ]
+
+
+async def test_powers_of_ten_in_brackets_are_no_citations():
+    xrefs, _, _ = await _link_numbered(
+        [
+            *_BRACKET_STYLE,
+            "The rate was drawn from [10−4, 10−1] in log space.",
+            "The dose was in [10<sup>−12</sup>, 10<sup>−15</sup>] in every run.",
+            "The whole marker is raised here<sup>[11, 12]</sup>.",
+        ],
+        20,
+        styled=True,
+    )
+    assert _links(xrefs) == [*((i - 1, i) for i in range(1, 11)), (12, 11), (12, 12)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The mask was dilated with SE = [3, 3, 3] and then eroded.",
+        "There are four major groups: [1] FTLD-tau, [2] FTLD-TDP, [3] FTLD-FET, and [4] FTLD-UPS.",
+    ],
+)
+async def test_sizes_and_list_labels_in_brackets_are_no_citations(text):
+    xrefs, _, _ = await _link_numbered([*_BRACKET_STYLE, text], 20)
+    assert _links(xrefs) == [(i - 1, i) for i in range(1, 11)]
+
+
+@pytest.mark.parametrize(
+    ("text", "bib_ids"),
+    [
+        ("This was shown by Smith [1], Jones [2], and Lee [3].", [1, 2, 3]),
+        ("In earlier work, [1] used edges, and [2] used regions.", [1, 2]),
+        ("Three trials agree: [12] in mice, [4] in rats, and [7] in people.", [4, 7, 12]),
+    ],
+)
+async def test_brackets_that_cite_works_in_a_list_are_no_labels(text, bib_ids):
+    xrefs, _, _ = await _link_numbered([*_BRACKET_STYLE, text], 20)
+    assert [link for link in _links(xrefs) if link[0] == 10] == [(10, n) for n in bib_ids]
+
+
+async def test_a_list_that_cites_the_first_works_of_a_paper_has_no_labels():
+    texts = [
+        "Three families of detectors exist: [1] uses edges, [2] uses regions, and [3] uses neither.",
+        "The method of [4] combines them.",
+        "It was extended in [5].",
+        "A survey is given in [6].",
+        "Our steps are: [1] cropping, [2] scaling, and [3] training.",
+    ]
+    xrefs, _, _ = await _link_numbered(texts, 20)
+    assert _links(xrefs) == [(0, 1), (0, 2), (0, 3), (1, 4), (2, 5), (3, 6)]
+    # Nothing else in the paper cites in brackets.
+    xrefs, _, _ = await _link_numbered([texts[0]], 20)
+    assert _links(xrefs) == []
+
+
+async def test_a_number_printed_twice_and_one_after_an_equals_sign_are_cited():
+    texts = [*_BRACKET_STYLE, "This was shown before [12, 12].", "Sources: a = [13] and b = [14]."]
+    xrefs, _, _ = await _link_numbered(texts, 20)
+    assert _links(xrefs)[10:] == [(10, 12), (11, 13), (11, 14)]
+
+
+async def test_positions_in_a_compound_name_are_no_citations():
+    xrefs, _, _ = await _link_numbered(
+        [
+            "Fungi carry β-(1,3) bonds in their walls.",
+            "Oral treatment with (1,3)-β-glucan helped.",
+            "The trial supports this (1).",
+            "Later trials agree (2, 3).",
+            "A review came to the same view (4).",
+        ],
+        20,
+    )
+    assert _links(xrefs) == [(2, 1), (3, 2), (3, 3), (4, 4)]
+
+
+async def test_compound_numbers_beyond_the_list_are_no_second_citation_style():
+    compounds = [
+        "Four sesquiterpene glycosides (9–12) were isolated [15].",
+        "An abietane-type diterpenoid (15) was obtained from the plant [15].",
+        "Seven diterpenoid glycosides (16–19) were isolated [17, 18].",
+        "Forty-three triterpenoid saponins (34–77) have been isolated.",
+        "Eight saponins (78–85) were isolated from the aerial parts.",
+        "The aglycones comprise three flavones (86–88) and one flavonol (110).",
+    ]
+    xrefs, _, _ = await _link_numbered([*_BRACKET_STYLE, *compounds], 20)
+    assert {xref.tier for xref in xrefs} == {"numeric"}
+
+
+async def test_head_counts_beyond_the_list_leave_grouped_citations_alone():
+    texts = [
+        "The enzyme is active in liver (12, 13).",
+        "It is absent from muscle (14–16).",
+        "It is induced by fasting (17, 18).",
+        "Most were women (45).",
+        "Some were lost (63).",
+        "The rest stayed (120).",
+    ]
+    xrefs, _, _ = await _link_numbered([*_BRACKET_STYLE, *texts], 20)
+    assert [bib_id for _text_id, bib_id in _links(xrefs, "paren-numeric")] == [*range(12, 19)]
+
+
+async def test_a_numbered_series_of_names_is_no_run_of_raised_citations():
+    refs = [_ref(n, authors="Smith AB", text_id=100 + n) for n in range(1, 21)]
+    for ref in refs:
+        ref.title = "Safety of the IPV vaccine"
+    rows = [PaperSentence(100 + n, f"{n}. Smith AB. Work {n}.", 2, 2) for n in range(1, 21)]
+    texts = [
+        "Polio returned in several countries.4",
+        "Vaccines are needed there.5,6",
+        "Coverage has fallen since then.7",
+        "Outbreaks were seen in cities.8",
+        "It contained IPV1 (15 units), IPV2 (45 units), and IPV3 (45 units) in water.",
+        # Two citations after one name do not count from 1.
+        "Cases fell after IPV12 in Asia, and later trials supported IPV18,19.",
+    ]
+    xrefs, _ = await detect_bib_xrefs_with_receipt(_body(texts) + rows, _sections(), refs)
+    assert _links(xrefs) == [
+        *[(0, 4), (1, 5), (1, 6), (2, 7), (3, 8)],
+        *[(5, 12), (5, 18), (5, 19)],
+    ]
+
+
+async def test_a_bracket_cut_by_a_page_break_is_linked_on_both_sides():
+    texts = [
+        "The main effects include increased uptake and trafficking [15,",
+        "16].",
+        "They differ from hearing people in this [2–",
+        "4] and in other things.",
+        "The interval was wide [3,",
+        "Nothing closes it here.",
+    ]
+    xrefs, _, sentences = await _link_numbered(texts, 20)
+    assert _links(xrefs) == [(0, 15), (1, 16), (2, 2), (3, 3), (3, 4)]
+    text = {sent.text_id: sent.text for sent in sentences}
+    assert all(text[x.text_id][x.start : x.end] == x.contents for x in xrefs)
+    # Not across two sections, nor where the list prints no numbers.
+    assert (await _link_numbered(texts[:2], 20, front=(1,)))[0] == []
+    assert (await _link_numbered(texts[:2], 20, row=""))[0] == []
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("The median stay was 13 [3–", "17] days in both groups."),
+        ("Median follow-up was 13 (IQR [3–", "17]) months."),
+        ("Agreement was good, ICC [2,", "1] = 0.91."),
+        ("The median was 4, 95% CI [2,", "7] in both groups."),
+    ],
+)
+async def test_an_interval_cut_by_a_page_break_is_no_citation(left, right):
+    xrefs, _, _ = await _link_numbered([*_BRACKET_STYLE, left, right], 20)
+    assert _links(xrefs) == [(i - 1, i) for i in range(1, 11)]
+
+
+async def test_an_unread_label_takes_the_number_between_its_neighbours():
+    # The list printed its preamble as entry 1, and lost the label of one entry
+    # and misread that of two others.
+    labels = {1: "Keywords ", 5: "", 8: "9. ", 9: "9. "}
+    refs = [_ref(n, authors="Smith AB", text_id=100 + n) for n in range(1, 13)]
+    rows = [
+        PaperSentence(100 + n, f"{labels.get(n, f'{n - 1}. ')}Smith AB. Work {n}.", 2, 2)
+        for n in range(1, 13)
+    ]
+    texts = ["This is known [4].", "That is new [7].", "So is this [8].", "And that [11]."]
+    xrefs, _ = await detect_bib_xrefs_with_receipt(_body(texts) + rows, _sections(), refs)
+    assert _links(xrefs) == [(0, 5), (1, 8), (2, 9), (3, 12)]
+
+
+@pytest.mark.parametrize(
+    ("labels", "number", "bib_id"),
+    [
+        # One entry is missing, so the row without a label may be 3 or 4.
+        (["", "1. ", "2. ", "", "5. ", "6. ", "7. "], 3, None),
+        (["1. ", "2. ", "", "5. ", "6. ", "7. "], 4, None),
+        # Entry 3 is printed, only later.
+        (["1. ", "2. ", "", "4. ", "3. ", "5. "], 3, 5),
+        # The fourth row is 6 and does not stand for 4 as well.
+        (["1. ", "2. ", "5. ", "", "7. "], 6, 4),
+        (["1. ", "2. ", "5. ", "", "7. "], 4, None),
+    ],
+)
+def test_an_unread_label_takes_no_other_number(labels, number, bib_id):
+    rows = {n: f"{label}Smith AB. Work." for n, label in enumerate(labels, start=1)}
+    assert _citation_number_to_bib_id(rows).get(number) == bib_id
+
+
+def _with_notes(texts, notes, section_type):
+    """Body rows, then rows of a caption or note section (text ids from 500)."""
+    sections = _sections()
+    sections.append(
+        PaperSection(
+            section_id=3, header="", level=1, parent_section_id=0, section_type=section_type
+        )
+    )
+    rows = [
+        PaperSentence(text_id=500 + n, text=text, section_id=3, paragraph_id=9 + n)
+        for n, text in enumerate(notes)
+    ]
+    return _body(texts) + rows, sections
+
+
+@pytest.mark.parametrize("section_type", [CanonicalSection.FIGURE, CanonicalSection.FOOTNOTE])
+async def test_captions_and_notes_cite_in_the_style_of_the_body(section_type):
+    refs = [_ref(n, authors="Smith AB", text_id=100 + n) for n in range(1, 21)]
+    rows = [PaperSentence(100 + n, f"{n}. Smith AB. Work {n}.", 2, 2) for n in range(1, 21)]
+    notes = [
+        "Fig. 7. Formation of the adduct (green line) as in [12, 14–16].",
+        "Reproduced with permission from ref. 17. Copyright 2021 Nature.",
+        # A note's own label, and forms the body does not use, are no citations.
+        "[3] We thank the staff.",
+        "Panel (3) shows group B2 after 5 days.",
+        "The setup. [1] laser, [2] mirror, [3] lens, and [4] camera.",
+        "[1] laser, [2] mirror.",
+        "Slices at MNI coordinates [12, 14, 18].",
+        "Slices at the published coordinates [12].",
+        "Adapted from Lee et al. [1] and [2] with permission.",
+        "a = b [12]",
+    ]
+    sentences, sections = _with_notes(_BRACKET_STYLE, notes, section_type)
+    sentences[-1].is_display_formula = True
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences + rows, sections, refs)
+    linked = [link for link in _links(xrefs) if link[0] >= 500]
+    assert linked == [
+        (500, 12),
+        (500, 14),
+        (500, 15),
+        (500, 16),
+        (501, 17),
+        (507, 12),
+        (508, 1),
+        (508, 2),
+    ]
+
+    # A body without brackets: "[12]" in a caption may be anything.
+    sentences, sections = _with_notes(["Nothing is cited here."], notes[:1], section_type)
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences + rows, sections, refs)
+    assert xrefs == []
+
+
+async def test_captions_and_notes_carry_raised_and_author_year_citations():
+    refs = [_ref(n, authors="Smith AB", text_id=100 + n) for n in range(1, 21)]
+    rows = [PaperSentence(100 + n, f"{n}. Smith AB. Work {n}.", 2, 2) for n in range(1, 21)]
+    texts = [f"The finding was confirmed in study<sup>{n},{n + 1}</sup>." for n in range(1, 9, 2)]
+    notes = [
+        "<sup>1</sup>We thank the staff.",
+        "Adapted from earlier work<sup>12</sup>.",
+        "<sup>1</sup> School of Medicine, Haifa, Israel. <sup>2</sup> Brain Institute, Jena, Germany.",
+    ]
+    sentences, sections = _with_notes(texts, notes, CanonicalSection.FOOTNOTE)
+    for sent in sentences:
+        sent.styled_source = sent.text
+        sent.text, _ = parse(sent.text)
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences + rows, sections, refs)
+    assert [link for link in _links(xrefs) if link[0] >= 500] == [(501, 12)]
+
+    refs = [_ref(1, authors="Heck, D., & Moshagen, M.", year=2018), _ref(2, authors="Klauer, K.")]
+    notes = ["Note that the model has a second form (Heck & Moshagen, 2018; Klauer, 2010)."]
+    sentences, sections = _with_notes(
+        ["It is known (Klauer, 2020)."], notes, CanonicalSection.FOOTNOTE
+    )
+    xrefs, receipt = await detect_bib_xrefs_with_receipt(sentences, sections, refs)
+    assert _links(xrefs) == [(0, 2), (500, 1)]
+    # The references are the notes themselves: they do not cite each other.
+    xrefs, _ = await detect_bib_xrefs_with_receipt(
+        sentences, sections, refs, references_from_notes=True
+    )
+    assert _links(xrefs) == [(0, 2)]
+
+
+@pytest.mark.parametrize(
+    ("note", "linked"),
+    [
+        ("2 I. Kant, Kritik der reinen Vernunft (Berlin, 1969).", False),
+        ("2 Kritik der reinen Vernunft (Berlin, 1969), p. 5.", False),
+        ("2 Two kinds of freedom are told apart (Berlin, 1969).", True),
+    ],
+)
+async def test_the_place_and_year_of_a_book_in_a_note_are_no_citation(note, linked):
+    refs = [_ref(1, authors="Berlin, I.", year=1969), _ref(2, authors="Smith, J.", year=2010)]
+    sentences, sections = _with_notes(["Smith (2010) says so."], [note], CanonicalSection.FOOTNOTE)
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, sections, refs)
+    assert _links(xrefs) == [(0, 2), *([(500, 1)] if linked else [])]
+
+
+async def test_a_caption_links_to_a_work_in_each_sentence_that_cites_it():
+    refs = [_ref(1, authors="Bailey, P.", year=2018)]
+    caption = (
+        "Fig. 1 Mapping. D Tree of the first domain (Bailey et al. 2018). E Tree of the second "
+        "domain (Bailey et al. 2018), as drawn by Bailey et al. (2018)."
+    )
+    sentences, sections = _with_notes(["No citation."], [caption], CanonicalSection.FIGURE)
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, sections, refs)
+    first, second = (caption.index("(Bailey"), caption.index("(Bailey", 70))
+    assert [(x.text_id, x.xref_id, x.start) for x in xrefs] == [(500, 1, first), (500, 1, second)]
+
+
+@pytest.mark.parametrize("brackets", ["()", "[]"])
+async def test_digits_of_names_are_no_citations_in_a_paper_that_cites_in_brackets(brackets):
+    opening, closing = brackets
+    cited = [f"Earlier work {opening}{n}, {n + 1}{closing} agrees." for n in range(1, 14, 2)]
+    names = [
+        "Plants without aao1,2,3 wilt early.",
+        "Leaves of aao2,3 stayed green.",
+        "The mutant aao1 did not differ.",
+        "Lines of aba2 were grown in soil.",
+    ]
+    glued = "flattened-superscript"
+    xrefs, receipt, _ = await _link_numbered(cited + names, 20)
+    assert {x.xref_id for x in xrefs} == set(range(1, 15))
+    assert _links(xrefs, glued) == []
+    assert receipt.style_scores[glued] == 0.0
+
+    # Brackets that cite a small part of the list settle nothing.
+    xrefs, _, _ = await _link_numbered(cited[:3] + names, 20)
+    assert _links(xrefs, glued)

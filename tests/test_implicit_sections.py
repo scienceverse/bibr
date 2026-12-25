@@ -6,7 +6,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from bibr.clients.prompts import prompt_text
-from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection, PaperSentence
+from bibr.paper_contents import (
+    CanonicalSection,
+    PaperContents,
+    PaperSection,
+    PaperSentence,
+    Provenance,
+)
 from bibr.schemas import FrontMatterResult, FrontMatterSegment
 from bibr.structure.implicit_sections import (
     _apply_boundaries,
@@ -1730,7 +1736,22 @@ class TestSectionsStayInDocumentOrder:
         assert {s.section_id for s in sentences[:2]} == {8}
 
 
-def test_implicit_intro_stops_at_a_printed_heading_section():
+@pytest.mark.parametrize(
+    "heading, section_type, score, keeps_its_rows",
+    [
+        ("OSSERVAZIONE PERSONALE", CanonicalSection.ABSTRACT, 0.9, True),
+        # No alias and no model guess: the heading is printed all the same.
+        ("OSSERVAZIONE PERSONALE", CanonicalSection.UNKNOWN, 0.0, True),
+        # A masthead label opens no text of its own, nor does the title printed
+        # again or a section without a heading.
+        ("ARTICLE HISTORY", CanonicalSection.UNKNOWN, 0.0, False),
+        ("Paper Title", CanonicalSection.UNKNOWN, 0.0, False),
+        ("", CanonicalSection.UNKNOWN, 0.0, False),
+    ],
+)
+def test_implicit_intro_stops_at_a_printed_heading_section(
+    heading, section_type, score, keeps_its_rows
+):
     """A case report's "OSSERVAZIONE PERSONALE" keeps its rows (#108).
 
     The selected front-matter record reached up to the first body anchor
@@ -1740,7 +1761,7 @@ def test_implicit_intro_stops_at_a_printed_heading_section():
     from types import SimpleNamespace
 
     title = PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
-    case = PaperSection(2, "OSSERVAZIONE PERSONALE", 1, 0, CanonicalSection.ABSTRACT, 0.9, "model")
+    case = PaperSection(2, heading, 1, 0, section_type, score, "model" if score else None)
     discussion = PaperSection(
         3, "DISCUSSIONE", 1, 0, CanonicalSection.DISCUSSION, 1.0, "exact_alias"
     )
@@ -1760,7 +1781,30 @@ def test_implicit_intro_stops_at_a_printed_heading_section():
     assert _apply_boundaries(contents, result, sentences[:4])
 
     intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
-    assert [s.section_id for s in sentences[:4]] == [intro.section_id, intro.section_id, 2, 2]
+    case_id = 2 if keeps_its_rows else intro.section_id
+    assert [s.section_id for s in sentences[:4]] == [*[intro.section_id] * 2, *[case_id] * 2]
+
+
+def test_implicit_abstract_goes_on_under_an_untyped_heading():
+    """A structured abstract without an "Abstract" heading: "Setting" is a part of it."""
+    sections = [
+        PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title"),
+        PaperSection(2, "Setting", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(3, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        PaperSentence(1, "We asked whether home visits lower readmissions.", 1, 1, 1),
+        PaperSentence(2, "The study took place in four hospitals.", 2, 2, 1),
+        PaperSentence(3, "We used the records of all four.", 3, 3, 1),
+    ]
+    contents = _make_contents(sections, sentences)
+    result = FrontMatterResult(
+        segments=[FrontMatterSegment(first_text_id=1, section_type="abstract")]
+    )
+
+    assert _apply_boundaries(contents, result, sentences[:2])
+
+    assert [s.section_id for s in sentences] == [4, 4, 3]
 
 
 @pytest.mark.parametrize(
@@ -2617,6 +2661,76 @@ def test_positional_intro_fallback_populates_empty_intro_and_unheaded_root_befor
     assert sents2[6].section_id == 2
 
 
+def _pages_after_a_citation_box(box, next_heading, box_page=1):
+    """An opening without a heading that runs on under the label of a citation box."""
+    sections = [
+        PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title"),
+        PaperSection(2, "ABSTRACT", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(3, box, 1, 0),
+        PaperSection(4, next_heading, 1, 0, CanonicalSection.INTRODUCTION, 0.8, "model"),
+        PaperSection(5, "METHOD", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    citation = "Perea, M., & Labusch, M. (2023). Paper Title. Journal of Cognition, 6(1), 53."
+    sentences = [
+        PaperSentence(1, "Readers tolerate small distortions of letters.", 2, 1, page_number=1),
+        PaperSentence(2, citation, 3, 2, page_number=box_page),
+        *(
+            PaperSentence(3 + i, _prose(i, "letter detectors"), 3, 3 + i, page_number=2)
+            for i in range(4)
+        ),
+        PaperSentence(7, "Eighty readers took part in the experiment.", 5, 7, page_number=3),
+    ]
+    return _make_contents(sections, sentences)
+
+
+@pytest.mark.parametrize(
+    "next_heading", ["Experiment 1", "INTRODUCTION TO THE MODELS", "Related work"]
+)
+def test_introduction_after_a_box_label_on_the_front_page_gets_its_own_section(next_heading):
+    """The citation box in the margin is read last on page 1, so an introduction
+    without a heading runs on under its label from page 2 on."""
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    contents = _pages_after_a_citation_box("TO CITE THIS ARTICLE:", next_heading)
+
+    _apply_positional_intro_fallback(contents)
+
+    assert [s.header for s in contents.sections] == [
+        "Paper Title",
+        "ABSTRACT",
+        "TO CITE THIS ARTICLE:",
+        "Introduction",
+        next_heading,
+        "METHOD",
+    ]
+    assert contents.sections[3].header_is_synthetic
+    intro = contents.sections[3].section_id
+    assert [s.section_id for s in contents.sentences] == [2, 3, intro, intro, intro, intro, 5]
+
+
+@pytest.mark.parametrize("heading", ["1. Introduction", "Introduction and aims", "Введение"])
+def test_introduction_without_text_gets_the_opening_printed_before_it(heading):
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    contents = _pages_after_a_citation_box("TO CITE THIS ARTICLE:", heading)
+
+    _apply_positional_intro_fallback(contents)
+
+    assert len(contents.sections) == 5
+    assert [s.section_id for s in contents.sentences] == [2, 3, 4, 4, 4, 4, 5]
+
+
+def test_text_of_a_box_on_a_later_page_is_not_an_introduction():
+    """ "Open Access" at the end of a commentary heads the licence."""
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    contents = _pages_after_a_citation_box("Open Access", "Experiment 1", box_page=2)
+
+    _apply_positional_intro_fallback(contents)
+
+    assert [s.section_id for s in contents.sentences] == [2, 3, 3, 3, 3, 3, 5]
+
+
 def test_long_multi_author_byline_check_is_linear_time():
     import time
 
@@ -2887,3 +3001,627 @@ def test_case_c_protects_abstract_span_and_demote_sees_later_body_outside_front_
     )
     assert _demote_synthetic_non_imrad_abstract(c3) is False
     assert c3_abs.section_type == CanonicalSection.ABSTRACT
+
+
+def test_text_after_research_in_context_panel_returns_to_interrupted_introduction():
+    """A Lancet 'Research in context' panel interrupts the Introduction; prose
+    resuming below the panel belongs to Introduction, not the last panel section."""
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    sections = [
+        PaperSection(1, "Summary", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(2, "Introduction", 1, 0, CanonicalSection.INTRODUCTION, 1.0, "exact_alias"),
+        PaperSection(3, "Research in context", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(4, "Evidence before this study", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(5, "Added value of this study", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(
+            6,
+            "Implications of all the available evidence",
+            1,
+            0,
+            CanonicalSection.UNKNOWN,
+            0.0,
+            None,
+        ),
+        PaperSection(7, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        PaperSentence(1, "Background: systematic screening may lower stroke risk.", 1, 1, 1),
+        PaperSentence(
+            2,
+            "Atrial fibrillation often remains undiagnosed until a major stroke occurs in primary care.",
+            2,
+            2,
+            1,
+        ),
+        PaperSentence(
+            3,
+            "Although wearable monitors detect silent episodes reliably, it remains unclear whether systematic screening",
+            2,
+            3,
+            1,
+        ),
+        PaperSentence(
+            4,
+            "We searched PubMed and Embase up to June 2026 for randomised trials of arrhythmia screening.",
+            4,
+            4,
+            2,
+        ),
+        PaperSentence(
+            5,
+            "This multicentre trial provides five-year clinical stroke outcomes across twelve centres.",
+            5,
+            5,
+            2,
+        ),
+        PaperSentence(
+            6,
+            "Targeted screening programmes should be considered for adults aged seventy years and older.",
+            6,
+            6,
+            2,
+        ),
+        PaperSentence(
+            7,
+            "reduces ischaemic stroke without causing excess major bleeding from anticoagulation.",
+            6,
+            7,
+            2,
+        ),
+        PaperSentence(8, _prose(0, "arrhythmia screening"), 6, 8, 2),
+        PaperSentence(9, _prose(1, "arrhythmia screening"), 6, 8, 2),
+        PaperSentence(10, _prose(2, "arrhythmia screening"), 6, 9, 2),
+        PaperSentence(
+            11,
+            "We conducted a randomised controlled trial across twelve hospital centres.",
+            7,
+            10,
+            2,
+        ),
+    ]
+    contents = _make_contents(sections, sentences)
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences] == [1, 2, 2, 4, 5, 6, 2, 2, 2, 2, 7]
+    assert "arrhythmia screening" not in contents.sections_text[6]
+
+
+def _region_row(text_id, text, section_id, paragraph_id, page, width, left=80.0):
+    return PaperSentence(
+        text_id,
+        text,
+        section_id,
+        paragraph_id,
+        page_number=page,
+        provenance=[Provenance(page_no=page, bbox=(left, 0.0, left + width, 50.0))],
+    )
+
+
+def _aside_contents(
+    heading, section_type, rows, *, later_body=True, opening=_prose(7, "sensory phenotypes")
+):
+    """An Introduction, a figure, two labels of the margin without text, one heading
+    with ``rows`` (text, paragraph, page, region width, left edge) and, with
+    ``later_body``, the Methods."""
+    sections = [
+        PaperSection(1, "Introduction", 1, 0, CanonicalSection.INTRODUCTION, 1.0, "exact_alias"),
+        PaperSection(4, "Figure 1", 1, 0, CanonicalSection.FIGURE, synthetic_kind="figure"),
+        PaperSection(5, "ORCID iDs", 1, 0, CanonicalSection.FOOTNOTE, 1.0, "exact_alias"),
+        PaperSection(6, "ARTICLE HISTORY", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(2, heading, 1, 0, section_type, 1.0, "exact_alias"),
+        PaperSection(3, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        _region_row(1, opening, 1, 1, 1, 640),
+        *(
+            _region_row(i + 2, text, 2, paragraph, page, *edges)
+            for i, (text, paragraph, page, *edges) in enumerate(rows)
+        ),
+    ]
+    if later_body:
+        sentences.append(_region_row(len(sentences) + 1, "Forty adults took part.", 3, 99, 3, 640))
+    return _make_contents(sections, sentences), sentences
+
+
+_RESUMED = [_prose(i, "pain perception") for i in range(3)]
+
+
+@pytest.mark.parametrize(
+    "heading, section_type, box, resumed",
+    [
+        # Keywords in the margin of page 1: page 2 opens with the body.
+        (
+            "Keywords",
+            CanonicalSection.KEYWORDS,
+            [("pain; phenotyping; quantitative sensory testing", 2, 1, 160, 20)],
+            [(text, 3, 2, 640) for text in _RESUMED],
+        ),
+        # Statements in a margin column beside the body of the same page.
+        (
+            "Author Contributions",
+            CanonicalSection.AUTHOR_CONTRIBUTIONS,
+            [("Writing: Sohn E.", 2, 1, 160, 20), ("Analysis: Kim S.", 2, 1, 160, 20)],
+            [(text, 3, 1, 640) for text in _RESUMED],
+        ),
+        # A framed box between two whole paragraphs: its text is set narrower.
+        (
+            "∙ What is the main finding and its importance?",
+            CanonicalSection.UNKNOWN,
+            [("Differences were small.", 2, 1, 200, 95), (_prose(9, "a"), 3, 1, 580, 95)],
+            # The first paragraph after it is short, but starts at the column's edge.
+            [
+                (text, 4 + i, 1, width)
+                for i, (text, width) in enumerate(zip(_RESUMED, (520, 636, 640), strict=True))
+            ],
+        ),
+    ],
+)
+def test_introduction_goes_on_after_what_is_set_beside_it(heading, section_type, box, resumed):
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    contents, sentences = _aside_contents(heading, section_type, [*box, *resumed])
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences] == [1, *[2] * len(box), 1, 1, 1, 3]
+    assert "pain perception" not in contents.sections_text[2]
+
+
+@pytest.mark.parametrize(
+    "box, resumed",
+    [
+        # After a list the text may go on with a capital letter.
+        (["• Rates are high.", "• Care is far away."], "NWT, compared to other regions of Canada,"),
+        # Each paragraph of the box ends its own sentence ...
+        (["Rates are high.", "Care is far away."], "compared to other regions of Canada,"),
+        # ... but its text can be read in two pieces.
+        (["Rates are high and", "care is far away."], "compared to other regions of Canada,"),
+    ],
+)
+def test_the_sentence_a_box_cuts_is_finished_after_it(box, resumed):
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    texts = [*box, resumed + " and this gap has grown over the last ten years.", *_RESUMED]
+    rows = [(text, 2 + i, 1, 640) for i, text in enumerate(texts)]
+    opening = (
+        "Injury rates of young people are far higher in the north of the country than elsewhere, at"
+    )
+    contents, sentences = _aside_contents(
+        "Article highlights", CanonicalSection.UNKNOWN, rows, opening=opening
+    )
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences] == [1, 2, 2, 1, 1, 1, 1, 3]
+
+
+@pytest.mark.parametrize(
+    "text, closed",
+    [
+        ("Rumination mediates the effect on symptoms.26–28", True),
+        ("The questionnaire is validated (PD-Q).8,9", True),
+        ("Across all groups the change was .05", False),
+        ("The mean fell from 2.4 to 1.7", False),
+        ("Across all groups the change", False),
+    ],
+)
+def test_a_citation_number_behind_the_full_stop_closes_the_sentence(text, closed):
+    from bibr.structure.implicit_sections import _closes_its_sentence
+
+    assert _closes_its_sentence(text) is closed
+
+
+@pytest.mark.parametrize(
+    "box",
+    [
+        # Same page, no cut sentence, and no paragraph set differently from the
+        # first but a short one, or one in the next column.
+        [(_prose(i, "pain"), 2 + i, 1, 580) for i in range(4)],
+        [(_prose(i, "pain"), 2 + i, 1, 640 if i else 300) for i in range(4)],
+        [(_prose(i, "pain"), 2 + i, 1, 640, 720 if i else 80) for i in range(4)],
+        # The Introduction is not cut: a small letter opens a line of the box.
+        [("eczema: " + _prose(i, "pain"), 2 + i, 1, 580) for i in range(4)],
+        # A paragraph of the box runs on to the next page.
+        [(_prose(i, "pain"), 2, 2 if i else 1, 580) for i in range(4)],
+        # The next page opens with more short lines.
+        [("Pain was rare.", 2 + i, 2 if i else 1, 580) for i in range(4)],
+    ],
+)
+def test_text_under_a_box_heading_stays_without_a_sign_of_its_end(box):
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    contents, sentences = _aside_contents("Key points", CanonicalSection.UNKNOWN, box)
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences] == [1, 2, 2, 2, 2, 3]
+
+
+@pytest.mark.parametrize(
+    "heading, section_type, first_region",
+    [
+        ("Informed consent", CanonicalSection.ETHICS, (640, 80)),
+        ("Open Access", CanonicalSection.UNKNOWN, (640, 80)),
+        # One short line in the column, and an indented paragraph.
+        ("Informed consent", CanonicalSection.ETHICS, (200, 80)),
+        ("Informed consent", CanonicalSection.ETHICS, (580, 140)),
+    ],
+)
+def test_a_part_named_like_a_statement_or_a_label_keeps_its_text(
+    heading, section_type, first_region
+):
+    """In an essay on consent or on open access these are parts of the text."""
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    rows = [
+        ("Courts asked early how much a doctor has to tell.", 2, 1, *first_region),
+        *((text, 3, 2, 640) for text in _RESUMED),
+    ]
+    contents, sentences = _aside_contents(heading, section_type, rows)
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences] == [1, 2, 2, 2, 2, 3]
+
+
+def test_a_box_under_a_methods_heading_without_text_does_not_go_on_with_the_introduction():
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    rows = [
+        ("Differences were small.", 2, 1, 580, 95),
+        *((text, 3, 2, 640) for text in _RESUMED),
+    ]
+    contents, sentences = _aside_contents("Key points", CanonicalSection.UNKNOWN, rows)
+    contents.sections.insert(
+        1, PaperSection(5, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias")
+    )
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences] == [1, 2, 2, 2, 2, 3]
+
+
+def test_statements_at_the_end_of_a_letter_do_not_return_to_its_introduction():
+    from bibr.structure.implicit_sections import resume_body_after_floats
+
+    rows = [
+        ("The authors thank the ward staff.", 2, 1, 160, 20),
+        *((text, 3, 2, 640) for text in _RESUMED),
+    ]
+    contents, sentences = _aside_contents(
+        "Acknowledgments", CanonicalSection.ACKNOWLEDGMENT, rows, later_body=False
+    )
+
+    resume_body_after_floats(contents)
+
+    assert [s.section_id for s in sentences] == [1, 2, 2, 2, 2]
+
+
+@pytest.mark.parametrize(
+    "heading, section_type, record_ends_before_the_box",
+    [
+        ("Key Messages:", CanonicalSection.UNKNOWN, False),
+        # The model reads this box as an introduction.
+        ("HIGHLIGHTS", CanonicalSection.INTRODUCTION, True),
+    ],
+)
+def test_headingless_introduction_after_a_box_is_split_off(
+    heading, section_type, record_ends_before_the_box
+):
+    """The box ends with page 1; the article opens on page 2 without a heading."""
+    from bibr.extract.front_matter import FrontMatterResolution
+
+    sections = [
+        PaperSection(1, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(2, heading, 1, 0, section_type, 0.6, "model"),
+        PaperSection(3, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    sentences = [
+        PaperSentence(1, "Stimulation improved memory in this trial.", 1, 1, 1),
+        PaperSentence(2, "- Question: Does stimulation improve cognition?", 2, 2, 1),
+        PaperSentence(3, "- Meaning: Larger studies are warranted.", 2, 3, 1),
+        # The end of the abstract in a second language, then the opening.
+        PaperSentence(4, "Conclusiones: Se necesitan estudios más amplios.", 2, 4, 2),
+        *(PaperSentence(i + 5, text, 2, 5, 2) for i, text in enumerate(_RESUMED)),
+        PaperSentence(8, "Forty adults took part.", 3, 6, 3),
+    ]
+    contents = _make_contents(sections, sentences)
+    if record_ends_before_the_box:
+        # A second title, in the second language, started a record of its own.
+        contents.front_matter_resolution = FrontMatterResolution(
+            candidates=(),
+            blocks=(),
+            selected_block_id="b1",
+            selection_method="tagger_record",
+            reason_flags=(),
+            allowed_text_ids=frozenset({1}),
+            allowed_section_ids=frozenset({1}),
+        )
+
+    _normalize(contents)
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert intro.header_is_synthetic
+    assert [s.section_id for s in sentences] == [1, 2, 2, 2, *[intro.section_id] * 3, 3]
+    assert [s.header for s in contents.sections[1:3]] == [heading, "Introduction"]
+    assert contents.sections[1].section_type == CanonicalSection.UNKNOWN
+
+
+@pytest.mark.parametrize(
+    ("opening_box", "abstract_goes_on", "is_split"),
+    [
+        ([90, 245, 490, 700], True, True),
+        # Set like the abstract, it can be the rest of the abstract.
+        ([115, 245, 720, 700], True, False),
+        # The article can have begun before this page.
+        ([90, 245, 490, 700], False, False),
+    ],
+)
+def test_headingless_introduction_under_the_end_of_a_second_abstract_is_split_off(
+    opening_box, abstract_goes_on, is_split
+):
+    """Page 2 opens with the end of the abstract in a second language. The layout model
+    labels it abstract, so the text under it was filed under the abstract as well."""
+    from types import SimpleNamespace
+
+    from bibr.extract.front_matter import FrontMatterResolution
+
+    def row(text_id, text, section_id, page, box):
+        provenance = [Provenance(page_no=page, bbox=tuple(box))]
+        return PaperSentence(text_id, text, section_id, text_id, page, provenance=provenance)
+
+    sections = [
+        PaperSection(1, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+        PaperSection(2, "Resumen", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(3, "HIGHLIGHTS", 1, 0, CanonicalSection.UNKNOWN, 0.0, None),
+        PaperSection(4, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    end = [row(4, "El efecto se mantuvo durante todo un año.", 1, 2, [113, 65, 722, 213])]
+    sentences = [
+        row(1, "Stimulation improved memory in this trial.", 1, 1, [115, 257, 721, 306]),
+        row(2, "La estimulación mejoró la memoria en este ensayo.", 2, 1, [114, 629, 721, 689]),
+        row(3, "- Larger studies are warranted.", 3, 1, [744, 460, 901, 545]),
+        *(end if abstract_goes_on else []),
+        *(row(i + 5, text, 1, 2, opening_box) for i, text in enumerate(_RESUMED)),
+        row(9, "Forty adults took part.", 4, 3, [90, 80, 490, 300]),
+    ]
+    contents = _make_contents(sections, sentences)
+    # The second title ended the selected record: every later paragraph is one of its own.
+    contents.front_matter_resolution = FrontMatterResolution(
+        candidates=tuple(SimpleNamespace(candidate_id=s, text_ids=(s,)) for s in range(1, 10)),
+        blocks=(),
+        selected_block_id="b1",
+        selection_method="record_agreement",
+        reason_flags=(),
+        allowed_text_ids=frozenset({1}),
+        allowed_section_ids=frozenset({1}),
+    )
+
+    _normalize(contents)
+
+    opening = {s.section_id for s in sentences if s.text in _RESUMED}
+    if is_split:
+        intro = next(
+            s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION
+        )
+        assert opening == {intro.section_id}
+        assert [s.header for s in contents.sections[2:4]] == ["HIGHLIGHTS", "Introduction"]
+        assert end[0].section_id == 1
+    else:
+        assert opening == {1}
+
+
+def _boxed_opening(*before_the_box, box_type=CanonicalSection.UNKNOWN, opening_page=2):
+    """An article without an "Introduction" heading: the abstract, ``before_the_box``
+    (heading or None for the title, number of sentences), a box that also holds the
+    three sentences printed after it, and the Method."""
+    sections = [
+        PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title"),
+        PaperSection(5, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 1.0, "exact_alias"),
+    ]
+    sentences = [PaperSentence(1, "Rumination predicted poor sleep in a diary study.", 5, 1, 1)]
+
+    def add(text, section_id, page):
+        n = len(sentences) + 1
+        sentences.append(PaperSentence(n, text, section_id, n, page))
+
+    for heading, n_sentences in before_the_box:
+        if heading is not None:
+            sections.append(PaperSection(2, heading, 1, 0, CanonicalSection.UNKNOWN, 0.0, None))
+        for i in range(n_sentences):
+            add(_prose(i, heading or "the opening"), 1 if heading is None else 2, 1)
+    sections.append(PaperSection(3, "Highlights", 1, 0, box_type, 0.6, "model"))
+    sections.append(PaperSection(4, "Method", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"))
+    add("• Rumination comes before poor sleep.", 3, 1)
+    for text in _RESUMED:
+        add(text, 3, opening_page)
+    add("Forty adults took part.", 4, 3)
+    return _make_contents(sections, sentences), sentences
+
+
+@pytest.mark.parametrize("with_llm", [False, True])
+def test_an_opening_without_a_heading_goes_on_after_a_box(with_llm):
+    contents, sentences = _boxed_opening((None, 3))
+    answer = FrontMatterResult(segments=[FrontMatterSegment(first_text_id=2, section_type="intro")])
+
+    with patch(
+        "bibr.structure.implicit_sections._detect_via_llm",
+        new=AsyncMock(return_value=answer if with_llm else None),
+    ):
+        _normalize(contents)
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.section_id for s in sentences] == [
+        5,
+        *[intro.section_id] * 3,
+        3,
+        *[intro.section_id] * 3,
+        4,
+    ]
+
+
+@pytest.mark.parametrize("opening", [[], [(None, 3)]])
+def test_text_after_a_box_late_in_the_article_is_not_its_introduction(opening):
+    """The opening is under the title, or the article starts with a heading of its own."""
+    contents, sentences = _boxed_opening(*opening, ("Why screening fails", 2))
+
+    _normalize(contents)
+
+    intros = [s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION]
+    in_intro = [s.text_id for s in sentences if s.section_id in {i.section_id for i in intros}]
+    assert in_intro == ([2, 3, 4] if opening else [])
+    assert [s.section_id for s in sentences[-7:]] == [2, 2, 3, 3, 3, 3, 4]
+
+
+@pytest.mark.parametrize("opening_page", [1, 2])
+def test_a_box_typed_introduction_keeps_the_type_only_while_it_holds_the_opening(opening_page):
+    """On the page of the box nothing shows where the opening starts."""
+    contents, _ = _boxed_opening(box_type=CanonicalSection.INTRODUCTION, opening_page=opening_page)
+
+    _normalize(contents)
+
+    assert [
+        (s.header, s.classification_source, s.classification_score)
+        for s in contents.sections
+        if s.section_type == CanonicalSection.INTRODUCTION
+    ] == [
+        ("Highlights", "model", 0.6) if opening_page == 1 else ("Introduction", "positional", 0.9)
+    ]
+
+
+@pytest.mark.parametrize("why", ["short lines", "another record", "abstract"])
+def test_what_follows_a_box_is_not_always_an_introduction(why):
+    from types import SimpleNamespace
+
+    from bibr.structure.implicit_sections import AbstractSelection, _apply_positional_intro_fallback
+
+    contents, sentences = _boxed_opening()
+    after_the_box = (3, 4, 5)
+    if why == "short lines":
+        for sent in sentences[2:5]:
+            sent.text = "Sleep was poor."
+    contents.front_matter_resolution = SimpleNamespace(
+        selected_block_id="b1",
+        blocks=(),
+        candidates=(SimpleNamespace(candidate_id="c9", text_ids=after_the_box),)
+        if why == "another record"
+        else (),
+        allowed_text_ids=frozenset(range(1, 6)),
+    )
+    abstract = AbstractSelection(text_ids=after_the_box if why == "abstract" else ())
+
+    with patch("bibr.structure.implicit_sections.select_abstract_span", return_value=abstract):
+        _apply_positional_intro_fallback(contents)
+
+    assert [s.section_id for s in sentences] == [5, 3, 3, 3, 3, 4]
+
+
+def test_implicit_intro_stops_at_untyped_printed_heading_section():
+    """No list of headings has "OSSERVAZIONE PERSONALE", and no model gave it a type."""
+    from bibr.extract.front_matter import (
+        FrontMatterBlock,
+        FrontMatterCandidate,
+        FrontMatterResolution,
+    )
+
+    title = PaperSection(
+        1,
+        "Causa rara di noduli polmonari: l'iperplasia bronchiale focale",
+        1,
+        0,
+        CanonicalSection.TITLE,
+        1.0,
+        "title",
+    )
+    case = PaperSection(2, "OSSERVAZIONE PERSONALE", 1, 0, CanonicalSection.UNKNOWN, 0.0, None)
+    discussion = PaperSection(
+        3, "DISCUSSIONE E CONCLUSIONI", 1, 0, CanonicalSection.DISCUSSION, 1.0, "exact_alias"
+    )
+    sentences = [
+        PaperSentence(
+            1,
+            "Sotto il profilo clinico la diagnosi preoperatoria resta complessa.",
+            1,
+            1,
+            page_number=2,
+        ),
+        PaperSentence(
+            2,
+            "La forma focale si presenta spesso come nodulo solitario asintomatico.",
+            1,
+            2,
+            page_number=2,
+        ),
+        PaperSentence(
+            3,
+            "Paziente di anni 52, ricoverato per riscontro radiologico toracico.",
+            2,
+            3,
+            page_number=3,
+        ),
+        PaperSentence(
+            4,
+            "Fu sottoposto a resezione segmentaria con decorso postoperatorio regolare.",
+            2,
+            4,
+            page_number=4,
+        ),
+        PaperSentence(
+            10,
+            "Il caso descritto conferma i dati riportati dalla letteratura.",
+            3,
+            5,
+            page_number=5,
+        ),
+    ]
+    contents = _make_contents([title, case, discussion], sentences, detected_title=title.header)
+    candidates = tuple(
+        FrontMatterCandidate(
+            candidate_id=f"c{sent.text_id}",
+            source_kind="paragraph",
+            reading_order=idx,
+            page=sent.page_number,
+            bbox=None,
+            region_label="text",
+            font_size=None,
+            font_bold=None,
+            section_id=sent.section_id,
+            text_ids=(sent.text_id,),
+            paragraph_id=sent.paragraph_id,
+            raw_text=sent.text,
+            normalized_text=sent.text.casefold(),
+            roles=frozenset(),
+        )
+        for idx, sent in enumerate(sentences[:4], start=1)
+    )
+    contents.front_matter_resolution = FrontMatterResolution(
+        candidates=candidates,
+        blocks=(
+            FrontMatterBlock(
+                block_id="selected",
+                candidate_ids=tuple(c.candidate_id for c in candidates),
+                title_candidate_ids=(),
+            ),
+        ),
+        selected_block_id="selected",
+        selection_method="test",
+        reason_flags=(),
+        allowed_text_ids=frozenset({1, 2, 3, 4}),
+        allowed_section_ids=frozenset({1, 2}),
+    )
+
+    llm_client = MagicMock()
+    llm_client._cap_input.side_effect = lambda text: text
+    llm_client.invoke_structured = AsyncMock(
+        return_value=FrontMatterResult(
+            segments=[FrontMatterSegment(first_text_id=1, section_type="intro")]
+        )
+    )
+
+    asyncio.run(detect_implicit_sections(contents, file_hash="case-report", llm_client=llm_client))
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.section_id for s in sentences[:4]] == [intro.section_id, intro.section_id, 2, 2]
+    assert "Paziente di anni 52" in contents.sections_text.get(2, "")

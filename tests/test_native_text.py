@@ -1469,3 +1469,29 @@ def test_bbox_pdf_pts_shares_the_frame_page_dimensions_describe():
     x1, y1, x2, y2 = region["_bbox_pdf_pts"]
     assert 0 <= x1 <= x2 <= region["_page_w"] + 0.01
     assert 0 <= y1 <= y2 <= region["_page_h"] + 0.01
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: a figure caption printed sideways is read only by the text "
+        "recognition, not from the text layer"
+    ),
+)
+def test_rotated_figure_title_strip_uses_native_text():
+    from bibr.ocr.native_text import fill_native_text_and_fonts, resolve_eligible_labels
+    from tests.ocr.test_watermark_text import _bt, _pdf
+
+    caption = "Figure 1. Rotated side caption strip."
+    pdf_bytes = _pdf(_bt(caption, 50.0, 200.0, size=10.0, angle=90.0))
+    regions = [{"label": "figure_title", "bbox_2d": [50.0, 200.0, 110.0, 750.0], "content": ""}]
+
+    fill_native_text_and_fonts(
+        pdf_bytes,
+        [regions],
+        min_chars=3,
+        eligible_labels=resolve_eligible_labels(True, False),
+    )
+
+    assert regions[0].get("_native_text_used") is True
+    assert "Figure 1." in regions[0]["content"]

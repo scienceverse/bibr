@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def _region(index, label, content, **wire):
     return {"index": index, "label": label, "content": content, "bbox_2d": [0, 0, 100, 100], **wire}
@@ -51,3 +53,29 @@ def test_edge_cut_is_kept_only_for_text_layer_regions():
     )
 
     assert [s.native_text_edge_cut for s in summaries] == [True, False]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="#146: the text of a layout region is cut at 200 characters in extraction.regions",
+)
+async def test_exported_regions_carry_their_whole_text():
+    from bibr.export.json_export import _export_paper_payload
+    from tests.layout_pages import post_parse_pages, region
+
+    text = (
+        "Participants completed a longitudinal behavioral assessment across twelve regional "
+        "clinics, reporting baseline demographic characteristics, follow-up adherence scores, "
+        "and secondary quality-of-life indices over twenty-four months of observation."
+    )
+    paper = await post_parse_pages(
+        [
+            [
+                region("doc_title", "Test Paper", (50, 20, 950, 60)),
+                region("text", text, (50, 90, 950, 215)),
+            ]
+        ]
+    )
+
+    regions = _export_paper_payload(paper, include_regions=True)["extraction"]["regions"]
+    assert [row["content"] for row in regions] == ["Test Paper", text]
