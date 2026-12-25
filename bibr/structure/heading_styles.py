@@ -16,11 +16,17 @@ its parts, and one that prints a part and its subsections alike. A manuscript in
 APA style sets both in 12 pt bold, but only the part in the middle of the page.
 """
 
+import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable
 from typing import NamedTuple
 
-from bibr.paper_contents import CanonicalSection, PaperSection, is_section_furniture_heading
+from bibr.paper_contents import (
+    CanonicalSection,
+    PaperSection,
+    is_exact_front_matter_furniture,
+    is_section_furniture_heading,
+)
 from bibr.structure.section_classifier import may_be_ai_topic
 from bibr.structure.section_tree import (
     _CHAPTER_WORD_RE,
@@ -39,6 +45,10 @@ _SAME_SIZE = 0.35
 _NUMBERED_HEADINGS = 3
 # Where the type of a section comes from its name, not from a model.
 _BY_NAME = ("exact_alias", "substring_alias")
+# A date of the article, printed at the foot of its first page.
+_DATE_LABEL_RE = re.compile(
+    r"(?:received|revised|submitted|accepted|published(?: online)?)\s*:", re.IGNORECASE
+)
 _FRONT_TYPES = frozenset(
     {CanonicalSection.TITLE, CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS}
 )
@@ -298,7 +308,12 @@ def _stands_outside(sec: PaperSection, stack: list[_Open]) -> bool:
     )
     if may_be_ai_topic(sec.header):
         return False
-    box = _is_panel_heading(sec.header) or is_section_furniture_heading(sec.header)
+    box = (
+        _is_panel_heading(sec.header)
+        or is_section_furniture_heading(sec.header)
+        or is_exact_front_matter_furniture(sec.header)
+        or _DATE_LABEL_RE.match(sec.header) is not None
+    )
     return (statement or box) and not any(
         CanonicalSection.METHODS in (open_.part, open_.section.section_type) for open_ in stack
     )

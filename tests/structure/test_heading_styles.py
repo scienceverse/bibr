@@ -599,6 +599,16 @@ def test_studies_and_topics_in_the_middle_hold_the_headings_at_the_left():
     assert levels == [1, 2, 1, 2, 2, 1, 1]
 
 
+@pytest.mark.parametrize("label", ["ARTICLE HISTORY", "Submitted: 05-May-2026"])
+def test_a_label_beside_the_introduction_is_not_its_subsection(label):
+    """The introduction goes on behind the label, in the next column."""
+    rows = [("Background", BIG), (label, SMALL), ("Methods", BIG), ("Participants", MIDDLE)]
+    sections = _sections([*rows, ("Results", BIG), ("References", BIG)])
+    sections[1].level, sections[1].parent_section_id = 1, 0
+    nest_by_print(sections)
+    assert [section.level for section in sections] == [1, 1, 1, 2, 1, 1]
+
+
 def test_a_heading_that_a_model_takes_for_an_abstract_stays_in_the_body():
     rows = [("Abstract", CENTRED), ("The null hypothesis", CENTRED), ("Can it be true?", MIDDLE)]
     rows += [("Can a test show the absence of an effect?", MIDDLE)]
