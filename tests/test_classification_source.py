@@ -164,6 +164,33 @@ def test_numbered_children_follow_their_numbered_part():
     ]
 
 
+def test_a_part_gives_its_type_to_the_subsections_of_its_subsections():
+    """Results > "Concrete experience" > "Build self-efficacy", none of them numbered."""
+    secs = [
+        _typed(1, "Results", CanonicalSection.RESULTS, "exact_alias", score=1.0),
+        _typed(2, "Concrete experience", CanonicalSection.RESULTS, "model", 1, 2),
+        _typed(3, "Build self-efficacy", CanonicalSection.METHODS, "model", 2, 3),
+        _typed(4, "First attempts", CanonicalSection.INTRODUCTION, "model", 3, 4),
+        # A subsection that names its own type keeps it, and so do the ones under it.
+        _typed(5, "Statistical analysis", CanonicalSection.METHODS, "exact_alias", 1, 2),
+        _typed(6, "Effect of the workshop", CanonicalSection.RESULTS, "model", 5, 3),
+        # A topic heading that no part holds confirms nothing.
+        _typed(7, "Overview of the findings", CanonicalSection.RESULTS, "model"),
+        _typed(8, "Sampling frame", CanonicalSection.METHODS, "model", 7, 2),
+    ]
+    _inherit_child_section_types(secs)
+    assert [section.section_type for section in secs] == [
+        CanonicalSection.RESULTS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.METHODS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.METHODS,
+    ]
+
+
 def test_a_keyword_heading_parent_does_not_retype_its_children():
     secs = [
         _typed(1, "Overview of the findings", CanonicalSection.RESULTS, "model"),

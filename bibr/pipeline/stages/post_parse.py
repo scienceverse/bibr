@@ -171,6 +171,10 @@ _METHODS_PART_HEADING_RE = re.compile(
 )
 
 
+# Headings have six levels.
+_DEEPEST_LEVEL = 6
+
+
 def _names_its_part(section: PaperSection) -> bool:
     """Whether a heading's own words name the part it is typed as: a part
     word ("Data and methods", "Результаты исследования") or, for methods, a
@@ -216,9 +220,10 @@ def _inherit_child_section_types(
     The classifier and the LLM type each heading alone, so "3.2 Structural
     characterization" under "3 Results" reads as methods. A child that is
     ENDNOTE or IMRaD-typed by the model, the LLM or a parent takes its
-    parent's IMRaD type when the parent is confirmed: by numbering (3.2 -> 3)
-    or as a part-name heading ("Results"). An untyped child takes the type of
-    any IMRaD-typed parent. Under an untyped parent (a "Study 1" scope or a
+    parent's IMRaD type when the parent is confirmed: by numbering (3.2 -> 3),
+    as a part-name heading ("Results"), or as a subsection that lies in such a
+    part and has its type. An untyped child takes the type of any IMRaD-typed
+    parent. Under an untyped parent (a "Study 1" scope or a
     topic heading) an untyped child takes the methods, results or discussion
     type of the sibling printed just before it, so "Virtual reality scenario"
     after "Participants" stays methods. Children typed from their own heading text (alias hits) keep
@@ -242,6 +247,19 @@ def _inherit_child_section_types(
     untyped_types = (CanonicalSection.UNKNOWN, None)
     by_id = {section.section_id: section for section in sections}
     numbered_parents = numbering_parent_ids(sections)
+
+    def in_a_part(section: PaperSection) -> bool:
+        above: PaperSection | None = section
+        for _ in range(_DEEPEST_LEVEL):
+            if above is None or above.level == 0 or above.section_type != section.section_type:
+                return False
+            if is_part_heading(above.header or ""):
+                return True
+            if above.parent_section_id is None:
+                return False
+            above = by_id.get(above.parent_section_id)
+        return False
+
     last_child: dict[int, PaperSection] = {}
     for section in sections:
         previous = None
@@ -262,7 +280,7 @@ def _inherit_child_section_types(
             if section.parent_section_id is None:
                 continue
             parent = by_id.get(section.parent_section_id)
-            if parent is None or not (untyped or is_part_heading(parent.header or "")):
+            if parent is None or not (untyped or in_a_part(parent)):
                 continue
         source = parent
         if (

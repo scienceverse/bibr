@@ -20,6 +20,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   number their headings, are read as before.
 - A numbered study inside a part ("3.1 Study 1" under "3 Experiments") is a subsection
   of that part, not a part of its own.
+- A subsection of a subsection takes the `section_type` of the part it lies in, as a
+  subsection of the part did before: "Build self-efficacy" under "Results" and "Concrete
+  experience" is not typed as methods.
 - A statement on the use of AI ("Generative AI statement", "Declaration of generative AI
   and AI-assisted technologies in the writing process") is end matter
   (`section_type` `endnote`). Some were filed as part of the methods or the discussion.
