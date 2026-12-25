@@ -2949,9 +2949,11 @@ class GlobalSettings(_BibrSettings):
         "cite this article: ...') with the reference parser, and fill the journal, volume, issue, "
         "pages and publication year the extraction left empty, and the title and authors when it "
         "found none, when the line is about this paper (same DOI, else same title, else a "
-        "matching first author, else a label that names this article). Never overwrites a "
-        "value. Runs with the local reference parser (REF_PARSE_STRATEGY=ner), not without an "
-        "LLM (--no-llm).",
+        "matching first author, else a label that names this article). What is still missing "
+        "of the journal, volume, issue and pages is read from the running heads ('BMC "
+        "Psychology (2026) 14:1934'). Never overwrites a value. The line on the first page is "
+        "read with the local reference parser (REF_PARSE_STRATEGY=ner), not without an LLM "
+        "(--no-llm); the running heads need no model.",
     )
     FIGURE_IMAGES: bool = Field(False, description="Extract figure images from PDFs.")
     # Reference extraction strategy — DECOUPLED segmentation + parsing axes

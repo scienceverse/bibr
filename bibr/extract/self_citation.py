@@ -26,6 +26,9 @@ cite this article:", "How to cite this paper:", "Full citation:"), not a bare
 "Citation:". It never overwrites a value: it fills the journal, volume, issue,
 pages and publication year when they are empty, and the title and the authors
 only when the extraction found none. ``SELF_CITATION_METADATA`` turns it off.
+
+What the line leaves empty can stand in the running heads, which
+``bibr.extract.page_head_citation`` reads.
 """
 
 from __future__ import annotations
@@ -38,6 +41,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from bibr.export.names import split_printed_names
+from bibr.extract.page_head_citation import (
+    LOCATOR_FIELDS,
+    PrintedLocator,
+    fill_locator,
+    read_locators,
+)
 from bibr.paper_contents import CanonicalSection
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.utils.printed_locator import read_prefixed_locator
@@ -103,9 +112,6 @@ _MAX_FILLED_AUTHORS = 100
 _SKIPPED_SECTION_TYPES = frozenset({CanonicalSection.REFERENCES})
 _SKIPPED_SYNTHETIC_KINDS = frozenset({"figure", "table"})
 
-# The metadata fields the line may fill, as exported.
-LOCATOR_FIELDS = ("volume", "issue", "first_page", "last_page")
-
 
 @dataclass(frozen=True)
 class PrintedCitation:
@@ -154,34 +160,65 @@ def _first_page_rows(contents) -> list[Any]:
     return rows
 
 
+def _heading_cues(contents, rows: list[Any]) -> dict[int, tuple[str, bool]]:
+    """The headings that are nothing but a label ("CITATION"), by the row that opens them.
+
+    Frontiers sets the label above its citation as a heading of its own, so no
+    row carries it.
+    """
+    headers = {section.section_id: section.header for section in contents.sections}
+    cues: dict[int, tuple[str, bool]] = {}
+    previous = None
+    for index, sentence in enumerate(rows):
+        if sentence.section_id != previous:
+            header = (headers.get(sentence.section_id) or "").strip()
+            match, strong = _cue(header)
+            if match is not None and match.end() == len(header):
+                cues[index] = (header, strong)
+        previous = sentence.section_id
+    return cues
+
+
 def find_printed_citation(contents) -> PrintedCitation | None:
     """The first page's own citation line, joined across the rows it was split into.
 
-    The first row with a strong label is taken, else the first with a weak one.
-    A label alone on its row takes the next row. The line then runs on through
-    its paragraph until a row prints its DOI or link, a row opens with another
-    label (a date, the licence, a link), or the bounds are reached.
+    The first row with a strong label is taken, else the first with a weak one;
+    the label can also be the heading above the row. A label alone on its row
+    takes the next row. The line then runs on through its paragraph until a row
+    prints its DOI or link, a row opens with another label (a date, the licence,
+    a link), or the bounds are reached.
     """
     rows = _first_page_rows(contents)
-    found: tuple[int, re.Match[str], bool] | None = None
+    headings = _heading_cues(contents, rows)
+    # Per label: the row it stands in or over, the label, and what follows it in its row.
+    found: tuple[int, str, str | None, bool] | None = None
     for index, sentence in enumerate(rows):
         match, strong = _cue(sentence.text)
-        if match is None:
+        if match is not None:
+            label = sentence.text[: match.end()].strip()
+            cue = (index, label, sentence.text[match.end() :], strong)
+        elif index in headings:
+            label, strong = headings[index]
+            cue = (index, label, None, strong)
+        else:
             continue
         if strong:
-            found = (index, match, strong)
+            found = cue
             break
         if found is None:
-            found = (index, match, strong)
+            found = cue
     if found is None:
         return None
-    index, match, strong = found
-    cue_row = rows[index]
-    remainder = cue_row.text[match.end() :].lstrip(" \t:|.-–—").strip()
-    parts = [remainder] if remainder else []
-    text_ids = [cue_row.text_id]
-    previous = cue_row
-    for sentence in rows[index + 1 :]:
+    index, label, rest, strong = found
+    parts: list[str] = []
+    text_ids: list[int] = []
+    previous = rows[index]
+    if rest is not None:
+        remainder = rest.lstrip(" \t:|.-–—").strip()
+        parts = [remainder] if remainder else []
+        text_ids = [previous.text_id]
+        index += 1
+    for sentence in rows[index:]:
         joined = " ".join(parts)
         if len(text_ids) >= _MAX_ROWS or (joined and _DOI_OR_URL_RE.search(joined)):
             break
@@ -201,7 +238,6 @@ def find_printed_citation(contents) -> PrintedCitation | None:
     text = " ".join(parts).strip()
     if len(text) < _MIN_CHARS:
         return None
-    label = cue_row.text[: match.end()].strip()
     return PrintedCitation(tuple(text_ids), label, strong, text[:_MAX_CHARS])
 
 
@@ -324,6 +360,27 @@ def _printed_pages(reference: PaperReference, line_text: str) -> tuple[str | Non
         )
         return (re.sub(r"\s+", "", printed.group()) if printed else pair.first), None
     return pair
+
+
+def _printed_locator(reference: PaperReference, line_text: str) -> PrintedLocator:
+    """The volume, issue and pages the line prints.
+
+    A line that prints them in one of the forms journals use ("Front. Neurol.
+    17:1989778. doi: ...", "9(1): 12, pp. 1-20") is read by the form; the
+    reference parser reads the others. The forms know an article number from
+    the pages of the PDF that some journals print after it.
+    """
+    in_form = read_locators(line_text)
+    if in_form:
+        # The title stands before the journal and can hold numbers of its own.
+        return in_form[-1]
+    first_page, last_page = _printed_pages(reference, line_text)
+    return PrintedLocator(
+        volume=_clean(reference.volume) or "",
+        issue=_clean(reference.issue),
+        first_page=first_page,
+        last_page=last_page,
+    )
 
 
 def _same_locator(left: Any, right: Any) -> bool:
@@ -449,35 +506,7 @@ def _fill(metadata, reference: PaperReference, line: PrintedCitation) -> list[st
     if not (metadata.published or "").strip() and reference.year:
         decided("published", str(reference.year), "published")
 
-    # The volume, issue and pages go together: when the line and the record
-    # disagree on one they both carry, it names another version, and none is
-    # taken from it.
-    first_page, last_page = _printed_pages(reference, line.text)
-    printed = {
-        "volume": _clean(reference.volume),
-        "issue": _clean(reference.issue),
-        "first_page": first_page,
-        "last_page": last_page,
-    }
-    current = {name: getattr(metadata, name, None) for name in LOCATOR_FIELDS}
-    consistent = all(
-        _same_locator(current[name], printed[name])
-        for name in LOCATOR_FIELDS
-        if current[name] and printed[name]
-    )
-    if not consistent:
-        return filled
-    # One producer each, not decided fields: written here directly.
-    fills = {name: printed[name] for name in LOCATOR_FIELDS if printed[name] and not current[name]}
-    if "volume" in fills:
-        metadata.volume = fills["volume"]
-    if "issue" in fills:
-        metadata.issue = fills["issue"]
-    if "first_page" in fills:
-        metadata.first_page = fills["first_page"]
-    if "last_page" in fills:
-        metadata.last_page = fills["last_page"]
-    filled.extend(fills)
+    filled.extend(fill_locator(metadata, _printed_locator(reference, line.text)))
     return filled
 
 

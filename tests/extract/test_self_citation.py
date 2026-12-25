@@ -94,6 +94,32 @@ def test_a_label_alone_on_its_row_takes_the_next_row():
     assert line.text.startswith("Moreau, L., & Okafor, N. (2017).")
 
 
+def test_a_label_set_as_a_heading_names_the_rows_under_it():
+    # Frontiers prints "CITATION" as a heading over its own citation.
+    contents = _contents(
+        (TITLE, 1, 1),
+        ("REVIEWED BY A. Lind, Harbour University, Norway", 1, 2, 2),
+        ("Moreau L, Okafor N and Lind P (2021) Reading glacier retreat.", 1, 3, 3),
+        ("Front. Earth Sci. 9:61234. doi: 10.5555/feart.2021.61234", 1, 3, 3),
+        ("© 2021 Moreau, Okafor and Lind.", 1, 4, 4),
+        sections=[
+            PaperSection(0, "Root", 0, None, CanonicalSection.UNKNOWN),
+            PaperSection(1, "Front", 1, 0, CanonicalSection.TITLE),
+            PaperSection(2, "REVIEWED BY", 1, 0, CanonicalSection.UNKNOWN),
+            PaperSection(3, "CITATION", 1, 0, CanonicalSection.UNKNOWN),
+            PaperSection(4, "COPYRIGHT", 1, 0, CanonicalSection.UNKNOWN),
+        ],
+    )
+    line = find_printed_citation(contents)
+    assert line.text_ids == (3, 4)
+    assert line.label == "CITATION"
+    assert line.strong is False
+    assert line.text.startswith("Moreau L, Okafor N and Lind P (2021)")
+    # A heading that only begins like a label is a section of the paper.
+    contents.sections[3].header = "Citation analysis"
+    assert find_printed_citation(contents) is None
+
+
 def test_the_block_stops_at_another_label_and_at_the_paragraph_end():
     contents = _contents(
         ("To cite this article: Moreau L (2019) Glacier survey notes.", 1, 1),

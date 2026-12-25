@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A paper's own volume and pages.** Standard mode left `metadata.volume` empty for two
+  of three papers, although most print it on their pages: "BMC Psychology (2026) 14:1934",
+  "J. Clin. Med. 2026, 15, 9498". bibr now reads the volume, the issue and the pages or
+  article number from the running heads, and the journal when it found none. A line about
+  another work ("Reprinted from ...") is left out, and a value that was found is never
+  replaced. `SELF_CITATION_METADATA=false` turns it off.
+- The citation under a heading that says only "CITATION", as Frontiers prints it, is read
+  like one after "Citation:".
+- An article number is no longer replaced by the pages of the PDF printed after it
+  ("9(1): 12, pp. 1-20" is article 12, not page 1).
+
 ## [0.10.0] - 2026-12-24
 
 A release for scanned papers, tables and long runs. bibr reads scans as they

@@ -1,0 +1,294 @@
+"""The volume, issue, pages and journal a paper prints in its running heads.
+
+Every line is one a journal prints, with made-up names and numbers where the
+real ones don't matter.
+"""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from bibr.extract.page_head_citation import (
+    PrintedLocator,
+    apply_page_heads,
+    choose_page_head,
+    read_locators,
+    read_page_heads,
+)
+from bibr.input.file import InputFile
+from bibr.models import PaperAuthor, PaperMetadata
+from bibr.paper import Paper
+from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection
+from bibr.pipeline.stages.post_parse import _read_page_heads
+
+
+def _read(line: str) -> list[tuple]:
+    return [
+        (found.volume, found.issue, found.first_page, found.last_page, found.year)
+        for found in read_locators(line)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("BMC Psychology (2026) 14:1934", ("14", None, "1934", None, 2026)),
+        ("Moreau and Okafor Trials (2026) 27:88 Page 2 of 14", ("27", None, "88", None, 2026)),
+        ("Metabolomics (2027) 23:1", ("23", None, "1", None, 2027)),
+        (
+            "European Heart Journal - Digital Health (2026) 7, ztag193",
+            ("7", None, "ztag193", None, 2026),
+        ),
+        ("Regenerative Therapy 34 (2027) 101209", ("34", None, "101209", None, 2027)),
+        ("Phys. Med. Biol. 71 (2026) 125001 (14pp)", ("71", None, "125001", None, 2026)),
+        ("Cognition 12 (2019) 345–360", ("12", None, "345", "360", 2019)),
+        ("J. Clin. Med. 2026, 15, 9561 2 of 20", ("15", None, "9561", None, 2026)),
+        ("Brain Communications, 2026, 8(6), fcag439", ("8", "6", "fcag439", None, 2026)),
+        ("BMJ Open 2026;16:e122811. doi:10.5555/x", ("16", None, "e122811", None, 2026)),
+        ("Korean J Med Educ 2026 Dec; 38(4): 316-323", ("38", "4", "316", "323", 2026)),
+        ("J Korean Med Sci. 2026 Nov 30;41(46):e290", ("41", "46", "e290", None, 2026)),
+        ("Int J 2026;30(Suppl 2):S100-106", ("30", "Suppl 2", "S100", "106", 2026)),
+        ("Aquaculture Nutrition, 2026; 2026:4378460", ("2026", None, "4378460", None, 2026)),
+        ("Medicine 2026;105:49(e51782).", ("105", "49", "e51782", None, 2026)),
+        (
+            "Vascular Health and Risk Management 2026:22 638981",
+            ("22", None, "638981", None, 2026),
+        ),
+        ("Risk Management 2026:22 1234–1250", ("22", None, "1234", "1250", 2026)),
+        ("Otori et al., Sci. Adv. 12, eaek0033 (2026)", ("12", None, "eaek0033", None, 2026)),
+        (
+            "Ross et al., 2026, iScience 29, 118292 December 22, 2026",
+            ("29", None, "118292", None, 2026),
+        ),
+        ("Molecular Medicine REPORTS 35: 30, 2027", ("35", None, "30", None, 2027)),
+        ("JMIR Form Res 2026 | vol. 10 | e96104 | p. 1", ("10", None, "e96104", None, 2026)),
+        (
+            "MEDICAL EDUCATION ONLINE 2026, VOL. 31, NO. 1, 2769635",
+            ("31", "1", "2769635", None, 2026),
+        ),
+        ("PNAS 2026 Vol. 123 No. 49 e2621377123", ("123", "49", "e2621377123", None, 2026)),
+        ("2026 • Vol. 16 • 04325", ("16", None, "04325", None, 2026)),
+        ("Imaging Neuroscience, Volume 4, 2026", ("4", None, None, None, 2026)),
+        (
+            "Nature Aging | Volume 6 | December 2026 | 1234–1245",
+            ("6", None, "1234", "1245", 2026),
+        ),
+        ("Cureus 18(11): e120323. DOI 10.5555/x", ("18", "11", "e120323", None, None)),
+    ],
+)
+def test_the_forms_journals_print(line, expected):
+    assert _read(line) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        # The pages of the PDF after the article number.
+        ("Journal of Cognition, 9(1): 12, pp. 1–20. DOI: https://x", ("9", "1", "12", None)),
+        ("Annals of Global Health. 2026; 92(1): 134, 1–10.", ("92", "1", "134", None)),
+        # ... and instead of it.
+        ("SLEEP Advances, 2026, 7, 1–16", ("7", None, None, None)),
+        # A bare number after a space is the page number.
+        ("Vascular Health 2026 Vol. 40 7", ("40", None, None, None)),
+        ("Medical Education Online, 31:1, 2769635, DOI: 10.5555/x", ("31", "1", "2769635", None)),
+    ],
+)
+def test_the_pages_of_the_pdf_are_not_the_place_in_the_volume(line, expected):
+    assert [found[:4] for found in _read(line)] == [expected]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Page 2 of 15",
+        "PLOS One | https://doi.org/10.1371/journal.pone.0364748 December 18, 2026 1 / 20",
+        "Received: 4 May 2026 | Accepted: 22 October 2026",
+        "JPGN Reports. 2026;1–5.",
+        "Plant Biotechnology Journal, 2026; 0:1–20",
+        "Autism 0(0) 1–14 © The Author(s) 2026",
+        "© 2026 The Authors. Published under a CC BY 4.0 license.",
+        "https://doi.org/10.1007/s11306-026-02567-6",
+        "Vascular Health and Risk Management 2026:22 7",
+        "Aquaculture Nutrition, 2026",
+        "Data collected at 10:30, 12 March 2026",
+        "",
+    ],
+)
+def test_lines_without_a_place_in_a_volume(line):
+    assert _read(line) == []
+
+
+def _choose(*lines, doi="10.5555/own.1", journal="BMC Psychology", year=2026):
+    return choose_page_head(read_page_heads(lines), doi=doi, journal=journal, year=year)
+
+
+def test_a_head_that_names_the_journal_is_the_papers():
+    found = _choose("Moreau and Okafor BMC Psychology (2026) 14:1934")
+    assert (found.volume, found.first_page) == ("14", "1934")
+    assert (
+        _choose("J. Clin. Med. 2026, 15, 9561", journal="Journal of Clinical Medicine").volume
+        == "15"
+    )
+
+
+def test_a_head_of_another_journal_needs_the_doi_or_a_second_page():
+    line = "Glacier Letters (2026) 3:17"
+    assert _choose(line) is None
+    assert _choose(line, line).volume == "3"
+    assert _choose(f"{line} https://doi.org/10.5555/own.1").volume == "3"
+    assert _choose(f"{line} https://doi.org/10.5555/other.2") is None
+
+
+def test_the_only_head_counts_when_no_journal_is_known():
+    line = "Psychiatry Investig 2026;23(12):1583-1593"
+    assert _choose(line, journal=None).last_page == "1593"
+    # Without a date of publication nothing speaks for it.
+    assert _choose(line, journal=None, year=None) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Reprinted from BMC Psychology (2025) 13:77",
+        "See related article, BMC Psychology (2026) 14:1900",
+        "Correction to: BMC Psychology (2026) 14:12",
+        "This is a commentary on BMC Psychology (2026) 14:12",
+    ],
+)
+def test_a_line_about_another_work_is_left_out(line):
+    assert read_page_heads([line, line]) == ()
+    assert _choose(line, "BMC Psychology (2026) 14:1934").first_page == "1934"
+
+
+def test_the_year_must_be_the_papers():
+    assert _choose("BMC Psychology (2021) 9:12", "BMC Psychology (2021) 9:12") is None
+    # The volume of a paper published in December can be the next year's.
+    assert _choose("BMC Psychology (2027) 15:12").volume == "15"
+    assert _choose("BMC Psychology (2021) 9:12", year=None).volume == "9"
+
+
+def test_two_volumes_that_qualify_alike_settle_nothing():
+    lines = ("BMC Psychology (2026) 14:1934", "BMC Psychology (2026) 13:20")
+    assert _choose(*lines) is None
+    # The line with the paper's DOI decides.
+    assert _choose(lines[1], f"{lines[0]} doi: 10.5555/own.1").volume == "14"
+
+
+def test_running_page_numbers_are_not_taken_for_the_first_page():
+    found = _choose("BMC Psychology 14 (2026) 211", "BMC Psychology 14 (2026) 213")
+    assert (found.volume, found.first_page) == ("14", None)
+
+
+def test_the_article_number_comes_from_another_head_than_the_page_count():
+    found = _choose(
+        "SLEEP Advances, 2026, 7, 1–16",
+        "SLEEP Advances, 2026, 7, zpag135",
+        "SLEEP Advances, 2026, Vol. 7, No. 4",
+        journal="SLEEP Advances",
+    )
+    assert found == PrintedLocator("7", "4", "zpag135")
+
+
+# ── Filling ─────────────────────────────────────────────────────────────
+
+
+def _paper(*heads, authors=(), **fields) -> Paper:
+    values = {"title": "Glaciers", "doi": "10.5555/own.1", "published": "2026-11-02", **fields}
+    metadata = PaperMetadata(
+        authors=[
+            PaperAuthor(author_id=index, given="A", family=family, affiliation="")
+            for index, family in enumerate(authors, start=1)
+        ],
+        **values,
+    )
+    contents = PaperContents(
+        sentences=[],
+        sections=[PaperSection(0, "Root", 0, None, CanonicalSection.UNKNOWN)],
+        tables=[],
+        links=[],
+        sections_text={},
+        detected_headers=list(heads),
+    )
+    _read_page_heads(contents, SimpleNamespace(SELF_CITATION_METADATA=True))
+    return Paper(input_file=InputFile(path="paper.pdf"), contents=contents, metadata=metadata)
+
+
+def _place(paper) -> tuple:
+    metadata = paper.metadata
+    return metadata.volume, metadata.issue, metadata.first_page, metadata.last_page
+
+
+def test_the_empty_fields_are_filled():
+    paper = _paper("BMC Psychology (2026) 14:1934", journal="BMC Psychology")
+    assert apply_page_heads(paper) == ["volume", "first_page"]
+    assert _place(paper) == ("14", None, "1934", None)
+
+
+def test_a_value_is_never_replaced_and_a_disagreement_takes_nothing():
+    head = "Korean J Med Educ 2026 Dec; 38(4): 316-323"
+    paper = _paper(head, journal="Korean Journal of Medical Education", volume="38")
+    assert apply_page_heads(paper) == ["issue", "first_page", "last_page"]
+    paper = _paper(head, journal="Korean Journal of Medical Education", volume="37")
+    assert apply_page_heads(paper) == []
+    assert _place(paper) == ("37", None, None, None)
+
+
+def test_an_issue_printed_in_the_place_of_the_page():
+    paper = _paper("Medicine (2026) 105:49", journal="Medicine", volume="105", issue="49")
+    assert apply_page_heads(paper) == []
+    assert _place(paper) == ("105", "49", None, None)
+
+
+def test_the_setting_and_declared_metadata_turn_it_off():
+    contents = PaperContents(
+        sentences=[],
+        sections=[],
+        tables=[],
+        links=[],
+        sections_text={},
+        detected_footers=["BMC Psychology (2026) 14:1934"],
+    )
+    _read_page_heads(contents, SimpleNamespace(SELF_CITATION_METADATA=False))
+    assert contents.page_heads == ()
+    contents.preparsed_metadata = PaperMetadata(title="Glaciers", doi="")
+    _read_page_heads(contents, SimpleNamespace(SELF_CITATION_METADATA=True))
+    assert contents.page_heads == ()
+    contents.preparsed_metadata = None
+    _read_page_heads(contents, SimpleNamespace(SELF_CITATION_METADATA=True))
+    assert len(contents.page_heads) == 1
+
+
+@pytest.mark.parametrize(
+    ("head", "journal"),
+    [
+        ("J. Clin. Med. 2026, 15, 9561", "J. Clin. Med."),
+        ("J Korean Med Sci. 2026 Nov 30;41(46):e290", "J Korean Med Sci"),
+        ("Jiang et al., Sci. Adv. 12, eaei9139 (2026)", "Sci. Adv."),
+        ("1528 Psychiatry Investig 2026;23(12):1521-1530", "Psychiatry Investig"),
+        (
+            "pISSN 2383-6415 · eISSN 2383-6423 J Korean Biol Nurs Sci 2026;28(4):500-511",
+            "J Korean Biol Nurs Sci",
+        ),
+        (
+            "Vascular Health and Risk Management 2026:22 638981",
+            "Vascular Health and Risk Management",
+        ),
+        # The authors' names stand before the journal's: where they end is not clear.
+        ("Moreau and Okafor Glacier Letters (2026) 3:17", None),
+        ("What melts first? Glacier Letters (2026) 3:17", None),
+    ],
+)
+def test_the_journal_is_read_when_the_extraction_found_none(head, journal):
+    paper = _paper(head, head, authors=("Moreau", "Okafor"))
+    filled = apply_page_heads(paper)
+    assert paper.metadata.journal == journal
+    assert ("journal" in filled) is (journal is not None)
+    assert "volume" in filled
+
+
+def test_a_journal_that_was_found_stays():
+    paper = _paper("J. Clin. Med. 2026, 15, 9561", journal="Journal of Clinical Medicine")
+    assert apply_page_heads(paper) == ["volume", "first_page"]
+    assert paper.metadata.journal == "Journal of Clinical Medicine"

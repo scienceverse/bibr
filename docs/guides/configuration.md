@@ -431,9 +431,14 @@ the journal, volume, issue, pages and publication year the extraction left
 empty, and the title and authors when it found none, once the line is shown
 to be about this paper (same DOI, else same title, else a matching first
 author, else a label that names this article). It never replaces a value;
-`extraction.diagnostics.self_citation` says what it did. Set
-`SELF_CITATION_METADATA=false` to turn it off. The other strategies, and
-`--no-llm`, do not read the line.
+`extraction.diagnostics.self_citation` says what it did. The other strategies,
+and `--no-llm`, do not read the line.
+
+Most journals print the volume and the pages in the running heads too
+("BMC Psychology (2026) 14:1934"). bibr reads from there what is still
+missing of the journal, volume, issue and pages, with every strategy, when the
+head names the paper's journal or DOI or stands on two pages. Set
+`SELF_CITATION_METADATA=false` to turn both off.
 
 ### Dedicated fine-tuned reference parser
 
