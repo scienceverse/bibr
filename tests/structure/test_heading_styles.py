@@ -340,6 +340,8 @@ def test_a_manuscript_in_apa_style_keeps_its_subsections():
         # ... all of them in capitals.
         ["INTRODUCTION", "METHODS", "> STUDY DESIGN", "> PARTICIPANTS", "> SAMPLE SIZE"]
         + ["> OUTCOMES", "RESULTS", "> BASELINE DATA", "DISCUSSION", "REFERENCES"],
+        # A short report has one.
+        ["Method", "> Participants and Procedure", "Results", "Discussion", "References"],
     ],
 )
 def test_a_manuscript_in_one_type_keeps_its_subsections(headers: list[str]):
@@ -348,21 +350,26 @@ def test_a_manuscript_in_one_type_keeps_its_subsections(headers: list[str]):
     assert levels == [2 if header.startswith("> ") else 1 for header in headers]
 
 
-def test_more_headings_in_italics_do_not_hide_the_one_type_of_a_manuscript():
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("Participants and Design", "Materials and Procedure"),
+        # Names that no list of headings holds.
+        ("Field sites", "Ice cores"),
+    ],
+)
+def test_more_headings_in_italics_do_not_hide_the_one_type_of_a_manuscript(names: tuple[str, str]):
     rows = [
         ("Method", MIDDLE),
-        ("Participants and Design", MIDDLE),
-        ("Materials and Procedure", MIDDLE),
+        (names[0], MIDDLE),
+        (names[1], MIDDLE),
         ("Word lists", ITALIC),
         ("Faces", ITALIC),
         ("Filler task", ITALIC),
         ("Results", MIDDLE),
         ("Discussion", MIDDLE),
     ]
-    assert _place(rows, "Participants and Design", "Materials and Procedure") == [
-        (2, "Method"),
-        (2, "Method"),
-    ]
+    assert _place(rows, *names) == [(2, "Method"), (2, "Method")]
 
 
 def test_two_acronyms_do_not_make_one_type_of_two():
@@ -508,19 +515,35 @@ def test_a_study_numbered_with_a_zero_holds_its_parts():
     ]
 
 
-@pytest.mark.parametrize("pages", [(1, 2), (1, 5)])
-def test_the_headings_of_an_abstract_are_not_the_top_level(pages: tuple[int, int]):
-    """PLOS sets them half a point larger. Some pages on, it is the introduction of a part."""
-    larger, large = (11.5, 7, True), (11.0, 7, True)
-    abstract = [("Introduction", larger), ("Methods", larger), ("Trial registration", larger)]
-    body = [("Introduction", large), ("Methods", large), ("Sample", SMALL)]
-    sections = _sections([*abstract, *body])
+@pytest.mark.parametrize(
+    ("abstract", "page", "levels"),
+    [
+        (["Introduction", "Methods", "Trial registration"], 2, [1, 1, 2]),
+        (
+            ["Background", "Methodology/Principal findings", "Conclusions/Significance"],
+            2,
+            [1, 1, 2],
+        ),
+        # The author summary stands on the page between the two.
+        (
+            ["Abstract", "Background", "Methods and findings", "Conclusions"]
+            + ["Author summary", "What do these findings mean?"],
+            3,
+            [1, 1, 2],
+        ),
+        (["Abstract", "Introduction", "Methods", "Trial registration"], 3, [1, 1, 2]),
+        # Some pages on, it is the introduction of a part.
+        (["Introduction", "Methods", "Trial registration"], 5, [2, 2, 3]),
+    ],
+)
+def test_the_headings_of_an_abstract_are_not_the_top_level(abstract, page, levels):
+    """PLOS sets the headings of the abstract half a point larger than those of the body."""
+    body = [("Introduction", (11.0, 7, True)), ("Methods", (11.0, 7, True)), ("Sample", SMALL)]
+    sections = _sections([*((header, (11.5, 7, True)) for header in abstract), *body])
     for index, section in enumerate(sections):
-        page = pages[index >= len(abstract)]
-        section.provenance = [Provenance(page_no=page, bbox=None)]
+        section.provenance = [Provenance(page_no=1 if index < len(abstract) else page, bbox=None)]
     nest_by_print(sections)
-    levels = [section.level for section in sections[len(abstract) :]]
-    assert levels == ([1, 1, 2] if pages == (1, 2) else [2, 2, 3])
+    assert [section.level for section in sections[len(abstract) :]] == levels
 
 
 def test_the_parser_keeps_the_type_of_a_heading():

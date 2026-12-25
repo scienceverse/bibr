@@ -87,19 +87,28 @@ def _next_introduction(
 ) -> int:
     """Where the body begins when the introduction at *start* is the one of the abstract.
 
-    The body has the same heading again, on the same page or the one after,
-    often in another type.
+    The body has the same heading again, or an "Introduction" where the abstract
+    opens with "Background": on the same page or the one after, often in another
+    type. Behind an abstract there can be one page more between the two (the
+    author summary of PLOS Medicine).
     """
     first = sections[start]
     page = _page(first)
     if page is None or _part(first) != CanonicalSection.INTRODUCTION:
         return start
+    in_abstract = any(sec.section_type == CanonicalSection.ABSTRACT for sec in sections[:start])
+    pages = range(page, page + (3 if in_abstract else 2))
+    other = start
     for index, sec in enumerate(sections[start + 1 :], start + 1):
         if sec.section_id in marker_ids:
             break  # a study can have an introduction, too
-        if sec.header.casefold() == first.header.casefold() and _page(sec) in (page, page + 1):
+        if _page(sec) not in pages or _part(sec) != CanonicalSection.INTRODUCTION:
+            continue
+        if sec.header.casefold() == first.header.casefold():
             return index
-    return start
+        if other == start and "introduction" in sec.header.casefold():
+            other = index
+    return other
 
 
 def _body(sections: list[PaperSection], marker_ids: Collection[int]) -> list[PaperSection]:
@@ -206,6 +215,9 @@ def _one_type_for_two_levels(
     """
     by_id = {sec.section_id: sec for sec in headings}
     named = same = other = 0
+    # By part: whether its first subsection is set in the type of the parts. The
+    # italics of a third level can outnumber the subsections.
+    first: dict[int, bool] = {}
     for sec in headings:
         style = styles.get(sec.section_id)
         parent = by_id.get(sec.parent_section_id or 0)
@@ -228,10 +240,15 @@ def _one_type_for_two_levels(
             if not is_name:
                 continue
             style = style._replace(capitals=top.capitals)
+        first.setdefault(parent.section_id, style == top)
         same += style == top
         other += style != top
         named += style == top and is_name
-    return named >= 2 or (same >= 2 and same > other)
+    return (
+        named >= 2
+        or (named == 1 and not other)
+        or (same >= 2 and (same > other or all(first.values())))
+    )
 
 
 def _stands_outside(sec: PaperSection, stack: list[_Open]) -> bool:
