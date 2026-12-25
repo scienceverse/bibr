@@ -13,6 +13,7 @@ to segmented prose with :class:`bibr.input.sentence_offsets.SentenceIndex`.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
@@ -76,9 +77,40 @@ def _break_after_citations(text: str, segments: list[str], styled: str | None) -
 
 # The letter of a figure's panel, which opens a sentence: "(D)", "E.", "b".
 _PANEL_LETTER_RE = re.compile(r"\(?[A-Za-z][).,]?")
+# The panels behind the number of their figure: "Figures 2" + "A–C show".
+_PANELS_RE = re.compile(r"[A-Z](?![\w\s])")
+# The next item of a list or line of affiliations: "2. Second", "6 Pukka".
+_NEXT_ITEM_RE = re.compile(r"\d[\d.,;–-]*\)?\s+[A-Z]")
+_WORD_RE = re.compile(r"[^\W_]+")
 
 
-def _mend_cuts(text: str, segments: list[str]) -> list[str]:
+def _inside_word(text: str, at: int, words: Counter[str]) -> bool:
+    """Whether *at* lies inside a word or a number of *text*.
+
+    That no space is printed there does not show it. A sentence can open right
+    behind a raised citation number ("a poor outcome.14|We hypothesize"), and a
+    line can lose its break ("Conceptualisation|PAA: Writing"). Before a capital
+    the two parts are one word only when the paper has it elsewhere too
+    ("js|Psych"; *words* counts the words of the whole paper).
+    """
+    before, after = text[at - 1], text[at]
+    if not (before.isalnum() and after.isalnum()):
+        return False
+    if after.isdigit():
+        return before.isdigit() or _NEXT_ITEM_RE.match(text, at) is None
+    if not after.isupper():
+        return True
+    if before.isdigit():
+        return _PANELS_RE.match(text, at) is not None
+    start = end = at
+    while start and text[start - 1].isalnum():
+        start -= 1
+    while end < len(text) and text[end].isalnum():
+        end += 1
+    return words[text[start:end].casefold()] > 1
+
+
+def _mend_cuts(text: str, segments: list[str], words: Counter[str]) -> list[str]:
     """Join what a limit inside a word or behind the letter of a panel cut apart.
 
     The sentence model sets such a limit now and then: "Huatuo|GPT-o1 is a model",
@@ -91,8 +123,10 @@ def _mend_cuts(text: str, segments: list[str]) -> list[str]:
         if start < 0:
             mended.append(segment)
             continue
-        inside_word = start == end and text[end - 1 : end].isalnum() and segment[0].isalnum()
-        if mended and (inside_word or _PANEL_LETTER_RE.fullmatch(mended[-1])):
+        if mended and (
+            (start == end and _inside_word(text, end, words))
+            or _PANEL_LETTER_RE.fullmatch(mended[-1])
+        ):
             mended[-1] += text[end:start] + segment
         else:
             mended.append(segment)
@@ -306,6 +340,9 @@ class DocumentAssembler:
             )
 
         seg_iter = iter(all_segments)
+        words = Counter(
+            word.casefold() for entry in self.entries for word in _WORD_RE.findall(entry.text)
+        )
         self.last_text_id = []
         sentences: list[PaperSentence] = []
 
@@ -319,7 +356,7 @@ class DocumentAssembler:
                 # it was printed on, not the page the paragraph started on.
                 cursor = 0
                 segments = _break_after_citations(entry.text, next(seg_iter), styled_source(entry))
-                for segment in _mend_cuts(entry.text, segments):
+                for segment in _mend_cuts(entry.text, segments, words):
                     segment_entry = entry
                     if entry.page_spans:
                         found = entry.text.find(segment, cursor)

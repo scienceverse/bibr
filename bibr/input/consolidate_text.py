@@ -345,6 +345,24 @@ _SUSPENDED_HYPHEN_NEXT_RE = re.compile(
 )
 
 
+# The same after a word: it shares the end of the next compound ("pre-" / "and post-test").
+_SUSPENDED_WORD_NEXT_RE = re.compile(
+    r"(?:and|n?or|versus|vs\.?|und|oder|et(?!\s+al\b)|ou)(?=[ \t\r\n])"
+)
+
+
+def _is_suspended_hyphen(before: str, text: str, i: int, langs: tuple[str, ...]) -> bool:
+    """Whether the hyphen after the word *before* is suspended; *text* goes on at *i*.
+
+    *before* has to be a word by itself, and with the next one it must not make one, as in
+    "Zeal" / "and" and "effect" / "or".
+    """
+    if (after := _SUSPENDED_WORD_NEXT_RE.match(text, i)) is None:
+        return False
+    joined = _max_zipf((before + after.group()).lower(), langs)
+    return joined < 1.5 and _max_zipf(before.lower(), langs) >= joined + 2.0
+
+
 def _stx_digit_compound_end(text: str, i: int) -> tuple[str, int] | None:
     """The hyphen of an STX at *i* that hyphenates a number and where text resumes, or None.
 
@@ -518,13 +536,13 @@ def _resolve_stx_marks(
                     keep = hyphenated
                 elif not keep:
                     printed = _printed_hyphen(left, right, printed_words or {}, reference)
-                    keep = (
-                        printed
-                        if printed is not None
-                        else _stx_alpha_keep_hyphen(
-                            left, right, _lang_candidates(left + right, context_langs)
-                        )
-                    )
+                    langs = _lang_candidates(left + right, context_langs)
+                    if printed is not None:
+                        keep = printed
+                    elif _is_suspended_hyphen(left, text, i + 1, langs):
+                        keep, hyphen = True, "- "
+                    else:
+                        keep = _stx_alpha_keep_hyphen(left, right, langs)
         replacement = hyphen if keep else ""
         parts.append(text[pos:i])
         parts.append(replacement)
@@ -738,6 +756,8 @@ def _dehyphenate_word_linewraps(
             if printed is not None:
                 return f"{left}-{right}" if printed else left + right
         langs = _lang_candidates(left + right, context_langs)
+        if not identifier_context and _is_suspended_hyphen(left, text, match.start("right"), langs):
+            return f"{left}- {right}"
         joined_score = _max_zipf((left + right).lower(), langs)
         if 0.0 < joined_score < _ZIPF_VALID_WORD:
             langs = _best_lexicons((left + right).lower(), langs, joined_score)

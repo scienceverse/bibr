@@ -160,6 +160,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   spelt like its singular. Before, only a dictionary decided, which knows few names and
   technical terms. This needs the PDF's text layer. Where the paper does not print the word a second time, "-related",
   "-induced" and similar endings usually keep their hyphen.
+- Words that a PDF sets close together get their space: whole lines of some Taylor &
+  Francis papers were one word ("tointerpretcautiously"), and Wiley's papers lost the thin
+  space before a unit ("24h", "50μm"). In 512 recent papers 1,200 spaces came back, in 84
+  papers.
+- A hyphen at a line end that waits for the next word keeps its space: "pre- and
+  post-test", not "pre-and post-test" or "mesoand micro-level".
+- Letters with accents are read in Elsevier papers that set them with TeX's fonts ("Müller"
+  was "M€uller"), and where a PDF draws the accents of a line after its letters
+  ("Ćurčić").
 - Signs that some publishers' fonts name wrongly or not at all are read as they are
   printed: Greek letters, `·`, `→` and `=` in journals of the Royal Society of
   Chemistry, brackets, `+`, `=` and `−` in some Nature journals, `±` and `−` in
@@ -170,7 +179,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The raised ring that TeX papers print for a degree sign ("30 ◦C") is `°`. The tick
   and the cross that a table draws with Wingdings are `✓` and `✗`, not "ü" and "û".
 - Joined letters such as "ff" are read when a font gives another letter for them
-  ("eRects" for "effects").
+  ("eRects" for "effects"). Italics and bold type no longer stop at them.
+- `title_formatted` marks only letters that are printed so. In two of five papers that have
+  this field, it had italics and raised letters in the wrong places ("Th<sup>e</sup>
+  ro<i>le of the</i> …").
 - A raised citation number after a full stop ("sites.16 Country") ends its sentence.
   Before, some of these sentences were joined to the next one, and the number could
   start the next sentence or stand in a row of its own. A sentence no longer ends inside

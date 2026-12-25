@@ -79,6 +79,10 @@ _STOPS_INSIDE_RE = re.compile(
 )
 # A number or a bracket goes on with a sentence, unless it counts a list ("2.", "(1)").
 _OPENS_INSIDE_RE = re.compile(r"(?!\(?\w{1,2}[.)]\s)[\d(\[]")
+# How the sentences open that explain a finished title: "*Note.", "Abbreviations:", "A–B Maps".
+_EXPLAINS_RE = re.compile(
+    r"\W*(?:Notes?|Abbreviations?)\s*[.:]|\(?[Aa](?:[),:]|\s*[–-]\s*[A-Za-z]\b)"
+)
 # The letter of a figure's panel: "b, Timing", "(B) Timing", "b Timing" (not "B. subtilis").
 _PANEL_RE = re.compile(r"\(?([A-Za-z])(?:[),:]|\.?\s(?=[A-Z]))")
 # A paragraph of a legend that opens with its panels: "(B) Timing", "(C and D) Scores".
@@ -384,15 +388,22 @@ class _Page:
                     notes.append(index)
         return notes[0] if len(notes) == 1 else None
 
-    def sentences(self, caption: int, caption_box: Box) -> int | None:
+    def sentences(self, caption: int, caption_box: Box, caption_text: str) -> int | None:
         """The sentences under a figure's title, boxed as a caption of their own.
 
         They start at the title's left edge, below the figure. Over another figure
-        such a text is the title of that one.
+        such a text is the title of that one. Under a title with a full stop they say
+        what they are ("Abbreviations: …"), as layout can box a paragraph of the text so.
         """
         if opening_label(self.texts[caption], "figure") is None:
             return None
-        index = self.below(caption_box, _TERMINAL_RE.search, _CAPTION_LABELS)
+        finished = _TERMINAL_RE.search(caption_text)
+
+        def explains(text: str) -> bool:
+            opens = not finished or _EXPLAINS_RE.match(text)
+            return bool(opens and _TERMINAL_RE.search(text))
+
+        index = self.below(caption_box, explains, _CAPTION_LABELS)
         if index is None or not self.figures_at(caption_box)[0]:
             return None
         box = self.boxes[index]
@@ -470,7 +481,10 @@ class _Page:
                     break
                 index = self.below(caption_box, _starts_lowercase)
             legend = self.legend(caption, caption_box)
-            if not legend and (index := self.sentences(caption, caption_box)) is not None:
+            if (
+                not legend
+                and (index := self.sentences(caption, caption_box, caption_text)) is not None
+            ):
                 joined.append(index)
                 self.claimed.add(index)
                 caption_box, caption_text = self.boxes[index], self.texts[index]

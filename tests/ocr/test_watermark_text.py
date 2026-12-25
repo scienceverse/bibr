@@ -24,8 +24,10 @@ from bibr.ocr.pdf_inspection import inspect_pdf, inspection_from_dict, inspectio
 _PAGE_W, _PAGE_H = 612.0, 792.0
 
 # Helvetica advance widths (1/1000 em) for the characters the fixtures use.
-_WIDTHS = dict.fromkeys("abcdeghnopqu0123456789", 556)
-_WIDTHS.update({"f": 278, "i": 222, "j": 222, "l": 222, "m": 833, "r": 333, "s": 500, "t": 278})
+_WIDTHS = dict.fromkeys("abdeghnopqu0123456789", 556)
+_WIDTHS.update(
+    {"c": 500, "f": 278, "i": 222, "j": 222, "l": 222, "m": 833, "r": 333, "s": 500, "t": 278}
+)
 _WIDTHS.update({"v": 500, "w": 722, "x": 500, "y": 500, "k": 500, " ": 278, "-": 333})
 _WIDTHS.update({",": 278, ".": 278, ":": 278, "(": 333, ")": 333})
 _WIDTHS.update({"/": 278, "@": 1015, "?": 556, "=": 584, "_": 556, "[": 278, "]": 278})

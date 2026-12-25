@@ -91,7 +91,7 @@ def test_generated_break_before_punctuation_on_the_same_baseline_is_joined():
     assert "perspective\r\ns" not in text
 
 
-@pytest.mark.parametrize("spacing", [1.45, 1.6, 3.0])
+@pytest.mark.parametrize("spacing", [0.9, 1.1, 1.45, 1.6, 3.0])
 def test_letter_spaced_heading_gets_no_extra_space(spacing):
     """Every gap is word-sized, but no in-word gap is next to it: nothing to split."""
     pdf_bytes = _pdf(_letter_spaced("ABSTRACT", 72, 700, spacing=spacing))
@@ -212,15 +212,15 @@ def test_link_on_the_next_line_leaves_the_words_above_alone():
     assert "first.last@example.edu" in text
 
 
-def _repair_line(text: str) -> str:
+def _repair_line(text: str, gap: float = 3.0) -> str:
     """Repair one 12 pt line of 6 pt wide glyphs.
 
-    "|" is a generated line break at a 3 pt gap and "~" a 3 pt gap with nothing in it.
+    "|" is a generated line break at a 3 pt gap and "~" a *gap* in pt with nothing in it.
     """
     records, glyphs, breaks, x = [], [], set(), 72.0
     for ch in text:
         if ch == "~":
-            x += 3.0
+            x += gap
             continue
         if ch == "|":
             breaks.update((len(records), len(records) + 1))
@@ -260,6 +260,35 @@ def test_generated_break_at_a_word_gap_becomes_a_space_outside_links(line, expec
 def test_generated_break_between_letters_inside_a_link_joins(line, expected):
     """A break pdfium set between two letters or digits of a DOI or URL is not a word gap."""
     assert _repair_line(line) == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("patients~with~a~few", "patients with a few"),
+        ("in~24~h,~then~100~μM", "in 24 h, then 100 μM"),
+        ("in~95%~of~them~(see~Table~2)", "in 95% of them (see Table 2)"),
+        ("M~agnetic", "Magnetic"),  # a capital before its small capitals
+        ("G~(r) over the~(r)", "G(r) over the (r)"),
+        ("R~E~S~U~L~T~S", "RESULTS"),
+        ("SYSTEMAT~I~C", "SYSTEMATIC"),
+        ("when~I~was", "when I was"),
+        ("at~p~=~0.05~or~−~80", "at p=0.05 or−80"),  # the space around a sign
+        ("at~https://osf.io/~abc", "at https://osf.io/abc"),
+    ],
+)
+def test_the_narrow_word_gaps_of_a_tight_line_get_a_space(line, expected):
+    """At 1/12 of the line height, only a gap between two words or numbers counts."""
+    assert _repair_line(line, gap=1.0) == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [("sex~to~greater", "sex to greater"), ("in 3~weeks", "in 3 weeks"), ("BF1~0", "BF10")],
+)
+def test_a_still_narrower_gap_counts_only_before_a_small_letter(line, expected):
+    assert _repair_line(line, gap=0.9) == expected
+    assert _repair_line(line, gap=0.8) == line.replace("~", "")
 
 
 def test_link_run_ends_at_a_bracket_after_punctuation():

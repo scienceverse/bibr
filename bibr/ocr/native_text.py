@@ -333,6 +333,18 @@ _WORD_GAP_MIN = 0.12
 # heading has no in-word gap smaller than its spacing, so it is never split).
 _WORD_GAP_RATIO = 3.0
 _WORD_GAP_FLOOR = 0.02
+# A tight line and the thin space before a unit ("24 h") have narrower word gaps. A sign, or
+# a capital before its small capitals ("M agnetic"), can stand as far off, so only a gap
+# between two words or numbers can be this narrow, with these around it.
+_TIGHT_GAP_MIN = 0.08
+_TIGHT_GAP_AFTER = frozenset(",;:.)]%")
+_TIGHT_GAP_BEFORE = frozenset("([")
+# A gap from here on is one only before a small letter where the letters next to it touch
+# (their gaps are at most the second number).
+_TIGHTEST_GAP_MIN = 0.072
+_TOUCHING_GAP = 0.01
+# The two gaps around a word of one letter are alike. This is the most by which they differ.
+_ONE_LETTER_WORD_RATIO = 1.1
 # Gaps outside this range (in line heights) are not neighbours on one line.
 _LINE_GAP_RANGE = (-0.3, 1.5)
 # No space is inserted before closing punctuation, next to a slash, hyphen,
@@ -484,6 +496,52 @@ def _rising_script(a: _Box, b: _Box) -> bool:
     )
 
 
+def _is_tight_word_gap(
+    gap: float,
+    before: str,
+    after: str,
+    left: tuple[float, str] | None,
+    right: tuple[float, str] | None,
+) -> bool:
+    """Whether a *gap* under ``_WORD_GAP_MIN`` parts two words or numbers.
+
+    *left* is the gap on the other side of the glyph *before*, with the glyph beyond it, and
+    *right* the same for the glyph *after* (None where no glyph follows directly).
+    """
+    if not (
+        gap >= _TIGHTEST_GAP_MIN
+        and (before.isalnum() or before in _TIGHT_GAP_AFTER)
+        and (after.isalnum() or after in _TIGHT_GAP_BEFORE)
+    ):
+        return False
+    in_word = []
+    for near, glyph in ((left, before), (right, after)):
+        if near is None:
+            continue
+        distance, beyond = near
+        if distance < _TIGHTEST_GAP_MIN:
+            in_word.append(distance)
+        elif glyph.isalpha() and beyond.isalpha():
+            # Around "a" or "I" this is a word gap, too. Otherwise the letters are spaced out.
+            alone = glyph == "a" or (glyph in "AI" and beyond.islower())
+            if not alone or max(gap, distance) > _ONE_LETTER_WORD_RATIO * min(gap, distance):
+                return False
+    if not in_word:
+        return False
+    if left is None or left[0] >= _TIGHTEST_GAP_MIN:  # *before* opens its word
+        if after in _TIGHT_GAP_BEFORE:
+            return False  # "f (x)"
+        if before.isupper() and after.isalpha() and (left is None or before not in "AI"):
+            return False  # "M agnetic"
+    if gap < _TIGHT_GAP_MIN:
+        return (
+            after.islower()
+            and (before.islower() or before.isdigit())
+            and max(map(abs, in_word)) <= _TOUCHING_GAP
+        )
+    return gap >= _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR)
+
+
 def _repair_word_boundaries(
     records: list[tuple[str, float, float, bool]],
     glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]],
@@ -501,7 +559,8 @@ def _repair_word_boundaries(
     same size on the same baseline, a generated break is dropped (replaced by
     a space when the gap is word-sized), and a missing space is inserted when
     the gap is at least ``_WORD_GAP_MIN`` of the line height and
-    ``_WORD_GAP_RATIO`` times an in-word gap next to it. Printed whitespace
+    ``_WORD_GAP_RATIO`` times an in-word gap next to it, or parts two words of a
+    tight line (:func:`_is_tight_word_gap`). Printed whitespace
     and printed line breaks are never touched, and no space goes into a
     URL, DOI or e-mail address. *glyphs* holds the record index, char and
     loose box of every non-whitespace glyph, in order; the records in
@@ -552,7 +611,7 @@ def _repair_word_boundaries(
             ha = la[3] - la[1]
             hb = lb[3] - lb[1]
             height = ha if ha >= hb else hb
-            if height <= 0.0 or (lb[0] - la[2]) / height < word_gap_min:
+            if height <= 0.0 or (lb[0] - la[2]) / height < _TIGHTEST_GAP_MIN:
                 continue
         if not (_printable_glyph(ca) and _printable_glyph(cb)):
             continue
@@ -570,10 +629,10 @@ def _repair_word_boundaries(
             if ca.isalnum() and cb.isalnum():
                 marked.add(k)
         else:
-            if gap is None or gap < word_gap_min or not _may_split(ca, cb):
+            if gap is None or not _may_split(ca, cb):
                 continue
-            in_word = []
-            for j in (k - 1, k + 1):
+            near: list[tuple[float, str] | None] = [None, None]
+            for side, j in enumerate((k - 1, k + 1)):
                 if not 0 <= j < n_pairs:
                     continue
                 ri, ci, li = glyphs[j]
@@ -582,10 +641,15 @@ def _repair_word_boundaries(
                     continue
                 if _printable_glyph(ci) and _printable_glyph(cj):
                     neighbour = _same_line_gap(li, lj)
-                    if neighbour is not None and neighbour < word_gap_min:
-                        in_word.append(neighbour)
-            if not in_word or gap < _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR):
-                continue
+                    if neighbour is not None:
+                        near[side] = neighbour, cj if side else ci
+            if gap < word_gap_min:
+                if not _is_tight_word_gap(gap, ca, cb, *near):
+                    continue
+            else:
+                in_word = [n[0] for n in near if n is not None and n[0] < word_gap_min]
+                if not in_word or gap < _WORD_GAP_RATIO * max(max(in_word), _WORD_GAP_FLOOR):
+                    continue
         insert[ra] = (
             (la[2] + lb[0]) / 2.0,
             (max(la[1], lb[1]) + min(la[3], lb[3])) / 2.0,
@@ -717,41 +781,49 @@ _ACCENTS_BELOW = frozenset("\u00b8\u02db")
 _DOTLESS = {"\u0131": "i", "\u0237": "j"}
 
 _ACCENT_MIN_OVERLAP = 0.5
+# Some PDFs draw the accents of a line after its words: "Losing ¨" for "Lösing". The letter
+# is then up to a line of glyphs back.
+_ACCENT_REACH = 120
+
+
+def _distance_to_accent(accent: str, box: _Box, letter: str, letter_box: _Box | None) -> float:
+    """How far the middle of *accent* is from that of *letter*; infinite if it is not on it."""
+    if letter_box is None or len(letter) != 1 or not letter.isalpha():
+        return math.inf
+    left, bottom, right, top = letter_box
+    # Most of the narrower ink box lies under (over) the other: a narrow
+    # stem such as a dotless i sits under part of a wider accent.
+    overlap = min(right, box[2]) - max(left, box[0])
+    narrower = min(right - left, box[2] - box[0])
+    if narrower <= 0 or overlap < _ACCENT_MIN_OVERLAP * narrower:
+        return math.inf
+    accent_y, letter_y = (box[1] + box[3]) / 2.0, (bottom + top) / 2.0
+    # Within one letter height: not a letter on the line below.
+    if abs(accent_y - letter_y) > top - bottom:
+        return math.inf
+    if (accent_y < letter_y) != (accent in _ACCENTS_BELOW):
+        return math.inf
+    return abs(box[0] + box[2] - left - right) / 2.0
 
 
 def _spacing_accent_targets(glyphs: Sequence[tuple[str, _Box | None]]) -> dict[int, int]:
-    """Map the index of each spacing accent set on a neighbouring letter to that letter."""
+    """Map the index of each spacing accent set on a letter to that letter."""
     targets: dict[int, int] = {}
     for index, (ch, box) in enumerate(glyphs):
         if ch not in _SPACING_ACCENTS or box is None:
             continue
-        centre_x = (box[0] + box[2]) / 2.0
-        centre_y = (box[1] + box[3]) / 2.0
-        best: tuple[float, int] | None = None
-        for other in (index - 1, index + 1, index - 2, index + 2):
-            if not 0 <= other < len(glyphs):
-                continue
-            letter, letter_box = glyphs[other]
-            if letter_box is None or len(letter) != 1 or not letter.isalpha():
-                continue
-            left, bottom, right, top = letter_box
-            # Most of the narrower ink box lies under (over) the other: a narrow
-            # stem such as a dotless i sits under part of a wider accent.
-            overlap = min(right, box[2]) - max(left, box[0])
-            narrower = min(right - left, box[2] - box[0])
-            if narrower <= 0 or overlap < _ACCENT_MIN_OVERLAP * narrower:
-                continue
-            letter_y = (bottom + top) / 2.0
-            # Within one letter height: not a letter on the line below.
-            if abs(centre_y - letter_y) > top - bottom:
-                continue
-            if (centre_y < letter_y) != (ch in _ACCENTS_BELOW):
-                continue
-            distance = abs(centre_x - (left + right) / 2.0)
-            if best is None or distance < best[0]:
-                best = (distance, other)
-        if best is not None:
-            targets[index] = best[1]
+        beside = (index - 1, index + 1, index - 2, index + 2)
+        before = range(index - 3, index - _ACCENT_REACH, -1)
+        for others in (beside, before):
+            distances = {
+                other: _distance_to_accent(ch, box, *glyphs[other])
+                for other in others
+                if 0 <= other < len(glyphs)
+            }
+            nearest = min(distances, key=distances.__getitem__, default=index)
+            if distances.get(nearest, math.inf) < math.inf:
+                targets[index] = nearest
+                break
     return targets
 
 

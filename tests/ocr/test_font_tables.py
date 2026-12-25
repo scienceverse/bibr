@@ -17,6 +17,7 @@ import pytest
 from bibr.fusion import fuse
 from bibr.ocr import _lzw, font_tables
 from bibr.ocr.font_tables import _stix_two_math, _write_table, repaired_font_tables
+from bibr.ocr.native_text import get_native_text_in_bbox
 from bibr.pipeline.context import PipelineContext, RunConfig
 from bibr.pipeline.progress import NullProgress
 from bibr.pipeline.stages.validate import ValidateStage
@@ -365,6 +366,51 @@ def test_the_signs_that_hindawis_symbol_font_leaves_out():
 
     other = _pdf(_table(signs, digits=2), line, b"ABCDEF+CambriaMath")
     assert repaired_font_tables(other) is other
+
+
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize(
+    ("name", "places", "text"),
+    [
+        (b"ABCDEF+TeX_CM_Roman", [19, 20, 24, 94, 126, 127, 12, 65], "´ˇ¸ˆ˜¨fiA"),
+        (b"ABCDEF+TeX_CM_Maths_Italic", [11, 26, 33, 58, 59, 61, 97], "αρω.,/a"),
+        (b"ABCDEF+TeX_CM_Maths_Symbols", [6, 20, 33, 49, 78], "±≤→∞N"),
+        (b"ABCDEF+TeX_CM_Bold_Maths_Symbols", [1, 2], "·×"),
+    ],
+)
+def test_texs_fonts_with_a_table_like_a_font_of_text(first, name, places, text):
+    """Elsevier's tables know no accent and no Greek letter: "Mu€ller", "Iba\ufffdn~ez"."""
+    signs = {first + place: chr(place) if place > 31 else "\ufffd" for place in range(1, 127)}
+    signs[first + 127] = "€"
+    pdf = _pdf(_table(signs, digits=2), [first + place for place in places], name)
+
+    assert _read(repaired_font_tables(pdf)) == text
+
+
+def test_a_table_that_two_tex_fonts_share():
+    """ "Ibá" is in the roman font and "λ < b" in the italic one, by the same table."""
+    signs = {1 + place: chr(place) if place > 31 else "\ufffd" for place in range(1, 127)}
+    line = [1 + place for place in (*b"Ib", 19, *b"a", 32, 21, 32, *b"<", 32, *b"b")]
+    objects = _objects(_table(signs, digits=2), line, b"ABCDEF+TeX_CM_Roman")
+    roman, italic = (
+        b"BT /%s 10 Tf %d 700 Td <%s> Tj ET" % (font, x, b"".join(b"%04X" % code for code in codes))
+        for font, x, codes in ((b"M", 72, line[:4]), (b"I", 100, line[4:]))
+    )
+    objects[3] = _stream(roman + b" " + italic)
+    objects[2] = objects[2].replace(b"/M %d 0 R" % _FONT, b"/M %d 0 R /I 9 0 R" % _FONT)
+    for font, end in ((objects[_FONT - 1], b"[10 0 R]"), (objects[_FONT], b"")):
+        font = font.replace(b"TeX_CM_Roman", b"TeX_CM_Maths_Italic")
+        objects.append(font.replace(b"[6 0 R]", end))
+    pdf = repaired_font_tables(serialize_pdf(objects))
+
+    assert get_native_text_in_bbox(pdf, 0, [0, 0, 1000, 1000]).split() == ["Ib´a", "λ", "<", "b"]
+
+
+def test_a_right_table_of_a_tex_font_stays():
+    signs = {1: "·", 2: "×", 0x41: "𝒜", 0x88: "="}
+    pdf = _pdf(_table(signs, digits=2), [1, 2, 0x88], b"ABCDEF+TeX_CM_Maths_Symbols")
+
+    assert _read(repaired_font_tables(pdf)) == "·×="
 
 
 def test_a_new_table_is_as_short_as_one_with_ranges():

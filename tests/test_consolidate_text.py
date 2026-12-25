@@ -258,6 +258,26 @@ class TestStxSoftHyphen:
         assert fix_ocr_artifacts("a 3\x02\nandrostane ring") == "a 3-androstane ring"
         assert fix_ocr_artifacts("the 4\x02\nO-methyl group") == "the 4-O-methyl group"
 
+    def test_stx_after_a_word_before_and_is_a_suspended_hyphen(self):
+        # "pre-" at the line end shares the end of "post-test" on the next line.
+        for word, rest in (
+            ("pre", "and post-test scores"),
+            ("Alcohol", "and Drug-Related Misdemeanors"),
+            ("in", "and outpatient care"),
+            ("hypo", "or hypercalcemia"),
+            ("lipopolysaccharide", "and glucan-binding protein"),
+            ("pre", "versus post-operative"),
+        ):
+            assert fix_ocr_artifacts(f"{word}\x02{rest}") == f"{word}- {rest}"
+            assert fix_ocr_artifacts(f"{word}-\n{rest}") == f"{word}- {rest}"
+
+    def test_stx_inside_a_word_that_ends_in_and_or_or_joins(self):
+        for word, rest in (("Zeal", "and"), ("effect", "or"), ("neurotransmitt", "or")):
+            assert fix_ocr_artifacts(f"{word}\x02{rest} of") == f"{word}{rest} of"
+        # The document's own spelling decides first.
+        printed = count_printed_words("The lightand of the lightand.")
+        assert fix_ocr_artifacts("a light\x02and of", printed_words=printed) == "a lightand of"
+
     def test_stx_next_to_digit_needs_a_letter_or_digit_beyond(self):
         # A mark between a number and punctuation or a space is no hyphen of a code.
         assert fix_ocr_artifacts("rose 4.26\x02 then") == "rose 4.26 then"

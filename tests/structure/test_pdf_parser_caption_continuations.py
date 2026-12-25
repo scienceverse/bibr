@@ -488,6 +488,31 @@ def test_the_sentences_under_a_figure_title_belong_to_the_caption():
 
 
 @pytest.mark.parametrize(
+    ("text", "is_legend"),
+    [
+        ("Abbreviations: CI, confidence interval; SE, standard error.", True),
+        ("*Note. Higher scores mean less distress.", True),
+        ("A–B Maps of the clusters in both groups.", True),
+        ("P3 and P4 lie on opposite sides of the front.", False),
+        ("A Bayesian model shows the same.", False),
+    ],
+)
+def test_the_sentences_under_a_finished_title_say_what_they_are(text, is_legend):
+    """Layout can take a paragraph of the text under a caption for a caption, too."""
+    title = f"{_TITLE}."
+    page = [
+        _region(0, "image", bbox=[155, 138, 855, 721], image_b64="fig"),
+        _region(1, "figure_title", title, [94, 733, 427, 746]),
+        _region(2, "figure_title", text, [94, 748, 914, 818]),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    assert contents.figures[0].caption == (f"{title}\n{text}" if is_legend else title)
+    assert body == ([] if is_legend else [text])
+
+
+@pytest.mark.parametrize(
     ("text", "box", "next_figure"),
     [
         ("Appendix E\nTextiles and Clothing", [94, 748, 427, 778], None),

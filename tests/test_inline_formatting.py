@@ -85,6 +85,21 @@ def test_transfer_follows_repairs_and_splits():
     assert second == "Then <i>R</i><sup>2</sup> = .4 &amp; more."
 
 
+def test_letters_found_all_over_another_text_carry_no_style():
+    """A title without formatting is looked for in the first paragraphs, which do not hold it."""
+    source = (
+        "The <i>Journal</i> of Tests. Ann <b>Example</b><sup>1</sup>, Bo Sample<sup>2</sup>. "
+        "<b>Background:</b> The role of pharmacists is not clear. <b>Methods:</b> We asked clinical "
+        "staff about contrast. <i>Results:</i> They had media training. The safety was good, and "
+        "the assessment of it <i>in vivo</i> was fair."
+    )
+    title = "The role of the clinical pharmacist in contrast media safety assessment"
+    assert transfer(title, source) is None
+    # The same words together, one of them repaired, do carry their style.
+    kept = "They had media traning. The safety was good, and the assessment of it in vivo was fair."
+    assert transfer(kept, source) == kept.replace("in vivo", "<i>in vivo</i>")
+
+
 def test_transfer_matches_ligatures_and_dashes():
     assert transfer("the first test-retest", "the <i>ﬁrst</i> test–retest") == (
         "the <i>first</i> test-retest"
@@ -215,6 +230,9 @@ def test_a_page_in_one_roman_font_records_no_styles():
         ("NimbusRomNo9L-ReguItal", ITALIC),
         ("AdvOT596495f2.I", ITALIC),
         ("AdvOT596495f2.B", BOLD),
+        ("AdvOT596495f2.I+fb", ITALIC),
+        ("AdvOT596495f2.B+20", BOLD),
+        ("AdvOT07517017+fb", 0),
         ("Arial-BoldMT", BOLD),
         ("Calibri", 0),
         ("Digit", 0),

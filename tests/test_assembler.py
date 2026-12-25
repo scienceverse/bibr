@@ -219,7 +219,18 @@ def test_append_normalizes_unicode_to_nfc():
     ("segments", "expected"),
     [
         # Inside a word: the model breaks where no space is printed.
-        (["We used Huatuo", "GPT-o1 here. ", "It ran."], ["We used HuatuoGPT-o1 here.", "It ran."]),
+        (
+            ["We used Huatuo", "GPT-o1 here. ", "HuatuoGPT-o1 ran."],
+            ["We used HuatuoGPT-o1 here.", "HuatuoGPT-o1 ran."],
+        ),
+        (["Hypothesis 3", "a. ", "T", "he end."], ["Hypothesis 3a.", "The end."]),
+        (["Figures 2", "A–C show it."], ["Figures 2A–C show it."]),
+        (["in atypical forms", "15,73-78 (Table 2)."], ["in atypical forms15,73-78 (Table 2)."]),
+        # No space, and yet a new sentence, line or item.
+        (["A poor outcome.14", "We think so."], ["A poor outcome.14", "We think so."]),
+        (["It holds.11–13", "A later survey."], ["It holds.11–13", "A later survey."]),
+        (["BJK: Writing", "PAA: Funding"], ["BJK: Writing", "PAA: Funding"]),
+        (["Kampala, Uganda", "6 Pukka Services"], ["Kampala, Uganda", "6 Pukka Services"]),
         # The letter of a panel opens the sentence behind it.
         (
             ["(D) ", "Response times. ", "(E) ", "Accuracy."],
@@ -229,7 +240,6 @@ def test_append_normalizes_unicode_to_nfc():
         (["Results ", "We found 3 ", "of 4."], ["Results", "We found 3", "of 4."]),
         (["It ended.", "Then it began."], ["It ended.", "Then it began."]),
     ],
-    ids=["inside a word", "panel letters", "between words", "behind a full stop"],
 )
 def test_a_limit_inside_a_word_or_behind_a_panel_letter_is_no_sentence_limit(segments, expected):
     assert _emitted("".join(segments), segments, None) == expected

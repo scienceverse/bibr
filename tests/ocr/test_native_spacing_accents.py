@@ -39,10 +39,11 @@ def _name(
     x: float = 72.0,
     y: float = 700.0,
     accent_first: bool = False,
+    accents_last: bool = False,
     size: float = 12.0,
 ) -> bytes:
     """Draw *parts* as (letter, accent or None); an accent is centred on its letter."""
-    out = b""
+    out = last = b""
     for letter, accent in parts:
         code, width = _DOTLESS_I if letter == "ı" else (letter, None)
         advance = (width / 1000.0 * size) if width else _width(letter, size)
@@ -52,9 +53,12 @@ def _name(
             accent_code, accent_width = _ACCENTS[accent]
             ax = x + (advance - accent_width / 1000.0 * size) / 2.0
             accent_obj = _bt(accent_code, ax, y, size=size)
+        if accents_last:
+            last += accent_obj
+            accent_obj = b""
         out += accent_obj + letter_obj if accent_first else letter_obj + accent_obj
         x += advance
-    return out
+    return out + last
 
 
 def _plain(text: str) -> list[tuple[str, str | None]]:
@@ -134,6 +138,13 @@ def test_macron_after_its_letter():
     parts = [*_plain("T"), ("o", "¯"), *_plain("kyo")]
 
     assert _text(_name(parts)) == "Tōkyo"
+
+
+def test_accents_that_are_drawn_after_their_line():
+    """They came out as "Paez and Losing ´¨, 2017", and no citation found its reference."""
+    parts = [("P", None), ("a", "´"), *_plain("ez and L"), ("o", "¨"), *_plain("sing, 2017")]
+
+    assert _text(_name(parts, accents_last=True)) == "Páez and Lösing, 2017"
 
 
 def test_accent_at_a_line_end_does_not_land_on_the_next_line():

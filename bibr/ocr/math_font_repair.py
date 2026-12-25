@@ -96,8 +96,17 @@ _ADVP4C4E46_MAP: dict[int, int] = {
     0x006F: 0x007D,  # 'o' -> '}'
 }
 
+# TeX's roman font has accents where ASCII has other signs: "H€allberg" is Hällberg and
+# "Fraz~ao" Frazão. Its "ˆ" can be a "^" that the author typed ("R^2"), so that one stays.
+_TEX_ROMAN_MAP: dict[int, int] = {
+    0x005F: 0x02D9,  # '_' -> '˙'
+    0x007E: 0x02DC,  # '~' -> '˜'
+    0x20AC: 0x00A8,  # '€' -> '¨'
+}
+
 # Oxford / OUP TeX_CM_Maths_Symbols Latin-1 operator slots observed in IJE PDFs.
 _TEX_CM_MATHS_SYMBOLS_MAP: dict[int, int] = {
+    0x0000: 0x2212,  # the first place -> '−'
     0x00BC: 0x003D,  # '¼' -> '='
     0x00FE: 0x002B,  # 'þ' -> '+'
     0x00F0: 0x0028,  # 'ð' -> '('
@@ -112,6 +121,32 @@ _TEX_ITALIC_MAP: dict[int, int] = {
     0x003B: 0x002C,  # ';' -> ','
     0x003D: 0x002F,  # '=' -> '/'
 }
+
+# What stands in the places of TeX's fonts, from the right tables that Wiley's PDFs have. A
+# place that is not listed has the character of ASCII, or a script letter instead of it.
+TEX_SYMBOLS = "−·×∗÷⋄±∓⊕⊖⊗⊘⊙◯°•≍≡⊆⊇≤≥⪯⪰∼≈⊂⊃≪≫≺≻"
+TEX_PLACES: dict[str, dict[int, str]] = {
+    "roman": {
+        **dict(enumerate("ΓΔΘΛΞΠΣΥΦΨΩﬀﬁﬂﬃﬄıȷ`´ˇ˘¯˚¸ßæœøÆŒØ\u0337")),
+        **dict(zip(map(ord, "\"'<>\\^_`{|}~\x7f"), "”’¡¿“ˆ˙‘–—˝˜¨", strict=True)),
+    },
+    "italic": {
+        **dict(enumerate("ΓΔΘΛΞΠΣΥΦΨΩαβγδϵζηθικλμνξπρστυϕχψωεϑϖϱςφ↼↽⇀⇁˓˒▹◃")),
+        **dict(zip(map(ord, ":;=?@[\\]^_`{|}~"), ".,/⋆∂♭♮♯⌣⌢ℓıȷ℘\u20d7", strict=True)),
+    },
+    "symbols": {
+        **dict(enumerate(TEX_SYMBOLS + "←→↑↓↔↗↘≃⇐⇒⇑⇓⇔↖↙∝′∞∈∋△▽/↦∀∃¬∅ℜℑ⊤⊥ℵ")),
+        **dict(enumerate("∪∩⊎∧∨⊢⊣⌊⌋⌈⌉{}⟨⟩|‖↕⇕\\≀√∐∇∫⊔⊓⊑⊒§†‡¶♣♢♡♠∠≅⋈⊨⇌()+=[]", ord("["))),
+    },
+}
+# Where fonts share a table that does not know a sign, :mod:`bibr.ocr.font_tables` gives it the
+# place in the font above this number.
+TEX_PLACE = 0xF000
+
+
+def _by_tex_place(kind: str) -> dict[int, int]:
+    return {TEX_PLACE + place: ord(sign) for place, sign in TEX_PLACES[kind].items()}
+
 
 # APA's journals from 2021 on, read off the printed pages. AdvPSMP13 holds the
 # small Greek letters in alphabetical order: nine of them seen, all in place.
@@ -219,6 +254,7 @@ LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
     "advp4c4e74": _ADVP4C4E74_MAP,
     "advp4c4e46": _ADVP4C4E46_MAP,
     "advp4c4e51": _TEX_ITALIC_MAP,
+    "advp4c4e59": _TEX_ROMAN_MAP,
     "advp6658": _ADVP6658_MAP,
     "advp7da6": _ADVP7DA6_MAP,
     "advp7ded": _ADVP7DED_MAP,
@@ -239,9 +275,10 @@ LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
     "mathematicalpi-four": _MATH_PI_MAP,
     "mathematicalpi-1": _MATH_PI_ONE_MAP,
     "mathematicalpi-4": _MATH_PI_MAP,
-    "tex_cm_bold_maths_symbols": _TEX_CM_MATHS_SYMBOLS_MAP,
-    "tex_cm_maths_italic": _TEX_ITALIC_MAP,
-    "tex_cm_maths_symbols": _TEX_CM_MATHS_SYMBOLS_MAP,
+    "tex_cm_bold_maths_symbols": {**_TEX_CM_MATHS_SYMBOLS_MAP, **_by_tex_place("symbols")},
+    "tex_cm_maths_italic": {**_TEX_ITALIC_MAP, **_by_tex_place("italic")},
+    "tex_cm_maths_symbols": {**_TEX_CM_MATHS_SYMBOLS_MAP, **_by_tex_place("symbols")},
+    "tex_cm_roman": {**_TEX_ROMAN_MAP, **_by_tex_place("roman")},
     "wingdings": _WINGDINGS_MAP,
     "wingdings-regular": _WINGDINGS_MAP,
 }
@@ -289,7 +326,6 @@ _PI_FONT_RE = re.compile(r"(?:math|comm)[\w -]*pi")
 # TeX's; higher ones are printable codes, which the fixed maps cover.
 # Macmillan's symbol font in Nature's journals has the same names and codes, and the
 # names in Advent's Symbol font are the codes of Adobe's.
-TEX_SYMBOLS = "−·×∗÷⋄±∓⊕⊖⊗⊘⊙◯°•≍≡⊆⊇≤≥⪯⪰∼≈⊂⊃≪≫≺≻"
 _ADVENT_SYMBOLS = {**{f"C{n}": sign for n, sign in enumerate(TEX_SYMBOLS)}, "C138": "]"}
 _SYMBOL_NAMES = {f"C{code}": sign for code, sign in _SYMBOLS.items()}
 _TEX_SIGNS: dict[str, dict[str, str]] = {
