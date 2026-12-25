@@ -675,11 +675,14 @@ def test_statements_under_a_declarations_heading_are_its_subsections():
             3, "Ethics approval and consent to participate", CanonicalSection.ETHICS, "exact_alias"
         ),
         _parsed(4, "Competing interests", CanonicalSection.COI, "exact_alias"),
-        _parsed(5, "References", CanonicalSection.REFERENCES, "exact_alias"),
-        _parsed(6, "Funding", CanonicalSection.FUNDING, "exact_alias"),
+        _parsed(5, "Declaration of generative AI use", CanonicalSection.ENDNOTE, "exact_alias"),
+        _parsed(6, "References", CanonicalSection.REFERENCES, "exact_alias"),
+        _parsed(7, "Funding", CanonicalSection.FUNDING, "exact_alias"),
+        _parsed(8, "Declaration of generative AI use", CanonicalSection.ENDNOTE, "exact_alias"),
     ]
     assign_hierarchy_from_top_level(secs)
-    assert _tree(secs) == [(1, 1, 0), (2, 1, 0), (3, 2, 2), (4, 2, 2), (5, 1, 0), (6, 1, 0)]
+    below = [(3, 2, 2), (4, 2, 2), (5, 2, 2)]
+    assert _tree(secs) == [(1, 1, 0), (2, 1, 0), *below, (6, 1, 0), (7, 1, 0), (8, 1, 0)]
 
 
 def test_numbered_study_markers_parent_their_subsections():

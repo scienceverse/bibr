@@ -238,7 +238,7 @@ def test_from_dict_roundtrips_to_dict():
         font_weight="bold",
         font_bold=True,
         is_italic=False,
-        print_style=(11.5, 7, True),
+        print_style=(11.5, 7, True, False),
         page_w=595.0,
         page_h=842.0,
         native_text_used=True,

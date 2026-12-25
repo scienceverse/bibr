@@ -75,9 +75,10 @@ class OcrRegionResult:
     font_weight: int | float | str | None = None
     font_bold: bool | None = None
     is_italic: bool | None = None
-    # The type a heading is set in: size in points, weight 4-8 and whether it is
-    # upright (bibr.ocr.char_styles.dominant_type). It gives the heading's level.
-    print_style: tuple[float, int, bool] | None = None
+    # The type a heading is set in: size in points, weight 4-8, whether it is upright
+    # and whether it is centred (dominant_type and is_centred in
+    # bibr.ocr.char_styles). It gives the heading's level.
+    print_style: tuple[float, int, bool, bool] | None = None
     page_w: float | None = None
     page_h: float | None = None
     # Containment-correct region bbox in PDF points (bottom-left origin, y-up),

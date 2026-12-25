@@ -1596,7 +1596,14 @@ class PDFParser(HeadingHandlersMixin):
             # SECTION_HEADING, so a row demoted back to body/caption can
             # still join the carry-over, across a barrier.
             self._mark_carry_over_barrier()
-            self._handle_heading("paragraph_title", heading, page_number, bbox, from_ocr=from_ocr)
+            self._handle_heading(
+                "paragraph_title",
+                heading,
+                page_number,
+                bbox,
+                from_ocr=from_ocr,
+                print_style=(region_meta or {}).get("print_style"),
+            )
             return
 
         if self._stage_pending_table_label_fragment(
@@ -1755,6 +1762,7 @@ class PDFParser(HeadingHandlersMixin):
                 "font_size": region.font_size,
                 "font_bold": region.font_bold,
                 "is_italic": region.is_italic,
+                "print_style": region.print_style,
                 # The 0..1000 layout-space box; the export converts it to
                 # points on the displayed page (bibr.export.geometry).
                 "bbox": list(bbox_tuple) if bbox_tuple else None,

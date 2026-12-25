@@ -298,13 +298,17 @@ _AI_STATEMENT_RE = re.compile(
 _AI_STATEMENT_WORD_RE = re.compile(r"statement|declaration|manuscript|writing process")
 
 
+def is_ai_statement(header_text: str) -> bool:
+    """Whether a heading opens a statement on the use of AI."""
+    return _AI_STATEMENT_RE.fullmatch(normalize_text(header_text)) is not None
+
+
 def may_be_ai_topic(header_text: str) -> bool:
     """Whether a heading typed as a statement on the use of AI can be a topic as
     well ("Generative AI use" among the measures of a survey)."""
-    header = normalize_text(header_text)
     return (
-        _AI_STATEMENT_RE.fullmatch(header) is not None
-        and _AI_STATEMENT_WORD_RE.search(header) is None
+        is_ai_statement(header_text)
+        and _AI_STATEMENT_WORD_RE.search(normalize_text(header_text)) is None
     )
 
 

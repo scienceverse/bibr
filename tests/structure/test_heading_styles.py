@@ -12,14 +12,21 @@ BIG = (14.0, 7, True)
 MIDDLE = (12.0, 7, True)
 SMALL = (10.0, 7, True)
 ITALIC = (12.0, 7, False)
+CENTRED = (12.0, 7, True, True)
 
 
-def _sections(rows: list[tuple[str, tuple[float, int, bool] | None]]) -> list[PaperSection]:
-    """Sections as the classifier and the rule by name and order leave them."""
+def _sections(rows: list[tuple[str, tuple | None]]) -> list[PaperSection]:
+    """Sections as the classifier and the rule by name and order leave them.
+
+    A style without a fourth value is that of a heading at the left."""
     sections = []
     for index, (header, style) in enumerate(rows, start=1):
         section = PaperSection(
-            section_id=index, header=header, level=2, parent_section_id=0, print_style=style
+            section_id=index,
+            header=header,
+            level=2,
+            parent_section_id=0,
+            print_style=(*style, False)[:4] if style else None,
         )
         section.section_type, section.classification_score = classify_headers_batch([header])[0]
         if section.classification_score:
@@ -30,7 +37,7 @@ def _sections(rows: list[tuple[str, tuple[float, int, bool] | None]]) -> list[Pa
     return sections
 
 
-def _tree(rows: list[tuple[str, tuple[float, int, bool] | None]]) -> list[tuple[str, int, str]]:
+def _tree(rows: list[tuple[str, tuple | None]]) -> list[tuple[str, int, str]]:
     """Header, level and parent of every heading after both rules."""
     sections = _sections(rows)
     nest_by_print(sections, set(detect_study_markers(sections)))
@@ -546,20 +553,115 @@ def test_the_headings_of_an_abstract_are_not_the_top_level(abstract, page, level
     assert [section.level for section in sections[len(abstract) :]] == levels
 
 
+def test_a_manuscript_in_apa_style_centres_its_parts():
+    """All in 12 pt bold: the parts in the middle, their subsections at the left."""
+    assert _tree(
+        [
+            # The title of the paper stands over the introduction and fills the line.
+            ("Introduction", MIDDLE),
+            ("The present study", MIDDLE),
+            ("Method", CENTRED),
+            ("Participants", MIDDLE),
+            ("Materials", MIDDLE),
+            ("Attention task", ITALIC),
+            ("Results", CENTRED),
+            ("Manipulation check", MIDDLE),
+            ("Discussion", CENTRED),
+            ("Constraints on generality", MIDDLE),
+            ("References", CENTRED),
+        ]
+    ) == [
+        ("Introduction", 1, ""),
+        ("The present study", 2, "Introduction"),
+        ("Method", 1, ""),
+        ("Participants", 2, "Method"),
+        ("Materials", 2, "Method"),
+        ("Attention task", 3, "Materials"),
+        ("Results", 1, ""),
+        ("Manipulation check", 2, "Results"),
+        ("Discussion", 1, ""),
+        ("Constraints on generality", 2, "Discussion"),
+        ("References", 1, ""),
+    ]
+
+
+def test_studies_and_topics_in_the_middle_hold_the_headings_at_the_left():
+    studies = [("Introduction", CENTRED), ("Study 1", CENTRED), ("Method", MIDDLE)]
+    studies += [("Participants", ITALIC), ("Results", MIDDLE), ("Study 2", CENTRED)]
+    studies += [("Method", MIDDLE), ("Results", MIDDLE), ("General Discussion", CENTRED)]
+    levels = [level for _, level, _ in _tree([*studies, ("References", CENTRED)])]
+    assert levels == [1, 1, 2, 3, 2, 1, 2, 2, 1, 1]
+
+    # A paper on theory names few parts.
+    topics = [("Introduction", CENTRED), ("Scope", MIDDLE), ("Two kinds of cue", CENTRED)]
+    topics += [("The inferential view", MIDDLE), ("Calibration", MIDDLE), ("Conclusion", CENTRED)]
+    levels = [level for _, level, _ in _tree([*topics, ("References", CENTRED)])]
+    assert levels == [1, 2, 1, 2, 2, 1, 1]
+
+
+def test_a_paper_without_headings_stays_as_it_is():
+    for rows in ([], [("Title of the paper", BIG)], [("Introduction", None)]):
+        sections = _sections(rows)
+        before = [(section.level, section.parent_section_id) for section in sections]
+        nest_by_print(sections)
+        assert [(section.level, section.parent_section_id) for section in sections] == before
+
+
+def test_one_centred_part_does_not_make_centred_a_level():
+    """A journal that centres "Bibliography" only."""
+    rows = [("Introduction", MIDDLE), ("Research hypotheses", MIDDLE), ("Methodology", MIDDLE)]
+    rows += [("Results", MIDDLE), ("Recommendations", MIDDLE), ("Bibliography", CENTRED)]
+    assert _tree(rows) == _tree([(header, MIDDLE) for header, _ in rows])
+
+
+def test_the_headings_of_a_supplement_lie_below_its_title():
+    rows = [("Introduction", BIG), ("Methods", BIG), ("Sample", MIDDLE), ("Results", BIG)]
+    rows += [("Discussion", BIG), ("References", BIG), ("Supplementary figures", (20.0, 4, True))]
+    rows += [("Supplementary text", (20.0, 4, True)), ("Recording of the sessions", MIDDLE)]
+    rows += [("Second analysis of the data", BIG), ("Exclusions", MIDDLE)]
+    assert _tree(rows)[6:] == [
+        ("Supplementary figures", 1, ""),
+        ("Supplementary text", 1, ""),
+        ("Recording of the sessions", 2, "Supplementary text"),
+        ("Second analysis of the data", 2, "Supplementary text"),
+        ("Exclusions", 3, "Second analysis of the data"),
+    ]
+
+
+def test_a_study_behind_a_list_of_references_keeps_its_place():
+    """The introduction can end in a list of its own, long before the body does."""
+    regular = (12.0, 4, True)
+    rows = [("Introduction", MIDDLE), ("References", None), ("Methods", MIDDLE)]
+    rows += [("Experiment 1: Online sample", regular), ("Participants", regular)]
+    rows += [("Results", MIDDLE), ("Discussion", MIDDLE)]
+    assert _tree(rows)[2:5] == [
+        ("Methods", 1, ""),
+        ("Experiment 1: Online sample", 2, "Methods"),
+        ("Participants", 2, "Methods"),
+    ]
+
+
 def test_the_parser_keeps_the_type_of_a_heading():
+    """Also where the layout calls the heading a text."""
     page = [
         {
             "index": index,
-            "label": "paragraph_title",
+            "label": label,
             "content": header,
             "bbox_2d": [100, 100 * index, 500, 100 * index + 20],
             "_print_style": style,
         }
-        for index, (header, style) in enumerate(
-            [("Methods", [14.0, 7, True]), ("Participants", None)], start=1
+        for index, (label, header, style) in enumerate(
+            [
+                ("paragraph_title", "Methods", [14.0, 7, True, True]),
+                ("text", "Experiment 1: Online sample", [12.0, 4, True, False]),
+                ("paragraph_title", "Participants", None),
+            ],
+            start=1,
         )
     ]
     contents = PDFParser([page]).parse()
     styles = {s.header: s.print_style for s in contents.sections}
-    assert styles["Methods"] == (14.0, 7, True)
+    assert styles["Methods"] == (14.0, 7, True, True)
+    assert styles["Experiment 1: Online sample"] == (12.0, 4, True, False)
     assert styles["Participants"] is None

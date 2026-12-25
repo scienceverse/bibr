@@ -12,8 +12,8 @@ boxes are larger still. The top level is the highest type in which the paper
 sets at least two of its parts ("Methods", "Results", "References") or studies
 ("Study 1", "Study 2"). A paper that numbers its headings says the level itself
 and is left alone. So are a thesis with its chapters, a paper without a type for
-its parts, and one that sets a part and its subsections in the same type, as
-manuscripts in APA style do.
+its parts, and one that prints a part and its subsections alike. A manuscript in
+APA style sets both in 12 pt bold, but only the part in the middle of the page.
 """
 
 from collections import defaultdict
@@ -45,12 +45,13 @@ _FRONT_TYPES = frozenset(
 
 class _Style(NamedTuple):
     """A heading's type. Of two styles the greater one is the higher level:
-    larger, then heavier, then upright before italics, then capitals."""
+    larger, then heavier, then upright before italics, then capitals, then centred."""
 
     size: float
     weight: int
     upright: bool
     capitals: bool
+    centred: bool
 
 
 class _Open(NamedTuple):
@@ -76,6 +77,14 @@ def _part(sec: PaperSection) -> CanonicalSection | None:
         # "Reference standard" can be taken for the reference list by a model, not by its name.
         return sec.section_type if sec.classification_source not in ("model", "llm") else None
     return sec.section_type if is_part_heading(sec.header.partition(":")[0]) else None
+
+
+def _name(sec: PaperSection, marker_ids: Collection[int]) -> str | None:
+    """The name of the part or the study a heading opens, if any."""
+    part = _part(sec)
+    if part is not None:
+        return "conclusion" if _is_conclusion(sec) else part.value
+    return sec.header if sec.section_id in marker_ids else None
 
 
 def _page(sec: PaperSection) -> int | None:
@@ -166,11 +175,13 @@ def _styles(headings: list[PaperSection], marker_ids: Collection[int]) -> dict[i
 
     Capitals are a style of their own only where the same type sets part names
     in capitals and other headings in lower case ("METHODS" over
-    "Participants", both 10 pt bold). An "ELISA" among them is an acronym.
+    "Participants", both 10 pt bold). An "ELISA" among them is an acronym. In the
+    same way, centred headings are one where the type centres two part names and
+    sets other headings to the left.
     """
     size = _one_size(sec.print_style[0] for sec in headings if sec.print_style is not None)
     types = {
-        sec.section_id: (size[sec.print_style[0]], *sec.print_style[1:])
+        sec.section_id: (size[sec.print_style[0]], *sec.print_style[1:3])
         for sec in headings
         if sec.print_style is not None
     }
@@ -196,10 +207,24 @@ def _styles(headings: list[PaperSection], marker_ids: Collection[int]) -> dict[i
     mixed = {types[sec.section_id] for sec in styled if sec.section_id not in capitals} & {
         types[sec.section_id] for sec in styled if sec.section_id in capitals and _part(sec)
     }
+    centred = {
+        sec.section_id for sec in styled if sec.print_style is not None and sec.print_style[3]
+    }
+    names: defaultdict[tuple[float, int, bool], set[str]] = defaultdict(set)
+    for sec in styled:
+        if sec.section_id in centred and (name := _name(sec, marker_ids)):
+            names[types[sec.section_id]].add(name)
+    both = {types[sec.section_id] for sec in styled if sec.section_id not in centred} & {
+        kind for kind, found in names.items() if len(found) >= 2
+    }
+    if headings and _part(headings[0]) == CanonicalSection.INTRODUCTION:
+        # Its heading can be the title of the paper, which fills the line.
+        centred.add(headings[0].section_id)
     return {
         sec.section_id: _Style(
             *types[sec.section_id],
             sec.section_id in capitals and types[sec.section_id] in mixed,
+            sec.section_id in centred and types[sec.section_id] in both,
         )
         for sec in styled
     }
@@ -208,10 +233,10 @@ def _styles(headings: list[PaperSection], marker_ids: Collection[int]) -> dict[i
 def _one_type_for_two_levels(
     headings: list[PaperSection], styles: dict[int, _Style], top: _Style
 ) -> bool:
-    """Whether the headings below the parts are set in the type of the parts.
+    """Whether the headings below the parts are printed like the parts.
 
-    A manuscript in APA style centres "Method" and sets "Participants" to the
-    left, both 12 pt bold: the type does not tell the two levels apart.
+    Some manuscripts set "Method" and "Participants" in 12 pt bold, both at the
+    left: the type does not tell the two levels apart.
     """
     by_id = {sec.section_id: sec for sec in headings}
     named = same = other = 0
@@ -285,13 +310,8 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
     named: defaultdict[_Style, set[str]] = defaultdict(set)
     for sec in headings:
         style = styles.get(sec.section_id)
-        if style is None:
-            continue
-        part = _part(sec)
-        if part is not None:
-            named[style].add("conclusion" if _is_conclusion(sec) else part.value)
-        elif sec.section_id in marker_ids:
-            named[style].add(sec.header)
+        if style is not None and (name := _name(sec, marker_ids)):
+            named[style].add(name)
     top = max((style for style, names in named.items() if len(names) >= 2), default=None)
     if top is None or _one_type_for_two_levels(headings, styles, top):
         return
@@ -305,26 +325,39 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
     placed: set[int] = set()
     stack: list[_Open] = []
     smallest = top.size
-    after_discussion = False
+    after_discussion = after_references = in_supplement = False
     for sec in headings:
         part = _part(sec)
         style = styles.get(sec.section_id)
         if style is None:
-            if part is None:
+            if _name(sec, marker_ids) is None:
                 continue
             style = top
         if part == CanonicalSection.REFERENCES:
             # The reference list ends the body.
-            after_discussion = True
+            after_discussion = after_references = True
+            in_supplement = False
             stack.clear()
             continue
         if style != top and _stands_outside(sec, stack):
             continue
         if _names_whole_discussion(sec):
             stack.clear()
-        if after_discussion and (
-            (sec.section_type in INTERLUDE_TYPES and style != top)
-            or (part is None and (style.size < smallest or (sec.level == 1 and style != top)))
+        if sec.section_id in marker_ids:
+            # A study: the discussion or the list before it did not end the body.
+            after_discussion = False
+        if after_references and part is None and style.size > top.size:
+            # The title of a supplement, larger than any part of the paper. Its
+            # headings lie below it.
+            in_supplement = True
+            named[style].add(sec.header)
+        if (
+            after_discussion
+            and not in_supplement
+            and (
+                (sec.section_type in INTERLUDE_TYPES and style != top)
+                or (part is None and (style.size < smallest or (sec.level == 1 and style != top)))
+            )
         ):
             continue
         smallest = min(smallest, style.size)
@@ -346,9 +379,7 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
         sec.parent_section_id = stack[-1].section.section_id if stack else 0
         placed.add(sec.section_id)
         stack.append(_Open(sec, style, part))
-        if sec.section_id in marker_ids:
-            after_discussion = False
-        elif part == CanonicalSection.DISCUSSION and stack[0].section.section_id not in marker_ids:
+        if part == CanonicalSection.DISCUSSION and stack[0].section.section_id not in marker_ids:
             after_discussion = True
 
     # A heading that kept its place stays one level below its parent.

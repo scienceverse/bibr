@@ -1614,6 +1614,10 @@ _ROMAN_NUMERAL_RE = re.compile(
 )
 
 _HEADING_LABELS = frozenset({"doc_title", "paragraph_title"})
+# The parser takes a line of text for a heading where its words say so ("Study 2").
+_LINE_LABELS = frozenset({"text", "content"})
+_LINE_MAX_HEIGHT = 36.0  # PDF points: two lines
+_COLUMN_LABELS = _LINE_LABELS | {"abstract", "reference", "reference_content"}
 _FONT_SAMPLE_SIZE = 15
 _FONT_BBOX_TOLERANCE = 5.0  # PDF points
 # Line breaks, space and tab carry no glyph metrics to sample.
@@ -1883,10 +1887,11 @@ def _sample_page_font_metadata(
 
     Sets ``_font_size`` / ``_font_weight`` / ``_font_bold`` / ``_is_italic`` on
     regions with a ``bbox_2d`` and at least one measurable character, and on
-    headings ``_print_style``, the type they are set in. Operates
+    headings and single lines ``_print_style``, the type they are set in and
+    whether they are centred. Operates
     on a caller-provided (lock-held) textpage; does not open or lock anything.
     """
-    from bibr.ocr.char_styles import dominant_type
+    from bibr.ocr.char_styles import dominant_type, is_centred
 
     codes = page_cache.get("codes") if page_cache is not None else None
     boxes = page_cache.get("boxes") if page_cache is not None else None
@@ -1895,17 +1900,30 @@ def _sample_page_font_metadata(
     flags_c = ctypes.c_int(0)
     flags_ref = ctypes.byref(flags_c)
     types: dict[int, tuple[float, int, bool]] = {}
+    texts: list[tuple[float, float, float, float]] | None = None
     for region in regions:
         bbox = region.get("bbox_2d")
         if not bbox:
             continue
         left, bottom, right, top = _normalized_bbox_to_pdf_points(bbox, crop_box, rotation)
-        if region.get("label") in _HEADING_LABELS and not scanned:
+        label = region.get("label")
+        if not scanned and (
+            label in _HEADING_LABELS or (label in _LINE_LABELS and top - bottom <= _LINE_MAX_HEIGHT)
+        ):
             if boxes is None or len(boxes) != n_chars:
                 boxes = _char_boxes(textpage, n_chars)
-            style = dominant_type(textpage, (left, bottom, right, top), boxes, cache=types)
+            box = (left, bottom, right, top)
+            style = dominant_type(textpage, box, boxes, cache=types)
             if style is not None:
-                region["_print_style"] = style
+                if texts is None:
+                    texts = [
+                        _normalized_bbox_to_pdf_points(other["bbox_2d"], crop_box, rotation)
+                        for other in regions
+                        if other.get("label") in _COLUMN_LABELS and other.get("bbox_2d")
+                    ]
+                # The lines of a turned page do not run from left to right.
+                centred = not rotation and is_centred(textpage, box, boxes, texts, style[0])
+                region["_print_style"] = (*style, centred)
         med_h, weight, is_italic = _sample_font_metadata_in_bbox(
             textpage,
             n_chars,

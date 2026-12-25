@@ -202,6 +202,115 @@ def _dominant_type(
     return letters.most_common(1)[0][0] if letters else None
 
 
+# A line in the middle of a column leaves the same gap on both sides, up to this
+# share of the column: a paragraph indent in front of the line moves it by half
+# of the indent, and unjustified text ends short of the margin.
+_CENTRED_DIFFERENCE = 0.1
+# A smaller gap (in points) is the rim of a layout region.
+_REGION_RIM = 14.0
+
+
+def is_centred(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    texts: Iterable[tuple[float, float, float, float]],
+    size: float,
+) -> bool:
+    """Whether the heading in *box* is printed in the middle of its column.
+
+    *box* and *boxes* as in :func:`dominant_type`, *texts* the boxes of the text
+    on the page, *size* the size of the heading. The column is that of the nearest
+    text below the heading, or above it where nothing follows. False where the
+    page has no text of two lines beside it. Never raises.
+    """
+    try:
+        lines = _printed_lines(textpage, box, boxes, size)
+        if not lines:
+            return False
+        middle = (min(start for start, _ in lines) + max(end for _, end in lines)) / 2
+        column = _text_column(middle, (box[1] + box[3]) / 2, texts, size)
+        return column is not None and _stands_in_the_middle(lines, *column)
+    except Exception:  # noqa: BLE001 - see dominant_type
+        logger.debug("Could not read where a heading stands", exc_info=True)
+        return False
+
+
+def _text_column(
+    middle: float,
+    height: float,
+    texts: Iterable[tuple[float, float, float, float]],
+    size: float,
+) -> tuple[float, float] | None:
+    """The left and the right edge of the text that belongs to a heading.
+
+    *middle* and *height* say where the heading stands, *size* how large it is.
+    """
+    # A single line can end anywhere.
+    beside = [t for t in texts if t[0] <= middle <= t[2] and t[3] - t[1] >= 1.5 * size]
+    own = max((t for t in beside if t[3] <= height), key=lambda t: t[3], default=None) or min(
+        (t for t in beside if t[1] >= height), key=lambda t: t[1], default=None
+    )
+    if own is None:
+        return None
+    # The lines of one paragraph can all end short of the margin. A text over two
+    # columns starts at the same edge, but is much wider.
+    right = max(t[2] for t in beside if abs(t[0] - own[0]) <= 6 and t[2] <= own[2] + 60)
+    return own[0], right
+
+
+def _printed_lines(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    size: float,
+) -> list[tuple[float, float]]:
+    """Where each line in *box* starts and ends, without a line number in the margin."""
+    import pypdfium2 as pdfium
+
+    left, bottom, right, top = box
+    glyphs: list[tuple[float, float, float, bool]] = []
+    for index, glyph in enumerate(boxes):
+        if (
+            glyph is None
+            or not bottom <= (glyph[1] + glyph[3]) / 2 <= top
+            or not left <= (glyph[0] + glyph[2]) / 2 <= right
+        ):
+            continue
+        code = pdfium.raw.FPDFText_GetUnicode(textpage.raw, index)
+        if code > 32 and code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF:
+            glyphs.append(((glyph[1] + glyph[3]) / 2, glyph[0], glyph[2], chr(code).isalpha()))
+    glyphs.sort(reverse=True)
+    rows: list[list[tuple[float, float, float, bool]]] = []
+    for item in glyphs:
+        if rows and rows[-1][-1][0] - item[0] < 0.35 * size:
+            rows[-1].append(item)
+        else:
+            rows.append([item])
+    lines: list[tuple[float, float]] = []
+    for row in rows:
+        row.sort(key=lambda item: item[1])
+        pieces = [[row[0]]]
+        for item in row[1:]:
+            if item[1] - pieces[-1][-1][2] > 2 * size:
+                pieces.append([item])
+            else:
+                pieces[-1].append(item)
+        piece = max(pieces, key=lambda items: sum(item[3] for item in items))
+        if any(item[3] for item in piece):
+            lines.append((piece[0][1], max(item[2] for item in piece)))
+    return lines
+
+
+def _stands_in_the_middle(lines: list[tuple[float, float]], left: float, right: float) -> bool:
+    gaps = [(start - left, right - end) for start, end in lines]
+    return (
+        bool(gaps)
+        and all(abs(a - b) <= _CENTRED_DIFFERENCE * (right - left) for a, b in gaps)
+        and max(min(gap) for gap in gaps) >= _REGION_RIM
+    )
+
+
 def page_char_styles(
     textpage,
     *,

@@ -15,10 +15,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Headings nest as they are printed.** In a paper without section numbers bibr put
   every heading between two parts on level 2: the subsections of "Participants"
   stood beside it, and the "Method" and "Results" of each study beside "Study 1".
-  bibr now reads the level from the type a heading is set in: its size, its weight,
-  italics and capitals. That needs a PDF with a text layer. Scans, papers that number
-  their headings, theses with chapters, and manuscripts that set parts and subsections
-  in one type (APA style) are read as before.
+  bibr now reads the level from the way a heading is printed: its size, its weight,
+  italics, capitals, and whether it is centred. So the third level of a manuscript in
+  APA style is found, too. That needs a PDF with a text layer. Scans, papers that number
+  their headings, theses with chapters, and papers that print parts and subsections
+  alike are read as before.
 - A numbered study inside a part ("3.1 Study 1" under "3 Experiments") is a subsection
   of that part, not a part of its own.
 - A subsection of a subsection takes the `section_type` of the part it lies in, as a

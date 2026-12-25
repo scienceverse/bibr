@@ -14,8 +14,10 @@ from bibr.ocr.pdf_inspection import inspect_pdf
 PAGE = 400.0
 
 
-def _pdf(*texts: tuple[str, bytes, float, float, float]) -> bytes:
-    """One page; each text is (words, standard font, size, scale, baseline)."""
+def _pdf(*texts: tuple[str, bytes, float, float, float], middle: float | None = None) -> bytes:
+    """One page; each text is (words, standard font, size, scale, baseline).
+
+    It starts at 40 pt, or has its middle at *middle*."""
     doc = pypdfium2.PdfDocument.new()
     page = doc.new_page(PAGE, PAGE)
     for words, font_name, size, scale, baseline in texts:
@@ -24,7 +26,12 @@ def _pdf(*texts: tuple[str, bytes, float, float, float]) -> bytes:
         encoded = (words + "\0").encode("utf-16-le")
         wide = ctypes.cast(ctypes.c_char_p(encoded), ctypes.POINTER(ctypes.c_ushort))
         pdfium_raw.FPDFText_SetText(text, wide)
-        pdfium_raw.FPDFPageObj_Transform(text, scale, 0, 0, scale, 40, baseline)
+        left = 40.0
+        if middle is not None:
+            bounds = [ctypes.c_float() for _ in range(4)]
+            pdfium_raw.FPDFPageObj_GetBounds(text, *bounds)
+            left = middle - scale * (bounds[0].value + bounds[2].value) / 2
+        pdfium_raw.FPDFPageObj_Transform(text, scale, 0, 0, scale, left, baseline)
         pdfium_raw.FPDFPage_InsertObject(page.raw, text)
     pdfium_raw.FPDFPage_GenerateContent(page.raw)
     page.close()
@@ -98,7 +105,80 @@ def test_headings_get_their_type_and_text_does_not():
         for label in ("paragraph_title", "text")
     ]
     fill_font_metadata(pdf, [regions])
-    assert regions[0]["_print_style"] == (14.0, 7, True)
+    assert regions[0]["_print_style"] == (14.0, 7, True, False)
+    assert "_print_style" not in regions[1]
+
+
+HEADING = [("Method", b"Helvetica-Bold", 12, 1, 300)]
+# Left, top, right and bottom in thousandths of the page: from 40 to 360 pt.
+BOX = [100, 215, 900, 260]
+TEXT = [100, 300, 900, 400]
+
+
+def _is_centred(pdf: bytes, *texts: list[int], heading: list[int] = BOX) -> bool:
+    regions = [{"label": "paragraph_title", "bbox_2d": heading, "content": ""}]
+    regions += [{"label": "text", "bbox_2d": box, "content": ""} for box in texts]
+    fill_font_metadata(pdf, [regions])
+    return regions[0]["_print_style"][3]
+
+
+def test_a_heading_in_the_middle_of_its_column_is_centred():
+    assert _is_centred(_pdf(*HEADING, middle=200), TEXT)
+    assert not _is_centred(_pdf(*HEADING), TEXT)
+    # Centred with a paragraph indent in front of it, as Word does.
+    assert _is_centred(_pdf(*HEADING, middle=212), TEXT)
+    # Indented.
+    assert not _is_centred(_pdf(*HEADING, middle=90), TEXT)
+    # The column of the text above counts where nothing follows.
+    assert _is_centred(_pdf(*HEADING, middle=200), [100, 50, 900, 150])
+
+
+def test_every_line_of_a_centred_heading_is_in_the_middle():
+    long = (
+        "Effects of the treatment on the recall of the words and",
+        b"Helvetica-Bold",
+        12,
+        1,
+        307,
+    )
+    short = ("pictures", b"Helvetica-Bold", 12, 1, 293)
+    assert _is_centred(_pdf(long, short, middle=200), TEXT)
+    assert not _is_centred(_pdf(long, short), TEXT)
+    # A line that fills its column can be either.
+    assert not _is_centred(_pdf(long), TEXT)
+
+
+def test_the_column_is_that_of_the_next_text_of_two_lines():
+    pdf = _pdf(*HEADING, middle=200)
+    assert not _is_centred(pdf)
+    line = [100, 270, 600, 290]
+    assert not _is_centred(pdf, line)
+    assert _is_centred(pdf, line, TEXT)
+    # In the first of two columns, with a note over both of them at the foot.
+    pdf = _pdf(*HEADING, middle=105)
+    assert _is_centred(pdf, [50, 300, 475, 500], [50, 800, 950, 900])
+
+
+def test_a_heading_at_the_left_of_the_second_column_is_not_centred():
+    """It stands near the middle of the page, and of the abstract over both columns."""
+    pdf = _pdf(*HEADING, middle=235)
+    assert not _is_centred(pdf, TEXT[:1] + [40, 900, 180], [530, 300, 900, 600])
+
+
+def test_a_line_number_in_the_margin_is_no_part_of_the_heading():
+    # One line: the number at 40 pt, the heading behind a wide gap.
+    line = "182" + " " * 41 + "Method" + " " * 41
+    assert _is_centred(_pdf((line, b"Helvetica-Bold", 12, 1, 300), middle=200), TEXT)
+
+
+def test_a_short_line_of_text_gets_its_type_too():
+    """The layout can call "Experiment 1" a text; a paragraph needs no type."""
+    pdf = _pdf(("Experiment 1", b"Helvetica", 12, 1, 300))
+    regions = [
+        {"label": "text", "bbox_2d": box, "content": ""} for box in (BOX, [100, 200, 900, 400])
+    ]
+    fill_font_metadata(pdf, [regions])
+    assert regions[0]["_print_style"] == (12.0, 4, True, False)
     assert "_print_style" not in regions[1]
 
 
@@ -118,7 +198,7 @@ def _with_a_picture(pdf: bytes, side: float) -> bytes:
     return out.getvalue()
 
 
-@pytest.mark.parametrize(("side", "style"), [(100, (14.0, 7, True)), (PAGE, None)])
+@pytest.mark.parametrize(("side", "style"), [(100, (14.0, 7, True, False)), (PAGE, None)])
 def test_the_sizes_an_ocr_engine_guessed_are_no_type(side: float, style):
     """A scan can hold the recognised text in letters of many sizes."""
     pdf = _with_a_picture(_pdf(("Methods", b"Helvetica-Bold", 14, 1, 200)), side)

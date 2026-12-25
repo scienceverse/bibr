@@ -913,6 +913,8 @@ def assign_hierarchy_from_top_level(
 
     Level-0 sections (root) are never reparented.
     """
+    from bibr.structure.section_classifier import is_ai_statement
+
     markers = marker_ids or set()
     appendix_ids = repair_appendix_hierarchy(sections)
     doc = _DocumentHeadings.of(sections)
@@ -1020,7 +1022,7 @@ def assign_hierarchy_from_top_level(
         ):
             if (
                 last_body is not None
-                and sec.section_type in _STATEMENT_TYPES
+                and (sec.section_type in _STATEMENT_TYPES or is_ai_statement(header))
                 and _part_name_key(last_body.header or "") in _DECLARATIONS_HEADINGS
             ):
                 sec.level = min(last_body.level + 1, _MAX_LEVEL)
