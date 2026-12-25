@@ -491,8 +491,15 @@ def test_an_osf_view_only_key_a_line_wrap_cut_is_joined(text, expected):
     assert [url for url, _ in _found(text)] == [expected]
 
 
-def test_biorender_is_a_known_host():
-    assert _found("Created with BioRender.com.") == [("https://biorender.com", "BioRender.com")]
+def test_biorender_is_a_link_only_to_a_figure():
+    # A figure's credit names the program it was drawn with; a figure deposited
+    # there has a path of its own.
+    assert _found("Created with BioRender.com.") == []
+    assert _found("Created with Biorender.com") == []
+    assert _found("Created in BioRender.com/m3o0ecx.") == [
+        ("https://BioRender.com/m3o0ecx", "BioRender.com/m3o0ecx")
+    ]
+    assert _found("(https://biorender.com)") == [("https://biorender.com", None)]
 
 
 @pytest.mark.parametrize(

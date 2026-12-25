@@ -807,6 +807,24 @@ def test_a_panel_heading_does_not_take_the_body_after_it():
     assert (parents[4], parents[6], parents[7]) == (0, 2, 2)
 
 
+def test_a_box_beside_the_introduction_is_no_part_of_it_but_key_points_of_a_part_are():
+    for title in (str, str.upper):
+        secs = [
+            _title(),
+            _parsed(2, title("Highlights")),
+            _parsed(3, title("Introduction"), CanonicalSection.INTRODUCTION, "exact_alias"),
+            _parsed(4, title("Highlights")),
+            _parsed(5, title("Diagnosis"), CanonicalSection.METHODS, "exact_alias"),
+            _parsed(6, "Red flags"),
+            _parsed(7, "Key points"),
+            _parsed(8, "Referral"),
+        ]
+        assign_hierarchy_from_top_level(secs)
+        parents = {s.section_id: s.parent_section_id for s in secs}
+        assert (parents[2], parents[4]) == (0, 0)
+        assert (parents[6], parents[7], parents[8]) == (5, 5, 5)
+
+
 def test_guessed_back_matter_after_an_unnumbered_discussion_sits_at_level_one():
     secs = [
         _title(),

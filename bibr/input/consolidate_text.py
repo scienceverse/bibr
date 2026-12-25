@@ -6,11 +6,20 @@ in text content.
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from functools import lru_cache
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
-from bibr.utils.text import CONTROL_CHAR_RE, DOI_BODY, URL_RE, normalize_unicode
+from bibr.utils.text import (
+    AFTER_DOI,
+    CONTROL_CHAR_RE,
+    DOI_BODY,
+    ENTRY_NUMBER,
+    URL_RE,
+    normalize_unicode,
+)
 
 if TYPE_CHECKING:
     from bibr.utils.link_targets import LinkTargets
@@ -250,6 +259,26 @@ def _best_lexicons(joined: str, langs: tuple[str, ...], best: float) -> tuple[st
     return tuple(lang for lang in langs if _max_zipf(joined, (lang,)) == best)
 
 
+# English compounds are printed with a hyphen before these words ("congruency-related").
+_COMPOUND_END_RE = re.compile(
+    r"activated|assisted|associated|based|binding|blinded|coated|conjugated|containing|controlled"
+    r"|coupled|deficient|dependent|derived|driven|enhanced|enriched|expressing|free"
+    r"|functionali[sz]ed|immobili[sz]ed|independent|induced|inducible|infected|labell?ed|like"
+    r"|loaded|matched|mediated|modified|negative|positive|producing|reactive|regulated|related"
+    r"|resistant|responsive|sensitive|sensiti[sz]ed|specific|stimulated|targeted|treated"
+)
+# But not after one of these, which make one word with them ("immunopositive",
+# "polysensitized", "unsensitized"), or inside "correlated" ("intercor|related").
+_JOINED_START_RE = re.compile(
+    r".*(?:o|[Pp]oly|cor)|[A-Za-z]?[a-z]{1,2}|[Hh]yper|[Mm]ulti|[Oo]ver|[Ss]uper"
+)
+
+_GREEK_LETTER_RE = re.compile(r"[\u00b5\u0370-\u03ff\u1f00-\u1fff]")
+
+# The word lists hold these endings as words of their own, which they never are in print.
+_WORD_ENDINGS = frozenset({"ing", "ings", "ist", "ists", "ment", "ments", "ness"})
+
+
 def _stx_alpha_keep_hyphen(before: str, after: str, langs: tuple[str, ...] | None = None) -> bool:
     """Decide whether an STX between two word fragments is a literal hyphen.
 
@@ -259,7 +288,11 @@ def _stx_alpha_keep_hyphen(before: str, after: str, langs: tuple[str, ...] | Non
     hyphenation; if it is not but BOTH fragments are real words the printed
     hyphen was a literal compound ("approach\\x02related"). Rare joined forms
     with a non-word fragment re-join ("psychophysio\\x02logical" \u2014 zipf 1.65,
-    under the word threshold but still a lexicon opinion).
+    under the word threshold but still a lexicon opinion). A form no lexicon
+    has ever seen keeps it before a word that ends a compound, even if no lexicon
+    knows the term in front ("congruency\\x02related"), and a mere ending never does
+    ("vortex\\x02ing"). No word is broken between a Greek and a Latin letter
+    ("IFN\\x02\u03b3").
 
     When no consulted lexicon has ever seen the joined form *or* either
     fragment AND the fragments carry characters those lexicons demonstrably do
@@ -273,6 +306,10 @@ def _stx_alpha_keep_hyphen(before: str, after: str, langs: tuple[str, ...] | Non
     """
     if after[0].isupper() and before[-1].islower():
         return True
+    if after in _WORD_ENDINGS:
+        return False
+    if bool(_GREEK_LETTER_RE.match(before[-1])) != bool(_GREEK_LETTER_RE.match(after[0])):
+        return True
     if langs is None:
         langs = _lang_candidates(before + after)
     joined_word = (before + after).lower()
@@ -281,6 +318,8 @@ def _stx_alpha_keep_hyphen(before: str, after: str, langs: tuple[str, ...] | Non
         return False
     if joined:
         langs = _best_lexicons(joined_word, langs, joined)
+    elif _COMPOUND_END_RE.fullmatch(after) and not _JOINED_START_RE.fullmatch(before):
+        return True
     before_zipf = _max_zipf(before.lower(), langs)
     after_zipf = _max_zipf(after.lower(), langs)
     if (
@@ -304,6 +343,26 @@ _STX_LINE_BREAK_RE = re.compile(r"[ \t]*\r?\n[ \t]*")
 _SUSPENDED_HYPHEN_NEXT_RE = re.compile(
     r"(?:and|or|to|und|oder|bis|zu|et|ou|à|y|o|e|i|a|ve|и|или|та|або|і|до)[ \t]"
 )
+
+
+# The same after a word: it shares the end of the next compound ("pre-" / "and post-test").
+_SUSPENDED_WORD_NEXT_RE = re.compile(
+    r"(?:and|n?or|versus|vs\.?|und|oder|et(?!\s+al\b)|ou)(?=[ \t\r\n])"
+)
+
+
+def _is_suspended_hyphen(before: str, text: str, i: int, langs: tuple[str, ...]) -> bool:
+    """Whether the hyphen after the word *before* is suspended; *text* goes on at *i*.
+
+    *before* has to be a word by itself, and with the next one it must not make one, as in
+    "Zeal" / "and" and "effect" / "or".
+    """
+    if (after := _SUSPENDED_WORD_NEXT_RE.match(text, i)) is None:
+        return False
+    if before.lower() in ("either", "neither"):  # "either-or"
+        return False
+    joined = _max_zipf((before + after.group()).lower(), langs)
+    return joined < 1.5 and _max_zipf(before.lower(), langs) >= joined + 2.0
 
 
 def _stx_digit_compound_end(text: str, i: int) -> tuple[str, int] | None:
@@ -370,6 +429,8 @@ def _resolve_stx_marks(
     text: str,
     links: "LinkTargets | None" = None,
     printed_capitals: frozenset[str] = frozenset(),
+    printed_words: Mapping[str, int] | None = None,
+    reference: bool = False,
 ) -> str:
     """Resolve GLM-OCR STX (``\\x02``) line-end soft-hyphen marks.
 
@@ -386,8 +447,9 @@ def _resolve_stx_marks(
     ("0000-0002\\x020247" must become "0000-0002-0247"), and next to one: a
     letter-and-number code keeps it ("XQ\\x0212" must become "XQ-12"; see
     :func:`_stx_digit_compound_end`).  Between word
-    fragments, :func:`_stx_alpha_keep_hyphen` adjudicates literal compound
-    hyphens ("Cross\\x02National", "approach\\x02related") against true
+    fragments, the spelling the document prints elsewhere (*printed_words*)
+    decides, and without one :func:`_stx_alpha_keep_hyphen` adjudicates literal
+    compound hyphens ("Cross\\x02National", "approach\\x02related") against true
     hyphenation.
     """
     if "\x02" not in text:
@@ -475,9 +537,14 @@ def _resolve_stx_marks(
                 if joined != hyphenated:
                     keep = hyphenated
                 elif not keep:
-                    keep = _stx_alpha_keep_hyphen(
-                        left, right, _lang_candidates(left + right, context_langs)
-                    )
+                    printed = _printed_hyphen(left, right, printed_words or {}, reference)
+                    langs = _lang_candidates(left + right, context_langs)
+                    if printed is not None:
+                        keep = printed
+                    elif _is_suspended_hyphen(left, text, i + 1, langs):
+                        keep, hyphen = True, "- "
+                    else:
+                        keep = _stx_alpha_keep_hyphen(left, right, langs)
         replacement = hyphen if keep else ""
         parts.append(text[pos:i])
         parts.append(replacement)
@@ -491,6 +558,58 @@ def _resolve_stx_marks(
 # NON-BREAKING HYPHEN. The text layer of some typesets prints U+2010 where others
 # print "-"; all three follow the same join/keep rules below.
 _HYPHEN = "[-\u2010\u2011]"
+
+# A run of letters, with the letters a printed hyphen joins to it on the same line.
+_PRINTED_WORD_RE = re.compile(rf"[^\W\d_]+(?:{_HYPHEN}[^\W\d_]+)*")
+
+# A word cut at a line end (PDFium marks its hyphen with U+0002, or U+FFFE in a page's
+# text). What it reads whole is the open question, so neither half says how the document
+# prints it. The search starts only where a word does: from every letter of a long run
+# without a space it takes minutes.
+_CUT_WORD_RE = re.compile(
+    rf"(?<![^\W\d_])[^\W\d_]++(?:[\x02\ufffe]|{_HYPHEN}(?=[ \t]*[\r\n]))\s*[^\W\d_]*"
+)
+
+
+def _spelling(word: str) -> str:
+    """*word* as it is counted: a capital after the first letter belongs to a name or a code."""
+    return word if word[1:] != word[1:].lower() else word.lower()
+
+
+def count_printed_words(text: str) -> Counter[str]:
+    """How often *text*, a whole document, prints each word, and each pair of words a hyphen
+    joins inside a line. This settles its line-end hyphens (:func:`_printed_hyphen`)."""
+    counts: Counter[str] = Counter()
+    text = _BREAK_AT_HYPHEN_RE.sub("", normalize_unicode(text))
+    for match in _PRINTED_WORD_RE.finditer(_CUT_WORD_RE.sub(" ", text)):
+        parts = re.split(_HYPHEN, match.group())
+        counts.update(_spelling(part) for part in parts)
+        counts.update(_spelling(f"{left}-{right}") for left, right in pairwise(parts))
+    return counts
+
+
+def _printed_hyphen(
+    before: str, after: str, printed_words: Mapping[str, int], reference: bool
+) -> bool | None:
+    """Whether the document prints the word *before* + *after* with a hyphen; None if unclear.
+
+    An author spells a word one way far more often than two, and a dictionary
+    knows neither the names nor the terms of a field ("neuro|image"). But the
+    titles in a *reference* list have each their own spelling, so there one
+    "metaanalysis" does not join "meta|analysis". A name ("Heck|mann") is the
+    same in all of them. In the author's own text a plural is spelt like its
+    singular: "re-operation" settles "re|operations".
+    """
+
+    def printed(word: str) -> int:
+        forms = [word] if reference else [word, word[:-1] if word.endswith("s") else f"{word}s"]
+        return sum(printed_words.get(_spelling(form), 0) for form in forms)
+
+    whole, hyphenated = printed(before + after), printed(f"{before}-{after}")
+    if whole == hyphenated or (whole == 1 and hyphenated == 0 and reference and before.islower()):
+        return None
+    return hyphenated > whole
+
 
 # Literal line-wrap hyphens: GLM-OCR usually marks wrap hyphens with STX but
 # sometimes emits them literally, either at line end ("Lak-\nens") or — APA
@@ -600,7 +719,9 @@ def _bridge_alphanumeric_linewraps(text: str) -> str:
     return _ALPHANUMERIC_LINEWRAP_RE.sub(_bridge, text)
 
 
-def _dehyphenate_word_linewraps(text: str) -> str:
+def _dehyphenate_word_linewraps(
+    text: str, printed_words: Mapping[str, int] | None = None, reference: bool = False
+) -> str:
     """Remove within-region word line wraps while retaining real hyphens."""
     # Strict superset of what _WORD_LINEWRAP_RE can match — skips the language
     # scan and the substitution entirely for regions with no wrapped hyphen.
@@ -632,7 +753,13 @@ def _dehyphenate_word_linewraps(text: str) -> str:
         token_end = min(token_end_candidates, default=len(text))
         token = text[token_start:token_end]
         identifier_context = any(marker in token for marker in ("@", "/", "\\", "_"))
+        if not identifier_context:
+            printed = _printed_hyphen(left, right, printed_words or {}, reference)
+            if printed is not None:
+                return f"{left}-{right}" if printed else left + right
         langs = _lang_candidates(left + right, context_langs)
+        if not identifier_context and _is_suspended_hyphen(left, text, match.start("right"), langs):
+            return f"{left}- {right}"
         joined_score = _max_zipf((left + right).lower(), langs)
         if 0.0 < joined_score < _ZIPF_VALID_WORD:
             langs = _best_lexicons((left + right).lower(), langs, joined_score)
@@ -721,12 +848,23 @@ def _midword_join(m: "re.Match[str]") -> str:
     return m.group(1)
 
 
+# The number of the next reference on one line with a name: a capital, a letter of another
+# script ("12) 山田") or a particle ("8. von Elm E", "9 d'Alembert J").
+_NEXT_REFERENCE = (
+    ENTRY_NUMBER + r"(?:[^\W\d_a-z]"
+    r"|['’]?(?:van|von|de|der|den|del|della|di|da|das|dos|du|la|le|el|al|ten|ter|d|t)\b)"
+)
+_NEXT_REFERENCE_RE = re.compile(_NEXT_REFERENCE)
+# What can follow a DOI that ends its sentence, though it starts with a digit: the next
+# reference, and a date of access ("2025-05-10").
+_DOI_DOT_NEXT = rf"(?!{_NEXT_REFERENCE})(?!(?:19|20)\d{{2}}-\d{{1,2}}-\d{{1,2}}(?!\d))"
+
 # A permissive DOI continuation can absorb adjacent prose or a URL. Keep the documented
 # continuation grammar rather than narrowing it in ways that reject legitimate suffixes.
 _DOI_DOT_WRAP_RE = re.compile(
     r"(10\.\d{4,9}/[-._;()/:A-Za-z0-9]*[A-Za-z0-9]\.)"
     r"[ \t]*\r?\n?[ \t]*"
-    r"(?!\d{1,4}[.,]\s+(?!PMID|PMCID|PubMed)[A-Z])"
+    rf"(?!\d{{1,4}}[.,]\s+(?!{AFTER_DOI})[A-Z]){_DOI_DOT_NEXT}"
     r"(?!\d{1,2}\.\d{1,2}\s+[A-Z])"
     r"(?!https?:|www\.)"
     r"(?=[a-z0-9][-._;()/:a-z0-9]*[.\d])"
@@ -738,7 +876,7 @@ _DOI_DOT_WRAP_RE = re.compile(
 _DOI_DOT_WRAP_PLAIN_RE = re.compile(
     r"(10\.(?!1146/)\d{4,9}/[-._;()/:A-Za-z0-9]*[A-Za-z0-9]\.)"
     r"[ \t]*\r?\n?[ \t]*"
-    r"(?!\d{1,4}[.,]\s+[A-Z])"
+    rf"(?!\d{{1,4}}[.,]\s+[A-Z]){_DOI_DOT_NEXT}"
     r"(?!\d{1,2}\.\d{1,2}\s+[A-Z])"
     r"(?!https?:|www\.)"
     r"(?=[a-z0-9][-._;()/:a-z0-9]*[.\d])"
@@ -822,7 +960,6 @@ _URL_PATH_CHARS = r"A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-"
 _URL_CRLF_WRAP_RE = re.compile(rf"(?<=[{_URL_PATH_CHARS}])[ \t]*\r?\n[ \t]*(?=[{_URL_PATH_CHARS}])")
 _PCT_HEX2_RE = re.compile(r"[0-9A-Fa-f]{2}")
 _HEX_DIGITS = frozenset("0123456789ABCDEFabcdef")
-_REF_ENUM_TOKEN_RE = re.compile(r"\d{1,3}[.)]?$")
 _YEAR_PUNCT_TOKEN_RE = re.compile(r"(?:19|20)\d{2}[,;:]")
 _STANDALONE_YEAR_TOKEN_RE = re.compile(r"(?:19|20)\d{2}[.,;:)]*$")
 _CAP_WORD_RE = re.compile(r"[A-Z][a-z]")
@@ -1224,9 +1361,10 @@ def _wrap_joins(left: str, right: str, following: str, reference: bool = True) -
         return True
     # Rule 1: digit -> digit (mid-number / registrant-internal). A complete DOI
     # ending ".x" has a letter before the wrap, so the page-range guard is free.
-    # Guard against swallowing a following numbered reference item (".../2870\n8. D.A. Kosyu")
-    # or a publication year line ("DOI: 10.24425/jwld.2024.151557\n2024, No. 62"),
-    # while still joining URL endings followed by a citation cue (".../16217\n534. Accessed 1 Feb").
+    # Guard against swallowing a following numbered reference item (".../2870\n8. D.A. Kosyu",
+    # "...M14-0697\n8. von Elm E") or a publication year line ("DOI:
+    # 10.24425/jwld.2024.151557\n2024, No. 62"), while still joining URL endings followed by a
+    # citation cue (".../16217\n534. Accessed 1 Feb") and DOI endings before a label ("PubMed").
     if last.isdigit() and first.isdigit():
         if _YEAR_PUNCT_TOKEN_RE.fullmatch(right):
             return False
@@ -1236,13 +1374,7 @@ def _wrap_joins(left: str, right: str, following: str, reference: bool = True) -
             and not _CITATION_AFTER_RE.match(following)
         ):
             return False
-        return not (
-            _REF_ENUM_TOKEN_RE.fullmatch(right)
-            and following[:1].isupper()
-            and not following.startswith(("PMID", "PMCID", "PubMed"))
-            and not _CITATION_AFTER_RE.match(following)
-            and (not in_doi_body or bool(re.search(r"\d{4}$", left)))
-        )
+        return not _NEXT_REFERENCE_RE.match(f"{right} {following}")
     # Rule 2: continuation starts with a URL-structural char.
     if first in "./:)":
         return True
@@ -1650,6 +1782,7 @@ def fix_ocr_artifacts(
     reference: bool | None = None,
     links: "LinkTargets | None" = None,
     printed_capitals: frozenset[str] = frozenset(),
+    printed_words: Mapping[str, int] | None = None,
 ) -> str:
     """Replace common OCR artifacts with correct characters.
 
@@ -1668,6 +1801,8 @@ def fix_ocr_artifacts(
             joined with no space, whatever the shape rules say of it.
         printed_capitals: Unbroken, all-capital words and codes from the
             same PDF page, for resolving ambiguous line-end hyphens.
+        printed_words: The words of the whole document
+            (:func:`count_printed_words`), for the same purpose.
 
     Returns:
         Cleaned text.
@@ -1675,7 +1810,13 @@ def fix_ocr_artifacts(
     ref_shapes = reference is not False
     text = normalize_unicode(text)
     if "\x02" in text:
-        text = _resolve_stx_marks(text, links=links, printed_capitals=printed_capitals)
+        text = _resolve_stx_marks(
+            text,
+            links=links,
+            printed_capitals=printed_capitals,
+            printed_words=printed_words,
+            reference=reference is True,
+        )
     text = CONTROL_CHAR_RE.sub("", text)
     if not text.isascii():
         text = _BREAK_AT_HYPHEN_RE.sub("", text)
@@ -1693,7 +1834,7 @@ def fix_ocr_artifacts(
         text = _bridge_doi_space_wraps(text)
         text = _bridge_url_hyphen_space(text)
         text = _bridge_alphanumeric_linewraps(text)
-        dehyph = _dehyphenate_word_linewraps(text)
+        dehyph = _dehyphenate_word_linewraps(text, printed_words, reference is True)
         return normalize_unicode(dehyph) if dehyph != text else text
     if "10." in text:
         text = _bridge_doi_dot_wraps(text, ref_shapes)

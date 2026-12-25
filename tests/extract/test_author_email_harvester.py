@@ -591,6 +591,12 @@ def _contents_by_section(sections: list[tuple[str, list[str]]]):
     return SimpleNamespace(sentences=sentences, sections=section_rows)
 
 
+def _region_summary(**fields):
+    from bibr.paper_contents import RegionSummary
+
+    return RegionSummary(bbox=None, **fields)
+
+
 def _authors(*names: tuple[str, str]) -> list[PaperAuthor]:
     return [
         PaperAuthor(author_id=i, given=given, family=family, affiliation="")
@@ -2743,3 +2749,306 @@ def test_two_addresses_behind_one_starred_name_mark_that_author(lines):
 )
 def test_two_addresses_in_a_footnote_mark_nobody_unless_it_is_one_starred_name(lines):
     assert _flagged_by_the_footnote(*lines) == []
+
+
+@pytest.mark.parametrize(
+    ("header", "rows"),
+    [
+        # A label with nothing behind it, as a row and as the heading of the block.
+        ("", ["Correspondence", "Ada Kell, West College, Leeds, UK.", "Email: tides7@west.edu"]),
+        (
+            "Correspondence",
+            [
+                "A. Kell, West College, Leeds, UK",
+                "Tel: 5255 E-mail: tides7@west.edu (Received May 4)",
+            ],
+        ),
+        # Two departments and their postal address take more than a line or two.
+        (
+            "",
+            [
+                "Corresponding author:",
+                "Ada Kell, MD, Department of Example Medicine, "
+                + "West College Hospital, " * 12
+                + "UK.",
+                "Email: tides7@west.edu",
+            ],
+        ),
+        (
+            "",
+            ["Corresponding author: Ada Kell", "Department of Tides", "Hill College, Leeds"]
+            + ["tides7@west.edu"],
+        ),
+        # The heading holds the name. The citation below it repeats the surname.
+        (
+            "CORRESPONDING AUTHOR: Dr Ada Kell",
+            ["West College, Leeds, UK tides7@west.edu", "Kell, A. (2026). A study of tides."],
+        ),
+    ],
+)
+def test_the_name_below_a_correspondence_label_owns_the_address_after_it(header, rows):
+    authors = _authors(("Bea", "Moss"), ("Ada", "Kell"), ("Ivo", "Marn"))
+    _late_contacts(authors, rows, header=header)
+    assert [a.email for a in authors] == [None, "tides7@west.edu", None]
+    assert _flags(authors) == [False, True, False]
+
+
+@pytest.mark.parametrize(
+    ("header", "rows"),
+    [
+        # A letters column under the rubric "Correspondence", and prose about something else.
+        ("Correspondence", ["Ada Kell thanks the editor.", "Write to letters@journal.example"]),
+        ("", ["Correspondence", "The items were rated twice.", "Write to letters@journal.example"]),
+        # Two addresses, an address that spells a co-author, initials that fit two authors.
+        ("Correspondence", ["Ada Kell, West College, a1@west.edu; b2@west.edu"]),
+        ("Correspondence", ["Ada Kell, West College, bea.moss@west.edu"]),
+        ("Correspondence", ["J. Roth, West College, tides7@west.edu"]),
+        # One address for two names, one of the journal's office and two of its editors.
+        ("Correspondence", ["Ada Kell, Bea Moss, West College, tides7@west.edu"]),
+        ("Correspondence", ["Ada Kell, West College", "Email: office@tides.example"]),
+        ("", ["Corresponding author: Ada Kell", "Editor: Jon Frey, Lake University, jf@x.example"]),
+        ("", ["Corresponding author: Ada Kell", "Edited by Jon Frey, Lake University, jf@x.org"]),
+        # The next statement has an address of its own.
+        ("", ["Corresponding author: Ada Kell", "Data requests: tides7@west.edu"]),
+        ("Correspondence", ["Ada Kell, West College", "Data availability", "tides7@west.edu"]),
+        ("", ["Corresponding author: Ada Kell", "Reviewed by J. Frey, Hill College, jf@x.org"]),
+        # Three rows of something else stand between the label and the entry.
+        ("Correspondence", [*["It is about the tides."] * 3, "Ada Kell, Hill College, t7@x.org"]),
+        # The address stands too far below the label.
+        ("Correspondence", ["Ada Kell", "Hill College", "Bay Hospital, Leeds", "tides7@west.edu"]),
+    ],
+)
+def test_a_correspondence_label_without_one_name_and_one_address_attaches_nothing(header, rows):
+    authors = _authors(("Bea", "Moss"), ("Ada", "Kell"), ("Jo", "Roth"), ("Jan", "Roth"))
+    _late_contacts(authors, rows, header=header)
+    assert not any(a.email for a in authors)
+
+
+def test_an_address_that_spells_the_name_below_a_label_needs_no_contact_details():
+    authors = _authors(("Bea", "Moss"), ("Ada", "Kell"))
+    _late_contacts(authors, ["Corresponding author:", "Ada Kell", "Room 7", "a.kell@west.edu"])
+    assert [a.email for a in authors] == [None, "a.kell@west.edu"]
+
+
+@pytest.mark.parametrize("header", ["Correspondence", ""])
+def test_a_correspondence_label_introduces_every_contact_below_it(header):
+    entries = ["Ada Kell, West College, Leeds, UK", "Email: tides7@west.edu"]
+    entries += ["Ivo Marn, Hill College, York, UK. Email: moon3@hill.edu"]
+    rows = entries if header else ["Correspondence:", *entries]
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"), ("Ivo", "Marn"))
+    _late_contacts(authors, rows, header=header)
+    assert [a.email for a in authors] == ["tides7@west.edu", None, "moon3@hill.edu"]
+    assert _flags(authors) == [True, False, True]
+
+
+def test_a_correspondence_label_with_a_name_introduces_only_that_contact():
+    rows = ["West College, Leeds, UK. Email: tides7@west.edu"]
+    rows += ["Ivo Marn, Hill College, York, UK. Email: moon3@hill.edu"]
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"), ("Ivo", "Marn"))
+    _late_contacts(authors, rows, header="CORRESPONDING AUTHOR: Ada Kell")
+    assert [a.email for a in authors] == ["tides7@west.edu", None, None]
+    assert _flags(authors) == [True, False, False]
+
+
+@pytest.mark.parametrize(
+    ("notes", "email"),
+    [
+        (["Ada Kell, West College, Leeds, UK", "Email: tides7@west.edu"], "tides7@west.edu"),
+        (["2 The items are listed in Table 1.", "Email: tides7@west.edu"], None),
+    ],
+)
+def test_a_correspondence_label_that_is_a_note_of_its_own_goes_on_in_the_next_notes(notes, email):
+    """The middle note has no address and no cue, so it is outside the scoped rows."""
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    front = ("title", ["A Study", "Ada Kell and Bea Moss"])
+    paper = _contents_by_section(
+        [front, *(("footnote", [note]) for note in ["Corresponding author:", *notes])]
+    )
+    scoped = SimpleNamespace(
+        sentences=[s for s in paper.sentences if s.text != notes[0]], sections=paper.sections
+    )
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"))
+    AuthorEmailHarvester(scoped, document=paper).harvest(authors)
+    assert [a.email for a in authors] == [email, None]
+    assert _flags(authors) == [email is not None, False]
+
+
+@pytest.mark.parametrize(
+    ("kind", "page", "flagged"), [("footnote", 1, True), ("footnote", 3, False), ("text", 1, False)]
+)
+def test_the_contacts_of_a_label_end_with_the_notes_of_its_page(kind, page, flagged):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    label = [("footnote", ["Correspondence:"]), ("footnote", ["Ada Kell, West College, ak@x.org"])]
+    paper = _contents_by_section([*label, (kind, ["Bea Moss, Hill College, bm@x.org"])])
+    paper.sentences[2].page_number = page
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"), ("Ivo", "Marn"))
+    AuthorEmailHarvester(_contents_by_section(label), document=paper).harvest(authors)
+    assert _flags(authors) == [True, flagged, False]
+
+
+def test_a_label_of_another_item_on_the_opening_page_introduces_nobody():
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"))
+    _harvest(
+        [("title", ["A Study"]), ("text", ["Correspondence:", "A. Kell, tides7@x.org"])], authors
+    )
+    assert not any(a.email for a in authors)
+
+
+def test_a_list_of_names_with_addresses_gives_each_author_their_own_and_flags_nobody():
+    """Springer lists every author on the last page; the first one's row was split in two."""
+    authors = _authors(("Ada", "Kell"), ("Bea J.", "Moss"), ("Ivo", "Marn"), ("Tea", "Roth"))
+    _late_contacts(
+        authors,
+        [
+            "Ada Kell",
+            "tides7@west.edu",
+            "Bea J. Moss, E-mail: moon3@east.example",
+            # Another person's address, and a row that says more than the name.
+            "Ivo Marn bea.moss@east.example",
+            "Tea Roth is at North College, north9@north.example",
+        ],
+        header="Authors and Affiliations",
+    )
+    assert [a.email for a in authors] == ["tides7@west.edu", "moon3@east.example", None, None]
+    assert not any(_flags(authors))
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ["tides7@west.edu", "Ada Kell", "moon3@east.edu", "Bea Moss"],  # each above its name
+        ["Ada Kell", "editorial.office@tides.example"],
+        ["Ada Kell tides7@west.edu; moon3@east.edu"],
+    ],
+)
+def test_an_address_below_a_name_can_be_somebody_elses(rows):
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"), ("Ivo", "Marn"))
+    _late_contacts(authors, rows)
+    assert not any(a.email for a in authors)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "row"),
+    [(("Ada", "Kell"), ("Ada", "Kell"), "Ada Kell"), (("", "Kell"), ("Bea", "Moss"), "Kell")],
+)
+def test_an_address_below_a_name_needs_one_author_with_that_full_name(first, second, row):
+    authors = _authors(first, second)
+    _late_contacts(authors, [row, "tides7@west.edu"])
+    assert not any(a.email for a in authors)
+
+
+def test_a_name_at_the_end_of_a_section_does_not_own_an_address_in_the_next():
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"))
+    title = ("title", ["A Study", "Ada Kell and Bea Moss"])
+    _harvest([title, ("text", ["Ada Kell"]), ("text", ["tides7@west.edu"])], authors, scope=3)
+    assert authors[0].email is None
+
+
+def test_a_name_with_an_address_in_the_references_is_no_contact():
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"))
+    _late_contacts(authors, ["Ada Kell", "tides7@west.edu"], section_type="references")
+    assert not any(a.email for a in authors)
+
+
+@pytest.mark.parametrize(
+    ("rows", "email"),
+    [
+        (["1 West College, Leeds, UK", "ak7@mail.example"], "ak7@mail.example"),
+        (["1 West College, Leeds, UK", "ada.k@mail.example"], "ada.k@mail.example"),
+        (["1 West College, Leeds, UK", "reprints@tides.example"], None),
+        (["Write to ak7@mail.example for the data."], None),
+        (["ak7@mail.example", "zz@other.example"], None),
+    ],
+)
+def test_the_only_address_on_a_row_of_its_own_is_the_sole_authors(rows, email):
+    [author] = authors = _authors(("Ada", "Kell"))
+    front = ("title", ["A Study of Tides", "Ada Kell1", *rows])
+    _harvest([front], authors)
+    assert author.email == email
+    # It fills a gap only, and with two authors it can be the other one's.
+    author.email = "kell@west.edu"
+    _harvest([front], authors)
+    assert author.email == "kell@west.edu"
+    authors = _authors(("Ada", "Kell"), ("Abe", "Kram"))
+    _harvest([front], authors)
+    assert not any(a.email for a in authors)
+
+
+@pytest.mark.parametrize(
+    ("affiliations", "address", "theirs"),
+    [
+        (("Hill College, Leeds", "Bay Institute, Bergen"), "bm7@mail.example", True),
+        (("Hill College, Leeds", "Bay Institute, Bergen"), "info@mail.example", False),
+        # Two authors work there: the address has to spell one of them only.
+        (("Bay Institute, Bergen", "Bay Institute, Bergen"), "bm7@mail.example", True),
+        (("Bay Institute, Bergen", "Bay Institute, Bergen"), "kellmoss@mail.example", False),
+        # One author's affiliation is unknown; two addresses.
+        (("", "Bay Institute, Bergen"), "bm7@mail.example", False),
+        (("Hill College, Leeds", "Bay Institute, Bergen"), "bm7@mail.example; a@x.org", False),
+        (("Hill College, Leeds", "Bay Institute"), "bm7@mail.example", False),  # the row says more
+    ],
+)
+def test_an_address_behind_the_affiliation_of_one_author_is_theirs(affiliations, address, theirs):
+    """RSC prints "b Institute, City. E-mail: ..." under the byline."""
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"))
+    for author, affiliation in zip(authors, affiliations, strict=True):
+        author.affiliation = affiliation
+    row = "b\r\nBay Institute, \r\nBergen. E-mail: " + address.replace("@", "@\r\n", 1)
+    _harvest([("title", ["A Study", "Ada Kell,a Bea Moss b"]), ("title", [row])], authors, scope=2)
+    assert [a.email for a in authors] == [None, address if theirs else None]
+    assert not any(_flags(authors))
+
+
+@pytest.mark.parametrize("marked", [(0,), (0, 2), ()])
+def test_a_drawn_envelope_names_the_corresponding_authors_of_an_address_list(marked):
+    """Springer prints every author's address on page 1 and an envelope beside some of them."""
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    # The first address is the end of the second one, and a line break runs through it.
+    rows = ["Ada Kell\r\nak@east.\r\nedu", "Bea Moss\r\nbeaak@east.edu", "Ivo Marn\r\nim@x.org"]
+    contents = _contents_by_section([("title", ["A Study"]), *(("footnote", [r]) for r in rows)])
+    contents.region_summaries = [
+        _region_summary(page=1, index=n, label="footnote", content=rows[n], envelope=n in marked)
+        for n in range(3)
+    ]
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"), ("Ivo", "Marn"))
+    AuthorEmailHarvester(contents).harvest(authors)
+    assert [a.email for a in authors] == ["ak@east.edu", "beaak@east.edu", "im@x.org"]
+    assert _flags(authors) == [n in marked for n in range(3)]
+
+
+def test_a_drawn_envelope_counts_in_the_author_list_on_the_last_page():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    rows = ["Ada Kell\r\ntides7@west.edu", "Bea Moss\r\nbea.moss@east.edu"]
+    paper = _contents_by_section(
+        [("title", ["A Study", "Ada Kell and Bea Moss"]), ("endnote", rows)]
+    )
+    for row in paper.sentences[2:]:
+        row.page_number = 9
+    paper.region_summaries = [
+        _region_summary(page=9, index=0, label="text", content=rows[0], envelope=True),
+        _region_summary(page=9, index=1, label="text", content=rows[1]),
+    ]
+    authors = _authors(("Ada", "Kell"), ("Bea", "Moss"))
+    scoped = _contents_by_section([("title", ["A Study", "Ada Kell and Bea Moss"])])
+    AuthorEmailHarvester(scoped, document=paper).harvest(authors)
+    assert [a.email for a in authors] == ["tides7@west.edu", "bea.moss@east.edu"]
+    assert _flags(authors) == [True, False]
+
+
+def test_an_empty_email_from_the_language_model_is_exported_as_null():
+    from bibr.export.json_export import _export_author
+    from bibr.extract.core_metadata import CoreMetadataExtractor
+    from bibr.schemas import AuthorLLM
+
+    authors = CoreMetadataExtractor._convert_llm_authors(
+        [
+            AuthorLLM(given="Jane", family="Doe", email=None),
+            AuthorLLM(given="John", family="Roe", email=""),
+        ]
+    )
+
+    assert [_export_author(author).email for author in authors] == [None, None]

@@ -41,6 +41,47 @@ def printed_marker(text: str) -> str | None:
     return (match.group(1) or match.group(2)) if match else None
 
 
+# What a note about the authors says: whom to write to, or who did as much.
+_ABOUT_AUTHORS_RE = re.compile(
+    r"^(?:co-?)?correspond(?:ing|ence)\b|^to whom correspondence\b"
+    r"|\bcontributed\s+equally(?!\s+to\s+the\s+(?!work|study|paper|article|manuscript))"
+    r"|^equal\s+contributions?\b|\b(?:co-?|shared?\s+)(?:first|senior|last)\s+author"
+    r"|^(?-i:(?:[A-Z][\w.'’‑-]*|d[aeiou]s?|del|la|v[ao]n|der)\s+){1,8}[\w.+-]+@[\w.-]+\.\w+(?:$|;)",
+    re.IGNORECASE,
+)
+# An address whose institution bears no name of a kind: "Northwell Health,
+# Manhasset, NY, USA". Every part of it opens with a capital or a number, and the
+# last one is a country.
+_PLACE_LIST_RE = re.compile(r"(?:[A-Z\d][^,;]*,\s*){2,}([A-Z][^,;]*)")
+# A work that a note cites has its year in brackets, or ends with the year or a page:
+# "Ministry of Health, Annual Report (Oslo, 1990), 12."
+_CITED_WORK_RE = re.compile(
+    r"\([^()]*\b(?:1[5-9]|20)\d\d[a-z]?\)"
+    r"|[,.]\s*(?:\d{1,3}(?:\s*[-–]\s*\d{1,3})?|(?:1[5-9]|20)\d\d)\.?$"
+)
+
+
+def marks_an_author(text: str, *, front_page: bool) -> bool:
+    """Whether the mark of a note stands beside an author's name.
+
+    A note that names the corresponding author or says who contributed equally
+    does. So does an address, but only on the *front_page* of a paper: later
+    notes name institutions as the source of something.
+    """
+    from bibr.extract.affiliation_rules import _is_country
+    from bibr.front_tagger.assemble import _reads_as_affiliation
+
+    note = _PRINTED_MARKER_RE.sub("", text, count=1).strip()
+    if _ABOUT_AUTHORS_RE.search(note):
+        return True
+    if not front_page:
+        return False
+    places = _PLACE_LIST_RE.fullmatch(note)
+    return (places is not None and _is_country(places[1])) or (
+        _reads_as_affiliation(note) and _CITED_WORK_RE.search(note) is None
+    )
+
+
 class FootnoteBuffer:
     """Buffer for footnote records pending relocation to a Footnotes section.
 

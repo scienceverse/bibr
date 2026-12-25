@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
+import pytest
+
 from bibr.structure.pdf_parser import PDFParser
 
 
@@ -245,3 +249,168 @@ def test_uncaptioned_adjacent_page_tables_with_intervening_prose_stay_separate()
     ]
     tables = PDFParser(pages).parse().tables
     assert [len(t.parts) for t in tables] == [1, 1]
+
+
+def _three_page_table(under_second: str, last_caption_box: list[int]) -> list[list[dict]]:
+    """A table over three pages whose caption is printed once, under its last part."""
+    pages = [
+        [
+            _region(0, "table", _HEAD + f"| {name} | 1.2 | 1.0-1.4 |", bbox=[94, 78, 902, 924]),
+            *([_region(1, "vision_footnote", note, bbox=[858, 930, 899, 941])] if note else []),
+        ]
+        for name, note in (("Stroke", "(Contd.)"), ("Embolism", under_second))
+    ]
+    caption = _region(0, "figure_title", "Table 2 Hazard ratios by outcome.", last_caption_box)
+    table = _region(1, "table", _HEAD + "| Bleeding | 0.9 | 0.7-1.1 |", bbox=[94, 79, 900, 650])
+    last = [caption, table] if last_caption_box[1] < 79 else [table, caption]
+    return [*pages, last]
+
+
+def test_a_caption_under_the_last_part_is_the_whole_tables():
+    pages = _three_page_table("(Contd.)", [96, 659, 716, 674])
+
+    (table,) = PDFParser(pages).parse().tables
+
+    assert table.label == "2"
+    assert [part.page_number for part in table.parts] == [1, 2, 3]
+    assert [row[0] for row in table.contents] == ["Outcome", "Stroke", "Embolism", "Bleeding"]
+
+
+def test_a_caption_over_a_later_part_starts_a_new_table():
+    pages = _three_page_table("(Contd.)", [96, 60, 716, 75])
+
+    assert [table.label for table in PDFParser(pages).parse().tables] == [None, "2"]
+
+
+@pytest.mark.parametrize("under", ["HR, hazard ratio.", ""], ids=["a table note", "nothing"])
+def test_a_caption_under_a_table_without_a_note_that_it_goes_on_is_its_own(under):
+    """Two tables with the same columns and a caption under each; the first one was not found."""
+    pages = _three_page_table(under, [96, 659, 716, 674])
+
+    assert [table.label for table in PDFParser(pages).parse().tables] == [None, "2"]
+
+
+def test_a_caption_under_the_last_part_keeps_its_page_and_its_type():
+    pages = _three_page_table("(Contd.)", [96, 659, 716, 674])
+    caption = next(region for region in pages[2] if region["label"] == "figure_title")
+    caption.update(_native_text_used=True, _styled="<b>Table 2</b> Hazard ratios by outcome.")
+    parser = PDFParser(pages)
+    contents = parser.parse()
+    parser.create_content_sections(contents)
+
+    (sentence,) = [s for s in contents.sentences if s.text.startswith("Table 2")]
+    assert sentence.page_number == 3
+    assert sentence.styled_source == "<b>Table 2</b> Hazard ratios by outcome."
+    assert contents.tables[0].page_number == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "rows"),
+    [
+        (
+            [["Mode", "Correct", ""], ["Alone", "0.6", ""]],
+            [["Mode", "Correct"], ["In pairs", "0.7"]],
+            [["Alone", "0.6", ""], ["In pairs", "0.7", ""]],
+        ),
+        (
+            [["", "Item", "n"], ["Men", "a", "1"]],
+            [["", "Item", "n"], ["", "b", "2"]],
+            [["Men", "a", "1"], ["", "b", "2"]],
+        ),
+    ],
+    ids=["a strip of the page in the first part's box", "group names on the first page only"],
+)
+def test_an_empty_outer_column_does_not_part_a_table(first, second, rows):
+    pages = _two_page_table("")
+    for page, part in enumerate([first, second]):
+        table = next(region for region in pages[page] if region["label"] == "table")
+        cells = "".join(f"<tr>{''.join(f'<td>{c}</td>' for c in row)}</tr>" for row in part)
+        table.update(content=f"<table>{cells}</table>", _text_layer_table_rows=part)
+
+    (table,) = PDFParser(pages).parse().tables
+
+    assert table.contents == [first[0], *rows]
+    # The html has the same columns as the cells.
+    assert len(re.findall("<t[dh]", table.tbl_html.split("</tr>")[0])) == len(first[0])
+
+
+def test_a_row_title_boxed_between_two_blocks_stays_in_the_table():
+    """The layout model cut the table at a row that names the next group of rows."""
+    label = _region(0, "figure_title", "(Table 3 continued)", bbox=[78, 120, 200, 132])
+    blocks = [
+        _region(1, "table", _HEAD + "| Embolism | 2.1 | 1.7-2.6 |", bbox=[78, 135, 922, 296]),
+        _region(2, "figure_title", "All events", bbox=[80, 293, 137, 304]),
+        _region(
+            3,
+            "table",
+            "| Men | 1.1 | 0.9-1.3 |\n|---|---|---|\n| Women | 1.3 | 1.1-1.6 |",
+            bbox=[78, 303, 922, 431],
+        ),
+    ]
+    pages = [_two_page_table(_HEAD)[0], [label, *blocks]]
+    parser = PDFParser(pages)
+    contents = parser.parse()
+
+    (table,) = contents.tables
+    assert table.caption == "Table 3. Hazard ratios by outcome"
+    assert table.contents[1:] == [
+        ["Stroke", "1.2", "1.0-1.4"],
+        ["Embolism", "2.1", "1.7-2.6"],
+        ["All events", "", ""],
+        ["Men", "1.1", "0.9-1.3"],
+        ["Women", "1.3", "1.1-1.6"],
+    ]
+    assert table.tbl_html.count("All events") == 1
+    assert parser.assembler.segmentable_texts == []
+
+
+@pytest.mark.parametrize(("name", "cell"), [("Note", ""), ("", ".01")], ids=["name", "cell"])
+def test_a_last_column_with_a_name_or_a_cell_is_the_tables(name, cell):
+    pages = _two_page_table("| Mode | Correct |\n|---|---|\n| In pairs | 0.7 |")
+    rows = [["Mode", "Correct", name], ["Alone", "0.6", cell]]
+    pages[0][1].update(
+        content=f"<table><tr><td>{name}</td></tr></table>", _text_layer_table_rows=rows
+    )
+
+    assert [len(table.parts) for table in PDFParser(pages).parse().tables] == [1, 1]
+
+
+def _two_blocks(title: str, title_box: list[int], second_names: str) -> list[list[dict]]:
+    """Table 3, a line in a caption box, and a block of two rows right under the table."""
+    regions = _two_page_table("")[0][:2]
+    regions[1]["bbox_2d"] = [78, 226, 922, 400]
+    second = f"| {second_names} |\n|---|---|---|\n| Women | 1.3 | 1.1-1.6 |"
+    regions += [
+        _region(2, "figure_title", title, bbox=title_box),
+        _region(3, "table", second, bbox=[78, 418, 922, 580]),
+    ]
+    return [regions]
+
+
+def test_a_block_under_a_row_title_can_repeat_the_column_names():
+    pages = _two_blocks("Late events", [80, 403, 200, 414], "Outcome | HR | 95% CI")
+
+    (table,) = PDFParser(pages).parse().tables
+
+    assert [row[0] for row in table.contents] == ["Outcome", "Stroke", "Late events", "Women"]
+
+
+@pytest.mark.parametrize(
+    ("title", "box", "names"),
+    [
+        ("Reliability of the scales", [80, 403, 400, 414], "Scale | alpha | omega"),
+        ("Costs by year", [80, 403, 400, 414], "Item | 2024 | 2025"),
+        (
+            "The rows below hold the second year of the study",
+            [80, 403, 700, 414],
+            "Men | 1.1 | 0.9",
+        ),
+        ("Late events", [300, 300, 400, 311], "Men | 1.1 | 0.9"),
+        ("Late events", [930, 403, 990, 414], "Men | 1.1 | 0.9"),
+    ],
+    ids=["own names", "years as names", "a sentence", "inside the first block", "beside"],
+)
+def test_other_words_between_two_blocks_are_no_row(title, box, names):
+    tables = PDFParser(_two_blocks(title, box, names)).parse().tables
+
+    assert [len(table.contents) for table in tables] == [2, 2]

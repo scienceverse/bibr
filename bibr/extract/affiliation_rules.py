@@ -211,6 +211,7 @@ _GENERIC = re.compile(
 _LAB_NUMBER = re.compile(r"\b(?:UMR|UPR|UR|EA|CNRS|INSERM|Inserm)\b")  # "UMR 5022" is no postcode
 # One word with two capitals: "LPNC" and "LaPsyDÉ" are laboratories printed before the city.
 _ACRONYM = re.compile(r"(?=(?:[^A-ZÀ-Þ]*[A-ZÀ-Þ]){2})[^\W\d_]+")
+_DISTRICT = re.compile(r"[A-Z][\w’'\-]+ District")  # a part of the city printed after it
 _UC = re.compile(r"(?:The\s+)?University of California")
 _LIST_END = re.compile(r"\s(?:and|&|e|y|et|und)\s")  # "Labour and Welfare" is no city
 # A journal's running head read into the string: "... Psychological Science 2022, Vol. 33(9)".
@@ -531,6 +532,12 @@ def _drop_addresses(segs: list[str]) -> list[str]:
             continue
         if _ADDRESS.search(seg) and not (_names_org(seg) or _UNIT.search(seg)):
             continue
+        if (
+            _DISTRICT.fullmatch(seg)
+            and not _names_org(seg)  # "Hospital District"
+            and any(char.isalpha() for char in "".join(segs[i + 1 :]))
+        ):
+            continue  # "Chengguan District, Lanzhou 730000"
         if re.search(r"\d", seg) and not (
             _names_org(seg) or _DEPT.search(seg) or _LAB_NUMBER.search(seg)
         ):

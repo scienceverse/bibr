@@ -14,6 +14,8 @@ from bibr.structure import caption_matcher
 from bibr.structure.caption_matcher import (
     _NUMBERED_CAPTION_RE,
     CaptionTarget,
+    _on_printed_side,
+    _printed_sides,
     _roman_value,
     _score_edge,
     _ScoredEdge,
@@ -221,6 +223,7 @@ def _reference_assign_captions(captions, targets, *, ambiguity_margin=0.25, same
     )
     ordered_targets = tuple(sorted(targets, key=lambda item: (item.source_index, item.object_id)))
     offsets = _reference_number_offsets(ordered_captions, ordered_targets)
+    sides = _printed_sides(ordered_captions, ordered_targets)
     edges = []
     forced_ambiguous = set()
     unmatched_reasons = {}
@@ -238,6 +241,7 @@ def _reference_assign_captions(captions, targets, *, ambiguity_margin=0.25, same
                 )
             )
             is not None
+            and _on_printed_side(edge, sides.get(caption_index))
         }
         compatible = [
             target for target in ordered_targets if target.object_type == caption.object_type

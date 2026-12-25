@@ -18,6 +18,7 @@ import httpx
 
 from bibr.config import GlobalSettings
 from bibr.exceptions import ConfigurationError
+from bibr.utils.hosts import refuse_plaintext_llm_key
 
 FIELDS = (
     "authors",
@@ -107,6 +108,27 @@ def validate_record(raw: str, reference: str) -> dict[str, Any] | None:
     return record
 
 
+def refuse_plaintext_key(settings: GlobalSettings) -> None:
+    """Raise ``ValueError`` when the parser's key would cross the internet in clear text."""
+    refuse_plaintext_llm_key(
+        settings.REF_LLM_BASE_URL,
+        settings.REF_LLM_API_KEY,
+        allow_insecure_http=settings.llm.allow_insecure_http,
+        credential="reference parser's API key",
+    )
+
+
+def preflight_key(settings: GlobalSettings, refs: str | None = None) -> None:
+    """:func:`refuse_plaintext_key` before an XL run that parses with ``ref-llm``.
+
+    Such a run would get no references for any of its papers. A run that only
+    reviews the local parser's references keeps those. *refs* is the run's own
+    choice (``--refs``), which goes before the setting.
+    """
+    if (refs or settings.REF_PARSE_STRATEGY) == "ref-llm":
+        refuse_plaintext_key(settings)
+
+
 async def parse_batch(
     references: list[str],
     settings: GlobalSettings,
@@ -121,6 +143,7 @@ async def parse_batch(
             "ref-llm requires REF_LLM_BASE_URL and REF_LLM_MODEL pointing to the "
             "fine-tuned reference model or LoRA alias"
         )
+    refuse_plaintext_key(settings)
     url = settings.REF_LLM_BASE_URL.rstrip("/") + "/chat/completions"
     headers = {}
     if settings.REF_LLM_API_KEY:

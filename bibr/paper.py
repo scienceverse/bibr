@@ -182,13 +182,17 @@ _CORE_BODY_TYPES: set[CanonicalSection] = {
 }
 
 
-def enforce_section_sanity(sections: list[PaperSection]) -> None:
+def enforce_section_sanity(
+    sections: list[PaperSection], populated_ids: set[int] | None = None
+) -> None:
     """Demote positionally implausible unique-type classifications to UNKNOWN.
 
     Deliberately conservative — only two flagrant cases:
     - ABSTRACT appearing after the paper's first METHODS/RESULTS section
       (abstracts are front matter; a late "Summary" is discussion-flavored
-      and would pollute the exported abstract fallback).
+      and would pollute the exported abstract fallback). With
+      ``populated_ids``, a section without text does not count: the article
+      type "METHODS NOTE" over the title starts no body.
     - REFERENCES in the first half of the body (more body sections after it
       than before it) with core IMRaD body sections still to come (reference
       lists end the body; appendices and floats after a terminal reference
@@ -223,6 +227,7 @@ def enforce_section_sanity(sections: list[PaperSection]) -> None:
             i
             for i, s in enumerate(sections)
             if s.section_type in (CanonicalSection.METHODS, CanonicalSection.RESULTS)
+            and (populated_ids is None or s.section_id in populated_ids)
         ),
         None,
     )

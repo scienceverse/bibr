@@ -95,10 +95,14 @@ number can stand for its position when the paper has no equation labels.
 
 **HTML and ePub limits.** An HTML file over 48 MiB is rejected at validation
 as invalid input, before the HTML parser (`lxml`, or `html5lib` with
-`PIPELINE_HTML_PARSER=html5lib`) reads it. HTML is read in the encoding its byte-order mark names (UTF-8, or UTF-16 as Word's
-"Save as Unicode" writes it), else its `<meta charset>`, else as UTF-8 when
-the bytes decode as UTF-8 and as windows-1252 when they do not; an ePub
-chapter in the encoding its byte-order mark or XML declaration names.
+`PIPELINE_HTML_PARSER=html5lib`) reads it. HTML is read in the encoding its
+byte-order mark names (UTF-8, or UTF-16 as Word's "Save as Unicode" writes it),
+else as UTF-8 when the bytes decode as UTF-8, else in the encoding its `<meta charset>` or XML declaration names. A page that
+names none is read as windows-1252, with two exceptions: when its letters
+clearly fit a Central European, Baltic or Turkish alphabet better, it is read as
+windows-1250, ISO-8859-2, windows-1257 or windows-1254; when it is mostly in
+another script, the encoding is guessed from its bytes. An ePub chapter is read
+in the encoding its byte-order mark or XML declaration names.
 
 **Headings and reference lists in DOCX and HTML.** DOCX headings come from
 Word's heading styles (`Title`, `Heading 1`-`6`) and outline levels; HTML
@@ -187,6 +191,11 @@ region whose OCR request failed; the page then carries an
 `OCR_TEXT_LAYER_FALLBACK` warning, and the OCR cache does not store the file.
 Remaining regions use the selected OCR runtime.
 Disabling the bypass leaves metadata, outline, and geometry inspection available.
+
+A PDF does not say whether the hyphen at the end of a line belongs to the word.
+bibr reads the word as the rest of the document prints it, with a hyphen or
+without. Where the document does not tell, it asks a dictionary
+(`bibr/input/consolidate_text.py`).
 
 When a hyphenated word joins two regions on a page, bibr combines their
 formatting and exports one enclosing region. It keeps both original boxes
@@ -279,9 +288,10 @@ Post-parse pipeline runs after structure parsing:
 - **Section classification** -- three-tier cascade maps headers to canonical IMRaD categories: alias lookup table, then a trained classifier model, then LLM fallback (`section_classifier.py`; see [Classifiers](classifiers.md))
 - **Study hierarchy** -- regex markers such as Study 1 and Experiment A establish separate section scopes before classification (`section_tree.py`)
 - **Metadata extraction** -- selected front-matter rows ground title, authors, abstract, and publication fields. JATS and HTML/ePub can supply preparsed metadata, avoiding the core metadata LLM call
+- **Page labels** -- once the metadata is read, headings that name no section are taken out of the list: an article type, a badge or another short line in capitals over the title is left out like a running head, and an author's name in the byline or the line with the dates of submission becomes a text row again; a name that signs the text stays a heading (`page_labels.py`)
 - **Paper classification** -- the default v2 `jhu-clsp/mmBERT-small` hierarchical multitask model (`scienceverse/bibr-paper-classifier`) predicts paper type and OECD L1/L2 domains from structured document context (title, page-1 banner, journal, keywords, structure stats, section headings, abstract, and opening excerpt); confidence gates and LLM fallback are described in [Classifiers](classifiers.md)
 - **Reference extraction** -- segmentation (default `geom`: a line tagger, then a geometry model; when neither is confident, region anchors, the LLM in XL mode, and a text segmenter follow. Unless the line tagger answered confidently, the result is then checked against a segmentation of the section's printed lines that pools the geometry model's line votes with numbering, author/year onsets, hanging indent, layout boxes and DOI links, and replaces a fallback, under-yielding or clearly weaker result) locates each reference; parsing (default `ner`, a local encoder-CRF model, with `llm` for opt-in batched LLM parsing) extracts structured fields
-- **Citation linking** -- 3-tier hybrid approach: numeric bracket/superscript citations, author-year citations, then LLM fallback (`citation_linker.py`)
+- **Citation linking** -- 3-tier hybrid approach: numeric bracket/superscript citations, author-year citations, then LLM fallback (`citation_linker.py`). Captions and footnotes are read for author-year citations, and for bracketed or raised numbers when the text itself cites with them
 - **Equation extraction** -- regex + LLM fallback for statistical reporting decomposition (`equation_extractor.py`)
 - **IMRaD enforcement** -- deduplication of Abstract and References by classification-source trust; repeated Methods/Results/Discussion remain valid
 - **Source ownership** -- abstract spans, author grounding, and integrity-statement evidence are resolved against the selected article block. Ambiguous front matter can yield validation issues instead of metadata taken from another article in the file
@@ -435,8 +445,8 @@ silent per-request GLM fallback after a concrete runtime has passed startup.
 
 OCR cache entries retain page-attempt and page-failure counts with extraction
 warnings. Cache hits apply the current `OCR_MIN_SUCCESS_RATE`, so tightening
-the threshold also rejects cached OCR that falls below it. Cache format 10,
-which stores the warnings with their codes, invalidates older entries.
+the threshold also rejects cached OCR that falls below it. After an update
+that changes the cache format, papers are read again.
 
 Paddle table output uses OTSL markers (such as `<fcel>`, `<lcel>`, `<nl>`, and
 `<ecel>`) that bibr decodes into canonical HTML. In text and table cells the

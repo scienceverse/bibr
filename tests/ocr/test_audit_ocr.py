@@ -11,9 +11,12 @@ from bibr.ocr import text_layer as _text_layer
 from bibr.ocr.pdf_inspection import inspect_pdf
 from bibr.ocr.text_layer import TextLayerStream, read_text_layer
 from tests.document._pdfs import (
+    PageSpec,
     band_layout,
+    build_pdf,
     fixture_pdfs,
     page_count,
+    text,
 )
 
 # --- The text-layer read inside the inspection's page walk ---------------------
@@ -82,6 +85,36 @@ def test_the_streamed_read_is_the_read_of_the_inspected_layout(
     )
     assert read == expected
     assert [page.metrics for page in read.pages] == [page.metrics for page in expected.pages]
+
+
+@pytest.mark.parametrize("label", ["text", "figure_title"])
+def test_a_line_end_hyphen_follows_the_word_on_another_page(label):
+    """The first pass reads the text region, the text-layer read the caption."""
+    pdf = build_pdf(
+        [
+            PageSpec(
+                text("We compared the scans with a neuro-", 72, 700)
+                + text("image that every rater had under-", 72, 686)
+                + text("estimated in the first round.", 72, 672)
+            ),
+            PageSpec(text("Each neuroimage was under-estimated by two raters.", 72, 700)),
+        ]
+    )
+    box = [100.0, 80.0, 900.0, 170.0]
+    layout = [[{"label": label, "task_type": "text", "bbox_2d": box, "content": ""}] for _ in "12"]
+    stream = TextLayerStream([0, 1])
+
+    inspection = _inspect(pdf, layout, [0, 1], stream)
+    read = stream.finish(inspection.layout_results)
+
+    assert read is not None
+    assert "neuroimage that every rater had under-estimated" in " ".join(
+        read.layout_results[0][0]["content"].split()
+    )
+    assert (
+        read_text_layer(pdf, layout).layout_results[0][0]["content"]
+        == (read.layout_results[0][0]["content"])
+    )
 
 
 def test_a_page_the_stream_cannot_read_leaves_the_read_to_read_text_layer(monkeypatch):

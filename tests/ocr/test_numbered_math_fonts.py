@@ -224,6 +224,17 @@ def test_advent_tex_fonts_are_read_by_name():
     assert chars == text
 
 
+@pytest.mark.parametrize("name", ["AdvMacMthSyN", "ABCDEF+MacMthSyN"])
+def test_macmillans_symbol_font_is_read_by_name_too(name):
+    line = ["a ", (0, "C0"), " b", (0, "C138"), " ", (0, "C24"), " 2"]
+
+    assert _read(_pdf([line], [(name, ["C0", "C138", "C24"])]))[0] == "a − b] ∼ 2"
+
+
+def test_advents_symbol_font_names_its_glyphs_by_the_codes_of_symbol():
+    assert _read(_pdf([[(0, "C211"), " 2026"]], [("AdvPSSym", ["C211"])]))[0] == "© 2026"
+
+
 def test_a_code_with_two_meanings_in_fonts_of_one_name_is_not_guessed():
     fonts = [
         ("ABCDEF+MathematicalPi-One", ["H11005", "H11001"]),
@@ -529,6 +540,108 @@ def test_which_fonts_are_math_fonts():
 )
 def test_the_newer_fonts_of_apa_journals(font, printed, signs):
     assert "".join(chr(repair_legacy_math_code(font, ord(ch))) for ch in printed) == signs
+
+
+@pytest.mark.parametrize(
+    ("font", "printed", "signs"),
+    [
+        ("AdvMacMthSyN", "ð1Þ¼½þ", "(1)=[+"),
+        ("MacMthSyN", "ðÞ", "()"),
+        ("AdvPS3F4C13", "mabD", "µαβΔ"),
+        ("AdvPS4721B4", "abdlnqs3", "αβδλνθσε"),
+        ("AdvPS3EA34C", "c", "˙"),
+        ("AdvPS40C6FB", "/", "→"),
+        ("AdvPS44A44B", "$]", "·="),
+        ("AdvOT8817665d", "$", "≥"),
+    ],
+)
+def test_the_fonts_of_nature_and_of_chemistry_journals(font, printed, signs):
+    assert "".join(chr(repair_legacy_math_code(font, ord(ch))) for ch in printed) == signs
+
+
+@pytest.mark.parametrize(
+    ("font", "printed", "signs"),
+    [
+        ("OHNDPB+AdvOT3f84ef53", "abcdDgklmrtw", "αβχδΔγκλμρτω"),
+        ("OHNEAC+AdvOT2f02755f.I", "abe", "αβε"),
+        ("AdvOT463cc31e", "531", "=×+"),
+        ("AdvP7DA6", "r", "ρ"),
+        ("AdvTir_symb", "9", "×"),
+        ("ESSTIX-Nine", "e", "ε"),
+        ("Greek_Medium", "k", "κ"),
+        ("TeX_CM_Maths_Italic", "=:;<>", "/.,<>"),
+        ("AdvP4C4E51", "=:;", "/.,"),
+        ("ABCDEF+AdvP4C4E59", "€~_^2", "¨˜˙^2"),
+        ("TeX_CM_Roman", "€~\uf013", "¨˜´"),
+        ("TeX_CM_Maths_Italic", "<\uf015", "<λ"),
+        ("TeX_CM_Maths_Symbols", "!−\0", "→−−"),
+        ("TeX_CM_Bold_Maths_Symbols", "þ", "+"),
+        ("MathematicalPi-One", "#$5m9A", "≤≥=μ′A"),
+        ("MathematicalPi-Four", "$5m", "$=m"),
+        ("ABCDEF+Wingdings-Regular", "\xfb\xfc\uf0fc*", "✗✓✓*"),
+        ("academicons", "\ufffd", "\ue840"),
+    ],
+)
+def test_the_fonts_of_frontiers_and_other_journals(font, printed, signs):
+    assert is_math_font(font)
+    assert "".join(chr(repair_legacy_math_code(font, ord(ch))) for ch in printed) == signs
+
+
+@pytest.mark.parametrize(
+    ("name", "glyphs", "expected"),
+    [
+        ("GKBGHN+MTMI", ["epsilon", "Delta1"], "at t + Δt"),
+        ("ABCDEF+RMTMIB", ["Delta1"], "at t + Δt"),
+        # A font of text whose name only begins like that.
+        ("MTMincho", ["Delta1"], "at t + \x01t"),
+    ],
+)
+def test_mathtime_is_read_by_texs_names(name, glyphs, expected):
+    line = ["at t + ", (0, "Delta1"), "t"]
+
+    assert _read(_pdf([line], [(name, glyphs)]))[0] == expected
+
+
+def test_the_large_and_small_signs_of_mathtime():
+    fonts = [
+        ("MTSYN", ["prime", "circledot"]),
+        ("MTEX", ["parenleftbigg", "parenrightbigg", "summationdisplay", "radicaltp"]),
+    ]
+    line = ["d", (0, "prime"), " = ", (1, "summationdisplay"), (1, "parenleftbigg"), "x"]
+    line += [(1, "parenrightbigg"), (0, "circledot"), "y", (1, "radicaltp"), "z"]
+
+    # A piece of a drawn root is no character.
+    assert _read(_pdf([line], fonts))[0] == "d′ = ∑(x)⊙y\x05z"
+
+
+@pytest.mark.parametrize(
+    ("font", "before", "ring", "after", "expected"),
+    [
+        ("TeX_CM_Maths_Symbols", "at 30 ", "◦", "C and", "at 30 °C and"),
+        ("ABCDEF+MTSYN", "an angle of 10", "◦", " in", "an angle of 10° in"),
+        ("TeXGyrePagellaMath-Regular", "T in ", "∘", "C, of", "T in °C, of"),
+        ("STIXTwoMath", "T in ", "◦", " F", "T in ° F"),
+        # The ring of an operator, before a letter that begins a word, or in a font of text.
+        ("STIXTwoMath", "f ", "∘", " g", "f ∘ g"),
+        ("CMSY10", "h ", "∘", " Cx", "h ∘ Cx"),
+        ("TeX_CM_Maths_Symbols", "x1 ", "◦", " x2", "x1 ◦ x2"),
+        ("Times-Roman", "30 ", "◦", "C", "30 ◦C"),
+    ],
+)
+def test_a_ring_is_a_degree_sign_behind_a_digit_or_before_the_scale(
+    font, before, ring, after, expected
+):
+    dictionary = (
+        b"<< /Type /Font /Subtype /TrueType /BaseFont /%s /FirstChar 65 /LastChar 65 "
+        b"/Widths [600] /ToUnicode 9 0 R >>" % font.encode()
+    )
+    table = b"begincmap 1 beginbfchar <41> <%04X> endbfchar endcmap" % ord(ring)
+    pdf = _pdf([[before, (0, b"41"), after]], [dictionary], extra=[_stream(table)])
+
+    text, chars = _read(pdf)
+
+    assert text == expected
+    assert chars == expected
 
 
 @pytest.mark.parametrize(
