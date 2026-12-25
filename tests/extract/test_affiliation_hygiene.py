@@ -448,6 +448,7 @@ def test_symbols_between_name_and_number_do_not_block_the_marker():
         # A degree between the name and the numbers.
         ("Robyn", "Frankel", "Robyn Frankel MSci1,2*, Bo Chen PhD1"),
         ("Robyn", "Frankel", "Robyn Frankel, MD,1,2 and Bo Chen, MD1"),
+        ("Robyn", "Frankel", "Robyn Frankel, JD, MPH1,2 ; Bo Chen, BS1"),
         # BMJ: an ORCID icon was dropped and left a comma before the numbers.
         ("Robyn", "Frankel", "Robyn Frankel ,1,2 Bo Chen 1"),
     ],
@@ -1221,90 +1222,19 @@ def test_even_a_labelled_list_cannot_resolve_ambiguous_initials():
     assert not any(a.affiliation for a in authors)
 
 
-_AT_LAKE, _AT_CITY, _AT_HILL = (
-    "Lake University, York, UK",
-    "City Hospital, Leeds, UK",
-    "Hill College, London",
-)
-
-
-@pytest.mark.parametrize(
-    ("page", "kind", "label", "names"),
-    [
-        # JAMA: family names at the end of the article, "(B. Yang)" where two share one.
-        (9, "unknown", "Author Affiliations: ", ("Jones, B. Yang", "J. Yang", "Reed, Jones")),
-        # The CDC's journal: initials and family names in a note on page 1.
-        (
-            1,
-            "footnote",
-            "Author affiliations: ",
-            ("N.A. Jones, B. Yang", "J. Yang", "J. Reed, N.A. Jones"),
-        ),
-        (9, "unknown", "Affiliations: ", ("Jones and B. Yang", "Jo Yang", "Reed, Jones")),
-    ],
-)
-def test_a_labelled_list_names_the_people_of_each_address_in_brackets(page, kind, label, names):
-    authors = [
-        _author(1, "Nia A.", "Jones"),
-        _author(2, "Bo", "Yang"),
-        _author(3, "Jo", "Yang"),
-        _author(4, "Jo", "Reed"),
-    ]
-    listed = "; ".join(
-        f"{a} ({n})" for a, n in zip((_AT_LAKE, _AT_CITY, _AT_HILL), names, strict=True)
-    )
-    frame = _headed_frame((1, "title", "", "An example"), (page, kind, "", f"{label}{listed}."))
-    _reconcile_affiliation_notes(authors, frame)
-    assert [a.affiliation for a in authors] == [
-        f"{_AT_LAKE}; {_AT_HILL}",
-        _AT_LAKE,
-        _AT_CITY,
-        _AT_HILL,
-    ]
-
-
-def test_a_list_in_brackets_goes_on_in_the_next_column():
-    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang"), _author(3, "Jo", "Reed")]
-    frame = _headed_frame(
-        (1, "footnote", "", f"Author affiliations: {_AT_LAKE} (N. Jones); City"),
-        (1, "footnote", "", f"Hospital, Leeds, UK (B. Yang); {_AT_HILL} (J. Reed)"),
-    )
-    _reconcile_affiliation_notes(authors, frame)
-    assert [a.affiliation for a in authors] == [_AT_LAKE, _AT_CITY, _AT_HILL]
-
-
-@pytest.mark.parametrize(
-    ("label", "names", "expected"),
-    [
-        (
-            "Author Affiliations: ",
-            ("Jones", "Yang"),
-            ["", "", ""],
-        ),  # which Yang? one link is no list
-        ("Author Affiliations: ", ("Jones", "Novak, J. Yang"), [_AT_LAKE, "", _AT_CITY]),
-        ("", ("Jones", "B. Yang, J. Yang"), ["", "", ""]),  # nothing says what the list is
-    ],
-)
-def test_a_name_in_brackets_that_fits_no_author_or_two_gets_no_address(label, names, expected):
-    authors = [_author(1, "Nia", "Jones"), _author(2, "Bo", "Yang"), _author(3, "Jo", "Yang")]
-    text = f"{label}{_AT_LAKE} ({names[0]}); {_AT_CITY} ({names[1]})."
-    _reconcile_affiliation_notes(authors, _headed_frame((1, "footnote", "", text)))
-    assert [a.affiliation for a in authors] == expected
-
-
 def test_a_byline_printed_twice_takes_the_addresses_of_the_second_copy():
     from bibr.schemas import AuthorLLM
 
     first = [AuthorLLM(given="Nia", family="Jones"), AuthorLLM(given="Bo", family="Yang")]
     second = [
-        AuthorLLM(given="Nia", family="Jones", affiliation=_AT_LAKE),
-        AuthorLLM(given="Bo", family="Yang", affiliation=_AT_CITY),
+        AuthorLLM(given="Nia", family="Jones", affiliation="West University, Perth"),
+        AuthorLLM(given="Bo", family="Yang", affiliation="East University, Oslo"),
     ]
     for printed in ([*first, *second], [*second, *first]):
         authors = CoreMetadataExtractor._convert_llm_authors(printed)
         assert [(a.author_id, a.family, a.affiliation) for a in authors] == [
-            (1, "Jones", _AT_LAKE),
-            (2, "Yang", _AT_CITY),
+            (1, "Jones", "West University, Perth"),
+            (2, "Yang", "East University, Oslo"),
         ]
 
 
@@ -1904,13 +1834,6 @@ def test_a_comment_that_repeats_its_byline_over_the_addresses_defines_the_number
     assert _numbered("Ada Kell and Bo Lund", *rows) == ["", ""]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#117: affiliations printed in the margin column of page 1, with the authors' "
-        "names in brackets behind them, reach no author"
-    ),
-)
 async def test_margin_column_affiliations_with_bracketed_names_reach_their_authors():
     """The Lancet prints "Institution (Prof A B Name PhD, C D Name MD); ..." beside the abstract."""
     from bibr.schemas import AuthorLLM, CoreMetadataLLM

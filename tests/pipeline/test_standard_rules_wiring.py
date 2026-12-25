@@ -303,9 +303,12 @@ def test_a_list_that_went_to_its_authors_is_no_affiliation_without_an_author():
         byline=None,
         unattached_affiliations=[
             f"{west} (L. Silva); {east} (O. Morn)",
+            f"{east} (O. Morn, B.",
+            f"{west} (L. Silva)",
             # An address of its own, though it ends like one that has an author.
             "Museum of Law, East University, Oslo",
             "School of Tides, West University, Perth",
+            "Hill College, Leeds (L. Silva)",
         ],
     )
     metadata, contents = _front_matter(tagged=tagged)
@@ -318,6 +321,7 @@ def test_a_list_that_went_to_its_authors_is_no_affiliation_without_an_author():
     assert [a.text for a in metadata.affiliations] == [
         "Museum of Law, East University, Oslo",
         "School of Tides, West University, Perth",
+        "Hill College, Leeds (L. Silva)",
     ]
 
 

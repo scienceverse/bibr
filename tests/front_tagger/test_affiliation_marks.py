@@ -1219,6 +1219,7 @@ def _addresses(byline, *rows, spans):
 
 _LENA = (("GIVEN", "Lena"), ("FAMILY", "Silva"))
 _OMAR = (("GIVEN", "Omar"), ("FAMILY", "Morn"))
+_BEA = (("GIVEN", "Bea"), ("FAMILY", "Till"))
 
 
 @pytest.mark.parametrize("closer", [":", " :", ".", ")"])
@@ -1322,6 +1323,23 @@ def test_a_letter_key_on_a_degree_is_read_where_nothing_else_explains_it(byline,
 
 
 @pytest.mark.parametrize(
+    ("byline", "names", "keys"),
+    [
+        # Omar Morn has no key either.
+        ("Bea Till, BSa, Lena Silva, MSc, Omar Morn, BS", (*_BEA, *_LENA, *_OMAR), "ac"),
+        # The address behind "d" is nobody's as well.
+        ("Bea Till, BSa, Omar Morn, BSa, Lena Silva, MSc", (*_BEA, *_OMAR, *_LENA), "acd"),
+    ],
+)
+def test_a_letter_on_a_degree_is_no_key_where_more_than_one_is_missing(byline, names, keys):
+    universities = ("West University", "East University", "North University")
+    listed = [*zip(keys, universities, strict=False)]
+    spans = [span for key, text in listed for span in (("AFF_MARK", key), ("AFFILIATION", text))]
+    got, _ = _addresses(byline, *(f"{key} {text}" for key, text in listed), spans=(*names, *spans))
+    assert (got["Silva"], got["Till"]) == ("", "West University")
+
+
+@pytest.mark.parametrize(
     ("note", "shared"),
     [
         ("Department of Law, West University, 1 Kelp Road, Perth, Australia", True),
@@ -1353,8 +1371,7 @@ def test_addresses_are_linked_to_the_names_in_front_of_them():
         spans=(
             *_LENA,
             *_OMAR,
-            ("GIVEN", "Bea"),
-            ("FAMILY", "Till"),
+            *_BEA,
             *(("AFFILIATION", address) for _, address in rows),
             ("AFFILIATION", contact),
         ),
@@ -1362,6 +1379,66 @@ def test_addresses_are_linked_to_the_names_in_front_of_them():
     law, arts = (address for _, address in rows)
     assert got == {"Silva": law, "Morn": f"{law}; {arts}", "Till": arts}
     assert not front.unattached_affiliations and "affiliations_unlinked" not in front.problems
+
+
+def test_a_list_of_names_and_addresses_is_read_whole():
+    # The tagger left a row out, and read the names in the list of ORCIDs as authors.
+    law, sand, arts, tides = (
+        "Department of Law, West University, No. 37 Kelp Road, Perth, Australia",
+        "School of Sand, North University, Leeds, UK",
+        "Department of Arts, East University, Oslo, Norway",
+        "Institute of Tides, Bergen, Norway",
+    )
+    got, front = _addresses(
+        "Lena Silva, Cy Moe, Omar Morn, Bea Till",
+        f"Lena Silva, {law}",
+        f"Cy Moe, {sand} cy@north.uk",
+        f"Omar Morn, {arts}",
+        "Omar Morn, who drew the maps",
+        f"Bea Till, {tides}",
+        "ORCID number: Lena Silva 0009-0004-4038-9580",
+        spans=(
+            *_LENA,
+            ("GIVEN", "Cy"),
+            ("FAMILY", "Moe"),
+            *_OMAR,
+            *_BEA,
+            ("AFFILIATION", law),
+            ("AFFILIATION", sand),
+            ("EMAIL", "cy@north.uk"),
+            ("AFFILIATION", tides),
+            *_LENA,
+        ),
+    )
+    assert got == {"Silva": law, "Moe": sand, "Morn": arts, "Till": tides}
+    assert not front.unattached_affiliations and "affiliations_unlinked" not in front.problems
+
+
+@pytest.mark.parametrize(
+    "street",
+    [
+        "No. 37 Kelp Road",
+        "No.37 Kelp Road",
+        "NO. 37Kelp Road",
+        "Nr. 37 Kelp Road",
+        "№ 37 Kelp Road",
+    ],
+)
+def test_a_house_number_behind_no_opens_no_address(street):
+    law, arts = f"Law School, West University, {street}, Perth", "East University, Oslo"
+    got, front = _addresses(
+        "Lena Silva1, Omar Morn2",
+        f"1 {law}. 2 {arts}",
+        spans=(
+            *_LENA,
+            ("AUTHOR_MARK", "1"),
+            *_OMAR,
+            ("AUTHOR_MARK", "2"),
+            ("AFF_MARK", "1"),
+            ("AFFILIATION", f"{law}. 2 {arts}"),
+        ),
+    )
+    assert got == {"Silva": law, "Morn": arts} and not front.unattached_affiliations
 
 
 @pytest.mark.parametrize(

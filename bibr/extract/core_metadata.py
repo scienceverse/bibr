@@ -53,6 +53,7 @@ from bibr.extract.letter_affiliations import (
     LETTERED_BYLINE,
     reconcile_letter_byline,
 )
+from bibr.extract.listed_affiliations import listed_addresses
 from bibr.extract.metadata_precision import (
     refine_creator_given_names,
     refine_publication_date,
@@ -175,6 +176,7 @@ _MODEL_REMARK_RE = re.compile(r"\(?\s*Note\s*:", re.IGNORECASE)
 # ORCID icon was dropped) and symbol markers ("Moe#*1", "Hale*,\u2020,1").
 _BYLINE_DEGREE_PATTERN = (
     r"(?:Ph\.?D|M\.?D|MSci|MSc|MPH|MBBS|MBChB|DPhil|DrPH|PharmD|BSc|BA|MA|MS|RN|"
+    r"BS|BSN|DNP|DO|DVM|EdD|JD|MBA|MEd|MHA|MHS|MPhil|MPP|MSN|MSPH|MSW|RD|ScD|"
     r"FRCP\w*|MRCP\w*)\.?"
 )
 # One character class for the symbols, spaces and commas: a nested repetition
@@ -233,8 +235,6 @@ _BACK_MATTER_AFFILIATIONS_RE = re.compile(
 _AFFILIATION_INITIALS_RE = re.compile(
     r"\((?P<codes>[A-Z][A-Z.]{1,6}(?:,\s*[A-Z][A-Z.]{1,6})*)\)\s*(?P<end>[.;]|$)"
 )
-# The people an address in a list belongs to: "West University, Perth (Kell, B. Moss);".
-_AFFILIATION_PEOPLE_RE = re.compile(r"\((?P<people>[^()]+)\)\s*(?:[;.]|$)")
 _DISCLOSURE_RE = re.compile(
     r"\b(?:grant\w*|funding|funded|supported|disclosure\w*|thanks?|equal(?:ly)?|contributed"
     r"|conflicts?|interest|patent\w*|reports?|received)\b",
@@ -2759,26 +2759,6 @@ def _initialled_affiliation_note(text: str, codes: dict[str, int]) -> list[tuple
     return [(owner, "; ".join(dict.fromkeys(values))) for owner, values in assignments.items()]
 
 
-def _bracketed_affiliation_list(text: str, families: dict[str, list]) -> list[tuple[int, str]]:
-    """Read "West University, Perth (Kell, Moss); East Institute, Oslo (B. Till)".
-
-    JAMA's journals print family names, with initials where two authors share one, and the
-    CDC's initials and family names. A name that fits no author, or two, gets nothing.
-    """
-    listed: dict[int, list[str]] = {}
-    start = 0
-    for group in _AFFILIATION_PEOPLE_RE.finditer(text):
-        institution = _clean_affiliation_value(text[start : group.start()])
-        start = group.end()
-        for person in re.split(r",\s*|\s+(?:and|&)\s+", group["people"]):
-            fits = _authors_named(person, families) or [
-                author for author, _ in families.get(_fold(person), ())
-            ]
-            if len(fits) == 1 and institution and "@" not in institution:
-                listed.setdefault(fits[0].author_id, []).append(institution)
-    return [(owner, "; ".join(dict.fromkeys(values))) for owner, values in listed.items()]
-
-
 def _orcid_note_owner(line: str, names: dict[str, int]) -> int | None:
     """A standalone full name followed by its ORCID in an address directory."""
     if "orcid.org/" not in line.casefold():
@@ -2859,6 +2839,29 @@ def _reconcile_back_matter_affiliations(authors: list[PaperAuthor], frame: pd.Da
             author.affiliation = ""
 
 
+def _reconcile_address_list(authors: list[PaperAuthor], frame: pd.DataFrame) -> None:
+    """Give each author the addresses of a list that names the people of each in brackets.
+
+    It outranks what was read from page 1: some journals print only the address of the
+    corresponding author there, which can have gone to everybody.
+    """
+    if len(authors) < 2 or "text" not in frame or "page_number" not in frame:
+        return
+    pages = pd.to_numeric(frame["page_number"], errors="coerce")
+    rows = [
+        (page, _normalize_affiliation_match_text(text))
+        for page, text in zip(pages, frame["text"], strict=True)
+        if isinstance(text, str) and not pd.isna(page)
+    ]
+
+    listed = listed_addresses(rows, authors, lambda address: bool(_note_institution(address)))
+    shared = len({author.affiliation for author in authors}) == 1
+    for n, author in enumerate(authors):
+        if n in listed or (listed and shared):
+            parts = map(_clean_affiliation_value, listed.get(n, ()))
+            author.affiliation = "; ".join(filter(None, parts))
+
+
 def _reconcile_affiliation_notes(authors: list[PaperAuthor], frame: pd.DataFrame) -> None:
     """Recover an unlinked byline from author notes that identify their owners.
 
@@ -2878,11 +2881,9 @@ def _reconcile_affiliation_notes(authors: list[PaperAuthor], frame: pd.DataFrame
             for code in _author_initial_codes(author):
                 index.setdefault(code, set()).add(author.author_id)
     unique = {key: next(iter(ids)) for key, ids in index.items() if len(ids) == 1}
-    families = _index_authors_by_family(authors)
     found: dict[int, set[str]] = {}
     pending: tuple[str, int] | None = None
-    rows = list(frame.itertuples(index=False))
-    for row, following in zip(rows, [*rows[1:], None], strict=True):
+    for row in frame.itertuples(index=False):
         previous, pending = pending, None
         if not isinstance(row.text, str):
             continue
@@ -2926,11 +2927,6 @@ def _reconcile_affiliation_notes(authors: list[PaperAuthor], frame: pd.DataFrame
                 # whole byline distinguishes initials from other acronyms.
                 if not labelled and len({owner for owner, _ in entries}) != len(authors):
                     continue
-            if not entries and labelled and _AFFILIATION_PEOPLE_RE.search(part):
-                if following and isinstance(following.text, str) and part[-1] not in ".;)":
-                    # The column ends within an address: the list goes on in the next one.
-                    part = f"{part} {_normalize_affiliation_match_text(following.text)}"
-                entries = _bracketed_affiliation_list(part, families)
             for owner, value in entries:
                 found.setdefault(owner, set()).add(value)
     resolved = {owner: next(iter(values)) for owner, values in found.items() if len(values) == 1}
@@ -3307,6 +3303,7 @@ class CoreMetadataExtractor:
             )
             self._reconcile_repeated_name_affiliations(usable, self.sentences_df)
             _reconcile_back_matter_affiliations(usable, self.sentences_df)
+            _reconcile_address_list(usable, self.sentences_df)
             _reconcile_affiliation_notes(usable, self.sentences_df)
             if [author.affiliation for author in usable] != affiliations_before:
                 author_trail[-1].transforms.append("affiliations_reconciled")

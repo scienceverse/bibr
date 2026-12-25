@@ -18,6 +18,7 @@ from __future__ import annotations
 import bisect
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
@@ -2584,6 +2585,8 @@ _NAME_PARTICLES = frozenset(
     {"van", "der", "den", "de", "del", "della", "di", "da", "dos", "das", "du", "la", "le"}
     | {"von", "zu", "ter", "ten", "bin", "ibn", "al", "el"}
 )
+# In capitals these open a family name too ("Elise De Vos"); "Van" and "Le" can be given names.
+_CAPITAL_PARTICLES = frozenset({"De", "Del", "Della", "Di", "Dos", "Von"})
 _NAME_CONNECTIVES = frozenset({"and", "und", "et", "y", "&"})
 _NAME_HYPHENS = frozenset("-\u2010\u2011")
 _MIN_NAME_UNITS = 2
@@ -2783,7 +2786,8 @@ def _whole_name(inp: TaggerInput, units: list[list[int]]) -> bool:
 def _tag_whole_name(inp: TaggerInput, tags: list[str], units: list[list[int]]) -> None:
     """Tag units as given names and a family name, the particles going to the family."""
     family_from = len(units) - 1
-    while family_from > 1 and inp.words[units[family_from - 1][0]].text in _NAME_PARTICLES:
+    particles = _NAME_PARTICLES | _CAPITAL_PARTICLES
+    while family_from > 1 and inp.words[units[family_from - 1][0]].text in particles:
         family_from -= 1
     for pos, unit in enumerate(units):
         name = "GIVEN" if pos < family_from else "FAMILY"
@@ -4320,6 +4324,89 @@ def _attach_generational_suffixes(
             tags[k] = "I-FAMILY"
 
 
+def _listed_names(inp: TaggerInput, tags: list[str], row: range) -> list[list[list[int]]]:
+    """The names in a row of words with nothing but names, separators and marks, else []."""
+    names = []
+    i = row.start
+    while i < row.stop:
+        text = inp.words[i].text
+        if text in _LIST_SEPARATORS or text in _SYMBOL_MARKS or text.isdigit():
+            i += 1
+            continue
+        units = _name_units(inp, tags, i, row.stop)
+        if not _whole_name(inp, units):
+            return []
+        names.append(units)
+        i = units[-1][-1] + 1
+    return names
+
+
+def _byline_on_the_next_page(inp: TaggerInput, tags: list[str], authors: list[_Author]) -> None:
+    """Tag the names at the top of page 2 that go on with the byline of page 1.
+
+    Author manuscripts print one name per line. "Bart K Jacobs," is the last one of page 1, with
+    only notes below it, and "Anne W Rimoin, Placide Mbala†" stands below the running head of
+    page 2.
+    """
+    words = inp.words
+    for author in authors:
+        i = _region_end(inp, author.last_word)
+        page = inp.regions[words[author.last_word].region].page
+        if words[i - 1].text not in _LIST_SEPARATORS or any(
+            words[k].text.isalpha() for k in range(author.last_word + 1, i)
+        ):
+            continue
+        while i < len(words):
+            row = range(i, _region_end(inp, i))
+            i = row.stop
+            region = inp.regions[words[row.start].region]
+            if region.label in ("header", "footer", "page_number") or (
+                region.page == page and region.label == "footnote"
+            ):
+                continue
+            if region.page != page + 1 or any(tags[k] != "O" for k in row):
+                break
+            names = _listed_names(inp, tags, row)
+            for units in names:
+                _tag_whole_name(inp, tags, units)
+            if not names or words[i - 1].text not in _LIST_SEPARATORS:
+                break
+
+
+def _byline_tail_read_as_affiliation(
+    inp: TaggerInput, tags: list[str], authors: list[_Author]
+) -> None:
+    """Read back the last names of a byline that the tagger took for an address.
+
+    "..., Muhammad Maaz, Salim Surani" stands over "Muhammad Maaz, Department of X, ...": every
+    name of the span starts a region of its own again.
+    """
+    words = inp.words
+    again: set[str] = set()
+    i = 0
+    while i < len(words):
+        start, i = i, _region_end(inp, i)
+        name, _, address = inp.text[words[start].start : words[i - 1].end].partition(",")
+        if _INSTITUTION_RE.search(address):
+            again.add(_fold(name))
+    for author in authors:
+        row = range(author.last_word + 1, _region_end(inp, author.last_word))
+        names = _listed_names(inp, tags, row)
+        if (
+            names
+            and names[0][0][0] > row.start  # not "Tea Roth" with "Norland Tide Office" below it
+            and all(_field(tags[k]) in (None, "AFFILIATION") for k in row)
+            and all(
+                _fold(inp.text[words[units[0][0]].start : words[units[-1][-1]].end]) in again
+                for units in names
+            )
+        ):
+            for k in row:
+                tags[k] = "O"
+            for units in names:
+                _tag_whole_name(inp, tags, units)
+
+
 def _names_before_in_region(inp: TaggerInput, tags: list[str], authors: list[_Author]) -> None:
     """Tag untagged leading authors printed before the first tagged author in a byline region.
 
@@ -4952,6 +5039,10 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
     _split_separatorless_name_pairs(inp, repaired, lines)
     _complete_lines(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines)
     _names_between(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
+    _byline_on_the_next_page(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
+    _byline_tail_read_as_affiliation(
+        inp, repaired, _group_authors(_spans(inp, repaired, conf), inp)
+    )
     _names_before_in_region(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _keyed_last_name(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _given_across_regions(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
@@ -5522,6 +5613,8 @@ _INLINE_DIGIT_GLUED_SPLIT_RE = re.compile(
     r"(?<=[.,;])\s*([1-9]\d?)(?=[A-ZÀ-Þ](?:[a-zà-ÿ]{2,}|[A-Z]{2,}\b))"
 )
 _INLINE_DIGIT_SPACED_SPLIT_RE = re.compile(r"(?<=[.;])\s+([1-9]\d?)[.)]?\s+(?=[A-ZÀ-Þ])")
+# What stands before the number in "No. 37 Sea Road".
+_HOUSE_NUMBER_RE = re.compile(r"(?:\b(?:No|Nr|N)\.?|№)\s*$", re.IGNORECASE)
 
 
 def _affil_dedup_key(text: str) -> str:
@@ -5663,11 +5756,12 @@ def _split_inline_affiliations(
         if len(out) >= 2:
             return out
 
-    # 2. Inline numeric markers (glued ', 5NHH' or spaced '. 2 Dept').
+    # 2. Inline numeric markers (glued ', 5NHH' or spaced '. 2 Dept'), not "No. 37 Sea Road".
     d_matches = [
         m
         for m in _INLINE_DIGIT_GLUED_SPLIT_RE.finditer(text)
         if not text[m.end(1) :].startswith(("D ", "M ", "st ", "nd ", "rd ", "th "))
+        and not _HOUSE_NUMBER_RE.search(text[: m.start(1)])
     ]
     if not d_matches:
         d_matches = [
@@ -5675,6 +5769,7 @@ def _split_inline_affiliations(
             for m in _INLINE_DIGIT_SPACED_SPLIT_RE.finditer(text)
             if "," in text[: m.start()]
             and ("," in text[m.end() :] or _INSTITUTION_RE.search(text[m.end() :]))
+            and not _HOUSE_NUMBER_RE.search(text[: m.start(1)])
         ]
     if d_matches:
         valid = []
@@ -5962,15 +6057,17 @@ def _link_by_names_in_front(
     """Link the addresses under a byline that each stand behind the names of their authors.
 
     "Ada Kell, Omar Moss, Department of X, West University": nothing but full names of the
-    byline may stand in front of an address, and every address must have some.
+    byline may stand in front of an address, and every address must have some. A row of the
+    list that the tagger left out ("Bea Till, East University") is read as well.
     """
-    if not authors or not unmarked or unmarked[0][0] <= authors[-1].last_word:
+    if not unmarked:
         return False
     words = inp.words
-    people: dict[str, list[_Author]] = {}
-    for author in authors:
-        people.setdefault(_full_author_name(author), []).append(author)
-    named: list[tuple[str, list[_Author]]] = []
+    byline = [author for author in authors if author.last_word < unmarked[0][0]]
+    people = Counter(map(_full_author_name, byline))
+    if any(_full_author_name(author) not in people for author in authors[len(byline) :]):
+        return False  # only a list of ORCIDs may name the authors again
+    named: list[tuple[str, list[str]]] = []
     for start, text in unmarked:
         first = start
         while (
@@ -5981,11 +6078,18 @@ def _link_by_names_in_front(
             first -= 1
         before = inp.text[words[first].start : words[start].start]
         names = [name for part in re.split(r"[,;:&]|\band\b", before) if (name := _fold(part))]
-        if not names or any(len(people.get(name, ())) != 1 for name in names):
+        if not names or any(people[name] != 1 for name in names):
             return False
-        named.append((text, [people[name][0] for name in names]))
+        named.append((text, names))
+    i = _region_end(inp, unmarked[0][0])
+    while i < unmarked[-1][0]:
+        row = range(i, _region_end(inp, i))
+        i = row.stop
+        name, _, text = inp.text[words[row.start].start : words[row.stop - 1].end].partition(",")
+        if all(tags[k] == "O" for k in row) and _INSTITUTION_RE.search(text):
+            named.append((text.strip(_TRIM), [_fold(name)]))
     for author in authors:
-        texts = [text for text, owners in named if any(owner is author for owner in owners)]
+        texts = [text for text, names in named if _full_author_name(author) in names]
         author.affiliation = "; ".join(dict.fromkeys(texts))
     return True
 
