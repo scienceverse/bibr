@@ -44,6 +44,9 @@ _VOLUME = r"(?P<volume>\d{1,4})"
 _ISSUE_NUMBER = rf"(?P<issue>\d{{1,3}}(?:\s?(?:{_DASH}|/)\s?\d{{1,3}})?|s\d{{1,3}}|suppl[a-z.]{{0,7}}\s?\d{{0,3}})"
 _IN_BRACKETS = rf"\s?\({_ISSUE_NUMBER}\)"
 _ISSUE = rf"(?:{_IN_BRACKETS})?"
+# A double issue is printed with a dash or a slash: "3–4", "3/4".
+_SHORT_ISSUE = rf"(?P<issue>\d{{1,2}}(?:\s?(?:{_DASH}|/)\s?\d{{1,2}})?)"
+_ISSUE_NAME = r"(?:nos?|nr|iss|issue|number|heft|n[uú]m|n\.?\s?[º°]|n(?=\.))\.?"
 _FIRST = r"(?P<first>[a-z]{0,6}\d{1,17})"
 _PAGES = rf"(?:pp\.?\s?|pages\s)?{_FIRST}(?:\s?{_DASH}\s?(?P<last>[a-z]{{0,3}}\d{{1,7}}))?"
 # After nothing but a space, a short number is the page of the PDF ("2026:22   7").
@@ -54,13 +57,14 @@ _CLEAR_PAGES = (
 _BAR = r"\s?[,|\u2022\u00b7]\s?"
 _START = r"(?<![\w./:-])"
 # "68 (2026) 3, 211-220", "2026, 35, 3, 345-351": a number with a page range after it is the issue.
+# So is the one before the "<" of an old DOI: "10.1002/(SICI)1097-0193(1999)8:4<194::AID-HBM4>3.0.CO;2-C".
 _END = (
-    rf"(?!\w|(?:[./]|\s?{_DASH}\s?)\w)"
+    rf"(?!\w|\s?<|(?:[./]|\s?{_DASH}\s?)\w)"
     rf"(?!\s?[,:]\s?(?:pp?\.?\s?|S\.\s?)?(?!1\s?{_DASH})\d+\s?{_DASH}\s?\d)"
 )
 _VOLUME_WORD = rf"vol(?:ume|\.)?\s?{_VOLUME}"
 _ISSUE_WORD = (
-    rf"(?:{_IN_BRACKETS}|(?:{_BAR}|\s)(?:no|iss|issue|number)\.?\s?"
+    rf"(?:{_IN_BRACKETS}|(?:{_BAR}|\s){_ISSUE_NAME}\s?"
     rf"{_ISSUE_NUMBER.replace('issue>', 'issue_no>')})"
 )
 _BEFORE_DOI = r"[.,;]?\s*(?=doi\b|https?://|10\.\d{4}|$)"
@@ -77,16 +81,16 @@ _FORMS = tuple(
         # HemaSphere (2026) 10:3(e521)
         rf"\({_YEAR}\)\s?{_VOLUME}:(?P<issue>\d{{1,3}})\({_FIRST}\)",
         # Tijdschrift voor Psychiatrie 68 (2026) 3, 211-220
-        rf"{_START}{_VOLUME}\s?\({_YEAR}\),?\s(?P<issue>\d{{1,2}})[,:]\s?{_RANGE}{_END}",
+        rf"{_START}{_VOLUME}\s?\({_YEAR}\),?\s{_SHORT_ISSUE}[,:]\s?{_RANGE}{_END}",
         # Central European History 98, 3 (2026), 211-230
-        rf"{_START}{_VOLUME},\s?(?P<issue>\d{{1,2}})\s?\({_YEAR}\)[,:]?\s?{_RANGE}{_END}",
+        rf"{_START}{_VOLUME},\s?{_SHORT_ISSUE}\s?\({_YEAR}\)[,:]?\s?{_RANGE}{_END}",
         # Adv Clin Exp Med 2026, 35, 3, 345-351 / Arch Med Sci 2026; 22, 3: 433-438
-        rf"{_START}{_YEAR}\s?[,;]\s?{_VOLUME},\s?(?P<issue>\d{{1,2}})\s?[,:]\s?{_RANGE}{_END}",
+        rf"{_START}{_YEAR}\s?[,;]\s?{_VOLUME},\s?{_SHORT_ISSUE}\s?[,:]\s?{_RANGE}{_END}",
         # Health Science Reports 9, no. 3 (2026): e73524 / Int. J. Neural Syst. Vol. 36, No. 3 (2026) 2650012
-        rf"{_START}{_VOLUME},?\s(?:no|nr|iss|issue|number)\.?\s?{_ISSUE_NUMBER}\s?\({_YEAR}\)"
+        rf"{_START}{_VOLUME},?\s{_ISSUE_NAME}\s?{_ISSUE_NUMBER}\s?\({_YEAR}\)"
         rf"\s?[:,]?\s?{_PAGES}{_END}",
         # J. Glaciol., Vol. 45, No. 3, 211-230 (2026)
-        rf"{_START}{_VOLUME},?\s(?:no|nr|iss|issue|number)\.?\s?{_ISSUE_NUMBER}[,:]\s?{_PAGES}"
+        rf"{_START}{_VOLUME},?\s{_ISSUE_NAME}\s?{_ISSUE_NUMBER}[,:]\s?{_PAGES}"
         rf"(?:\s?\({_YEAR}\)|,\s{_YEAR.replace('year>', 'year_b>')}){_END}",
         # BMC Psychology (2026) 14:1934 / Eur Heart J Digit Health (2026) 7, ztag193
         rf"\({_YEAR}\)\s?{_VOLUME}{_ISSUE}\s?[:,]\s?{_PAGES}{_END}",
@@ -128,13 +132,19 @@ _FORMS = tuple(
 )
 
 # The number a form would take for the volume is the issue: "Vol. 36, No. 3 (2026) 2650012",
-# "98, no. 3 (2026): 211", "2026; 22, 3: 433", "68 (2026) 3: 211".
+# "98, no. 3 (2026): 211", "2026; 22, 3: 433", "68 (2026) 3: 211". Whatever a language calls the
+# issue, the volume stands before it: "Cilt 45, Sayı 3 (2026)", "45. Jg., H. 3 (2026)", "XLV, 3 (2026)".
+# Or it is the second number of a double volume: "306–307 (2026) 237".
 _ISSUE_BEFORE_RE = re.compile(
-    r"(?:(?:\b(?:no|nr|num|number|iss|issue|heft|fasc|suppl|supplement|part|pt)\.?|\bn[.º°o]|№)\s?"
-    r"|(?<![\w./:-])(?!(?:19|20)\d\d\b)\d{1,4}\s?[,;]\s?)$",
+    r"(?:(?:\b(?:nos?|nr|num|n[uú]mero|num[eé]ro|nummer|number|iss|issue|heft|fasc|suppl|supplement|"
+    r"part|pt)\.?|\bn[.º°o]|№)\s?"
+    # Four letters at most: "Atlas 3. NeuroImage 206" is a title and a journal.
+    r"|(?:(?<![\w./:-])(?!(?:19|20)\d\d\b)(?:\d{1,4}|(?-i:[IVXLC]{2,8}))|\bvol(?:ume|\.)?\s?[ivxlc]{1,8})"
+    r"\s?[,;.]\s?(?:jg\.?,?\s?|jahrgang,?\s)?(?:[^\W\d_]{1,4}[.º°]{0,2},?\s?)?"
+    rf"|\d\s?{_DASH}\s?)$",
     re.IGNORECASE,
 )
-_VOLUME_BEFORE_RE = re.compile(r"(?:^|[\s,])\d{1,4}\s?$")
+_VOLUME_BEFORE_RE = re.compile(rf"(?:^|[\s,]|{_DASH})\d{{1,4}}\s?$")
 # The text of a template that its users left standing.
 _TEMPLATE_RE = re.compile(r"latex\s+class\s+files|journal\s+not\s+specified", re.IGNORECASE)
 
@@ -168,7 +178,8 @@ _NOT_A_NAME_RE = re.compile(
 )
 # A publisher before the name ("Rockefeller University Press J. Exp. Med."), not "Publications of the ...".
 _PUBLISHER_RE = re.compile(
-    r"\b(?:university\spress|publishers?|publications(?!\sof\b)|inc|ltd|llc)\b\.?", re.IGNORECASE
+    r"\b(?:university\spress|publishers?|publications(?!\s(?:of|in|on)\b)|inc|ltd|llc)\b\.?",
+    re.IGNORECASE,
 )
 # The same right before the citation ("© 2026 American Psychological Association 2026, Vol. 111").
 _SOCIETY_RE = re.compile(
@@ -183,12 +194,16 @@ _KIND_RE = re.compile(
     r"perspective|letters?\sto\sthe\seditors?|meta-?analysis)\b\W*(?=(?!(?:of|and)\b)[^\W\d_][\w.]*\s+\w)",
     re.IGNORECASE,
 )
-# The months of the issue after the name ("AERA Open January-December 2026, Vol. 12").
+# The months of the issue after the name ("AERA Open January-December 2026, Vol. 12") or without
+# one ("March 2021 | Volume 12 | Article 643093"). "Mar." alone after a name is part of it ("Sci. Mar.").
 _FULL_MONTH = (
-    r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"spring|summer|autumn|fall|winter)"
 )
 _ISSUE_MONTHS_RE = re.compile(
-    rf"[\s,]+{_FULL_MONTH}(?:\s?(?:{_DASH}|/)\s?{_FULL_MONTH})?[\s,]*$", re.IGNORECASE
+    rf"(?:(?:^|[\s,]+)(?:{_FULL_MONTH}|{_MONTH}\s?(?:{_DASH}|/)\s?{_MONTH}"
+    rf"|{_FULL_MONTH}\s?(?:{_DASH}|/)\s?{_FULL_MONTH})|^{_MONTH})[\s,]*$",
+    re.IGNORECASE,
 )
 # Who holds the copyright ("© 2026 American College of Surgery. ") is not the journal.
 _HOLDER_RE = re.compile(
@@ -445,6 +460,13 @@ def _printed_journal(name: str, families: Iterable[str | None]) -> str | None:
     name = re.sub(r"[\s,]*\bvol(?:ume|\.)?\s*$", "", name, flags=re.IGNORECASE)
     name = _ISSUE_MONTHS_RE.sub("", name)
     name = _PUBLISHER_RE.split(_NOT_A_NAME_RE.split(name)[-1])[-1]
+    authors, slash, behind = name.rpartition("/")
+    if slash and re.search(r"\b[A-Z]\.", authors):
+        # "A. Baddeley, B.A. Wilson/Neuropsychologia", not "IEEE/ACM Transactions on Networking".
+        name = behind
+    if re.match(r"\W*REVIEW JOURNAL\b", name):
+        # The kind of article before "Journal of ...", or a journal called "Review Journal of ...".
+        return None
     name = _KIND_RE.sub("", name)
     name = re.sub(r"^\W+|[^\w.]+$", "", name)
     words = name.split()

@@ -465,6 +465,48 @@ def test_the_forms_of_the_line_keep_what_the_parser_read(printed, fields):
     ) == fields
 
 
+@pytest.mark.parametrize(
+    ("printed", "parsed", "fields"),
+    [
+        # The article number, where the parser takes the pages of the PDF.
+        (
+            "Polar Records 9(1): 12, pp. 1-20. https://x",
+            ("9", "1", "1", "20"),
+            ("9", "1", "12", None),
+        ),
+        # An old DOI repeats the volume and has the issue where others have the page.
+        (
+            "Moreau, L. (1999). Old maps. Polar Records, 8, 194–208. "
+            "https://doi.org/10.1002/(sici)1097-0193(1999)8:4<194::aid-hbm4>3.0.co;2-c",
+            ("8", None, "194", "208"),
+            ("8", None, "194", "208"),
+        ),
+    ],
+)
+def test_the_form_of_the_line_and_the_parser_together(printed, parsed, fields):
+    volume, issue, first, last = parsed
+    metadata = _fill_from(
+        _reference(volume=volume, issue=issue, first_page=first, last_page=last), printed
+    )
+    assert (
+        metadata.volume,
+        metadata.issue,
+        metadata.first_page,
+        metadata.last_page,
+    ) == fields
+
+
+def test_numbers_in_the_title_are_no_place_in_a_volume():
+    line = "Moreau, L. (2026) 2:1 mixtures of ice. PsyArXiv. https://doi.org/10.5555/polar.2017.9"
+    metadata = _fill_from(
+        _reference(
+            title="2:1 mixtures of ice", volume=None, issue=None, first_page=None, last_page=None
+        ),
+        line,
+    )
+    assert (metadata.volume, metadata.first_page) == (None, None)
+
+
 def test_a_different_doi_rejects_the_line_whatever_else_agrees():
     metadata = PaperMetadata(doi="10.5555/other", title=TITLE)
     paper = _paper(_with_line(_reference()), metadata)

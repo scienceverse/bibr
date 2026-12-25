@@ -58,6 +58,15 @@ def _read(line: str) -> list[tuple]:
         ),
         ("Risk Management 2026:22 1234–1250", ("22", None, "1234", "1250", 2026)),
         ("Otori et al., Sci. Adv. 12, eaek0033 (2026)", ("12", None, "eaek0033", None, 2026)),
+        ("Vivarium 64, 3–4 (2026), 211–230", ("64", "3–4", "211", "230", 2026)),
+        ("Vivarium 64, 3–4 (2026) 211–230", ("64", "3–4", "211", "230", 2026)),
+        ("Polar Records 45, nos. 3–4 (2026): 211–230", ("45", "3–4", "211", "230", 2026)),
+        ("Zeitschrift für Eis 45, Heft 3 (2026), 211–230", ("45", "3", "211", "230", 2026)),
+        ("Revista de Hielo, vol. 45, núm. 3 (2026), pp. 211-230", ("45", "3", "211", "230", 2026)),
+        ("Revista de Gelo, vol. 45, n.º 3 (2026), pp. 211-230", ("45", "3", "211", "230", 2026)),
+        # A title that ends in a number is not a volume before its issue.
+        ("Ice atlas 3. NeuroImage 206 (2026) 116189", ("206", None, "116189", None, 2026)),
+        ("Ice sheets 2. Nat. Methods 22, 2258–2263 (2026)", ("22", None, "2258", "2263", 2026)),
         (
             "Ross et al., 2026, iScience 29, 118292 December 22, 2026",
             ("29", None, "118292", None, 2026),
@@ -155,6 +164,16 @@ def test_the_pages_of_the_pdf_are_not_the_place_in_the_volume(line, expected):
         "Aquaculture Nutrition, 2026",
         "Data collected at 10:30, 12 March 2026",
         "Sensors 2023, 1, 0",
+        # The second number of a double volume or issue.
+        "Cancer Genetics 306–307 (2026) 237–239",
+        "Microbial Risk Analysis 27–28 (2026) 100317",
+        "Polar Records 45:3–4 (2026), 211–230",
+        # The issue, in words the forms don't know.
+        "Buz Dergisi, Cilt 45, Sayı 3 (2026), 211-230",
+        "Zeitschrift für Eis, 45. Jg., H. 3 (2026), 211–230",
+        "Revista de Hielo, vol. XLV, 3 (2026), pp. 211-230",
+        # The issue inside an old DOI.
+        "https://doi.org/10.1002/(SICI)1097-0193(1999)8:4<194::AID-HBM4>3.0.CO;2-C",
         "",
     ],
 )
@@ -362,6 +381,15 @@ def test_the_setting_and_declared_metadata_turn_it_off():
             "Publications of the Astronomical Society of Japan",
         ),
         ("AERA Open January-December 2026, Vol. 12, No. 1, pp. 1–16", "AERA Open"),
+        ("AERA Open Jan.–Dec. 2026, Vol. 12, No. 1, pp. 1–16", "AERA Open"),
+        ("Sci. Mar. 2026, 90(1), e123", "Sci. Mar."),
+        ("March 2026 | Volume 12 | Article 643093", None),
+        ("Dec. 2026 | Volume 12 | Article 643093", None),
+        ("Spring 2026, Vol. 12, No. 3", None),
+        ("Publications in Ice Studies 2026;22(3):211-230", "Publications in Ice Studies"),
+        # The kind of article, or the first word of the name.
+        ("REVIEW JOURNAL OF ICE STUDIES (2026) 13:123–145", None),
+        ("A. Hennert, B.A. Lind/Neuropsychologia 40 (2026) 1737–1743", "Neuropsychologia"),
         (
             "IEEE/ACM TRANSACTIONS ON NETWORKING, VOL. 34, NO. 1, FEBRUARY 2026",
             "IEEE/ACM TRANSACTIONS ON NETWORKING",

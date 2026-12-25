@@ -44,7 +44,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The citation under a heading that says only "CITATION", as Frontiers prints it, is read
   like one after "Citation:".
 - An article number is no longer replaced by the pages of the PDF printed after it
-  ("9(1): 12, pp. 1-20" is article 12, not page 1).
+  ("9(1): 12, pp. 1-20" is article 12, not page 1). Pages from 1 without an issue
+  ("2026, 7, 1-16") count the PDF as well and are left out.
 
 **Sections and headings**
 

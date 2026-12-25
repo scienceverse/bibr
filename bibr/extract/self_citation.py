@@ -363,6 +363,13 @@ def _printed_pages(reference: PaperReference, line_text: str) -> tuple[str | Non
     return pair
 
 
+def _behind_title(line_text: str, title: str | None) -> str:
+    """The line after its title, which can hold numbers of its own ("(2026) 2:1 mixtures of ice")."""
+    words = re.findall(r"\w+", title or "")
+    found = re.search(r"\W+".join(words), line_text, re.IGNORECASE) if words else None
+    return line_text[found.end() :] if found else line_text
+
+
 def _printed_locator(reference: PaperReference, line_text: str) -> PrintedLocator:
     """The volume, issue and pages the line prints.
 
@@ -378,10 +385,9 @@ def _printed_locator(reference: PaperReference, line_text: str) -> PrintedLocato
         first_page=first_page,
         last_page=last_page,
     )
-    in_form = read_locators(line_text)
+    in_form = read_locators(_behind_title(line_text, reference.title))
     if not in_form:
         return parsed
-    # The title stands before the journal and can hold numbers of its own.
     printed = in_form[-1]
     if parsed.volume and printed.volume not in parsed.volume.split():
         # A form in the title ("Volume 2, 2024"), or the issue.
