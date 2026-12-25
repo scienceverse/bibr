@@ -36,6 +36,8 @@ _MAX_LEVEL = 6
 _SAME_SIZE = 0.35
 # With this many numbered headings the paper states its levels itself.
 _NUMBERED_HEADINGS = 3
+# Where the type of a section comes from its name, not from a model.
+_BY_NAME = ("exact_alias", "substring_alias")
 _FRONT_TYPES = frozenset(
     {CanonicalSection.TITLE, CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS}
 )
@@ -71,7 +73,8 @@ def _is_conclusion(sec: PaperSection) -> bool:
 def _part(sec: PaperSection) -> CanonicalSection | None:
     """The part of a paper a heading names ("Materials and methods"), if any."""
     if sec.section_type == CanonicalSection.REFERENCES:
-        return sec.section_type
+        # "Reference standard" can be taken for the reference list by a model, not by its name.
+        return sec.section_type if sec.classification_source not in ("model", "llm") else None
     return sec.section_type if is_part_heading(sec.header.partition(":")[0]) else None
 
 
@@ -170,26 +173,39 @@ def _styles(headings: list[PaperSection], marker_ids: Collection[int]) -> dict[i
 def _one_type_for_two_levels(
     headings: list[PaperSection], styles: dict[int, _Style], top: _Style
 ) -> bool:
-    """Whether the parts and their subsections are set in one type.
+    """Whether the headings below the parts are set in the type of the parts.
 
     A manuscript in APA style centres "Method" and sets "Participants" to the
-    left, both 12 pt bold. Its type says nothing about the two levels.
+    left, both 12 pt bold: the type does not tell the two levels apart.
     """
     by_id = {sec.section_id: sec for sec in headings}
-    names = set()
+    named = same = other = 0
     for sec in headings:
+        style = styles.get(sec.section_id)
         parent = by_id.get(sec.parent_section_id or 0)
         if (
-            styles.get(sec.section_id) == top
-            and sec.classification_source == "exact_alias"
-            and sec.section_type == CanonicalSection.METHODS
-            and _part(sec) is None
-            and parent is not None
-            and _part(parent) == CanonicalSection.METHODS
-            and styles.get(parent.section_id) == top
+            style is None
+            or parent is None
+            or styles.get(parent.section_id) != top
+            or _part(parent) not in (CanonicalSection.METHODS, CanonicalSection.RESULTS)
+            or _part(sec) is not None
+            or sec.section_type in INTERLUDE_TYPES
         ):
-            names.add(sec.header.casefold())
-    return len(names) >= 2
+            continue
+        # "Participants and design" is a name of a subsection of the methods.
+        is_name = (
+            _part(parent) == sec.section_type == CanonicalSection.METHODS
+            and sec.classification_source in _BY_NAME
+        )
+        if style.capitals != top.capitals and _is_capitals(sec.header):
+            # One word in capitals: "PARTICIPANTS" is a heading, "HADS" an acronym.
+            if not is_name:
+                continue
+            style = style._replace(capitals=top.capitals)
+        same += style == top
+        other += style != top
+        named += style == top and is_name
+    return named >= 2 or (same >= 2 and same > other)
 
 
 def _stands_outside(sec: PaperSection, stack: list[_Open]) -> bool:

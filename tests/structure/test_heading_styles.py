@@ -2,7 +2,7 @@
 
 import pytest
 
-from bibr.paper_contents import PaperSection
+from bibr.paper_contents import CanonicalSection, PaperSection
 from bibr.structure.heading_styles import nest_by_print
 from bibr.structure.pdf_parser import PDFParser
 from bibr.structure.section_classifier import classify_headers_batch
@@ -23,7 +23,8 @@ def _sections(rows: list[tuple[str, tuple[float, int, bool] | None]]) -> list[Pa
         )
         section.section_type, section.classification_score = classify_headers_batch([header])[0]
         if section.classification_score:
-            section.classification_source = "exact_alias"
+            exact = section.classification_score >= 1
+            section.classification_source = "exact_alias" if exact else "substring_alias"
         sections.append(section)
     assign_hierarchy_from_top_level(sections, marker_ids=set(detect_study_markers(sections)))
     return sections
@@ -323,6 +324,79 @@ def test_a_manuscript_in_apa_style_keeps_its_subsections():
         (2, "Method"),
         (2, "Results"),
     ]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        ["Method", "> Participants and Design", "> Materials and Procedure"]
+        + ["Results", "> Attitude change", "Discussion", "References"],
+        ["Method", "> Participants and Procedure", "> Measures", "> Data Analysis"]
+        + ["Results", "> Preliminary Analyses", "Discussion"],
+        ["Method", "> Participants", "> Interview Guide", "Findings", "> Being heard"]
+        + ["> Being left alone", "Discussion", "> Implications"],
+        ["Introduction", "Method", "> Literature Search", "> Inclusion Criteria"]
+        + ["Results", "> Study Characteristics", "Discussion"],
+        # ... all of them in capitals.
+        ["INTRODUCTION", "METHODS", "> STUDY DESIGN", "> PARTICIPANTS", "> SAMPLE SIZE"]
+        + ["> OUTCOMES", "RESULTS", "> BASELINE DATA", "DISCUSSION", "REFERENCES"],
+    ],
+)
+def test_a_manuscript_in_one_type_keeps_its_subsections(headers: list[str]):
+    names = [header.removeprefix("> ") for header in headers]
+    levels = [level for _, level, _ in _tree([(name, MIDDLE) for name in names])]
+    assert levels == [2 if header.startswith("> ") else 1 for header in headers]
+
+
+def test_more_headings_in_italics_do_not_hide_the_one_type_of_a_manuscript():
+    rows = [
+        ("Method", MIDDLE),
+        ("Participants and Design", MIDDLE),
+        ("Materials and Procedure", MIDDLE),
+        ("Word lists", ITALIC),
+        ("Faces", ITALIC),
+        ("Filler task", ITALIC),
+        ("Results", MIDDLE),
+        ("Discussion", MIDDLE),
+    ]
+    assert _place(rows, "Participants and Design", "Materials and Procedure") == [
+        (2, "Method"),
+        (2, "Method"),
+    ]
+
+
+def test_two_acronyms_do_not_make_one_type_of_two():
+    rows = [
+        ("METHODS", SMALL),
+        ("Measures", SMALL),
+        ("HADS", SMALL),
+        ("PANSS", SMALL),
+        ("RESULTS", SMALL),
+        ("DISCUSSION", SMALL),
+        ("AUTHORSHIP", SMALL),
+    ]
+    assert _place(rows, "HADS", "PANSS", "AUTHORSHIP") == [
+        (2, "METHODS"),
+        (2, "METHODS"),
+        (1, ""),
+    ]
+
+
+def test_a_reference_standard_is_not_the_reference_list():
+    """A model can take the words for the list; it stands under the methods."""
+    sections = _sections(
+        [
+            ("Methods", BIG),
+            ("Index test", MIDDLE),
+            ("Reference standard", MIDDLE),
+            ("Readers", MIDDLE),
+            ("Results", BIG),
+        ]
+    )
+    sections[2].section_type = CanonicalSection.REFERENCES
+    sections[2].classification_source = "model"
+    nest_by_print(sections)
+    assert [section.level for section in sections] == [1, 2, 2, 2, 1]
 
 
 def test_what_is_printed_beside_the_introduction_is_not_in_it():
