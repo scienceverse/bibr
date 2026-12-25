@@ -36,6 +36,7 @@ from collections import Counter
 from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
+from statistics import median
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from bibr.ocr.registry import TEXT_LAYER_BACKEND, TEXT_LAYER_MODEL, register
@@ -892,11 +893,14 @@ def _collect_table_chars(
     taller ascenders (``V``, ``t``, ``l``) on the *same* baseline can have their
     centres 1-3 units outside ``[y0, y1]``. Recovering only glyphs whose
     baseline matches an existing edge line restores clipped table rows without
-    ever pulling in a separate caption line printed above the table.
+    ever pulling in a separate caption line printed above the table. The points
+    and commas of the last row can lie wholly below such an edge. They come back
+    because they start within the height of the row's characters.
     """
     core_box = (x0, y0, x1, y1)
     top_baselines: list[float] = []
     bot_tops: list[float] = []
+    last_row: list[tuple[float, float]] = []
     for ch, box in page_chars:
         if ch.isspace():
             continue
@@ -905,6 +909,17 @@ def _collect_table_chars(
                 top_baselines.append(box[3])
             if box[3] >= y1 - 12.0:
                 bot_tops.append(box[1])
+                last_row.append((box[1], box[3]))
+
+    # A glyph with a broken box can be many lines high.
+    row_height = median([bottom - top for top, bottom in last_row] or [0.0])
+    last_row = [(top, bottom) for top, bottom in last_row if bottom - top < 2.0 * row_height]
+
+    def _is_mark_of_last_row(box: tuple[float, float, float, float]) -> bool:
+        """Whether a small glyph starts within the height of the last row."""
+        return box[3] - box[1] < 0.5 * row_height and any(
+            top < box[1] < bottom for top, bottom in last_row
+        )
 
     out: list[tuple[str, float, float, float, float]] = []
     for ch, box in page_chars:
@@ -929,6 +944,7 @@ def _collect_table_chars(
                 and bot_tops
                 and any(abs(box[1] - bt) <= _TABLE_VERTICAL_BASELINE_TOL for bt in bot_tops)
             )
+            or (cy > y1 and _is_mark_of_last_row(box))
         ):
             out.append((ch, *box))
     return out
