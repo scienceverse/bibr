@@ -430,6 +430,24 @@ def test_an_article_number_keeps_the_printed_string():
             "Polar Records, Volume 45, Issue 3, 2026, Pages 211-230, https://x",
             ("45", "3", "211", "230"),
         ),
+        (
+            "Polar Records, Volume 45, 2026, Issue 3, Pages 211-230. https://x",
+            ("45", "3", "211", "230"),
+        ),
+        ("Polar Records 98, 3 (2026): 211–230. https://x", ("98", "3", "211", "230")),
+        ("Polar Records, 45, 3, 2026. https://x", ("45", "3", None, None)),
+        # The first paper of an issue starts on page 1.
+        ("Polar Records 2026;38(1):1-12. doi: 10.5555/ice.1", ("38", "1", "1", "12")),
+        ("Polar Records, 31:1, 1-15, DOI: 10.5555/ice.1", ("31", "1", "1", "15")),
+        # A title can hold numbers that look like a volume.
+        (
+            "Moreau, L. (2026) 2:1 mixtures of ice. Polar Records, 12(3), 45–60. https://x",
+            ("12", "3", "45", "60"),
+        ),
+        (
+            "Moreau, L. Review of Glacier Maps, Volume 2, 2024. Polar Records, 45(3), 211–230.",
+            ("45", "3", "211", "230"),
+        ),
         # In words no form knows, the parser's reading stays.
         ("Polar Records, Volume 45, 2026, on pages 211 to 230", ("45", None, "211", "230")),
     ],

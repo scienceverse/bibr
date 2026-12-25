@@ -78,6 +78,8 @@ _FORMS = tuple(
         rf"\({_YEAR}\)\s?{_VOLUME}:(?P<issue>\d{{1,3}})\({_FIRST}\)",
         # Tijdschrift voor Psychiatrie 68 (2026) 3, 211-220
         rf"{_START}{_VOLUME}\s?\({_YEAR}\),?\s(?P<issue>\d{{1,2}})[,:]\s?{_RANGE}{_END}",
+        # Central European History 98, 3 (2026), 211-230
+        rf"{_START}{_VOLUME},\s?(?P<issue>\d{{1,2}})\s?\({_YEAR}\)[,:]?\s?{_RANGE}{_END}",
         # Adv Clin Exp Med 2026, 35, 3, 345-351 / Arch Med Sci 2026; 22, 3: 433-438
         rf"{_START}{_YEAR}\s?[,;]\s?{_VOLUME},\s?(?P<issue>\d{{1,2}})\s?[,:]\s?{_RANGE}{_END}",
         # Health Science Reports 9, no. 3 (2026): e73524 / Int. J. Neural Syst. Vol. 36, No. 3 (2026) 2650012
@@ -99,7 +101,7 @@ _FORMS = tuple(
         # Vascular Health and Risk Management 2026:22 638981
         rf"{_START}{_YEAR}\s?:\s?{_VOLUME}\s{_CLEAR_PAGES}{_END}",
         # Sci. Adv. 12, eaek0033 (2026)
-        rf"{_START}{_VOLUME}{_ISSUE},\s?{_PAGES}\s?\({_YEAR}\)",
+        rf"{_START}{_VOLUME}{_ISSUE},\s?{_PAGES}\s?\({_YEAR}\){_END}",
         # iScience 29, 118292 December 22, 2026
         rf"{_START}{_VOLUME}{_ISSUE},\s?{_PAGES},?\s{_MONTH}\s\d{{1,2}},\s?{_YEAR}{_END}",
         # Atmos. Chem. Phys., 26, 1234-1250, 2026
@@ -129,7 +131,7 @@ _FORMS = tuple(
 # "98, no. 3 (2026): 211", "2026; 22, 3: 433", "68 (2026) 3: 211".
 _ISSUE_BEFORE_RE = re.compile(
     r"(?:(?:\b(?:no|nr|num|number|iss|issue|heft|fasc|suppl|supplement|part|pt)\.?|\bn[.º°o]|№)\s?"
-    r"|(?<![\w./:-])(?!(?:19|20)\d\d\b)\d{1,4}\s?,\s?)$",
+    r"|(?<![\w./:-])(?!(?:19|20)\d\d\b)\d{1,4}\s?[,;]\s?)$",
     re.IGNORECASE,
 )
 _VOLUME_BEFORE_RE = re.compile(r"(?:^|[\s,])\d{1,4}\s?$")
@@ -166,7 +168,19 @@ _NOT_A_NAME_RE = re.compile(
 )
 # A publisher before the name ("Rockefeller University Press J. Exp. Med.").
 _PUBLISHER_RE = re.compile(
-    r"\b(?:press|publish(?:ers?|ing)|publications|inc|ltd|llc)\b\.?", re.IGNORECASE
+    r"\b(?:university\spress|publishers?|publications|inc|ltd|llc)\b\.?", re.IGNORECASE
+)
+# The same right before the citation ("© 2026 American Psychological Association 2026, Vol. 111").
+_SOCIETY_RE = re.compile(
+    r"(?:©|\bcopyright\b)\W{0,3}(?:(?:19|20)\d\d\W{1,3})?(?:[^\W\d_]+\s+){0,8}"
+    r"(?:association|society|college|academy|institute|federation|university|foundation|union)\W*$",
+    re.IGNORECASE,
+)
+# The kind of article before the name ("Editorial Psychiatry Investig"), not "Review of Psychology".
+_KIND_RE = re.compile(
+    r"^\W*(?:editorial|commentary|(?:invited\s|mini-?\s?|narrative\s|scoping\s)?review|perspective|"
+    r"letters?\sto\sthe\seditors?|meta-?analysis)\b\W*(?=(?!of\b)[^\W\d_][\w.]*\s+\w)",
+    re.IGNORECASE,
 )
 # Who holds the copyright ("© 2026 American College of Surgery. ") is not the journal.
 _HOLDER_RE = re.compile(
@@ -239,10 +253,16 @@ def _locator(match: re.Match[str]) -> PrintedLocator | None:
         and last is None
         and first.isdigit()
         and len(first) <= 4
-        and re.match(r"(?:\d{4}.{0,3})?vol", match[0], re.IGNORECASE)
+        and (
+            re.match(r"(?:\d{4}.{0,3})?vol", match[0], re.IGNORECASE)
+            # "Cognitive Science 50 (2026) 3 of 35"; "JHEP 03 (2026) 045" is an article number.
+            or re.search(r"\)\s?(?!0)\d{1,4}$", match[0])
+            # "45, 3, 2026", "48, 3 (2026)": the issue.
+            or re.search(r",\s?\d{1,2}(?:,\s?(?:19|20)\d\d|\s?\((?:19|20)\d\d\))$", match[0])
+        )
         and not re.search(r"article\s|\bpp?\.", match[0], re.IGNORECASE)
     ):
-        # "Nature | Vol 649 | 4 January 2026 | 47": the number of the page it is printed on.
+        # The page it is printed on ("Nature | Vol 649 | 4 January 2026 | 47"), or the issue.
         first = None
     return PrintedLocator(
         volume=volume.lstrip("0"),
@@ -412,9 +432,11 @@ def _printed_journal(name: str, families: Iterable[str | None]) -> str | None:
     """
     from bibr.extract.self_citation import _plain
 
-    if _HOLDER_RE.search(name):
+    if _HOLDER_RE.search(name) or _SOCIETY_RE.search(name):
         return None
+    name = re.sub(r"[\s,]*\bvol(?:ume|\.)?\s*$", "", name, flags=re.IGNORECASE)
     name = _PUBLISHER_RE.split(_NOT_A_NAME_RE.split(name)[-1])[-1]
+    name = _KIND_RE.sub("", name)
     name = re.sub(r"^\W+|[^\w.]+$", "", name)
     words = name.split()
     if not words or len(words) > _MAX_JOURNAL_WORDS or not re.search(r"[^\W\d_]{3}", name):

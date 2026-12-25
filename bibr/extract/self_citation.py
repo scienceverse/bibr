@@ -383,11 +383,18 @@ def _printed_locator(reference: PaperReference, line_text: str) -> PrintedLocato
         return parsed
     # The title stands before the journal and can hold numbers of its own.
     printed = in_form[-1]
-    if printed.volume != parsed.volume and printed.volume == parsed.issue:
+    if parsed.volume and printed.volume not in parsed.volume.split():
+        # A form in the title ("Volume 2, 2024"), or the issue.
         return parsed
-    if printed.first_page is None and printed.volume == parsed.volume and first_page != "1":
+    issue = printed.issue or (parsed.issue if parsed.issue != str(printed.year) else None)
+    if (
+        printed.first_page is None
+        and printed.volume == parsed.volume
+        # "SLEEP Advances, 2026, 7, 1-16" counts the pages of the PDF, "38(1):1-12" those of the issue.
+        and (first_page != "1" or issue)
+    ):
         # The form ended before the pages.
-        return replace(printed, first_page=first_page, last_page=last_page)
+        return replace(printed, issue=issue, first_page=first_page, last_page=last_page)
     return printed
 
 
