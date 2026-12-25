@@ -84,11 +84,11 @@ enabled, `--refs ref-llm` sends every reference to that server. With
 `REF_LLM_BASE_URL` and `REF_LLM_MODEL` are set. Set `REF_NER_LLM_FALLBACK=false`
 to skip that review. Standard mode turns off both routes.
 
-bibr sends the key of an LLM server over plain `http://` only to loopback and
-private-network hosts, unless you set `LLM_ALLOW_INSECURE_HTTP=true`. An OCR server on
-another computer needs `https://`, also in a private network, unless you set
-`OCR_ALLOW_INSECURE_HTTP=true`. bibr does not check this for `REF_LLM_API_KEY`: use
-`https://` for a reference server on the internet.
+bibr sends the key of an LLM server or a reference server over plain `http://` only
+to loopback and private-network hosts, unless you set `LLM_ALLOW_INSECURE_HTTP=true`.
+An OCR server on another computer needs `https://`, also in a private network, unless
+you set `OCR_ALLOW_INSECURE_HTTP=true`. The Docker Compose file sets it to `true`, for
+the OCR server it starts on Docker's private network.
 
 ### Cloud OCR
 

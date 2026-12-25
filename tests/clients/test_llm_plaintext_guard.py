@@ -209,3 +209,139 @@ def test_doctor_fails_the_connection_check_without_sending_the_key(monkeypatch):
     )
     assert built == []
     assert failures == [f"LLM connection failed: {_REFUSAL}. " + _OPT_OUT]
+
+
+# --- the dedicated reference parser has a key of its own ------------------------
+
+_REF_REFUSAL = (
+    "Refusing to send the reference parser's API key over plain HTTP to the public host "
+    "'ref.example.org'"
+)
+
+
+def _ref_settings(base_url: str, *, api_key: str | None = "ref-key-placeholder", allow=False):
+    settings = snapshot_settings()
+    settings.REF_LLM_BASE_URL = base_url
+    settings.REF_LLM_MODEL = "trained-ref"
+    settings.REF_LLM_API_KEY = api_key
+    settings.llm.allow_insecure_http = allow
+    return settings
+
+
+def _reference_server(monkeypatch) -> list:
+    """Answer the reference client's requests; return the list they are recorded in."""
+    import httpx
+
+    from bibr.clients import ref_llm
+
+    requests = []
+    factory = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda r: requests.append(r) or httpx.Response(500))
+    monkeypatch.setattr(
+        ref_llm.httpx, "AsyncClient", lambda **kw: factory(transport=transport, **kw)
+    )
+    return requests
+
+
+def test_reference_parser_refuses_a_public_http_base_url(monkeypatch):
+    from bibr.clients.ref_llm import parse_batch
+
+    requests = _reference_server(monkeypatch)
+    with pytest.raises(ValueError) as exc:
+        asyncio.run(parse_batch(["Work"], _ref_settings("http://ref.example.org/v1")))
+    assert str(exc.value) == f"{_REF_REFUSAL}. " + _OPT_OUT
+    assert requests == []
+
+
+@pytest.mark.parametrize(
+    ("base_url", "api_key", "allow"),
+    [
+        ("http://127.0.0.1:30210/v1", "ref-key-placeholder", False),
+        ("http://gpu-box:30210/v1", "ref-key-placeholder", False),
+        ("https://ref.example.org/v1", "ref-key-placeholder", False),
+        ("http://ref.example.org/v1", None, False),
+        ("http://ref.example.org/v1", "ref-key-placeholder", True),
+    ],
+)
+def test_reference_parser_keeps_working_where_no_key_crosses_the_internet(
+    monkeypatch, base_url, api_key, allow
+):
+    from bibr.clients.ref_llm import parse_batch
+
+    requests = _reference_server(monkeypatch)
+    asyncio.run(parse_batch(["Work"], _ref_settings(base_url, api_key=api_key, allow=allow)))
+    assert len(requests) == 1
+
+
+def test_a_refused_reference_review_keeps_the_local_parse(monkeypatch):
+    from unittest.mock import Mock
+
+    from bibr.extract.ref_extractor import ReferenceExtractor
+    from bibr.models import PaperReference
+    from bibr.paper_contents import PaperContents
+
+    requests = _reference_server(monkeypatch)
+    contents = PaperContents(sentences=[], sections=[], tables=[], links=[], sections_text={})
+    extractor = ReferenceExtractor(
+        contents, settings=_ref_settings("http://ref.example.org/v1"), llm_client=Mock()
+    )
+    local = PaperReference(
+        bib_id=1,
+        title="Work",
+        authors=None,
+        year=None,
+        container=None,
+        first_page=None,
+        volume=None,
+    )
+    monkeypatch.setattr(extractor, "_parse_references_ner_aligned", Mock(return_value=[local]))
+
+    assert asyncio.run(extractor._parse_references_ner_review_aligned(["Work 2020"])) == [local]
+    assert contents.reference_review_receipt["failed"] == 1
+    assert requests == []
+
+
+def test_dry_run_names_the_refusal_the_real_run_stops_on(monkeypatch):
+    from bibr.config import Settings
+    from bibr.local.cli.dry_run import _dry_run_cloud_credential_blocker
+
+    monkeypatch.setattr(Settings.llm, "provider", "openai")
+    monkeypatch.setattr(Settings.llm, "base_url", "http://llm.example.org/v1")
+    monkeypatch.setattr(Settings.llm, "api_key", "llm-key-placeholder")
+    monkeypatch.setattr(Settings.llm, "allow_insecure_http", False)
+
+    assert _dry_run_cloud_credential_blocker() == f"{_REFUSAL}. " + _OPT_OUT
+
+
+@pytest.mark.parametrize(("refs", "setting"), [("ref-llm", None), (None, "ref-llm")])
+def test_a_ref_llm_run_with_a_refused_key_stops_before_the_first_paper(monkeypatch, refs, setting):
+    """The run, its dry run and the library say so; each paper would end without references."""
+    from types import SimpleNamespace
+
+    import bibr.config
+    from bibr.api import _preflight_llm
+    from bibr.local.cli.dry_run import _dry_run_blockers
+    from bibr.local.cli.process import _llm_credential_problem
+
+    settings = _ref_settings("http://ref.example.org/v1")
+    settings.REF_PARSE_STRATEGY = setting
+    settings.llm.provider, settings.llm.api_key = "openai", "llm-key-placeholder"
+    settings.llm.base_url = "http://127.0.0.1:9/v1"
+    monkeypatch.setattr(bibr.config, "Settings", settings)
+    config = SimpleNamespace(uses_llm=True, llm_backend="cloud", refs=refs)
+    refusal = f"{_REF_REFUSAL}. " + _OPT_OUT
+
+    assert _llm_credential_problem(config) == refusal
+    assert refusal in _dry_run_blockers(config, [], 0)
+    with pytest.raises(ValueError, match="Refusing to send the reference parser's API key"):
+        _preflight_llm(settings, {"mode": "xl", "ref_parse_strategy": refs})
+
+
+def test_a_run_that_only_reviews_references_goes_on_without_the_refused_server(monkeypatch):
+    from bibr.api import _preflight_llm
+
+    settings = _ref_settings("http://ref.example.org/v1")
+    settings.llm.provider, settings.llm.api_key = "openai", "llm-key-placeholder"
+    settings.llm.base_url = "http://127.0.0.1:9/v1"
+
+    assert _preflight_llm(settings, {"mode": "xl"}) == "xl"
