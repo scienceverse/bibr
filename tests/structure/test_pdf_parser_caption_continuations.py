@@ -162,6 +162,91 @@ def test_other_note_over_a_caption_is_not_its_first_line(over, under):
     assert figure.caption == under
 
 
+_DESCRIPTION = (
+    "Flow of participants through the trial. Of 412 people who were screened, 188 were "
+    "assigned to one of the two arms and 171 were followed for five years."
+)
+
+
+@pytest.mark.parametrize("label", ["figure_title", "vision_footnote", "text", "paragraph_title"])
+@pytest.mark.parametrize("paragraph", ["text", "abstract"])
+def test_the_paragraph_under_a_bare_label_at_the_figure_is_its_caption(label, paragraph):
+    """An author manuscript: every figure on a page of its own behind the references."""
+    page = [
+        _region(0, "image", bbox=[107, 107, 893, 420], image_b64="fig"),
+        _region(1, label, "Fig. 1.", [110, 432, 160, 445]),
+        _region(2, paragraph, _DESCRIPTION, [108, 444, 890, 520]),
+        _region(3, "footer", "J Trials. Author manuscript.", [140, 940, 700, 955]),
+    ]
+
+    contents, body, notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert (figure.label, figure.caption) == ("1", f"Fig. 1.\n{_DESCRIPTION}")
+    assert not body and not notes
+
+
+def test_the_title_between_a_bare_label_and_the_figure_is_its_caption():
+    """A manuscript in APA style prints the title over the figure, like a paragraph."""
+    page = [
+        _region(0, "text", _PARAGRAPH, [118, 90, 880, 190]),
+        _region(1, "paragraph_title", "Figure 1", [118, 214, 190, 228]),
+        _region(2, "text", "Flow of Participants Through the Trial", [119, 244, 480, 260]),
+        _region(3, "image", bbox=[118, 280, 880, 700], image_b64="fig"),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    (figure,) = contents.figures
+    assert figure.caption == "Figure 1\nFlow of Participants Through the Trial"
+    assert body == [_PARAGRAPH]
+
+
+@pytest.mark.parametrize("note_label", ["figure_title", "text", "vision_footnote"])
+@pytest.mark.parametrize("between,joined", [("A", True), ("The pretest went as planned.", False)])
+def test_the_note_under_an_apa_figure_belongs_to_the_title_over_it(note_label, between, joined):
+    note = "Note. Error bars show the standard error of the mean in each arm."
+    page = [
+        _region(1, "figure_title", "Figure 7", [118, 214, 190, 228]),
+        _region(2, "text", "Flow of Participants Through the Trial", [119, 244, 480, 260]),
+        _region(3, "image", bbox=[118, 280, 880, 480], image_b64="fig"),
+        _region(4, "text", between, [118, 490, 880, 505]),
+        _region(5, "image", bbox=[118, 510, 880, 700], image_b64="fig"),
+        _region(6, note_label, note, [118, 715, 880, 760]),
+    ]
+
+    contents, _body, _notes = _parse([page])
+
+    caption = next(figure.caption for figure in contents.figures if figure.label == "7")
+    title = "Figure 7\nFlow of Participants Through the Trial"
+    assert caption == (f"{title}\n{note}" if joined else title)
+
+
+@pytest.mark.parametrize(
+    "text,label_box,box,figure",
+    [
+        # The last line of a sentence began with the label.
+        ("adapted from [16] illustrates the flow of participants.", 0, 0, 0),
+        # The paragraph stands further right, or lower, or has no figure beside it.
+        (_DESCRIPTION, 0, [180, 444, 890, 520], 0),
+        (_DESCRIPTION, 0, [108, 490, 890, 560], 0),
+        (_DESCRIPTION, 0, 0, [107, 700, 893, 900]),
+        # The figure over the next column is not this one.
+        (_DESCRIPTION, [110, 432, 160, 445], [108, 444, 480, 520], [520, 107, 893, 420]),
+    ],
+)
+def test_other_paragraphs_under_a_bare_label_stay_body(text, label_box, box, figure):
+    page = [
+        _region(0, "image", bbox=figure or [107, 107, 893, 420], image_b64="fig"),
+        _region(1, "figure_title", "Fig. 1.", label_box or [110, 432, 160, 445]),
+        _region(2, "text", text, box or [108, 444, 890, 520]),
+    ]
+
+    _contents, body, _notes = _parse([page])
+
+    assert text in body
+
+
 def test_body_paragraph_under_a_finished_caption_stays_body():
     page = [
         _region(0, "image", bbox=[100, 100, 900, 500], image_b64="fig"),

@@ -70,6 +70,7 @@ from bibr.structure.caption_continuations import (
     find_caption_continuations,
     is_bare_figure_label,
     is_caption_permalink,
+    is_paragraph_of_figure,
     stands_directly_under,
 )
 from bibr.structure.caption_matcher import box_gap
@@ -1442,7 +1443,8 @@ class PDFParser(HeadingHandlersMixin):
 
         A label on a line of its own ("FIGURE 7") can also be boxed apart from the
         caption under it. It is that caption's first line, whatever the layout model
-        called it, and at a figure that has no caption also where it called both a note.
+        called it, and at a figure that has no caption also where it called both a note
+        or the caption a paragraph of the text.
         """
         labels = {
             opening_label(region.content, "figure")
@@ -1482,15 +1484,15 @@ class PDFParser(HeadingHandlersMixin):
                 if alone
                 or any(box_gap(box, figure) <= self._NEARBY_LABEL_GAP for figure in waiting)
             )
+            unlabelled = [
+                (label, box, text)
+                for _, label, box, text in boxed
+                if text.strip()
+                and not opening_label(text, "figure")
+                and not opening_label(text, "table")
+            ]
             titles = {
-                name: [
-                    box
-                    for _, label, box, text in boxed
-                    if label == name
-                    and text.strip()
-                    and not opening_label(text, "figure")
-                    and not opening_label(text, "table")
-                ]
+                name: [box for label, box, _ in unlabelled if label == name]
                 for name in ("figure_title", "vision_footnote")
             }
             self._unmarked_figure_captions.update(
@@ -1505,6 +1507,11 @@ class PDFParser(HeadingHandlersMixin):
                         and any(
                             stands_directly_under(note, box) for note in titles["vision_footnote"]
                         )
+                    )
+                    or any(
+                        kind in ("text", "content", "abstract")
+                        and is_paragraph_of_figure(box, paragraph, words, waiting)
+                        for kind, paragraph, words in unlabelled
                     )
                 )
             )
