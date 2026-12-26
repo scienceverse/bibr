@@ -500,7 +500,10 @@ def create_static_layout_session(model_path: str | Path, precision: str) -> Open
     core = _get_ov_core()
     if precision == "bf16" and "BF16" not in core.get_property("CPU", "OPTIMIZATION_CAPABILITIES"):
         raise ConfigurationError("OpenVINO CPU has no BF16 support. Use BIBR_OPENVINO_LAYOUT=fp32.")
-    model = core.read_model(str(model_path))
+    from bibr.utils.onnx_graph_opt import get_lossless_layout_model_path
+
+    eff_path = get_lossless_layout_model_path(model_path)
+    model = core.read_model(str(eff_path))
     shape = model.input().get_partial_shape()
     shape[0] = 1
     model.reshape(shape)
@@ -622,6 +625,10 @@ def create_openvino_session(
         if prequant is not None:
             load_path = prequant
             quant_tag = "hybrid-int8"
+        else:
+            from bibr.utils.onnx_graph_opt import get_lossless_layout_model_path
+
+            load_path = get_lossless_layout_model_path(path)
     else:
         want_wc = openvino_int8_enabled() if weight_compress is None else weight_compress
         if want_wc and nncf_available():

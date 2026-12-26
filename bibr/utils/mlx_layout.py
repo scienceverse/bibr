@@ -30,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -54,7 +55,7 @@ from bibr.utils.mlx_modernbert import (
 
 logger = logging.getLogger(__name__)
 
-_CACHE_SCHEMA_VERSION = "v2"
+_CACHE_SCHEMA_VERSION = "v3"
 
 _QUANTIZED_OPS = frozenset(
     {
@@ -979,6 +980,71 @@ def _lower_nhwc(
         i_n += 1
     new_nodes = fused_nodes
 
+    # Fuse parallel RepVGG blocks: ConvNhwc(3x3, pad=[1,1]) + ConvNhwc(1x1, pad=[0,0]) -> Add.
+    # Weights here are already in OHWI [O, kH, kW, I] layout.
+    prod_idx = {o: idx for idx, node in enumerate(new_nodes) for o in node["out"] if o}
+    cons_cnt: dict[str, int] = {}
+    for node in new_nodes:
+        for inp in node["in"]:
+            cons_cnt[inp] = cons_cnt.get(inp, 0) + 1
+    for o in graph_outputs:
+        cons_cnt[o] = cons_cnt.get(o, 0) + 1
+
+    removed_rep: set[int] = set()
+    rep_count = 0
+    for idx_add, node in enumerate(new_nodes):
+        if node["op"] != "Add" or len(node["in"]) != 2:
+            continue
+        in0, in1 = node["in"]
+        p0, p1 = prod_idx.get(in0), prod_idx.get(in1)
+        if p0 is None or p1 is None or p0 == p1:
+            continue
+        if cons_cnt.get(in0, 0) != 1 or cons_cnt.get(in1, 0) != 1:
+            continue
+        c0, c1 = new_nodes[p0], new_nodes[p1]
+        if c0["op"] != "ConvNhwc" or c1["op"] != "ConvNhwc" or c0["in"][0] != c1["in"][0]:
+            continue
+        w0 = live_consts.get(c0["in"][1])
+        w1 = live_consts.get(c1["in"][1])
+        if w0 is None or w1 is None or w0.ndim != 4 or w1.ndim != 4:
+            continue
+        if w0.shape[1:3] == (3, 3) and w1.shape[1:3] == (1, 1):
+            c3, w3_arr, i1x, c1x, w1_arr = c0, w0, p1, c1, w1
+        elif w1.shape[1:3] == (3, 3) and w0.shape[1:3] == (1, 1):
+            c3, w3_arr, i1x, c1x, w1_arr = c1, w1, p0, c0, w0
+        else:
+            continue
+        if (w3_arr.shape[0], w3_arr.shape[3]) != (w1_arr.shape[0], w1_arr.shape[3]):
+            continue
+        a3, a1 = c3["a"], c1x["a"]
+        if (
+            a3["group"] != a1["group"]
+            or a3["stride"] != a1["stride"]
+            or a3["dilation"] != [1, 1]
+            or a3["pad"] != [1, 1]
+            or a1["pad"] != [0, 0]
+        ):
+            continue
+        wf = w3_arr.astype(np.float64).copy()
+        wf[:, 1:2, 1:2, :] += w1_arr.astype(np.float64)
+        w_key = f"{c3['in'][1]}__repvgg_{rep_count}"
+        live_consts[w_key] = np.ascontiguousarray(wf.astype(np.float32))
+        b3 = live_consts[c3["in"][2]].astype(np.float64) if len(c3["in"]) == 3 else None
+        b1 = live_consts[c1x["in"][2]].astype(np.float64) if len(c1x["in"]) == 3 else None
+        new_in = [c3["in"][0], w_key]
+        if b3 is not None or b1 is not None:
+            b_sum = (b3 if b3 is not None else 0.0) + (b1 if b1 is not None else 0.0)
+            b_key = f"{c3['in'][1]}__repvgg_b_{rep_count}"
+            live_consts[b_key] = np.ascontiguousarray(np.asarray(b_sum, dtype=np.float32))
+            new_in.append(b_key)
+        c3["in"] = new_in
+        c3["out"] = list(node["out"])
+        removed_rep.add(i1x)
+        removed_rep.add(idx_add)
+        rep_count += 1
+    if removed_rep:
+        new_nodes = [n for idx, n in enumerate(new_nodes) if idx not in removed_rep]
+
     # Keep only constants actually referenced by lowered IR nodes.
     referenced: set[str] = set()
     for node in new_nodes:
@@ -1005,6 +1071,213 @@ def _extract_layout_bundle(
         return None
     if len(inputs_meta) != 1 or inputs_meta[0]["name"] != "pixel_values":
         return None
+
+    # Prune unused PP-DocLayoutV4 warp_params (deform_head: 144 ops, 2.42 MB)
+    # when all four detection outputs are present.
+    _v4_req = {"logits", "pred_boxes", "relative_order_logits", "successor_order_logits"}
+    _meta_names = {m["name"] for m in outputs_meta}
+    if "warp_params" in _meta_names and _v4_req.issubset(_meta_names):
+        outputs_meta = [m for m in outputs_meta if m["name"] != "warp_params"]
+
+    # Hoist PP-DocLayoutV4 enc_bbox_head after TopK(300) GatherElements_1
+    # (13,125 -> 300 tokens, 43.75x fewer FLOPs, bit-exact).
+    _idx_by_name = {n.name: i for i, n in enumerate(nodes)}
+    _prod_pb = {o: n for n in nodes for o in n.output if o}
+    _cons_pb: dict[str, list[_PbNode]] = {}
+    for _nd in nodes:
+        for _inp in _nd.input:
+            if _inp:
+                _cons_pb.setdefault(_inp, []).append(_nd)
+    _out_set_pb = {m["name"] for m in outputs_meta}
+
+    def _trace_topk_pb(tensor_name: str) -> str | None:
+        _p = _prod_pb.get(tensor_name)
+        if _p is None or _p.op_type != "Tile" or not _p.input:
+            return None
+        _p = _prod_pb.get(_p.input[0])
+        if _p is None or _p.op_type != "Expand" or not _p.input:
+            return None
+        _p = _prod_pb.get(_p.input[0])
+        if _p is None or _p.op_type != "Unsqueeze" or not _p.input:
+            return None
+        return _p.input[0] or None
+
+    _l0 = (
+        nodes[_idx_by_name["/inner/model/enc_bbox_head/layers.0/MatMul"]]
+        if "/inner/model/enc_bbox_head/layers.0/MatMul" in _idx_by_name
+        else None
+    )
+    _l2_add = (
+        nodes[_idx_by_name["/inner/model/enc_bbox_head/layers.2/Add"]]
+        if "/inner/model/enc_bbox_head/layers.2/Add" in _idx_by_name
+        else None
+    )
+    _add39 = (
+        nodes[_idx_by_name["/inner/model/Add_39"]]
+        if "/inner/model/Add_39" in _idx_by_name
+        else None
+    )
+    _ge_box = (
+        nodes[_idx_by_name["/inner/model/GatherElements"]]
+        if "/inner/model/GatherElements" in _idx_by_name
+        else None
+    )
+    _ge_feat = (
+        nodes[_idx_by_name["/inner/model/GatherElements_1"]]
+        if "/inner/model/GatherElements_1" in _idx_by_name
+        else None
+    )
+    _enc_ln_out = "/inner/model/enc_output/enc_output.1/LayerNormalization_output_0"
+    _topk_box = (
+        _trace_topk_pb(_ge_box.input[1])
+        if (_ge_box is not None and len(_ge_box.input) >= 2)
+        else None
+    )
+    _topk_feat = (
+        _trace_topk_pb(_ge_feat.input[1])
+        if (_ge_feat is not None and len(_ge_feat.input) >= 2)
+        else None
+    )
+    _can_hoist = (
+        _l0 is not None
+        and _l2_add is not None
+        and _add39 is not None
+        and _ge_box is not None
+        and _ge_feat is not None
+        and _l0.input
+        and _ge_feat.input
+        and _l0.input[0] == _enc_ln_out
+        and _ge_feat.input[0] == _enc_ln_out
+        and _ge_box.input
+        and _add39.output
+        and _ge_box.input[0] == _add39.output[0]
+        and int(_ge_box.attrs.get("axis", 0)) == 1
+        and int(_ge_feat.attrs.get("axis", 0)) == 1
+        and _topk_box is not None
+        and _topk_box == _topk_feat
+        and _l2_add.output
+        and len(_add39.input) == 2
+        and _l2_add.output[0] in _add39.input
+        and _add39.output[0] not in _out_set_pb
+        and not any(
+            out_t in _out_set_pb
+            or any(
+                "/enc_bbox_head/" not in cons_n.name and cons_n is not _add39
+                for cons_n in _cons_pb.get(out_t, ())
+            )
+            for bn in nodes
+            if "/enc_bbox_head/" in bn.name
+            for out_t in bn.output
+            if out_t
+        )
+    )
+    if _can_hoist:
+        assert _l0 is not None and _l2_add is not None and _add39 is not None
+        assert _ge_box is not None and _ge_feat is not None and _topk_box is not None
+        _anchor_t = _add39.input[1] if _add39.input[0] == _l2_add.output[0] else _add39.input[0]
+        # Verify anchor has leading dim 1 and non-ge_box consumers of Add_39 only feed ge_box.
+        _anchor_ok = _anchor_t == "/inner/model/Where_51_output_0" or (
+            _anchor_t in inits and inits[_anchor_t].ndim == 3 and inits[_anchor_t].shape[0] == 1
+        )
+        _aux_ok = True
+        _vis: set[int] = set()
+        _stk = [c for c in _cons_pb.get(_add39.output[0], ()) if c is not _ge_box]
+        while _stk and _aux_ok:
+            _cur = _stk.pop()
+            if id(_cur) in _vis:
+                continue
+            _vis.add(id(_cur))
+            for _o in _cur.output:
+                if not _o:
+                    continue
+                if _o in _out_set_pb:
+                    _aux_ok = False
+                    break
+                for _nxt in _cons_pb.get(_o, ()):
+                    if _nxt is not _ge_box:
+                        _stk.append(_nxt)
+        if _anchor_ok and _aux_ok:
+            nodes = list(nodes)
+            inits = dict(inits)
+            _z0 = "/inner/model/enc_bbox_head/anchor_batch0_idx"
+            inits[_z0] = np.array(0, dtype=np.int64)
+            _a2d = "/inner/model/enc_bbox_head/anchors_2d"
+            _g_anch = "/inner/model/enc_bbox_head/gathered_anchors_300"
+            nodes[_idx_by_name[_l0.name]] = _PbNode(
+                _l0.name,
+                _l0.op_type,
+                [_ge_feat.output[0], *_l0.input[1:]],
+                list(_l0.output),
+                _l0.attrs,
+            )
+            _orig_ge_out = _ge_box.output[0]
+            nodes[_idx_by_name[_ge_box.name]] = _PbNode(
+                _ge_box.name,
+                "Gather",
+                [_anchor_t, _z0],
+                [_a2d],
+                {"axis": 0},
+            )
+            nodes.append(
+                _PbNode(
+                    "/inner/model/enc_bbox_head/GatherAnchors",
+                    "Gather",
+                    [_a2d, _topk_box],
+                    [_g_anch],
+                    {"axis": 0},
+                )
+            )
+            nodes[_idx_by_name[_add39.name]] = _PbNode(
+                _add39.name,
+                _add39.op_type,
+                [_l2_add.output[0] if x == _l2_add.output[0] else _g_anch for x in _add39.input],
+                [_orig_ge_out],
+                _add39.attrs,
+            )
+            # Prune dead nodes (e.g. Shape_102 -> Tile) before Kahn topological sort.
+            _prod_after = {o: idx for idx, nd in enumerate(nodes) for o in nd.output if o}
+            _live_idx: set[int] = set()
+            _live_stk = [m["name"] for m in outputs_meta]
+            while _live_stk:
+                _t = _live_stk.pop()
+                _p_idx = _prod_after.get(_t)
+                if _p_idx is None or _p_idx in _live_idx:
+                    continue
+                _live_idx.add(_p_idx)
+                _live_stk.extend(inp for inp in nodes[_p_idx].input if inp)
+            nodes = [nd for idx, nd in enumerate(nodes) if idx in _live_idx]
+
+            # Stable O(V + E log V) Kahn topological sort so GatherElements_1 precedes enc_bbox_head.
+            _known = {"pixel_values", *inits.keys(), *consts.keys()}
+            _n_nodes = len(nodes)
+            _cons: dict[str, list[int]] = {}
+            _in_deg = [0] * _n_nodes
+            for _idx, _nd in enumerate(nodes):
+                _unmet: set[str] = set()
+                for _t in _nd.input:
+                    if _t and _t not in _known and _t not in _unmet:
+                        _unmet.add(_t)
+                        _cons.setdefault(_t, []).append(_idx)
+                        _in_deg[_idx] += 1
+            _ready = [_idx for _idx in range(_n_nodes) if _in_deg[_idx] == 0]
+            heapq.heapify(_ready)
+            _ordered: list[_PbNode] = []
+            while _ready:
+                _idx = heapq.heappop(_ready)
+                _nd = nodes[_idx]
+                _ordered.append(_nd)
+                for _o in _nd.output:
+                    if not _o or _o in _known:
+                        continue
+                    _known.add(_o)
+                    for _c in _cons.get(_o, ()):
+                        _in_deg[_c] -= 1
+                        if _in_deg[_c] == 0:
+                            heapq.heappush(_ready, _c)
+            if len(_ordered) != _n_nodes:
+                logger.warning("MLX layout enc_bbox_head hoist produced cyclic graph; aborting")
+                return None
+            nodes = _ordered
 
     in_dims = inputs_meta[0]["shape"]
     if (

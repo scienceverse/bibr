@@ -43,9 +43,17 @@ CPU EP (``CPUExecutionProvider``):
     tables (``mmBERT-base``, ``sat-6l-sm``) by ~3.5x with ``max_diff < 1e-4``.
   - **Per-channel QInt8 dynamic MatMul quantization** (shared
     ``DynamicQuantizeLinear`` across sibling MatMuls like Q/K/V, excluding
-    sensitive heads/layers) for ModernBERT & SaT encoders. Vision/geometry
-    models (``PP-DocLayoutV4``, ``AE3-TL``, ``MFR Encoder``) remain FP32 on
-    CPU to guarantee zero coordinate/LaTeX regression.
+    sensitive heads/layers) for ModernBERT & SaT encoders. Table/formula
+    models (``AE3-TL``, ``MFR Encoder``) remain FP32 on CPU to guarantee zero
+    coordinate/LaTeX regression.
+  - **PP-DocLayoutV4 lossless graph rewrites + selective QDQ INT8**: prunes
+    unused ``warp_params``, hoists ``enc_bbox_head`` after ``TopK(300)``, fuses
+    parallel ``RepVggBlock`` Conv branches, folds embedder zero-pads and affine
+    BN scales, and (for the pinned V4 fingerprint, controlled via
+    ``BIBR_LAYOUT_CPU_INT8``) applies pure-NumPy selective QDQ INT8 to 62
+    verified standard backbone/neck Convs while keeping ``embedder``,
+    ``stages.3``, depthwise Convs, ``pan_blocks.0``, ``aifi``, ``decoder``, and
+    all heads strictly FP32.
   - **SaT FP16 → FP32 upcast** (preserving FP16 ``attention_mask`` input for
     ``wtpsplit_lite``) + dynamic INT8 for ~2.5x CPU speedup.
 
@@ -57,6 +65,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import heapq
 import logging
 import math
 import mmap
@@ -73,7 +82,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 # Bump whenever any graph transform changes so stale cache files regenerate.
-_OPT_SCHEMA_VERSION = "gopt-v5"
+_OPT_SCHEMA_VERSION = "gopt-v6"
 
 # ONNX TensorProto.DataType constants
 _DT_FLOAT = 1
@@ -135,6 +144,14 @@ def cuda_fp16_enabled() -> bool:
 def cpu_int8_enabled() -> bool:
     """True unless ``BIBR_CPU_INT8`` explicitly disables CPU INT8 graph rewrites."""
     raw = os.environ.get("BIBR_CPU_INT8", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
+def layout_cpu_int8_enabled() -> bool:
+    """True when selective CPU INT8 QDQ is enabled for pinned PP-DocLayoutV4."""
+    if not cpu_int8_enabled():
+        return False
+    raw = os.environ.get("BIBR_LAYOUT_CPU_INT8", "1").strip().lower()
     return raw not in {"0", "false", "no", "off"}
 
 
@@ -903,19 +920,35 @@ def _atomic_write(path: Path, data: bytes) -> None:
 
 
 def _topological_sort(nodes: list[_OnnxNode], known: set[str]) -> list[_OnnxNode]:
-    ordered: list[_OnnxNode] = []
-    pending = list(range(len(nodes)))
+    """Stable O(V + E log V) Kahn topological sort preserving original node order."""
+    n_nodes = len(nodes)
     produced = set(known)
-    while pending:
-        ready = [idx for idx in pending if all(not t or t in produced for t in nodes[idx].inputs)]
-        if not ready:
-            raise ValueError(f"{len(pending)} nodes cannot be topologically ordered")
-        ready_set = set(ready)
-        for idx in ready:
-            n = nodes[idx]
-            ordered.append(n)
-            produced.update(o for o in n.outputs if o)
-        pending = [idx for idx in pending if idx not in ready_set]
+    consumers: dict[str, list[int]] = {}
+    in_deg = [0] * n_nodes
+    for idx, node in enumerate(nodes):
+        seen_unmet: set[str] = set()
+        for t in node.inputs:
+            if t and t not in produced and t not in seen_unmet:
+                seen_unmet.add(t)
+                consumers.setdefault(t, []).append(idx)
+                in_deg[idx] += 1
+    ready: list[int] = [idx for idx in range(n_nodes) if in_deg[idx] == 0]
+    heapq.heapify(ready)
+    ordered: list[_OnnxNode] = []
+    while ready:
+        idx = heapq.heappop(ready)
+        node = nodes[idx]
+        ordered.append(node)
+        for o in node.outputs:
+            if not o or o in produced:
+                continue
+            produced.add(o)
+            for c_idx in consumers.get(o, ()):
+                in_deg[c_idx] -= 1
+                if in_deg[c_idx] == 0:
+                    heapq.heappush(ready, c_idx)
+    if len(ordered) != n_nodes:
+        raise ValueError(f"{n_nodes - len(ordered)} nodes cannot be topologically ordered")
     return ordered
 
 
@@ -2540,7 +2573,728 @@ _LAYOUT_FP16_EXCL = (
     "successor_order",
     "deform_head",
     "query_pos_head",
+    "sampling_offsets",
+    "attention_weights",
 )
+
+
+# --- Pass H: PP-DocLayoutV4 lossless rewrites + selective CPU INT8 QDQ -------
+
+
+def _node_attrs_dict(node: _OnnxNode) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for raw_a in node.raw_attrs:
+        aname, _atype, aval = _parse_attr_name_and_payload(raw_a)
+        out[aname] = aval
+    return out
+
+
+def prune_layout_unused_outputs(graph: _OnnxGraph) -> bool:
+    """Prune unused ``warp_params`` output (``deform_head``, 144 nodes, 2.42 MB) from V4 layout.
+
+    Bit-exact (``max|diff| == 0.0``) for the four outputs ``OnnxLayoutBackend`` reads
+    (``logits``, ``pred_boxes``, ``relative_order_logits``, ``successor_order_logits``).
+    """
+    required = {"logits", "pred_boxes", "relative_order_logits", "successor_order_logits"}
+    out_names = {o.name for o in graph.outputs}
+    if "warp_params" not in out_names or not required.issubset(out_names):
+        return False
+    graph.outputs = [o for o in graph.outputs if o.name != "warp_params"]
+    _prune_dead_nodes_and_inits(graph)
+    return True
+
+
+def _trace_topk_indices(
+    tensor_name: str,
+    prod: dict[str, _OnnxNode],
+) -> str | None:
+    """Trace ``Tile -> Expand -> Unsqueeze`` back to the underlying 2D ``TopK`` indices tensor."""
+    n = prod.get(tensor_name)
+    if n is None or n.op_type != "Tile" or not n.inputs:
+        return None
+    n = prod.get(n.inputs[0])
+    if n is None or n.op_type != "Expand" or not n.inputs:
+        return None
+    n = prod.get(n.inputs[0])
+    if n is None or n.op_type != "Unsqueeze" or not n.inputs:
+        return None
+    return n.inputs[0] or None
+
+
+def hoist_layout_enc_bbox_head(graph: _OnnxGraph) -> bool:
+    """Move PP-DocLayoutV4 ``enc_bbox_head`` after ``TopK(300)`` gather (43.75x fewer FLOPs).
+
+    The exported graph runs the 3-layer ``enc_bbox_head`` MLP on all 13,125 encoder
+    tokens and immediately discards 12,825 rows via ``GatherElements``. Feeding the
+    already-gathered ``(B, 300, 256)`` features from ``GatherElements_1`` into
+    ``enc_bbox_head`` and gathering the 300 anchor rows via
+    ``Gather(Gather(anchors, 0, axis=0), TopK_indices, axis=0)`` is batch-safe for
+    any ``B >= 1`` and mathematically bit-exact (``max|diff| == 0.0``).
+    """
+    by_name = {n.name: n for n in graph.nodes}
+    inits = {i.name: i for i in graph.initializers}
+    graph_outs = {o.name for o in graph.outputs}
+    prod: dict[str, _OnnxNode] = {}
+    cons: dict[str, list[_OnnxNode]] = {}
+    for n in graph.nodes:
+        for o in n.outputs:
+            if o:
+                prod[o] = n
+        for inp in n.inputs:
+            if inp:
+                cons.setdefault(inp, []).append(n)
+
+    l0 = by_name.get("/inner/model/enc_bbox_head/layers.0/MatMul")
+    l2_add = by_name.get("/inner/model/enc_bbox_head/layers.2/Add")
+    add39 = by_name.get("/inner/model/Add_39")
+    ge_box = by_name.get("/inner/model/GatherElements")
+    ge_feat = by_name.get("/inner/model/GatherElements_1")
+    if l0 is None or l2_add is None or add39 is None or ge_box is None or ge_feat is None:
+        return False
+    enc_ln_out = "/inner/model/enc_output/enc_output.1/LayerNormalization_output_0"
+    if (
+        not l0.inputs
+        or not ge_feat.inputs
+        or l0.inputs[0] != enc_ln_out
+        or ge_feat.inputs[0] != enc_ln_out
+    ):
+        return False
+    if len(ge_box.inputs) < 2 or len(ge_feat.inputs) < 2 or not add39.outputs:
+        return False
+    if ge_box.inputs[0] != add39.outputs[0]:
+        return False
+    if int(_node_attrs_dict(ge_box).get("axis", 0)) != 1:
+        return False
+    if int(_node_attrs_dict(ge_feat).get("axis", 0)) != 1:
+        return False
+    # Verify both GatherElements nodes share the exact same 2D TopK index tensor.
+    topk_box = _trace_topk_indices(ge_box.inputs[1], prod)
+    topk_feat = _trace_topk_indices(ge_feat.inputs[1], prod)
+    if topk_box is None or topk_box != topk_feat:
+        return False
+    if not l2_add.outputs or l2_add.outputs[0] not in add39.inputs or len(add39.inputs) != 2:
+        return False
+    anchor_tensor = add39.inputs[1] if add39.inputs[0] == l2_add.outputs[0] else add39.inputs[0]
+    # Anchor tensor must be batch-invariant with leading dim 1 (e.g. Where_51 (1, 13125, 10)).
+    if anchor_tensor != "/inner/model/Where_51_output_0":
+        a_init = inits.get(anchor_tensor)
+        if a_init is None or len(a_init.dims) != 3 or a_init.dims[0] != 1:
+            return False
+    add39_out = add39.outputs[0]
+    if add39_out in graph_outs:
+        return False
+    # Every consumer of add39_out other than ge_box must solely feed ge_box (e.g. Shape_102 -> Tile)
+    # and never escape to a graph output or another live node.
+    visited: set[int] = set()
+    stack = [c for c in cons.get(add39_out, ()) if c is not ge_box]
+    while stack:
+        cur = stack.pop()
+        cid = id(cur)
+        if cid in visited:
+            continue
+        visited.add(cid)
+        for o in cur.outputs:
+            if not o:
+                continue
+            if o in graph_outs:
+                return False
+            for nxt in cons.get(o, ()):
+                if nxt is not ge_box:
+                    stack.append(nxt)
+    # Fail closed if any intermediate enc_bbox_head tensor leaks outside enc_bbox_head / add39.
+    for n in graph.nodes:
+        if "/enc_bbox_head/" in n.name:
+            for out_t in n.outputs:
+                if not out_t:
+                    continue
+                if out_t in graph_outs:
+                    return False
+                for cons_n in cons.get(out_t, ()):
+                    if "/enc_bbox_head/" not in cons_n.name and cons_n is not add39:
+                        return False
+
+    l0.inputs[0] = ge_feat.outputs[0]
+    l0.mark_dirty()
+
+    orig_ge_out = ge_box.outputs[0]
+    zero_idx_name = "/inner/model/enc_bbox_head/anchor_batch0_idx"
+    if zero_idx_name not in inits:
+        graph.initializers.append(_OnnxInit.from_array(zero_idx_name, np.int64(0)))
+    anchors_2d = "/inner/model/enc_bbox_head/anchors_2d"
+    gathered_anchors = "/inner/model/enc_bbox_head/gathered_anchors_300"
+
+    # Replace GatherElements with batch-safe Gather(Gather(anchors, 0, axis=0), topk_idx, axis=0).
+    ge_box.op_type = "Gather"
+    ge_box.inputs = [anchor_tensor, zero_idx_name]
+    ge_box.outputs = [anchors_2d]
+    ge_box.raw_attrs = [_enc_attr_int("axis", 0)]
+    ge_box.mark_dirty()
+    graph.nodes.append(
+        _OnnxNode(
+            "Gather",
+            [anchors_2d, topk_box],
+            [gathered_anchors],
+            name="/inner/model/enc_bbox_head/GatherAnchors",
+            raw_attrs=[_enc_attr_int("axis", 0)],
+        )
+    )
+
+    add39.inputs = [
+        l2_add.outputs[0] if x == l2_add.outputs[0] else gathered_anchors for x in add39.inputs
+    ]
+    add39.outputs[0] = orig_ge_out
+    add39.mark_dirty()
+
+    _prune_dead_nodes_and_inits(graph)
+    known = {vi.name for vi in graph.inputs} | {i.name for i in graph.initializers}
+    graph.nodes = _topological_sort(graph.nodes, known)
+    return True
+
+
+def fold_layout_embedder_pads(graph: _OnnxGraph) -> int:
+    """Fold HGNetV2 embedder zero-``Pad(0,0,1,1)`` into ``stem2a``, ``MaxPool``, ``stem2b``.
+
+    Eliminates 2 ``Pad`` ops and 4 NCHWc ``ReorderInput``/``ReorderOutput`` passes at
+    400x400 resolution on ORT CPU. Because the inputs come directly from ``Relu``
+    (non-negative) and every 2x2 stride-1 ``MaxPool`` window contains an in-bounds
+    pixel, folding ``pads=[0, 0, 1, 1]`` into both ``Conv`` and ``MaxPool`` is
+    bit-exact (``max|diff| == 0.0``).
+    """
+    by_name = {n.name: n for n in graph.nodes}
+    inits = {i.name: i for i in graph.initializers}
+    cons: dict[str, list[_OnnxNode]] = {}
+    prod: dict[str, _OnnxNode] = {}
+    for n in graph.nodes:
+        for o in n.outputs:
+            if o:
+                prod[o] = n
+        for inp in n.inputs:
+            if inp:
+                cons.setdefault(inp, []).append(n)
+
+    def _const_int_list(tensor_name: str) -> list[int] | None:
+        init = inits.get(tensor_name)
+        if init is not None and not init.is_external:
+            return [int(v) for v in init.to_array().reshape(-1)]
+        p_node = prod.get(tensor_name)
+        if p_node is not None and p_node.op_type == "Constant":
+            res = _get_constant_array(p_node)
+            if res is not None:
+                return [int(v) for v in res[1].reshape(-1)]
+        return None
+
+    def _set_pads_0011(node: _OnnxNode) -> bool:
+        attrs = _node_attrs_dict(node)
+        if list(attrs.get("kernel_shape", [])) != [2, 2]:
+            return False
+        if list(attrs.get("strides", [1, 1])) != [1, 1]:
+            return False
+        if list(attrs.get("pads", [0, 0, 0, 0])) != [0, 0, 0, 0]:
+            return False
+        new_attrs: list[bytes] = []
+        replaced = False
+        for raw_a in node.raw_attrs:
+            aname, _atype, _aval = _parse_attr_name_and_payload(raw_a)
+            if aname == "pads":
+                new_attrs.append(_enc_attr_ints("pads", [0, 0, 1, 1]))
+                replaced = True
+            else:
+                new_attrs.append(raw_a)
+        if not replaced:
+            new_attrs.append(_enc_attr_ints("pads", [0, 0, 1, 1]))
+        node.raw_attrs = new_attrs
+        node.mark_dirty()
+        return True
+
+    folded = 0
+    targets = (
+        (
+            "/inner/model/backbone/model/embedder/Pad",
+            "/inner/model/backbone/model/embedder/stem1/activation/Relu",
+            (
+                "/inner/model/backbone/model/embedder/stem2a/convolution/Conv",
+                "/inner/model/backbone/model/embedder/pool/MaxPool",
+            ),
+        ),
+        (
+            "/inner/model/backbone/model/embedder/Pad_1",
+            "/inner/model/backbone/model/embedder/stem2a/activation/Relu",
+            ("/inner/model/backbone/model/embedder/stem2b/convolution/Conv",),
+        ),
+    )
+    for pad_name, relu_name, consumer_names in targets:
+        pad_n = by_name.get(pad_name)
+        if pad_n is None or pad_n.op_type != "Pad" or len(pad_n.inputs) < 2 or not pad_n.outputs:
+            continue
+        pad_attrs = _node_attrs_dict(pad_n)
+        mode = pad_attrs.get("mode", b"constant")
+        if isinstance(mode, bytes) and mode not in (b"constant", b""):
+            continue
+        if len(pad_n.inputs) >= 3 and pad_n.inputs[2] != "":
+            continue
+        pads_val = _const_int_list(pad_n.inputs[1])
+        if pads_val != [0, 0, 0, 0, 0, 0, 1, 1]:
+            continue
+        src_n = prod.get(pad_n.inputs[0])
+        if src_n is None or src_n.name != relu_name or src_n.op_type != "Relu":
+            continue
+        actual_cons = cons.get(pad_n.outputs[0], [])
+        if {c.name for c in actual_cons} != set(consumer_names):
+            continue
+        # Validate all consumers before mutating any of them.
+        if not all(
+            list(_node_attrs_dict(c).get("kernel_shape", [])) == [2, 2]
+            and list(_node_attrs_dict(c).get("strides", [1, 1])) == [1, 1]
+            and list(_node_attrs_dict(c).get("pads", [0, 0, 0, 0])) == [0, 0, 0, 0]
+            for c in actual_cons
+        ):
+            continue
+        for c in actual_cons:
+            _set_pads_0011(c)
+            c.inputs[0] = pad_n.inputs[0]
+            c.mark_dirty()
+        folded += 1
+
+    if folded:
+        _prune_dead_nodes_and_inits(graph)
+    return folded
+
+
+def fuse_layout_repvgg_blocks(graph: _OnnxGraph) -> int:
+    """Reparameterize parallel ``Conv(3x3, pad=1) + Conv(1x1, pad=0) -> Add`` into one ``Conv(3x3)``.
+
+    Fuses all 12 ``RepVggBlock`` pairs in PP-DocLayoutV4's FPN/PAN encoder in float64
+    (eliminating 12 ``Conv``s, 12 ``Add``s, and 3.15 MB of redundant weights).
+    """
+    inits = {i.name: i for i in graph.initializers}
+    graph_outs = {o.name for o in graph.outputs}
+    prod = {o: idx for idx, n in enumerate(graph.nodes) for o in n.outputs if o}
+    cons: dict[str, list[int]] = {}
+    for idx, n in enumerate(graph.nodes):
+        for inp in n.inputs:
+            if inp:
+                cons.setdefault(inp, []).append(idx)
+
+    def _valid_opt_bias(conv: _OnnxNode) -> tuple[bool, np.ndarray | None]:
+        if len(conv.inputs) < 3 or not conv.inputs[2]:
+            return True, None
+        bi = inits.get(conv.inputs[2])
+        if bi is None or bi.data_type != _DT_FLOAT or bi.is_external:
+            return False, None
+        return True, bi.to_array().astype(np.float64)
+
+    removed: set[int] = set()
+    new_inits: list[_OnnxInit] = []
+    fused = 0
+    for idx_add, add_n in enumerate(graph.nodes):
+        if add_n.op_type != "Add" or len(add_n.inputs) != 2 or not add_n.outputs:
+            continue
+        in0, in1 = add_n.inputs
+        if in0 in graph_outs or in1 in graph_outs:
+            continue
+        p0, p1 = prod.get(in0), prod.get(in1)
+        if p0 is None or p1 is None or p0 == p1:
+            continue
+        if len(cons.get(in0, ())) != 1 or len(cons.get(in1, ())) != 1:
+            continue
+        c0, c1 = graph.nodes[p0], graph.nodes[p1]
+        if c0.op_type != "Conv" or c1.op_type != "Conv" or c0.inputs[0] != c1.inputs[0]:
+            continue
+        if len(c0.inputs) < 2 or len(c1.inputs) < 2:
+            continue
+        if c0.inputs[1] not in inits or c1.inputs[1] not in inits:
+            continue
+        w0, w1 = inits[c0.inputs[1]], inits[c1.inputs[1]]
+        if (
+            w0.data_type != _DT_FLOAT
+            or w1.data_type != _DT_FLOAT
+            or w0.is_external
+            or w1.is_external
+            or len(w0.dims) != 4
+            or len(w1.dims) != 4
+        ):
+            continue
+        if w0.dims[2:] == (3, 3) and w1.dims[2:] == (1, 1):
+            c3, w3_i, i1x, c1x, w1_i = c0, w0, p1, c1, w1
+        elif w1.dims[2:] == (3, 3) and w0.dims[2:] == (1, 1):
+            c3, w3_i, i1x, c1x, w1_i = c1, w1, p0, c0, w0
+        else:
+            continue
+        if w3_i.dims[:2] != w1_i.dims[:2]:
+            continue
+        a3, a1 = _node_attrs_dict(c3), _node_attrs_dict(c1x)
+        if (
+            a3.get("group", 1) != a1.get("group", 1)
+            or list(a3.get("strides", [1, 1])) != list(a1.get("strides", [1, 1]))
+            or list(a3.get("dilations", [1, 1])) != [1, 1]
+            or list(a3.get("pads", [0, 0, 0, 0])) != [1, 1, 1, 1]
+            or list(a1.get("pads", [0, 0, 0, 0])) != [0, 0, 0, 0]
+        ):
+            continue
+        ok3, b3 = _valid_opt_bias(c3)
+        ok1, b1 = _valid_opt_bias(c1x)
+        if not ok3 or not ok1:
+            continue
+
+        w_fused = w3_i.to_array().astype(np.float64).copy()
+        w_fused[:, :, 1:2, 1:2] += w1_i.to_array().astype(np.float64)
+        w_fused_name = f"{c3.inputs[1]}__repvgg_{fused}"
+        new_inits.append(_OnnxInit.from_array(w_fused_name, w_fused.astype(np.float32)))
+
+        c3.inputs[1] = w_fused_name
+        if b3 is not None or b1 is not None:
+            b_sum = (b3 if b3 is not None else 0.0) + (b1 if b1 is not None else 0.0)
+            b_name = f"{c3.name}__repvgg_b_{fused}"
+            new_inits.append(_OnnxInit.from_array(b_name, np.asarray(b_sum, dtype=np.float32)))
+            if len(c3.inputs) >= 3:
+                c3.inputs[2] = b_name
+            else:
+                c3.inputs.append(b_name)
+        c3.outputs[0] = add_n.outputs[0]
+        c3.mark_dirty()
+        removed.add(i1x)
+        removed.add(idx_add)
+        fused += 1
+
+    if fused:
+        graph.nodes = [n for idx, n in enumerate(graph.nodes) if idx not in removed]
+        graph.initializers.extend(new_inits)
+        _prune_dead_nodes_and_inits(graph)
+    return fused
+
+
+def fold_conv_mul_add(graph: _OnnxGraph) -> int:
+    """Fold ``Conv -> Mul(1,C,1,1) -> [Add(1,C,1,1)]`` affine BN pairs into ``Conv`` in float64."""
+    inits = {i.name: i for i in graph.initializers}
+    graph_outs = {o.name for o in graph.outputs}
+    cons: dict[str, list[int]] = {}
+    for idx, n in enumerate(graph.nodes):
+        for inp in n.inputs:
+            if inp:
+                cons.setdefault(inp, []).append(idx)
+
+    removed: set[int] = set()
+    new_inits: list[_OnnxInit] = []
+    folded = 0
+    for idx, n in enumerate(graph.nodes):
+        if n.op_type != "Conv" or len(n.inputs) < 2 or not n.outputs or n.inputs[1] not in inits:
+            continue
+        if n.outputs[0] in graph_outs:
+            continue
+        w_init = inits[n.inputs[1]]
+        if w_init.data_type != _DT_FLOAT or w_init.is_external or len(w_init.dims) != 4:
+            continue
+        c_out = w_init.dims[0]
+        if len(n.inputs) >= 3 and n.inputs[2]:
+            b_init = inits.get(n.inputs[2])
+            if b_init is None or b_init.data_type != _DT_FLOAT or b_init.is_external:
+                continue
+            b = b_init.to_array().reshape(c_out).astype(np.float64)
+        else:
+            b = np.zeros(c_out, dtype=np.float64)
+        c1 = cons.get(n.outputs[0], ())
+        if len(c1) != 1:
+            continue
+        mul_i = c1[0]
+        mul_n = graph.nodes[mul_i]
+        if mul_n.op_type != "Mul" or len(mul_n.inputs) != 2 or not mul_n.outputs:
+            continue
+        other = mul_n.inputs[1] if mul_n.inputs[0] == n.outputs[0] else mul_n.inputs[0]
+        s_init = inits.get(other)
+        if s_init is None or s_init.data_type != _DT_FLOAT or s_init.is_external:
+            continue
+        # Only channel-axis NCHW broadcast shapes are valid; (C,) broadcasts over W.
+        if s_init.dims not in ((1, c_out, 1, 1), (c_out, 1, 1)):
+            continue
+        scale = s_init.to_array().reshape(c_out).astype(np.float64)
+        if not bool(np.isfinite(scale).all()):
+            continue
+        w = w_init.to_array().astype(np.float64)
+        w_new = w * scale.reshape(c_out, 1, 1, 1)
+        b_new = b * scale
+        final_out = mul_n.outputs[0]
+        removed.add(mul_i)
+
+        c2 = cons.get(mul_n.outputs[0], ())
+        if (
+            mul_n.outputs[0] not in graph_outs
+            and len(c2) == 1
+            and graph.nodes[c2[0]].op_type == "Add"
+        ):
+            add_i = c2[0]
+            add_n = graph.nodes[add_i]
+            if len(add_n.inputs) == 2 and add_n.outputs:
+                other2 = add_n.inputs[1] if add_n.inputs[0] == mul_n.outputs[0] else add_n.inputs[0]
+                a_init = inits.get(other2)
+                if (
+                    a_init is not None
+                    and a_init.data_type == _DT_FLOAT
+                    and not a_init.is_external
+                    and a_init.dims in ((1, c_out, 1, 1), (c_out, 1, 1))
+                ):
+                    add_arr = a_init.to_array().reshape(c_out).astype(np.float64)
+                    if bool(np.isfinite(add_arr).all()):
+                        b_new = b_new + add_arr
+                        final_out = add_n.outputs[0]
+                        removed.add(add_i)
+
+        wn = f"{n.inputs[1]}__bnf{idx}"
+        bn = f"{n.inputs[1]}__bnfb{idx}"
+        new_inits.append(_OnnxInit.from_array(wn, w_new.astype(np.float32)))
+        new_inits.append(_OnnxInit.from_array(bn, b_new.astype(np.float32)))
+        n.inputs = [n.inputs[0], wn, bn]
+        n.outputs[0] = final_out
+        n.mark_dirty()
+        folded += 1
+
+    if folded:
+        graph.nodes = [n for idx, n in enumerate(graph.nodes) if idx not in removed]
+        graph.initializers.extend(new_inits)
+        _prune_dead_nodes_and_inits(graph)
+    return folded
+
+
+def _u8_qparams(lo: float, hi: float) -> tuple[np.float32, np.uint8]:
+    lo = min(float(lo), 0.0)
+    hi = max(float(hi), 0.0)
+    if hi - lo < 1e-7:
+        hi = lo + 1e-5
+    scale = np.float32((hi - lo) / 255.0)
+    zp = max(0, min(255, int(np.rint(-lo / float(scale)))))
+    return scale, np.uint8(zp)
+
+
+def _layout_qdq_conv_eligible(node_name: str, group: int) -> bool:
+    """Whether a PP-DocLayoutV4 ``Conv`` belongs to the verified 62-Conv INT8 QDQ scope."""
+    if group != 1:
+        return False
+    low = node_name.lower()
+    if any(
+        tok in low
+        for tok in (
+            "embedder",
+            "stages.3",
+            "pan_blocks.0",
+            "decoder",
+            "deform_head",
+            "bbox",
+            "score",
+            "class_embed",
+            "enc_output",
+            "enc_score",
+            "enc_bbox",
+            "order",
+            "reading",
+            "aifi",
+        )
+    ):
+        return False
+    return any(
+        tok in low
+        for tok in (
+            "/stages.0/",
+            "/stages.1/",
+            "/stages.2/",
+            "encoder_input_proj",
+            "lateral_convs",
+            "downsample_convs",
+            "fpn_blocks.0",
+            "fpn_blocks.1",
+            "pan_blocks.1",
+        )
+    )
+
+
+def quantize_layout_qdq_cpu(
+    graph: _OnnxGraph,
+    ranges: dict[str, tuple[float, float]],
+    *,
+    own_zero_points: bool = False,
+) -> int:
+    """Pure-NumPy zero-dependency selective QDQ INT8 quantization for PP-DocLayoutV4 CPU.
+
+    Quantizes the 62 verified standard (``group=1``) Convs across HGNetV2 stages
+    0..2, ``encoder_input_proj``, ``lateral_convs``, ``downsample_convs``,
+    ``fpn_blocks.{0,1}``, and ``pan_blocks.1`` using per-channel symmetric ``QInt8``
+    weights and asymmetric ``QUInt8`` activations (clamping post-``Relu`` lower
+    bounds to 0.0 so ORT lowers every Conv to NHWC ``com.microsoft::QLinearConv``).
+    Keeps ``embedder``, ``stages.3``, depthwise 5x5/3x3 Convs, ``pan_blocks.0``,
+    ``aifi``, ``decoder``, and all task heads strictly FP32.
+    """
+    inits = {i.name: i for i in graph.initializers}
+    cons: dict[str, list[_OnnxNode]] = {}
+    for n in graph.nodes:
+        for inp in n.inputs:
+            if inp:
+                cons.setdefault(inp, []).append(n)
+
+    selected_convs: list[tuple[_OnnxNode, _OnnxNode | None]] = []
+    for n in graph.nodes:
+        if n.op_type != "Conv" or len(n.inputs) < 2 or not n.outputs or n.inputs[1] not in inits:
+            continue
+        w_init = inits[n.inputs[1]]
+        if w_init.data_type != _DT_FLOAT or w_init.is_external or len(w_init.dims) != 4:
+            continue
+        if len(n.inputs) >= 3 and n.inputs[2]:
+            b_init = inits.get(n.inputs[2])
+            if b_init is None or b_init.data_type != _DT_FLOAT or b_init.is_external:
+                continue
+        grp = int(_node_attrs_dict(n).get("group", 1))
+        if not _layout_qdq_conv_eligible(n.name, grp):
+            continue
+        c_out = n.outputs[0]
+        out_cons = cons.get(c_out, ())
+        relu_n = out_cons[0] if (len(out_cons) == 1 and out_cons[0].op_type == "Relu") else None
+        y_t = relu_n.outputs[0] if (relu_n is not None and relu_n.outputs) else c_out
+        if n.inputs[0] in ranges and y_t in ranges:
+            selected_convs.append((n, relu_n))
+
+    if not selected_convs:
+        return 0
+
+    new_inits: dict[str, _OnnxInit] = {}
+    extra_nodes: list[_OnnxNode] = []
+
+    def _add_init(name: str, arr: np.ndarray | np.generic) -> str:
+        if name not in new_inits:
+            new_inits[name] = _OnnxInit.from_array(name, arr)
+        return name
+
+    q_counter = 0
+    # Maps original tensor name -> (scale_f32, zp_u8) from step 1
+    producer_dq_qparams: dict[str, tuple[np.float32, np.uint8]] = {}
+    input_qdq_cache: dict[str, tuple[str, np.float32]] = {}
+
+    # 1. Insert Q -> DQ at each quantized Conv (or Conv -> Relu) output boundary.
+    for conv_n, relu_n in selected_convs:
+        y_node = relu_n if relu_n is not None else conv_n
+        y_orig = y_node.outputs[0]
+        y_raw = f"{y_orig}__lqdq_pre"
+        y_node.outputs[0] = y_raw
+        y_node.mark_dirty()
+
+        lo, hi = ranges[y_orig]
+        if relu_n is not None:
+            lo = 0.0
+        sc, zp = _u8_qparams(lo, hi)
+        q_counter += 1
+        tag = f"__lqdq_y{q_counter}"
+        sc_n = _add_init(f"{tag}_s", sc)
+        zp_q_n = _add_init(f"{tag}_zq", zp)
+        zp_dq_n = _add_init(f"{tag}_zdq", zp) if own_zero_points else zp_q_n
+        q_out = f"{y_orig}{tag}_q"
+        extra_nodes.append(
+            _OnnxNode("QuantizeLinear", [y_raw, sc_n, zp_q_n], [q_out], name=f"lqdq_yq_{q_counter}")
+        )
+        extra_nodes.append(
+            _OnnxNode(
+                "DequantizeLinear", [q_out, sc_n, zp_dq_n], [y_orig], name=f"lqdq_ydq_{q_counter}"
+            )
+        )
+        producer_dq_qparams[y_orig] = (sc, zp)
+
+    # 2. Quantize each selected Conv's activation input (if not already DQ), weights, and bias.
+    for idx_c, (conv_n, _relu_n) in enumerate(selected_convs):
+        x_t = conv_n.inputs[0]
+        if x_t in producer_dq_qparams and (not own_zero_points or len(cons.get(x_t, ())) <= 1):
+            x_dq = x_t
+            x_dq_sc = producer_dq_qparams[x_t][0]
+        elif not own_zero_points and x_t in input_qdq_cache:
+            x_dq, x_dq_sc = input_qdq_cache[x_t]
+        else:
+            if x_t in producer_dq_qparams:
+                sc, zp = producer_dq_qparams[x_t]
+            else:
+                lo, hi = ranges[x_t]
+                sc, zp = _u8_qparams(lo, hi)
+            q_counter += 1
+            tag = f"__lqdq_x{q_counter}"
+            sc_n = _add_init(f"{tag}_s", sc)
+            zp_q_n = _add_init(f"{tag}_zq", zp)
+            zp_dq_n = _add_init(f"{tag}_zdq", zp) if own_zero_points else zp_q_n
+            q_out = f"{x_t}{tag}_q"
+            x_dq = f"{x_t}{tag}_dq"
+            extra_nodes.append(
+                _OnnxNode(
+                    "QuantizeLinear", [x_t, sc_n, zp_q_n], [q_out], name=f"lqdq_xq_{q_counter}"
+                )
+            )
+            extra_nodes.append(
+                _OnnxNode(
+                    "DequantizeLinear", [q_out, sc_n, zp_dq_n], [x_dq], name=f"lqdq_xdq_{q_counter}"
+                )
+            )
+            x_dq_sc = sc
+            if not own_zero_points:
+                input_qdq_cache[x_t] = (x_dq, x_dq_sc)
+
+        w_init = inits[conv_n.inputs[1]]
+        w = w_init.to_array()
+        co = w.shape[0]
+        w_max = np.max(np.abs(w.reshape(co, -1)), axis=1)
+        w_sc = np.where(w_max > 0.0, w_max / np.float32(127.0), np.float32(1.0)).astype(np.float32)
+
+        has_bias = len(conv_n.inputs) >= 3 and bool(conv_n.inputs[2]) and conv_n.inputs[2] in inits
+        b_arr: np.ndarray | None = None
+        if has_bias:
+            b_arr = inits[conv_n.inputs[2]].to_array().reshape(co).astype(np.float32)
+            # Raise per-channel weight scale on near-dead channels so quantized int32
+            # bias stays <= 2^30 and b_sc == x_dq_sc * w_sc never underflows to 0.
+            x_sc_f64 = max(float(x_dq_sc), 1e-30)
+            min_b_sc = np.maximum(np.abs(b_arr.astype(np.float64)) / float(1 << 30), 1e-30)
+            min_w_sc = min_b_sc / x_sc_f64
+            w_sc = np.maximum(w_sc.astype(np.float64), min_w_sc).astype(np.float32)
+
+        w_q = np.rint(w / w_sc.reshape(co, 1, 1, 1)).clip(-127, 127).astype(np.int8)
+        w_zp = np.zeros((co,), dtype=np.int8)
+        wq_n = _add_init(f"{conv_n.inputs[1]}__lqdq_wq_{idx_c}", w_q)
+        ws_n = _add_init(f"{conv_n.inputs[1]}__lqdq_ws_{idx_c}", w_sc)
+        wz_n = _add_init(f"{conv_n.inputs[1]}__lqdq_wz_{idx_c}", w_zp)
+        w_dq = f"{conv_n.inputs[1]}__lqdq_wdq_{idx_c}"
+        extra_nodes.append(
+            _OnnxNode(
+                "DequantizeLinear",
+                [wq_n, ws_n, wz_n],
+                [w_dq],
+                name=f"lqdq_wdq_{idx_c}",
+                raw_attrs=[_enc_attr_int("axis", 0)],
+            )
+        )
+
+        new_inputs = [x_dq, w_dq]
+        if b_arr is not None:
+            b_sc = (np.float64(x_dq_sc) * w_sc.astype(np.float64)).astype(np.float32)
+            b_q = (
+                np.rint(b_arr.astype(np.float64) / b_sc.astype(np.float64))
+                .clip(-2147483648, 2147483647)
+                .astype(np.int32)
+            )
+            b_zp = np.zeros((co,), dtype=np.int32)
+            bq_n = _add_init(f"{conv_n.inputs[2]}__lqdq_bq_{idx_c}", b_q)
+            bs_n = _add_init(f"{conv_n.inputs[2]}__lqdq_bs_{idx_c}", b_sc)
+            bz_n = _add_init(f"{conv_n.inputs[2]}__lqdq_bz_{idx_c}", b_zp)
+            b_dq = f"{conv_n.inputs[2]}__lqdq_bdq_{idx_c}"
+            extra_nodes.append(
+                _OnnxNode(
+                    "DequantizeLinear",
+                    [bq_n, bs_n, bz_n],
+                    [b_dq],
+                    name=f"lqdq_bdq_{idx_c}",
+                    raw_attrs=[_enc_attr_int("axis", 0)],
+                )
+            )
+            new_inputs.append(b_dq)
+
+        conv_n.inputs = new_inputs
+        conv_n.mark_dirty()
+
+    graph.nodes.extend(extra_nodes)
+    graph.initializers.extend(new_inits.values())
+    known = {vi.name for vi in graph.inputs} | {i.name for i in graph.initializers}
+    graph.nodes = _topological_sort(graph.nodes, known)
+    _prune_dead_nodes_and_inits(graph)
+    return len(selected_convs)
+
 
 _MODERNBERT_FP16_EXCL = ("head", "classifier", "emission", "feature", "rotary")
 
@@ -2645,8 +3399,8 @@ def propagate_fp16_chains(
         if n.op_type == "Constant" and n.outputs:
             res = _get_constant_array(n)
             if res is not None:
-                dt, arr = res
-                if dt == _DT_FLOAT and (
+                _attr_idx, arr = res
+                if arr.dtype == np.float32 and (
                     arr.size == 0
                     or (bool(np.isfinite(arr).all()) and float(np.max(np.abs(arr))) < 60000.0)
                 ):
@@ -2836,6 +3590,8 @@ def _optimize_model_inplace(
     kind: str,
     target_device: str,
     own_zero_points: bool = False,
+    model_fingerprint: str = "",
+    model_size_bytes: int = 0,
 ) -> bool:
     """Apply verified optimizations for ``(kind, target_device)``. Returns True if modified."""
     if any(i.is_external for i in model.graph.initializers):
@@ -2849,21 +3605,51 @@ def _optimize_model_inplace(
     if kind == "layout":
         if rewrite_layout_mask_boxes(model.graph):
             changed = True
-        if do_fp16:
-            nc, nm = convert_mixed_fp16_for_cuda(
-                model.graph,
-                include_conv=True,
-                include_matmul=True,
-                exclude_substrings=_LAYOUT_FP16_EXCL,
-                min_matmul_dim=64,
-            )
-            if nc or nm:
-                changed = True
-                propagate_fp16_chains(
+        if prune_layout_unused_outputs(model.graph):
+            changed = True
+        if hoist_layout_enc_bbox_head(model.graph):
+            changed = True
+        if fuse_layout_repvgg_blocks(model.graph):
+            changed = True
+        if fold_conv_mul_add(model.graph):
+            changed = True
+        if is_cuda:
+            if do_fp16:
+                nc, nm = convert_mixed_fp16_for_cuda(
                     model.graph,
-                    scope_substrings=("backbone", "encoder"),
-                    exclude_substrings=_LAYOUT_FP16_PROP_EXCL,
+                    include_conv=True,
+                    include_matmul=True,
+                    exclude_substrings=_LAYOUT_FP16_EXCL,
+                    min_matmul_dim=64,
                 )
+                if nc or nm:
+                    changed = True
+                    propagate_fp16_chains(
+                        model.graph,
+                        scope_substrings=("backbone", "encoder"),
+                        exclude_substrings=_LAYOUT_FP16_PROP_EXCL,
+                    )
+        else:
+            if fold_layout_embedder_pads(model.graph):
+                changed = True
+            main_opset = max((v for d, v in model.opsets if d in ("", "ai.onnx")), default=0)
+            if (
+                layout_cpu_int8_enabled()
+                and main_opset >= 13
+                and model_fingerprint
+                and model_size_bytes
+            ):
+                from bibr.utils._layout_v4_calib import get_pinned_layout_v4_qdq_ranges
+
+                qdq_ranges = get_pinned_layout_v4_qdq_ranges(model_fingerprint, model_size_bytes)
+                if qdq_ranges is not None:
+                    n_q = quantize_layout_qdq_cpu(
+                        model.graph, qdq_ranges, own_zero_points=own_zero_points
+                    )
+                    if n_q:
+                        changed = True
+                    if n_q != 62:
+                        logger.warning("Expected 62 quantized PP-DocLayoutV4 Convs, got %d", n_q)
         if changed:
             _prune_dead_nodes_and_inits(model.graph)
         return changed
@@ -3007,10 +3793,81 @@ def cpu_opt_cache_tag(
     if _skip_model_name(low):
         return None
     use_int8 = cpu_int8_enabled()
+    is_layout = "layout" in low or not low
+    use_layout_int8 = is_layout and layout_cpu_int8_enabled()
     tag = f"{_OPT_SCHEMA_VERSION}|int8={int(use_int8)}|{low}"
-    if use_int8 and exact_int8:
+    if is_layout:
+        tag += f"|lint8={int(use_layout_int8)}"
+    if (use_int8 or use_layout_int8) and exact_int8:
         tag += "|exact-int8"
     return tag
+
+
+def get_lossless_layout_model_path(model_path: str | Path) -> Path:
+    """Return a cached lossless-rewritten FP32 layout ONNX graph (RepVGG + enc_bbox_head + prune).
+
+    Safe for OpenVINO CPU FP32/BF16 and any non-ORT backend: avoids CPU-only
+    asymmetric Pad folding and INT8 QDQ. Returns ``Path(model_path)`` when disabled
+    or inapplicable.
+    """
+    src = Path(model_path)
+    if not graph_opt_enabled():
+        return src
+    try:
+        if not src.is_file():
+            return src
+        resolved = src.resolve()
+        st = resolved.stat()
+    except OSError:
+        return src
+    if st.st_size < 5_000_000 and os.environ.get("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "") != "1":
+        return src
+
+    from bibr.utils.onnx_providers import (
+        _has_external_data,
+        _model_content_fingerprint,
+    )
+
+    if _has_external_data(src) or (resolved != src and _has_external_data(resolved)):
+        return src
+    fp = _model_content_fingerprint(src, resolved, st.st_size)
+    cache_key = f"{_OPT_SCHEMA_VERSION}|layout_lossless|{fp}|{st.st_size}"
+    digest = hashlib.sha256(cache_key.encode()).hexdigest()[:24]
+    cache_dir = _opt_cache_dir()
+    cached = cache_dir / f"{digest}_opt.onnx"
+    marker_noop = cache_dir / f"{digest}_noop"
+    try:
+        # Do not touch mtime here: OpenVINO's CACHE_DIR key includes source mtime.
+        if cached.is_file() and cached.stat().st_size > 0:
+            return cached
+        if marker_noop.is_file():
+            return src
+    except OSError:
+        pass
+    try:
+        model = _load_onnx(resolved)
+        changed = False
+        if rewrite_layout_mask_boxes(model.graph):
+            changed = True
+        if prune_layout_unused_outputs(model.graph):
+            changed = True
+        if hoist_layout_enc_bbox_head(model.graph):
+            changed = True
+        if fuse_layout_repvgg_blocks(model.graph):
+            changed = True
+        if fold_conv_mul_add(model.graph):
+            changed = True
+        if not changed:
+            with contextlib.suppress(OSError):
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                marker_noop.write_text("noop", encoding="utf-8")
+            return src
+        _prune_dead_nodes_and_inits(model.graph)
+        _atomic_write(cached, model.encode(keep_value_info=False))
+        return cached
+    except Exception:  # noqa: BLE001 — fail closed to original graph
+        logger.warning("Lossless layout rewrite failed for %s; using original", src, exc_info=True)
+        return src
 
 
 def write_optimized_model_temp(
@@ -3024,7 +3881,11 @@ def write_optimized_model_temp(
     """Optimize ``model_path`` into *dst_path* (returns ``Path(model_path)`` if unchanged/failed)."""
     src = Path(model_path)
     try:
+        from bibr.utils.onnx_providers import _model_content_fingerprint
+
         resolved = src.resolve()
+        size_bytes = resolved.stat().st_size
+        fp = _model_content_fingerprint(src, resolved, size_bytes)
         model = _load_onnx(resolved)
         kind = _classify_model_kind(model_name, model)
         if kind == "generic":
@@ -3034,6 +3895,8 @@ def write_optimized_model_temp(
             kind=kind,
             target_device=target_device,
             own_zero_points=exact_int8,
+            model_fingerprint=fp,
+            model_size_bytes=size_bytes,
         )
         if not modified:
             return src
@@ -3093,11 +3956,15 @@ def get_optimized_model_path(
     fp = _model_content_fingerprint(src, resolved, st.st_size)
     use_fp16 = target_device == "cuda" and cuda_fp16_enabled()
     use_int8 = target_device == "cpu" and cpu_int8_enabled()
+    is_layout = "layout" in low or not low
+    use_layout_int8 = target_device == "cpu" and is_layout and layout_cpu_int8_enabled()
     cache_key = (
         f"{_OPT_SCHEMA_VERSION}|{fp}|{st.st_size}|{target_device}|"
         f"fp16={int(use_fp16)}|int8={int(use_int8)}|{low}"
     )
-    exact_int8 = use_int8 and cpu_clips_int8_sums(import_onnxruntime())
+    if is_layout and target_device == "cpu":
+        cache_key += f"|lint8={int(use_layout_int8)}"
+    exact_int8 = (use_int8 or use_layout_int8) and cpu_clips_int8_sums(import_onnxruntime())
     if exact_int8:
         cache_key += "|exact-int8"
     digest = hashlib.sha256(cache_key.encode()).hexdigest()[:24]
@@ -3126,6 +3993,8 @@ def get_optimized_model_path(
             kind=kind,
             target_device=target_device,
             own_zero_points=exact_int8,
+            model_fingerprint=fp,
+            model_size_bytes=st.st_size,
         )
         if not modified:
             with contextlib.suppress(OSError):

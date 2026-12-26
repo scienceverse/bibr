@@ -8,6 +8,7 @@ providers ad-hoc.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import functools
 import hashlib
 import importlib
@@ -19,6 +20,7 @@ import platform
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -1155,18 +1157,69 @@ def _ort_prepack_cache_enabled(ort) -> bool:
     return _ort_version_tuple(ort) >= _MIN_PREPACK_ORT_VERSION
 
 
+@functools.lru_cache(maxsize=1)
+def _os_cpu_feature_flags() -> frozenset[str]:
+    """Read OS-reported CPU feature flags not exposed in NumPy (e.g. ARM I8MM, x86 AMX)."""
+    flags: set[str] = set()
+    if sys.platform.startswith("linux"):
+        with (
+            contextlib.suppress(OSError),
+            open("/proc/cpuinfo", encoding="utf-8", errors="ignore") as fh,
+        ):
+            for line in fh:
+                if line.startswith(("flags", "Features")):
+                    _, _, val = line.partition(":")
+                    flags.update(tok.lower() for tok in val.split())
+                    break
+    elif sys.platform == "darwin":
+        with contextlib.suppress(Exception):
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            for sysctl_key, flag in (
+                (b"hw.optional.arm.FEAT_I8MM", "i8mm"),
+                (b"hw.optional.arm.FEAT_DotProd", "asimddp"),
+            ):
+                val = ctypes.c_int(0)
+                sz = ctypes.c_size_t(ctypes.sizeof(val))
+                if (
+                    libc.sysctlbyname(sysctl_key, ctypes.byref(val), ctypes.byref(sz), None, 0) == 0
+                    and val.value == 1
+                ):
+                    flags.add(flag)
+    return frozenset(flags)
+
+
 def _cpu_extra_isa_flags() -> str:
-    """Non-x86 ISA flags that change MLAS prepacked weight layouts (e.g. ARM64 DotProd/SVE)."""
-    if platform.machine().lower() in ("x86_64", "amd64", "i386", "i686"):
-        return ""
+    """Extra ISA flags that change MLAS prepacked weight layouts across CPUs."""
+    is_x86 = platform.machine().lower() in ("x86_64", "amd64", "i386", "i686")
+    tags: list[str] = []
     for module in ("numpy._core._multiarray_umath", "numpy.core._multiarray_umath"):
         with contextlib.suppress(Exception):
             feats = importlib.import_module(module).__cpu_features__
-            tags = [
-                flag for key, flag in (("ASIMDDP", "dotprod"), ("SVE", "sve")) if feats.get(key)
-            ]
-            return "".join(f"|{t}" for t in tags)
-    return ""
+            pairs: tuple[tuple[str, str], ...]
+            if is_x86:
+                pairs = (
+                    ("AVX512VNNI", "avx512vnni"),
+                    ("AVX512BF16", "avx512bf16"),
+                    ("AVX512FP16", "avx512fp16"),
+                    ("AVX512_SPR", "avx512spr"),
+                )
+            else:
+                pairs = (
+                    ("ASIMDDP", "dotprod"),
+                    ("SVE", "sve"),
+                )
+            tags.extend(flag for key, flag in pairs if feats.get(key))
+            break
+    os_flags = _os_cpu_feature_flags()
+    if is_x86:
+        for key, flag in (("amx_int8", "amxint8"), ("amx_bf16", "amxbf16")):
+            if key in os_flags and flag not in tags:
+                tags.append(flag)
+    else:
+        for key, flag in (("asimddp", "dotprod"), ("i8mm", "i8mm")):
+            if key in os_flags and flag not in tags:
+                tags.append(flag)
+    return "".join(f"|{t}" for t in tags)
 
 
 def _graph_cache_path(
@@ -1324,7 +1377,8 @@ def _write_cached_graph(
         tmp_dir = cached.with_name(f".{stem}.tmp")
         try:
             tmp_dir.mkdir(parents=True)
-        except OSError:  # a read-only cache directory
+        except OSError as exc:  # a read-only cache directory
+            logger.debug("ORT graph cache directory %s is not writable (%s)", cached.parent, exc)
             return None
         try:
             effective_src = build_source(tmp_dir) if build_source is not None else model_path
@@ -1422,17 +1476,26 @@ def open_ort_session(
                     weights.unlink()  # its graph does not load here
         if session is not None:
             return session
-    try:
-        return ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
-    except Exception as exc:
-        if selected_device(providers) != "cpu" or not cpu_clips_int8_sums(ort):
-            raise
-        # ORT's exact mode refuses a weight or zero point that several INT8 products share.
-        logger.warning(
-            "%s does not open with exact INT8 sums (%s); opening it without", model_path, exc
-        )
-        options.add_session_config_entry("session.x64quantprecision", "0")
-        return ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
+    with contextlib.ExitStack() as stack:
+        eff_path: str | Path = model_path
+        if build_source is not None:
+            td = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="bibr-gopt-")))
+            eff_path = build_source(td)
+        try:
+            return ort.InferenceSession(str(eff_path), sess_options=options, providers=providers)
+        except Exception as exc:
+            if selected_device(providers) != "cpu" or not cpu_clips_int8_sums(ort):
+                raise
+            if opt_tag and "lint8=1" in opt_tag:
+                # Never silently fall back to clipping INT8 sums on the layout detector;
+                # let create_session reopen the unquantized FP32 source graph instead.
+                raise
+            # ORT's exact mode refuses a weight or zero point that several INT8 products share.
+            logger.warning(
+                "%s does not open with exact INT8 sums (%s); opening it without", eff_path, exc
+            )
+            options.add_session_config_entry("session.x64quantprecision", "0")
+            return ort.InferenceSession(str(eff_path), sess_options=options, providers=providers)
 
 
 def create_session(
@@ -1642,8 +1705,15 @@ def create_session(
         opt_p = _resolve_opt(target_dev)
         if opt_p == Path(model_path):
             return open_ort_session(ort, model_path, sess_opts, sess_providers)
+        fallback_opt_tag: str | None = None
+        if target_dev == "cpu":
+            from bibr.utils.onnx_graph_opt import cpu_opt_cache_tag
+
+            fallback_opt_tag = cpu_opt_cache_tag(
+                model_path, model_name=model_name, exact_int8=cpu_clips_int8_sums(ort)
+            )
         try:
-            return open_ort_session(ort, opt_p, sess_opts, sess_providers)
+            return open_ort_session(ort, opt_p, sess_opts, sess_providers, opt_tag=fallback_opt_tag)
         except Exception as opt_exc:
             if is_session_gpu_oom(opt_exc, sess_providers):
                 raise

@@ -239,3 +239,86 @@ def test_mlx_gather_negative_scalar():
     session._out_names = ["y"]
     (result,) = session._exec_single(mx.array([[1, 2], [3, 4]]))
     np.testing.assert_array_equal(np.asarray(result), [2, 4])
+
+
+def test_extract_layout_bundle_fuses_repvgg_and_prunes_warp_params(tmp_path: Path) -> None:
+    rng = np.random.default_rng(23)
+    w3 = rng.standard_normal((8, 3, 3, 3)).astype(np.float32) * 0.2
+    b3 = rng.standard_normal((8,)).astype(np.float32) * 0.1
+    w1 = rng.standard_normal((8, 3, 1, 1)).astype(np.float32) * 0.2
+    b1 = rng.standard_normal((8,)).astype(np.float32) * 0.1
+    w_warp = rng.standard_normal((8, 3, 1, 1)).astype(np.float32) * 0.1
+
+    inits = [
+        numpy_helper.from_array(w3, "rep3.w"),
+        numpy_helper.from_array(b3, "rep3.b"),
+        numpy_helper.from_array(w1, "rep1.w"),
+        numpy_helper.from_array(b1, "rep1.b"),
+        numpy_helper.from_array(w_warp, "warp.w"),
+    ]
+    nodes = [
+        helper.make_node(
+            "Conv",
+            ["pixel_values", "rep3.w", "rep3.b"],
+            ["c3"],
+            strides=[1, 1],
+            pads=[1, 1, 1, 1],
+            dilations=[1, 1],
+            group=1,
+        ),
+        helper.make_node(
+            "Conv",
+            ["pixel_values", "rep1.w", "rep1.b"],
+            ["c1"],
+            strides=[1, 1],
+            pads=[0, 0, 0, 0],
+            dilations=[1, 1],
+            group=1,
+        ),
+        helper.make_node("Add", ["c3", "c1"], ["logits"]),
+        helper.make_node("Identity", ["logits"], ["pred_boxes"]),
+        helper.make_node("Identity", ["logits"], ["relative_order_logits"]),
+        helper.make_node("Identity", ["logits"], ["successor_order_logits"]),
+        helper.make_node(
+            "Conv",
+            ["pixel_values", "warp.w"],
+            ["warp_params"],
+            strides=[1, 1],
+            pads=[0, 0, 0, 0],
+            dilations=[1, 1],
+            group=1,
+        ),
+    ]
+    graph = helper.make_graph(
+        nodes,
+        "repvgg_warp_mlx",
+        [helper.make_tensor_value_info("pixel_values", TensorProto.FLOAT, ["batch", 3, 8, 8])],
+        [
+            helper.make_tensor_value_info("logits", TensorProto.FLOAT, ["batch", 8, 8, 8]),
+            helper.make_tensor_value_info("pred_boxes", TensorProto.FLOAT, ["batch", 8, 8, 8]),
+            helper.make_tensor_value_info(
+                "relative_order_logits", TensorProto.FLOAT, ["batch", 8, 8, 8]
+            ),
+            helper.make_tensor_value_info(
+                "successor_order_logits", TensorProto.FLOAT, ["batch", 8, 8, 8]
+            ),
+            helper.make_tensor_value_info("warp_params", TensorProto.FLOAT, ["batch", 8, 8, 8]),
+        ],
+        initializer=inits,
+    )
+    p = tmp_path / "rep_mlx.onnx"
+    onnx.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)]), str(p))
+
+    extracted = _extract_layout_bundle(p)
+    assert extracted is not None
+    spec, tensors = extracted
+    out_names = [o["name"] for o in spec["outputs"]]
+    assert out_names == ["logits", "pred_boxes", "relative_order_logits", "successor_order_logits"]
+    convs = [n for n in spec["nodes"] if n["op"] == "ConvNhwc"]
+    assert len(convs) == 1
+    assert not any(n["op"] == "Add" for n in spec["nodes"])
+    # Verify OHWI fused kernel equals transposed w3 with w1 added at center [1, 1]
+    expected_w = np.transpose(w3.astype(np.float64), (0, 2, 3, 1))
+    expected_w[:, 1:2, 1:2, :] += np.transpose(w1.astype(np.float64), (0, 2, 3, 1))
+    np.testing.assert_allclose(tensors[convs[0]["in"][1]], expected_w.astype(np.float32), atol=1e-6)
+    np.testing.assert_allclose(tensors[convs[0]["in"][2]], (b3 + b1).astype(np.float32), atol=1e-6)

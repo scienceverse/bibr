@@ -218,7 +218,22 @@ class LayoutDetector(BaseLayoutDetector):
         # requests' pages into fuller padded batches. See bibr/serve/batching.py.
         from concurrent.futures import ThreadPoolExecutor
 
-        self._cpu_dp = self._runtime == "onnx" and self._device.type == "cpu"
+        session = getattr(model, "session", None)
+        is_mlx_session = bool(
+            session is not None
+            and hasattr(session, "get_providers")
+            and "MLXExecutionProvider" in (session.get_providers() or ())
+        )
+        optimal_reqs = getattr(session, "_optimal_requests", None)
+        self._cpu_dp = (
+            self._runtime == "onnx"
+            and self._device.type == "cpu"
+            and not is_mlx_session
+            and optimal_reqs != 1
+        )
+        self._cpu_dp_max_workers = (
+            optimal_reqs if isinstance(optimal_reqs, int) and optimal_reqs > 0 else 6
+        )
         self._gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="layout-gpu")
         self._batcher = self._build_batcher()
 
@@ -415,7 +430,10 @@ class LayoutDetector(BaseLayoutDetector):
                 get_cpu_inference_pool,
             )
 
-            workers = cpu_data_parallel_workers(cap=6)
+            workers = min(
+                cpu_data_parallel_workers(cap=6),
+                int(getattr(self, "_cpu_dp_max_workers", 6)),
+            )
             if workers > 1:
                 for img in images:
                     if hasattr(img, "load"):
