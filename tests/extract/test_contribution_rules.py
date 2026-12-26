@@ -378,6 +378,159 @@ def test_the_statement_behind_its_label_in_another_section():
     assert find_statement([("The contributors were paid.", 1), ("", 1)]) == ""
 
 
+_SOUZA = ("Carla", "Souza")
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        # A clause of its own that ends in "by": the subject of the sentence did not do that.
+        (
+            "AP designed the study and the data were analysed by BL.",
+            {"Pérez": ["designed the study"], "Li": ["the data were analysed"]},
+        ),
+        (
+            "AP designed the study, collected the samples and the data were analysed by BL and CS.",
+            {
+                "Pérez": ["designed the study", "collected the samples"],
+                "Li": ["the data were analysed"],
+                "Souza": ["the data were analysed"],
+            },
+        ),
+        (
+            "AP collected samples that were sequenced by BL.",
+            {"Pérez": ["collected samples"], "Li": ["sequenced"]},
+        ),
+        (
+            "The text was drafted by AP and was critically revised by BL.",
+            {"Pérez": ["The text was drafted"], "Li": ["critically revised"]},
+        ),
+        # A sentence that ends in capitals, and one that ends with its verb.
+        (
+            "AP extracted DNA. Statistical analysis: BL. CS supervised.",
+            {"Pérez": ["extracted DNA"], "Li": ["Statistical analysis"], "Souza": ["supervised"]},
+        ),
+        ("AP wrote; BL edited.", {"Pérez": ["wrote"], "Li": ["edited"]}),
+        # The verb is said once.
+        (
+            "AP contributed to data collection, BL to analysis, and CS to writing.",
+            {
+                "Pérez": ["contributed to data collection"],
+                "Li": ["contributed to analysis"],
+                "Souza": ["contributed to writing"],
+            },
+        ),
+        (
+            "AP was involved in all scans and supervised BL in the quality control.",
+            {"Pérez": ["was involved in all scans", "supervised BL in the quality control"]},
+        ),
+        # Somebody whom the byline does not have.
+        (
+            "AP designed the study, JJ collected the samples, and BL analysed them.",
+            {"Pérez": ["designed the study"], "Li": ["analysed them"]},
+        ),
+        (
+            "Design: AP. Sample collection: JJ, KK. Analysis: BL.",
+            {"Pérez": ["Design"], "Li": ["Analysis"]},
+        ),
+        # Who did not.
+        (
+            "AP designed the study. Neither BL nor CS was involved in the analysis.",
+            {"Pérez": ["designed the study"]},
+        ),
+        (
+            "All authors except CS collected data. BL did not contribute to the analysis.",
+            {},
+        ),
+        ("AP: Software. BL: none. CS: N/A.", {"Pérez": ["Software"]}),
+        # What stands beside a name or in front of an entry.
+        (
+            "AP (PhD) and BL (40%) wrote the text.",
+            {"Pérez": ["wrote the text"], "Li": ["wrote the text"]},
+        ),
+        (
+            "(I) Conception and design: A Pérez; (II) Administrative support: B Li.",
+            {"Pérez": ["Conception and design"], "Li": ["Administrative support"]},
+        ),
+        (
+            "AP, together with BL, designed the study.",
+            {"Pérez": ["designed the study"], "Li": ["designed the study"]},
+        ),
+        ("Contributions of the authors: AP designed the study.", {"Pérez": ["designed the study"]}),
+        # A family name of two letters counts in a list.
+        (
+            "Study concept and design: Pérez, Li. Drafting of the manuscript: Li.",
+            {
+                "Pérez": ["Study concept and design"],
+                "Li": ["Study concept and design", "Drafting of the manuscript"],
+            },
+        ),
+    ],
+)
+def test_who_did_what_in_a_sentence_with_several_subjects(statement, expected):
+    assert _read(statement, [_PEREZ, ("Ben", "Li"), _SOUZA]) == expected
+
+
+@pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        (
+            "CT: Conceptualization. MS: CT image analysis, writing.",
+            {"Tavares": ["Conceptualization"], "Silva": ["CT image analysis", "writing"]},
+        ),
+        ("CT and MRI data were analysed by MS.", {"Silva": ["CT and MRI data were analysed"]}),
+        (
+            "CT and MS collected the data. JW analysed the CT images.",
+            {
+                "Tavares": ["collected the data"],
+                "Silva": ["collected the data"],
+                "White": ["analysed the CT images"],
+            },
+        ),
+        (
+            "Data collection: MS, CT.",
+            {"Silva": ["Data collection"], "Tavares": ["Data collection"]},
+        ),
+        (
+            "Silva performed White blood cell counts. White wrote the text.",
+            {"Silva": ["performed White blood cell counts"], "White": ["wrote the text"]},
+        ),
+    ],
+)
+def test_initials_and_names_that_are_also_a_word(statement, expected):
+    authors = [("Maria", "Silva"), ("Carlos", "Tavares"), ("James", "White")]
+    assert _read(statement, authors) == expected
+
+
+def test_letters_that_have_no_accent_to_take_off():
+    authors = [("Ayşe", "Yılmaz"), ("Łukasz", "Kowal")]
+    assert _read("Yilmaz wrote the text. LK analysed the data.", authors) == {
+        "Yılmaz": ["wrote the text"],
+        "Kowal": ["analysed the data"],
+    }
+
+
+def test_sentences_do_not_follow_the_byline():
+    authors = [("Jan", "Wit"), ("Jo", "Wu"), ("Lin", "Zhou")]
+    statement = "J.W. designed the study. J.W. performed experiments. L.Z. wrote the paper."
+    assert _read(statement, authors) == {"Zhou": ["wrote the paper"]}
+
+
+@pytest.mark.parametrize(
+    ("rows", "found"),
+    [
+        (
+            ["AUTHOR CONTRIBUTIONS", "Ana Pérez: Software."],
+            "AUTHOR CONTRIBUTIONS Ana Pérez: Software.",
+        ),
+        (["Conceptualization: all authors."], "Conceptualization: all authors."),
+        (["Contributors to the debate on climate change disagree."], ""),
+    ],
+)
+def test_the_label_of_a_statement_in_another_section(rows, found):
+    assert find_statement([(row, 1) for row in rows]) == found
+
+
 @pytest.mark.parametrize(
     "statement",
     [
@@ -388,6 +541,9 @@ def test_the_statement_behind_its_label_in_another_section():
         "writing - " * 4_000,
         "Ana Pérez designed and wrote " * 1_400,
         "(" * 40_000,
+        "AP contributed to data" + ", BL to analysis" * 2_500,
+        "AP wrote it" + " and the data were read by BL" * 1_300,
+        "AP wrote it" + ", Jo Jones collected data" * 1_500,
     ],
 )
 def test_a_long_statement_does_not_stall(statement):

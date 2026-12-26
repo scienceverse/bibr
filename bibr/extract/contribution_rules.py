@@ -34,8 +34,8 @@ from itertools import combinations
 _LABEL = re.compile(
     r"^\s*(?:(?:CRediT\s+)?(?:authors?['’]?s?['’]?|authorship|contributors?['’]?s?['’]?)\s+)?"
     r"(?:contributions?|contributorship|contributors|roles?|CRediT(?=\s*:))(?:\s+(?:to\s+the\s+(?:study|paper|work|manuscript|article)|"
-    r"statement|taxonomy|roles?|details|section|\(CRediT\)))*\s*(?:(?:included?|are|were)(?:\s+as\s+follows)?\s*:?\s+|"
-    r"[:.\-–—|]\s*|(?=[A-Z(]))",
+    r"(?:of|by)\s+(?:the\s+|each\s+|all\s+)?(?:co-?)?authors?|statement|taxonomy|roles?|details|section|\(CRediT\)))*\s*"
+    r"(?:(?:included?|are|were)(?:\s+as\s+follows)?\s*:?\s+|[:.\-–—|]\s*|(?=(?-i:[A-Z(])))",
     re.I,
 )
 # A CRediT term, in the spellings journals print. The writing roles come first: they hold commas,
@@ -57,8 +57,8 @@ _TERM = re.compile(
 # acknowledgments and BMJ journals in the footnotes; or a list of roles whose label is lost.
 _RUN_IN = re.compile(
     r"^(?:(?:authors?['’]?s?['’]?|authorship)\s+contributions?(?:\s+statement)?|contributors?(?:hip)?(?:\s+statement)?|"
-    r"CRediT(?:\s+(?:authorship|author|contributions?|contributor|statement|roles?|taxonomy))+)\s*[:.]?\s+(?=[A-Z])|"
-    r"^conceptuali[sz]ation\s*(?::\s*(?=[A-Z])|,\s*(?=[A-Z]\.))",
+    r"CRediT(?:\s+(?:authorship|author|contributions?|contributor|statement|roles?|taxonomy))+)\s*(?:[:.]\s+|[:.]?$|\s(?=(?-i:[A-Z])))|"
+    r"^conceptuali[sz]ation\s*(?::\s|,\s*(?=(?-i:[A-Z])\.))",
     re.I,
 )
 _OTHER_LABEL = re.compile(
@@ -84,9 +84,12 @@ _NUMBERED = re.compile(
     r"\bauthors?\s+\d{1,2}(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)\d{1,2}(?!\d))*", re.I
 )
 # What stands between the names of one list; "F.A. (Fatin Adel)" names one person twice.
-_BETWEEN = re.compile(r"[\s,;/&+()]*(?:\b(?:and|as well as|und|et|y|e)\b)?[\s,;/&+(]*", re.I)
+_BETWEEN = re.compile(
+    r"[\s,;/&+()]*(?:\b(?:and|as well as|together with|along with|und|et|y|e)\b)?[\s,;/&+(]*", re.I
+)
 _SENTENCE_END = re.compile(
-    r"(?<![A-Z])[.!?]\s+(?=(?:(?:[ivx]{1,4}|\d{1,2})\s+)?[A-Z(])|(?<=[A-Z])\.\s+(?=(?:All|The|We|Both|This|In)\b)"
+    r"(?<![A-Z])[.!?]\s+(?=(?:(?:[ivx]{1,4}|\d{1,2})\s+)?[A-Z(])|(?<=[A-Z]{2})[.!?]\s+(?=[A-Z(])|"
+    r"(?<=[A-Z])\.\s+(?=(?:All|The|We|Both|This|In)\b)"
 )
 _STRANGER = r"(?:(?:[A-Z]\.[\s-]?){1,4}|[A-Z]{2,5}|[A-Z][a-z’'-]+(?:\s+[A-Z][\w.’'-]*){1,3})"
 # "AP wrote the text. He also made the figures.": the subject stays the same.
@@ -102,6 +105,12 @@ _COLON = re.compile(
 # "OR, LAR, EYN: ": the list ends with a name the byline does not have.
 _STRANGER_COLON = re.compile(rf"(?:\s*(?:,\s*(?:and\s+)?|\band\s+|&\s*){_STRANGER}){{1,6}}\s*:")
 _DEGREE = re.compile(r"\s*\((?:lead|equal|supporting|leading|co-lead)\)", re.I)
+# "AP (PhD)", "AP (40%)"
+_BESIDE_NAME = re.compile(
+    r"^\s*\((?:\d{1,3}\s?%|(?:(?:Ph\.?D|M\.?D|M\.?Sc|B\.?Sc|Dr|Prof)\.?(?:,\s*)?)+)\)", re.I
+)
+# "(I) Conception and design: ", as AME's journals number the entries.
+_ENTRY_NUMBER = re.compile(r"^\(?(?:[IVX]{1,4}|[ivx]{1,4}|\d{1,2}|[a-h])\)\s*")
 # "The first draft was written by", ", revised by" and "under the supervision of" before the names.
 _PASSIVE = re.compile(
     r"^(.{3,160}?\s(?:was|were|has\s+been|have\s+been|is|are)\s[^.;:]*?)\s+by(?:\s+the)?(?:\s+authors?)?\s*$",
@@ -113,6 +122,15 @@ _SHORT_PASSIVE = re.compile(
     r"\bunder\s+the\s+((?:[a-z]+\s+)?(?:supervision|guidance|direction))\s+of\s*$",
     re.I,
 )
+# "AP designed the study and the data were analysed by BL": where the clause begins that BL did.
+_BY_END = re.compile(r"\s+by(?:\s+the)?(?:\s+authors?)?\s*$", re.I)
+_THAT_WAS = re.compile(
+    r"\s+(?:that|which)\s+(?:was|were|has\s+been|have\s+been)\s+(?=[^.;:,]*$)", re.I
+)
+_NEXT_CLAUSE = re.compile(
+    r"^\s*,?\s*(?:(?:and|while|whereas)\s+)?|,\s*(?:(?:and|while|whereas)\s+)?|\s+(?:and|while|whereas)\s+"
+)
+_BEING = re.compile(r"\b(?:was|were|has\s+been|have\s+been|is|are)\s", re.I)
 # Before a name that is not the subject of a sentence: "with input from all authors".
 _NOT_SUBJECT = re.compile(
     r"\b(?:from|with|to|of|by|for|between|among|under|including|except|than|via|through|against|on|in)\s+(?:the\s+)?"
@@ -125,8 +143,9 @@ _ADVERB = (
 )
 _IRREGULAR = r"led|did|ran|wrote|made|took|has|have|had|was|were|is|are|oversaw|drew|gave|set|came|began|undertook|built"
 _VERB = re.compile(
-    rf"\s*(?:,\s*|\(\s*[^()]{{1,40}}\)\s*)?{_ADVERB}(?!(?:and|but|that|this|its|not|upon|until|against|between|during|within)\b)"
-    rf"(?:(?:co-)?[a-z]{{2,}}(?:ed|s|ght|d|t|n|g)|{_IRREGULAR}|co-led|(?!Funding|Competing)[A-Z][a-z]+ing)(?=[\s,])"
+    rf"\s*(?:,\s*|\(\s*[^()]{{1,40}}\)\s*)?{_ADVERB}(?!(?:and|but|that|this|its|not|except|without|upon|until|against|between|during|within)\b)"
+    rf"(?:(?:co-)?[a-z]{{2,}}(?:ed|s|ght|d|t|n|g)|{_IRREGULAR}|co-led|(?!Funding|Competing)[A-Z][a-z]+ing)(?=[\s,])|"
+    rf"\s*{_ADVERB}(?:(?:co-)?[a-z]{{2,}}ed|wrote|led)(?=[.;]|$)"
 )
 # "SA, SH and a student assistant conducted the analysis": somebody without a name among the subjects.
 _OTHERS = re.compile(
@@ -141,9 +160,25 @@ _ADJECTIVE = (
 _CLAUSE = re.compile(
     rf"(?:,\s*(?:and\s+)?|\s+and\s+)(?={_ADVERB}(?!{_ADJECTIVE})(?:(?:co-)?[a-z]{{2,}}ed|{_IRREGULAR}|co-led)\b)"
 )
+_FINITE = re.compile(rf"{_ADVERB}(?!{_ADJECTIVE})(?:(?:co-)?[a-z]{{2,}}ed|{_IRREGULAR}|co-led)\b")
+# "AP designed the study, JJ collected the samples": somebody whom the byline does not have.
+_SOMEBODY_ELSE = re.compile(
+    r"(?:,\s*(?:(?:and|while|whereas)\s+)?|\s+(?:and|while|whereas)\s+)"
+    r"(?P<who>(?:[A-Z]\.[\s-]?){2,4}|[A-Z]{2,4}|[A-Z][a-z’'-]+\s+[A-Z][a-z’'-]+)\s+"
+    rf"{_ADVERB}(?:(?:co-)?[a-z]{{2,}}ed|{_IRREGULAR})\b"
+)
+# "AP contributed to data collection, BL to analysis": the verb is said once.
+_SHARED_VERB = re.compile(
+    rf"\s*{_ADVERB}((?:contributed|participated|assisted|helped|(?:was|were)\s+(?:involved|responsible|engaged))\s+"
+    r"(to|in|with|for))\b"
+)
+_WITHOUT_VERB = re.compile(r"\s+(to|in|with|for)\s+(?=[a-z])")
+_NEXT_IN_LINE = re.compile(r"(?:[,;]|\b(?:and|while|whereas))\s*$")
+_NOBODY = re.compile(r"\b(?:neither|nor|no)\s+$", re.I)
+_DID_NOT = re.compile(r"^(?:did|do|does|was|were|is|are|has|have|had)\s+not\b", re.I)
 # A sentence of these says that the authors stand by the paper, not what they did for it.
 _APPROVAL = re.compile(
-    r"\bapprov(?:ed|e|al)\b|\bagreed?\b|\bread\b|\baccountable\b|\bcontributed\s+equally\b|\bequal(?:ly)?\s+contribut|"
+    r"\bapprov(?:ed|e|al)\b|\bagreed?\b|(?<!were )\bread\b|\baccountable\b|\bcontributed\s+equally\b|\bequal(?:ly)?\s+contribut|"
     r"\bdeclare[sd]?\b|\bconsent(?:ed)?\b|\bshare[sd]?\s+(?:first|last|senior|joint|co-?)|\b(?:joint|co-?)\s*(?:first|senior|last)\b|"
     r"\bmeet\b|\bauthorship\b|\bin all these areas\b|\bresponsibility\s+for\s+the\s+(?:integrity|content|decision)|"
     r"\bthe\s+(?:final|submitted|published)\s+(?:version|manuscript|draft|paper|article)\b",
@@ -159,7 +194,9 @@ _CONTRIBUTION = re.compile(
     r"\b(?:wr[io]t|draft|revis|edit|design|conce|analy[sz]|collect|perform|conduct|supervis|develop|interpret|fund|review|"
     r"contribut|prepar|investigat|curat|visuali|method|software|recruit|acqui|screen|search|validat|implement|manag|"
     r"coordinat|administ|statistic|data|resource|material|sampl|experiment|literature|figure|input|provid|assist|help|"
-    r"stud(?:y|ies)|suggest|advi[sc]|critical|overs|guid|comment|feedback|led\b)\w*",
+    r"stud(?:y|ies)|suggest|advi[sc]|critical|overs|guid|comment|feedback|sequenc|measur|record|compil|imag|scor|coded|coding|"
+    r"transcri|translat|synthesi|characteri|isolat|extract|purif|stain|scan|simulat|model|calculat|comput|program|formulat|"
+    r"plan|organi|led\b)\w*",
     re.I,
 )
 # What somebody is or has is a role only with one of these words; what they did always is.
@@ -183,6 +220,7 @@ _AND = re.compile(r"\s(?:and|&)\s+")
 _GUARANTOR = re.compile(r"\bguarantors?\b", re.I)
 _LONGEST_ROLE = 240
 _LONGEST_SENTENCE = 900
+_LONGEST_LINE = 12  # clauses that share one verb
 
 # --- names ----------------------------------------------------------------------------------------
 
@@ -200,6 +238,28 @@ _ABBREVIATIONS = frozenset(
     {"DNA", "RNA", "PCR", "MRI", "EEG", "ECG", "EMG", "PET", "ICU", "USA", "WHO", "NIH", "IRB", "ROC",
      "SPSS"}
 )  # fmt: skip
+# Initials that are a usual abbreviation, and family names that are a usual word: an author only
+# where the text can hold nothing but a name.
+_ALSO_A_WORD = frozenset(
+    {"CT", "MS", "US", "AI", "MR", "IT", "PC", "HR", "BP", "PT", "IV", "ML", "DL", "CI", "ID", "IQ", "OR", "QC",
+     "PI", "VR", "AR", "UK", "EU", "ER", "ED", "IR", "UV", "TB", "PD", "AD", "GP", "HIV", "BMI", "NMR", "LC", "GC",
+     "NGS", "SEM", "TEM", "XRD", "RCT", "CNN", "SVM", "MD"}
+)  # fmt: skip
+_USUAL_WORDS = frozenset(
+    {"white", "black", "brown", "green", "gray", "grey", "may", "march", "young", "long", "short", "field", "fields",
+     "case", "day", "price", "page", "hall", "hand", "head", "bone", "stone", "wood", "woods", "rice", "cook", "baker",
+     "best", "power", "powers", "park", "parks", "hill", "bank", "banks", "bell", "ball", "love", "light", "child",
+     "sample", "west", "east", "north", "south", "small", "little", "good", "strong", "sharp", "cross", "bridge",
+     "rivers", "waters", "lake", "forest", "summer", "winter", "spring", "early", "marker", "law", "major", "close"}
+)  # fmt: skip
+_WORD_BEFORE = re.compile(r"(?:^|\s)(?!(?:and|by|authors?|of|with|from|under)\s)[a-z][a-z-]*\s+$")
+_WORD_BEHIND = re.compile(
+    rf"[-‐‑–]|\s+\d|\s+(?!(?:and|or|{_IRREGULAR})\b|{_ADVERB}(?:co-)?[a-z]{{2,}}ed\b)[a-z]{{2,}}"
+)
+_LIST_MEMBER = re.compile(r"[,(&]\s*$")
+_SHORT_BEFORE = re.compile(r"(?:[(,:&]|\band)\s*$")
+_SHORT_BEHIND = re.compile(r"\s*(?:[),;.&]|and\b|$)")
+_NEXT_CAPITALS = re.compile(r"\s*(?:,|/|&|\band\b)\s*([A-Z]{2,5})\b")
 _SUFFIXES = frozenset({"jr", "sr", "ii", "iii"})
 # A Chinese given name in one word ("Zijing"), with the first letter of its second syllable.
 _SYLLABLE = (
@@ -239,7 +299,7 @@ def parse_contributions(statement: str, authors: Sequence[tuple[str, str]]) -> d
         return {}
     roles: dict[int, list[str]] = defaultdict(list)
     entries = list(_entries(text, lists))
-    order = _in_byline_order(entries, len(authors))
+    order = _in_byline_order(text, entries, len(authors))
     for number, (names, items) in enumerate(entries):
         people: set[int] = set()
         for mention, times in Counter(names.mentions).items():
@@ -276,8 +336,12 @@ def find_statement(rows: Sequence[tuple[str, object]]) -> str:
 # --- finding the authors in the text ---------------------------------------------------------------
 
 
+_LETTERS_OF_THEIR_OWN = str.maketrans("ıłŁøØđĐßæÆœŒ", "ilLoOdDsaAoO")
+
+
 def _fold(text: str) -> str:
     """``text`` without accents, letter by letter, so that positions stay the same."""
+    text = text.translate(_LETTERS_OF_THEIR_OWN)
     return "".join(unicodedata.normalize("NFKD", ch)[0] for ch in text)
 
 
@@ -291,6 +355,7 @@ class _Byline:
         self.names: dict[str, set[int]] = defaultdict(set)  # lower case: "ana perez", "a perez"
         self.joined: dict[str, set[int]] = defaultdict(set)  # "shoheisuzuki" for Sho-hei Suzuki
         self.families: dict[str, set[int]] = defaultdict(set)
+        self.short_families: dict[str, set[int]] = defaultdict(set)
         # By the first given name and by the last family name alone, to find a misprint in the other.
         self.given_word: dict[str, dict[int, str]] = defaultdict(dict)
         self.family_word: dict[str, dict[int, str]] = defaultdict(dict)
@@ -309,6 +374,8 @@ class _Byline:
             self.joined["".join([*first, *last]).lower()].add(number)
             if len("".join(last)) >= 3:
                 self.families[" ".join(last).lower()].add(number)
+            elif len(last) == 1 and last[0][0].isupper():
+                self.short_families[last[0].capitalize()].add(number)  # "Li"
             if not first:
                 continue
             self.given_word[first[0].lower()][number] = last[-1].lower()
@@ -356,7 +423,25 @@ class _Byline:
                 found = self.families[spaced]
             if found and (run[0][0].isupper() or size > 1):
                 best, who = size, found
+        end = tokens[i + best - 1][2] if best else tokens[i][2]
+        if best and self._is_doubtful(text, start, end):
+            return 0, set()
+        fits = self.short_families.get(text[start:end], ()) if not best else ()
+        before = text[max(0, start - 8) : start]
+        if len(fits) == 1 and _SHORT_BEFORE.search(before) and _SHORT_BEHIND.match(text, end):
+            return 1, set(fits)
         return best, who
+
+    def _is_doubtful(self, text: str, start: int, end: int) -> bool:
+        """Whether "CT" or "White" may well be the word here and not the author."""
+        printed = text[start:end]
+        if printed not in _ALSO_A_WORD and printed.lower() not in _USUAL_WORDS:
+            return False
+        before = text[max(0, start - 24) : start]
+        beside = _NEXT_CAPITALS.match(text, end)  # "CT and MRI"
+        if beside and beside.group(1) in _ABBREVIATIONS and not _LIST_MEMBER.search(before):
+            return not self.initials.get(beside.group(1))
+        return bool(_WORD_BEFORE.search(before) or _WORD_BEHIND.match(text, end))
 
     def find_misprint(
         self, text: str, tokens: list[tuple[str, int, int]], i: int
@@ -577,6 +662,7 @@ def _list_end(text: str, mentions: list[_Mention], k: int) -> int:
 
 def _joins(gap: str) -> bool:
     """Whether ``gap`` only separates two names, or holds names the byline does not have."""
+    gap = _BESIDE_NAME.sub(" ", gap)
     if not gap.strip():
         return False
     if _BETWEEN.fullmatch(gap):
@@ -622,7 +708,7 @@ def _entries(text: str, lists: list[_Names]) -> Iterator[tuple[_Names, list[str]
             yield names, _items(after)
             continue
         passive = _passive(before)
-        if not passive and _NOT_SUBJECT.search(before):
+        if _NOBODY.search(before) or (not passive and _NOT_SUBJECT.search(before)):
             continue
         predicate = _predicate(text, lists, k)
         subject = names
@@ -668,8 +754,28 @@ def _passive(before: str) -> str | None:
         return None
     if short := _SHORT_PASSIVE.search(said):
         return short.group(1) or short.group(2)
+    if (re.match(r",|and\b", said) or _VERB.match(" " + said)) and (own := _by_clause(said)):
+        return own[1]
     whole = _PASSIVE.match(said)
-    return whole.group(1).strip() if whole else None
+    return re.sub(r"^(?:and\s+)?(?:was|were)\s+", "", whole.group(1).strip()) if whole else None
+
+
+def _by_clause(said: str) -> tuple[int, str] | None:
+    """The last clause of a sentence that ends in "by": where it begins, and what was done.
+
+    "the data were analysed" in "designed the study and the data were analysed by".
+    """
+    by = _BY_END.search(said)
+    if not by:
+        return None
+    body = said[: by.start()]
+    if that := _THAT_WAS.search(body):
+        return that.start(), body[that.end() :].strip()
+    for cut in _NEXT_CLAUSE.finditer(body):
+        clause = body[cut.end() :]
+        if _BEING.search(clause) and not _FINITE.match(clause):
+            return cut.start(), clause.strip()
+    return None
 
 
 def _skip(after: str) -> int:
@@ -694,7 +800,7 @@ def _last_sentence(before: str) -> str:
 
 def _key(before: str, role_first: bool, closed: bool) -> str | None:
     """The role a list of names stands behind: "Software: ", "; software, ", "Data analysis ("."""
-    phrase = _last_sentence(before)[-2 * _LONGEST_ROLE :]
+    phrase = _ENTRY_NUMBER.sub("", _last_sentence(before)[-2 * _LONGEST_ROLE :].lstrip(" ,;"))
     # The list may open with names the byline does not have: "Software: EPM, MM and SK".
     stranger = _STRANGERS.search(phrase)
     if stranger and (phrase[: stranger.start() + 1].endswith(":") or role_first):
@@ -756,6 +862,8 @@ def _items(text: str) -> list[str]:
         item = re.sub(r"^(?:and|&)(?:\s+|$)", "", body[a:b].strip(" .,;:–—-"))
         if re.match(r"[^:]{2,60}:\s", item) and not _TERM.match(item):
             break  # the entry of somebody the byline does not have
+        if re.fullmatch(r"none|n/?a|not applicable|nil", item, re.I):
+            continue
         if 3 <= len(item) <= _LONGEST_ROLE and item not in out and _is_role(item, named=True):
             out.append(item)
     return out
@@ -769,7 +877,7 @@ def _is_role(said: str, *, named: bool = False) -> bool:
     if _GUARANTOR.search(said):
         return True
     stands_by = _APPROVAL.search(_PERMIT.sub("", said)) and not _WORK.search(said)
-    if _INTEREST.search(said) or stands_by:
+    if _INTEREST.search(said) or stands_by or _DID_NOT.match(said):
         return False
     return named or bool(_CONTRIBUTION.search(said))
 
@@ -779,8 +887,14 @@ def _predicate(text: str, lists: list[_Names], k: int) -> str | None:
     start = lists[k].end
     if others := _OTHERS.match(text, start):
         start = others.end() - 1
+    verb = ""
     if not _VERB.match(text, start):
-        return None
+        verb = _said_once(text, lists, k)
+        own = _WITHOUT_VERB.match(text, start)
+        if not verb or not own:
+            return None
+        start = own.end() - 1
+    shared = bool(verb or _SHARED_VERB.match(text, start))
     end = len(text)
     stop = _SENTENCE_END.search(text, start)
     if stop:
@@ -792,15 +906,45 @@ def _predicate(text: str, lists: list[_Names], k: int) -> str | None:
         if later.start >= end:
             break
         gap = text[start : later.start]
-        if not _NOT_SUBJECT.search(gap) and _VERB.match(text, later.end):
+        if not _NOT_SUBJECT.search(gap) and (
+            _VERB.match(text, later.end)
+            or (shared and _NEXT_IN_LINE.search(gap) and _WITHOUT_VERB.match(text, later.end))
+        ):
             end = later.start  # "AP designed the study, BL collected the data"
             break
-    said = re.sub(r"(?:[\s,]+(?:and|while|whereas))?[\s,.;]*$", "", text[start:end]).strip(" ,")
+        if own_clause := _by_clause(gap):
+            end = start + own_clause[0]  # "AP designed the study and the data were analysed by BL"
+            break
+    for other in _SOMEBODY_ELSE.finditer(text, start, end):
+        if other["who"] not in _ABBREVIATIONS | _ALSO_A_WORD:
+            end = other.start()
+            break
+    said = _BESIDE_NAME.sub("", text[start:end])
+    said = re.sub(r"(?:[\s,]+(?:and|while|whereas|which|but))?[\s,.;]*$", "", said).strip(" ,")
     if not said or len(said) > _LONGEST_SENTENCE:
         return None
+    if verb:
+        said = f"{verb} {said}"
     if re.search(r"\bin all these areas\b", said, re.I):
         return None  # "made a significant contribution ..., whether that is in the conception, ..."
     return said
+
+
+def _said_once(text: str, lists: list[_Names], k: int) -> str:
+    """The verb that stands only behind the first name: "AP contributed to data collection, BL to analysis"."""
+    own = _WITHOUT_VERB.match(text, lists[k].end)
+    first = max(0, k - _LONGEST_LINE)
+    for earlier, later in zip(
+        reversed(lists[first:k]), reversed(lists[first + 1 : k + 1]), strict=True
+    ):
+        gap = text[earlier.end : later.start]
+        if not own or not _NEXT_IN_LINE.search(gap) or _SENTENCE_END.search(gap):
+            return ""
+        if shared := _SHARED_VERB.match(text, earlier.end):
+            return shared.group(1) if shared.group(2) == own.group(1) else ""
+        if not _WITHOUT_VERB.match(text, earlier.end):
+            return ""
+    return ""
 
 
 def _clauses(said: str) -> list[str]:
@@ -818,7 +962,9 @@ def _clauses(said: str) -> list[str]:
     return [r for r in roles if _is_role(r, named=" " in r and not _STATE.match(r))]
 
 
-def _in_byline_order(entries: list[tuple[_Names, list[str]]], count: int) -> dict[int, set[int]]:
+def _in_byline_order(
+    text: str, entries: list[tuple[_Names, list[str]]], count: int
+) -> dict[int, set[int]]:
     """Whom initials mean that fit two authors, when the entries follow the byline.
 
     "JW: Software. AB: Methodology. JW: Supervision." with the authors Jan Wit, Ann Bo and Jo Wu:
@@ -827,6 +973,9 @@ def _in_byline_order(entries: list[tuple[_Names, list[str]]], count: int) -> dic
     single = [
         names.mentions[0] if len(names.mentions) == 1 else frozenset() for names, _ in entries
     ]
-    if len(entries) != count or not all(k in who for k, who in enumerate(single)):
+    if len(entries) != count or not all(
+        k in who and _role_behind(text[names.end : names.end + 2 * _LONGEST_ROLE])
+        for k, (who, (names, _)) in enumerate(zip(single, entries, strict=True))
+    ):
         return {}
     return {k: {k} for k, who in enumerate(single) if len(who) > 1}
