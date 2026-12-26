@@ -1669,10 +1669,27 @@ _NUMBERED_ADDRESS_RE = re.compile(
 )
 
 
+# A note on the state of a manuscript or its word count: "This manuscript
+# is a preprint and is currently under review.", "Word count: 5297 (excluding ...)". It
+# can be set as large as the title, and below the byline it would start a second record.
+_MANUSCRIPT_NOTE_RE = re.compile(
+    r"\W*(?:"
+    r"word\s*counts?\s*(?:\([^)]*\)\s*)?[:=]?\s*(?:(?:abstract|main\s+text|text|body|total)\W*){0,2}\d"
+    r"|title\s+page(?:\s+and\s+\w+)?\W*$"
+    r"|this\s+is\s+an?\s+(?:\w+\s+){0,2}pre-?print\b(?!\s*[:?])"
+    r"|(?:©[^.]{0,80}\.\s*)?this\s+(?:is\s+an?\s+)?(?:\w+\s+){0,2}?"
+    r"(?:pre-?print|manuscript|paper|article|work|version|draft|document)\b"
+    r".{0,200}\b(?:peer[- ]?review\w*|under\s+review|(?:copy|version)\s+of\s+record|"
+    r"submitted\s+(?:to|for)|pre-?print)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
 def _is_false_title_seed(draft: _CandidateDraft) -> bool:
     """Whether the row is printed journal furniture that must not root a record.
 
-    Article-type kickers, badges, and information-box headings can be misclassified as TITLE sections and split the real record. Use anchored full-string matching so substrings of genuine titles remain eligible. A row that is nothing but a link, a qualified article-type label, an address with its number, or a box that opens with the bare "Abstract" heading is furniture of the same kind: neither a title nor a byline.
+    Article-type kickers, badges, and information-box headings can be misclassified as TITLE sections and split the real record. Use anchored full-string matching so substrings of genuine titles remain eligible. A row that is nothing but a link, a qualified article-type label, an address with its number, a note on the manuscript ("This manuscript is under review"), or a box that opens with the bare "Abstract" heading is furniture of the same kind: neither a title nor a byline.
     """
 
     text = " ".join(draft.raw_text.split())
@@ -1682,6 +1699,7 @@ def _is_false_title_seed(draft: _CandidateDraft) -> bool:
         or _BARE_LINK_ROW_RE.fullmatch(text)
         or _ARTICLE_TYPE_KICKER_RE.fullmatch(text.strip(" :.\u2013-"))
         or _NUMBERED_ADDRESS_RE.match(text)
+        or _MANUSCRIPT_NOTE_RE.match(text)
         # The layout's own title label outranks the reading of a box: an
         # "Abstract" kicker can sit above a title in the title's region.
         or (

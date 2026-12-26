@@ -241,7 +241,10 @@ column name, and names the tables to check first.
   to its end, "Reed, A., Heron, B. C." gives two authors instead of up to four, and a title
   page with one card for each author (name, ORCID iD or e-mail address, university) gives
   all of them.
-- The words behind "Running head:" on a title page are no part of the title.
+- Cleaner titles of manuscripts in Standard mode. The running head, a label such as "Title:"
+  and the number of a footnote are no longer part of the title, a title printed twice is read
+  once, and a first word that was missing is there. A note as large as the title ("This
+  manuscript is under review") could leave a paper without title, authors and abstract.
 - More affiliations and e-mail addresses. Affiliation lists at the end of an article are
   found in more places: in Nature's journals, where only the page footer points to them, in
   PNAS, where the letters of the ORCID icon stood in the byline, and in BMJ journals when the

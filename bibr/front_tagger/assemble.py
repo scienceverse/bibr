@@ -736,7 +736,9 @@ def _title(
     if second is not None:
         group = _cut_spans(group, inp, second)
     if rules:
-        group = _trim_title_head(group, tags, inp)
+        from bibr.front_tagger.title_print import as_printed  # it imports this module
+
+        group = as_printed(inp, tags, conf, _trim_title_head(group, tags, inp))
     title = _joined(group)
     first_word, last_word = group[0].words[0], group[-1].words[-1]
     problems = _title_text_problems(inp, tags, first_word, last_word)

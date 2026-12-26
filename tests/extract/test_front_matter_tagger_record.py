@@ -323,6 +323,60 @@ def test_an_address_as_large_as_the_title_starts_no_second_record(address):
     assert issues == ()
 
 
+@pytest.mark.parametrize(
+    "note",
+    [
+        "This manuscript is a preprint and is currently under review.",
+        "This is a preprint which has not yet been peer-reviewed",
+        "THIS PREPRINT HAS BEEN SUBMITTED FOR PEER REVIEW",
+        "This draft is under review. Please do not cite it.",
+        "This article is not the copy of record.",
+        "Word count: 5297 (excluding abstract, tables and references)",
+        "Word Count (main text): 4,100",
+        "Title page and declarations",
+        "©Example Society, 2026. This paper is not the copy of record.",
+    ],
+)
+def test_a_note_as_large_as_the_title_starts_no_second_record(note):
+    # Layout calls the note a title, and a person is named in a heading below it.
+    contents = _contents(
+        [
+            _row(1, FIRST_TITLE, y=60.0, label="doc_title"),
+            _row(2, "Mei Lin1 and Jordan Smith2", y=100.0),
+            _row(3, note, y=140.0, label="doc_title"),
+            _row(4, "Correspondence should be addressed to Mei Lin.", y=240.0, section_id=1),
+            _row(5, "We interviewed older immigrants.", y=60.0, label="abstract", page=2),
+        ],
+        sections=[
+            _titled_section(0, "Root"),
+            _titled_section(1, "Jordan Smith", bbox=(60.0, 200.0, 460.0, 215.0)),
+        ],
+    )
+    _tagged(contents, authors=("Lin", "Smith"))
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id == "front-matter-block-1"
+    assert "several_bylines" not in resolution.reason_flags
+    assert issues == ()
+
+
+def test_a_title_below_a_copyright_line_still_starts_a_second_record():
+    contents = _contents(
+        [
+            _row(1, FIRST_TITLE, y=60.0, label="doc_title"),
+            _row(2, "Mei Lin1 and Jordan Smith2", y=100.0),
+            _row(3, "© 2026 The Authors\nHerons and Winter", y=140.0, label="doc_title"),
+            _row(4, "Ada Moss, Omar Till", y=180.0),
+        ]
+    )
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id is None
+    assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
+
+
 def test_an_author_note_is_no_name():
     contents = _translation_with_a_heading("AUTHOR NOTE")
 
@@ -338,6 +392,12 @@ def test_an_author_note_is_no_name():
     [
         "12 Weeks of School Meals at Sample University",
         "5 University Hospitals in Transition: A Case Study",
+        "Word Counts and Reading Time in School Books",
+        "This Paper Is Too Long: How Editors Judge Manuscripts",
+        "Peer Review in the Age of Preprints",
+        "The Title Page and Its Readers",
+        "Copyright and the School Library",
+        "This Is a Preprint: How Fast Papers Spread",
         "21 Hospital Wards and One Infection Control Team",
     ],
 )
