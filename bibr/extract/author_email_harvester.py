@@ -402,6 +402,7 @@ _SOLE_AUTHOR_CUE_RE = re.compile(
 )
 _NAME_TITLES = frozenset(
     {"prof", "professor", "dr", "mr", "mrs", "ms", "miss", "assoc", "assist", "phd", "md"}
+    | {"profs", "drs", "messrs", "mss"}
 )
 # Lower-case surname particles; a printed "H. de Vries" must not read as initials H, D.
 _NAME_PARTICLES = frozenset(

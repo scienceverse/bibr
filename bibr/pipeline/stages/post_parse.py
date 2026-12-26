@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import ExitStack
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -1632,6 +1632,33 @@ def _decide_record_fields(paper_metadata, *, native: bool, doc_info_authors=None
         )
 
 
+def _lists_linked_affiliations(text: str, linked: Collection[str], names: Collection[str]) -> bool:
+    """Whether *text* is a list that has gone to its authors: "West University (Kell); East ...".
+
+    The tagger can read such a list as one affiliation, which no author carries, or read one
+    address of it up to somewhere in its names: "West University (Kell, Moss". *linked* are the
+    addresses of the authors and *names* their family names and initials.
+    """
+    from bibr.extract.research_integrity import affiliation_key
+
+    people = " ".join(re.findall(r"\(([^()]*)", text)).casefold()
+    if not any(
+        re.search(rf"\b{re.escape(name.casefold())}(?!\w)", people) for name in names if name
+    ):
+        return False
+    keys = {affiliation_key(address) for address in linked} - {""}
+    address, bracket, _ = text.rpartition(" (")
+    if bracket and affiliation_key(address) in keys:
+        return True
+    rest = affiliation_key(text)
+    found = 0
+    for key in sorted(keys, key=len, reverse=True):
+        if key in rest:
+            rest = rest.replace(key, " ")
+            found += 1
+    return found > 1
+
+
 def _apply_front_matter_rules(contents, paper_metadata, *, abstained: bool = False) -> None:
     """What the local front-matter rules add to the tagger's answer, in a run with no LLM.
 
@@ -1660,6 +1687,12 @@ def _apply_front_matter_rules(contents, paper_metadata, *, abstained: bool = Fal
         return
     tagged = getattr(contents, "front_tagger_result", None)
     rows = tagged.affiliation_rows() if tagged is not None else []
+    linked = {t for a in paper_metadata.authors for t in (a.affiliation or "").split("; ")}
+    names = {a.family or "" for a in paper_metadata.authors}
+    for author in paper_metadata.authors:
+        initials = [word[0] for word in f"{author.given or ''} {author.family or ''}".split()]
+        names |= {"".join(initials), "".join(f"{letter}." for letter in initials)}
+    rows = [row for row in rows if not _lists_linked_affiliations(row.text, linked, names)]
     if rows and not paper_metadata.affiliations:
         apply_decision(
             paper_metadata,

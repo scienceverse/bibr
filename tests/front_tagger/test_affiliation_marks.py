@@ -426,7 +426,7 @@ def test_one_region_can_hold_both_an_affiliation_and_a_correspondence_note():
     ]
 
 
-@pytest.mark.parametrize("initials", ["(N.V.)", "(N.V"])
+@pytest.mark.parametrize("initials", ["(N.V.)", "(N.V", "(N.-A.V.)", "(N.A.-V", "or"])
 def test_email_initials_do_not_make_a_shared_institution_ambiguous(initials):
     inp = tagger_input(
         ("text", "Nadia Vega, Taro Mori"),
@@ -1207,3 +1207,496 @@ def test_the_second_note_of_a_footnote_does_not_key_its_address_for_the_first(no
         "Department of Soils, West University",
         "Department of Trees, North University",
     ]
+
+
+def _addresses(byline, *rows, spans):
+    """The addresses of a byline whose words are tagged as given, with the front-matter rules."""
+    inp = tagger_input(("text", byline), *(("text", row) for row in rows))
+    tags = label(inp, *spans)
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    return {a.family: a.affiliation for a in got.byline.authors}, got
+
+
+_LENA = (("GIVEN", "Lena"), ("FAMILY", "Silva"))
+_OMAR = (("GIVEN", "Omar"), ("FAMILY", "Morn"))
+_BEA = (("GIVEN", "Bea"), ("FAMILY", "Till"))
+
+
+@pytest.mark.parametrize("closer", [":", " :", ".", ")"])
+def test_a_colon_closes_the_key_of_an_address(closer):
+    got, _ = _addresses(
+        "Lena Silva1 & Omar Morn2",
+        f"1{closer} West University",
+        f"2{closer} East University",
+        spans=(
+            *_LENA,
+            ("AUTHOR_MARK", "1"),
+            *_OMAR,
+            ("AUTHOR_MARK", "2"),
+            ("AFFILIATION", "West University"),
+            ("AFFILIATION", "East University"),
+        ),
+    )
+    assert got == {"Silva": "West University", "Morn": "East University"}
+
+
+@pytest.mark.parametrize(
+    ("byline", "both"),
+    [
+        ("Lena Silva, Ph.D.1,2, Omar Morn, M.S.2", True),
+        ("Lena Silva, M.D., Ph.D.,1,2, Omar Morn, Pharm.D 2", True),
+        ("Lena Silva, Ph. D.1,2, Omar Morn, M.S.2", False),  # the space leaves two words
+        ("Lena Silva, West.Hall.1,2, Omar Morn, M.S.2", False),  # no degree
+    ],
+)
+def test_keys_are_read_behind_a_degree_with_full_stops(byline, both):
+    got, _ = _addresses(
+        byline,
+        "1. West University",
+        "2. East University",
+        spans=(
+            *_LENA,
+            *_OMAR,
+            ("AFFILIATION", "West University"),
+            ("AFFILIATION", "East University"),
+        ),
+    )
+    if both:
+        assert got == {"Silva": "West University; East University", "Morn": "East University"}
+    else:
+        assert not got["Silva"]
+
+
+@pytest.mark.parametrize(
+    "degree",
+    ["BHSc", "MHSc", "BASc", "MASc", "BEng", "MEng", "DEng", "BEd", "MRes", "DClinPsy", "MD."],
+)
+def test_keys_are_read_behind_a_degree_in_mixed_case_or_with_a_full_stop(degree):
+    got, _ = _addresses(
+        f"Lena Silva, {degree}1,2, Omar Morn, {degree}2",
+        "1. West University",
+        "2. East University",
+        spans=(
+            *_LENA,
+            *_OMAR,
+            ("AFFILIATION", "West University"),
+            ("AFFILIATION", "East University"),
+        ),
+    )
+    assert got == {"Silva": "West University; East University", "Morn": "East University"}
+
+
+@pytest.mark.parametrize(
+    ("second", "tagged"),
+    [
+        ("bDepartment of Arts, East University", "of Arts, East University"),
+        ("bIRCCS Ospedale Est, Rome", "Ospedale Est, Rome"),
+    ],
+)
+def test_a_key_on_the_first_word_is_read_right_behind_another_address(second, tagged):
+    first = "Department of Law, West University"
+    got, _ = _addresses(
+        "Lena Silvaa, Omar Mornb",
+        f"a {first} {second}",
+        spans=(
+            ("GIVEN", "Lena"),
+            ("FAMILY", "Silvaa"),
+            ("GIVEN", "Omar"),
+            ("FAMILY", "Mornb"),
+            ("AFFILIATION", first),
+            ("AFFILIATION", tagged),
+        ),
+    )
+    assert got == {"Silva": first, "Morn": second[1:]}
+
+
+_KEYED_BY_LETTER = (("AFFILIATION", "West University"), ("AFFILIATION", "East University"))
+
+
+@pytest.mark.parametrize(
+    ("byline", "keys", "expected"),
+    [
+        ("Lena Silva, BHSca, Omar Morn, MD, MEngb", "ab", ("West University", "East University")),
+        # "MSc" is a degree, unless its "c" is the only key of an address and of an author.
+        ("Lena Silva, BSa, Omar Morn, MSc", "ac", ("West University", "East University")),
+        ("Lena Silva, BSa,c, Omar Morn, MSc", "ac", ("West University; East University", "")),
+        ("Lena Silva, BS, Omar Morn, MSc", "ac", ("", "")),
+        ("Lena Silva, BSa, Omar Morn, MSc", "ab", ("West University", "")),
+    ],
+)
+def test_a_letter_key_on_a_degree_is_read_where_nothing_else_explains_it(byline, keys, expected):
+    got, _ = _addresses(
+        byline,
+        f"{keys[0]} West University",
+        f"{keys[1]} East University",
+        spans=(
+            *_LENA,
+            *_OMAR,
+            ("AFF_MARK", keys[0]),
+            _KEYED_BY_LETTER[0],
+            ("AFF_MARK", keys[1]),
+            _KEYED_BY_LETTER[1],
+        ),
+    )
+    assert (got["Silva"], got["Morn"]) == expected
+
+
+@pytest.mark.parametrize(
+    ("byline", "names", "keys"),
+    [
+        # Omar Morn has no key either.
+        ("Bea Till, BSa, Lena Silva, MSc, Omar Morn, BS", (*_BEA, *_LENA, *_OMAR), "ac"),
+        # The address behind "d" is nobody's as well.
+        ("Bea Till, BSa, Omar Morn, BSa, Lena Silva, MSc", (*_BEA, *_OMAR, *_LENA), "acd"),
+    ],
+)
+def test_a_letter_on_a_degree_is_no_key_where_more_than_one_is_missing(byline, names, keys):
+    universities = ("West University", "East University", "North University")
+    listed = [*zip(keys, universities, strict=False)]
+    spans = [span for key, text in listed for span in (("AFF_MARK", key), ("AFFILIATION", text))]
+    got, _ = _addresses(byline, *(f"{key} {text}" for key, text in listed), spans=(*names, *spans))
+    assert (got["Silva"], got["Till"]) == ("", "West University")
+
+
+@pytest.mark.parametrize(
+    ("note", "shared"),
+    [
+        ("Department of Law, West University, 1 Kelp Road, Perth, Australia", True),
+        ("Department of Arts, East University, 1 Kelp Road, Perth, Australia", False),
+    ],
+)
+def test_an_address_repeated_for_the_corresponding_author_does_not_unlink_the_others(note, shared):
+    address = "Department of Law, West University, Perth, Australia"
+    got, front = _addresses(
+        "Lena Silva and Omar Morn",
+        address,
+        f"Correspondence to: Dr Omar Morn, {note}",
+        spans=(*_LENA, *_OMAR, ("AFFILIATION", address), ("AFFILIATION", note)),
+    )
+    assert got == dict.fromkeys(("Silva", "Morn"), address if shared else "")
+    assert front.unattached_affiliations == ([] if shared else [address, note])
+
+
+def test_addresses_are_linked_to_the_names_in_front_of_them():
+    rows = [
+        ("Lena Silva, Omar Morn,", "Department of Law, West University"),
+        ("Bea Till and Omar Morn,", "Department of Arts, East University"),
+    ]
+    contact = "Department of Law, West University, 1 Kelp Road"
+    got, front = _addresses(
+        "Lena Silva, Omar Morn, Bea Till",
+        *(f"{names} {address}" for names, address in rows),
+        f"Corresponding author: Lena Silva, MD, {contact}",
+        spans=(
+            *_LENA,
+            *_OMAR,
+            *_BEA,
+            *(("AFFILIATION", address) for _, address in rows),
+            ("AFFILIATION", contact),
+        ),
+    )
+    law, arts = (address for _, address in rows)
+    assert got == {"Silva": law, "Morn": f"{law}; {arts}", "Till": arts}
+    assert not front.unattached_affiliations and "affiliations_unlinked" not in front.problems
+
+
+def test_a_list_of_names_and_addresses_is_read_whole():
+    # The tagger left rows out, and read the names in the list of ORCIDs as authors.
+    law, sand, arts, tides = (
+        "Department of Law, West University, No. 37 Kelp Road, Perth, Australia",
+        "School of Sand, North University, Leeds, UK",
+        "Department of Arts, East University, Oslo, Norway",
+        "Institute of Tides, Bergen, Norway",
+    )
+    got, front = _addresses(
+        "Lena Silva, Cy Moe, Omar Morn, Bea Till",
+        f"Lena Silva, {law}",
+        f"Cy Moe, {sand} cy@north.uk",
+        f"Omar Morn, {arts}",
+        "Omar Morn, who heads the Hospital of Tides, drew the maps",
+        "Omar Morn, PhD, School of Maps, North University",
+        "Omar Morn, Drawing of all maps",
+        "Omar Morn, Cy Moe, School of Kelp, North University",
+        f"Bea Till, {tides}",
+        "ORCID number: Lena Silva 0009-0004-4038-9580",
+        spans=(
+            *_LENA,
+            ("GIVEN", "Cy"),
+            ("FAMILY", "Moe"),
+            *_OMAR,
+            *_BEA,
+            ("AFFILIATION", law),
+            ("AFFILIATION", sand),
+            ("EMAIL", "cy@north.uk"),
+            ("AFFILIATION", tides),
+            *_LENA,
+        ),
+    )
+    kelp = "School of Kelp, North University"
+    assert got == {
+        "Silva": law,
+        "Moe": f"{sand}; {kelp}",
+        "Morn": f"{arts}; {kelp}",
+        "Till": tides,
+    }
+    assert not front.unattached_affiliations and "affiliations_unlinked" not in front.problems
+
+
+@pytest.mark.parametrize(
+    "street",
+    ["No. 37 Kelp Road", "NO. 37Kelp Road", "Nr. 37 Kelp Road", "8200 Aarhus N"],
+)
+def test_a_number_opens_an_address_behind_a_full_stop_but_not_behind_no(street):
+    law, arts = f"Law School, West University, {street}", "East University, Oslo"
+    got, front = _addresses(
+        "Lena Silva1, Omar Morn2",
+        f"1 {law}. 2 {arts}",
+        spans=(
+            *_LENA,
+            ("AUTHOR_MARK", "1"),
+            *_OMAR,
+            ("AUTHOR_MARK", "2"),
+            ("AFF_MARK", "1"),
+            ("AFFILIATION", f"{law}. 2 {arts}"),
+        ),
+    )
+    assert got == {"Silva": law, "Morn": arts} and not front.unattached_affiliations
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "linked"),
+    [
+        ("Lena Silva,", "Omar Morn,", True),
+        ("Lena Silva,", "Omar Morn, Professor,", False),  # what stands there is no list of names
+        ("Lena Silva,", "", False),  # whose the second address is, nothing says
+        ("Lena Silva,", "Lena Silva,", None),  # one author is named twice, one not at all
+    ],
+)
+def test_names_in_front_of_an_address_must_be_names_of_the_byline(first, second, linked):
+    got, front = _addresses(
+        "Lena Silva, Omar Morn",
+        f"{first} West University",
+        f"{second} East University".strip(),
+        spans=(
+            *_LENA,
+            *_OMAR,
+            ("AFFILIATION", "West University"),
+            ("AFFILIATION", "East University"),
+        ),
+    )
+    if linked is None:
+        assert got == {"Silva": "West University; East University", "Morn": ""}
+    else:
+        assert [*got.values()] == (["West University", "East University"] if linked else ["", ""])
+    assert ("affiliations_unlinked" in front.problems) is (not linked)
+
+
+@pytest.mark.parametrize(
+    ("byline", "first", "second", "linked"),
+    [
+        ("Lena Silva, Omar Q Morn", "Lena K Silva,", "Omar Morn,", True),
+        # Which Omar Morn?
+        ("Lena Silva, Omar Q Morn, Omar R Morn", "Lena Silva,", "Omar Morn,", False),
+        ("Lena Silva, Omar Morn, Omar Q Morn", "Lena Silva,", "Omar Morn,", True),
+        # "Professor" is not the author who has one name only.
+        ("Lena Silva, Omar", "Lena Silva,", "Omar, Professor,", False),
+    ],
+)
+def test_a_name_in_front_of_an_address_can_have_a_middle_name_more_or_less(
+    byline, first, second, linked
+):
+    names = [name.rpartition(" ") for name in byline.split(", ")]
+    spans = [
+        (f, t) for given, _, family in names for f, t in (("GIVEN", given), ("FAMILY", family))
+    ]
+    got, front = _addresses(
+        byline,
+        f"{first} West University",
+        f"{second} East University",
+        spans=(
+            *((field, text) for field, text in spans if text),
+            ("AFFILIATION", "West University"),
+            ("AFFILIATION", "East University"),
+        ),
+    )
+    assert got["Silva"] == ("West University" if linked else "")
+    assert ("East University" in [a.affiliation for a in front.byline.authors]) is linked
+
+
+def test_names_and_addresses_can_share_a_row():
+    row = "Lena Silva, West University lena@west.edu Omar Morn, East University"
+    got, _ = _addresses(
+        "Lena Silva, Omar Morn",
+        row,
+        spans=(
+            *_LENA,
+            *_OMAR,
+            ("AFFILIATION", "West University"),
+            ("EMAIL", "lena@west.edu"),
+            ("AFFILIATION", "East University"),
+        ),
+    )
+    assert got == {"Silva": "West University", "Morn": "East University"}
+
+
+def test_one_address_with_a_name_in_front_is_shared_by_an_author_below_it():
+    spans = (*_LENA, ("AFFILIATION", "West University"), *_OMAR)
+    got, _ = _addresses("Lena Silva, West University", "Omar Morn", spans=spans)
+    assert got == {"Silva": "West University", "Morn": "West University"}
+
+
+_LAW, _ARTS, _SAND = (
+    "Department of Law, West University, Perth",
+    "Department of Arts, East University, Oslo",
+    "School of Sand, North University, Leeds",
+)
+_CY, _DAN = (("GIVEN", "Cy"), ("FAMILY", "Moe")), (("GIVEN", "Dan"), ("FAMILY", "Roe"))
+
+
+@pytest.mark.parametrize(
+    ("named", "second_page", "expected", "left"),
+    [
+        # The addresses of all others stand in a list below the names.
+        (
+            "Dr Bea Till",
+            (("Bea Till, Cy Moe", (*_BEA, *_CY)), (_ARTS, ()), (_SAND, ())),
+            {"Silva": "", "Morn": "", "Till": _LAW, "Moe": ""},
+            [_ARTS, _SAND],
+        ),
+        # They stand below the names they belong to: not to those above the note.
+        (
+            "Dr Bea Till",
+            (("Bea Till, Cy Moe", (*_BEA, *_CY)), (_ARTS, ()), ("Dan Roe", _DAN), (_SAND, ())),
+            {"Silva": "", "Morn": "", "Till": _LAW, "Moe": _ARTS, "Roe": _SAND},
+            [],
+        ),
+        # The note names an author of page 1, and of two names one stands beside the address.
+        ("Lena Silva", (("Cy Moe", _CY),), {"Silva": _LAW, "Morn": "", "Moe": ""}, []),
+        ("Lena Silva or Cy Moe", (("Cy Moe", _CY),), {"Silva": "", "Morn": "", "Moe": _LAW}, []),
+        ("Dr L Silva", (("Cy Moe", _CY),), {"Silva": _LAW, "Morn": "", "Moe": ""}, []),
+        ("Dr L A Silva", (("Cy Moe", _CY),), {"Silva": _LAW, "Morn": "", "Moe": ""}, []),
+        (
+            "Cy Moeller",
+            (("Cy Moe, Cy Moeller", (*_CY, ("GIVEN", "Cy"), ("FAMILY", "Moeller"))),),
+            {"Silva": "", "Morn": "", "Moe": "", "Moeller": _LAW},
+            [],
+        ),
+    ],
+)
+def test_the_address_of_a_note_within_the_byline_is_not_that_of_the_names_above_it(
+    named, second_page, expected, left
+):
+    inp = build_tagger_input(
+        [
+            *regions(
+                ("text", "Lena Silva, Omar Morn,"), ("text", f"Correspondence to: {named}, {_LAW}")
+            ),
+            *regions(*(("text", text) for text, _ in second_page), page=1),
+        ]
+    )
+    below = [span for text, spans in second_page for span in spans or [("AFFILIATION", text)]]
+    tags = label(inp, *_LENA, *_OMAR, ("AFFILIATION", _LAW), *below)
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert {a.family: a.affiliation for a in got.byline.authors} == expected
+    assert got.unattached_affiliations == left
+
+
+def test_a_note_that_can_mean_two_authors_gives_neither_of_them_an_address_of_their_own():
+    inp = build_tagger_input(
+        [
+            *regions(
+                ("text", "Bea Till, Omar Morn,"), ("text", f"Correspondence: Dr Morn, {_LAW}")
+            ),
+            *regions(("text", "Cy Morn"), ("text", _SAND), page=1),
+        ]
+    )
+    second = (("GIVEN", "Cy"), ("FAMILY", "Morn"), ("AFFILIATION", _SAND))
+    tags = label(inp, *_BEA, *_OMAR, ("AFFILIATION", _LAW), *second)
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.affiliation for a in got.byline.authors] == [_LAW, _LAW, _SAND]
+
+
+def test_the_address_below_a_name_stays_when_a_note_gives_another():
+    inp = build_tagger_input(
+        [
+            *regions(
+                *(("text", text) for text in ("Lena Silva", _SAND, "Omar Morn", _ARTS)),
+                ("text", f"Correspondence to: Lena Silva, {_LAW}"),
+            ),
+            *regions(("text", "Cy Moe"), ("text", _SAND), page=1),
+        ]
+    )
+    page_1 = (*_LENA, ("AFFILIATION", _SAND), *_OMAR, ("AFFILIATION", _ARTS), ("AFFILIATION", _LAW))
+    tags = label(inp, *page_1, *_CY, ("AFFILIATION", _SAND))
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    addresses = {a.family: a.affiliation for a in got.byline.authors}
+    assert addresses == {"Silva": _SAND, "Morn": _ARTS, "Moe": _SAND}
+
+
+@pytest.mark.parametrize("mark", ["Corresponding author,", "(Corresponding author) lena@west.edu"])
+def test_an_address_behind_a_mark_without_a_name_is_that_of_the_name_above(mark):
+    rows = (_SAND, "Lena Silva", f"{mark} {_LAW}", "Omar Morn", _ARTS)
+    spans = (
+        *(*_BEA, ("AFFILIATION", _SAND)),
+        *(*_LENA, ("AFFILIATION", _LAW)),
+        *(*_OMAR, ("AFFILIATION", _ARTS)),
+    )
+    got, _ = _addresses("Bea Till", *rows, spans=spans)
+    assert got == {"Till": _SAND, "Silva": _LAW, "Morn": _ARTS}
+
+
+def test_the_address_behind_such_a_mark_stays_where_another_author_has_a_part_of_it():
+    got, _ = _addresses(
+        f"Lena Silva (corresponding author), {_LAW}",
+        "Omar Morn, West University, Perth",
+        spans=(
+            *_LENA,
+            ("AFFILIATION", _LAW),
+            *_OMAR,
+            ("AFFILIATION", "West University, Perth"),
+        ),
+    )
+    assert got == {"Silva": _LAW, "Morn": "West University, Perth"}
+
+
+def test_the_last_name_of_a_byline_can_stand_in_the_box_of_its_only_address():
+    spans = (*_BEA, *_LENA, *_OMAR, ("AFFILIATION", _LAW))
+    got, _ = _addresses("Bea Till, Lena Silva,", f"Omar Morn, {_LAW}", spans=spans)
+    assert got == {"Till": _LAW, "Silva": _LAW, "Morn": _LAW}
+
+
+@pytest.mark.parametrize(
+    ("address", "shared"),
+    [
+        # A piece of a list that says whose each address is.
+        (
+            "Department of Law (L Silva PhD, O Morn), School of Music (O Morn), West University",
+            False,
+        ),
+        ("Department of Law (B. Till, O. Mórn), West University", False),
+        ("Department of Law (Perth), West University", True),
+        ("Department of Law (Silvaplana), West University", True),
+    ],
+)
+def test_an_address_that_names_authors_in_brackets_is_not_everybodys(address, shared):
+    spans = (*_LENA, *_OMAR, ("AFFILIATION", address))
+    got, front = _addresses("Lena Silva, Omar Morn", address, spans=spans)
+    assert got == dict.fromkeys(("Silva", "Morn"), address if shared else "")
+    assert ("affiliations_unlinked" in front.problems) is not shared
+    assert front.unattached_affiliations == ([] if shared else [address])
+
+
+def test_a_byline_that_marks_its_corresponding_author_is_no_note():
+    got, _ = _addresses(
+        "Bea Till, Lena Silva (corresponding author), West University",
+        "Omar Morn, East University",
+        spans=(
+            *_BEA,
+            *_LENA,
+            ("AFFILIATION", "West University"),
+            *_OMAR,
+            ("AFFILIATION", "East University"),
+        ),
+    )
+    west = "West University"
+    assert got == {"Till": west, "Silva": west, "Morn": "East University"}

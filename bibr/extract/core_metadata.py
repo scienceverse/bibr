@@ -53,6 +53,7 @@ from bibr.extract.letter_affiliations import (
     LETTERED_BYLINE,
     reconcile_letter_byline,
 )
+from bibr.extract.listed_affiliations import listed_addresses, shared_address
 from bibr.extract.metadata_precision import (
     refine_creator_given_names,
     refine_publication_date,
@@ -175,6 +176,7 @@ _MODEL_REMARK_RE = re.compile(r"\(?\s*Note\s*:", re.IGNORECASE)
 # ORCID icon was dropped) and symbol markers ("Moe#*1", "Hale*,\u2020,1").
 _BYLINE_DEGREE_PATTERN = (
     r"(?:Ph\.?D|M\.?D|MSci|MSc|MPH|MBBS|MBChB|DPhil|DrPH|PharmD|BSc|BA|MA|MS|RN|"
+    r"BS|BSN|DNP|DO|DVM|EdD|JD|MBA|MEd|MHA|MHS|MPhil|MPP|MSN|MSPH|MSW|RD|ScD|"
     r"FRCP\w*|MRCP\w*)\.?"
 )
 # One character class for the symbols, spaces and commas: a nested repetition
@@ -2837,6 +2839,46 @@ def _reconcile_back_matter_affiliations(authors: list[PaperAuthor], frame: pd.Da
             author.affiliation = ""
 
 
+def _reconcile_address_list(authors: list[PaperAuthor], frame: pd.DataFrame) -> None:
+    """Give each author the addresses of a list that names the people of each in brackets.
+
+    It outranks what was read from page 1: some journals print only the address of the
+    corresponding author there, which can have gone to everybody.
+    """
+    if not authors or "text" not in frame or "page_number" not in frame:
+        return
+    pages = pd.to_numeric(frame["page_number"], errors="coerce")
+    rows = [
+        (page, _normalize_affiliation_match_text(text))
+        for page, text in zip(pages, frame["text"], strict=True)
+        if isinstance(text, str) and not pd.isna(page)
+    ]
+    # A note outside the sections stands behind them, also behind those of the next page.
+    rows.sort(key=lambda row: row[0])
+
+    def is_institution(address: str) -> bool:
+        return bool(_note_institution(address))
+
+    listed = {
+        n: [part for address in own if (part := _clean_affiliation_value(address))]
+        for n, own in listed_addresses(rows, authors, is_institution).items()
+    }
+    nobody = not listed and not any(author.affiliation for author in authors)
+    if nobody and (address := shared_address((text for _, text in rows), is_institution)):
+        listed = dict.fromkeys(range(len(authors)), [_clean_affiliation_value(address)])
+    shared = len({author.affiliation for author in authors}) == 1
+    opened = {f"{part.casefold()} (" for own in listed.values() for part in own}
+    for n, author in enumerate(authors):
+        if n in listed or (listed and shared):
+            own = listed.get(n, [])
+            known = _normalize_affiliation_match_text(author.affiliation or "").casefold()
+            # A list can be read in part: it takes nothing from an answer that says it all and
+            # more, unless that has a piece of the list itself ("West University (Kell); ...").
+            says_more = all(part.casefold() in known for part in own)
+            if shared or not says_more or any(address in known for address in opened):
+                author.affiliation = "; ".join(own)
+
+
 def _reconcile_affiliation_notes(authors: list[PaperAuthor], frame: pd.DataFrame) -> None:
     """Recover an unlinked byline from author notes that identify their owners.
 
@@ -3278,6 +3320,7 @@ class CoreMetadataExtractor:
             )
             self._reconcile_repeated_name_affiliations(usable, self.sentences_df)
             _reconcile_back_matter_affiliations(usable, self.sentences_df)
+            _reconcile_address_list(usable, self.sentences_df)
             _reconcile_affiliation_notes(usable, self.sentences_df)
             if [author.affiliation for author in usable] != affiliations_before:
                 author_trail[-1].transforms.append("affiliations_reconciled")
@@ -4281,7 +4324,7 @@ class CoreMetadataExtractor:
         (:meth:`extract`), which has the ``PaperContents`` handle.
         """
         authors: list[PaperAuthor] = []
-        seen: set[tuple[str, str]] = set()
+        seen: dict[tuple[str, str], PaperAuthor] = {}
         for a in llm_authors:
             given = _strip_email_fragments(strip_affiliation_markers(a.given))
             family = _strip_email_fragments(strip_affiliation_markers(a.family))
@@ -4314,11 +4357,12 @@ class CoreMetadataExtractor:
                 and not _CONSORTIUM_NAME_RE.search(family_s)
             ):
                 continue
-            # (c) exact-duplicate (given, family) pair — collapse, keep first.
+            # (c) exact-duplicate (given, family) pair — collapse, keep first. A byline
+            # printed twice can have its affiliations under the second copy only.
             key = (given_s.casefold(), family_s.casefold())
             if key in seen:
+                seen[key].affiliation = seen[key].affiliation or a.affiliation or ""
                 continue
-            seen.add(key)
 
             authors.append(
                 PaperAuthor.model_validate(
@@ -4331,6 +4375,7 @@ class CoreMetadataExtractor:
                     }
                 )
             )
+            seen[key] = authors[-1]
 
         # (d) runaway repetition loop — keep the leading distinct run.
         if cap is not None and len(authors) > cap:

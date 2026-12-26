@@ -448,6 +448,7 @@ def test_symbols_between_name_and_number_do_not_block_the_marker():
         # A degree between the name and the numbers.
         ("Robyn", "Frankel", "Robyn Frankel MSci1,2*, Bo Chen PhD1"),
         ("Robyn", "Frankel", "Robyn Frankel, MD,1,2 and Bo Chen, MD1"),
+        ("Robyn", "Frankel", "Robyn Frankel, JD, MPH1,2 ; Bo Chen, BS1"),
         # BMJ: an ORCID icon was dropped and left a comma before the numbers.
         ("Robyn", "Frankel", "Robyn Frankel ,1,2 Bo Chen 1"),
     ],
@@ -469,6 +470,27 @@ def test_name_variants_degrees_and_a_comma_do_not_block_the_marker(given, family
     assert authors[1].affiliation == (
         "Department of Psychology, Example University, Toronto, ON, Canada"
     )
+
+
+@pytest.mark.parametrize(
+    "degree",
+    [
+        *("BS", "BSN", "DNP", "DO", "DVM", "EdD", "JD", "MBA", "MEd", "MHA", "MHS", "MPhil"),
+        *("MPP", "MSN", "MSPH", "MSW", "RD", "ScD"),
+    ],
+)
+def test_the_marker_behind_a_degree_is_read(degree):
+    frame = _frame(
+        (1, f"Robyn Frankel, {degree}2, Bo Chen, {degree}, PhD1"),
+        (1, "1 Department of Psychology, Example University, Toronto, ON, Canada"),
+        (1, "2 Example Research Institute, Toronto, ON, Canada"),
+    )
+    authors = [_author(1, "Robyn", "Frankel", "llm"), _author(2, "Bo", "Chen", "llm")]
+    CoreMetadataExtractor._reconcile_numbered_affiliations(authors, frame)
+    assert [author.affiliation for author in authors] == [
+        "Example Research Institute, Toronto, ON, Canada",
+        "Department of Psychology, Example University, Toronto, ON, Canada",
+    ]
 
 
 def test_a_name_that_only_starts_like_the_author_is_not_their_marker():
@@ -1221,6 +1243,22 @@ def test_even_a_labelled_list_cannot_resolve_ambiguous_initials():
     assert not any(a.affiliation for a in authors)
 
 
+def test_a_byline_printed_twice_takes_the_addresses_of_the_second_copy():
+    from bibr.schemas import AuthorLLM
+
+    first = [AuthorLLM(given="Nia", family="Jones"), AuthorLLM(given="Bo", family="Yang")]
+    second = [
+        AuthorLLM(given="Nia", family="Jones", affiliation="West University, Perth"),
+        AuthorLLM(given="Bo", family="Yang", affiliation="East University, Oslo"),
+    ]
+    for printed in ([*first, *second], [*second, *first]):
+        authors = CoreMetadataExtractor._convert_llm_authors(printed)
+        assert [(a.author_id, a.family, a.affiliation) for a in authors] == [
+            (1, "Jones", "West University, Perth"),
+            (2, "Yang", "East University, Oslo"),
+        ]
+
+
 def test_do_not_overwrite_existing_links_or_resolve_competing_addresses():
     frame = _sectioned_frame(
         (1, "footnote", "Nia Jones and Bo Yang, Lake University, York, UK"),
@@ -1817,13 +1855,6 @@ def test_a_comment_that_repeats_its_byline_over_the_addresses_defines_the_number
     assert _numbered("Ada Kell and Bo Lund", *rows) == ["", ""]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "#117: affiliations printed in the margin column of page 1, with the authors' "
-        "names in brackets behind them, reach no author"
-    ),
-)
 async def test_margin_column_affiliations_with_bracketed_names_reach_their_authors():
     """The Lancet prints "Institution (Prof A B Name PhD, C D Name MD); ..." beside the abstract."""
     from bibr.schemas import AuthorLLM, CoreMetadataLLM
