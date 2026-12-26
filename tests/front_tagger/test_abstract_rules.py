@@ -480,10 +480,51 @@ def test_an_abstract_cut_by_the_end_of_the_input_names_its_page():
     assert _read(inp, tags, rules=False).abstract_runs_on is None
 
 
+@pytest.mark.parametrize("mark", [",", ";", "(", "–"])
+def test_an_untagged_mark_at_the_page_break_does_not_end_the_abstract(mark):
+    """The page breaks behind a comma that the tagger left out."""
+    inp = _two_pages(f"{BODY} {mark}", ("footer", "Reed Review 4"))
+    tags = label(inp, ("TITLE", TITLE[1]), ("ABSTRACT", BODY))
+    assert _read(inp, tags).abstract_runs_on == 1
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        f"Background: {BODY}. Methods: {BODY}.",
+        f"OBJECTIVE: {BODY}. DESIGN, SETTING, AND PARTICIPANTS: {BODY}.",
+        f"Purpose: {BODY}. Methods: {BODY}. Results: {BODY}.",
+    ],
+)
+def test_an_abstract_in_parts_without_its_last_one_goes_on(parts):
+    """The page ends with a whole sentence, and "Results:" opens the next one."""
+    inp = _two_pages(parts, ("footer", "Reed Review 4"))
+    tags = label(inp, ("TITLE", TITLE[1]), ("ABSTRACT", parts))
+    assert _read(inp, tags).abstract_runs_on == 1
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        f"Background: {BODY}. Methods: {BODY}. Results: {BODY}. Conclusions: {BODY}.",
+        f"IMPORTANCE: {BODY}. FINDINGS: {BODY}. CONCLUSIONS AND RELEVANCE: {BODY}.",
+        f"Methods: {BODY}. Findings: {BODY}. Interpretation: {BODY}. Funding: None.",
+        f"Aims: {BODY}. Results: {BODY}. Clinical implications: {BODY}.",
+        f"{BODY}. The methods are these: {BODY}.",
+    ],
+)
+def test_an_abstract_with_its_last_part_is_whole(parts):
+    inp = _two_pages(parts, ("footer", "Reed Review 4"))
+    tags = label(inp, ("TITLE", TITLE[1]), ("ABSTRACT", parts))
+    assert _read(inp, tags).abstract_runs_on is None
+
+
 @pytest.mark.parametrize(
     ("last", "after"),
     [
         (f"{BODY}.", ("footer", "Reed Review 4")),  # its last sentence is closed
+        (f"{BODY} .", ("footer", "Reed Review 4")),  # by a full stop the tagger left out
+        (f"{BODY} Keywords", ("footer", "Reed Review 4")),  # something else follows it
         (BODY, ("text", "The next section of the paper")),  # the paper goes on
     ],
 )

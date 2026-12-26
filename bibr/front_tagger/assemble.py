@@ -788,7 +788,7 @@ def _abstract(
         return None, None, None
     tagged = set(words)
     kept = [i for i in picked if i in tagged] or words
-    return text, sum(conf[i] for i in kept) / len(kept), _runs_off_input(inp, picked)
+    return text, sum(conf[i] for i in kept) / len(kept), _runs_off_input(inp, picked, text)
 
 
 def _printed(inp: TaggerInput, words: Sequence[int]) -> str:
@@ -1228,15 +1228,37 @@ def _continued_column(inp: TaggerInput, tags, words: list[int]) -> list[int]:
     return words
 
 
-def _runs_off_input(inp: TaggerInput, words: list[int]) -> int | None:
+# An abstract with labelled parts ("Methods: ...") ends with one of the second kind.
+_ABSTRACT_PART_RE = re.compile(
+    r"(?:^|[.?!]\s+)(?:background|context|introduction|importance|rationale|objectives?|aims?|"
+    r"purpose|goals?|(?:study\s+)?design|setting|patients|participants|(?:materials?\s+and\s+)?methods?|"
+    r"results?|findings?)\b[^.:]{0,40}:",
+    re.IGNORECASE,
+)
+_ABSTRACT_LAST_PART_RE = re.compile(
+    r"(?:^|[.?!]\s+)(?:(?:\w+\s+)?(?:conclusions?|interpretations?|discussion|summary|significance|"
+    r"relevance|implications?|impact|meaning|contributions?)|funding|(?:trial\s+)?registration|"
+    r"level\s+of\s+evidence|key\s?words?)\b[^.:]{0,40}:",
+    re.IGNORECASE,
+)
+
+
+def _runs_off_input(inp: TaggerInput, words: list[int], text: str) -> int | None:
     """The page the abstract runs off the input on, else ``None``.
 
-    An abstract whose last word closes no sentence, ends its region, and is
-    followed only by page furniture on the input's last page goes on past the
-    pages the tagger read.
+    An unfinished abstract that ends its region and is followed only by page
+    furniture on the input's last page goes on past the pages the tagger read.
+    It is unfinished when its last word closes no sentence, or when it has
+    labelled parts without the one such an abstract ends with.
     """
     last = words[-1]
-    if inp.words[last].text in _SENTENCE_MARKS or _region_end(inp, last) != last + 1:
+    # The tagger can leave out the comma or the bracket the page breaks at.
+    end = [word.text for word in inp.words[last : _region_end(inp, last)]]
+    if re.search(r"\w", "".join(end[1:])):
+        return None
+    if any(mark in _SENTENCE_MARKS for mark in end) and (
+        not _ABSTRACT_PART_RE.search(text) or _ABSTRACT_LAST_PART_RE.search(text)
+    ):
         return None
     region = inp.words[last].region
     if any((r.label or "") not in _FURNITURE_LABELS for r in inp.regions[region + 1 :]):
