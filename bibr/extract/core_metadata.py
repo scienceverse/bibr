@@ -69,6 +69,7 @@ from bibr.models import ORGANIZATION_ROLE, ErrorCode
 from bibr.paper import PaperAuthor, PaperMetadata
 from bibr.paper_contents import (
     FRONT_MATTER_FURNITURE_LABELS,
+    TITLE_NAME_LABELS,
     CanonicalSection,
     PaperContents,
     PaperSentence,
@@ -1726,22 +1727,11 @@ _NOT_A_TITLE_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 # Field labels name the row instead of belonging to it: "Title: ...".
-_TITLE_FIELD_LABELS = frozenset(
+_TITLE_FIELD_LABELS = TITLE_NAME_LABELS | frozenset(
     {
-        "title",
-        "article title",
-        "paper title",
-        "full title",
         "short title",
         "running title",
         "running head",
-        "titel",
-        "titre",
-        "titolo",
-        "título",
-        "tytuł",
-        "název",
-        "название",
         "abstract",
         "summary",
         "highlights",

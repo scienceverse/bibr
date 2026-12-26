@@ -812,6 +812,20 @@ def test_a_label_region_run_into_the_title_is_dropped(head):
     assert _read(inp, tags, rules=False).title_keywords.title == f"{head} {TITLE[1]}"
 
 
+def test_the_short_title_of_a_running_head_is_dropped_when_its_label_is_left_out():
+    inp = tagger_input(("header", "Running head: QUIET RIVERS"), TITLE)
+    tags = label(inp, ("TITLE", "QUIET RIVERS"), ("TITLE", TITLE[1]))
+    assert _read(inp, tags).title_keywords.title == TITLE[1]
+
+
+def test_a_title_that_starts_below_a_running_head_in_the_same_box_stays_whole():
+    inp = tagger_input(
+        ("doc_title", "Running head: QUIET RIVERS\nGrowth of reeds in"), ("doc_title", "the plain")
+    )
+    tags = label(inp, ("TITLE", "Growth of reeds in"), ("TITLE", "the plain"))
+    assert _read(inp, tags).title_keywords.title == "Growth of reeds in the plain"
+
+
 @pytest.mark.parametrize(
     ("rubric", "tagged"),
     [("Research article | Field notes", "Research"), ("DELTA NOTES | FIELD NOTES", "DELTA NOTES")],
