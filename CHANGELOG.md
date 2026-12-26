@@ -240,6 +240,19 @@ column name, and names the tables to check first.
   "Science".
 - The "Key Points" printed after an abstract stay out of it when they go on over a page
   break.
+- An abstract ends where its own text ends. In MDPI papers with "Highlights" it went on
+  with the keywords, the editor and the dates (11 of 45 papers). The title of a
+  translation no longer stands at its end, nor do keywords under a heading of their own.
+- An abstract is read whole when it goes on over the page or is set in two columns above
+  the text, as the CDC's journal prints it. bibr stopped at the end of the page or of
+  the first column, or read the start of the introduction with it.
+- Authors are found where the letter of their affiliation stands right behind the name
+  ("Qianᵃ"). bibr read "Qiana", or took the whole list for an address: one manuscript
+  had 3 of its 39 authors. In 787 papers this finds 47 more authors and loses none.
+- A list of names that was taken for an address is the author line when nothing else is.
+- Author manuscripts from PubMed Central get their journal, volume, issue, pages and year
+  from the line "Published in final edited form as:" above the title. Most of these fields
+  were empty.
 - The licence of a PDF is found much more often: in 315 of 316 recent open-access
   papers, before in about a third. Until now it needed a version number ("CC BY 4.0")
   on one of the first two pages. Now a licence written out in words ("under the terms
@@ -256,6 +269,10 @@ column name, and names the tables to check first.
   of it. Before, the second part went to the body text or the footnotes. A label on a
   line of its own ("FIGURE 7") stays with its caption when the layout model takes that
   line, or both, for a note, a heading or text.
+- A figure whose label stands on a line of its own ("Figure 1") takes the text below it as
+  its caption, and the "Note." under a figure belongs to the title above it. Manuscripts
+  in APA style and author manuscripts print them so. The label was the whole caption, and
+  the rest went to the body or to the references.
 - More figures in PDFs have their caption. bibr finds it when it stands in the
   margin, when the layout model takes it for body text or a note, and when the legend
   is on the page before or after ("See legend on previous page"). The figures on the
