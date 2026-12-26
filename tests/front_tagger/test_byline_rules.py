@@ -1259,21 +1259,25 @@ def test_cyrillic_coauthor_recovers_untagged_first_cyrillic_affiliation():
         # The top of page 2 is no list of names.
         ("Tea Roth,", "*Contributed equally", ["Ivo Marn and the tides", "Elise De Vos"], 0),
         ("Tea Roth,", "*Contributed equally", ["Ivo Marn Elise De Vos Jo Kell"], 0),
+        ("Tea Roth,", "*Contributed equally", ["Key Points", "Tides move sand."], 0),
+        ("Tea Roth,", "*Contributed equally", ["Graphical Abstract", "Abstract"], 0),
     ],
 )
 def test_a_byline_goes_on_at_the_top_of_the_next_page(last_line, below, top, added):
     front = [("doc_title", _TITLE), ("text", "Orla Venn,"), ("text", last_line)]
     after = [("header", "Venn et al."), *(("text", row) for row in top)]
-    after.append(("text", "Norland Tide Office, Bergen (O Venn PhD, T Roth MD)"))
+    after.append(("text", "Norland Tide Office, Bergen (O Venn PhD, T Roth MD, I Marn MSc)"))
     inp = build_tagger_input([*regions(*front, ("footnote", below)), *regions(*after, page=1)])
     names = [("Orla", "Venn"), ("Tea", "Roth"), ("Ivo", "Marn"), ("Elise", "De Vos")]
     spans = (("GIVEN", "Orla"), ("FAMILY", "Venn"), ("GIVEN", "Tea"), ("FAMILY", "Roth"))
     assert _names(inp, label(inp, ("TITLE", _TITLE), *spans)) == names[: 2 + added]
 
 
-def test_text_below_the_byline_ends_it():
-    front = [("doc_title", _TITLE), ("text", "Orla Venn, Tea Roth,"), ("text", "Tides move sand.")]
-    inp = build_tagger_input([*regions(*front), *regions(("text", "Ivo Marn"), page=1)])
+@pytest.mark.parametrize("below", ["Tides move sand.", "Norland Shelf, Baltic Shelf"])
+def test_text_below_the_byline_ends_it(below):
+    front = [("doc_title", _TITLE), ("text", "Orla Venn, Tea Roth,"), ("text", below)]
+    after = regions(("text", "Ivo Marn, Elise De Vos"), page=1)
+    inp = build_tagger_input([*regions(*front), *after])
     spans = (("GIVEN", "Orla"), ("FAMILY", "Venn"), ("GIVEN", "Tea"), ("FAMILY", "Roth"))
     assert _names(inp, label(inp, ("TITLE", _TITLE), *spans)) == [("Orla", "Venn"), ("Tea", "Roth")]
 
@@ -1293,9 +1297,7 @@ def test_an_address_at_the_top_of_the_next_page_is_no_name():
 def test_an_address_beside_a_name_and_again_below_it_is_no_name(between):
     office = "Norland Tide Office"
     rows = [f"Orla Venn{between}{office}", f"{office}, Bergen", f"{office}, Department of Sand"]
-    inp = tagger_input(
-        ("doc_title", _TITLE), *(("text", row) for row in rows[: 2 + (between != ", ")])
-    )
+    inp = tagger_input(("doc_title", _TITLE), *(("text", row) for row in rows))
     spans = (("GIVEN", "Orla"), ("FAMILY", "Venn"), ("AFFILIATION", office))
     assert _names(inp, label(inp, ("TITLE", _TITLE), *spans)) == [("Orla", "Venn")]
 
@@ -1304,7 +1306,9 @@ def test_an_address_beside_a_name_and_again_below_it_is_no_name(between):
 def test_last_names_of_a_byline_read_as_an_address_are_names_where_a_list_repeats_them(listed):
     tail = "Ivo Marn, Tea Roth"
     addresses = ["Lake University, Bergen", "Institute of Sand, Oslo"]
-    rows = [f"Ivo Marn, {addresses[0]}", f"Tea Roth, {addresses[1]}"] if listed else addresses
+    names = ("Orla Venn", "Ivo Marn", "Tea Roth") if listed else ()
+    rows = [f"{n}, {a}" for n, a in zip(names, [*addresses, addresses[1]], strict=False)]
+    rows = rows or addresses
     inp = tagger_input(
         ("doc_title", _TITLE), ("text", f"Orla Venn, {tail}"), *(("text", row) for row in rows)
     )
@@ -1312,3 +1316,21 @@ def test_last_names_of_a_byline_read_as_an_address_are_names_where_a_list_repeat
     tags = label(inp, ("TITLE", _TITLE), *spans, *(("AFFILIATION", text) for text in addresses))
     others = [("Ivo", "Marn"), ("Tea", "Roth")] if listed else []
     assert _names(inp, tags) == [("Orla", "Venn"), *others]
+
+
+@pytest.mark.parametrize(
+    ("printed", "given", "family"),
+    [
+        ("Elise De Vos", "Elise", "De Vos"),
+        ("Marco Di Leo", "Marco", "Di Leo"),
+        ("Ana Dos Reis", "Ana", "Dos Reis"),
+        ("Pia Del Monte", "Pia", "Del Monte"),
+        ("Kai Von Berg", "Kai", "Von Berg"),
+        ("Minh Van Le", "Minh Van", "Le"),
+    ],
+)
+def test_a_particle_in_capitals_opens_a_family_name(printed, given, family):
+    inp = tagger_input(("doc_title", _TITLE), ("text", f"Orla Venn, {printed}, Tea Roth"))
+    spans = (("GIVEN", "Orla"), ("FAMILY", "Venn"), ("GIVEN", "Tea"), ("FAMILY", "Roth"))
+    names = [("Orla", "Venn"), (given, family), ("Tea", "Roth")]
+    assert _names(inp, label(inp, ("TITLE", _TITLE), *spans)) == names

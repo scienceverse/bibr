@@ -2854,12 +2854,23 @@ def _reconcile_address_list(authors: list[PaperAuthor], frame: pd.DataFrame) -> 
         if isinstance(text, str) and not pd.isna(page)
     ]
 
-    listed = listed_addresses(rows, authors, lambda address: bool(_note_institution(address)))
+    listed = {
+        n: [part for address in own if (part := _clean_affiliation_value(address))]
+        for n, own in listed_addresses(
+            rows, authors, lambda address: bool(_note_institution(address))
+        ).items()
+    }
     shared = len({author.affiliation for author in authors}) == 1
+    opened = {f"{part.casefold()} (" for own in listed.values() for part in own}
     for n, author in enumerate(authors):
         if n in listed or (listed and shared):
-            parts = map(_clean_affiliation_value, listed.get(n, ()))
-            author.affiliation = "; ".join(filter(None, parts))
+            own = listed.get(n, [])
+            known = _normalize_affiliation_match_text(author.affiliation or "").casefold()
+            # A list can be read in part: it takes nothing from an answer that says it all and
+            # more, unless that has a piece of the list itself ("West University (Kell); ...").
+            says_more = all(part.casefold() in known for part in own)
+            if shared or not says_more or any(address in known for address in opened):
+                author.affiliation = "; ".join(own)
 
 
 def _reconcile_affiliation_notes(authors: list[PaperAuthor], frame: pd.DataFrame) -> None:

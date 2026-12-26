@@ -305,10 +305,16 @@ def test_a_list_that_went_to_its_authors_is_no_affiliation_without_an_author():
             f"{west} (L. Silva); {east} (O. Morn)",
             f"{east} (O. Morn, B.",
             f"{west} (L. Silva)",
+            f"{west} (SILVA); {east} (MORN)",
+            f"{west} (L.S.); {east} (O.M.)",
+            f"{west} (LS, OM)",
             # An address of its own, though it ends like one that has an author.
             "Museum of Law, East University, Oslo",
             "School of Tides, West University, Perth",
             "Hill College, Leeds (L. Silva)",
+            f"{west} (Dubai Campus)",
+            f"Museum of Law, East University, Oslo and {west}",
+            f"{west} (L. Silva); Hill College, Leeds (O. Morn)",
         ],
     )
     metadata, contents = _front_matter(tagged=tagged)
@@ -322,6 +328,9 @@ def test_a_list_that_went_to_its_authors_is_no_affiliation_without_an_author():
         "Museum of Law, East University, Oslo",
         "School of Tides, West University, Perth",
         "Hill College, Leeds (L. Silva)",
+        "West University, Perth (Dubai Campus)",
+        "Museum of Law, East University, Oslo and West University, Perth",
+        "West University, Perth (L. Silva); Hill College, Leeds (O. Morn)",
     ]
 
 

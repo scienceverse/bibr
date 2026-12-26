@@ -472,6 +472,27 @@ def test_name_variants_degrees_and_a_comma_do_not_block_the_marker(given, family
     )
 
 
+@pytest.mark.parametrize(
+    "degree",
+    [
+        *("BS", "BSN", "DNP", "DO", "DVM", "EdD", "JD", "MBA", "MEd", "MHA", "MHS", "MPhil"),
+        *("MPP", "MSN", "MSPH", "MSW", "RD", "ScD"),
+    ],
+)
+def test_the_marker_behind_a_degree_is_read(degree):
+    frame = _frame(
+        (1, f"Robyn Frankel, {degree}2, Bo Chen, {degree}, PhD1"),
+        (1, "1 Department of Psychology, Example University, Toronto, ON, Canada"),
+        (1, "2 Example Research Institute, Toronto, ON, Canada"),
+    )
+    authors = [_author(1, "Robyn", "Frankel", "llm"), _author(2, "Bo", "Chen", "llm")]
+    CoreMetadataExtractor._reconcile_numbered_affiliations(authors, frame)
+    assert [author.affiliation for author in authors] == [
+        "Example Research Institute, Toronto, ON, Canada",
+        "Department of Psychology, Example University, Toronto, ON, Canada",
+    ]
+
+
 def test_a_name_that_only_starts_like_the_author_is_not_their_marker():
     frame = _frame(
         (1, "Ann Leeba1 and Bo Chen2"),
