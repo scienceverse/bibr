@@ -600,6 +600,12 @@ Pay extra attention to:
   stale, or matched to the wrong record.
 - OECD/domain and paper-type classification outside familiar evaluation
   domains.
+- Funders in Standard mode (`funding`). Rules read them from the funding statement. In
+  200 new papers they found 89% of the funders in the publisher's XML, and 79% of the
+  grant numbers stood with the right funder (84 of these papers had funders in their
+  XML). Two language models compared 133 of the statements with the result; 91 had no
+  mistake. The most frequent mistakes were a programme or a project listed as a funder,
+  and a funder listed twice under two names. We have repaired some of them since.
 - Funding, conflicts of interest, author contribution roles, ethics statements,
   and other research-integrity fields, which are newer than the core
   bibliography metrics.

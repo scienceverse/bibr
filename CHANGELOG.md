@@ -180,6 +180,14 @@ column name, and names the tables to check first.
   6026-10700-001-000D" and "GSK study identifier: [218585]". A number from a source
   it does not recognise ("a fellowship (CD-5678) from ...") is no longer given to the
   funder named in the sentence before.
+- **Funders.** Standard mode finds more of the funders that a statement names, and lists
+  fewer names that are none. "Ministry of Science, Innovation and Universities" is one
+  funder; it was read as two. Projects ("through the GRIPBOT project"), those who got the
+  money ("a grant of the Alpine Trust to Harbour University"), places and authors are no
+  longer funders. Grant numbers stand with the right funder more often. In 200 new papers
+  bibr found 89% of the funders in the publisher's XML (86% before), and gave 79% of the
+  grant numbers to the right one (75% before). It read 91 of 133 statements without a
+  mistake (65 before).
 
 **References and citations**
 
