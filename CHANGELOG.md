@@ -311,6 +311,10 @@ column name, and names the tables to check first.
   a word ("Huatuo" / "GPT-o1") or behind the letter of a panel ("(D)").
 - Icons and other glyphs without a meaning are dropped from titles, headings,
   abstracts and footnotes as well, and counted in `TEXT_LAYER_PRIVATE_USE_DROPPED`.
+- The line numbers of more manuscripts stay out of the text. bibr left them in where the
+  manuscript came from Google Docs ("prediction error 61 62 63 increases"), had wide
+  margins, or showed a chart or many formulas on the page. The numbered rows of a table in
+  such a manuscript keep their numbers.
 
 **Evaluation**
 
