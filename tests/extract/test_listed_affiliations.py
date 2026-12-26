@@ -101,6 +101,35 @@ def test_a_labelled_list_ends_with_its_full_stop():
     assert _linked([_JONES, _YANG, _REED], (9, text)) == [_LAKE, _LAKE, _HILL]
 
 
+def test_a_labelled_list_ends_at_the_next_label():
+    rows = [
+        f"Author Affiliations: {_LAKE} (Jones, Yang); {_HILL} (Reed)",
+        "Author Contributions: Concept, tides (Jones, Yang); drafting, sand (Reed)",
+        f"{_CITY} (Reed).",
+    ]
+    linked = _linked([_JONES, _YANG, _REED], *((9, row) for row in rows))
+    assert linked == [_LAKE, _LAKE, _HILL]
+
+
+def test_a_labelled_list_can_have_many_rows():
+    names = [f"Al {name}" for name in ("Kell", "Moss", "Till", "Roth", "Venn", "Marn", "Silva")]
+    towns = [f"{name.split()[1]} Hospital, Leeds, UK" for name in names]
+    rows = [f"{town} ({name.split()[1]});" for town, name in zip(towns, names, strict=True)]
+    rows[0] = f"Author Affiliations: {rows[0]}"
+    assert _linked(names, *((9, row) for row in rows)) == towns
+
+
+def test_of_two_labelled_lists_the_one_with_more_of_the_authors_counts():
+    """A journal can print the end of the letter before on the same page."""
+    rows = [
+        (1, f"Author Affiliations: {_LAKE} (Jones, Yang); {_HILL} (Moss)."),
+        (1, f"Author Affiliations: {_CITY} (Jones, Yang, Kell); {_HILL} (Reed)."),
+    ]
+    for order in (rows, rows[::-1]):
+        linked = _linked([_JONES, _YANG, _REED, "Al Kell"], *order)
+        assert linked == [_CITY, _CITY, _HILL, _CITY]
+
+
 @pytest.mark.parametrize(("others", "last"), [(4, _HILL), (5, "")])
 def test_the_next_part_of_a_labelled_list_is_no_more_than_five_rows_away(others, last):
     rows = [
@@ -197,6 +226,9 @@ def test_what_marks_other_text_in_an_address(text):
         # A town with the name of an author.
         "Hill College (HC), Reed, UK",
         "Hill College (London, Reed), UK",
+        # Initials, but nobody's.
+        "Hill College (U.S.A.), Leeds, UK",
+        "Hill College (K. Moss Hall, North Wing), Leeds, UK",
     ],
 )
 def test_other_brackets_stay_a_part_of_the_address(hill):
@@ -214,11 +246,108 @@ def test_an_address_without_a_semicolon_behind_its_people_is_not_read_into_the_n
     assert _linked([_JONES, _YANG, _REED, *others], (1, text)) == ["", "", "", *[_CITY] * 4]
 
 
-def test_a_list_of_posts_is_no_list_of_addresses():
+_LAW, _MUSIC = "Department of Law", "School of Music"
+
+
+@pytest.mark.parametrize("label", ["", "Author Affiliations: "])
+@pytest.mark.parametrize("order", [1, -1])
+@pytest.mark.parametrize("between", [" and", ",", ", and"])
+def test_departments_with_people_of_their_own_share_the_address_behind_them(between, order, label):
+    parts = [
+        f"{_LAW} (N A Jones PhD){between} {_MUSIC} (B Yang MD, N A Jones), {_LAKE}",
+        f"{_LAW} (L Kell MD){between} {_MUSIC} (O Silva MD), {_CITY}",
+        f"{_HILL} (J Reed MD)",
+    ]
+    text = label + "; ".join(parts[::order])
+    assert _linked([_JONES, _YANG, _REED, "Lin Kell", "Oda Silva"], (1, text)) == [
+        f"{_LAW}, {_LAKE}; {_MUSIC}, {_LAKE}",
+        f"{_MUSIC}, {_LAKE}",
+        _HILL,
+        f"{_LAW}, {_CITY}",
+        f"{_MUSIC}, {_CITY}",
+    ]
+
+
+@pytest.mark.parametrize("label", ["", "Author Affiliations: "])
+def test_a_row_can_end_between_departments_and_before_their_address(label):
+    rows = [
+        f"{label}{_HILL} (J Reed MD);",
+        f"{_LAW} (N A Jones PhD) and",
+        f"{_MUSIC} (B Yang MD),",
+        _LAKE,
+    ]
+    names = [_JONES, _YANG, _REED]
+    law, music = f"{_LAW}, {_LAKE}", f"{_MUSIC}, {_LAKE}"
+    assert _linked(names, (1, " ".join(rows[:3])), (1, f"{_LAKE}; {_CITY} (J Reed)")) == [
+        law,
+        music,
+        f"{_HILL}; {_CITY}",
+    ]
+    apart = [rows[0], rows[1], " ".join(rows[2:])]
+    assert _linked(names, *((1, row) for row in apart)) == [law, music, _HILL]
+
+
+@pytest.mark.parametrize("label", ["", "Author Affiliations: "])
+@pytest.mark.parametrize("unknown", ["K Moss MD, Prof L-M van der Till", "K.B. Moss", "Dr. É Roe"])
+def test_people_whom_bibr_does_not_know_end_a_department_too(label, unknown):
+    names = [_JONES, _YANG, _REED, "Lin Kell"]
     text = (
-        "Author Affiliations: Professor (Dr Jones); Associate Professor (Dr Yang);"
-        " and Statistician (Ms Reed), School of Nursing, East University, Bern."
+        f"{label}{_LAW} (N Jones), {_MUSIC} ({unknown}), and School of Art (B Yang), {_LAKE};"
+        f" {_HILL} (J Reed, L Kell)"
     )
+    assert _linked(names, (1, text)) == [
+        f"{_LAW}, {_LAKE}",
+        f"School of Art, {_LAKE}",
+        _HILL,
+        _HILL,
+    ]
+    # A semicolon is missing behind them.
+    text = f"{label}{_LAKE} ({unknown}), {_CITY} (N Jones, B Yang); {_HILL} (J Reed, L Kell)"
+    assert _linked(names, (1, text)) == ["", "", _HILL, _HILL]
+
+
+@pytest.mark.parametrize("label", ["", "Author Affiliations: "])
+def test_a_sentence_between_the_rows_of_a_list_is_no_department(label):
+    rows = [
+        f"{label}{_LAKE} (N Jones);",
+        "The readers (N Jones, B Yang), who were trained first, saw all films.",
+        f"{_CITY} (B Yang); {_HILL} (J Reed)",
+    ]
+    linked = _linked([_JONES, _YANG, _REED], *((1, row) for row in rows))
+    assert linked == [_LAKE, _CITY, _HILL]
+
+
+def test_departments_get_no_address_that_breaks_off():
+    text = f"{_HILL} (J Reed MD, L Kell MD); {_LAW} (N Jones) and {_MUSIC} (B Yang),"
+    assert _linked([_JONES, _YANG, _REED, "Lin Kell"], (1, text)) == ["", "", _HILL, _HILL]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Whose is the last address?
+        f"{_LAW} (N Jones), {_MUSIC} (B Yang), and {_HILL}; {_CITY} (J Reed)",
+        # A semicolon is missing behind the first one, and people behind the second.
+        f"{_LAW}, {_LAKE} (N Jones, B Yang), {_HILL}; {_CITY} (J Reed)",
+        # Nobody's names, and a sentence.
+        f"{_LAW} (N Jones) and {_MUSIC} (formerly Arts), {_LAKE}; {_CITY} (J Reed)",
+        f"The {_LAW} (N Jones) was here, and {_MUSIC} (B Yang), {_LAKE}; {_CITY} (J Reed)",
+    ],
+)
+def test_departments_that_may_not_share_an_address_get_none(text):
+    assert _linked([_JONES, _YANG, _REED], (1, text)) == ["", "", ""]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Author Affiliations: Professor (Dr Jones); Associate Professor (Dr Yang);"
+        " and Statistician (Ms Reed), School of Nursing, East University, Bern.",
+        "Author Affiliations: Professor (Drs Jones and Yang); Statistician (Ms Reed),"
+        " School of Nursing, East University, Bern",
+    ],
+)
+def test_a_list_of_posts_is_no_list_of_addresses(text):
     school = ["School of Nursing, East University, Bern"] * 3
     assert _linked([_JONES, _YANG, _REED], (1, text), before=school) == school
 
@@ -347,6 +476,24 @@ def test_the_rest_of_a_list_can_stand_before_its_beginning(rows, yang, reed):
     assert _linked(names, *text) == [_LAKE, yang, reed, _LAKE]
 
 
+@pytest.mark.parametrize(
+    ("names", "printed", "found"),
+    [
+        (["Cole Kell\N{NBSP}Jr."], "Kell", [_CITY]),
+        (["Cole Kell,\N{NBSP}III"], "C. Kell", [_CITY]),
+        (["Cole Kell\N{NBSP}Jr."], "Kell Jr", [_CITY]),
+        # Another author can be a Kell too.
+        (["Cole Kell\N{NBSP}Jr.", "Ivo Kell"], "C. Kell", [_CITY, ""]),
+        (["Cole Kell\N{NBSP}Jr.", "Ivo Kell"], "Kell", ["", ""]),
+        (["Cole Kell\N{NBSP}Jr.", "Cole Kell"], "C. Kell", ["", _CITY]),
+        (["Cole Kell\N{NBSP}Jr.", "Ivo Kell\N{NBSP}Sr."], "Kell", ["", ""]),
+    ],
+)
+def test_junior_is_not_printed_in_a_list(names, printed, found):
+    text = f"Author Affiliations: {_LAKE} (Jones, Yang); {_CITY} ({printed})."
+    assert _linked([_JONES, _YANG, *names], (9, text)) == [_LAKE, _LAKE, *found]
+
+
 def test_a_name_that_fits_two_authors_or_none_gets_no_address():
     text = f"Author Affiliations: {_LAKE} (Jones, Reed); {_CITY} (Yang, Jones)."
     assert _linked([_JONES, _REED, "Bo Yang", "Jo Yang"], (9, text)) == [
@@ -428,6 +575,9 @@ def test_the_list_outranks_the_addresses_of_page_1(before, unlisted):
         (f"Current affiliation: {_LAKE}", ""),
         ("Author Affiliations: The affiliations of Lake University, York, are at the end.", ""),
         ("Author affiliation: Kelp, sand and tides", ""),
+        # The first of several, which have numbers.
+        (f"Author Affiliations: 1{_LAKE}, 2{_CITY}.", ""),
+        (f"Author affiliation: 1. {_LAKE}", ""),
     ],
 )
 def test_one_address_behind_the_label_is_everybodys(text, found):
@@ -437,6 +587,12 @@ def test_one_address_behind_the_label_is_everybodys(text, found):
     assert _linked([_JONES, _YANG], (1, text), before=[_HILL, ""]) == [_HILL, ""]
     listed = (9, f"Author Affiliations: {_HILL} (Jones); {_CITY} (Yang).")
     assert _linked([_JONES, _YANG], (1, text), listed) == [_HILL, _CITY]
+
+
+@pytest.mark.parametrize(("second", "found"), [(_CITY, ""), (_LAKE, _LAKE)])
+def test_two_letters_with_an_address_each_share_none(second, found):
+    rows = [(page, f"Author affiliation: {text}") for page, text in ((1, _LAKE), (2, second))]
+    assert _linked([_JONES, _YANG], *rows) == [found] * 2
 
 
 @pytest.mark.parametrize(

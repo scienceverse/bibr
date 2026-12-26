@@ -1260,6 +1260,11 @@ def test_cyrillic_coauthor_recovers_untagged_first_cyrillic_affiliation():
         ("Tea Roth,", "*Contributed equally", ["Ivo Marn and the tides", "Elise De Vos"], 0),
         ("Tea Roth,", "*Contributed equally", ["Ivo Marn Elise De Vos Jo Kell"], 0),
         ("Tea Roth,", "*Contributed equally", ["Key Points", "Tides move sand."], 0),
+        ("Tea Roth,", "*Contributed equally", ["Key Points,", "Ivo Marn"], 0),
+        ("Tea Roth,", "*Contributed equally", ["Warm Tides, Cold Tides, Wet Sand"], 0),
+        # A study group is no person, also where a note names it again.
+        ("Tea Roth,", "*Contributed equally", ["Ivo Marn, Norland Tide Network†"], 0),
+        ("Tea Roth,", "*Contributed equally", ["Ivo Marn,", "Norland Tide Office Network†"], 1),
         ("Tea Roth,", "*Contributed equally", ["Graphical Abstract", "Abstract"], 0),
     ],
 )

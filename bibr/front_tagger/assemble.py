@@ -4343,11 +4343,18 @@ def _listed_names(inp: TaggerInput, tags: list[str], row: range) -> list[list[li
 def _byline_on_the_next_page(inp: TaggerInput, tags: list[str], authors: list[_Author]) -> None:
     """Tag the names at the top of page 2 that go on with the byline of page 1.
 
-    Author manuscripts print one name per line. "Bart K Jacobs," is the last one of page 1, with
-    only notes below it, and "Anne W Rimoin, Placide Mbala†" stands below the running head of
-    page 2.
+    Author manuscripts print one name per line. "Ada Kell," is the last one of page 1, with only
+    notes below it, and "Omar Moss, Bea Till†" stands below the running head of page 2.
     """
     words = inp.words
+
+    def is_printed_again(name: list[list[int]]) -> bool:
+        """Whether "Omar Moss" comes once more, be it as "O. Moss". "Key Points" does not."""
+        initial = re.escape(words[name[0][0]].text[0])
+        start, end = words[name[-1][0]].start, words[name[-1][-1]].end
+        again = rf"\b{initial}\S*\s(?:\S+\s){{0,2}}{re.escape(inp.text[start:end])}\b"
+        return re.search(again, inp.text[end:]) is not None
+
     for author in authors:
         i = _region_end(inp, author.last_word)
         page = inp.regions[words[author.last_word].region].page
@@ -4364,14 +4371,10 @@ def _byline_on_the_next_page(inp: TaggerInput, tags: list[str], authors: list[_A
             if region.page != page + 1 or any(tags[k] != "O" for k in row):
                 break
             names = _listed_names(inp, tags, row)
-            if len(names) == 1 and names[0][-1][-1] == row.stop - 1:
-                # "Key Points" is a heading. A name is printed again, be it as "K. Points".
-                end = words[row.stop - 1].end
-                initial = re.escape(words[names[0][0][0]].text[0])
-                family = re.escape(inp.text[words[names[0][-1][0]].start : end])
-                again = rf"\b{initial}\S*\s(?:\S+\s){{0,2}}{family}\b"
-                if not re.search(again, inp.text[end:]):
-                    break
+            text = inp.text[words[row.start].start : words[row.stop - 1].end]
+            marked = any(words[k].text in _SYMBOL_MARKS or words[k].text.isdigit() for k in row)
+            if _COLLECTIVE_RE.search(text) or not (marked or any(map(is_printed_again, names))):
+                break
             for units in names:
                 _tag_whole_name(inp, tags, units)
             if not names or words[i - 1].text not in _LIST_SEPARATORS:
@@ -4394,12 +4397,13 @@ def _byline_tail_read_as_affiliation(
         name, _, address = inp.text[words[start].start : words[i - 1].end].partition(",")
         if _INSTITUTION_RE.search(address):
             again.add(_fold(name))
+    if not any(_full_author_name(author) in again for author in authors):
+        return
     for author in authors:
         row = range(author.last_word + 1, _region_end(inp, author.last_word))
         names = _listed_names(inp, tags, row)
         if (
             names
-            and any(_full_author_name(other) in again for other in authors)
             and all(_field(tags[k]) in (None, "AFFILIATION") for k in row)
             and all(
                 _fold(inp.text[words[units[0][0]].start : words[units[-1][-1]].end]) in again
@@ -5523,7 +5527,8 @@ def assemble(
                 authors, unmarked_affiliations, inp, tags
             )
         if not affiliation_by_mark:
-            unmarked_affiliations = _without_contact_repeats(unmarked_affiliations, inp)
+            end = max((author.last_word for author in authors), default=-1)
+            unmarked_affiliations = _without_contact_repeats(unmarked_affiliations, inp, end)
         unmarked_affiliations = _canonical_unmarked_affiliations(unmarked_affiliations)
     contact: list[tuple[int, str, _Author]] = []
     if rules and not affiliation_by_mark:
@@ -6076,12 +6081,7 @@ def _contact_within_byline(
             ]
             if not named:
                 # "Dr L Moss" and "Lin B. Moss" are Lin Moss when no other author is a Moss.
-                words = f" {' '.join(map(_fold, note.split()))} "
-                families = [
-                    " ".join(map(_fold, " ".join(span.text for span in author.family).split()))
-                    for author in authors
-                ]
-                alone = [n for n, name in enumerate(families) if name and f" {name} " in words]
+                alone = [n for n, author in enumerate(authors) if _has_family_name(note, author)]
                 named = [(0, 0, alone[0])] if len(alone) == 1 else []
             if named:
                 contact.append((start, text, authors[max(named)[2]]))
@@ -6089,16 +6089,18 @@ def _contact_within_byline(
 
 
 def _without_contact_repeats(
-    unmarked: list[tuple[int, str]], inp: TaggerInput
+    unmarked: list[tuple[int, str]], inp: TaggerInput, end: int
 ) -> list[tuple[int, str]]:
     """Drop an address that the note to the corresponding author prints again.
 
     "Correspondence to: Dr Lin Moss, Department of X, West Hospital, 1 Kelp Road, ..." has every
     part of the address under the byline, and a street. It says nothing about the other authors.
+    The note stands behind the last name, whose word is *end*: in "Ada Kell (corresponding
+    author), Department of X", the address is the author's own.
     """
 
     def in_note(start: int) -> bool:
-        return _CORRESPONDING_RE.search(_in_front(inp, start)) is not None
+        return start > end and _CORRESPONDING_RE.search(_in_front(inp, start)) is not None
 
     def parts(text: str) -> set[str]:
         return {_fold(part) for part in text.split(",")}
@@ -6157,6 +6159,8 @@ def _link_by_names_in_front(
         if not names or None in names:
             return False
         named.append((text, names))
+    if len(named) == 1 and not people.keys() <= set(named[0][1]):
+        return False  # the end of a byline can stand in the box of its only address
     i = _region_end(inp, unmarked[0][0])
     while i < unmarked[-1][0]:
         row = range(i, _region_end(inp, i))
@@ -6179,6 +6183,15 @@ def _link_by_names_in_front(
         texts = [text for text, names in named if _full_author_name(author) in names]
         author.affiliation = "; ".join(dict.fromkeys(texts))
     return True
+
+
+def _names_an_author_in_brackets(text: str, authors: list[_Author]) -> bool:
+    """Whether *text* is a piece of a list that says whose each address is.
+
+    "Department of Law (A Kell), School of Music (O Moss, B Till), ...": it is not everybody's.
+    """
+    inside = " ".join(re.findall(r"\(([^()]*)", text))
+    return any(_has_family_name(inside, author) for author in authors)
 
 
 def _link_affiliations(
@@ -6216,6 +6229,9 @@ def _link_affiliations(
         return []
     # A single distinct institution can be printed more than once.
     if len(tagged) == 1:
+        if _names_an_author_in_brackets(tagged[0], authors):
+            problems.append("affiliations_unlinked")
+            return tagged
         for author in authors:
             author.affiliation = tagged[0]
         return []
@@ -6322,6 +6338,13 @@ def _fold(text: str) -> str:
 
 def _full_author_name(author: _Author) -> str:
     return _fold(" ".join(s.text for s in (*author.given, *author.family)))
+
+
+def _has_family_name(text: str, author: _Author) -> bool:
+    """Whether the family name stands in *text* as words of its own."""
+    family = " ".join(span.text for span in author.family)
+    name, printed = (" ".join(map(_fold, part.split())) for part in (family, text))
+    return bool(name) and f" {name} " in f" {printed} "
 
 
 def _assign_loose_emails(

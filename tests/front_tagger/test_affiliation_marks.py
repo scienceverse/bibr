@@ -1645,6 +1645,47 @@ def test_an_address_behind_a_mark_without_a_name_is_that_of_the_name_above(mark)
     assert got == {"Till": _SAND, "Silva": _LAW, "Morn": _ARTS}
 
 
+def test_the_address_behind_such_a_mark_stays_where_another_author_has_a_part_of_it():
+    got, _ = _addresses(
+        f"Lena Silva (corresponding author), {_LAW}",
+        "Omar Morn, West University, Perth",
+        spans=(
+            *_LENA,
+            ("AFFILIATION", _LAW),
+            *_OMAR,
+            ("AFFILIATION", "West University, Perth"),
+        ),
+    )
+    assert got == {"Silva": _LAW, "Morn": "West University, Perth"}
+
+
+def test_the_last_name_of_a_byline_can_stand_in_the_box_of_its_only_address():
+    spans = (*_BEA, *_LENA, *_OMAR, ("AFFILIATION", _LAW))
+    got, _ = _addresses("Bea Till, Lena Silva,", f"Omar Morn, {_LAW}", spans=spans)
+    assert got == {"Till": _LAW, "Silva": _LAW, "Morn": _LAW}
+
+
+@pytest.mark.parametrize(
+    ("address", "shared"),
+    [
+        # A piece of a list that says whose each address is.
+        (
+            "Department of Law (L Silva PhD, O Morn), School of Music (O Morn), West University",
+            False,
+        ),
+        ("Department of Law (B. Till, O. Mórn), West University", False),
+        ("Department of Law (Perth), West University", True),
+        ("Department of Law (Silvaplana), West University", True),
+    ],
+)
+def test_an_address_that_names_authors_in_brackets_is_not_everybodys(address, shared):
+    spans = (*_LENA, *_OMAR, ("AFFILIATION", address))
+    got, front = _addresses("Lena Silva, Omar Morn", address, spans=spans)
+    assert got == dict.fromkeys(("Silva", "Morn"), address if shared else "")
+    assert ("affiliations_unlinked" in front.problems) is not shared
+    assert front.unattached_affiliations == ([] if shared else [address])
+
+
 def test_a_byline_that_marks_its_corresponding_author_is_no_note():
     got, _ = _addresses(
         "Bea Till, Lena Silva (corresponding author), West University",

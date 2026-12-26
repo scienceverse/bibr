@@ -2,7 +2,9 @@
 
 JAMA's journals and the CDC's print them with a label: "Author Affiliations: West University,
 Perth (Kell, B. Till); East Institute, Oslo (Kell)." The Lancet's have none: "West University,
-Perth, Australia (Prof A Kell PhD, B Till MD); East Institute, Oslo, Norway (A Kell)".
+Perth, Australia (Prof A Kell PhD, B Till MD); East Institute, Oslo, Norway (A Kell)". There,
+departments can share an address: "Department of Law (A Kell) and Department of Music (B Till),
+West University, Perth, Australia; ...".
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from collections.abc import Callable, Container, Iterable, Sequence
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING
 
+from bibr.extract.affiliation_rules import _DEPT, _is_country
 from bibr.extract.author_email_harvester import (
     _fold,
     _index_authors_by_family,
@@ -28,6 +31,14 @@ _LABEL_RE = re.compile(
     r"(?:^\W*|\bauthor\W?s?\W?\s*(?:and\s+)?)affiliations?\s*:\s*", re.IGNORECASE
 )
 _PEOPLE_RE = re.compile(r"\((?P<people>[^()]+)\)\s*(?:;|\.?\s*$)")
+# The people of a department, with more of the address behind them.
+_SHARING_RE = re.compile(r"\(([^()]+)\)(?=\s*,|\s+and\b)")
+# "Prof A-M van der Kell PhD", also where bibr has no author of this name.
+_WITH_INITIALS_RE = re.compile(
+    r"(?:(?:Prof|Dr|Mrs?|Ms)\.?\s+)?(?:[A-ZÀ-Þ](?:\.\s?|\s|-)){1,4}(?:[a-zß-ÿ]+\s+){0,2}[A-ZÀ-Þ]\w*[a-zß-ÿ]"
+)
+# "Kell Jr." is printed as "Kell".
+_SUFFIX_RE = re.compile(r"(?:,\s*|\s+)(?:Jr|Sr|II|III|IV)\.?$")
 # "... Oslo (Kell). Corresponding Author: ...": the end of a list with a label.
 _END_RE = re.compile(r"(?<=\))\s*\.(?!\w).*", re.DOTALL)
 # A page or a column can end within the names: the end of a group, the start of another.
@@ -53,6 +64,12 @@ _MISPRINT_RATIO = 0.85
 _MIN_KNOWN_SHARE = 0.5
 # "Prof A B van der Kell PhD MBBS FRCP": more words than this are no name.
 _MAX_NAME_WORDS = 12
+# How many rows of other text can stand between two parts of a list.
+_MAX_ROWS_BETWEEN = 5
+# "Author Contributions: ...": the next note.
+_NOTE_LABEL_RE = re.compile(r"\W*[A-Z][^\W\d_]*(?:[\s/-]+[^\W\d_]+){0,5}\s*:\s")
+# "1Department of Law, ... 2School of Music, ...": the first of several.
+_FIRST_KEY_RE = re.compile(r"\W*1\W?\s*[A-Z]")
 
 
 class _People:
@@ -61,6 +78,9 @@ class _People:
     def __init__(self, authors: Sequence[PaperAuthor], *, family_alone: bool) -> None:
         self._position = {id(author): n for n, author in enumerate(authors)}
         self._families = _index_authors_by_family(list(authors))
+        for entry in [entry for entries in self._families.values() for entry in entries]:
+            if (short := _SUFFIX_RE.sub("", entry[0].family)) != entry[0].family:
+                self._families.setdefault(_fold(short), []).append(entry)
         self._words = [
             [_fold(word) for word in f"{author.given or ''} {author.family or ''}".split()]
             for author in authors
@@ -81,12 +101,14 @@ class _People:
         for tokens in (name.split(), _strip_titles(name.split())):
             for k in range(1, len(tokens)):
                 given, printed = "".join(tokens[:k]), _initials(tokens[:k])
+                family = _fold("".join(tokens[k:]))
                 # "Y Zhang MA" is not Yan Ma: only initials can be more than the author has.
                 whole = any(not token.isupper() for token in tokens[1:k])
-                for author, initials in self._families.get(_fold("".join(tokens[k:])), ()):
+                for author, initials in self._families.get(family, ()):
                     more = len(printed) > len(initials)
                     if _initials_compatible(printed, initials) and not (more and whole):
                         alike = (
+                            family == _fold(author.family),  # "A Kell" is not A Kell Jr.
                             _fold(given) == _fold(author.given),
                             # "Quang H. Nguyen" is Quang Huy and not Quoc Hung.
                             _fold(author.given).startswith(_fold(tokens[0])),
@@ -143,16 +165,22 @@ class _People:
         fits: set[int] = set()
         for k in range(1, len(tokens) if len(tokens) <= _MAX_NAME_WORDS else 0):
             printed, family = _initials(tokens[:k]), _fold("".join(tokens[k:]))
+            letters = SequenceMatcher(None, "", family)
             for own, authors in self._families.items():
-                if own == family:
-                    compared: int | None = 1  # the first initial
-                elif SequenceMatcher(None, own, family).ratio() >= _MISPRINT_RATIO:
-                    compared = None  # all of them
-                else:
-                    continue
-                for author, initials in authors:
-                    if printed[:compared] == initials[:compared]:
-                        fits.add(self._position[id(author)])
+                # The first initial for the same family name, and all of them for a misprint.
+                compared = 1 if own == family else None
+                alike = [
+                    self._position[id(author)]
+                    for author, initials in authors
+                    if printed[:compared] == initials[:compared]
+                ]
+                if alike and own != family:
+                    letters.set_seq1(own)
+                    # The quick ratios are never lower than the last one.
+                    ratios = (letters.real_quick_ratio, letters.quick_ratio, letters.ratio)
+                    if any(ratio() < _MISPRINT_RATIO for ratio in ratios):
+                        continue
+                fits.update(alike)
         fits = {position for position in fits if position not in named}
         return fits.pop() if len(fits) == 1 else None
 
@@ -177,10 +205,58 @@ class _People:
     def are_in(self, text: str) -> bool:
         """Whether *text* has a group with an author, be it cut."""
         groups = [m["people"] for m in _PEOPLE_RE.finditer(text)] + _CUT_PEOPLE_RE.findall(text)
+        if not _PROSE_RE.search(text):  # "Two readers (A Kell, B Till), who were ..."
+            groups += _SHARING_RE.findall(text)
         return any(who is not None for group in groups for _, who in self.named(group))
 
 
 _Entry = tuple[str, list[tuple[str, int | None]]]
+
+
+def _of_people(names: list[tuple[str, int | None]]) -> bool:
+    """Whether a group in brackets names people: "(A Kell, Moss)" with authors, or "(B Till MD)".
+
+    One author among other words can be a town, as in "Hill College (London, Reed)".
+    """
+    known = sum(who is not None for _, who in names)
+    if 2 * known > len(names):
+        return True
+    return bool(names) and all(_WITH_INITIALS_RE.match(name) for name, _ in names)
+
+
+def _departments(parts: list[str], people: _People) -> list[_Entry]:
+    """Take the departments that share an address from the start of *parts*.
+
+    "Department of Law (A Kell) and Department of Music (B Till), West University, Perth" has two.
+    With a country behind the first one ("West University, Perth, Australia (A Kell), East
+    Institute, Oslo"), a semicolon is missing, and nothing says whose the second one is.
+    """
+    entries: list[_Entry] = []
+    while parts:
+        groups = [
+            (group, names)
+            for group in re.finditer(r"\(([^()]+)\)", parts[0])
+            if _of_people(names := people.named(group[1]))
+        ]
+        behind = parts[0][groups[-1][0].end() :].strip() if groups else ""
+        shared = behind[1:].strip(" .")
+        if behind[:1] != "," or not shared or re.match(r"and\b", shared):
+            break
+        found: list[_Entry] = []
+        start = 0
+        for group, names in groups:
+            found.append((people.cut_from(parts[0][start : group.start()]), names))
+            start = group.end()
+        if any(
+            _PROSE_RE.search(department)
+            or not _DEPT.search(department)  # "Professor (Dr Kell), School of Law"
+            or _is_country(department.rpartition(",")[2].strip())
+            for department, _ in found
+        ):
+            break
+        entries += [(f"{department}, {shared}", names) for department, names in found]
+        del parts[0]
+    return entries
 
 
 def _read(text: str, people: _People) -> list[_Entry]:
@@ -189,22 +265,23 @@ def _read(text: str, people: _People) -> list[_Entry]:
     Brackets that end no address ("INSERM (U1018), Paris") stay a part of it, and brackets
     without an author do not count. One address with a full stop behind it is a sentence.
     """
-    entries = []
+    entries: list[_Entry] = []
     start = 0
     for group in _PEOPLE_RE.finditer(text):
-        address = people.cut_from(text[start : group.start()])
+        *before, last = text[start : group.start()].split(";")
+        entries += _departments(before, people)
+        address = people.cut_from(";".join([*before, last]))
         start = group.end()
         found = people.named(group["people"])
-        # The names of another address, which has no semicolon behind them. One author among
-        # other words can be a town: "Hill College (London, Reed)".
-        inside = map(people.named, re.findall(r"\(([^()]*)", address))
-        unread = any(2 * sum(who is not None for _, who in names) > len(names) for names in inside)
+        # The names of another address, which has no semicolon behind them.
+        unread = any(map(_of_people, map(people.named, re.findall(r"\(([^()]*)", address))))
         if (
             not unread
             and not _PROSE_RE.search(address)
             and any(who is not None for _, who in found)
         ):
             entries.append((address, found))
+    entries += _departments(text[start:].split(";"), people)
     return entries if len(entries) > 1 or not text.endswith(".") else []
 
 
@@ -242,16 +319,21 @@ def _with_label(texts: Sequence[str], people: _People, before: Sequence[str] = (
     comes *before* the notes.
     """
     parts: list[str] = []
+    between = 0
     for text in texts:
+        if parts and (between == _MAX_ROWS_BETWEEN or _NOTE_LABEL_RE.match(text)):
+            break
+        between += 1
         if not parts or people.are_in(_END_RE.sub("", text)):
             parts.append(text)
+            between = 0
         if _END_RE.search(parts[-1]):
             break
     found = _END_RE.sub("", _joined(parts))
     if _CUT_OFF_RE.search(found):
         for n, text in enumerate(before):
             if _REST_RE.match(text) and people.are_in(text):
-                return _joined([found, _with_label(before[n : n + 6], people)])
+                return _joined([found, _with_label(before[n:], people)])
     return found
 
 
@@ -266,13 +348,18 @@ def _without_label(texts: Sequence[str], people: _People) -> str:
 
 
 def shared_address(texts: Iterable[str], is_institution: Callable[[str], bool]) -> str | None:
-    """The address behind "Author affiliation:" where it is the only one: it is everybody's."""
+    """The address behind "Author affiliation:" where it is the only one: it is everybody's.
+
+    It is not when several stand there with keys, or when a second letter has its own.
+    """
+    addresses = set()
     for text in texts:
         if found := _ONE_ADDRESS_RE.fullmatch(text):
             address = found[1] or found[2]
             if not _PROSE_RE.search(address) and is_institution(address):
-                return address
-    return None
+                addresses.add(address)
+    address = addresses.pop() if len(addresses) == 1 else None
+    return None if address is None or _FIRST_KEY_RE.match(address) else address
 
 
 def listed_addresses(
@@ -282,21 +369,24 @@ def listed_addresses(
 ) -> dict[int, list[str]]:
     """The addresses of such a list by the position of the author; *rows* are pages and texts.
 
-    With a label, family names alone count, and the list can stand anywhere. Without one, it
-    stands on the first three pages, and at least half of its addresses name an institution.
+    With a label, family names alone count, and the list can stand anywhere; of two, the one
+    with more of the authors is theirs. Without one, it stands on the first three pages, and at
+    least half of its addresses name an institution.
     """
     people = _People(authors, family_alone=True)
     texts = [text for _, text in rows]
+    best: dict[int, list[str]] = {}
     for n, text in enumerate(texts):
         if label := _LABEL_RE.search(text):
             before = [other for page, other in rows[:n] if page == rows[n][0]]
-            found = _with_label([text[label.end() :], *texts[n + 1 : n + 6]], people, before)
+            found = _with_label([text[label.end() :], *texts[n + 1 :]], people, before)
             entries = _read(found, people)
             # "Professor (Dr Kell); Statistician (Ms Moss)" lists posts.
             if 2 * sum("," in address for address, _ in entries) < len(entries):
                 continue
-            if listed := _by_author(entries, people, len(authors)):
-                return listed
+            best = max(best, _by_author(entries, people, len(authors)), key=len)
+    if best:
+        return best
     people = _People(authors, family_alone=False)
     first = min((page for page, _ in rows), default=0)
     front = [text for page, text in rows if page <= first + 2]
