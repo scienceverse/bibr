@@ -20,7 +20,7 @@ from bibr.extract.page_head_citation import (
 from bibr.input.file import InputFile
 from bibr.models import PaperAuthor, PaperMetadata
 from bibr.paper import Paper
-from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection
+from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection, PaperSentence
 from bibr.pipeline.stages.post_parse import _read_page_heads
 
 
@@ -292,6 +292,145 @@ def test_the_empty_fields_are_filled():
     paper = _paper("BMC Psychology (2026) 14:1934", journal="BMC Psychology")
     assert apply_page_heads(paper) == ["volume", "first_page"]
     assert _place(paper) == ("14", None, "1934", None)
+
+
+def _manuscript(*rows, headers=(), **fields) -> Paper:
+    """An author manuscript with ``(text, page, paragraph_id)`` rows."""
+    paper = _paper(*headers, **{"published": None, **fields})
+    paper.contents.sentences = [
+        PaperSentence(index, text, 0, paragraph, page_number=page)
+        for index, (text, page, paragraph) in enumerate(rows, start=1)
+    ]
+    _read_page_heads(paper.contents, SimpleNamespace(SELF_CITATION_METADATA=True))
+    return paper
+
+
+_MANUSCRIPT = "Published in final edited form as: Polar Rec. 2026 October ; 9(2): 101–120. "
+
+
+@pytest.mark.parametrize(
+    ("printed", "expected"),
+    [
+        ("Polar Rec. 2026 October ; 9(2): 101–120.", ("9", "2", "101", "120")),
+        ("Lancet Ice. 2026 May 30; 407(10544): e217–e226.", ("407", "10544", "e217", "e226")),
+        ("IEEE Ice. 2026 ; 14: 53501–53512.", ("14", None, "53501", "53512")),
+        ("Polar Rec. 2026 July 01; 301: 124509.", ("301", None, "124509", None)),
+        ("Polar Rec. 2026 June ; 51(6): 678.e1–678.e8.", ("51", "6", "678.e1", "678.e8")),
+        ("Ice Suppl Ser. 2026 August ; 78(5 Suppl 1): S1–S12.", ("78", "5 Suppl 1", "S1", "S12")),
+        # The first article of a volume, and one that has a single page.
+        ("Polar Rec. 2026 January ; 9(1): 1–12.", ("9", "1", "1", "12")),
+        ("Polar Rec. 2026 January ; 9(1): 15–15.", ("9", "1", "15", "15")),
+        # An article number stands there as a range, too.
+        ("Lancet Ice. 2026 December ; 8(12): 101070–101070.", ("8", "12", "101070", None)),
+        # What PubMed Central doesn't know is left out.
+        ("Rare Glaciers. 2026 March ; 5: .", ("5", None, None, None)),
+        ("Rare Glaciers. 2026 December ; 2(3): .", ("2", "3", None, None)),
+        # The number of the manuscript is no page.
+        ("Polar Rec. 2026 June ; 51(6): S0363-5023(26)00012-3.", ("51", "6", None, None)),
+    ],
+)
+def test_an_author_manuscript_says_where_it_was_published(printed, expected):
+    row = f"Published in final edited form as: {printed} doi:10.5555/own.1."
+    paper = _manuscript(("Author manuscript", 1, 1), (row, 1, 2), ("Glaciers", 1, 3))
+    apply_page_heads(paper)
+    assert _place(paper) == expected
+    assert paper.metadata.journal == printed.split(". 2026")[0]
+    assert paper.metadata.published == "2026"
+
+
+@pytest.mark.parametrize(
+    ("printed", "journal"),
+    [
+        ("Polar Rec (Oslo 1976)", "Polar Rec"),
+        ("Polar Rec (1985)", "Polar Rec"),
+        ("Polar Rec (Oslo)", "Polar Rec"),
+        ("Glaciers 2000", "Glaciers 2000"),
+    ],
+)
+def test_the_name_of_a_manuscripts_journal_can_hold_a_place_or_a_year(printed, journal):
+    line = f"Published in final edited form as: {printed}. 2026 May 01; 42(5): 301–308. "
+    foot = f"{printed}. Author manuscript; available in PMC 2027 June 11."
+    for headers, published in [((), None), ([foot, foot], None), ((), "2026-05-01")]:
+        paper = _manuscript(
+            (f"{line}doi:10.5555/own.1.", 1, 1), headers=headers, published=published
+        )
+        apply_page_heads(paper)
+        assert _place(paper) == ("42", "5", "301", "308")
+        assert paper.metadata.journal == journal
+        assert paper.metadata.published == (published or "2026")
+
+
+def test_a_year_behind_the_name_in_another_page_head_is_not_read_as_part_of_it():
+    paper = _paper(*["Glaciers 2000 2026; 9(2): 101–120"] * 2, journal=None)
+    apply_page_heads(paper)
+    assert _place(paper) == ("9", "2", "101", "120")
+    assert not paper.metadata.journal
+
+
+def test_a_manuscript_in_no_volume_yet_has_no_pages():
+    line = "Published in final edited form as: Polar Rec. 2026 ; 0(0): 1–10. doi:10.5555/own.1."
+    paper = _manuscript((line, 1, 1))
+    assert apply_page_heads(paper) == ["journal"]
+    assert _place(paper) == (None, None, None, None)
+
+
+@pytest.mark.parametrize("server", ["ArXiv", "bioRxiv", "medRxiv", "Res Sq"])
+def test_a_preprint_has_no_journal(server):
+    foot = f"{server}. Author manuscript; available in PMC 2026 June 11."
+    assert apply_page_heads(_manuscript(headers=[foot, foot])) == []
+
+
+def test_the_line_of_an_author_manuscript_in_two_rows_or_in_the_page_head():
+    in_two = _manuscript((_MANUSCRIPT, 1, 2), ("doi:10.5555/own.1.", 1, 2))
+    as_head = _manuscript(headers=[f"{_MANUSCRIPT}doi:10.5555/own.1."])
+    for paper in (in_two, as_head):
+        apply_page_heads(paper)
+        assert _place(paper) == ("9", "2", "101", "120")
+
+
+_FOOT = "Polar Rec. Author manuscript; available in PMC 2026 June 11."
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        _FOOT,
+        f"HHS Public Access Author manuscript {_FOOT}",
+        f"Europe PMC Funders Group Author Manuscript {_FOOT}",
+    ],
+)
+def test_every_page_of_an_author_manuscript_names_its_journal(head):
+    paper = _manuscript(headers=[head, head])
+    assert apply_page_heads(paper) == ["journal"]
+    assert paper.metadata.journal == "Polar Rec"
+    # The day it was made public is not the day it was published.
+    assert paper.metadata.published is None
+    assert apply_page_heads(_manuscript(headers=[head], journal="Polar Record")) == []
+
+    both = _manuscript((f"{_MANUSCRIPT}doi:10.5555/own.1.", 1, 1), headers=[head, head])
+    assert apply_page_heads(both)[:2] == ["journal", "published"]
+    assert _place(both) == ("9", "2", "101", "120")
+
+
+def test_only_the_first_page_says_where_an_author_manuscript_was_published():
+    line = f"{_MANUSCRIPT}doi:10.5555/own.1."
+    for rows in [
+        [("Glaciers", 1, 1), (line, 2, 2)],
+        [(f"Glaciers. {line}", 1, 1)],
+        # A manuscript that is not in an issue yet.
+        [("Published in final edited form as: Polar Rec. ; : 1359105. doi:10.5555/own.1.", 1, 1)],
+        # The line of another paper.
+        [(f"{_MANUSCRIPT}doi:10.5555/other.1.", 1, 1)],
+    ]:
+        paper = _manuscript(*rows)
+        assert apply_page_heads(paper) == []
+
+
+def test_a_date_that_was_found_stays():
+    line = (f"{_MANUSCRIPT}doi:10.5555/own.1.", 1, 1)
+    paper = _manuscript(line, published="2026-08-14")
+    assert "published" not in apply_page_heads(paper)
+    assert paper.metadata.published == "2026-08-14"
 
 
 def test_a_value_is_never_replaced_and_a_disagreement_takes_nothing():

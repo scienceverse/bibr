@@ -41,6 +41,54 @@ def _titled(inp, *spans):
     return label(inp, ("TITLE", TITLE[1]), *spans)
 
 
+# --- what each author did, printed behind the names
+
+
+def test_what_the_authors_did_is_no_abstract():
+    inp = tagger_input(
+        TITLE,
+        ("text", "Nora Vale a,* [Original draft], Ivo Holt b [Methodology]"),
+        ("text", "a Reed Institute, York, UK"),
+        ("text", "b Heron University, Leeds, UK"),
+        ("paragraph_title", "Abstract"),
+        ("text", BODY),
+    )
+    names = [("GIVEN", "Nora"), ("FAMILY", "Vale"), ("ABSTRACT", "a,* [Original draft")]
+    names += [("GIVEN", "Ivo"), ("FAMILY", "Holt"), ("ABSTRACT", "[Methodology]")]
+    places = [("AFF_MARK", "a"), ("AFFILIATION", "Reed Institute, York, UK")]
+    places += [("AFF_MARK", "b"), ("AFFILIATION", "Heron University, Leeds, UK")]
+    tags = _titled(inp, *names, *places, ("ABSTRACT", BODY))
+
+    read = _read(inp, tags)
+
+    assert read.title_keywords.abstract == BODY
+    assert [(author.family, author.affiliation) for author in read.byline.authors] == [
+        ("Vale", "Reed Institute, York, UK"),
+        ("Holt", "Heron University, Leeds, UK"),
+    ]
+    assert "Original draft" in _abstract(inp, tags, rules=False)
+
+
+@pytest.mark.parametrize("last", [SECOND, None])
+def test_an_abstract_behind_the_names_in_one_region_is_read(last):
+    rows = [("text", f"Nora Vale, Ivo Holt {BODY}")] + ([("text", last)] if last else [])
+    inp = tagger_input(TITLE, *rows)
+    names = [("GIVEN", "Nora"), ("FAMILY", "Vale"), ("GIVEN", "Ivo"), ("FAMILY", "Holt")]
+    tags = _titled(inp, *names, ("ABSTRACT", BODY), *([("ABSTRACT", last)] if last else []))
+    if not last:
+        # A word of the only abstract that is tagged as a name does not hide it.
+        tags[-3] = "B-FAMILY"
+    assert _abstract(inp, tags).startswith(BODY[:150])
+
+
+def test_words_tagged_as_names_inside_an_abstract_do_not_hide_it():
+    inp = tagger_input(TITLE, ("abstract", BODY), ("abstract", SECOND))
+    tags = _titled(inp, ("ABSTRACT", BODY), ("ABSTRACT", SECOND))
+    first = tags.index("B-ABSTRACT")
+    tags[first + 20] = tags[first + 30] = "B-FAMILY"
+    assert _abstract(inp, tags).startswith(BODY[:60])
+
+
 # --- the closing marks the tagger left out
 
 
@@ -96,6 +144,31 @@ def test_a_companion_summary_after_the_abstract_is_dropped_up_to_the_next_abstra
         ("ABSTRACT", "The reeds are counted every summer."),
     )
     assert _abstract(inp, tags) == f"{BODY}."
+
+
+@pytest.mark.parametrize(
+    ("rows", "found"),
+    [
+        # A note of the page stands between the heading and the text; keywords end it.
+        ([("footnote", "This article is free."), ("text", BODY)], BODY),
+        ([("abstract", BODY), ("paragraph_title", "Keywords"), ("text", "reeds; herons")], BODY),
+        ([("text", BODY), ("text", "Keywords: reeds; herons")], BODY),
+        # Too short for an abstract, and a page foot.
+        ([("text", "We counted the reeds.")], None),
+        ([("footer", BODY)], None),
+    ],
+)
+def test_an_untagged_abstract_in_front_of_its_companion_is_read(rows, found):
+    summary = [("paragraph_title", "Plain Language Summary"), ("text", f"{SECOND}.")]
+    inp = tagger_input(TITLE, ("paragraph_title", "Abstract"), *rows, *summary)
+    tags = _titled(inp, ("ABSTRACT", SECOND))
+    assert _abstract(inp, tags) == (found or f"{SECOND}.")
+
+
+def test_a_companion_without_an_abstract_in_front_of_it_stays():
+    inp = tagger_input(TITLE, ("text", BODY), ("heading", "Highlights"), ("text", f"{SECOND}."))
+    tags = _titled(inp, ("ABSTRACT", SECOND))
+    assert _abstract(inp, tags) == f"{SECOND}."
 
 
 def test_the_heading_of_a_companion_summary_counts_when_untagged():
@@ -261,7 +334,189 @@ def test_a_head_holding_a_labelled_version_is_not_read():
     assert _abstract(inp, tags, conf) == f"{BODY}."
 
 
+HIGHLIGHTS = "The reeds grow tallest where the water runs slowly."
+
+
+@pytest.mark.parametrize(
+    "below",
+    [
+        ("text", "Keywords: reeds; quiet rivers; herons"),
+        ("text", "KEYWORDS reeds, quiet rivers, herons"),
+        ("text", "Academic Editor: Ada Reed Received: 3 May 2026 Published: 9 June 2026"),
+    ],
+)
+def test_the_abstract_after_skipped_highlights_ends_with_its_own_text(below):
+    # MDPI prints the keywords, the editor and the dates under the abstract, with no heading.
+    inp = tagger_input(
+        TITLE,
+        ("paragraph_title", "Highlights"),
+        ("text", HIGHLIGHTS),
+        ("paragraph_title", "Abstract"),
+        ("abstract", f"{BODY}."),
+        below,
+        ("paragraph_title", "1. Introduction"),
+    )
+    tags = _titled(inp, ("ABSTRACT", HIGHLIGHTS), ("ABSTRACT", f"{BODY}."))
+    assert _abstract(inp, tags) == f"{BODY}."
+
+
+@pytest.mark.parametrize("last", [f"{BODY}.", None])
+def test_keywords_can_stand_between_the_heading_and_the_abstract(last):
+    # Elsevier prints them in the column beside the abstract.
+    rows = [("abstract", last)] if last else [("text", f"{SECOND}.")]
+    inp = tagger_input(
+        TITLE,
+        ("paragraph_title", "Highlights"),
+        ("text", HIGHLIGHTS),
+        ("paragraph_title", "ABSTRACT"),
+        ("text", "Keywords: reeds; quiet rivers; herons"),
+        *rows,
+        ("paragraph_title", "1. Introduction"),
+    )
+    tags = _titled(inp, ("ABSTRACT", HIGHLIGHTS), *([("ABSTRACT", last)] if last else []))
+    assert _abstract(inp, tags) == (last or HIGHLIGHTS)
+
+
+def test_an_abstract_after_skipped_highlights_goes_on_past_a_line_of_the_sidebar():
+    inp = tagger_input(
+        TITLE,
+        ("paragraph_title", "Highlights"),
+        ("text", HIGHLIGHTS),
+        ("paragraph_title", "Abstract"),
+        ("abstract", f"{BODY}."),
+        ("text", "Academic Editor: Ada Reed"),
+        ("text", f"{SECOND}."),
+        ("paragraph_title", "1. Introduction"),
+    )
+    tags = _titled(
+        inp, ("ABSTRACT", HIGHLIGHTS), ("ABSTRACT", f"{BODY}."), ("ABSTRACT", f"{SECOND}.")
+    )
+    assert _abstract(inp, tags) == f"{BODY}. {SECOND}."
+
+
+# --- an abstract set in two columns above the text
+
+FIRST_HALF = "We counted the reeds along the quiet rivers of the plain over nine"
+SECOND_HALF = "summers and found that they grew taller where the water ran slowly."
+OPENING = "Reeds are tall plants of the river banks that many herons nest in."
+
+
+def _two_columns(second_label="abstract", *, first=FIRST_HALF, bottom=0.5, more=()):
+    """The halves of an abstract over the two columns of the introduction."""
+    boxes = [
+        ("doc_title", TITLE[1], (0.1, 0.1, 0.9, 0.2)),
+        ("abstract", first, (0.1, 0.38, 0.5, 0.5)),
+        ("text", OPENING, (0.1, 0.52, 0.5, 0.8)),
+        (second_label, SECOND_HALF, (0.51, 0.381, 0.9, bottom)),
+        *more,
+        ("text", "The plain is wide.", (0.51, 0.52, 0.9, 0.8)),
+    ]
+    rows = regions(*((label_, text) for label_, text, *_ in boxes))
+    return build_tagger_input(
+        [
+            replace(row, x0=x0, y0=y0, x1=x1, y1=y1, page=page[0] if page else row.page)
+            for row, (_, _, (x0, y0, x1, y1), *page) in zip(rows, boxes, strict=True)
+        ]
+    )
+
+
+@pytest.mark.parametrize("second_label", ["abstract", "text"])
+@pytest.mark.parametrize(
+    "tagged", [(FIRST_HALF,), (FIRST_HALF, SECOND_HALF), (FIRST_HALF, OPENING, SECOND_HALF)]
+)
+def test_both_halves_of_an_abstract_in_two_columns_are_read(second_label, tagged):
+    inp = _two_columns(second_label)
+    tags = _titled(inp, *(("ABSTRACT", text) for text in tagged))
+    assert _abstract(inp, tags) == f"{FIRST_HALF} {SECOND_HALF}"
+
+
+@pytest.mark.parametrize(("kind", "tagged"), [("text", True), ("abstract", False)])
+def test_the_second_half_of_an_abstract_can_have_several_paragraphs(kind, tagged):
+    results, ending = "Results: the reeds grew.", "Conclusions: slow water helps them."
+    inp = _two_columns(
+        bottom=0.41,
+        more=[
+            (kind, results, (0.51, 0.42, 0.9, 0.44)),
+            # The column can be the longer one of the two.
+            ("abstract", ending, (0.51, 0.45, 0.9, 0.51)),
+        ],
+    )
+    later = (("ABSTRACT", results), ("ABSTRACT", ending)) if tagged else ()
+    tags = _titled(inp, ("ABSTRACT", FIRST_HALF), ("ABSTRACT", SECOND_HALF), *later)
+    assert _abstract(inp, tags) == f"{FIRST_HALF} {SECOND_HALF} {results} {ending}"
+
+
+@pytest.mark.parametrize(
+    ("others", "tagged"),
+    [
+        # Over the first half, on the next page, and lower than the first half.
+        ([("text", "Received: 3 May 2026", (0.1, 0.3, 0.5, 0.32))], True),
+        ([("text", "Herons nest in them.", (0.51, 0.1, 0.9, 0.3), 1)], True),
+        ([("text", "Herons nest in them.", (0.51, 0.46, 0.9, 0.6))], True),
+        # Something else, and what stands below another heading.
+        ([("text", "Received: 3 May 2026", (0.51, 0.46, 0.9, 0.48))], False),
+        (
+            [
+                ("paragraph_title", "Contents", (0.51, 0.46, 0.9, 0.47)),
+                ("text", "1. Reeds and rivers.", (0.51, 0.475, 0.9, 0.49)),
+            ],
+            True,
+        ),
+    ],
+)
+def test_only_paragraphs_right_under_the_second_half_go_on_with_it(others, tagged):
+    inp = _two_columns(bottom=0.45, more=others)
+    later = [("ABSTRACT", others[-1][1])] if tagged else []
+    tags = _titled(inp, ("ABSTRACT", FIRST_HALF), ("ABSTRACT", SECOND_HALF), *later)
+    assert _abstract(inp, tags) == f"{FIRST_HALF} {SECOND_HALF}"
+
+
+def test_the_column_beside_an_abstract_is_no_half_of_it():
+    # A paragraph of another height, and a box beside an abstract that is complete.
+    inp = _two_columns("text", bottom=0.7)
+    assert _abstract(inp, _titled(inp, ("ABSTRACT", FIRST_HALF))) == FIRST_HALF
+    inp = _two_columns(first=f"{FIRST_HALF} summers.")
+    tags = _titled(inp, ("ABSTRACT", f"{FIRST_HALF} summers."))
+    assert _abstract(inp, tags) == f"{FIRST_HALF} summers."
+
+
+# --- the line of the keywords
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [("paragraph_title", "Keywords"), ("text", "reeds; quiet rivers; herons")],
+        [("text", "KEYWORDS"), ("text", "reeds, quiet rivers, herons")],
+        [("text", "KEYWORDS reeds, quiet rivers, herons")],
+        [("text", "Key words: reeds, quiet rivers, herons")],
+        [("text", "Palabras clave: juncos, ríos tranquilos, garzas")],
+    ],
+)
+def test_an_abstract_read_on_through_the_keywords_ends_at_their_line(rows):
+    inp = tagger_input(TITLE, ("abstract", f"{BODY}."), *rows)
+    tags = _titled(inp, ("ABSTRACT", f"{BODY}."), *(("ABSTRACT", text) for _, text in rows))
+    assert _abstract(inp, tags) == f"{BODY}."
+
+
+def test_a_paragraph_about_key_words_does_not_end_the_abstract():
+    tail = "Key words in the field notes were counted by hand."
+    inp = tagger_input(TITLE, ("abstract", f"{BODY}."), ("abstract", tail))
+    tags = _titled(inp, ("ABSTRACT", f"{BODY}."), ("ABSTRACT", tail))
+    assert _abstract(inp, tags) == f"{BODY}. {tail}"
+
+
 # --- a version in another language
+
+
+def test_the_title_of_a_translation_goes_with_it():
+    # Eight words that don't tell their language.
+    title = "Juncos altos, garzas grises, llanura ancha, orillas blandas"
+    inp = tagger_input(
+        TITLE, ("abstract", f"{BODY}."), ("paragraph_title", title), ("text", f"{SPANISH}.")
+    )
+    tags = _titled(inp, ("ABSTRACT", f"{BODY}."), ("ABSTRACT", title), ("ABSTRACT", f"{SPANISH}."))
+    assert _abstract(inp, tags) == f"{BODY}."
 
 
 def test_a_second_language_version_in_the_next_region_ends_the_abstract():
@@ -480,10 +735,51 @@ def test_an_abstract_cut_by_the_end_of_the_input_names_its_page():
     assert _read(inp, tags, rules=False).abstract_runs_on is None
 
 
+@pytest.mark.parametrize("mark", [",", ";", "(", "–"])
+def test_an_untagged_mark_at_the_page_break_does_not_end_the_abstract(mark):
+    """The page breaks behind a comma that the tagger left out."""
+    inp = _two_pages(f"{BODY} {mark}", ("footer", "Reed Review 4"))
+    tags = label(inp, ("TITLE", TITLE[1]), ("ABSTRACT", BODY))
+    assert _read(inp, tags).abstract_runs_on == 1
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        f"Background: {BODY}. Methods: {BODY}.",
+        f"OBJECTIVE: {BODY}. DESIGN, SETTING, AND PARTICIPANTS: {BODY}.",
+        f"Purpose: {BODY}. Methods: {BODY}. Results: {BODY}.",
+    ],
+)
+def test_an_abstract_in_parts_without_its_last_one_goes_on(parts):
+    """The page ends with a whole sentence, and "Results:" opens the next one."""
+    inp = _two_pages(parts, ("footer", "Reed Review 4"))
+    tags = label(inp, ("TITLE", TITLE[1]), ("ABSTRACT", parts))
+    assert _read(inp, tags).abstract_runs_on == 1
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        f"Background: {BODY}. Methods: {BODY}. Results: {BODY}. Conclusions: {BODY}.",
+        f"IMPORTANCE: {BODY}. FINDINGS: {BODY}. CONCLUSIONS AND RELEVANCE: {BODY}.",
+        f"Methods: {BODY}. Findings: {BODY}. Interpretation: {BODY}. Funding: None.",
+        f"Aims: {BODY}. Results: {BODY}. Clinical implications: {BODY}.",
+        f"{BODY}. The methods are these: {BODY}.",
+    ],
+)
+def test_an_abstract_with_its_last_part_is_whole(parts):
+    inp = _two_pages(parts, ("footer", "Reed Review 4"))
+    tags = label(inp, ("TITLE", TITLE[1]), ("ABSTRACT", parts))
+    assert _read(inp, tags).abstract_runs_on is None
+
+
 @pytest.mark.parametrize(
     ("last", "after"),
     [
         (f"{BODY}.", ("footer", "Reed Review 4")),  # its last sentence is closed
+        (f"{BODY} .", ("footer", "Reed Review 4")),  # by a full stop the tagger left out
+        (f"{BODY} Keywords", ("footer", "Reed Review 4")),  # something else follows it
         (BODY, ("text", "The next section of the paper")),  # the paper goes on
     ],
 )

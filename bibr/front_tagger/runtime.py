@@ -491,8 +491,10 @@ def tag_front_matter(
     replaces the missing one; every other field keeps the first window's
     answer, also when a later window fails to run.
 
-    With ``rules``, four more readings:
+    With ``rules``, five more readings:
 
+    - raised affiliation letters are set apart from the names in front of them
+      (:func:`~bibr.front_tagger.raised_marks.with_marks_apart`);
     - when the title interrupts a preliminary disclosure statement, read
       it with the article byline and abstract that follow the disclosures;
     - a short abstract the tagger is unsure of (its confidence below
@@ -508,6 +510,10 @@ def tag_front_matter(
       is read on from the window that starts on its page
       (:func:`_continue_abstract`).
     """
+    if rules:
+        from bibr.front_tagger.raised_marks import with_marks_apart
+
+        regions = with_marks_apart(regions)
     if rules and (article := _after_disclosure_cover(regions, first_page_index)):
         try:
             later = _tag_windows(tagger, article, article[0].page, rules, min_confidence)

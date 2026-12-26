@@ -19,7 +19,7 @@ from __future__ import annotations
 import functools
 import math
 import re
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable
 
 from bibr.ocr.types import OcrRegionResult
 from bibr.paper_contents import CaptionCandidate
@@ -47,6 +47,7 @@ _CONTENT_LABELS = frozenset({"text", "content"})
 # it opens like a note (``_NOTE_RE``).
 _SIDE_LABELS = frozenset({"figure_title", "text", "content", "vision_footnote"})
 _BELOW_LABELS = frozenset({"figure_title", "vision_footnote"})
+_PARAGRAPH_LABELS = frozenset({"text", "content", "abstract"})
 _NOTE_LABELS = frozenset({"vision_footnote"})
 _FIGURE_LABELS = frozenset({"image", "chart"})
 _TABLE_LABELS = frozenset({"table"})
@@ -102,6 +103,10 @@ _FIGURE_MIN_OVERLAP = 0.2
 _BELOW_MIN_GAP = -8.0
 _BELOW_MAX_GAP = 20.0
 _BELOW_MIN_OVERLAP = 0.6
+# A paragraph under a bare label stands a little lower than a caption's next line. Where the
+# figure stands over the label, only the next line is sure to be its caption.
+_PARAGRAPH_MAX_GAP = 30.0
+_NEXT_LINE_MAX_GAP = 6.0
 # A note printed at its figure, away from the caption.
 _NOTE_MAX_GAP = 30.0
 # How far a note can stick out from its caption and the figures at the caption.
@@ -127,6 +132,33 @@ def stands_directly_under(below: Box, above: Box) -> bool:
 def is_bare_figure_label(text: str) -> bool:
     """Whether a text is no more than a figure's label ("FIGURE 7", "Fig. 2.")."""
     return bool(_BARE_LABEL_RE.match(text)) and opening_label(text, "figure") is not None
+
+
+def is_paragraph_of_figure(label: Box, box: Box, text: str, floats: Iterable[Box]) -> bool:
+    """Is a paragraph the title or the description of the figure whose bare label is above it?
+
+    Manuscripts print it like the text of the paper, from the left edge of the label. The
+    figure stands directly over the label or under the paragraph. A small letter goes on with
+    a sentence whose last line began with "Fig. 2".
+
+    The label can also be all that is printed under a figure. What follows at a distance is
+    the text of the paper then, unless it is the title of another figure below it.
+    """
+    both = box_union(label, box)
+    gap = box[1] - label[3]
+    if (
+        len(text.strip()) < _MIN_FRAGMENT_CHARS
+        or not _BELOW_MIN_GAP <= gap <= _PARAGRAPH_MAX_GAP
+        or abs(box[0] - label[0]) > _FLOAT_SPAN_TOLERANCE
+        or _starts_lowercase(text)
+    ):
+        return False
+    near = [item for item in floats if _horizontal_overlap(item, both) >= _FIGURE_MIN_OVERLAP]
+    over = any(-8 <= both[1] - item[3] <= _FLOAT_MAX_GAP for item in near)
+    under = any(-8 <= item[1] - both[3] <= _FLOAT_MAX_GAP for item in near)
+    if over and gap > _NEXT_LINE_MAX_GAP:
+        return under and not _TERMINAL_RE.search(text)
+    return over or under
 
 
 def is_caption_permalink(caption: CaptionCandidate, line: CaptionCandidate) -> bool:
@@ -191,6 +223,8 @@ def find_caption_continuations(
     * **below:** it is a caption or footnote region directly under X and
       mostly overlapping it, and X is a bare label, or X stops mid-sentence
       and the fragment reads on in lowercase;
+    * **paragraph:** X is a figure's bare label at the figure and the paragraph under
+      it opens at the same left edge (see ``is_paragraph_of_figure``);
     * **legend:** X is a figure's caption and the regions under it explain the
       figure's panels, one after the other (see ``_Page.legend``);
     * **sentences:** X is a figure's title and the caption region under it
@@ -348,6 +382,20 @@ class _Page:
         ]
         return min(below, key=lambda index: self.boxes[index][1]) if below else None
 
+    def paragraph(self, caption: int) -> int | None:
+        """The paragraph under a figure's bare label that belongs to it, if any."""
+        if opening_label(self.texts[caption], "figure") is None:
+            return None
+        floats = [box for index, box in self.boxes.items() if self.labels[index] in _FLOAT_LABELS]
+        found = [
+            index
+            for index, box in self.boxes.items()
+            if self.labels[index] in _PARAGRAPH_LABELS
+            and self.is_fragment(index)
+            and is_paragraph_of_figure(self.boxes[caption], box, self.texts[index], floats)
+        ]
+        return min(found, key=lambda index: self.boxes[index][1]) if found else None
+
     def figures_at(self, box: Box) -> tuple[list[Box], list[Box]]:
         """The figures directly above a region, and those directly below it."""
         above, below = (
@@ -387,6 +435,41 @@ class _Page:
                 if gap <= _NOTE_MAX_GAP and all(gap <= box_gap(box, other) for other in others):
                     notes.append(index)
         return notes[0] if len(notes) == 1 else None
+
+    def note_under_figure(self, caption: int, caption_box: Box) -> int | None:
+        """The "Note." under a figure whose title stands over it, as in APA style.
+
+        Nothing but the parts of the figure and their letters stands between the two. The
+        label of another figure or table can be as short as such a letter.
+        """
+        notes = [
+            index
+            for index, box in self.boxes.items()
+            if self.labels[index] in _SIDE_LABELS
+            and self.is_fragment(index)
+            and _NOTE_RE.match(self.texts[index])
+            and box[1] >= caption_box[3]
+        ]
+        if not notes or self.figures_at(caption_box)[0]:
+            return None
+        note = min(notes, key=lambda index: self.boxes[index][1])
+        both = box_union(caption_box, self.boxes[note])
+        between = [
+            index
+            for index, box in self.boxes.items()
+            if index not in (caption, note)
+            and caption_box[3] <= (box[1] + box[3]) / 2 <= self.boxes[note][1]
+            and _horizontal_overlap(box, both) > 0
+        ]
+        figure = [index for index in between if self.labels[index] in _FLOAT_LABELS]
+        words = [index for index in between if index not in figure]
+        if figure and all(
+            len(self.texts[index]) < _MIN_FRAGMENT_CHARS
+            and not any(opening_label(self.texts[index], kind) for kind in ("figure", "table"))
+            for index in words
+        ):
+            return note
+        return None
 
     def sentences(self, caption: int, caption_box: Box, caption_text: str) -> int | None:
         """The sentences under a figure's title, boxed as a caption of their own.
@@ -438,7 +521,7 @@ class _Page:
 
         It stands directly under the caption and says so ("Note. Bars show …"), or
         layout took it for a float's note and the caption is a title without a full
-        stop. That note can also stand at the figure under the title. (Under a
+        stop. Both can also stand at the figure under the title. (Under a
         table's caption comes the table.) A body region that is wider than the
         figure and its caption is a remark in the text.
         """
@@ -451,6 +534,8 @@ class _Page:
             box = self.boxes[note]
             if box[0] < left - _NOTE_MAX_OVERHANG or box[2] > right + _NOTE_MAX_OVERHANG:
                 return None
+        if note is None:
+            note = self.note_under_figure(caption, caption_box)
         if note is None and not _TERMINAL_RE.search(caption_text):
             note = self.below(caption_box, lambda text: not printed_marker(text), _NOTE_LABELS)
             if note is None:
@@ -463,12 +548,15 @@ class _Page:
             caption_box, caption_text = self.boxes[caption], self.texts[caption]
             index = self.beside(caption_box, caption_text)
             # A bare label ("FIGURE 1", "Figure 3.") is continued by its title
-            # even though it may end in a full stop. A titled caption that
+            # even though it may end in a full stop, and also where the title is
+            # printed like a paragraph. A titled caption that
             # stops mid-sentence is continued only by a fragment that reads
             # on in lowercase; a capitalised line under it is a heading or
             # the next block ("Appendix E").
             if index is None and _BARE_LABEL_RE.match(caption_text):
                 index = self.below(caption_box)
+                if index is None:
+                    index = self.paragraph(caption)
             elif index is None and not _TERMINAL_RE.search(caption_text):
                 index = self.below(caption_box, _starts_lowercase)
             joined: list[int] = []

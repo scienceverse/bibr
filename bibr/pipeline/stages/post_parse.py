@@ -1572,10 +1572,14 @@ def _read_page_heads(contents: PaperContents, settings: GlobalSettings) -> None:
         or getattr(contents, "preparsed_metadata", None) is not None
     ):
         return
-    from bibr.extract.page_head_citation import read_page_heads
+    from bibr.extract.page_head_citation import manuscript_lines, read_page_heads
 
     contents.page_heads = read_page_heads(
-        [*(contents.detected_headers or ()), *(contents.detected_footers or ())]
+        [
+            *(contents.detected_headers or ()),
+            *(contents.detected_footers or ()),
+            *manuscript_lines(contents),
+        ]
     )
 
 
