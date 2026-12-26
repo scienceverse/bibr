@@ -588,6 +588,28 @@ FRONT_MATTER_FURNITURE_LABELS = frozenset(
     }
 )
 
+# Labels a manuscript prints in front of its title ("Title: ..."): they name the row.
+TITLE_NAME_LABELS = frozenset(
+    {
+        "title",
+        "article title",
+        "paper title",
+        "manuscript title",
+        "full title",
+        "title of the article",
+        "title of the paper",
+        "title of the manuscript",
+        "titel",
+        "titre",
+        "titolo",
+        "título",
+        "tytuł",
+        "název",
+        "название",
+        "başlık",
+    }
+)
+
 
 # Printed journal/proceedings mastheads. Like the furniture labels above, these
 # are needed both in the structure layer (a masthead repeated as a page banner
