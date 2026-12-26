@@ -62,6 +62,14 @@ column name, and names the tables to check first.
 - The last row of a table keeps its decimal points and commas. When the detected
   table ended in the middle of that row, bibr read "0.855" as "0 855" and "2,4" as
   "24". This concerned about one paper in 200.
+- A table that goes on over the page is one table also when it is printed sideways, and
+  when only a note says so ("(Continued)"). bibr exported each part as a table of its own
+  in 18 of 787 papers.
+- A table keeps its title when its label stands on a line of its own ("Table 2."), when
+  the caption is printed up the page, and when it opens the page like a page head. 28
+  tables in 23 of 787 papers get their title.
+- A page head that the layout model takes for text on one page no longer stands in the
+  middle of a sentence. This concerned most papers of JMIR's journals.
 - A saved web page that does not name its encoding keeps its accents. It is read as
   windows-1252, and as a Central European, Baltic or Turkish encoding only when its
   letters fit one of those clearly better. The parser's guess, used until now, was

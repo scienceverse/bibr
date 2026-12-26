@@ -102,6 +102,7 @@ from bibr.structure.reference_boundaries import (
 from bibr.structure.section_tree import _is_panel_heading
 from bibr.structure.text_repair import (
     bbox_to_tuple,
+    is_turned,
     strip_markdown_emphasis,
 )
 from bibr.structure.xref_utils import URL_RE, detect_caption_xrefs, detect_xrefs
@@ -194,6 +195,8 @@ _RUNNING_HEADER_TOP_Y = 100.0
 _RUNNING_HEADER_BOTTOM_Y = 900.0
 # How far the boxes of one running head lie apart from page to page.
 _SAME_PLACE = 5.0
+# How far the box of a table can reach into that of its label.
+_TABLE_LABEL_SLACK = 5.0
 
 # A row that opens an abstract or a keyword list, in any language the section
 # aliases know: the bare heading ("RÉSUMÉ") or its lead-in ("Key words: …",
@@ -464,6 +467,7 @@ class PDFParser(HeadingHandlersMixin):
         )
 
         self._order_panel_headings()
+        self._order_table_labels()
         # Identify running headers across pages so they do not break section
         # structure when the layout model labels them as ``doc_title`` or
         # ``paragraph_title``.
@@ -934,7 +938,8 @@ class PDFParser(HeadingHandlersMixin):
            page whose text is the first line of a header, footer or other
            region at the same place of two or more pages, in the margin band.
            A heading that starts the section which the running heads after it
-           name stands under their line, and stays.
+           name stands under their line, and stays. Any other region with the text
+           and in the place of the page heads of two other pages is one, too.
         """
         from bibr.structure.section_classifier import _classify_lookup
 
@@ -1041,6 +1046,28 @@ class PDFParser(HeadingHandlersMixin):
                     len(demoted),
                     len(occurrences),
                 )
+
+        # A running head that the layout model called text or a caption on one page. It
+        # stood in a sentence, or was the title of a figure or table.
+        for line, places in margin_lines.items():
+            if any(line in names for names in CANONICAL_SECTION_ALIASES.values()):
+                continue  # the heading itself, as above
+            heads = {
+                (page_idx, region_idx)
+                for page_idx, region_idx in places
+                if (region := self.json_result[page_idx][region_idx])
+                and LABEL_TREATMENT.get(region.native_label or region.label) == "structural"
+            }
+            for place in set(places) - heads:
+                words = self._clean_region_content[place].split()
+                pages = {
+                    head[0]
+                    for head in heads
+                    if self._same_place(place, head)
+                    and self._clean_region_content[head].split() == words
+                }
+                if len(pages - {place[0]}) >= 2:
+                    self._running_header_regions.add(place)
         repeated_body = {
             occurrence
             for normalized, occurrences in seen_body.items()
@@ -1155,6 +1182,27 @@ class PDFParser(HeadingHandlersMixin):
         if label == "header":
             return len(words) >= 8 and text[0] in "\u201c\"'"
         return len(words) >= 8 and text[0].isupper() and text[-1] in ".?!)\u201d"
+
+    def _is_table_caption_header(self, page_idx: int, region_idx: int, content: str) -> bool:
+        """Whether a ``header`` region is the caption of a table on its page.
+
+        A table that opens a page stands where the other pages have their running
+        head, and the layout model can box its caption as one.
+        """
+        text = " ".join(content.split())
+        box = bbox_to_tuple(self.json_result[page_idx][region_idx].bbox_2d)
+        if (
+            box is None
+            or not self._TABLE_CAPTION_RE.match(text)
+            or self._TABLE_GOES_ON_RE.fullmatch(text)
+            or _margin_key(text) in self._repeated_margin_texts()
+        ):
+            return False
+        return any(
+            other[1] >= box[1] and min(box[2], other[2]) > max(box[0], other[0])
+            for region in self.json_result[page_idx]
+            if region.label == "table" and (other := bbox_to_tuple(region.bbox_2d))
+        )
 
     def _is_table_note_footer(self, page_idx: int, region_idx: int, content: str) -> bool:
         """Whether a ``footer`` region is the note of the table right over it.
@@ -1305,6 +1353,75 @@ class PDFParser(HeadingHandlersMixin):
                 ):
                     regions.insert(below, regions.pop(at))
             self.json_result[page_idx] = regions
+
+    def _order_table_labels(self) -> None:
+        """Put a table's label that has a line of its own before the title and the table.
+
+        An author manuscript prints "Table 2." in the middle of the page, and the
+        title and a narrow table below it at the left. The label then passes for
+        another column and is listed after the table. On a page printed sideways
+        it stands left of both.
+        """
+        for page_idx, page in enumerate(self.json_result):
+            boxes = [bbox_to_tuple(region.bbox_2d) for region in page]
+            tables = [i for i, region in enumerate(page) if region.label == "table" and boxes[i]]
+            captions = [
+                i
+                for i, region in enumerate(page)
+                if boxes[i]
+                and region.content
+                and LABEL_TREATMENT.get(region.native_label or region.label) == "caption"
+            ]
+            named = {
+                i
+                for i in captions
+                if self._TABLE_WORD_CAPTION_RE.match((page[i].content or "").strip())
+            }
+            order = list(range(len(page)))
+            for label in captions:
+                box = boxes[label]
+                if box is None or not self._BARE_TABLE_LABEL_RE.fullmatch(
+                    (page[label].content or "").strip()
+                ):
+                    continue
+                turned = is_turned(box)
+                start, end = (0, 2) if turned else (1, 3)
+                low, high = (1, 3) if turned else (0, 2)
+                # Right below it first, then beside: (another column, distance, table).
+                below = [
+                    (min(box[high], other[high]) <= max(box[low], other[low]), gap, i)
+                    for i in tables
+                    if (other := boxes[i])
+                    and (gap := other[start] - box[end]) >= -_TABLE_LABEL_SLACK
+                ]
+                if not below:
+                    continue
+                # A table that begins under the nearest one belongs to another label.
+                nearest = boxes[min(below, key=lambda item: item[1])[2]]
+                assert nearest is not None
+                table = min(
+                    item for item in below if (boxes[item[2]] or nearest)[start] < nearest[end]
+                )[2]
+                first = max((i for i in tables if i < table), default=-1)
+                if any(first < i < table for i in named - {label}):
+                    continue  # it has a label of its own
+                target = boxes[table]
+                assert target is not None
+                titles = [
+                    i
+                    for i in captions
+                    if i not in named
+                    and (other := boxes[i])
+                    and 2 * box[start] <= other[start] + other[end] <= 2 * target[start]
+                    and min(other[high], target[high]) > max(other[low], target[low])
+                ]
+                titles.sort(key=lambda i: (boxes[i] or box)[start])
+                if label < table and not titles:
+                    continue
+                order = [i for i in order if i != label and i not in titles]
+                at = order.index(table)
+                order[at:at] = [label, *titles]
+            self.json_result[page_idx] = [page[i] for i in order]
 
     def _mark_reference_envelopes(self) -> None:
         """Shadow whichever of an aggregate reference box and its entries is redundant.
@@ -2105,6 +2222,7 @@ class PDFParser(HeadingHandlersMixin):
             # content (so it never pollutes the References block) while
             # preserving it via ``detected_headers``.
             if (page_idx, region_idx) in self._running_header_regions:
+                self._running_head_sources.add(self._source_region_index)
                 self._handle_structural("header", content)
                 continue
 
@@ -2123,6 +2241,12 @@ class PDFParser(HeadingHandlersMixin):
                 # the line over it and bring that line's last mark along.
                 treatment = "footnote"
                 content = content.lstrip(" ,.;:\r\n")
+            elif (
+                treatment == "structural"
+                and effective_label == "header"
+                and self._is_table_caption_header(page_idx, region_idx, content)
+            ):
+                treatment = "caption"
             if treatment == "structural":
                 self._handle_structural(effective_label, content)
                 continue

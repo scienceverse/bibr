@@ -604,6 +604,9 @@ def _snapped_caption_box(
                     return [bbox[0], y1, bbox[2], bbox[3]]
         return None
     _, label_box, caption_size = inside[start]
+    if label_box[3] - label_box[1] > label_box[2] - label_box[0]:
+        # Printed up the page, the title of a table stands above its label.
+        return None
     # Text beside the label is on the caption's first line, however tall its letters are.
     kept = [
         line

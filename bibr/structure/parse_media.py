@@ -10,6 +10,7 @@ import html as html_lib
 import logging
 import re
 from bisect import bisect_left
+from collections.abc import Sequence
 from typing import Literal, NamedTuple
 
 import pandas as pd
@@ -56,7 +57,7 @@ from bibr.structure.floats_normalize import (
 from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.html_table import HtmlParserName, html_table_frame, resolved_html_parser
 from bibr.structure.pdf_state import PDFParserState
-from bibr.structure.text_repair import bbox_to_tuple
+from bibr.structure.text_repair import bbox_to_tuple, is_turned
 from bibr.utils.frame_html import frame_html
 from bibr.validation import IssueSeverity, ValidationIssue
 
@@ -84,6 +85,27 @@ _DECLARATION_HEADING = re.compile(
     r"data availability(?: statement)?|availability of data(?: and materials)?",
     re.I,
 )
+
+
+def _reaches_into(box: Box | None, other: Box | None) -> bool:
+    """Does at least a third of *box* lie in *other*?"""
+    if box is None or other is None:
+        return False
+    width = max(0.0, min(box[2], other[2]) - max(box[0], other[0]))
+    height = max(0.0, min(box[3], other[3]) - max(box[1], other[1]))
+    return 3 * width * height >= (box[2] - box[0]) * (box[3] - box[1]) > 0
+
+
+def _same_names(first: Sequence[str], second: Sequence[str]) -> bool:
+    """Do two table parts have the same column names (header keys)?
+
+    A word can stand in the next column of a shorter part, and a name can be cut off at
+    the edge of the table.
+    """
+    return "".join(first) == "".join(second) or all(
+        a == b or (a and b and (a.startswith(b) or b.startswith(a)))
+        for a, b in zip(first, second, strict=True)
+    )
 
 
 def declaration_box_rows(grid: list[list[str]]) -> tuple[int, list[tuple[bool, str]]]:
@@ -392,7 +414,8 @@ class MediaHandlersMixin(PDFParserState):
     # "Table 3", "Table 3.1", "Table S2", "Figure A1", "TABLE IV", and the
     # "Supplementary Table 4" spelling.
     _BARE_TABLE_LABEL_RE = re.compile(
-        rf"^{SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*[.:]?\s*$", re.IGNORECASE
+        rf"^(?:{SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*[.:|]?|Table\s?[.:])\s*$",
+        re.IGNORECASE,
     )
     _EXPLICIT_FIGURE_RE = re.compile(
         rf"^(?P<supplement>{SUPPLEMENT_WORD})?(?:Figure|Fig\.?|{OTHER_FIGURE_WORD})\s+(?P<label>{LABEL})",
@@ -421,9 +444,11 @@ class MediaHandlersMixin(PDFParserState):
     _NUMBER_CELL_RE = re.compile(
         r"(?=.*\d)(?!(?:19|20)\d\d$)[\d\s.,;()\[\]%<>=*+/\u00b1\u2212\u2013-]+"
     )
-    # What a page says under a table that goes on: "(Contd.)", "(Continues)".
+    # What a page says under a table that goes on, or over its next part: "(Contd.)",
+    # "(Continues)", "TABLE 2 | (Continued)", "Appendix 1—table 1 Continued".
     _TABLE_GOES_ON_RE = re.compile(
-        rf"\(?\s*(?:(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*,?\s*)?"
+        r"\(?\s*(?:(?:Appendix\s+\w+\s?[\u2013\u2014-]\s?)?"
+        rf"(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*[,.:|]?\s*\(?)?\s*"
         r"cont(?:inued|inues|['’]?d)?\.?(?:\s+on\s+(?:the\s+)?next\s+page)?\s*\)?\.?",
         re.IGNORECASE,
     )
@@ -496,6 +521,8 @@ class MediaHandlersMixin(PDFParserState):
         self.tables: list[PaperTable] = []
         self.figures: list[PaperFigure] = []
         self.region_summaries: list[RegionSummary] = []
+        # Regions with the running head of other pages, whatever their label says.
+        self._running_head_sources: set[int] = set()
         self._table_counter = 1
         self._figure_counter = 1
         self._dropped_table_count = 0
@@ -800,8 +827,8 @@ class MediaHandlersMixin(PDFParserState):
             return False
 
         label, label_bbox, label_page, _caption_id = pending
-        if label_page != page_number or not self._is_bbox_nearby(
-            label_bbox, label_page, bbox, page_number
+        if label_page != page_number or not self._is_near_label(
+            label_bbox, label_bbox, label_page, bbox, page_number
         ):
             return False
         if self._TABLE_CAPTION_RE.match(content) or self._FIGURE_CAPTION_RE.match(content):
@@ -831,8 +858,8 @@ class MediaHandlersMixin(PDFParserState):
 
         _, label_bbox, label_page, caption_id = staged.label
         composed_bbox = self._merge_bboxes(label_bbox, staged.bbox)
-        if staged.page != page_number or not self._is_bbox_nearby(
-            composed_bbox, label_page, table_bbox, page_number
+        if staged.page != page_number or not self._is_near_label(
+            label_bbox, composed_bbox, label_page, table_bbox, page_number
         ):
             self._replay_table_caption_fragment(staged)
             return None
@@ -847,6 +874,22 @@ class MediaHandlersMixin(PDFParserState):
         )
         self._table_caption_fragments[caption_id] = fragment_id
         return caption_id
+
+    def _is_near_label(
+        self,
+        label_bbox: list | None,
+        caption_bbox: list | None,
+        caption_page: int,
+        bbox: list | None,
+        page_number: int,
+    ) -> bool:
+        """``_is_bbox_nearby`` for the caption of a label that can be printed up the page."""
+        label = bbox_to_tuple(label_bbox)
+        if label and is_turned(label):
+            caption, other = bbox_to_tuple(caption_bbox), bbox_to_tuple(bbox)
+            caption_bbox = [caption[1], caption[0], caption[3], caption[2]] if caption else None
+            bbox = [other[1], other[0], other[3], other[2]] if other else None
+        return self._is_bbox_nearby(caption_bbox, caption_page, bbox, page_number)
 
     def _rollback_pending_table_caption_fragment(self) -> None:
         """Replay an unowned provisional fragment through normal content handling."""
@@ -2105,6 +2148,7 @@ class MediaHandlersMixin(PDFParserState):
         continuation_owners: dict[str, int] = {}
         grouped: list[PaperTable] = []
         group_last_source: dict[int, int] = {}
+        last_header_keys: dict[int, list[str]] = {}
         pending_frames: dict[int, list[pd.DataFrame]] = {}
         pending_html_parts: dict[int, list[tuple[str, int]]] = {}
         for table in self.tables:
@@ -2121,7 +2165,10 @@ class MediaHandlersMixin(PDFParserState):
             same_column_count = len(previous.df.columns) == len(part_df.columns)
             previous_header_keys = [_header_key(item) for item in previous.df.columns]
             current_header_keys = [_header_key(item) for item in part_df.columns]
-            same_headers = same_column_count and previous_header_keys == current_header_keys
+            same_headers = same_column_count and current_header_keys in (
+                previous_header_keys,
+                last_header_keys.get(id(previous)),
+            )
             has_named_headers = len(previous_header_keys) >= 2 and any(previous_header_keys)
             adjacent_page = (
                 previous.parts
@@ -2168,7 +2215,34 @@ class MediaHandlersMixin(PDFParserState):
                 and previous_bbox[3] >= 650
                 and current_bbox[1] <= 260
             )
-            page_edge_continuation = strict_page_edge or relaxed_page_edge
+            between = self._printed_between(previous_last_source, current_source, previous_bbox)
+            notes = self._table_goes_on_notes(previous_last_source, current_source)
+            # Printed sideways, a table ends at the right edge of its page, and its next
+            # part begins at the left one. A part that repeats the column names is joined
+            # there, too. A table that ends in the middle of its page is over.
+            title_box = bbox_to_tuple(previous_candidate.bbox) if previous_candidate else None
+            repeats_header = bool(
+                has_named_headers
+                and same_column_count
+                and _same_names(previous_header_keys, current_header_keys)
+                and previous_bbox is not None
+                and current_bbox is not None
+                and (
+                    previous_bbox[2] >= 650 and current_bbox[0] <= 260
+                    if title_box and is_turned(title_box)
+                    else previous_bbox[3] >= 650 and current_bbox[1] <= 260
+                )
+            )
+            page_edge_continuation = strict_page_edge or relaxed_page_edge or repeats_header
+            # Whatever else was read between them, a note says that the table goes on.
+            announced_part = bool(
+                notes
+                and adjacent_page
+                and same_column_count
+                and (current_candidate is None or explicit_continuation)
+                and current_label in (None, previous_label)
+                and (previous_label is None or notes <= {None, previous_label})
+            )
             implicit_repeated_header = bool(
                 current_candidate is None
                 and previous_label is not None
@@ -2193,16 +2267,12 @@ class MediaHandlersMixin(PDFParserState):
                 previous_last_source,
                 current_source,
                 [item for item in candidates if item not in rows_between],
+                between,
             )
             # A caption printed under a table stands under its last part only. The note
             # that ends the part before tells them from two tables with the same columns.
             captioned_last = bool(
-                previous.caption is None
-                and current_candidate is not None
-                and any(
-                    self._TABLE_GOES_ON_RE.fullmatch((region.content or "").strip())
-                    for region in self.region_summaries[previous_last_source + 1 : current_source]
-                )
+                previous.caption is None and current_candidate is not None and notes
             )
             uncaptioned_part = bool(
                 (current_candidate is None or captioned_last)
@@ -2238,6 +2308,7 @@ class MediaHandlersMixin(PDFParserState):
                         )
                     )
                     or uncaptioned_part
+                    or announced_part
                 )
             ):
                 grouped.append(table)
@@ -2270,6 +2341,7 @@ class MediaHandlersMixin(PDFParserState):
                 self._table_source_indices[pid], self._table_source_indices[id(table)]
             )
             group_last_source[pid] = current_source
+            last_header_keys[pid] = current_header_keys
             if current_candidate is not None and captioned_last:
                 previous.caption = table.caption
                 base_candidate_by_identity[pid] = current_candidate
@@ -2419,7 +2491,11 @@ class MediaHandlersMixin(PDFParserState):
         )
 
     def _ends_table_run(
-        self, previous_source: int, current_source: int, candidates: list[CaptionCandidate]
+        self,
+        previous_source: int,
+        current_source: int,
+        candidates: list[CaptionCandidate],
+        between: list[RegionSummary],
     ) -> bool:
         """Is anything printed between two table parts that ends the first table?
 
@@ -2436,9 +2512,42 @@ class MediaHandlersMixin(PDFParserState):
                 region.label in self._ANCHOR_BODY_LABELS
                 and len(region.content or "") >= self._ANCHOR_BODY_MIN_CHARS
             )
-            for region in self.region_summaries[previous_source + 1 : current_source]
+            for region in between
             if not self._TABLE_GOES_ON_RE.fullmatch((region.content or "").strip())
         )
+
+    def _printed_between(
+        self, previous_source: int, current_source: int, table_box: Box | None
+    ) -> list[RegionSummary]:
+        """The regions between two table parts, without the page heads and the cells
+        of the first part (in *table_box*) that the layout model took for other text.
+        """
+        page = self.region_summaries[previous_source].page
+        return [
+            region
+            for source, region in enumerate(
+                self.region_summaries[previous_source + 1 : current_source], previous_source + 1
+            )
+            if source not in self._running_head_sources
+            and not (region.page == page and _reaches_into(region.bbox, table_box))
+        ]
+
+    def _table_goes_on_notes(self, previous_source: int, current_source: int) -> set[str | None]:
+        """The numbers of the tables that notes between two parts say go on: "Table 2
+        (Continued)". None stands for a note without a number. Under a figure on the
+        same page such a note is the figure's.
+        """
+        notes: set[str | None] = set()
+        figure_page = None
+        for region in self.region_summaries[previous_source + 1 : current_source]:
+            text = " ".join((region.content or "").split())
+            if region.label in self._DECORATION_LABELS:  # a picture or a chart
+                figure_page = region.page
+            elif self._TABLE_GOES_ON_RE.fullmatch(text):
+                label = self._table_label(text)
+                if label is not None or region.page != figure_page:
+                    notes.add(label)
+        return notes
 
     def _is_row_between(self, item: CaptionCandidate, above: Box | None, below: Box | None) -> bool:
         """Is a short unlabelled caption box a row printed between two blocks of one table?"""
