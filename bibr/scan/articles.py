@@ -1,4 +1,4 @@
-"""Article boundaries on scanned pages.
+"""Article boundaries on scanned pages, and at both ends of a born-digital PDF.
 
 A scanned journal issue is cut into papers at page boundaries, so the first
 page of a paper often opens with the end of the previous article (its last
@@ -24,6 +24,9 @@ The split reads only the layout labels and the OCR text, in reading order:
 Page furniture (headers, footers, page numbers, margin text) is always kept:
 the downstream furniture logic already handles it and the running head can
 carry the journal name and DOI.
+
+:func:`split_digital_pages` reads born-digital PDFs. It looks at the first and the
+last page only and wants more proof.
 """
 
 from __future__ import annotations
@@ -31,7 +34,7 @@ from __future__ import annotations
 import dataclasses
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from bibr.ocr.types import OcrRegionResult
@@ -43,6 +46,8 @@ _FURNITURE_LABELS = frozenset(
 )
 # Floats and captions, dropped above the paper's title on its own page.
 _FLOAT_LABELS = frozenset({"image", "chart", "table", "figure_title", "algorithm"})
+# A picture and what is printed right under it.
+_PICTURE_LABELS = _FLOAT_LABELS | {"vision_footnote"}
 _REFERENCE_LABELS = frozenset({"reference", "reference_content"})
 _HEADING_LABELS = frozenset({"paragraph_title", "doc_title"})
 
@@ -55,6 +60,25 @@ _MIN_TITLE_CHARS = 8
 # The tail before the title is dropped only when it holds at least this many
 # reference regions, or a references heading.
 _MIN_TAIL_REFERENCE_REGIONS = 1
+# A born-digital page has to hold more of them: a single one above the title can be
+# the "Cite this article as".
+_MIN_DIGITAL_TAIL_REFERENCES = 2
+# The line below the authors that makes a plain heading over them the title of an article.
+_AFFILIATIONS_RE = re.compile(r"\s*authors?['’]? affiliations?\s*:", re.IGNORECASE)
+# What journals print in the space a short article leaves: folded titles (see _fold).
+_FILLER_RE = re.compile(r"\betymologia\b|^(?:eid podcast|the public health image library)\b")
+# What stands between the names in a line of authors, raised numbers and signs too.
+_NAME_BREAK_RE = re.compile(r"[,;&·•|/\d*∗†‡§¶]+|\band\b", re.IGNORECASE)
+_NAME_PARTICLES = frozenset(
+    {"al", "bin", "da", "das", "de", "del", "della", "den", "der", "di", "do", "dos", "du"}
+    | {"el", "ibn", "la", "le", "ten", "ter", "van", "von", "y"}
+)
+# Signs and words of a sentence or a heading, also of one in capital letters.
+_NO_AUTHORS_RE = re.compile(
+    r"[:?!()]|[^\W\d_]{4,}\.|\b(?:by|for|from|in|of|on|the|to|with)\b", re.IGNORECASE
+)
+# The first entry of a numbered reference list.
+_FIRST_ENTRY_RE = re.compile(r"\s*[\[(]?1\b")
 # A float counts as above the title when its bottom edge is no lower than the
 # title's top edge plus this slack (0..1000 page units).
 _ABOVE_SLACK = 5.0
@@ -255,6 +279,16 @@ def split_articles(
     if not drop:
         return ArticleSplit(pages=unchanged.pages, title_page=title_page)
 
+    split = _without(pages, drop)
+    split.title_page = title_page
+    split.next_article_at = (order[end][0], order[end][2].index) if end < len(order) else None
+    return split
+
+
+def _without(
+    pages: Sequence[Sequence[OcrRegionResult]], drop: Mapping[tuple[int, int], str]
+) -> ArticleSplit:
+    """The pages without the regions in *drop* (page, position -> reason)."""
     kept_pages: list[list[OcrRegionResult]] = []
     dropped: list[DroppedRegion] = []
     for page_idx, page in enumerate(pages):
@@ -266,17 +300,167 @@ def split_articles(
                 continue
             kept.append(region if region.index == len(kept) else _renumber(region, len(kept)))
         kept_pages.append(kept)
-    next_at = (order[end][0], order[end][2].index) if end < len(order) else None
-    return ArticleSplit(
-        pages=kept_pages, dropped=dropped, title_page=title_page, next_article_at=next_at
+    return ArticleSplit(pages=kept_pages, dropped=dropped)
+
+
+def _authors(text: str) -> int:
+    """How many names and degrees *text* holds if it is a line of authors, otherwise 0.
+
+    A name is two to five words with capital letters: "A. Quill", "Jo van der Tern".
+    """
+    if _NO_AUTHORS_RE.search(text):
+        return 0
+    names = degrees = 0
+    for part in _NAME_BREAK_RE.split(text):
+        words = [word for word in part.split() if len(word) > 1 or word.isupper()]
+        if not all(word[0].isupper() or word in _NAME_PARTICLES for word in words):
+            return 0
+        if len(words) == 1 and sum(ch.isupper() for ch in words[0]) > 1:
+            degrees += 1
+        elif 2 <= len(words) <= 5:
+            names += 1
+        elif words:
+            return 0
+    return names + degrees if names else 0
+
+
+def _names(text: str) -> set[str]:
+    """The words of *text* that begin with a capital letter."""
+    return {_fold(word) for word in re.findall(r"[^\W\d_]{3,}", text) if word[0].isupper()}
+
+
+def _is_latin(text: str) -> bool:
+    letters = [ch for ch in text if ch.isalpha()]
+    return 2 * sum("LATIN" in unicodedata.name(ch, "") for ch in letters) >= len(letters)
+
+
+def _is_title_page_again(region: OcrRegionResult, below: str, front: Sequence[str]) -> bool:
+    """Whether *region* prints the title of the paper that opens with *front* again: to
+    cite it, or in another language, with the same authors *below* it or in another script.
+    """
+    names, front_text = _names(below), " ".join(front)
+    return (
+        _fold(region.content) in {_fold(text) for text in front}
+        or _is_latin(region.content) != _is_latin(front_text)
+        or 2 * len(names & _names(front_text)) > len(names)
     )
+
+
+def _list_goes_on(regions: Iterable[OcrRegionResult]) -> bool:
+    """Whether *regions* go on with a reference list, so a notice stands in its middle."""
+    entry = next((region for region in regions if _is_reference_marker(region)), None)
+    return (
+        entry is not None
+        and _label(entry) in _REFERENCE_LABELS
+        and _FIRST_ENTRY_RE.match(entry.content) is None
+    )
+
+
+def _next_article_begins(page: Sequence[OcrRegionResult], title: int) -> int:
+    """The first region of the article whose title is region *title* of *page*.
+
+    The name of a section of the journal can stand over the title. A filler that runs
+    over the whole width below the paper's last lines can have its picture, and the note
+    under it, listed before its title.
+    """
+    boxes = [region.bbox_2d or [0.0] * 4 for region in page]
+    top, start = boxes[title][1], title
+    while start and _label(page[start - 1]) == "paragraph_title":
+        start -= 1
+    first = start
+    while first and boxes[first - 1][1] >= top and _label(page[first - 1]) in _PICTURE_LABELS:
+        first -= 1
+    own = (i for i in range(first) if _label(page[i]) not in _FURNITURE_LABELS)
+    return first if all(boxes[i][3] <= top + _ABOVE_SLACK for i in own) else start
+
+
+def split_digital_pages(
+    pages: Sequence[Sequence[OcrRegionResult]], scanned: Container[int] = ()
+) -> ArticleSplit:
+    """Drop what a born-digital PDF prints of the articles before and after its own.
+
+    A journal can cut the PDF of a short article from whole pages of its issue, so only
+    the first and the last page can hold another one. The end of the article before
+    stands in front of the title and holds references. The next article, or a filler of
+    the journal, has a title of its own behind this one's references. What is dropped is
+    lost, so a title counts only over its authors or with a filler's name. A file of one
+    page is left alone: nothing there tells the paper from its neighbours. Pages in
+    ``scanned`` are left to :func:`split_articles`.
+    """
+    order = [
+        (page_idx, pos, region)
+        for page_idx, page in enumerate(pages)
+        for pos, region in enumerate(page)
+        if region.content.strip() and _label(region) not in _FURNITURE_LABELS
+    ]
+    unchanged = ArticleSplit(pages=[list(page) for page in pages])
+    if not order:
+        return unchanged
+    first = order[0][0]
+    last = max(
+        page_idx
+        for page_idx, page in enumerate(pages)
+        if any(_label(region) not in _FURNITURE_LABELS for region in page)
+    )
+    if first == last:
+        return unchanged
+
+    def below(k: int) -> str:
+        return order[k + 1][2].content if k + 1 < len(order) else ""
+
+    def starts_article(k: int) -> bool:
+        region, authors = order[k][2], _authors(below(k))
+        affiliations = any(_AFFILIATIONS_RE.match(item[2].content) for item in order[k + 2 : k + 4])
+        if _label(region) == "paragraph_title":  # a plain heading needs both
+            return affiliations and authors > 0
+        return _can_start_article(region) and (affiliations or authors > 1)
+
+    def is_foreign(k: int) -> bool:
+        region = order[k][2]
+        if _can_start_article(region) and _FILLER_RE.search(_fold(region.content)):
+            return True
+        return starts_article(k) and not _is_title_page_again(region, below(k), front)
+
+    front = [region.content for page_idx, _, region in order if page_idx == first]
+    start = next((k for k in range(len(front)) if starts_article(k)), None)
+    drop: dict[tuple[int, int], str] = {}
+
+    def drop_between(begin: tuple[int, int], end: tuple[int, int], reason: str) -> None:
+        for page_idx, page in enumerate(pages):
+            for pos, region in enumerate(page):
+                if begin <= (page_idx, pos) < end and _label(region) not in _FURNITURE_LABELS:
+                    drop[(page_idx, pos)] = reason
+
+    if start is not None and first not in scanned:
+        tail = sum(_is_reference_marker(region) for *_, region in order[:start])
+        if tail >= _MIN_DIGITAL_TAIL_REFERENCES:
+            drop_between((first, 0), order[start][:2], "previous_article")
+
+    seen_references = False
+    for k in range(0 if start is None else start + 1, len(order)):
+        page_idx, pos, region = order[k]
+        if (
+            seen_references
+            and page_idx == last
+            and last not in scanned
+            # A page that the next article opens has nothing of the paper and is not in
+            # its file. A title at the top is a page head, or the paper goes on.
+            and order[k - 1][0] == page_idx
+            and is_foreign(k)
+            and not _list_goes_on(item[2] for item in order[k + 1 :])
+        ):
+            begin = _next_article_begins(pages[page_idx], pos)
+            drop_between((page_idx, begin), (len(pages), 0), "next_article")
+            break
+        seen_references = seen_references or _is_reference_marker(region)
+    return _without(pages, drop) if drop else unchanged
 
 
 def _renumber(region: OcrRegionResult, index: int) -> OcrRegionResult:
     return dataclasses.replace(region, index=index)
 
 
-def describe(split: ArticleSplit) -> str:
+def describe(split: ArticleSplit, where: str = " from scanned pages") -> str:
     """One sentence naming what the split removed, by reason and page (1-based)."""
     by_reason: dict[str, set[int]] = {}
     for item in split.dropped:
@@ -290,7 +474,6 @@ def describe(split: ArticleSplit) -> str:
         f"{names[reason]} (pages {', '.join(str(p) for p in sorted(pages))})"
         for reason, pages in sorted(by_reason.items())
     ]
-    return (
-        f"Dropped {len(split.dropped)} regions of neighbouring articles from scanned pages: "
-        + "; ".join(parts)
+    return f"Dropped {len(split.dropped)} regions of neighbouring articles{where}: " + "; ".join(
+        parts
     )

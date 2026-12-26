@@ -1,6 +1,7 @@
 """The scan path wired into the parse and OCR stages."""
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -90,6 +91,60 @@ async def test_parse_stage_leaves_regions_alone_by_default():
     fs = _scanned_file()
     parsed = await _parse(fs, _settings())
     assert [len(page) for page in parsed] == [2, 2]
+    assert fs.warnings == []
+
+
+def _digital_file():
+    """A letter on two pages of an issue, between the end of one and the start of another."""
+    fs = FileState(path=Path("letter.pdf"))
+    fs.pdf_inspection = SimpleNamespace(
+        pages=tuple(replace(page, char_count=3000) for page in _scan_inspection(2).pages)
+    )
+    fs.ocr_regions = [
+        [
+            _r(0, "header", "LETTERS"),
+            _r(1, "reference_content", "1. Moss A. Larvae. J Bog. 2019;1:2-3."),
+            _r(2, "reference_content", "2. Fern B. Bogs. J Bog. 2020;2:4-5."),
+            _r(3, "doc_title", "Fever after a Walk in the Wet Meadow"),
+            _r(4, "text", "Ada Quill, Bo Tern, Cem Ruff"),
+        ],
+        [
+            _r(0, "reference_content", "1. Reed C. Meadows. J Bog. 2021;3:6-7."),
+            _r(1, "doc_title", "Rash after Eating Raw Sorrel"),
+            _r(2, "text", "Eli Wren, Fay Stork"),
+        ],
+    ]
+    return fs
+
+
+@pytest.mark.asyncio
+async def test_parse_stage_drops_the_neighbours_of_a_digital_paper():
+    fs = _digital_file()
+    with patch("bibr.extract.front_role.build_front_regions", return_value=[]) as front:
+        parsed = await _parse(fs, _settings())
+
+    own = [
+        ["LETTERS", "Fever after a Walk in the Wet Meadow", "Ada Quill, Bo Tern, Cem Ruff"],
+        ["1. Reed C. Meadows. J Bog. 2021;3:6-7."],
+    ]
+    assert [[r.content for r in page] for page in parsed] == own
+    # The readers of the title and the authors get the same pages.
+    assert [[r.content for r in page] for page in front.call_args.args[0]] == own
+    assert [(w.code, w.message) for w in fs.warnings] == [
+        (
+            WarningCode.NEIGHBOUR_ARTICLES_DROPPED,
+            "Dropped 4 regions of neighbouring articles: the next article (pages 2); "
+            "the previous article's tail (pages 1)",
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_fault_in_the_search_for_neighbours_keeps_every_region():
+    fs = _digital_file()
+    with patch("bibr.scan.articles.split_digital_pages", side_effect=ValueError("no")):
+        parsed = await _parse(fs, _settings())
+    assert [len(page) for page in parsed] == [5, 3]
     assert fs.warnings == []
 
 
