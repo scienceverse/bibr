@@ -249,6 +249,10 @@ class _PageText:
     image_boxes: list[tuple[float, float, float, float]] = field(
         default_factory=list, repr=False, compare=False
     )
+    # The boxes of the text regions in PDF points, set before the first region is read.
+    text_boxes: Sequence[tuple[float, float, float, float]] = field(
+        default=(), repr=False, compare=False
+    )
     _glyphs_cache: list[tuple[str, tuple[float, float, float, float]]] | None = field(
         default=None, repr=False, compare=False
     )
@@ -628,7 +632,7 @@ def _read_text(page: _PageText, bbox: Sequence[float]) -> str:
         list(bbox), page.crop_box, page.rotation
     )
     return _reconstruct_text_from_records(
-        page.records, left, bottom, right, top, complete_lines=True
+        page.records, left, bottom, right, top, complete_lines=True, others=page.text_boxes
     )
 
 
@@ -1139,6 +1143,7 @@ def _fill_region(
             page.records,
             page.char_styles,
             *_normalized_bbox_to_pdf_points(list(read_box), page.crop_box, page.rotation),
+            others=page.text_boxes,
         )
         if styled is not None:
             region["_styled"] = styled
@@ -1964,6 +1969,9 @@ def _read_page(
     failed: Counter = Counter()
     failed_ids: set[int] = set()
     if page.char_count and not page.invisible:
+        from bibr.ocr.native_text import text_boxes
+
+        page.text_boxes = text_boxes(regions, page.crop_box, page.rotation)
         for region in readable:
             _drop_filled_private_use(region)
             if region.get("_native_text_used") and region.get("content"):

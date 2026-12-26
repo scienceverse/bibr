@@ -1051,6 +1051,18 @@ def test_good_prose_page_passes_every_gate():
     assert page.metrics["stopword_share"] > 0.2
 
 
+@pytest.mark.parametrize("edge", [704.0, 702.5, 701.0, 699.0, 694.0, 691.5, 689.5, 688.5, 687.0])
+def test_the_edge_between_two_text_boxes_breaks_no_line(edge):
+    """The commas of a line stand lower than its letters, and its capitals higher."""
+    lines = ["* Adjusted for age, sex, weight, and height.", *_PROSE]
+    boxes = [_box(60, edge, 560, 714), _box(60, 610, 560, edge)]
+
+    read = read_text_layer(_prose_pdf(lines), [[_region("text", box) for box in boxes]])
+
+    contents = [region["content"].strip() for region in read.layout_results[0]]
+    assert "\r\n".join(filter(None, contents)).split("\r\n") == lines
+
+
 def test_caesar_shifted_text_layer_fails():
     pdf = _prose_pdf([_caesar(line) for line in _PROSE])
 

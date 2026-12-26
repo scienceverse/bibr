@@ -315,6 +315,11 @@ column name, and names the tables to check first.
   manuscript came from Google Docs ("prediction error 61 62 63 increases"), had wide
   margins, or showed a chart or many formulas on the page. The numbered rows of a table in
   such a manuscript keep their numbers.
+- A text box no longer takes pieces of the line printed above or below it. Where the edge
+  of a box ran through that line, bibr read its commas and low letters: ", , , †Adjusted for
+  age", or "g . ." from "Fig. 1." in front of the caption. A line of the box itself is read
+  whole: a DOI at the lower edge was "htt//di/101017/s0033". In 645 recent papers this
+  changes 187, most often a note or a caption.
 
 **Evaluation**
 

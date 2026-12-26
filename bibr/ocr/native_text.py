@@ -1599,8 +1599,64 @@ def _resolve_region_hyphens(
     )
 
 
-# How far, in points, a line may stick out of a region's box and still be read whole.
+# How far, in points, a line that runs up the page may stick out of a box that reads it whole.
 _EDGE_LINE_OVERHANG = 2.0
+# The centres of the characters of a level line differ by no more than this in height, in points.
+_LINE_MAX_SPREAD = 12.0
+# How far, in points, a character can stand to the left of the one before it on its line.
+_LINE_MAX_STEP_BACK = 5.0
+
+
+def _held_by_neighbour(
+    line: Sequence[_CharRecord], inside: int, box: _Box, others: Sequence[_Box]
+) -> bool:
+    """Does a box above or below *box* hold more of a line than its *inside* characters?
+
+    A box in *box* or around it, such as a reference list around its entries, doesn't count:
+    their texts are compared later.
+    """
+    return any(
+        sum(left <= x <= right and bottom <= y <= top for _, x, y, _ in line) > inside
+        for left, bottom, right, top in others
+        if not bottom <= (box[1] + box[3]) / 2 <= top and not box[1] <= (bottom + top) / 2 <= box[3]
+    )
+
+
+def _lines_of_box(line: list[_CharRecord], box: _Box, others: Sequence[_Box]) -> list[int]:
+    """The characters that a box reads of a PDFium line which its top or bottom edge cuts.
+
+    A printed line belongs to the box that holds at least half of it, and more of it than the
+    boxes above and below. It is read whole there. The strict query would lose its commas,
+    full stops and low letters ("Therafor" for "Therapy for", "F1109" for "F1,109") or its
+    capitals ("eerences"). Of the line above the box it would take only those ("g . ." of
+    "Fig. 1.", ", , ."). Never expand across a column.
+
+    PDFium ends a line with the raised mark that opens the next one ("Bulgaria 9", "Kyung Hee
+    University"). It stands further left than the character before it, and is judged alone.
+    """
+    left, bottom, right, top = box
+    own: list[int] = []
+    start = 0
+    for end in range(1, len(line) + 1):
+        if end < len(line) and line[end][1] >= line[end - 1][1] - _LINE_MAX_STEP_BACK:
+            continue
+        printed = [k for k in range(start, end) if left <= line[k][1] <= right]
+        start = end
+        letters = [line[k] for k in printed if line[k][0].strip()]
+        heights = [y for _, _, y, _ in letters]
+        held = sum(bottom <= y <= top for y in heights)
+        if not held:
+            continue
+        low, high = min(heights), max(heights)
+        if high - low <= _LINE_MAX_SPREAD:
+            if 2 * held >= len(letters) and not _held_by_neighbour(letters, held, box, others):
+                own.extend(printed)
+        # A line that runs up the page: the edge can cut its first or last character.
+        elif low >= bottom - _EDGE_LINE_OVERHANG and high <= top + _EDGE_LINE_OVERHANG:
+            own.extend(printed)
+        else:
+            own.extend(k for k in printed if bottom <= line[k][2] <= top)
+    return own
 
 
 def _reconstruct_text_from_records(
@@ -1611,6 +1667,7 @@ def _reconstruct_text_from_records(
     top: float,
     *,
     complete_lines: bool = False,
+    others: Sequence[_Box] = (),
 ) -> str:
     """Reconstruct region text from precomputed char records via center-containment.
 
@@ -1621,7 +1678,8 @@ def _reconstruct_text_from_records(
     ``"\\r\\n"`` (matching ``get_text_bounded``'s line separator).
 
     With *complete_lines*, as in an extraction, a line that the top or bottom edge runs
-    through is read whole when at least two thirds of its characters lie inside.
+    through is read whole or not at all: it belongs to the box that holds most of it.
+    *others* are the text boxes of the page.
     """
     if complete_lines and not isinstance(records, _IndexedRecords):
         records = _IndexedRecords(records)
@@ -1635,34 +1693,18 @@ def _reconstruct_text_from_records(
                     parts.append("\r\n")
                 parts.append(run_text)
                 continue
-            inside = [
-                k
-                for k, (_, cx, cy, _) in enumerate(run_items)
-                if left <= cx <= right and bottom <= cy <= top
-            ]
+            if complete_lines and (min_y < bottom or max_y > top):
+                inside = _lines_of_box(run_items, (left, bottom, right, top), others)
+            else:
+                inside = [
+                    k
+                    for k, (_, cx, cy, _) in enumerate(run_items)
+                    if left <= cx <= right and bottom <= cy <= top
+                ]
             if not inside:
                 continue
             if parts:
                 parts.append("\r\n")
-            # The edge of a layout box can run through a line. The strict query then loses
-            # its commas, full stops and low letters ("Therafor" for "Therapy for", "F1109"
-            # for "F1,109") or its capitals ("eerences"). Never expand across a column.
-            if (
-                complete_lines
-                and left <= min_x
-                and max_x <= right
-                and min_y >= bottom - _EDGE_LINE_OVERHANG
-                and max_y <= top + _EDGE_LINE_OVERHANG
-                and 3 * len(inside) >= 2 * len(run_items)
-            ):
-                # PDFium ends a line with the raised mark that opens the next one ("Bulgaria 9",
-                # "Kyung Hee University"). The mark stands further left and is not this line's.
-                end = inside[-1] + 1
-                line_x = run_items[inside[-1]][1]
-                while end < len(run_items) and run_items[end][1] >= line_x:
-                    end += 1
-                parts.extend(item[0] for item in run_items[:end])
-                continue
             parts.extend(run_items[k][0] for k in inside)
         return "".join(parts)
 
@@ -1689,6 +1731,7 @@ def _text_from_bbox_on_textpage(
     rotation: int = 0,
     records: list[tuple[str, float, float, bool]] | None = None,
     complete_lines: bool = False,
+    others: Sequence[_Box] = (),
 ) -> str:
     """Extract text inside *bbox_normalized* from an already-open textpage.
 
@@ -1719,7 +1762,7 @@ def _text_from_bbox_on_textpage(
     if records is None:
         records = _build_page_char_records(textpage)
     return _reconstruct_text_from_records(
-        records, left, bottom, right, top, complete_lines=complete_lines
+        records, left, bottom, right, top, complete_lines=complete_lines, others=others
     )
 
 
@@ -2563,6 +2606,19 @@ def _prepare_page_fill_cache(
     return records
 
 
+# The layout boxes that are not read as lines of text.
+_NOT_TEXT_LABELS = frozenset({"image", "chart", "table", "header_image", "footer_image"})
+
+
+def text_boxes(regions: Sequence[dict], crop_box: _Box, rotation: int) -> list[_Box]:
+    """The boxes of a page's text regions in PDF points."""
+    return [
+        _normalized_bbox_to_pdf_points(region["bbox_2d"], crop_box, rotation)
+        for region in regions
+        if region.get("bbox_2d") and region.get("label") not in _NOT_TEXT_LABELS
+    ]
+
+
 def _fill_page_regions_from_textpage(
     textpage,
     crop_box: tuple[float, float, float, float],
@@ -2634,6 +2690,7 @@ def _fill_page_regions_from_textpage(
             textpage, box_pts, cache["image_boxes"], boxes=cache.get("boxes")
         )
 
+    boxes = text_boxes(regions, crop_box, rotation)
     for region in regions:
         label = region.get("label")
         if label not in eligible_labels:
@@ -2642,7 +2699,13 @@ def _fill_page_regions_from_textpage(
         if not bbox:
             continue
         native_text = _text_from_bbox_on_textpage(
-            textpage, crop_box, bbox, rotation=rotation, records=records, complete_lines=True
+            textpage,
+            crop_box,
+            bbox,
+            rotation=rotation,
+            records=records,
+            complete_lines=True,
+            others=boxes,
         )
         if not native_text:
             continue
@@ -2710,6 +2773,7 @@ def _fill_page_regions_from_textpage(
                 records,
                 cache["char_styles"],
                 *_normalized_bbox_to_pdf_points(bbox, crop_box, rotation),
+                others=boxes,
             )
             if styled is not None:
                 region["_styled"] = styled

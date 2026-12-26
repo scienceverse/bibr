@@ -26,7 +26,7 @@ import math
 import re
 from _ctypes import CFuncPtr
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from itertools import pairwise
 from typing import NamedTuple
 
@@ -702,18 +702,23 @@ def styled_text_in_box(
     bottom: float,
     right: float,
     top: float,
+    others: Sequence[tuple[float, float, float, float]] = (),
 ) -> str | None:
     """The styled source of the region ``[left, right] x [bottom, top]`` (PDF
-    points), read from the page's char records by centre containment; None
-    when no glyph in it is styled."""
+    points), with the characters that an extraction reads there (see
+    ``_reconstruct_text_from_records``); None when none of them is styled.
+    *others* are the text boxes of the page."""
     if not styles:
         return None
+    from bibr.ocr.native_text import _LINE_MAX_SPREAD, _lines_of_box
+
     # Rounding tolerance for _KEY_DIGITS = 2 is at most 0.005; pad by 0.05 so
     # no boundary glyph rounded into/out of [left, right] x [bottom, top] can
-    # be missed. Regions with zero styled glyphs short-circuit immediately.
+    # be missed. A line that the edge cuts can stand out by its own height.
+    # Regions with zero styled glyphs short-circuit immediately.
     pad = 0.05
     l_pad, r_pad = left - pad, right + pad
-    b_pad, t_pad = bottom - pad, top + pad
+    b_pad, t_pad = bottom - _LINE_MAX_SPREAD - pad, top + _LINE_MAX_SPREAD + pad
     region_styled_keys = [
         (sx, sy) for sx, sy in styles if l_pad <= sx <= r_pad and b_pad <= sy <= t_pad
     ]
@@ -744,19 +749,25 @@ def styled_text_in_box(
                 if builder:
                     pending_break = True
                 continue
-            for ch, cx, cy, _ in run_items:
-                if full_inside or (left <= cx <= right and bottom <= cy <= top):
-                    if pending_break:
-                        builder.add_char("\n", 0)
-                        pending_break = False
-                    style = (
-                        get_style((round(cx, _KEY_DIGITS), round(cy, _KEY_DIGITS)), 0)
-                        if (run_has_style and not ch.isspace())
-                        else 0
-                    )
-                    if style:
-                        any_style = True
-                    builder.add(ch, style)
+            if full_inside:
+                read = run_items
+            elif min_y < bottom or max_y > top:
+                own = _lines_of_box(run_items, (left, bottom, right, top), others)
+                read = [run_items[k] for k in own]
+            else:
+                read = [item for item in run_items if left <= item[1] <= right]
+            for ch, cx, cy, _ in read:
+                if pending_break:
+                    builder.add_char("\n", 0)
+                    pending_break = False
+                style = (
+                    get_style((round(cx, _KEY_DIGITS), round(cy, _KEY_DIGITS)), 0)
+                    if (run_has_style and not ch.isspace())
+                    else 0
+                )
+                if style:
+                    any_style = True
+                builder.add(ch, style)
             if builder:
                 pending_break = True
     else:
