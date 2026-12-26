@@ -79,7 +79,8 @@ logger = logging.getLogger(__name__)
 # signs of more publishers' math fonts, and reads the lines of a page turned by /Rotate
 # as the page is shown.
 # Version 32 keeps the type each heading is set in.
-_CACHE_FORMAT_VERSION = 32
+# Version 33 also removes line numbers that are drawn one digit at a time.
+_CACHE_FORMAT_VERSION = 33
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

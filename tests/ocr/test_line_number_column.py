@@ -12,8 +12,10 @@ text, a table's restarting row numbers or prefixed ids, one numbered page.
 
 from __future__ import annotations
 
+import pypdfium2
+
 from bibr.ocr import native_text
-from bibr.ocr.native_text import fill_native_text_and_fonts
+from bibr.ocr.native_text import fill_native_text_and_fonts, strip_furniture_objects
 from bibr.ocr.pdf_inspection import inspect_pdf
 from tests.ocr.test_watermark_text import _bt, _pdf, _width
 
@@ -140,6 +142,151 @@ def test_numbers_drawn_inside_a_form_are_removed():
     assert heading == "References"
 
 
+def _digits(value: int, y: float, *, right: float, size: float) -> bytes:
+    """A number with every digit drawn on its own."""
+    content, x = b"", right - _width(str(value), size)
+    for digit in str(value):
+        content += _bt(digit, x, y, size=size)
+        x += _width(digit, size)
+    return content
+
+
+def _google_docs_page(*, gap: float = 4.5, size: float = 8.0) -> bytes:
+    """Lines 95 to 106 the way Chrome prints a Google Docs manuscript: small
+    numbers, one object per digit, close in front of the text."""
+    content = b""
+    for index, line in enumerate(["References", *_REFERENCE_LINES]):
+        y = 700.0 - 25.0 * index
+        content += _digits(95 + index, y, right=_TEXT_LEFT - gap, size=size)
+        content += _bt(line, _TEXT_LEFT, y)
+    return _pdf(content, pages=2)
+
+
+def test_numbers_drawn_one_digit_at_a_time_are_removed():
+    regions = [_region(712.0, 696.0, "paragraph_title"), _region(687.0, 420.0, "reference_content")]
+
+    heading, references = _fill(_google_docs_page(), regions)
+
+    assert heading == "References"
+    assert references.splitlines() == _REFERENCE_LINES
+
+
+def test_a_number_drawn_one_digit_at_a_time_is_recorded_once():
+    pdf = pypdfium2.PdfDocument(_google_docs_page())
+    furniture: list = []
+
+    _, removed = strip_furniture_objects(pdf[0], furniture=furniture)
+
+    assert [text for _, _, text in furniture] == [str(value) for value in range(95, 107)]
+    assert removed == 5 * 2 + 7 * 3
+    _, box, _ = furniture[-1]
+    assert box[2] - box[0] > _width("10", 8.0)
+
+
+def test_large_numbers_a_word_space_before_their_text_are_kept():
+    """Numbers in the size of the text, with a word space behind them, are labels."""
+    (text,) = _fill(_google_docs_page(size=12.0), [_region(712.0, 420.0)])
+
+    assert text.splitlines()[0].startswith("95")
+    assert "106" in text
+
+
+def test_numbers_side_by_side_are_not_one_number():
+    boxes = [(0, (40.0, 0.0, 44.0, 6.0), "12"), (1, (47.5, 0.0, 51.5, 6.0), "13")]
+    assert [parts for parts, _, _ in native_text._joined_digits(boxes)] == [[0], [1]]
+    boxes = [(0, (40.0, 0.0, 44.0, 6.0), "12"), (1, (45.0, -12.0, 49.0, -6.0), "13")]
+    assert [parts for parts, _, _ in native_text._joined_digits(boxes)] == [[0], [1]]
+    boxes = [(0, (40.0, 0.0, 44.0, 6.0), "123"), (1, (45.0, 0.0, 49.0, 6.0), "45")]
+    assert native_text._joined_digits(boxes) == []
+
+
+def test_numbers_beside_a_wide_margin_are_removed():
+    """LaTeX's article class sets its text 111 pt in, and lineno the numbers 10 pt before it."""
+    content = b""
+    for index, line in enumerate(["References", *_REFERENCE_LINES]):
+        y = 700.0 - 25.0 * index
+        content += _number(95 + index, y, right=101.0, size=6.0) + _bt(line, 111.0, y)
+
+    (text,) = _fill(_pdf(content, pages=2), [_region(712.0, 420.0, left=60.0)])
+
+    assert text.splitlines() == ["References", *_REFERENCE_LINES]
+
+
+def _numbered_lines(*, between: int = 0, right: float = _NUMBER_RIGHT) -> bytes:
+    """Twelve numbered lines; under *between* of them stands one without a number."""
+    content = b""
+    for index in range(12):
+        y = 700.0 - 25.0 * index
+        content += _number(index + 1, y, right=right)
+        content += _bt(f"Line {index} of the text.", right + 20.0, y)
+        if index < between:
+            content += _bt("x = y + z", right + 60.0, y - 12.5)
+    return content
+
+
+def test_a_page_of_formulas_in_a_numbered_manuscript_loses_its_numbers():
+    formulas, plain = _numbered_lines(between=5), _numbered_lines()
+
+    (text,) = _fill(_pdf(formulas, extra_pages=(plain,) * 2), [_region(712.0, 400.0)])
+    assert text.splitlines()[0] == "Line 0 of the text."
+    assert "12" not in text
+
+    (text,) = _fill(_pdf(formulas, extra_pages=(formulas,) * 2), [_region(712.0, 400.0)])
+    assert text.splitlines()[0].startswith("1")
+
+    # Entries of two lines are a list, also where the line numbers would stand.
+    entries = _numbered_lines(between=12)
+    (text,) = _fill(_pdf(entries, extra_pages=(plain,) * 2), [_region(712.0, 400.0)])
+    assert text.splitlines()[0].startswith("1")
+
+
+def test_the_rows_of_a_table_in_a_numbered_manuscript_keep_their_numbers():
+    """The table's page has no line numbers; its first column stands further in than they do."""
+    table, plain = _numbered_lines(right=80.0), _numbered_lines()
+
+    (text,) = _fill(_pdf(table, extra_pages=(table, *(plain,) * 7)), [_region(712.0, 400.0)])
+
+    assert text.splitlines()[0].startswith("1")
+    assert "12 Line 11" in text
+
+
+def test_line_numbers_beside_a_chart_with_more_numbers_are_removed():
+    """The numbers at the axis stand further in, and there are more of them."""
+    axis = b"".join(
+        _number(10 * index, 420.0 + 12.0 * index, right=100.0, size=6.0) for index in range(14)
+    )
+
+    (text,) = _fill(_pdf(_numbered_lines() + axis, pages=2), [_region(712.0, 400.0)])
+
+    assert text.splitlines()[0] == "Line 0 of the text."
+    assert "130" in text
+
+
+def test_the_page_numbers_of_a_table_of_contents_in_a_numbered_manuscript_stay():
+    contents = _numbered_lines() + b"".join(
+        _bt(str(20 + index), 560.0, 700.0 - 25.0 * index) for index in range(12)
+    )
+
+    (text,) = _fill(_pdf(contents, extra_pages=(_numbered_lines(),) * 2), [_region(712.0, 400.0)])
+
+    assert text.splitlines()[0].startswith("Line 0 of the text.")
+    assert "20" in text
+    assert "31" in text
+
+
+def test_numbers_on_the_outer_side_of_facing_pages_are_removed():
+    left = _numbered_lines()
+    right = b"".join(
+        _bt(f"Line {index} of the text.", _TEXT_LEFT, 700.0 - 25.0 * index)
+        + _bt(str(index + 1), 560.0, 700.0 - 25.0 * index)
+        for index in range(12)
+    )
+
+    (text,) = _fill(_pdf(right, extra_pages=(left, right, left)), [_region(712.0, 400.0)])
+
+    assert text.splitlines() == [f"Line {index} of the text." for index in range(12)]
+
+
 def test_bare_numbered_reference_list_keeps_its_numbers():
     """One number per two-line entry: the continuation line sits between the numbers."""
     content = b""
@@ -255,4 +402,4 @@ def test_document_scan_skips_pages_that_fail_to_load():
         def __getitem__(self, index: int):
             raise RuntimeError("page failed to load")
 
-    assert native_text._document_is_line_numbered(_BrokenDocument()) is False
+    assert native_text._line_number_columns(_BrokenDocument()) == []
