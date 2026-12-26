@@ -53,7 +53,7 @@ from bibr.extract.letter_affiliations import (
     LETTERED_BYLINE,
     reconcile_letter_byline,
 )
-from bibr.extract.listed_affiliations import listed_addresses
+from bibr.extract.listed_affiliations import listed_addresses, shared_address
 from bibr.extract.metadata_precision import (
     refine_creator_given_names,
     refine_publication_date,
@@ -2845,7 +2845,7 @@ def _reconcile_address_list(authors: list[PaperAuthor], frame: pd.DataFrame) -> 
     It outranks what was read from page 1: some journals print only the address of the
     corresponding author there, which can have gone to everybody.
     """
-    if len(authors) < 2 or "text" not in frame or "page_number" not in frame:
+    if not authors or "text" not in frame or "page_number" not in frame:
         return
     pages = pd.to_numeric(frame["page_number"], errors="coerce")
     rows = [
@@ -2856,12 +2856,16 @@ def _reconcile_address_list(authors: list[PaperAuthor], frame: pd.DataFrame) -> 
     # A note outside the sections stands behind them, also behind those of the next page.
     rows.sort(key=lambda row: row[0])
 
+    def is_institution(address: str) -> bool:
+        return bool(_note_institution(address))
+
     listed = {
         n: [part for address in own if (part := _clean_affiliation_value(address))]
-        for n, own in listed_addresses(
-            rows, authors, lambda address: bool(_note_institution(address))
-        ).items()
+        for n, own in listed_addresses(rows, authors, is_institution).items()
     }
+    nobody = not listed and not any(author.affiliation for author in authors)
+    if nobody and (address := shared_address((text for _, text in rows), is_institution)):
+        listed = dict.fromkeys(range(len(authors)), [_clean_affiliation_value(address)])
     shared = len({author.affiliation for author in authors}) == 1
     opened = {f"{part.casefold()} (" for own in listed.values() for part in own}
     for n, author in enumerate(authors):

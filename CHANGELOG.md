@@ -236,7 +236,7 @@ column name, and names the tables to check first.
   it. bibr left most of these authors without an address. In 34 papers from these
   journals that nobody had looked at before, 83% of the authors now have the right
   addresses, before 14%. The names at the top of page 2 are read when a byline goes on
-  there.
+  there, and a single address behind "Author affiliation:" goes to all authors.
 - Authors get the affiliation of the raised letter behind their name also when it
   follows a post ("Medical Student") or when another author shows no letter. The
   address in "Edited by ..." is no affiliation of the authors.

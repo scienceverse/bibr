@@ -247,6 +247,7 @@ def test_a_byline_in_front_of_the_first_address_is_no_part_of_it():
         (["Yan Z. Ma", "Yi Zhang"], ("Y Z Ma PhD", "Y Zhang MA")),
         (["Tim D. Do", "Tim Doyle"], ("T D DO", "T Doyle DO")),
         (["Mia C. Kell", "Johannes T. Moss"], ("Mia Carla Kell", "J Th Moss")),
+        (["Quang Huy Nguyen", "Quoc Hung Nguyen"], ("Quang H. Nguyen", "Quoc H. Nguyen")),
     ],
 )
 def test_names_that_are_easily_confused(names, people):
@@ -354,6 +355,32 @@ def test_the_list_outranks_the_addresses_of_page_1(before, unlisted):
     text = f"Author Affiliations: {_LAKE} (Jones); {_CITY} (Yang)."
     got = _linked([_JONES, _YANG, _REED, "Al Kell"], (9, text), before=before)
     assert got == [_LAKE, _CITY, *unlisted]
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        (f"Author affiliation: {_LAKE}", _LAKE),
+        (f"Author affiliation: {_LAKE} YO1 7HH", f"{_LAKE} YO1 7HH"),
+        (f"Author Affiliations: {_LAKE}.", _LAKE),
+        # The list can go on in another row.
+        (f"Author affiliations: {_LAKE}", ""),
+        ("Author affiliation: Lake University, York,", ""),
+        (f"Author affiliation: {_LAKE}. Corresponding author: Nia Jones.", ""),
+        (f"Author affiliation: {_LAKE}; {_CITY}", ""),
+        (f"Author affiliation: {_LAKE} (Reed)", ""),
+        (f"Current affiliation: {_LAKE}", ""),
+        ("Author Affiliations: The affiliations of Lake University, York, are at the end.", ""),
+        ("Author affiliation: Kelp, sand and tides", ""),
+    ],
+)
+def test_one_address_behind_the_label_is_everybodys(text, found):
+    assert _linked([_JONES, _YANG], (1, text)) == [found] * 2
+    assert _linked([_JONES], (1, text)) == [found]
+    # It says nothing new where an address or a whole list was found.
+    assert _linked([_JONES, _YANG], (1, text), before=[_HILL, ""]) == [_HILL, ""]
+    listed = (9, f"Author Affiliations: {_HILL} (Jones); {_CITY} (Yang).")
+    assert _linked([_JONES, _YANG], (1, text), listed) == [_HILL, _CITY]
 
 
 @pytest.mark.parametrize(

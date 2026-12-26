@@ -31,6 +31,11 @@ _PEOPLE_RE = re.compile(r"\((?P<people>[^()]+)\)\s*(?:;|\.?\s*$)")
 _END_RE = re.compile(r"(?<=\))\s*\.(?!\w).*", re.DOTALL)
 # A page or a column can end within the names: the end of a group, the start of another.
 _CUT_PEOPLE_RE = re.compile(r"^[^()]+(?=\))|(?<=\()[^()]+$")
+# "Author affiliation: West University, Perth": one address, whole and without names.
+_ONE_ADDRESS_RE = re.compile(
+    r"\W*author\W?s?\W?\s*affiliation(?:s?\s*:\s*([^;()]+)\.|\s*:\s*([^;()]*[^\s;(),]))\s*",
+    re.IGNORECASE,
+)
 # "PhD", "MBBS", "FRCPsych": one word with two capitals or more.
 _DEGREE_RE = re.compile(r"(?:(?:(?![A-Z])[^\W\d_])*[A-Z]){2}[^\W\d_]*")
 _SEPARATOR_RE = re.compile(r"\s*,\s*(?:(?:and|&)\s+)?|\s+(?:and|&)\s+")
@@ -65,7 +70,7 @@ class _People:
 
     def _fits(self, name: str) -> list[int]:
         """The authors *name* fits; where several do, those it is printed most like."""
-        fits: list[tuple[tuple[bool, bool, bool], int]] = []
+        fits: list[tuple[tuple[bool, ...], int]] = []
         # "M.D. Nichols" is no doctor without a given name.
         for tokens in (name.split(), _strip_titles(name.split())):
             for k in range(1, len(tokens)):
@@ -77,6 +82,8 @@ class _People:
                     if _initials_compatible(printed, initials) and not (more and whole):
                         alike = (
                             _fold(given) == _fold(author.given),
+                            # "Quang H. Nguyen" is Quang Huy and not Quoc Hung.
+                            _fold(author.given).startswith(_fold(tokens[0])),
                             printed == initials,
                             # "H.-Y. Park" is Hyun-Young and "H. Y. Park" is Hye Yun.
                             ("-" in given) == ("-" in author.given),
@@ -196,6 +203,16 @@ def _without_label(texts: Sequence[str], people: _People) -> str:
         if people.are_in(text) or (begins and people.are_in("".join(texts[n + 1 : n + 2]))):
             parts.append(text)
     return _joined(parts)
+
+
+def shared_address(texts: Iterable[str], is_institution: Callable[[str], bool]) -> str | None:
+    """The address behind "Author affiliation:" where it is the only one: it is everybody's."""
+    for text in texts:
+        if found := _ONE_ADDRESS_RE.fullmatch(text):
+            address = found[1] or found[2]
+            if not _PROSE_RE.search(address) and is_institution(address):
+                return address
+    return None
 
 
 def listed_addresses(
