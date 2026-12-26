@@ -6,12 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+Standard mode puts fewer numbers of a table into the wrong row or under the wrong
+column name, and names the tables to check first.
+
 **When you upgrade**
 
+- bibr downloads a new table model (124 MB) when it first reads a PDF with a table.
+  The old one is no longer used.
+- A computer without internet access needs this model first. Read a PDF with a table
+  while it is online, or copy the model there. Without it, bibr only warns and rebuilds
+  tables from the positions of the words alone, which is much worse.
 - Papers in the OCR cache are read again once.
+- If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old model, remove the
+  setting. bibr cannot use that model any more: it logs a warning and rebuilds tables
+  from the positions of the words alone.
+- If `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` or
+  `GROQ_BASE_URL` in your environment names a public host with plain `http://`, bibr no
+  longer sends your key there. Use `https://`, or set `LLM_ALLOW_INSECURE_HTTP=true`.
 
 ### Added
 
+- Standard mode names the tables whose numbers may stand in the wrong row or column.
+  The new warning `VAL_TABLE_SUSPECT` in `extraction.validation.issues` gives their
+  numbers and pages, and `evidence_ids` their `table_id` (`table:2`). `bibr chew`,
+  `bibr inspect` and the demo show it. It never holds back a result. In our tests it
+  named 15% of the tables. Nearly half of these had a mistake, and one in ten of the
+  others.
 - `evaluation.jats_metrics` scores p-values, test statistics, tables, headings,
   paragraphs, statements and grant numbers against the publisher's XML. New
   measures: numbers in the right row and column of a table, with and without the
@@ -21,6 +41,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   each measure, and the shares with something missing, something false, or both.
 - `evaluation.evaluate` accepts each printed version of a title or a name when the
   gold lists several (`title_alternatives`, `name_alternatives`).
+
+### Changed
+
+- Standard mode finds the rows and columns of tables with another model,
+  [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl) by APEX:E3. bibr loads it from
+  [our unchanged copy](https://huggingface.co/scienceverse/bibr-ae3-tl). It looks at the
+  whole page, the old one only at the cut-out table. All words and numbers still come
+  from the PDF.
+  In the [300 new papers](LIMITATIONS.md#on-300-new-papers), 13% of the tables now have
+  a number in the wrong row, or a wrong row or column name; in 0.10.0 it was 26%. We
+  also used these papers to improve the reading. In 300 other papers, the share fell
+  from 24% to 14%.
+- bibr corrects the model where the printed words show more than it found. It adds
+  missed rows and columns, divides rows that share a box, and counts all lines of a
+  header as header rows. In a list of abbreviations, each entry is a row. Raised and
+  lowered marks stay with the word they belong to.
+- A name in the first column that stands for several rows is more often one merged
+  cell. `contents` repeats it in each of these rows, where it often left the later
+  rows empty.
+- A note below the last row that belongs to the table's area gets a row of its own.
+  Before, its words ran into the cells above.
 
 ### Fixed
 
@@ -42,14 +83,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   plain `http://` to a public host unless `LLM_ALLOW_INSECURE_HTTP=true`. A run with
   `--refs ref-llm` stops before the first paper; a run that only reviews references
   goes on with its local ones.
+- The same rule holds for the addresses that the libraries of OpenAI, Anthropic, Google
+  and Groq read from the environment on their own, such as `ANTHROPIC_BASE_URL`. An XL
+  run stops before the first paper and names the variable.
 - `bibr doctor` shows the reference settings a Standard run uses, and says when a
   configured server is not used. It asks for `REDIS_PASSWORD` where the server would
   refuse to start without it, and warns about a `REDIS_URL` it cannot read.
 - "Created with BioRender.com" below a figure is no longer listed as a link. An
   address with a path (`BioRender.com/m3o0ecx`) still is.
+- **A paper's own volume and pages.** Standard mode left `metadata.volume` empty for two
+  of three papers, although most print it on their pages: "BMC Psychology (2026) 14:1934",
+  "J. Clin. Med. 2026, 15, 9498". bibr now reads the volume, the issue and the pages or
+  article number from the running heads, and the journal when it found none. A line about
+  another work ("Reprinted from ...") is left out, and a value that was found is never
+  replaced. `SELF_CITATION_METADATA=false` turns it off.
+- The citation under a heading that says only "CITATION", as Frontiers prints it, is read
+  like one after "Citation:".
+- An article number is no longer replaced by the pages of the PDF printed after it
+  ("9(1): 12, pp. 1-20" is article 12, not page 1). Pages from 1 without an issue
+  ("2026, 7, 1-16") count the PDF as well and are left out.
 
 **Sections and headings**
 
+- **Headings nest as they are printed.** In a paper without section numbers bibr put
+  every heading between two parts on level 2: the subsections of "Participants"
+  stood beside it, and the "Method" and "Results" of each study beside "Study 1".
+  bibr now reads the level from the way a heading is printed: its size, its weight,
+  italics, capitals, and whether it is centred. So the third level of a manuscript in
+  APA style is found, too. That needs a PDF with a text layer. Scans, papers that number
+  their headings, theses with chapters, and papers that print parts and subsections
+  alike are read as before.
+- A heading and the first subsection right below it ("Methods" over "Study site") are
+  two headings where print shows it. bibr read some of them as one, "Methods Study
+  site".
+- A numbered study inside a part ("3.1 Study 1" under "3 Experiments") is a subsection
+  of that part, not a part of its own.
+- A subsection of a subsection takes the `section_type` of the part it lies in, as a
+  subsection of the part did before: "Build self-efficacy" under "Results" and "Concrete
+  experience" is not typed as methods.
+- A statement on the use of AI ("Generative AI statement", "Declaration of generative AI
+  and AI-assisted technologies in the writing process") is end matter
+  (`section_type` `endnote`). Some were filed as part of the methods or the discussion.
 - The Introduction stays whole when a box or a margin column ("Highlights",
   "Key points", "Keywords") is printed beside it. The text after the box was filed
   under the box. An introduction without a heading gets its own section when it
@@ -670,6 +744,17 @@ clearly worse. All results are on the
   still allows caching.
 - Serving now uses the deployment's reference settings for both cache
   lookup and extraction. If you pin `CACHE_VERSION`, change it on upgrade.
+
+## [0.9.6] - 2026-12-25
+
+New installations read papers again. Nothing else has changed since 0.9.5.
+
+### Fixed
+
+- `tokenizers` 1.0.0, released a day after bibr 0.9.5, lacks a method that bibr
+  needs. In every new installation, every paper failed with "Sentence segmenter failed
+  to load". bibr now asks for a version before 1.0. Upgrading to 0.9.6 also repairs an
+  installation that already has this problem.
 
 ## [0.9.5] - 2026-12-13
 

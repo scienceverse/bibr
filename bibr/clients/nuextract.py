@@ -597,7 +597,14 @@ class NuExtractNativeBackend:
             from openai import AsyncOpenAI
 
             from bibr.clients.providers.base import _CONNECT_TIMEOUT, sdk_timeout_seconds
+            from bibr.utils.hosts import refuse_plaintext_llm_key
 
+            refuse_plaintext_llm_key(
+                self._settings.llm.base_url,
+                self._settings.llm.api_key,
+                allow_insecure_http=self._settings.llm.allow_insecure_http,
+                provider="openai",
+            )
             kwargs: dict[str, Any] = {
                 "api_key": self._settings.llm.api_key or "not-needed",
                 "timeout": httpx.Timeout(
@@ -608,13 +615,6 @@ class NuExtractNativeBackend:
                 "max_retries": 0,
             }
             if self._settings.llm.base_url:
-                from bibr.utils.hosts import refuse_plaintext_llm_key
-
-                refuse_plaintext_llm_key(
-                    self._settings.llm.base_url,
-                    self._settings.llm.api_key,
-                    allow_insecure_http=self._settings.llm.allow_insecure_http,
-                )
                 kwargs["base_url"] = self._settings.llm.base_url
             self._client = AsyncOpenAI(**kwargs)
             self._client_sig = sig

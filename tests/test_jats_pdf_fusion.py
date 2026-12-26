@@ -438,6 +438,7 @@ class TestJatsPdfMultimodalFusion:
         assert tbl.page_number == 2
         assert tbl.parts[0].page_number == 2
         assert tbl.parts[0].bbox is not None
+        assert tbl.doubtful
         assert tbl.contents == [
             ["Arm", "Mean", "SD"],
             ["Control", "1.20", "0.15"],
@@ -447,6 +448,27 @@ class TestJatsPdfMultimodalFusion:
         assert len(recovered) == 1 and "(3x3)" in recovered[0].message
         # No discrepancy warnings when XML and PDF agree!
         assert not any(w.code == WarningCode.JATS_PDF_DISCREPANCY for w in report.warnings)
+
+    def test_a_recovered_table_without_numbers_is_not_doubtful(self):
+        contents = _parse_jats(SAMPLE_JATS)
+        pdf_bytes = _matching_companion_pdf()
+        for number, word in {
+            "1.20": "high",
+            "0.15": "wide",
+            "2.45": "weak",
+            "0.22": "thin",
+        }.items():
+            assert number.encode() in pdf_bytes
+            pdf_bytes = pdf_bytes.replace(number.encode(), word.encode())
+
+        report = fuse_jats_with_pdf(contents, pdf_bytes)
+
+        assert report.floats.tables_recovered == 1
+        assert contents.tables[0].contents[1:] == [
+            ["Control", "high", "wide"],
+            ["Treated", "weak", "thin"],
+        ]
+        assert not contents.tables[0].doubtful
 
     def test_include_figures_false_grounds_bboxes_without_rendering_crops(self):
         contents = _parse_jats(SAMPLE_JATS)

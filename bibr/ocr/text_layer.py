@@ -1004,6 +1004,7 @@ def _fill_region(
         _normalized_bbox_to_pdf_points,
         _resolve_region_hyphens,
     )
+    from bibr.ocr.table_headers import has_number_column
     from bibr.ocr.text_layer_tables import build_table_structure, ruling_lines_in_box
 
     label = str(region.get("label") or "")
@@ -1073,6 +1074,9 @@ def _fill_region(
         region["_text_layer_table_rows"] = rebuilt.grid
         region["_text_layer_table_header_rows"] = rebuilt.header_rows
         region["_text_layer_table_tsr_meta"] = tsr_meta
+        # About half of these tables have a number in the wrong place. A box without numbers,
+        # such as a list of abbreviations, has none to check.
+        region["_text_layer_table_doubtful"] = has_number_column(rebuilt.grid)
         _accept(region)
         region["_text_layer_table"] = True
         region["_text_layer_kind"] = "table_rebuilt"
@@ -1258,6 +1262,7 @@ def _blank(region: dict[str, Any]) -> None:
     region.pop("_text_layer_table", None)
     region.pop("_text_layer_table_rows", None)
     region.pop("_text_layer_table_header_rows", None)
+    region.pop("_text_layer_table_doubtful", None)
     region.pop("_text_layer_table_tsr_meta", None)
     region["_text_layer_kind"] = "unread"
     region["_text_layer_unread"] = True

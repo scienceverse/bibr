@@ -234,12 +234,28 @@ table and formula values to `table_tsr` and `formula_latex`.
 **Formula and table recognition.** On eligible text-layer pages,
 `bibr/pipeline/ocr_specialists.py` can upgrade display formulas to LaTeX
 and refine table structure. A failed batch gets a second attempt one
-region at a time. If a specialist is unavailable or a crop or prediction
-still fails, bibr keeps the affected region's text-layer reading and
-adds `OCR_SPECIALIST_FAILED` to that paper. Both the OCR disk cache and
+formula or page at a time. If a specialist is unavailable or a crop or
+prediction still fails, bibr keeps the affected region's text-layer reading
+and adds `OCR_SPECIALIST_FAILED` to that paper. Both the OCR disk cache and
 the serving cache skip the affected paper. Other papers in the batch
 remain eligible. A prediction rejected by the quality checks is a
 completed decision and can be cached.
+
+The table model (`bibr/ocr/table_tsr.py`) looks at the image of a page that
+has a table and says where the rows, columns, header and merged cells are. It
+does not read text: every word and number comes from the PDF. Where the printed
+words show more than the model found, bibr corrects it. It adds missed rows and
+columns, divides printed rows that share a box, counts all lines of the header,
+and gives a note below the last row a row of its own. In a list without a header,
+such as one of abbreviations, each entry is a row. The table rebuilt from glyph
+positions stays when the model finds no rows and columns, or when more than a
+fifth of the letters found no cell.
+
+Five signs show that a table was hard: a row or a column that the model is unsure
+about or that bibr added, more than 150 cells, more than three merged cells, and a
+cell with words in a column of numbers. A table with two of them is named in the
+warning `VAL_TABLE_SUSPECT` of the export. So is a table rebuilt from glyph
+positions that has a column of numbers.
 
 **Scan path (`bibr/scan/`).** Each inspected page is classed as born-digital,
 born-digital with a broken text layer (most of its text regions failed the
@@ -267,7 +283,7 @@ the paper's own references (`SCAN_ARTICLE_SPLIT` warning).
 
 - Maps region labels to content handlers via `LABEL_TREATMENT` dispatch dict
 - Runs sentence segmentation through the pipeline's wtpsplit-lite segmenter (local or served)
-- Reconstructs heading hierarchy, uses the PDF outline as a hint when `PIPELINE_OUTLINE_HEADINGS=true` (off by default), and handles multi-study scopes
+- Reconstructs heading hierarchy from section numbers, from the names and order of the headings and, where they carry no numbers, from the way they are printed (`heading_styles.py`); uses the PDF outline as a hint when `PIPELINE_OUTLINE_HEADINGS=true` (off by default), and handles multi-study scopes
 - Extracts tables, figures, footnotes, URL links, and inline figure/table references
 - Assigns captions and preserves ordered physical parts when figures or tables span multiple regions/pages
 
@@ -325,8 +341,15 @@ only what the extraction left empty (journal, volume, issue, pages, year; the
 title and authors only when none were found), through
 `field_decisions.fill_empty` for the decided fields, and records the check,
 the fields filled and where the two agree in
-`extraction.diagnostics.self_citation`. `SELF_CITATION_METADATA=false` turns
-it off; it runs only with the `ner` parse strategy.
+`extraction.diagnostics.self_citation`. It runs only with the `ner` parse
+strategy.
+
+The running heads come after that line (`bibr/extract/page_head_citation.py`).
+Post-parse collects the ones that print a volume, in the forms journals use; the
+identity stage takes the one that is the paper's own (it prints the paper's DOI
+or journal, or stands on two pages, and its year fits) and fills what is still
+empty of the volume, issue and pages, and the journal when none was found. No
+model reads them. `SELF_CITATION_METADATA=false` turns both off.
 
 Extraction and enrichment have separate completion evidence, so a failed or delayed
 external lookup need not force OCR and extraction to run again. The

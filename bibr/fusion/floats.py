@@ -35,7 +35,7 @@ from bibr.fusion.pdf_index import (
     PdfGraphicBox,
 )
 from bibr.ocr.image_utils import fitting_render_dpi, pil_to_bytes
-from bibr.ocr.table_headers import flatten_header_levels
+from bibr.ocr.table_headers import flatten_header_levels, has_number_column
 from bibr.ocr.text_layer_tables import build_table_structure, ruling_lines_in_box
 from bibr.ocr.utils import pdfium_lock
 from bibr.paper_contents import PaperFigurePart, PaperTablePart
@@ -636,9 +636,11 @@ def fuse_floats_with_pdf(
         table_bbox = located[0] if located is not None else cap_box
 
         # Recover cells for empty/<graphic>-only JATS tables from PDF text layer.
+        recovered = False
         if tbl.df.empty and len(tbl.df.columns) == 0:
             label_desc = f"Table {tbl.label}" if tbl.label else f"table #{tbl.table_id}"
-            if located is not None and _recover_empty_table(tbl, page, located[0]):
+            recovered = located is not None and _recover_empty_table(tbl, page, located[0])
+            if recovered:
                 report.tables_recovered += 1
                 report.warnings.append(
                     ProcessingWarning(
@@ -664,6 +666,7 @@ def fuse_floats_with_pdf(
                 bbox=table_bbox,
                 tbl_html=tbl.tbl_html,
                 df=tbl.df,
+                doubtful=recovered and has_number_column(tbl.contents),
             )
         ]
         report.tables_grounded += 1

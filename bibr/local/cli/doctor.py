@@ -952,7 +952,9 @@ def _run_doctor() -> None:
                 f"LLM provider: {provider} — {message}",
                 # A missing or unsupported SDK names its own install command.
                 hint=(
-                    "Install the package the message names"
+                    "Until then, bibr does not send the key"
+                    if message.startswith("Refusing to send")
+                    else "Install the package the message names"
                     if "install" in message.lower() and "key" not in message.lower()
                     else "Run bibr setup or set the key in .env"
                 ),

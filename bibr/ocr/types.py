@@ -75,6 +75,10 @@ class OcrRegionResult:
     font_weight: int | float | str | None = None
     font_bold: bool | None = None
     is_italic: bool | None = None
+    # The type a heading is set in: size in points, weight 4-8, whether it is upright
+    # and whether it is centred, None where it fills its lines (dominant_type and
+    # is_centred in bibr.ocr.char_styles). It gives the heading's level.
+    print_style: tuple[float, int, bool, bool | None] | None = None
     page_w: float | None = None
     page_h: float | None = None
     # Containment-correct region bbox in PDF points (bottom-left origin, y-up),
@@ -119,6 +123,8 @@ class OcrRegionResult:
     # parse_media can skip the HTML parse round-trip on rebuilt text-layer tables.
     text_layer_table_rows: list[list[str]] | None = None
     text_layer_table_header_rows: int | None = None
+    # Whether some values of the table may well stand in the wrong row or column.
+    text_layer_table_doubtful: bool | None = None
     # Original layout-space boxes when dehyphenation joins two regions.
     source_boxes: list[list[float]] | None = None
     # An entry of a list that layout boxed as a table (text_layer._part_into_entries):
@@ -180,6 +186,7 @@ class OcrRegionResult:
             font_weight=layout.get("_font_weight"),
             font_bold=layout.get("_font_bold"),
             is_italic=layout.get("_is_italic"),
+            print_style=layout.get("_print_style"),
             page_w=layout.get("_page_w"),
             page_h=layout.get("_page_h"),
             bbox_pdf_pts=layout.get("_bbox_pdf_pts"),
@@ -196,6 +203,7 @@ class OcrRegionResult:
             text_layer_table_rows=layout.get("_text_layer_table_rows"),
             text_layer_table_header_rows=layout.get("_text_layer_table_header_rows"),
             list_entry=layout.get("_list_entry"),
+            text_layer_table_doubtful=layout.get("_text_layer_table_doubtful"),
         )
 
     @classmethod
@@ -218,6 +226,7 @@ class OcrRegionResult:
             font_weight=d.get("_font_weight"),
             font_bold=d.get("_font_bold"),
             is_italic=d.get("_is_italic"),
+            print_style=tuple(d["_print_style"]) if d.get("_print_style") else None,
             page_w=d.get("_page_w"),
             page_h=d.get("_page_h"),
             bbox_pdf_pts=d.get("_bbox_pdf_pts"),
@@ -234,6 +243,7 @@ class OcrRegionResult:
             styled=d.get("_styled"),
             text_layer_table_rows=d.get("_text_layer_table_rows"),
             text_layer_table_header_rows=d.get("_text_layer_table_header_rows"),
+            text_layer_table_doubtful=d.get("_text_layer_table_doubtful"),
             source_boxes=d.get("_source_boxes"),
             list_entry=d.get("_list_entry"),
         )
@@ -257,6 +267,8 @@ class OcrRegionResult:
             out["_font_bold"] = self.font_bold
         if self.is_italic is not None:
             out["_is_italic"] = self.is_italic
+        if self.print_style is not None:
+            out["_print_style"] = list(self.print_style)
         if self.page_w is not None:
             out["_page_w"] = self.page_w
         if self.page_h is not None:
@@ -289,6 +301,8 @@ class OcrRegionResult:
             out["_text_layer_table_rows"] = self.text_layer_table_rows
         if self.text_layer_table_header_rows is not None:
             out["_text_layer_table_header_rows"] = self.text_layer_table_header_rows
+        if self.text_layer_table_doubtful is not None:
+            out["_text_layer_table_doubtful"] = self.text_layer_table_doubtful
         if self.source_boxes is not None:
             out["_source_boxes"] = self.source_boxes
         if self.list_entry is not None:

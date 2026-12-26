@@ -36,7 +36,7 @@ CUDA EP (``CUDAExecutionProvider``):
     weights while keeping LayerNorm, RoPE, Softmax, Attention scores, residuals,
     box/order/deform/CRF/classifier heads strictly FP32. Unlocks Ampere/Ada FP16
     Tensor Cores with verified ~100% exact parity across ModernBERT,
-    ``PP-DocLayoutV4``, MFR 1.5, and TATR v1.1.
+    ``PP-DocLayoutV4`` and MFR 1.5.
 
 CPU EP (``CPUExecutionProvider``):
   - **Per-row UINT8 embedding quantization**: shrinks giant FP32/FP16 embedding
@@ -44,7 +44,7 @@ CPU EP (``CPUExecutionProvider``):
   - **Per-channel QInt8 dynamic MatMul quantization** (shared
     ``DynamicQuantizeLinear`` across sibling MatMuls like Q/K/V, excluding
     sensitive heads/layers) for ModernBERT & SaT encoders. Vision/geometry
-    models (``PP-DocLayoutV4``, ``TATR v1.1``, ``MFR Encoder``) remain FP32 on
+    models (``PP-DocLayoutV4``, ``AE3-TL``, ``MFR Encoder``) remain FP32 on
     CPU to guarantee zero coordinate/LaTeX regression.
   - **SaT FP16 → FP32 upcast** (preserving FP16 ``attention_mask`` input for
     ``wtpsplit_lite``) + dynamic INT8 for ~2.5x CPU speedup.
@@ -2529,7 +2529,6 @@ _LAYOUT_FP16_EXCL = (
     "query_pos_head",
 )
 
-_TATR_EXCL = ("class_labels_classifier", "bbox_predictor")
 _MODERNBERT_FP16_EXCL = ("head", "classifier", "emission", "feature", "rotary")
 
 
@@ -2538,8 +2537,8 @@ def _classify_model_kind(model_name: str, model: _OnnxModel) -> str:
     low = (model_name or "").lower()
     if "layout" in low:
         return "layout"
-    if "tatr" in low or "table_tsr" in low or "table" in low:
-        return "tatr"
+    if "table" in low:
+        return "table"
     if "formula_mfr_encoder" in low or "mfr_enc" in low:
         return "mfr_encoder"
     if "formula_mfr" in low:
@@ -2856,10 +2855,10 @@ def _optimize_model_inplace(
             _prune_dead_nodes_and_inits(model.graph)
         return changed
 
-    if kind == "tatr":
-        # Keep TATR strictly FP32 on both CPU and CUDA: on CPU dyn-INT8 shifts
-        # dense table coordinates, and on CUDA TF32 FP32 runs ~6x faster than
-        # Cast-wrapped mixed-FP16 (3.2ms vs 19.2ms/table) with bit-exact parity.
+    if kind == "table":
+        # The table model stays FP32 on both CPU and CUDA: its boxes decide in
+        # which cell a number lands, and INT8 weights moved the boxes of dense
+        # rows in the model that bibr used before it (TATR).
         return changed
 
     if kind == "mfr_encoder":

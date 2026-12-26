@@ -1716,6 +1716,7 @@ class PDFParser(HeadingHandlersMixin):
                 bbox,
                 preparsed_rows=grid[:keep],
                 preparsed_header_rows=region.text_layer_table_header_rows,
+                doubtful=bool(region.text_layer_table_doubtful),
             )
         else:
             from bibr.structure.section_classifier import _classify_lookup
@@ -1881,7 +1882,14 @@ class PDFParser(HeadingHandlersMixin):
             # SECTION_HEADING, so a row demoted back to body/caption can
             # still join the carry-over, across a barrier.
             self._mark_carry_over_barrier()
-            self._handle_heading("paragraph_title", heading, page_number, bbox, from_ocr=from_ocr)
+            self._handle_heading(
+                "paragraph_title",
+                heading,
+                page_number,
+                bbox,
+                from_ocr=from_ocr,
+                print_style=(region_meta or {}).get("print_style"),
+            )
             return
 
         if self._stage_pending_table_label_fragment(
@@ -2045,6 +2053,7 @@ class PDFParser(HeadingHandlersMixin):
                 "font_size": region.font_size,
                 "font_bold": region.font_bold,
                 "is_italic": region.is_italic,
+                "print_style": region.print_style,
                 # The 0..1000 layout-space box; the export converts it to
                 # points on the displayed page (bibr.export.geometry).
                 "bbox": list(bbox_tuple) if bbox_tuple else None,
@@ -2123,7 +2132,14 @@ class PDFParser(HeadingHandlersMixin):
                 # _handle_heading); a heading demoted or dropped there leaves
                 # a barrier the carry-over can cross only in lowercase.
                 self._mark_carry_over_barrier()
-                self._handle_heading(effective_label, content, page_number, bbox, from_ocr=from_ocr)
+                self._handle_heading(
+                    effective_label,
+                    content,
+                    page_number,
+                    bbox,
+                    from_ocr=from_ocr,
+                    print_style=region.print_style,
+                )
 
             elif treatment == "section_hint":
                 self._flush_carry_over()
@@ -2195,6 +2211,7 @@ class PDFParser(HeadingHandlersMixin):
                     bbox,
                     preparsed_rows=table_rows,
                     preparsed_header_rows=region.text_layer_table_header_rows,
+                    doubtful=bool(region.text_layer_table_doubtful),
                 )
                 # A note the table's box took in follows the table as any note
                 # under a table does.

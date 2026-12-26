@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from bibr.document.model import DocumentLayer
     from bibr.extract.front_matter import FrontMatterResolution
     from bibr.extract.front_role import FrontRolePredictions
+    from bibr.extract.page_head_citation import PageHead
     from bibr.extract.self_citation import PrintedCitation
     from bibr.front_tagger.assemble import TaggedFrontMatter
     from bibr.models import PaperMetadata, PaperReference
@@ -90,6 +91,9 @@ CANONICAL_SECTION_ALIASES = {
         "methodology",
         "experimental",
         "materials and methods",
+        # Cell Press.
+        "star methods",
+        "star★methods",
         "materials & methods",
         "experimental section",
         "experimental design",
@@ -805,6 +809,11 @@ class PaperSection:
     # authoritative (like a numbered heading) and not overwrite it. Never
     # serialized (json_export builds SectionExport from named fields).
     outline_level_authoritative: bool = False
+    # Transient, never serialized: the type the heading is set in, read from the
+    # PDF text layer as (size in points, weight 4-8, upright, centred); "centred" is None
+    # where the heading fills its lines. None for a heading OCR read and for formats
+    # without pages. Consumed by ``nest_by_print`` in ``heading_styles.py``.
+    print_style: tuple[float, int, bool, bool | None] | None = None
     provenance: list[Provenance] = field(default_factory=list)
     children: list[PaperSection] = field(default_factory=list, repr=False, compare=False)
     # Internal provenance: an inferred label is not text printed in the document.
@@ -948,6 +957,8 @@ class PaperTablePart:
     tbl_html: str | None
     df: pd.DataFrame
     provenance: list[Provenance] = field(default_factory=list)
+    # True when some values may well stand in the wrong row or column.
+    doubtful: bool = False
 
     @property
     def contents(self) -> list[list[str]]:
@@ -983,6 +994,11 @@ class PaperTable:
     # Printed label without the word ("3", "3.1", "S2", "IV"), from the
     # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
     label: str | None = None
+
+    @property
+    def doubtful(self) -> bool:
+        """Whether some values of any part may well stand in the wrong row or column."""
+        return any(part.doubtful for part in self.parts)
 
     @property
     def contents(self) -> list[list[str]]:
@@ -1299,6 +1315,10 @@ class PaperContents:
     # PostParse (``DocumentLayer.columns_freed``). Keyword-only so positional
     # callers and the receipt staying last are unaffected; never exported.
     document: DocumentLayer | None = field(default=None, compare=False, repr=False, kw_only=True)
+    # The running heads that print the paper's volume and pages
+    # (``bibr.extract.page_head_citation``), used by the identity stage for
+    # what the labelled citation line does not give.
+    page_heads: tuple[PageHead, ...] = field(default=(), kw_only=True)
     # The paper's own citation line on its first page and its parse
     # (``bibr.extract.self_citation``), read in post-parse; the identity stage
     # compares it with the extraction and records what it filled in the

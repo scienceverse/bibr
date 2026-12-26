@@ -1282,9 +1282,13 @@ def _build_notes_md(paper_json: dict) -> str:
             continue
         seen.add(code)
     for issue in (extraction.get("validation") or {}).get("issues") or []:
-        field = _CHECK_FIELDS.get((issue or {}).get("code") or "")
+        code = (issue or {}).get("code") or ""
+        field = _CHECK_FIELDS.get(code)
         if field and field not in fields:
             fields.append(field)
+        elif code == "VAL_TABLE_SUSPECT":  # its message names the tables and their pages
+            message = str(issue.get("message") or "")
+            notes.append(f"{message[:1].upper()}{message[1:]}.")
     if fields:
         listed = ", ".join(fields[:-1]) + (" and " if len(fields) > 1 else "") + fields[-1]
         notes.append(f"bibr is less sure of {listed}; check them against the paper.")
