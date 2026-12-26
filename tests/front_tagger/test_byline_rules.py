@@ -688,6 +688,10 @@ def test_empty_authors_recover_collective_spaced_caps_and_above_title_honorifics
     [
         ("I-SPY2 Trial Investigators", [("", "I-SPY2 Trial Investigators")]),
         ("Study Group 2", []),
+        # The second line of the title.
+        ("A Phase-2 Study", []),
+        ("Phase-2 Study", []),
+        ("A Pilot Study", []),
     ],
 )
 def test_a_group_author_may_have_a_number_in_its_trials_name(line, names):
@@ -696,14 +700,14 @@ def test_a_group_author_may_have_a_number_in_its_trials_name(line, names):
 
 
 @pytest.mark.parametrize(
-    "byline",
+    ("byline", "ivo"),
     [
-        "Orla Venn a,b, Tilde Brask a,*, Ivo J. Marn c and Bea van Roth b",
-        "Orla Venn 1,2, Tilde Brask 1, Ivo J. Marn 3, Bea van Roth 2",
-        "Orla Venn, Tilde Brask, Ivo J. Marn, Bea van Roth",
+        ("Orla Venn a,b, Tilde Brask a,*, Ivo Marn c and Bea van Roth b", "Ivo"),
+        ("Orla Venn 1,2, Tilde Brask 1, Ivo J. Marn 3, Bea van Roth 2", "Ivo J."),
+        ("Orla Venn, Tilde Brask, Ivo J. Marn, Bea van Roth", "Ivo J."),
     ],
 )
-def test_a_list_of_names_read_as_an_address_is_the_byline(byline):
+def test_a_list_of_names_read_as_an_address_is_the_byline(byline, ivo):
     inp = tagger_input(
         ("doc_title", _TITLE), ("text", byline), ("text", "a Institute of Tides, Bergen")
     )
@@ -713,7 +717,7 @@ def test_a_list_of_names_read_as_an_address_is_the_byline(byline):
     assert _names(inp, tags) == [
         ("Orla", "Venn"),
         ("Tilde", "Brask"),
-        ("Ivo J.", "Marn"),
+        (ivo, "Marn"),
         ("Bea", "van Roth"),
     ]
     assert _names(inp, tags, rules=False) == []
@@ -725,6 +729,7 @@ def test_a_list_of_names_read_as_an_address_is_the_byline(byline):
         "Orla Venn Institute, Tilde Brask, Ivo Marn",  # an institution
         "New York, New Jersey, United States",  # a country
         "Port Blair, South Andaman",  # two items only
+        "New York, San Francisco, Los Angeles",  # cities only
         "Port Blair, South Andaman, 744101 India",  # more than names
     ],
 )

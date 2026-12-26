@@ -228,9 +228,10 @@ _BY_DOI, _BY_JOURNAL, _BY_REPETITION = 3, 2, 1
 _MANUSCRIPT_LABEL_RE = re.compile(
     r"^\W*published\s+in\s+final\s+edited\s+form\s+as\b\W*", re.IGNORECASE
 )
+# The last year is the volume's: the name can end with one ("Spine (Phila Pa 1976)", "Periodontol 2000").
 _MANUSCRIPT_RE = re.compile(
     _MANUSCRIPT_LABEL_RE.pattern
-    + r"(?P<name>[^;]{2,150}?)\.?\s*\b(?P<year>(?:19|20)\d\d)\b[^;:]{0,20};"
+    + r"(?P<name>[^;]{2,150}?)\.?\s*\b(?P<year>(?:19|20)\d\d)\b(?![^;]*\b(?:19|20)\d\d\b)[^;:]{0,20};"
     r"\s*(?P<volume>[^\s:;()]{1,12})\s*(?:\((?P<issue>[^()]{1,20})\))?\s*:"
     r"\s*(?:(?P<first>\w[\w.]*?)(?:\s?[-–]\s?(?P<last>\w[\w.]*?))?|[^.]{0,40})\s*\.\s*doi\b",
     re.IGNORECASE,
@@ -239,6 +240,12 @@ _MANUSCRIPT_FOOT_RE = re.compile(
     r"(?:.*\bauthor\s+manuscript\s+)?(?P<name>[^;]{2,150}?)\.?"
     r"\s+author\s+manuscript\s?;\s+available\s+in\s+PMC\b",
     re.IGNORECASE,
+)
+# PubMed Central tells journals of one name apart by their place or first year: "Health Aff (Millwood)".
+_JOURNAL_PLACE_RE = re.compile(r"\s*\([^()]*\)\s*$")
+_YEAR_IN_NAME_RE = re.compile(r"(?<=[^\W\d_])\s(?:19|20)\d\d$")
+_PREPRINT_SERVER_RE = re.compile(
+    r"(?:ar|bio|med|chem|psyar)xiv|res(?:earch)?\ssq(?:uare)?", re.IGNORECASE
 )
 
 
@@ -263,6 +270,8 @@ class PageHead:
     line: str
     name: str
     locator: PrintedLocator
+    # PubMed Central printed the line; it starts with the journal's name.
+    manuscript: bool = False
 
 
 def _pages(first: str | None, last: str | None) -> tuple[str | None, str | None]:
@@ -350,6 +359,9 @@ def read_locators(text: str) -> list[PrintedLocator]:
 
 
 def _manuscript_locator(match: re.Match[str]) -> PrintedLocator:
+    if not match["volume"].strip("0"):
+        # "2026 ; 0(0): 1-10" is in no volume yet.
+        return PrintedLocator("")
     first, last = match["first"], match["last"]
     if first == last and not re.fullmatch(r"\d{1,4}", first or ""):
         # An article number is printed as a range too, "8(12): 101070-101070".
@@ -362,11 +374,12 @@ def read_page_heads(lines: Iterable[str]) -> tuple[PageHead, ...]:
     heads = []
     for raw in lines:
         line = collapse_ws((raw or "")[:_MAX_LINE_CHARS])
-        if manuscript := _MANUSCRIPT_RE.match(line):
-            heads.append(PageHead(line, manuscript["name"], _manuscript_locator(manuscript)))
-            continue
-        if foot := _MANUSCRIPT_FOOT_RE.match(line):
-            heads.append(PageHead(line, foot["name"], PrintedLocator("")))
+        manuscript = _MANUSCRIPT_RE.match(line)
+        if found := manuscript or _MANUSCRIPT_FOOT_RE.match(line):
+            name = _JOURNAL_PLACE_RE.sub("", found["name"])
+            locator = _manuscript_locator(manuscript) if manuscript else PrintedLocator("")
+            if locator.volume or not _PREPRINT_SERVER_RE.fullmatch(name):
+                heads.append(PageHead(line, name, locator, manuscript=True))
             continue
         if not line or _OTHER_WORK_RE.search(line) or _TEMPLATE_RE.search(line):
             continue
@@ -544,6 +557,15 @@ def _printed_journal(name: str, families: Iterable[str | None]) -> str | None:
     return name if "." in name.rstrip(".") else name.rstrip(".")
 
 
+def _head_journal(head: PageHead, families: Iterable[str | None]) -> str | None:
+    """The journal's name that a running head prints; a manuscript's can end with a year."""
+    year = _YEAR_IN_NAME_RE.search(head.name) if head.manuscript else None
+    if year is None:
+        return _printed_journal(head.name, families)
+    name = _printed_journal(head.name[: year.start()], families)
+    return None if name is None else name + year.group()
+
+
 def _fill_journal(metadata, heads: Iterable[PageHead], locator: PrintedLocator) -> bool:
     from bibr.extract.field_decisions import FieldCandidate, fill_empty
 
@@ -552,7 +574,7 @@ def _fill_journal(metadata, heads: Iterable[PageHead], locator: PrintedLocator) 
         name
         for head in heads
         if head.locator.volume == locator.volume
-        and (name := _printed_journal(head.name, families)) is not None
+        and (name := _head_journal(head, families)) is not None
     }
     if len(names) != 1:
         return False

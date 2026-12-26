@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pytest
 
+from bibr.structure.floats_normalize import merge_figure_panels_with_remap
 from bibr.structure.pdf_parser import PDFParser
 
 _PARAGRAPH = (
@@ -202,6 +203,89 @@ def test_the_title_between_a_bare_label_and_the_figure_is_its_caption():
     assert body == [_PARAGRAPH]
 
 
+@pytest.mark.parametrize(
+    "text,caption",
+    [
+        (
+            "Flow of Participants Through the Trial",
+            "Figure 2\nFlow of Participants Through the Trial",
+        ),
+        (_PARAGRAPH, "Figure 2"),
+    ],
+)
+def test_between_two_figures_only_a_title_is_a_caption(text, caption):
+    page = [
+        _region(0, "image", bbox=[118, 90, 880, 400], image_b64="over"),
+        _region(1, "paragraph_title", "Figure 2", [118, 412, 190, 428]),
+        _region(2, "text", text, [119, 445, 880, 461]),
+        _region(3, "image", bbox=[118, 480, 880, 800], image_b64="under"),
+    ]
+
+    contents, body, _notes = _parse([page])
+
+    assert caption in [figure.caption for figure in contents.figures]
+    assert (text in body) is (caption == "Figure 2")
+
+
+@pytest.mark.parametrize("label,title", [("Figure 2", "Scree Plot"), ("Table 2", "Descriptives")])
+def test_a_note_belongs_to_the_nearest_label_over_it(label, title):
+    first = "Figure 1. Flow of participants through the trial."
+    note = "Note. Error bars show the standard error of the mean in each arm."
+    page = [
+        _region(0, "figure_title", first, [118, 60, 480, 74]),
+        _region(1, "image", bbox=[118, 90, 880, 400], image_b64="fig"),
+        _region(2, "text", label, [118, 430, 190, 444]),
+        _region(3, "text", title, [119, 454, 300, 468]),
+        _region(4, "image", bbox=[118, 480, 880, 760], image_b64="fig"),
+        _region(5, "text", note, [118, 770, 880, 800]),
+    ]
+
+    contents, _body, _notes = _parse([page])
+
+    assert first in [figure.caption for figure in contents.figures]
+
+
+def test_a_note_under_the_panels_of_a_figure_keeps_them_together():
+    """The title stands over four panels, the note under them; the box of the caption
+    must not cover the panels between the two."""
+    note = "Note. Error bars show the standard error of the mean in each arm."
+    panels = [
+        [141, 120, 497, 340],
+        [514, 120, 876, 340],
+        [142, 350, 495, 570],
+        [500, 350, 876, 570],
+    ]
+    page = [
+        _region(0, "figure_title", "Figure B1", [118, 60, 190, 74]),
+        _region(1, "figure_title", "Flow of Participants Through the Trial", [119, 84, 480, 98]),
+        *(_region(n, "chart", bbox=box, image_b64="fig") for n, box in enumerate(panels, 2)),
+        _region(6, "text", note, [118, 585, 875, 630]),
+    ]
+
+    contents, _body, _notes = _parse([page])
+    figures, _remap = merge_figure_panels_with_remap(contents.figures)
+
+    (figure,) = figures
+    assert figure.caption == f"Figure B1\nFlow of Participants Through the Trial\n{note}"
+
+
+def test_a_caption_reaches_down_to_the_last_of_its_boxes():
+    """Its label stands nearer to the figure over it, its last line to its own below."""
+    legend = "Flow of participants through the trial, with the reasons why some of them left"
+    page = [
+        _region(1, "image", bbox=[118, 20, 880, 60], image_b64="other"),
+        _region(2, "figure_title", "Figure 7", [118, 100, 190, 114]),
+        _region(3, "figure_title", legend, [118, 116, 880, 300]),
+        _region(4, "image", bbox=[118, 310, 880, 600], image_b64="own"),
+    ]
+
+    contents, _body, _notes = _parse([page])
+
+    captions = {figure.image_b64: figure.caption for figure in contents.figures}
+    assert captions["own"] == f"Figure 7\n{legend}"
+    assert not captions.get("other")
+
+
 @pytest.mark.parametrize("note_label", ["figure_title", "text", "vision_footnote"])
 @pytest.mark.parametrize("between,joined", [("A", True), ("The pretest went as planned.", False)])
 def test_the_note_under_an_apa_figure_belongs_to_the_title_over_it(note_label, between, joined):
@@ -230,6 +314,8 @@ def test_the_note_under_an_apa_figure_belongs_to_the_title_over_it(note_label, b
         # The paragraph stands further right, or lower, or has no figure beside it.
         (_DESCRIPTION, 0, [180, 444, 890, 520], 0),
         (_DESCRIPTION, 0, [108, 490, 890, 560], 0),
+        # The label is all that is printed under the figure.
+        (_DESCRIPTION, 0, [108, 462, 890, 540], 0),
         (_DESCRIPTION, 0, 0, [107, 700, 893, 900]),
         # The figure over the next column is not this one.
         (_DESCRIPTION, [110, 432, 160, 445], [108, 444, 480, 520], [520, 107, 893, 420]),

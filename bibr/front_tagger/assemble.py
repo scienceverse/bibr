@@ -989,9 +989,10 @@ def _beside_each_other(inp: TaggerInput, words: list[int]) -> list[int]:
     introduction stands between the halves. The tagger then stops after the
     first half or reads the introduction with it. The second half starts at the
     height of the first, in the column beside it, and the first breaks off in
-    mid-sentence.
+    mid-sentence. More paragraphs can follow in that column.
     """
     runs = _region_runs(inp, words)
+    tagged = {inp.words[run[0]].region for run in runs}
     for n, run in enumerate(runs):
         index = inp.words[run[0]].region
         left = inp.regions[index]
@@ -1005,9 +1006,20 @@ def _beside_each_other(inp: TaggerInput, words: list[int]) -> list[int]:
                 and abs(right.y0 - left.y0) <= _HALF_SLACK
                 and (right.label == "abstract" or abs(right.y1 - left.y1) <= _HALF_SLACK)
             ):
-                half = [i for i, word in enumerate(inp.words) if word.region == k]
-                after = [i for later in runs[n + 1 :] for i in later if inp.words[i].region > k]
-                ended = (right.text or "").rstrip()[-1:] in _SENTENCE_MARKS
+                beside = {k}
+                for j in range(k + 1, len(inp.regions)):
+                    more = inp.regions[j]
+                    if more.page != left.page or more.x0 < left.x1:
+                        continue
+                    if more.label != "abstract" and (
+                        j not in tagged or more.y1 > left.y1 + _HALF_SLACK
+                    ):
+                        break
+                    beside.add(j)
+                last = max(beside)
+                half = [i for i, word in enumerate(inp.words) if word.region in beside]
+                after = [i for later in runs[n + 1 :] for i in later if inp.words[i].region > last]
+                ended = (inp.regions[last].text or "").rstrip()[-1:] in _SENTENCE_MARKS
                 before = [i for earlier in runs[: n + 1] for i in earlier]
                 return before + half + ([] if ended else after)
     return words
@@ -1111,6 +1123,7 @@ def _abstract_after_companion(inp: TaggerInput, tags, after_region: int) -> list
 
     Once a region that the tagger or the layout reads as abstract was taken, only
     such regions are: MDPI prints the editor, the dates and the keywords below it.
+    Elsevier's keywords can stand between the heading and the text.
     """
     n_regions = len(inp.regions)
     words_by_region: dict[int, list[int]] = {}
@@ -1146,7 +1159,10 @@ def _abstract_after_companion(inp: TaggerInput, tags, after_region: int) -> list
         if out and _opens_companion(text, label == "paragraph_title"):
             break
         if _KEYWORDS_LINE_RE.match(text):
-            break
+            if out:
+                break
+            seen = True
+            continue
         own = words_by_region.get(reg_idx, [])
         abstract = label == "abstract" or any(_field(tags[i]) == "ABSTRACT" for i in own)
         if abstract or not seen:
@@ -3158,6 +3174,7 @@ def _byline_under_title(inp: TaggerInput, tags: list[str], spans: list[Span]) ->
             and any(_field(tags[i]) in (None, "FURNITURE") for i in members)
             and _COLLECTIVE_RE.search(region_text)
             and not _INSTITUTION_RE.search(region_text)
+            and not _SUBTITLE_RE.match(region_text)
             and not _ABSTRACT_HEADING_RE.match(member_texts[0])
             # A number of its own counts something ("Study group 2"); the one in a
             # trial's name does not ("I-SPY2 Trial Investigators").
@@ -3208,6 +3225,9 @@ def _byline_under_title(inp: TaggerInput, tags: list[str], spans: list[Span]) ->
             return
 
 
+# A subtitle in a line of its own: "A Pilot Study", "Phase-2 Study".
+_SUBTITLE_RE = re.compile(r"(?:an?|phase)\b", re.IGNORECASE)
+
 # A list of names that the tagger took for an address holds at least this many.
 _MIN_LISTED_NAMES = 3
 
@@ -3217,7 +3237,7 @@ def _byline_read_as_affiliation(inp: TaggerInput, tags: list[str]) -> None:
 
     The region is on the first page, names no institution and no country, and is
     made of whole names, separators and marks only: "Ada Reed a,b, Ben Heron c,
-    Cy Marn a".
+    Cy Marn a". Three cities look like three names, but have no marks or initials.
     """
     from bibr.extract.affiliation_rules import _is_country
 
@@ -3255,7 +3275,15 @@ def _byline_read_as_affiliation(inp: TaggerInput, tags: list[str]) -> None:
                 names.append(units)
                 i = units[-1][-1] + 1
         else:
-            if len(names) >= _MIN_LISTED_NAMES:
+            if len(names) >= _MIN_LISTED_NAMES and (
+                marks
+                or any(
+                    _SINGLE_INITIAL_RE.match(words[j].text)
+                    for units in names
+                    for unit in units
+                    for j in unit
+                )
+            ):
                 for i in members:
                     tags[i] = "O"
                 for units in names:

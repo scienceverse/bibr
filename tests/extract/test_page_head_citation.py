@@ -338,6 +338,48 @@ def test_an_author_manuscript_says_where_it_was_published(printed, expected):
     assert paper.metadata.published == "2026"
 
 
+@pytest.mark.parametrize(
+    ("printed", "journal"),
+    [
+        ("Polar Rec (Oslo 1976)", "Polar Rec"),
+        ("Polar Rec (1985)", "Polar Rec"),
+        ("Polar Rec (Oslo)", "Polar Rec"),
+        ("Glaciers 2000", "Glaciers 2000"),
+    ],
+)
+def test_the_name_of_a_manuscripts_journal_can_hold_a_place_or_a_year(printed, journal):
+    line = f"Published in final edited form as: {printed}. 2026 May 01; 42(5): 301–308. "
+    foot = f"{printed}. Author manuscript; available in PMC 2027 June 11."
+    for headers, published in [((), None), ([foot, foot], None), ((), "2026-05-01")]:
+        paper = _manuscript(
+            (f"{line}doi:10.5555/own.1.", 1, 1), headers=headers, published=published
+        )
+        apply_page_heads(paper)
+        assert _place(paper) == ("42", "5", "301", "308")
+        assert paper.metadata.journal == journal
+        assert paper.metadata.published == (published or "2026")
+
+
+def test_a_year_behind_the_name_in_another_page_head_is_not_read_as_part_of_it():
+    paper = _paper(*["Glaciers 2000 2026; 9(2): 101–120"] * 2, journal=None)
+    apply_page_heads(paper)
+    assert _place(paper) == ("9", "2", "101", "120")
+    assert not paper.metadata.journal
+
+
+def test_a_manuscript_in_no_volume_yet_has_no_pages():
+    line = "Published in final edited form as: Polar Rec. 2026 ; 0(0): 1–10. doi:10.5555/own.1."
+    paper = _manuscript((line, 1, 1))
+    assert apply_page_heads(paper) == ["journal"]
+    assert _place(paper) == (None, None, None, None)
+
+
+@pytest.mark.parametrize("server", ["ArXiv", "bioRxiv", "medRxiv", "Res Sq"])
+def test_a_preprint_has_no_journal(server):
+    foot = f"{server}. Author manuscript; available in PMC 2026 June 11."
+    assert apply_page_heads(_manuscript(headers=[foot, foot])) == []
+
+
 def test_the_line_of_an_author_manuscript_in_two_rows_or_in_the_page_head():
     in_two = _manuscript((_MANUSCRIPT, 1, 2), ("doi:10.5555/own.1.", 1, 2))
     as_head = _manuscript(headers=[f"{_MANUSCRIPT}doi:10.5555/own.1."])

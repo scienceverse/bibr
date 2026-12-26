@@ -1648,6 +1648,18 @@ class PDFParser(HeadingHandlersMixin):
         joined = fix_ocr_artifacts(joined, reference=False, links=self._link_targets)
         boxes = [box for region in regions if (box := bbox_to_tuple(region.bbox_2d)) is not None]
         if boxes and key not in self._legends_elsewhere:
+            # A note under the figure belongs to the text of the title over it, not to its box:
+            # that would cover all panels of the figure.
+            figures = [
+                (box[1] + box[3]) / 2
+                for region in self.json_result[key[0]]
+                if region.label in ("image", "chart") and (box := bbox_to_tuple(region.bbox_2d))
+            ]
+            boxes = [
+                box
+                for box in boxes
+                if not any(boxes[0][3] <= middle <= box[1] for middle in figures)
+            ]
             bbox = [
                 min(box[0] for box in boxes),
                 min(box[1] for box in boxes),

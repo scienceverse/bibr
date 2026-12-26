@@ -103,8 +103,10 @@ _FIGURE_MIN_OVERLAP = 0.2
 _BELOW_MIN_GAP = -8.0
 _BELOW_MAX_GAP = 20.0
 _BELOW_MIN_OVERLAP = 0.6
-# A paragraph under a bare label stands a little lower than a caption's next line.
+# A paragraph under a bare label stands a little lower than a caption's next line. Where the
+# figure stands over the label, only the next line is sure to be its caption.
 _PARAGRAPH_MAX_GAP = 30.0
+_NEXT_LINE_MAX_GAP = 6.0
 # A note printed at its figure, away from the caption.
 _NOTE_MAX_GAP = 30.0
 # How far a note can stick out from its caption and the figures at the caption.
@@ -138,19 +140,25 @@ def is_paragraph_of_figure(label: Box, box: Box, text: str, floats: Iterable[Box
     Manuscripts print it like the text of the paper, from the left edge of the label. The
     figure stands directly over the label or under the paragraph. A small letter goes on with
     a sentence whose last line began with "Fig. 2".
+
+    The label can also be all that is printed under a figure. What follows at a distance is
+    the text of the paper then, unless it is the title of another figure below it.
     """
     both = box_union(label, box)
-    return (
-        len(text.strip()) >= _MIN_FRAGMENT_CHARS
-        and _BELOW_MIN_GAP <= box[1] - label[3] <= _PARAGRAPH_MAX_GAP
-        and abs(box[0] - label[0]) <= _FLOAT_SPAN_TOLERANCE
-        and not _starts_lowercase(text)
-        and any(
-            -8 <= gap <= _FLOAT_MAX_GAP and _horizontal_overlap(item, both) >= _FIGURE_MIN_OVERLAP
-            for item in floats
-            for gap in (both[1] - item[3], item[1] - both[3])
-        )
-    )
+    gap = box[1] - label[3]
+    if (
+        len(text.strip()) < _MIN_FRAGMENT_CHARS
+        or not _BELOW_MIN_GAP <= gap <= _PARAGRAPH_MAX_GAP
+        or abs(box[0] - label[0]) > _FLOAT_SPAN_TOLERANCE
+        or _starts_lowercase(text)
+    ):
+        return False
+    near = [item for item in floats if _horizontal_overlap(item, both) >= _FIGURE_MIN_OVERLAP]
+    over = any(-8 <= both[1] - item[3] <= _FLOAT_MAX_GAP for item in near)
+    under = any(-8 <= item[1] - both[3] <= _FLOAT_MAX_GAP for item in near)
+    if over and gap > _NEXT_LINE_MAX_GAP:
+        return under and not _TERMINAL_RE.search(text)
+    return over or under
 
 
 def is_caption_permalink(caption: CaptionCandidate, line: CaptionCandidate) -> bool:
@@ -431,7 +439,8 @@ class _Page:
     def note_under_figure(self, caption: int, caption_box: Box) -> int | None:
         """The "Note." under a figure whose title stands over it, as in APA style.
 
-        Nothing but the parts of the figure and their letters stands between the two.
+        Nothing but the parts of the figure and their letters stands between the two. The
+        label of another figure or table can be as short as such a letter.
         """
         notes = [
             index
@@ -454,7 +463,11 @@ class _Page:
         ]
         figure = [index for index in between if self.labels[index] in _FLOAT_LABELS]
         words = [index for index in between if index not in figure]
-        if figure and all(len(self.texts[index]) < _MIN_FRAGMENT_CHARS for index in words):
+        if figure and all(
+            len(self.texts[index]) < _MIN_FRAGMENT_CHARS
+            and not any(opening_label(self.texts[index], kind) for kind in ("figure", "table"))
+            for index in words
+        ):
             return note
         return None
 

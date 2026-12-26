@@ -360,6 +360,23 @@ def test_the_abstract_after_skipped_highlights_ends_with_its_own_text(below):
     assert _abstract(inp, tags) == f"{BODY}."
 
 
+@pytest.mark.parametrize("last", [f"{BODY}.", None])
+def test_keywords_can_stand_between_the_heading_and_the_abstract(last):
+    # Elsevier prints them in the column beside the abstract.
+    rows = [("abstract", last)] if last else [("text", f"{SECOND}.")]
+    inp = tagger_input(
+        TITLE,
+        ("paragraph_title", "Highlights"),
+        ("text", HIGHLIGHTS),
+        ("paragraph_title", "ABSTRACT"),
+        ("text", "Keywords: reeds; quiet rivers; herons"),
+        *rows,
+        ("paragraph_title", "1. Introduction"),
+    )
+    tags = _titled(inp, ("ABSTRACT", HIGHLIGHTS), *([("ABSTRACT", last)] if last else []))
+    assert _abstract(inp, tags) == (last or HIGHLIGHTS)
+
+
 def test_an_abstract_after_skipped_highlights_goes_on_past_a_line_of_the_sidebar():
     inp = tagger_input(
         TITLE,
@@ -384,20 +401,21 @@ SECOND_HALF = "summers and found that they grew taller where the water ran slowl
 OPENING = "Reeds are tall plants of the river banks that many herons nest in."
 
 
-def _two_columns(second_label="abstract", *, first=FIRST_HALF, bottom=0.5):
+def _two_columns(second_label="abstract", *, first=FIRST_HALF, bottom=0.5, more=()):
     """The halves of an abstract over the two columns of the introduction."""
     boxes = [
         ("doc_title", TITLE[1], (0.1, 0.1, 0.9, 0.2)),
         ("abstract", first, (0.1, 0.38, 0.5, 0.5)),
         ("text", OPENING, (0.1, 0.52, 0.5, 0.8)),
         (second_label, SECOND_HALF, (0.51, 0.381, 0.9, bottom)),
+        *more,
         ("text", "The plain is wide.", (0.51, 0.52, 0.9, 0.8)),
     ]
-    rows = regions(*((label_, text) for label_, text, _ in boxes))
+    rows = regions(*((label_, text) for label_, text, *_ in boxes))
     return build_tagger_input(
         [
-            replace(row, x0=x0, y0=y0, x1=x1, y1=y1)
-            for row, (_, _, (x0, y0, x1, y1)) in zip(rows, boxes, strict=True)
+            replace(row, x0=x0, y0=y0, x1=x1, y1=y1, page=page[0] if page else row.page)
+            for row, (_, _, (x0, y0, x1, y1), *page) in zip(rows, boxes, strict=True)
         ]
     )
 
@@ -409,6 +427,47 @@ def _two_columns(second_label="abstract", *, first=FIRST_HALF, bottom=0.5):
 def test_both_halves_of_an_abstract_in_two_columns_are_read(second_label, tagged):
     inp = _two_columns(second_label)
     tags = _titled(inp, *(("ABSTRACT", text) for text in tagged))
+    assert _abstract(inp, tags) == f"{FIRST_HALF} {SECOND_HALF}"
+
+
+@pytest.mark.parametrize(("kind", "tagged"), [("text", True), ("abstract", False)])
+def test_the_second_half_of_an_abstract_can_have_several_paragraphs(kind, tagged):
+    results, ending = "Results: the reeds grew.", "Conclusions: slow water helps them."
+    inp = _two_columns(
+        bottom=0.41,
+        more=[
+            (kind, results, (0.51, 0.42, 0.9, 0.44)),
+            # The column can be the longer one of the two.
+            ("abstract", ending, (0.51, 0.45, 0.9, 0.51)),
+        ],
+    )
+    later = (("ABSTRACT", results), ("ABSTRACT", ending)) if tagged else ()
+    tags = _titled(inp, ("ABSTRACT", FIRST_HALF), ("ABSTRACT", SECOND_HALF), *later)
+    assert _abstract(inp, tags) == f"{FIRST_HALF} {SECOND_HALF} {results} {ending}"
+
+
+@pytest.mark.parametrize(
+    ("others", "tagged"),
+    [
+        # Over the first half, on the next page, and lower than the first half.
+        ([("text", "Received: 3 May 2026", (0.1, 0.3, 0.5, 0.32))], True),
+        ([("text", "Herons nest in them.", (0.51, 0.1, 0.9, 0.3), 1)], True),
+        ([("text", "Herons nest in them.", (0.51, 0.46, 0.9, 0.6))], True),
+        # Something else, and what stands below another heading.
+        ([("text", "Received: 3 May 2026", (0.51, 0.46, 0.9, 0.48))], False),
+        (
+            [
+                ("paragraph_title", "Contents", (0.51, 0.46, 0.9, 0.47)),
+                ("text", "1. Reeds and rivers.", (0.51, 0.475, 0.9, 0.49)),
+            ],
+            True,
+        ),
+    ],
+)
+def test_only_paragraphs_right_under_the_second_half_go_on_with_it(others, tagged):
+    inp = _two_columns(bottom=0.45, more=others)
+    later = [("ABSTRACT", others[-1][1])] if tagged else []
+    tags = _titled(inp, ("ABSTRACT", FIRST_HALF), ("ABSTRACT", SECOND_HALF), *later)
     assert _abstract(inp, tags) == f"{FIRST_HALF} {SECOND_HALF}"
 
 
