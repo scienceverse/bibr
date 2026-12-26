@@ -50,6 +50,10 @@ class _People:
     def __init__(self, authors: Sequence[PaperAuthor], *, family_alone: bool) -> None:
         self._position = {id(author): n for n, author in enumerate(authors)}
         self._families = _index_authors_by_family(list(authors))
+        self._words = [
+            [_fold(word) for word in f"{author.given or ''} {author.family or ''}".split()]
+            for author in authors
+        ]
         self._family_alone = family_alone
         full = {
             " ".join(f"{author.given} {author.family}".split())
@@ -82,7 +86,11 @@ class _People:
                 break
         if not fits and self._family_alone:
             alone = self._families.get(_fold("".join(tokens)), ())  # without "Dr"
-            return [self._position[id(author)] for author, _ in alone]
+            if alone:
+                return [self._position[id(author)] for author, _ in alone]
+            # "Lins de Souza" is Bruno Lins de Souza, however bibr parted the name.
+            words = [_fold(token) for token in tokens]
+            return [n for n, own in enumerate(self._words) if words and own[-len(words) :] == words]
         best = max((alike for alike, _ in fits), default=None)
         return [position for alike, position in fits if alike == best]
 

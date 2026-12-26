@@ -2853,6 +2853,8 @@ def _reconcile_address_list(authors: list[PaperAuthor], frame: pd.DataFrame) -> 
         for page, text in zip(pages, frame["text"], strict=True)
         if isinstance(text, str) and not pd.isna(page)
     ]
+    # A note outside the sections stands behind them, also behind those of the next page.
+    rows.sort(key=lambda row: row[0])
 
     listed = {
         n: [part for address in own if (part := _clean_affiliation_value(address))]

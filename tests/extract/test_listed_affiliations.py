@@ -81,6 +81,11 @@ def test_a_labelled_list_goes_on_in_the_next_column(rows):
     assert _linked([_JONES, _YANG, _REED], *rows) == [_LAKE, _CITY, _HILL]
 
 
+def test_a_list_goes_on_on_the_next_page_wherever_its_rows_stand():
+    first, second = f"Author Affiliations: {_LAKE} (Jones); City", f"Hospital, Leeds, UK ({_YANG})."
+    assert _linked([_JONES, _YANG], (10, second), (9, first)) == [_LAKE, _CITY]
+
+
 def test_a_list_without_a_label_can_end_with_a_full_stop_and_a_sentence_is_no_list():
     text = f"{_LAKE} (N A Jones PhD, B Yang MD); {_HILL} (J Reed MD)."
     assert _linked([_JONES, _YANG, _REED], (1, text)) == [_LAKE, _LAKE, _HILL]
@@ -247,6 +252,29 @@ def test_a_byline_in_front_of_the_first_address_is_no_part_of_it():
 def test_names_that_are_easily_confused(names, people):
     text = f"Author affiliations: {_LAKE} ({people[0]}); {_CITY} ({people[1]})"
     assert _linked(names, (1, text)) == [_LAKE, _CITY]
+
+
+@pytest.mark.parametrize(
+    ("printed", "found"),
+    [
+        # bibr takes "Souza" for the family name of Bruno Lins de Souza, the journal more words.
+        ("de Souza", _LAKE),
+        ("Lins de Souza", _LAKE),
+        ("Lins De Souza", _LAKE),
+        ("Bruno Lins de Souza", _LAKE),
+        ("Lins Souza", ""),
+        ("ins de Souza", ""),
+    ],
+)
+def test_a_family_name_can_have_more_words_than_bibr_took(printed, found):
+    text = f"Author Affiliations: {_LAKE} ({printed}); {_CITY} (Yang); {_HILL} (Reed)."
+    assert _linked(["Bruno Lins de Souza", _YANG, _REED], (9, text)) == [found, _CITY, _HILL]
+
+
+def test_the_end_of_two_names_is_nobody():
+    text = f"Author Affiliations: {_LAKE} (de Souza); {_CITY} (Yang); {_HILL} (Reed)."
+    names = ["Bruno Lins de Souza", _YANG, _REED, "Ana de Souza"]
+    assert _linked(names, (9, text)) == ["", _CITY, _HILL, ""]
 
 
 @pytest.mark.parametrize(

@@ -230,6 +230,13 @@ column name, and names the tables to check first.
   and 15 a complete one, and 14 addresses are new; none is lost.
 - The postal address for correspondence is no affiliation of its own when it only
   repeats a listed one with its street.
+- **Authors get their addresses in more journals.** JAMA, The Lancet and the CDC's
+  journals name the people of each address in brackets behind it ("Department of
+  Epidemiology, University of ... (Kell, Moss)"), the World Journal series in front of
+  it. bibr left most of these authors without an address. In 34 papers from these
+  journals that nobody had looked at before, 83% of the authors now have the right
+  addresses, before 14%. The names at the top of page 2 are read when a byline goes on
+  there.
 - Authors get the affiliation of the raised letter behind their name also when it
   follows a post ("Medical Student") or when another author shows no letter. The
   address in "Edited by ..." is no affiliation of the authors.
