@@ -2946,6 +2946,11 @@ class GlobalSettings(_BibrSettings):
         description="With no LLM, read the institution, department, city and country of each "
         "affiliation string with the local rules. Standard mode sets it; an XL run asks the LLM.",
     )
+    CONTRIBUTION_RULES: bool = Field(
+        False,
+        description="With no LLM, read each author's roles from the author-contributions statement "
+        "with the local rules. Standard mode sets it; an XL run asks the LLM.",
+    )
     SELF_CITATION_METADATA: bool = Field(
         True,
         description="Read the citation a paper prints on its first page ('Citation: ...', 'To "

@@ -196,6 +196,9 @@ _CREDIT_PHRASES: dict[str, tuple[str, ...]] = {
         "writing—review",
         "review & editing",
         "review and editing",
+        "reviewing & editing",
+        "reviewing and editing",
+        "review, editing",
         "revised the manuscript",
     ),
 }
@@ -204,6 +207,8 @@ _CREDIT_PHRASES: dict[str, tuple[str, ...]] = {
 def credit_roles(roles: list[str]) -> list[str]:
     """CRediT term URIs for free-text contribution *roles*, in CRediT order."""
     text = " | ".join(role.lower() for role in roles)
+    text = re.sub(r",\s*(?=(?:and|&)\s)", " ", text)  # "original draft, review, and editing"
+    text = re.sub(r"\s+", " ", text)
     return [
         CREDIT_BASE_URI + slug + "/"
         for slug, phrases in _CREDIT_PHRASES.items()

@@ -65,6 +65,7 @@ SETTING_MATURITY: dict[str, FeatureMaturity] = {
     "CITATION_RULE_TIER3": FeatureMaturity.INTERNAL,
     "FUNDING_RULES": FeatureMaturity.INTERNAL,
     "AFFILIATION_RULES": FeatureMaturity.INTERNAL,
+    "CONTRIBUTION_RULES": FeatureMaturity.INTERNAL,
     # Training-data capture & multi-recognizer consensus/escalation (internal)
     "REF_TRAINING_DATA_DIR": FeatureMaturity.INTERNAL,
     "OCR_CONSENSUS_BACKEND": FeatureMaturity.INTERNAL,

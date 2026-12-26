@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from bibr.clients.skipped import is_skipped, note_skipped
 from bibr.exceptions import ProcessingError
-from bibr.models import Affiliation, FundingEntry
+from bibr.models import ORGANIZATION_ROLE, Affiliation, FundingEntry
 from bibr.paper_contents import CanonicalSection
 
 if TYPE_CHECKING:
@@ -249,15 +249,17 @@ async def extract_structured_integrity(
     integrity_resolution: IntegrityStatementResolution | None = None,
     funding_rules: bool = False,
     affiliation_rules: bool = False,
+    contribution_rules: bool = False,
 ) -> None:
     """Parse structured funding, author contributions, and affiliations via a
     single LLM call.
 
     With no LLM (standard mode), ``funding_rules`` reads the funders and award
     numbers from the funding statement with the local rules
-    (:mod:`bibr.extract.funding_rules`), and ``affiliation_rules`` the parts of
-    each affiliation (:mod:`bibr.extract.affiliation_rules`); the roles stay
-    unparsed.
+    (:mod:`bibr.extract.funding_rules`), ``affiliation_rules`` the parts of
+    each affiliation (:mod:`bibr.extract.affiliation_rules`), and
+    ``contribution_rules`` each author's roles from the author-contributions
+    statement (:mod:`bibr.extract.contribution_rules`).
 
     Skips the call when the funding statement, author-contributions statement,
     and (deduped) affiliation list are all empty. Populates
@@ -287,6 +289,11 @@ async def extract_structured_integrity(
         )
         funding_text = metadata.funding_statement if canonical_legacy else None
     contributions_text = _text_for_type(contents, text_map, CanonicalSection.AUTHOR_CONTRIBUTIONS)
+    read_roles = (
+        contribution_rules
+        and is_skipped(llm_client)
+        and _apply_contribution_rules(contents, metadata, contributions_text)
+    )
     unique_affils, affil_author_ids = collect_affiliations(metadata.authors)
     # The tagger's rows that no author carries are only the local rules' to read.
     tagged_rows = affiliation_rules and is_skipped(llm_client) and bool(metadata.affiliations)
@@ -314,7 +321,7 @@ async def extract_structured_integrity(
                 if read
             },
         )
-        if not (read_funders or read_affiliations):
+        if not (read_funders or read_affiliations or read_roles):
             note_skipped(contents, "integrity")
         else:
             # Record what standard mode left to XL.
@@ -323,6 +330,8 @@ async def extract_structured_integrity(
                 note_skipped(contents, "integrity_funders")
             if not read_affiliations and (unique_affils or metadata.affiliations):
                 note_skipped(contents, "integrity_affiliations")
+            if not read_roles and contributions_text:
+                note_skipped(contents, "integrity_roles")
         return
 
     author_names = [(a.given, a.family) for a in metadata.authors]
@@ -411,6 +420,49 @@ async def extract_structured_integrity(
                 ),
             ),
         )
+
+
+def _apply_contribution_rules(
+    contents: PaperContents, metadata: PaperMetadata, statement: str | None
+) -> bool:
+    """Read each author's roles from the contributions statement with the local rules (no LLM).
+
+    The statement is the section of that name, or else what stands behind its label in another
+    section. The roles go onto the decided authors in place, as those of the LLM do, and the
+    author receipt records it. An input that declares roles (JATS) keeps them. Returns whether
+    any role was added.
+    """
+    from bibr.extract.contribution_rules import find_statement, parse_contributions
+    from bibr.extract.field_decisions import record_transforms
+
+    authors = metadata.authors
+    if not authors or any(role != ORGANIZATION_ROLE for a in authors for role in a.role):
+        return False
+    # A group's name is not looked for: "" matches nothing in the statement.
+    names = [
+        ("", "") if ORGANIZATION_ROLE in a.role else (a.given or "", a.family or "")
+        for a in authors
+    ]
+    roles = parse_contributions(statement or "", names)
+    if not roles:
+        rows = [(s.text, s.section_id) for s in contents.sentences if not s.is_display_formula]
+        roles = parse_contributions(find_statement(rows), names)
+    if not _add_roles(metadata.authors, roles):
+        return False
+    record_transforms(metadata, "author", "contribution_roles")
+    return True
+
+
+def _add_roles(authors: list[PaperAuthor], roles: dict[int, list[str]]) -> bool:
+    """Add ``roles``, by place in the byline, to the authors; a group keeps only its own.
+
+    Returns whether any role was added."""
+    added = False
+    for position, read in roles.items():
+        if ORGANIZATION_ROLE not in authors[position].role:
+            authors[position].role.extend(read)
+            added = True
+    return added
 
 
 def _apply_funding_rules(metadata: PaperMetadata, funding_text: str) -> None:

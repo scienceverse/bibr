@@ -594,6 +594,11 @@ Pay extra attention to:
   department, city and country with rules. They can take a research institute for
   the institution when they do not recognise the organisation above it, and they
   leave the institution empty when names run together.
+- Author roles in Standard mode (`role` and `credit_roles`). Rules read them from the
+  author-contributions statement. In 200 new papers they found 97% of the roles in the
+  publisher's XML, and 98% of the roles they gave were right (45 of these papers had
+  roles in their XML). An author gets no role when their initials fit two authors of the
+  paper, or when the statement prints letter codes instead of words.
 - Crossref enrichment and consolidation. Enrichment is opt-in (off unless
   `CROSSREF_ENRICH=true`, `--crossref`, or the API's `crossref=true` turns it
   on), and when it runs the external metadata can be missing, rate-limited,
