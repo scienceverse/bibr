@@ -320,6 +320,9 @@ column name, and names the tables to check first.
   age", or "g . ." from "Fig. 1." in front of the caption. A line of the box itself is read
   whole: a DOI at the lower edge was "htt//di/101017/s0033". In 645 recent papers this
   changes 187, most often a note or a caption.
+- An author line is read also when the PDF's font lacks some of the raised numbers behind
+  the names. The page then prints empty boxes for them. bibr left such a line out, and the
+  paper had no authors.
 
 **Evaluation**
 

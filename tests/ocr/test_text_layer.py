@@ -1618,6 +1618,20 @@ def test_isolated_marks_preserve_a_long_byline_without_loosening_word_internal_g
     assert _fill_with_text_layer(monkeypatch, damaged)[0] == "rejected"
 
 
+def test_a_long_byline_keeps_its_names_when_the_font_lacks_the_raised_marks(monkeypatch):
+    # The page prints an empty box behind the names: the font has no raised 4 to 9.
+    text = "Lina Morn¹, Dara M. Stewart\x01, Kai J. Romero², Ada Reed\x03,\r\nBen Heron³, " * 4
+    assert len(text) > 200 and text.count("\x01") + text.count("\x03") > len(text) // 100
+
+    outcome, region = _fill_with_text_layer(monkeypatch, text)
+
+    assert outcome == "filled"
+    assert region["content"] == text.replace("\x01", "�").replace("\x03", "�")
+    # Two side by side are a run of letters in a broken font.
+    doubled = text.replace("Stewart\x01", "Stewart\x01\x03", 1)
+    assert _fill_with_text_layer(monkeypatch, doubled)[0] == "rejected"
+
+
 def test_marking_does_not_excuse_the_other_usability_gates(monkeypatch):
     text = "(cid:12) (cid:13) a line that a broken font left behind in the layer \x01"
 
