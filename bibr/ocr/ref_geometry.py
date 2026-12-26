@@ -107,7 +107,11 @@ def _extract_page_chars(
     import pypdfium2 as pdfium
 
     from bibr.ocr.math_font_repair import math_font_repairs
-    from bibr.ocr.native_text import _SPACING_ACCENTS, compose_spacing_accents
+    from bibr.ocr.native_text import (
+        _SPACING_ACCENTS,
+        compose_spacing_accents,
+        with_calibri_ligatures,
+    )
 
     n_chars = textpage.count_chars()
     if not n_chars:
@@ -239,9 +243,7 @@ def _extract_page_chars(
             cached = char_boxes[i] if char_boxes is not None else None
             out_append((ch, cached if cached is not None else _box(i)))
         i += 1
-    if not has_spacing_accent:
-        return out
-    return compose_spacing_accents(out)
+    return with_calibri_ligatures(compose_spacing_accents(out) if has_spacing_accent else out)
 
 
 def recover_reference_lines(pdf_bytes: bytes) -> list[LineRecord]:

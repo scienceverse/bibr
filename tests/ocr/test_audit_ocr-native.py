@@ -99,6 +99,39 @@ def _inspect(pdf_bytes: bytes, region: dict = _WHOLE_PAGE, **overrides):
 
 
 # ---------------------------------------------------------------------------
+# Ligatures of Calibri that are read as the number of their glyph
+# ---------------------------------------------------------------------------
+
+_CALIBRI_CODES = {
+    **{0x21: "014C", 0x22: "01A9", 0x23: "019F", 0x24: "01AF", 0x25: "01AB"},
+    0x26: "03B2",
+}
+
+
+@pytest.mark.parametrize(
+    ("line", "printed"),
+    [
+        ('A!er a"en#on, the #me of e$ects and cu%ng', None),
+        ('The compe##on at h"ps://osf.io/ab12c', "The competition at https://osf.io/ab12c"),
+        ("!e and !tsuka left the sta#on", "Ōe and Ōtsuka left the station"),
+        ('T$ DUY, sta#on, # = 0.5, " x = 4, &"x', "TƯ DUY, station, Ɵ = 0.5, Ʃ x = 4, βƩx"),
+        ("The e$ect of the #me", "The effect of the time"),
+        ('Reeds are sca"ered, h"p', "Reeds are scattered, http"),
+        # No such letter inside a word: the thetas and sums of another font.
+        ("2d sin#, d#/dt, #i, sin#cos#d#d, tan#sec#", "2d sinƟ, dƟ/dt, Ɵi, sinƟcosƟdƟd, tanƟsecƟ"),
+        ('r = n"xy - "x"y, s"', "r = nƩxy - ƩxƩy, sƩ"),
+    ],
+)
+def test_a_ligature_read_as_the_number_of_its_glyph(line, printed):
+    printed = printed or "After attention, the time of effects and cutting"
+    pdf = _pdf(_lines(line), _CALIBRI_CODES)
+    assert _inspect(pdf).layout_results[0][0]["content"] == printed
+    # Tables are read from the characters.
+    page = pypdfium2.PdfDocument(pdf)[0]
+    assert "".join(ch for ch, _box in _extract_page_chars(page.get_textpage())) == printed
+
+
+# ---------------------------------------------------------------------------
 # References header
 # ---------------------------------------------------------------------------
 
