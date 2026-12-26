@@ -590,8 +590,105 @@ def test_an_award_goes_to_the_funder_it_belongs_to(statement, expected):
 
 
 @pytest.mark.parametrize(
+    ("statement", "expected"),
+    [
+        # A label in front of a sentence, and the same words as its subject.
+        ("Funding was provided by the Alpine Council.", [("Alpine Council", [])]),
+        ("Financial support was received from the Harbour Trust.", [("Harbour Trust", [])]),
+        ("Funding This study was supported by the Alpine Council.", [("Alpine Council", [])]),
+        # What the funder did not do, in the same sentence.
+        (
+            "Funded by the Harbour Trust (grant 12345); the funder had no role in study design.",
+            [("Harbour Trust", ["12345"])],
+        ),
+        (
+            "Funded by the Alpine Council, and the sponsors had no involvement in the analysis.",
+            [("Alpine Council", [])],
+        ),
+        # A framework programme of the EU, and the project in the EU's bracket.
+        (
+            "Funded by the European Research Council (ERC) under the European Union’s Horizon Europe "
+            "programme (grant agreement no. 101000000).",
+            [("European Research Council (ERC)", ["101000000"])],
+        ),
+        (
+            "Funded by the European Union (ERC, GRIPBOT, 101000000). Views are those of the authors.",
+            [("European Union (ERC)", ["101000000"])],
+        ),
+        # Who paid for a facility keeps the number; an agency paid by a ministry has it.
+        (
+            "We thank the Harbour Institute Core Facility, supported by the Alpine Council (222222).",
+            [("Harbour Institute Core Facility", []), ("Alpine Council", ["222222"])],
+        ),
+        (
+            "Supported by a Science Agency of Alpina grant funded by the Alpine government (No. 222222).",
+            [("Science Agency of Alpina", ["222222"]), ("Alpine government", [])],
+        ),
+        # Names of one word.
+        (
+            "Funded by Vetenskapsrådet (2019-01234), Alpfonden and Krebshilfe (70112345).",
+            [("Vetenskapsrådet", ["2019-01234"]), ("Alpfonden", []), ("Krebshilfe", ["70112345"])],
+        ),
+        (
+            "Funded by Alpfonden and Vetenskapsrådet.",
+            [("Alpfonden", []), ("Vetenskapsrådet", [])],
+        ),
+        # Agencies right in front of their numbers.
+        (
+            "Supported by NSF CAREER Award IIS-1800000, ONR N00014-19-1-0000, DARPA HR0011-20-C-0001.",
+            [
+                ("NSF", ["IIS-1800000"]),
+                ("ONR", ["N00014-19-1-0000"]),
+                ("DARPA", ["HR0011-20-C-0001"]),
+            ],
+        ),
+        (
+            "Supported by VA Merit Award I01 BX000000 and NIH R00 HL100000.",
+            [("VA", ["I01 BX000000"]), ("NIH", ["R00 HL100000"])],
+        ),
+        # Registrations of trials, reviews and people.
+        (
+            "Supported by the Harbour Trust. Clinical trial number: NCT01000000. PROSPERO "
+            "CRD42021000000. ORCID 0000-0002-1825-0097.",
+            [("Harbour Trust", [])],
+        ),
+        (
+            "Medical writing support was provided by Ada Reed, PhD, and funded by Alpine Pharma AG.",
+            [("Alpine Pharma AG", [])],
+        ),
+        (
+            "Supported by the Ministry of Science and Higher Education of the Russian Federation "
+            "(075-15-2021-0000).",
+            [
+                (
+                    "Ministry of Science and Higher Education of the Russian Federation",
+                    ["075-15-2021-0000"],
+                )
+            ],
+        ),
+        (
+            "Supported by Research to Prevent Blindness and the Alpine Diabetes Foundation and "
+            "Diabetes UK.",
+            [
+                ("Research to Prevent Blindness", []),
+                ("Alpine Diabetes Foundation", []),
+                ("Diabetes UK", []),
+            ],
+        ),
+        (
+            "Étude financée par l’Agence nationale de la recherche (ANR-20-CE36-0001).",
+            [("Agence nationale de la recherche", ["ANR-20-CE36-0001"])],
+        ),
+    ],
+)  # fmt: skip
+def test_what_a_reviewer_found(statement, expected):
+    assert parse_funding_statement(statement) == expected
+
+
+@pytest.mark.parametrize(
     "piece",
-    ["Alpine Trust, ", "Alpine’s ", "A", "(", "[2022] ", "AB12345, ", "Ada Reed was funded. ", "A/", "and the "],
+    ["Alpine Trust, ", "Alpine’s ", "A", "(", "[2022] ", "AB12345, ", "Ada Reed was funded. ", "A/", "and the ",
+     "Health, ", "\n"],
 )  # fmt: skip
 def test_the_time_grows_with_the_length_of_a_statement(piece):
     """A statement of 8,000 characters takes milliseconds, not minutes."""

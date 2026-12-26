@@ -42,7 +42,7 @@ from typing import NamedTuple
 
 _LABEL = re.compile(
     r"^\s*(?:funding(?:\s+(?:information|statement|sources?))?|financial\s+(?:support|disclosure)|"
-    r"sources?\s+of\s+funding|grant\s+support|acknowledg(?:e)?ments?)(?:\s*[:.\-–]\s*|\s+(?=[A-Z]))",
+    r"sources?\s+of\s+funding|grant\s+support|acknowledg(?:e)?ments?)(?:\s*[:.\-–]\s*|\s+(?=(?-i:[A-Z])))",
     re.I,
 )
 # Wiley's list: "Funding information: Agency A, Grant/Award Numbers: 12, 34; Agency B".
@@ -106,6 +106,13 @@ _BOILERPLATE = re.compile(
     r"\bdisclosed receipt of the following\b",
     re.I,
 )
+# "funded by the Alpine Council (12); the funder had no role in the study": the clause is cut off.
+_NO_ROLE = re.compile(
+    r"\s*[;,]\s*(?:(?:and|but|however|while|although)\b,?\s*)?(?:(?:the|these|our|study)\s+)*"
+    r"(?:funders?|sponsors?|funding\s+(?:bodies|body|agenc(?:y|ies)|sources?|organi[sz]ations?))\b[^.;]{0,60}?\b(?:no|any)\s+"
+    r"(?:role|involvement|influence)\b.*$",
+    re.I | re.S,
+)
 _FOLLOWING_FUNDED = re.compile(r"\b(?:supported|funded|funding from|grant)\b[^.]*\b[A-Z]{2,}")
 # A line break inside an identifier: "CMS- CSST-2021-A01", "EP/ W035154/1".
 _BROKEN_ID = re.compile(
@@ -156,7 +163,9 @@ _ANY_TOPIC = (
 _TOPIC = rf"{_ANY_TOPIC}(?:\s+{_ANY_TOPIC}){{0,2}}\b"
 _TOPIC_BEFORE = re.compile(rf"\b{_TOPIC_WORD}$", re.I)
 _TOPIC_FIRST = re.compile(rf"{_TOPIC_WORD}\b", re.I)
-_TOPICS_AFTER = re.compile(rf"(?:,\s*{_TOPIC})*,?\s+(?:and|&|y|e|und)\s+(?:the\s+)?{_TOPIC}", re.I)
+_TOPICS_AFTER = re.compile(
+    rf"(?:,\s*{_TOPIC}){{0,12}},?\s+(?:and|&|y|e|und)\s+(?:the\s+)?{_TOPIC}", re.I
+)
 _COMPANY_TAIL = re.compile(
     r"\.?,?\s+(?:(?:Co|Corp|Inc|Ltd|LLC|Limited|GmbH|S\.?A|PLC|LP|AG|B\.?V)\b\.?,?\s*)+"
 )
@@ -258,7 +267,7 @@ _PLACES = frozenset(
 _NOT_ACRONYM = frozenset(
     {"CTSA", "CTSI", "SPP", "SFB", "TRR", "CRC", "GRK", "RTG", "EXC", "US", "USA", "UK", "USD", "EUR", "GBP",
      "BRL", "AUD", "CAD", "CNY", "RMB", "JPY", "CHF", "SEK", "INR",
-     "MD", "PHD", "MSC", "BSC", "MBA", "MPH", "APC", "CC-BY", "PI", "PIS", "ORCID", "ROR", "DOI", "PR", "CI",
+     "MD", "PHD", "MSC", "BSC", "MBA", "MPH", "APC", "CC-BY", "PI", "PIS", "ORCID", "ROR", "DOI", "PROSPERO", "OSF", "PR", "CI",
      "ID", "CUP", "CIG", "IG", "DNA", "RNA", "HIV", "AIDS", "COVID", "MRI", "PET", "PCR", "EEG", "AI", "IT", "VR",
      "TCM", "ICU", "GPU", "CPU", "HPC", "GWAS", "OA", "WA", "TX", "CA", "NY", "MA", "PA", "NC", "NJ", "CT",
      "IL", "OH", "MN", "WI", "VA", "GA", "FL", "CO", "DC"}
@@ -305,6 +314,7 @@ _WELL_KNOWN = frozenset(
      "NIMH", "NINDS", "NIDDK", "NIAID", "NICHD", "NIGMS", "NIAMS", "NEI", "NIDA", "NIAAA", "NCATS", "NSTC", "MOST",
      "ICMR", "DST", "DBT", "SERB", "ANRF", "CSIR", "UGC", "CONICET", "CONACYT", "ANID", "FONDECYT", "AEI", "ISCIII"}
 )  # fmt: skip
+_OTHER_AGENCY = _WELL_KNOWN - {"NIHR"}  # "NIHR 204000" is the whole number
 # Behind these stands what was paid for: "the projects GRIPBOT (1) and HARBOURCELL (2)".
 _PROJECT_BEHIND = re.compile(
     r"\b(?:projects?|stud(?:y|ies)|trials?)\s+(?:(?:en)?titled\s+|called\s+|named\s+)?[“\"„‘']?$",
@@ -325,6 +335,11 @@ _CAPWORD = re.compile(
     r"(?:(?:von|van|de|e|i)?-?(?:[a-z]{1,5}[’'])?[^\W\d_a-zß-öø-ÿ][\w’'.&*-]*|\d+(?:st|nd|rd|th)\b)"
 )
 _ORDINAL = re.compile(r"\d+(?:st|nd|rd|th)")
+_FIXED_NAME = re.compile(
+    r"Research\s+to\s+Prevent\s+Blindness|Stand\s+Up\s+[Tt]o\s+Cancer|March\s+of\s+Dimes|Autism\s+Speaks|"
+    r"VA(?=\s+Merit\b)"
+)
+_ARTICLE = re.compile(r"[ld][’'](?=[A-ZÀ-Þ][a-zà-ÿ]{3})")  # "l’Agence"
 _NUMBERED_PROGRAMME = re.compile(
     r"(?:111|211|863|973|985)\s+(?:Project|Program(?:me)?|Plan)\b|STI\s?2030\s?[–-]?\s?Major\s+Projects?\b"
 )
@@ -408,6 +423,7 @@ _JOIN = re.compile(
     r"\s+(?:and|&)\s+(?:the|The)\s+|\s+(?:(?:and|&)|(?:y|e|et|und)(?:\s+(?:la|el|le|a|o|die|das|den|dem|"
     r"der))?)\s+(?=[A-Z])"
 )
+_RUSSIA = re.compile(r"\s+of\s+the\s+Russian\s+Federation\b")
 _BEFORE_NAME = r"(?:the\s+|an?\s+)?(?:20\d\d\s+)?[“\"]?$"
 # "by a Research Productivity Grant" names the grant, "by a Wellcome Trust grant" the funder: only an
 # organisation counts there.
@@ -430,7 +446,8 @@ _PAYS = re.compile(
 )
 # Behind these a name is no funder: a place of work, who got the money, who did the work.
 _NO_FUNDER_BEHIND = re.compile(
-    r"\b(?:(?:awarded|granted|given|made|paid|allotted|provided|allocated|grants?|funding|contribution|donations?|"
+    r"\b(?:(?:writing|editorial|technical|statistical|administrative)\s+(?:\w+\s+){0,3}(?:support|assistance|help)\s+"
+    r"(?:was|were)\s+provided\s+by|(?:awarded|granted|given|made|paid|allotted|provided|allocated|grants?|funding|contribution|donations?|"
     r"gifts?)\s+to|between|"
     r"(?:conducted|performed|carried\s+out|developed|operated|coordinated|led|managed|prepared|approved|hosted)\s+by|"
     r"(?:members?|fellows?|professors?|employees?|staff|students?|directors?)\s+(?:of|at)|"
@@ -489,7 +506,7 @@ _PERSON_CUE = re.compile(r"\b(?:to|awarded to|Dr\.?|Prof\.?)\s*$")
 _NUMBER_CUE = re.compile(r"\b(?:numbers?|nos?\.?|codes?|ref\.?|reference|id)\s*:?\s*$|#\s*$", re.I)
 # "Innovate UK", "Genome Canada", "Cancer Australia".
 _NATIONAL = re.compile(
-    r"(?!(?:North|South|East|West|Northern|Southern|Eastern|Western|Great|Greater|New|Central|University)\b)"
+    r"(?!(?:North|South|East|West|Northern|Southern|Eastern|Western|Great|Greater|New|Central|University|Horizon)\b)"
     r"[A-Z][\w-]+(?:\s+(?:and\s+)?[A-Z][\w-]+){0,3}\s+(?:UK|Canada|Ireland|Australia|Wales|Scotland|England|"
     r"Finland|Norway|Sweden|Denmark|Switzerland|Singapore|Europe|New Zealand|Québec|Quebec|Alberta|Manitoba|"
     r"Saskatchewan|Ontario|BC|Nova Scotia|Flanders|Wallonia|Queensland|France)|(?:Alberta|Prince Edward Island) Innovates"
@@ -548,7 +565,10 @@ _ADDRESS_GOES_ON = re.compile(
     rf",\s+(?:[A-Z]{{2}}\b|(?i:{'|'.join(re.escape(place) for place in sorted(_PLACES))})\b)"
 )
 # One word that says itself that it is a foundation: "Krebsstiftung", "Spierfonds".
-_ONE_WORD = re.compile(r"[\w-]*(?:stiftung|stichting|fonds|fonden|säätiö)", re.I)
+_ONE_WORD = re.compile(
+    r"[\w-]*(?:stiftung|stichting|fonds|fonden|säätiö|krebshilfe)|\w{3,}(?:rådet|fondet|stiftelsen|gemeinschaft)",
+    re.I,
+)
 _PERSON = re.compile(r"[A-Z][\w’'\-]+(?:\s+[A-Z]\.)?(?:\s+[A-Z][\w’'\-]+){1,2}")
 _INITIALS = re.compile(r"(?:[A-Z]\.?){2,4}")
 _INITIALS_SUBJECT = re.compile(r"\s+(?:was|is|were|are|has|have|acknowledges?|received|thanks?)\b")
@@ -609,7 +629,8 @@ _YEAR = re.compile(r"^(?:19|20)(\d\d)(?:\s*[-–/]\s*(?:(?:19|20)\d\d|(\d\d)))?$
 _ID_TAIL = re.compile(r"/[a-z]+$")  # "2020-67021-32855/project accession no. ..."
 # Numbers of other things: the funder in Crossref's registry, a language model, a web address.
 _NO_AWARD = re.compile(
-    r"\b(?:10\.)?13039\b|^(?:gpt|claude|gemini|llama)\b|^SCR_|^RRID|^M\dC\d\b|^STI\s?2030|\.(?:com|org|net|edu|cn|gov)$",
+    r"^(?:NCT|ISRCTN|ACTRN|ChiCTR|DRKS|CRD|UMIN|jRCT|NTR|CTRI|PACTR|RBR)[\w/-]*\d{4}|^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$|"
+    r"^20\d\d-\d{6}-\d\d$|\b(?:10\.)?13039\b|^(?:gpt|claude|gemini|llama)\b|^SCR_|^RRID|^M\dC\d\b|^STI\s?2030|\.(?:com|org|net|edu|cn|gov)$",
     re.I,
 )
 _CONTACT_BEFORE = re.compile(
@@ -657,6 +678,8 @@ _PAID_FROM = re.compile(
     r"(?:funded|financed|supported)\s+by\s+(?:the\s+)?",
     re.I,
 )
+_GRANT_WORD = re.compile(r"\b(?:grants?|programs?|projects?)\b", re.I)
+_MINISTRY = re.compile(r"\b(?:government|ministry|MSIT|MSIP|MOE|MEST)\b", re.I)
 _PART_OF = re.compile(r"\s*(?:\([^()]*\)\s*)?,?\s*(?:at|of|within|part\s+of)\s+(?:the\s+)?", re.I)
 # "the Alpine Foundation through the Harbour Leaders Fund (No. 1)"
 _THROUGH = re.compile(r"\s*(?:\([^()]*\)\s*)?,?\s*through\s+(?:the|its|their)\s+", re.I)
@@ -676,6 +699,7 @@ def parse_funding_statement(
     order of first mention; a funder named twice appears once with the awards of both mentions.
     """
     text = re.sub(r"[^\S\n]+", " ", statement or "")
+    text = re.sub(r"\n\s+", lambda m: "\n\n" if "\n" in m.group()[1:] else "\n", text)
     text = _REGISTRY.sub("", text)
     text = _BROKEN_ID.sub(lambda m: m.group().strip(), text)
     initials = _author_initials(authors)
@@ -691,6 +715,7 @@ def parse_funding_statement(
             continue
         if _FOOTNOTE.match(sentence):
             continue
+        sentence = _NO_ROLE.sub("", sentence)
         if _BOILERPLATE.search(sentence):
             # "The authors disclosed receipt of the following financial support ...: X was ..."
             if "following" in sentence and ":" in sentence:
@@ -943,6 +968,7 @@ def _name_extent(text: str, toks: Sequence[_Token], i: int) -> tuple[int, bool]:
 def _candidate_names(text: str) -> list[Span]:
     """Runs of capitalised words joined by name connectors, with an acronym or expansion after."""
     words = ((m.group().rstrip("."), m.start()) for m in _WORD.finditer(text))
+    words = ((w[2:], start + 2) if _ARTICLE.match(w) else (w, start) for w, start in words)
     # A hyphen between spaces is a dash: "Pessoal de Nível Superior - Brasil (CAPES)".
     toks = [(word, start, start + len(word)) for word, start in words if word.strip("-+*’'")]
     spans: list[Span] = []
@@ -952,6 +978,11 @@ def _candidate_names(text: str) -> list[Span]:
             i += 1
             continue
         start = toks[i][1]
+        if fixed := _FIXED_NAME.match(text, start):
+            spans.append((start, fixed.end(), fixed.group()))
+            while i < len(toks) and toks[i][1] < fixed.end():
+                i += 1
+            continue
         last, stopped = _name_extent(text, toks, i)
         end = toks[last][2] - (2 if _POSSESSIVE.search(toks[last][0]) else 0)
         if company := _COMPANY_TAIL.match(text, end):
@@ -966,7 +997,7 @@ def _candidate_names(text: str) -> list[Span]:
         if stopped and (kind := _GRANT_KIND.search(text, start, end)):
             # "Wellcome Trust Clinical Research Fellowship"
             owner = text[start : kind.start()].split()[-1]
-            if _HEAD.search(owner) or _one_acronym(owner) or owner in _KNOWN_SINGLE:
+            if _HEAD.search(owner) or _one_acronym(owner) or owner in _KNOWN_SINGLE | _WELL_KNOWN:
                 end = kind.start()
         name = text[start:end].strip(" .")
         owner, _, scheme = name.partition(" ")
@@ -1085,10 +1116,10 @@ def _split_joined(text: str, spans: list[Span]) -> list[Span]:
         for k, m in enumerate(joins):
             left = text[cut : m.start()]
             right = text[m.end() : joins[k + 1].start() if k + 1 < len(joins) else end]
-            right = _IN_BRACKETS.sub("", right)
+            right = _RUSSIA.sub("", _IN_BRACKETS.sub("", right))
             topics = _TOPIC_BEFORE.search(left) or _TOPIC_FIRST.match(right)
             # "Ministry of Science and the Arts"
-            own_topics = topics and not _names_one(text[m.end() : end])
+            own_topics = topics and not _names_one(_RUSSIA.sub("", text[m.end() : end]))
             if (
                 ("the" in m.group().lower() and not own_topics)
                 or (
@@ -1105,6 +1136,8 @@ def _split_joined(text: str, spans: list[Span]) -> list[Span]:
                 or (_HEAD.search(left) and _one_acronym(right) and not topics)
                 or (left.strip() in _KNOWN_SINGLE and not _COMPANY_WORD.match(right))
                 or (_HEAD.search(left) and right.strip() in _KNOWN_SINGLE)
+                or (_HEAD.search(left) and _NATIONAL.fullmatch(right.strip()))
+                or (_ONE_WORD.fullmatch(left.strip()) and _ONE_WORD.fullmatch(right.strip()))
             ):
                 out.append((cut, m.start(), left.strip(" .")))
                 cut = m.end()
@@ -1238,16 +1271,21 @@ def _is_funder(name: str, at: _Place, initials: set[str], families: set[str]) ->
         return False
     if _DESCRIBED.match(at.text, at.end) or _WAS_FUNDED.match(at.text, at.end):
         return False
+    if (fixed := _FIXED_NAME.match(at.text, at.start)) and fixed.end() == at.end:
+        return True
     if not (at.cued or at.listed) and _WORKS_THERE.match(at.text, at.end):
         return False
     if _AT.search(at.before) and (len(words) == 1 or _WORKPLACE.search(bare)):
         return False  # "... at the University of X"
     if _PROGRAMME_OWNER.match(at.text, at.end) and re.search(r"\bunder\s+the\s+$", at.before):
         return False  # "... under the European Union's Horizon 2020 programme"
+    if _FRAMEWORK.match(bare) and re.search(r"[’']s\s+$", at.before):
+        return False  # "... the European Union's Horizon Europe programme"
     organisation = bool(_HEAD.search(bare) or _NATIONAL.fullmatch(bare))
     acronym = any(_one_acronym(x) for x in bare.replace(".", " ").split())
+    in_list = at.cued or (at.listed and not (at.bracketed and bare not in _WELL_KNOWN))
     if not organisation and (
-        (at.bracketed and not (at.cued or at.listed))
+        (at.bracketed and not in_list)
         or _is_person(bare, at, initials, families)
         or (len(words) > 1 and not acronym and _GRANT_FROM.match(at.text, at.end))
         or (_QUOTE.search(at.before[-1:]) and _QUOTE.match(at.text, at.end))
@@ -1327,8 +1365,8 @@ def _is_short_funder(word: str, at: _Place, initials: set[str]) -> bool:
         return False
     if _WAS_PAID.match(at.text, at.end) or _NUMBER_CUE.search(at.before):
         return False  # "CP was funded by ...", "grant number UKRI REF EP/X023508/1"
-    if word in _KNOWN_SINGLE or _ONE_WORD.fullmatch(word):
-        return True
+    if word in _KNOWN_SINGLE or (_ONE_WORD.fullmatch(word) and not (at.bracketed and not at.cued)):
+        return True  # but not "Swedish Research Council (Vetenskapsrådet, 2020-01000)"
     if not all(_ACRONYM.match(x) for x in parts):
         return False
     if _ABBREVIATES.search(at.before) and at.text[at.end : at.end + 1] == ")":
@@ -1401,6 +1439,8 @@ def _award_spans(text: str) -> list[Span]:
         pos = m.end()
         while (seg := _CUED_ID.match(text, pos)) is not None:
             token = seg.group(1)
+            if token.split()[0] in _OTHER_AGENCY:
+                break  # "NSF 1931962, ONR N00014-19-1-2244": the next funder
             if not _id_shape(token.replace(" ", ""), True) or token.isalpha():
                 break
             if re.match(r"[a-z]+\s", token):
@@ -1446,6 +1486,8 @@ def _award_spans(text: str) -> list[Span]:
                 add(base, base + len(candidate))
     # 3) two-part identifiers: NIH activity code + serial ("R01 MH075750"), "GRK 2185/2"
     for t in _TWO_PART_ID.finditer(text):
+        if t.group().split()[0] in _OTHER_AGENCY:
+            continue
         if re.fullmatch(r"[A-Z]{2,4}", t.group().split()[0]) and not _TWO_PART_END.match(
             text, t.end()
         ):
@@ -1480,7 +1522,7 @@ def _receivers(sentence: str, funders: list[Span]) -> list[int]:
     for k, (start, _, name) in enumerate(funders):
         gap = sentence[funders[k - 1][1] : start] if k else ""
         paid = (
-            _PAID_FROM.fullmatch(gap)
+            (_PAID_FROM.fullmatch(gap) and (_GRANT_WORD.search(gap) or _MINISTRY.search(name)))
             or (_PARENT.fullmatch(name) and _PART_OF.fullmatch(gap))
             or (_SCHEME.search(name) and _THROUGH.fullmatch(gap))
         )
