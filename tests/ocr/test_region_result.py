@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from bibr.ocr.types import OcrRegionResult
@@ -245,12 +247,15 @@ def test_from_dict_roundtrips_to_dict():
         font_weight="bold",
         font_bold=True,
         is_italic=False,
+        print_style=(11.5, 7, True, False),
         page_w=595.0,
         page_h=842.0,
         native_text_used=True,
         bbox_pdf_pts=[0.61, 1.68, 1.83, 3.35],
     )
     assert OcrRegionResult.from_dict(r.to_dict()) == r
+    # The page cache is JSON: the type comes back from a list.
+    assert OcrRegionResult.from_dict(json.loads(json.dumps(r.to_dict()))) == r
 
 
 def test_from_dict_minimal_legacy_dict_gets_consumer_defaults():

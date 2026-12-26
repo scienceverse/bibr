@@ -60,6 +60,9 @@ _PART_HEADINGS: frozenset[str] = frozenset(
         "methodology",
         "materials and methods",
         "materials & methods",
+        # Cell Press.
+        "star methods",
+        "star★methods",
         "experimental",
         "experimental section",
         "results",
@@ -214,6 +217,9 @@ def _section_number(header: str) -> _SectionNumber | None:
     m = _SECTION_NUMBER_RE.match(header)
     if m:
         path = tuple(int(part) for part in m.group(1).split("."))
+        if len(path) == 2 and path[1] == 0:
+            # "2.0 Experiment 1" is part 2, over "2.1 Method".
+            path = path[:1]
         if len(path) > 1 or path[0] <= _MAX_SECTION_NUMBER:
             return _SectionNumber(path, "arabic", header[m.end() :])
         return None
@@ -673,7 +679,7 @@ def _names_results_part(text: str) -> bool:
     return any(piece in _RESULTS_PART_NAMES for piece in pieces)
 
 
-def _names_discussion_part(text: str) -> bool:
+def names_discussion_part(text: str) -> bool:
     """Whether a heading's words name a discussion part that is not also a
     results part."""
     return "discussion" in _part_name_key(text) and not _names_results_part(text)
@@ -686,7 +692,7 @@ def _opens_discussion(sec: PaperSection) -> bool:
     header = sec.header or ""
     if _names_results_part(header):
         return False
-    return sec.section_type == CanonicalSection.DISCUSSION or _names_discussion_part(header)
+    return sec.section_type == CanonicalSection.DISCUSSION or names_discussion_part(header)
 
 
 def _marker_remainder(header: str) -> str:
@@ -887,6 +893,16 @@ def body_numbered_section_ids(sections: list[PaperSection]) -> frozenset[int]:
     )
 
 
+def body_section_numbers(sections: list[PaperSection]) -> dict[int, tuple[int | str, ...]]:
+    """The body section number of each heading printed with one, by section id
+    ("2.3" -> (2, 3))."""
+    return {
+        section_id: number.path
+        for section_id, number in _document_section_numbers(sections).items()
+        if number.kind in _BODY_NUMBER_KINDS
+    }
+
+
 def assign_hierarchy_from_top_level(
     sections: list[PaperSection],
     scope_ids: dict[int, int] | None = None,
@@ -926,6 +942,8 @@ def assign_hierarchy_from_top_level(
 
     Level-0 sections (root) are never reparented.
     """
+    from bibr.structure.section_classifier import is_ai_statement
+
     markers = marker_ids or set()
     appendix_ids = repair_appendix_hierarchy(sections)
     doc = _DocumentHeadings.of(sections)
@@ -970,9 +988,10 @@ def assign_hierarchy_from_top_level(
                 last_body = sec
             continue
 
-        if sec.section_id in markers:
+        if sec.section_id in markers and (number is None or len(number.path) == 1):
             # Study marker header ("Study 2"): a level-1 scope opener. A
-            # numbered one ("2 Study 1") is the numbered parent of 2.1.
+            # numbered one ("2 Study 1") is the numbered parent of 2.1, and
+            # "3.1 Study 1" is a subsection of 3 like any other.
             sec.level = 1
             sec.parent_section_id = 0
             last_body = sec
@@ -980,7 +999,7 @@ def assign_hierarchy_from_top_level(
             # Only the words after the marker prefix ("Study 2:") count, not
             # the section type: a bare "Study 2" is no discussion, and "Study
             # 1: Results and Discussion" reports results.
-            after_discussion = _names_discussion_part(_marker_remainder(sec.header or ""))
+            after_discussion = names_discussion_part(_marker_remainder(sec.header or ""))
             if number is not None:
                 numbered.append((sec, number.path))
             continue
@@ -1032,7 +1051,7 @@ def assign_hierarchy_from_top_level(
         ):
             if (
                 last_body is not None
-                and sec.section_type in _STATEMENT_TYPES
+                and (sec.section_type in _STATEMENT_TYPES or is_ai_statement(header))
                 and is_declarations_heading(last_body.header or "")
             ):
                 sec.level = min(last_body.level + 1, _MAX_LEVEL)

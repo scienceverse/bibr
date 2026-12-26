@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
 from bibr.ocr import _pdfium_bulk
-from bibr.ocr.char_styles import page_char_styles, styled_text_in_box
+from bibr.ocr.char_styles import HeadingLine, page_char_styles, styled_text_in_box
 from bibr.ocr.utils import pdfium_lock
 
 if TYPE_CHECKING:
@@ -1887,6 +1887,14 @@ _ROMAN_NUMERAL_RE = re.compile(
     r"(?=[ivx])x{0,3}(?:ix|iv|v?i{0,3})|(?=[IVX])X{0,3}(?:IX|IV|V?I{0,3})"
 )
 
+_HEADING_LABELS = frozenset({"doc_title", "paragraph_title"})
+# The parser takes a line of text for a heading where its words say so ("Study 2").
+_LINE_LABELS = frozenset({"text", "content"})
+_LINE_MAX_HEIGHT = 36.0  # PDF points: two lines
+_COLUMN_LABELS = _LINE_LABELS | {"abstract", "reference", "reference_content"}
+# In PDF points: two lines are not lower than this, and sizes closer than this are one.
+_TWO_LINES_MIN_HEIGHT = 15.0
+_SAME_TYPE_SIZE = 0.35
 _FONT_SAMPLE_SIZE = 15
 _FONT_BBOX_TOLERANCE = 5.0  # PDF points
 # Line breaks, space and tab carry no glyph metrics to sample.
@@ -2131,6 +2139,92 @@ def _attach_bbox_pdf_pts(
         ]
 
 
+def _char_boxes(textpage, n_chars: int) -> list[tuple[float, float, float, float] | None]:
+    """The tight box of every char of a page; None where pdfium has none."""
+    boxes: list[tuple[float, float, float, float] | None] = []
+    for index in range(n_chars):
+        try:
+            boxes.append(textpage.get_charbox(index))
+        except Exception:  # noqa: BLE001 - as in _sample_font_metadata_in_bbox
+            boxes.append(None)
+    return boxes
+
+
+def _in_another_type(above: HeadingLine, below: HeadingLine) -> bool:
+    """Whether two lines differ in size, weight or slant, or in capitals."""
+    size, weight, upright = above.type
+    other_size, other_weight, other_upright = below.type
+    return (
+        abs(size - other_size) > _SAME_TYPE_SIZE
+        or weight != other_weight
+        or upright != other_upright
+        or above.text.isupper() != below.text.isupper()
+    )
+
+
+def _is_a_level_below(above: HeadingLine, below: HeadingLine) -> bool:
+    """Whether the lower line is clearly smaller, as a subsection is, and no text ("None.")."""
+    size, smaller = above.type[0], below.type[0]
+    return 0.7 * size <= smaller <= 0.9 * size and not below.text.endswith(".")
+
+
+def _part_stacked_headings(
+    textpage,
+    crop_box: tuple[float, float, float, float],
+    n_chars: int,
+    regions: list[dict],
+    page_cache: PageTextCache,
+) -> None:
+    """Part a box that holds two headings: "Methods" and, right below it, "Study site".
+
+    Layout can take the name of a part and its first subsection for one heading
+    of two lines. They are two where the first lines hold the name and nothing
+    else, and the next one is set in another type. Below other headings, the next
+    line has to be clearly smaller. Changes *regions* in place, before their text
+    is read. For a page that is not turned.
+    """
+    from bibr.ocr.char_styles import heading_lines
+    from bibr.structure.section_tree import is_part_heading
+
+    boxes = page_cache.get("boxes")
+    for region in list(regions):
+        bbox = region.get("bbox_2d")
+        if region.get("label") != "paragraph_title" or not bbox:
+            continue
+        box = _normalized_bbox_to_pdf_points(bbox, crop_box)
+        if box[3] - box[1] < _TWO_LINES_MIN_HEIGHT:
+            continue
+        if boxes is None or len(boxes) != n_chars:
+            boxes = _char_boxes(textpage, n_chars)
+        lines = heading_lines(textpage, box, boxes)
+        for count in range(1, len(lines)):
+            above, below = lines[count - 1], lines[count]
+            # Wiley prints a bar behind the number: "2 | METHODS".
+            name = " ".join(line.text for line in lines[:count]).replace("|", " ")
+            if (below.text[0].isupper() or below.text[0].isdigit()) and (
+                _is_a_level_below(above, below)
+                or (is_part_heading(" ".join(name.split())) and _in_another_type(above, below))
+            ):
+                x0, y0, x1, y1 = bbox[:4]
+                between = (box[0], box[1], box[2], (above.bottom + below.top) / 2)
+                middle = _pdf_points_to_normalized_bbox(between, crop_box)[1]
+                second = (x0, middle, x1, y1)
+                region["bbox_2d"] = [x0, y0, x1, middle]
+                # The layout can have the second heading in a box of its own, too,
+                # if not always all of its lines.
+                if not any(
+                    other is not region
+                    and other.get("label") == "paragraph_title"
+                    and (own := other.get("bbox_2d"))
+                    and _overlap_share(own, second) >= 0.5
+                    and min(own[3], y1) - max(own[1], middle) >= 0.6 * (y1 - middle)
+                    for other in regions
+                ):
+                    place = next(k for k, other in enumerate(regions) if other is region)
+                    regions.insert(place + 1, {**region, "bbox_2d": list(second)})
+                break
+
+
 def _sample_page_font_metadata(
     textpage,
     crop_box: tuple[float, float, float, float],
@@ -2139,24 +2233,49 @@ def _sample_page_font_metadata(
     rotation: int = 0,
     *,
     page_cache: PageTextCache | None = None,
+    scanned: bool = False,
 ) -> None:
     """Attach per-region font metadata sampled from an already-open textpage.
 
     Sets ``_font_size`` / ``_font_weight`` / ``_font_bold`` / ``_is_italic`` on
-    regions with a ``bbox_2d`` and at least one measurable character. Operates
+    regions with a ``bbox_2d`` and at least one measurable character, and on
+    headings and single lines ``_print_style``, the type they are set in and
+    whether they are centred. Operates
     on a caller-provided (lock-held) textpage; does not open or lock anything.
     """
+    from bibr.ocr.char_styles import dominant_type, is_centred
+
     codes = page_cache.get("codes") if page_cache is not None else None
     boxes = page_cache.get("boxes") if page_cache is not None else None
     font_obj_cache: dict[int, tuple[int, bool]] = {}
     font_buf = ctypes.create_string_buffer(256)
     flags_c = ctypes.c_int(0)
     flags_ref = ctypes.byref(flags_c)
+    types: dict[int, tuple[float, int, bool]] = {}
+    texts: list[tuple[float, float, float, float]] | None = None
     for region in regions:
         bbox = region.get("bbox_2d")
         if not bbox:
             continue
         left, bottom, right, top = _normalized_bbox_to_pdf_points(bbox, crop_box, rotation)
+        label = region.get("label")
+        if not scanned and (
+            label in _HEADING_LABELS or (label in _LINE_LABELS and top - bottom <= _LINE_MAX_HEIGHT)
+        ):
+            if boxes is None or len(boxes) != n_chars:
+                boxes = _char_boxes(textpage, n_chars)
+            box = (left, bottom, right, top)
+            style = dominant_type(textpage, box, boxes, cache=types)
+            if style is not None:
+                if texts is None:
+                    texts = [
+                        _normalized_bbox_to_pdf_points(other["bbox_2d"], crop_box, rotation)
+                        for other in regions
+                        if other.get("label") in _COLUMN_LABELS and other.get("bbox_2d")
+                    ]
+                # The lines of a turned page do not run from left to right.
+                centred = not rotation and is_centred(textpage, box, boxes, texts, style[0])
+                region["_print_style"] = (*style, centred)
         med_h, weight, is_italic = _sample_font_metadata_in_bbox(
             textpage,
             n_chars,

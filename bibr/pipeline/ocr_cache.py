@@ -78,7 +78,8 @@ logger = logging.getLogger(__name__)
 # Version 31 settles line-end hyphens by the words of the whole document, reads the
 # signs of more publishers' math fonts, and reads the lines of a page turned by /Rotate
 # as the page is shown.
-_CACHE_FORMAT_VERSION = 31
+# Version 32 keeps the type each heading is set in.
+_CACHE_FORMAT_VERSION = 32
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

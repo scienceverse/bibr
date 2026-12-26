@@ -7,6 +7,8 @@ section so the JSON export can surface it.
 
 from __future__ import annotations
 
+import pytest
+
 from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection
 from bibr.pipeline.stages.post_parse import (
     _classify_sections,
@@ -164,6 +166,33 @@ def test_numbered_children_follow_their_numbered_part():
     ]
 
 
+def test_a_part_gives_its_type_to_the_subsections_of_its_subsections():
+    """Results > "Concrete experience" > "Build self-efficacy", none of them numbered."""
+    secs = [
+        _typed(1, "Results", CanonicalSection.RESULTS, "exact_alias", score=1.0),
+        _typed(2, "Concrete experience", CanonicalSection.RESULTS, "model", 1, 2),
+        _typed(3, "Build self-efficacy", CanonicalSection.METHODS, "model", 2, 3),
+        _typed(4, "First attempts", CanonicalSection.INTRODUCTION, "model", 3, 4),
+        # A subsection that names its own type keeps it, and so do the ones under it.
+        _typed(5, "Statistical analysis", CanonicalSection.METHODS, "exact_alias", 1, 2),
+        _typed(6, "Effect of the workshop", CanonicalSection.RESULTS, "model", 5, 3),
+        # A topic heading that no part holds confirms nothing.
+        _typed(7, "Overview of the findings", CanonicalSection.RESULTS, "model"),
+        _typed(8, "Sampling frame", CanonicalSection.METHODS, "model", 7, 2),
+    ]
+    _inherit_child_section_types(secs)
+    assert [section.section_type for section in secs] == [
+        CanonicalSection.RESULTS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.METHODS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.RESULTS,
+        CanonicalSection.METHODS,
+    ]
+
+
 def test_a_keyword_heading_parent_does_not_retype_its_children():
     secs = [
         _typed(1, "Overview of the findings", CanonicalSection.RESULTS, "model"),
@@ -187,6 +216,55 @@ def test_guessed_title_on_a_body_heading_becomes_its_parts_type():
         (CanonicalSection.DISCUSSION, "parent_context"),
         (CanonicalSection.UNKNOWN, "model"),
     ]
+
+
+def test_what_a_wrongly_guessed_title_holds_follows_it():
+    """Layout levels put "Recruitment" below a heading that the model took for a title."""
+    secs = [
+        _typed(1, "A Review of Treatment", CanonicalSection.TITLE, "title"),
+        _typed(2, "Methods", CanonicalSection.METHODS, "exact_alias"),
+        _typed(3, "THE CLINIC AND ITS PATIENTS", CanonicalSection.TITLE, "model", 2, 2),
+        _typed(4, "Recruitment", CanonicalSection.UNKNOWN, None, 3, 3, score=0.0),
+        _typed(5, "First contact", CanonicalSection.UNKNOWN, None, 4, 4, score=0.0),
+        _typed(6, "Outside", CanonicalSection.UNKNOWN, None, score=0.0),
+    ]
+    _gate_non_imrad_section_types(secs, "empirical", review_body=True)
+    assert [section.section_type for section in secs[1:]] == [
+        *[CanonicalSection.METHODS] * 4,
+        CanonicalSection.UNKNOWN,
+    ]
+
+
+def test_a_discussion_of_the_results_stays_one_below_the_results():
+    secs = [
+        _typed(1, "Results", CanonicalSection.RESULTS, "exact_alias", score=1.0),
+        _typed(2, "Discussion of the results", CanonicalSection.DISCUSSION, "model", 1, 2),
+        _typed(3, "Principal findings", CanonicalSection.DISCUSSION, "model", 1, 2),
+    ]
+    _inherit_child_section_types(secs)
+    assert [section.section_type for section in secs] == [
+        CanonicalSection.RESULTS,
+        CanonicalSection.DISCUSSION,
+        CanonicalSection.RESULTS,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "kept"),
+    [
+        ("Discussion of Study 1", True),
+        ("Summary and discussion", True),
+        ("Focus group discussion", False),
+        ("Team discussion and shared decision making", False),
+    ],
+)
+def test_a_discussion_that_was_studied_has_the_type_of_its_part(header: str, kept: bool):
+    secs = [
+        _typed(1, "Results", CanonicalSection.RESULTS, "exact_alias", score=1.0),
+        _typed(2, header, CanonicalSection.DISCUSSION, "model", 1, 2),
+    ]
+    _inherit_child_section_types(secs)
+    assert (secs[1].section_type == CanonicalSection.DISCUSSION) == kept
 
 
 def test_guessed_title_on_the_printed_paper_title_is_kept():
@@ -440,6 +518,17 @@ def test_review_body_guesses_become_discussion():
     ]
 
 
+def test_the_topics_below_an_introduction_bibr_added_are_the_body_of_a_review():
+    secs = _review_sections()
+    secs[0].header_is_synthetic = True
+    secs[3].parent_section_id = 1
+    _gate_non_imrad_section_types(secs, "review", review_body=True)
+    assert [section.section_type for section in secs] == [
+        CanonicalSection.INTRODUCTION,
+        *[CanonicalSection.DISCUSSION] * 5,
+    ]
+
+
 def test_review_body_gate_needs_the_setting_the_paper_type_and_no_methods_heading():
     for paper_type, review_body in (("review", False), ("empirical", True), (None, True)):
         secs = _review_sections()
@@ -657,6 +746,27 @@ def test_an_untyped_child_of_an_untyped_scope_follows_the_sibling_before_it():
     ]
     _inherit_child_section_types(secs)
     assert secs[2].section_type == CanonicalSection.UNKNOWN
+
+
+def test_the_use_of_ai_as_a_topic_has_the_type_of_its_part():
+    """ "Generative AI use" is a statement at the end of a paper and a measure
+    under "Method"."""
+    secs = [
+        _typed(1, "Method", CanonicalSection.METHODS, "exact_alias"),
+        _typed(2, "Generative AI use", CanonicalSection.ENDNOTE, "exact_alias", 1, 2),
+        _typed(
+            3, "Declaration of generative AI use", CanonicalSection.ENDNOTE, "exact_alias", 1, 2
+        ),
+        _typed(4, "Discussion", CanonicalSection.DISCUSSION, "exact_alias"),
+        _typed(5, "Generative AI use", CanonicalSection.ENDNOTE, "exact_alias"),
+    ]
+    _inherit_child_section_types(secs)
+    assert [s.section_type for s in secs[1:]] == [
+        CanonicalSection.METHODS,
+        CanonicalSection.ENDNOTE,
+        CanonicalSection.DISCUSSION,
+        CanonicalSection.ENDNOTE,
+    ]
 
 
 def _typed_hierarchy(secs):

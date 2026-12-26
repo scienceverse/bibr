@@ -24,13 +24,18 @@ from bibr.ocr.native_text import (
     DEFAULT_ELIGIBLE_LABELS,
     _attach_bbox_pdf_pts,
     _build_page_char_records,
+    _cached_image_coverage,
+    _cached_invisible_share,
+    _coverage_qualifies,
     _fill_page_regions_from_textpage,
     _is_invisible_text_layer_page_cached,
     _page_crop_box,
     _page_rotation,
+    _part_stacked_headings,
     _pdf_points_to_normalized_bbox,
     _prepare_page_fill_cache,
     _sample_page_font_metadata,
+    _share_qualifies,
     open_text_page,
 )
 from bibr.ocr.pdf_links import PdfUriLink, link_text_spans, page_uri_links
@@ -311,6 +316,15 @@ def inspect_pdf(
                                     records = None
                             if fill_native_text and not invisible_text_layer:
                                 try:
+                                    if not rotation:
+                                        _part_stacked_headings(
+                                            textpage, crop_box, char_count, regions, page_cache
+                                        )
+                                except Exception as exc:  # noqa: BLE001
+                                    component_errors[f"font_metadata:{page_index}"] = _error_text(
+                                        exc
+                                    )
+                                try:
                                     records = _prepare_page_fill_cache(
                                         page,
                                         textpage,
@@ -336,6 +350,9 @@ def inspect_pdf(
                                         regions,
                                         rotation,
                                         page_cache=page_cache,
+                                        scanned=_looks_scanned(
+                                            page, textpage, crop_box, page_cache
+                                        ),
                                     )
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"font_metadata:{page_index}"] = _error_text(
@@ -657,6 +674,19 @@ def inspect_pdf(
         document=document,
         pdf_doi_evidence=pdf_doi_evidence,
     )
+
+
+def _looks_scanned(page, textpage, crop_box, page_cache: PageTextCache) -> bool:
+    """Whether a picture covers the page, or most of its text is invisible.
+
+    Such text comes from an OCR engine, which guesses the size of every line.
+    """
+    if _coverage_qualifies(_cached_image_coverage(page, crop_box, page_cache)):
+        return True
+    try:
+        return _share_qualifies(_cached_invisible_share(page, textpage, page_cache))
+    except RuntimeError:  # this PDFium build cannot tell invisible text apart
+        return False
 
 
 def _error_text(exc: Exception) -> str:

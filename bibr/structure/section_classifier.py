@@ -282,6 +282,36 @@ _ALIAS_EXACT_LOOKUP.update(
     }
 )
 
+# A statement on the use of AI, in the words of many journals: "Generative AI
+# statement", "AI Use Declaration", "Declaration of generative AI and AI-assisted
+# technologies in the writing process". It is end matter. A topic ("Attitudes
+# toward AI use", "Use of AI tools") does not match.
+_AI = r"(?:generative )?(?:ai|artificial intelligence)(?: \(ai\))?"
+_AI_STATEMENT_RE = re.compile(
+    rf"(?:declaration|disclosure|statement)s? (?:of|on|about|regarding)(?: the)?(?: use of)? {_AI}\b.*"
+    rf"|{_AI}(?:[-‐‑ ]assisted (?:tools|technologies))?(?: use)?"
+    r" (?:statement|declaration|disclosure)(?: statement)?"
+    r"|generative ai use"
+    rf"|use of {_AI}(?: tools| technologies)? in .*\b(?:manuscript|writing)\b.*"
+)
+
+_AI_STATEMENT_WORD_RE = re.compile(r"statement|declaration|manuscript|writing process")
+
+
+def is_ai_statement(header_text: str) -> bool:
+    """Whether a heading opens a statement on the use of AI."""
+    return _AI_STATEMENT_RE.fullmatch(normalize_text(header_text)) is not None
+
+
+def may_be_ai_topic(header_text: str) -> bool:
+    """Whether a heading typed as a statement on the use of AI can be a topic as
+    well ("Generative AI use" among the measures of a survey)."""
+    return (
+        is_ai_statement(header_text)
+        and _AI_STATEMENT_WORD_RE.search(normalize_text(header_text)) is None
+    )
+
+
 # Some topics share the classifier's vocabulary with interest declarations.
 # Retain an explicit reference to interests even under one of these headings.
 _DISCLOSURE_TOPIC = re.compile(
@@ -382,6 +412,8 @@ def _classify_lookup_full(header_text: str) -> tuple[CanonicalSection, float, bo
     exact = _ALIAS_EXACT_LOOKUP.get(header)
     if exact is not None:
         return exact, 1.0, True
+    if _AI_STATEMENT_RE.fullmatch(header):
+        return CanonicalSection.ENDNOTE, 1.0, True
 
     # Word-boundary Substring Lookup — longest match wins to avoid short
     # aliases (e.g. "model") stealing headers from longer, more

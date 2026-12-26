@@ -90,6 +90,25 @@ column name, and names the tables to check first.
 
 **Sections and headings**
 
+- **Headings nest as they are printed.** In a paper without section numbers bibr put
+  every heading between two parts on level 2: the subsections of "Participants"
+  stood beside it, and the "Method" and "Results" of each study beside "Study 1".
+  bibr now reads the level from the way a heading is printed: its size, its weight,
+  italics, capitals, and whether it is centred. So the third level of a manuscript in
+  APA style is found, too. That needs a PDF with a text layer. Scans, papers that number
+  their headings, theses with chapters, and papers that print parts and subsections
+  alike are read as before.
+- A heading and the first subsection right below it ("Methods" over "Study site") are
+  two headings where print shows it. bibr read some of them as one, "Methods Study
+  site".
+- A numbered study inside a part ("3.1 Study 1" under "3 Experiments") is a subsection
+  of that part, not a part of its own.
+- A subsection of a subsection takes the `section_type` of the part it lies in, as a
+  subsection of the part did before: "Build self-efficacy" under "Results" and "Concrete
+  experience" is not typed as methods.
+- A statement on the use of AI ("Generative AI statement", "Declaration of generative AI
+  and AI-assisted technologies in the writing process") is end matter
+  (`section_type` `endnote`). Some were filed as part of the methods or the discussion.
 - The Introduction stays whole when a box or a margin column ("Highlights",
   "Key points", "Keywords") is printed beside it. The text after the box was filed
   under the box. An introduction without a heading gets its own section when it

@@ -25,7 +25,10 @@ import logging
 import math
 import re
 from _ctypes import CFuncPtr
+from collections import Counter
 from collections.abc import Callable, Iterable
+from itertools import pairwise
+from typing import NamedTuple
 
 from bibr.ocr import _pdfium_bulk
 from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
@@ -51,6 +54,16 @@ _BOLD_NAME_RE = re.compile(
     r"|[-_,.](?:bd|b|bi|medi|mediital)$"
     r"|^cm(?:bx|b|bxti|bxsl|ssbx|mib)\d"
 )
+# The weights a font name states between regular (4) and black (8). "Semibold"
+# is looked for before "bold", which it contains.
+_WEIGHT_NAMES = (
+    (8, re.compile(r"black|heavy|extrabold|ultra(?!light)")),
+    (6, re.compile(r"semi-?bold|semibd|demi")),
+    (7, re.compile(r"bold|[-_,.](?:bd|b|bi)$")),
+    (5, re.compile(r"medium|[-_.]md")),
+)
+_REGULAR_WEIGHT = 4
+_BOLD_WEIGHT = 6
 # The glyph beside a script must be this much larger than it.
 _SCRIPT_SIZE_RATIO = 0.85
 _SUP_RISE = 0.15
@@ -105,6 +118,279 @@ def font_name_style(name: str) -> int:
     if _BOLD_NAME_RE.search(lowered):
         style |= BOLD
     return style
+
+
+def font_weight(name: str, style: int) -> int:
+    """A font's weight on a scale from 4 (regular) to 8 (black).
+
+    The name tells apart what a bold flag cannot: journals set "Methods" in a
+    bold and "Participants" in a semibold cut of the same family. A font that is
+    bold by its flags alone (*style*, see :func:`font_name_style`) counts as 6.
+    """
+    lowered = _SUBSET_PREFIX_RE.sub("", name).lower()
+    named = next((weight for weight, pattern in _WEIGHT_NAMES if pattern.search(lowered)), None)
+    if style & BOLD:
+        return max(named or 0, _BOLD_WEIGHT)
+    return named or _REGULAR_WEIGHT
+
+
+def dominant_type(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    *,
+    cache: dict[int, tuple[float, int, bool]] | None = None,
+) -> tuple[float, int, bool] | None:
+    """The type most letters in *box* are set in: size, weight and whether it is upright.
+
+    *box* is left, bottom, right, top in PDF points, *boxes* the tight box of
+    every char of the page. The size is the one on the page, the font size times
+    the scale of the text matrix: many producers set every font at 1 pt and
+    scale it. For the weight see :func:`font_weight`. *cache* keeps the types of
+    the page's text objects between calls. None where the box holds no letter.
+    Never raises.
+    """
+    try:
+        return _dominant_type(textpage, box, boxes, {} if cache is None else cache)
+    except Exception:  # noqa: BLE001 - the type only refines the level of a heading
+        logger.debug("Could not read the type of a text box", exc_info=True)
+        return None
+
+
+def _type_reader(
+    textpage, cache: dict[int, tuple[float, int, bool]]
+) -> Callable[[int], tuple[float, int, bool]]:
+    """A function that gives the type of the char with an index (see dominant_type)."""
+    import pypdfium2 as pdfium
+
+    raw = pdfium.raw
+    handle = textpage.raw
+    name_buf = ctypes.create_string_buffer(256)
+    flags = ctypes.c_int(0)
+    matrix = raw.FS_MATRIX()
+
+    def char_type(index: int) -> tuple[float, int, bool]:
+        address = ctypes.cast(raw.FPDFText_GetTextObject(handle, index), ctypes.c_void_p).value or 0
+        known = cache.get(address) if address else None
+        if known is not None:
+            return known
+        flags.value = 0
+        length = raw.FPDFText_GetFontInfo(handle, index, name_buf, 256, ctypes.byref(flags))
+        name = name_buf.value.decode("latin-1", "replace") if 0 < length <= 256 else ""
+        style = font_name_style(name)
+        if flags.value & _FLAG_ITALIC:
+            style |= ITALIC
+        if flags.value & _FLAG_FORCE_BOLD or raw.FPDFText_GetFontWeight(handle, index) >= 600:
+            style |= BOLD
+        size = float(raw.FPDFText_GetFontSize(handle, index))
+        if raw.FPDFText_GetMatrix(handle, index, ctypes.byref(matrix)):
+            size *= math.sqrt(abs(matrix.a * matrix.d - matrix.b * matrix.c)) or 1.0
+        found = (round(size, 1), font_weight(name, style), not style & ITALIC)
+        if address:
+            cache[address] = found
+        return found
+
+    return char_type
+
+
+def _dominant_type(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    cache: dict[int, tuple[float, int, bool]],
+) -> tuple[float, int, bool] | None:
+    import pypdfium2 as pdfium
+
+    raw = pdfium.raw
+    handle = textpage.raw
+    left, bottom, right, top = box
+    char_type = _type_reader(textpage, cache)
+    letters: Counter[tuple[float, int, bool]] = Counter()
+    for index, glyph in enumerate(boxes):
+        if (
+            glyph is None
+            or not bottom <= (glyph[1] + glyph[3]) / 2 <= top
+            or not left <= (glyph[0] + glyph[2]) / 2 <= right
+        ):
+            continue
+        code = raw.FPDFText_GetUnicode(handle, index)
+        if code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF and chr(code).isalnum():
+            letters[char_type(index)] += 1
+    return letters.most_common(1)[0][0] if letters else None
+
+
+class _Glyph(NamedTuple):
+    """A printed char: how high its middle is, its tight box, its number on the page."""
+
+    middle: float
+    box: tuple[float, float, float, float]
+    char: str
+    number: int
+
+
+def _rows(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    size: float,
+) -> list[list[_Glyph]]:
+    """The glyphs in *box*, line by line from top to bottom, each line from left to right."""
+    import pypdfium2 as pdfium
+
+    left, bottom, right, top = box
+    glyphs: list[_Glyph] = []
+    for index, glyph in enumerate(boxes):
+        if (
+            glyph is None
+            or not bottom <= (glyph[1] + glyph[3]) / 2 <= top
+            or not left <= (glyph[0] + glyph[2]) / 2 <= right
+        ):
+            continue
+        code = pdfium.raw.FPDFText_GetUnicode(textpage.raw, index)
+        if 32 < code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF and not chr(code).isspace():
+            glyphs.append(_Glyph((glyph[1] + glyph[3]) / 2, glyph, chr(code), index))
+    glyphs.sort(reverse=True)
+    rows: list[list[_Glyph]] = []
+    for item in glyphs:
+        if rows and rows[-1][-1].middle - item.middle < 0.35 * size:
+            rows[-1].append(item)
+        else:
+            rows.append([item])
+    for row in rows:
+        row.sort(key=lambda item: item.box[0])
+    return rows
+
+
+class HeadingLine(NamedTuple):
+    """A printed line of a heading: its words, its lower and upper edge, its type."""
+
+    text: str
+    bottom: float
+    top: float
+    type: tuple[float, int, bool]
+
+
+def heading_lines(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+) -> list[HeadingLine]:
+    """The printed lines in *box* from top to bottom, for a page that is not turned.
+
+    *box*, *boxes* and the type of a line as in :func:`dominant_type`. Never raises.
+    """
+    try:
+        types: dict[int, tuple[float, int, bool]] = {}
+        style = _dominant_type(textpage, box, boxes, types)
+        if style is None:
+            return []
+        char_type = _type_reader(textpage, types)
+        lines = []
+        for row in _rows(textpage, box, boxes, style[0]):
+            letters = Counter(char_type(item.number) for item in row if item.char.isalnum())
+            text = row[0].char + "".join(
+                item.char if item.number == before.number + 1 else " " + item.char
+                for before, item in pairwise(row)
+            )
+            lines.append(
+                HeadingLine(
+                    text,
+                    min(item.box[1] for item in row),
+                    max(item.box[3] for item in row),
+                    letters.most_common(1)[0][0] if letters else style,
+                )
+            )
+        return lines
+    except Exception:  # noqa: BLE001 - see dominant_type
+        logger.debug("Could not read the lines of a heading", exc_info=True)
+        return []
+
+
+# A line in the middle of a column leaves the same gap on both sides, up to this
+# share of the column: a paragraph indent in front of the line moves it by half
+# of the indent, and unjustified text ends short of the margin.
+_CENTRED_DIFFERENCE = 0.1
+# A smaller gap (in points) is the rim of a layout region.
+_REGION_RIM = 14.0
+
+
+def is_centred(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    texts: Iterable[tuple[float, float, float, float]],
+    size: float,
+) -> bool | None:
+    """Whether the heading in *box* is printed in the middle of its column.
+
+    *box* and *boxes* as in :func:`dominant_type`, *texts* the boxes of the text
+    on the page, *size* the size of the heading. The column is that of the nearest
+    text below the heading, or above it where nothing follows. None where the
+    heading fills its lines, which does not tell. False where the page has no text
+    of two lines beside it. Never raises.
+    """
+    try:
+        lines = _printed_lines(textpage, box, boxes, size)
+        if not lines:
+            return False
+        middle = (min(start for start, _ in lines) + max(end for _, end in lines)) / 2
+        column = _text_column(middle, (box[1] + box[3]) / 2, texts, size)
+        return column is not None and _stands_in_the_middle(lines, *column)
+    except Exception:  # noqa: BLE001 - see dominant_type
+        logger.debug("Could not read where a heading stands", exc_info=True)
+        return False
+
+
+def _text_column(
+    middle: float,
+    height: float,
+    texts: Iterable[tuple[float, float, float, float]],
+    size: float,
+) -> tuple[float, float] | None:
+    """The left and the right edge of the text that belongs to a heading.
+
+    *middle* and *height* say where the heading stands, *size* how large it is.
+    """
+    # A single line can end anywhere.
+    beside = [t for t in texts if t[0] <= middle <= t[2] and t[3] - t[1] >= 1.5 * size]
+    own = max((t for t in beside if t[3] <= height), key=lambda t: t[3], default=None) or min(
+        (t for t in beside if t[1] >= height), key=lambda t: t[1], default=None
+    )
+    if own is None:
+        return None
+    # The lines of one paragraph can all end short of the margin. A text that is much
+    # wider runs over two columns.
+    return own[0], max(t[2] for t in beside if t[2] <= own[2] + 60)
+
+
+def _printed_lines(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    size: float,
+) -> list[tuple[float, float]]:
+    """Where each line in *box* starts and ends, without a line number in the margin."""
+    lines: list[tuple[float, float]] = []
+    for row in _rows(textpage, box, boxes, size):
+        pieces = [[row[0]]]
+        for item in row[1:]:
+            if item.box[0] - pieces[-1][-1].box[2] > 2 * size:
+                pieces.append([item])
+            else:
+                pieces[-1].append(item)
+        piece = max(pieces, key=lambda items: sum(item.char.isalpha() for item in items))
+        if any(item.char.isalpha() for item in piece):
+            lines.append((piece[0].box[0], max(item.box[2] for item in piece)))
+    return lines
+
+
+def _stands_in_the_middle(
+    lines: list[tuple[float, float]], left: float, right: float
+) -> bool | None:
+    gaps = [(start - left, right - end) for start, end in lines]
+    if any(abs(a - b) > _CENTRED_DIFFERENCE * (right - left) for a, b in gaps):
+        return False
+    return True if max(min(gap) for gap in gaps) >= _REGION_RIM else None
 
 
 def page_char_styles(

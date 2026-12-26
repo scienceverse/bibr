@@ -171,6 +171,10 @@ _METHODS_PART_HEADING_RE = re.compile(
 )
 
 
+# Headings have six levels.
+_DEEPEST_LEVEL = 6
+
+
 def _names_its_part(section: PaperSection) -> bool:
     """Whether a heading's own words name the part it is typed as: a part
     word ("Data and methods", "Результаты исследования") or, for methods, a
@@ -216,9 +220,10 @@ def _inherit_child_section_types(
     The classifier and the LLM type each heading alone, so "3.2 Structural
     characterization" under "3 Results" reads as methods. A child that is
     ENDNOTE or IMRaD-typed by the model, the LLM or a parent takes its
-    parent's IMRaD type when the parent is confirmed: by numbering (3.2 -> 3)
-    or as a part-name heading ("Results"). An untyped child takes the type of
-    any IMRaD-typed parent. Under an untyped parent (a "Study 1" scope or a
+    parent's IMRaD type when the parent is confirmed: by numbering (3.2 -> 3),
+    as a part-name heading ("Results"), or as a subsection that lies in such a
+    part and has its type. An untyped child takes the type of any IMRaD-typed
+    parent. Under an untyped parent (a "Study 1" scope or a
     topic heading) an untyped child takes the methods, results or discussion
     type of the sibling printed just before it, so "Virtual reality scenario"
     after "Participants" stays methods. Children typed from their own heading text (alias hits) keep
@@ -226,11 +231,14 @@ def _inherit_child_section_types(
     inherited type. ``only_ids`` limits the children considered.
     """
     from bibr.paper_contents import CanonicalSection
+    from bibr.structure.section_classifier import may_be_ai_topic
     from bibr.structure.section_tree import (
         IMRAD_ANCHORS,
         is_part_heading,
+        names_discussion_part,
         numbering_parent_ids,
     )
+    from bibr.utils.text import normalize_text
 
     inheriting = IMRAD_ANCHORS | {CanonicalSection.UNKNOWN, CanonicalSection.ENDNOTE, None}
     # A results or discussion guess is not pulled back into the introduction
@@ -242,6 +250,19 @@ def _inherit_child_section_types(
     untyped_types = (CanonicalSection.UNKNOWN, None)
     by_id = {section.section_id: section for section in sections}
     numbered_parents = numbering_parent_ids(sections)
+
+    def in_a_part(section: PaperSection) -> bool:
+        above: PaperSection | None = section
+        for _ in range(_DEEPEST_LEVEL):
+            if above is None or above.level == 0 or above.section_type != section.section_type:
+                return False
+            if is_part_heading(above.header or ""):
+                return True
+            if above.parent_section_id is None:
+                return False
+            above = by_id.get(above.parent_section_id)
+        return False
+
     last_child: dict[int, PaperSection] = {}
     for section in sections:
         previous = None
@@ -251,6 +272,16 @@ def _inherit_child_section_types(
         if only_ids is not None and section.section_id not in only_ids:
             continue
         if section.level == 0 or section.section_type not in inheriting:
+            continue
+        if section.section_type == CanonicalSection.ENDNOTE and may_be_ai_topic(section.header):
+            holder = by_id.get(section.parent_section_id or 0)
+            if holder is not None and holder.section_type in (
+                CanonicalSection.METHODS,
+                CanonicalSection.RESULTS,
+            ):
+                section.section_type = holder.section_type
+                section.classification_score = 0.75
+                section.classification_source = "parent_context"
             continue
         if section.classification_source in _HEADING_TYPE_SOURCES:
             continue
@@ -262,7 +293,7 @@ def _inherit_child_section_types(
             if section.parent_section_id is None:
                 continue
             parent = by_id.get(section.parent_section_id)
-            if parent is None or not (untyped or is_part_heading(parent.header or "")):
+            if parent is None or not (untyped or in_a_part(parent)):
                 continue
         source = parent
         if (
@@ -282,6 +313,16 @@ def _inherit_child_section_types(
             or source.section_type not in IMRAD_ANCHORS
             or source.section_type == section.section_type
             or (section.section_type in late_types and source.section_type in early_types)
+            # "Discussion of the results", printed as the last subsection of "Results".
+            # A "Focus group discussion" is a topic.
+            or (
+                section.section_type == CanonicalSection.DISCUSSION
+                and names_discussion_part(section.header or "")
+                and (
+                    is_part_heading(section.header or "")
+                    or normalize_text(section.header or "").startswith("discussion")
+                )
+            )
         ):
             continue
         section.section_type = source.section_type
@@ -450,6 +491,10 @@ def _gate_non_imrad_section_types(
             section.classification_score = 0.0
             retitled.add(section.section_id)
     if retitled:
+        for section in body:
+            # What they hold waited for their type.
+            if section.parent_section_id in retitled:
+                retitled.add(section.section_id)
         _inherit_child_section_types(sections, only_ids=retitled)
 
     if not review_body:
@@ -469,11 +514,13 @@ def _gate_non_imrad_section_types(
     # ("4. Literature review" > "4.1") or guessed introduction on their own
     # ("Introduction" > "Scope of this review"). A heading that only follows
     # the Introduction in an unnumbered commentary got its type from that
-    # parent, and is body.
+    # parent, and is body. So is one below an introduction whose heading bibr
+    # added.
     intro_roots = {
         s.section_id
         for s in body
         if s.section_type == CanonicalSection.INTRODUCTION
+        and not s.header_is_synthetic
         and (s.section_id == first_intro or s.classification_source in _HEADING_TYPE_SOURCES)
     }
     numbered_parents = numbering_parent_ids(sections)
@@ -623,11 +670,13 @@ async def _classify_sections(
     *,
     classifier_resources: ClassifierResources | None = None,
     settings: GlobalSettings | None = None,
-) -> None:
+) -> set[int]:
     """Section classification (lookup + LLM fallback), title tagging,
     layout-hint overrides, and scoped hierarchy assignment. Mutates
-    ``contents``. Study-scope ids are transient locals — never serialized."""
+    ``contents``. Study-scope ids are transient locals — never serialized.
+    Returns the headings for :func:`nest_below_introduction`."""
     from bibr.paper_contents import CanonicalSection
+    from bibr.structure.heading_styles import nest_by_print
     from bibr.structure.section_classifier import (
         classify_headers_batch,
         classify_headers_batch_async,
@@ -755,12 +804,15 @@ async def _classify_sections(
     # the same IMRaD 1-2 shape as the PDF path (output uniformity by design —
     # see specs/2026-06-15-docx-hierarchy-flattening-issue.md).
     assign_hierarchy_from_top_level(contents.sections, scope_ids=scope_ids, marker_ids=set(markers))
+    # The type a heading is printed in shows levels its name and order cannot.
+    lower = nest_by_print(contents.sections, marker_ids=set(markers))
     if structured_abstract is not None:
         abstract, labels = structured_abstract
         for section in labels:
             section.level = min(abstract.level + 1, 6)
             section.parent_section_id = abstract.section_id
     _inherit_child_section_types(contents.sections)
+    return lower
 
 
 def _join_empty_abstract_heading(contents: PaperContents, populated_ids: set[int]) -> None:
@@ -2146,6 +2198,7 @@ async def post_parse(
     )
     from bibr.extract.ref_extractor import _resolve_ref_strategies
     from bibr.paper import doc_info_candidates
+    from bibr.structure.heading_styles import nest_below_introduction
 
     # Single LLMClient for the entire post-parse pipeline — shared across
     # section classification, implicit section detection, and metadata extraction
@@ -2289,7 +2342,7 @@ async def post_parse(
     with ExitStack() as pending_prefetches, usage_file_context(usage_key):
         try:
             # --- Sections: classify then normalize (implicit + enforce) ---
-            await _classify_sections(
+            lower_headings = await _classify_sections(
                 contents,
                 layout_hints,
                 no_llm,
@@ -2310,6 +2363,9 @@ async def post_parse(
                 file_hash,
                 settings=effective_settings,
             )
+            if lower_headings:
+                moved = nest_below_introduction(contents.sections, lower_headings)
+                _inherit_child_section_types(contents.sections, only_ids=moved)
             detected_title = contents.detected_title
             if expected_identity is None and _tagged_title_page_stands(contents):
                 contents.front_matter_resolution, front_matter_issues = None, ()
