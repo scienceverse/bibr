@@ -311,6 +311,19 @@ column name, and names the tables to check first.
   a word ("Huatuo" / "GPT-o1") or behind the letter of a panel ("(D)").
 - Icons and other glyphs without a meaning are dropped from titles, headings,
   abstracts and footnotes as well, and counted in `TEXT_LAYER_PRIVATE_USE_DROPPED`.
+- The line numbers of more manuscripts stay out of the text. bibr left them in where the
+  manuscript came from Google Docs ("prediction error 61 62 63 increases"), had wide
+  margins, or showed a chart or many formulas on the page. The numbered rows of a table in
+  such a manuscript keep their numbers.
+- A text box no longer takes pieces of the line printed above or below it. Where the edge
+  of a box ran through that line, bibr read its commas and low letters: ", , , †Adjusted for
+  age", or "g . ." from "Fig. 1." in front of the caption. A line of the box itself is read
+  whole: a DOI at the lower edge was "htt//di/101017/s0033". In 645 recent papers this
+  changes 188, most often a note or a caption. In 13 of 420 papers such pieces also gave
+  every reference of a page the text of the whole page.
+- An author line is read also when the PDF's font lacks some of the raised numbers behind
+  the names. The page then prints empty boxes for them. bibr left such a line out, and the
+  paper had no authors.
 
 **Evaluation**
 

@@ -249,6 +249,10 @@ class _PageText:
     image_boxes: list[tuple[float, float, float, float]] = field(
         default_factory=list, repr=False, compare=False
     )
+    # The boxes of the text regions in PDF points, set before the first region is read.
+    text_boxes: Sequence[tuple[float, float, float, float]] = field(
+        default=(), repr=False, compare=False
+    )
     _glyphs_cache: list[tuple[str, tuple[float, float, float, float]]] | None = field(
         default=None, repr=False, compare=False
     )
@@ -628,7 +632,7 @@ def _read_text(page: _PageText, bbox: Sequence[float]) -> str:
         list(bbox), page.crop_box, page.rotation
     )
     return _reconstruct_text_from_records(
-        page.records, left, bottom, right, top, complete_lines=True
+        page.records, left, bottom, right, top, complete_lines=True, others=page.text_boxes
     )
 
 
@@ -712,19 +716,18 @@ def _sparse_unmapped_glyphs(text: str, unmapped: Sequence[bool]) -> bool:
     characters at most) takes them: a paragraph that shows a mark every few
     words ("e\x0ecient") is body text in a font with a broken ligature, which
     the one-per-hundred limit rejects. In a long byline, however, several
-    authors can each carry an unmapped mark set off by spaces. Keeping the
-    replacement marks leaves all words intact in this case.
+    authors can each carry an unmapped mark behind their name ("Ana Lopez\x04,"),
+    set off by a space or not. No letter follows such a mark, so all words
+    stay intact.
     """
     count = sum(unmapped)
     if count > len(unmapped) // _CHARS_PER_SPARSE_UNMAPPED_GLYPH:
         return False
-    if len(unmapped) > _MAX_SPARSE_UNMAPPED_GLYPH_CHARS:
-        return all(
-            (i == 0 or text[i - 1].isspace()) and (i + 1 == len(text) or text[i + 1].isspace())
-            for i, bad in enumerate(unmapped)
-            if bad
-        )
-    return not any(a and b for a, b in zip(unmapped, unmapped[1:], strict=False))
+    if any(a and b for a, b in zip(unmapped, unmapped[1:], strict=False)):
+        return False
+    return len(unmapped) <= _MAX_SPARSE_UNMAPPED_GLYPH_CHARS or not any(
+        bad and text[i + 1 : i + 2].isalpha() for i, bad in enumerate(unmapped)
+    )
 
 
 def _unmapped_glyph_warning(count: int) -> ProcessingWarning | None:
@@ -1139,6 +1142,7 @@ def _fill_region(
             page.records,
             page.char_styles,
             *_normalized_bbox_to_pdf_points(list(read_box), page.crop_box, page.rotation),
+            others=page.text_boxes,
         )
         if styled is not None:
             region["_styled"] = styled
@@ -1964,6 +1968,9 @@ def _read_page(
     failed: Counter = Counter()
     failed_ids: set[int] = set()
     if page.char_count and not page.invisible:
+        from bibr.ocr.native_text import text_boxes
+
+        page.text_boxes = text_boxes(regions, page.crop_box, page.rotation)
         for region in readable:
             _drop_filled_private_use(region)
             if region.get("_native_text_used") and region.get("content"):

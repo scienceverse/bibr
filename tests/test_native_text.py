@@ -1164,6 +1164,7 @@ def test_a_repeated_acronym_preserves_a_compound_hyphen_even_without_a_link():
         ("04.044.", ".", 9.0),  # the end of a wrapped DOI
         ("Retinoid Therapy for Neuroblastoma", "py", 9.0),
         ("feedback (F1,109=4.397; P=.04)", ",.", 9.0),
+        ("Zifang Zheng, Yingtong Feng, https://doi.org/10.1017/s1", ",.", 7.5),
         ("References", "Rf", 21.0),
     ],
 )
@@ -1179,8 +1180,7 @@ def test_extraction_reads_a_line_on_the_edge_of_a_region_whole(printed, outside,
 @pytest.mark.parametrize(
     "text,low,right",
     [
-        ("https://example.org", "example.org", 100),  # too little inside
-        ("https://example.org", ".", 13),  # column edge
+        ("https://example.org", ".org", 13),  # column edge
         ("In another line.", ".", 9),
     ],
 )
@@ -1188,6 +1188,144 @@ def test_line_completion_does_not_widen_a_region(text, low, right):
     records = [(ch, i, 9 if ch in low else 12, False) for i, ch in enumerate(text)]
     strict = _reconstruct_text_from_records(records, 0, 10, right, 20)
     assert _reconstruct_text_from_records(records, 0, 10, right, 20, complete_lines=True) == strict
+
+
+def _two_lines(first, second, inside, *, edge=20.0, step=2.0):
+    """Two lines with the edge of a box between them, which the *inside* letters of the first cross.
+
+    The box reaches from the edge down, or with a negative *step* up.
+    """
+    records = [
+        (ch, i, edge - step / 4 if ch in inside else edge + step, False)
+        for i, ch in enumerate(first)
+    ]
+    records.append(("\n", 0.0, 0.0, True))
+    return records + [(ch, i, edge - 4 * step, False) for i, ch in enumerate(second)]
+
+
+@pytest.mark.parametrize(
+    "line,inside",
+    [
+        ("Fig. 12.", "g."),  # the label of a figure
+        ("Adjusted for age, sex, NEWS2, CFS, and frailty.", ",."),
+        ("*Contributed equally", "gqy*"),
+    ],
+)
+def test_extraction_leaves_out_the_pieces_of_the_line_next_to_a_region(line, inside):
+    lower, upper = (0, 0, 100, 20), (0, 20, 100, 40)
+
+    def read(records, box):
+        return _reconstruct_text_from_records(
+            records, *box, complete_lines=True, others=[lower, upper]
+        )
+
+    above = _two_lines(line, "Schematic pipeline", inside)
+    assert read(above, lower) == "Schematic pipeline"
+    assert _reconstruct_text_from_records(above, *lower) != "Schematic pipeline"
+    below = _two_lines(line, "Schematic pipeline", inside, step=-2.0)
+    assert read(below, upper) == "Schematic pipeline"
+
+
+@pytest.mark.parametrize(
+    ("inside", "other", "read"),
+    [
+        ("g.", None, True),  # three of seven letters
+        ("g", None, False),
+        # Another box holds one, three or four letters of the line, or none.
+        ("g.", (4.5, 21, 5.5, 40), True),
+        ("g.", (0, 21, 5.5, 40), True),
+        ("g.", (0, 21, 100, 40), False),
+        ("g.", (0, 30, 100, 40), True),
+        # A box around both lines reads them.
+        ("g.", (0, 0, 100, 40), False),
+    ],
+)
+def test_a_line_is_read_with_a_third_of_it_where_no_other_region_holds_more(inside, other, read):
+    """The layout model can miss a line that stands close to a region: nobody else reads it."""
+    records = _two_lines("Fig. 12.", "Schematic pipeline", inside)
+    box = (0, 0, 100, 20)
+    others = [box] if other is None else [box, other]
+    content = _reconstruct_text_from_records(records, *box, complete_lines=True, others=others)
+    assert content == ("Fig. 12.\r\nSchematic pipeline" if read else "Schematic pipeline")
+
+
+def test_a_line_between_two_regions_belongs_to_the_one_that_holds_most_of_it():
+    records = _two_lines("Key Points", "Schematic pipeline", "eyons")
+    lower, upper, around = (0, 0, 100, 20), (0, 17, 100, 40), (0, 0, 100, 40)
+
+    def read(box, *others):
+        return _reconstruct_text_from_records(records, *box, complete_lines=True, others=others)
+
+    both = "Key Points\r\nSchematic pipeline"
+    assert read(lower, lower) == both
+    assert read(lower, lower, upper) == "Schematic pipeline"
+    assert read(upper, lower, upper) == "Key Points"
+    # A list around its entries is compared with them later.
+    assert read(lower, lower, around) == read(around, lower, around) == both
+
+
+@pytest.mark.parametrize("gap", [0.0, 0.5])
+def test_a_line_that_two_regions_hold_in_equal_parts_belongs_to_the_lower_one(gap):
+    records = _two_lines("bdpq", "Schematic pipeline", "pq")
+    lower, upper = (0, 0, 100, 20 - gap), (0, 20 + gap, 100, 40)
+
+    def read(box):
+        others = [upper, lower]
+        return _reconstruct_text_from_records(records, *box, complete_lines=True, others=others)
+
+    assert (read(upper), read(lower)) == ("", "bdpq\r\nSchematic pipeline")
+
+
+def test_the_styled_text_of_a_region_has_the_characters_of_its_content():
+    """The byline tells raised numbers from it, if the characters are the same."""
+    from bibr.ocr.char_styles import styled_text_in_box
+    from bibr.ocr.native_text import _IndexedRecords
+    from bibr.utils.inline_markup import SUP
+
+    names = "Ann Lee1, Bo Ro2"
+    byline = "Ann Lee<sup>1</sup>, Bo Ro<sup>2</sup>"
+    for records, content, styled in [
+        # The line above the box, and a line of the box with its numbers outside.
+        (_two_lines("Fig. 12.", names, "g."), names, byline),
+        (_two_lines(names, "Lab", "AnLeBoR, "), names + "\r\nLab", byline + "\nLab"),
+    ]:
+        records = _IndexedRecords(records)
+        styles = {(float(x), y): SUP for ch, x, y, _ in records if ch in "12"}
+        box, above = (0, 0, 100, 20), (0, 20, 100, 40)
+        assert styled_text_in_box(records, styles, *box, others=[box, above]) == styled
+        assert content == _reconstruct_text_from_records(
+            records, *box, complete_lines=True, others=[box, above]
+        )
+
+
+@pytest.mark.parametrize("height", [19.0, 20.0], ids=["in the box", "on the edge of two boxes"])
+def test_a_raised_mark_at_the_end_of_the_line_before_stays_with_the_line_it_opens(height):
+    """PDFium puts the 9 of "9 Department" behind "Bulgaria"."""
+    line = "Plovdiv, Bulgaria "
+    records = [(ch, i + 9, 19.5 if ch == "," else 22.0, False) for i, ch in enumerate(line)]
+    records += [("9", 3, height, False), ("\n", 0.0, 0.0, True)]
+    records += [(ch, i + 5, 12.0, False) for i, ch in enumerate("Department of Ice")]
+    above = (0, 20, 100, 40)
+    assert (
+        _reconstruct_text_from_records(
+            records, 0, 0, 100, 20, complete_lines=True, others=[(0, 0, 100, 20), above]
+        )
+        == "9\r\nDepartment of Ice"
+    )
+
+
+def test_a_line_that_runs_up_the_page_can_belong_to_two_regions():
+    records = [(ch, 50.0, float(3 * i), False) for i, ch in enumerate("Number of glaciers")]
+    strict = _reconstruct_text_from_records(records, 40, 0, 60, 20)
+    assert strict == "Number "
+    assert _reconstruct_text_from_records(records, 40, 0, 60, 20, complete_lines=True) == strict
+
+
+def test_a_line_that_runs_up_the_page_keeps_its_first_letter():
+    line = "Number of glaciers"
+    records = [(ch, 50.0, float(3 * i), False) for i, ch in enumerate(line)]
+    assert _reconstruct_text_from_records(records, 40, 1.5, 60, 60) == line[1:]
+    assert _reconstruct_text_from_records(records, 40, 1.5, 60, 60, complete_lines=True) == line
 
 
 def test_line_completion_leaves_the_raised_mark_that_opens_the_next_line():
@@ -1198,7 +1336,9 @@ def test_line_completion_leaves_the_raised_mark_that_opens_the_next_line():
 
 
 def test_line_completion_does_not_take_a_mark_from_another_line():
-    records = [(ch, i, 5 if ch == "." else 12, False) for i, ch in enumerate("https://example.org")]
+    records = [
+        (ch, i, -1 if ch == "." else 12, False) for i, ch in enumerate("https://example.org")
+    ]
     assert _reconstruct_text_from_records(records, 0, 10, 100, 20, complete_lines=True) == (
         "https://exampleorg"
     )

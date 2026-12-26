@@ -549,7 +549,7 @@ def test_layer_is_deterministic_and_round_trips(name):
     assert serialize.canonical_bytes(restored) == text
     assert first.version == LAYER_VERSION
     assert (
-        first.index_frame == INDEX_FRAME == ("post_strip:watermark/1+line_number/1+hidden_text/4")
+        first.index_frame == INDEX_FRAME == ("post_strip:watermark/1+line_number/2+hidden_text/4")
     )
     for page in first.pages:
         if page.cols is None:
@@ -821,7 +821,7 @@ def test_removed_line_numbers_get_page_scoped_ids():
     assert all(page.furniture for page in layer.pages)
     for page in layer.pages:
         assert {item.kind for item in page.furniture} == {"line_number"}
-        assert {item.decided.version for item in page.furniture} == {"line_number/1"}
+        assert {item.decided.version for item in page.furniture} == {"line_number/2"}
         assert [item.furniture_id for item in page.furniture] == [
             ids.furniture(page.index, n) for n in range(len(page.furniture))
         ]

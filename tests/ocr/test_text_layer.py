@@ -1051,6 +1051,18 @@ def test_good_prose_page_passes_every_gate():
     assert page.metrics["stopword_share"] > 0.2
 
 
+@pytest.mark.parametrize("edge", [704.0, 702.5, 701.0, 699.0, 694.0, 691.5, 689.5, 688.5, 687.0])
+def test_the_edge_between_two_text_boxes_breaks_no_line(edge):
+    """The commas of a line stand lower than its letters, and its capitals higher."""
+    lines = ["* Adjusted for age, sex, weight, and height.", *_PROSE]
+    boxes = [_box(60, edge, 560, 714), _box(60, 610, 560, edge)]
+
+    read = read_text_layer(_prose_pdf(lines), [[_region("text", box) for box in boxes]])
+
+    contents = [region["content"].strip() for region in read.layout_results[0]]
+    assert "\r\n".join(filter(None, contents)).split("\r\n") == lines
+
+
 def test_caesar_shifted_text_layer_fails():
     pdf = _prose_pdf([_caesar(line) for line in _PROSE])
 
@@ -1604,6 +1616,20 @@ def test_isolated_marks_preserve_a_long_byline_without_loosening_word_internal_g
     assert region["_unmapped_glyphs"] == 5
     damaged = text.replace("Stewart \x01", "Stew\x01rt", 1)
     assert _fill_with_text_layer(monkeypatch, damaged)[0] == "rejected"
+
+
+def test_a_long_byline_keeps_its_names_when_the_font_lacks_the_raised_marks(monkeypatch):
+    # The page prints an empty box behind the names: the font has no raised 4 to 9.
+    text = "Lina Morn¹, Dara M. Stewart\x01, Kai J. Romero², Ada Reed\x03,\r\nBen Heron³, " * 4
+    assert len(text) > 200 and text.count("\x01") + text.count("\x03") > len(text) // 100
+
+    outcome, region = _fill_with_text_layer(monkeypatch, text)
+
+    assert outcome == "filled"
+    assert region["content"] == text.replace("\x01", "�").replace("\x03", "�")
+    # Two side by side are a run of letters in a broken font.
+    doubled = text.replace("Stewart\x01", "Stewart\x01\x03", 1)
+    assert _fill_with_text_layer(monkeypatch, doubled)[0] == "rejected"
 
 
 def test_marking_does_not_excuse_the_other_usability_gates(monkeypatch):

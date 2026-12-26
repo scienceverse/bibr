@@ -1599,8 +1599,75 @@ def _resolve_region_hyphens(
     )
 
 
-# How far, in points, a line may stick out of a region's box and still be read whole.
+# How far, in points, a line that runs up the page may stick out of a box that reads it whole.
 _EDGE_LINE_OVERHANG = 2.0
+# The centres of the characters of a level line differ by no more than this in height, in points.
+_LINE_MAX_SPREAD = 12.0
+# How far, in points, a character can stand to the left of the one before it on its line.
+_LINE_MAX_STEP_BACK = 5.0
+
+
+def _held(line: Sequence[_CharRecord], box: _Box) -> int:
+    """How many characters of *line* have their centre in *box*."""
+    left, bottom, right, top = box
+    return sum(left <= x <= right and bottom <= y <= top for _, x, y, _ in line)
+
+
+def _has_the_line(
+    line: Sequence[_CharRecord], inside: int, box: _Box, others: Sequence[_Box]
+) -> bool:
+    """Does the line belong to *box*, which holds *inside* of its characters?
+
+    It does with a third of them or more if no other box holds more. The lower one of two boxes
+    that hold as many has the line: it can be the raised mark that opens its first line. A box in
+    *box* or around it, such as a reference list around its entries, doesn't count where *box*
+    holds half of the line: their texts are compared later.
+    """
+    if 3 * inside < len(line):
+        return False
+    middle = (box[1] + box[3]) / 2
+    return not any(
+        _held(line, other) >= (inside if other[3] < middle else inside + 1)
+        for other in others
+        if 2 * inside < len(line)
+        or not (other[1] <= middle <= other[3] or box[1] <= (other[1] + other[3]) / 2 <= box[3])
+    )
+
+
+def _lines_of_box(line: list[_CharRecord], box: _Box, others: Sequence[_Box]) -> list[int]:
+    """The characters that a box reads of a PDFium line which its top or bottom edge cuts.
+
+    A printed line belongs to the box that holds most of it (:func:`_has_the_line`) and is read
+    whole there. The strict query would lose its commas, full stops and low letters ("Therafor"
+    for "Therapy for", "F1109" for "F1,109") or its capitals ("eerences"). Of the line above the
+    box it would take only those ("g . ." of "Fig. 1.", ", , ."). Never expand across a column.
+
+    PDFium ends a line with the raised mark that opens the next one ("Bulgaria 9", "Kyung Hee
+    University"). It stands further left than the character before it, and is judged alone.
+    """
+    left, bottom, right, top = box
+    own: list[int] = []
+    start = 0
+    for end in range(1, len(line) + 1):
+        if end < len(line) and line[end][1] >= line[end - 1][1] - _LINE_MAX_STEP_BACK:
+            continue
+        printed = [k for k in range(start, end) if left <= line[k][1] <= right]
+        start = end
+        letters = [line[k] for k in printed if line[k][0].strip()]
+        heights = [y for _, _, y, _ in letters]
+        held = sum(bottom <= y <= top for y in heights)
+        if not held:
+            continue
+        low, high = min(heights), max(heights)
+        if high - low <= _LINE_MAX_SPREAD:
+            if _has_the_line(letters, held, box, others):
+                own.extend(printed)
+        # A line that runs up the page: the edge can cut its first or last character.
+        elif low >= bottom - _EDGE_LINE_OVERHANG and high <= top + _EDGE_LINE_OVERHANG:
+            own.extend(printed)
+        else:
+            own.extend(k for k in printed if bottom <= line[k][2] <= top)
+    return own
 
 
 def _reconstruct_text_from_records(
@@ -1611,6 +1678,7 @@ def _reconstruct_text_from_records(
     top: float,
     *,
     complete_lines: bool = False,
+    others: Sequence[_Box] = (),
 ) -> str:
     """Reconstruct region text from precomputed char records via center-containment.
 
@@ -1621,7 +1689,8 @@ def _reconstruct_text_from_records(
     ``"\\r\\n"`` (matching ``get_text_bounded``'s line separator).
 
     With *complete_lines*, as in an extraction, a line that the top or bottom edge runs
-    through is read whole when at least two thirds of its characters lie inside.
+    through is read whole or not at all: it belongs to the box that holds most of it.
+    *others* are the text boxes of the page.
     """
     if complete_lines and not isinstance(records, _IndexedRecords):
         records = _IndexedRecords(records)
@@ -1635,34 +1704,18 @@ def _reconstruct_text_from_records(
                     parts.append("\r\n")
                 parts.append(run_text)
                 continue
-            inside = [
-                k
-                for k, (_, cx, cy, _) in enumerate(run_items)
-                if left <= cx <= right and bottom <= cy <= top
-            ]
+            if complete_lines and (min_y < bottom or max_y > top):
+                inside = _lines_of_box(run_items, (left, bottom, right, top), others)
+            else:
+                inside = [
+                    k
+                    for k, (_, cx, cy, _) in enumerate(run_items)
+                    if left <= cx <= right and bottom <= cy <= top
+                ]
             if not inside:
                 continue
             if parts:
                 parts.append("\r\n")
-            # The edge of a layout box can run through a line. The strict query then loses
-            # its commas, full stops and low letters ("Therafor" for "Therapy for", "F1109"
-            # for "F1,109") or its capitals ("eerences"). Never expand across a column.
-            if (
-                complete_lines
-                and left <= min_x
-                and max_x <= right
-                and min_y >= bottom - _EDGE_LINE_OVERHANG
-                and max_y <= top + _EDGE_LINE_OVERHANG
-                and 3 * len(inside) >= 2 * len(run_items)
-            ):
-                # PDFium ends a line with the raised mark that opens the next one ("Bulgaria 9",
-                # "Kyung Hee University"). The mark stands further left and is not this line's.
-                end = inside[-1] + 1
-                line_x = run_items[inside[-1]][1]
-                while end < len(run_items) and run_items[end][1] >= line_x:
-                    end += 1
-                parts.extend(item[0] for item in run_items[:end])
-                continue
             parts.extend(run_items[k][0] for k in inside)
         return "".join(parts)
 
@@ -1689,6 +1742,7 @@ def _text_from_bbox_on_textpage(
     rotation: int = 0,
     records: list[tuple[str, float, float, bool]] | None = None,
     complete_lines: bool = False,
+    others: Sequence[_Box] = (),
 ) -> str:
     """Extract text inside *bbox_normalized* from an already-open textpage.
 
@@ -1719,7 +1773,7 @@ def _text_from_bbox_on_textpage(
     if records is None:
         records = _build_page_char_records(textpage)
     return _reconstruct_text_from_records(
-        records, left, bottom, right, top, complete_lines=complete_lines
+        records, left, bottom, right, top, complete_lines=complete_lines, others=others
     )
 
 
@@ -2563,6 +2617,19 @@ def _prepare_page_fill_cache(
     return records
 
 
+# The layout boxes that are not read as lines of text.
+_NOT_TEXT_LABELS = frozenset({"image", "chart", "table", "header_image", "footer_image"})
+
+
+def text_boxes(regions: Sequence[dict], crop_box: _Box, rotation: int) -> list[_Box]:
+    """The boxes of a page's text regions in PDF points."""
+    return [
+        _normalized_bbox_to_pdf_points(region["bbox_2d"], crop_box, rotation)
+        for region in regions
+        if region.get("bbox_2d") and region.get("label") not in _NOT_TEXT_LABELS
+    ]
+
+
 def _fill_page_regions_from_textpage(
     textpage,
     crop_box: tuple[float, float, float, float],
@@ -2634,6 +2701,7 @@ def _fill_page_regions_from_textpage(
             textpage, box_pts, cache["image_boxes"], boxes=cache.get("boxes")
         )
 
+    boxes = text_boxes(regions, crop_box, rotation)
     for region in regions:
         label = region.get("label")
         if label not in eligible_labels:
@@ -2642,7 +2710,13 @@ def _fill_page_regions_from_textpage(
         if not bbox:
             continue
         native_text = _text_from_bbox_on_textpage(
-            textpage, crop_box, bbox, rotation=rotation, records=records, complete_lines=True
+            textpage,
+            crop_box,
+            bbox,
+            rotation=rotation,
+            records=records,
+            complete_lines=True,
+            others=boxes,
         )
         if not native_text:
             continue
@@ -2710,6 +2784,7 @@ def _fill_page_regions_from_textpage(
                 records,
                 cache["char_styles"],
                 *_normalized_bbox_to_pdf_points(bbox, crop_box, rotation),
+                others=boxes,
             )
             if styled is not None:
                 region["_styled"] = styled
@@ -3245,40 +3320,60 @@ def _text_object_text(pdfium_c, obj, textpage) -> str:
 # text line. Native text assigns glyphs to regions by centre containment, so a
 # layout box that reaches over the margin takes the numbers: headings like
 # "239 References", reference titles with "675" inside them. Each number is
-# its own text object (on every line-numbered dev PDF and the reported
+# its own text object (on nearly every line-numbered dev PDF and the reported
 # preprint), so the column is found among the page's text objects and removed
-# like the watermark, and every reader of the text layer drops it.
+# like the watermark, and every reader of the text layer drops it. A Google
+# Docs manuscript printed from Chrome has one object per glyph, so digits
+# right behind one another are one number first (_joined_digits).
 #
-# A column is at least _LINE_NUMBER_MIN_COUNT integer-only objects (1-4
+# A column is at least _LINE_NUMBER_MIN_COUNT integer-only numbers (1-4
 # digits, no punctuation) wholly inside the outer _LINE_NUMBER_MARGIN of the
 # page width, aligned on the edge that faces the text within
 # _LINE_NUMBER_ALIGN_PT, mostly increasing down the page in steps of 1, 2, 5
-# or 10. Two more rules keep numbered lists out:
+# or 10. More rules keep numbered lists out:
 # - one step of the numbers spans one text line: between two consecutive
 #   numbers there is no text line other than the ones a step of 2, 5 or 10
 #   skips, for at least _LINE_NUMBER_MIN_CLEAN_PAIRS of the pairs (a caption
 #   or table between two numbers is not numbered). A bare-numbered reference
 #   list has its entries' continuation lines between the numbers.
 # - the text keeps a gap of at least _LINE_NUMBER_MIN_GAP_PT from the column,
-#   and nothing on the numbers' lines lies further out. Numbers that touch
-#   their text are labels; text further out makes them a table column
-#   ("ID-" before "99").
+#   or of _LINE_NUMBER_MIN_GAP_HEIGHTS of the numbers' height where they are
+#   small (Google Docs sets 6 pt digits 4 to 5 pt in front of the text, and a
+#   word space in front of a label's text is half its height), and nothing on
+#   the numbers' lines lies further out. Numbers that touch their text are
+#   labels; text further out makes them a table column ("ID-" before "99").
 # - the document has such a column on at least _LINE_NUMBER_MIN_PAGES pages
 #   and on _LINE_NUMBER_MIN_PAGE_SHARE of its pages with text. A manuscript
 #   numbers nearly every page; a numbered table or list covers a few.
+# - a column further in than _LINE_NUMBER_NEAR_MARGIN has the margin for itself.
+#   LaTeX's wide margins have line numbers there, but a table on a page with
+#   margins of an inch has its first column there too, and so does the text
+#   over it. No more than _LINE_NUMBER_MAX_SHARED of these pages may have any.
+# - at least _LINE_NUMBER_MIN_PAGES pages, and _LINE_NUMBER_MIN_SAME_SHARE of
+#   the numbered ones, have it at the same distance from the page's edge, within
+#   _LINE_NUMBER_SAME_EDGE_PT. The rows of a table on some pages of a numbered
+#   manuscript stand elsewhere. Where the pages agree, one with formulas may have
+#   more text between its lines (_LINE_NUMBER_MIN_CLEAN_PAIRS_NUMBERED).
 # Pages read by OCR keep their numbers.
-_LINE_NUMBER_MARGIN = 0.13
+_LINE_NUMBER_MARGIN = 0.21
+_LINE_NUMBER_NEAR_MARGIN = 0.13
+_LINE_NUMBER_MAX_SHARED = 0.1
 _LINE_NUMBER_MIN_COUNT = 8
 _LINE_NUMBER_MIN_PAGES = 2
 _LINE_NUMBER_MIN_PAGE_SHARE = 0.4
 _LINE_NUMBER_ALIGN_PT = 4.0
+_LINE_NUMBER_SAME_EDGE_PT = 8.0
+_LINE_NUMBER_MIN_SAME_SHARE = 0.25
 _LINE_NUMBER_MAX_WIDTH_PT = 40.0
 _LINE_NUMBER_MAX_HEIGHT_PT = 20.0
 _LINE_NUMBER_STEPS = frozenset({1, 2, 5, 10})
 _LINE_NUMBER_MIN_INCREASING = 0.9
 _LINE_NUMBER_MIN_CLEAN_PAIRS = 0.75
+_LINE_NUMBER_MIN_CLEAN_PAIRS_NUMBERED = 0.5
 _LINE_NUMBER_LINE_TOLERANCE = 0.35
 _LINE_NUMBER_MIN_GAP_PT = 6.0
+_LINE_NUMBER_MIN_GAP_HEIGHTS = 0.6
+_LINE_NUMBER_MAX_DIGIT_GAP_HEIGHTS = 0.5
 _LINE_NUMBER_MAX_TOUCHING = 0.2
 _LINE_NUMBER_MAX_OUTER = 0.2
 _LINE_NUMBER_RE = re.compile(r"\d{1,4}")
@@ -3292,6 +3387,26 @@ def _line_number_candidate(box: _Box, page_left: float, page_right: float) -> bo
         return False
     margin = _LINE_NUMBER_MARGIN * (page_right - page_left)
     return right <= page_left + margin or left >= page_right - margin
+
+
+def _joined_digits(found: list[tuple[int, _Box, str]]) -> list[tuple[list[int], _Box, str]]:
+    """The numbers of *found*, ``(object index, box, digits)``, each with all its objects.
+
+    Chrome prints every glyph of a Google Docs manuscript as an object of its
+    own: "61" is a "6" and a "1" right behind it.
+    """
+    numbers: list[tuple[list[int], _Box, str]] = []
+    for index, box, text in found:
+        if numbers:
+            parts, last, digits = numbers[-1]
+            gap = _LINE_NUMBER_MAX_DIGIT_GAP_HEIGHTS * (last[3] - last[1])
+            if _on_number_line(last, box) and abs(box[0] - last[2]) <= gap:
+                left, bottom, right, top = zip(last, box, strict=True)
+                union = (min(left), min(bottom), max(right), max(top))
+                numbers[-1] = ([*parts, index], union, digits + text)
+                continue
+        numbers.append(([index], box, text))
+    return [number for number in numbers if _LINE_NUMBER_RE.fullmatch(number[2])]
 
 
 def _aligned_cluster(members: list[int], edges: list[float]) -> list[int]:
@@ -3404,12 +3519,16 @@ def _outer_share(
 
 
 def _line_number_column(
-    numbers: list[tuple[int, _Box]], others: list[_Box], page_left: float, page_right: float
+    numbers: list[tuple[int, _Box]],
+    others: list[_Box],
+    page_left: float,
+    page_right: float,
+    min_clean_pairs: float = _LINE_NUMBER_MIN_CLEAN_PAIRS,
 ) -> set[int]:
     """Indices of *numbers* that form a manuscript line-number column.
 
-    *numbers* are the page's integer-only text objects in the outer margins
-    as ``(value, box)``, *others* the boxes of its other text objects, all in
+    *numbers* are the page's integer-only numbers in the outer margins as
+    ``(value, box)``, *others* the boxes of its other text objects, all in
     page space (PDF points, y up).
     """
     found: set[int] = set()
@@ -3421,47 +3540,59 @@ def _line_number_column(
         else:
             members = [i for i, (_, box) in enumerate(numbers) if box[0] >= page_left + 0.5 * width]
             edges = [box[0] for _, box in numbers]
-        column = _aligned_cluster(members, edges)
-        if len(column) < _LINE_NUMBER_MIN_COUNT:
-            continue
-        column.sort(key=lambda index: -(numbers[index][1][1] + numbers[index][1][3]))
-        values = [numbers[index][0] for index in column]
-        centres = [(numbers[index][1][1] + numbers[index][1][3]) / 2.0 for index in column]
-        steps = [later - earlier for earlier, later in zip(values, values[1:], strict=False)]
-        rising = [step for step in steps if step > 0]
-        if len(rising) < _LINE_NUMBER_MIN_INCREASING * len(steps):
-            continue
-        if Counter(rising).most_common(1)[0][0] not in _LINE_NUMBER_STEPS:
-            continue
-        height = _median([numbers[index][1][3] - numbers[index][1][1] for index in column])
-        inner = max(edges[i] for i in column) if side == "left" else min(edges[i] for i in column)
-        top, bottom = centres[0] + height, centres[-1] - height
-        # Text beside the column, without the empty and dash-thin objects
-        # some generators set on the baseline between the glyph runs.
-        beside = [
-            box
-            for box in others
-            if bottom <= (box[1] + box[3]) / 2.0 <= top
-            and box[3] - box[1] >= 0.5 * height
-            and (box[0] >= inner if side == "left" else box[2] <= inner)
-        ]
-        text_centres = sorted((box[1] + box[3]) / 2.0 for box in beside)
-        if _clean_pair_share(centres, steps, text_centres) < _LINE_NUMBER_MIN_CLEAN_PAIRS:
-            continue
-        near = [
-            box
-            for box in beside
-            if (box[0] - inner if side == "left" else inner - box[2]) < _LINE_NUMBER_MIN_GAP_PT
-        ]
-        touching = _count_with_box_on_line(
-            [numbers[index][1] for index in column], near, _on_number_line
-        )
-        if touching > _LINE_NUMBER_MAX_TOUCHING * len(column):
-            continue
-        if _outer_share(column, numbers, others, side) > _LINE_NUMBER_MAX_OUTER:
-            continue
-        found.update(column)
+        # The numbers at a chart's axis and the rows of a table can be more than the line
+        # numbers, which stand further out.
+        columns = []
+        while len(column := _aligned_cluster(members, edges)) >= _LINE_NUMBER_MIN_COUNT:
+            if _counts_lines(column, numbers, others, edges, side, min_clean_pairs):
+                columns.append((sum(edges[index] for index in column) / len(column), column))
+            members = [index for index in members if index not in column]
+        if columns:
+            found.update((min if side == "left" else max)(columns)[1])
     return found
+
+
+def _counts_lines(
+    column: list[int],
+    numbers: list[tuple[int, _Box]],
+    others: list[_Box],
+    edges: list[float],
+    side: str,
+    min_clean_pairs: float,
+) -> bool:
+    """Whether the aligned numbers *column* count the lines of the text beside them."""
+    column = sorted(column, key=lambda index: -(numbers[index][1][1] + numbers[index][1][3]))
+    values = [numbers[index][0] for index in column]
+    centres = [(numbers[index][1][1] + numbers[index][1][3]) / 2.0 for index in column]
+    steps = [later - earlier for earlier, later in zip(values, values[1:], strict=False)]
+    rising = [step for step in steps if step > 0]
+    if len(rising) < _LINE_NUMBER_MIN_INCREASING * len(steps):
+        return False
+    if Counter(rising).most_common(1)[0][0] not in _LINE_NUMBER_STEPS:
+        return False
+    height = _median([numbers[index][1][3] - numbers[index][1][1] for index in column])
+    inner = max(edges[i] for i in column) if side == "left" else min(edges[i] for i in column)
+    top, bottom = centres[0] + height, centres[-1] - height
+    # Text beside the column, without the empty and dash-thin objects
+    # some generators set on the baseline between the glyph runs.
+    beside = [
+        box
+        for box in others
+        if bottom <= (box[1] + box[3]) / 2.0 <= top
+        and box[3] - box[1] >= 0.5 * height
+        and (box[0] >= inner if side == "left" else box[2] <= inner)
+    ]
+    text_centres = sorted((box[1] + box[3]) / 2.0 for box in beside)
+    if _clean_pair_share(centres, steps, text_centres) < min_clean_pairs:
+        return False
+    gap = min(_LINE_NUMBER_MIN_GAP_PT, _LINE_NUMBER_MIN_GAP_HEIGHTS * height)
+    near = [box for box in beside if (box[0] - inner if side == "left" else inner - box[2]) < gap]
+    touching = _count_with_box_on_line(
+        [numbers[index][1] for index in column], near, _on_number_line
+    )
+    if touching > _LINE_NUMBER_MAX_TOUCHING * len(column):
+        return False
+    return _outer_share(column, numbers, others, side) <= _LINE_NUMBER_MAX_OUTER
 
 
 # --- Hidden text ------------------------------------------------------------
@@ -4734,6 +4865,7 @@ def _find_furniture(
     walk: list | None = None,
     scan: _PageObjectScan | None = None,
     text_boxes_out: dict[int, _Box | None] | None = None,
+    min_clean_pairs: float = _LINE_NUMBER_MIN_CLEAN_PAIRS,
 ) -> tuple[list, list[str], list, int]:
     """The watermark entries, their strings, the line-number entries and the text-object count.
 
@@ -4786,7 +4918,7 @@ def _find_furniture(
     texts: list[str] = []
     watermark_texts: list[str] = []
     numbers: list[tuple[int, _Box]] = []
-    number_entries: list[int] = []
+    number_entries: list[list[int]] = []
     number_texts: list[str] = []
     # The strings need a text page of the unstripped page; only pages that
     # carry a watermark or enough margin candidates pay for it.
@@ -4799,28 +4931,31 @@ def _find_furniture(
                 if text:
                     texts.append(text)
         if len(candidates) >= _LINE_NUMBER_MIN_COUNT:
+            digits = []
             for index, candidate_box in candidates:
                 text = _text_object_text(pdfium_c, objects[index][1], textpage).strip()
                 if _LINE_NUMBER_RE.fullmatch(text):
-                    numbers.append((int(text), candidate_box))
-                    number_entries.append(index)
-                    number_texts.append(text)
+                    digits.append((index, candidate_box, text))
+            for parts, number_box, text in _joined_digits(digits):
+                numbers.append((int(text), number_box))
+                number_entries.append(parts)
+                number_texts.append(text)
     finally:
         textpage.close()
     line_numbers: list = []
     column: set[int] = set()
     if len(numbers) >= _LINE_NUMBER_MIN_COUNT:
-        taken = set(number_entries)
+        taken = {index for parts in number_entries for index in parts}
         others = [box for index, box in enumerate(boxes) if box is not None and index not in taken]
-        column = _line_number_column(numbers, others, page_left, page_right)
-        line_numbers = [objects[number_entries[i]] for i in sorted(column)]
+        column = _line_number_column(numbers, others, page_left, page_right, min_clean_pairs)
+        line_numbers = [objects[index] for i in sorted(column) for index in number_entries[i]]
     if details is not None:
         if len(watermark_texts) != len(watermarks):
             watermark_texts = [""] * len(watermarks)
 
         def found() -> list[tuple]:
             numbered = [
-                ("line_number", objects[number_entries[i]], numbers[i][1], number_texts[i])
+                ("line_number", objects[number_entries[i][0]], numbers[i][1], number_texts[i])
                 for i in sorted(column)
             ]
             return _watermark_details(pdfium_c, watermarks, watermark_texts) + numbered
@@ -4875,44 +5010,120 @@ def _removed_furniture(entries: list, outcomes: list[bool], details: list) -> li
         return [("error", None, _furniture_error(exc))]
 
 
-# Documents already checked for line-numbered pages. Callers hold
+def _column_edges(entries: list, boxes: dict[int, _Box | None], page) -> dict[str, float]:
+    """How far the line numbers of *entries* reach in from the left and the right of *page*."""
+    page_left, _, page_right, _ = _page_crop_box(page)
+    edges: dict[str, float] = {}
+    for entry in entries:
+        box = boxes[id(entry)]
+        if box is None:
+            continue
+        side = _number_side(box, page_left, page_right)
+        reach = box[2] - page_left if side == "left" else page_right - box[0]
+        edges[side] = max(edges.get(side, 0.0), reach)
+    return edges
+
+
+def _shares_the_margin(
+    side: str, reach: float, entries: list, boxes: dict[int, _Box | None], page
+) -> bool:
+    """Whether other text of *page* stands as far out as the numbers of *entries* on *side*."""
+    page_left, _, page_right, _ = _page_crop_box(page)
+    numbers = {id(entry) for entry in entries}
+    return any(
+        (box[0] - page_left if side == "left" else page_right - box[2]) < reach - 1.0
+        for key, box in boxes.items()
+        if key not in numbers
+        and box is not None
+        # Not empty, and no stamp that runs up the page.
+        and box[2] - box[0] > 0.5
+        and 0.5 < box[3] - box[1] <= _LINE_NUMBER_MAX_HEIGHT_PT
+    )
+
+
+def _number_side(box: _Box, page_left: float, page_right: float) -> str:
+    return "left" if box[2] <= (page_left + page_right) / 2.0 else "right"
+
+
+# The line-number columns of the documents already checked. Callers hold
 # ``pdfium_lock``.
-_LINE_NUMBERED_DOCUMENTS: weakref.WeakKeyDictionary[object, bool] = weakref.WeakKeyDictionary()
+_LINE_NUMBER_COLUMNS: weakref.WeakKeyDictionary[object, list[dict[str, float]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
-def _document_is_line_numbered(pdf) -> bool:
-    """Whether *pdf* numbers its lines on enough of its pages.
+def _line_number_columns(pdf) -> list[dict[str, float]]:
+    """Where the pages of *pdf* have their line numbers, as :func:`_column_edges` gives it.
 
-    That is at least _LINE_NUMBER_MIN_PAGES pages and
-    _LINE_NUMBER_MIN_PAGE_SHARE of the pages with text. Pages are loaded
-    fresh, so the check sees them unstripped; a page that fails to load or
-    scan is skipped.
+    Nothing unless at least _LINE_NUMBER_MIN_PAGES pages and
+    _LINE_NUMBER_MIN_PAGE_SHARE of the pages with text are numbered. Pages are
+    loaded fresh, so the check sees them unstripped; a page that fails to load
+    or scan is skipped.
     """
-    numbered = _LINE_NUMBERED_DOCUMENTS.get(pdf)
-    if numbered is not None:
-        return numbered
-    n_pages = len(pdf)
-    found = with_text = 0
-    for index in range(n_pages):
+    columns = _LINE_NUMBER_COLUMNS.get(pdf)
+    if columns is not None:
+        return columns
+    columns = []
+    far_in: list[tuple[dict[str, float], str]] = []
+    shared = 0
+    with_text = 0
+    for index in range(len(pdf)):
         try:
             page = pdf[index]
         except Exception:  # noqa: BLE001 - a broken page only drops out of the count
             logger.debug("Line-number scan could not load page %d", index, exc_info=True)
             continue
         try:
-            _watermarks, _texts, line_numbers, n_text = _find_furniture(page, watermark_text=False)
+            boxes: dict[int, _Box | None] = {}
+            _watermarks, _texts, line_numbers, n_text = _find_furniture(
+                page, watermark_text=False, text_boxes_out=boxes
+            )
+            if line_numbers:
+                edges = _column_edges(line_numbers, boxes, page)
+                columns.append(edges)
+                page_left, _, page_right, _ = _page_crop_box(page)
+                for side, reach in edges.items():
+                    if reach > _LINE_NUMBER_NEAR_MARGIN * (page_right - page_left):
+                        far_in.append((edges, side))
+                        shared += _shares_the_margin(side, reach, line_numbers, boxes, page)
         except Exception:  # noqa: BLE001
             logger.debug("Line-number scan failed on page %d", index, exc_info=True)
             continue
         finally:
             page.close()
-        found += bool(line_numbers)
         with_text += n_text > 0
-        if found >= max(_LINE_NUMBER_MIN_PAGES, _LINE_NUMBER_MIN_PAGE_SHARE * n_pages):
-            break
-    numbered = found >= max(_LINE_NUMBER_MIN_PAGES, _LINE_NUMBER_MIN_PAGE_SHARE * with_text)
-    _LINE_NUMBERED_DOCUMENTS[pdf] = numbered
-    return numbered
+    if shared > _LINE_NUMBER_MAX_SHARED * len(far_in):
+        for edges, side in far_in:
+            del edges[side]
+        columns = [edges for edges in columns if edges]
+    if len(columns) < max(_LINE_NUMBER_MIN_PAGES, _LINE_NUMBER_MIN_PAGE_SHARE * with_text):
+        columns = []
+    _LINE_NUMBER_COLUMNS[pdf] = columns
+    return columns
+
+
+def _with_the_document(entries: list, boxes: dict[int, _Box | None], page) -> list:
+    """The line numbers of *entries* that stand where other pages of the document have theirs."""
+    pdf = getattr(page, "pdf", None)
+    columns = _line_number_columns(pdf) if entries and pdf is not None else []
+    enough = max(_LINE_NUMBER_MIN_PAGES, _LINE_NUMBER_MIN_SAME_SHARE * len(columns))
+    sides = {
+        side
+        for side, edge in _column_edges(entries, boxes, page).items()
+        if sum(
+            abs(other[side] - edge) <= _LINE_NUMBER_SAME_EDGE_PT
+            for other in columns
+            if side in other
+        )
+        >= enough
+    }
+    page_left, _, page_right, _ = _page_crop_box(page)
+    return [
+        entry
+        for entry in entries
+        if (box := boxes[id(entry)]) is not None
+        and _number_side(box, page_left, page_right) in sides
+    ]
 
 
 def strip_furniture_objects(
@@ -4926,8 +5137,8 @@ def strip_furniture_objects(
 
     Returns the removed watermark strings (whitespace-normalised, one per
     object that had text) and the number of line-number objects removed.
-    Line numbers are removed only when the document has a line-number
-    column on at least _LINE_NUMBER_MIN_PAGES pages. Only the loaded page
+    Line numbers are removed only when enough pages of the document have them
+    at the same place. Only the loaded page
     changes: nothing is written back, and the callers open the document from
     bytes for their own pass. Operates on a caller-provided (lock-held) page.
 
@@ -4954,11 +5165,14 @@ def strip_furniture_objects(
     found: list = []
     text_boxes: dict[int, _Box | None] = {}
     watermarks, texts, line_numbers, _n_text = _find_furniture(
-        page, details=details, walk=found, scan=scan, text_boxes_out=text_boxes
+        page,
+        details=details,
+        walk=found,
+        scan=scan,
+        text_boxes_out=text_boxes,
+        min_clean_pairs=_LINE_NUMBER_MIN_CLEAN_PAIRS_NUMBERED,
     )
-    pdf = getattr(page, "pdf", None)
-    if line_numbers and (pdf is None or not _document_is_line_numbered(pdf)):
-        line_numbers = []
+    line_numbers = _with_the_document(line_numbers, text_boxes, page)
     entries = watermarks + line_numbers
     taken = {id(entry) for entry in entries}
     try:
