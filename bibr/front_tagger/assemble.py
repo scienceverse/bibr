@@ -19,7 +19,7 @@ import bisect
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import TYPE_CHECKING
@@ -4323,6 +4323,20 @@ def _attach_generational_suffixes(
             tags[k] = "I-FAMILY"
 
 
+def _rest_of_region(inp: TaggerInput, at: int, fits: Callable[[int], bool]) -> range | None:
+    """The words behind *at* in its region, or None when one of them does not fit.
+
+    It stops at the first that does not: a byline can have thousands of names, and each asks.
+    """
+    words = inp.words
+    i = at + 1
+    while i < len(words) and words[i].region == words[at].region:
+        if not fits(i):
+            return None
+        i += 1
+    return range(at + 1, i)
+
+
 def _listed_names(inp: TaggerInput, tags: list[str], row: range) -> list[list[list[int]]]:
     """The names in a row of words with nothing but names, separators and marks, else []."""
     names = []
@@ -4356,12 +4370,11 @@ def _byline_on_the_next_page(inp: TaggerInput, tags: list[str], authors: list[_A
         return re.search(again, inp.text[end:]) is not None
 
     for author in authors:
-        i = _region_end(inp, author.last_word)
-        page = inp.regions[words[author.last_word].region].page
-        if words[i - 1].text not in _LIST_SEPARATORS or any(
-            words[k].text.isalpha() for k in range(author.last_word + 1, i)
-        ):
+        rest = _rest_of_region(inp, author.last_word, lambda k: not words[k].text.isalpha())
+        if rest is None or words[rest.stop - 1].text not in _LIST_SEPARATORS:
             continue
+        i = rest.stop
+        page = inp.regions[words[author.last_word].region].page
         while i < len(words):
             row = range(i, _region_end(inp, i))
             i = row.stop
@@ -4400,15 +4413,15 @@ def _byline_tail_read_as_affiliation(
     if not any(_full_author_name(author) in again for author in authors):
         return
     for author in authors:
-        row = range(author.last_word + 1, _region_end(inp, author.last_word))
+        row = _rest_of_region(
+            inp, author.last_word, lambda k: _field(tags[k]) in (None, "AFFILIATION")
+        )
+        if not row:
+            continue
         names = _listed_names(inp, tags, row)
-        if (
-            names
-            and all(_field(tags[k]) in (None, "AFFILIATION") for k in row)
-            and all(
-                _fold(inp.text[words[units[0][0]].start : words[units[-1][-1]].end]) in again
-                for units in names
-            )
+        if names and all(
+            _fold(inp.text[words[units[0][0]].start : words[units[-1][-1]].end]) in again
+            for units in names
         ):
             for k in row:
                 tags[k] = "O"
@@ -6180,8 +6193,10 @@ def _link_by_names_in_front(
         ):
             named.append((text, names))
     for author in authors:
-        texts = [text for text, names in named if _full_author_name(author) in names]
-        author.affiliation = "; ".join(dict.fromkeys(texts))
+        name = _full_author_name(author)
+        author.affiliation = "; ".join(
+            dict.fromkeys(text for text, names in named if name in names)
+        )
     return True
 
 
