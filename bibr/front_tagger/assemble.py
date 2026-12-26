@@ -1155,6 +1155,30 @@ def _abstract_after_companion(inp: TaggerInput, tags, after_region: int) -> list
     return out
 
 
+def _abstract_before_companion(inp: TaggerInput, companion: int) -> list[int]:
+    """Words of the ``Abstract`` section that ends at the companion summary in region
+    ``companion``, where the tagger took only the summary.
+
+    The notes of the page can stand between its heading and its text.
+    """
+    for start in range(companion - 1, -1, -1):
+        if _ABSTRACT_HEADING_RE.fullmatch((inp.regions[start].text or "").strip(_TRIM) or "-"):
+            break
+    else:
+        return []
+    own: set[int] = set()
+    for n in range(start + 1, companion):
+        region = inp.regions[n]
+        if region.label in ("doc_title", "paragraph_title") or _KEYWORDS_LINE_RE.match(
+            (region.text or "").strip()
+        ):
+            break
+        if region.label in ("text", "abstract"):
+            own.add(n)
+    body = [i for i, word in enumerate(inp.words) if word.region in own]
+    return body if len(body) >= _MIN_ABSTRACT_WORDS else []
+
+
 def _without_companions(inp: TaggerInput, tags, words: list[int]) -> list[int]:
     """``words`` without the regions of a companion summary.
 
@@ -1162,8 +1186,8 @@ def _without_companions(inp: TaggerInput, tags, words: list[int]) -> list[int]:
     the layout calls a heading) starts a summary that is not the abstract; it
     runs until a region that opens with an abstract label. The parts of a box whose
     heading was left untagged are no abstract either. When every region is
-    a summary's, look for an explicit ``Abstract`` section right after it before
-    falling back to the original words.
+    a summary's, look for an explicit ``Abstract`` section right after it or in
+    front of it before falling back to the original words.
     """
     kept: list[int] = []
     dropping = False
@@ -1206,9 +1230,12 @@ def _without_companions(inp: TaggerInput, tags, words: list[int]) -> list[int]:
     if kept:
         return kept
     if last_dropped_region >= 0:
-        recovered = _abstract_after_companion(inp, tags, last_dropped_region)
-        if recovered:
-            return recovered
+        first = inp.words[words[0]].region
+        return (
+            _abstract_after_companion(inp, tags, last_dropped_region)
+            or _abstract_before_companion(inp, first)
+            or words
+        )
     return words
 
 
@@ -5105,6 +5132,34 @@ def _words_between(inp: TaggerInput, tags, lo: int, hi: int, name: str) -> list[
     return [inp.words[i].text for i in range(lo, hi) if _field(tags[i]) == name]
 
 
+def _without_abstract_among_names(inp: TaggerInput, tags: Sequence[str]) -> Sequence[str]:
+    """*tags* without the ABSTRACT between two names of a byline.
+
+    An author manuscript can print behind each name what the author did ("Nora Vale a,*
+    [Writing – original draft], Ivo Holt b"). The tagger can take that for the abstract,
+    which stands in another region, and the raised letters with it.
+    """
+    names: dict[int, list[int]] = {}
+    starts: dict[int, int] = {}
+    for i, tag in enumerate(tags):
+        region = inp.words[i].region
+        if _field(tag) in _NAME_FIELDS:
+            names.setdefault(region, []).append(i)
+        elif _field(tag) == "ABSTRACT":
+            starts.setdefault(region, i)
+    bylines = {
+        region
+        for region, start in starts.items()
+        if region in names and names[region][0] < start < names[region][-1]
+    }
+    if len(bylines) == len(starts):
+        return tags
+    return [
+        "O" if _field(tag) == "ABSTRACT" and word.region in bylines else tag
+        for word, tag in zip(inp.words, tags, strict=True)
+    ]
+
+
 def assemble(
     inp: TaggerInput,
     tags: Sequence[str],
@@ -5131,6 +5186,7 @@ def assemble(
         raise ValueError("tags and confidences must have one entry per tagger word")
     leading_keys: dict[int, list[str]] = {}
     if rules:
+        tags = _without_abstract_among_names(inp, tags)
         tags, leading_keys = _set_codes_aside(inp, tags)
         tags = _repair_byline(inp, tags, confidences)
     spans = _spans(inp, tags, confidences)

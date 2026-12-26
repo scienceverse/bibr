@@ -41,6 +41,54 @@ def _titled(inp, *spans):
     return label(inp, ("TITLE", TITLE[1]), *spans)
 
 
+# --- what each author did, printed behind the names
+
+
+def test_what_the_authors_did_is_no_abstract():
+    inp = tagger_input(
+        TITLE,
+        ("text", "Nora Vale a,* [Original draft], Ivo Holt b [Methodology]"),
+        ("text", "a Reed Institute, York, UK"),
+        ("text", "b Heron University, Leeds, UK"),
+        ("paragraph_title", "Abstract"),
+        ("text", BODY),
+    )
+    names = [("GIVEN", "Nora"), ("FAMILY", "Vale"), ("ABSTRACT", "a,* [Original draft")]
+    names += [("GIVEN", "Ivo"), ("FAMILY", "Holt"), ("ABSTRACT", "[Methodology]")]
+    places = [("AFF_MARK", "a"), ("AFFILIATION", "Reed Institute, York, UK")]
+    places += [("AFF_MARK", "b"), ("AFFILIATION", "Heron University, Leeds, UK")]
+    tags = _titled(inp, *names, *places, ("ABSTRACT", BODY))
+
+    read = _read(inp, tags)
+
+    assert read.title_keywords.abstract == BODY
+    assert [(author.family, author.affiliation) for author in read.byline.authors] == [
+        ("Vale", "Reed Institute, York, UK"),
+        ("Holt", "Heron University, Leeds, UK"),
+    ]
+    assert "Original draft" in _abstract(inp, tags, rules=False)
+
+
+@pytest.mark.parametrize("last", [SECOND, None])
+def test_an_abstract_behind_the_names_in_one_region_is_read(last):
+    rows = [("text", f"Nora Vale, Ivo Holt {BODY}")] + ([("text", last)] if last else [])
+    inp = tagger_input(TITLE, *rows)
+    names = [("GIVEN", "Nora"), ("FAMILY", "Vale"), ("GIVEN", "Ivo"), ("FAMILY", "Holt")]
+    tags = _titled(inp, *names, ("ABSTRACT", BODY), *([("ABSTRACT", last)] if last else []))
+    if not last:
+        # A word of the only abstract that is tagged as a name does not hide it.
+        tags[-3] = "B-FAMILY"
+    assert _abstract(inp, tags).startswith(BODY[:150])
+
+
+def test_words_tagged_as_names_inside_an_abstract_do_not_hide_it():
+    inp = tagger_input(TITLE, ("abstract", BODY), ("abstract", SECOND))
+    tags = _titled(inp, ("ABSTRACT", BODY), ("ABSTRACT", SECOND))
+    first = tags.index("B-ABSTRACT")
+    tags[first + 20] = tags[first + 30] = "B-FAMILY"
+    assert _abstract(inp, tags).startswith(BODY[:60])
+
+
 # --- the closing marks the tagger left out
 
 
@@ -96,6 +144,31 @@ def test_a_companion_summary_after_the_abstract_is_dropped_up_to_the_next_abstra
         ("ABSTRACT", "The reeds are counted every summer."),
     )
     assert _abstract(inp, tags) == f"{BODY}."
+
+
+@pytest.mark.parametrize(
+    ("rows", "found"),
+    [
+        # A note of the page stands between the heading and the text; keywords end it.
+        ([("footnote", "This article is free."), ("text", BODY)], BODY),
+        ([("abstract", BODY), ("paragraph_title", "Keywords"), ("text", "reeds; herons")], BODY),
+        ([("text", BODY), ("text", "Keywords: reeds; herons")], BODY),
+        # Too short for an abstract, and a page foot.
+        ([("text", "We counted the reeds.")], None),
+        ([("footer", BODY)], None),
+    ],
+)
+def test_an_untagged_abstract_in_front_of_its_companion_is_read(rows, found):
+    summary = [("paragraph_title", "Plain Language Summary"), ("text", f"{SECOND}.")]
+    inp = tagger_input(TITLE, ("paragraph_title", "Abstract"), *rows, *summary)
+    tags = _titled(inp, ("ABSTRACT", SECOND))
+    assert _abstract(inp, tags) == (found or f"{SECOND}.")
+
+
+def test_a_companion_without_an_abstract_in_front_of_it_stays():
+    inp = tagger_input(TITLE, ("text", BODY), ("heading", "Highlights"), ("text", f"{SECOND}."))
+    tags = _titled(inp, ("ABSTRACT", SECOND))
+    assert _abstract(inp, tags) == f"{SECOND}."
 
 
 def test_the_heading_of_a_companion_summary_counts_when_untagged():

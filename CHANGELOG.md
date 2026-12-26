@@ -243,6 +243,9 @@ column name, and names the tables to check first.
 - An abstract ends where its own text ends. In MDPI papers with "Highlights" it went on
   with the keywords, the editor and the dates (11 of 45 papers). The title of a
   translation no longer stands at its end, nor do keywords under a heading of their own.
+- What each author did stays out of the abstract when a manuscript prints it behind the
+  names ("[Writing – original draft]"). An abstract is no longer replaced by the "Plain
+  Language Summary" behind it when bibr misses its text at first.
 - An abstract is read whole when it goes on over the page or is set in two columns above
   the text, as the CDC's journal prints it. bibr stopped at the end of the page or of
   the first column, or read the start of the introduction with it.
