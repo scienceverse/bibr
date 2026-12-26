@@ -20,7 +20,12 @@ counts the pages of the PDF ("2026, 7, 1-16" beside the article number) and is
 not taken, and neither is volume 0, which stands for "not in an issue yet".
 
 The journal's name stands before the volume, often in its short form ("J. Clin.
-Med."). It is taken when the extraction found no journal.
+Med."). It is taken when the extraction found no journal, and the year when it
+found no date.
+
+An author manuscript of PubMed Central prints all of it once, above its title:
+"Published in final edited form as: Polar Rec. 2017 March ; 9(2): 101-120. doi:
+...". Where that line is no head but text, :func:`manuscript_lines` finds it.
 """
 
 from __future__ import annotations
@@ -216,6 +221,20 @@ _YEAR_TOLERANCE = 1
 _BY_DOI, _BY_JOURNAL, _BY_REPETITION = 3, 2, 1
 
 
+# The line of an author manuscript. PubMed Central prints it in this order and leaves out what it
+# doesn't know: "ESMO Rare Cancers. 2026 March ; 5: . doi:10.1016/..." has no issue and no page.
+_MANUSCRIPT_LABEL_RE = re.compile(
+    r"^\W*published\s+in\s+final\s+edited\s+form\s+as\b\W*", re.IGNORECASE
+)
+_MANUSCRIPT_RE = re.compile(
+    _MANUSCRIPT_LABEL_RE.pattern
+    + r"(?P<name>[^;]{2,150}?)\.?\s*\b(?P<year>(?:19|20)\d\d)\b[^;:]{0,20};"
+    r"\s*(?P<volume>[^\s:;()]{1,12})\s*(?:\((?P<issue>[^()]{1,20})\))?\s*:"
+    r"\s*(?:(?P<first>\w[\w.]*?)(?:\s?[-–]\s?(?P<last>\w[\w.]*?))?|[^.]{0,40})\s*\.\s*doi\b",
+    re.IGNORECASE,
+)
+
+
 @dataclass(frozen=True)
 class PrintedLocator:
     """The volume, issue and pages a line prints; an article number is a first page alone."""
@@ -320,17 +339,41 @@ def read_locators(text: str) -> list[PrintedLocator]:
     return [locator for _, locator in found]
 
 
+def _manuscript_locator(match: re.Match[str]) -> PrintedLocator:
+    first, last = match["first"], match["last"]
+    if first == last and not re.fullmatch(r"\d{1,4}", first or ""):
+        # An article number is printed as a range too, "8(12): 101070-101070".
+        last = None
+    return PrintedLocator(match["volume"], match["issue"], first, last, int(match["year"]))
+
+
 def read_page_heads(lines: Iterable[str]) -> tuple[PageHead, ...]:
     """The running heads and feet among *lines* that print a volume."""
     heads = []
     for raw in lines:
         line = collapse_ws((raw or "")[:_MAX_LINE_CHARS])
+        if manuscript := _MANUSCRIPT_RE.match(line):
+            heads.append(PageHead(line, manuscript["name"], _manuscript_locator(manuscript)))
+            continue
         if not line or _OTHER_WORK_RE.search(line) or _TEMPLATE_RE.search(line):
             continue
         for start, locator in _matches(line):
             name = " ".join(line[:start].split()[-_MAX_NAME_WORDS:])
             heads.append(PageHead(line, name, locator))
     return tuple(heads)
+
+
+def manuscript_lines(contents) -> list[str]:
+    """The line on the first page that says where an author manuscript was published."""
+    rows = [row for row in contents.sentences if row.text and row.page_number]
+    first_page = min((row.page_number for row in rows), default=None)
+    lines = []
+    for n, row in enumerate(rows):
+        if row.page_number == first_page and _MANUSCRIPT_LABEL_RE.match(row.text):
+            place = (row.section_id, row.paragraph_id)
+            rest = [r.text for r in rows[n + 1 :] if (r.section_id, r.paragraph_id) == place]
+            lines.append(" ".join([row.text, *rest]))
+    return lines
 
 
 def _names_journal(name: str, journal: str | None) -> bool:
@@ -501,13 +544,24 @@ def _fill_journal(metadata, heads: Iterable[PageHead], locator: PrintedLocator) 
     return fill_empty(metadata, candidate, "self_citation_fill", "the paper's running heads")
 
 
+def _fill_year(metadata, heads: Iterable[PageHead], locator: PrintedLocator) -> bool:
+    from bibr.extract.field_decisions import FieldCandidate, fill_empty
+
+    years = {head.locator.year for head in heads if head.locator.volume == locator.volume} - {None}
+    if len(years) != 1:
+        return False
+    candidate = FieldCandidate("published", "self_citation", str(years.pop()))
+    return fill_empty(metadata, candidate, "self_citation_fill", "the paper's running heads")
+
+
 def apply_page_heads(paper) -> list[str]:
     """Fill the paper's empty volume, issue and pages from its running heads; return their names.
 
     Runs in the identity stage, once the paper's DOI is known and after its
     labelled citation line. The four go together: when the heads and the record
     disagree on one they both carry, none is taken. The journal is filled from
-    the name printed before them when the record has none.
+    the name printed before them when the record has none, and the year when it
+    has no date.
     """
     from bibr.extract.self_citation import _abstained, _plain, _same_locator, _year_of
 
@@ -521,6 +575,7 @@ def apply_page_heads(paper) -> list[str]:
     if locator is None:
         return []
     named = not (metadata.journal or "").strip() and _fill_journal(metadata, heads, locator)
+    dated = not (metadata.published or "").strip() and _fill_year(metadata, heads, locator)
     if (
         _plain(metadata.journal) in {"medicine", "medicine baltimore"}
         and (locator.first_page or "").isdigit()
@@ -531,7 +586,11 @@ def apply_page_heads(paper) -> list[str]:
     if metadata.issue and locator.first_page and _same_locator(metadata.issue, locator.first_page):
         # "Medicine (2026) 105:49" prints the issue where others print the page.
         locator = replace(locator, first_page=None, last_page=None)
-    filled = [*(["journal"] if named else []), *fill_locator(metadata, locator)]
+    filled = [
+        *(["journal"] if named else []),
+        *(["published"] if dated else []),
+        *fill_locator(metadata, locator),
+    ]
     if filled:
         logger.info("Running heads filled %s", ", ".join(filled))
     return filled
@@ -544,6 +603,7 @@ __all__ = [
     "apply_page_heads",
     "choose_page_head",
     "fill_locator",
+    "manuscript_lines",
     "read_locators",
     "read_page_heads",
 ]
