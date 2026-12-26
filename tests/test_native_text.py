@@ -1238,6 +1238,18 @@ def test_a_line_between_two_regions_belongs_to_the_one_that_holds_most_of_it():
     assert read(lower, lower, around) == read(around, lower, around) == both
 
 
+@pytest.mark.parametrize("gap", [0.0, 0.5, -1.0])
+def test_a_line_that_two_regions_hold_in_equal_parts_belongs_to_the_upper_one(gap):
+    records = _two_lines("bdpq", "Schematic pipeline", "pq")
+    lower, upper = (0, 0, 100, 20 - gap), (0, 20 + gap, 100, 40)
+
+    def read(box):
+        others = [upper, lower]
+        return _reconstruct_text_from_records(records, *box, complete_lines=True, others=others)
+
+    assert (read(upper), read(lower)) == ("bdpq", "Schematic pipeline")
+
+
 def test_the_styled_text_of_a_region_has_the_characters_of_its_content():
     """The byline tells raised numbers from it, if the characters are the same."""
     from bibr.ocr.char_styles import styled_text_in_box

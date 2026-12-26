@@ -1612,13 +1612,15 @@ def _held_by_neighbour(
 ) -> bool:
     """Does a box above or below *box* hold more of a line than its *inside* characters?
 
-    A box in *box* or around it, such as a reference list around its entries, doesn't count:
-    their texts are compared later.
+    The upper one of two boxes that hold as many has the line. A box in *box* or around it,
+    such as a reference list around its entries, doesn't count: their texts are compared later.
     """
+    middle = (box[1] + box[3]) / 2
     return any(
-        sum(left <= x <= right and bottom <= y <= top for _, x, y, _ in line) > inside
+        sum(left <= x <= right and bottom <= y <= top for _, x, y, _ in line)
+        >= (inside if bottom > middle else inside + 1)
         for left, bottom, right, top in others
-        if not bottom <= (box[1] + box[3]) / 2 <= top and not box[1] <= (bottom + top) / 2 <= box[3]
+        if not bottom <= middle <= top and not box[1] <= (bottom + top) / 2 <= box[3]
     )
 
 
