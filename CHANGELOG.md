@@ -724,6 +724,17 @@ clearly worse. All results are on the
 - Serving now uses the deployment's reference settings for both cache
   lookup and extraction. If you pin `CACHE_VERSION`, change it on upgrade.
 
+## [0.9.6] - 2026-12-25
+
+New installations read papers again. Nothing else has changed since 0.9.5.
+
+### Fixed
+
+- `tokenizers` 1.0.0, released a day after bibr 0.9.5, lacks a method that bibr
+  needs. In every new installation, every paper failed with "Sentence segmenter failed
+  to load". bibr now asks for a version before 1.0. Upgrading to 0.9.6 also repairs an
+  installation that already has this problem.
+
 ## [0.9.5] - 2026-12-13
 
 ### Added — Schema 13.0, furniture URLs, Zstd Parquet/serve transport, and specialists
