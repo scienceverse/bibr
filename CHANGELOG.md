@@ -319,7 +319,8 @@ column name, and names the tables to check first.
   of a box ran through that line, bibr read its commas and low letters: ", , , †Adjusted for
   age", or "g . ." from "Fig. 1." in front of the caption. A line of the box itself is read
   whole: a DOI at the lower edge was "htt//di/101017/s0033". In 645 recent papers this
-  changes 188, most often a note or a caption.
+  changes 188, most often a note or a caption. In 13 of 420 papers such pieces also gave
+  every reference of a page the text of the whole page.
 - An author line is read also when the PDF's font lacks some of the raised numbers behind
   the names. The page then prints empty boxes for them. bibr left such a line out, and the
   paper had no authors.
