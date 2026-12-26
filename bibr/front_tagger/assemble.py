@@ -81,6 +81,13 @@ _KEYWORD_HEADING_RE = re.compile(
     r"kunci|parole|trefwoorden|ключові|ключевые|anahtar|kelimeler|słowa|klíčová|kulcsszavak)$",
     re.IGNORECASE,
 )
+# The line of the keywords as a region opens: a heading of its own ("Keywords"),
+# a label in front of the list ("Key words: ..."), or one in capitals.
+_KEYWORDS_LINE_RE = re.compile(
+    r"^\W*(?:(?i:key\s?-?words?|index\s+terms|palabras\s+clave|palavras[-\s]chave|"
+    r"mots[-\s]cl[ée]s|schl[üu]sselw[öo]rter|parole\s+chiave|ключевые\s+слова)\s*(?:[:：.–—]|$)"
+    r"|KEY\s?WORDS?\b)"
+)
 # A family name alone is complete for a group author ("ATLAS Collaboration").
 _COLLECTIVE_RE = re.compile(
     r"group|consorti|collaborat|network|team|committee|investigators|study|project|"
@@ -754,8 +761,10 @@ def _abstract(
     With ``rules`` an email, date, volume, affiliation or licence line between
     two runs does not end the abstract: such lines float into its column. The
     words are then read back from the print: the head of its region the tagger
-    left out (:func:`_with_region_head`), cut where a version in another
-    language starts (:func:`_before_language_switch`), without a companion
+    left out (:func:`_with_region_head`), both halves of an abstract set in two
+    columns (:func:`_beside_each_other`), cut at the line of the keywords
+    (:func:`_before_keywords`) and where a version in another language starts
+    (:func:`_before_language_switch`), without a companion
     summary (:func:`_without_companions`), with the closing marks the tagger
     left out (:func:`_with_closing_marks`), following the same column over
     a page break (:func:`_continued_column`) and without a leading "Abstract"
@@ -779,8 +788,10 @@ def _abstract(
     if not rules:
         return _joined(group), sum(conf[i] for i in words) / len(words), None
     picked = _with_region_head(inp, tags, conf, words)
+    picked = _beside_each_other(inp, picked)
+    picked = _before_keywords(inp, picked)
     picked = _before_language_switch(inp, picked)
-    picked = _without_companions(inp, picked)
+    picked = _without_companions(inp, tags, picked)
     picked = _with_closing_marks(inp, tags, picked)
     picked = _continued_column(inp, tags, picked)
     text = _strip_abstract_label(_printed(inp, picked), bare=_may_open_with_label(inp, picked))
@@ -948,7 +959,70 @@ def _before_language_switch(inp: TaggerInput, words: list[int]) -> list[int]:
                 and first != other
                 and (read is _dominant_script or _opens_in(inp, after, first))
             ):
-                return before
+                return _without_last_heading(inp, before)
+    return words
+
+
+def _without_last_heading(inp: TaggerInput, words: list[int]) -> list[int]:
+    """``words`` without the heading regions at their end: they head what follows.
+
+    A translation has its own title over it, too short to tell its language.
+    """
+    runs = _region_runs(inp, words)
+    while len(runs) > 1 and (inp.regions[inp.words[runs[-1][0]].region].label or "") in (
+        "paragraph_title",
+        "doc_title",
+    ):
+        runs.pop()
+    return [i for run in runs for i in run]
+
+
+# How far the tops (and, for a half the layout calls text, the bottoms) of two
+# halves of an abstract may differ, as a share of the page's height.
+_HALF_SLACK = 0.008
+
+
+def _beside_each_other(inp: TaggerInput, words: list[int]) -> list[int]:
+    """``words`` with both halves of an abstract set in two columns above the text.
+
+    Reading order runs down the left column first, so the opening of the
+    introduction stands between the halves. The tagger then stops after the
+    first half or reads the introduction with it. The second half starts at the
+    height of the first, in the column beside it, and the first breaks off in
+    mid-sentence.
+    """
+    runs = _region_runs(inp, words)
+    for n, run in enumerate(runs):
+        index = inp.words[run[0]].region
+        left = inp.regions[index]
+        if left.label != "abstract" or (left.text or "").rstrip()[-1:] in _SENTENCE_MARKS:
+            continue
+        for k in range(index + 1, len(inp.regions)):
+            right = inp.regions[k]
+            if (
+                right.page == left.page
+                and right.x0 >= left.x1
+                and abs(right.y0 - left.y0) <= _HALF_SLACK
+                and (right.label == "abstract" or abs(right.y1 - left.y1) <= _HALF_SLACK)
+            ):
+                half = [i for i, word in enumerate(inp.words) if word.region == k]
+                after = [i for later in runs[n + 1 :] for i in later if inp.words[i].region > k]
+                ended = (right.text or "").rstrip()[-1:] in _SENTENCE_MARKS
+                before = [i for earlier in runs[: n + 1] for i in earlier]
+                return before + half + ([] if ended else after)
+    return words
+
+
+def _before_keywords(inp: TaggerInput, words: list[int]) -> list[int]:
+    """``words`` up to a region that opens with the line of the keywords.
+
+    The tagger sometimes reads an abstract on through the heading "Keywords"
+    and the list under it.
+    """
+    runs = _region_runs(inp, words)
+    for n, run in enumerate(runs):
+        if n and _KEYWORDS_LINE_RE.match(_opening(inp, run[0])):
+            return [i for before in runs[:n] for i in before]
     return words
 
 
@@ -1031,9 +1105,13 @@ def _opens_companion(opening: str, heading: bool) -> bool:
     return heading or not after or not after[0].isalnum() or after[0].isupper()
 
 
-def _abstract_after_companion(inp: TaggerInput, after_region: int) -> list[int]:
+def _abstract_after_companion(inp: TaggerInput, tags, after_region: int) -> list[int]:
     """Words of an explicit ``Abstract`` section printed after a dropped companion
-    summary (e.g. eLife's ``eLife Assessment`` box followed by ``Abstract``)."""
+    summary (e.g. eLife's ``eLife Assessment`` box followed by ``Abstract``).
+
+    Once a region that the tagger or the layout reads as abstract was taken, only
+    such regions are: MDPI prints the editor, the dates and the keywords below it.
+    """
     n_regions = len(inp.regions)
     words_by_region: dict[int, list[int]] = {}
     for idx, word in enumerate(inp.words):
@@ -1054,6 +1132,7 @@ def _abstract_after_companion(inp: TaggerInput, after_region: int) -> list[int]:
     if start_region is None:
         return []
     out: list[int] = []
+    seen = False
     for reg_idx in range(start_region, n_regions):
         reg = inp.regions[reg_idx]
         label = reg.label or ""
@@ -1066,12 +1145,17 @@ def _abstract_after_companion(inp: TaggerInput, after_region: int) -> list[int]:
             break
         if out and _opens_companion(text, label == "paragraph_title"):
             break
-        if reg_idx in words_by_region:
-            out.extend(words_by_region[reg_idx])
+        if _KEYWORDS_LINE_RE.match(text):
+            break
+        own = words_by_region.get(reg_idx, [])
+        abstract = label == "abstract" or any(_field(tags[i]) == "ABSTRACT" for i in own)
+        if abstract or not seen:
+            out.extend(own)
+        seen = seen or abstract
     return out
 
 
-def _without_companions(inp: TaggerInput, words: list[int]) -> list[int]:
+def _without_companions(inp: TaggerInput, tags, words: list[int]) -> list[int]:
     """``words`` without the regions of a companion summary.
 
     A region that opens with a companion heading (or a box heading, in a region
@@ -1122,7 +1206,7 @@ def _without_companions(inp: TaggerInput, words: list[int]) -> list[int]:
     if kept:
         return kept
     if last_dropped_region >= 0:
-        recovered = _abstract_after_companion(inp, last_dropped_region)
+        recovered = _abstract_after_companion(inp, tags, last_dropped_region)
         if recovered:
             return recovered
     return words
