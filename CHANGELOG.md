@@ -251,8 +251,8 @@ column name, and names the tables to check first.
   had 3 of its 39 authors. In 787 papers this finds 47 more authors and loses none.
 - A list of names that was taken for an address is the author line when nothing else is.
 - Author manuscripts from PubMed Central get their journal, volume, issue, pages and year
-  from the line "Published in final edited form as:" above the title. Most of these fields
-  were empty.
+  from the line "Published in final edited form as:" above the title, or at least the
+  journal from the foot of the page. Most of these fields were empty.
 - The licence of a PDF is found much more often: in 315 of 316 recent open-access
   papers, before in about a third. Until now it needed a version number ("CC BY 4.0")
   on one of the first two pages. Now a licence written out in words ("under the terms

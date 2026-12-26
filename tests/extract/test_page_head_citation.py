@@ -346,6 +346,30 @@ def test_the_line_of_an_author_manuscript_in_two_rows_or_in_the_page_head():
         assert _place(paper) == ("9", "2", "101", "120")
 
 
+_FOOT = "Polar Rec. Author manuscript; available in PMC 2026 June 11."
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        _FOOT,
+        f"HHS Public Access Author manuscript {_FOOT}",
+        f"Europe PMC Funders Group Author Manuscript {_FOOT}",
+    ],
+)
+def test_every_page_of_an_author_manuscript_names_its_journal(head):
+    paper = _manuscript(headers=[head, head])
+    assert apply_page_heads(paper) == ["journal"]
+    assert paper.metadata.journal == "Polar Rec"
+    # The day it was made public is not the day it was published.
+    assert paper.metadata.published is None
+    assert apply_page_heads(_manuscript(headers=[head], journal="Polar Record")) == []
+
+    both = _manuscript((f"{_MANUSCRIPT}doi:10.5555/own.1.", 1, 1), headers=[head, head])
+    assert apply_page_heads(both)[:2] == ["journal", "published"]
+    assert _place(both) == ("9", "2", "101", "120")
+
+
 def test_only_the_first_page_says_where_an_author_manuscript_was_published():
     line = f"{_MANUSCRIPT}doi:10.5555/own.1."
     for rows in [

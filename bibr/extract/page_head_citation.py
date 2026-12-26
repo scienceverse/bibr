@@ -25,7 +25,9 @@ found no date.
 
 An author manuscript of PubMed Central prints all of it once, above its title:
 "Published in final edited form as: Polar Rec. 2017 March ; 9(2): 101-120. doi:
-...". Where that line is no head but text, :func:`manuscript_lines` finds it.
+...". Where that line is no head but text, :func:`manuscript_lines` finds it. A
+manuscript without that line still names the journal at the foot of every page:
+"Polar Rec. Author manuscript; available in PMC 2017 June 11."
 """
 
 from __future__ import annotations
@@ -233,11 +235,19 @@ _MANUSCRIPT_RE = re.compile(
     r"\s*(?:(?P<first>\w[\w.]*?)(?:\s?[-–]\s?(?P<last>\w[\w.]*?))?|[^.]{0,40})\s*\.\s*doi\b",
     re.IGNORECASE,
 )
+_MANUSCRIPT_FOOT_RE = re.compile(
+    r"(?:.*\bauthor\s+manuscript\s+)?(?P<name>[^;]{2,150}?)\.?"
+    r"\s+author\s+manuscript\s?;\s+available\s+in\s+PMC\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
 class PrintedLocator:
-    """The volume, issue and pages a line prints; an article number is a first page alone."""
+    """The volume, issue and pages a line prints; an article number is a first page alone.
+
+    The volume is empty where a line only names the journal.
+    """
 
     volume: str
     issue: str | None = None
@@ -348,12 +358,15 @@ def _manuscript_locator(match: re.Match[str]) -> PrintedLocator:
 
 
 def read_page_heads(lines: Iterable[str]) -> tuple[PageHead, ...]:
-    """The running heads and feet among *lines* that print a volume."""
+    """The running heads and feet among *lines* that print a volume, or a manuscript's journal."""
     heads = []
     for raw in lines:
         line = collapse_ws((raw or "")[:_MAX_LINE_CHARS])
         if manuscript := _MANUSCRIPT_RE.match(line):
             heads.append(PageHead(line, manuscript["name"], _manuscript_locator(manuscript)))
+            continue
+        if foot := _MANUSCRIPT_FOOT_RE.match(line):
+            heads.append(PageHead(line, foot["name"], PrintedLocator("")))
             continue
         if not line or _OTHER_WORK_RE.search(line) or _TEMPLATE_RE.search(line):
             continue
@@ -414,9 +427,12 @@ def choose_page_head(
     heads = [
         head
         for head in heads
-        if year is None
-        or head.locator.year is None
-        or abs(head.locator.year - year) <= _YEAR_TOLERANCE
+        if head.locator.volume
+        and (
+            year is None
+            or head.locator.year is None
+            or abs(head.locator.year - year) <= _YEAR_TOLERANCE
+        )
     ]
     own_doi = (normalize_doi(doi) or "").casefold()
     printed: dict[PrintedLocator, int] = {}
@@ -572,9 +588,12 @@ def apply_page_heads(paper) -> list[str]:
     locator = choose_page_head(
         heads, doi=metadata.doi, journal=metadata.journal, year=_year_of(metadata.published)
     )
+    unnamed = not (metadata.journal or "").strip()
     if locator is None:
-        return []
-    named = not (metadata.journal or "").strip() and _fill_journal(metadata, heads, locator)
+        # An author manuscript that is in no volume yet names its journal.
+        named = unnamed and _fill_journal(metadata, heads, PrintedLocator(""))
+        return ["journal"] if named else []
+    named = unnamed and _fill_journal(metadata, heads, locator)
     dated = not (metadata.published or "").strip() and _fill_year(metadata, heads, locator)
     if (
         _plain(metadata.journal) in {"medicine", "medicine baltimore"}
