@@ -13,6 +13,7 @@ text, a table's restarting row numbers or prefixed ids, one numbered page.
 from __future__ import annotations
 
 import pypdfium2
+import pytest
 
 from bibr.ocr import native_text
 from bibr.ocr.native_text import fill_native_text_and_fonts, strip_furniture_objects
@@ -211,6 +212,63 @@ def test_numbers_beside_a_wide_margin_are_removed():
 
     assert text.splitlines() == ["References", *_REFERENCE_LINES]
 
+    # The stamp of an archive runs up the margin of page 1.
+    stamp = _bt("arXiv:2601.01234v1 [stat.ME] 3 Jan 2026", 40.0, 200.0, size=20.0, angle=90.0)
+    (text,) = _fill(
+        _pdf(content + stamp, extra_pages=(content,) * 2), [_region(712.0, 420.0, left=60.0)]
+    )
+
+    assert text.splitlines() == ["References", *_REFERENCE_LINES]
+
+
+def test_numbers_on_the_right_of_a_wide_margin_are_removed():
+    content = b""
+    for index, line in enumerate(["References", *_REFERENCE_LINES]):
+        y = 700.0 - 25.0 * index
+        content += _bt(line, 72.0, y) + _bt(str(195 + index), 500.0, y, size=6.0)
+
+    (text,) = _fill(_pdf(content, pages=2), [_region(712.0, 420.0, left=60.0)])
+
+    assert text.splitlines() == ["References", *_REFERENCE_LINES]
+
+
+def test_the_stamp_of_an_archive_over_the_margin_keeps_no_line_numbers():
+    stamp = _bt("bioRxiv preprint doi: https://doi.org/10.1101/2026.01.01.000001", 30.0, 770.0)
+
+    (text,) = _fill(_pdf(_numbered_lines() + stamp, pages=2), [_region(712.0, 420.0)])
+
+    assert text.splitlines()[0] == "Line 0 of the text."
+
+
+def _table_with_years() -> bytes:
+    """Its first column begins where the text does, an inch from the edge of the page."""
+    return b"".join(
+        _bt(str(1990 + index), 72.0, 660.0 - 14.0 * index, size=10.0)
+        + _bt("0.52  0.48  0.61", 140.0, 660.0 - 14.0 * index, size=10.0)
+        for index in range(12)
+    )
+
+
+@pytest.mark.parametrize(
+    ("over", "pages"),
+    [
+        ("Table A1. Tides and sand by year", 2),
+        ("Year", 2),  # only the head of the column
+        ("Year", 1),  # which the next page does not repeat
+    ],
+)
+def test_the_first_column_of_a_table_in_a_short_appendix_stays(over, pages):
+    """Every page has the table."""
+    rows = _table_with_years()
+    first = _bt(over, 72.0, 690.0, size=10.0) + rows
+
+    (text,) = _fill(
+        _pdf(first, pages=pages, extra_pages=(rows,) * (3 - pages)), [_region(712.0, 480.0)]
+    )
+
+    assert "1990 0.52" in text
+    assert "2001 0.52" in text
+
 
 def _numbered_lines(*, between: int = 0, right: float = _NUMBER_RIGHT) -> bytes:
     """Twelve numbered lines; under *between* of them stands one without a number."""
@@ -260,6 +318,45 @@ def test_line_numbers_beside_a_chart_with_more_numbers_are_removed():
 
     assert text.splitlines()[0] == "Line 0 of the text."
     assert "130" in text
+
+
+def test_pages_with_such_a_table_do_not_count_as_numbered():
+    """Two of eight pages have a numbered list in the margin: too few for line numbers."""
+    table = _bt("Year", 72.0, 690.0, size=10.0) + _table_with_years()
+    prose = b"".join(_bt("Text without numbers.", 72.0, 700.0 - 14.0 * i) for i in range(20))
+
+    (text,) = _fill(
+        _pdf(_numbered_lines(), pages=2, extra_pages=(table,) * 2 + (prose,) * 4),
+        [_region(712.0, 400.0)],
+    )
+
+    assert text.splitlines()[0].startswith("1")
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_line_numbers_beside_a_table_with_more_rows_are_removed(side):
+    """The rows of the table are numbered as well, further in."""
+
+    def number(value: int, y: float, further_in: float = 0.0) -> bytes:
+        if side == "left":
+            return _number(value, y, right=_NUMBER_RIGHT + further_in)
+        return _bt(str(value), 560.0 - further_in, y)
+
+    page = b"".join(
+        number(index + 1, 700.0 - 25.0 * index)
+        + _bt(f"Line {index} of the text.", 120.0, 700.0 - 25.0 * index)
+        for index in range(10)
+    )
+    page += b"".join(
+        number(index + 1, 440.0 - 14.0 * index, 45.0)
+        + _bt("0.52  0.48  0.61", 120.0, 440.0 - 14.0 * index)
+        for index in range(15)
+    )
+
+    lines, table = _fill(_pdf(page, pages=2), [_region(712.0, 465.0), _region(452.0, 230.0)])
+
+    assert lines.splitlines() == [f"Line {index} of the text." for index in range(10)]
+    assert "15" in table
 
 
 def test_the_page_numbers_of_a_table_of_contents_in_a_numbered_manuscript_stay():

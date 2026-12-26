@@ -1212,15 +1212,38 @@ def _two_lines(first, second, inside, *, edge=20.0, step=2.0):
     ],
 )
 def test_extraction_leaves_out_the_pieces_of_the_line_next_to_a_region(line, inside):
+    lower, upper = (0, 0, 100, 20), (0, 20, 100, 40)
+
+    def read(records, box):
+        return _reconstruct_text_from_records(
+            records, *box, complete_lines=True, others=[lower, upper]
+        )
+
     above = _two_lines(line, "Schematic pipeline", inside)
-    assert _reconstruct_text_from_records(above, 0, 0, 100, 20, complete_lines=True) == (
-        "Schematic pipeline"
-    )
-    assert _reconstruct_text_from_records(above, 0, 0, 100, 20) != "Schematic pipeline"
+    assert read(above, lower) == "Schematic pipeline"
+    assert _reconstruct_text_from_records(above, *lower) != "Schematic pipeline"
     below = _two_lines(line, "Schematic pipeline", inside, step=-2.0)
-    assert _reconstruct_text_from_records(below, 0, 20, 100, 40, complete_lines=True) == (
-        "Schematic pipeline"
-    )
+    assert read(below, upper) == "Schematic pipeline"
+
+
+@pytest.mark.parametrize(
+    ("inside", "other", "read"),
+    [
+        ("g.", None, True),  # three of seven letters
+        ("g", None, False),
+        # Another box holds letters of the line, be it one.
+        ("g.", (0, 21, 100, 40), False),
+        ("g.", (4.5, 21, 5.5, 40), False),
+        ("g.", (0, 30, 100, 40), True),
+    ],
+)
+def test_a_line_that_no_other_region_touches_is_read_with_a_third_of_it(inside, other, read):
+    """The layout model can miss a line that stands close to a region: nobody else reads it."""
+    records = _two_lines("Fig. 12.", "Schematic pipeline", inside)
+    box = (0, 0, 100, 20)
+    others = [box] if other is None else [box, other]
+    content = _reconstruct_text_from_records(records, *box, complete_lines=True, others=others)
+    assert content == ("Fig. 12.\r\nSchematic pipeline" if read else "Schematic pipeline")
 
 
 def test_a_line_between_two_regions_belongs_to_the_one_that_holds_most_of_it():
@@ -1265,9 +1288,10 @@ def test_the_styled_text_of_a_region_has_the_characters_of_its_content():
     ]:
         records = _IndexedRecords(records)
         styles = {(float(x), y): SUP for ch, x, y, _ in records if ch in "12"}
-        assert styled_text_in_box(records, styles, 0, 0, 100, 20) == styled
-        assert _reconstruct_text_from_records(records, 0, 0, 100, 20, complete_lines=True) == (
-            content
+        box, above = (0, 0, 100, 20), (0, 20, 100, 40)
+        assert styled_text_in_box(records, styles, *box, others=[box, above]) == styled
+        assert content == _reconstruct_text_from_records(
+            records, *box, complete_lines=True, others=[box, above]
         )
 
 

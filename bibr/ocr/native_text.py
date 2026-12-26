@@ -1607,32 +1607,42 @@ _LINE_MAX_SPREAD = 12.0
 _LINE_MAX_STEP_BACK = 5.0
 
 
-def _held_by_neighbour(
+def _held(line: Sequence[_CharRecord], box: _Box) -> int:
+    """How many characters of *line* have their centre in *box*."""
+    left, bottom, right, top = box
+    return sum(left <= x <= right and bottom <= y <= top for _, x, y, _ in line)
+
+
+def _has_the_line(
     line: Sequence[_CharRecord], inside: int, box: _Box, others: Sequence[_Box]
 ) -> bool:
-    """Does a box above or below *box* hold more of a line than its *inside* characters?
+    """Does the line belong to *box*, which holds *inside* of its characters?
 
-    The lower one of two boxes that hold as many has the line: it can be the raised mark that
-    opens its first line. A box in *box* or around it, such as a reference list around its
-    entries, doesn't count: their texts are compared later.
+    It does with at least half of them, and more than the boxes above and below hold. The lower
+    one of two boxes that hold as many has the line: it can be the raised mark that opens its
+    first line. A box in *box* or around it, such as a reference list around its entries,
+    doesn't count: their texts are compared later. With a third of them it has a line that no
+    other box touches: nobody else would read it.
     """
+    if 2 * inside < len(line):
+        return 3 * inside >= len(line) and not any(
+            _held(line, other) for other in others if other != box
+        )
     middle = (box[1] + box[3]) / 2
-    return any(
-        sum(left <= x <= right and bottom <= y <= top for _, x, y, _ in line)
-        >= (inside if top < middle else inside + 1)
-        for left, bottom, right, top in others
-        if not bottom <= middle <= top and not box[1] <= (bottom + top) / 2 <= box[3]
+    return not any(
+        _held(line, other) >= (inside if other[3] < middle else inside + 1)
+        for other in others
+        if not other[1] <= middle <= other[3] and not box[1] <= (other[1] + other[3]) / 2 <= box[3]
     )
 
 
 def _lines_of_box(line: list[_CharRecord], box: _Box, others: Sequence[_Box]) -> list[int]:
     """The characters that a box reads of a PDFium line which its top or bottom edge cuts.
 
-    A printed line belongs to the box that holds at least half of it, and more of it than the
-    boxes above and below. It is read whole there. The strict query would lose its commas,
-    full stops and low letters ("Therafor" for "Therapy for", "F1109" for "F1,109") or its
-    capitals ("eerences"). Of the line above the box it would take only those ("g . ." of
-    "Fig. 1.", ", , ."). Never expand across a column.
+    A printed line belongs to the box that holds most of it (:func:`_has_the_line`) and is read
+    whole there. The strict query would lose its commas, full stops and low letters ("Therafor"
+    for "Therapy for", "F1109" for "F1,109") or its capitals ("eerences"). Of the line above the
+    box it would take only those ("g . ." of "Fig. 1.", ", , ."). Never expand across a column.
 
     PDFium ends a line with the raised mark that opens the next one ("Bulgaria 9", "Kyung Hee
     University"). It stands further left than the character before it, and is judged alone.
@@ -1652,7 +1662,7 @@ def _lines_of_box(line: list[_CharRecord], box: _Box, others: Sequence[_Box]) ->
             continue
         low, high = min(heights), max(heights)
         if high - low <= _LINE_MAX_SPREAD:
-            if 2 * held >= len(letters) and not _held_by_neighbour(letters, held, box, others):
+            if _has_the_line(letters, held, box, others):
                 own.extend(printed)
         # A line that runs up the page: the edge can cut its first or last character.
         elif low >= bottom - _EDGE_LINE_OVERHANG and high <= top + _EDGE_LINE_OVERHANG:
@@ -3337,6 +3347,10 @@ def _text_object_text(pdfium_c, obj, textpage) -> str:
 # - the document has such a column on at least _LINE_NUMBER_MIN_PAGES pages
 #   and on _LINE_NUMBER_MIN_PAGE_SHARE of its pages with text. A manuscript
 #   numbers nearly every page; a numbered table or list covers a few.
+# - a column further in than _LINE_NUMBER_NEAR_MARGIN has the margin for itself.
+#   LaTeX's wide margins have line numbers there, but a table on a page with
+#   margins of an inch has its first column there too, and so does the text
+#   over it. No more than _LINE_NUMBER_MAX_SHARED of these pages may have any.
 # - at least _LINE_NUMBER_MIN_PAGES pages, and _LINE_NUMBER_MIN_SAME_SHARE of
 #   the numbered ones, have it at the same distance from the page's edge, within
 #   _LINE_NUMBER_SAME_EDGE_PT. The rows of a table on some pages of a numbered
@@ -3344,6 +3358,8 @@ def _text_object_text(pdfium_c, obj, textpage) -> str:
 #   more text between its lines (_LINE_NUMBER_MIN_CLEAN_PAIRS_NUMBERED).
 # Pages read by OCR keep their numbers.
 _LINE_NUMBER_MARGIN = 0.21
+_LINE_NUMBER_NEAR_MARGIN = 0.13
+_LINE_NUMBER_MAX_SHARED = 0.1
 _LINE_NUMBER_MIN_COUNT = 8
 _LINE_NUMBER_MIN_PAGES = 2
 _LINE_NUMBER_MIN_PAGE_SHARE = 0.4
@@ -3526,12 +3542,15 @@ def _line_number_column(
         else:
             members = [i for i, (_, box) in enumerate(numbers) if box[0] >= page_left + 0.5 * width]
             edges = [box[0] for _, box in numbers]
-        # The numbers at a chart's axis can be more than the line numbers beside the chart.
+        # The numbers at a chart's axis and the rows of a table can be more than the line
+        # numbers, which stand further out.
+        columns = []
         while len(column := _aligned_cluster(members, edges)) >= _LINE_NUMBER_MIN_COUNT:
             if _counts_lines(column, numbers, others, edges, side, min_clean_pairs):
-                found.update(column)
-                break
+                columns.append((sum(edges[index] for index in column) / len(column), column))
             members = [index for index in members if index not in column]
+        if columns:
+            found.update((min if side == "left" else max)(columns)[1])
     return found
 
 
@@ -5007,6 +5026,23 @@ def _column_edges(entries: list, boxes: dict[int, _Box | None], page) -> dict[st
     return edges
 
 
+def _shares_the_margin(
+    side: str, reach: float, entries: list, boxes: dict[int, _Box | None], page
+) -> bool:
+    """Whether other text of *page* stands as far out as the numbers of *entries* on *side*."""
+    page_left, _, page_right, _ = _page_crop_box(page)
+    numbers = {id(entry) for entry in entries}
+    return any(
+        (box[0] - page_left if side == "left" else page_right - box[2]) < reach - 1.0
+        for key, box in boxes.items()
+        if key not in numbers
+        and box is not None
+        # Not empty, and no stamp that runs up the page.
+        and box[2] - box[0] > 0.5
+        and 0.5 < box[3] - box[1] <= _LINE_NUMBER_MAX_HEIGHT_PT
+    )
+
+
 def _number_side(box: _Box, page_left: float, page_right: float) -> str:
     return "left" if box[2] <= (page_left + page_right) / 2.0 else "right"
 
@@ -5030,6 +5066,8 @@ def _line_number_columns(pdf) -> list[dict[str, float]]:
     if columns is not None:
         return columns
     columns = []
+    far_in: list[tuple[dict[str, float], str]] = []
+    shared = 0
     with_text = 0
     for index in range(len(pdf)):
         try:
@@ -5043,13 +5081,23 @@ def _line_number_columns(pdf) -> list[dict[str, float]]:
                 page, watermark_text=False, text_boxes_out=boxes
             )
             if line_numbers:
-                columns.append(_column_edges(line_numbers, boxes, page))
+                edges = _column_edges(line_numbers, boxes, page)
+                columns.append(edges)
+                page_left, _, page_right, _ = _page_crop_box(page)
+                for side, reach in edges.items():
+                    if reach > _LINE_NUMBER_NEAR_MARGIN * (page_right - page_left):
+                        far_in.append((edges, side))
+                        shared += _shares_the_margin(side, reach, line_numbers, boxes, page)
         except Exception:  # noqa: BLE001
             logger.debug("Line-number scan failed on page %d", index, exc_info=True)
             continue
         finally:
             page.close()
         with_text += n_text > 0
+    if shared > _LINE_NUMBER_MAX_SHARED * len(far_in):
+        for edges, side in far_in:
+            del edges[side]
+        columns = [edges for edges in columns if edges]
     if len(columns) < max(_LINE_NUMBER_MIN_PAGES, _LINE_NUMBER_MIN_PAGE_SHARE * with_text):
         columns = []
     _LINE_NUMBER_COLUMNS[pdf] = columns
