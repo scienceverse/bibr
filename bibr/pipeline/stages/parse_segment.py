@@ -264,6 +264,29 @@ def _split_scanned_articles(fs) -> None:
     fs.warnings.append(ProcessingWarning(WarningCode.SCAN_ARTICLE_SPLIT, message))
 
 
+def _drop_neighbouring_articles(fs) -> None:
+    """Drop what a born-digital PDF prints of the articles before and after its own; never raise."""
+    try:
+        from bibr.scan.articles import describe, split_digital_pages
+        from bibr.scan.page_kind import PageKind, ensure_page_kinds
+
+        scanned = {page for page, kind in ensure_page_kinds(fs).items() if kind == PageKind.SCAN}
+        split = split_digital_pages(fs.ocr_regions, scanned)
+    except Exception:  # noqa: BLE001 - the split is an addition, never a dependency
+        logger.warning(
+            "Could not look for neighbouring articles in %s; parsing every region",
+            fs.path.name,
+            exc_info=True,
+        )
+        return
+    if not split.changed:
+        return
+    fs.ocr_regions = split.pages
+    message = describe(split, "")
+    logger.info("%s: %s", fs.path.name, message)
+    fs.warnings.append(ProcessingWarning(WarningCode.NEIGHBOUR_ARTICLES_DROPPED, message))
+
+
 async def _fuse_companion_pdf(fs, contents, ctx: PipelineContext) -> None:
     """Enrich a parsed JATS paper with its paired companion PDF off the event loop."""
     from bibr.fusion.fuse import fuse_jats_with_pdf
@@ -384,6 +407,8 @@ class ParseSegmentStage:
                 else:
                     if ctx.settings.pipeline.scan_article_split is True and fs.ocr_regions:
                         _split_scanned_articles(fs)
+                    if fs.ocr_regions:
+                        _drop_neighbouring_articles(fs)
                     # Offload sync CPU-heavy parse to a thread so concurrent
                     # files can interleave on the event loop and the thread
                     # pool can fan out across cores. The PDF outline (when
