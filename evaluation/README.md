@@ -26,6 +26,13 @@ GriTS, ROUGE-L, NED).
 - `aspect_metrics.py`: gold-free scorers for URLs, in-text citation/figure/table
   cross-references, research-integrity statements, equations/statistical
   triples, and structured author affiliations.
+- `jats_metrics.py`: scores p-values, test statistics, tables, headings,
+  paragraphs, statements and grant numbers against the publisher's XML. The
+  rules are in three small modules: `jats_text.py` (text of the XML, numbers,
+  p-values), `jats_statements.py` (headings of statements) and
+  `jats_tables.py` (is a number in the right row and column?).
+- `paper_shares.py`: for each measure in a file of scores, the share of papers
+  without any mistake, and those with something missing, something false, or both.
 
 Run from a development checkout with independently prepared gold JSON and
 a directory of per-paper predictions. For a Parquet batch, first run

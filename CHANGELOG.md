@@ -32,6 +32,15 @@ column name, and names the tables to check first.
   `bibr inspect` and the demo show it. It never holds back a result. In our tests it
   named 15% of the tables. Nearly half of these had a mistake, and one in ten of the
   others.
+- `evaluation.jats_metrics` scores p-values, test statistics, tables, headings,
+  paragraphs, statements and grant numbers against the publisher's XML. New
+  measures: numbers in the right row and column of a table, with and without the
+  right row label and column name, and p-values with a power of ten that a
+  program can read.
+- `evaluation.paper_shares` gives the share of papers without any mistake for
+  each measure, and the shares with something missing, something false, or both.
+- `evaluation.evaluate` accepts each printed version of a title or a name when the
+  gold lists several (`title_alternatives`, `name_alternatives`).
 
 ### Changed
 
@@ -302,6 +311,12 @@ column name, and names the tables to check first.
   a word ("Huatuo" / "GPT-o1") or behind the letter of a panel ("(D)").
 - Icons and other glyphs without a meaning are dropped from titles, headings,
   abstracts and footnotes as well, and counted in `TEXT_LAYER_PRIVATE_USE_DROPPED`.
+
+**Evaluation**
+
+- `evaluation.grobid_tei` (converter 1.1): in one of GROBID's typed blocks, only
+  the sections whose heading fits get the type. "Publisher's note" no longer
+  becomes a conflict of interest statement.
 
 ## [0.10.0] - 2026-12-24
 

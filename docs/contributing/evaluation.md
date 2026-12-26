@@ -77,6 +77,15 @@ your papers, including reference fields; enrichment output is not extraction
 ground truth. Keep the gold revision fixed when comparing saved runs and record
 how each field was checked against its source.
 
+A paper can print its title or an author's name in two languages or scripts.
+Gold then lists the other printed versions as `metadata.title_alternatives` (a
+list of titles) and, for an author, `name_alternatives` (a list of `given` and
+`family`). The extraction is scored against the version that fits it best. A
+title or a name that mixes two versions is still wrong. A Chinese, Japanese or
+Korean name is often printed in one piece, so that nothing on the page tells
+where the family name ends. List that form, too, with the whole name as
+`family` and an empty `given`.
+
 ## Running extraction for evaluation
 
 Evaluate against exports produced by your own `bibr chew` run:
@@ -252,6 +261,57 @@ scripts stay inside their word. Scripts written without spaces between words
   statements (`score_statements`), equations & statistical triples
   (`score_equations`), and structured affiliations (`score_affiliations`).
 
+### Scores against the publisher's XML
+
+Where a paper has JATS XML, `evaluation.jats_metrics` scores what the gold
+export does not hold: p-values and test statistics in the text, tables and
+their numbers, headings, paragraphs, statements (data, conflicts of interest,
+funding, ethics) and grant numbers.
+
+```bash
+# RAW/<id>/ holds jats.xml and paper.pdf
+uv run python -m evaluation.jats_metrics RAW outputs/local jats-scores.json
+uv run python -m evaluation.paper_shares outputs/local-eval.json jats-scores.json
+```
+
+Each measure gives four counts per paper: `[found, given, asked, right]`.
+Recall is found / asked and precision is right / given. The module docstring
+lists the measures. These rules need a word:
+
+- **Powers of ten** (`p_power`): "p < 10⁻⁴" often comes out as "p < 10-4". A
+  program reads that as another number, so it is wrong. 10⁻⁴, 10^-4, 1e-4 and,
+  in the HTML of a table, 10`<sup>`-4`</sup>` are right. These p-values have
+  their own measure and do not count in `p_text` or `tab_p`. The measures for
+  all numbers of a table still hold them.
+- **Degrees of freedom** (`stat_text`): some publishers mark a printed
+  "t(31) = 20.20" as t with a subscript 31. It is asked for when the text layer
+  of the PDF shows it in brackets. Where the page prints a subscript, it counts
+  neither way.
+- **Statements**: `st_*` asks whether at least half of the statement stands
+  under its heading or in the reader's field (such as
+  `metadata.ethics_statement`). It also counts where the reader took the heading
+  for text and the statement stands right after it, because `heading` already asks
+  whether headings are marked. `stf_*` asks whether the field holds the statement and
+  little else: the other text is no longer than the statement, or than 150
+  letters.
+- **Cells of tables** (`cell_place`, `cell_named`): the rows and then the
+  columns of the two tables are paired by what stands in them, in order. A
+  number counts as placed when it stands in the paired row and column. It is
+  named when the label of the row and the whole name of the column are right,
+  too (at least 90% alike). Where the first cell of a row names a group of rows,
+  the next label in the row must be right as well. A merged cell counts once, and
+  a table in several pieces counts as one. The XML decides where the header ends.
+  It marks this wrongly in a few tables, and then a correct reader gets the names
+  wrong. GROBID does not say where the header ends, so each of its tables gets
+  the number of header rows, 1 to 6, that suits it best. A table that a reader
+  gives turned by 90 degrees has almost no number in its place.
+
+`evaluation.paper_shares` reads the files of both scorers and gives the share of
+papers without any mistake, with something missing, with something false, and
+with both. Averages hide this: when 96% of all citations are found, more than
+half of the papers can still miss one. For headings, "false" includes printed
+headings that the XML does not mark, such as "Publisher's note".
+
 ## Scoring GROBID output
 
 The harness can score [GROBID](https://github.com/kermitt2/grobid) with the
@@ -312,6 +372,14 @@ it, including reference DOIs at any level, editors kept apart from authors,
 and given names. GROBID does not classify body sections, so its body text is
 typed `unknown`. In the section-text benchmark only the label-independent
 `layout_recall` is comparable between the two tools.
+
+GROBID puts the end matter in typed blocks (conflict, funding, availability,
+acknowledgement, contribution). A block often holds the next sections, too:
+"Publisher's note" can stand in the conflict block. From converter 1.1 on, the
+sections whose heading names the type of the block get that type, and the
+others are `unknown`. If no heading fits, or nothing stands under it, all
+sections of the block keep the type. In a contribution block, lines such as
+"Data curation: Ada Quill", which GROBID takes for headings, keep it as well.
 
 ## The public JATS benchmark
 

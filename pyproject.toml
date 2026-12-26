@@ -411,6 +411,11 @@ files = [
     "evaluation/compare_runs.py",
     "evaluation/section_metrics.py",
     "evaluation/validation_metrics.py",
+    "evaluation/jats_metrics.py",
+    "evaluation/jats_statements.py",
+    "evaluation/jats_tables.py",
+    "evaluation/jats_text.py",
+    "evaluation/paper_shares.py",
 ]
 warn_return_any = true
 warn_unused_configs = true
