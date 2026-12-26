@@ -112,6 +112,10 @@ _PROVIDER_STRINGS = {
     "anthropic": "anthropic",
 }
 
+# The key an SDK takes from the environment when it is passed none, where bibr's
+# settings do not read that variable themselves.
+_SDK_KEY_ENV = {"openai": "OPENAI_API_KEY", "google": "GEMINI_API_KEY"}
+
 
 class CloudOcrRegionError(Exception):
     """The cloud model did not read one region, and its retries are spent.
@@ -221,19 +225,19 @@ class CloudOcrClient:
             api_key = _api_key_for_provider(self._provider, settings)
             if api_key is not None:
                 kwargs["api_key"] = api_key
-            if cfg.base_url:
-                from bibr.utils.hosts import refuse_plaintext_llm_key
+            from bibr.utils.hosts import refuse_plaintext_llm_key
 
-                # The vision endpoint gets the LLM provider's key, so the LLM
-                # opt-out governs it (OCR_ALLOW_INSECURE_HTTP, on by default in
-                # docker-compose, is for the OCR server's own token). With no
-                # key passed, the OpenAI SDK sends OPENAI_API_KEY instead.
-                sent_key = api_key
-                if sent_key is None and instructor_provider == "openai":
-                    sent_key = os.environ.get("OPENAI_API_KEY")
-                refuse_plaintext_llm_key(
-                    cfg.base_url, sent_key, allow_insecure_http=settings.llm.allow_insecure_http
-                )
+            # The vision endpoint gets the LLM provider's key, so the LLM
+            # opt-out governs it (OCR_ALLOW_INSECURE_HTTP, on by default in
+            # docker-compose, is for the OCR server's own token). With no
+            # key passed, the SDK sends the one in the environment instead.
+            refuse_plaintext_llm_key(
+                cfg.base_url,
+                api_key or os.environ.get(_SDK_KEY_ENV.get(instructor_provider, "")),
+                allow_insecure_http=settings.llm.allow_insecure_http,
+                provider=instructor_provider,
+            )
+            if cfg.base_url:
                 kwargs["base_url"] = cfg.base_url
 
             self._client = instructor.from_provider(model_string, **kwargs)

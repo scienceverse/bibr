@@ -20,6 +20,9 @@ column name, and names the tables to check first.
 - If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old model, remove the
   setting. bibr cannot use that model any more: it logs a warning and rebuilds tables
   from the positions of the words alone.
+- If `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` or
+  `GROQ_BASE_URL` in your environment names a public host with plain `http://`, bibr no
+  longer sends your key there. Use `https://`, or set `LLM_ALLOW_INSECURE_HTTP=true`.
 
 ### Added
 
@@ -71,6 +74,9 @@ column name, and names the tables to check first.
   plain `http://` to a public host unless `LLM_ALLOW_INSECURE_HTTP=true`. A run with
   `--refs ref-llm` stops before the first paper; a run that only reviews references
   goes on with its local ones.
+- The same rule holds for the addresses that the libraries of OpenAI, Anthropic, Google
+  and Groq read from the environment on their own, such as `ANTHROPIC_BASE_URL`. An XL
+  run stops before the first paper and names the variable.
 - `bibr doctor` shows the reference settings a Standard run uses, and says when a
   configured server is not used. It asks for `REDIS_PASSWORD` where the server would
   refuse to start without it, and warns about a `REDIS_URL` it cannot read.

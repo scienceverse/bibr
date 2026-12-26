@@ -1053,6 +1053,28 @@ def test_doctor_reports_a_missing_google_key_and_sends_nothing(monkeypatch):
     assert code == 1
 
 
+def test_doctor_says_that_a_refused_key_is_not_sent(monkeypatch):
+    import bibr.config
+
+    monkeypatch.setattr(bibr.config.Settings.llm, "provider", "openai")
+    monkeypatch.setattr(bibr.config.Settings.llm, "base_url", None)
+    monkeypatch.setattr(bibr.config.Settings.llm, "api_key", "llm-key-placeholder")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://llm.example.org/v1")
+
+    lines, code, fake = _run_doctor_lines(monkeypatch)
+
+    start = lines.index("LLM")
+    assert lines[start + 1 : start + 4] == [
+        "✗ LLM provider: openai — Refusing to send the LLM API key over plain HTTP to the public "
+        "host 'llm.example.org' (from OPENAI_BASE_URL). Use an https:// URL, or set "
+        "LLM_ALLOW_INSECURE_HTTP=true if the network path is trusted.",
+        "Until then, bibr does not send the key",
+        "✗ LLM connection: skipped",
+    ]
+    assert fake.clients == []
+    assert code == 1
+
+
 def _failing_ping(monkeypatch, error):
     import bibr.config
 
