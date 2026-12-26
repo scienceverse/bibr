@@ -258,23 +258,23 @@ def test_names_that_are_easily_confused(names, people):
 @pytest.mark.parametrize(
     ("printed", "found"),
     [
-        # bibr takes "Souza" for the family name of Bruno Lins de Souza, the journal more words.
-        ("de Souza", _LAKE),
-        ("Lins de Souza", _LAKE),
-        ("Lins De Souza", _LAKE),
-        ("Bruno Lins de Souza", _LAKE),
-        ("Lins Souza", ""),
-        ("ins de Souza", ""),
+        # bibr takes "Luz" for the family name of Eva Vale da Luz, the journal more words.
+        ("da Luz", _LAKE),
+        ("Vale da Luz", _LAKE),
+        ("Vale Da Luz", _LAKE),
+        ("Eva Vale da Luz", _LAKE),
+        ("Vale Luz", ""),
+        ("ale da Luz", ""),
     ],
 )
 def test_a_family_name_can_have_more_words_than_bibr_took(printed, found):
     text = f"Author Affiliations: {_LAKE} ({printed}); {_CITY} (Yang); {_HILL} (Reed)."
-    assert _linked(["Bruno Lins de Souza", _YANG, _REED], (9, text)) == [found, _CITY, _HILL]
+    assert _linked(["Eva Vale da Luz", _YANG, _REED], (9, text)) == [found, _CITY, _HILL]
 
 
 def test_the_end_of_two_names_is_nobody():
-    text = f"Author Affiliations: {_LAKE} (de Souza); {_CITY} (Yang); {_HILL} (Reed)."
-    names = ["Bruno Lins de Souza", _YANG, _REED, "Ana de Souza"]
+    text = f"Author Affiliations: {_LAKE} (da Luz); {_CITY} (Yang); {_HILL} (Reed)."
+    names = ["Eva Vale da Luz", _YANG, _REED, "Ana da Luz"]
     assert _linked(names, (9, text)) == ["", _CITY, _HILL, ""]
 
 
@@ -289,6 +289,62 @@ def test_the_end_of_two_names_is_nobody():
 def test_a_name_is_not_cut_out_of_an_address(name, address):
     text = f"Author affiliations: {address} ({name.split()[-1]}); {_CITY} (Yang)"
     assert _linked([name, _YANG], (1, text)) == [address, _CITY]
+
+
+def test_initials_can_stand_for_the_first_word_of_a_family_name():
+    # bibr took "Al Rahim" for the family name.
+    text = f"Author affiliations: {_LAKE} (N.A. Rahim); {_CITY} (B. Yang); {_HILL} (%s)"
+    for other in ("N.B. Rahim", "N. Bakri Rahim"):
+        assert _linked(["Nur Al\u00a0Rahim", _YANG], (1, text % other)) == [_LAKE, _CITY]
+
+
+@pytest.mark.parametrize(
+    ("author", "printed", "found"),
+    [
+        ("Ada-Mae Holt", "A.-R. Holt", _LAKE),
+        ("Ada-Mae Holt", "J.-M. Holt", ""),
+        ("Ada-Mae Holt", "A.-M. Bolt", ""),
+        ("Ivo T. Underhill", "I.T. Undcrhill", _LAKE),
+        ("Ivo T. Underhill", "I. Undcrhill", ""),
+        ("Ivo T. Underhill", "I.T. Underholt", ""),
+    ],
+)
+def test_a_misprinted_name_is_the_author_it_comes_close_to(author, printed, found):
+    text = f"Author affiliations: {_LAKE} (B. Yang, {printed}); {_HILL} (J. Reed)"
+    assert _linked([author, _YANG, _REED], (1, text)) == [found, _LAKE, _HILL]
+
+
+def test_a_misprint_is_nobody_whom_the_list_names_and_not_one_of_two():
+    text = f"Author affiliations: {_LAKE} (B. Yang, A.-R. Holt); {_HILL} (J. Reed%s)"
+    names = ["Ada-Mae Holt", _YANG, _REED]
+    assert _linked(names, (1, text % ", A.-M. Holt")) == [_HILL, _LAKE, _HILL]
+    assert _linked([*names, "Ann-Kay Holt"], (1, text % "")) == ["", _LAKE, _HILL, ""]
+
+
+_CUT_OFF = f"Author affiliations: {_LAKE} (N.A. Jones); {_CITY} (B."
+_REST = f"Yang); {_HILL} (J. Reed)"
+
+
+@pytest.mark.parametrize(
+    ("rows", "yang", "reed"),
+    [
+        # The rest stands in the other column, passes for body text and comes first.
+        ([(1, _REST), (1, "Kelp grows fast."), (1, _CUT_OFF)], _CITY, _HILL),
+        ([(1, "Kelp (green) grows."), (1, _REST), (1, _CUT_OFF)], _CITY, _HILL),
+        ([(1, "a) Kelp grows."), (1, _REST), (1, _CUT_OFF)], _CITY, _HILL),
+        ([(1, f"Yang); {_HILL}"), (1, "(J. Reed)"), (1, _CUT_OFF)], _CITY, _HILL),
+        # Not on another page, and only where the list breaks off within the names.
+        ([(1, _REST), (2, _CUT_OFF)], "", ""),
+        ([(1, _REST), (1, f"{_CUT_OFF} Yang)")], _CITY, ""),
+        # Other text with brackets, and with authors in them.
+        ([(1, "Yang) grows."), (1, _CUT_OFF)], "", ""),
+        ([(1, f"Yang (kelp); {_HILL} (J. Reed)"), (1, _CUT_OFF)], "", ""),
+    ],
+)
+def test_the_rest_of_a_list_can_stand_before_its_beginning(rows, yang, reed):
+    names = [_JONES, _YANG, _REED, "Mia Kell"]
+    text = [(page, text.replace(_LAKE, f"{_LAKE} (M. Kell); {_LAKE}")) for page, text in rows]
+    assert _linked(names, *text) == [_LAKE, yang, reed, _LAKE]
 
 
 def test_a_name_that_fits_two_authors_or_none_gets_no_address():
