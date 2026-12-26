@@ -24,6 +24,11 @@ def bbox_to_tuple(bbox: list | tuple | None) -> tuple[float, float, float, float
     return (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
 
 
+def is_turned(box: tuple[float, float, float, float]) -> bool:
+    """Is a label in this box printed up the page? A line of text is wider than tall."""
+    return box[3] - box[1] > box[2] - box[0]
+
+
 # Matches a leading dotted-number prefix that has at least one space *inside*
 # the dotted run, e.g. "3. 1", "3. 2.1", "3. 2. 1". Used to repair a spaced
 # "3. 1 Encoder" back to "3.1 Encoder" before level inference runs. Most of

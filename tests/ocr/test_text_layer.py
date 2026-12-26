@@ -285,6 +285,20 @@ def test_caption_box_drops_figure_text_above_the_caption():
     assert read.layout_results[0][0]["bbox_2d"] == caption["bbox_2d"]
 
 
+def test_caption_printed_up_the_page_keeps_its_title():
+    """On the page the title stands above its label, where text of a figure is cut off."""
+    up = "BT /F1 %d Tf 0 1 -1 0 110 %d Tm (%s) Tj ET\n"
+    label = (up % (10, 60, "TABLE 3")).encode()
+    title = (up % (8, 120, "| Thickness of the ice by lake")).encode()
+    pdf = build_pdf([PageSpec(label + text("The ice was thick.", 300, 700) + title)])
+
+    read = read_text_layer(pdf, [[_region("figure_title", _box(98, 55, 114, 300))]])
+
+    assert read.layout_results[0][0]["content"].split() == [
+        *("TABLE", "3", "|", "Thickness", "of", "the", "ice", "by", "lake")
+    ]
+
+
 def test_a_hyphen_at_the_end_of_a_caption_region_stays_for_its_next_column():
     from bibr.ocr.native_text import _resolve_region_hyphens
 
