@@ -126,7 +126,7 @@ def test_no_disclosure_retry_without_rules_or_when_the_later_byline_is_absent():
 def _fragment_paper():
     rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"), ("abstract", FRAGMENT))
     rows += _front(("text", "Author note and contact details"), page=1)
-    rows += _front(("text", "Abstract"), ("abstract", LONG), page=2)
+    rows += _front(("text", "Ana Ruiz"), ("text", "Abstract"), ("abstract", LONG), page=2)
     return rows
 
 
@@ -241,6 +241,121 @@ def test_a_cut_abstract_is_not_tagged_again_when_the_next_page_holds_no_text(lab
     )
     got = tag_front_matter(tagger, rows, rules=True)
     assert got.title_keywords.abstract == CUT
+    assert tagger.windows == [0]
+
+
+# --- an abstract with a page of its own
+
+STATEMENT = (
+    "The river board gave its permission for the count and no reed was cut for it and the "
+    "authors have no other interest in the rivers of the plain to declare here."
+)
+
+
+def _manuscript(*, heading: str = "Abstract", page: int = 2, first: tuple[str, str] | None = None):
+    """A title page, notes on the pages after it, and the abstract on a page of its own."""
+    rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"), *([first] if first else []))
+    for n in range(1, page):
+        rows += _front(("text", STATEMENT if n == 1 else f"Highlights, part {n}"), page=n)
+    rows += _front(
+        ("header", "REEDS"),
+        ("number", "3"),
+        ("paragraph_title", heading),
+        ("text", LONG),
+        ("text", "Keywords: reeds, rivers"),
+        page=page,
+    )
+    return rows
+
+
+def _manuscript_tagger(*, page: int = 2, first: str | None = STATEMENT):
+    head = [("TITLE", TITLE, 1.0), ("GIVEN", "Ana", 1.0), ("FAMILY", "Ruiz", 1.0)]
+    own = [("ABSTRACT", LONG, 1.0), ("KEYWORD", "reeds", 1.0), ("KEYWORD", "rivers", 1.0)]
+    return _WindowTagger({0: [*head, *([("ABSTRACT", first, 1.0)] if first else [])], page: own})
+
+
+@pytest.mark.parametrize("heading", ["Abstract", "ABSTRACT", "Abstract\r\n49", "Öz", "Kivonat"])
+def test_a_statement_before_the_abstracts_own_page_is_not_the_abstract(heading):
+    tagger = _manuscript_tagger()
+    got = tag_front_matter(tagger, _manuscript(heading=heading), rules=True)
+    assert got.title_keywords.abstract == LONG
+    assert got.title_keywords.keywords == ["reeds", "rivers"]
+    assert got.title_keywords.title == TITLE
+    assert tagger.windows == [0, 2]
+    # Without the rules the first window's answer stays.
+    got = tag_front_matter(_manuscript_tagger(), _manuscript(heading=heading))
+    assert got.title_keywords.abstract == STATEMENT
+
+
+def test_an_abstract_far_behind_the_title_page_is_found_by_its_heading():
+    tagger = _manuscript_tagger(page=4, first=None)
+    got = tag_front_matter(tagger, _manuscript(page=4), rules=True)
+    assert got.title_keywords.abstract == LONG
+    assert "no_abstract" not in got.problems
+    assert tagger.windows == [0, 4]
+
+
+def test_a_word_count_of_the_abstract_is_no_heading_above_it():
+    rows = _manuscript(first=("text", "Abstract: 250 words. Main text: 4,000 words."))
+    got = tag_front_matter(_manuscript_tagger(), rows, rules=True)
+    assert got.title_keywords.abstract == LONG
+
+
+@pytest.mark.parametrize("heading", ["Summary", "5. Summary", "2.4 Summary", "Zusammenfassung"])
+def test_a_summary_that_opens_a_later_page_is_not_the_abstract(heading):
+    # The conclusion of a paper, or of a part of it, whose abstract has no heading.
+    tagger = _manuscript_tagger()
+    got = tag_front_matter(tagger, _manuscript(heading=heading), rules=True)
+    assert got.title_keywords.abstract == STATEMENT
+    assert tagger.windows == [0]
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        ("paragraph_title", "Resumen"),
+        ("text", "Summary. The reeds"),
+        ("text", "Abstract:\nReeds"),
+        ("text", f"Abstract {STATEMENT}"),
+        ("paragraph_title", "A B S T R A C T"),
+        ("paragraph_title", "Összefoglalás"),
+        ("paragraph_title", "Öz"),
+        ("paragraph_title", "Tóm tắt"),
+        ("text", f"Tóm tắt: {STATEMENT}"),
+        ("text", "摘要："),
+        ("text", "【摘要】"),
+    ],
+)
+def test_an_abstract_under_a_heading_of_its_own_stays(first):
+    # The paper's own abstract comes first; the later page prints it in another language.
+    tagger = _manuscript_tagger()
+    got = tag_front_matter(tagger, _manuscript(first=first), rules=True)
+    assert got.title_keywords.abstract == STATEMENT
+    assert tagger.windows == [0]
+
+
+def test_the_end_of_a_word_count_above_a_statement_is_no_heading():
+    rows = _manuscript(first=("text", "250 words in the abstract"))
+    got = tag_front_matter(_manuscript_tagger(), rows, rules=True)
+    assert got.title_keywords.abstract == LONG
+
+
+def test_an_abstract_is_still_read_on_when_the_page_of_its_own_yields_none():
+    rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"))
+    rows += _front(("text", CUT), page=1) + _front(("text", REST), page=2)
+    rows += _front(("paragraph_title", "Abstract"), ("text", "Nothing more to say."), page=3)
+    tagger = _cut_tagger([("ABSTRACT", CUT, 1.0), ("ABSTRACT", REST, 1.0)])
+    got = tag_front_matter(tagger, rows, rules=True)
+    assert tagger.windows == [0, 3, 1]
+    assert got.title_keywords.abstract == f"{CUT} {REST}"
+
+
+def test_a_heading_further_down_a_page_does_not_move_the_abstract():
+    rows = _manuscript()
+    rows[3] = replace(rows[3], label="text", text="A paragraph of the introduction")
+    tagger = _manuscript_tagger()
+    got = tag_front_matter(tagger, rows, rules=True)
+    assert got.title_keywords.abstract == STATEMENT
     assert tagger.windows == [0]
 
 

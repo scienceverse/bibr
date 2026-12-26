@@ -1243,6 +1243,30 @@ def test_cyrillic_coauthor_recovers_untagged_first_cyrillic_affiliation():
     ]
 
 
+def test_an_untagged_address_ends_at_the_contact_data_in_its_box():
+    first, second = "Department of Sand, Norland University", "Department of Tides, Lake University"
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Ada Kell"),
+        ("text", f"{first} ada@norland.example; a.kell@mail.example"),
+        ("text", "Ivo Marn"),
+        ("text", second),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("EMAIL", "ada@norland.example"),
+        ("EMAIL", "a.kell@mail.example"),
+        ("GIVEN", "Ivo"),
+        ("FAMILY", "Marn"),
+        ("AFFILIATION", second),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.affiliation for a in got.byline.authors] == [first, second]
+
+
 # A byline that goes on elsewhere, or that the tagger read as an address.
 
 
