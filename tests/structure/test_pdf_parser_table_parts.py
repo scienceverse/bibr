@@ -414,3 +414,239 @@ def test_other_words_between_two_blocks_are_no_row(title, box, names):
     tables = PDFParser(_two_blocks(title, box, names)).parse().tables
 
     assert [len(table.contents) for table in tables] == [2, 2]
+
+
+_NEXT = _HEAD + "| Embolism | 2.1 | 1.7-2.6 |"
+
+
+def _parts_with_the_same_names(
+    *between: dict,
+    label: str = "C1",
+    names: tuple[str, str] = (_HEAD, _HEAD),
+    pages_between: list[list[dict]] | None = None,
+    pages_after: list[list[dict]] | None = None,
+) -> list[str | None]:
+    """The labels of a table printed up the page and of the next page's block."""
+    foot = [region for region in between if region["index"] < 10]
+    head = [region for region in between if region["index"] >= 10]
+    contents = PDFParser(
+        [
+            [
+                _region(
+                    0, "figure_title", f"Table {label}. Hazard ratios", bbox=[100, 500, 118, 855]
+                ),
+                _region(1, "table", names[0] + "| Stroke | 1.2 | 1.0 |", bbox=[141, 308, 817, 855]),
+                *foot,
+                _region(9, "footer", "Preprint", bbox=[242, 899, 668, 915]),
+            ],
+            *(pages_between or []),
+            [
+                _region(10, "header", "Li et al.", bbox=[123, 44, 169, 59]),
+                *head,
+                _region(19, "table", names[1] + "| Falls | 0.9 | 1.1 |", bbox=[86, 298, 416, 848]),
+            ],
+            *(pages_after or []),
+        ]
+    ).parse()
+    return [table.label for table in contents.tables]
+
+
+def test_a_table_printed_up_the_page_goes_on_over_the_page():
+    assert _parts_with_the_same_names() == ["C1"]
+
+
+def test_a_cell_that_was_boxed_as_a_note_does_not_end_the_table():
+    cell = _region(2, "vision_footnote", "Vigorous exercise", bbox=[804, 738, 824, 851])
+
+    assert _parts_with_the_same_names(cell) == ["C1"]
+
+
+@pytest.mark.parametrize(
+    "between",
+    [
+        # A note whose box touches the table's, and text on the next page.
+        _region(2, "vision_footnote", "HR, hazard ratio.", bbox=[812, 738, 836, 851]),
+        _region(12, "text", _BODY, bbox=[420, 298, 500, 848]),
+    ],
+)
+def test_what_stands_beside_a_table_printed_up_the_page_ends_it(between):
+    assert _parts_with_the_same_names(between) == ["C1", None]
+
+
+@pytest.mark.parametrize(
+    ("foot", "top", "labels"),
+    [(420, 200, ["3", None]), (700, 300, ["3", None]), (700, 200, ["3"])],
+)
+def test_a_table_goes_on_from_the_foot_of_its_page_to_the_top_of_the_next(foot, top, labels):
+    # Otherwise it is another table with the same columns, and its title was not read.
+    pages = [
+        [
+            _region(0, "figure_title", "Table 3. Hazard ratios", bbox=[80, 154, 899, 223]),
+            _region(1, "table", _HEAD + "| Stroke | 1.2 | 1.0 |", bbox=[78, 226, 922, foot]),
+        ],
+        # In a column of its own, so that only the names speak for it.
+        [_region(0, "table", _HEAD + "| Falls | 0.9 | 1.1 |", bbox=[78, top, 480, 520])],
+    ]
+    assert [table.label for table in PDFParser(pages).parse().tables] == labels
+
+
+@pytest.mark.parametrize(
+    ("right", "left", "labels"),
+    [(500, 86, ["C1", None]), (817, 420, ["C1", None]), (817, 86, ["C1"])],
+)
+def test_a_table_printed_up_the_page_goes_on_from_the_right_edge_to_the_left(right, left, labels):
+    title = _region(0, "figure_title", "Table C1. Hazard ratios", bbox=[100, 500, 118, 855])
+    pages = [
+        [title, _region(1, "table", _HEAD + "| Stroke | 1.2 | 1.0 |", bbox=[141, 308, right, 855])],
+        [_region(0, "table", _HEAD + "| Falls | 0.9 | 1.1 |", bbox=[left, 298, 900, 848])],
+    ]
+    assert [table.label for table in PDFParser(pages).parse().tables] == labels
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "labels"),
+    [
+        ("Men beta", "Women beta", ["C1", None]),
+        ("Men beta", "", ["C1", None]),
+        # Cut off at the edge of the table.
+        ("Men (n = 2", "Men (n = 265)", ["C1"]),
+        ("Men (n = 265)", "Men (n = 2", ["C1"]),
+    ],
+)
+def test_every_name_has_to_be_the_same(first, second, labels):
+    names = "| Item | Estimate | Error | Days | Falls | Weight |"
+    first_head, second_head = (f"{names} {name} |\n{'|---' * 7}|\n" for name in (first, second))
+    row = "| A | 1 | 2 | 3 | 4 | 5 | 6 |"
+    pages = [
+        [
+            _region(0, "figure_title", "Table C1. Falls", bbox=[100, 500, 118, 855]),
+            _region(1, "table", first_head + row, bbox=[141, 308, 817, 855]),
+        ],
+        [_region(0, "table", second_head + row, bbox=[86, 298, 416, 848])],
+    ]
+    assert [table.label for table in PDFParser(pages).parse().tables] == labels
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        (_HEAD, "| Drug | Dose | Days |\n|---|---|---|\n"),
+        ("|  |  |  |\n|---|---|---|\n", "|  |  |  |\n|---|---|---|\n"),
+    ],
+    ids=["other names", "no names"],
+)
+def test_a_block_that_does_not_repeat_the_names_is_another_table(names):
+    assert _parts_with_the_same_names(names=names) == ["C1", None]
+
+
+def test_a_name_can_have_a_word_in_the_next_column():
+    line = "|---|---|---|\n"
+    names = (f"| Pond | Mean depth | Fish |\n{line}", f"| Pond Mean | depth | Fish |\n{line}")
+
+    assert _parts_with_the_same_names(names=names) == ["C1"]
+
+
+@pytest.mark.parametrize(
+    ("between", "labels"),
+    [
+        ([_region(2, "vision_footnote", "(Continues)", bbox=[868, 860, 884, 930])], ["C1"]),
+        ([_region(11, "header", "TABLE C1 (Continued)", bbox=[72, 808, 91, 934])], ["C1"]),
+        ([_region(11, "header", "TABLE C1 | (Continued)", bbox=[72, 808, 91, 934])], ["C1"]),
+        ([_region(11, "header", "TABLE C2 (Continued)", bbox=[72, 808, 91, 934])], ["C1", None]),
+        ([], ["C1", None]),
+    ],
+)
+def test_a_note_says_that_the_table_goes_on_whatever_else_stands_between(between, labels):
+    words = _region(12, "figure_title", "Publications pertaining to", bbox=[95, 60, 120, 300])
+
+    assert _parts_with_the_same_names(*between, words) == labels
+
+
+@pytest.mark.parametrize(
+    ("note", "place", "labels"),
+    [
+        ("(Continued on next page)", "foot", ["1", None]),
+        ("Table 1 (Continued on next page)", "foot", ["1"]),
+        ("(Continued)", "head", ["1"]),
+    ],
+)
+def test_a_note_without_a_number_under_a_figure_is_the_figures(note, place, labels):
+    first = [
+        _region(0, "figure_title", "Table 1. Hazard ratios", bbox=[80, 54, 899, 70]),
+        _region(1, "table", _HEAD + "| Stroke | 1.2 | 1.0 |", bbox=[78, 80, 922, 300]),
+        _region(2, "image", bbox=[78, 320, 922, 800]),
+    ]
+    second = [
+        _region(
+            1,
+            "table",
+            "| Pond | Reed | Fen |\n|---|---|---|\n| 1 | 2 | 3 |",
+            bbox=[78, 90, 922, 300],
+        )
+    ]
+    if place == "foot":
+        first.append(_region(3, "vision_footnote", note, bbox=[78, 810, 400, 825]))
+    else:
+        second.insert(0, _region(0, "vision_footnote", note, bbox=[78, 60, 400, 75]))
+    assert [table.label for table in PDFParser([first, second]).parse().tables] == labels
+
+
+def test_a_table_goes_on_only_in_a_block_that_can_be_its_part():
+    note = _region(2, "vision_footnote", "(Continues)", bbox=[868, 860, 884, 930])
+    other = _region(12, "figure_title", "Table C2. Falls (continued)", bbox=[60, 298, 80, 848])
+    unnumbered = _region(12, "figure_title", "Table. Herons by pond", bbox=[60, 298, 80, 848])
+    wide = "| Drug | Dose | Days | Route |\n|---|---|---|---|\n"
+
+    assert _parts_with_the_same_names(note, other) == ["C1", "C2"]
+    assert _parts_with_the_same_names(note, unnumbered) == ["C1", None]
+    assert _parts_with_the_same_names(note, names=(_HEAD, wide)) == ["C1", None]
+    assert _parts_with_the_same_names(note, pages_between=[[_region(0, "text", _BODY)]]) == [
+        "C1",
+        None,
+    ]
+
+
+def test_a_page_head_that_was_taken_for_a_caption_does_not_end_the_table():
+    head, box = "Butt et al. Preservation fluids", [88, 34, 359, 47]
+    words = _region(11, "figure_title", head, bbox=box)
+    others = [[_region(0, "header", head, bbox=box), _region(1, "text", _BODY)] for _ in range(2)]
+
+    assert _parts_with_the_same_names(words, pages_after=others) == ["C1"]
+    assert _parts_with_the_same_names(words) == ["C1", None]
+
+
+def test_a_long_page_head_that_was_taken_for_text_does_not_end_the_table():
+    head = (
+        "JOURNAL OF PRESERVATION RESEARCH Butt et al. Preservation fluids and the hazard of a "
+        "stroke in the first year"
+    )
+    box = [88, 34, 859, 47]
+    words = _region(11, "text", head, bbox=box)
+    others = [[_region(0, "header", head, bbox=box), _region(1, "text", _BODY)] for _ in range(2)]
+
+    assert _parts_with_the_same_names(words, pages_after=others) == ["C1"]
+    assert _parts_with_the_same_names(words) == ["C1", None]
+
+
+def test_a_third_part_can_repeat_the_names_of_the_second():
+    names = "| (Continued from | previous page) | 95% CI |\n|---|---|---|\n"
+    caption = _region(0, "figure_title", "Table 3. Hazard ratios", bbox=[80, 100, 899, 120])
+    rows = [
+        "| Stroke | 1.2 | 1.0-1.4 |",
+        "| Embolism | 2.1 | 1.7-2.6 |",
+        "| Falls | 0.9 | 0.7-1.1 |",
+    ]
+    heads = [_HEAD, names, names]
+    pages = [
+        [_region(1, "table", head + row, bbox=[78, 156, 922, 930])]
+        for head, row in zip(heads, rows, strict=True)
+    ]
+    note = _region(
+        2, "vision_footnote", "(Table 3 continues on next page)", bbox=[700, 931, 922, 940]
+    )
+
+    whole = PDFParser([[caption, *pages[0]], pages[1], pages[2]]).parse().tables
+    unnamed = PDFParser([[*pages[0], note], pages[1], pages[2]]).parse().tables
+
+    assert [len(table.parts) for table in whole] == [3]
+    assert [len(table.parts) for table in unnamed] == [3]
