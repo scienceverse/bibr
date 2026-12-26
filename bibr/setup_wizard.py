@@ -1079,9 +1079,14 @@ def _fetch_models(
     """Fetch available model IDs from a provider's API.
 
     Returns a sorted list of model ID strings, or an empty list on any error,
-    including a public plain-HTTP ``base_url`` the key must not be sent to.
+    including a public plain-HTTP address the key must not be sent to:
+    ``base_url``, or the one the provider's SDK reads from the environment.
     """
     try:
+        if provider in ("google", "anthropic", "openai"):
+            refuse_plaintext_llm_key(
+                base_url, api_key, allow_insecure_http=allow_insecure_http, provider=provider
+            )
         if provider == "google":
             return _fetch_google_models(api_key)
         elif provider == "anthropic":
@@ -1102,7 +1107,6 @@ def _fetch_models(
             )
         elif provider == "openai":
             if base_url:
-                refuse_plaintext_llm_key(base_url, api_key, allow_insecure_http=allow_insecure_http)
                 return _fetch_openai_compat_models(
                     api_key, base_url=base_url, filter_non_chat=False
                 )
@@ -2219,14 +2223,18 @@ class SetupWizard:
         """Ask for ``LLM_BASE_URL`` before the key is first sent to it.
 
         Listing models and the connection test both send the key, so a public
-        ``http://`` URL is refused here, as the pipeline would refuse it, unless
-        the user opts in; the opt-in is saved as ``LLM_ALLOW_INSECURE_HTTP``.
+        ``http://`` URL (or, on a blank answer, one in ``OPENAI_BASE_URL``) is
+        refused here, as the pipeline would refuse it, unless the user opts in;
+        the opt-in is saved as ``LLM_ALLOW_INSECURE_HTTP``.
         """
         while True:
             base_url = Prompt.ask("Custom base URL (leave blank for OpenAI default)", default="")
             try:
                 refuse_plaintext_llm_key(
-                    base_url, api_key, allow_insecure_http=self._allows_insecure_llm_http()
+                    base_url,
+                    api_key,
+                    allow_insecure_http=self._allows_insecure_llm_http(),
+                    provider="openai",
                 )
             except ValueError as exc:
                 from rich.markup import escape

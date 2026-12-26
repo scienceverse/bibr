@@ -264,6 +264,11 @@ unless `LLM_ALLOW_INSECURE_HTTP=true`; the pipeline, `bibr setup` and
 provider's key, so the LLM setting governs it too, not
 `OCR_ALLOW_INSECURE_HTTP`.
 
+The libraries of the cloud providers can also take their address from the
+environment: `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`
+and `GROQ_BASE_URL`. The same rule holds for these, and the message names the
+variable. An `LLM_BASE_URL` goes before `OPENAI_BASE_URL`.
+
 ### Local models
 
 `--llm local` starts a managed server. It resolves to Rapid-MLX on Apple

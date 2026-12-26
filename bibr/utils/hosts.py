@@ -7,6 +7,7 @@ with DNS (a rebinding attacker controls DNS) and costs nothing at startup.
 from __future__ import annotations
 
 import ipaddress
+import os
 from urllib.parse import urlsplit
 
 # DNS suffixes reserved for, or conventionally used on, private networks:
@@ -21,6 +22,13 @@ _TAILNET_NETWORKS = (
     ipaddress.ip_network("fd7a:115c:a1e0::/48"),
 )
 _TAILNET_SUFFIX = ".ts.net"
+# The variable each provider's SDK reads its address from when bibr passes none.
+_SDK_BASE_URL_ENV = {
+    "openai": "OPENAI_BASE_URL",
+    "anthropic": "ANTHROPIC_BASE_URL",
+    "google": "GOOGLE_GEMINI_BASE_URL",
+    "groq": "GROQ_BASE_URL",
+}
 
 
 def _normalize(host: str) -> str:
@@ -93,20 +101,24 @@ def cleartext_network_host(url: str) -> str | None:
     return host
 
 
-def refuse_public_plaintext(url: str, *, credential: str, opt_out: str) -> None:
+def refuse_public_plaintext(
+    url: str, *, credential: str, opt_out: str, setting: str | None = None
+) -> None:
     """Raise ``ValueError`` when *url* would carry *credential* in clear text.
 
     Plain ``http://`` stays allowed to loopback and private-network hosts (a
     local vLLM, a GPU box on the LAN or tailnet); only a public host is refused,
     since the bearer token would cross the internet readable by anyone on the
-    path. *opt_out* names the explicit override in the error message.
+    path. *opt_out* names the explicit override in the error message, and
+    *setting* what holds the URL, where the user may not know.
     """
     parts = urlsplit(url.strip())
     host = parts.hostname
     if parts.scheme.lower() != "http" or not host or is_private_network_host(host):
         return
+    origin = f" (from {setting})" if setting else ""
     raise ValueError(
-        f"Refusing to send the {credential} over plain HTTP to the public host {host!r}. "
+        f"Refusing to send the {credential} over plain HTTP to the public host {host!r}{origin}. "
         f"Use an https:// URL, or {opt_out} if the network path is trusted."
     )
 
@@ -117,6 +129,7 @@ def refuse_plaintext_llm_key(
     *,
     allow_insecure_http: bool,
     credential: str = "LLM API key",
+    provider: str | None = None,
 ) -> None:
     """:func:`refuse_public_plaintext` for an LLM API key sent to *base_url*.
 
@@ -125,8 +138,18 @@ def refuse_plaintext_llm_key(
     ``REF_LLM_API_KEY`` to ``REF_LLM_BASE_URL``: the pipeline's
     clients, ``bibr setup`` and ``bibr doctor``, all overridden by
     ``LLM_ALLOW_INSECURE_HTTP``.
+
+    With no *base_url*, the SDK of *provider* picks the address: its own cloud,
+    or what a variable such as ``ANTHROPIC_BASE_URL`` says. Then that is judged.
     """
+    setting = None
+    if not base_url and provider:
+        setting = _SDK_BASE_URL_ENV.get(provider)
+        base_url = os.environ.get(setting) if setting else None
     if base_url and api_key and not allow_insecure_http:
         refuse_public_plaintext(
-            base_url, credential=credential, opt_out="set LLM_ALLOW_INSECURE_HTTP=true"
+            base_url,
+            credential=credential,
+            opt_out="set LLM_ALLOW_INSECURE_HTTP=true",
+            setting=setting,
         )

@@ -524,7 +524,9 @@ class LlmOptions(_BibrSettings):
     allow_insecure_http: bool = Field(
         False,
         description="Send the LLM API key over plain http:// to a public LLM_BASE_URL or "
-        "OCR_VISION_BASE_URL host, and REF_LLM_API_KEY to a public REF_LLM_BASE_URL. Loopback "
+        "OCR_VISION_BASE_URL host, and REF_LLM_API_KEY to a public REF_LLM_BASE_URL. The same "
+        "goes for OPENAI_BASE_URL, ANTHROPIC_BASE_URL, GOOGLE_GEMINI_BASE_URL and GROQ_BASE_URL, "
+        "which the providers' libraries read from the environment. Loopback "
         "and private-network hosts (RFC 1918 or tailnet addresses, single-label names, "
         ".local/.internal/.lan/.ts.net) never need it; public hosts default to HTTPS-only.",
     )
