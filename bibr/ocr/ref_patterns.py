@@ -343,7 +343,9 @@ def alnum_text_covered(needle: str, haystack: str) -> bool:
 _EDGE_FRAGMENT_MAX_WORDS = 3
 
 
-def drop_edge_fragments(text: str, haystack: str) -> str:
+def drop_edge_fragments(
+    text: str, haystack: str, *, max_words: float = _EDGE_FRAGMENT_MAX_WORDS
+) -> str:
     """*text* without its leading and trailing short lines that *haystack* holds.
 
     A diagonal watermark crosses an aggregate reference box and the entry boxes
@@ -353,12 +355,13 @@ def drop_edge_fragments(text: str, haystack: str) -> str:
     the entry, so ``alnum_text_covered`` finds the entry box holding text the
     aggregate lacks. A line of at most three words at either end of *text*
     counts as such a fragment only when *haystack* (``alnum_key`` output)
-    contains it, so no text the haystack lacks is dropped.
+    contains it, so no text the haystack lacks is dropped. *max_words* changes
+    how long the line can be.
     """
     lines = text.splitlines()
 
     def fragment(line: str) -> bool:
-        return len(line.split()) <= _EDGE_FRAGMENT_MAX_WORDS and alnum_key(line) in haystack
+        return len(line.split()) <= max_words and alnum_key(line) in haystack
 
     start, end = 0, len(lines)
     while start < end and fragment(lines[start]):
