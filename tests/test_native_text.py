@@ -1231,13 +1231,16 @@ def test_extraction_leaves_out_the_pieces_of_the_line_next_to_a_region(line, ins
     [
         ("g.", None, True),  # three of seven letters
         ("g", None, False),
-        # Another box holds letters of the line, be it one.
+        # Another box holds one, three or four letters of the line, or none.
+        ("g.", (4.5, 21, 5.5, 40), True),
+        ("g.", (0, 21, 5.5, 40), True),
         ("g.", (0, 21, 100, 40), False),
-        ("g.", (4.5, 21, 5.5, 40), False),
         ("g.", (0, 30, 100, 40), True),
+        # A box around both lines reads them.
+        ("g.", (0, 0, 100, 40), False),
     ],
 )
-def test_a_line_that_no_other_region_touches_is_read_with_a_third_of_it(inside, other, read):
+def test_a_line_is_read_with_a_third_of_it_where_no_other_region_holds_more(inside, other, read):
     """The layout model can miss a line that stands close to a region: nobody else reads it."""
     records = _two_lines("Fig. 12.", "Schematic pipeline", inside)
     box = (0, 0, 100, 20)

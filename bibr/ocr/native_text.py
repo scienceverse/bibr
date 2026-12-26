@@ -1618,21 +1618,19 @@ def _has_the_line(
 ) -> bool:
     """Does the line belong to *box*, which holds *inside* of its characters?
 
-    It does with at least half of them, and more than the boxes above and below hold. The lower
-    one of two boxes that hold as many has the line: it can be the raised mark that opens its
-    first line. A box in *box* or around it, such as a reference list around its entries,
-    doesn't count: their texts are compared later. With a third of them it has a line that no
-    other box touches: nobody else would read it.
+    It does with a third of them or more if no other box holds more. The lower one of two boxes
+    that hold as many has the line: it can be the raised mark that opens its first line. A box in
+    *box* or around it, such as a reference list around its entries, doesn't count where *box*
+    holds half of the line: their texts are compared later.
     """
-    if 2 * inside < len(line):
-        return 3 * inside >= len(line) and not any(
-            _held(line, other) for other in others if other != box
-        )
+    if 3 * inside < len(line):
+        return False
     middle = (box[1] + box[3]) / 2
     return not any(
         _held(line, other) >= (inside if other[3] < middle else inside + 1)
         for other in others
-        if not other[1] <= middle <= other[3] and not box[1] <= (other[1] + other[3]) / 2 <= box[3]
+        if 2 * inside < len(line)
+        or not (other[1] <= middle <= other[3] or box[1] <= (other[1] + other[3]) / 2 <= box[3])
     )
 
 
