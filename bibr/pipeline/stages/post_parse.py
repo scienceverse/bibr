@@ -815,44 +815,59 @@ async def _classify_sections(
     return lower
 
 
-def _join_empty_abstract_heading(contents: PaperContents, populated_ids: set[int]) -> None:
-    """Name the abstract by the heading in another language printed above it.
+def _join_empty_heading(contents: PaperContents, populated_ids: set[int]) -> None:
+    """Name a section the parser opened by the printed heading that stands empty above it.
 
     The parser opens an "Abstract" of its own for a region the layout model
     labels abstract, unless the heading above it reads "Abstract" or "Summary".
     Under "RIASSUNTO" the printed heading then stands empty beside it. With a
-    third abstract heading in the paper it is open whose text that is.
+    third abstract heading in the paper it is open whose text that is. In a paper
+    that prints no abstract, the region can stand under "1. Introduction".
     """
     from bibr.paper_contents import CanonicalSection, is_foreign_abstract_heading
+    from bibr.structure.implicit_sections import _names_introduction
 
     abstracts = [
-        section
+        section.section_id
         for section in contents.sections
         if section.level > 0 and section.section_type == CanonicalSection.ABSTRACT
     ]
-    if len(abstracts) != 2:
-        return
-    printed, added = abstracts
     held_ids = (
         populated_ids
         | {figure._body_section_id for figure in contents.figures}
         | {table._body_section_id for table in contents.tables}
         | {section.parent_section_id for section in contents.sections}
     )
-    if (
-        contents.sections.index(added) != contents.sections.index(printed) + 1
-        or not is_foreign_abstract_heading(printed.header or "")
-        or printed.section_id in held_ids
-        or not added.header_is_synthetic
-        or added.section_id not in populated_ids
-    ):
-        return
-    added.header = printed.header
-    added.header_is_synthetic = False
-    added.classification_source = printed.classification_source
-    added.classification_score = printed.classification_score
-    added.provenance = printed.provenance
-    contents.sections.remove(printed)
+    for printed, added in zip(contents.sections, contents.sections[1:], strict=False):
+        if (
+            printed.section_id in held_ids
+            or printed.header_is_synthetic
+            or not added.header_is_synthetic
+            or added.section_id not in populated_ids
+        ):
+            continue
+        header = printed.header or ""
+        if added.section_type == CanonicalSection.INTRODUCTION:
+            its_own = _names_introduction(header)
+        else:
+            its_own = is_foreign_abstract_heading(header) and abstracts == [
+                printed.section_id,
+                added.section_id,
+            ]
+        if its_own:
+            added.header = printed.header
+            added.header_is_synthetic = False
+            added.classification_source = printed.classification_source
+            added.classification_score = printed.classification_score
+            added.provenance = printed.provenance
+            for region in contents.region_summaries:
+                if region.section_id == printed.section_id:
+                    region.section_id = added.section_id
+            for link in contents.links:
+                if link.section_id == printed.section_id:
+                    link.section_id = added.section_id
+            contents.sections.remove(printed)
+            return
 
 
 async def _normalize_section_structure(
@@ -940,7 +955,7 @@ async def _normalize_section_structure(
             contents.sections.insert(first_open_idx, title_sec)
 
     populated_ids = {s.section_id for s in contents.sentences if s.section_id is not None}
-    _join_empty_abstract_heading(contents, populated_ids)
+    _join_empty_heading(contents, populated_ids)
     enforce_imrad_order(contents.sections, populated_ids)
     enforce_section_sanity(contents.sections, populated_ids)
 

@@ -407,7 +407,11 @@ def apply_section_statements(
     heading says what the section is. Its rows still give the statement
     fields their values. Returns the section types set.
     """
-    from bibr.structure.implicit_sections import _insert_after_source, _rebuild_sections_text
+    from bibr.structure.implicit_sections import (
+        _insert_after_source,
+        _prints_no_abstract,
+        _rebuild_sections_text,
+    )
     from bibr.structure.section_classifier import classify_header
     from bibr.structure.statement_sections import statement_label, statement_place
 
@@ -442,8 +446,16 @@ def apply_section_statements(
                 continue
             own = [row.text_id for row in rows_of.get(section_id, []) if row.text.strip()]
             if set(own) <= set(members) and source.level > 0:
+                # A reply to a letter opens with thanks for it, and no heading stands over them.
+                opens_a_reply = (
+                    section_type == CanonicalSection.ACKNOWLEDGMENT
+                    and source.section_type == CanonicalSection.INTRODUCTION
+                    and source.header_is_synthetic
+                    and _prints_no_abstract(contents)
+                )
                 if (
                     author_metadata
+                    or opens_a_reply
                     or _printed_heading_type(source, classify_header) in _BODY_HEADING_TYPES
                 ):
                     continue

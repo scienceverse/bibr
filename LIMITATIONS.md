@@ -368,7 +368,7 @@ Less is known about performance on:
   pages (numbers in the
   [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Check the authors
   and affiliations, above all where degrees follow the names. A manuscript that prints
-  no abstract often gets its introduction as the abstract. Text that Word hides
+  no abstract can get its introduction as the abstract. Text that Word hides
   stays in the `text` rows, so a blinded file can still contain a hidden name.
 
 If you use bibr in a new domain, treat the first batch as a validation run:
@@ -585,8 +585,8 @@ Pay extra attention to:
 - Surnames in the reference list that begin with a particle. "Van Doan" can become the
   surname "Doan", with "Van" in the given name (`bib_author`). We saw this in 21 of the
   300 new papers.
-- The abstract. Where a paper prints none, a paragraph of the text can be taken for it.
-  In two papers of one journal, a note on supplementary material was.
+- The abstract. Where a paper prints none, as a letter or an editorial, a paragraph of the
+  text can be taken for it: in 11 of 74 such papers in Standard mode.
 - Author affiliations. They may be missed, merged, attached to the wrong author,
   or copied only partially when the source has dense, footnote-style, or
   publisher-specific affiliation blocks. We are actively looking into improving
