@@ -296,10 +296,10 @@ def _ov_type_to_ort_str(ov_type: Any) -> str:
         return "tensor(int64)"
     if "i32" in name or "int32" in name:
         return "tensor(int32)"
+    if "bf16" in name or "bfloat16" in name:
+        return "tensor(bfloat16)"
     if "f16" in name or "float16" in name:
         return "tensor(float16)"
-    if "bf16" in name:
-        return "tensor(bfloat16)"
     if "f64" in name or "float64" in name:
         return "tensor(double)"
     if "bool" in name:
@@ -512,11 +512,15 @@ def create_static_layout_session(model_path: str | Path, precision: str) -> Open
     requested, _ = _onnx_thread_settings()
     threads = min(cores, cpu_session_threads(requested))
     streams = min(2, cores // threads)
-    config = {
+    cache_dir = _ov_cache_root() / "blobs" / "layout_static"
+    with contextlib.suppress(OSError):
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    config: dict[str, Any] = {
         "INFERENCE_PRECISION_HINT": precision,
         "NUM_STREAMS": "1",
         "INFERENCE_NUM_THREADS": str(threads),
         "ENABLE_CPU_PINNING": False,
+        "CACHE_DIR": str(cache_dir),
     }
     graphs = [core.compile_model(model, "CPU", config) for _ in range(streams)]
     session = _StaticLayoutSession(*graphs)

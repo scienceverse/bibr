@@ -88,7 +88,9 @@ def test_the_weights_get_a_file_of_their_own(cache, source, opened):
     assert _is_right(_open(source))
 
     graph, weights = _files(cache)
-    assert weights.stat().st_size == _WEIGHTS.nbytes > 10 * graph.stat().st_size
+    # With prepacked constant initializers (ORT >= 1.20), the weights file holds
+    # both raw initializers and zero-copy mmap'd MLAS prepacked buffers.
+    assert weights.stat().st_size >= _WEIGHTS.nbytes > 10 * graph.stat().st_size
     # The first session runs on the cached files too, and later ones only open them.
     assert opened == [source, graph]
     assert _is_right(_open(source))
@@ -283,3 +285,25 @@ def test_the_file_of_bibr_0_9_5_goes_when_the_new_ones_are_there(cache, source, 
     _open(source)
     assert not old.exists()
     assert other_model.exists()
+
+
+def test_prepack_cache_toggle_and_single_pass_cpu_opt(cache, source, monkeypatch):
+    """BIBR_ORT_PREPACK_CACHE=0 keeps raw-only weights; single-pass CPU opt avoids *_opt.onnx."""
+    monkeypatch.setenv("BIBR_ORT_PREPACK_CACHE", "0")
+    assert _is_right(_open(source))
+    _graph, weights = _files(cache)
+    assert weights.stat().st_size == _WEIGHTS.nbytes
+
+    # Single-pass CPU optimization through create_session writes .onnx + .weights without *_opt.onnx.
+    monkeypatch.setenv("BIBR_ORT_PREPACK_CACHE", "1")
+    monkeypatch.setenv("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "1")
+    sess, dev = onnx_providers.create_session(
+        source,
+        device="cpu",
+        model_name="NER reference parser (ONNX)",
+        allow_mlx=False,
+        allow_openvino=False,
+    )
+    assert dev == "cpu"
+    assert sess.run(None, {"a": _INPUT})[0].shape == (1, _N)
+    assert not list(cache.glob("*_opt.onnx"))

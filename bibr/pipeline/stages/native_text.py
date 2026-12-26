@@ -73,6 +73,55 @@ class _LocalInspectionOptions(TypedDict, total=False):
     text_layer: TextLayerStream
 
 
+_SPECIALIST_TASK_TYPES = frozenset({"table", "formula"})
+_SPECIALIST_LABELS = frozenset({"table", "display_formula", "inline_formula", "formula"})
+
+
+def _release_unneeded_page_images(
+    fs,
+    *,
+    emit_figures: bool,
+    consensus_enabled: bool,
+) -> int:
+    """Drop rendered PIL page images that no downstream OCR, crop, or specialist will read.
+
+    Replaces unneeded slots with ``None`` (preserving 1:1 alignment with
+    ``fs.page_indices`` and ``fs.layout_results``) to reclaim ~3.7-15 MB per page
+    immediately after ``NativeTextStage``.
+    """
+    if consensus_enabled:
+        return 0
+    images = getattr(fs, "page_images", None)
+    layouts = getattr(fs, "layout_results", None)
+    if not images or not layouts or len(images) != len(layouts):
+        return 0
+    released = 0
+    for idx, (img, regions) in enumerate(zip(images, layouts, strict=True)):
+        if img is None:
+            continue
+        needs_image = False
+        for region in regions:
+            task = region.get("task_type", "text")
+            label = region.get("native_label") or region.get("label") or ""
+            if task in _SPECIALIST_TASK_TYPES or label in _SPECIALIST_LABELS:
+                needs_image = True
+                break
+            if task == "skip":
+                if emit_figures:
+                    needs_image = True
+                    break
+                continue
+            if task == "abandon":
+                continue
+            if not (region.get("_native_text_used") or region.get("_text_layer_unread")):
+                needs_image = True
+                break
+        if not needs_image:
+            images[idx] = None
+            released += 1
+    return released
+
+
 class NativeTextStage:
     name = "native_text"
     # FileState fields consumed / populated (see validate_stage_contracts).
@@ -231,6 +280,21 @@ class NativeTextStage:
                 else:
                     read = stream.finish(inspection.layout_results) if stream is not None else None
                 await self._read_text_layer(fs, settings, fallback_reason, read)
+            emit_figures = (
+                run_config.include_figures
+                if (run_config is not None and run_config.include_figures is not None)
+                else bool(settings.FIGURE_IMAGES)
+            )
+            consensus_on = bool(
+                getattr(getattr(settings, "ocr", None), "consensus_backend", None)
+                or (
+                    isinstance(getattr(ctx, "scratch", None), dict)
+                    and ctx.scratch.get("scan_recognizers")
+                )
+            )
+            _release_unneeded_page_images(
+                fs, emit_figures=bool(emit_figures), consensus_enabled=consensus_on
+            )
 
         if native_skip_total:
             logger.info(

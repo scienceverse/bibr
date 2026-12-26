@@ -1009,3 +1009,38 @@ def test_layout_fixed_batch_tail_padding_slices_outputs():
     assert outs[0].shape == (2, 6)
     assert outs[1].shape == (2, 4)
     assert outs[0][1, 0] == 6.0
+
+
+def test_classify_model_kind_routes_text_reference_segmenter_to_ner():
+    from bibr.utils.onnx_graph_opt import _classify_model_kind, _OnnxModel
+
+    m = _OnnxModel()
+    assert _classify_model_kind("text reference segmenter", m) == "ner"
+    assert _classify_model_kind("wtpsplit-sat", m) == "sat"
+
+
+def test_release_unneeded_page_images_drops_pure_native_pages_only():
+    from types import SimpleNamespace
+
+    from bibr.pipeline.stages.native_text import _release_unneeded_page_images
+
+    fs = SimpleNamespace(
+        page_images=["img0", "img1", "img2", "img3"],
+        layout_results=[
+            [{"task_type": "text", "_native_text_used": True}],
+            [{"task_type": "text", "_native_text_used": False}],
+            [{"task_type": "table", "_native_text_used": True}],
+            [{"task_type": "skip", "_native_text_used": True}],
+        ],
+    )
+    released = _release_unneeded_page_images(fs, emit_figures=False, consensus_enabled=False)
+    assert released == 2
+    assert fs.page_images == [None, "img1", "img2", None]
+
+    fs2 = SimpleNamespace(
+        page_images=["img0"],
+        layout_results=[[{"task_type": "skip", "_native_text_used": True}]],
+    )
+    assert _release_unneeded_page_images(fs2, emit_figures=True, consensus_enabled=False) == 0
+    assert fs2.page_images == ["img0"]
+    assert _release_unneeded_page_images(fs2, emit_figures=False, consensus_enabled=True) == 0

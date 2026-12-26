@@ -132,3 +132,21 @@ async def test_heap_trim_off_reaches_the_worker(monkeypatch, tmp_path):
         assert await answered() == "only"
         await asyncio.sleep(0.1)
         assert trims == []
+
+
+@pytest.mark.asyncio
+async def test_the_worker_trims_periodically_under_sustained_load(monkeypatch, tmp_path):
+    names = ["hold", *[f"req{i}" for i in range(32)]]
+    api = _Api(tmp_path, *names)
+    async with _serving(api, monkeypatch) as (trims, send, answered):
+        send("hold")
+        await _until(lambda: "hold" in api.started)
+        for i in range(32):
+            name = f"req{i}"
+            send(name)
+            api.may_finish[name].set()
+            assert await answered() == name
+        # Even while "hold" is still in flight, periodic sustained-load trim fired.
+        await _until(lambda: len(trims) >= 1)
+        api.may_finish["hold"].set()
+        assert await answered() == "hold"

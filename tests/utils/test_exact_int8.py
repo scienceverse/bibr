@@ -185,10 +185,18 @@ def test_cache_files_of_the_two_kinds_of_processor_are_kept_apart(monkeypatch, c
     monkeypatch.setattr(onnx_providers, "cpu_clips_int8_sums", lambda ort: False)
     exact = names()
     # Where nothing is clipped, the names carry no flag.
+    cache_ver = (
+        onnx_providers._GRAPH_CACHE_VERSION
+        if onnx_providers._ort_prepack_cache_enabled(ort)
+        else "v3"
+    )
+    isa_extra = onnx_providers._cpu_extra_isa_flags()
     assert exact == (
         digest(f"{_OPT_SCHEMA_VERSION}|{fingerprint}|{size}|cpu|fp16=0|int8=1|{_NAME.lower()}")
         + "_opt.onnx",
-        digest(f"v3|{fingerprint}|{size}|{ort.__version__}|cpu|{platform.machine()}"),
+        digest(
+            f"{cache_ver}|{fingerprint}|{size}|{ort.__version__}|cpu|{platform.machine()}{isa_extra}"
+        ),
     )
 
     monkeypatch.setattr(onnx_providers, "cpu_clips_int8_sums", lambda ort: True)

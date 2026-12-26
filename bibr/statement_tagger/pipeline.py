@@ -678,6 +678,34 @@ def _load(
     return tagger
 
 
+def release_statement_tagger() -> bool:
+    """Drop the process-global statement tagger reference so RAM/VRAM can be reclaimed.
+
+    Returns ``True`` when a loaded tagger was released. Any in-flight caller
+    holding a local reference finishes cleanly; the next call reloads lazily.
+    """
+    global _TAGGER, _KEY
+    with _LOCK:
+        tagger = _TAGGER
+        if tagger is None:
+            return False
+        _TAGGER, _KEY = None, None
+    session = getattr(tagger, "_session", None)
+    close = getattr(session, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001 — best-effort cleanup
+            logger.debug("Statement tagger session close failed", exc_info=True)
+    return True
+
+
+def statement_tagger_loaded() -> bool:
+    """True when the process-global statement tagger is currently resident."""
+    with _LOCK:
+        return _TAGGER is not None
+
+
 def reset_statement_tagger() -> None:
     """Test hook: forget the loaded tagger."""
     global _TAGGER, _KEY

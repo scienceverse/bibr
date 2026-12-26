@@ -8,10 +8,13 @@ without importing transformers (or torch).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
 import threading
+import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,7 +28,7 @@ from bibr.utils.text import strip_lone_surrogates
 # Bounded process-wide cache of parsed ``tokenizers.Tokenizer`` objects keyed by
 # canonicalized content digest. All six mmBERT ONNX models in bibr (front
 # tagger, section classifier, paper classifier, NER parser, reference text
-# segmenter, statement tagger) share the same 256k-vocab BPE tokenizer (~250 MB
+# segmenter, statement tagger) share the same 256k-vocab BPE tokenizer (~170-250 MB
 # in RAM and ~0.65 s to parse per copy). Canonicalizing JSON formatting, merges
 # representation, legacy Metaspace aliases, and overlaying single-token
 # additions (e.g. ``[SEP]`` id 256000 in the section classifier) lets all six
@@ -33,10 +36,14 @@ from bibr.utils.text import strip_lone_surrogates
 # with bit-identical token IDs and character offsets.
 _TOKENIZER_CACHE_MAX = 8
 _TOKENIZER_CACHE_LOCK = threading.Lock()
+# Single-flight locks keyed by canonical cache_key so concurrent classifier
+# loads never parse two 200 MB Rust Tokenizer copies in parallel.
+_PARSE_LOCKS: dict[str, threading.Lock] = {}
 # (resolved_path_str, size, mtime_ns) -> _TokenizerSpec
 _PATH_SPEC_CACHE: dict[tuple[str, int, int], _TokenizerSpec] = {}
 # canonical_key -> (Tokenizer, threading.Lock)
 _PARSED_TOKENIZER_CACHE: OrderedDict[str, tuple[Any, threading.Lock]] = OrderedDict()
+_SPEC_CACHE_VERSION = "tokspec-v1"
 
 # Normalizes legacy ``tokenizers`` Metaspace config to the current equivalent.
 _LEGACY_METASPACE = {"type": "Metaspace", "replacement": "\u2581", "add_prefix_space": True}
@@ -483,6 +490,66 @@ def _extract_bos_eos(post_processor: Any) -> tuple[int | None, int | None] | Non
     return int(bos_ids[0]), int(eos_ids[0])
 
 
+def _hash_canonical_structure(canon: dict[str, Any]) -> str:
+    """Stream-hash a canonicalized tokenizer dict without a giant sorted JSON string.
+
+    Avoids allocating a ~33 MB temporary string and sorting 256k-entry vocab
+    dicts inside ``json.dumps(sort_keys=True)`` (saving ~1.5-2.0 s CPU and
+    ~200 MB temporary Python heap on cold tokenizer loads).
+    """
+    h = hashlib.blake2b(digest_size=16)
+    model = canon.get("model")
+    if isinstance(model, dict) and model.get("type") == "BPE":
+        # Hash top-level fields other than model's bulky vocab/merges as compact JSON.
+        model_meta = {k: v for k, v in model.items() if k not in ("vocab", "merges")}
+        top_meta = {k: v for k, v in canon.items() if k != "model"}
+        top_meta["model"] = model_meta
+        h.update(b"META:")
+        h.update(
+            json.dumps(top_meta, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+                "utf-8"
+            )
+        )
+        vocab = model.get("vocab")
+        if isinstance(vocab, dict):
+            h.update(b"|VOCAB:")
+            # Order by integer token id (fast O(V) list fill when dense 0..V-1, else sort by id).
+            n_vocab = len(vocab)
+            by_id: list[str | None] = [None] * n_vocab
+            dense = True
+            for tok, tid in vocab.items():
+                if isinstance(tid, int) and 0 <= tid < n_vocab and by_id[tid] is None:
+                    by_id[tid] = tok
+                else:
+                    dense = False
+                    break
+            if dense:
+                for tid, tok in enumerate(by_id):
+                    assert tok is not None
+                    h.update(f"{tid}\0{tok}\n".encode())
+            else:
+                for tok, tid in sorted(vocab.items()):
+                    h.update(f"{tid}\0{tok}\n".encode())
+        merges = model.get("merges")
+        if isinstance(merges, list):
+            h.update(b"|MERGES:")
+            if merges and isinstance(merges[0], list):
+                for pair in merges:
+                    if isinstance(pair, list):
+                        h.update((" ".join(pair) + "\n").encode("utf-8"))
+                    else:
+                        h.update((str(pair) + "\n").encode("utf-8"))
+            else:
+                for entry in merges:
+                    h.update((str(entry) + "\n").encode("utf-8"))
+        return h.hexdigest()
+
+    h.update(
+        json.dumps(canon, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    )
+    return h.hexdigest()
+
+
 def _canonicalize_tokenizer_json(raw_bytes: bytes) -> tuple[_TokenizerSpec, dict[str, Any] | None]:
     """Build a canonical cache key (and optional base JSON dict) from ``tokenizer.json`` bytes."""
     try:
@@ -508,14 +575,7 @@ def _canonicalize_tokenizer_json(raw_bytes: bytes) -> tuple[_TokenizerSpec, dict
     extra_vocab_count = 0
     bos_eos = _extract_bos_eos(canon.get("post_processor"))
 
-    # Normalize merges format (["a", "b"] vs "a b") for hashing only — keep the
-    # original merges in base_data if we need to re-serialize for Tokenizer.from_str.
-    hash_model = model
     if isinstance(model, dict) and model.get("type") == "BPE":
-        merges = model.get("merges")
-        if isinstance(merges, list) and merges and isinstance(merges[0], list):
-            hash_model = dict(model)
-            hash_model["merges"] = [" ".join(m) if isinstance(m, list) else m for m in merges]
         vocab = model.get("vocab")
         added = canon.get("added_tokens")
         if isinstance(vocab, dict) and isinstance(added, list) and bos_eos is not None:
@@ -548,19 +608,9 @@ def _canonicalize_tokenizer_json(raw_bytes: bytes) -> tuple[_TokenizerSpec, dict
             if needs_base_json:
                 canon["added_tokens"] = kept_added
 
-    # Build deterministic digest over canonical structure (with normalized merges).
-    hash_obj = dict(canon)
-    if hash_model is not model:
-        hash_obj["model"] = hash_model
-    digest = hashlib.blake2b(
-        json.dumps(hash_obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
-            "utf-8"
-        ),
-        digest_size=16,
-    ).hexdigest()
-
+    digest = _hash_canonical_structure(canon)
     spec = _TokenizerSpec(
-        cache_key=f"canon:v1:{digest}",
+        cache_key=f"canon:v2:{digest}",
         overlay_tokens=tuple(sorted(overlay_tokens.items())),
         extra_vocab_count=extra_vocab_count,
         bos_id=bos_eos[0] if bos_eos is not None else None,
@@ -569,6 +619,119 @@ def _canonicalize_tokenizer_json(raw_bytes: bytes) -> tuple[_TokenizerSpec, dict
     )
     base_data = canon if needs_base_json else None
     return spec, base_data
+
+
+def _spec_cache_dir() -> Path | None:
+    """Directory for tiny cached ``_TokenizerSpec`` JSON metadata, or ``None`` if disabled."""
+    raw = os.environ.get("BIBR_ORT_GRAPH_CACHE", "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return None
+    override = os.environ.get("BIBR_ORT_CACHE_DIR", "").strip()
+    if override:
+        return Path(override)
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    if xdg:
+        base = Path(xdg)
+    else:
+        try:
+            base = Path.home() / ".cache"
+        except RuntimeError:
+            return None
+    return base / "bibr" / "ort_opt"
+
+
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+
+
+def _tokenizer_file_digest(resolved: Path, size: int) -> str:
+    """Fast content digest for ``tokenizer.json`` (0-I/O for HF content-addressed blobs)."""
+    name = resolved.name
+    if len(name) in (40, 64) and all(ch in _HEX_CHARS for ch in name):
+        return f"blob_{name.lower()}_{size}"
+    h = hashlib.blake2b(digest_size=16)
+    h.update(str(size).encode())
+    with resolved.open("rb") as fh:
+        for block in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+_MIN_SPEC_CACHE_BYTES = 1_048_576
+
+
+def _spec_cache_path(resolved: Path, size: int) -> Path | None:
+    cache_dir = _spec_cache_dir()
+    if cache_dir is None or size < _MIN_SPEC_CACHE_BYTES:
+        # Only cache multi-MB tokenizer specs on disk; tiny test tokenizers parse in <1 ms.
+        return None
+    try:
+        digest = _tokenizer_file_digest(resolved, size)
+    except OSError:
+        return None
+    key = hashlib.sha256(f"{_SPEC_CACHE_VERSION}|{digest}".encode()).hexdigest()[:24]
+    return cache_dir / f"tokspec_{key}.json"
+
+
+def _load_disk_spec(spec_path: Path) -> _TokenizerSpec | None:
+    try:
+        if not spec_path.is_file():
+            return None
+        payload = json.loads(spec_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or payload.get("version") != _SPEC_CACHE_VERSION:
+            return None
+        overlay = tuple((str(k), int(v)) for k, v in payload.get("overlay_tokens", ()))
+        return _TokenizerSpec(
+            cache_key=str(payload["cache_key"]),
+            overlay_tokens=overlay,
+            extra_vocab_count=int(payload.get("extra_vocab_count", 0)),
+            bos_id=int(payload["bos_id"]) if payload.get("bos_id") is not None else None,
+            eos_id=int(payload["eos_id"]) if payload.get("eos_id") is not None else None,
+            needs_canonical_base_json=bool(payload.get("needs_canonical_base_json", False)),
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save_disk_spec(spec_path: Path, spec: _TokenizerSpec) -> None:
+    payload = {
+        "version": _SPEC_CACHE_VERSION,
+        "cache_key": spec.cache_key,
+        "overlay_tokens": [[k, v] for k, v in spec.overlay_tokens],
+        "extra_vocab_count": spec.extra_vocab_count,
+        "bos_id": spec.bos_id,
+        "eos_id": spec.eos_id,
+        "needs_canonical_base_json": spec.needs_canonical_base_json,
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    tmp = spec_path.parent / f".{spec_path.stem}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    with contextlib.suppress(OSError):
+        spec_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            tmp.write_bytes(raw)
+            os.replace(tmp, spec_path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                tmp.unlink()
+            raise
+
+
+def _parse_lock_for(cache_key: str) -> threading.Lock:
+    with _TOKENIZER_CACHE_LOCK:
+        lock = _PARSE_LOCKS.get(cache_key)
+        if lock is None:
+            lock = threading.Lock()
+            _PARSE_LOCKS[cache_key] = lock
+        return lock
+
+
+def clear_tokenizer_cache() -> int:
+    """Release all cached parsed Rust tokenizers; returns count cleared."""
+    with _TOKENIZER_CACHE_LOCK:
+        n = len(_PARSED_TOKENIZER_CACHE)
+        _PARSED_TOKENIZER_CACHE.clear()
+        _PATH_SPEC_CACHE.clear()
+        _PARSE_LOCKS.clear()
+        return n
 
 
 def _get_or_parse_tokenizer(path: Path) -> tuple[Any, threading.Lock, _TokenizerSpec]:
@@ -587,31 +750,55 @@ def _get_or_parse_tokenizer(path: Path) -> tuple[Any, threading.Lock, _Tokenizer
                 _PARSED_TOKENIZER_CACHE.move_to_end(spec.cache_key)
                 return hit[0], hit[1], spec
 
-    raw_bytes = resolved.read_bytes()
-    spec, base_data = _canonicalize_tokenizer_json(raw_bytes)
+    if spec is None:
+        disk_path = _spec_cache_path(resolved, st.st_size)
+        if disk_path is not None:
+            spec = _load_disk_spec(disk_path)
+        if spec is None:
+            raw_bytes = resolved.read_bytes()
+            spec, base_data = _canonicalize_tokenizer_json(raw_bytes)
+            del raw_bytes
+            if disk_path is not None:
+                _save_disk_spec(disk_path, spec)
+        with _TOKENIZER_CACHE_LOCK:
+            _PATH_SPEC_CACHE[path_key] = spec
+
     with _TOKENIZER_CACHE_LOCK:
-        _PATH_SPEC_CACHE[path_key] = spec
         hit = _PARSED_TOKENIZER_CACHE.get(spec.cache_key)
         if hit is not None:
             _PARSED_TOKENIZER_CACHE.move_to_end(spec.cache_key)
             return hit[0], hit[1], spec
 
-    if base_data is not None:
-        # Serialize canonical base (without overlay tokens) so every model with
-        # the same base vocab shares this single Rust Tokenizer instance.
-        parsed = Tokenizer.from_str(dumps_bytes(base_data).decode("utf-8"))
-    else:
-        parsed = Tokenizer.from_file(str(resolved))
-    entry = (parsed, threading.Lock())
-    with _TOKENIZER_CACHE_LOCK:
-        existing = _PARSED_TOKENIZER_CACHE.get(spec.cache_key)
-        if existing is not None:
-            _PARSED_TOKENIZER_CACHE.move_to_end(spec.cache_key)
-            return existing[0], existing[1], spec
-        _PARSED_TOKENIZER_CACHE[spec.cache_key] = entry
-        while len(_PARSED_TOKENIZER_CACHE) > _TOKENIZER_CACHE_MAX:
-            _PARSED_TOKENIZER_CACHE.popitem(last=False)
-    return parsed, entry[1], spec
+    # Single-flight per canonical key so concurrent model loads (e.g. paper and
+    # section classifiers in asyncio.gather) never parse two 200 MB Rust copies.
+    with _parse_lock_for(spec.cache_key):
+        with _TOKENIZER_CACHE_LOCK:
+            hit = _PARSED_TOKENIZER_CACHE.get(spec.cache_key)
+            if hit is not None:
+                _PARSED_TOKENIZER_CACHE.move_to_end(spec.cache_key)
+                return hit[0], hit[1], spec
+
+        if spec.needs_canonical_base_json:
+            if base_data is None:
+                _, base_data = _canonicalize_tokenizer_json(resolved.read_bytes())
+            assert base_data is not None
+            # Serialize canonical base (without overlay tokens) so every model with
+            # the same base vocab shares this single Rust Tokenizer instance.
+            parsed = Tokenizer.from_str(dumps_bytes(base_data).decode("utf-8"))
+            base_data = None
+        else:
+            parsed = Tokenizer.from_file(str(resolved))
+
+        entry = (parsed, threading.Lock())
+        with _TOKENIZER_CACHE_LOCK:
+            existing = _PARSED_TOKENIZER_CACHE.get(spec.cache_key)
+            if existing is not None:
+                _PARSED_TOKENIZER_CACHE.move_to_end(spec.cache_key)
+                return existing[0], existing[1], spec
+            _PARSED_TOKENIZER_CACHE[spec.cache_key] = entry
+            while len(_PARSED_TOKENIZER_CACHE) > _TOKENIZER_CACHE_MAX:
+                _PARSED_TOKENIZER_CACHE.popitem(last=False)
+        return parsed, entry[1], spec
 
 
 def load_shared_tokenizer(path: str | Path) -> _SharedTokenizer:

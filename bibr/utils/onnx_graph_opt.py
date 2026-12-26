@@ -59,6 +59,7 @@ import contextlib
 import hashlib
 import logging
 import math
+import mmap
 import os
 import struct
 import uuid
@@ -790,93 +791,105 @@ def _parse_node(raw: bytes) -> _OnnxNode:
 
 
 def _parse_graph(raw: bytes | memoryview) -> _OnnxGraph:
-    buf = memoryview(raw)
-    pos, end = 0, len(buf)
-    g = _OnnxGraph()
-    while pos < end:
-        start = pos
-        tag, pos = _read_varint(buf, pos, end)
-        fnum, wire = tag >> 3, tag & 7
-        if fnum == 1 and wire == 2:
-            ln, pos = _read_varint(buf, pos, end)
-            g.nodes.append(_parse_node(bytes(buf[pos : pos + ln])))
-            pos += ln
-        elif fnum == 2 and wire == 2:
-            ln, pos = _read_varint(buf, pos, end)
-            g.name = bytes(buf[pos : pos + ln]).decode("utf-8")
-            pos += ln
-        elif fnum == 5 and wire == 2:
-            ln, pos = _read_varint(buf, pos, end)
-            t_raw = bytes(buf[pos : pos + ln])
-            tname, dt, dims, is_ext = _peek_tensor_meta(t_raw)
-            g.initializers.append(_OnnxInit(tname, dt, dims, t_raw, is_external=is_ext))
-            pos += ln
-        elif fnum == 11 and wire == 2:
-            ln, pos = _read_varint(buf, pos, end)
-            g.inputs.append(_parse_value_info(bytes(buf[pos : pos + ln])))
-            pos += ln
-        elif fnum == 12 and wire == 2:
-            ln, pos = _read_varint(buf, pos, end)
-            g.outputs.append(_parse_value_info(bytes(buf[pos : pos + ln])))
-            pos += ln
-        elif fnum == 13 and wire == 2:
-            ln, pos = _read_varint(buf, pos, end)
-            g.value_info.append(bytes(buf[pos : pos + ln]))
-            pos += ln
-        else:
-            pos = _skip_field(buf, pos, end, wire)
-            g.other_chunks.append(bytes(buf[start:pos]))
-    return g
+    with memoryview(raw) as buf:
+        pos, end = 0, len(buf)
+        g = _OnnxGraph()
+        while pos < end:
+            start = pos
+            tag, pos = _read_varint(buf, pos, end)
+            fnum, wire = tag >> 3, tag & 7
+            if fnum == 1 and wire == 2:
+                ln, pos = _read_varint(buf, pos, end)
+                g.nodes.append(_parse_node(bytes(buf[pos : pos + ln])))
+                pos += ln
+            elif fnum == 2 and wire == 2:
+                ln, pos = _read_varint(buf, pos, end)
+                g.name = bytes(buf[pos : pos + ln]).decode("utf-8")
+                pos += ln
+            elif fnum == 5 and wire == 2:
+                ln, pos = _read_varint(buf, pos, end)
+                t_raw = bytes(buf[pos : pos + ln])
+                tname, dt, dims, is_ext = _peek_tensor_meta(t_raw)
+                g.initializers.append(_OnnxInit(tname, dt, dims, t_raw, is_external=is_ext))
+                pos += ln
+            elif fnum == 11 and wire == 2:
+                ln, pos = _read_varint(buf, pos, end)
+                g.inputs.append(_parse_value_info(bytes(buf[pos : pos + ln])))
+                pos += ln
+            elif fnum == 12 and wire == 2:
+                ln, pos = _read_varint(buf, pos, end)
+                g.outputs.append(_parse_value_info(bytes(buf[pos : pos + ln])))
+                pos += ln
+            elif fnum == 13 and wire == 2:
+                ln, pos = _read_varint(buf, pos, end)
+                g.value_info.append(bytes(buf[pos : pos + ln]))
+                pos += ln
+            else:
+                pos = _skip_field(buf, pos, end, wire)
+                g.other_chunks.append(bytes(buf[start:pos]))
+        return g
 
 
-def _parse_model(raw: bytes) -> _OnnxModel:
-    buf = memoryview(raw)
-    pos, end = 0, len(buf)
-    model = _OnnxModel()
-    while pos < end:
-        start = pos
-        tag, pos = _read_varint(buf, pos, end)
-        fnum, wire = tag >> 3, tag & 7
-        if fnum == 1 and wire == 0:
-            model.ir_version, pos = _read_varint(buf, pos, end)
-        elif fnum == 7 and wire == 2:
-            ln, pos = _read_varint(buf, pos, end)
-            model.graph = _parse_graph(buf[pos : pos + ln])
-            pos += ln
-        elif fnum == 8 and wire == 2:
-            ln, pos = _read_varint(buf, pos, end)
-            op_end = pos + ln
-            op_p = pos
-            domain = ""
-            ver = 0
-            while op_p < op_end:
-                otag, op_p = _read_varint(buf, op_p, op_end)
-                of, ow = otag >> 3, otag & 7
-                if of == 1 and ow == 2:
-                    oln, op_p = _read_varint(buf, op_p, op_end)
-                    domain = bytes(buf[op_p : op_p + oln]).decode("utf-8")
-                    op_p += oln
-                elif of == 2 and ow == 0:
-                    ver, op_p = _read_varint(buf, op_p, op_end)
-                else:
-                    op_p = _skip_field(buf, op_p, op_end, ow)
-            model.opsets.append((domain, ver))
-            pos = op_end
-        else:
-            pos = _skip_field(buf, pos, end, wire)
-            model.other_chunks.append(bytes(buf[start:pos]))
-    return model
+def _parse_model(raw: bytes | memoryview | mmap.mmap) -> _OnnxModel:
+    with memoryview(raw) as buf:
+        pos, end = 0, len(buf)
+        model = _OnnxModel()
+        while pos < end:
+            start = pos
+            tag, pos = _read_varint(buf, pos, end)
+            fnum, wire = tag >> 3, tag & 7
+            if fnum == 1 and wire == 0:
+                model.ir_version, pos = _read_varint(buf, pos, end)
+            elif fnum == 7 and wire == 2:
+                ln, pos = _read_varint(buf, pos, end)
+                model.graph = _parse_graph(buf[pos : pos + ln])
+                pos += ln
+            elif fnum == 8 and wire == 2:
+                ln, pos = _read_varint(buf, pos, end)
+                op_end = pos + ln
+                op_p = pos
+                domain = ""
+                ver = 0
+                while op_p < op_end:
+                    otag, op_p = _read_varint(buf, op_p, op_end)
+                    of, ow = otag >> 3, otag & 7
+                    if of == 1 and ow == 2:
+                        oln, op_p = _read_varint(buf, op_p, op_end)
+                        domain = bytes(buf[op_p : op_p + oln]).decode("utf-8")
+                        op_p += oln
+                    elif of == 2 and ow == 0:
+                        ver, op_p = _read_varint(buf, op_p, op_end)
+                    else:
+                        op_p = _skip_field(buf, op_p, op_end, ow)
+                model.opsets.append((domain, ver))
+                pos = op_end
+            else:
+                pos = _skip_field(buf, pos, end, wire)
+                model.other_chunks.append(bytes(buf[start:pos]))
+        return model
 
 
 def _load_onnx(path: Path) -> _OnnxModel:
-    return _parse_model(path.read_bytes())
+    with open(path, "rb") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        if size == 0:
+            return _parse_model(b"")
+        try:
+            with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                return _parse_model(mm)
+        except (OSError, ValueError):
+            fh.seek(0)
+            return _parse_model(fh.read())
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".{path.stem}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
     try:
-        tmp.write_bytes(data)
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -2543,6 +2556,8 @@ def _classify_model_kind(model_name: str, model: _OnnxModel) -> str:
         return "mfr_encoder"
     if "formula_mfr" in low:
         return "mfr_other"
+    if "ner" in low or "ref" in low:
+        return "ner"
     if "sat" in low or "wtpsplit" in low or "segmenter" in low:
         return "sat"
     if "statement" in low:
@@ -2551,8 +2566,6 @@ def _classify_model_kind(model_name: str, model: _OnnxModel) -> str:
         return "section_cls"
     if "paper" in low:
         return "paper_cls"
-    if "ner" in low or "ref" in low:
-        return "ner"
     if "front" in low:
         return "front"
     # Fallback structural detection for callers without a descriptive model_name
@@ -2965,6 +2978,80 @@ def _optimize_model_inplace(
     return False
 
 
+def _skip_model_name(low: str) -> bool:
+    if any(tok in low for tok in ("geometry", "mfr_decoder", "formula_mfr_decoder")):
+        return True
+    return "layout" not in low and any(tok in low for tok in ("tatr", "table_tsr", "table"))
+
+
+def cpu_opt_cache_tag(
+    model_path: str | Path,
+    *,
+    model_name: str = "",
+    exact_int8: bool = False,
+) -> str | None:
+    """Short deterministic cache tag for single-pass CPU optimization, or ``None`` if ineligible."""
+    if not graph_opt_enabled():
+        return None
+    src = Path(model_path)
+    try:
+        if not src.is_file():
+            return None
+        resolved = src.resolve()
+        st = resolved.stat()
+    except OSError:
+        return None
+    if st.st_size < 5_000_000 and os.environ.get("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "") != "1":
+        return None
+    low = (model_name or "").lower()
+    if _skip_model_name(low):
+        return None
+    use_int8 = cpu_int8_enabled()
+    tag = f"{_OPT_SCHEMA_VERSION}|int8={int(use_int8)}|{low}"
+    if use_int8 and exact_int8:
+        tag += "|exact-int8"
+    return tag
+
+
+def write_optimized_model_temp(
+    model_path: str | Path,
+    dst_path: Path,
+    *,
+    target_device: str,
+    model_name: str = "",
+    exact_int8: bool = False,
+) -> Path:
+    """Optimize ``model_path`` into *dst_path* (returns ``Path(model_path)`` if unchanged/failed)."""
+    src = Path(model_path)
+    try:
+        resolved = src.resolve()
+        model = _load_onnx(resolved)
+        kind = _classify_model_kind(model_name, model)
+        if kind == "generic":
+            return src
+        modified = _optimize_model_inplace(
+            model,
+            kind=kind,
+            target_device=target_device,
+            own_zero_points=exact_int8,
+        )
+        if not modified:
+            return src
+        encoded = model.encode(keep_value_info=False)
+        del model
+        dst_path.write_bytes(encoded)
+        del encoded
+        return dst_path
+    except Exception:  # noqa: BLE001 — fail closed to original graph
+        logger.warning(
+            "ONNX graph optimization failed for %s (%s); loading original graph",
+            model_name or src.name,
+            target_device,
+            exc_info=True,
+        )
+        return src
+
+
 def get_optimized_model_path(
     model_path: str | Path,
     *,
@@ -3000,7 +3087,7 @@ def get_optimized_model_path(
         return src
 
     low = (model_name or "").lower()
-    if any(tok in low for tok in ("geometry", "mfr_decoder", "formula_mfr_decoder")):
+    if _skip_model_name(low):
         return src
 
     fp = _model_content_fingerprint(src, resolved, st.st_size)

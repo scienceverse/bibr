@@ -44,13 +44,27 @@ import re
 import threading
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 import numpy.typing as npt
 
+try:
+    from _bibr_gbm import raw_predict as _native_raw_predict  # type: ignore[import-not-found]
+except ImportError:
+    _native_raw_predict = None
+
 logger = logging.getLogger(__name__)
 _ORT_TREE_MIN_TREES = 500
+
+
+class _WalkTables(NamedTuple):
+    threshold: npt.NDArray[np.float64]
+    missing_left: npt.NDArray[np.bool_]
+    is_leaf: npt.NDArray[np.bool_]
+    value: npt.NDArray[np.float64]
+    tree_class: npt.NDArray[np.int64]
+
 
 FORMAT = "bibr-gbm/1"
 _ARRAYS_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.npz")
@@ -183,44 +197,57 @@ class TreeEnsemble:
         if np.any(split & ((feature < 0) | (feature >= self.n_features_in_))):
             raise GbmBundleError("a split names a feature the vectorizer does not have")
         base = offsets[owner]
-        self._feature = np.where(split, feature, 0)
-        self._threshold = threshold
-        self._missing_left = missing_left
+        feat_full = np.where(split, feature, 0)
         # children[2 * node + went_left]: the right child, then the left one.
-        self._children = np.stack(
+        children_full = np.stack(
             [np.where(split, right + base, 0), np.where(split, left + base, 0)], axis=1
         ).ravel()
-        self._is_leaf = is_leaf
-        self._value = value
-        self._roots = offsets[:-1]
-        self._tree_class = tree_class
+        roots_i64 = offsets[:-1]
+        self._n_trees = int(n_trees)
         self._max_steps = int(sizes.max())
-        # Pre-build branchless self-looping leaf tables: at a leaf node, both
-        # children point back to the leaf itself and feature index is 0, so the
-        # walk never needs per-step active-index masking or array compaction.
-        leaf_ids = np.flatnonzero(self._is_leaf)
-        feat_loop = self._feature.copy()
-        feat_loop[leaf_ids] = 0
-        child_loop = self._children.copy()
-        child_loop[leaf_ids << 1] = leaf_ids
-        child_loop[(leaf_ids << 1) + 1] = leaf_ids
-        self._walk_i64 = feat_loop, child_loop, self._roots
-        self._walk_i32 = (
-            (feat_loop.astype(np.int32), child_loop.astype(np.int32), self._roots.astype(np.int32))
-            if n_nodes < (1 << 30) and n_features < (1 << 30)
-            else None
+        # Pre-build branchless self-looping leaf tables once (in int32 when all
+        # indices fit, avoiding 3x int64/int32 array duplication).
+        leaf_ids = np.flatnonzero(is_leaf)
+        feat_full[leaf_ids] = 0
+        children_full[leaf_ids << 1] = leaf_ids
+        children_full[(leaf_ids << 1) + 1] = leaf_ids
+        self._walk_tables: _WalkTables | None = _WalkTables(
+            threshold=threshold,
+            missing_left=missing_left,
+            is_leaf=is_leaf,
+            value=value,
+            tree_class=tree_class,
         )
+        if n_nodes < (1 << 30) and n_features < (1 << 30):
+            walk32 = (
+                feat_full.astype(np.int32),
+                children_full.astype(np.int32),
+                roots_i64.astype(np.int32),
+            )
+            self._walk_i32: tuple[np.ndarray, np.ndarray, np.ndarray] | None = walk32
+            self._walk_i64: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+            # Zero-copy reference to the compact topology so tests or huge-batch
+            # fallbacks that bypass _walk_i32 can promote to int64 on demand.
+            self._walk_src: tuple[np.ndarray, np.ndarray, np.ndarray] | None = walk32
+        else:
+            walk64 = (feat_full, children_full, roots_i64)
+            self._walk_i32 = None
+            self._walk_i64 = walk64
+            self._walk_src = walk64
         # Optional ORT C++ ai.onnx.ml::TreeEnsemble (opset 5, exact float64)
-        # accelerator for large ensembles (e.g., 11,000-tree front_role: ~30x
-        # faster and GIL-free). Compiled in a background daemon thread so
-        # single-paper CLI runs pay zero init penalty; fails closed to NumPy.
+        # accelerator. Opt-in via BIBR_GBM_ORT=1 when _bibr_gbm is absent: ORT's
+        # TreeEnsemble costs ~195 MB Anon + ~3.6s load on 11k-tree bundles,
+        # whereas compacted NumPy runs 20-40 rows in ~50-110 ms at ~20 MB RAM
+        # (and _bibr_gbm runs in ~2-4 ms at ~15 MB RAM, bit-exact).
         self._ort_session: Any = None
         self._ort_bias: npt.NDArray[np.float64] | None = None
         self._ort_all_const: bool = False
         self._ort_ready = threading.Event()
-        if self.n_trees >= _ORT_TREE_MIN_TREES and os.environ.get(
-            "BIBR_GBM_ORT", "1"
-        ).strip().lower() not in {"0", "false", "no", "off"}:
+        if (
+            _native_raw_predict is None
+            and self._n_trees >= _ORT_TREE_MIN_TREES
+            and os.environ.get("BIBR_GBM_ORT", "0").strip().lower() in {"1", "true", "yes", "on"}
+        ):
             t = threading.Thread(
                 target=self._init_ort_tree_session,
                 args=(cache_key,),
@@ -244,15 +271,19 @@ class TreeEnsemble:
             _make_tensor_value_info,
         )
 
-        is_leaf = self._is_leaf
+        wt = self._walk_tables
+        src = self._walk_src
+        assert wt is not None and src is not None
+        feature_arr, children_arr, roots_arr = src
+        is_leaf = wt.is_leaf
         n_nodes = len(is_leaf)
-        n_trees = self.n_trees
-        roots = self._roots
+        n_trees = self._n_trees
+        roots = roots_arr.astype(np.int64, copy=False)
         root_is_leaf = is_leaf[roots]
         bias = self._baseline.astype(np.float64, copy=True)
         if bool(root_is_leaf.any()):
             for t_idx in np.flatnonzero(root_is_leaf):
-                bias[int(self._tree_class[t_idx])] += float(self._value[int(roots[t_idx])])
+                bias[int(wt.tree_class[t_idx])] += float(wt.value[int(roots[t_idx])])
         active_trees = np.flatnonzero(~root_is_leaf)
         if active_trees.size == 0:
             return None, bias
@@ -263,8 +294,8 @@ class TreeEnsemble:
         orig_to_local[internal_orig] = np.arange(len(internal_orig), dtype=np.int64)
         orig_to_local[leaf_orig] = np.arange(len(leaf_orig), dtype=np.int64)
 
-        left_child = self._children[(internal_orig << 1) + 1]
-        right_child = self._children[internal_orig << 1]
+        left_child = children_arr[(internal_orig << 1) + 1].astype(np.int64, copy=False)
+        right_child = children_arr[internal_orig << 1].astype(np.int64, copy=False)
         offsets = np.append(roots, n_nodes)
         owner = np.repeat(np.arange(n_trees, dtype=np.int64), np.diff(offsets))
 
@@ -273,8 +304,10 @@ class TreeEnsemble:
             _enc_attr_int("n_targets", self._k),
             _enc_attr_int("post_transform", 0),  # NONE
             _enc_attr_ints("tree_roots", orig_to_local[roots[active_trees]].tolist()),
-            _enc_attr_ints("nodes_featureids", self._feature[internal_orig].tolist()),
-            _enc_attr_tensor("nodes_splits", self._threshold[internal_orig].astype(np.float64)),
+            _enc_attr_ints(
+                "nodes_featureids", feature_arr[internal_orig].astype(np.int64, copy=False).tolist()
+            ),
+            _enc_attr_tensor("nodes_splits", wt.threshold[internal_orig].astype(np.float64)),
             _enc_attr_tensor("nodes_modes", np.zeros(len(internal_orig), dtype=np.uint8)),
             _enc_attr_ints("nodes_truenodeids", orig_to_local[left_child].tolist()),
             _enc_attr_ints("nodes_trueleafs", is_leaf[left_child].astype(np.int64).tolist()),
@@ -282,10 +315,10 @@ class TreeEnsemble:
             _enc_attr_ints("nodes_falseleafs", is_leaf[right_child].astype(np.int64).tolist()),
             _enc_attr_ints(
                 "nodes_missing_value_tracks_true",
-                self._missing_left[internal_orig].astype(np.int64).tolist(),
+                wt.missing_left[internal_orig].astype(np.int64).tolist(),
             ),
-            _enc_attr_ints("leaf_targetids", self._tree_class[owner[leaf_orig]].tolist()),
-            _enc_attr_tensor("leaf_weights", self._value[leaf_orig].astype(np.float64)),
+            _enc_attr_ints("leaf_targetids", wt.tree_class[owner[leaf_orig]].tolist()),
+            _enc_attr_tensor("leaf_weights", wt.value[leaf_orig].astype(np.float64)),
         ]
         node_bytes = b"".join(
             [
@@ -316,22 +349,34 @@ class TreeEnsemble:
         )
         return model_bytes, bias
 
+    def _release_numpy_walk_tables(self) -> None:
+        """Drop NumPy tree tables after ORT takes over (reclaims ~20-50 MB on large bundles)."""
+        self._walk_tables = None
+        self._walk_i32 = None
+        self._walk_i64 = None
+        self._walk_src = None
+
     def _init_ort_tree_session(self, cache_key: str | None) -> None:
         try:
             import onnxruntime as ort
 
             from bibr.utils.onnx_graph_opt import _atomic_write, _opt_cache_dir
+            from bibr.utils.onnx_providers import available_cpu_count
 
+            wt = self._walk_tables
+            src = self._walk_src
+            if wt is None or src is None:
+                return
+            roots = src[2]
             bias = self._baseline.astype(np.float64, copy=True)
-            root_is_leaf = self._is_leaf[self._roots]
+            root_is_leaf = wt.is_leaf[roots]
             if bool(root_is_leaf.any()):
                 for t_idx in np.flatnonzero(root_is_leaf):
-                    bias[int(self._tree_class[t_idx])] += float(
-                        self._value[int(self._roots[t_idx])]
-                    )
+                    bias[int(wt.tree_class[t_idx])] += float(wt.value[int(roots[t_idx])])
             if bool(root_is_leaf.all()):
                 self._ort_bias = bias
                 self._ort_all_const = True
+                self._release_numpy_walk_tables()
                 return
 
             cache_path: Path | None = None
@@ -343,7 +388,7 @@ class TreeEnsemble:
             opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
             opts.enable_cpu_mem_arena = False
             opts.inter_op_num_threads = 1
-            opts.intra_op_num_threads = min(4, max(1, os.cpu_count() or 1))
+            opts.intra_op_num_threads = min(4, available_cpu_count())
             with contextlib.suppress(Exception):
                 opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
 
@@ -354,12 +399,14 @@ class TreeEnsemble:
                     )
                     self._ort_bias = bias
                     self._ort_session = sess
+                    self._release_numpy_walk_tables()
                     return
 
             model_bytes, bias = self._build_ort_tree_bytes()
             if model_bytes is None:
                 self._ort_bias = bias
                 self._ort_all_const = True
+                self._release_numpy_walk_tables()
                 return
             if cache_path is not None:
                 try:
@@ -377,6 +424,7 @@ class TreeEnsemble:
                 )
             self._ort_bias = bias
             self._ort_session = sess
+            self._release_numpy_walk_tables()
         except Exception as exc:  # noqa: BLE001 — fail closed to NumPy
             logger.debug("ORT TreeEnsemble acceleration unavailable (%s); using NumPy", exc)
         finally:
@@ -384,57 +432,82 @@ class TreeEnsemble:
 
     @property
     def n_trees(self) -> int:
-        return int(self._roots.shape[0])
+        return self._n_trees
 
-    def _leaf_values(self, x: np.ndarray) -> np.ndarray:
+    def _get_walk_arrays(
+        self, chunk_rows: int, n_features: int
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        walk32 = self._walk_i32
+        if walk32 is not None and (chunk_rows * n_features) < (1 << 30):
+            return walk32
+        walk64 = self._walk_i64
+        if walk64 is not None:
+            return walk64
+        src = self._walk_src
+        assert src is not None
+        return (
+            src[0].astype(np.int64, copy=False),
+            src[1].astype(np.int64, copy=False),
+            src[2].astype(np.int64, copy=False),
+        )
+
+    def _leaf_values(self, x: np.ndarray, *, walk_tables: _WalkTables | None = None) -> np.ndarray:
         """``(n_samples, n_trees)`` leaf value each sample reaches in each tree."""
         n, n_features = x.shape
-        n_trees = self.n_trees
+        n_trees = self._n_trees
         if n == 0:
             return np.empty((0, n_trees), dtype=np.float64)
+        wt = walk_tables if walk_tables is not None else self._walk_tables
+        assert wt is not None
         x_contig = np.ascontiguousarray(x)
         has_nan = bool(np.isnan(x_contig).any())
-        threshold = self._threshold
-        missing_left = self._missing_left
-        is_leaf = self._is_leaf
-        value = self._value
+        threshold = wt.threshold
+        missing_left = wt.missing_left
+        is_leaf = wt.is_leaf
+        value = wt.value
         max_steps = self._max_steps
 
-        # Chunk rows so per-step arrays stay L2-cache resident (<= ~32k walks).
-        chunk_rows = max(1, min(n, 32768 // max(1, n_trees)))
-        feature, children, roots = (
-            self._walk_i32
-            if self._walk_i32 is not None and (chunk_rows * n_features) < (1 << 30)
-            else self._walk_i64
-        )
+        # Chunk rows so per-step arrays stay cache-friendly while amortizing
+        # Python loop overhead, and compact active walks once leaves finish.
+        chunk_rows = max(1, min(n, 131072 // max(1, n_trees)))
+        feature, children, roots = self._get_walk_arrays(chunk_rows, n_features)
+        children_2d = children.reshape(-1, 2)
 
         out = np.empty((n, n_trees), dtype=np.float64)
         for lo in range(0, n, chunk_rows):
             hi = min(lo + chunk_rows, n)
             m = hi - lo
             flat_x = x_contig[lo:hi].ravel()
-            chunk_roots: npt.NDArray[np.int32 | np.int64] = np.empty(
-                (m, n_trees), dtype=roots.dtype
-            )
-            chunk_roots[:] = roots
-            cur = chunk_roots.ravel()
+            cur = np.broadcast_to(roots, (m, n_trees)).ravel().copy()
             row_start = np.repeat(np.arange(m, dtype=roots.dtype) * n_features, n_trees)
-            if not is_leaf[cur].all():
-                for step in range(max_steps):
-                    data = flat_x[row_start + feature[cur]]
-                    go_left = data <= threshold[cur]
-                    if has_nan:
-                        # NaN <= threshold is False; the node's missing direction decides.
-                        missing = np.isnan(data)
-                        if missing.any():
-                            go_left[missing] = missing_left[cur[missing]]
-                    cur = children[(cur << 1) + go_left]
-                    # Check termination every 2 steps after initial depth so
-                    # shallow trees exit early without scanning is_leaf every step.
-                    if step >= 3 and (step & 1) == 1 and is_leaf[cur].all():
+            active_pos: np.ndarray | None = None
+            active_cur = cur
+            active_rs = row_start
+            for step in range(max_steps):
+                if step == 0 or step >= 4:
+                    not_leaf = ~is_leaf[active_cur]
+                    if not not_leaf.any():
                         break
-                if not is_leaf[cur].all():
-                    raise GbmBundleError("a tree walk did not reach a leaf")
+                    if not not_leaf.all() and int(not_leaf.sum()) * 10 <= len(active_cur) * 7:
+                        active_pos = (
+                            np.flatnonzero(not_leaf) if active_pos is None else active_pos[not_leaf]
+                        )
+                        active_cur = active_cur[not_leaf]
+                        active_rs = active_rs[not_leaf]
+                data = flat_x[active_rs + feature[active_cur]]
+                go_left = data <= threshold[active_cur]
+                if has_nan:
+                    # NaN <= threshold is False; the node's missing direction decides.
+                    missing = np.isnan(data)
+                    if missing.any():
+                        go_left[missing] = missing_left[active_cur[missing]]
+                active_cur = children_2d[active_cur, go_left.view(np.int8)]
+                if active_pos is not None:
+                    cur[active_pos] = active_cur
+                else:
+                    cur = active_cur
+            if not is_leaf[cur].all():
+                raise GbmBundleError("a tree walk did not reach a leaf")
             out[lo:hi] = value[cur].reshape(m, n_trees)
         return out
 
@@ -455,14 +528,45 @@ class TreeEnsemble:
         if ort_sess is not None and self._ort_bias is not None:
             out = ort_sess.run(None, {"X": np.ascontiguousarray(x, dtype=np.float64)})[0]
             return np.asarray(out, dtype=np.float64) + self._ort_bias
+        wt = self._walk_tables
+        if wt is None:
+            # ORT finished and released NumPy tables concurrently with our check.
+            if self._ort_all_const and self._ort_bias is not None:
+                return np.broadcast_to(self._ort_bias, (x.shape[0], self._k)).copy()
+            ort_sess = self._ort_session
+            assert ort_sess is not None and self._ort_bias is not None
+            out = ort_sess.run(None, {"X": np.ascontiguousarray(x, dtype=np.float64)})[0]
+            return np.asarray(out, dtype=np.float64) + self._ort_bias
+        walk32 = self._walk_i32
+        if _native_raw_predict is not None and walk32 is not None:
+            return cast(
+                np.ndarray,
+                _native_raw_predict(
+                    np.ascontiguousarray(x, dtype=np.float64),
+                    walk32[0],
+                    walk32[1],
+                    walk32[2],
+                    wt.threshold,
+                    wt.missing_left.view(np.uint8),
+                    wt.is_leaf.view(np.uint8),
+                    wt.value,
+                    self._baseline,
+                    self._k,
+                    self._max_steps,
+                ),
+            )
         # The layout and order of HistGradientBoosting._raw_predict: a
         # Fortran-ordered array holding the baseline, each tree's leaf values
-        # added in training order.
+        # added in training order. Trees are validated to cycle 0..k-1 per
+        # iteration, so summing iteration blocks preserves exact addition order
+        # with k× fewer Python iterations.
         raw = np.zeros((x.shape[0], self._k), dtype=np.float64, order="F")
         raw += self._baseline
-        leaves = self._leaf_values(x)
-        for t in range(self.n_trees):
-            raw[:, self._tree_class[t]] += leaves[:, t]
+        leaves = self._leaf_values(x, walk_tables=wt)
+        n_iters = self._n_trees // self._k
+        leaves_3d = leaves.reshape(x.shape[0], n_iters, self._k)
+        for it in range(n_iters):
+            raw += leaves_3d[:, it, :]
         return raw
 
     def predict_proba(self, x: np.ndarray) -> np.ndarray:

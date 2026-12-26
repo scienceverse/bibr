@@ -146,10 +146,16 @@ def _pack_bitmap(bitmap) -> _PagePixels:
 
 
 def _unpack_pages(raw_pages: list[tuple[int, _PagePixels]]) -> list[tuple[int, Image.Image]]:
-    pages = []
-    for index, (width, height, data, compressed) in raw_pages:
+    codec = _page_codec()
+    pages: list[tuple[int, Image.Image]] = []
+    # Pop from a reversed copy or clear slots as we decode so compressed payloads
+    # are released progressively instead of holding all raw + decoded pages at once.
+    for i in range(len(raw_pages)):
+        index, (width, height, data, compressed) = raw_pages[i]
+        raw_pages[i] = None  # type: ignore[call-overload]
         if compressed:
-            data = _page_codec().decompress(data, width * height * 3)
+            assert codec is not None
+            data = codec.decompress(data, width * height * 3)
         pages.append((index, Image.frombytes("RGB", (width, height), data)))
     return pages
 

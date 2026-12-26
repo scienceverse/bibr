@@ -1144,11 +1144,15 @@ class MlxModernBertSession:
         ]
         self._output_names = [o.name for o in self._outputs]
 
-        # Configure bounded Metal buffer cache and pre-materialize weights so first
-        # call pays zero transfer stall without exhausting unified RAM.
+        # Configure bounded Metal buffer cache and pre-materialize non-embedding
+        # transformer weights so first call pays zero transfer stall while keeping
+        # giant 256k-row embedding tables lazily mmap'd (only rows actually indexed
+        # by a paper page into unified memory, saving ~0.5-1 GB across models).
         with _MLX_EXEC_LOCK:
             _configure_mlx_cache_limit(mx)
-            mx.eval(*weights.values())
+            non_emb = [v for k, v in weights.items() if not k.startswith("emb.")]
+            if non_emb:
+                mx.eval(*non_emb)
 
     def get_inputs(self) -> list[_NodeArg]:
         return list(self._inputs)
