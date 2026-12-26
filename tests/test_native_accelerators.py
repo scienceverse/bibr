@@ -163,3 +163,70 @@ def test_v4_preprocessing_is_pixel_exact(monkeypatch, size):
             )
         )
     np.testing.assert_array_equal(*pixels)
+
+
+def test_native_tokenizer_matches_python(monkeypatch, tmp_path):
+    """_bibr_tokenizer Cython kernels match the pure-Python compact paths bit-for-bit."""
+    ext = pytest.importorskip("_bibr_tokenizer")
+    from bibr.utils import compact_tokenizer as ct
+    from tests.utils.test_compact_tokenizer import _make_bpe_json, _make_unigram_json
+
+    bpe_path = _make_bpe_json(tmp_path / "bpe.json", extra_sep=True)
+    uni_path = _make_unigram_json(tmp_path / "uni.json")
+    bpe_data = __import__("json").loads(bpe_path.read_text(encoding="utf-8"))
+
+    bpe = ct.open_or_build_compact_bpe(
+        cache_key="native-bpe",
+        cache_dir=tmp_path / "cache",
+        load_base_dict=lambda: bpe_data,
+    )
+    uni = ct.open_or_build_compact_unigram(uni_path, cache_dir=tmp_path / "cache")
+    assert bpe is not None and uni is not None
+    try:
+        bpe_samples = [
+            "hello world",
+            "a" * 80,
+            "ab" * 45,
+            "aaabbb" * 20,
+            "hello <table> 😀 𐌀 <mask> [SEP] a",
+        ]
+        uni_samples = ["hello ab c", "xyz hello xyz", "a" * 80, "fi é <s> <mask> ab"]
+        bpe_outs = []
+        uni_outs = []
+        for native_mod in (None, ext):
+            monkeypatch.setattr(ct, "_native_tok", native_mod)
+            bpe._word_cache.clear()
+            uni._word_cache.clear()
+            bpe_outs.append([(e.ids, e.offsets) for e in bpe.encode_batch(bpe_samples)])
+            uni_outs.append([(e.ids, e.offsets) for e in uni.encode_batch(uni_samples)])
+        assert bpe_outs[0] == bpe_outs[1]
+        assert uni_outs[0] == uni_outs[1]
+    finally:
+        bpe.close()
+        uni.close()
+
+
+def test_native_gbm_matches_numpy(monkeypatch):
+    """_bibr_gbm Cython tree walker matches NumPy TreeEnsemble bit-for-bit."""
+    ext = pytest.importorskip("_bibr_gbm")
+    from bibr.utils import gbm_bundle as gb
+
+    arrays = {
+        "baseline": np.array([0.1, -0.2, 0.05], dtype=np.float64),
+        "feature_idx": np.array([0, 0, 0, 1, 0, 0, 0, 0, 0], dtype=np.int64),
+        "threshold": np.array([0.5, 0.0, 0.0, -0.1, 0.0, 0.0, 1.0, 0.0, 0.0], dtype=np.float64),
+        "left": np.array([1, 0, 0, 1, 0, 0, 1, 0, 0], dtype=np.int64),
+        "right": np.array([2, 0, 0, 2, 0, 0, 2, 0, 0], dtype=np.int64),
+        "missing_go_to_left": np.array([1, 0, 0, 0, 0, 0, 1, 0, 0], dtype=np.uint8),
+        "is_leaf": np.array([0, 1, 1, 0, 1, 1, 0, 1, 1], dtype=np.uint8),
+        "value": np.array([0.0, 0.3, -0.4, 0.0, 0.7, -0.1, 0.0, -0.2, 0.9], dtype=np.float64),
+        "tree_offsets": np.array([0, 3, 6, 9], dtype=np.int64),
+        "tree_class": np.array([0, 1, 2], dtype=np.int64),
+    }
+    ens = gb.TreeEnsemble(arrays, classes=[0, 1, 2], loss="multinomial", n_features=2)
+    x = np.array([[0.2, -0.5], [0.8, 0.4], [np.nan, np.nan], [0.5, -0.1]], dtype=np.float64)
+    outs = []
+    for native_fn in (None, ext.raw_predict):
+        monkeypatch.setattr(gb, "_native_raw_predict", native_fn)
+        outs.append(ens.predict_proba(x))
+    np.testing.assert_array_equal(outs[0], outs[1])

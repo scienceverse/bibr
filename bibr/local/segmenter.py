@@ -74,6 +74,9 @@ class SentenceSegmenter(BaseSentenceSegmenter):
         with contextlib.suppress(Exception):
             import sys
 
+            from bibr.segmenter_base import clear_sat_tokenizer_cache
+
+            clear_sat_tokenizer_cache()
             wtp_mod = sys.modules.get("wtpsplit_lite._sat") or sys.modules.get("wtpsplit_lite")
             tok_cls = getattr(wtp_mod, "XLMRobertaTokenizerFast", None)
             cache_clear = getattr(getattr(tok_cls, "from_pretrained", None), "cache_clear", None)

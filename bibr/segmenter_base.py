@@ -430,6 +430,73 @@ def _fallback_split_text(text: str) -> list[str]:
     return [piece for piece in (p.strip() for p in _FALLBACK_SENTENCE_RE.split(text)) if piece]
 
 
+_SAT_TOKENIZER_LOCK = threading.Lock()
+_SAT_TOKENIZER_CACHE: dict[tuple[str, int, int], Any] = {}
+
+
+def clear_sat_tokenizer_cache() -> int:
+    """Release cached compact SaT tokenizers; returns count cleared."""
+    with _SAT_TOKENIZER_LOCK:
+        n = len(_SAT_TOKENIZER_CACHE)
+        _SAT_TOKENIZER_CACHE.clear()
+        return n
+
+
+def _load_sat_tokenizer(sat_mod: Any, tokenizer_name_or_path: str | Path) -> Any:
+    """Load ``XLMRobertaTokenizerFast`` backed by our compact mmap Unigram engine.
+
+    Respects test monkeypatches of ``XLMRobertaTokenizerFast.from_pretrained`` and
+    falls back cleanly to ``wtpsplit_lite``'s Rust loader when compact tokenizers
+    are disabled or the tokenizer schema is unsupported.
+    """
+    tok_cls = sat_mod.XLMRobertaTokenizerFast
+    # Respect test monkeypatches of XLMRobertaTokenizerFast.from_pretrained.
+    # The original wtpsplit_lite method is a @classmethod wrapping @functools.cache.
+    raw_attr = tok_cls.__dict__.get("from_pretrained")
+    is_original = isinstance(raw_attr, classmethod) and hasattr(raw_attr.__func__, "cache_clear")
+    if not is_original:
+        return tok_cls.from_pretrained(tokenizer_name_or_path)
+
+    p = Path(tokenizer_name_or_path)
+    if p.is_file():
+        tok_json = p
+    elif (p / "tokenizer.json").is_file():
+        tok_json = p / "tokenizer.json"
+    else:
+        return tok_cls.from_pretrained(tokenizer_name_or_path)
+
+    try:
+        resolved = tok_json.resolve()
+        st = resolved.stat()
+    except OSError:
+        return tok_cls.from_pretrained(tokenizer_name_or_path)
+
+    cache_key = (str(resolved), st.st_size, st.st_mtime_ns)
+    with _SAT_TOKENIZER_LOCK:
+        hit = _SAT_TOKENIZER_CACHE.get(cache_key)
+        if hit is not None:
+            return hit
+
+    from bibr.utils.compact_tokenizer import open_or_build_compact_unigram
+    from bibr.utils.onnx_tokenizer import _MIN_SPEC_CACHE_BYTES, _spec_cache_dir
+
+    compact = open_or_build_compact_unigram(
+        resolved,
+        cache_dir=_spec_cache_dir(),
+        use_disk_cache=st.st_size >= _MIN_SPEC_CACHE_BYTES,
+    )
+    if compact is None:
+        return tok_cls.from_pretrained(tokenizer_name_or_path)
+
+    wrapped = tok_cls(compact)
+    with _SAT_TOKENIZER_LOCK:
+        existing = _SAT_TOKENIZER_CACHE.get(cache_key)
+        if existing is not None:
+            return existing
+        _SAT_TOKENIZER_CACHE[cache_key] = wrapped
+    return wrapped
+
+
 def _wrap_sat_custom_session(
     sat_cls: Any,
     sat_target: str | Path,
@@ -446,14 +513,13 @@ def _wrap_sat_custom_session(
         raise RuntimeError("wtpsplit_lite module unavailable")
     cfg_cls = sat_mod.SubwordXLMConfig
     wrapper_cls = sat_mod.SaTORTWrapper
-    tok_cls = sat_mod.XLMRobertaTokenizerFast
 
     sat_inst = object.__new__(sat_cls)
     sat_inst.model_name_or_model = sat_target
     sat_inst.ort_providers = providers
     sat_inst.ort_kwargs = model_kwargs.get("ort_kwargs")
     sat_inst.use_lora = False
-    sat_inst.tokenizer = tok_cls.from_pretrained(model_kwargs["tokenizer_name_or_path"])
+    sat_inst.tokenizer = _load_sat_tokenizer(sat_mod, model_kwargs["tokenizer_name_or_path"])
     sat_inst.model = wrapper_cls(
         cfg_cls.from_pretrained(str(target_dir)),
         session,
@@ -540,23 +606,29 @@ def _open_sat_with_cache(
     from bibr.utils.onnx_providers import create_session, selected_device
 
     _install_fast_token_to_char_probs()
-    if selected_device(providers) != "cpu":
-        return sat_cls(sat_target, **model_kwargs)
     target_dir = Path(sat_target)
     onnx_path = target_dir / "model_optimized.onnx"
     cfg_path = target_dir / "config.json"
+    is_real_sat = isinstance(sat_cls, type) and getattr(sat_cls, "__module__", "").startswith(
+        "wtpsplit_lite"
+    )
     if not (onnx_path.is_file() and cfg_path.is_file()):
+        return sat_cls(sat_target, **model_kwargs)
+    if selected_device(providers) != "cpu":
+        if is_real_sat:
+            import onnxruntime as ort
+
+            ort_kwargs = model_kwargs.get("ort_kwargs") or {}
+            session = ort.InferenceSession(str(onnx_path), providers=providers, **ort_kwargs)
+            return _wrap_sat_custom_session(
+                sat_cls, sat_target, target_dir, model_kwargs, providers, session
+            )
         return sat_cls(sat_target, **model_kwargs)
 
     # Native Apple Silicon MLX Metal GPU / optional OpenVINO CPU backends for
     # wtpsplit-sat come first, then ONNX Runtime. Skipped when ``sat_cls`` is a
     # test mock.
-    if (
-        isinstance(sat_cls, type)
-        and getattr(sat_cls, "__module__", "").startswith("wtpsplit_lite")
-        and len(providers) == 1
-        and providers[0] == "CPUExecutionProvider"
-    ):
+    if is_real_sat and len(providers) == 1 and providers[0] == "CPUExecutionProvider":
         if allow_mlx:
             from bibr.utils.mlx_sat import (
                 create_mlx_sat_session,

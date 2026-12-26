@@ -184,11 +184,27 @@ class _SharedTokenizer:
                 self._base.enable_truncation(**want_trunc)
 
     def encode(self, *args: Any, **kwargs: Any) -> Any:
+        enc_cfg = getattr(self._base, "encode_configured", None)
+        if enc_cfg is not None:
+            return enc_cfg(
+                *args,
+                **kwargs,
+                padding=self._padding,
+                truncation=self._truncation,
+            )
         with self._lock:
             self._apply_config_locked()
             return self._base.encode(*args, **kwargs)
 
     def encode_batch(self, *args: Any, **kwargs: Any) -> Any:
+        enc_cfg = getattr(self._base, "encode_batch_configured", None)
+        if enc_cfg is not None:
+            return enc_cfg(
+                *args,
+                **kwargs,
+                padding=self._padding,
+                truncation=self._truncation,
+            )
         with self._lock:
             self._apply_config_locked()
             return self._base.encode_batch(*args, **kwargs)
@@ -205,6 +221,14 @@ class _SharedTokenizer:
             return self.encode_batch(inputs, add_special_tokens=add_special_tokens)
         trunc = dict(self._truncation) if self._truncation is not None else {}
         trunc["max_length"] = int(max_length)
+        enc_cfg = getattr(self._base, "encode_batch_configured", None)
+        if enc_cfg is not None:
+            return enc_cfg(
+                inputs,
+                add_special_tokens=add_special_tokens,
+                padding=self._padding,
+                truncation=trunc,
+            )
         with self._lock:
             self._apply_config_locked(padding=self._padding, truncation=trunc, use_overrides=True)
             return self._base.encode_batch(inputs, add_special_tokens=add_special_tokens)
@@ -314,9 +338,18 @@ class _AddedTokensOverlay(_SharedTokenizer):
 
         piece_encs: list[Any] = []
         if pieces:
-            with self._lock:
-                self._apply_config_locked(padding=None, truncation=None, use_overrides=True)
-                piece_encs = self._base.encode_batch(pieces, add_special_tokens=False)
+            enc_cfg = getattr(self._base, "encode_batch_configured", None)
+            if enc_cfg is not None:
+                piece_encs = enc_cfg(
+                    pieces,
+                    add_special_tokens=False,
+                    padding=None,
+                    truncation=None,
+                )
+            else:
+                with self._lock:
+                    self._apply_config_locked(padding=None, truncation=None, use_overrides=True)
+                    piece_encs = self._base.encode_batch(pieces, add_special_tokens=False)
 
         max_len = (
             int(truncation["max_length"]) if truncation and truncation.get("max_length") else None
@@ -725,17 +758,24 @@ def _parse_lock_for(cache_key: str) -> threading.Lock:
 
 
 def clear_tokenizer_cache() -> int:
-    """Release all cached parsed Rust tokenizers; returns count cleared."""
+    """Release all cached parsed tokenizers; returns count cleared."""
     with _TOKENIZER_CACHE_LOCK:
         n = len(_PARSED_TOKENIZER_CACHE)
         _PARSED_TOKENIZER_CACHE.clear()
         _PATH_SPEC_CACHE.clear()
         _PARSE_LOCKS.clear()
-        return n
+    with contextlib.suppress(Exception):
+        import sys
+
+        seg_mod = sys.modules.get("bibr.segmenter_base")
+        clear_sat = getattr(seg_mod, "clear_sat_tokenizer_cache", None)
+        if callable(clear_sat):
+            clear_sat()
+    return n
 
 
 def _get_or_parse_tokenizer(path: Path) -> tuple[Any, threading.Lock, _TokenizerSpec]:
-    from tokenizers import Tokenizer
+    from bibr.utils.compact_tokenizer import open_or_build_compact_bpe
 
     resolved = path.resolve()
     st = resolved.stat()
@@ -770,7 +810,7 @@ def _get_or_parse_tokenizer(path: Path) -> tuple[Any, threading.Lock, _Tokenizer
             return hit[0], hit[1], spec
 
     # Single-flight per canonical key so concurrent model loads (e.g. paper and
-    # section classifiers in asyncio.gather) never parse two 200 MB Rust copies.
+    # section classifiers in asyncio.gather) never build two copies in parallel.
     with _parse_lock_for(spec.cache_key):
         with _TOKENIZER_CACHE_LOCK:
             hit = _PARSED_TOKENIZER_CACHE.get(spec.cache_key)
@@ -778,16 +818,43 @@ def _get_or_parse_tokenizer(path: Path) -> tuple[Any, threading.Lock, _Tokenizer
                 _PARSED_TOKENIZER_CACHE.move_to_end(spec.cache_key)
                 return hit[0], hit[1], spec
 
-        if spec.needs_canonical_base_json:
-            if base_data is None:
-                _, base_data = _canonicalize_tokenizer_json(resolved.read_bytes())
-            assert base_data is not None
-            # Serialize canonical base (without overlay tokens) so every model with
-            # the same base vocab shares this single Rust Tokenizer instance.
-            parsed = Tokenizer.from_str(dumps_bytes(base_data).decode("utf-8"))
-            base_data = None
+        def _load_canonical_base() -> dict[str, Any] | None:
+            nonlocal base_data
+            if base_data is not None:
+                data = base_data
+                base_data = None
+                return data
+            raw = resolved.read_bytes()
+            if spec.needs_canonical_base_json:
+                _, canon_data = _canonicalize_tokenizer_json(raw)
+                return canon_data
+            try:
+                loaded = loads_bytes(raw)
+            except Exception:  # noqa: BLE001
+                return None
+            return loaded if isinstance(loaded, dict) else None
+
+        parsed: Any = open_or_build_compact_bpe(
+            cache_key=spec.cache_key,
+            cache_dir=_spec_cache_dir(),
+            load_base_dict=_load_canonical_base,
+            use_disk_cache=st.st_size >= _MIN_SPEC_CACHE_BYTES,
+        )
+        if parsed is None:
+            from tokenizers import Tokenizer
+
+            if spec.needs_canonical_base_json:
+                if base_data is None:
+                    _, base_data = _canonicalize_tokenizer_json(resolved.read_bytes())
+                assert base_data is not None
+                # Serialize canonical base (without overlay tokens) so every model with
+                # the same base vocab shares this single Rust Tokenizer instance.
+                parsed = Tokenizer.from_str(dumps_bytes(base_data).decode("utf-8"))
+                base_data = None
+            else:
+                parsed = Tokenizer.from_file(str(resolved))
         else:
-            parsed = Tokenizer.from_file(str(resolved))
+            base_data = None
 
         entry = (parsed, threading.Lock())
         with _TOKENIZER_CACHE_LOCK:
