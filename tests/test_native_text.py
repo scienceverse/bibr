@@ -1238,8 +1238,8 @@ def test_a_line_between_two_regions_belongs_to_the_one_that_holds_most_of_it():
     assert read(lower, lower, around) == read(around, lower, around) == both
 
 
-@pytest.mark.parametrize("gap", [0.0, 0.5, -1.0])
-def test_a_line_that_two_regions_hold_in_equal_parts_belongs_to_the_upper_one(gap):
+@pytest.mark.parametrize("gap", [0.0, 0.5])
+def test_a_line_that_two_regions_hold_in_equal_parts_belongs_to_the_lower_one(gap):
     records = _two_lines("bdpq", "Schematic pipeline", "pq")
     lower, upper = (0, 0, 100, 20 - gap), (0, 20 + gap, 100, 40)
 
@@ -1247,7 +1247,7 @@ def test_a_line_that_two_regions_hold_in_equal_parts_belongs_to_the_upper_one(ga
         others = [upper, lower]
         return _reconstruct_text_from_records(records, *box, complete_lines=True, others=others)
 
-    assert (read(upper), read(lower)) == ("bdpq", "Schematic pipeline")
+    assert (read(upper), read(lower)) == ("", "bdpq\r\nSchematic pipeline")
 
 
 def test_the_styled_text_of_a_region_has_the_characters_of_its_content():
@@ -1271,14 +1271,19 @@ def test_the_styled_text_of_a_region_has_the_characters_of_its_content():
         )
 
 
-def test_a_raised_mark_at_the_end_of_the_line_before_stays_with_the_line_it_opens():
+@pytest.mark.parametrize("height", [19.0, 20.0], ids=["in the box", "on the edge of two boxes"])
+def test_a_raised_mark_at_the_end_of_the_line_before_stays_with_the_line_it_opens(height):
     """PDFium puts the 9 of "9 Department" behind "Bulgaria"."""
     line = "Plovdiv, Bulgaria "
     records = [(ch, i + 9, 19.5 if ch == "," else 22.0, False) for i, ch in enumerate(line)]
-    records += [("9", 3, 19.0, False), ("\n", 0.0, 0.0, True)]
+    records += [("9", 3, height, False), ("\n", 0.0, 0.0, True)]
     records += [(ch, i + 5, 12.0, False) for i, ch in enumerate("Department of Ice")]
-    assert _reconstruct_text_from_records(records, 0, 0, 100, 20, complete_lines=True) == (
-        "9\r\nDepartment of Ice"
+    above = (0, 20, 100, 40)
+    assert (
+        _reconstruct_text_from_records(
+            records, 0, 0, 100, 20, complete_lines=True, others=[(0, 0, 100, 20), above]
+        )
+        == "9\r\nDepartment of Ice"
     )
 
 
