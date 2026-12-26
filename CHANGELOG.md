@@ -214,6 +214,13 @@ column name, and names the tables to check first.
 
 **Authors, journal, date and licence**
 
+- **The PDF of a short article can print its neighbours in the issue, too.** The first
+  page starts with the references of the article before, and the last one ends with the
+  start of the next article or with a notice of the journal: 31 of 82 recent papers in
+  *Emerging Infectious Diseases*. bibr named an author of the article before as the
+  first author, or left title, authors and abstract empty. It also took the neighbours'
+  sentences, headings, pictures and references for the paper's own. Now it leaves these
+  parts out, and the warning `NEIGHBOUR_ARTICLES_DROPPED` says so.
 - A review that prints its search strategy ("#1 AND #2 AND (sleep OR …)") in an appendix
   keeps its title, authors and abstract. bibr took the strategy for the title of a second
   paper and left all of them empty.

@@ -277,6 +277,17 @@ the previous article's tail when it holds that article's references, floats
 above the paper's title, and everything from a later `doc_title` that follows
 the paper's own references (`SCAN_ARTICLE_SPLIT` warning).
 
+Born-digital PDFs get the same without a setting, but on stronger proof. Journals cut
+the PDF of a short article from whole pages of an issue, so its first page can start
+with the end of the article before and its last page can end with the start of the next
+one, or with a filler. The parse stage drops what stands above the title on the first
+page when it holds at least two references, and everything from another title on the
+last page that follows the references and other text of the paper on that page
+(`NEIGHBOUR_ARTICLES_DROPPED` warning). A title is a `doc_title` over a line of authors
+or over "Author affiliations:", or a plain heading over both. A known filler ("EID
+Podcast") needs neither. PDFs of one page are left alone, and so is a title within the
+paper's reference list.
+
 ### 3. Structure (`bibr/structure/pdf_parser.py`)
 
 `PDFParser` converts OCR regions into `PaperContents`:
