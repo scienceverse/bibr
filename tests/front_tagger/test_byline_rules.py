@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from bibr.front_tagger.assemble import assemble
 
 from .helpers import label, tagger_input
@@ -679,6 +681,57 @@ def test_empty_authors_recover_collective_spaced_caps_and_above_title_honorifics
     )
     tags3 = label(inp3, ("TITLE", _TITLE), ("ABSTRACT", _ABSTRACT))
     assert _names(inp3, tags3) == [("Bartosz", "Straszak"), ("Paweł", "Łabuz")]
+
+
+@pytest.mark.parametrize(
+    ("line", "names"),
+    [
+        ("I-SPY2 Trial Investigators", [("", "I-SPY2 Trial Investigators")]),
+        ("Study Group 2", []),
+    ],
+)
+def test_a_group_author_may_have_a_number_in_its_trials_name(line, names):
+    inp = tagger_input(("doc_title", _TITLE), ("text", line), ("abstract", _ABSTRACT))
+    assert _names(inp, label(inp, ("TITLE", _TITLE), ("ABSTRACT", _ABSTRACT))) == names
+
+
+@pytest.mark.parametrize(
+    "byline",
+    [
+        "Orla Venn a,b, Tilde Brask a,*, Ivo J. Marn c and Bea van Roth b",
+        "Orla Venn 1,2, Tilde Brask 1, Ivo J. Marn 3, Bea van Roth 2",
+        "Orla Venn, Tilde Brask, Ivo J. Marn, Bea van Roth",
+    ],
+)
+def test_a_list_of_names_read_as_an_address_is_the_byline(byline):
+    inp = tagger_input(
+        ("doc_title", _TITLE), ("text", byline), ("text", "a Institute of Tides, Bergen")
+    )
+    tags = label(
+        inp, ("TITLE", _TITLE), ("AFFILIATION", byline), ("AFFILIATION", "Institute of Tides")
+    )
+    assert _names(inp, tags) == [
+        ("Orla", "Venn"),
+        ("Tilde", "Brask"),
+        ("Ivo J.", "Marn"),
+        ("Bea", "van Roth"),
+    ]
+    assert _names(inp, tags, rules=False) == []
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "Orla Venn Institute, Tilde Brask, Ivo Marn",  # an institution
+        "New York, New Jersey, United States",  # a country
+        "Port Blair, South Andaman",  # two items only
+        "Port Blair, South Andaman, 744101 India",  # more than names
+    ],
+)
+def test_an_address_is_no_list_of_names(address):
+    inp = tagger_input(("doc_title", _TITLE), ("text", address), ("abstract", _ABSTRACT))
+    tags = label(inp, ("TITLE", _TITLE), ("AFFILIATION", address), ("ABSTRACT", _ABSTRACT))
+    assert _names(inp, tags) == []
 
 
 def test_credit_statement_role_surname_and_clipped_duplicate_author_guards():

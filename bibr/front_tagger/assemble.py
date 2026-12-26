@@ -3132,7 +3132,12 @@ def _byline_under_title(inp: TaggerInput, tags: list[str], spans: list[Span]) ->
             and _COLLECTIVE_RE.search(region_text)
             and not _INSTITUTION_RE.search(region_text)
             and not _ABSTRACT_HEADING_RE.match(member_texts[0])
-            and not any(any(c.isdigit() for c in t) for t in member_texts)
+            # A number of its own counts something ("Study group 2"); the one in a
+            # trial's name does not ("I-SPY2 Trial Investigators").
+            and not any(
+                any(c.isdigit() for c in t) and not any(c.isalpha() for c in t)
+                for t in (inp.regions[candidate_region].text or "").split()
+            )
             and sum(1 for t in member_texts if t[:1].isupper()) * 2 >= len(members)
         ):
             for k, w_idx in enumerate(members):
@@ -3174,6 +3179,63 @@ def _byline_under_title(inp: TaggerInput, tags: list[str], spans: list[Span]) ->
             for units in names:
                 _tag_whole_name(inp, tags, units)
             return
+
+
+# A list of names that the tagger took for an address holds at least this many.
+_MIN_LISTED_NAMES = 3
+
+
+def _byline_read_as_affiliation(inp: TaggerInput, tags: list[str]) -> None:
+    """Tag the list of names that the tagger took for an address, when no author is tagged.
+
+    The region is on the first page, names no institution and no country, and is
+    made of whole names, separators and marks only: "Ada Reed a,b, Ben Heron c,
+    Cy Marn a".
+    """
+    from bibr.extract.affiliation_rules import _is_country
+
+    words = inp.words
+    tagged = sorted({words[i].region for i, tag in enumerate(tags) if _field(tag) == "AFFILIATION"})
+    for region in tagged:
+        members = [i for i, word in enumerate(words) if word.region == region]
+        if inp.regions[region].page != inp.regions[words[0].region].page or any(
+            _field(tags[i]) not in (None, "AFFILIATION", "AFF_MARK", "AUTHOR_MARK")
+            or _INSTITUTION_RE.search(words[i].text)
+            for i in members
+        ):
+            continue
+        names: list[list[list[int]]] = []
+        marks: list[int] = []
+        i, stop = members[0], members[-1] + 1
+        while i < stop:
+            text = words[i].text
+            if text in _LIST_SEPARATORS or _is_connective(text):
+                i += 1
+            elif names and (
+                _letter_key(text)
+                or _is_symbol_mark(text)
+                or (text.isdigit() and len(text) <= 2)
+                or all(_raised(inp, i))
+            ):
+                marks.append(i)
+                i += 1
+            else:
+                units = _name_units(inp, tags, i, stop)
+                if not _whole_name(inp, units) or _is_country(
+                    " ".join(words[j].text for unit in units for j in unit)
+                ):
+                    break
+                names.append(units)
+                i = units[-1][-1] + 1
+        else:
+            if len(names) >= _MIN_LISTED_NAMES:
+                for i in members:
+                    tags[i] = "O"
+                for units in names:
+                    _tag_whole_name(inp, tags, units)
+                for i in marks:
+                    tags[i] = "B-AUTHOR_MARK"
+                return
 
 
 # Trailing metadata regions or non-title lines that a tagger can run I-TITLE into.
@@ -4760,6 +4822,9 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
             _byline_under_title_scripted(inp, repaired, spans, lines)
         if not _group_authors(_spans(inp, repaired, conf), inp):
             _byline_above_title(inp, repaired, spans, lines)
+        if not _group_authors(_spans(inp, repaired, conf), inp):
+            _byline_read_as_affiliation(inp, repaired)
+            return _repeated_keyed_byline(inp, repaired)
         return repaired
     if any(_CYRILLIC_SURNAME_RE.fullmatch(s.text) for a in authors for s in a.family):
         _byline_under_title_scripted(inp, repaired, spans, lines)
