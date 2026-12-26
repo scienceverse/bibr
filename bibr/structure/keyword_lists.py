@@ -42,6 +42,11 @@ def keyword_list(text: str, *, section: bool = False, abstract: bool = False) ->
     return entries
 
 
+def opens_keywords(text: str) -> bool:
+    """Whether a row opens with the label of a keyword list, in the languages of ``_LABEL``."""
+    return _HEADING.match(" ".join(text.split())) is not None
+
+
 def page_keywords(lines: Sequence[dict]) -> list[str]:
     """Read an unboxed list in the PDF margin or above a graphical abstract.
 

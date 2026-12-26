@@ -794,8 +794,9 @@ class PaperSection:
     # "alias_prior", "model", "llm", "parent_context", "title", "implicit",
     # "positional", "appendix_repair", "imrad_dedup" (type reset because a
     # higher-trust duplicate kept it), "statement_tagger" (the opt-in
-    # statement tagger), or "run_in_label" (an end-matter paragraph that opens
-    # with a printed statement label). None when unclassified. Exported, with
+    # statement tagger), "run_in_label" (an end-matter paragraph that opens
+    # with a printed statement label), or "abstract_text" (the section that holds
+    # the words of the decided abstract). None when unclassified. Exported, with
     # the score, as ``extraction.diagnostics.section_classification``.
     classification_source: str | None = None
     # Optional signal from the trained section classifier — True/False when the

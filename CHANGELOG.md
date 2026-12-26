@@ -82,6 +82,11 @@ column name, and names the tables to check first.
   tables in 23 of 787 papers get their title.
 - A page head that the layout model takes for text on one page no longer stands in the
   middle of a sentence. This concerned most papers of JMIR's journals.
+- An abstract printed without a heading stands in a section of type `abstract`. The new
+  layout of the *Frontiers* journals prints none: `metadata.abstract` was right, but the
+  sentences stood in the section of the title. In 300 papers, 98% of the sentences of
+  such abstracts are in the right section now, up from 82%. A section headed "Abstract"
+  that had lost its type gets it back.
 - A saved web page that does not name its encoding keeps its accents. It is read as
   windows-1252, and as a Central European, Baltic or Turkish encoding only when its
   letters fit one of those clearly better. The parser's guess, used until now, was
