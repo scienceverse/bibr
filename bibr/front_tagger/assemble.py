@@ -22,6 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
+from itertools import groupby
 from typing import TYPE_CHECKING
 
 from bibr.export.normalize import license_ids
@@ -691,8 +692,11 @@ def _reads_as_rubric(inp: TaggerInput, i: int) -> bool:
 def _is_title_head_label(inp: TaggerInput, tags, first: list[int], rest: list[int]) -> bool:
     """Whether the title words ``first`` (one region) are a label above the title ``rest``."""
     text = " ".join(_printed(inp, first).split())
+    # "Running head: [QUIET RIVERS]": the label itself is not in the tagged words.
+    line = (inp.regions[inp.words[first[0]].region].text or "").strip()
     if (
         _RUNNING_HEAD_RE.match(text)
+        or ("\n" not in line and _RUNNING_HEAD_RE.match(line))
         or _CHAPTER_LABEL_RE.fullmatch(text.strip(" .:"))
         or not any(c.isalnum() for c in text)
     ):
@@ -2400,6 +2404,10 @@ def _keyed_by_print(
     )
 
 
+# So many "Family, Initials" items in a region, and all of its names read that way round.
+_MIN_INVERTED_ITEMS = 2
+
+
 def _given_first(names: list[Span]) -> bool:
     """Whether the byline prints given names first.
 
@@ -2412,6 +2420,34 @@ def _given_first(names: list[Span]) -> bool:
             given_family += a.field == "GIVEN"
             family_given += a.field == "FAMILY"
     return given_family > family_given
+
+
+def _reads_as_initials(inp: TaggerInput, span: Span) -> bool:
+    """Whether a given name is initials only: "J.", "J. S.", "J.-P."."""
+    letters = [inp.words[i].text for i in span.words if inp.words[i].text.isalpha()]
+    return bool(letters) and all(len(text) == 1 and text.isupper() for text in letters)
+
+
+def _inverted_regions(inp: TaggerInput, names: list[Span]) -> frozenset[int]:
+    """The regions that print their authors as "Family, Initials" ("Reed, A., Heron, B. C.").
+
+    At least two such items and no family name right behind a given one. What
+    another region prints ("Correspondence: Ada Reed") does not change how this
+    one is read.
+    """
+    words = inp.words
+    items: dict[int, int] = {}
+    direct: set[int] = set()
+    for a, b in zip(names, names[1:], strict=False):
+        region = words[a.words[-1]].region
+        if words[b.words[0]].region != region or a.field == b.field:
+            continue
+        between = [words[i].text for i in range(a.words[-1] + 1, b.words[0])]
+        if a.field == "GIVEN" and not between:
+            direct.add(region)
+        elif a.field == "FAMILY" and between == [","] and _reads_as_initials(inp, b):
+            items[region] = items.get(region, 0) + 1
+    return frozenset(r for r, n in items.items() if n >= _MIN_INVERTED_ITEMS and r not in direct)
 
 
 def _closes_inverted_item(
@@ -2518,13 +2554,15 @@ def _group_authors(spans: list[Span], inp: TaggerInput | None = None) -> list[_A
     that prints given names first, a given name also starts the next author
     after a family name, so a one-name author ("Suprihatin, Siti Nuraini") does
     not take the next author's given name. With ``inp`` (the rules), a given
-    name that closes a "Family, Given" item (:func:`_closes_inverted_item`) stays
-    with the family name before it, and two name spans separated by an explicit
+    name that closes a "Family, Given" item (:func:`_closes_inverted_item`) or
+    stands in a list of such items (:func:`_inverted_regions`) stays with the
+    family name before it, and two name spans separated by an explicit
     author separator (``&``, ``and``, ``;``, ``⋅``, ``·``, ``•``, ``|``) or an
     ``AUTHOR_MARK`` are never merged into one author.
     """
     names = [span for span in spans if span.field in _NAME_FIELDS]
     given_first = _given_first(names)
+    inverted = _inverted_regions(inp, names) if inp is not None else frozenset()
     tagged = {i for span in spans for i in span.words} if inp is not None else set()
     mark_words = (
         {i for span in spans if span.field == "AUTHOR_MARK" for i in span.words}
@@ -2548,7 +2586,13 @@ def _group_authors(spans: list[Span], inp: TaggerInput | None = None) -> list[_A
                 given_first
                 and slot == "given"
                 and current.family
-                and not (inp is not None and _closes_inverted_item(inp, names, pos, tagged))
+                and not (
+                    inp is not None
+                    and (
+                        inp.words[span.words[0]].region in inverted
+                        or _closes_inverted_item(inp, names, pos, tagged)
+                    )
+                )
             )
         ):
             authors.append(_Author(first_word=span.words[0]))
@@ -2795,6 +2839,22 @@ def _tag_whole_name(inp: TaggerInput, tags: list[str], units: list[list[int]]) -
             tags[i] = f"{'B' if starts else 'I'}-{name}"
 
 
+def _closes_item(inp: TaggerInput, i: int) -> bool:
+    """Whether a list item ends with word ``i``: a separator, a list word, another mark or
+    the region's end comes next."""
+    words = inp.words
+    if i + 1 >= len(words) or words[i + 1].region != words[i].region:
+        return True
+    text = words[i + 1].text
+    return (
+        text in _LIST_SEPARATORS
+        or text in _SYMBOL_MARKS
+        or text.isdigit()
+        or _is_connective(text)
+        or _letter_key(text) is not None
+    )
+
+
 def _tidy_name_spans(inp: TaggerInput, tags: list[str], spans: list[Span]) -> None:
     """Cut titles, credentials and list words from the ends of name parts; join a part split in two."""
     words = inp.words
@@ -2808,6 +2868,15 @@ def _tidy_name_spans(inp: TaggerInput, tags: list[str], spans: list[Span]) -> No
             or (len(kept) > 1 and words[kept[-1]].text.casefold() in _CREDENTIALS)
         ):
             tags[kept.pop()] = "O"
+        # "Reed, A. b": a lone small letter behind an initial is the affiliation's.
+        if (
+            len(kept) > 2
+            and _letter_key(words[kept[-1]].text)
+            and words[kept[-2]].text == "."
+            and _SINGLE_INITIAL_RE.fullmatch(words[kept[-3]].text)
+            and _closes_item(inp, kept[-1])
+        ):
+            tags[kept.pop()] = "B-AUTHOR_MARK"
         # A family name alone is a surname, whatever it reads as ("Jennifer Senior").
         while (
             kept
@@ -2993,6 +3062,35 @@ def _trim_affiliation_line_bleed(
             for idx in range(0, len(prefix), 2):
                 tags[prefix[idx]] = "B-GIVEN"
                 tags[prefix[idx + 1]] = "B-FAMILY"
+
+
+def _family_before_initials(inp: TaggerInput, tags: list[str], spans: list[Span]) -> None:
+    """Tag the family names left out of a "Family, Initials" list ("Reed, A., Heron/O, B. C.")."""
+    words = inp.words
+    names = [s for s in spans if s.field in _NAME_FIELDS]
+    inverted = _inverted_regions(inp, names)
+    for span in names:
+        first = span.words[0]
+        region = words[first].region
+        if region not in inverted or span.field != "GIVEN" or not _reads_as_initials(inp, span):
+            continue
+        end = first - 2
+        if end < 0 or words[end].region != region or words[first - 1].text != ",":
+            continue
+        start = end + 1
+        while (
+            start
+            and words[start - 1].region == region
+            and tags[start - 1] == "O"
+            and (_is_name_word(words[start - 1].text) or words[start - 1].text in _NAME_PARTICLES)
+            and end - start < _MAX_NAME_UNITS - 1
+        ):
+            start -= 1
+        if start > end or not _is_name_word(words[end].text):
+            continue
+        begun = start and words[start - 1].region == region and _field(tags[start - 1]) == "FAMILY"
+        for i in range(start, end + 1):
+            tags[i] = f"{'B' if i == start and not begun else 'I'}-FAMILY"
 
 
 def _split_unpaired_multiword_given(
@@ -4623,6 +4721,77 @@ _MAX_CARD_WORDS = 60
 _MIN_AUTHOR_CARDS = 2
 
 
+def _contact_cards(
+    inp: TaggerInput, tags: list[str], authors: list[_Author], lines: list[tuple[int, int]]
+) -> None:
+    """Tag the authors on cards that print their contact data and that the tagger read no name on.
+
+    A manuscript may print one card per author under its title: the name alone on
+    the first line, then an ORCID iD or an email address and the institution
+    ("Ada Kell / ORCID: 0000-0000-0000-0000 / Department of Physics, Norland
+    University / ada@norland.example"). A mark can stand before the name
+    ("#Ada Kell"). Two such cards on the first page, above the abstract, make the
+    byline; one alone may be the address for correspondence, and so are all of
+    them below a line that lists several authors.
+    """
+    words = inp.words
+    if not words or len({lines[author.first_word] for author in authors}) < len(authors):
+        return
+    known = {_full_name_key(author) for author in authors}
+    by_region: dict[int, list[int]] = {}
+    for i, word in enumerate(words):
+        by_region.setdefault(word.region, []).append(i)
+    first_page = inp.regions[words[0].region].page
+    abstract = next((words[i].region for i, t in enumerate(tags) if _field(t) == "ABSTRACT"), None)
+    cards: list[tuple[list[int], list[list[int]]]] = []
+    for region, card in by_region.items():
+        if inp.regions[region].page != first_page or region == abstract:
+            break
+        head = [i for i in card if lines[i] == lines[card[0]]]
+        rest = card[len(head) :]
+        while head and _is_symbol_mark(words[head[0]].text):
+            head.pop(0)
+        if (
+            not head
+            or len(card) > _MAX_CARD_WORDS
+            or not any(_field(tags[i]) in ("EMAIL", "ORCID") for i in rest)
+        ):
+            continue
+        units = _name_units(inp, tags, head[0], head[-1] + 1)
+        if units and units[-1][-1] == head[-1] and _whole_name(inp, units):
+            cards.append((rest, units))
+    if len(cards) < _MIN_AUTHOR_CARDS:
+        return
+    first_card = cards[0][1][0][0]
+    above = {
+        (_fold(author.given[0].text)[:1], _fold(author.family[-1].text.split()[-1]))
+        for author in authors
+        if author.given and author.family and author.first_word < first_card
+    }
+    if any(
+        (_fold(words[units[0][0]].text)[:1], _fold("".join(words[i].text for i in units[-1])))
+        in above
+        for _, units in cards
+    ):
+        return  # the contact data of authors named above
+    for rest, units in cards:
+        name = [i for unit in units for i in unit]
+        if (
+            any(_field(tags[i]) in _NAME_FIELDS for i in (*rest, *name))
+            or _fold(" ".join(words[i].text for i in name)) in known
+        ):
+            continue
+        _tag_whole_name(inp, tags, units)
+        address = []
+        for i in rest:
+            if tags[i] != "O":
+                break
+            address.append(i)
+        if any(_INSTITUTION_RE.search(words[i].text) for i in address):
+            for i in address:
+                tags[i] = f"{'B' if i == address[0] else 'I'}-AFFILIATION"
+
+
 def _stacked_author_cards(
     inp: TaggerInput, tags: list[str], authors: list[_Author], lines: list[tuple[int, int]]
 ) -> None:
@@ -5038,6 +5207,8 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
     _trim_title_tail_tags(inp, repaired, lines)
     _tidy_name_spans(inp, repaired, _spans(inp, repaired, conf))
     _trim_affiliation_line_bleed(inp, repaired, _spans(inp, repaired, conf), lines)
+    _family_before_initials(inp, repaired, _spans(inp, repaired, conf))
+    _contact_cards(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines)
     spans = _spans(inp, repaired, conf)
     authors = _group_authors(spans, inp)
     if not authors:
@@ -5294,6 +5465,52 @@ def _drop_duplicate_incomplete_authors(inp: TaggerInput, authors: list[_Author])
                 continue
         kept.append(a)
     return kept
+
+
+def _with_full_names(
+    inp: TaggerInput,
+    spans: list[Span],
+    authors: list[_Author],
+    affiliation_by_mark: Collection[str],
+) -> list[_Author]:
+    """Take the full name of an author of a "Family, Initials" list from the line that prints it.
+
+    Under "Reed, A., Heron, B. C." the same people follow with their address
+    ("Ada Reed, Norland University") or as the contact ("Correspondence: Ada
+    Reed"), and the tagger reads them as further authors. They keep their place
+    in the list. What the line with the full name prints beside it counts more:
+    the email, and the address unless a mark in the list names one.
+    """
+    listed = _inverted_regions(inp, [s for s in spans if s.field in _NAME_FIELDS])
+    if not listed:
+        return authors
+
+    def key(author: _Author) -> tuple[str, str]:
+        given = _fold(" ".join(s.text for s in author.given))
+        return _fold(" ".join(s.text for s in author.family)), given[:1]
+
+    in_list = [a for a in authors if inp.words[a.first_word].region in listed]
+    keys = [key(a) for a in in_list]
+    merged: set[int] = set()
+    for full in authors:
+        name = key(full)
+        if (
+            inp.words[full.first_word].region in listed
+            or not all(name)
+            or keys.count(name) != 1
+            or not any(_is_name_word(inp.words[i].text) for s in full.given for i in s.words)
+        ):
+            continue
+        author = in_list[keys.index(name)]
+        merged.add(id(full))
+        if author.given is not full.given and all(_reads_as_initials(inp, s) for s in author.given):
+            author.given = full.given
+        if full.affiliation and not any(mark in affiliation_by_mark for mark in author.marks):
+            author.affiliation = full.affiliation
+        author.email = full.email or author.email
+        author.orcid = author.orcid or full.orcid
+        author.corresponding = author.corresponding or full.corresponding
+    return [a for a in authors if id(a) not in merged]
 
 
 def _drop_note_strangers(
@@ -5574,6 +5791,7 @@ def assemble(
     if rules:
         citation_confirmed = _align_surnames_from_citation(authors, inp)
         _refine_surname_from_email(authors, protected=citation_confirmed)
+        authors = _with_full_names(inp, spans, authors, affiliation_by_mark)
     first_word = {
         text: span.words[0]
         for span in reversed(spans)
@@ -5865,14 +6083,14 @@ def _cut_at_raised_keys(
     rows: list[tuple[list[str], str]] = []
     stop = span.words[-1] + 1
     for first, last, keys in reversed(opened):
-        text = _clean(inp.text[words[last].end : words[stop - 1].end]) or ""
+        text = _clean(" ".join(inp.text[words[last].end : words[stop - 1].end].split())) or ""
         text = _strip_leading_role_prefixes(re.sub(r"\s+(?:and|&)$", "", text))
         if text:
             rows.insert(0, (keys, text))
         stop = first
     if not rows:
         return span.text, []
-    return inp.text[words[span.words[0]].start : words[stop].start], rows
+    return " ".join(inp.text[words[span.words[0]].start : words[stop].start].split()), rows
 
 
 def _affiliations(
@@ -6011,6 +6229,23 @@ def _canonical_unmarked_affiliations(
     return out
 
 
+def _untagged_address(inp: TaggerInput, tags, box: list[int]) -> tuple[int, str] | None:
+    """The institution that the words ``box`` name without a tag, and its first word.
+
+    An email address or an ORCID iD in the same box ends it.
+    """
+    words = inp.words
+    for contact, run in groupby(box, lambda i: _field(tags[i]) in ("EMAIL", "ORCID")):
+        untagged = [i for i in run if _field(tags[i]) is None]
+        if contact or not 2 <= len(untagged) <= _MAX_UNTAGGED_LINE_WORDS:
+            continue
+        text = " ".join(inp.text[words[untagged[0]].start : words[untagged[-1]].end].split())
+        text = _ADDRESS_CUE_RE.sub("", text).strip(" ,;·•*")
+        if _reads_as_affiliation(text):
+            return untagged[0], text
+    return None
+
+
 def _recover_interleaved_affiliations(
     authors: list[_Author],
     unmarked: list[tuple[int, str]],
@@ -6044,19 +6279,8 @@ def _recover_interleaved_affiliations(
             fields = [_field(tags[i]) for i in indices]
             if any(f in _NAME_FIELDS or f == "ABSTRACT" for f in fields):
                 continue
-            untagged_idx = [i for i in indices if _field(tags[i]) is None]
-            if not untagged_idx:
-                continue
-            text = _ADDRESS_CUE_RE.sub(
-                "",
-                re.sub(
-                    r"\s+",
-                    " ",
-                    inp.text[words[untagged_idx[0]].start : words[untagged_idx[-1]].end],
-                ),
-            ).strip(" ,;·•*")
-            if 2 <= len(untagged_idx) <= _MAX_UNTAGGED_LINE_WORDS and _reads_as_affiliation(text):
-                added.append((untagged_idx[0], text))
+            if address := _untagged_address(inp, tags, indices):
+                added.append(address)
                 break
     if not added:
         return unmarked
@@ -6417,6 +6641,11 @@ def _assign_loose_emails(
                 for a, family in zip(matches, families, strict=True)
                 if not any(family != other and family in other for other in families)
             ]
+            if not matches:
+                # The one author of a card, whatever the address looks like.
+                card = inp.words[span.words[0]].region
+                beside = [a for a in authors if inp.words[a.first_word].region == card]
+                matches = [a for a in beside if a.email is None and len(beside) == 1]
         if len(matches) == 1:
             matches[0].email = email
             taken.add(email)

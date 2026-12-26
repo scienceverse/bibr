@@ -24,6 +24,7 @@ import sys
 import threading
 from dataclasses import replace
 from functools import partial
+from itertools import takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -416,6 +417,29 @@ def _note_use(settings: GlobalSettings, tagger: OnnxFrontTagger | None) -> OnnxF
 # Later windows read for an abstract the first pages lack: a title-page
 # manuscript or a preprint cover sheet prints it on page 3 or 4.
 ABSTRACT_WINDOW_STARTS = (1, 2)
+# How far behind the first page a manuscript's abstract can have a page of its
+# own: the authors' notes, statements and highlights can come before it.
+ABSTRACT_PAGE_WITHIN = 8
+# The headings that name nothing else. "Summary" and "Résumé" can also open the
+# last section of a paper, or a part of it, and that section is no abstract.
+_ONLY_ABSTRACT_RE = re.compile(
+    r"abstract|abstrakt|abstrak|kurzfassung|öz|kivonat|izvleček|tiivistelmä|ágrip|"
+    r"аннотация|анотація|چکیده|תקציר|要旨|摘要|抄録|초록|국문초록",
+    re.IGNORECASE,
+)
+# A first word that can be a heading: alone on its line, or before a mark that no
+# number follows.
+_OPENING_WORD_RE = re.compile(
+    r"[\W\d_]*([^\W\d_]+)[^\S\r\n]*(?:$|[\r\n]|[:：.】—–-](?![^\S\r\n]*\d))"
+)
+# Headings of an abstract in languages the tagger is not asked to know as such.
+_FURTHER_ABSTRACT_WORDS = frozenset(
+    {"kurzfassung", "sammendrag", "resumé", "tiivistelmä", "ágrip", "resum", "rezumat"}
+    | {"összefoglalás", "összefoglaló", "kivonat", "souhrn", "súhrn", "sažetak", "povzetek"}
+    | {"izvleček", "santrauka", "kopsavilkums", "kokkuvõte", "öz", "περίληψη", "реферат"}
+    | {"апстракт", "сажетак", "резиме", "چکیده", "ملخص", "الملخص", "תקציר", "tóm tắt"}
+    | {"국문초록", "요약", "抄録", "要約", "概要"}
+)
 
 
 _DISCLOSURE = re.compile(
@@ -491,8 +515,10 @@ def tag_front_matter(
     replaces the missing one; every other field keeps the first window's
     answer, also when a later window fails to run.
 
-    With ``rules``, five more readings:
+    With ``rules``, seven more readings:
 
+    - an author list whose lines are boxes of their own is read as one region
+      (:func:`~bibr.front_tagger.byline_boxes.with_byline_joined`);
     - raised affiliation letters are set apart from the names in front of them
       (:func:`~bibr.front_tagger.raised_marks.with_marks_apart`);
     - when the title interrupts a preliminary disclosure statement, read
@@ -502,6 +528,10 @@ def tag_front_matter(
       leaves this reading out) is a fragment, and is looked for in the later
       windows the same way; only an abstract that is not short itself
       replaces it;
+    - where a later page opens with the heading "Abstract", as in a manuscript,
+      a text from before that page, under no such heading, is a note or a
+      statement: the abstract is read from the window that starts on that page
+      (:func:`_abstract_page`), with the keywords if the first pages have none;
     - the title of the later window the abstract came from replaces the
       first window's when it extends it by words the first window prints
       next to it (:func:`_extended_title`);
@@ -511,9 +541,10 @@ def tag_front_matter(
       (:func:`_continue_abstract`).
     """
     if rules:
+        from bibr.front_tagger.byline_boxes import with_byline_joined
         from bibr.front_tagger.raised_marks import with_marks_apart
 
-        regions = with_marks_apart(regions)
+        regions = with_marks_apart(with_byline_joined(regions, first_page_index))
     if rules and (article := _after_disclosure_cover(regions, first_page_index)):
         try:
             later = _tag_windows(tagger, article, article[0].page, rules, min_confidence)
@@ -550,11 +581,18 @@ def _tag_windows(
     if result.title_keywords is None:
         return result
     short = rules and _unsure_short_abstract(result, min_confidence)
-    if "no_abstract" not in result.problems and not short:
+    own_page = _abstract_page(regions, first_page_index) if rules else None
+    misplaced = own_page is not None and _is_from_before(
+        result.title_keywords.abstract,
+        [region for region in regions if first_page_index <= region.page < own_page],
+    )
+    if "no_abstract" not in result.problems and not short and not misplaced:
         return _continue_abstract(tagger, regions, result) if rules else result
+    starts = [first_page_index + offset for offset in ABSTRACT_WINDOW_STARTS]
+    if own_page is not None:
+        starts = [own_page, *(() if misplaced else (s for s in starts if s != own_page))]
     pages = {region.page for region in regions}
-    for offset in ABSTRACT_WINDOW_STARTS:
-        start = first_page_index + offset
+    for start in starts:
         if start not in pages:
             continue  # a blank page does not end the paper
         later_inp = build_tagger_input(regions, first_page_index=start)
@@ -572,16 +610,18 @@ def _tag_windows(
         abstract = later.title_keywords.abstract if later.title_keywords else None
         if not (abstract or "").strip():
             continue
-        if short and "short_abstract" in later.problems:
+        if short and not misplaced and "short_abstract" in later.problems:
             continue  # a fragment again, no better than the first window's
         problems = [p for p in result.problems if p not in ("no_abstract", "short_abstract")]
         problems += [p for p in later.problems if p == "short_abstract"]
         confidence = dict(result.confidence)
         if "abstract" in later.confidence:
             confidence["abstract"] = later.confidence["abstract"]
-        update = {"abstract": abstract}
+        update: dict[str, object] = {"abstract": abstract}
         if rules and (title := _extended_title(result, later, inp, tags)):
             update["title"] = title
+        if start == own_page and later.title_keywords and not result.title_keywords.keywords:
+            update["keywords"] = later.title_keywords.keywords
         result = replace(
             result,
             title_keywords=result.title_keywords.model_copy(update=update),
@@ -590,7 +630,71 @@ def _tag_windows(
             abstract_runs_on=later.abstract_runs_on,
         )
         return _continue_abstract(tagger, regions, result) if rules else result
-    return result
+    return _continue_abstract(tagger, regions, result) if misplaced else result
+
+
+def _abstract_page(regions: Sequence[FrontRegion], first_page_index: int) -> int | None:
+    """The first later page that opens with the heading "Abstract" alone, if there is one.
+
+    A manuscript prints its title page, the authors' notes and its statements
+    first and gives the abstract a page of its own. Only a heading that names
+    nothing else counts (:data:`_ONLY_ABSTRACT_RE`).
+    """
+    from bibr.front_tagger.assemble import _FURNITURE_LABELS
+
+    seen = first_page_index
+    for region in sorted(regions, key=lambda r: (r.page, r.index)):
+        if region.page > first_page_index + ABSTRACT_PAGE_WITHIN:
+            break
+        if region.page <= seen or (region.label or "") in _FURNITURE_LABELS:
+            continue
+        words = [word for word in _normalized_words(region.text) if not word.isdigit()]
+        if not words:
+            continue  # a page or line number
+        if len(words) == 1 and _ONLY_ABSTRACT_RE.fullmatch(words[0]):
+            return region.page
+        seen = region.page
+    return None
+
+
+def _is_from_before(abstract: str | None, before: Sequence[FrontRegion]) -> bool:
+    """Whether ``abstract`` is a text of ``before``, the pages ahead of the abstract's own page.
+
+    An abstract that these pages print as one stays: the later one is a version
+    in another language then. They do so with a heading at the start of a box
+    ("Abstract", "Summary:"; "Abstract: 250 words" is a count), or with the word
+    right in front of the text ("Abstract We asked ...", "A B S T R A C T").
+    """
+    from bibr.front_tagger.assemble import _ABSTRACT_HEADING_RE
+
+    words: list[str] = []
+    boxes: list[int] = []  # where each region starts in ``words``
+    for region in before:
+        opens = _OPENING_WORD_RE.match(region.text or "")
+        if opens and _ABSTRACT_HEADING_RE.match(opens[1]):
+            return False
+        if printed := _normalized_words(region.text):
+            boxes.append(len(words))
+            words += printed
+    lead = _normalized_words(abstract)[:_CONTINUED_LEAD_WORDS]
+    at = next((n for n in range(len(words)) if lead and words[n : n + len(lead)] == lead), None)
+    if at is None:
+        return False
+    box = max(start for start in boxes if start <= at)
+    head = words[box:at]
+    if not head:  # the text opens its box: the box above, when it is a heading
+        head = words[max((start for start in boxes if start < at), default=at) : at]
+        if (
+            len(head) > 1
+            and any(len(word) > 1 for word in head)
+            and " ".join(head) not in _FURTHER_ABSTRACT_WORDS
+        ):
+            return True
+    letters = "".join(reversed([*takewhile(lambda word: len(word) == 1, reversed(head))]))
+    return not any(
+        _ABSTRACT_HEADING_RE.match(word) or word in _FURTHER_ABSTRACT_WORDS
+        for word in (*head[-1:], " ".join(head[-2:]), letters)
+    )
 
 
 def _unsure_short_abstract(result: TaggedFrontMatter, min_confidence: float | None) -> bool:

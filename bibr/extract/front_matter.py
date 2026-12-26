@@ -1432,7 +1432,8 @@ def _looks_like_long_name_list(text: str) -> bool:
 _EDITORIAL_OR_METADATA_ROW_RE = re.compile(
     r"^(?:received|accepted|revised|published|submitted|academic\s+editors?|handling\s+editors?|"
     r"edited\s+by|reviewed\s+by|citation|data\s+availability|funding\s+statement|"
-    r"author\s+contributions?|conflicts?\s+of\s+interest|acknowledg(?:e)?ments?)\b",
+    r"author\s+contributions?|authors?['’]?s?\s+notes?|conflicts?\s+of\s+interest|"
+    r"acknowledg(?:e)?ments?)\b",
     re.IGNORECASE,
 )
 
@@ -1659,10 +1660,19 @@ _ARTICLE_TYPE_KICKER_RE = re.compile(
 )
 
 
+# An address with the number that its authors carry: "1Department of Psychology,
+# Example University", "2 School of Social Sciences, ...". A manuscript can set
+# its addresses as large as its title.
+_NUMBERED_ADDRESS_RE = re.compile(
+    rf"\W*\d{{1,2}}\s*(?:[A-ZÀ-ÖØ-Þ][\w.&'’-]*\s+){{0,4}}(?i:{'|'.join(AFFILIATION_MARKERS)})"
+    r"(?=\s+(?:of|for|at|de|di|du|des|für)\b|\s*,|\s*$)"
+)
+
+
 def _is_false_title_seed(draft: _CandidateDraft) -> bool:
     """Whether the row is printed journal furniture that must not root a record.
 
-    Article-type kickers, badges, and information-box headings can be misclassified as TITLE sections and split the real record. Use anchored full-string matching so substrings of genuine titles remain eligible. A row that is nothing but a link, a qualified article-type label, or a box that opens with the bare "Abstract" heading is furniture of the same kind: neither a title nor a byline.
+    Article-type kickers, badges, and information-box headings can be misclassified as TITLE sections and split the real record. Use anchored full-string matching so substrings of genuine titles remain eligible. A row that is nothing but a link, a qualified article-type label, an address with its number, or a box that opens with the bare "Abstract" heading is furniture of the same kind: neither a title nor a byline.
     """
 
     text = " ".join(draft.raw_text.split())
@@ -1671,6 +1681,7 @@ def _is_false_title_seed(draft: _CandidateDraft) -> bool:
         or is_author_metadata_heading(draft.raw_text)
         or _BARE_LINK_ROW_RE.fullmatch(text)
         or _ARTICLE_TYPE_KICKER_RE.fullmatch(text.strip(" :.\u2013-"))
+        or _NUMBERED_ADDRESS_RE.match(text)
         # The layout's own title label outranks the reading of a box: an
         # "Abstract" kicker can sit above a title in the title's region.
         or (

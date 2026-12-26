@@ -1029,6 +1029,30 @@ def test_an_address_with_raised_keys_in_it_is_cut_at_them(print_styles, addresse
     assert [a.affiliation for a in got.byline.authors] == addresses
 
 
+def test_the_parts_of_an_address_cut_at_a_raised_key_have_no_line_breaks():
+    # A box for every printed line.
+    plain = str.maketrans("¹²", "12")
+    styled = str.maketrans({"¹": "<sup>1</sup>", "²": "<sup>2</sup>"})
+    rows = [
+        {"label": "text", "content": s.translate(plain), "_styled": s.translate(styled)}
+        for s in ("Lena Silva¹, Omar Morn²", "¹West", "University ²East", "College")
+    ]
+    inp = build_tagger_input(build_front_regions([rows]))
+    tags = label(
+        inp,
+        ("GIVEN", "Lena"),
+        ("FAMILY", "Silva"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Omar"),
+        ("FAMILY", "Morn"),
+        ("AUTHOR_MARK", "2"),
+        ("AFF_MARK", "1"),
+        ("AFFILIATION", "West\nUniversity 2East\nCollege"),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.affiliation for a in got.byline.authors] == ["West University", "East College"]
+
+
 @pytest.mark.parametrize("tagged", [True, False])
 @pytest.mark.parametrize(
     ("byline", "address", "linked"),

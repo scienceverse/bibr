@@ -232,6 +232,16 @@ column name, and names the tables to check first.
 - A review that prints its search strategy ("#1 AND #2 AND (sleep OR …)") in an appendix
   keeps its title, authors and abstract. bibr took the strategy for the title of a second
   paper and left all of them empty.
+- So does a manuscript that prints its numbered addresses as large as its title. bibr took
+  the address for the title of a second paper (3 of 200 manuscripts on PsyArXiv).
+- Where a manuscript has its abstract on a page of its own, bibr reads it there. It could
+  take a statement, a word count or the highlights from the pages before for the abstract
+  (10 of the same 200).
+- More authors of manuscripts in Standard mode. A list of authors in double spacing is read
+  to its end, "Reed, A., Heron, B. C." gives two authors instead of up to four, and a title
+  page with one card for each author (name, ORCID iD or e-mail address, university) gives
+  all of them.
+- The words behind "Running head:" on a title page are no part of the title.
 - More affiliations and e-mail addresses. Affiliation lists at the end of an article are
   found in more places: in Nature's journals, where only the page footer points to them, in
   PNAS, where the letters of the ORCID icon stood in the byline, and in BMJ journals when the
