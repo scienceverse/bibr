@@ -38,6 +38,8 @@ _OCR_ARTIFACT_MAP: dict[str, str] = {
     "\uff08": "(",  # full-width left parenthesis
     "\uff09": ")",  # full-width right parenthesis
     "\uff0c": ",",  # full-width comma
+    "\uff3b": "[",  # full-width brackets, as Chinese journals print "［3-5］"
+    "\uff3d": "]",
 }
 
 # "SARS-" + soft hyphen + "CoV-2": the hyphen is printed, and the soft hyphen after it
@@ -717,6 +719,101 @@ def _bridge_alphanumeric_linewraps(text: str) -> str:
         return f"{match.group('short_number')}-{match.group('word')}"
 
     return _ALPHANUMERIC_LINEWRAP_RE.sub(_bridge, text)
+
+
+# Chinese and Japanese print no space between words, so a line ends anywhere in one.
+_UNSPACED = "\u3005-\u3007\u3041-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
+_UNSPACED_MARKS = (
+    "\u3001\u3002\uff01\uff0c\uff1a\uff1b\uff1f\u3009\u300b\u300d\u300f\u3011\uff09\uff3d"
+)
+_UNSPACED_RE = re.compile(f"[{_UNSPACED}]")
+_LINE_BREAK_RE = re.compile(r"(\r\n?|\n)")
+_ENDS_UNSPACED_RE = re.compile(rf"[{_UNSPACED}{_UNSPACED_MARKS}]\s*\Z")
+_OPENS_UNSPACED_RE = re.compile(rf"\s*[{_UNSPACED}]")
+# "孙伟臻 周宇珩 冯寿铖": the line break behind these names keeps two people apart. A single
+# short word below a longer line is the end of it.
+_NAMES_LINE_RE = re.compile(rf"\s*[{_UNSPACED}]{{1,4}}(?:\s+[{_UNSPACED}]{{1,4}})*\s*")
+_MORE_NAMES_LINE_RE = re.compile(rf"\s*[{_UNSPACED}]{{1,4}}(?:\s+[{_UNSPACED}]{{1,4}})+\s*")
+# Words and letters with one space between them, as in "组间采 用 协 方 差 分 析 ，结 果".
+_SPACED_WORDS_RE = re.compile(
+    rf"[{_UNSPACED}{_UNSPACED_MARKS},;:]+(?: [{_UNSPACED}{_UNSPACED_MARKS},;:]+)+"
+)
+_UNSPACED_MARK_RE = re.compile(f"[{_UNSPACED_MARKS},;:]")
+# What stands apart from the sentence behind it.
+_RUN_IN_HEADINGS = frozenset(
+    {"摘要", "目的", "背景", "方法", "结果", "结论", "讨论", "前言", "引言", "关键词"}
+)
+_REFERENCES_HEADING_RE = re.compile(r"\s*参\s*考\s*文\s*献\s*")
+_LONGEST_NAME = 3
+_MIN_SENTENCE_LETTERS = 40
+
+
+def joins_unspaced(before: str, after: str) -> bool:
+    """Whether a line of Chinese or Japanese that ends in *before* goes on in *after*.
+
+    For cleaned text, in which the wide comma and brackets are narrow ones.
+    """
+    return bool(
+        re.search(rf"(?:[{_UNSPACED}{_UNSPACED_MARKS}][,)]?|\])\s*\Z", before[-8:])
+        and _OPENS_UNSPACED_RE.match(after[:8])
+    )
+
+
+def join_unspaced_lines(text: str) -> str:
+    """Take out the line breaks inside sentences of Chinese and Japanese.
+
+    They would become spaces, and a word with a space inside is never found again.
+    """
+    if text.isascii() or not _UNSPACED_RE.search(text):
+        return text
+    first, *rest = _LINE_BREAK_RE.split(text)
+    joined, before = [first], first
+    for line_break, after in zip(rest[::2], rest[1::2], strict=True):
+        if (
+            _ENDS_UNSPACED_RE.search(before[-8:])
+            and _OPENS_UNSPACED_RE.match(after)
+            and not _NAMES_LINE_RE.fullmatch(before)
+            and not _MORE_NAMES_LINE_RE.fullmatch(after)
+        ):
+            joined[-1] = joined[-1].rstrip()
+            joined.append(after.lstrip())
+        else:
+            joined += [line_break, after]
+        before = after
+    return "".join(joined)
+
+
+def _join_spaced_letters(text: str) -> str:
+    """Take out the gaps beside single letters of Chinese and Japanese.
+
+    A line is filled that way ("采 用 协 方 差 分 析"), and a short word is widened
+    ("讨 论"). In a row of nothing but short words, "罗 燕 汤 曦" is two people.
+    Whole words keep their gaps, and outside running text so does a single letter
+    beside one.
+    """
+    names = _NAMES_LINE_RE.fullmatch(text) and not _REFERENCES_HEADING_RE.fullmatch(text)
+    sentences = "。" in text and len(_UNSPACED_RE.findall(text)) >= _MIN_SENTENCE_LETTERS
+
+    def _join(match: re.Match[str]) -> str:
+        # The letters of each word up to its first mark, and behind its last one.
+        words = [_UNSPACED_MARK_RE.split(word) for word in match.group().split(" ")]
+        if names and sum(len(word[0]) for word in words) > _LONGEST_NAME:
+            return match.group()
+        joined: list[str] = []
+        last = so_far = ""
+        for word, letters in zip(match.group().split(" "), words, strict=True):
+            single = len(last) <= 1, len(letters[0]) <= 1
+            if joined and not (
+                all(single) or (sentences and any(single) and so_far not in _RUN_IN_HEADINGS)
+            ):
+                joined.append(" ")
+                so_far = ""
+            joined.append(word)
+            last = letters[-1]
+            so_far = last if len(letters) > 1 else (so_far + last)[-4:]
+        return "".join(joined)
+
+    return _SPACED_WORDS_RE.sub(_join, text)
 
 
 def _dehyphenate_word_linewraps(
@@ -1820,6 +1917,8 @@ def fix_ocr_artifacts(
     text = CONTROL_CHAR_RE.sub("", text)
     if not text.isascii():
         text = _BREAK_AT_HYPHEN_RE.sub("", text)
+        if _UNSPACED_RE.search(text):
+            text = join_unspaced_lines(_join_spaced_letters(text))
         for artifact, replacement in _OCR_ARTIFACT_MAP.items():
             if artifact in text:
                 text = text.replace(artifact, replacement)

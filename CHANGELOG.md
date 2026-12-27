@@ -342,6 +342,10 @@ column name, and names the tables to check first.
 - A sample size with a space in it is read whole: "n = 11 360" was `n = 11`.
 - A hyphen at a line end that waits for the next word keeps its space: "pre- and
   post-test", not "pre-and post-test" or "mesoand micro-level".
+- Chinese and Japanese text no longer has a space at every line end ("自我 效能" for
+  "自我效能"), nor between the letters of a line that the PDF stretches to the column's width.
+  Citations in the wide brackets of Chinese journals ("［1-3］") are linked to their
+  reference: 11 of 23 Chinese papers had not a single citation linked.
 - Letters with accents are read in Elsevier papers that set them with TeX's fonts ("Müller"
   was "M€uller"), and where a PDF draws the accents of a line after its letters
   ("Ćurčić").
