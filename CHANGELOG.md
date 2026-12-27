@@ -377,6 +377,13 @@ column name, and names the tables to check first.
   whole: a DOI at the lower edge was "htt//di/101017/s0033". In 645 recent papers this
   changes 188, most often a note or a caption. In 13 of 420 papers such pieces also gave
   every reference of a page the text of the whole page.
+- A printed line that two text boxes both hold is read once, in the paragraph, caption, note
+  or reference it belongs to. Where the boxes of the layout model overlap, it stood twice in
+  the text, often in the middle of a sentence: "… at the lake. Boats were counted from Boats
+  were counted from the shore." This concerned one paper in five. A paragraph or a reference
+  that two such boxes hold between them is one again, and a heading no longer opens the text
+  below it as well. When one of the boxes cut letters off the line ("terfrau, A. (2018)" for
+  "Musterfrau, A. (2018)"), the whole line stays.
 - An author line is read also when the PDF's font lacks some of the raised numbers behind
   the names. The page then prints empty boxes for them. bibr left such a line out, and the
   paper had no authors.
