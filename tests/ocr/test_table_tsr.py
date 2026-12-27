@@ -1502,10 +1502,10 @@ class TestTableStage:
         assert rec.recognize.call_count == 1
         assert upper["_text_layer_table_rows"] == lower["_text_layer_table_rows"] == _ARM_GRID
 
-        # Several pages go to the model together, four at a time.
+        # Several pages go to the model together in one sliding-window / batched call.
         regions = [_table_region() for _ in range(6)]
         await run_table_specialist(_stage(rec), [_paper(*([r] for r in regions))])
-        assert [len(call.args[0]) for call in rec.recognize_batch.call_args_list] == [4, 2]
+        assert [len(call.args[0]) for call in rec.recognize_batch.call_args_list] == [6]
         assert rec.recognize.call_count == 1
         assert all(r["_text_layer_table_rows"] == _ARM_GRID for r in regions)
 

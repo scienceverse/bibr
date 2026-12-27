@@ -324,12 +324,21 @@ class ResourceManager:
         self._front_tagger_resolved = False
         if not self._owns_models:
             return
-        # The NER parser singleton is process-global rather than an owned
-        # model object. Release it in aggressive mode only: balanced
-        # one-shot chew() calls share the process, and unloading there
-        # would reload the ~1 GB parser on every file.
+        # The NER parser and statement tagger singletons are process-global rather
+        # than owned model objects. Release them in aggressive mode only: balanced
+        # one-shot chew() calls share the process, and unloading there would reload
+        # them on every file.
         if self.memory_mode == "aggressive":
             self.unload_ner_parser()
+            from bibr.extract.ref_models import unload_all_ref_models
+
+            unload_all_ref_models()
+            from bibr.statement_tagger.pipeline import release_statement_tagger
+
+            release_statement_tagger()
+            from bibr.utils.onnx_tokenizer import clear_tokenizer_cache
+
+            clear_tokenizer_cache()
         for model in models:
             if model is None:
                 continue
@@ -393,6 +402,10 @@ class ResourceManager:
 
     def unload_front_tagger(self) -> None:
         """Drop the cached front-matter tagger to reclaim RAM/VRAM."""
+        if self._front_tagger is not None:
+            from bibr.front_tagger.runtime import release_front_tagger
+
+            release_front_tagger(self._front_tagger)
         self._front_tagger = None
         self._front_tagger_resolved = False
 
@@ -1356,6 +1369,14 @@ class ResourceManager:
         if self._front_tagger is not None:
             self.unload_front_tagger()
             released.append("front-matter tagger")
+        from bibr.statement_tagger.pipeline import (
+            release_statement_tagger,
+            statement_tagger_loaded,
+        )
+
+        if statement_tagger_loaded():
+            release_statement_tagger()
+            released.append("statement tagger")
         if self._ocr is not None or self._ocr_future is not None:
             from bibr.pipeline.stages.ocr import REMOTE_OCR_BACKENDS
 

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -37,8 +36,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-# Sensitive decoder / regression / reading-order prefixes kept strictly in FP32.
+# Sensitive decoder / regression / reading-order / semantic-stage prefixes kept strictly in FP32.
 _ALWAYS_FP32_SUBSTRINGS = (
+    "embedder",
+    "stages.3",
+    "pan_blocks.0",
+    "aifi",
     "decoder",
     "deform_head",
     "bbox",
@@ -124,7 +127,7 @@ def _select_nodes_to_quantize(onnx_path: Path, scope: str) -> list[str]:
     import onnx
 
     model = onnx.load(str(onnx_path), load_external_data=False)
-    allowed_ops = {"Conv", "MatMul", "Gemm"} if scope == "backbone+encoder" else {"Conv"}
+    allowed_ops = {"Conv", "Relu"}
     selected: list[str] = []
     for node in model.graph.node:
         if node.op_type not in allowed_ops:
@@ -132,11 +135,13 @@ def _select_nodes_to_quantize(onnx_path: Path, scope: str) -> list[str]:
         low = node.name.lower()
         if any(tok in low for tok in _ALWAYS_FP32_SUBSTRINGS):
             continue
+        if node.op_type == "Conv" and any(a.name == "group" and a.i > 1 for a in node.attribute):
+            continue
         if scope == "backbone":
             if "/backbone/" in low:
                 selected.append(node.name)
         elif scope == "backbone+encoder":
-            if "/backbone/" in low or "/encoder/" in low:
+            if "/backbone/" in low or "/encoder/" in low or "encoder_input_proj" in low:
                 selected.append(node.name)
         else:
             raise ValueError(f"Unknown scope {scope!r}; expected 'backbone' or 'backbone+encoder'")
@@ -342,8 +347,6 @@ def export_ort_hybrid_qdq(
         (out_onnx_dir / "bibr_onnx.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
-    else:
-        shutil.copy2(manifest_src, out_onnx_dir / "bibr_onnx.json")
 
     src_mb = src_onnx.stat().st_size / 1e6
     dst_mb = out_onnx.stat().st_size / 1e6

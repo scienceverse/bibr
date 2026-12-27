@@ -97,6 +97,13 @@ def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
         ):
             result["docs"] = True
             recognized = True
+        # The optional Cython companion is compiled into the serve image,
+        # parity-tested by Python CI, and built/smoked by the package job.
+        if _matches_prefix(path, "native/"):
+            result["python"] = True
+            result["package"] = True
+            result["container"] = True
+            recognized = True
         # The serve image copies bibr/ and runs the segmenter prefetch while building.
         if (
             container_file

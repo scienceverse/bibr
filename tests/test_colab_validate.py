@@ -100,6 +100,20 @@ def test_build_bootstrap_and_extract_scripts_contain_required_guards():
     assert "onnxruntime-gpu" in boot
     assert "CUDAExecutionProvider" in boot
     assert "BOOTSTRAP_OK" in boot
+    assert "INSTALL_NATIVE = False" in boot
+    compile(boot, "<remote bootstrap>", "exec")
+
+    boot_native = colab_validate.build_bootstrap_script(
+        repo_url="https://github.com/scienceverse/bibr.git",
+        git_ref="main",
+        work_dir="/content/bibr-work",
+        patch_bundle={"diff_b64": "", "new_files": {}},
+        install_native=True,
+    )
+    assert "INSTALL_NATIVE = True" in boot_native
+    assert "build-constraints.txt" in boot_native
+    assert "NATIVE_STATUS=" in boot_native
+    compile(boot_native, "<remote bootstrap native>", "exec")
 
     ext = colab_validate.build_remote_extract_script(
         work_dir="/content/bibr-work",

@@ -479,6 +479,20 @@ def _check_device(ok, warn, fail) -> None:
         fail(f"Device: {e}")
 
 
+def _check_native(ok, warn) -> None:
+    """Report optional ``bibr-native`` Cython accelerator binding state."""
+    from bibr.utils.native import format_status
+
+    level, msg = format_status()
+    if level == "ok":
+        ok(msg)
+    else:
+        warn(
+            msg,
+            hint="Rebuild/reinstall bibr-native (uv pip install ./native) or set BIBR_NATIVE=0",
+        )
+
+
 def _check_onnx_runtime(ok, warn, fail) -> None:
     """Report the onnxruntime build that loads (CPU or GPU) and its version.
 
@@ -985,6 +999,7 @@ def _run_doctor() -> None:
     ui.section(console, "Pipeline")
     _check_device(ok, warn, fail)
     _check_onnx_runtime(ok, warn, fail)
+    _check_native(ok, warn)
     if config_ok:
         from bibr.run_mode import standard_settings
 

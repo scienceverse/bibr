@@ -415,15 +415,30 @@ def _prepare_segmented_references(
 def _source_character_coverage(ref_text: str, spans: tuple[tuple[int, int], ...]) -> float | None:
     if not ref_text:
         return None
-    source_chars = sum(not char.isspace() for char in ref_text)
+    source_chars = len("".join(ref_text.split()))
     if not source_chars:
         return None
     if not spans:
         return 0.0
-    covered: set[int] = set()
-    for start, end in spans:
-        covered.update(i for i in range(start, end) if not ref_text[i].isspace())
-    return min(1.0, len(covered) / source_chars)
+    n = len(ref_text)
+    intervals = sorted(
+        (max(0, start), min(n, end))
+        for start, end in spans
+        if start < end and end > 0 and start < n
+    )
+    if not intervals:
+        return 0.0
+    covered = 0
+    cur_s, cur_e = intervals[0]
+    for start, end in intervals[1:]:
+        if start <= cur_e:
+            if end > cur_e:
+                cur_e = end
+        else:
+            covered += len("".join(ref_text[cur_s:cur_e].split()))
+            cur_s, cur_e = start, end
+    covered += len("".join(ref_text[cur_s:cur_e].split()))
+    return min(1.0, covered / source_chars)
 
 
 # A printed DOI marker followed by its identifier token. Used to deterministically

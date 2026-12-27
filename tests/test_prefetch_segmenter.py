@@ -10,6 +10,7 @@ import pytest
 @pytest.mark.parametrize(
     ("model", "hub_prefix"),
     [
+        ("scienceverse/bibr-sat-6l-sm-v31", None),
         ("sat-6l-sm", "segment-any-text"),
         ("scienceverse/bibr-sat-science-en", None),
     ],
@@ -32,10 +33,10 @@ def test_prefetch_uses_runtime_hub_resolution(monkeypatch, model, hub_prefix):
     prefetch_segmenter(model, cache_dir=None)
     assert captured["kwargs"]["ort_providers"] == ["CPUExecutionProvider"]
     assert "from_pretrained_kwargs" not in captured["kwargs"]
-    revision = resolve_wtpsplit_model(model).revision
-    if revision is not None:
-        # The default short name is pinned: SaT gets the audited snapshot directory.
-        assert captured["name"] == f"/pinned/segment-any-text/{model}@{revision}"
+    resolved = resolve_wtpsplit_model(model)
+    if resolved.revision is not None:
+        # Pinned models resolve to their audited snapshot directory.
+        assert captured["name"] == f"/pinned/{resolved.repo_id}@{resolved.revision}"
         assert captured["kwargs"]["hub_prefix"] is None
         assert "tokenizer_name_or_path" not in captured["kwargs"]
     else:
@@ -129,7 +130,7 @@ def test_prefetch_passes_explicit_cache_directory(monkeypatch, tmp_path):
 def test_serve_dockerfile_uses_shared_configurable_prefetch_script():
     dockerfile = Path("Dockerfile.serve").read_text(encoding="utf-8")
 
-    assert "ARG WTPSPLIT_MODEL=sat-6l-sm" in dockerfile
+    assert "ARG WTPSPLIT_MODEL=scienceverse/bibr-sat-6l-sm-v31" in dockerfile
     assert 'python scripts/prefetch_segmenter.py "$WTPSPLIT_MODEL"' in dockerfile
     assert "SaT('sat-6l-sm'" not in dockerfile
 

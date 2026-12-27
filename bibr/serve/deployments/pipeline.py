@@ -383,6 +383,14 @@ class BibrPipelineAPI:
         # logging configured: give it the serve sink and the metering sink.
         configure_worker_logging(self._settings)
 
+        from bibr.utils.native import format_status as _native_format_status
+
+        native_level, native_msg = _native_format_status()
+        if native_level == "ok":
+            logger.info("%s", native_msg)
+        else:
+            logger.warning("%s", native_msg)
+
         from bibr.serve.deployments.layout import LayoutDetector
         from bibr.serve.deployments.segmenter import SentenceSegmenter
         from bibr.serve.pipeline import SERVE_HTTP_BACKEND, ServePipeline, serve_ocr_route

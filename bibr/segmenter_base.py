@@ -242,10 +242,31 @@ def _validate_sealed_manifest(
     return threshold, revision, block_size, eval_stride
 
 
-#: Hub revisions for the default segmenter (HF API, 2026-09-02). Other Hub
-#: models load ``main`` unless ``WTPSPLIT_MODEL_REVISION`` pins them.
+#: Hub revisions for audited default segmenters. Other Hub models load ``main``
+#: unless ``WTPSPLIT_MODEL_REVISION`` pins them.
 _WTPSPLIT_PINNED_REVISIONS: dict[str, str] = {
+    "scienceverse/bibr-sat-6l-sm-v31": "4e99a8878d1775a5acd48e503f9ffcc4231935c0",
     "sat-6l-sm": "d85d2b6ddfb19036c4c8e8b3b7ca45da684b0905",
+}
+
+
+@dataclass(frozen=True)
+class _PinnedHubSegmenterDefaults:
+    threshold: float
+    block_size: int
+    eval_stride: int
+
+
+#: Calibrated inference defaults for audited Hub segmenter commits that differ
+#: from wtpsplit-lite's built-in defaults (threshold=0.25, 512/64). Explicit
+#: constructor arguments and ``WTPSPLIT_THRESHOLD`` / ``WTPSPLIT_BLOCK_SIZE`` /
+#: ``WTPSPLIT_STRIDE`` always take precedence.
+_WTPSPLIT_PINNED_DEFAULTS: dict[str, _PinnedHubSegmenterDefaults] = {
+    "scienceverse/bibr-sat-6l-sm-v31": _PinnedHubSegmenterDefaults(
+        threshold=0.85,
+        block_size=256,
+        eval_stride=128,
+    ),
 }
 
 
@@ -262,6 +283,9 @@ class ResolvedSegmenterModel:
     manifest_revision: str | None = None
     manifest_block_size: int | None = None
     manifest_eval_stride: int | None = None
+    default_threshold: float | None = None
+    default_block_size: int | None = None
+    default_eval_stride: int | None = None
     tokenizer_name_or_path: str | None = None
 
     @property
@@ -389,11 +413,21 @@ def resolve_wtpsplit_model(model_name: str, revision: str | None = None) -> Reso
             tokenizer_name_or_path=tokenizer_name_or_path,
         )
     is_full_repo_id = "/" in model_name
+    pinned_revision = _WTPSPLIT_PINNED_REVISIONS.get(model_name)
+    resolved_revision = revision or pinned_revision
+    pinned_defaults = (
+        _WTPSPLIT_PINNED_DEFAULTS.get(model_name)
+        if revision is None or revision == pinned_revision
+        else None
+    )
     return ResolvedSegmenterModel(
         model_name=model_name,
         hub_prefix=None if is_full_repo_id else "segment-any-text",
         is_local=False,
-        revision=revision or _WTPSPLIT_PINNED_REVISIONS.get(model_name),
+        revision=resolved_revision,
+        default_threshold=pinned_defaults.threshold if pinned_defaults is not None else None,
+        default_block_size=pinned_defaults.block_size if pinned_defaults is not None else None,
+        default_eval_stride=pinned_defaults.eval_stride if pinned_defaults is not None else None,
         tokenizer_name_or_path=model_name if is_full_repo_id else None,
     )
 
@@ -432,6 +466,73 @@ def _fallback_split_text(text: str) -> list[str]:
     return [piece for piece in (p.strip() for p in _FALLBACK_SENTENCE_RE.split(text)) if piece]
 
 
+_SAT_TOKENIZER_LOCK = threading.Lock()
+_SAT_TOKENIZER_CACHE: dict[tuple[str, int, int], Any] = {}
+
+
+def clear_sat_tokenizer_cache() -> int:
+    """Release cached compact SaT tokenizers; returns count cleared."""
+    with _SAT_TOKENIZER_LOCK:
+        n = len(_SAT_TOKENIZER_CACHE)
+        _SAT_TOKENIZER_CACHE.clear()
+        return n
+
+
+def _load_sat_tokenizer(sat_mod: Any, tokenizer_name_or_path: str | Path) -> Any:
+    """Load ``XLMRobertaTokenizerFast`` backed by our compact mmap Unigram engine.
+
+    Respects test monkeypatches of ``XLMRobertaTokenizerFast.from_pretrained`` and
+    falls back cleanly to ``wtpsplit_lite``'s Rust loader when compact tokenizers
+    are disabled or the tokenizer schema is unsupported.
+    """
+    tok_cls = sat_mod.XLMRobertaTokenizerFast
+    # Respect test monkeypatches of XLMRobertaTokenizerFast.from_pretrained.
+    # The original wtpsplit_lite method is a @classmethod wrapping @functools.cache.
+    raw_attr = tok_cls.__dict__.get("from_pretrained")
+    is_original = isinstance(raw_attr, classmethod) and hasattr(raw_attr.__func__, "cache_clear")
+    if not is_original:
+        return tok_cls.from_pretrained(tokenizer_name_or_path)
+
+    p = Path(tokenizer_name_or_path)
+    if p.is_file():
+        tok_json = p
+    elif (p / "tokenizer.json").is_file():
+        tok_json = p / "tokenizer.json"
+    else:
+        return tok_cls.from_pretrained(tokenizer_name_or_path)
+
+    try:
+        resolved = tok_json.resolve()
+        st = resolved.stat()
+    except OSError:
+        return tok_cls.from_pretrained(tokenizer_name_or_path)
+
+    cache_key = (str(resolved), st.st_size, st.st_mtime_ns)
+    with _SAT_TOKENIZER_LOCK:
+        hit = _SAT_TOKENIZER_CACHE.get(cache_key)
+        if hit is not None:
+            return hit
+
+    from bibr.utils.compact_tokenizer import open_or_build_compact_unigram
+    from bibr.utils.onnx_tokenizer import _MIN_SPEC_CACHE_BYTES, _spec_cache_dir
+
+    compact = open_or_build_compact_unigram(
+        resolved,
+        cache_dir=_spec_cache_dir(),
+        use_disk_cache=st.st_size >= _MIN_SPEC_CACHE_BYTES,
+    )
+    if compact is None:
+        return tok_cls.from_pretrained(tokenizer_name_or_path)
+
+    wrapped = tok_cls(compact)
+    with _SAT_TOKENIZER_LOCK:
+        existing = _SAT_TOKENIZER_CACHE.get(cache_key)
+        if existing is not None:
+            return existing
+        _SAT_TOKENIZER_CACHE[cache_key] = wrapped
+    return wrapped
+
+
 def _wrap_sat_custom_session(
     sat_cls: Any,
     sat_target: str | Path,
@@ -448,14 +549,13 @@ def _wrap_sat_custom_session(
         raise RuntimeError("wtpsplit_lite module unavailable")
     cfg_cls = sat_mod.SubwordXLMConfig
     wrapper_cls = sat_mod.SaTORTWrapper
-    tok_cls = sat_mod.XLMRobertaTokenizerFast
 
     sat_inst = object.__new__(sat_cls)
     sat_inst.model_name_or_model = sat_target
     sat_inst.ort_providers = providers
     sat_inst.ort_kwargs = model_kwargs.get("ort_kwargs")
     sat_inst.use_lora = False
-    sat_inst.tokenizer = tok_cls.from_pretrained(model_kwargs["tokenizer_name_or_path"])
+    sat_inst.tokenizer = _load_sat_tokenizer(sat_mod, model_kwargs["tokenizer_name_or_path"])
     sat_inst.model = wrapper_cls(
         cfg_cls.from_pretrained(str(target_dir)),
         session,
@@ -542,23 +642,29 @@ def _open_sat_with_cache(
     from bibr.utils.onnx_providers import create_session, selected_device
 
     _install_fast_token_to_char_probs()
-    if selected_device(providers) != "cpu":
-        return sat_cls(sat_target, **model_kwargs)
     target_dir = Path(sat_target)
     onnx_path = target_dir / "model_optimized.onnx"
     cfg_path = target_dir / "config.json"
+    is_real_sat = isinstance(sat_cls, type) and getattr(sat_cls, "__module__", "").startswith(
+        "wtpsplit_lite"
+    )
     if not (onnx_path.is_file() and cfg_path.is_file()):
+        return sat_cls(sat_target, **model_kwargs)
+    if selected_device(providers) != "cpu":
+        if is_real_sat:
+            import onnxruntime as ort
+
+            ort_kwargs = model_kwargs.get("ort_kwargs") or {}
+            session = ort.InferenceSession(str(onnx_path), providers=providers, **ort_kwargs)
+            return _wrap_sat_custom_session(
+                sat_cls, sat_target, target_dir, model_kwargs, providers, session
+            )
         return sat_cls(sat_target, **model_kwargs)
 
     # Native Apple Silicon MLX Metal GPU / optional OpenVINO CPU backends for
     # wtpsplit-sat come first, then ONNX Runtime. Skipped when ``sat_cls`` is a
     # test mock.
-    if (
-        isinstance(sat_cls, type)
-        and getattr(sat_cls, "__module__", "").startswith("wtpsplit_lite")
-        and len(providers) == 1
-        and providers[0] == "CPUExecutionProvider"
-    ):
+    if is_real_sat and len(providers) == 1 and providers[0] == "CPUExecutionProvider":
         if allow_mlx:
             from bibr.utils.mlx_sat import (
                 create_mlx_sat_session,
@@ -611,6 +717,12 @@ def _open_sat_with_cache(
                     exc,
                 )
 
+        from bibr.utils.onnx_providers import available_cpu_count
+
+        # SaT runs short batch=1 paragraphs in parallel on CPU; 2 intra-op
+        # threads on >=8-CPU hosts cuts threadpool overhead (-17-20% CPU) while
+        # keeping single-paragraph latency fast (ML_ONNX_THREADS still overrides).
+        sat_intra_threads = 2 if available_cpu_count() >= 8 else None
         session, _device = create_session(
             onnx_path,
             device="cpu",
@@ -618,6 +730,7 @@ def _open_sat_with_cache(
             disable_cpu_arena=True,
             allow_openvino=False,
             allow_mlx=False,
+            cpu_intra_threads=sat_intra_threads,
         )
         return _wrap_sat_custom_session(
             sat_cls, sat_target, target_dir, model_kwargs, providers, session
@@ -679,6 +792,9 @@ class BaseSentenceSegmenter:
         elif self._resolved_model.manifest_threshold is not None:
             self._threshold = self._resolved_model.manifest_threshold
             self._threshold_source = _SEGMENTER_MANIFEST
+        elif self._resolved_model.default_threshold is not None:
+            self._threshold = self._resolved_model.default_threshold
+            self._threshold_source = "pinned model default"
         else:
             self._threshold = None
             self._threshold_source = "wtpsplit default"
@@ -692,12 +808,18 @@ class BaseSentenceSegmenter:
             self._block_size = setting_block_size
             self._eval_stride = setting_stride
             self._windowing_source = "WTPSPLIT_BLOCK_SIZE/WTPSPLIT_STRIDE"
-        else:
+        elif self._resolved_model.manifest_block_size is not None:
             self._block_size = self._resolved_model.manifest_block_size
             self._eval_stride = self._resolved_model.manifest_eval_stride
-            self._windowing_source = (
-                _SEGMENTER_MANIFEST if self._block_size is not None else "wtpsplit default"
-            )
+            self._windowing_source = _SEGMENTER_MANIFEST
+        elif self._resolved_model.default_block_size is not None:
+            self._block_size = self._resolved_model.default_block_size
+            self._eval_stride = self._resolved_model.default_eval_stride
+            self._windowing_source = "pinned model default"
+        else:
+            self._block_size = None
+            self._eval_stride = None
+            self._windowing_source = "wtpsplit default"
 
         # Auto-detect: use the GPU when onnxruntime exposes the CUDA EP, unless
         # explicitly disabled (use_gpu=False) for VRAM-constrained deployments.
@@ -763,6 +885,25 @@ class BaseSentenceSegmenter:
         # start and runs on CPU.
         session = self.model.model.ort_session
         device = session_device(session, providers, model_name="wtpsplit-sat")
+        if device == "cpu" and selected_device(providers) == "cuda":
+            # ORT silently dropped CUDA and kept the CUDA SessionOptions (CPU
+            # arena on = ~2.8 GB, 2 host threads, no exact-INT8). Reopen cleanly
+            # on CPU so SaT uses its tuned CPU options and cached CPU graph.
+            self.model = None
+            session = None
+            providers = get_ort_providers(
+                enable_cuda=False, enable_coreml=False, model_name="wtpsplit-sat (CPU)"
+            )
+            model_kwargs["ort_providers"] = providers
+            model_kwargs.pop("ort_kwargs", None)
+            cpu_options = cpu_ort_session_options()
+            if cpu_options is not None:
+                model_kwargs["ort_kwargs"] = {"sess_options": cpu_options}
+            self.model = _open_sat_with_cache(
+                SaT, sat_target, model_kwargs, providers, allow_mlx=False
+            )
+            session = self.model.model.ort_session
+            device = "cpu"
         # What a CPU copy needs, opened only when one text does not fit on a
         # nearly full GPU (see ``_split_batch_with_retry``).
         self._device = device
@@ -875,11 +1016,17 @@ class BaseSentenceSegmenter:
         groups = [order[start : start + sub_batch] for start in range(0, len(order), sub_batch)]
         if getattr(self, "_cpu_session", False) and ort_session is not None and len(groups) > 1:
             from bibr.utils.onnx_providers import (
+                _onnx_thread_settings,
+                available_cpu_count,
                 cpu_data_parallel_workers,
                 run_cpu_dp_bounded,
             )
 
-            workers = min(len(groups), cpu_data_parallel_workers(cap=6))
+            req_threads, _spin = _onnx_thread_settings()
+            sat_intra: int | None = (
+                req_threads if req_threads > 0 else (2 if available_cpu_count() >= 8 else None)
+            )
+            workers = min(len(groups), cpu_data_parallel_workers(sat_intra, cap=8))
             ov_req = getattr(ort_session, "_optimal_requests", None)
             if isinstance(ov_req, int) and ov_req > 0:
                 workers = min(workers, ov_req)

@@ -67,7 +67,7 @@ class FileState:
     # Unlike ``pdf_bytes`` they are kept past OCR: the identity stage rereads
     # the PDF's text layer, links and metadata. The caller holds them anyway.
     caller_bytes: bytes | None = None
-    page_images: "list[PILImage] | None" = None
+    page_images: "list[PILImage | None] | None" = None
     page_indices: list[int] | None = None
     layout_results: list[list[dict[str, Any]]] | None = None
     pdf_inspection: "PdfInspection | None" = None

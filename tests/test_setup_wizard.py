@@ -1411,7 +1411,7 @@ def test_recommended_setup_cuda_uses_fully_local_defaults():
     assert setup.env["OCR_BACKEND"] == "paddle"
     assert setup.env["REF_PARSE_STRATEGY"] == "ner"
     assert setup.env["REF_SEG_STRATEGY"] == "geom"
-    assert setup.env["WTPSPLIT_MODEL"] == "sat-6l-sm"
+    assert setup.env["WTPSPLIT_MODEL"] == "scienceverse/bibr-sat-6l-sm-v31"
     assert "OCR_ENABLE_LAYOUT" not in setup.env
     assert setup.memory_mode == "balanced"
     assert setup.env["CROSSREF_CONSOLIDATE"] == "off"

@@ -1755,3 +1755,64 @@ def test_check_ref_strategies_crf_place_taken_by_the_text_segmenter_needs_no_tor
     rec = _Recorder()
     _check_ref_strategies(rec.ok, rec.fail)
     assert all("torch-only" not in call[1] for call in rec.calls)
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected_level", "needle"),
+    [
+        (
+            {
+                "_bibr_pdfium": "active",
+                "_bibr_crf": "active",
+                "_bibr_resize": "active",
+                "_bibr_gbm": "active",
+                "_bibr_tokenizer": "active",
+            },
+            "ok",
+            "5/5",
+        ),
+        (
+            {
+                "_bibr_pdfium": "absent",
+                "_bibr_crf": "absent",
+                "_bibr_resize": "absent",
+                "_bibr_gbm": "absent",
+                "_bibr_tokenizer": "absent",
+            },
+            "ok",
+            "not installed (optional)",
+        ),
+        (
+            {
+                "_bibr_pdfium": "disabled",
+                "_bibr_crf": "disabled",
+                "_bibr_resize": "disabled",
+                "_bibr_gbm": "disabled",
+                "_bibr_tokenizer": "disabled",
+            },
+            "ok",
+            "disabled by BIBR_NATIVE",
+        ),
+        (
+            {
+                "_bibr_pdfium": "active",
+                "_bibr_crf": "broken: undefined symbol",
+                "_bibr_resize": "active",
+                "_bibr_gbm": "incompatible (expected api 1, got None)",
+                "_bibr_tokenizer": "active",
+            },
+            "warn",
+            "3/5 active",
+        ),
+    ],
+)
+def test_check_native_reports_all_states(monkeypatch, statuses, expected_level, needle):
+    from bibr.local.cli.doctor import _check_native
+    from bibr.utils import native as native_loader
+
+    monkeypatch.setattr(native_loader, "collect_status", lambda: dict(statuses))
+    rec = _Recorder()
+    _check_native(rec.ok, rec.warn)
+    assert len(rec.calls) == 1
+    assert rec.calls[0][0] == expected_level
+    assert needle in rec.calls[0][1]

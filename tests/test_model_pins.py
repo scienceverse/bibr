@@ -49,11 +49,19 @@ def test_config_defaults_pin_every_hub_model(monkeypatch):
 
 
 def test_default_segmenter_is_pinned_and_other_hub_models_are_not():
+    default = resolve_wtpsplit_model("scienceverse/bibr-sat-6l-sm-v31")
+    assert default.revision == "4e99a8878d1775a5acd48e503f9ffcc4231935c0"
+    assert default.default_threshold == 0.85
+    assert (default.default_block_size, default.default_eval_stride) == (256, 128)
     assert (
         resolve_wtpsplit_model("sat-6l-sm").revision == "d85d2b6ddfb19036c4c8e8b3b7ca45da684b0905"
     )
     assert resolve_wtpsplit_model("sat-12l-sm").revision is None
     assert resolve_wtpsplit_model("sat-6l-sm", revision="abc123").revision == "abc123"
+    override = resolve_wtpsplit_model("scienceverse/bibr-sat-6l-sm-v31", revision="abc123")
+    assert override.revision == "abc123"
+    assert override.default_threshold is None
+    assert override.default_block_size is None
 
 
 def test_serve_image_bakes_the_same_revisions(monkeypatch):

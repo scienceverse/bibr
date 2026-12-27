@@ -719,8 +719,9 @@ def test_cpu_splitter_reuses_the_cached_graph_where_links_are_refused(monkeypatc
 
 
 def test_segmenter_cuda_session_keeps_default_session_options(monkeypatch):
-    """CUDA sessions keep the CPU arena default (never disabling it) and at most
-    opt into the shared CUDA env allocator."""
+    """CUDA sessions keep the CPU arena default (never disabling it), cap their
+    host CPU intra-op threads with spinning off, and only bind the shared CUDA
+    env allocator when opted in."""
     _, _, init = _build_segmenter(
         monkeypatch,
         model_name="sat-6l-sm",
@@ -728,10 +729,12 @@ def test_segmenter_cuda_session_keeps_default_session_options(monkeypatch):
         session_providers=["CUDAExecutionProvider", "CPUExecutionProvider"],
     )
 
-    if "ort_kwargs" in init["kwargs"]:
-        sess_options = init["kwargs"]["ort_kwargs"]["sess_options"]
-        assert sess_options.enable_cpu_mem_arena is True
-        assert sess_options.get_session_config_entry("session.use_env_allocators") == "1"
+    assert "ort_kwargs" in init["kwargs"]
+    sess_options = init["kwargs"]["ort_kwargs"]["sess_options"]
+    assert sess_options.enable_cpu_mem_arena is True
+    assert 1 <= sess_options.intra_op_num_threads <= 2
+    assert sess_options.inter_op_num_threads == 1
+    assert sess_options.get_session_config_entry("session.intra_op.allow_spinning") == "0"
 
 
 @pytest.mark.parametrize(
@@ -932,3 +935,29 @@ def test_cpu_sub_batch_size_is_one_text_by_default_and_at_least_one():
     assert GlobalSettings(SEGMENTER_CPU_SUB_BATCH_SIZE=32).SEGMENTER_CPU_SUB_BATCH_SIZE == 32
     with pytest.raises(ValidationError):
         GlobalSettings(SEGMENTER_CPU_SUB_BATCH_SIZE=0)
+
+
+def test_pinned_v31_hub_segmenter_applies_calibrated_defaults_and_respects_overrides(monkeypatch):
+    monkeypatch.setattr(Settings, "WTPSPLIT_THRESHOLD", None)
+    monkeypatch.setattr(Settings, "WTPSPLIT_BLOCK_SIZE", None)
+    monkeypatch.setattr(Settings, "WTPSPLIT_STRIDE", None)
+    monkeypatch.setattr(Settings, "WTPSPLIT_MODEL_REVISION", None)
+
+    segmenter, _model, _init = _build_segmenter(
+        monkeypatch, model_name="scienceverse/bibr-sat-6l-sm-v31"
+    )
+    assert segmenter._split_kwargs() == {"threshold": 0.85, "block_size": 256, "stride": 128}
+
+    # Explicit constructor threshold + env windowing override the pinned defaults.
+    monkeypatch.setattr(Settings, "WTPSPLIT_BLOCK_SIZE", 512)
+    monkeypatch.setattr(Settings, "WTPSPLIT_STRIDE", 64)
+    overridden, _, _ = _build_segmenter(
+        monkeypatch, model_name="scienceverse/bibr-sat-6l-sm-v31", threshold=0.5
+    )
+    assert overridden._split_kwargs() == {"threshold": 0.5, "block_size": 512, "stride": 64}
+
+    # Upstream sat-6l-sm keeps wtpsplit-lite built-in defaults (no implicit overrides).
+    monkeypatch.setattr(Settings, "WTPSPLIT_BLOCK_SIZE", None)
+    monkeypatch.setattr(Settings, "WTPSPLIT_STRIDE", None)
+    upstream, _, _ = _build_segmenter(monkeypatch, model_name="sat-6l-sm")
+    assert upstream._split_kwargs() == {}

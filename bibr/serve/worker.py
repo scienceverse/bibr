@@ -444,6 +444,8 @@ async def _serve(api, requests, replies, timeout) -> None:
     tasks: set[asyncio.Task] = set()
     settings = getattr(api, "_settings", None)
     running = 0
+    completed_since_trim = 0
+    sustained_trim_every = 32
 
     def receive() -> None:
         while True:
@@ -532,14 +534,18 @@ async def _serve(api, requests, replies, timeout) -> None:
         await reply(uid, answer)
 
     async def run(uid: str, descriptor: dict) -> None:
-        nonlocal running
+        nonlocal running, completed_since_trim
         try:
             await handle(uid, descriptor)
         finally:
             running -= 1
+            completed_since_trim += 1
         # The reply is sent and handle's locals are gone. With nothing else
         # running or waiting, hand the freed memory back (bibr.utils.heap).
-        if not running and inbox.empty():
+        # Under sustained load where running never hits zero, trim periodically
+        # so freed glibc arena pages cannot grow unboundedly across long batches.
+        if (not running and inbox.empty()) or completed_since_trim >= sustained_trim_every:
+            completed_since_trim = 0
             await trim_after_chunk(settings)
 
     threading.Thread(target=receive, name="bibr-inference-requests", daemon=True).start()

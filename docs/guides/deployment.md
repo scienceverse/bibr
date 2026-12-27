@@ -613,8 +613,10 @@ docker compose down -v                                             # also clear 
 
 ### Custom sentence segmenter
 
-The multilingual `segment-any-text/sat-6l-sm` remains the default. A deployment can opt into
-a complete Hugging Face repo ID or an existing local ONNX bundle:
+The scholarly multilingual `scienceverse/bibr-sat-6l-sm-v31` is the default (with pinned
+commit, calibrated threshold `0.85`, and `256/128` windowing applied automatically). A
+deployment can opt into another Hugging Face repo ID, upstream `sat-6l-sm`, or an existing
+local ONNX bundle:
 
 ```bash
 # Hugging Face deployment bundle

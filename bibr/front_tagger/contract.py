@@ -143,19 +143,43 @@ def _region_text(region: FrontRegion) -> str:
     return re.sub(r"\s*\n\s*", " ", region.text or "").strip()
 
 
+_LABEL_ONEHOT: dict[str, tuple[float, ...]] = {
+    lbl: tuple(1.0 if candidate == lbl else 0.0 for candidate in LAYOUT_LABELS)
+    for lbl in LAYOUT_LABELS
+}
+
+
+def _word_feature_tuple(word: str, pos: int, n_words: int) -> tuple[float, ...]:
+    has_alpha = False
+    n_alpha = 0
+    all_upper = True
+    has_alnum = False
+    for ch in word:
+        if ch.isalpha():
+            has_alpha = True
+            has_alnum = True
+            n_alpha += 1
+            if not ch.isupper():
+                all_upper = False
+        elif ch.isdigit() or ch.isalnum():
+            has_alnum = True
+    wlen = len(word)
+    return (
+        1.0 if pos == 0 else 0.0,
+        pos / n_words if n_words else 0.0,
+        1.0 if (has_alpha and n_alpha > 1 and all_upper) else 0.0,
+        1.0 if word[:1].isupper() else 0.0,
+        1.0 if word.isdigit() else 0.0,
+        0.0 if has_alnum else 1.0,
+        1.0 if word in _MARKS else 0.0,
+        1.0 if _CJK_RE.match(word) is not None else 0.0,
+        (wlen if wlen < 20 else 20) / 20.0,
+    )
+
+
 def _word_features(word: str, pos: int, n_words: int) -> dict[str, float]:
-    alpha = [c for c in word if c.isalpha()]
-    return {
-        "is_region_start": float(pos == 0),
-        "word_pos_rel": pos / n_words if n_words else 0.0,
-        "is_upper": float(bool(alpha) and len(alpha) > 1 and all(c.isupper() for c in alpha)),
-        "is_capitalized": float(word[:1].isupper()),
-        "is_digit": float(word.isdigit()),
-        "is_punct": float(not any(c.isalnum() for c in word)),
-        "is_mark": float(word in _MARKS),
-        "is_cjk": float(bool(_CJK_RE.match(word))),
-        "len_scaled": min(len(word), 20) / 20.0,
-    }
+    vals = _word_feature_tuple(word, pos, n_words)
+    return dict(zip(_WORD_KEYS[1:], vals, strict=True))
 
 
 def build_tagger_input(
@@ -200,21 +224,24 @@ def build_tagger_input(
         # one name. The model and the answers keep the character that is printed.
         matches = list(WORD_RE.finditer(text.replace("\u2011", "-")))
         label = region.label if region.label in LAYOUT_LABELS else "other"
-        base = {key: float(row[key]) for key in _REGION_KEYS}
-        base["page_rel"] = float(region.page - first_page_index)
+        region_prefix = tuple(float(row[key]) for key in _REGION_KEYS) + (
+            float(region.page - first_page_index),
+        )
+        label_suffix = _LABEL_ONEHOT[label]
+        n_matches = len(matches)
         for pos, match in enumerate(matches):
-            values = {**base, **_word_features(match.group(), pos, len(matches))}
-            for layout_label in LAYOUT_LABELS:
-                values[f"label_{layout_label}"] = float(layout_label == label)
+            w_text = match.group()
             words.append(
                 TaggerWord(
-                    text=match.group(),
+                    text=w_text,
                     start=offset + match.start(),
                     end=offset + match.end(),
                     region=region_pos,
                 )
             )
-            features.append(tuple(values[key] for key in FEATURE_KEYS))
+            features.append(
+                region_prefix + _word_feature_tuple(w_text, pos, n_matches) + label_suffix
+            )
         parts.append(text)
         offset += len(text)
 

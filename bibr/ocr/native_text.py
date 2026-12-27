@@ -32,7 +32,7 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
 from bibr.ocr import _pdfium_bulk
@@ -1174,12 +1174,14 @@ def _build_page_char_records(
     *raw_out*, when given, receives ``"codes"`` and ``"boxes"`` (parallel to
     pdfium char indices) so callers can reuse them without re-walking pdfium.
     """
+    prefetched: dict[str, Any] = {}
     records, spaces_misplaced = _page_char_records(
         textpage,
         trace,
         spaces_at_glyph_end=False,
         raw_out=raw_out,
         has_legacy_math_font=has_legacy_math_font,
+        prefetched=prefetched,
     )
     if spaces_misplaced:
         records, _ = _page_char_records(
@@ -1188,6 +1190,7 @@ def _build_page_char_records(
             spaces_at_glyph_end=True,
             raw_out=raw_out,
             has_legacy_math_font=has_legacy_math_font,
+            prefetched=prefetched,
         )
     return _IndexedRecords(records)
 
@@ -1199,6 +1202,7 @@ def _page_char_records(
     spaces_at_glyph_end: bool,
     raw_out: PageTextCache | None = None,
     has_legacy_math_font: bool | None = None,
+    prefetched: dict[str, Any] | None = None,
 ) -> tuple[list[tuple[str, float, float, bool]], bool]:
     """The page's char records and whether its generated spaces lie out of place.
 
@@ -1225,12 +1229,21 @@ def _page_char_records(
             return -1.0
 
     is_hyphen = pdfium_c.FPDFText_IsHyphen
-    math_signs = math_font_repairs(textpage, enabled=has_legacy_math_font)
     is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
-    n_chars = textpage.count_chars()
-    bulk = None
-    if is_real_tp and _pdfium_bulk.reader is not None:
-        bulk = _pdfium_bulk.reader.read_chars(textpage, n_chars)
+    if prefetched is not None and "bulk" in prefetched:
+        math_signs = prefetched["math_signs"]
+        n_chars = prefetched["n_chars"]
+        bulk = prefetched["bulk"]
+    else:
+        math_signs = math_font_repairs(textpage, enabled=has_legacy_math_font)
+        n_chars = textpage.count_chars()
+        bulk = None
+        if is_real_tp and _pdfium_bulk.reader is not None:
+            bulk = _pdfium_bulk.reader.read_chars(textpage, n_chars)
+        if prefetched is not None:
+            prefetched["math_signs"] = math_signs
+            prefetched["n_chars"] = n_chars
+            prefetched["bulk"] = bulk
     if is_real_tp:
         _c_l = ctypes.c_double()
         _c_r = ctypes.c_double()

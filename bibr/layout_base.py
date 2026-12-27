@@ -19,6 +19,7 @@ rectangle becomes ``bbox_2d``) and decodes reading order from two order heads
 (:func:`bibr.layout_onnx.decode_detections_v4`, shared by both runtimes).
 """
 
+import inspect
 import logging
 import time
 from collections.abc import Mapping
@@ -170,6 +171,20 @@ class _LayoutImageProcessor(Protocol):
     def post_process_object_detection(
         self, outputs: object, *, threshold: float, target_sizes: object
     ) -> list[dict]: ...
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    """True when *fn* accepts keyword argument *name* (explicitly or via ``**kwargs``)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    if name in params:
+        return params[name].kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
 class BaseLayoutDetector:
@@ -399,17 +414,16 @@ class BaseLayoutDetector:
         if on_cpu:
             results = self._model.run_on_cpu(pil_images)
         elif pixel_values is not None and hasattr(self._model, "run_preprocessed"):
-            results = self._model.run_preprocessed(pixel_values, orig_sizes)
-        elif fixed_batch > 1:
-            try:
-                results = self._model.run(pil_images, fixed_batch=fixed_batch)
-            except TypeError:
-                results = self._model.run(pil_images)
-        elif not allow_inner_parallel:
-            try:
-                results = self._model.run(pil_images, allow_inner_parallel=False)
-            except TypeError:
-                results = self._model.run(pil_images)
+            if fixed_batch > 1 and _accepts_kwarg(self._model.run_preprocessed, "fixed_batch"):
+                results = self._model.run_preprocessed(
+                    pixel_values, orig_sizes, fixed_batch=fixed_batch
+                )
+            else:
+                results = self._model.run_preprocessed(pixel_values, orig_sizes)
+        elif fixed_batch > 1 and _accepts_kwarg(self._model.run, "fixed_batch"):
+            results = self._model.run(pil_images, fixed_batch=fixed_batch)
+        elif not allow_inner_parallel and _accepts_kwarg(self._model.run, "allow_inner_parallel"):
+            results = self._model.run(pil_images, allow_inner_parallel=False)
         else:
             results = self._model.run(pil_images)
         return [
