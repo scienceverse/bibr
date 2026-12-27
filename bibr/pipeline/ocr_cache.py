@@ -83,7 +83,8 @@ logger = logging.getLogger(__name__)
 # Version 34 keeps the title of a table caption that is printed up the page.
 # Version 35 reads the ligatures of Calibri in files of Microsoft's PDF printer.
 # Version 36 reads a printed line once where two text boxes overlap (35 is that of #402).
-_CACHE_FORMAT_VERSION = 36
+# Version 37 reads printed lines that no text box holds (35 is that of #402, 36 of #412).
+_CACHE_FORMAT_VERSION = 37
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

@@ -192,6 +192,15 @@ region whose OCR request failed; the page then carries an
 Remaining regions use the selected OCR runtime.
 Disabling the bypass leaves metadata, outline, and geometry inspection available.
 
+The boxes of the layout model can leave out a printed line: the last line of a paragraph
+whose box is a little too small, or a heading between two paragraphs. Before any region is
+read, bibr looks for such lines in the PDF's own text
+(`bibr/ocr/lines_without_box.py`). It widens the box of the paragraph, note or reference
+that the line goes on, by the distance, the size of the print, the indent and the length of
+the line above. A line in larger, bold or italic print, or alone after the end of a
+paragraph, gets a heading's box. Lines in the margins of the page stay out, as running heads
+and page numbers do.
+
 A PDF does not say whether the hyphen at the end of a line belongs to the word.
 bibr reads the word as the rest of the document prints it, with a hyphen or
 without. Where the document does not tell, it asks a dictionary

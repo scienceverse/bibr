@@ -139,6 +139,7 @@ def dominant_type(
     box: tuple[float, float, float, float],
     boxes: list[tuple[float, float, float, float] | None],
     *,
+    among: Sequence[int] | None = None,
     cache: dict[int, tuple[float, int, bool]] | None = None,
 ) -> tuple[float, int, bool] | None:
     """The type most letters in *box* are set in: size, weight and whether it is upright.
@@ -146,12 +147,12 @@ def dominant_type(
     *box* is left, bottom, right, top in PDF points, *boxes* the tight box of
     every char of the page. The size is the one on the page, the font size times
     the scale of the text matrix: many producers set every font at 1 pt and
-    scale it. For the weight see :func:`font_weight`. *cache* keeps the types of
-    the page's text objects between calls. None where the box holds no letter.
-    Never raises.
+    scale it. For the weight see :func:`font_weight`. *among* are the numbers of the
+    chars to look at, if not all. *cache* keeps the types of the page's text objects
+    between calls. None where the box holds no letter. Never raises.
     """
     try:
-        return _dominant_type(textpage, box, boxes, {} if cache is None else cache)
+        return _dominant_type(textpage, box, boxes, {} if cache is None else cache, among)
     except Exception:  # noqa: BLE001 - the type only refines the level of a heading
         logger.debug("Could not read the type of a text box", exc_info=True)
         return None
@@ -198,6 +199,7 @@ def _dominant_type(
     box: tuple[float, float, float, float],
     boxes: list[tuple[float, float, float, float] | None],
     cache: dict[int, tuple[float, int, bool]],
+    among: Sequence[int] | None = None,
 ) -> tuple[float, int, bool] | None:
     import pypdfium2 as pdfium
 
@@ -206,7 +208,8 @@ def _dominant_type(
     left, bottom, right, top = box
     char_type = _type_reader(textpage, cache)
     letters: Counter[tuple[float, int, bool]] = Counter()
-    for index, glyph in enumerate(boxes):
+    for index in range(len(boxes)) if among is None else among:
+        glyph = boxes[index]
         if (
             glyph is None
             or not bottom <= (glyph[1] + glyph[3]) / 2 <= top

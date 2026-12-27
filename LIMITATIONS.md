@@ -425,6 +425,9 @@ With `--regions` (`include_regions=true` in the API),
 - A passage can be missing from the text, without a warning. In 2 of the
   [300 new papers](#on-300-new-papers), one or more paragraphs of results were lost or
   stood inside a table.
+- A printed line can be missing where no box of the layout model holds it. bibr takes such
+  a line up if it goes on a text next to it or is a heading. Other lines stay out, for
+  example those in the margins of the page.
 - Some fonts name the wrong character, and bibr does not warn about it. A minus or ±
   can come out as `�`, so `r = −0.87` becomes `r = �0.87` (14 of the new papers,
   most of it in one). In one paper every `=` became `5`, so `N = 674` reads
