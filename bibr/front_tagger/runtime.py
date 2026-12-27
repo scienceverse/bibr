@@ -24,7 +24,7 @@ import sys
 import threading
 from dataclasses import replace
 from functools import partial
-from itertools import takewhile
+from itertools import islice, takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -515,7 +515,7 @@ def tag_front_matter(
     replaces the missing one; every other field keeps the first window's
     answer, also when a later window fails to run.
 
-    With ``rules``, seven more readings:
+    With ``rules``, eight more readings:
 
     - an author list whose lines are boxes of their own is read as one region
       (:func:`~bibr.front_tagger.byline_boxes.with_byline_joined`);
@@ -538,7 +538,9 @@ def tag_front_matter(
     - an abstract that runs off the end of its window
       (:attr:`~bibr.front_tagger.assemble.TaggedFrontMatter.abstract_runs_on`)
       is read on from the window that starts on its page
-      (:func:`_continue_abstract`).
+      (:func:`_continue_abstract`);
+    - the authors of a paper that names them behind its text are read there,
+      with their addresses (:func:`_with_closing_byline`).
     """
     if rules:
         from bibr.front_tagger.byline_boxes import with_byline_joined
@@ -561,7 +563,86 @@ def tag_front_matter(
             ):
                 return replace(later, disclosure_cover=True)
 
-    return _tag_windows(tagger, regions, first_page_index, rules, min_confidence)
+    result = _tag_windows(tagger, regions, first_page_index, rules, min_confidence)
+    return _with_closing_byline(tagger, regions, first_page_index, result) if rules else result
+
+
+# How many blocks of names are read behind the text. Papers have at most 20; a whole
+# volume of proceedings can have a thousand.
+_MAX_CLOSING_BLOCKS = 20
+
+
+def _with_closing_byline(
+    tagger: OnnxFrontTagger,
+    regions: Sequence[FrontRegion],
+    first_page_index: int,
+    result: TaggedFrontMatter,
+) -> TaggedFrontMatter:
+    """Read the authors where a paper signs off with them, if none stands in front of its text.
+
+    The title and the rows of names behind the text are tagged as one title page.
+    The answer counts only when the tagger marks a family name for each person in
+    these rows and the authors read are exactly these people. It also replaces
+    authors that the opening pages gave from behind the text (the same rows, a
+    list of ORCID iDs, who wrote what), when the rows name them all.
+    """
+    from bibr.extract.front_role_features import FrontRegion
+    from bibr.front_tagger.assemble import _TITLE_PROBLEMS, assemble
+    from bibr.front_tagger.closing_byline import (
+        closing_bylines,
+        names_all,
+        names_each,
+        opening_rows,
+        printed_in,
+    )
+    from bibr.front_tagger.contract import build_tagger_input
+
+    authors = result.byline.authors if result.byline else []
+    title = result.title_keywords.title if result.title_keywords else None
+    if authors and printed_in(opening_rows(regions, first_page_index, title), authors):
+        return result
+    blocks = (
+        closing
+        for closing in closing_bylines(regions, first_page_index, title)
+        if names_each(closing.names, authors)
+    )
+    for closing in islice(blocks, _MAX_CLOSING_BLOCKS):
+        page = [
+            replace(region, page=first_page_index, index=index, label="text")
+            for index, region in enumerate(closing.regions, start=1)
+        ]
+        if title:
+            head = FrontRegion(first_page_index, 0, "doc_title", title, 0.1, 0.08, 0.9, 0.14)
+            page.insert(0, head)
+        inp = build_tagger_input(page, first_page_index=first_page_index)
+        try:
+            tags, confidences = tagger.tag(inp)
+            later = assemble(inp, tags, confidences, rules=True)
+        except Exception:  # noqa: BLE001 - the opening pages' answer still stands
+            logger.warning("Could not read the authors behind the text", exc_info=True)
+            return result
+        # The rules in `assemble` read names under a title that the tagger left alone.
+        marked = sum(tag == "B-FAMILY" for tag in tags)
+        tagged: dict[int, set[str]] = {}
+        for word, tag in zip(inp.words, tags, strict=True):
+            tagged.setdefault(inp.regions[word.region].index - 1, set()).add(tag[2:])
+        # "New York" below an address looks like a name.
+        addresses = [
+            row for row, found in tagged.items() if "AFFILIATION" in found and "FAMILY" not in found
+        ]
+        names = closing.names_without(addresses)
+        if marked >= len(names) and later.byline and names_all(names, later.byline.authors):
+            return replace(
+                result,
+                byline=later.byline,
+                confidence={**result.confidence, "authors": later.confidence["authors"]},
+                problems=[p for p in result.problems if p in _TITLE_PROBLEMS]
+                + [p for p in later.problems if p not in _TITLE_PROBLEMS],
+                unattached_affiliations=later.unattached_affiliations,
+                untagged_affiliations=later.untagged_affiliations,
+                closing_text="\n".join(region.text for region in closing.regions),
+            )
+    return result
 
 
 def _tag_windows(

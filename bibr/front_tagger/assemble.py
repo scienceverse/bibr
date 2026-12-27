@@ -303,6 +303,9 @@ class TaggedFrontMatter:
     #: page can stand in a table or a text box, outside the document's rows of
     #: text. Empty for a PDF.
     opening_text: str = ""
+    #: The rows behind the running text that the byline was read from, in a paper
+    #: that signs off with its authors. Empty otherwise, and unless ``rules``.
+    closing_text: str = ""
 
     def affiliation_rows(self, *, untagged: bool = True) -> list[Affiliation]:
         """The affiliations no author carries, as rows that name no author.

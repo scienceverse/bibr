@@ -245,6 +245,10 @@ column name, and names the tables to check first.
   and the number of a footnote are no longer part of the title, a title printed twice is read
   once, and a first word that was missing is there. A note as large as the title ("This
   manuscript is under review") could leave a paper without title, authors and abstract.
+- **Letters and editorials that name their authors at the end.** Standard mode reads the
+  names below the last paragraph, with their addresses. It left such papers without
+  authors, or without addresses. In 90 letters and short papers that nobody had looked at
+  before, 304 of the 387 authors are right, before 273, and no paper got worse.
 - More affiliations and e-mail addresses. Affiliation lists at the end of an article are
   found in more places: in Nature's journals, where only the page footer points to them, in
   PNAS, where the letters of the ORCID icon stood in the byline, and in BMJ journals when the
