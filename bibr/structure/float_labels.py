@@ -31,6 +31,10 @@ _WORDS: dict[str, str] = {"figure": FIGURE_WORD, "table": TABLE_WORD}
 # "TABEL" with a label "A", nor "FIGURE LEGENDS" as "FIGUR" with "E".
 OTHER_TABLE_WORD = r"(?:Tabella|Tabelle|Tabela|Tabell|Tabel|Tableau|Tabla)(?![A-Za-z])"
 OTHER_FIGURE_WORD = r"(?:Figura|Figuur|Figur|Abbildung|Abb\.)(?![A-Za-z])"
+# What a table caption opens with, up to its label: the word and the space
+# after it ("Table 2", "Tabelle 2"), or the abbreviation "Tab. 2" of German
+# and central European journals, which may be printed without the space.
+TABLE_CAPTION_OPENER = rf"(?:(?:Table|{OTHER_TABLE_WORD})\s+|Tab\.\s*)"
 _CAPTION_WORDS: dict[str, str] = {
     "figure": rf"(?:{FIGURE_WORD}|{OTHER_FIGURE_WORD})",
     "table": rf"(?:{TABLE_WORD}|{OTHER_TABLE_WORD})",

@@ -30,6 +30,7 @@ from bibr.structure.float_labels import (
     OTHER_FLOAT_CAPTION_RE,
     OTHER_TABLE_WORD,
     SUPPLEMENT_WORD,
+    TABLE_CAPTION_OPENER,
     opening_label,
 )
 from bibr.structure.footnote_buffer import printed_marker
@@ -65,7 +66,7 @@ _BARE_LABEL_RE = re.compile(
     rf"^\s*{SUPPLEMENT_WORD}?{_FLOAT_WORD}\s+{LABEL}\s*[.:]?\s*$", re.IGNORECASE
 )
 _BARE_TABLE_LABEL_RE = re.compile(
-    rf"^\s*{SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*[.:]?\s*$", re.I
+    rf"^\s*{SUPPLEMENT_WORD}?{TABLE_CAPTION_OPENER}{LABEL}\s*[.:]?\s*$", re.I
 )
 _DOI_OR_URL_ONLY_RE = re.compile(r"^\s*(?:doi:\s*|https?://)\S+\s*$", re.IGNORECASE)
 _TERMINAL_RE = re.compile(r"[.!?][\"'”’)\]]*\s*$")

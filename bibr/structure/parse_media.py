@@ -44,6 +44,7 @@ from bibr.structure.float_labels import (
     OTHER_FLOAT_CAPTION_RE,
     OTHER_TABLE_WORD,
     SUPPLEMENT_WORD,
+    TABLE_CAPTION_OPENER,
     caption_label,
     is_continuation_caption,
     named_otherwise,
@@ -363,7 +364,7 @@ class MediaHandlersMixin(PDFParserState):
     # "Table S2:", "Figure A1.", "TABLE IV.", "Supplementary Table 4:".
     #
     _TABLE_CAPTION_RE = re.compile(
-        rf"^({SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*(?:[:–\-—|]|\.(?!\d)).*)$",
+        rf"^({SUPPLEMENT_WORD}?{TABLE_CAPTION_OPENER}{LABEL}\s*(?:[:–\-—|]|\.(?!\d)).*)$",
         re.IGNORECASE | re.DOTALL,
     )
     # Unpunctuated table captions printed without a separator after the number
@@ -374,7 +375,7 @@ class MediaHandlersMixin(PDFParserState):
     # "Supplementary Table S8 depicts…"), and callers additionally require a
     # table region on the same page.
     _UNPUNCTUATED_TABLE_CAPTION_RE = re.compile(
-        rf"^({SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s+"
+        rf"^({SUPPLEMENT_WORD}?{TABLE_CAPTION_OPENER}{LABEL}\s+"
         r"(?:(?-i:[A-Z])|\(?\s*cont(?:inued|inuation|\.)\b).*)$",
         re.IGNORECASE | re.DOTALL,
     )
@@ -389,7 +390,7 @@ class MediaHandlersMixin(PDFParserState):
     # backends emit "Table 1 Overview" (space) or "Table 1 | Overview" (pipe).
     # Any printed label counts, so "Table S1" is routed to the tables too.
     _LOOSE_TABLE_CAPTION_RE = re.compile(
-        rf"^{SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+(?:{LABEL}|contin(?:ued|uation)\b)",
+        rf"^{SUPPLEMENT_WORD}?{TABLE_CAPTION_OPENER}(?:{LABEL}|contin(?:ued|uation)\b)",
         re.IGNORECASE,
     )
 
@@ -415,7 +416,7 @@ class MediaHandlersMixin(PDFParserState):
     # "Table 3", "Table 3.1", "Table S2", "Figure A1", "TABLE IV", and the
     # "Supplementary Table 4" spelling.
     _BARE_TABLE_LABEL_RE = re.compile(
-        rf"^(?:{SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*[.:|]?|Table\s?[.:])\s*$",
+        rf"^(?:{SUPPLEMENT_WORD}?{TABLE_CAPTION_OPENER}{LABEL}\s*[.:|]?|Table\s?[.:])\s*$",
         re.IGNORECASE,
     )
     _EXPLICIT_FIGURE_RE = re.compile(
@@ -423,13 +424,14 @@ class MediaHandlersMixin(PDFParserState):
         re.IGNORECASE,
     )
     _TABLE_LABEL_RE = re.compile(
-        rf"^(?P<supplement>{SUPPLEMENT_WORD})?(?:Table|{OTHER_TABLE_WORD})\s+(?P<label>{LABEL})",
+        rf"^(?P<supplement>{SUPPLEMENT_WORD})?{TABLE_CAPTION_OPENER}(?P<label>{LABEL})",
         re.IGNORECASE,
     )
     # A caption region that opens with the word "Table" is a table's even when
     # OCR garbled the label ("Table Il", "T able |"); it never captions a figure.
     _TABLE_WORD_CAPTION_RE = re.compile(
-        rf"^{SUPPLEMENT_WORD}?(?:T\s?able|{OTHER_TABLE_WORD})\b", re.IGNORECASE
+        rf"^{SUPPLEMENT_WORD}?(?:(?:T\s?able|{OTHER_TABLE_WORD})\b|Tab\.(?![A-Za-z]))",
+        re.IGNORECASE,
     )
     _ROMAN_LABEL_RE = re.compile(r"[IVXLCDM]+")
     _DOTTED_NUMBER_RE = re.compile(r"(?P<major>\d+)(?:\.\d+)*")
@@ -440,7 +442,7 @@ class MediaHandlersMixin(PDFParserState):
     _CONTINUED_MARKER_RE = re.compile(r"[(\[]\s*continued\s*[)\]]", re.IGNORECASE)
     # The label over a table's next part, in brackets as a whole: "(Table 1 continued)".
     _CONTINUED_LABEL_RE = re.compile(
-        rf"\(\s*((?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*,?\s*continued)\s*\.?\)\.?", re.IGNORECASE
+        rf"\(\s*({TABLE_CAPTION_OPENER}{LABEL}\s*,?\s*continued)\s*\.?\)\.?", re.IGNORECASE
     )
     # A cell of numbers and signs only: "69", ".92*", "4 (0-6)". A year names a column.
     _NUMBER_CELL_RE = re.compile(
@@ -450,7 +452,7 @@ class MediaHandlersMixin(PDFParserState):
     # "(Continues)", "TABLE 2 | (Continued)", "Appendix 1—table 1 Continued".
     _TABLE_GOES_ON_RE = re.compile(
         r"\(?\s*(?:(?:Appendix\s+\w+\s?[\u2013\u2014-]\s?)?"
-        rf"(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*[,.:|]?\s*\(?)?\s*"
+        rf"{TABLE_CAPTION_OPENER}{LABEL}\s*[,.:|]?\s*\(?)?\s*"
         r"cont(?:inued|inues|['’]?d)?\.?(?:\s+on\s+(?:the\s+)?next\s+page)?\s*\)?\.?",
         re.IGNORECASE,
     )
