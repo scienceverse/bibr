@@ -2005,6 +2005,41 @@ def test_abstract_ends_at_its_closing_words_not_at_words_it_shares():
     assert [sent.text_id for sent in tail] == [5, 6, 7, 8]
 
 
+def test_chinese_introduction_without_a_heading_behind_the_keywords():
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    keywords = [
+        "幽门螺杆菌；胃癌；危险因素；队列研究",
+        "基金项目：国家自然科学基金资助项目（82073643）；北京市自然科学基金资助项目（7212010）。",
+        "[作者简介] 李四（1995－），女，江苏苏州人，博士研究生，研究方向为消化系统肿瘤的流行病学。",
+    ]
+    opening = [
+        "胃癌是全球常见的恶性肿瘤之一，我国每年新发病例约占全球的四成以上，疾病负担十分沉重，防治形势严峻。",
+        "幽门螺杆菌感染是胃癌最重要的危险因素，多数非贲门部位的胃癌与其感染有关，根除治疗可以降低发病的风险。",
+        "然而，部分患者在成功根除幽门螺杆菌之后仍会发生胃癌，其原因尚不清楚，相关的危险因素也很少得到研究。",
+        "既往研究多为单中心的回顾性分析，样本量较小，随访时间也较短，因此各项研究之间的结论并不完全一致。",
+        "此外，这些研究大多没有考虑萎缩性胃炎和肠上皮化生的程度，而两者都被认为与胃癌的发生有密切的关系。",
+        "本研究对根除治疗成功的患者进行长期随访，分析胃癌发生的危险因素，为制订随访和筛查的策略提供依据。",
+    ]
+    rows = [*keywords, *opening, "选取某院收治的患者为研究对象。"]
+    contents = _make_contents(
+        [
+            PaperSection(1, "根除后胃癌的危险因素", 1, 0, CanonicalSection.TITLE, 1.0, "t"),
+            PaperSection(2, "关键词", 1, 0, CanonicalSection.KEYWORDS, 1.0, "exact_alias"),
+            PaperSection(3, "1 资料与方法", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+        ],
+        [
+            PaperSentence(i, text, 3 if i == len(rows) else 2, i, page_number=1)
+            for i, text in enumerate(rows, start=1)
+        ],
+    )
+
+    _apply_positional_intro_fallback(contents)
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.text for s in contents.sentences if s.section_id == intro.section_id] == opening
+
+
 def test_positional_intro_fallback_reads_every_abstract_section():
     """An "In Brief" blurb typed as abstract does not hide the Abstract that carries
     the unheaded introduction."""

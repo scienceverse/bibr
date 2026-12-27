@@ -12,7 +12,11 @@ from types import SimpleNamespace
 import pytest
 
 from bibr.config import Settings
-from bibr.segmenter_base import BaseSentenceSegmenter, resolve_wtpsplit_model
+from bibr.segmenter_base import (
+    BaseSentenceSegmenter,
+    _is_trivial_single_sentence,
+    resolve_wtpsplit_model,
+)
 
 
 class _EchoSplitModel:
@@ -616,6 +620,29 @@ def test_collect_split_result_falls_back_only_for_tokenizer_rejected_text():
         ["bad text. More bad."],
         ["last ok"],
     ]
+
+
+def test_sentences_end_behind_the_full_stops_of_chinese_and_japanese():
+    seg = object.__new__(BaseSentenceSegmenter)
+    seg.model = _EchoSplitModel()
+    seg._threshold = None
+
+    out = seg._collect_split_result(["结果见表1。两组无差异。", "One sentence. And another."])
+
+    assert out == [["结果见表1。", "两组无差异。"], ["One sentence. And another."]]
+
+
+def test_the_fallback_for_rejected_text_ends_sentences_at_wide_full_stops():
+    seg = object.__new__(BaseSentenceSegmenter)
+    seg.model = _FailsOnBadModel()
+    seg._threshold = None
+
+    assert seg._collect_split_result(["bad 结果。方法。"]) == [["bad 结果。", "方法。"]]
+
+
+@pytest.mark.parametrize("text", ["評価した．果皮障害度は目視で調べた．", "結果｡考察｡"])
+def test_a_short_paragraph_with_two_wide_full_stops_goes_to_the_model(text):
+    assert not _is_trivial_single_sentence(text)
 
 
 def test_segmenter_cpu_session_disables_the_cpu_arena(monkeypatch):
