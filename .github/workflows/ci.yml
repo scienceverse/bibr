@@ -255,7 +255,13 @@ jobs:
         run: uv run --locked pytest -m "not slow" -n 4 --dist worksteal -q
 
       - name: Compare optional native extensions with the Python paths
-        run: uv run --locked --with ./native python -m pytest -q tests/test_native_accelerators.py
+        env:
+          BIBR_REQUIRE_NATIVE: "1"
+        run: |
+          out="${RUNNER_TEMP}/native-wheel"
+          rm -rf "$out"
+          uv build --wheel ./native --build-constraints native/build-constraints.txt --out-dir "$out"
+          uv run --locked --with "$out"/*.whl python -m pytest -q tests/test_native_accelerators.py
 
       - name: Prune uv cache
         if: always()
@@ -314,6 +320,15 @@ jobs:
           OMP_NUM_THREADS: "1"
         run: uv run --locked pytest -m "not slow" -n 4 --dist worksteal -q
 
+      - name: Compare optional native extensions with the Python paths
+        env:
+          BIBR_REQUIRE_NATIVE: "1"
+        run: |
+          out="${RUNNER_TEMP}/native-wheel"
+          rm -rf "$out"
+          uv build --wheel ./native --build-constraints native/build-constraints.txt --out-dir "$out"
+          uv run --locked --with "$out"/*.whl python -m pytest -q tests/test_native_accelerators.py
+
       - name: Prune uv cache
         if: always()
         run: uv cache prune --ci
@@ -364,6 +379,16 @@ jobs:
             echo "torch leaked into the core wheel" >&2
             exit 1
           fi
+
+      - name: Build and smoke the native companion
+        run: |
+          out="${RUNNER_TEMP}/bibr-native-dist"
+          rm -rf "$out"
+          uv build ./native --build-constraints native/build-constraints.txt --out-dir "$out"
+          uv tool run --from twine==7.0.0 twine check --strict "$out"/*
+          uv pip install --python "${RUNNER_TEMP}/bibr-wheel-smoke/bin/python" "$out"/*.whl
+          "${RUNNER_TEMP}/bibr-wheel-smoke/bin/python" -c \
+            "from bibr.utils.native import collect_status; st = collect_status(); assert len(st) == 5 and set(st.values()) == {'active'}, st"
 
       - name: Upload verified distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

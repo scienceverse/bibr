@@ -10,6 +10,8 @@ import cython
 import numpy as np
 from libc.math cimport isnan
 
+API_VERSION = 1
+
 
 @cython.boundscheck(False)
 @cython.wraparound(False)
@@ -60,6 +62,9 @@ def raw_predict(
             c = 0
             for t in range(n_trees):
                 node = roots[t]
+                if node < 0 or node >= n_nodes:
+                    walked_ok = 0
+                    break
                 step = 0
                 while not is_leaf[node]:
                     if step >= max_steps:
@@ -75,6 +80,9 @@ def raw_predict(
                     else:
                         go_left = 1 if val <= threshold[node] else 0
                     node = children[(node << 1) + go_left]
+                    if node < 0 or node >= n_nodes:
+                        walked_ok = 0
+                        break
                     step += 1
                 if not walked_ok:
                     break

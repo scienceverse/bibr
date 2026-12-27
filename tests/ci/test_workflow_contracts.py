@@ -80,6 +80,7 @@ def test_linux_runner_routing_guards_public_repositories_and_forks() -> None:
                 continue
             if (path.name, job_id) in {
                 ("release.yml", "publish-pypi"),
+                ("native-wheels.yml", "publish"),
                 ("ci.yml", "deploy-production"),
             }:
                 # Publishing jobs use disposable GitHub-hosted runners.
@@ -221,6 +222,7 @@ def test_ci_exposes_one_stable_required_aggregator() -> None:
         ("maintenance.yml", "PYTHON_VERSION"),
         ("fresh-install.yml", "PYTHON_VERSION"),
         ("release.yml", "PYTHON_VERSION"),
+        ("native-wheels.yml", "PYTHON_VERSION"),
         ("docker.yml", "PYTHON_VERSION"),
     ],
 )

@@ -49,10 +49,10 @@ from typing import Any, NamedTuple, cast
 import numpy as np
 import numpy.typing as npt
 
-try:
-    from _bibr_gbm import raw_predict as _native_raw_predict  # type: ignore[import-not-found]
-except ImportError:
-    _native_raw_predict = None
+from bibr.utils.native import load as _load_native
+
+_native_gbm_mod = _load_native("_bibr_gbm", api=1)
+_native_raw_predict = _native_gbm_mod.raw_predict if _native_gbm_mod is not None else None
 
 logger = logging.getLogger(__name__)
 _ORT_TREE_MIN_TREES = 500

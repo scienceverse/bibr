@@ -4,6 +4,8 @@ import cython
 import numpy as np
 from libc.math cimport isnan
 
+API_VERSION = 1
+
 
 @cython.boundscheck(False)
 @cython.wraparound(False)

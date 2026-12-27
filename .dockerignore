@@ -11,6 +11,12 @@ __pycache__
 *.egg-info/
 build/
 dist/
+native/build/
+native/dist/
+native/*.egg-info/
+native/*.c
+native/*.so
+native/*.pyd
 
 # Virtual environments
 env/

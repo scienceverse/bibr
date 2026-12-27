@@ -11,6 +11,8 @@ from libc.math cimport INFINITY
 from libc.stdint cimport int32_t, uint32_t
 from libc.stdlib cimport free, malloc, realloc
 
+API_VERSION = 1
+
 
 cdef inline int32_t _csr_find_u32(
     const uint32_t* arr,

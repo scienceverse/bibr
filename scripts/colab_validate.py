@@ -254,10 +254,10 @@ def parse_url_manifest(manifest: Path, limit: int | None = None) -> list[tuple[s
 
 
 def build_local_patch_bundle(repo_root: Path) -> dict[str, Any]:
-    """Capture uncommitted edits & new files under ``bibr/`` for fast Colab hot-patching."""
+    """Capture uncommitted edits & new files under ``bibr/`` and ``native/`` for Colab."""
     git_bin = shutil.which("git") or "git"
     diff_proc = subprocess.run(  # noqa: S603 - fixed local git diff command
-        [git_bin, "-C", str(repo_root), "diff", "HEAD", "--", "bibr/"],
+        [git_bin, "-C", str(repo_root), "diff", "HEAD", "--", "bibr/", "native/"],
         capture_output=True,
         text=True,
         check=True,
@@ -272,15 +272,17 @@ def build_local_patch_bundle(repo_root: Path) -> dict[str, Any]:
             "--exclude-standard",
             "--",
             "bibr/",
+            "native/",
         ],
         capture_output=True,
         text=True,
         check=True,
     )
+    allowed_suffixes = (".py", ".pyx", ".toml", ".md", ".txt", ".in")
     new_files: dict[str, str] = {}
     for rel in untracked_proc.stdout.splitlines():
         rel = rel.strip()
-        if not rel or not rel.endswith(".py"):
+        if not rel or not rel.endswith(allowed_suffixes):
             continue
         full = repo_root / rel
         if full.is_file():
@@ -462,6 +464,7 @@ def build_bootstrap_script(
     git_ref: str,
     work_dir: str,
     patch_bundle: dict[str, Any] | None,
+    install_native: bool = False,
 ) -> str:
     """Generate the remote Python bootstrap script executed inside Colab."""
     patch_json = json.dumps(patch_bundle) if patch_bundle is not None else "null"
@@ -474,6 +477,7 @@ def build_bootstrap_script(
         SRC = WORK / "src"
         VENV = WORK / ".venv"
         PY = VENV / "bin" / "python"
+        INSTALL_NATIVE = {install_native!r}
         WORK.mkdir(parents=True, exist_ok=True)
         for sub in ("hf-cache", "ort-cache", "xdg-cache", "in_pdfs", "out_json", "logs"):
             (WORK / sub).mkdir(parents=True, exist_ok=True)
@@ -494,7 +498,7 @@ def build_bootstrap_script(
             run(["git", "clone", "--depth", "1", "--branch", {git_ref!r}, {repo_url!r}, str(SRC)])
         else:
             run(["git", "-C", str(SRC), "checkout", "--", "."], check=False)
-            run(["git", "-C", str(SRC), "clean", "-fd", "bibr/"], check=False)
+            run(["git", "-C", str(SRC), "clean", "-fd", "bibr/", "native/"], check=False)
             run(["git", "-C", str(SRC), "fetch", "--depth", "1", "origin", {git_ref!r}], check=False)
             run(["git", "-C", str(SRC), "checkout", "FETCH_HEAD"], check=False)
 
@@ -511,11 +515,12 @@ def build_bootstrap_script(
                 target.write_bytes(base64.b64decode(b64_data))
             print(f"[PATCH] Applied local diff ({{len(diff_bytes)}}B) + {{len(patch_bundle.get('new_files') or {{}})}} new file(s)", flush=True)
 
+        uv = shutil.which("uv")
+        if not uv:
+            run([sys.executable, "-m", "pip", "install", "-q", "uv"])
+            uv = shutil.which("uv") or "uv"
+
         if not PY.exists():
-            uv = shutil.which("uv")
-            if not uv:
-                run([sys.executable, "-m", "pip", "install", "-q", "uv"])
-                uv = shutil.which("uv") or "uv"
             run([uv, "venv", "--python", "3.13", str(VENV)])
             run([uv, "pip", "install", "--python", str(PY), "-e", f"{{SRC}}[local,serve]"])
             # Ensure GPU onnxruntime wins over CPU onnxruntime (Colab/pip dependency gotcha).
@@ -524,6 +529,27 @@ def build_bootstrap_script(
             # 580 or newer). [cuda,cudnn] installs the CUDA libraries it loads.
             run([uv, "pip", "uninstall", "--python", str(PY), "onnxruntime"], check=False)
             run([uv, "pip", "install", "--python", str(PY), "onnxruntime-gpu[cuda,cudnn]==1.26.0"])
+
+        if INSTALL_NATIVE:
+            native_dir = SRC / "native"
+            if not (native_dir / "pyproject.toml").is_file():
+                raise RuntimeError(f"--native requested, but {{native_dir / 'pyproject.toml'}} does not exist on this ref")
+            shutil.rmtree(native_dir / "build", ignore_errors=True)
+            cmd = [uv, "pip", "install", "--python", str(PY), "--no-deps", "--reinstall"]
+            constraints = native_dir / "build-constraints.txt"
+            if constraints.is_file():
+                cmd.extend(["--build-constraints", str(constraints)])
+            cmd.append(str(native_dir))
+            run(cmd)
+        else:
+            run([uv, "pip", "uninstall", "--python", str(PY), "bibr-native"], check=False)
+
+        native_check = (
+            "from bibr.utils.native import format_status; "
+            "lvl, msg = format_status(); "
+            "print('NATIVE_STATUS=', lvl, msg)"
+        )
+        run([str(PY), "-c", native_check], check=False)
 
         # Run a one-node graph on the GPU: a GPU build lists CUDAExecutionProvider even
         # when its CUDA libraries cannot load, and then runs every model on the CPU.
@@ -1152,6 +1178,7 @@ def run_shard(
             git_ref=args.git_ref,
             work_dir=args.work_dir,
             patch_bundle=patch_bundle,
+            install_native=args.native,
         )
         boot = run_colab_cmd(
             ["exec", "-s", spec.session_name, "--timeout", "900"],
@@ -1359,7 +1386,12 @@ def build_parser() -> argparse.ArgumentParser:
     colab_g.add_argument(
         "--apply-local-diff",
         action="store_true",
-        help="Apply uncommitted local git diff + new files under bibr/ on top of --git-ref",
+        help="Apply uncommitted local git diff + new files under bibr/ and native/ on top of --git-ref",
+    )
+    colab_g.add_argument(
+        "--native",
+        action="store_true",
+        help="Build and install optional ./native (bibr-native) Cython accelerators in the Colab venv",
     )
     colab_g.add_argument(
         "--keep-session",

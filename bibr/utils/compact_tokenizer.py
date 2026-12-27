@@ -37,13 +37,11 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from bibr.utils.heap import release_free_heap
+from bibr.utils.native import load as _load_native
 
 logger = logging.getLogger(__name__)
 
-try:
-    import _bibr_tokenizer as _native_tok  # type: ignore[import-not-found]
-except ImportError:
-    _native_tok = None
+_native_tok = _load_native("_bibr_tokenizer", api=1)
 
 _UNI_MAGIC = b"BUNI0001"
 _UNI_HEADER_FMT = "<8sIIIIIIIIIIIIff"  # 8 + 12*4 + 2*4 = 64 bytes

@@ -618,12 +618,19 @@ layout backend below. For an existing environment, run
 works without the extensions. They are a separate build from source.
 
 The extensions read character boxes and font object identities in bulk
-through the current PDFium library, run the two bicubic resize passes and
-normalization for the V4 CPU preprocessor, and decode Viterbi paths for the
-front-matter and reference models. They use the existing models, thresholds,
-and text repair rules. Unsupported PDFium bindings use the Python reader.
-CUDA preprocessing stays on the GPU. These steps can be a small fraction
-of a complete extraction, so measure whole papers on your target machine.
+through the current PDFium library (`_bibr_pdfium`), run the two bicubic
+resize passes and normalization for the V4 CPU preprocessor (`_bibr_resize`),
+decode Viterbi paths for the front-matter and reference models (`_bibr_crf`),
+walk compact `bibr-gbm/1` tree ensembles (`_bibr_gbm`), and run Unigram
+Viterbi and BPE merges over memory-mapped tokenizer tables (`_bibr_tokenizer`).
+They use the existing models, thresholds, and text repair rules, and match the
+pure-Python and NumPy paths bit-for-bit. Unsupported PDFium bindings fall back
+to the Python reader, and `BIBR_NATIVE=0` disables all five accelerators at
+startup. `bibr doctor` and `bibr serve` startup logs report which accelerators
+are active. The `bibr serve` container image compiles and includes
+`bibr-native` automatically. CUDA preprocessing stays on the GPU. These steps
+can be a small fraction of a complete extraction, so measure whole papers on
+your target machine.
 
 PDF inspection still runs on the CPU when the models use CUDA or Metal.
 In an existing CUDA environment, install `./native` into the same environment

@@ -56,15 +56,14 @@ from PIL import Image
 
 from bibr.exceptions import ConfigurationError
 from bibr.utils.ml_runtime import ONNX_MODEL, read_onnx_manifest
+from bibr.utils.native import load as _load_native
 from bibr.utils.onnx_providers import available_cpu_count
 
 if TYPE_CHECKING:
     from onnxruntime import IOBinding
 
-try:
-    from _bibr_resize import resize as _native_resize  # type: ignore[import-not-found]
-except ImportError:
-    _native_resize = None
+_native_resize_mod = _load_native("_bibr_resize", api=1)
+_native_resize = _native_resize_mod.resize if _native_resize_mod is not None else None
 
 logger = logging.getLogger(__name__)
 
@@ -680,7 +679,7 @@ def preprocess_images(
 
     def _process_one(i: int) -> None:
         hwc = np.asarray(rgb_images[i], dtype=np.uint8)
-        if native_lut is not None and hwc.shape[:2] != size:
+        if native_lut is not None and _native_resize is not None and hwc.shape[:2] != size:
             _native_resize(
                 hwc,
                 *_resize_plan(hwc.shape[1], out_w, float_kernel=True),
