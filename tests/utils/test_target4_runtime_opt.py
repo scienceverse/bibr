@@ -519,11 +519,12 @@ class TestMlxAndOpenVinoAe3Tl:
         big.write_bytes(b"\0" * 16)
         monkeypatch.setenv("BIBR_MLX_LAYOUT", "1")
         monkeypatch.setattr("bibr.utils.mlx_layout.mlx_available", lambda: True)
+        big_resolved = big.resolve()
         orig_stat = Path.stat
 
         def fake_stat(self, *a, **kw):
             st = orig_stat(self, *a, **kw)
-            if self == big.resolve():
+            if self == big_resolved:
                 return SimpleNamespace(st_size=20_000_000, st_mode=st.st_mode)
             return st
 
