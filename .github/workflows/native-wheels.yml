@@ -1,0 +1,175 @@
+name: Native wheels
+
+on:
+  push:
+    tags: ["native-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-wheels-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.13.13"
+  PYTHON_VERSION: "3.13"
+  CIBUILDWHEEL_VERSION: "4.4.0"
+
+jobs:
+  sdist:
+    name: Validate and build bibr-native sdist
+    runs-on: >-
+      ${{ github.event.repository.private &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+      && vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout full history including origin/main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install locked uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
+
+      - name: Require matching native release tag or a main rehearsal
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_FULL: ${{ github.ref }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          version=$(uv run --no-project python -c \
+            "import tomllib; print(tomllib.load(open('native/pyproject.toml','rb'))['project']['version'])")
+          if [[ "$EVENT_NAME" == "push" && "$REF_FULL" == refs/tags/native-v* ]]; then
+            tag_version="${REF_NAME#native-v}"
+            if [[ "$version" != "$tag_version" ]]; then
+              echo "tag $REF_NAME does not match bibr-native version $version" >&2
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor "$SOURCE_SHA" refs/remotes/origin/main; then
+              echo "release commit is not reachable from origin/main" >&2
+              exit 1
+            fi
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo "Rehearsing bibr-native $version; publishing is disabled."
+          else
+            echo "expected a pushed native-v* tag or a manual rehearsal" >&2
+            exit 1
+          fi
+
+      - name: Build and verify sdist
+        shell: bash
+        run: |
+          out="${RUNNER_TEMP}/native-sdist"
+          rm -rf "$out"
+          uv build --sdist ./native --build-constraints native/build-constraints.txt --out-dir "$out"
+          uv tool run --from twine==7.0.0 twine check --strict "$out"/*
+          uv venv "${RUNNER_TEMP}/native-sdist-smoke"
+          uv pip install --python "${RUNNER_TEMP}/native-sdist-smoke/bin/python" \
+            --build-constraints native/build-constraints.txt "$out"/*.tar.gz
+          "${RUNNER_TEMP}/native-sdist-smoke/bin/python" -c \
+            "import _bibr_pdfium, _bibr_crf, _bibr_resize, _bibr_gbm, _bibr_tokenizer"
+
+      - name: Upload verified sdist
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-sdist
+          path: ${{ runner.temp }}/native-sdist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  wheels:
+    name: Wheels (${{ matrix.os }})
+    needs: [sdist]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install locked uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
+
+      - name: Build wheels
+        shell: bash
+        env:
+          # macOS/Windows inherit host env (avoids bash backslash mangling in CIBW_ENVIRONMENT);
+          # Linux builds inside a container with the repo root copied to /project.
+          UV_CONSTRAINT: ${{ github.workspace }}/native/build-constraints.txt
+          CIBW_ENVIRONMENT_LINUX: UV_CONSTRAINT=/project/native/build-constraints.txt
+        run: >-
+          uv tool run --from "cibuildwheel==${CIBUILDWHEEL_VERSION}"
+          cibuildwheel native --output-dir wheelhouse
+
+      - name: Run parity tests against every built wheel
+        shell: bash
+        env:
+          BIBR_REQUIRE_NATIVE: "1"
+        run: |
+          shopt -s nullglob
+          for py in 3.11 3.12 3.13 3.14; do
+            tag="cp${py//./}"
+            wheels=(wheelhouse/*-"${tag}"-*.whl)
+            if [[ "${#wheels[@]}" -ne 1 ]]; then
+              echo "expected 1 wheel for ${tag}, found ${#wheels[@]}" >&2
+              ls -la wheelhouse >&2
+              exit 1
+            fi
+            uv run --locked --python "$py" --with "./${wheels[0]}" \
+              python -m pytest -q tests/test_native_accelerators.py
+          done
+
+      - name: Upload verified wheels
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish bibr-native to PyPI
+    if: >-
+      ${{ github.event_name == 'push'
+          && startsWith(github.ref, 'refs/tags/native-v')
+          && vars.PUBLISH_BIBR_NATIVE == 'true' }}
+    needs: [sdist, wheels]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi-native
+      url: https://pypi.org/project/bibr-native/
+    permissions:
+      id-token: write
+    steps:
+      - name: Download verified distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: native-*
+          path: dist/
+          merge-multiple: true
+
+      - name: Publish through Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true

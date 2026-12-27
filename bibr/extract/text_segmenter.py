@@ -358,7 +358,11 @@ class OnnxTextSegmenter:
         """``(tags, kept softmax, offsets, windows)`` for ``text`` (already surrogate-free)."""
         from contextlib import nullcontext
 
-        from bibr.utils.onnx_providers import defer_arena_shrink
+        from bibr.utils.onnx_providers import (
+            cpu_data_parallel_workers,
+            defer_arena_shrink,
+            run_cpu_dp_bounded,
+        )
 
         ids, offsets = self.encode(text)
         spans = windows(len(ids), self.window, self.stride)
@@ -369,14 +373,28 @@ class OnnxTextSegmenter:
             logits: list[tuple[int, int, np.ndarray] | None] = [None] * len(spans)
             rem_indices = [idx for idx, (a, b) in enumerate(spans) if b - a != self.window]
             chunks = [full[start : start + step] for start in range(0, len(full), step)]
-            for c_idx, chunk in enumerate(chunks):
-                is_last = (c_idx == len(chunks) - 1) and not rem_indices
-                shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self._session)
-                with shrink_ctx:
+            cpu_workers = 1 if on_gpu else min(len(chunks), cpu_data_parallel_workers(cap=6))
+            if cpu_workers > 1:
+                # Data-parallel CPU execution across independent window chunks
+                # (ORT InferenceSession.run is thread-safe on CPU, bit-exact).
+                def _run_chunk(chunk):
                     batch = np.stack([ids[a:b] for _, a, b in chunk], axis=0)
-                    batch_out = self._run_batch(batch)
-                for row, (idx, a, b) in enumerate(chunk):
-                    logits[idx] = (a, b, batch_out[row])
+                    return chunk, self._run_batch(batch)
+
+                with defer_arena_shrink(self._session) if rem_indices else nullcontext():
+                    chunk_outputs = run_cpu_dp_bounded(chunks, _run_chunk, workers=cpu_workers)
+                for chunk, batch_out in chunk_outputs:
+                    for row, (idx, a, b) in enumerate(chunk):
+                        logits[idx] = (a, b, batch_out[row])
+            else:
+                for c_idx, chunk in enumerate(chunks):
+                    is_last = (c_idx == len(chunks) - 1) and not rem_indices
+                    shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self._session)
+                    with shrink_ctx:
+                        batch = np.stack([ids[a:b] for _, a, b in chunk], axis=0)
+                        batch_out = self._run_batch(batch)
+                    for row, (idx, a, b) in enumerate(chunk):
+                        logits[idx] = (a, b, batch_out[row])
             for r_i, idx in enumerate(rem_indices):
                 a, b = spans[idx]
                 is_last = r_i == len(rem_indices) - 1
@@ -385,12 +403,20 @@ class OnnxTextSegmenter:
                     logits[idx] = (a, b, self._run(ids[a:b])[0])
             tags, probs = merge_windows(len(ids), [item for item in logits if item is not None])
         else:
-            logits_seq: list[tuple[int, int, np.ndarray]] = []
-            for s_i, (a, b) in enumerate(spans):
-                is_last = s_i == len(spans) - 1
-                shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self._session)
-                with shrink_ctx:
-                    logits_seq.append((a, b, self._run(ids[a:b])[0]))
+            cpu_workers = 1 if on_gpu else min(len(spans), cpu_data_parallel_workers(cap=6))
+            if cpu_workers > 1:
+                logits_seq = run_cpu_dp_bounded(
+                    spans,
+                    lambda ab: (ab[0], ab[1], self._run(ids[ab[0] : ab[1]])[0]),
+                    workers=cpu_workers,
+                )
+            else:
+                logits_seq = []
+                for s_i, (a, b) in enumerate(spans):
+                    is_last = s_i == len(spans) - 1
+                    shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self._session)
+                    with shrink_ctx:
+                        logits_seq.append((a, b, self._run(ids[a:b])[0]))
             tags, probs = merge_windows(len(ids), logits_seq)
         return tags, probs, offsets, len(spans)
 

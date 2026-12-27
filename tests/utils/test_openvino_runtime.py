@@ -312,3 +312,39 @@ def test_static_layout_initializes_requests_before_parallel_use(monkeypatch):
     session.close()
     assert session._additional_models == ()
     assert session._pool.empty()
+
+
+def test_ov_type_to_ort_str_distinguishes_bf16_from_f16():
+    assert ovr._ov_type_to_ort_str("bf16") == "tensor(bfloat16)"
+    assert ovr._ov_type_to_ort_str("bfloat16") == "tensor(bfloat16)"
+    assert ovr._ov_type_to_ort_str("f16") == "tensor(float16)"
+    assert ovr._ov_type_to_ort_str("float16") == "tensor(float16)"
+
+
+def test_static_layout_session_passes_cache_dir(tmp_path, monkeypatch):
+    from bibr.utils import onnx_providers
+
+    seen_configs: list[dict] = []
+    port = SimpleNamespace(
+        get_any_name=lambda: "pixels",
+        get_element_type=lambda: "f32",
+        get_partial_shape=lambda: [SimpleNamespace(is_static=True, get_length=lambda: 1)] * 4,
+    )
+
+    def compile_model(model, device, config):
+        seen_configs.append(dict(config))
+        req = SimpleNamespace(infer=lambda feed: {})
+        return SimpleNamespace(inputs=[port], outputs=[], create_infer_request=lambda: req)
+
+    model = SimpleNamespace(input=lambda: port, reshape=lambda shape: None)
+    core = SimpleNamespace(read_model=lambda path: model, compile_model=compile_model)
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 4)
+    monkeypatch.setattr(onnx_providers, "_onnx_thread_settings", lambda: (4, False))
+    monkeypatch.setattr(ovr, "openvino_available", lambda: True)
+    monkeypatch.setattr(ovr, "_get_ov_core", lambda: core)
+    monkeypatch.setattr(ovr, "_ov_cache_root", lambda: tmp_path)
+    session = ovr.create_static_layout_session("layout.onnx", "f32")
+    assert seen_configs and seen_configs[0]["CACHE_DIR"] == str(
+        tmp_path / "blobs" / "layout_static"
+    )
+    session.close()

@@ -185,9 +185,10 @@ class LayoutStage:
                     )
                     for page_idx, dpi in reduced
                 )
-            fs.page_images = [img for _, img in page_tuples]
+            images: list[Image.Image] = [img for _, img in page_tuples]
+            fs.page_images = list(images)
             fs.page_indices = [idx for idx, _ in page_tuples]
-            return fs.page_images
+            return images
 
         def _start_prepare(fs: FileState) -> tuple[asyncio.Task[list[Image.Image]], float]:
             return asyncio.create_task(_prepare(fs)), time.monotonic()

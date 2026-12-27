@@ -162,3 +162,26 @@ def test_failed_gpu_resize_keeps_fixed_detector_batch(monkeypatch, separate_page
         np.testing.assert_array_equal(result["boxes"], [[width / 2, height / 2] * 2])
     assert not model._get_gpu_preprocessor()
     assert initializations == ["GPU layout preprocessor"]
+
+
+@pytest.mark.parametrize(("in_hw", "out_hw"), [((120, 90), (64, 64)), ((1650, 1275), (800, 800))])
+def test_v4_gpu_preprocessor_matches_cpu_single_round_u8(in_hw, out_hw) -> None:
+    from bibr.layout_onnx import _resize_float_from_u8_hwc
+
+    rng = np.random.default_rng(77)
+    hwc = rng.integers(0, 256, size=(*in_hw, 3), dtype=np.uint8)
+    cpu_u8 = _resize_float_from_u8_hwc(hwc, *out_hw)
+    cpu_out = np.transpose(cpu_u8.astype(np.float32) * np.float32(1.0 / 255.0), (2, 0, 1))[None]
+
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 1
+    sess = ort.InferenceSession(
+        _build_v4_gpu_preprocessor_bytes(*out_hw, 1.0 / 255.0),
+        sess_options=opts,
+        providers=["CPUExecutionProvider"],
+    )
+    gpu_out = sess.run(None, {"img_u8": hwc[None]})[0]
+    diff = np.abs(cpu_out - gpu_out)
+    # GPU Resize matches CPU single-round uint8 quantization within <= 1/255 everywhere.
+    assert float(diff.max()) <= (1.001 / 255.0)
+    assert float((diff == 0).mean()) > 0.99

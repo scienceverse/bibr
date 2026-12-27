@@ -225,3 +225,15 @@ def unload_ner_parser() -> None:
     with _LOAD_LOCK:
         _LOADED.pop("NER_PARSER_CKPT", None)
     logger.info("NER parser unloaded")
+
+
+def unload_all_ref_models() -> None:
+    """Release all cached reference models (parser, text/geom segmenters, line tagger).
+
+    Called during aggressive-mode teardown so optional reference models such as
+    ``REF_TEXT_SEG_MODEL_ID`` and ``REF_GEOM_TAGGER_MODEL_ID`` do not stay
+    pinned in ``_LOADED`` after ``close_models()``.
+    """
+    with _LOAD_LOCK:
+        _LOADED.clear()
+    logger.info("All cached reference models unloaded")

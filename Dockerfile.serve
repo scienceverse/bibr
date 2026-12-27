@@ -35,7 +35,7 @@ RUN apt-get update && \
     add-apt-repository -y ppa:deadsnakes/ppa && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-        python3.13 python3.13-venv && \
+        python3.13 python3.13-venv python3.13-dev gcc libc6-dev && \
     apt-get purge -y --auto-remove software-properties-common && \
     ln -sf /usr/bin/python3.13 /usr/local/bin/python && \
     rm -rf /var/lib/apt/lists/*
@@ -76,6 +76,15 @@ RUN case "$ML_STACK" in torch) ml_extra="--extra ml";; onnx) ml_extra="";; \
       uv sync --locked --no-install-project --extra serve --extra cache $ml_extra --extra mcp --extra google --extra anthropic --no-dev; \
     fi
 
+# Build the optional Cython accelerators (`bibr-native`) in the builder stage
+# so the runtime image stays free of gcc and Python development headers.
+# Placed before `COPY bibr` so bibr-only edits reuse this compiled layer.
+COPY native/pyproject.toml native/setup.py native/MANIFEST.in native/README.md \
+     native/LICENSE.md native/build-constraints.txt native/*.pyx ./native/
+RUN LDFLAGS="-Wl,-s" uv build --wheel --python /usr/local/bin/python \
+      --build-constraints native/build-constraints.txt \
+      --out-dir /tmp/native-dist ./native
+
 # Install the project, then swap onnxruntime → onnxruntime-gpu on GPU builds.
 COPY bibr ./bibr
 RUN if [ "$ML_STACK" = "onnx" ]; then ml_extra=""; else ml_extra="--extra ml"; fi && \
@@ -111,6 +120,15 @@ RUN if [ "$ML_STACK" = "onnx" ]; then ml_extra=""; else ml_extra="--extra ml"; f
         f'GPU build must ship onnxruntime-gpu alone — got {got}.'"; \
     else \
       uv sync --locked --extra serve --extra cache $ml_extra --extra mcp --extra google --extra anthropic --no-dev; \
+    fi
+
+# Install the compiled bibr-native wheel after the final sync (an exact sync
+# removes packages not in uv.lock) and verify it links only libc/libm.
+RUN uv pip install --python /app/.venv/bin/python --no-deps /tmp/native-dist/*.whl && \
+    readelf -d /app/.venv/lib/python3.13/site-packages/_bibr_*.so > /tmp/native-elf && \
+    grep -q NEEDED /tmp/native-elf && \
+    if grep NEEDED /tmp/native-elf | grep -vE 'lib[cm]\.so\.6'; then \
+      echo "unexpected native runtime dependency:" >&2; cat /tmp/native-elf >&2; exit 1; \
     fi
 
 # ===========================================================================
@@ -200,6 +218,11 @@ RUN if [ "$WITH_GPU" = "true" ]; then \
     fi
 
 USER bibr
+
+# Verify all five compiled bibr-native accelerators bind cleanly as the runtime user.
+RUN python -B -c "from bibr.utils.native import collect_status; \
+    st = collect_status(); \
+    assert len(st) == 5 and set(st.values()) == {'active'}, st"
 
 # Pre-download models as bibr — files land owned by bibr so no chown is
 # needed (which would otherwise duplicate the multi-GB cache layer).

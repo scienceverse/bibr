@@ -184,6 +184,7 @@ class _ModelProfile:
     max_streams: int
     force_f32: bool
     allow_int8_ir: bool = False
+    allow_weight_compress: bool = True
 
 
 _PROFILES: dict[str, _ModelProfile] = {
@@ -194,7 +195,23 @@ _PROFILES: dict[str, _ModelProfile] = {
     # (472 vs 305 ms/p), so auto mode routes x86 layout to OpenVINO only when a
     # prebuilt hybrid INT8 IR is provided.
     "layout": _ModelProfile(
-        kind="layout", dp=True, max_streams=3, force_f32=True, allow_int8_ir=True
+        kind="layout",
+        dp=True,
+        max_streams=3,
+        force_f32=True,
+        allow_int8_ir=True,
+        allow_weight_compress=False,
+    ),
+    # AE3-TL table structure detector (D-FINE / HGNetV2): keep strictly FP32
+    # (never NNCF weight-compressed) and single-stream until multi-stream
+    # cold-start parity is measured on ARM64.
+    "table_tsr": _ModelProfile(
+        kind="table_tsr",
+        dp=False,
+        max_streams=1,
+        force_f32=True,
+        allow_int8_ir=False,
+        allow_weight_compress=False,
     ),
     # Keep FP16 wtpsplit-sat on LATENCY (OpenVINO 2026.5 corrupts FP16 + WC8 + THROUGHPUT).
     "sat": _ModelProfile(kind="sat", dp=False, max_streams=1, force_f32=False),
@@ -214,6 +231,8 @@ def _resolve_model_profile(model_name: str) -> _ModelProfile:
     lower = (model_name or "").lower()
     if "layout" in lower:
         return _PROFILES["layout"]
+    if "table_tsr" in lower or "ae3" in lower:
+        return _PROFILES["table_tsr"]
     if "wtpsplit" in lower or "sat" in lower:
         return _PROFILES["sat"]
     if "text segmenter" in lower or "text_segmenter" in lower or "ref_text_seg" in lower:
@@ -271,19 +290,19 @@ def should_use_openvino_cpu(model_path: Path, *, model_name: str = "") -> bool:
             model_name or model_path.name,
         )
         return False
-    # On x86_64, OpenVINO FP32 PP-DocLayout is ~1.55x slower than ORT FP32
+    # On x86_64, OpenVINO FP32 PP-DocLayout / AE3-TL is slower than ORT FP32
     # (472 vs 305 ms/page on i7-13700H). In auto mode, route x86 layout through
-    # OpenVINO only when a pre-quantized hybrid INT8 IR is available; ARM64
-    # OpenVINO FP32 layout beats ORT by 1.44x (370 vs 535 ms/page) with 100%
-    # IoU@0.97 and reading-order parity, so ARM64 still uses OpenVINO.
+    # OpenVINO only when a pre-quantized hybrid INT8 IR is available, and keep
+    # x86 table_tsr on ORT; ARM64 OpenVINO FP32 beats ORT cleanly.
+    profile = _resolve_model_profile(model_name)
     if (
         mode == "auto"
-        and _is_layout_model(model_name)
+        and profile.kind in ("layout", "table_tsr")
         and platform.machine().lower() not in {"arm64", "aarch64"}
-        and _find_prequantized_layout_ir(model_path) is None
+        and (not profile.allow_int8_ir or _find_prequantized_layout_ir(model_path) is None)
     ):
         logger.debug(
-            "Keeping %s on ONNX Runtime (x86_64 FP32 layout is faster on ORT without INT8 IR)",
+            "Keeping %s on ONNX Runtime (x86_64 FP32 vision detector is faster on ORT without INT8 IR)",
             model_name or model_path.name,
         )
         return False
@@ -296,10 +315,10 @@ def _ov_type_to_ort_str(ov_type: Any) -> str:
         return "tensor(int64)"
     if "i32" in name or "int32" in name:
         return "tensor(int32)"
+    if "bf16" in name or "bfloat16" in name:
+        return "tensor(bfloat16)"
     if "f16" in name or "float16" in name:
         return "tensor(float16)"
-    if "bf16" in name:
-        return "tensor(bfloat16)"
     if "f64" in name or "float64" in name:
         return "tensor(double)"
     if "bool" in name:
@@ -500,7 +519,10 @@ def create_static_layout_session(model_path: str | Path, precision: str) -> Open
     core = _get_ov_core()
     if precision == "bf16" and "BF16" not in core.get_property("CPU", "OPTIMIZATION_CAPABILITIES"):
         raise ConfigurationError("OpenVINO CPU has no BF16 support. Use BIBR_OPENVINO_LAYOUT=fp32.")
-    model = core.read_model(str(model_path))
+    from bibr.utils.onnx_graph_opt import get_lossless_layout_model_path
+
+    eff_path = get_lossless_layout_model_path(model_path)
+    model = core.read_model(str(eff_path))
     shape = model.input().get_partial_shape()
     shape[0] = 1
     model.reshape(shape)
@@ -512,11 +534,15 @@ def create_static_layout_session(model_path: str | Path, precision: str) -> Open
     requested, _ = _onnx_thread_settings()
     threads = min(cores, cpu_session_threads(requested))
     streams = min(2, cores // threads)
-    config = {
+    cache_dir = _ov_cache_root() / "blobs" / "layout_static"
+    with contextlib.suppress(OSError):
+        cache_dir.mkdir(parents=True, exist_ok=True)
+    config: dict[str, Any] = {
         "INFERENCE_PRECISION_HINT": precision,
         "NUM_STREAMS": "1",
         "INFERENCE_NUM_THREADS": str(threads),
         "ENABLE_CPU_PINNING": False,
+        "CACHE_DIR": str(cache_dir),
     }
     graphs = [core.compile_model(model, "CPU", config) for _ in range(streams)]
     session = _StaticLayoutSession(*graphs)
@@ -538,21 +564,33 @@ def create_static_layout_session(model_path: str | Path, precision: str) -> Open
     return session
 
 
-def _compressed_ir_path(model_path: Path, ov_version: str) -> Path:
+def _nncf_version_str() -> str:
+    """Cheaply read installed ``nncf`` version without importing ``nncf``."""
+    import importlib.metadata
+
+    try:
+        return importlib.metadata.version("nncf")
+    except Exception:  # noqa: BLE001 — optional package / editable stub
+        return "unknown"
+
+
+def _compressed_ir_path(model_path: Path, ov_version: str, nncf_version: str | None = None) -> Path:
     from bibr.utils.onnx_providers import _model_content_fingerprint
 
     resolved = model_path.resolve()
     st = resolved.stat()
     fingerprint = _model_content_fingerprint(model_path, resolved, st.st_size)
+    nv = _nncf_version_str() if nncf_version is None else nncf_version
     digest = hashlib.sha256(
-        f"wc_int8_sym_fp32_v2|{fingerprint}|{st.st_size}|{ov_version}|{platform.machine()}".encode()
+        f"wc_int8_sym_fp32_v3|{fingerprint}|{st.st_size}|{ov_version}|{nv}|{platform.machine()}".encode()
     ).hexdigest()[:24]
     return _ov_cache_root() / "ir" / digest / "model.xml"
 
 
 def _ensure_compressed_ir(core: Any, model_path: Path, ov_version: str) -> Path:
     """Return path to cached ``WC-INT8_SYM`` OpenVINO IR, building atomically on miss."""
-    ir_xml = _compressed_ir_path(model_path, ov_version)
+    nncf_ver = _nncf_version_str()
+    ir_xml = _compressed_ir_path(model_path, ov_version, nncf_ver)
     ir_bin = ir_xml.with_suffix(".bin")
     if ir_xml.is_file() and ir_bin.is_file() and ir_bin.stat().st_size > 0:
         return ir_xml
@@ -618,7 +656,11 @@ def create_openvino_session(
         if prequant is not None:
             load_path = prequant
             quant_tag = "hybrid-int8"
-    else:
+        else:
+            from bibr.utils.onnx_graph_opt import get_lossless_layout_model_path
+
+            load_path = get_lossless_layout_model_path(path)
+    elif profile.allow_weight_compress:
         want_wc = openvino_int8_enabled() if weight_compress is None else weight_compress
         if want_wc and nncf_available():
             try:

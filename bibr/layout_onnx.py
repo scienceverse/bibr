@@ -23,9 +23,9 @@ path is what needs OpenCV), so the graph outputs are ``logits``,
 huggingface/transformers#48387 (head ``c831093b``, the revision this port was
 checked against):
 
-- **preprocessing** — rescale to ``[0, 1]`` *first*, resize in float with the
-  same bicubic kernel (no rounding between the passes), and clip the bicubic
-  overshoot back to ``[0, 1]``;
+- **preprocessing** — cast uint8 to float32, resize across x and y with the same
+  bicubic kernel (no rounding between the passes), round and clip once back to
+  uint8, then rescale by 1/255 (matching ``cv2.resize`` on uint8);
 - **postprocessing** — the box head regresses a quadrilateral
   (``[cx, cy, dx1, dy1, …, dx4, dy4]``, offsets shifted by +0.5) whose enclosing
   rectangle becomes ``boxes``; the reading order is decoded from two pairwise
@@ -56,15 +56,14 @@ from PIL import Image
 
 from bibr.exceptions import ConfigurationError
 from bibr.utils.ml_runtime import ONNX_MODEL, read_onnx_manifest
+from bibr.utils.native import load as _load_native
 from bibr.utils.onnx_providers import available_cpu_count
 
 if TYPE_CHECKING:
     from onnxruntime import IOBinding
 
-try:
-    from _bibr_resize import resize as _native_resize  # type: ignore[import-not-found]
-except ImportError:
-    _native_resize = None
+_native_resize_mod = _load_native("_bibr_resize", api=1)
+_native_resize = _native_resize_mod.resize if _native_resize_mod is not None else None
 
 logger = logging.getLogger(__name__)
 
@@ -680,7 +679,7 @@ def preprocess_images(
 
     def _process_one(i: int) -> None:
         hwc = np.asarray(rgb_images[i], dtype=np.uint8)
-        if native_lut is not None and hwc.shape[:2] != size:
+        if native_lut is not None and _native_resize is not None and hwc.shape[:2] != size:
             _native_resize(
                 hwc,
                 *_resize_plan(hwc.shape[1], out_w, float_kernel=True),
@@ -1173,7 +1172,12 @@ def _gpu_layout_preprocess_enabled() -> bool:
 
 
 def _build_v4_gpu_preprocessor_bytes(out_h: int, out_w: int, rescale_factor: float) -> bytes:
-    """Build a minimal 8-node ONNX graph: ``uint8 (B, H, W, 3) -> float32 (B, 3, out_h, out_w)``."""
+    """Build a minimal 9-node ONNX graph: ``uint8 (B, H, W, 3) -> float32 (B, 3, out_h, out_w)``.
+
+    Matches CPU ``_resize_float_from_u8_hwc``: casts uint8 to float32, runs
+    bicubic resize across x and y without intermediate saturation, rounds and
+    clips once to ``[0, 255]``, then rescales by ``rescale_factor``.
+    """
     from bibr.utils.onnx_graph_opt import (
         _enc_attr_float,
         _enc_attr_int,
@@ -1211,15 +1215,18 @@ def _build_v4_gpu_preprocessor_bytes(out_h: int, out_w: int, rescale_factor: flo
         _enc_tensor("roi_empty", np.array([], dtype=np.float32)),
         _enc_tensor("scales_empty", np.array([], dtype=np.float32)),
         _enc_tensor("zero_f", np.array(0.0, dtype=np.float32)),
-        _enc_tensor("one_f", np.array(1.0, dtype=np.float32)),
+        _enc_tensor("max_u8_f", np.array(255.0, dtype=np.float32)),
         _enc_tensor("idx_0", np.array([0], dtype=np.int64)),
         _enc_tensor("chw_target", np.array([3, int(out_h), int(out_w)], dtype=np.int64)),
     ]
     nodes = [
         _node("Cast", ["img_u8"], ["img_f32"], "pre_cast", [_enc_attr_int("to", 1)]),
-        _node("Mul", ["img_f32", "scale_f"], ["img_01"], "pre_mul"),
         _node(
-            "Transpose", ["img_01"], ["img_nchw"], "pre_tr", [_enc_attr_ints("perm", [0, 3, 1, 2])]
+            "Transpose",
+            ["img_f32"],
+            ["img_nchw"],
+            "pre_tr",
+            [_enc_attr_ints("perm", [0, 3, 1, 2])],
         ),
         _node("Shape", ["img_nchw"], ["sh"], "pre_sh"),
         _node("Gather", ["sh", "idx_0"], ["b_dim"], "pre_b", [_enc_attr_int("axis", 0)]),
@@ -1241,7 +1248,9 @@ def _build_v4_gpu_preprocessor_bytes(out_h: int, out_w: int, rescale_factor: flo
                 _enc_attr_float("cubic_coeff_a", -0.75),
             ],
         ),
-        _node("Clip", ["resized", "zero_f", "one_f"], ["pixel_values"], "pre_clip"),
+        _node("Round", ["resized"], ["rounded"], "pre_round"),
+        _node("Clip", ["rounded", "zero_f", "max_u8_f"], ["clipped"], "pre_clip"),
+        _node("Mul", ["clipped", "scale_f"], ["pixel_values"], "pre_mul"),
     ]
     graph = b"".join(
         [_enc_ld(1, n) for n in nodes]

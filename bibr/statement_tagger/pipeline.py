@@ -652,7 +652,7 @@ def _load(
         ov_req = getattr(session, "_optimal_requests", None)
 
         def _cpu_run_batches(batch_list, forward):
-            workers = min(len(batch_list), cpu_data_parallel_workers(cap=4))
+            workers = min(len(batch_list), cpu_data_parallel_workers(cap=6))
             if isinstance(ov_req, int) and ov_req > 0:
                 workers = min(workers, ov_req)
             return run_cpu_dp_bounded(batch_list, forward, workers=workers)
@@ -676,6 +676,34 @@ def _load(
     )
     report_device("StatementTagger (onnx)", resolved_device, gpu_capable=True)
     return tagger
+
+
+def release_statement_tagger() -> bool:
+    """Drop the process-global statement tagger reference so RAM/VRAM can be reclaimed.
+
+    Returns ``True`` when a loaded tagger was released. Any in-flight caller
+    holding a local reference finishes cleanly; the next call reloads lazily.
+    """
+    global _TAGGER, _KEY
+    with _LOCK:
+        tagger = _TAGGER
+        if tagger is None:
+            return False
+        _TAGGER, _KEY = None, None
+    session = getattr(tagger, "_session", None)
+    close = getattr(session, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001 — best-effort cleanup
+            logger.debug("Statement tagger session close failed", exc_info=True)
+    return True
+
+
+def statement_tagger_loaded() -> bool:
+    """True when the process-global statement tagger is currently resident."""
+    with _LOCK:
+        return _TAGGER is not None
 
 
 def reset_statement_tagger() -> None:

@@ -216,7 +216,7 @@ class OnnxSectionClassifierModel:
         if not on_gpu and ov_requests != 1 and len(chunks) > 1:
             has_shrink = callable(getattr(self.session, "defer_shrink", None))
             parallel_chunks = list(reversed(chunks[1:])) if has_shrink else list(reversed(chunks))
-            workers = min(len(parallel_chunks), cpu_data_parallel_workers(cap=4))
+            workers = min(len(parallel_chunks), cpu_data_parallel_workers(cap=6))
             if workers > 1:
 
                 def _run_cpu_chunk(part: list[HeaderContext]) -> list[SectionPrediction]:

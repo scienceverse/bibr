@@ -193,7 +193,7 @@ class OnnxRefParser:
             # call so ORT shrinks cleanly; without shrinkage, every chunk joins.
             parallel_chunks = list(reversed(chunks[1:])) if has_shrink else list(reversed(chunks))
             workers = min(
-                len(parallel_chunks), cpu_data_parallel_workers(self._intra_threads, cap=4)
+                len(parallel_chunks), cpu_data_parallel_workers(self._intra_threads, cap=6)
             )
             if workers > 1:
 

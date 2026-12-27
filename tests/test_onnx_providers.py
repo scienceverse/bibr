@@ -542,8 +542,10 @@ def test_create_session_opens_on_cpu_when_the_cuda_session_is_out_of_memory(
     if disable_cpu_arena:
         expected["enable_cpu_mem_arena"] = False
     assert opened[1]["options"] == expected
-    # The CUDA attempt is not sized: only CPU sessions take the thread settings.
-    assert "intra_op_num_threads" not in opened[0]["options"]
+    # The CUDA attempt caps host CPU threads independently of CPU-only settings.
+    assert 1 <= opened[0]["options"]["intra_op_num_threads"] <= 2
+    assert opened[0]["options"]["inter_op_num_threads"] == 1
+    assert opened[0]["options"]["config:session.intra_op.allow_spinning"] == "0"
     assert (
         "layout could not open its CUDA session: GPU out of memory (RuntimeError); "
         "opening it on the CPU"
@@ -563,7 +565,8 @@ def test_explicit_cpu_options_survive_cuda_oom_or_provider_drop(monkeypatch, fai
     assert device == "cpu"
     assert session is cpu_session
     assert len(opened) == 2
-    assert "intra_op_num_threads" not in opened[0]["options"]
+    assert 1 <= opened[0]["options"]["intra_op_num_threads"] <= 2
+    assert opened[0]["options"]["config:session.intra_op.allow_spinning"] == "0"
     assert opened[1]["options"]["intra_op_num_threads"] == 2
     assert opened[1]["options"]["enable_cpu_mem_arena"] is False
     assert "config:session.intra_op.allow_spinning" not in opened[1]["options"]
@@ -791,7 +794,7 @@ def test_cpu_session_gets_the_thread_settings_and_cuda_session_does_not():
     assert recorded["config:session.intra_op.allow_spinning"] == "0"
 
 
-def test_cuda_session_keeps_ort_thread_defaults():
+def test_cuda_session_caps_host_cpu_threads_without_spinning():
     mock_ort = _cuda_build_ort()
     recorded: dict = {}
 
@@ -810,9 +813,13 @@ def test_cuda_session_keeps_ort_thread_defaults():
     with patch.dict("sys.modules", {"onnxruntime": mock_ort}):
         _, device = onnx_providers.create_session("model.onnx", device="cuda", model_name="layout")
     assert device == "cuda"
-    assert "intra_op_num_threads" not in recorded
-    assert "config:session.intra_op.allow_spinning" not in recorded
-    assert {k for k in recorded if k.startswith("config:")} <= {"config:session.use_env_allocators"}
+    assert 1 <= recorded["intra_op_num_threads"] <= 2
+    assert recorded["inter_op_num_threads"] == 1
+    assert recorded["config:session.intra_op.allow_spinning"] == "0"
+    assert {k for k in recorded if k.startswith("config:")} <= {
+        "config:session.intra_op.allow_spinning",
+        "config:session.use_env_allocators",
+    }
 
 
 def test_cpu_ort_session_options_carry_the_thread_settings(monkeypatch):
@@ -1003,3 +1010,36 @@ def test_arena_shrinking_session_run_with_ort_values_respects_defer():
         assert wrapped.run_with_ort_values(["y"], {"x": 1}) == ["ok"]
     assert wrapped.run_with_ort_values(["y"], {"x": 1}) == ["ok"]
     assert seen == [shrink_opt, None, shrink_opt]
+
+
+def test_cpu_data_parallel_workers_scales_on_wide_hosts(monkeypatch):
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 12)
+    assert onnx_providers.cpu_data_parallel_workers(4, cap=6) == 4
+    monkeypatch.setattr(onnx_providers, "available_cpu_count", lambda: 20)
+    assert onnx_providers.cpu_data_parallel_workers(4, cap=6) == 6
+    assert onnx_providers.cpu_data_parallel_workers(4, cap=8) == 8
+
+
+def test_create_session_registers_shared_cuda_arena_when_enabled(monkeypatch):
+    monkeypatch.setenv("BIBR_CUDA_SHARED_ARENA", "1")
+    monkeypatch.setattr(onnx_providers, "_REGISTERED_CUDA_ARENAS", set())
+    mock_ort = _cuda_build_ort()
+    recorded: dict = {}
+
+    class _RecordingOptions:
+        def __setattr__(self, name, value):
+            recorded[name] = value
+
+        def add_session_config_entry(self, key, value):
+            recorded[f"config:{key}"] = value
+
+    mock_ort.SessionOptions = _RecordingOptions
+    mock_ort.InferenceSession.return_value.get_providers.return_value = [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider",
+    ]
+    with patch.dict("sys.modules", {"onnxruntime": mock_ort}):
+        _, device = onnx_providers.create_session("model.onnx", device="cuda", model_name="layout")
+    assert device == "cuda"
+    mock_ort.create_and_register_allocator_v2.assert_called_once()
+    assert recorded.get("config:session.use_env_allocators") == "1"

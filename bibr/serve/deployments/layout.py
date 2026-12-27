@@ -109,12 +109,49 @@ class _GpuU8Batcher(GpuBatcher[_GpuU8Page, dict]):
     """Queue RGB bytes for GPU preprocessing, leaving extraction off the GPU thread."""
 
     async def submit_images(self, images: list[Image.Image]) -> list[dict]:
-        def _to_u8(img: Image.Image) -> _GpuU8Page:
-            rgb = img if img.mode == "RGB" else img.convert("RGB")
-            return _GpuU8Page(img, np.asarray(rgb, dtype=np.uint8))
+        if not images:
+            return []
 
-        pages = await asyncio.to_thread(lambda: [_to_u8(im) for im in images])
-        return await asyncio.gather(*(self.submit(page) for page in pages))
+        def _to_u8_chunk(chunk: list[Image.Image]) -> list[_GpuU8Page]:
+            out: list[_GpuU8Page] = []
+            for img in chunk:
+                rgb = img if img.mode == "RGB" else img.convert("RGB")
+                out.append(_GpuU8Page(img, np.asarray(rgb, dtype=np.uint8)))
+            return out
+
+        chunk_size = max(1, int(getattr(self, "_max_batch_size", _PREPROCESS_STREAM_CHUNK)))
+        if len(images) <= chunk_size * 2:
+            pages = await asyncio.to_thread(_to_u8_chunk, images)
+            return await asyncio.gather(*(self.submit(page) for page in pages))
+
+        # Bound concurrent uint8 copies to two batches in flight so a long paper
+        # does not materialize 30+ full-resolution RGB arrays before GPU runs.
+        chunks = [images[i : i + chunk_size] for i in range(0, len(images), chunk_size)]
+        results: list[dict] = []
+        prev_tasks: list[asyncio.Task[dict]] | None = None
+        next_prep = asyncio.create_task(asyncio.to_thread(_to_u8_chunk, chunks[0]))
+        try:
+            for idx in range(len(chunks)):
+                pages = await next_prep
+                if idx + 1 < len(chunks):
+                    next_prep = asyncio.create_task(
+                        asyncio.to_thread(_to_u8_chunk, chunks[idx + 1])
+                    )
+                cur_tasks = [asyncio.create_task(self.submit(page)) for page in pages]
+                if prev_tasks is not None:
+                    results.extend(await asyncio.gather(*prev_tasks))
+                prev_tasks = cur_tasks
+            if prev_tasks is not None:
+                results.extend(await asyncio.gather(*prev_tasks))
+            return results
+        except BaseException:
+            if not next_prep.done():
+                next_prep.cancel()
+            if prev_tasks is not None:
+                for task in prev_tasks:
+                    task.cancel()
+            await asyncio.gather(next_prep, *(prev_tasks or ()), return_exceptions=True)
+            raise
 
 
 class _PreprocessedBatcher(GpuBatcher[_PreprocessedPage, dict]):
@@ -181,7 +218,22 @@ class LayoutDetector(BaseLayoutDetector):
         # requests' pages into fuller padded batches. See bibr/serve/batching.py.
         from concurrent.futures import ThreadPoolExecutor
 
-        self._cpu_dp = self._runtime == "onnx" and self._device.type == "cpu"
+        session = getattr(model, "session", None)
+        is_mlx_session = bool(
+            session is not None
+            and hasattr(session, "get_providers")
+            and "MLXExecutionProvider" in (session.get_providers() or ())
+        )
+        optimal_reqs = getattr(session, "_optimal_requests", None)
+        self._cpu_dp = (
+            self._runtime == "onnx"
+            and self._device.type == "cpu"
+            and not is_mlx_session
+            and optimal_reqs != 1
+        )
+        self._cpu_dp_max_workers = (
+            optimal_reqs if isinstance(optimal_reqs, int) and optimal_reqs > 0 else 6
+        )
         self._gpu_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="layout-gpu")
         self._batcher = self._build_batcher()
 
@@ -378,7 +430,10 @@ class LayoutDetector(BaseLayoutDetector):
                 get_cpu_inference_pool,
             )
 
-            workers = cpu_data_parallel_workers(cap=6)
+            workers = min(
+                cpu_data_parallel_workers(cap=6),
+                int(getattr(self, "_cpu_dp_max_workers", 6)),
+            )
             if workers > 1:
                 for img in images:
                     if hasattr(img, "load"):

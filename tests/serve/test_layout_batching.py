@@ -70,6 +70,51 @@ def test_raw_onnx_detection_preserves_fixed_batch():
     assert det._detect_images([_page(3)], fixed_batch=4) == [[{"padded": 4}]]
 
 
+def test_preprocessed_onnx_detection_preserves_fixed_batch():
+    det = object.__new__(LayoutDetector)
+    det._runtime = "onnx"
+
+    def run_preprocessed(batch, sizes, *, fixed_batch):
+        return [{"padded": fixed_batch, "n": len(sizes)} for _ in sizes]
+
+    det._model = SimpleNamespace(run_preprocessed=run_preprocessed)
+    det._postprocess = lambda result, w, h: [result]
+    pv = np.zeros((1, 3, 8, 8), dtype=np.float32)
+    assert det._detect_images([_page(3)], pixel_values=pv, fixed_batch=4) == [
+        [{"padded": 4, "n": 1}]
+    ]
+
+
+@pytest.mark.parametrize(
+    ("providers", "optimal_requests", "expect_dp", "expect_cap"),
+    [
+        (["CPUExecutionProvider"], None, True, 6),
+        (["CPUExecutionProvider"], 2, True, 2),
+        (["CPUExecutionProvider"], 1, False, 1),
+        (["MLXExecutionProvider"], None, False, 6),
+    ],
+)
+async def test_serve_cpu_dp_disabled_for_mlx_and_single_stream(
+    providers, optimal_requests, expect_dp, expect_cap
+):
+    det = object.__new__(LayoutDetector)
+    det._runtime = "onnx"
+    det._device = SimpleNamespace(type="cpu")
+    det._settings = GlobalSettings()
+    det._run_warmup = lambda: None
+    fake_sess = SimpleNamespace(
+        get_providers=lambda: providers,
+        _optimal_requests=optimal_requests,
+    )
+    model = SimpleNamespace(session=fake_sess, run=lambda imgs: [{} for _ in imgs])
+    det._install_model(model)
+    try:
+        assert det._cpu_dp is expect_dp
+        assert det._cpu_dp_max_workers == expect_cap
+    finally:
+        await det.aclose()
+
+
 @pytest.mark.parametrize("route", ["torch", "onnx", "preprocessed"])
 async def test_installed_detector_runs_one_queue_off_loop_and_closes_it(route):
     det = object.__new__(LayoutDetector)
