@@ -32,6 +32,11 @@ column name, and names the tables to check first.
   `bibr inspect` and the demo show it. It never holds back a result. In our tests it
   named 15% of the tables. Nearly half of these had a mistake, and one in ten of the
   others.
+- Standard mode gives authors their roles. It reads the author-contributions statement,
+  as a list ("Conceptualization: A.P., B.L.") or as sentences ("A.P. designed the
+  study"), and fills `role` and `credit_roles`, which only XL mode did. No language
+  model is involved. In 200 new papers it found 97% of the roles in the publisher's XML,
+  and 98% of the roles it gave were right.
 - `evaluation.jats_metrics` scores p-values, test statistics, tables, headings,
   paragraphs, statements and grant numbers against the publisher's XML. New
   measures: numbers in the right row and column of a table, with and without the
@@ -426,6 +431,9 @@ column name, and names the tables to check first.
   from the text before: a line at the edge of a paragraph, an abstract, a reference, a note
   or a caption, or a heading. This was so in 14% of the manuscripts from PsyArXiv, where it
   is mostly the DOI at the end of a reference, and in 3% of the other papers.
+- `credit_roles` names the CRediT role "Writing – review & editing" also where a paper
+  prints "review, and editing", "review, editing" or "reviewing and editing". This is for
+  all modes.
 
 **Evaluation**
 

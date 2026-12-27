@@ -466,6 +466,7 @@ async def test_integrity_runs_after_linking_and_final_text_cleaning(monkeypatch)
         integrity_resolution,
         funding_rules,
         affiliation_rules,
+        contribution_rules,
     ):
         assert order == ["linking"]
         assert integrity_resolution is not None

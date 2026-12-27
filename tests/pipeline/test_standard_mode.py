@@ -1073,6 +1073,123 @@ async def test_the_funding_rules_need_a_statement():
     assert contents.llm_skipped == {"integrity": 1}
 
 
+def _paper_with(*parts):
+    """A paper with two authors, from (section type, header, sentences)."""
+    from bibr.paper_contents import PaperSection, PaperSentence
+
+    sentences, sections = [], []
+    for number, (section_type, header, texts) in enumerate(parts, 1):
+        sections.append(
+            PaperSection(
+                section_id=number,
+                header=header,
+                level=1,
+                parent_section_id=None,
+                section_type=section_type,
+            )
+        )
+        for text in texts:
+            row = len(sentences) + 1
+            sentences.append(
+                PaperSentence(text_id=row, text=text, section_id=number, paragraph_id=row)
+            )
+    contents = PaperContents(
+        sentences=sentences, sections=sections, tables=[], links=[], sections_text={}
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Ana", family="Silva", affiliation=""),
+        PaperAuthor(author_id=2, given="Omar", family="Morn", affiliation=""),
+    ]
+    return contents, PaperMetadata(doi="", title="T", authors=authors)
+
+
+async def _read_roles(contents, metadata, **rules):
+    from bibr.extract.research_integrity import extract_structured_integrity
+
+    await extract_structured_integrity(
+        contents, metadata, SkippedLlmClient(), "h", **(rules or {"contribution_rules": True})
+    )
+    return [author.role for author in metadata.authors]
+
+
+async def test_the_contribution_rules_give_each_author_their_roles():
+    from bibr.extract.field_decisions import FieldCandidate, apply_decision, decide_authors
+    from bibr.paper_contents import CanonicalSection
+
+    statement = ["AS: Conceptualization, Software.", "OM: Supervision."]
+    contents, metadata = _paper_with(
+        (CanonicalSection.AUTHOR_CONTRIBUTIONS, "Author contributions", statement)
+    )
+    authors = metadata.authors
+    apply_decision(metadata, decide_authors([FieldCandidate("author", "front_tagger", authors)]))
+
+    assert await _read_roles(contents, metadata) == [
+        ["Conceptualization", "Software"],
+        ["Supervision"],
+    ]
+
+    # In place, on the decided authors, and noted on their receipt.
+    receipt = metadata._field_decisions.get("author")
+    assert receipt.value is authors
+    assert receipt.selected.transforms == ("contribution_roles",)
+    assert metadata._field_decisions.superseded == []
+    assert contents.llm_skipped == {"integrity_parts": 1}
+    assert contents.processing_warnings == []
+
+
+async def test_the_contribution_rules_find_a_statement_inside_another_section():
+    from bibr.paper_contents import CanonicalSection
+
+    contents, metadata = _paper_with(
+        (
+            CanonicalSection.ACKNOWLEDGMENT,
+            "Acknowledgments",
+            [
+                "We thank the participants.",
+                "Author contributions: A.S. and O.M. designed the study.",
+                "Competing interests: O.M. has designed a commercial test.",
+            ],
+        )
+    )
+
+    assert await _read_roles(contents, metadata) == [["designed the study"], ["designed the study"]]
+
+
+async def test_the_contribution_rules_leave_declared_roles_and_groups_alone():
+    from bibr.models import ORGANIZATION_ROLE
+    from bibr.paper_contents import CanonicalSection
+
+    statement = ["All authors: Validation.", "AS: Software."]
+    contents, metadata = _paper_with(
+        (CanonicalSection.AUTHOR_CONTRIBUTIONS, "Author contributions", statement)
+    )
+    # A consortium in the byline: its mark stays the only entry.
+    metadata.authors[1].role = [ORGANIZATION_ROLE]
+    assert await _read_roles(contents, metadata) == [
+        ["Validation", "Software"],
+        [ORGANIZATION_ROLE],
+    ]
+
+    # An input that declares the roles (JATS) keeps them.
+    contents, metadata = _paper_with(
+        (CanonicalSection.AUTHOR_CONTRIBUTIONS, "Author contributions", statement)
+    )
+    metadata.authors[0].role = ["Methodology"]
+    assert await _read_roles(contents, metadata) == [["Methodology"], []]
+
+
+async def test_the_roles_stay_empty_without_the_contribution_rules():
+    from bibr.paper_contents import CanonicalSection
+
+    contents, metadata = _paper_with(
+        (CanonicalSection.AUTHOR_CONTRIBUTIONS, "Author contributions", ["AS: Software."]),
+        (CanonicalSection.FUNDING, "Funding", ["Funded by the Example Foundation."]),
+    )
+
+    assert await _read_roles(contents, metadata, funding_rules=True) == [[], []]
+    assert contents.llm_skipped == {"integrity_parts": 1, "integrity_roles": 1}
+
+
 async def test_nothing_to_parse_is_not_counted_as_skipped():
     from bibr.extract.research_integrity import extract_structured_integrity
 

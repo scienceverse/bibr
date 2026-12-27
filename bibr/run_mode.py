@@ -255,7 +255,7 @@ def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     and implicit-section detection, the reference segmenter and parser fallbacks,
     and the merged core-metadata call are off. The local rules that stand in for what
     an LLM would put right (front matter, statistic text, citation linking, funders,
-    affiliation places) are on.
+    affiliation places, author roles) are on.
     A setting-level reference strategy that names the LLM becomes the local one.
     ``settings`` itself is not changed.
     """
@@ -269,6 +269,7 @@ def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     standard.CITATION_RULE_TIER3 = True
     standard.FUNDING_RULES = True
     standard.AFFILIATION_RULES = True
+    standard.CONTRIBUTION_RULES = True
     standard.REF_SEG_LLM_FALLBACK = False
     standard.REF_NER_LLM_FALLBACK = False
     standard.llm.merged_core_metadata = False

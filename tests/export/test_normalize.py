@@ -109,6 +109,21 @@ def test_credit_roles_map_term_names_and_common_phrasings_in_credit_order():
     assert credit_roles([]) == []
 
 
+@pytest.mark.parametrize(
+    "role",
+    [
+        "writing – original draft, review, and editing",
+        "original draft and review, editing",
+        "writing the original draft, reviewing and editing",
+    ],
+)
+def test_credit_roles_read_both_writing_roles_from_one_phrase(role):
+    assert credit_roles([role]) == [
+        f"{CREDIT_BASE_URI}writing-original-draft/",
+        f"{CREDIT_BASE_URI}writing-review-editing/",
+    ]
+
+
 def test_arxiv_id_from_doi_or_the_page_one_stamp():
     assert arxiv_id("10.48550/arXiv.2101.12345", []) == "2101.12345"
     assert arxiv_id(None, ["arXiv:2101.12345v2 [cs.CL] 3 Feb 2021"]) == "2101.12345"

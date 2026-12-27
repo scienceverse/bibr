@@ -2655,6 +2655,7 @@ async def post_parse(
                     integrity_resolution=integrity_resolution,
                     funding_rules=effective_settings.FUNDING_RULES,
                     affiliation_rules=effective_settings.AFFILIATION_RULES,
+                    contribution_rules=effective_settings.CONTRIBUTION_RULES,
                 )
             # Kick off ROR lookups for funders (and any affiliations added by
             # front-matter rules) so they overlap IdentityValidationStage and
