@@ -20,6 +20,7 @@ from bibr.input.consolidate_text import count_printed_words
 from bibr.input.pdf_metadata import harvest_docinfo, read_docinfo
 from bibr.input.pdf_outline import OutlineItem, _walk_pdfium_outline
 from bibr.ocr.envelope_icons import mark_envelopes
+from bibr.ocr.lines_without_box import take_up_lines
 from bibr.ocr.native_text import (
     DEFAULT_ELIGIBLE_LABELS,
     _attach_bbox_pdf_pts,
@@ -323,6 +324,13 @@ def inspect_pdf(
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"font_metadata:{page_index}"] = _error_text(
                                         exc
+                                    )
+                                try:
+                                    if not rotation:
+                                        take_up_lines(textpage, crop_box, regions, page_cache)
+                                except Exception as exc:  # noqa: BLE001
+                                    component_errors[f"lines_without_box:{page_index}"] = (
+                                        _error_text(exc)
                                     )
                                 try:
                                     records = _prepare_page_fill_cache(

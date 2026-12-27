@@ -380,6 +380,10 @@ column name, and names the tables to check first.
 - An author line is read also when the PDF's font lacks some of the raised numbers behind
   the names. The page then prints empty boxes for them. bibr left such a line out, and the
   paper had no authors.
+- A printed line that no text box of the layout model holds is read, where it was missing
+  from the text before: a line at the edge of a paragraph, an abstract, a reference, a note
+  or a caption, or a heading. This was so in 14% of the manuscripts from PsyArXiv, where it
+  is mostly the DOI at the end of a reference, and in 3% of the other papers.
 
 **Evaluation**
 
