@@ -3982,16 +3982,23 @@ def _lists_initials(text: str) -> bool:
     return found > 1
 
 
-def _named_people(identity: _RecordIdentity) -> frozenset[str] | None:
+def _named_people(
+    identity: _RecordIdentity, *, on_title_page: bool = False
+) -> frozenset[str] | None:
     """The surnames in the block's byline; ``None`` when it is in a script without capitals.
 
     Capitals alone name nobody: a heading in the running text ("Klinische
     Präsentation") and the initials in a contribution statement are no byline.
+    With *on_title_page*, neither is what stands on the page behind the title: a
+    notice of the journal ("Eine Frage der Gerechtigkeit").
     """
 
     names: set[str] = set()
     prose = False
+    titled = next((row.page for row in identity.rows if row.raw_text in identity.titles), None)
     for index, row in enumerate(identity.rows):
+        if on_title_page and titled is not None and row.page is not None and row.page > titled:
+            break
         prose = prose or _is_prose(row)
         text = _identity_byline_text(row)
         if text is None or _lists_initials(text):
@@ -4004,8 +4011,43 @@ def _named_people(identity: _RecordIdentity) -> frozenset[str] | None:
             continue
         if not any(char.isupper() or char.islower() for char in text):
             return None
-        names |= _person_surnames(text)
+        names |= _person_surnames(text) - {"email"}
     return frozenset(names)
+
+
+def _select_unsigned_record(
+    identities: list[_RecordIdentity],
+    by_id: dict[str, FrontMatterCandidate],
+    title_key: str,
+) -> FrontMatterBlock | None:
+    """The block printing the tagger's title when the paper names nobody, in two languages.
+
+    A guideline is signed by a society. Its title page and the translation right
+    below print a title and an abstract each, no block names people, and
+    nothing else on these pages has a title.
+    """
+
+    titled = [identity for identity in identities if identity.titles]
+    if [len(identity.titles) for identity in titled] != [1, 1] or any(
+        _named_people(identity) != frozenset() for identity in identities
+    ):
+        return None
+    first, second = titled
+    pages = (*first.block.pages[:1], *second.block.pages[:1])
+    if (
+        second.order != first.order + 1
+        or (pages and pages[-1] - pages[0] > 1)
+        or not (first.abstract and second.abstract)
+        or (first.dois and second.dois - first.dois)
+        or not _languages_differ(
+            _record_text_language(first, by_id) or first.language, second.language
+        )
+    ):
+        return None
+    for identity in titled:
+        if title_key and title_key in _identity_key(identity.titles[0]):
+            return identity.block
+    return None
 
 
 def _is_second_paper(
@@ -4029,7 +4071,7 @@ def _is_second_paper(
         cased = {"latin", "cyrillic", "greek", None}
         script = (_dominant_script(" ".join(other.titles)) or "").casefold() or None
         return bool(other.titles) and other.abstract and not foreign and script not in cased
-    people = _named_people(other)
+    people = _named_people(other, on_title_page=foreign)
     if people is None:
         return True
     if not people:
@@ -4095,7 +4137,8 @@ def _select_tagger_record(
     journal masthead, a running head) costs nothing there. Two blocks that each
     print a byline can be two papers (an abstract book, a proceedings page).
     Except for a verified disclosure cover, those still abstain, as does a
-    tagger answer without a title or an author,
+    tagger answer without a title, or without an author where the blocks are
+    not one title page in two languages,
     or a title that no block prints as a record: a title in a block without one
     is the tail of the article before.
     """
@@ -4106,12 +4149,17 @@ def _select_tagger_record(
     tagged = getattr(contents, "front_tagger_result", None)
     title = getattr(getattr(tagged, "title_keywords", None), "title", None)
     authors = getattr(getattr(tagged, "byline", None), "authors", None)
-    if tagged is None or not title or not authors:
+    if tagged is None or not title:
         return None, ("tagger_record_incomplete",)
     identities = [
         _record_identity(block, order, by_id, detected_title=contents.detected_title)
         for order, block in enumerate(blocks)
     ]
+    if not authors:
+        unsigned = _select_unsigned_record(identities, by_id, _identity_key(title))
+        if unsigned is None:
+            return None, ("tagger_record_incomplete",)
+        return unsigned, (f"tagger_record:{unsigned.block_id}", "tagger_names_nobody")
     selected, flags = _match_tagger_record(identities, by_id, tagged, title, authors)
     if selected is None:
         names = [

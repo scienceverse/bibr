@@ -57,6 +57,37 @@ def test_names_without_keys(byline):
     assert {a.affiliation for a in authors} == {SCHOOL}
 
 
+@pytest.mark.parametrize("behind", [[SCHOOL], [ADDRESSES], [], ["通信作者：吴宁，教授"]])
+def test_a_long_list_goes_on_in_the_regions_below(behind):
+    rows = ["赵敏1，钱小雨1，欧阳明2", "黄山雅美1，孙一凡2", "吴宁2"]
+
+    authors = _read(*rows, *behind)
+
+    names = [a.family + " " + a.given for a in authors]
+    assert names == ["赵 敏", "钱 小雨", "欧阳 明", "黄 山雅美", "孙 一凡", "吴 宁"]
+    assert all(a.affiliation for a in authors) == bool({SCHOOL, ADDRESSES} & {*behind})
+
+
+def test_two_people_without_a_gap_are_not_one_name():
+    assert _read("赵敏李静，钱小雨", SCHOOL) == []
+
+
+@pytest.mark.parametrize(
+    "below", ["方法", "关键词", "安全性评价", "文献综述", "赵敏曾在三个社区工作。"]
+)
+def test_what_stands_below_the_names_is_no_further_name(below):
+    authors = _read("赵敏 钱小雨", below)
+
+    assert [a.family + a.given for a in authors] == ["赵敏", "钱小雨"]
+
+
+@pytest.mark.parametrize("behind", [[SCHOOL], []])
+def test_one_name_in_a_row_of_its_own_needs_an_address_below(behind):
+    authors = _read("赵敏 钱小雨", "欧阳明", *behind)
+
+    assert [a.family + a.given for a in authors] == ["赵敏", "钱小雨", *["欧阳明"] * len(behind)]
+
+
 @pytest.mark.parametrize(
     "line", ["赵敏1 综述，钱小雨2 审校", "赵敏1，钱小雨2 整理", "赵敏1 钱小雨2 等"]
 )

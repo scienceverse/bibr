@@ -1,7 +1,7 @@
 """Read the line of Chinese names under a title.
 
 "罗　燕1, 2，汤　曦1，崔天蕾1△" and "孙伟臻 周宇珩 冯寿铖" follow one pattern: a family name of
-one character (rarely two), a given name of one or two, keys behind it. The
+one character (rarely two), a given name of one or two (rarely three), keys behind it. The
 tagger learned from few Chinese papers. It splits such names wrongly, joins two
 people, or takes the rest of the line for the abstract.
 """
@@ -94,7 +94,13 @@ def _split_names(text: str, runs: list[list[int]]) -> list[tuple[list[int], list
             run, *runs = [run + runs[0], *runs[1:]]
         elif len(run) == 2:
             family = 1
-        if not family < len(run) <= family + 2:
+        # Four characters are one name, unless they can be two people: "赵敏李静".
+        long_name = (
+            family == 1
+            and text[done] in _FAMILY_NAMES
+            and text[done + 2 : done + 3] not in _FAMILY_NAMES
+        )
+        if not family < len(run) <= family + 2 + long_name:
             return None
         names.append((run[:family], run[family:]))
         done += len(run)
@@ -176,6 +182,15 @@ def _tag_address(inp: TaggerInput, tags: list[str], start: int, stop: int) -> No
             opens = False
 
 
+def _are_known(inp: TaggerInput, people: list[tuple[list[int], list[int], list[int]]]) -> bool:
+    """Whether most of the *people* have a family name that is known as one."""
+    known = sum(
+        inp.words[family[0]].text in _FAMILY_NAMES or len(family) > 1
+        for family, _given, _keys in people
+    )
+    return bool(people) and 3 * known >= 2 * len(people)
+
+
 def chinese_byline(inp: TaggerInput, tags: Sequence[str]) -> list[str] | None:
     """The tags with the Chinese names under the title, and the addresses below them, put right.
 
@@ -197,34 +212,55 @@ def chinese_byline(inp: TaggerInput, tags: Sequence[str]) -> list[str] | None:
         return None
     if len(_KANA_RE.findall(" ".join(box.text for box in inp.regions))) >= _MIN_KANA:
         return None  # Japanese
-    people, behind = _read_names(inp, line[0], line[-1] + 1)
-    known = sum(
-        words[family[0]].text in _FAMILY_NAMES or len(family) > 1
-        for family, _given, _keys in people
-    )
-    if not people or 3 * known < 2 * len(people):
+    start = line[0]
+    people, behind = _read_names(inp, start, line[-1] + 1)
+    if not _are_known(inp, people):
         return None
+
+    def address(box: int) -> tuple[int, int] | None:
+        """The words of the region *box*, if it prints an address."""
+        below = boxes[box]
+        text = inp.text[words[below[0]].start : words[below[-1]].end]
+        if (
+            _NO_ADDRESS_RE.match(text)
+            or not _ADDRESS_RE.search(text)
+            or "。" in text.rstrip("。 ")  # running text
+        ):
+            return None
+        return below[0], below[-1] + 1
+
+    # A long list goes on in the regions below.
+    below = [box for box in sorted(boxes) if box > above + 1]
+    while below and behind > line[-1]:
+        more = boxes[below[0]]
+        others, end = _read_names(inp, more[0], more[-1] + 1)
+        alone = len(others) == 1 and not others[0][2]
+        if (
+            end <= more[-1]
+            or not _are_known(inp, others)
+            or (alone and (len(below) == 1 or address(below[1]) is None))
+        ):
+            break
+        people += others
+        line, behind = more, end
+        below = below[1:]
 
     repaired = list(tags)
     addresses: list[tuple[int, int]] = []
     if behind <= line[-1]:
         addresses.append((behind, line[-1] + 1))
-    for box in range(above + 2, max(boxes) + 1):
-        below = boxes.get(box)
-        if not below:
-            continue
-        text = inp.text[words[below[0]].start : words[below[-1]].end]
-        if _NO_ADDRESS_RE.match(text) or not _ADDRESS_RE.search(text):
+    for box in below:
+        if (printed_at := address(box)) is None:
             break
-        addresses.append((below[0], below[-1] + 1))
+        addresses.append(printed_at)
     if any(
         not _ADDRESS_RE.search(inp.text[words[a].start : words[b - 1].end]) for a, b in addresses
     ):
         return None  # The line goes on with something else.
-    if len(people) == 1 and not addresses and not people[0][2]:
+    if len(people) == 1 and (len(people[0][1]) > 2 or (not addresses and not people[0][2])):
         return None
 
-    for i in range(line[0], behind):
+    for i in range(start, behind):
         repaired[i] = "O"
     for family, given, keys in people:
         for part, name in ((family, "FAMILY"), (given, "GIVEN"), (keys, "AUTHOR_MARK")):

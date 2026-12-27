@@ -275,9 +275,10 @@ column name, and names the tables to check first.
   German ones, print title, authors and abstract in English as well. Standard mode could
   not choose between the two versions and left all of these fields empty, in 23 of 101
   papers in Chinese, German, French, Portuguese and Spanish. Now it takes the version whose
-  author list it can read whole. It also reads the line of names under a Chinese title,
-  and the author for correspondence from the notes of a Chinese title page and from the
-  address under "Korrespondenzadresse" at the end of a German paper.
+  author list it can read whole, or, for a guideline that is signed by a society and names
+  nobody, the version whose title it has read. It also reads the names under a Chinese
+  title, and the author for correspondence from the notes of a Chinese title page and from
+  the address under "Korrespondenzadresse" at the end of a German paper.
 - In standard mode the journal ("PNAS 2026 Vol. 123") and the year ("(2027) 59:5") are
   also read from the head or foot of the page. "Science Advances" is no longer cut to
   "Science".

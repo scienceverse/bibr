@@ -674,6 +674,64 @@ def test_another_paper_below_a_chinese_title_page(english, page, names):
     assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
 
 
+@pytest.mark.parametrize(("page", "chosen"), [(3, True), (2, False)])
+def test_a_notice_behind_the_translated_abstract_names_nobody(page, chosen):
+    # The names of a second paper stand on the page of its title.
+    contents = _contents(
+        [
+            _row(1, DE_TITLE, y=60.0, label="doc_title"),
+            _row(2, "Mei Lin1, Jordan Smith2", y=100.0),
+            _row(3, DE_ABSTRACT, y=140.0, label="abstract"),
+            _row(4, FIRST_TITLE, y=60.0, label="doc_title", page=2),
+            _row(5, EN_ABSTRACT, y=100.0, label="abstract", page=2),
+            _row(6, "Arthur Holloway, Emil Sample", y=400.0, page=page),
+        ]
+    )
+    _tagged_in_full(contents, DE_TITLE, ("Mei", "Lin"), ("Jordan", "Smith"))
+
+    resolution, _issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert (resolution.selected_block_id == "front-matter-block-1") is chosen
+
+
+SOCIETY = "江城市老年医学会"
+
+
+@pytest.mark.parametrize("read", [ZH_TITLE, FIRST_TITLE])
+def test_a_guideline_that_names_nobody_in_two_languages(read):
+    contents = _two_languages("Society of Geriatric Medicine in River City")
+    contents.sentences[1].text = SOCIETY
+    _tagged_in_full(contents, read)
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    block = "front-matter-block-1" if read == ZH_TITLE else "front-matter-block-2"
+    assert resolution.selected_block_id == block
+    assert "tagger_names_nobody" in resolution.reason_flags
+    assert issues == ()
+
+
+@pytest.mark.parametrize("case", ["other pages", "names", "same language", "a third title"])
+def test_two_papers_that_name_nobody(case):
+    below = EN_BYLINE if case == "names" else "Society"
+    contents = _two_languages(below, page=3 if case == "other pages" else 1)
+    contents.sentences[1].text = SOCIETY
+    if case == "same language":
+        contents.sentences[3].text = "农村老年人睡眠质量的影响因素研究"
+        contents.sentences[
+            5
+        ].text = "目的 了解农村老年人的睡眠质量。方法 对三个村的二百名老年人进行访谈。"
+    if case == "a third title":
+        contents.sentences.append(_row(20, SECOND_TITLE, y=700.0, label="doc_title"))
+    _tagged_in_full(contents, ZH_TITLE)
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id is None
+    assert "tagger_record_incomplete" in resolution.reason_flags
+    assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
+
+
 DE_TITLE = "Einsamkeit unter älteren Zugewanderten in städtischen Vierteln"
 DE_ABSTRACT = (
     "Wir befragten die älteren Zugewanderten der Stadt zu ihrer Einsamkeit und ihren Familien."

@@ -144,10 +144,12 @@ reads the document's text instead.
 **Title pages in two languages in standard mode.** Most Chinese journals and many
 German ones print title, authors and abstract a second time, in English. When the
 tagger has read one version with everybody's full name, that block is the paper's
-title page (`_select_whole_byline` in `bibr/extract/front_matter.py`). bibr still
+title page (`_select_whole_byline` in `bibr/extract/front_matter.py`). A guideline
+signed by a society names nobody; there the block with the title the tagger has read
+is taken, if the only other title is its translation right below. bibr still
 gives no front matter when another block can be a second paper: one in the same
-language with a title of its own, or one with other authors. The line of names under
-a Chinese title is read by rules (`bibr/front_tagger/chinese_names.py`), since the
+language with a title of its own, or one with other authors. The names under
+a Chinese title are read by rules (`bibr/front_tagger/chinese_names.py`), since the
 tagger has learned from few Chinese papers. Japanese names are left to the tagger.
 The author for correspondence comes from the notes of a Chinese title page
 ("通信作者：…"), and in German papers from the address under "Korrespondenzadresse" at
