@@ -2108,18 +2108,18 @@ class MlOptions(_BibrSettings):
         "Keeps intra-call buffer reuse while preventing peak-allocation retention across papers.",
     )
 
-    # Trained section classifier (mmBERT-base two-head, document-context input
-    # template, v6 multilingual; ships both INT8-embedding ONNX bundle and
+    # Trained section classifier (mmBERT-small two-head, document-context input
+    # template, v7 multilingual; ships both INT8-embedding ONNX bundle and
     # PyTorch weights). When ``section_classifier_model_id`` is None,
     # classification falls back to the LLM path. Env: ``ML_SECTION_CLASSIFIER_MODEL_ID``,
     # ``ML_SECTION_CLASSIFIER_REVISION``.
     section_classifier_model_id: str | None = Field(
-        "scienceverse/bibr-section-classifier-v6-mmbert-base",
+        "scienceverse/bibr-section-classifier-v7-mmbert-small",
         description="HF Hub repo id for the trained section classifier. Null falls back to the LLM "
         "classification path.",
     )
     section_classifier_revision: str = Field(
-        "d6db9e633be995d15de75aad72d35c078ee8fd6a",
+        "2be80ea3cef22e8d8c01421235b4906e20ac0920",
         description="HF Hub revision (commit SHA or branch) for the section classifier. Pinned "
         "to the audited commit (plus the additive ONNX bundle) so a hub push cannot change "
         "output; 'main' tracks the repo head.",
@@ -2173,13 +2173,13 @@ class MlOptions(_BibrSettings):
         "scienceverse/bibr-paper-classifier",
         description="HF Hub repo id for the trained OECD/paper_type multitask classifier. "
         "Set to null to fall back to the existing LLM classification path. Defaults to the "
-        "published v2 multilingual hierarchical classifier (jhu-clsp/mmBERT-small encoder; "
+        "published v3 multilingual hierarchical classifier (jhu-clsp/mmBERT-small KD encoder; "
         "all 6 OECD L1, all 36 OECD L2, and all 8 paper types).",
     )
     paper_classifier_revision: str = Field(
-        "a1d0b7f239953f9ad8dc1971b750e56c00b6267f",
+        "4b137b2203d1f5d7d84fcf3bb2f8b50dbfae3596",
         description="HF Hub revision (commit SHA or branch) for the paper classifier. Pinned to "
-        "the v2 multilingual hierarchical mmBERT-small release (torch weights and INT8-embedding "
+        "the v3 multilingual hierarchical mmBERT-small KD release (torch weights and INT8-embedding "
         "ONNX bundle) so a hub push cannot change output; 'main' tracks the repo head.",
     )
     # paper_type-head softmax probability below which a trained-model
@@ -2875,12 +2875,15 @@ class GlobalSettings(_BibrSettings):
             raise ValueError("SERVE_LOG_LEVEL must be one of debug, info, warning, error")
         return level
 
-    WTPSPLIT_MODEL: str = Field("sat-6l-sm", description="WtP-split sentence segmentation model.")
+    WTPSPLIT_MODEL: str = Field(
+        "scienceverse/bibr-sat-6l-sm-v31",
+        description="WtP-split sentence segmentation model.",
+    )
     WTPSPLIT_MODEL_REVISION: str | None = Field(
         None,
-        description="HF Hub revision for a Hub-hosted wtpsplit model. Unset pins the default "
-        "sat-6l-sm to its audited commit and loads other Hub models from main; local bundles "
-        "carry their own manifest revision.",
+        description="HF Hub revision for a Hub-hosted wtpsplit model. Unset pins known "
+        "defaults (scienceverse/bibr-sat-6l-sm-v31 and sat-6l-sm) to their audited commits "
+        "and loads other Hub models from main; local bundles carry their own manifest revision.",
     )
     WTPSPLIT_THRESHOLD: float | None = Field(
         None,

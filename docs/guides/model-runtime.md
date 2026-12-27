@@ -364,8 +364,8 @@ not stop a run: the paper goes on without it, as described below, and the
 log says so. `NER_PARSER_ENCODER` (and
 `NER_PARSER_ENCODER_REVISION`) override the encoder for a checkpoint that does
 not ship one; an encoder with its own modeling code runs it only from a local
-directory or a commit SHA. The section-classifier pin is the v6
-multilingual model (`scienceverse/bibr-section-classifier-v6-mmbert-base`). To keep
+directory or a commit SHA. The section-classifier pin is the v7
+multilingual model (`scienceverse/bibr-section-classifier-v7-mmbert-small`). To keep
 the MiniLM model of 0.7.1 to 0.9.3, set both
 `ML_SECTION_CLASSIFIER_MODEL_ID=scienceverse/bibr-section-classifier` and
 `ML_SECTION_CLASSIFIER_REVISION=cf7c2d8530f8b596ccb0a4c67c1db82537121100`.

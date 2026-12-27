@@ -241,7 +241,7 @@ def test_space_preloads_the_files_bibr_pins():
 
     assert set(preloaded) <= set(pinned)
     # The two largest downloads, 1.1 GB of the 2.9 GB, are in the image.
-    assert "scienceverse/bibr-section-classifier-v6-mmbert-base" in preloaded
+    assert "scienceverse/bibr-section-classifier-v7-mmbert-small" in preloaded
     assert segmenter.repo_id in preloaded
     for repo, (files, commit) in preloaded.items():
         revision, patterns = pinned[repo]
@@ -262,7 +262,7 @@ def test_space_prefetch_names_only_the_files_standard_mode_loads():
 
     # The classifier repos keep 0.6 GB and 1.2 GB of PyTorch weights beside the
     # ONNX bundle the runtime opens, and the table repo several versions of its model.
-    assert specs["scienceverse/bibr-section-classifier-v6-mmbert-base"] == ("onnx/*",)
+    assert specs["scienceverse/bibr-section-classifier-v7-mmbert-small"] == ("onnx/*",)
     assert specs["scienceverse/bibr-paper-classifier"] == ("onnx/*",)
     assert specs["scienceverse/bibr-ae3-tl"] == (TSR_MODEL_FILE,)
     assert all(revision for _repo, revision, _patterns in prefetch.standard_model_files())

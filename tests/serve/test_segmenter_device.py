@@ -91,5 +91,8 @@ def test_explicit_threshold_reaches_serve_warmup(monkeypatch):
         seg_mod.SentenceSegmenter(use_gpu=False, threshold=0.33)
 
     model.split.assert_called_once_with(
-        ["This is a warmup sentence. It has two parts."], threshold=0.33
+        ["This is a warmup sentence. It has two parts."],
+        threshold=0.33,
+        block_size=256,
+        stride=128,
     )

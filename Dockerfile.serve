@@ -258,9 +258,9 @@ print('${LAYOUT_MODEL_ID} cached')"; \
 ENV ML_RUNTIME=${ML_STACK}
 
 ARG PAPER_CLASSIFIER_MODEL=scienceverse/bibr-paper-classifier
-ARG PAPER_CLASSIFIER_REVISION=a1d0b7f239953f9ad8dc1971b750e56c00b6267f
-ARG SECTION_CLASSIFIER_MODEL=scienceverse/bibr-section-classifier-v6-mmbert-base
-ARG SECTION_CLASSIFIER_REVISION=d6db9e633be995d15de75aad72d35c078ee8fd6a
+ARG PAPER_CLASSIFIER_REVISION=4b137b2203d1f5d7d84fcf3bb2f8b50dbfae3596
+ARG SECTION_CLASSIFIER_MODEL=scienceverse/bibr-section-classifier-v7-mmbert-small
+ARG SECTION_CLASSIFIER_REVISION=2be80ea3cef22e8d8c01421235b4906e20ac0920
 ENV ML_PAPER_CLASSIFIER_MODEL_ID=${PAPER_CLASSIFIER_MODEL} \
     ML_PAPER_CLASSIFIER_REVISION=${PAPER_CLASSIFIER_REVISION} \
     ML_SECTION_CLASSIFIER_MODEL_ID=${SECTION_CLASSIFIER_MODEL} \
@@ -323,7 +323,7 @@ from bibr.config import GlobalSettings; \
 assert GlobalSettings().ml.front_tagger_revision is None, 'the pinned front-matter tagger bundle is missing'; \
 print('WARNING: the front-matter tagger is not published yet, so the image does not carry it')"
 
-ARG WTPSPLIT_MODEL=sat-6l-sm
+ARG WTPSPLIT_MODEL=scienceverse/bibr-sat-6l-sm-v31
 ARG WTPSPLIT_LOCAL_BUNDLE
 ENV WTPSPLIT_MODEL=${WTPSPLIT_MODEL}
 RUN --mount=type=bind,source=.,target=/build-context,ro \

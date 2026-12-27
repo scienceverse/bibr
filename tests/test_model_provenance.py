@@ -76,7 +76,7 @@ def test_a_default_standard_run_lists_every_model_it_loads_by_hub_id_and_revisio
     assert by["NER_PARSER_CKPT"]["id"] == settings.NER_PARSER_CKPT
     assert by["NER_PARSER_CKPT"]["revision"] == settings.NER_PARSER_REVISION
     assert by["LAYOUT_ONNX_MODEL_ID"]["revision"] == settings.layout.onnx_revision
-    assert by["WTPSPLIT_MODEL"]["id"] == "segment-any-text/sat-6l-sm"
+    assert by["WTPSPLIT_MODEL"]["id"] == "scienceverse/bibr-sat-6l-sm-v31"
     assert all(row["override"] is False and row["files"] is None for row in rows)
     for row in rows:
         ModelProvenanceExport(**row)
