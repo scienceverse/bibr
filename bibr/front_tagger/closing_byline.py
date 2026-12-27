@@ -29,6 +29,7 @@ _MAX_LISTED_REGIONS = 80
 # How far below a single name its address may start.
 _ADDRESS_WITHIN = 2
 _MAX_ADDRESS_WORDS = 40
+_MIN_SENTENCE_WORDS = 5
 # Affiliation letters that the text layer glues to a name ("Jacob Gluskia,b").
 _MAX_GLUED_LETTERS = 3
 
@@ -60,29 +61,45 @@ _NOTE_WORDS = frozenset(
     | {"supplementary", "support"}
 )
 # The heading of an answer to the letter, which its own authors sign: "Dr. Lin replies",
-# "Response to Ruiz and colleagues", "Comment on the above".
-_WRITER = r"(?:(?:drs?|prof(?:essor)?s?)\b\W.*|.*\b(?:et\s+al|(?:and|&)\s+(?:colleagues|co-?workers))\b.*)"
+# "Response to Ruiz and colleagues", "Comment on the above". A heading of the paper itself
+# can open alike: "Response to treatment in the study by Kim et al.".
+_DOCTOR = r"(?:drs?|prof(?:essor)?s?)\b\W.*"
+_TEAM = (
+    r"(?-i:[^\W\d_a-z])\S*\s+(?:\S+\s+){0,2}"
+    r"(?:et\s+al\b\.?|(?:and|&)\s+(?:colleagues|co-?workers)\b)"
+)
+_ITEM = (
+    "(?:article|comment|communication|contribution|correspondence|editorial|letter|note|paper)s?"
+)
 _ANSWER_RE = re.compile(
-    r"\W*(?:(?:in\s+)?reply(?:\W*|\s+(?:by|from|of|to)\b.*)"
+    r"\W*+(?:(?:in\s+)?reply(?:\W*|\s+(?:by|from|of|to)\b.*)"
     r"|(?:in\s+)?response(?:\W*|\s+(?:by|from|of)\s+(?:the\s+)?authors?\b.*"
     r"|\s+to\s+(?:the\s+)?(?:comments?|correspondence|editors?|letters?)\b.*"
-    rf"|\s+(?:by|from|of|to)\s+{_WRITER})"
+    rf"|\s+(?:by|from|of|to)\s+(?:{_DOCTOR}|{_TEAM}.*))"
     r"|(?:the\s+)?authors?\W{0,3}s?\W{0,3}(?:reply|replies|respond|response)\b.*"
-    rf"|{_WRITER}\s(?:reply|replies|responds?)\W*"
-    r"|comments?\s+on\s+the\s+(?:above|foregoing|preceding|previous)\b.*)",
+    rf"|(?:{_DOCTOR}|{_TEAM})\s(?:reply|replies|responds?)\W*"
+    rf"|comments?\s+on\s+the\s+(?:above|foregoing|preceding|previous)(?:\s+{_ITEM}\b.*)?\W*)",
     re.IGNORECASE | re.DOTALL,
 )
 _MAX_ANSWER_WORDS = 20
 # A heading over the names of other people, down to the next heading.
 _OTHER_PEOPLE_RE = re.compile(
     r"\b(?:board|collaborators|committee|consortium|contributors|(?:academic|associate|guest"
-    r"|handling)\s+editor|editors|investigators|members|participants|referees|reviewers|staff"
+    r"|handling)\s+editor|editors|investigators|members|participants|referees?|reviewers?|staff"
     r"|(?:edited|reviewed)\s+by)\b",
     re.IGNORECASE,
 )
-# One over people who are thanked: only the names right below it are theirs, for letters
-# are often signed below their acknowledgements.
+# One over people who are thanked: the names right below it are theirs, down to the first
+# text, for letters are often signed below their acknowledgements.
 _THANKED_RE = re.compile(r"\b(?:acknowledge?ments?|thank(?:s|ed)?|in\s+memory)\b", re.IGNORECASE)
+# "We are grateful to the following people." opens the list, and "We thank the University
+# of York." is a text, no address.
+_LIST_FOLLOWS_RE = re.compile(r"\bfollowing(?:\s+[a-z][\w'’-]*){0,8}\s*[.:]?\s*$|:\s*$")
+_TEXT_RE = re.compile(
+    r"\b(?:we|our|my|is|are|was|were|has|have|been|thank\w*|grateful|indebted|supported|funded"
+    r"|acknowledged?|appreciated?)\b",
+    re.IGNORECASE,
+)
 _MAX_LABEL_WORDS = 20
 
 
@@ -207,8 +224,16 @@ def _prose(region: FrontRegion) -> int:
     """How many words of running text *region* holds. Names and addresses are none."""
     if region.label in _HEADING_LABELS | _REFERENCE_LABELS | _NO_TEXT_LABELS:
         return 0
-    words = len(region.text.split())
-    return 0 if words <= _MAX_ADDRESS_WORDS and _is_listed(region) else words
+    words = region.text.split()
+    if len(words) > _MAX_ADDRESS_WORDS or _is_sentence(words):
+        return len(words)
+    return 0 if _is_listed(region) else len(words)
+
+
+def _is_sentence(words: Sequence[str]) -> bool:
+    """Whether most *words* are written small, as in a sentence and in no address."""
+    small = sum(word[:1].islower() for word in words)
+    return len(words) >= _MIN_SENTENCE_WORDS and 2 * small > len(words)
 
 
 def _own_rows(rows: Sequence[FrontRegion], title: str | None) -> tuple[int, int]:
@@ -310,8 +335,13 @@ def closing_bylines(
             thanked = not others and _THANKED_RE.search(region.text) is not None
             continue
         found = None if others else _names_in_front(region.text)
-        below_thanks, thanked = thanked, False
-        if below_thanks or not found or not found[0]:
+        # The first text ends the list of people who are thanked: the thanks themselves.
+        thanked = thanked and (
+            bool(found and found[0])
+            or _LIST_FOLLOWS_RE.search(region.text) is not None
+            or (_is_address(region.text) and not _TEXT_RE.search(region.text))
+        )
+        if thanked or not found or not found[0]:
             continue
         stop = next(
             (

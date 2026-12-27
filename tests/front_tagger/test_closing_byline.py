@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 
 import pytest
@@ -127,7 +128,8 @@ def test_a_note_below_the_names_is_nobody():
     "heading",
     ["Reply", "In reply", "Authors' reply", "The authors respond:", "Reply from the authors"]
     + ["Response to the letter by Lin", "Response to Ruiz et al.", "Response from Dr. Yang"]
-    + ["Dr Yang replies", "Yang and colleagues respond", "Comment on the above", "Another title"],
+    + ["Dr Yang replies", "Yang and colleagues respond", "Comment on the above", "Another title"]
+    + ["Response to Ruiz, Lin, and colleagues", "Comment on the preceding article by Ruiz"],
 )
 def test_the_rows_end_where_another_paper_begins(heading):
     label_ = "doc_title" if heading == "Another title" else "paragraph_title"
@@ -136,7 +138,14 @@ def test_the_rows_end_where_another_paper_begins(heading):
     assert _names("Ana Ruiz, Zoe Lin", ADDRESS, *other) == [("Ana Ruiz", "Zoe Lin")]
     # The own heading of an answer is no end, nor is a heading in the text.
     assert _names(body=BODY) == []
-    for own in ("Response to rain", "The reed responds", "Comments on the river"):
+    for own in (
+        "Response to rain",
+        "The reed responds",
+        "Comments on the river",
+        "Response of reeds as reported by Yang et al",
+        "Response to rain in the study by Yang et al.",
+        "Comments on the preceding findings",
+    ):
         assert _names(("paragraph_title", own), "Ana Ruiz, Zoe Lin") == [("Ana Ruiz", "Zoe Lin")]
 
 
@@ -151,6 +160,7 @@ def test_the_editors_of_the_journal_are_no_authors():
     "heading",
     [
         ("paragraph_title", "Reviewed by:"),
+        ("paragraph_title", "Reviewer:"),
         ("paragraph_title", "Academic Editor"),
         ("paragraph_title", "Members of the reading group"),
         "Academic Editor",
@@ -176,8 +186,17 @@ def test_people_under_such_a_heading_are_no_authors(heading):
 )
 def test_people_who_are_thanked_are_no_authors(heading):
     assert _names(heading, "Bo Yang, Ida Holm") == []
+    assert _names(heading, f"Bo Yang, {ADDRESS}", f"Ida Holm, {ADDRESS}") == []
+    assert _names(heading, "Bo Yang", ADDRESS, "Ida Holm", ADDRESS) == []
+    follows = "We are grateful to the following people."
+    assert _names(heading, follows, "Bo Yang, Ida Holm", "Jo Kern, Ira Moss") == []
     # Below the thanks, a letter is signed.
-    for thanks in ("Bo Yang, Ida Holm", "We thank Bo Yang.", "None."):
+    for thanks in (
+        "We thank Bo Yang.",
+        f"We thank Bo Yang ({ADDRESS}).",
+        "We thank the following people for their help: Bo Yang, Ida Holm and Jo Kern.",
+        "None.",
+    ):
         assert _names(heading, thanks, "Ana Ruiz, Zoe Lin", ADDRESS) == [("Ana Ruiz", "Zoe Lin")]
 
 
@@ -215,6 +234,28 @@ def test_names_need_the_text_in_front_of_them():
     page = regions(("doc_title", BODY), ("reference", BODY), ("text", "Ana Ruiz, Zoe Lin"))
     assert list(closing_bylines(page)) == []
     assert _names("Ana Ruiz, Zoe Lin", body="Dear Editor, the reeds grew.") == []
+
+
+def test_a_short_paragraph_about_an_institution_is_text():
+    paragraph = (
+        "We asked the hospital of the town how many people had come from the river, and the clinic "
+        "wrote back that they had seen forty of them in one spring."
+    )
+    page = regions(("doc_title", TITLE), *[("text", paragraph)] * 4, ("text", "Ana Ruiz, Zoe Lin"))
+    assert [found.names for found in closing_bylines(page)] == [("Ana Ruiz", "Zoe Lin")]
+    # Addresses are none, however many there are.
+    page = regions(("doc_title", TITLE), *[("text", ADDRESS)] * 40, ("text", "Ana Ruiz, Zoe Lin"))
+    assert list(closing_bylines(page)) == []
+
+
+@pytest.mark.parametrize("row", [".", " ", "-", "Dr. ", "et al. "])
+def test_a_long_row_of_signs_takes_no_long_time(row):
+    # One long word, or few enough to be a heading.
+    rows = [row * (20_000 if len(row) == 1 else 9) + "x", "Ana Ruiz, Zoe Lin"]
+    started = time.monotonic()
+    _names(*rows)
+    # A quadratic pattern took five seconds.
+    assert time.monotonic() - started < 2
 
 
 def _authors(*names, affiliation=""):
