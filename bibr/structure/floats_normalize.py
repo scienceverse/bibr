@@ -14,8 +14,8 @@ Two pathologies are handled that the inline handlers in
   precede their explicit caption and carries described panel titles ("(a)
   Congruent", "A Congruent") into it; panels it cannot pair are left to
   this module.
-* Multi-page tables emitted once per page with the caption repeated plus a
-  trailing "(Continued)" marker.
+* Multi-page tables emitted once per page, the later pages captioned as
+  continuations ("Table 2 … (Continued)", "Table 2. Cont.").
 
 This module only ever *merges*; deciding whether a float survives at all
 belongs to the ownership layer in
@@ -52,6 +52,7 @@ from bibr.structure.float_labels import (
     OTHER_FIGURE_WORD,
     OTHER_TABLE_WORD,
     caption_label,
+    is_continuation_caption,
     normalize_label,
 )
 
@@ -71,10 +72,6 @@ _FIGURE_LABEL_NUMBER_RE = re.compile(
 # match on the whole printed label instead (``caption_label``), so "Table 3.2
 # (continued)" never joins "Table 3.1".
 _TABLE_LABEL_RE = re.compile(rf"^(?:table|{OTHER_TABLE_WORD})\s+(\d+)\b", re.IGNORECASE)
-
-# Trailing continuation marker; parenthesized/bracketed only — a bare
-# trailing word "continued" is too likely to be caption prose.
-_CONTINUED_RE = re.compile(r"[([]\s*continued\s*[)\]]\s*[.:]?\s*$", re.IGNORECASE)
 
 # What a repeated continuation header is compared without: everything but
 # letters and digits.
@@ -341,12 +338,15 @@ def merge_table_continuations_with_remap(
     """Collapse per-page continuation tables into the first page's table.
 
     A table continues an earlier one when its whole printed label matches
-    ("Table 3.1", not just "Table 3") *and* its caption carries an explicit
-    trailing "(Continued)" marker. A bare repeated caption is not enough: the
-    inline ownership layer already weighs evidence this function cannot see
-    (an intervening section heading, for one) and deliberately keeps such
+    ("Table 3.1", not just "Table 3") *and* its caption says so
+    (:func:`~bibr.structure.float_labels.is_continuation_caption`: "Table 3
+    … (Continued)", "Table 3. Cont."). A bare repeated caption is not enough:
+    the inline ownership layer already weighs evidence this function cannot
+    see (an intervening section heading, for one) and deliberately keeps such
     tables apart.
-    Rows are concatenated; a header the continuation page repeats is dropped
+    Rows are concatenated; a page read with another number of columns is
+    joined by position, its shorter rows ending in empty cells, because its
+    caption still says whose rows they are. A header the continuation page repeats is dropped
     even when it is read with other spacing, case, dashes or punctuation, and
     a continuation page whose header row was promoted to column names by the
     HTML parser (headerless page) has that row restored as data. Survivors
@@ -381,27 +381,22 @@ def merge_table_continuations_with_remap(
             continue
         norm_label = normalize_label(label)
         survivor = by_label.get(norm_label)
-        if survivor is not None and _CONTINUED_RE.search(caption):
+        if survivor is not None and is_continuation_caption(caption, "table"):
             pieces = _continuation_pieces(survivor.df.columns, table.df)
-            if pieces is not None:
-                sid = id(survivor)
-                frames = pending_frames.get(sid)
-                if frames is None:
-                    frames = pending_frames[sid] = [survivor.df]
-                    pending_html[sid] = [survivor.tbl_html]
-                frames.extend(pieces)
-                pending_html[sid].append(table.tbl_html)
-                survivor.provenance.extend(table.provenance)
-                survivor.parts.extend(table.parts)
-                merges += 1
-                absorbed.append((old_object_ids[id(table)], survivor))
-                continue
-            logger.debug(
-                "table continuation on page %s not merged: %d vs %d columns",
-                table.page_number,
-                len(table.df.columns),
-                len(survivor.df.columns),
-            )
+            if pieces is None:
+                pieces = _ragged_continuation_pieces(survivor.df.columns, table.df)
+            sid = id(survivor)
+            frames = pending_frames.get(sid)
+            if frames is None:
+                frames = pending_frames[sid] = [survivor.df]
+                pending_html[sid] = [survivor.tbl_html]
+            frames.extend(pieces)
+            pending_html[sid].append(table.tbl_html)
+            survivor.provenance.extend(table.provenance)
+            survivor.parts.extend(table.parts)
+            merges += 1
+            absorbed.append((old_object_ids[id(table)], survivor))
+            continue
         by_label[norm_label] = table
         result.append(table)
     if not merges and not dropped:
@@ -409,7 +404,7 @@ def merge_table_continuations_with_remap(
     for table in result:
         frames = pending_frames.get(id(table))
         if frames is not None:
-            table.df = pd.concat(frames, ignore_index=True)
+            table.df = _stack_frames(frames)
             table.tbl_html = "\n".join(pending_html[id(table)])
     logger.debug(
         "merge_table_continuations: %d -> %d tables (%d continuation pages merged, %d end-matter boxes dropped)",
@@ -500,16 +495,8 @@ def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.Dat
     if any(c_keys) and all(c in ("", s) for c, s in zip(c_keys, first_row, strict=True)):
         # The page repeats only the first row of a header of several rows.
         return [body]
-    # Multi-row headers on continuation pages can flatten with slightly different
-    # parent-spanner repetition (e.g. 2-row vs 3-row <thead> carrying the exact
-    # same header vocabulary). Treat high vocabulary overlap as a repeated header.
-    s_toks = _header_tokens(s_columns)
-    c_toks = _header_tokens(c_df.columns)
-    overlap = s_toks & c_toks
-    if len(s_toks) >= 3 and sum(1 for t in overlap if any(ch.isalpha() for ch in t)) >= 2:
-        jaccard = len(overlap) / len(s_toks | c_toks)
-        if jaccard >= 0.75:
-            return [body]
+    if _shares_header_vocabulary(s_columns, c_df.columns):
+        return [body]
     # Headerless continuation page: the HTML parser promoted its first data
     # row to column names — restore it and align positionally. A header that
     # differs by more than that is restored as well: a page whose first row is
@@ -517,3 +504,63 @@ def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.Dat
     # cells.
     header_row = pd.DataFrame([[str(c) for c in c_df.columns]], columns=s_columns)
     return [header_row, body]
+
+
+def _shares_header_vocabulary(s_columns: pd.Index, c_columns: pd.Index) -> bool:
+    """Whether two headers are made of the same words, however they are laid out.
+
+    Multi-row headers on continuation pages can flatten with slightly different
+    parent-spanner repetition (e.g. 2-row vs 3-row <thead> carrying the exact
+    same header vocabulary). High vocabulary overlap is a repeated header.
+    """
+    s_toks = _header_tokens(s_columns)
+    c_toks = _header_tokens(c_columns)
+    overlap = s_toks & c_toks
+    if len(s_toks) >= 3 and sum(1 for t in overlap if any(ch.isalpha() for ch in t)) >= 2:
+        return len(overlap) / len(s_toks | c_toks) >= 0.75
+    return False
+
+
+def _ragged_continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.DataFrame]:
+    """Frames for a continuation page read with another column count than the survivor's.
+
+    The cells keep their positions from the left and :func:`_stack_frames`
+    pads the narrower pages. A header with the survivor's letters or words is
+    a repeat and is left out; a page without a header has none to restore;
+    any other header is a first row promoted to column names, restored as
+    data.
+    """
+    s_key = "".join(_header_key(c) for c in s_columns)
+    c_key = "".join(_header_key(c) for c in c_df.columns)
+    if (s_key and s_key == c_key) or _shares_header_vocabulary(s_columns, c_df.columns):
+        return [c_df]
+    if all(isinstance(c, int) for c in c_df.columns):
+        return [c_df]
+    header_row = pd.DataFrame([[str(c) for c in c_df.columns]], columns=c_df.columns)
+    return [header_row, c_df]
+
+
+def _stack_frames(frames: list[pd.DataFrame]) -> pd.DataFrame:
+    """*frames* one under the other.
+
+    Frames of one width carry the survivor's labels and concatenate. When a
+    page was read with another column count the rows are joined by position
+    and the narrower ones end in empty cells; the survivor's labels stand and
+    a column beyond them is named as pandas names a blank header.
+    """
+    width = max(len(frame.columns) for frame in frames)
+    if all(len(frame.columns) == width for frame in frames):
+        return pd.concat(frames, ignore_index=True)
+    first = frames[0].columns
+    blank = [f"Unnamed: {i}" for i in range(len(first), width)]
+    columns: pd.Index
+    if isinstance(first, pd.MultiIndex):
+        columns = pd.MultiIndex.from_tuples([*first, *((name,) * first.nlevels for name in blank)])
+    else:
+        columns = pd.Index([*first, *blank])
+    rows = [
+        [*row, *[""] * (width - len(row))]
+        for frame in frames
+        for row in frame.itertuples(index=False, name=None)
+    ]
+    return pd.DataFrame(rows, columns=columns)

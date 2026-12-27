@@ -45,6 +45,7 @@ from bibr.structure.float_labels import (
     OTHER_TABLE_WORD,
     SUPPLEMENT_WORD,
     caption_label,
+    is_continuation_caption,
     named_otherwise,
     normalize_label,
     opening_label,
@@ -432,9 +433,10 @@ class MediaHandlersMixin(PDFParserState):
     )
     _ROMAN_LABEL_RE = re.compile(r"[IVXLCDM]+")
     _DOTTED_NUMBER_RE = re.compile(r"(?P<major>\d+)(?:\.\d+)*")
-    # Parenthesized continuation marker, mirroring
-    # ``floats_normalize._CONTINUED_RE`` (whose merger resolves exactly the
-    # claims suppressed below — keep the two in step).
+    # Parenthesized continuation marker anywhere in the caption. The claims
+    # suppressed below are those of captions with this marker or of the shapes
+    # ``is_continuation_caption`` reads, which the continuation merger
+    # resolves.
     _CONTINUED_MARKER_RE = re.compile(r"[(\[]\s*continued\s*[)\]]", re.IGNORECASE)
     # The label over a table's next part, in brackets as a whole: "(Table 1 continued)".
     _CONTINUED_LABEL_RE = re.compile(
@@ -1369,7 +1371,7 @@ class MediaHandlersMixin(PDFParserState):
             text = candidate_by_id[caption_id].text
             label = caption_label(text, kind)
             labels.add(normalize_label(label) if label is not None else None)
-            if cls._CONTINUED_MARKER_RE.search(text):
+            if cls._CONTINUED_MARKER_RE.search(text) or is_continuation_caption(text, kind):
                 continued = True
         return len(labels) == 1 and continued
 

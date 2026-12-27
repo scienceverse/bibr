@@ -127,6 +127,31 @@ def caption_label(caption: str | None, kind: FloatKind) -> str | None:
     return printed_label(match.group("label"), supplement=bool(match.group("supplement")))
 
 
+# What a caption says when its float is a later piece of an earlier one. The
+# word stands in brackets at the caption's end ("Table 3 Uses (continued)",
+# "Table 3 (Cont.)"), or the caption is the label and the word and nothing
+# else ("Table 2. Cont.", "Table 3 continued"). A bare word after a title is
+# too likely to be caption prose.
+_CONTINUED_WORD = r"cont(?:inued|['’]d|d|\.)"
+_CLOSING_CONTINUED_RE = re.compile(rf"[(\[]\s*{_CONTINUED_WORD}\s*[)\]]\s*[.:]?\s*$", re.IGNORECASE)
+_ONLY_CONTINUED_RE = re.compile(rf"[\s.:|]*{_CONTINUED_WORD}\s*[.:]?\s*$", re.IGNORECASE)
+
+
+def is_continuation_caption(caption: str | None, kind: FloatKind) -> bool:
+    """Whether *caption* marks its float as a later piece of an earlier one.
+
+    "Table 3 Uses (Continued)", "Table 2. Cont." and "Table 3 continued" do;
+    "Table 2. Continued use of the drug" does not.
+    """
+    if not caption:
+        return False
+    text = caption.strip()
+    if _CLOSING_CONTINUED_RE.search(text):
+        return True
+    match = _CAPTION_LABEL_RES[kind].match(text)
+    return match is not None and _ONLY_CONTINUED_RE.match(text, match.end()) is not None
+
+
 # What follows the label where a caption opens: nothing, a separator (not the
 # dash of "Figs. 2–4") or a title, perhaps after panel letters ("(A) ", "a–c ").
 # Text in brackets is no title when the sentence goes on after it ("(Panel A) plots").
