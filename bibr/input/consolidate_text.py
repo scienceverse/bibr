@@ -735,20 +735,26 @@ _ENDS_UNSPACED_RE = re.compile(rf"[{_UNSPACED}{_UNSPACED_MARKS}]\s*\Z")
 _OPENS_UNSPACED_RE = re.compile(rf"\s*[{_UNSPACED}]")
 _MIN_SENTENCE_LETTERS = 40
 
-# "孙伟臻 周宇珩 冯寿铖", "张伟* 李娜1": the line break behind these names keeps two people
-# apart. A single short word below a longer line is the end of it.
-_NAME = (
-    rf"[{_UNSPACED}]{{1,4}}"
-    r"[\d*\uff0a\u2217\u2020\u2021\u00a7#\u25b3\u25b2\u00b9\u00b2\u00b3\u2070-\u2079]{0,4}"
-)
+# "孙伟臻 周宇珩 冯寿铖", "张伟* 李娜1,2": the line break behind these names keeps two
+# people apart. A single short word below a longer line is the end of it.
+_KEY = r"[\da-z*\uff0a\u2217\u2020\u2021\u00a7#\u25b3\u25b2\u00b9\u00b2\u00b3\u2070-\u2079\u2709\ufe0f\u00b7]{1,3}"
+_KEYS = rf"{_KEY}(?:[,\uff0c]\s?{_KEY}){{0,5}}"
+_NAME = rf"[{_UNSPACED}]{{1,4}}(?:\s?{_KEYS})?"
 _NAMES_LINE_RE = re.compile(rf"\s*(?![{_UNSPACED}]\s*\Z){_NAME}(?:\s+{_NAME})*\s*")
 _MORE_NAMES_LINE_RE = re.compile(rf"\s*{_NAME}(?:\s+{_NAME})+\s*")
 # Two lines as short as this are two names ("長谷川健太郎") and no wrapped word.
 _LONGEST_SHORT_LINE = 6
+# What a number at the start of a line counts: "1 例重症肺炎患者", "2 型糖尿病", "12 个月后".
+_COUNTED = (
+    r"(?:例|型|[岁歲]|名(?!称|稱)|[级級]|倍|份|篇|[个個](?![体體案性人别別])|月(?!经|經)|年(?![龄齡])"
+    r"|日(?!常)|小[时時]|分[钟鐘]|[周週](?![围圍])|天(?!然)|次(?!要)|[种種](?!植)|[组組](?![织織成间間])"
+    r"|[项項](?!目)|位(?!置)|期(?!望)|[后後]|世[纪紀])"
+)
+# "1 对象与方法", "2.1 一般资料", "（一）研究设计".
 _NUMBERED_HEADING_RE = re.compile(
     r"\s*(?:\d{1,2}(?:[.\uff0e]\d{1,2}){0,3}[.\uff0e\u3001]?"
     r"|[(\uff08]?[一二三四五六七八九十]{1,3}[)\uff09\u3001.\uff0e])"
-    rf"\s*[{_UNSPACED}]{{2,15}}\s*"
+    rf"\s*(?!{_COUNTED})[{_UNSPACED}]{{2,15}}\s*"
 )
 # What opens a row of its own on a title page.
 _LABELLED_RE = re.compile(
@@ -756,11 +762,15 @@ _LABELLED_RE = re.compile(
     r"|修回日期|电子信箱|电子邮箱|邮箱|キーワード|連絡先)\s*(?:[:\uff1a]|\Z)"
 )
 _INSTITUTION = "(?:大学|大學|学院|學院|医院|醫院|病院|研究所|研究院|研究科|中心|公司)"
-_ADDRESS_LINE_RE = re.compile(rf"\s*[{_UNSPACED}]{{2,40}}?{_INSTITUTION}[{_UNSPACED}\s]{{0,40}}")
-# An entry of a list of references: "佐藤花子（2012）" below another such one, or "李四. "
-# and "李四, 王五. " behind a full stop. "其中, " opens a sentence.
+_ADDRESS_LINE_RE = re.compile(
+    rf"\s*[{_UNSPACED}]{{2,40}}?{_INSTITUTION}[{_UNSPACED}\s]{{0,40}}"
+    rf"(?:[,\uff0c]\s*(?![{_UNSPACED}]{{0,8}}?{_INSTITUTION})[{_UNSPACED}]{{2,8}}\s*)?"
+)
+# An entry of a list of references: "佐藤花子（2012）" beside others of this form, or
+# "李四. " and "李四, 王五. " behind a full stop. "其中, " opens a sentence.
+_PERSON = rf"[{_UNSPACED}]{{1,20}}(?:[ \u3000][{_UNSPACED}]{{1,8}})?"
 _DATED_ENTRY_RE = re.compile(
-    rf"\s*[{_UNSPACED}]{{2,8}}(?:\s*[,\uff0c\u3001\u30fb]\s*[{_UNSPACED}]{{2,8}}){{0,8}}"
+    rf"\s*{_PERSON}(?:\s*[,\uff0c\u3001\u30fb&\uff06]\s*{_PERSON}){{0,8}}"
     r"\s*[(\uff08]\s*(?:19|20)\d\d[a-z]?\s*[)\uff09]"
 )
 _ENTRY_RE = re.compile(rf"\s*[{_UNSPACED}]{{2,4}}\s*[.\uff0e,\uff0c]")
@@ -769,10 +779,13 @@ _TITLED_ENTRY_RE = re.compile(rf"\s*[{_UNSPACED}]{{2,4}}\s*[.\uff0e]")
 # Words and letters with one space between them, as in "组间采 用 协 方 差 分 析 ，结 果".
 _WORD = rf"[{_UNSPACED}{_UNSPACED_MARKS},;:]"
 _SPACED_WORDS_RE = re.compile(rf"(?<!{_WORD}){_WORD}++(?: {_WORD}++)++")
-# A line of short words and their keys, with commas between them or an address behind:
-# "罗 燕 汤 曦*", "罗 燕，汤 曦（北京大学第三医院）".
+# A line of short words and their keys, with commas between them, a label in front or an
+# address behind: "罗 燕 汤 曦*", "[本文编辑 罗 燕 汤 曦]", "罗 燕，汤 曦（北京大学第三医院）".
+_SHORT_WORD = rf"[{_UNSPACED}]{{1,4}}(?:{_KEYS})?"
 _SPACED_NAMES_LINE_RE = re.compile(
-    rf"\s*{_NAME}(?:[ \u3000,\uff0c\u3001]+{_NAME})*\s*"
+    r"\s*[(\uff08\[\uff3b\u3010]?\s*"
+    r"(?:(?:本文|责任|通[信讯訊])?(?:作者|著者|编辑|編輯|编者|译者|審校|审校)\s*[:\uff1a]?\s*)?"
+    rf"{_SHORT_WORD}(?:[ \u3000,\uff0c\u3001]+{_SHORT_WORD})*\s*[)\uff09\]\uff3d\u3011]?\s*"
     rf"(?:[(\uff08][^()\uff08\uff09\r\n]*{_INSTITUTION}[^\r\n]*)?"
 )
 _LONGEST_NAMES_LINE = 200
@@ -785,6 +798,10 @@ _LONGEST_NAME = 3
 _NO_NAMES_RE = re.compile(
     "方法|结果|結果|讨论|結論|结论|研究|文献|文獻|分析|背景|对象|资料|資料|材料|统计|摘要|关键词"
     "|基金|作者|贡献|冲突|通过|影响|患者|的|了|是|及|与"
+)
+# Letters to choose from, each a word: "男 女".
+_CHOICES = frozenset(
+    {"男女", "是否", "有无", "有無", "左右", "上下", "前后", "高中低", "大中小", "上中下", "轻中重"}
 )
 # What stands apart from the sentence behind it.
 _RUN_IN_HEADINGS = frozenset(
@@ -833,9 +850,11 @@ def join_unspaced_lines(text: str, *, reference: bool = False) -> str:
     if text.isascii() or not _UNSPACED_RE.search(text) or _HANGUL_RE.search(text):
         return text
     running = _is_running_text(text)
-    dated = _DATED_ENTRY_RE.match(text) is not None
-    entry = _ENTRY_RE if reference else _TITLED_ENTRY_RE
     first, *rest = _LINE_BREAK_RE.split(text)
+    lines = [first, *rest[1::2]]
+    # One line alone can be the end of a title: "专家共识(2024)".
+    dated = sum(_DATED_ENTRY_RE.match(line) is not None for line in lines) > 1
+    entry = _ENTRY_RE if reference else _TITLED_ENTRY_RE
     joined, before = [first], first
     for line_break, after in zip(rest[::2], rest[1::2], strict=True):
         if (
@@ -867,6 +886,8 @@ def _stands_among_names(text: str, start: int, end: int) -> bool:
 def _join_a_name(row: re.Match[str]) -> str:
     """Close up "罗 燕", one name. "罗 燕 汤 曦" is two, unless a word tells that it is none."""
     letters = row.group().replace(" ", "")
+    if letters in _CHOICES:
+        return row.group()
     one = len(letters) <= _LONGEST_NAME or _NO_NAMES_RE.search(letters)
     return letters if one else row.group()
 

@@ -28,6 +28,13 @@ from bibr.structure.parse_text import TextHandlersMixin
             "车国卫(四川大学华西医院),许峰(四川\n大学华西医院),李潞",
             "车国卫(四川大学华西医院),许峰(四川大学华西医院),李潞",
         ),
+        # A line that opens with something counted, not with a heading.
+        ("1例重症肺炎患者的\n护理体会", "1例重症肺炎患者的护理体会"),
+        ("2 型糖尿病患者自我管理\n行为的影响因素", "2 型糖尿病患者自我管理行为的影响因素"),
+        (
+            "随访结束。\n12个月后随访发现两组\n患者均好转。",
+            "随访结束。\n12个月后随访发现两组患者均好转。",
+        ),
         # What opens like an entry of a list of references, and is none.
         ("共纳入患者一百例。\n其中, 男性六十例", "共纳入患者一百例。其中, 男性六十例"),
     ],
@@ -47,6 +54,7 @@ SENTENCES = (
         # A line filled with gaps.
         ("采 用 协 方 差 分 析 ，P < 0.05", "采用协方差分析,P < 0.05"),
         ("所有分析均遵循\n意 向 性 分 析 原 则", "所有分析均遵循意向性分析原则"),
+        ("标 准 溶 液 进 行 测 定 ，每 个 浓 度 进 样 3", "标准溶液进行测定,每个浓度进样 3"),
         # A short word, and a short name.
         ("讨 论", "讨论"),
         ("2 结 果", "2 结果"),
@@ -86,6 +94,11 @@ def test_the_gaps_between_the_letters_of_a_word_go(printed, text):
         "罗 燕 汤 曦\n北京大学第三医院骨科",
         "罗 燕 汤 曦(北京大学第三医院骨科)",
         "选取患者\n罗 燕 汤 曦\n北京",
+        "罗 燕 汤 曦1,2",
+        "作者：罗 燕 汤 曦",
+        # Two letters to choose from.
+        "男 女",
+        "高 中 低",
         "湿浊证 证候分布规律 海昆肾喜 疗效",
         "口服 组",
         "2.1 研究对象 选取住院患者",
@@ -104,17 +117,24 @@ def test_the_gaps_between_words_stay(printed):
         "孙伟臻\n北京大学第三医院骨科",
         "孙伟臻* 周宇珩\n冯寿铖",
         "王小明1 周宇珩\n孙伟臻1",
+        "王小明1,2 周宇珩\n孙伟臻3",
+        "张伟a 李娜b\n王芳c",
         "長谷川健太郎\n佐藤花子",
         # Two addresses.
         "北京大学第三医院骨科\n清华大学附属医院内科",
+        "北京大学第三医院骨科,北京\n清华大学附属医院内科,北京",
         # A heading, and the labels of a title page.
         "1 对象与方法\n本研究纳入患者",
         "2.1 一般资料\n选取我院患者",
         "一、研究方法\n本研究纳入患者",
+        "2.3 个体化护理\n根据患者的情况制定计划",
         "关键词：护理；睡眠\n中图分类号：R473",
         "通信作者：张伟\n电子信箱",
         # The entries of a list of references.
         "山田太郎(2010)心理学入門 東京大学出版会\n佐藤花子(2012)発達心理学 有斐閣",
+        "山田 太郎(2010)心理学入門 東京大学出版会\n佐藤 花子(2012)発達心理学 有斐閣",
+        "東京大学出版会\n佐藤花子(2012)発達心理学 有斐閣\n鈴木一郎(2015)認知の科学",
+        "文部科学省(2010)生徒指導提要\nベネッセ教育総合研究所(2012)学習基本調査",
         "张三. 心理健康研究. 心理学报。\n李四. 自我效能研究. 教育研究。",
         # A new item, and a word of another script.
         "北京大学第三医院骨科\n2. 清华大学附属医院",
@@ -135,6 +155,9 @@ def test_an_entry_of_a_list_of_references_opens_with_its_authors():
     printed = "张三, 李四. 心理健康研究. 心理学报。\n李四, 王五. 自我效能研究. 教育研究。"
     assert fix_ocr_artifacts(printed, reference=True) == printed
     assert "\n" not in fix_ocr_artifacts(printed)
+    # The year of a title, not of an entry.
+    printed = "近视防控中的应用\n专家共识(2024)[J]. 中华眼科杂志"
+    assert "\n" not in fix_ocr_artifacts(printed, reference=True)
 
 
 @pytest.mark.parametrize(
