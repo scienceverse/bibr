@@ -237,6 +237,20 @@ def test_author_grounding_reports_empty_and_strict_prefix_as_missing():
     assert "reason:strict_prefix_or_truncation" in prefix_issues[0].evidence_ids
 
 
+def test_author_grounding_reads_a_row_whose_names_have_no_known_end():
+    from bibr.extract.core_metadata import assess_author_grounding, build_byline_group
+
+    row = "Alice Example ,1 Bob Sample ,2 Old Town, 2 New Town"
+    candidate = _candidate("c1", row, roles=frozenset({"byline", "affiliation"}), text_ids=(2,))
+    group = build_byline_group(_resolution(candidate))
+    assert group.missing_inference_raw_texts == ()
+
+    issues = assess_author_grounding([_author(1, "Alice", "Example")], group)
+
+    assert [issue.code for issue in issues] == ["VAL_AUTHOR_MISSING"]
+    assert "lacks: Bob Sample;" in issues[0].message
+
+
 @pytest.mark.parametrize(
     ("line", "probation", "accused"),
     [

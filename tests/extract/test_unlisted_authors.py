@@ -9,7 +9,7 @@ ANA, BO, CARL = ("Ana Maria", "Ruiz"), ("Bo", "Lee"), ("Carl", "de Souza")
 EVERYONE = [ANA, BO, CARL]
 
 
-def _issues(rows, names, *, paper_text="", title="", affiliation="", group=None):
+def _issues(rows, names, *, unbounded=(), paper_text="", title="", affiliation="", group=None):
     authors = [
         PaperAuthor(author_id=index, given=given, family=family, affiliation=affiliation)
         for index, (given, family) in enumerate(names, 1)
@@ -18,14 +18,16 @@ def _issues(rows, names, *, paper_text="", title="", affiliation="", group=None)
         authors.append(
             PaperAuthor(author_id=9, given="", family=group, affiliation="", role=["organization"])
         )
+    raw_texts = (*rows, *unbounded)
     byline = BylineGroup(
-        candidate_ids=tuple(f"c{index}" for index in range(len(rows))),
+        candidate_ids=tuple(f"c{index}" for index in range(len(raw_texts))),
         text_ids=(),
-        raw_texts=tuple(rows),
+        raw_texts=raw_texts,
         missing_inference_raw_texts=tuple(rows),
         title_candidate_ids=(),
         title_candidate_indices=(),
-        title_bounded_raw_texts=(None,) * len(rows),
+        title_bounded_raw_texts=(None,) * len(raw_texts),
+        unbounded_raw_texts=tuple(unbounded),
     )
     issues = assess_author_grounding(authors, byline, paper_text, title)
     return {issue.code.removeprefix("VAL_AUTHOR_"): issue.message for issue in issues}
@@ -44,8 +46,10 @@ def _issues(rows, names, *, paper_text="", title="", affiliation="", group=None)
         ["Ana Maria Ruiz, Bo Lee, Carl de Souza To cite: Ruiz AM, Lee B, et al. Lakes In Winter."],
         ["Ana Maria Ruiz1–3, Bo Lee2, Carl de Souza1–3,5"],
         ["Ana Maria Ruiz, Bo Lee, Carl de Souza* Objective We asked how lakes freeze."],
-        # The heading of a box, and running text that names an author.
+        # The heading of a box, keywords, a register, and running text that names an author.
         ["Ana Maria Ruiz, Bo Lee, Carl de Souza", "Clinical Relevance", "Key Findings"],
+        ["Ana Maria Ruiz, Bo Lee, Carl de Souza", "Winter Lakes, Ice Cover, Data Papers"],
+        ["Ana Maria Ruiz, Bo Lee, Carl de Souza", "Winter Lakes Register DRKS00015054"],
         [
             "Ana Maria Ruiz, Bo Lee, Carl de Souza",
             "LTP Long Term Potentiation NMDA Aspartate Receptor EEG Encephalography, by Bo Lee",
@@ -75,10 +79,27 @@ def test_a_missing_author_is_named(row, listed, message):
     assert issues["MISSING"] == f"The byline prints names that the list of authors lacks: {message}"
 
 
-def test_a_list_that_was_cut_short_is_called_so():
-    issues = _issues(["Ana Maria Ruiz1, Bo Lee2 and Carl de Souza1"], [ANA])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ["Ana Maria Ruiz1, Bo Lee2 and Carl de Souza1"],
+        ["Ana Maria Ruiz1 Bo Lee1,2 Carl de Souza1–3"],
+        # A row without an author of the list: only a byline prints a number behind a name.
+        ["Ana Maria Ruiz1", "Bo Lee2, Carl de Souza¹"],
+    ],
+)
+def test_a_list_that_was_cut_short_is_called_so(rows):
+    issues = _issues(rows, [ANA])
     assert list(issues) == ["MISSING"]
     assert "lacks: Bo Lee; Carl de Souza; this may be a strict prefix" in issues["MISSING"]
+
+
+def test_a_row_shared_with_affiliations_is_read_for_names_with_a_number():
+    row = (
+        "Ana Maria Ruiz ,1 Bo Lee,2 Carl de Souza ,1,2 1Lake Centre, New Zealand2Ice Hall, Old Town"
+    )
+    assert "lacks: Bo Lee; Carl de Souza;" in _issues([], [ANA], unbounded=[row])["MISSING"]
+    assert _issues([], EVERYONE, unbounded=[row]) == {}
 
 
 def test_the_address_of_a_listed_author_holds_no_missing_name():

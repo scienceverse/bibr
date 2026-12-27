@@ -588,6 +588,9 @@ class BylineGroup:
     # are deliberately absent from ``missing_inference_raw_texts``: see
     # ``_composite_recovery_text``.
     composite_recovery_raw_texts: tuple[str, ...] = ()
+    # Rows absent from there because the names share them with affiliations, and where the
+    # names end is not known.
+    unbounded_raw_texts: tuple[str, ...] = ()
 
 
 def build_byline_group(resolution: FrontMatterResolution) -> BylineGroup:
@@ -629,6 +632,12 @@ def build_byline_group(resolution: FrontMatterResolution) -> BylineGroup:
             composite
             for candidate in candidates
             if (composite := _composite_recovery_text(candidate.raw_text, candidate.roles))
+        ),
+        unbounded_raw_texts=tuple(
+            candidate.raw_text
+            for candidate in candidates
+            if "title" not in candidate.roles
+            and _missing_inference_text(candidate.raw_text, candidate.roles) is None
         ),
     )
 

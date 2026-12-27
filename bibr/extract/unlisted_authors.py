@@ -11,6 +11,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from itertools import chain, pairwise
+from typing import NamedTuple
 
 from bibr.extract.core_metadata import (
     _BYLINE_SUFFIX_STOP_WORDS,
@@ -33,8 +34,19 @@ _DEGREE_RE = re.compile(
     r"\b(?:Ph\.?\s?D|D\.?\s?Phil|M\.?\s?Phil|[BM]\.?\s?H?Sc|[BM]A?Sc|MBCh?B|M\.?\s?Ed|Ed\.?\s?D|"
     r"Pharm\.?\s?D|Dr\.?\s?PH|Psy\.?\s?D|D\.?\s?Sc|Dipl?|Prof|Dr)[a-z]?\b\.?"
 )
+# The number of an affiliation behind a name ("Bo Lee1,3", "Bo Lee,1"), not one before a word.
+_KEY_RE = re.compile(
+    r"(?<=[^\W\d_])(?:\s?,)?[\d¹²³⁰-⁹]{1,2}(?:[-–,][\d¹²³⁰-⁹]{1,2})*(?![^\W_¹²³⁰-⁹])"
+)
+_KEY = " | "  # What stands for it in the text that is searched for names.
 # Behind these words a row names no author any more: "Received: 27 April", "Department of".
 _BELOW_THE_NAMES = _BYLINE_SUFFIX_STOP_WORDS | {"cite", "key", "keywords"}
+
+
+class _Row(NamedTuple):
+    names: dict[str, str]  # The unlisted names of the row, each with its place.
+    with_key: set[str]  # Those with the number of an affiliation behind them.
+    listed: set[int]  # Which authors of the list the row prints.
 
 
 def unlisted_names(
@@ -48,14 +60,21 @@ def unlisted_names(
     found: dict[str, str] = {}
     printed: set[int] = set()
     rows = [_in_row(row, authors) for row in byline.missing_inference_raw_texts]
-    for names, listed in rows:
-        if listed <= printed or any(listed < others for _, others in rows):
-            continue  # A heading, or a citation or contact line that repeats an author.
-        printed |= listed
-        found = names | dict.fromkeys(found, "gap")
-    for row in filter(None, byline.title_bounded_raw_texts):
-        names, _ = _in_row(row, authors, has_title=True)
-        found = dict.fromkeys(names, "title") | found
+    for row in rows:
+        names = row.names
+        if row.listed <= printed or any(row.listed < other.listed for other in rows):
+            # A heading, or a citation or contact line that repeats an author. Only what a
+            # byline alone prints is a name there: "Bo Lee2".
+            names = {name: place for name, place in names.items() if name in row.with_key}
+        if row.listed:
+            found = dict.fromkeys(found, "gap")
+        printed |= row.listed
+        found |= names
+    for text in byline.unbounded_raw_texts:
+        row = _in_row(text, authors)
+        found |= {name: place for name, place in row.names.items() if name in row.with_key}
+    for text in filter(None, byline.title_bounded_raw_texts):
+        found = dict.fromkeys(_in_row(text, authors, has_title=True).names, "title") | found
     # The title, and "Gloria Balbo" where the list has "Gloria Balboa": in "Balboa,b" the
     # last letter looks like the key of an affiliation.
     texts = [_name_tokens(title), *chain.from_iterable(map(_author_token_variants, authors))]
@@ -68,11 +87,8 @@ def unlisted_names(
     }
 
 
-def _in_row(
-    row: str, authors: Sequence[PaperAuthor], has_title: bool = False
-) -> tuple[dict[str, str], set[int]]:
-    """The unlisted names of one row with their places, and which authors of the list it prints."""
-    text = _name_text(_DEGREE_RE.sub(";", row))
+def _in_row(row: str, authors: Sequence[PaperAuthor], has_title: bool = False) -> _Row:
+    text = _name_text(_KEY_RE.sub(_KEY, _DEGREE_RE.sub(";", row)))
     words = list(_NAME_TOKEN_RE.finditer(text))
     tokens = tuple(word.group().casefold() for word in words)
     printed = {
@@ -80,16 +96,16 @@ def _in_row(
         for number, author in enumerate(authors)
         if (places := _places(tokens, author))
     }
-    if not printed:
-        return {}, set()
+    if has_title and not printed:
+        return _Row({}, set(), set())
     listed = {
         index for places in printed.values() for start, end in places for index in range(start, end)
     }
     in_address = _in_affiliations(tokens, authors)
     first = min(listed) if has_title else 0
     # A contact line can print an author once more, below the names.
-    last = max(min(places)[1] - 1 for places in printed.values())
-    in_capitals = all(words[index].group().isupper() for index in listed)
+    last = max((min(places)[1] - 1 for places in printed.values()), default=-1)
+    in_capitals = all(words[index].group().isupper() for index in listed or range(len(words)))
     runs: list[list[int]] = [[]]
     others = 0
     for index in range(first, len(words)):
@@ -108,11 +124,14 @@ def _in_row(
             others += index < last and not (is_known or _is_connective(word) or len(word) < 3)
         else:
             runs[-1].append(index)
-    names = {}
+    names, with_key = {}, set()
     for run in runs if others <= len(listed) else ():  # else it is running text
         if name := _name([words[index].group() for index in run], in_capitals):
-            names[_as_printed(name, row)] = "behind" if run[0] > last else "gap"
-    return names, set(printed)
+            as_printed = _as_printed(name, row)
+            names[as_printed] = "behind" if run[0] > last else "gap"
+            if len(name) == len(run) and text.startswith(_KEY, words[run[-1]].end()):
+                with_key.add(as_printed)
+    return _Row(names, with_key, set(printed))
 
 
 def _places(row: tuple[str, ...], author: PaperAuthor) -> list[tuple[int, int]]:
