@@ -50,6 +50,8 @@ _CAPTION_ROW_RE = re.compile(r"table\s+[A-Z]?\d", re.IGNORECASE)
 _NAME_RE = re.compile(r"[^\W\d_]|^%$")  # a column's name has a letter, or it is "%"
 _MARK_RE = re.compile(r"[-‐–—−+]+")  # "—" and "++" stand for values
 _UNNAMED_LEVEL_RE = re.compile(r"^Unnamed:\s*\d+(?:_level_\d+)?$")
+_WHOLE_NUMBER_LABEL_RE = re.compile(r"^\d{1,4}$")
+_YEAR_SPAN_RE = re.compile(r"^(?:19|20)\d\d\s*-\s*(?:(?:19|20)\d\d|\d\d)$")
 _MAX_HEADER_CELL_CHARS = 45
 _DEFAULT_MAX_HEADER_ROWS = 4
 
@@ -84,6 +86,71 @@ def _is_numeric_data_row(row: Sequence[str]) -> bool:
         return False
     num_cnt = sum(1 for c in non_empty if _is_numeric_cell(c))
     return num_cnt >= max(1, len(non_empty) * 0.4)
+
+
+def _is_year(value: int) -> bool:
+    return 1900 <= value <= 2100
+
+
+def spanned_columns(above: Sequence[str]) -> list[bool]:
+    """Per column, whether the row *above* spans it rather than labelling it.
+
+    A grid repeats a spanning cell's text in every column it covers, and a
+    row read word by word leaves the columns beside the spanner's text empty.
+    """
+    cells = [str(cell).strip() for cell in above]
+    return [
+        not text
+        or (idx > 0 and cells[idx - 1] == text)
+        or (idx + 1 < len(cells) and cells[idx + 1] == text)
+        for idx, text in enumerate(cells)
+    ]
+
+
+def is_whole_number_label_row(row: Sequence[str], spanned: Sequence[bool]) -> bool:
+    """True when *row* holds column labels that happen to be whole numbers.
+
+    Years ("1990 | 2023 | 1990 | 2023"), the running numbers of factors,
+    classes or correlation columns ("M | SD | 1 | 2 | 3") and dose levels
+    ("0 | 1 | 3 | 10 | 30") label the columns under a spanning header, and
+    count as a numeric data row. Three things together tell them from data.
+    Every number is a bare whole number of at most four digits, beside cells
+    of text. The numbers rise from left to right, starting again under a
+    later spanner: a pair is two years or two numbers in sequence, a longer
+    run only has to rise. And the row over them spans their columns
+    (*spanned*, see :func:`spanned_columns`), all but at most one in each
+    run; a first data row sits under a label in every column.
+    """
+    runs: list[list[tuple[int, bool]]] = [[]]
+    for idx, raw in enumerate(row):
+        if idx == 0:
+            continue
+        text = _WS_RE.sub(" ", unicodedata.normalize("NFKC", str(raw)).translate(_DASH_TRANS))
+        text = text.strip()
+        if not text:
+            continue
+        if _WHOLE_NUMBER_LABEL_RE.match(text):
+            value = int(text)
+            if runs[-1] and value <= runs[-1][-1][0]:
+                runs.append([])
+            runs[-1].append((value, idx < len(spanned) and bool(spanned[idx])))
+        elif _YEAR_SPAN_RE.match(text) or not _is_numeric_cell(text):
+            runs.append([])
+        else:
+            return False
+    runs = [run for run in runs if run]
+    if not runs:
+        return False
+    for run in runs:
+        values = [value for value, _ in run]
+        if sum(1 for _, under_spanner in run if not under_spanner) > 1:
+            return False
+        if len(values) == 2:
+            if values[1] - values[0] != 1 and not (_is_year(values[0]) and _is_year(values[1])):
+                return False
+        elif len(values) < 2:
+            return False
+    return True
 
 
 def has_number_column(rows: Sequence[Sequence[str]]) -> bool:
@@ -244,6 +311,7 @@ def detect_header_rows(
                 hdr < first_cell_end
                 or _count_up(row.texts_after_first)
                 or (0 not in row.texts and above.has_wide_cell and not above.is_title)
+                or is_whole_number_label_row(grid[hdr], spanned_columns(grid[hdr - 1]))
             )
         ):
             break

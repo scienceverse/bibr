@@ -105,6 +105,53 @@ class TestDecoding:
         )
         assert chk is not None and chk["consistent"] == 1.0
 
+    def test_years_under_a_spanner_stay_in_the_header_the_model_boxed(self):
+        """10.1016_j.mmr.2026.100085 Table 1: "Number (million)" over the columns 1990 and 2023.
+
+        The column-header box covers both rows; the guard against numeric
+        rows took the years for data and ended the header after the spanner.
+        """
+
+        def decode(second_row: tuple[str, str, str]):
+            dets = [
+                (1, 0.99, (0.00, 0.00, 0.30, 1.00)),
+                (1, 0.99, (0.31, 0.00, 0.65, 1.00)),
+                (1, 0.99, (0.66, 0.00, 1.00, 1.00)),
+                (2, 0.99, (0.00, 0.00, 1.00, 0.24)),
+                (2, 0.99, (0.00, 0.25, 1.00, 0.49)),
+                (2, 0.99, (0.00, 0.50, 1.00, 0.74)),
+                (2, 0.99, (0.00, 0.75, 1.00, 1.00)),
+                (3, 0.95, (0.00, 0.00, 1.00, 0.49)),
+                (5, 0.95, (0.31, 0.00, 1.00, 0.24)),
+            ]
+            words = [
+                ("Indicator", 0.05, 0.05, 0.20, 0.18),
+                ("Number", 0.40, 0.05, 0.55, 0.18),
+                ("(million)", 0.70, 0.05, 0.90, 0.18),
+                *(((second_row[0], 0.05, 0.30, 0.25, 0.42),) if second_row[0] else ()),
+                (second_row[1], 0.40, 0.30, 0.55, 0.42),
+                (second_row[2], 0.75, 0.30, 0.90, 0.42),
+                ("Incidence", 0.05, 0.55, 0.25, 0.68),
+                ("6.20", 0.40, 0.55, 0.50, 0.68),
+                ("9.38", 0.75, 0.55, 0.85, 0.68),
+                ("Prevalence", 0.05, 0.80, 0.27, 0.92),
+                ("125.68", 0.40, 0.80, 0.55, 0.92),
+                ("288.65", 0.75, 0.80, 0.90, 0.92),
+            ]
+            return decode_table_objects(table_objects(dets), words)
+
+        years = decode(("", "1990", "2023"))
+        assert years.rebuilt is not None
+        assert (years.n_rows, years.rebuilt.header_rows) == (4, 2)
+        assert "<th>1990</th><th>2023</th>" in years.rebuilt.html
+        classes = decode(("Fit", "1", "2"))
+        assert classes.rebuilt is not None
+        assert classes.rebuilt.header_rows == 2
+        # A first data row of counts under the same spanner is still data.
+        counts = decode(("N", "120", "135"))
+        assert counts.rebuilt is not None
+        assert counts.rebuilt.header_rows == 1
+
     def test_a_group_heading_gets_the_whole_width_only_when_its_text_needs_it(self):
         # 5 rows x 3 cols:
         #   Row 0: Header (Metric, A, B)

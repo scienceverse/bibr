@@ -20,7 +20,7 @@ import html as html_lib
 import logging
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -28,7 +28,13 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
-from bibr.ocr.table_headers import _COLUMN_NUMBER_RE, _is_numeric_cell, _is_numeric_data_row
+from bibr.ocr.table_headers import (
+    _COLUMN_NUMBER_RE,
+    _is_numeric_cell,
+    _is_numeric_data_row,
+    is_whole_number_label_row,
+    spanned_columns,
+)
 from bibr.ocr.text_layer_tables import RebuiltTable, _cell_text, _median
 
 if TYPE_CHECKING:
@@ -790,6 +796,7 @@ def _count_header_rows(
     rows: Sequence[_Band],
     header_boxes: Sequence[tuple[float, float]],
     texts: Sequence[Sequence[str]],
+    spanned_above: Callable[[int], list[bool]] | None = None,
 ) -> int:
     """The number of header rows: those in the model's header box, corrected with their text."""
     if len(rows) < 2:
@@ -800,8 +807,13 @@ def _count_header_rows(
             break
         in_box += 1
     # The box can reach into the data. Below its last row of words it can hold numbers that belong
-    # to the header, such as the years of a study, but these have no name.
-    words = [n for n in range(1, in_box) if not _is_numeric_data_row(texts[n])]
+    # to the header, such as the years of a study, or whole-number column labels under a spanner.
+    words = [
+        n
+        for n in range(1, in_box)
+        if not _is_numeric_data_row(texts[n])
+        or (spanned_above is not None and is_whole_number_label_row(texts[n], spanned_above(n - 1)))
+    ]
     count = 1 + max(words, default=0)
     while count < in_box and not texts[count][0].strip():
         count += 1
@@ -908,7 +920,26 @@ def decode_table_objects(
         row_words[r].extend(ws)
         row_cell_texts[r][c] = join_cell_words(ws)
 
-    n_hdr = _count_header_rows(rows, [(y0, y1) for _, y0, _, y1, _ in col_hdrs], row_cell_texts)
+    def _spanned_in_row(r_idx: int) -> list[bool]:
+        """Columns of row *r_idx* under a spanning cell, or left without a word of their own."""
+        ry0, ry1, _ = rows[r_idx]
+        spanned = spanned_columns(row_cell_texts[r_idx])
+        for sx0, sy0, sx1, sy1, _score in spans:
+            if max(0.0, min(ry1, sy1) - max(ry0, sy0)) / max(1e-6, ry1 - ry0) < 0.45:
+                continue
+            covered = [
+                ci
+                for ci, (cx0, cx1, _) in enumerate(cols)
+                if (max(0.0, min(cx1, sx1) - max(cx0, sx0)) / max(1e-6, cx1 - cx0)) >= 0.45
+            ]
+            if len(covered) > 1:
+                for ci in covered:
+                    spanned[ci] = True
+        return spanned
+
+    n_hdr = _count_header_rows(
+        rows, [(y0, y1) for _, y0, _, y1, _ in col_hdrs], row_cell_texts, _spanned_in_row
+    )
 
     # Merged cells (class 5).
     span_rects: list[tuple[int, int, int, int, float]] = []
