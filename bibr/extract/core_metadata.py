@@ -3082,8 +3082,10 @@ class CoreMetadataExtractor:
             # read: a title page in a table or a text box is in none of the rows.
             # Authors printed behind the text are checked against their own rows.
             tagged = getattr(self.contents, "front_tagger_result", None)
-            opening_text = getattr(tagged, "opening_text", "")
-            closing_text = getattr(tagged, "closing_text", "")
+            raw_opening = getattr(tagged, "opening_text", "")
+            raw_closing = getattr(tagged, "closing_text", "")
+            opening_text = raw_opening if isinstance(raw_opening, str) else ""
+            closing_text = raw_closing if isinstance(raw_closing, str) else ""
             for text in (opening_text, closing_text):
                 if text:
                     full_text = f"{full_text}\n{text}".strip()
