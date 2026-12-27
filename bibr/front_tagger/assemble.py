@@ -26,6 +26,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING
 
 from bibr.export.normalize import license_ids
+from bibr.front_tagger.chinese_names import chinese_byline, read_contact_notes
 from bibr.front_tagger.contract import WORD_RE, TaggerInput
 from bibr.schemas import AuthorLLM, AuthorsLLM, TitleKeywordsLLM
 
@@ -5204,6 +5205,8 @@ def _set_codes_aside(
 def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float]) -> list[str]:
     """The tags with the name parts in print that the tagger left out added back,
     and the names that are no author's taken out."""
+    if chinese := chinese_byline(inp, tags):
+        return chinese
     repaired = list(tags)
     lines = _word_lines(inp)
     _trim_title_tail_tags(inp, repaired, lines)
@@ -5788,8 +5791,10 @@ def assemble(
             if owner is author and not (author.affiliation and below and below[0] < start)
         ]:
             author.affiliation = "; ".join(own)
+    noted = rules and read_contact_notes(inp, authors)
     _assign_loose_emails(authors, spans, inp, rules=rules)
-    _flag_corresponding(authors, inp, tags, rules=rules)
+    if not noted:
+        _flag_corresponding(authors, inp, tags, rules=rules)
     if rules:
         citation_confirmed = _align_surnames_from_citation(authors, inp)
         _refine_surname_from_email(authors, protected=citation_confirmed)

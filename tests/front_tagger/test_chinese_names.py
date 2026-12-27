@@ -1,0 +1,215 @@
+"""The line of names under a Chinese title. Every name, title and address is invented."""
+
+from __future__ import annotations
+
+import pytest
+
+from bibr.front_tagger.assemble import assemble
+from bibr.front_tagger.chinese_names import chinese_byline
+
+from .helpers import label, tagger_input
+
+TITLE = "社区老年人睡眠质量的影响因素研究"
+ABSTRACT = (
+    "目的 了解社区老年人的睡眠质量及其影响因素。方法 对三个社区的四百名老年人进行问卷调查。"
+    "结果 女性的睡眠质量低于男性，经常锻炼者的睡眠质量较高。结论 应当鼓励老年人参加锻炼。"
+)
+SCHOOL = "江城大学医学院，江城 430000"
+HOSPITAL = "江城市中心医院 神经内科，江城 430000"
+BYLINE = "赵　敏1, 2，钱小雨1，欧阳明2△"
+ADDRESSES = f"（1. {SCHOOL}；2. {HOSPITAL}）"
+
+
+def _read(*rows, notes=(), spans=()):
+    """The authors, where the tagger finds the title, the abstract and *spans* (in the notes)."""
+    text = [("text", row) for row in rows]
+    behind = [("text", note) for note in notes]
+    inp = tagger_input(("doc_title", TITLE), *text, ("abstract", ABSTRACT), *behind)
+    tags = label(inp, ("TITLE", TITLE), ("ABSTRACT", ABSTRACT), *spans)
+    found = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert found.title_keywords.title == TITLE
+    return found.byline.authors if found.byline else []
+
+
+def test_names_keys_and_addresses():
+    authors = _read(BYLINE, ADDRESSES)
+
+    assert [(a.family, a.given, a.affiliation) for a in authors] == [
+        ("赵", "敏", f"{SCHOOL}; {HOSPITAL}"),
+        ("钱", "小雨", SCHOOL),
+        ("欧阳", "明", HOSPITAL),
+    ]
+
+
+@pytest.mark.parametrize(
+    "byline",
+    ["赵敏 钱小雨 欧阳明 李 静", "赵敏，钱小雨，欧阳明，李静", "赵　敏、钱小雨、欧阳明、李　静"],
+)
+def test_names_without_keys(byline):
+    authors = _read(byline, SCHOOL)
+
+    assert [(a.family, a.given) for a in authors] == [
+        ("赵", "敏"),
+        ("钱", "小雨"),
+        ("欧阳", "明"),
+        ("李", "静"),
+    ]
+    assert {a.affiliation for a in authors} == {SCHOOL}
+
+
+@pytest.mark.parametrize(
+    "line", ["赵敏1 综述，钱小雨2 审校", "赵敏1，钱小雨2 整理", "赵敏1 钱小雨2 等"]
+)
+def test_what_somebody_did_is_no_name(line):
+    authors = _read(line, ADDRESSES)
+
+    assert [(a.family + a.given, a.affiliation) for a in authors] == [
+        ("赵敏", SCHOOL),
+        ("钱小雨", HOSPITAL),
+    ]
+
+
+def test_the_title_in_english_does_not_hide_the_names():
+    english = "Sleep quality of older people in three towns"
+    notes = [english, "Min ZHAO, Xiaoyu QIAN"]
+
+    authors = _read("赵敏 钱小雨", SCHOOL, notes=notes, spans=[("TITLE", english)])
+
+    assert [(a.family, a.given) for a in authors] == [("赵", "敏"), ("钱", "小雨")]
+
+
+def test_names_in_english_below_are_the_same_people():
+    school = "School of Medicine, River City University"
+    notes = ["Min ZHAO, Xiaoyu QIAN", school]
+    spans = [("GIVEN", "Xiaoyu"), ("FAMILY", "QIAN"), ("AFFILIATION", school)]
+
+    # The Chinese block prints no address, so the English one counts.
+    authors = _read("赵敏 钱小雨", notes=notes, spans=spans)
+    assert [(a.family + a.given, a.affiliation) for a in authors] == [
+        ("赵敏", school),
+        ("钱小雨", school),
+    ]
+    authors = _read("赵敏 钱小雨", SCHOOL, notes=notes, spans=spans)
+    assert [(a.family + a.given, a.affiliation) for a in authors] == [
+        ("赵敏", SCHOOL),
+        ("钱小雨", SCHOOL),
+    ]
+
+
+def test_names_and_address_in_one_region():
+    authors = _read(f"赵敏1，钱小雨2\n{ADDRESSES}")
+
+    assert [(a.family + a.given, a.affiliation) for a in authors] == [
+        ("赵敏", SCHOOL),
+        ("钱小雨", HOSPITAL),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("note", "corresponding", "emails"),
+    [
+        # The note names the author.
+        (
+            "通信作者（Corresponding author）：钱小雨，教授；E-mail：qian@example.edu.cn",
+            ["钱小雨"],
+            {"钱小雨": "qian@example.edu.cn"},
+        ),
+        # It prints the author's mark.
+        (
+            "△ 通信作者，E-mail：ouyang@example.edu.cn",
+            ["欧阳明"],
+            {"欧阳明": "ouyang@example.edu.cn"},
+        ),
+        # It gives the names behind the addresses.
+        (
+            "* 通信联系人. Tel：027-5550100, E-mail：min@example.edu.cn（赵敏）；"
+            "E-mail：qian@example.edu.cn（钱小雨）",
+            ["赵敏", "钱小雨"],
+            {"赵敏": "min@example.edu.cn", "钱小雨": "qian@example.edu.cn"},
+        ),
+        # The first author's address stands beside.
+        (
+            "[作者简介] 赵敏（1990—），女，博士，E-mail：min@example.edu.cn "
+            "[通信作者] 欧阳明，E-mail：ouyang@example.edu.cn",
+            ["欧阳明"],
+            {"赵敏": "min@example.edu.cn", "欧阳明": "ouyang@example.edu.cn"},
+        ),
+        # The name stands in front of the label, and other people behind it.
+        (
+            "作者简介：钱小雨（1980—），男，教授，通信作者，E-mail：qian@example.edu.cn。"
+            "赵敏（1990—），女，硕士研究生，E-mail：min@example.edu.cn",
+            ["钱小雨"],
+            {"赵敏": "min@example.edu.cn", "钱小雨": "qian@example.edu.cn"},
+        ),
+        ("欧阳明（通信作者），男，教授。赵敏，女，博士", ["欧阳明"], {}),
+        ("通信作者：欧阳明，教授；钱小雨，讲师。赵敏负责数据收集", ["钱小雨", "欧阳明"], {}),
+        # It tells what the authors did, or thanks one.
+        ("通信作者：欧阳明；作者贡献：赵敏、钱小雨负责数据收集", ["欧阳明"], {}),
+        ("利益冲突：通信作者声明无利益冲突；赵敏、钱小雨无利益冲突", [], {}),
+        ("致谢 通信作者感谢赵敏在数据收集中的帮助", [], {}),
+    ],
+)
+def test_who_takes_the_letters(note, corresponding, emails):
+    authors = _read(BYLINE, ADDRESSES, notes=[note])
+
+    assert [a.family + a.given for a in authors if a.corresponding] == corresponding
+    assert {a.family + a.given: a.email for a in authors if a.email} == emails
+
+
+def test_the_same_names_in_english_below_are_no_further_authors():
+    english = "ZHAO Min1, 2, QIAN Xiaoyu1, OUYANG Ming2"
+    address = "1. School of Medicine, Jiangcheng University, Jiangcheng 430000, China"
+    authors = _read(
+        BYLINE,
+        ADDRESSES,
+        notes=["Sleep Quality of Older People", english, address],
+        spans=[
+            ("FAMILY", "ZHAO"),
+            ("GIVEN", "Min"),
+            ("AUTHOR_MARK", "1"),
+            ("FAMILY", "QIAN"),
+            ("GIVEN", "Xiaoyu"),
+            ("AFF_MARK", "1"),
+            ("AFFILIATION", address[3:]),
+        ],
+    )
+
+    assert [a.family + a.given for a in authors] == ["赵敏", "钱小雨", "欧阳明"]
+    assert not any("Jiangcheng" in (a.affiliation or "") for a in authors)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # Japanese names, a sentence, a date and a heading.
+        "山田太郎1，鈴木花子2",
+        "本文讨论了睡眠的问题。",
+        "收稿日期：2026-01-12",
+        "摘要",
+        # Only one name, without a key or an address.
+        "赵敏",
+        "ZHAO Min1, QIAN Xiaoyu2",
+    ],
+)
+def test_a_line_that_is_not_read(line):
+    inp = tagger_input(("doc_title", TITLE), ("text", line), ("abstract", ABSTRACT))
+    assert chinese_byline(inp, label(inp, ("TITLE", TITLE))) is None
+
+
+@pytest.mark.parametrize("line", ["高橋 和夫，金子 和宏1", "高橋 和夫　金子 和宏　石川 直樹"])
+def test_japanese_names_are_not_read(line):
+    title, abstract = "高血圧患者における看護の検討", "目的：患者に対する看護の効果を検討した。"
+    inp = tagger_input(("doc_title", title), ("text", line), ("abstract", abstract))
+    assert chinese_byline(inp, label(inp, ("TITLE", title))) is None
+
+
+def test_a_space_beside_commas_is_part_of_a_name():
+    # A Japanese title page can go without kana.
+    inp = tagger_input(("doc_title", TITLE), ("text", "高橋 和夫，金子 和宏1"))
+    assert chinese_byline(inp, label(inp, ("TITLE", TITLE))) is None
+
+
+def test_chinese_names_under_an_english_title_are_not_read():
+    title = "Sleep Quality of Older People"
+    inp = tagger_input(("doc_title", title), ("text", BYLINE), ("text", ADDRESSES))
+    assert chinese_byline(inp, label(inp, ("TITLE", title))) is None
