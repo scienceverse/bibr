@@ -1755,7 +1755,8 @@ def _match_next_year(cand: _Candidate, refs: list[_RefIdx], cited: set[int]) -> 
 
 # "collected in May, 2020": a date, though a reference by May of that year is in the list.
 _IN_A_MONTH_RE = re.compile(
-    r"\b(?:in|since|until|till|from|during|of|to|through|by|and|between|early|mid|late|before|after)"
+    r"\b(?:in|on|since|until|till|from|during|of|to|through|by|and|between|early|mid|late|before"
+    r"|after|beg[aiu]n(?:ning|s)?|start(?:ed|ing|s)?|end(?:ed|ing|s)?|\d{1,2})"
     r"[\s\-]+(?:January|February|March|April|May|June|July|August|September|October|November"
     r"|December)$",
     re.IGNORECASE,

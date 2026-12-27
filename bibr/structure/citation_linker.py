@@ -11,7 +11,6 @@ import logging
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections import Counter
 from collections.abc import Collection, Iterator
 from dataclasses import replace
 from functools import lru_cache
@@ -2576,10 +2575,12 @@ def _parenthetical_local_reasons(
 
 
 # In running text the number of an equation follows a word such as these
-# ("Plugging (3) into (1)") or a formula.
+# ("Plugging (3) into (1)", "we minimise (4)") or a formula. "Was obtained (4)" is none.
 _EQUATION_NUMBER_BEFORE_RE = re.compile(
-    r"(?:\b(?:in|into|from|by|of|using|with|via|to|on|and|or|between|than|that|see)"
-    r"|=[^=.]{0,60})\s*$",
+    r"(?:\b(?:in|into|from|by|of|using|with|via|to|on|and|or|between|than|that|see|get|have"
+    r"|(?:(?:min|max|opt)imi[sz]|solv|giv|deriv|prov|evaluat|comput|integrat|substitut|combin|rewrit)"
+    r"(?:es?|ing)|(?:obtain|yield|insert|recover|consider)(?:s|ing)?|(?:satisf|impl|simplif|appl)"
+    r"(?:y|ies|ying))|=[^=.]{0,60})\s*$",
     re.IGNORECASE,
 )
 # The equation of another work ("the CKD-EPI equation (26)") or a formula for infants
@@ -2872,7 +2873,8 @@ _COUNTED_AFTER_RE = re.compile(
     r"\s+(?:(?:and|or|to|vs\.?|versus)\s+\d|(?:seconds?|minutes?|min|hours?|hrs?|days?|weeks?|months?|years?"
     r"|participants?|patients?|individuals?|subjects?|samples?|cases?|children|adults?|animals?|mice"
     r"|rats?|women|men|girls?|boys?|controls?|eyes?|items?|points?|times?|studies|trials?|per\s?cent"
-    r"|percent|[hdsgl]|[µμumnpk]g|[µμucmnk]?m|[µμumnpk]l|[µμumnp]?mol|i?u|k?da|k?bp?|k?hz|[mk]?v)\b)",
+    r"|percent|cells?|folds?|[hdgl]|[µμumnp]?s|[µμumnpk]g|[µμucmnk]?m|[µμumnpk]l|[µμumnp]?mol|i?u|k?da"
+    r"|k?bp?|k?hz|[mk]?v|[mk]?pa|mmhg|k?cal|k?j|rpm|ppm|ppb)\b)",
     re.IGNORECASE,
 )
 
@@ -3435,19 +3437,6 @@ def _digits_belong_to_names(
     )
 
 
-_WORD_WITH_NUMBER_RE = re.compile(r"[^\W\d_]+\d*")
-# What is told apart by a number: "group1", "day14".
-_NUMBERED_THINGS = frozenset(
-    {
-        *("arm", "block", "case", "category", "class", "cluster", "cohort", "condition", "day"),
-        *("experiment", "factor", "grade", "group", "hypothesis", "item", "layer", "level"),
-        *("model", "month", "part", "participant", "patient", "phase", "sample", "session"),
-        *("site", "stage", "step", "study", "subject", "table", "task", "test", "time", "trial"),
-        *("type", "version", "visit", "wave", "week", "year", "zone"),
-    }
-)
-
-
 def _without_numbered_names(
     flattened: list[CitationCandidate], texts: dict[int, str]
 ) -> list[CitationCandidate]:
@@ -3456,26 +3445,11 @@ def _without_numbered_names(
     For a paper whose raised citations are seen: there the print tells a citation
     from the number of a name, which stands on the line. Some citations lose
     their raised print. A list ("differs9,10") and a number behind a stop
-    ("cells.19") are such ones, and so is a number seen once behind a word that
-    the paper also prints alone ("lower in patients9 than").
+    ("cells.19") are such ones.
     """
-    printed: Counter[str] = Counter()
-    if any(c.accepted for c in flattened):
-        for text in texts.values():
-            printed.update(word.casefold() for word in _WORD_WITH_NUMBER_RE.findall(text))
 
     def _is_name(c: CitationCandidate) -> bool:
-        text = texts[c.text_id]
-        if not c.raw.isdecimal() or not text[c.start - 1].isalpha():
-            return False
-        word = re.split(r"[\W\d_]", text[max(0, c.start - 40) : c.start])[-1]
-        return not (
-            word.islower()
-            and len(word) > 2
-            and word not in _NUMBERED_THINGS
-            and printed[word]
-            and printed[word + c.raw] == 1
-        )
+        return c.accepted and c.raw.isdecimal() and texts[c.text_id][c.start - 1].isalpha()
 
     return [
         replace(
@@ -3484,7 +3458,7 @@ def _without_numbered_names(
             confidence=0.0,
             rejection_reasons=(*c.rejection_reasons, "numbered_name"),
         )
-        if c.accepted and _is_name(c)
+        if _is_name(c)
         else c
         for c in flattened
     ]

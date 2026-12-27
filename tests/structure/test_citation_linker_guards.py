@@ -1605,6 +1605,9 @@ _CITES_IN_PARENTHESES = [f"Earlier work agrees on this ({n})." for n in range(21
         # The number of an equation.
         ("Plugging (3) into (1) gives the result.", []),
         ("The gain follows from (2).", []),
+        ("At each step we minimise (2), as the others do.", []),
+        ("Solving it for the gain yields (2).", []),
+        ("The same sample was obtained (2).", [2]),
         ("The additive formulation (2) does not change it.", []),
         ("The loss is y = a + b (2).", []),
         ("As equation (2) shows, both agree.", []),
@@ -1742,9 +1745,11 @@ async def test_a_spaced_list_is_read_on_where_its_raised_print_is_lost():
         f"There were groups.{raised(5, 7)} 12 18 animals each were used.",
         f"We added the drug.{raised(5, 7)} 12 18 nM of it were enough.",
         f"They took it.{raised(5, 7)} 12 18 IU were enough.",
+        f"They waited.{raised(5, 7)} 12 18 ms of it were enough.",
+        f"They turned.{raised(5, 7)} 12 18 rpm were enough.",
     ]
     xrefs, _, _ = await _link_numbered(texts, 20, styled=True)
-    cited = {n: [x.xref_id for x in xrefs if x.text_id == n] for n in range(3, 14)}
+    cited = {n: [x.xref_id for x in xrefs if x.text_id == n] for n in range(3, 16)}
     assert cited == {
         3: [7, 8, 9, 11, 12, 13, 15],
         4: [2, 4, 6, 8, 10],
@@ -1757,6 +1762,8 @@ async def test_a_spaced_list_is_read_on_where_its_raised_print_is_lost():
         11: [5, 7],
         12: [5, 7],
         13: [5, 7],
+        14: [5, 7],
+        15: [5, 7],
     }
 
 
@@ -1767,6 +1774,8 @@ async def test_a_number_at_the_end_of_a_name_is_no_citation():
         "The OCI-AML3 cells grew.",
         "Models were fitted with lme4 in R.",
         "Reads were aligned to hg18 first.",
+        # A protein, though the word is printed alone as well.
+        "Activity of caspase was measured, and cells lacked caspase3 in this.",
     ]
     glued = "flattened-superscript"
     row = "{n}. AML in adults. "
@@ -1774,32 +1783,12 @@ async def test_a_number_at_the_end_of_a_name_is_no_citation():
     texts = [*raised, *lost, *names, "The cells grew.17", "It fell in 3 of the cells.18"]
     xrefs, receipt, _ = await _link_numbered(texts, 20, styled=True, row=row)
     # Behind a full stop a number belongs to no name.
-    assert _links(xrefs, glued) == [*cited, (9, 17), (10, 18)]
+    assert _links(xrefs, glued) == [*cited, (10, 17), (11, 18)]
     assert {c.raw for c in receipt.candidates if "numbered_name" in c.rejection_reasons} == {
         "3",
         "4",
         "18",
     }
-
-
-@pytest.mark.parametrize(
-    ("text", "cited"),
-    [
-        ("It was lower in patients9 than in others.", [9]),
-        ("The same was seen in mice13 and rats.", [13]),
-        # The number of a group, of a gene, of a name that stands nowhere alone.
-        ("It was lower in group9 than in others.", []),
-        ("The HOX13 gene was silent.", []),
-        ("This agrees with version ggplot2 of the package.", []),
-        # Printed twice: a name.
-        ("It rose in mice13, and mice13 only.", []),
-    ],
-)
-async def test_a_citation_that_lost_its_raised_print_behind_a_word(text, cited):
-    raised = [f"Earlier work agrees<sup>{n},{n + 1}</sup> with this." for n in (1, 5, 7)]
-    alone = "Many patients and mice of the group had HOX genes."
-    xrefs, _, _ = await _link_numbered([*raised, alone, text], 20, styled=True)
-    assert [x.xref_id for x in xrefs if x.text_id == 4] == cited
 
 
 @pytest.mark.parametrize(

@@ -942,6 +942,8 @@ class TestLettersOnlyInTheList:
         # A date, and an author of that name.
         ("Data were collected in May, 2020 at two sites.", []),
         ("They were seen from March to early May, 2020 at two sites.", []),
+        ("The first was seen on 3 May, 2020 in one town.", []),
+        ("The study started May, 2020 in one town.", []),
         ("As proposed by May, 2020 was the year of the change.", []),
         ("We follow May, 2020.", ["May, 2020"]),
     ],
