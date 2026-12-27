@@ -486,7 +486,7 @@ async def test_dry_run_hf_cache_cached_vs_will_download(tmp_path, capsys, monkey
             self.repo_id = repo_id
 
     class _FakeCacheInfo:
-        repos = [_FakeRepo("segment-any-text/sat-6l-sm")]
+        repos = [_FakeRepo("scienceverse/bibr-sat-6l-sm-v31")]
 
     monkeypatch.setattr(hf_hub, "scan_cache_dir", lambda: _FakeCacheInfo())
 
@@ -502,7 +502,7 @@ async def test_dry_run_hf_cache_cached_vs_will_download(tmp_path, capsys, monkey
     await _run_process(args)
 
     out = capsys.readouterr().out
-    assert "segment-any-text/sat-6l-sm — cached" in out
+    assert "scienceverse/bibr-sat-6l-sm-v31 — cached" in out
     assert "will download (~" in out
 
 

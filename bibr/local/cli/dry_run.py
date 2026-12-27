@@ -52,7 +52,8 @@ _OCR_LOCAL_WEIGHT_FIELD = {
 # download" (a download is happening either way) but with "(size unknown)"
 # rather than guessing a figure.
 _APPROX_MODEL_SIZES: dict[str, str] = {
-    # model_optimized.onnx of the pinned SaT 6-layer model, plus the XLM-R tokenizer.
+    # model_optimized.onnx of the pinned SaT 6-layer models, plus the XLM-R tokenizer.
+    "scienceverse/bibr-sat-6l-sm-v31": "0.45 GB",
     "segment-any-text/sat-6l-sm": "0.45 GB",
     # ONNX layout detector (onnx/model.onnx).
     "scienceverse/bibr-layout-onnx": "0.13 GB",
@@ -62,9 +63,10 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     "scienceverse/bibr-ae3-tl": "124 MB",
     # MiniLM two-head section classifier, ~22M params (legacy v5).
     "scienceverse/bibr-section-classifier": "90 MB",
-    # jhu-clsp/mmBERT two-head multilingual section classifiers (v6 ONNX).
+    # jhu-clsp/mmBERT two-head multilingual section classifiers (v6/v7 ONNX).
     "scienceverse/bibr-section-classifier-v6-mmbert-small": "0.57 GB",
     "scienceverse/bibr-section-classifier-v6-mmbert-base": "0.64 GB",
+    "scienceverse/bibr-section-classifier-v7-mmbert-small": "0.27 GB",
     # jhu-clsp/mmBERT-small hierarchical multitask paper classifier (onnx/model.onnx, ~272 MB).
     "scienceverse/bibr-paper-classifier": "0.3 GB",
     # Frozen GBM bundle (bibr-gbm/1: JSON manifest + .npz trees), a few MB.

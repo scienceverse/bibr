@@ -437,7 +437,9 @@ def test_section_classifier_model_default_points_to_latest_hf_repo(monkeypatch):
     from bibr.config import GlobalSettings
 
     s = GlobalSettings()
-    assert s.ml.section_classifier_model_id == "scienceverse/bibr-section-classifier-v6-mmbert-base"
+    assert (
+        s.ml.section_classifier_model_id == "scienceverse/bibr-section-classifier-v7-mmbert-small"
+    )
 
 
 def test_front_role_defaults_to_the_published_bundle(monkeypatch):
@@ -466,7 +468,7 @@ def test_paper_classifier_defaults_to_published_model(monkeypatch):
 
     s = GlobalSettings()
     assert s.ml.paper_classifier_model_id == "scienceverse/bibr-paper-classifier"
-    assert s.ml.paper_classifier_revision == "a1d0b7f239953f9ad8dc1971b750e56c00b6267f"
+    assert s.ml.paper_classifier_revision == "4b137b2203d1f5d7d84fcf3bb2f8b50dbfae3596"
     assert s.ml.paper_classifier_min_confidence == 0.5
     assert s.ml.paper_classifier_l1_min_confidence == 0.0
     assert s.ml.paper_classifier_l2_min_confidence == 0.5

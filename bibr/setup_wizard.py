@@ -112,7 +112,8 @@ LLM_DEFAULTS: dict[str, dict[str, str]] = {
 CLOUD_OCR_MODELS: dict[str, str] = {"anthropic": LLM_DEFAULTS["anthropic"]["model"]}
 
 WTPSPLIT_MODELS: dict[str, str] = {
-    "sat-6l-sm": "Best speed/quality trade-off, recommended (default)",
+    "scienceverse/bibr-sat-6l-sm-v31": "Scholarly multilingual SaT 6-layer, recommended (default)",
+    "sat-6l-sm": "Upstream Segment any Text 6-layer model",
     "sat-12l-sm": "Higher quality, slower",
     "sat-3l-sm": "Faster, but 3l and lower produce more frequent text artifacts",
     "sat-1l-sm": "Fastest, but 3l and lower produce more frequent text artifacts",
@@ -735,7 +736,7 @@ def _build_recommended_setup(
 
     base_env = {
         "PIPELINE_MODE": "standard" if standard else "xl",
-        "WTPSPLIT_MODEL": "sat-6l-sm",
+        "WTPSPLIT_MODEL": "scienceverse/bibr-sat-6l-sm-v31",
         "REF_SEG_STRATEGY": "geom",
         "REF_PARSE_STRATEGY": "ner",
         "CROSSREF_CONSOLIDATE": "off",
@@ -2533,9 +2534,9 @@ class SetupWizard:
         model = Prompt.ask(
             "Model",
             choices=list(WTPSPLIT_MODELS.keys()),
-            default="sat-6l-sm",
+            default="scienceverse/bibr-sat-6l-sm-v31",
         )
-        if model != "sat-6l-sm":
+        if model != "scienceverse/bibr-sat-6l-sm-v31":
             self.env_vars["WTPSPLIT_MODEL"] = model
 
         self._step_ocr_route()

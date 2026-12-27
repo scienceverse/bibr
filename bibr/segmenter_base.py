@@ -240,10 +240,31 @@ def _validate_sealed_manifest(
     return threshold, revision, block_size, eval_stride
 
 
-#: Hub revisions for the default segmenter (HF API, 2026-09-02). Other Hub
-#: models load ``main`` unless ``WTPSPLIT_MODEL_REVISION`` pins them.
+#: Hub revisions for audited default segmenters. Other Hub models load ``main``
+#: unless ``WTPSPLIT_MODEL_REVISION`` pins them.
 _WTPSPLIT_PINNED_REVISIONS: dict[str, str] = {
+    "scienceverse/bibr-sat-6l-sm-v31": "4e99a8878d1775a5acd48e503f9ffcc4231935c0",
     "sat-6l-sm": "d85d2b6ddfb19036c4c8e8b3b7ca45da684b0905",
+}
+
+
+@dataclass(frozen=True)
+class _PinnedHubSegmenterDefaults:
+    threshold: float
+    block_size: int
+    eval_stride: int
+
+
+#: Calibrated inference defaults for audited Hub segmenter commits that differ
+#: from wtpsplit-lite's built-in defaults (threshold=0.25, 512/64). Explicit
+#: constructor arguments and ``WTPSPLIT_THRESHOLD`` / ``WTPSPLIT_BLOCK_SIZE`` /
+#: ``WTPSPLIT_STRIDE`` always take precedence.
+_WTPSPLIT_PINNED_DEFAULTS: dict[str, _PinnedHubSegmenterDefaults] = {
+    "scienceverse/bibr-sat-6l-sm-v31": _PinnedHubSegmenterDefaults(
+        threshold=0.85,
+        block_size=256,
+        eval_stride=128,
+    ),
 }
 
 
@@ -260,6 +281,9 @@ class ResolvedSegmenterModel:
     manifest_revision: str | None = None
     manifest_block_size: int | None = None
     manifest_eval_stride: int | None = None
+    default_threshold: float | None = None
+    default_block_size: int | None = None
+    default_eval_stride: int | None = None
     tokenizer_name_or_path: str | None = None
 
     @property
@@ -387,11 +411,21 @@ def resolve_wtpsplit_model(model_name: str, revision: str | None = None) -> Reso
             tokenizer_name_or_path=tokenizer_name_or_path,
         )
     is_full_repo_id = "/" in model_name
+    pinned_revision = _WTPSPLIT_PINNED_REVISIONS.get(model_name)
+    resolved_revision = revision or pinned_revision
+    pinned_defaults = (
+        _WTPSPLIT_PINNED_DEFAULTS.get(model_name)
+        if revision is None or revision == pinned_revision
+        else None
+    )
     return ResolvedSegmenterModel(
         model_name=model_name,
         hub_prefix=None if is_full_repo_id else "segment-any-text",
         is_local=False,
-        revision=revision or _WTPSPLIT_PINNED_REVISIONS.get(model_name),
+        revision=resolved_revision,
+        default_threshold=pinned_defaults.threshold if pinned_defaults is not None else None,
+        default_block_size=pinned_defaults.block_size if pinned_defaults is not None else None,
+        default_eval_stride=pinned_defaults.eval_stride if pinned_defaults is not None else None,
         tokenizer_name_or_path=model_name if is_full_repo_id else None,
     )
 
@@ -756,6 +790,9 @@ class BaseSentenceSegmenter:
         elif self._resolved_model.manifest_threshold is not None:
             self._threshold = self._resolved_model.manifest_threshold
             self._threshold_source = _SEGMENTER_MANIFEST
+        elif self._resolved_model.default_threshold is not None:
+            self._threshold = self._resolved_model.default_threshold
+            self._threshold_source = "pinned model default"
         else:
             self._threshold = None
             self._threshold_source = "wtpsplit default"
@@ -769,12 +806,18 @@ class BaseSentenceSegmenter:
             self._block_size = setting_block_size
             self._eval_stride = setting_stride
             self._windowing_source = "WTPSPLIT_BLOCK_SIZE/WTPSPLIT_STRIDE"
-        else:
+        elif self._resolved_model.manifest_block_size is not None:
             self._block_size = self._resolved_model.manifest_block_size
             self._eval_stride = self._resolved_model.manifest_eval_stride
-            self._windowing_source = (
-                _SEGMENTER_MANIFEST if self._block_size is not None else "wtpsplit default"
-            )
+            self._windowing_source = _SEGMENTER_MANIFEST
+        elif self._resolved_model.default_block_size is not None:
+            self._block_size = self._resolved_model.default_block_size
+            self._eval_stride = self._resolved_model.default_eval_stride
+            self._windowing_source = "pinned model default"
+        else:
+            self._block_size = None
+            self._eval_stride = None
+            self._windowing_source = "wtpsplit default"
 
         # Auto-detect: use the GPU when onnxruntime exposes the CUDA EP, unless
         # explicitly disabled (use_gpu=False) for VRAM-constrained deployments.
