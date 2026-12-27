@@ -584,11 +584,13 @@ def _with_closing_byline(
     The answer counts only when the tagger marks a family name for each person in
     these rows and the authors read are exactly these people. It also replaces
     authors that the opening pages gave from behind the text (the same rows, a
-    list of ORCID iDs, who wrote what), when the rows name them all.
+    list of ORCID iDs, who wrote what), when the rows name them all. The same
+    people with no more addresses change nothing.
     """
     from bibr.extract.front_role_features import FrontRegion
     from bibr.front_tagger.assemble import _TITLE_PROBLEMS, assemble
     from bibr.front_tagger.closing_byline import (
+        addressed,
         closing_bylines,
         names_all,
         names_each,
@@ -607,6 +609,8 @@ def _with_closing_byline(
         if names_each(closing.names, authors)
     )
     for closing in islice(blocks, _MAX_CLOSING_BLOCKS):
+        if addressed(authors) == len(authors) and names_all(closing.names, authors):
+            return result
         page = [
             replace(region, page=first_page_index, index=index, label="text")
             for index, region in enumerate(closing.regions, start=1)
@@ -632,6 +636,8 @@ def _with_closing_byline(
         ]
         names = closing.names_without(addresses)
         if marked >= len(names) and later.byline and names_all(names, later.byline.authors):
+            if names_all(names, authors) and addressed(authors) >= addressed(later.byline.authors):
+                return result
             return replace(
                 result,
                 byline=later.byline,

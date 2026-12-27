@@ -23,9 +23,12 @@ if TYPE_CHECKING:
 # How much of the paper's text, references aside, stands in front of the names.
 _MIN_TEXT_WORDS = 80
 _MIN_TEXT_SHARE = 1 / 3
+# The rows read below the first names, and those of a long list of people.
 _MAX_REGIONS = 16
+_MAX_LISTED_REGIONS = 80
 # How far below a single name its address may start.
 _ADDRESS_WITHIN = 2
+_MAX_ADDRESS_WORDS = 40
 # Affiliation letters that the text layer glues to a name ("Jacob Gluskia,b").
 _MAX_GLUED_LETTERS = 3
 
@@ -56,21 +59,31 @@ _NOTE_WORDS = frozenset(
     | {"disclosures", "ethics", "funding", "interest", "interests", "references", "statement"}
     | {"supplementary", "support"}
 )
-# The heading of an answer to the letter, which its own authors sign.
+# The heading of an answer to the letter, which its own authors sign: "Dr. Lin replies",
+# "Response to Ruiz and colleagues", "Comment on the above".
+_WRITER = r"(?:(?:drs?|prof(?:essor)?s?)\b\W.*|.*\b(?:et\s+al|(?:and|&)\s+(?:colleagues|co-?workers))\b.*)"
 _ANSWER_RE = re.compile(
     r"\W*(?:(?:in\s+)?reply(?:\W*|\s+(?:by|from|of|to)\b.*)"
     r"|(?:in\s+)?response(?:\W*|\s+(?:by|from|of)\s+(?:the\s+)?authors?\b.*"
-    r"|\s+to\s+(?:the\s+)?(?:comments?|correspondence|editors?|letters?)\b.*)"
-    r"|(?:the\s+)?authors?\W{0,3}s?\W{0,3}(?:reply|replies|respond|response)\b.*)",
+    r"|\s+to\s+(?:the\s+)?(?:comments?|correspondence|editors?|letters?)\b.*"
+    rf"|\s+(?:by|from|of|to)\s+{_WRITER})"
+    r"|(?:the\s+)?authors?\W{0,3}s?\W{0,3}(?:reply|replies|respond|response)\b.*"
+    rf"|{_WRITER}\s(?:reply|replies|responds?)\W*"
+    r"|comments?\s+on\s+the\s+(?:above|foregoing|preceding|previous)\b.*)",
     re.IGNORECASE | re.DOTALL,
 )
 _MAX_ANSWER_WORDS = 20
-# A heading over the names of other people.
+# A heading over the names of other people, down to the next heading.
 _OTHER_PEOPLE_RE = re.compile(
-    r"\b(?:board|collaborators|committee|consortium|contributors|editors|investigators|members"
-    r"|participants|reviewers|staff)\b",
+    r"\b(?:board|collaborators|committee|consortium|contributors|(?:academic|associate|guest"
+    r"|handling)\s+editor|editors|investigators|members|participants|referees|reviewers|staff"
+    r"|(?:edited|reviewed)\s+by)\b",
     re.IGNORECASE,
 )
+# One over people who are thanked: only the names right below it are theirs, for letters
+# are often signed below their acknowledgements.
+_THANKED_RE = re.compile(r"\b(?:acknowledge?ments?|thank(?:s|ed)?|in\s+memory)\b", re.IGNORECASE)
+_MAX_LABEL_WORDS = 20
 
 
 @dataclass(frozen=True)
@@ -170,10 +183,32 @@ def _names_in(rows: Iterable[FrontRegion]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(name for names in found if names for name in names[0]))
 
 
+def _is_address(text: str) -> bool:
+    """Whether a row has an institution, an e-mail address or a country ("Leeds, UK") in it."""
+    from bibr.extract.affiliation_rules import _is_country
+    from bibr.front_tagger.assemble import _INSTITUTION_RE
+
+    _place, comma, last = text.rstrip(" .\r\n").rpartition(",")
+    return bool(
+        _INSTITUTION_RE.search(text)
+        or _EMAIL_RE.search(text)
+        or comma
+        and _is_country(last.strip())
+    )
+
+
+def _is_listed(row: FrontRegion) -> bool:
+    """Whether *row* belongs to a list of people: it names some, or gives an address."""
+    found = _names_in_front(row.text)
+    return bool(found and found[0]) or _is_address(row.text)
+
+
 def _prose(region: FrontRegion) -> int:
-    """How many words of running text *region* holds."""
-    no_prose = _HEADING_LABELS | _REFERENCE_LABELS | _NO_TEXT_LABELS
-    return 0 if region.label in no_prose else len(region.text.split())
+    """How many words of running text *region* holds. Names and addresses are none."""
+    if region.label in _HEADING_LABELS | _REFERENCE_LABELS | _NO_TEXT_LABELS:
+        return 0
+    words = len(region.text.split())
+    return 0 if words <= _MAX_ADDRESS_WORDS and _is_listed(region) else words
 
 
 def _own_rows(rows: Sequence[FrontRegion], title: str | None) -> tuple[int, int]:
@@ -233,18 +268,26 @@ def opening_rows(
     return [r for r in regions if r.page == first_page_index and id(r) not in closing]
 
 
-def _is_address(text: str) -> bool:
-    """Whether a row has an institution, an e-mail address or a country ("Leeds, UK") in it."""
-    from bibr.extract.affiliation_rules import _is_country
-    from bibr.front_tagger.assemble import _INSTITUTION_RE
+def _is_heading(row: FrontRegion) -> bool:
+    """Whether *row* is a heading, or a line that opens a list: "Reviewed by:", "Academic Editor"."""
+    if row.label in _HEADING_LABELS:
+        return True
+    named = _OTHER_PEOPLE_RE.search(row.text) or _THANKED_RE.search(row.text)
+    if named is None:
+        return False
+    words = row.text.split()
+    label = len(words) <= _MAX_LABEL_WORDS and words[-1].endswith(":")
+    return label or named.group() == row.text.strip()
 
-    _place, comma, last = text.rstrip(" .\r\n").rpartition(",")
-    return bool(
-        _INSTITUTION_RE.search(text)
-        or _EMAIL_RE.search(text)
-        or comma
-        and _is_country(last.strip())
-    )
+
+def _block_from(rows: Sequence[FrontRegion], start: int, stop: int) -> Sequence[FrontRegion] | None:
+    """The rows from *start* on, as many as the list of people has; ``None`` for an endless one."""
+    end = min(stop, start + _MAX_REGIONS)
+    while end < stop and any(map(_is_listed, rows[end : min(stop, end + 2)])):
+        if end - start >= _MAX_LISTED_REGIONS:
+            return None
+        end += 1
+    return rows[start:end]
 
 
 def closing_bylines(
@@ -255,27 +298,32 @@ def closing_bylines(
     A row must hold nothing but names, their keys and degrees in front of the
     first address. One name alone needs an address in its row or right below it.
     The rows end where another paper, or an answer to this one, begins; *title*
-    tells where they start.
+    tells where they start. Reviewers, editors and people who are thanked are
+    left out by the heading over their names.
     """
     rows, behind, end = _running_text(regions, first_page_index, title)
-    others = False
+    others = thanked = False
     for position in range(behind, end):
         region = rows[position]
-        if region.label in _HEADING_LABELS:
+        if _is_heading(region):
             others = _OTHER_PEOPLE_RE.search(region.text) is not None
+            thanked = not others and _THANKED_RE.search(region.text) is not None
             continue
         found = None if others else _names_in_front(region.text)
-        if not found or not found[0]:
+        below_thanks, thanked = thanked, False
+        if below_thanks or not found or not found[0]:
             continue
         stop = next(
             (
                 later
                 for later in range(position + 1, end)
-                if rows[later].label in _HEADING_LABELS or rows[later].page > region.page + 1
+                if _is_heading(rows[later]) or rows[later].page > region.page + 1
             ),
             end,
         )
-        block = rows[position : min(stop, position + _MAX_REGIONS)]
+        block = _block_from(rows, position, stop)
+        if block is None:
+            return
         names, address = found
         if (
             len(names) == 1
@@ -299,6 +347,11 @@ def names_all(names: Sequence[str], authors: Sequence[AuthorLLM]) -> bool:
     return len(names) == len(authors) and all(map(_is_name_of, names, authors))
 
 
+def addressed(authors: Iterable[AuthorLLM]) -> int:
+    """How many of *authors* have an address."""
+    return sum(bool(author.affiliation) for author in authors)
+
+
 def names_each(names: Sequence[str], authors: Sequence[AuthorLLM]) -> bool:
     """Whether every one of ``authors`` is among the people in ``names``."""
     return all(any(_is_name_of(name, author) for name in names) for author in authors)
@@ -313,6 +366,7 @@ def printed_in(regions: Iterable[FrontRegion], authors: Sequence[AuthorLLM]) -> 
 
 __all__ = [
     "ClosingByline",
+    "addressed",
     "closing_bylines",
     "names_all",
     "names_each",

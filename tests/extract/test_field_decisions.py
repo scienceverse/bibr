@@ -119,8 +119,9 @@ _READERS = {
 _ITERATORS = {"enumerate", "iter", "list", "reversed", "sorted", "tuple", "zip"}
 # Other functions a decided list may be handed to, by module.
 _HANDED_TO = {
-    # Compares the tagger's answer with the names in print.
+    # Compare the tagger's answer with the names in print, and count its addresses.
     ("front_tagger/runtime.py", "names_all"),
+    ("front_tagger/runtime.py", "addressed"),
     # Read the authors' affiliation strings.
     ("enrich/organizations.py", "collect_affiliations"),
     ("export/json_export.py", "collect_affiliations"),

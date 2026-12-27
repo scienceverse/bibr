@@ -7,6 +7,7 @@ from dataclasses import replace
 import pytest
 
 from bibr.front_tagger.closing_byline import (
+    addressed,
     closing_bylines,
     names_all,
     names_each,
@@ -125,16 +126,18 @@ def test_a_note_below_the_names_is_nobody():
 @pytest.mark.parametrize(
     "heading",
     ["Reply", "In reply", "Authors' reply", "The authors respond:", "Reply from the authors"]
-    + ["Response to the letter by Lin", "Another title"],
+    + ["Response to the letter by Lin", "Response to Ruiz et al.", "Response from Dr. Yang"]
+    + ["Dr Yang replies", "Yang and colleagues respond", "Comment on the above", "Another title"],
 )
 def test_the_rows_end_where_another_paper_begins(heading):
     label_ = "doc_title" if heading == "Another title" else "paragraph_title"
     other = ((label_, heading), BODY, "Bo Yang, Ida Holm", f"1 {ADDRESS}")
     assert _names("The reeds.", *other) == []
     assert _names("Ana Ruiz, Zoe Lin", ADDRESS, *other) == [("Ana Ruiz", "Zoe Lin")]
-    # The own heading of an answer is no end.
+    # The own heading of an answer is no end, nor is a heading in the text.
     assert _names(body=BODY) == []
-    assert _names("Response to rain", "Ana Ruiz, Zoe Lin") == [("Ana Ruiz", "Zoe Lin")]
+    for own in ("Response to rain", "The reed responds", "Comments on the river"):
+        assert _names(("paragraph_title", own), "Ana Ruiz, Zoe Lin") == [("Ana Ruiz", "Zoe Lin")]
 
 
 def test_the_editors_of_the_journal_are_no_authors():
@@ -142,6 +145,57 @@ def test_the_editors_of_the_journal_are_no_authors():
     assert _names(*board) == []
     rows = [*board, ("paragraph_title", "Final remarks"), "The reeds.", "Ana Ruiz, Zoe Lin"]
     assert _names(*rows) == [("Ana Ruiz", "Zoe Lin")]
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        ("paragraph_title", "Reviewed by:"),
+        ("paragraph_title", "Academic Editor"),
+        ("paragraph_title", "Members of the reading group"),
+        "Academic Editor",
+        "Edited by",
+        "The editors are grateful to these reviewers:",
+    ],
+)
+def test_people_under_such_a_heading_are_no_authors(heading):
+    rows = [heading, "Bo Yang, Ida Holm", "Jo Kern", ADDRESS]
+    assert _names(*rows) == []
+    # The authors above it have their own addresses only.
+    (found, *more) = closing_bylines(_letter("Ana Ruiz, Zoe Lin", ADDRESS, *rows))
+    assert (found.names, len(found.regions), more) == (("Ana Ruiz", "Zoe Lin"), 2, [])
+
+
+@pytest.mark.parametrize(
+    "heading",
+    [
+        ("paragraph_title", "Acknowledgements"),
+        ("paragraph_title", "Thanks to our helpers"),
+        "We thank these people for their help:",
+    ],
+)
+def test_people_who_are_thanked_are_no_authors(heading):
+    assert _names(heading, "Bo Yang, Ida Holm") == []
+    # Below the thanks, a letter is signed.
+    for thanks in ("Bo Yang, Ida Holm", "We thank Bo Yang.", "None."):
+        assert _names(heading, thanks, "Ana Ruiz, Zoe Lin", ADDRESS) == [("Ana Ruiz", "Zoe Lin")]
+
+
+@pytest.mark.parametrize("line", ["Members of the group counted the reeds.", "Reviewers and Reeds"])
+def test_a_line_that_only_speaks_of_such_people_is_no_heading(line):
+    assert _names(line, "Ana Ruiz, Zoe Lin", ADDRESS) == [("Ana Ruiz", "Zoe Lin")]
+
+
+def test_a_long_list_of_people_is_read_to_its_end_or_not_at_all():
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    people = [f"Ana Ruiz{first}{second}" for first in letters for second in letters]
+    rows = [row for name in people[:30] for row in (name, ADDRESS)]
+    (found, *_) = closing_bylines(_letter(*rows, "The reeds.", "The river.", "Bo Yang"))
+    assert found.names == tuple(people[:30])
+    assert len(found.regions) == 60
+
+    rows = [row for name in people[:45] for row in (name, ADDRESS)]
+    assert _names(*rows) == []
 
 
 def test_the_end_of_the_paper_before_this_one_is_left_out():
@@ -163,8 +217,16 @@ def test_names_need_the_text_in_front_of_them():
     assert _names("Ana Ruiz, Zoe Lin", body="Dear Editor, the reeds grew.") == []
 
 
-def _authors(*names):
-    return [AuthorLLM(given=given, family=family) for given, family in names]
+def _authors(*names, affiliation=""):
+    return [
+        AuthorLLM(given=given, family=family, affiliation=affiliation) for given, family in names
+    ]
+
+
+def test_authors_with_an_address_are_counted():
+    known = _authors(("Ana", "Ruiz"), affiliation=ADDRESS)
+    assert addressed([*known, *_authors(("Zoe", "Lin"))]) == 1
+    assert addressed([]) == 0
 
 
 def test_authors_are_compared_by_their_whole_names():
@@ -302,6 +364,34 @@ def test_authors_read_behind_the_text_give_way_to_rows_that_name_them_all(first,
     got = tag_front_matter(tagger, letter, rules=True)
     assert [a.family for a in got.byline.authors] == families
     assert bool(got.closing_text) is (len(families) == 2)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "families", "read", "replaced"),
+    [
+        # Everybody has an address: nothing to gain.
+        ((*BYLINE, ADDRESS), (), ["Ruiz", "Lin"], False, False),
+        # Neither reading has one, or only the second.
+        (BYLINE, BYLINE, ["Ruiz", "Lin"], True, False),
+        (BYLINE, (*BYLINE, ADDRESS), ["Ruiz", "Lin"], True, True),
+        # Somebody is missing in the first.
+        (BYLINE[:2], BYLINE, ["Ruiz", "Lin"], True, True),
+    ],
+)
+def test_the_same_people_again_count_only_with_more_addresses(
+    first, second, families, read, replaced
+):
+    def spans(*found):
+        return tuple(("AFFILIATION", x) if x == ADDRESS else x for x in found)
+
+    # A letter of one page: the tagger reads the closing rows with the title page.
+    tagger = _LetterTagger(*spans(*second), first=spans(*first))
+    got = tag_front_matter(tagger, _letter(*ROWS, page=0), rules=True)
+    assert [a.family for a in got.byline.authors] == families
+    assert bool(tagger.closing) is read
+    assert bool(got.closing_text) is replaced
+    if ADDRESS in first or ADDRESS in second:
+        assert {a.affiliation for a in got.byline.authors} == {ADDRESS}
 
 
 def test_a_failed_reading_of_the_closing_rows_keeps_the_first():
