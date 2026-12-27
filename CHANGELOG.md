@@ -227,9 +227,9 @@ column name, and names the tables to check first.
   citations. Nor are the digits of gene names ("ABA2", "aao1,2,3") in a paper that
   cites in brackets. Of several works by the same first author in one year, the citation
   goes to the one whose authors come in the order named.
-- Nor are the steps of a scale ("(1–5)"), ranges to try out ("[1, 8], [2, 8]"), kinds of
-  ICC ("ICC (2,1)"), degrees of freedom behind a space ("F [1, 13] = 5.2"), the numbers of
-  a list ("(1) age; (2) sex") and decimals that lost their space ("were.67").
+- Nor are the steps of a scale ("(1–5)"), ranges to try out ("[1, 8], [2, 8], [1, 6]"),
+  kinds of ICC ("ICC (2,1)"), degrees of freedom behind a space ("F [1, 13] = 5.2"), the
+  numbers of a list ("(1) age; (2) sex") and decimals that lost their space ("were.67").
 - In PDFs, the marks of affiliations on the first two pages, and those of the
   corresponding author and of equal contributions, are no longer exported as
   references from the text to a footnote. The notes themselves stay in `footnote`.

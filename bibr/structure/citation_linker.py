@@ -11,8 +11,10 @@ import logging
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Collection, Iterator
 from dataclasses import replace
+from functools import lru_cache
 from itertools import accumulate, pairwise
 
 from bibr.exceptions import ProcessingError
@@ -293,20 +295,25 @@ _SHORT_NAME_RE = re.compile(rf"\b([A-Z][A-Za-z\d]{{1,5}})\s*[{RANGE_DASHES}]?\s*
 # Two groups are compared: "39 [27–50] versus 23 [18–29]; p = 0.008".
 _COMPARISON_RE = re.compile(r"\b(?:vs\b|versus\b|p\s*[=<>])", re.IGNORECASE)
 # The steps of a scale: "a 5-point Likert scale (1–5)", "obstruction grade (1–4)".
-# "Several scales [1–4]" and "expression levels [1–5]" are followed by citations.
+# "Several scales (1–4)" and "treatment options (1–5)" are followed by citations.
 _SCALE_BEFORE_RE = re.compile(
-    r"\b(?:scale|score|scoring|grade|grading|ratings?|rated|level|options?|numbered)\s*$",
-    re.IGNORECASE,
+    r"\b(?:scale|score|scoring|grade|grading|ratings?|rated|numbered)\s*$", re.IGNORECASE
 )
-_RATING_RE = re.compile(r"\b(?:rat(?:e|ed|es|ing|ings)|scor(?:e|ed|ing)|scales?|Likert)\b", re.I)
+_RATING_RE = re.compile(r"\b(?:rat(?:e|ed|es|ing|ings)|scor(?:ed|ing)|Likert)\b", re.IGNORECASE)
 _SCALE_STEPS_RE = re.compile(rf"1\s*[{_CITED_DASHES}]\s*\d{{1,2}}")
 _SCALE_STEPS_IN_BRACKETS_RE = re.compile(rf"[(\[]{_SCALE_STEPS_RE.pattern}[)\]]")
 # A row of brackets with two numbers each: "[1, 8], [2, 8], [1, 6] and [2, 6]".
 _BRACKET_PAIRS_RE = re.compile(
-    r"\[\d{1,3}\s*,\s*\d{1,3}\](?:(?:\s*[,;/]\s*|\s+)(?:(?:and|or)\s+)?\[\d{1,3}\s*,\s*\d{1,3}\])+"
+    r"\[\d{1,3}\s*,\s*\d{1,3}\](?:(?:\s*[,;/]\s*|\s+)(?:(?:and|or)\s+)?\[\d{1,3}\s*,\s*\d{1,3}\]){2,}"
 )
 # "ICC (2,1)" is a kind of intraclass correlation; "ICC (12)" can be a citation.
 _ICC_KIND_RE = re.compile(r"[1-3]\s*,\s*\d+")
+
+
+@lru_cache(maxsize=4)
+def _rates_several_things(text: str) -> bool:
+    """Whether the sentence reads "rating intentionality (1–6), anger (1–5), and blame (1–5)"."""
+    return len(_SCALE_STEPS_IN_BRACKETS_RE.findall(text)) > 1 and bool(_RATING_RE.search(text))
 
 
 def _numbers_a_scale(text: str, match: re.Match) -> bool:
@@ -315,27 +322,22 @@ def _numbers_a_scale(text: str, match: re.Match) -> bool:
     To be asked once reference 1 has been cited: the first citation of a paper
     can read "test scores (1–3)" too.
     """
-    if not _SCALE_STEPS_RE.fullmatch(match.group(1)):
-        return False
-    if _SCALE_BEFORE_RE.search(text, max(0, match.start() - 16), match.start()):
-        return True
-    # "rating intentionality (1–6), anger (1–5), and blame (1–5)"
-    return len(_SCALE_STEPS_IN_BRACKETS_RE.findall(text)) > 1 and bool(_RATING_RE.search(text))
+    return _SCALE_STEPS_RE.fullmatch(match.group(1)) is not None and (
+        _SCALE_BEFORE_RE.search(text, max(0, match.start() - 16), match.start()) is not None
+        or _rates_several_things(text)
+    )
 
 
 def _value_range_starts(text: str) -> set[int]:
     """Where the brackets of "peak widths of [1, 8], [2, 8] and [1, 6]" start.
 
-    Neighbouring brackets that share a number give ranges to try out; nobody
-    cites one work twice in a row. Two brackets must share the same end: "[3, 8],
-    [8, 12]" may still be a slip of the author.
+    Three or more brackets in a row that share numbers give ranges to try out. Two
+    can cite one survey for two methods: "GANs [3, 7] and [5, 7]".
     """
     starts: set[int] = set()
     for row in _BRACKET_PAIRS_RE.finditer(text):
-        lows, highs = zip(*re.findall(r"(\d+)\s*,\s*(\d+)", row.group()), strict=True)
-        if len({*lows, *highs}) < 2 * len(lows) and (
-            len(lows) > 2 or lows[0] == lows[1] or highs[0] == highs[1]
-        ):
+        ends = re.findall(r"\d+", row.group())
+        if len(set(ends)) < len(ends):
             starts.update(row.start() + m.start() for m in re.finditer(r"\[", row.group()))
     return starts
 
@@ -2208,8 +2210,6 @@ def _numeric_candidates(
                 reasons = _bracket_reasons(sent_text, match, nums, valid_bib_ids, max_bib)
                 if match.start() in value_ranges:
                     reasons.append("value_ranges")
-                if highest_cited and _numbers_a_scale(sent_text, match):
-                    reasons.append("scale_steps")
                 if match.start() in list_labels:
                     reasons.append("list_enumeration")
                 # Raised digits beside digits on the line are exponents, but not
@@ -2429,8 +2429,21 @@ _POINTER_AFTER_RE = re.compile(
     r"\s*(?:https?:|www\.|see\b|reviewed\b|(?:Appendix|Box|Fig|Figure|Figures|Online|Suppl\w*|Table|Tables)\b)"
 )
 _SHORT_FORM_OR_LINK_RE = re.compile(r"[A-Z][\w\-]*[A-Z]|https?:|www\.")
+_LINK_OPENINGS = frozenset({"http:", "https:", "www."})
 _STATISTIC_WORD_RE = re.compile(r"\s*(?:SD|SEM?|IQR|CI|df|OR|RR|HR|[NnPp])\b")
 _FREE_NUMBER_AT_END_RE = re.compile(r"(?:^|[^\w\-\u2010\u2011])[\d.,]*\d%?\s*$")
+
+
+def _stands_for(short_form: str, words: str) -> bool:
+    """Whether *words* spell *short_form* out: "the Patient Health Questionnaire-9 (PHQ-9; 58)".
+
+    Its first letter opens one of the words, and another one a later word. Not so
+    in "above the usual cut-off (BMI; 25)".
+    """
+    letters = re.sub(r"[\W\d_]", "", short_form).casefold()
+    openings = "".join(re.findall(r"\b[^\W\d_]", words)).casefold()
+    _, found, behind = openings.partition(letters[0])
+    return bool(found) and any(letter in behind for letter in letters[1:])
 
 
 def _citations_beside_words(text: str) -> Iterator[re.Match]:
@@ -2447,9 +2460,14 @@ def _citations_beside_words(text: str) -> Iterator[re.Match]:
             continue
         behind = _CITED_NUMBERS_RE.fullmatch(text, last + 1, end)
         words = text[start:last]
+        named = _SHORT_FORM_OR_LINK_RE.search(words)
         if (
             behind
-            and _SHORT_FORM_OR_LINK_RE.search(words)
+            and named
+            and (
+                named.group() in _LINK_OPENINGS
+                or _stands_for(named.group(), text[max(0, start - 120) : start + named.start()])
+            )
             and not _STATISTIC_WORD_RE.match(words, words.rfind(";") + 1)
             and not _FREE_NUMBER_AT_END_RE.search(words)
         ):
@@ -2637,13 +2655,14 @@ _LOCAL_DOUBTS = frozenset(
 
 
 def _next_in_the_numbering(
-    candidates: list[CitationCandidate], references: Collection[int]
+    candidates: list[CitationCandidate], references: Collection[int], equations: Collection[int]
 ) -> set[int]:
     """The refused markers that cite exactly what the paper would otherwise skip.
 
     References are numbered in the order of their first citation. Where the
     accepted markers go from 24 to 29, "(25)", "(26)", "(27)" and "(28)" between
     them are citations, also in "76.6% (25) and 86% (26) to 40% (27) and 59.7% (28)".
+    Not so the numbers of the paper's *equations*: "the bound (5) holds".
     """
     found: set[int] = set()
     highest = 0
@@ -2661,7 +2680,9 @@ def _next_in_the_numbering(
 
     for index, candidate in enumerate(candidates):
         if candidate.rejection_reasons:
-            if _LOCAL_DOUBTS.issuperset(candidate.rejection_reasons):
+            if _LOCAL_DOUBTS.issuperset(candidate.rejection_reasons) and not (
+                set(equations) & set(candidate.bib_ids)
+            ):
                 waiting.append(index)
         elif candidate.bib_ids and max(candidate.bib_ids) > highest:
             close(min(number for number in candidate.bib_ids if number > highest))
@@ -2819,7 +2840,7 @@ def _parenthetical_candidates(
             else c
             for index, c in enumerate(candidates)
         ]
-        next_cited = _next_in_the_numbering(candidates, valid_bib_ids)
+        next_cited = _next_in_the_numbering(candidates, valid_bib_ids, equation_tags)
         candidates = [
             replace(c, rejection_reasons=(), evidence=(*c.evidence, "next_in_the_numbering"))
             if index in next_cited
@@ -2851,7 +2872,7 @@ _COUNTED_AFTER_RE = re.compile(
     r"\s+(?:(?:and|or|to|vs\.?|versus)\s+\d|(?:seconds?|minutes?|min|hours?|hrs?|days?|weeks?|months?|years?"
     r"|participants?|patients?|individuals?|subjects?|samples?|cases?|children|adults?|animals?|mice"
     r"|rats?|women|men|girls?|boys?|controls?|eyes?|items?|points?|times?|studies|trials?|per\s?cent"
-    r"|percent|[hdsg]|[mk]g|[cmk]?m|m[lL])\b)",
+    r"|percent|[hdsgl]|[µμumnpk]g|[µμucmnk]?m|[µμumnpk]l|[µμumnp]?mol|i?u|k?da|k?bp?|k?hz|[mk]?v)\b)",
     re.IGNORECASE,
 )
 
@@ -3414,16 +3435,48 @@ def _digits_belong_to_names(
     )
 
 
+_WORD_WITH_NUMBER_RE = re.compile(r"[^\W\d_]+\d*")
+# What is told apart by a number: "group1", "day14".
+_NUMBERED_THINGS = frozenset(
+    {
+        *("arm", "block", "case", "category", "class", "cluster", "cohort", "condition", "day"),
+        *("experiment", "factor", "grade", "group", "hypothesis", "item", "layer", "level"),
+        *("model", "month", "part", "participant", "patient", "phase", "sample", "session"),
+        *("site", "stage", "step", "study", "subject", "table", "task", "test", "time", "trial"),
+        *("type", "version", "visit", "wave", "week", "year", "zone"),
+    }
+)
+
+
 def _without_numbered_names(
     flattened: list[CitationCandidate], texts: dict[int, str]
 ) -> list[CitationCandidate]:
-    """Refuse a number glued to a word ("lme4", "hg38", "the OCI-AML3 cells").
+    """Refuse a number that belongs to a name ("lme4", "hg38", "the OCI-AML3 cells").
 
     For a paper whose raised citations are seen: there the print tells a citation
-    from the number of a name, which stands on the line. A list ("differs9,10")
-    and a number behind a stop ("cells.19") end no name; they lost their raised
-    print.
+    from the number of a name, which stands on the line. Some citations lose
+    their raised print. A list ("differs9,10") and a number behind a stop
+    ("cells.19") are such ones, and so is a number seen once behind a word that
+    the paper also prints alone ("lower in patients9 than").
     """
+    printed: Counter[str] = Counter()
+    if any(c.accepted for c in flattened):
+        for text in texts.values():
+            printed.update(word.casefold() for word in _WORD_WITH_NUMBER_RE.findall(text))
+
+    def _is_name(c: CitationCandidate) -> bool:
+        text = texts[c.text_id]
+        if not c.raw.isdecimal() or not text[c.start - 1].isalpha():
+            return False
+        word = re.split(r"[\W\d_]", text[max(0, c.start - 40) : c.start])[-1]
+        return not (
+            word.islower()
+            and len(word) > 2
+            and word not in _NUMBERED_THINGS
+            and printed[word]
+            and printed[word + c.raw] == 1
+        )
+
     return [
         replace(
             c,
@@ -3431,7 +3484,7 @@ def _without_numbered_names(
             confidence=0.0,
             rejection_reasons=(*c.rejection_reasons, "numbered_name"),
         )
-        if c.accepted and c.raw.isdecimal() and texts[c.text_id][c.start - 1].isalpha()
+        if c.accepted and _is_name(c)
         else c
         for c in flattened
     ]

@@ -939,10 +939,16 @@ class TestLettersOnlyInTheList:
         ("The Eccles 1985 lecture was long.", []),
         ("It ran from Eccles, 1985-1987, on.", []),
         ("It was 3 (Eccles, 1985) or [Eccles, 1985].", []),
+        # A date, and an author of that name.
+        ("Data were collected in May, 2020 at two sites.", []),
+        ("They were seen from March to early May, 2020 at two sites.", []),
+        ("As proposed by May, 2020 was the year of the change.", []),
+        ("We follow May, 2020.", ["May, 2020"]),
     ],
 )
 def test_a_citation_outside_parentheses(text, cited):
     refs = [
+        _ref(4, "May, A. B.", year=2020),
         _ref(1, "Eccles, J. C.", year=1985),
         _ref(2, "Kornhuber, H. H., & Deecke, L.", year=1965),
         _ref(3, "Libet, B., Gleason, C. A., Wright, E. W., & Pearl, D. K.", year=1983),

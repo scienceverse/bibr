@@ -1753,6 +1753,13 @@ def _match_next_year(cand: _Candidate, refs: list[_RefIdx], cited: set[int]) -> 
     return near[0] if len(near) == 1 else None
 
 
+# "collected in May, 2020": a date, though a reference by May of that year is in the list.
+_IN_A_MONTH_RE = re.compile(
+    r"\b(?:in|since|until|till|from|during|of|to|through|by|and|between|early|mid|late|before|after)"
+    r"[\s\-]+(?:January|February|March|April|May|June|July|August|September|October|November"
+    r"|December)$",
+    re.IGNORECASE,
+)
 # The year of a citation that is part of its sentence: "as Eccles, 1985, showed".
 _RUNNING_YEAR_RE = re.compile(r"(,?)\s+(1[5-9]\d{2}|20\d{2})([a-z])?(?![\w\-\u2010-\u2015/]|\.\d)")
 
@@ -1786,6 +1793,8 @@ def match_running_citations(
             et_al = _has_et_al(names.group(), rules=True)
             # "Reading 1985" is a place or a test as well.
             if not families or not (year[1] or et_al or len(families) > 1):
+                continue
+            if _IN_A_MONTH_RE.search(text, max(0, year.start() - 30), year.start()):
                 continue
             cand = _Candidate(
                 text_id=sent.text_id,

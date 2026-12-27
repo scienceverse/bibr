@@ -1622,6 +1622,17 @@ async def test_a_number_that_an_equation_has_too_is_cited(text, cited):
     assert xrefs == []
 
 
+async def test_equations_close_no_gap_in_the_numbering():
+    formulas = ["y = a + b , \\quad (4)", "y = c + d , \\quad (5)"]
+    cited = [f"Earlier work agrees on this ({n})." for n in (1, 2, 3)]
+    here = "The loss in (4) and the bound (5) hold."
+    later = [f"Later work agrees on this ({n})." for n in range(6, 12)]
+    xrefs, _, _ = await _link_numbered(
+        [*formulas, *cited, here, *later], 30, formulas=range(len(formulas))
+    )
+    assert [bib for _, bib in _links(xrefs)] == [1, 2, 3, *range(6, 12)]
+
+
 async def test_a_number_behind_a_name_that_ends_in_a_digit_is_cited():
     text = "We used CRISPR-Cas9 (24) and the promoters KST1 (25) and SIG6 (12, 26)."
     xrefs, _, _ = await _link_numbered([*_CITES_IN_PARENTHESES, text], 30)
@@ -1729,9 +1740,11 @@ async def test_a_spaced_list_is_read_on_where_its_raised_print_is_lost():
         f"Reference 40 is missing.{raised(5, 7)} 9 40",
         f"They were seen after surgery.{raised(5, 7)} 12 18 and 20 hours were enough.",
         f"There were groups.{raised(5, 7)} 12 18 animals each were used.",
+        f"We added the drug.{raised(5, 7)} 12 18 nM of it were enough.",
+        f"They took it.{raised(5, 7)} 12 18 IU were enough.",
     ]
     xrefs, _, _ = await _link_numbered(texts, 20, styled=True)
-    cited = {n: [x.xref_id for x in xrefs if x.text_id == n] for n in range(3, 12)}
+    cited = {n: [x.xref_id for x in xrefs if x.text_id == n] for n in range(3, 14)}
     assert cited == {
         3: [7, 8, 9, 11, 12, 13, 15],
         4: [2, 4, 6, 8, 10],
@@ -1742,6 +1755,8 @@ async def test_a_spaced_list_is_read_on_where_its_raised_print_is_lost():
         9: [5, 7],
         10: [5, 7],
         11: [5, 7],
+        12: [5, 7],
+        13: [5, 7],
     }
 
 
@@ -1770,6 +1785,26 @@ async def test_a_number_at_the_end_of_a_name_is_no_citation():
 @pytest.mark.parametrize(
     ("text", "cited"),
     [
+        ("It was lower in patients9 than in others.", [9]),
+        ("The same was seen in mice13 and rats.", [13]),
+        # The number of a group, of a gene, of a name that stands nowhere alone.
+        ("It was lower in group9 than in others.", []),
+        ("The HOX13 gene was silent.", []),
+        ("This agrees with version ggplot2 of the package.", []),
+        # Printed twice: a name.
+        ("It rose in mice13, and mice13 only.", []),
+    ],
+)
+async def test_a_citation_that_lost_its_raised_print_behind_a_word(text, cited):
+    raised = [f"Earlier work agrees<sup>{n},{n + 1}</sup> with this." for n in (1, 5, 7)]
+    alone = "Many patients and mice of the group had HOX genes."
+    xrefs, _, _ = await _link_numbered([*raised, alone, text], 20, styled=True)
+    assert [x.xref_id for x in xrefs if x.text_id == 4] == cited
+
+
+@pytest.mark.parametrize(
+    ("text", "cited"),
+    [
         ("Earlier work agrees [4—8].", [4, 5, 6, 7, 8]),
         ("Earlier work agrees [4―6, 9].", [4, 5, 6, 9]),
         ("Earlier work agrees [4-6 ].", [4, 5, 6]),
@@ -1784,27 +1819,25 @@ async def test_the_dashes_and_spaces_of_a_bracket(text, cited):
     assert [x.xref_id for x in xrefs if x.text_id == len(_BRACKET_STYLE)] == cited
 
 
-@pytest.mark.parametrize("brackets", ["()", "[]"])
-async def test_the_steps_of_a_scale_are_no_citation(brackets):
-    opening, closing = brackets
-    cited = [f"Earlier work agrees on this {opening}{n}{closing}." for n in range(1, 11)]
+async def test_the_steps_of_a_scale_are_no_citation():
+    cited = [f"Earlier work agrees on this ({n})." for n in range(1, 11)]
     scales = [
-        f"Pain was rated on a Likert scale {opening}1–5{closing}.",
-        f"We noted the grade {opening}1–4{closing} of each case.",
-        f"The rooms were numbered {opening}1–8{closing}.",
+        "Pain was rated on a Likert scale (1–5).",
+        "We noted the grade (1–4) of each case.",
+        "The rooms were numbered (1–8).",
     ]
     xrefs, receipt, _ = await _link_numbered([*cited, *scales], 20)
     assert [x.xref_id for x in xrefs] == list(range(1, 11))
     assert sum("scale_steps" in c.rejection_reasons for c in receipt.candidates) == 3
 
-    # Two such brackets in a sentence are scales whatever stands in front of them.
-    pair = f"They rated their anger {opening}1–5{closing} and blame {opening}1–6{closing}."
+    # Two of them in a sentence about ratings are scales whatever stands in front of them.
+    pair = "They rated their anger (1–5) and blame (1–6)."
     xrefs, _, _ = await _link_numbered([*cited, pair], 20)
     assert [x.xref_id for x in xrefs] == list(range(1, 11))
 
     # The first citation of a paper can stand behind such a word.
-    first = f"They used the usual scale {opening}1–3{closing}."
-    later = [f"Earlier work agrees on this {opening}{n}{closing}." for n in range(4, 14)]
+    first = "They used the usual scale (1–3)."
+    later = [f"Earlier work agrees on this ({n})." for n in range(4, 14)]
     xrefs, _, _ = await _link_numbered([first, *later], 20)
     assert [x.xref_id for x in xrefs if x.text_id == 0] == [1, 2, 3]
 
@@ -1815,6 +1848,9 @@ async def test_the_steps_of_a_scale_are_no_citation(brackets):
     [
         "Several frailty scales {} have been proposed.",
         "Expression levels {} rise in tumours.",
+        "It is alike at the population level {}.",
+        "Several treatment options {} exist.",
+        "Large-scale studies {} agree.",
         "Many patients with type 2 {} diabetes take part.",
         "Outcomes in wave 3 {} were worse than before (p < 0.01).",
     ],
@@ -1825,6 +1861,10 @@ async def test_the_first_works_are_cited_again_behind_scales_and_labels(brackets
     here = text.format(f"{opening}1–4{closing}")
     xrefs, _, _ = await _link_numbered([*cited, here], 20)
     assert [x.xref_id for x in xrefs if x.text_id == len(cited)] == [1, 2, 3, 4]
+
+    twice = f"Large-scale studies {opening}1–3{closing} and reviews {opening}1–4{closing} agree."
+    xrefs, _, _ = await _link_numbered([*cited, twice], 20)
+    assert [x.xref_id for x in xrefs if x.text_id == len(cited)] == [1, 2, 3, 1, 2, 3, 4]
 
 
 async def test_the_codes_of_answers_are_no_citations():
@@ -1847,8 +1887,9 @@ async def test_the_codes_of_answers_are_no_citations():
     ("text", "cited"),
     [
         ("We tried peak widths of [1, 8], [2, 8], [1, 6] and [2, 6].", []),
-        ("The bounds were [1, 9] [2, 9].", []),
         ("The bins were [1, 5], [5, 9] and [9, 13].", []),
+        # Two brackets can cite one work for two things.
+        ("Networks [3, 7] and [5, 7] are in use.", [3, 7, 5, 7]),
         ("Others agree [3, 8], [8, 12].", [3, 8, 12]),
         ("Others agree [1, 2], [3, 4].", [1, 2, 3, 4]),
         ("Others agree [1, 2]. So do we [2, 3].", [1, 2, 2, 3]),
@@ -1936,8 +1977,8 @@ async def test_a_row_of_names_cites_nothing(text, cited):
 @pytest.mark.parametrize(
     ("text", "cited"),
     [
-        ("They filled in a questionnaire (PHQ-9; 8).", [8]),
-        ("It was tested in a trial (RCT; 9, 12), with success.", [9, 12]),
+        ("They filled in the Patient Health Questionnaire (PHQ-9; 8).", [8]),
+        ("It was tested in a randomised controlled trial (RCT; 9, 12), with success.", [9, 12]),
         ("They used the short form (see the Model of Fear; MoF; 7).", [7]),
         ("It matters for this disease (5; Appendix 2, reference 51).", [5]),
         ("This was seen in two families (1–3; https://example.org/list).", [1, 2, 3]),
@@ -1949,6 +1990,8 @@ async def test_a_row_of_names_cites_nothing(text, cited):
         ("The first case (15; male) was sent home.", []),
         ("Groups were small (12; control) or large (24; treatment).", []),
         ("The dose was low (mg/kg; 10), as was the spread (SD; 12).", []),
+        ("Overweight was defined by the usual cut-off (BMI; 25).", []),
+        ("Cells were kept in a buffer (NaCl; 15).", []),
     ],
 )
 async def test_a_citation_that_shares_its_bracket_with_words(text, cited):
