@@ -1915,6 +1915,59 @@ async def test_a_standard_run_names_no_author_a_blinded_word_file_does_not_print
     assert "AUTHORS_EMPTY" in _export_codes(result)
 
 
+_LETTER_TEXT = (
+    "Dear Editor, we read the study of toddlers with interest. Its authors asked how long a "
+    "child looks at a picture and what the child remembers of it later. We repeated the task in "
+    "a second nursery with other pictures and with fewer children. The children looked longer at "
+    "pictures of animals than at pictures of tools, as the study had found. They remembered "
+    "fewer of them, which the study had not found. A longer pause before the test may explain "
+    "this. We would welcome a study that varies the pause and that tests the same children twice."
+)
+_LETTER = (
+    ("doc_title", 18, _TITLE),
+    ("text", 10, _LETTER_TEXT),
+    # The names stand in no part of the paper that bibr takes for its title page.
+    ("paragraph_title", 14, "Funding"),
+    ("text", 10, "This work was supported by the Example Foundation (grant 123)."),
+    ("text", 10, "Ana Ruiz, Zoe Lin"),
+    ("text", 10, _INSTITUTION),
+    ("text", 10, "E-mail address: ruiz@example.org (A. Ruiz)."),
+    ("paragraph_title", 14, "References"),
+    ("reference", 10, _REFERENCES[0]),
+    ("reference", 10, _REFERENCES[1]),
+)
+
+
+class _LetterTagger:
+    """Marks the names and the address only where the letter's text is not in front of them."""
+
+    def tag(self, inp):
+        from tests.front_tagger.helpers import label
+
+        spans = [("TITLE", _TITLE)] if _TITLE in inp.text else []
+        if "Dear Editor" not in inp.text and "Ana Ruiz" in inp.text:
+            spans += [("GIVEN", "Ana"), ("FAMILY", "Ruiz"), ("GIVEN", "Zoe"), ("FAMILY", "Lin")]
+            spans += [("AFFILIATION", _INSTITUTION)]
+        tags = label(inp, *spans)
+        return tags, [1.0] * len(tags)
+
+
+async def test_a_standard_run_reads_the_authors_a_letter_prints_behind_its_text(
+    tmp_path, monkeypatch
+):
+    result = await standard_page_run(tmp_path, monkeypatch, tagger=_LetterTagger(), page=_LETTER)
+
+    assert result["metadata"]["title"] == _TITLE
+    assert [(a["given"], a["family"]) for a in result["author"]] == [
+        ("Ana", "Ruiz"),
+        ("Zoe", "Lin"),
+    ]
+    assert [a["text"] for a in result["affiliation"]] == [_INSTITUTION]
+    codes = _export_codes(result)
+    assert "AUTHORS_FABRICATED" not in codes
+    assert "AUTHORS_EMPTY" not in codes
+
+
 async def test_a_standard_run_whose_tagger_failed_on_a_word_file_says_so(tmp_path, monkeypatch):
     from bibr.serve.final_results import is_final_result as _is_final_result
 

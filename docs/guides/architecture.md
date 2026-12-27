@@ -125,6 +125,12 @@ list ends it, and goes back to the section open before the references
 heading. HTML text outside any paragraph element (`<div>text</div>`, a
 `<dd>`) is read as a paragraph of its own, as a browser lays it out.
 
+**Authors behind the text in standard mode.** Many letters and editorials name their
+authors below the last paragraph, with the addresses under them. If the first pages
+print no author in front of the text, the front-matter tagger reads the title and
+these rows as one title page (`bibr/front_tagger/closing_byline.py`). The answer
+counts only when its authors are exactly the people whom the rows name.
+
 **Title page of a Word file in standard mode.** The front-matter tagger reads
 the title, authors, affiliations, abstract and keywords from the regions of a
 PDF's first pages. For a DOCX, bibr makes such regions from the paragraphs the

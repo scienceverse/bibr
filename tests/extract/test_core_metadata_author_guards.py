@@ -237,6 +237,40 @@ def test_rows_outside_the_context_do_not_confirm_a_name():
     assert ext._drop_fabricated_authors(authors, "A study of tides", resolution) == []
 
 
+@pytest.mark.parametrize("closing_text", ["Nia Jones, Bo Yang", ""])
+async def test_authors_read_behind_the_text_are_checked_against_the_rows_there(closing_text):
+    from bibr.config import snapshot_settings
+    from bibr.front_tagger.assemble import TaggedFrontMatter
+    from bibr.schemas import TitleKeywordsLLM
+
+    title = _candidate("c1", "A study of tides", roles=frozenset({"title"}), text_ids=(1,))
+    contents = _contents()
+    contents.front_tagger_result = TaggedFrontMatter(
+        TitleKeywordsLLM(title="A study of tides", keywords=[]),
+        AuthorsLLM(
+            authors=[AuthorLLM(given="Nia", family="Jones"), AuthorLLM(given="Bo", family="Yang")]
+        ),
+        confidence={"title": 0.99, "authors": 0.99},
+        closing_text=closing_text,
+    )
+    settings = snapshot_settings()
+    settings.ml.front_tagger_mode = "only"
+    llm_client = mock.MagicMock()
+    llm_client.extract_authors = mock.AsyncMock(return_value=AuthorsLLM(authors=[]))
+    extractor = CoreMetadataExtractor(
+        contents,
+        llm_client=llm_client,
+        settings=settings,
+        front_matter_resolution=_resolution(title),
+    )
+
+    metadata = await extractor.extract()
+
+    # Printed on no page that was read, they would be names that nobody printed.
+    read = ["Jones", "Yang"] if closing_text else []
+    assert [author.family for author in metadata.authors] == read
+
+
 async def test_an_llm_surname_ends_where_its_raised_key_begins():
     title = _candidate("c1", "A Study Of Tides", roles=frozenset({"title"}), text_ids=(1,))
     byline = _candidate("c2", _keyed_byline().text, roles=frozenset({"byline"}), text_ids=(2,))
