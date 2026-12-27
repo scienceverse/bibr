@@ -337,12 +337,22 @@ def _score_edge(
         caption_number = _roman_value(number_match.group("number"))
         target_number = _roman_value(target_suffix)
         if number_offset is not None and caption_number is not None and target_number is not None:
-            if caption_number == target_number + number_offset:
-                score += 2.5
-                reasons += ("explicit_number_match",)
-            else:
+            if caption_number != target_number + number_offset:
                 score -= 1.0
                 reasons += ("explicit_number_mismatch",)
+            elif intervening and target.object_type == "table":
+                # A table's caption is printed against it, so one that would
+                # have to pass over another table to reach this one is not
+                # this table's because the provisional id says so: ids follow
+                # reading order and count every block of a table set in
+                # several, while printed numbers follow neither on a page
+                # whose columns are read before the table under them. Figures
+                # keep the bonus: a caption under a stack of panels belongs
+                # to the whole stack, whichever panel it lands on.
+                reasons += ("explicit_number_match_past_table",)
+            else:
+                score += 2.5
+                reasons += ("explicit_number_match",)
     return _ScoredEdge(round(score, 6), reasons)
 
 

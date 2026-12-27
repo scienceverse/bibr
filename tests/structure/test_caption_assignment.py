@@ -509,3 +509,70 @@ def test_order_consistent_alignment_handles_intervening_uncaptioned_figure():
 
     assert assigned["c1"].object_id == "figure:1"
     assert assigned["c2"].object_id == "figure:3"
+
+
+def test_a_table_caption_does_not_pass_over_a_table_to_one_whose_id_is_its_number():
+    """10.1186_s40359-025-03952-x page 7: Tables 3 and 4 fill the right-hand
+    column and Table 2 spans the foot of the page, so reading order numbers
+    the three tables 2, 3 and 4. "Table 3" sits on the first of them and took
+    the second, whose provisional id is 3; the two tables swapped labels."""
+    captions = [
+        _caption("t3", "Table 3 Standardized factor loadings", "table", 7, (506, 106, 900, 132), 5),
+        _caption("t4", "Table 4 The parameter estimates", "table", 7, (507, 305, 874, 318), 8),
+        _caption("t2", "Table 2 The model indices", "table", 7, (91, 835, 449, 849), 15),
+    ]
+    targets = [
+        _target("table:2", "table", 7, (506, 131, 905, 265), 6),
+        _target("table:3", "table", 7, (506, 316, 905, 436), 9),
+        _target("table:4", "table", 7, (91, 848, 905, 924), 16),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t3"].object_id == "table:2"
+    assert assigned["t4"].object_id == "table:3"
+    assert assigned["t2"].object_id == "table:4"
+
+
+def test_a_table_caption_under_a_table_set_in_blocks_keeps_the_table_below_it():
+    """10.3390_diagnostics16233950 page 20: Table 10 is set in three blocks,
+    which take the provisional ids 10, 11 and 12. "Table 11", printed under
+    the third block and on its own table, took the second block."""
+    captions = [
+        _caption(
+            "t10", "Table 10. Image-level classification", "table", 20, (272, 88, 942, 143), 1
+        ),
+        _caption(
+            "t11", "Table 11. Segmentation before and after", "table", 20, (272, 725, 942, 765), 6
+        ),
+    ]
+    targets = [
+        _target("table:10", "table", 20, (274, 147, 942, 333), 2),
+        _target("table:11", "table", 20, (275, 346, 939, 512), 3),
+        _target("table:12", "table", 20, (275, 513, 939, 690), 4),
+        _target("table:13", "table", 20, (275, 774, 941, 911), 7),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t10"].object_id == "table:10"
+    assert assigned["t11"].object_id == "table:13"
+    assert "explicit_number_match" not in assigned["t11"].reasons
+
+
+def test_a_figure_caption_still_reaches_past_a_panel_to_the_one_with_its_number():
+    captions = [
+        _caption("f3", "Figure 3. Two panels", "figure", 4, (100, 500, 480, 530), 3),
+        _caption("f5", "Figure 5. Another", "figure", 4, (520, 500, 900, 530), 5),
+    ]
+    targets = [
+        _target("figure:3", "figure", 4, (100, 100, 480, 290), 1),
+        _target("figure:4", "figure", 4, (100, 300, 480, 490), 2),
+        _target("figure:5", "figure", 4, (520, 300, 900, 490), 4),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["f5"].object_id == "figure:5"
+    assert assigned["f3"].object_id == "figure:3"
+    assert "explicit_number_match" in assigned["f3"].reasons
