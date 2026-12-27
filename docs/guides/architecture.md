@@ -197,6 +197,13 @@ bibr reads the word as the rest of the document prints it, with a hyphen or
 without. Where the document does not tell, it asks a dictionary
 (`bibr/input/consolidate_text.py`).
 
+The layout model can draw two text boxes that overlap, so that both hold the same
+printed line. bibr leaves the line to the box where it belongs. It goes by the print:
+the end of a sentence, a short last line, a list number, a label, bold type. Two boxes
+that hold one paragraph, heading or reference between them become one
+(`bibr/ocr/shared_lines.py`). Only boxes read from the PDF's own text are compared,
+not those read by OCR.
+
 When a hyphenated word joins two regions on a page, bibr combines their
 formatting and exports one enclosing region. It keeps both original boxes
 for matching PDF annotations so that a link between columns cannot attach

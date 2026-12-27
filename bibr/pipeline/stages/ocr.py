@@ -437,6 +437,7 @@ def _postprocess_ocr_regions(
         merge_formula_numbers,
         merge_text_blocks,
     )
+    from bibr.ocr.shared_lines import read_shared_lines_once
 
     # Remove formula regions that overlap with text regions before merging
     effective = _effective_settings(settings)
@@ -446,6 +447,7 @@ def _postprocess_ocr_regions(
     pages = _deduplicate_reference_regions(pages, effective)
 
     for page_regions in pages:
+        read_shared_lines_once(page_regions)
         # 0. Clean raw OCR output: strip \t, collapse repeated punctuation,
         #    remove hallucinated repetitions, normalise numbered lists. Text
         #    from the PDF text layer has none of these artifacts, and the

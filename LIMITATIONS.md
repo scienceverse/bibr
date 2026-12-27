@@ -419,9 +419,9 @@ Check the plan with `bibr chew paper.pdf --dry-run`.
 With `--regions` (`include_regions=true` in the API),
 `extraction.regions[].read_as` records how bibr read each region.
 
-- A line can stand in the text twice. This happens where the boxes that the layout
-  model draws around two text blocks overlap, in about one of five papers (counted on
-  532 older ones), and mostly to a single line.
+- A line can stand in the text twice, in 3 of 246 new papers (December 2026). This
+  happens where the boxes of the layout model overlap and hold two kinds of text, such
+  as a note and a caption, or where one box is drawn around a whole list of references.
 - A passage can be missing from the text, without a warning. In 2 of the
   [300 new papers](#on-300-new-papers), one or more paragraphs of results were lost or
   stood inside a table.
