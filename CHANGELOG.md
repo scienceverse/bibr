@@ -201,18 +201,35 @@ column name, and names the tables to check first.
   initials. So is one by a name with a letter such as "ỳ" or "ễ" ("Nguyễn et al., 2020").
   A citation that a page break cuts in two is linked, and a reference whose
   number could not be read takes the one between its neighbours' numbers.
+- **More citations in the text are found, and fewer go to the wrong reference.** In 165
+  papers that nobody had looked at before, 99.0% of the citations are linked to the right
+  reference, before 97.8%. 106 of 164 papers have no mistake there, before 82.
+- Every place that cites a work is a row of its own. A sentence that cites a work twice
+  gave one row in `xref`. Now each citation has a row, with its own `start` and `end`.
+- Papers that cite with numbers in parentheses get more of their citations. Once a paper
+  has shown that it cites this way, "CRISPR-Cas9 (47)", "(PHQ-9; 58)" and "the disease
+  stage (17–19)" count too. Raised numbers with only spaces between them are read as a
+  list, and so is a list that a column or page break cuts into several pieces.
+- More citations by author and year, most of them in Standard mode: names with the
+  initials in front ("Fu, Z., J. Silver, and A. Berg"), citations in running text ("as
+  reported in Kell et al., 2012, the …"), brackets that are never closed, organisations by
+  the short form that their entry prints, and a work that the list gives one year earlier
+  or later.
 - Citations in figure and table captions and in footnotes are linked for PDF, Word
   and web pages too: by author and year, in square brackets, as raised numbers, and
-  as "ref. 12". Numbers in parentheses are not read there. The figures, tables,
-  equations, sections and supplements that a caption or a note names ("Groups as in
-  Table 1", "see Table S4") are linked as well, but not a figure or table that comes
-  from another work.
+  as "ref. 12". Numbers in parentheses are read there when the text cites only with them.
+  The figures, tables, equations, sections and supplements that a caption or a note names
+  ("Groups as in Table 1", "see Table S4") are linked as well, but not a figure or table
+  that comes from another work.
 - Fewer links to a wrong reference. Powers of ten ("[10−4, 10−1]"), values ("SE =
   [3, 3, 3]"), list labels ("groups: [1] A, [2] B"), numbered names ("IPV1, IPV2"),
   the numbers in a compound's name and the compound numbers of a review are no
   citations. Nor are the digits of gene names ("ABA2", "aao1,2,3") in a paper that
-  cites in brackets. Of two works by the same first author in one year, the citation
+  cites in brackets. Of several works by the same first author in one year, the citation
   goes to the one whose authors come in the order named.
+- Nor are the steps of a scale ("(1–5)"), ranges to try out ("[1, 8], [2, 8]"), kinds of
+  ICC ("ICC (2,1)"), degrees of freedom behind a space ("F [1, 13] = 5.2"), the numbers of
+  a list ("(1) age; (2) sex") and decimals that lost their space ("were.67").
 - In PDFs, the marks of affiliations on the first two pages, and those of the
   corresponding author and of equal contributions, are no longer exported as
   references from the text to a footnote. The notes themselves stay in `footnote`.
