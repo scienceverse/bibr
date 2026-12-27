@@ -40,6 +40,7 @@ from itertools import pairwise
 from statistics import median
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from bibr.ocr.formula_grid_tables import may_hold_formula_grid, recover_formula_grid_tables
 from bibr.ocr.registry import TEXT_LAYER_BACKEND, TEXT_LAYER_MODEL, register
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
@@ -1333,7 +1334,7 @@ def read_text_layer(
         for slot, page_index in enumerate(indices):
             if slot >= len(layouts):
                 break
-            has_tables = any(_region_task(r) == "table" for r in layouts[slot])
+            has_tables = _reads_a_table(layouts[slot])
             with pdfium_lock:
                 page = _load_page(
                     doc,
@@ -1416,7 +1417,7 @@ class TextLayerStream:
             self._failed = True
             return
         try:
-            has_tables = any(_region_task(r) == "table" for r in regions)
+            has_tables = _reads_a_table(regions)
             text = _page_text(
                 page,
                 textpage,
@@ -1465,7 +1466,7 @@ class TextLayerStream:
                 )
                 text._materialize(
                     broken_lines=broken_lines,
-                    need_chars=any(_region_task(r) == "table" for r in regions),
+                    need_chars=_reads_a_table(regions),
                 )
                 copied = regions if already_copied else deepcopy(regions)
                 verdict = _read_page(
@@ -1953,6 +1954,15 @@ def _box_missed_captions(page: _PageText, regions: list[dict[str, Any]]) -> None
         )
 
 
+def _reads_a_table(regions: list[dict[str, Any]]) -> bool:
+    """Whether reading *regions* takes the page's glyph boxes and ruling lines.
+
+    True for a table region, and for formula boxes that may turn out to be a
+    table's cells (:func:`recover_formula_grid_tables`).
+    """
+    return any(_region_task(r) == "table" for r in regions) or may_hold_formula_grid(regions)
+
+
 def _read_page(
     page: _PageText,
     regions: list[dict[str, Any]],
@@ -1962,6 +1972,8 @@ def _read_page(
 ) -> TextLayerPage:
     if page.index < 3 and page.char_count and not page.invisible:
         _recover_declarations(page, regions)
+    if page.char_count and not page.invisible and may_hold_formula_grid(regions):
+        recover_formula_grid_tables(regions, lambda box: _read_text(page, box), page.chars)
     if page.char_count and not page.invisible:
         _read_boxed_text(page, regions)
         _split_tables_at_captions(page, regions)
