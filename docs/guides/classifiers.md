@@ -35,8 +35,8 @@ introduction closes are typed `abstract`.
 
 ### Tier 2: Trained classifier
 
-For lookup misses, headers route through a trained mmBERT-base two-head model
-(`ML_SECTION_CLASSIFIER_MODEL_ID`, default `scienceverse/bibr-section-classifier-v6-mmbert-base`).
+For lookup misses, headers route through a trained mmBERT-small two-head model
+(`ML_SECTION_CLASSIFIER_MODEL_ID`, default `scienceverse/bibr-section-classifier-v7-mmbert-small`).
 It predicts the canonical type and whether the heading is top-level, using
 relative position and neighboring headings. Predictions below
 `ML_SECTION_CLASSIFIER_MIN_CONFIDENCE` collapse to `unknown`. Left unset, the
@@ -197,7 +197,7 @@ document structure stats, section headings, abstract, and (when an abstract is
 absent or short) opening body excerpt; legacy `title_abstract_v1` bundles
 remain supported. `ML_PAPER_CLASSIFIER_MODEL_ID` selects the model, and
 `ML_PAPER_CLASSIFIER_REVISION` pins its revision. See the
-[model card](https://huggingface.co/scienceverse/bibr-paper-classifier/blob/a1d0b7f239953f9ad8dc1971b750e56c00b6267f/README.md)
+[model card](https://huggingface.co/scienceverse/bibr-paper-classifier/blob/4b137b2203d1f5d7d84fcf3bb2f8b50dbfae3596/README.md)
 for training data, calibration temperatures, and multi-domain/multilingual
 evaluation details.
 

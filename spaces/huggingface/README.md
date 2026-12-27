@@ -13,7 +13,8 @@ short_description: Extract JSON, tables, stats, and references from papers
 models:
   - scienceverse/bibr-layout-onnx
   - scienceverse/bibr-paper-classifier
-  - scienceverse/bibr-section-classifier-v6-mmbert-base
+  - scienceverse/bibr-section-classifier-v7-mmbert-small
+  - scienceverse/bibr-sat-6l-sm-v31
   - scienceverse/bibr-front-tagger
   - scienceverse/bibr-front-role-v2
   - scienceverse/bibr-parser-v8-mmbert-small
@@ -27,8 +28,9 @@ models:
 # rest when it starts. Print this list for the installed bibr with
 # `python prefetch_models.py --print-preload`.
 preload_from_hub:
-  - scienceverse/bibr-section-classifier-v6-mmbert-base onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json d6db9e633be995d15de75aad72d35c078ee8fd6a
-  - scienceverse/bibr-paper-classifier onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json a1d0b7f239953f9ad8dc1971b750e56c00b6267f
+  - scienceverse/bibr-sat-6l-sm-v31 config.json,model_optimized.onnx 4e99a8878d1775a5acd48e503f9ffcc4231935c0
+  - scienceverse/bibr-paper-classifier onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json 4b137b2203d1f5d7d84fcf3bb2f8b50dbfae3596
+  - scienceverse/bibr-section-classifier-v7-mmbert-small onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json 2be80ea3cef22e8d8c01421235b4906e20ac0920
   - scienceverse/bibr-parser-v8-mmbert-small onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json 5723be8a47f07dee397afac7d26107310a324234
   - scienceverse/bibr-ref-text-segmenter-v2 onnx/model.onnx,onnx/segmenter.json,onnx/tokenizer.json 529dd7e40f7a2809da54daea513f8288d6cc929c
   - scienceverse/bibr-front-tagger onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json 3af857ad9ba4821f5e7033389a7b565d2a1d9107
@@ -36,7 +38,6 @@ preload_from_hub:
   - scienceverse/bibr-layout-onnx onnx/bibr_onnx.json,onnx/model.onnx 4b2f0ed6ff146a92f59bace402c0666e636d80aa
   - strangelab/pix2text-mfr-1.5-onnx-cache decoder_model_merged.onnx,encoder_model.onnx,tokenizer.json 876b9db2c04562782a112fa036f8e2abec20e431
   - scienceverse/bibr-ae3-tl weights/ae3tl_pages_v3_ep1_fp32_opset17.onnx 14d6d8bbdc89b0d5ccf7eb832b8ccc2fbd323c4f
-  - segment-any-text/sat-6l-sm config.json,model_optimized.onnx d85d2b6ddfb19036c4c8e8b3b7ca45da684b0905
 ---
 
 # Explore one paper with bibr

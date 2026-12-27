@@ -55,8 +55,7 @@ def prefetch_segmenter(model: str, *, cache_dir: Path | None, revision: str | No
         # baked cache holds exactly the snapshot it will ask for.
         model_name, pinned_tokenizer = materialize_hub_snapshot(resolved.repo_id, resolved.revision)
         hub_prefix = None
-        if pinned_tokenizer is not None:
-            tokenizer_name_or_path = pinned_tokenizer
+        tokenizer_name_or_path = pinned_tokenizer
 
     kwargs: dict[str, object] = {
         "hub_prefix": hub_prefix,
@@ -73,7 +72,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cache-dir", type=Path, help="Optional Hugging Face cache directory")
     parser.add_argument(
         "--revision",
-        help="Hub revision to pin (default: the audited commit for sat-6l-sm, else main)",
+        help="Hub revision to pin (default: the audited commit for pinned models, else main)",
     )
     return parser
 
