@@ -131,6 +131,11 @@ Each **`affiliation`** row lists the authors at that affiliation in `author_ids`
 department, city and country with local rules; XL mode asks the LLM. A part that is
 not printed, or that the rules cannot tell from the rest, is `null`.
 
+**`funding`** has one row per funder that the funding statement names, with the grant
+numbers printed for it in `award_ids`. The statement itself is
+`metadata.funding_statement`. Standard mode reads the funders with local rules; XL mode
+asks the LLM. A number that belongs to no named funder is left out.
+
 **`section`** gives each heading a `section_type` such as `intro`, `method`,
 `results` or `references`. A subsection points to its parent via `parent_section_id`.
 From a PDF, the `level` of a heading comes from its section number or, where it has
