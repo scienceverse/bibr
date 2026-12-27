@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import TYPE_CHECKING
 
 from bibr.front_tagger.contract import SYMBOL_MARKS, TaggerInput
@@ -58,9 +58,16 @@ _ADDRESS_RE = re.compile(
 # longer than a name, or says what it is an address of.
 _ADDRESS_KEY_RE = re.compile(r"[\s(（\[［]*([\da-z]{1,2}\s*[.．、]?)?\s*")
 _NEXT_ENTRY_RE = re.compile(
-    "[,，、;；]|\\s(?=[(（\\[［]?\\s*[\\da-z]{1,2}\\s*[.．、]?\\s*[\u3400-\u9fff])"
+    "[,，、;；]|\\s(?=[(（\\[［]?\\s{0,3}[\\da-z]{1,2}\\s{0,3}[.．、]?\\s{0,3}[\u3400-\u9fff])"
 )
-_ADDRESS_ENTRY_RE = re.compile(f"{_ADDRESS_RE.pattern}|{_HAN_RE.pattern}{{6}}")
+_LONG_ENTRY_RE = re.compile(f"{_HAN_RE.pattern}{{6}}")
+# What is said of a person among the names: "赵敏（共同第一作者）".
+_PERSON_NOTE_RE = re.compile("作者|一作|贡献|貢獻|[硕碩博]士|研究生|导师|導師|教授|医师|醫師")
+# Words that no name holds: "方法学" and "金标准" open like the names of 方 and 金.
+_NO_NAME_RE = re.compile(
+    "方法|标准|標準|研究|分析|进展|進展|应用|應用|影响|影響|评价|評價|模型|机制|機制"
+    "|治疗|治療|诊断|診斷|病例|报告|報告|讨论|討論|探讨|探討|调查|調查|目的|摘要"
+)
 # What a line under the names opens with when it is no address.
 _NO_ADDRESS_RE = re.compile(
     r"[\s\[［【(（]*(?:摘\s*要|目\s*的|关\s*键|關\s*鍵|通[信讯訊]|基金|收稿|作者简介|DOI|中图|Abstract)",
@@ -96,6 +103,8 @@ def _split_names(text: str, runs: list[list[int]]) -> list[tuple[list[int], list
     """
     names = []
     done = 0
+    if _NO_NAME_RE.search(text):
+        return None
     while runs:
         run, *runs = runs
         family = 2 if _TWO_CHARACTER_FAMILY_NAME_RE.match(text, done) else 1
@@ -229,6 +238,17 @@ def chinese_byline(inp: TaggerInput, tags: Sequence[str]) -> list[str] | None:
     people, behind, separator = _read_names(inp, start, line[-1] + 1)
     if not _are_known(inp, people):
         return None
+    printed_first = {
+        tag[2:]
+        for word, tag in zip(words, tags, strict=True)
+        if min(titles, default=above) < word.region < above and word.region not in chinese
+    }
+    if "FAMILY" in printed_first and min(titles) not in chinese:
+        # A paper in English that ends its title page in Chinese.
+        repaired = list(tags)
+        again = {box for box in chinese if box > above}
+        _drop_translation(inp, repaired, again, "AFFILIATION" in printed_first)
+        return repaired
 
     def address(box: int) -> tuple[int, int] | None:
         """The words of the region *box*, if it prints an address."""
@@ -247,14 +267,16 @@ def chinese_byline(inp: TaggerInput, tags: Sequence[str]) -> list[str] | None:
     while below and behind > line[-1]:
         more = boxes[below[0]]
         others, end, other = _read_names(inp, more[0], more[-1] + 1)
-        if other and separator and other != separator:
-            return None  # "金标准 方法学" over "赵敏，钱小雨": one of the two is no list of names.
         alone = len(others) == 1 and not others[0][2]
         if (
             end <= more[-1]
             or not _are_known(inp, others)
             or (alone and (len(below) == 1 or address(below[1]) is None))
         ):
+            break
+        if other and separator and other != separator:
+            if separator == " ":  # "时间 空间" over "赵敏，钱小雨": a subtitle, or no names.
+                return None
             break
         people += others
         separator = separator or other
@@ -269,7 +291,10 @@ def chinese_byline(inp: TaggerInput, tags: Sequence[str]) -> list[str] | None:
         entry = _NEXT_ENTRY_RE.split(opening, maxsplit=1)[0]
         if not key:  # The last name can stand in front of it: "钱小雨 江城大学医学院".
             entry = entry.split(maxsplit=1)[0] if entry else ""
-        if not _ADDRESS_ENTRY_RE.search(entry):
+        listed = not key and inp.text[: words[behind].start].rstrip()[-1:] in _SEPARATORS
+        if not _ADDRESS_RE.search(entry) and (
+            listed or _PERSON_NOTE_RE.search(entry) or not _LONG_ENTRY_RE.search(entry)
+        ):
             return None  # Names in a form that is not read here: "钱小雨a", "买买提·艾力".
         addresses.append((behind, line[-1] + 1))
     for box in below:
@@ -291,31 +316,32 @@ def chinese_byline(inp: TaggerInput, tags: Sequence[str]) -> list[str] | None:
                 repaired[i] = f"{'I' if k else 'B'}-{name}"
     for start, stop in addresses:
         _tag_address(inp, repaired, start, stop)
-    _drop_translation(inp, repaired, bool(addresses))
+    _drop_translation(inp, repaired, boxes.keys() - chinese, bool(addresses))
     return repaired
 
 
-def _drop_translation(inp: TaggerInput, tags: list[str], addressed: bool) -> None:
-    """Take no names from the regions that print no Chinese.
+def _drop_translation(
+    inp: TaggerInput, tags: list[str], again: Collection[int], addressed: bool
+) -> None:
+    """Take no names from the regions *again*, which print the title page in another language.
 
-    The block in English above or below the Chinese one names the same people. Its
-    addresses are taken when the Chinese one has none (*addressed*).
+    They name the same people. Their addresses are taken when the block that
+    counts has none (*addressed*).
     """
-    again = {"FAMILY", "GIVEN", "AUTHOR_MARK"} | (
+    taken = {"FAMILY", "GIVEN", "AUTHOR_MARK"} | (
         {"AFFILIATION", "AFF_MARK"} if addressed else set()
     )
-    boxes: dict[int, bool] = {}
     for i, word in enumerate(inp.words):
-        if tags[i][2:] in again:
-            box = word.region
-            if box not in boxes:
-                boxes[box] = _HAN_RE.search(inp.regions[box].text) is not None
-            if not boxes[box]:
-                tags[i] = "O"
+        if word.region in again and tags[i][2:] in taken:
+            tags[i] = "O"
 
 
 _STARS = str.maketrans("∗⁎＊", "***")
 _NOTE_LENGTH = 600
+# "通信作者钱小雨教授": a title follows the name without a mark.
+_TITLE_OF_A_PERSON = (
+    "副?教授|副?主任|副?研究员|[主住]治|住院|医[师生]|讲师|[硕博]士|院士|老师|先生|女士"
+)
 
 
 def _noted(text: str) -> str:
@@ -336,9 +362,14 @@ def _named_in_note(note: str, start: int, stop: int, name: str) -> list[str] | N
     if other := _OTHER_NOTE_RE.search(behind):
         behind = behind[: other.start()]
     before = re.split("[。;]", note[max(0, start - _NOTE_LENGTH) : start])[-1]
-    listed = re.match(rf"[\s:.\]】]*[为為是]?({name}(?:[、,]?{name})*)(?=\W|$)", behind)
+    listed = re.match(
+        rf"[\s:.\]】]*[为為是]?({name}(?:[、,]?{name})*)(?=\W|$|{_TITLE_OF_A_PERSON})", behind
+    )
     # "钱小雨（通信作者）李娜": the brackets belong to the name in front.
-    closed = re.search(r"\(\s*$", before) and (note[stop - 1] == ")" or behind[:1] == ")")
+    words = note[start:stop]
+    closed = re.search(r"\(\s*$", before) and (
+        words.count(")") > words.count("(") or behind[:1] == ")"
+    )
     in_front = re.search(r"[,(、]\s*$", before) and not listed and not re.match(r"\s*:", behind)
     if closed or in_front:
         return re.findall(name, before)[-1:]

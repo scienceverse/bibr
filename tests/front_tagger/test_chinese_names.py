@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from bibr.front_tagger.assemble import assemble
@@ -81,6 +83,15 @@ def test_what_stands_below_the_names_is_no_further_name(below):
     assert [a.family + a.given for a in authors] == ["赵敏", "钱小雨"]
 
 
+@pytest.mark.parametrize(
+    "below", ["摘　要　目的　了解睡眠。", "关键词 抑郁 焦虑", "提要 本文 讨论 睡眠。", "孙丽 周静"]
+)
+def test_short_words_below_names_with_commas_are_no_further_names(below):
+    authors = _read("赵敏，钱小雨", below)
+
+    assert [a.family + a.given for a in authors] == ["赵敏", "钱小雨"]
+
+
 @pytest.mark.parametrize("behind", [[SCHOOL], []])
 def test_one_name_in_a_row_of_its_own_needs_an_address_below(behind):
     authors = _read("赵敏 钱小雨", "欧阳明", *behind)
@@ -127,7 +138,7 @@ def test_names_in_english_below_are_the_same_people():
     ]
 
 
-def test_names_in_english_above_are_the_same_people():
+def test_a_title_page_in_english_that_ends_in_chinese_names_its_people_once():
     title, school = "Sleep Quality of Older People", "School of Medicine, River City University"
     abstract = "We asked older people of three towns about their sleep."
     inp = tagger_input(
@@ -148,13 +159,16 @@ def test_names_in_english_above_are_the_same_people():
         ("AFFILIATION", school),
         ("ABSTRACT", abstract),
         ("TITLE", TITLE),
+        *[("FAMILY", "赵"), ("GIVEN", "敏"), ("FAMILY", "钱"), ("GIVEN", "小雨")],
+        ("AFFILIATION", SCHOOL),
     )
 
-    authors = assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+    found = assemble(inp, tags, [1.0] * len(tags), rules=True)
 
-    assert [(a.family + a.given, a.affiliation) for a in authors] == [
-        ("赵敏", SCHOOL),
-        ("钱小雨", SCHOOL),
+    assert found.title_keywords.title == title
+    assert [(a.family, a.given, a.affiliation) for a in found.byline.authors] == [
+        ("ZHAO", "Min", school),
+        ("QIAN", "Xiaoyu", school),
     ]
 
 
@@ -173,6 +187,8 @@ def test_names_and_address_in_one_region():
         "赵敏1-2，钱小雨1",
         "赵敏a，钱小雨b",
         "赵敏1，钱小雨（通信作者）2",
+        "赵敏1（共同第一作者），钱小雨2",
+        "赵敏1，阿卜杜热依木江2，钱小雨1",
         "赵敏1，买买提·艾力2",
         "赵敏1，John Smith2",
         "赵敏，钱小雨",
@@ -212,8 +228,16 @@ def test_addresses_below_the_names_in_their_region(address):
     assert all("江城 430000" in a.affiliation for a in authors)
 
 
-def test_a_line_of_words_over_the_names_is_not_read():
-    lines = [("text", "金标准 方法学"), ("text", "赵敏，钱小雨"), ("text", SCHOOL)]
+@pytest.mark.parametrize(
+    ("words", "names"),
+    [
+        ("时间 空间", "赵敏，钱小雨"),
+        ("金标准 方法学", "赵敏 钱小雨"),
+        ("金标准 方法学", "赵敏1 钱小雨2"),
+    ],
+)
+def test_a_line_of_words_over_the_names_is_not_read(words, names):
+    lines = [("text", words), ("text", names), ("text", SCHOOL)]
     inp = tagger_input(("doc_title", TITLE), *lines, ("abstract", ABSTRACT))
     assert chinese_byline(inp, label(inp, ("TITLE", TITLE))) is None
 
@@ -262,6 +286,12 @@ def test_a_line_of_words_over_the_names_is_not_read():
             ["钱小雨"],
             {"钱小雨": "qian@example.edu.cn"},
         ),
+        (
+            "第一作者：赵敏，硕士，通信作者钱小雨教授，E-mail：qian@example.edu.cn",
+            ["钱小雨"],
+            {"钱小雨": "qian@example.edu.cn"},
+        ),
+        ("第一作者：赵敏（通信作者（Corresponding author）：钱小雨，教授）", ["钱小雨"], {}),
         ("赵敏，钱小雨，欧阳明为本文作者，通信作者为钱小雨", ["钱小雨"], {}),
         ("本文由三个社区合作完成，欧阳明为通信作者", ["欧阳明"], {}),
         # It tells what the authors did, or thanks one.
@@ -330,6 +360,15 @@ def test_a_space_beside_commas_is_part_of_a_name():
     # A Japanese title page can go without kana.
     inp = tagger_input(("doc_title", TITLE), ("text", "高橋 和夫，金子 和宏1"))
     assert chinese_byline(inp, label(inp, ("TITLE", TITLE))) is None
+
+
+def test_a_long_gap_behind_the_names_takes_no_long_time():
+    inp = tagger_input(("doc_title", TITLE), ("text", "赵敏，钱小雨 1" + " " * 20_000 + "x"))
+    tags = label(inp, ("TITLE", TITLE))
+    started = time.monotonic()
+    chinese_byline(inp, tags)
+    # A quadratic pattern took more than ten seconds.
+    assert time.monotonic() - started < 2
 
 
 def test_chinese_names_under_an_english_title_are_not_read():
