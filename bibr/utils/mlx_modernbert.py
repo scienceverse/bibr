@@ -128,9 +128,9 @@ def should_try_mlx_mmbert(model_path: Path, *, model_name: str = "") -> bool:
     if not mlx_available():
         return False
     lower = (model_name or "").lower()
-    # Layout, SaT, and tiny geometry line tagger are not ModernBERT graphs;
-    # skip them cheaply before inspecting protobufs.
-    if any(tok in lower for tok in ("layout", "wtpsplit", "sat", "geometry")):
+    # Layout, AE3-TL table detector, SaT, and tiny geometry line tagger are not
+    # ModernBERT graphs; skip them cheaply before inspecting protobufs.
+    if any(tok in lower for tok in ("layout", "table_tsr", "ae3", "wtpsplit", "sat", "geometry")):
         return False
     try:
         if not model_path.is_file() or model_path.resolve().stat().st_size < 10_000_000:

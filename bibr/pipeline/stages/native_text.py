@@ -73,8 +73,8 @@ class _LocalInspectionOptions(TypedDict, total=False):
     text_layer: TextLayerStream
 
 
-_SPECIALIST_TASK_TYPES = frozenset({"table", "formula"})
-_SPECIALIST_LABELS = frozenset({"table", "display_formula", "inline_formula", "formula"})
+_TABLE_SPECIALIST_LABELS = frozenset({"table"})
+_FORMULA_SPECIALIST_LABELS = frozenset({"display_formula", "formula"})
 
 
 def _release_unneeded_page_images(
@@ -82,12 +82,20 @@ def _release_unneeded_page_images(
     *,
     emit_figures: bool,
     consensus_enabled: bool,
+    formula_specialist_enabled: bool = True,
+    table_specialist_enabled: bool = True,
 ) -> int:
     """Drop rendered PIL page images that no downstream OCR, crop, or specialist will read.
 
     Replaces unneeded slots with ``None`` (preserving 1:1 alignment with
     ``fs.page_indices`` and ``fs.layout_results``) to reclaim ~3.7-15 MB per page
     immediately after ``NativeTextStage``.
+
+    Pages whose regions were all read from the text layer only need their image
+    when a downstream specialist will actually crop/inspect them: tables (when
+    ``table_specialist_enabled``) or display formulas (``display_formula`` /
+    ``formula``, never ``inline_formula``, when ``formula_specialist_enabled``).
+    Unread regions (full-OCR mode) always keep their page image.
     """
     if consensus_enabled:
         return 0
@@ -102,10 +110,6 @@ def _release_unneeded_page_images(
         needs_image = False
         for region in regions:
             task = region.get("task_type", "text")
-            label = region.get("native_label") or region.get("label") or ""
-            if task in _SPECIALIST_TASK_TYPES or label in _SPECIALIST_LABELS:
-                needs_image = True
-                break
             if task == "skip":
                 if emit_figures:
                     needs_image = True
@@ -114,6 +118,14 @@ def _release_unneeded_page_images(
             if task == "abandon":
                 continue
             if not (region.get("_native_text_used") or region.get("_text_layer_unread")):
+                needs_image = True
+                break
+            raw_label = region.get("label") or ""
+            label = region.get("native_label") or raw_label
+            if table_specialist_enabled and (task == "table" or label in _TABLE_SPECIALIST_LABELS):
+                needs_image = True
+                break
+            if formula_specialist_enabled and raw_label in _FORMULA_SPECIALIST_LABELS:
                 needs_image = True
                 break
         if not needs_image:
@@ -293,7 +305,12 @@ class NativeTextStage:
                 )
             )
             _release_unneeded_page_images(
-                fs, emit_figures=bool(emit_figures), consensus_enabled=consensus_on
+                fs,
+                emit_figures=bool(emit_figures),
+                consensus_enabled=consensus_on,
+                formula_specialist_enabled=getattr(settings.ocr, "formula_specialist", "auto")
+                != "off",
+                table_specialist_enabled=getattr(settings.ocr, "table_specialist", "auto") != "off",
             )
 
         if native_skip_total:

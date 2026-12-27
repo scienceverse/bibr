@@ -82,7 +82,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 # Bump whenever any graph transform changes so stale cache files regenerate.
-_OPT_SCHEMA_VERSION = "gopt-v7"
+_OPT_SCHEMA_VERSION = "gopt-v8"
 
 # ONNX TensorProto.DataType constants
 _DT_FLOAT = 1
@@ -2742,11 +2742,26 @@ def convert_mixed_fp16_for_cuda(
         cast_cache[x_name] = x16
         return x16
 
-    def _arr_fp16_safe(arr: np.ndarray) -> bool:
+    def _arr_fp16_safe(arr: np.ndarray, *, check_underflow: bool = False) -> bool:
         if arr.size == 0:
             return True
-        mx = float(np.max(np.abs(arr)))
-        return bool(np.isfinite(mx)) and mx < 60000.0
+        abs_a = np.abs(arr)
+        mx = float(np.max(abs_a))
+        if not (bool(np.isfinite(mx)) and mx < 60000.0):
+            return False
+        if check_underflow:
+            nz = abs_a[abs_a > 0.0]
+            if nz.size:
+                # Reject weights where >20% of nonzero entries fall into FP16
+                # subnormal range (< 2^-14 ~= 6.1e-5) or FP16 round-trip relative
+                # L2 error exceeds 2e-3 (e.g. heavily BN-scaled 1x1 projections).
+                if float(np.mean(nz < 6.1e-5)) > 0.20:
+                    return False
+                w16 = arr.astype(np.float16).astype(np.float32)
+                norm = float(np.linalg.norm(arr))
+                if norm > 0.0 and float(np.linalg.norm(arr - w16)) / norm > 2e-3:
+                    return False
+        return True
 
     for idx, n in enumerate(graph.nodes):
         nl = n.name.lower()
@@ -2772,7 +2787,7 @@ def convert_mixed_fp16_for_cuda(
                 new_nodes.append(n)
                 continue
             w_arr = inits[w_name].to_array()
-            if not _arr_fp16_safe(w_arr):
+            if not _arr_fp16_safe(w_arr, check_underflow=True):
                 new_nodes.append(n)
                 continue
             b_arr: np.ndarray | None = None
@@ -3403,6 +3418,10 @@ def prepare_mfr_split_decoders(
         and stp_path.is_file()
         and stp_path.stat().st_size > 0
     ):
+        from bibr.utils.onnx_providers import mark_graph_used
+
+        mark_graph_used(pre_path)
+        mark_graph_used(stp_path)
         return pre_path, stp_path
 
     try:
@@ -3458,6 +3477,44 @@ _LAYOUT_FP16_EXCL = (
     "sampling_offsets",
     "attention_weights",
 )
+
+# AE3-TL (D-FINE / HGNetV2 + HybridEncoder) CUDA mixed-FP16 exclusions:
+# keep AIFI self-attention (encoder.0), encoder query heads, the entire
+# deformable decoder, DFL integral, LQE layers, GridSample, LayerNorm, and
+# Softmax strictly FP32 while running all 145 backbone/neck Convs in FP16.
+_AE3_TL_FP16_EXCL = (
+    "decoder",
+    "encoder.0",
+    "enc_output",
+    "enc_score_head",
+    "enc_bbox_head",
+    "query_pos_head",
+    "lqe_layers",
+    "integral",
+    "sampling_offsets",
+    "attention_weights",
+    "gridsample",
+    "grid_sample",
+    "layernormalization",
+    "layer_norm",
+    "softmax",
+)
+
+
+def prune_table_unused_outputs(graph: _OnnxGraph) -> bool:
+    """Prune unused ``query_embeddings`` / ``encoder_indices`` outputs from AE3-TL.
+
+    Bit-exact (``max|diff| == 0.0``) for the ``logits`` and ``boxes`` outputs
+    read by :class:`~bibr.ocr.table_tsr.TableRecognizer`.
+    """
+    required = {"logits", "boxes"}
+    out_names = {o.name for o in graph.outputs}
+    drop = {"query_embeddings", "encoder_indices"} & out_names
+    if not drop or not required.issubset(out_names):
+        return False
+    graph.outputs = [o for o in graph.outputs if o.name not in drop]
+    _prune_dead_nodes_and_inits(graph)
+    return True
 
 
 # --- Pass H: PP-DocLayoutV4 lossless rewrites + selective CPU INT8 QDQ -------
@@ -4329,9 +4386,13 @@ def propagate_fp16_chains(
     cancelled = 0
     cast_counter = 0
 
+    scope_low = tuple(sc.lower() for sc in scope_substrings)
+    excl_low = tuple(ex.lower() for ex in exclude_substrings)
+
     for n in graph.nodes:
         inps = [remap_f16.get(x, x) for x in n.inputs]
         n_name = n.name or ""
+        n_name_low = n_name.lower()
         op = n.op_type
         to = _cast_to(n)
 
@@ -4352,7 +4413,8 @@ def propagate_fp16_chains(
                 _OnnxNode(op, inps, list(n.outputs), n.name, n.domain, list(n.raw_attrs))
             )
             for o in n.outputs:
-                fp16_tensors.add(o)
+                if o:
+                    fp16_tensors.add(o)
             continue
 
         if to == _DT_FLOAT16:
@@ -4360,12 +4422,13 @@ def propagate_fp16_chains(
                 _OnnxNode(op, inps, list(n.outputs), n.name, n.domain, list(n.raw_attrs))
             )
             for o in n.outputs:
-                fp16_tensors.add(o)
+                if o:
+                    fp16_tensors.add(o)
             continue
 
-        in_scope = (
-            not scope_substrings or any(sc in n_name for sc in scope_substrings)
-        ) and not any(ex in n_name for ex in exclude_substrings)
+        in_scope = (not scope_low or any(sc in n_name_low for sc in scope_low)) and not any(
+            ex in n_name_low for ex in excl_low
+        )
         if in_scope and not any(o in graph_outs for o in n.outputs):
             if op in _FP16_CHAIN_UNARY_OPS and inps and inps[0] in fp32_from_fp16:
                 can_prop = True
@@ -4399,11 +4462,13 @@ def propagate_fp16_chains(
                         can_prop = False
                         break
                 if can_prop:
-                    outs_f16 = [f"{o}__f16p" for o in n.outputs]
+                    outs_f16 = [f"{o}__f16p" if o else "" for o in n.outputs]
                     new_nodes.append(
                         _OnnxNode(op, new_inps, outs_f16, n.name, n.domain, list(n.raw_attrs))
                     )
                     for o_orig, o_f16 in zip(n.outputs, outs_f16, strict=True):
+                        if not o_orig:
+                            continue
                         fp16_tensors.add(o_f16)
                         cast_counter += 1
                         new_nodes.append(
@@ -4436,11 +4501,13 @@ def propagate_fp16_chains(
                         can_prop = False
                         break
                 if can_prop:
-                    outs_f16 = [f"{o}__f16p" for o in n.outputs]
+                    outs_f16 = [f"{o}__f16p" if o else "" for o in n.outputs]
                     new_nodes.append(
                         _OnnxNode(op, new_inps, outs_f16, n.name, n.domain, list(n.raw_attrs))
                     )
                     for o_orig, o_f16 in zip(n.outputs, outs_f16, strict=True):
+                        if not o_orig:
+                            continue
                         fp16_tensors.add(o_f16)
                         cast_counter += 1
                         new_nodes.append(
@@ -4538,9 +4605,34 @@ def _optimize_model_inplace(
         return changed
 
     if kind == "table":
-        # The table model stays FP32 on both CPU and CUDA: its boxes decide in
-        # which cell a number lands, and INT8 weights moved the boxes of dense
-        # rows in the model that bibr used before it (TATR).
+        # On CPU, AE3-TL stays strictly FP32: empirical 78-table validation
+        # showed static QDQ INT8 shifts ~9-14% of dense scientific table grids.
+        # On CUDA, BN folding + backbone/encoder Conv mixed-FP16 + chain
+        # propagation (keeping AIFI, decoder, heads, LayerNorm, Softmax, and
+        # GridSample strictly FP32) cuts VRAM ~43 MB and unlocks FP16 Tensor
+        # Cores with <1 px max edge shift and 98.7% exact table-grid parity.
+        if not is_cuda:
+            return changed
+        if prune_table_unused_outputs(model.graph):
+            changed = True
+        if fold_conv_mul_add(model.graph):
+            changed = True
+        if do_fp16:
+            nc, _ = convert_mixed_fp16_for_cuda(
+                model.graph,
+                include_conv=True,
+                include_matmul=False,
+                exclude_substrings=_AE3_TL_FP16_EXCL,
+            )
+            if nc:
+                changed = True
+                propagate_fp16_chains(
+                    model.graph,
+                    scope_substrings=("backbone", "encoder"),
+                    exclude_substrings=_AE3_TL_FP16_EXCL,
+                )
+        if changed:
+            _prune_dead_nodes_and_inits(model.graph)
         return changed
 
     if kind == "mfr_encoder":
@@ -4669,10 +4761,14 @@ def _optimize_model_inplace(
     return False
 
 
-def _skip_model_name(low: str) -> bool:
+def _skip_model_name(low: str, *, target_device: str = "cpu") -> bool:
     if any(tok in low for tok in ("geometry", "mfr_decoder", "formula_mfr_decoder")):
         return True
-    return "layout" not in low and any(tok in low for tok in ("tatr", "table_tsr", "table"))
+    if "tatr" in low:
+        return True
+    if target_device != "cuda":
+        return "layout" not in low and any(tok in low for tok in ("table_tsr", "table"))
+    return False
 
 
 def _canonical_cpu_opt_kind(low: str) -> str:
@@ -4722,7 +4818,7 @@ def cpu_opt_cache_tag(
     if st.st_size < 5_000_000 and os.environ.get("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "") != "1":
         return None
     low = (model_name or "").lower()
-    if _skip_model_name(low):
+    if _skip_model_name(low, target_device="cpu"):
         return None
     canon = _canonical_cpu_opt_kind(low)
     use_int8 = cpu_int8_enabled()
@@ -4885,7 +4981,7 @@ def get_optimized_model_path(
         return src
 
     low = (model_name or "").lower()
-    if _skip_model_name(low):
+    if _skip_model_name(low, target_device=target_device):
         return src
 
     fp = _model_content_fingerprint(src, resolved, st.st_size)

@@ -18,6 +18,7 @@ from __future__ import annotations
 import gc
 import html as html_lib
 import logging
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -43,6 +44,20 @@ TSR_NORMALIZER_VERSION = "ae3-tl-v2"
 
 # The model takes a page as a square, whatever the page's shape.
 _INPUT_SIDE = 768
+_DEFAULT_CUDA_BATCH_SIZE = 4
+# Bit-identical 256-entry float32 LUT for ``uint8.astype(np.float32) / np.float32(255.0)``.
+_TSR_NORM_LUT = (np.arange(256, dtype=np.float32) / np.float32(255.0)).astype(np.float32)
+
+
+def _table_cuda_batch_size() -> int:
+    raw = os.environ.get("BIBR_TABLE_CUDA_BATCH", "").strip()
+    if raw:
+        try:
+            return max(1, min(16, int(raw)))
+        except ValueError:
+            pass
+    return _DEFAULT_CUDA_BATCH_SIZE
+
 
 # Its classes for upright tables. The others are 0 (the whole table), 6 and 7 (caption
 # and footer) and 8 to 15 (the same eight for turned tables; bibr turns the page instead).
@@ -1070,17 +1085,29 @@ def reason_to_keep_text_layer(prediction: TablePrediction) -> str | None:
     return None
 
 
-def _page_objects(logits: np.ndarray, boxes: np.ndarray) -> list[TableObject]:
-    """What the model found on a page. One box can stand for two things, a row and a group's heading."""
-    scores = 1.0 / (1.0 + np.exp(-logits[0, :, : _CLS_SPANNING_CELL + 1].astype(np.float64)))
+def _page_objects_at(
+    logits: np.ndarray, boxes: np.ndarray, batch_idx: int = 0
+) -> list[TableObject]:
+    """What the model found on page *batch_idx* of a batch.
+
+    One box can stand for two things, a row and a group's heading.
+    """
+    scores = 1.0 / (
+        1.0 + np.exp(-logits[batch_idx, :, : _CLS_SPANNING_CELL + 1].astype(np.float64))
+    )
     found: list[TableObject] = []
     least = np.full(scores.shape[1], _SCORE_THRESHOLD)
     least[_CLS_COLUMN] = _UNSURE_COLUMN_SCORE
     for query, cls in np.argwhere(scores >= least).tolist():
-        cx, cy, w, h = boxes[0, query].tolist()
+        cx, cy, w, h = boxes[batch_idx, query].tolist()
         box = (cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0)
         found.append(TableObject(cls, float(scores[query, cls]), *box))
     return found
+
+
+def _page_objects(logits: np.ndarray, boxes: np.ndarray) -> list[TableObject]:
+    """What the model found on a page. One box can stand for two things, a row and a group's heading."""
+    return _page_objects_at(logits, boxes, 0)
 
 
 class TableRecognizer:
@@ -1098,6 +1125,7 @@ class TableRecognizer:
         self._session: Any = None
         self._input_name = "images"
         self._device = "cpu"
+        self._cuda_batch_cap: int | None = None
         self._loaded = False
         self._load(device)
 
@@ -1124,8 +1152,8 @@ class TableRecognizer:
             model_name="table_tsr",
             disable_cpu_arena=True,
             allow_coreml=False,
-            allow_openvino=False,
-            allow_mlx=False,
+            allow_openvino=True,
+            allow_mlx=True,
         )
         outputs = {output.name: output.shape for output in session.get_outputs()}
         if "boxes" not in outputs or outputs.get("logits", [None])[-1] != _N_CLASSES:
@@ -1149,21 +1177,31 @@ class TableRecognizer:
         if not self._loaded:
             return
         self._session = None
+        self._cuda_batch_cap = None
         self._loaded = False
         gc.collect()
         logger.info("TableRecognizer unloaded (device=%s)", self._device)
 
     @staticmethod
-    def preprocess(page: Image.Image, turn: int = 0) -> np.ndarray:
-        """The page as the model takes it: turned upright, squeezed to a square, RGB from 0 to 1."""
+    def _preprocess_into(page: Image.Image, turn: int, dst: np.ndarray) -> None:
+        """Write one normalized ``(3, 768, 768)`` float32 page directly into *dst*."""
         from PIL import Image as PilImage
 
         im = page if page.mode == "RGB" else page.convert("RGB")
         im = im.resize((_INPUT_SIDE, _INPUT_SIDE), PilImage.Resampling.BILINEAR)
         if turn:
             im = im.rotate(-90 if turn > 0 else 90)
-        pixels = np.ascontiguousarray(np.asarray(im).transpose(2, 0, 1)[None])
-        return pixels.astype(np.float32) / np.float32(255.0)
+        u8 = np.asarray(im)
+        dst[0] = _TSR_NORM_LUT[u8[:, :, 0]]
+        dst[1] = _TSR_NORM_LUT[u8[:, :, 1]]
+        dst[2] = _TSR_NORM_LUT[u8[:, :, 2]]
+
+    @classmethod
+    def preprocess(cls, page: Image.Image, turn: int = 0) -> np.ndarray:
+        """The page as the model takes it: turned upright, squeezed to a square, RGB from 0 to 1."""
+        out = np.empty((1, 3, _INPUT_SIDE, _INPUT_SIDE), dtype=np.float32)
+        cls._preprocess_into(page, turn, out[0])
+        return out
 
     def _recognize_one(
         self, page: Image.Image, turn: int, *, defer_shrink: bool = False
@@ -1178,6 +1216,49 @@ class TableRecognizer:
             logits, boxes = self._session.run(["logits", "boxes"], {self._input_name: inp})
         return _page_objects(logits, boxes)
 
+    def _recognize_cuda_chunk(
+        self,
+        chunk: Sequence[tuple[Image.Image, int]],
+        *,
+        pad_to: int = 0,
+        defer_shrink: bool = False,
+    ) -> list[list[TableObject]]:
+        """Run one batched CUDA forward pass (with optional tail padding and OOM fallback)."""
+        from contextlib import nullcontext
+
+        from bibr.utils.gpu_oom import is_gpu_oom_error
+        from bibr.utils.onnx_providers import defer_arena_shrink
+
+        actual_b = len(chunk)
+        feed_b = max(actual_b, pad_to)
+        inp = np.empty((feed_b, 3, _INPUT_SIDE, _INPUT_SIDE), dtype=np.float32)
+        for idx, (page, turn) in enumerate(chunk):
+            self._preprocess_into(page, turn, inp[idx])
+        for idx in range(actual_b, feed_b):
+            inp[idx] = inp[actual_b - 1]
+
+        ctx = defer_arena_shrink(self._session) if defer_shrink else nullcontext()
+        oom_exc: BaseException | None = None
+        try:
+            with ctx:
+                logits, boxes = self._session.run(["logits", "boxes"], {self._input_name: inp})
+            return [_page_objects_at(logits, boxes, i) for i in range(actual_b)]
+        except Exception as exc:
+            if not is_gpu_oom_error(exc) or feed_b <= 1:
+                raise
+            oom_exc = exc
+
+        # Retry outside the exception handler after releasing the failed batch
+        # buffer, lowering the session batch cap and never deferring arena shrink.
+        del inp
+        self._cuda_batch_cap = 1
+        logger.warning(
+            "TableRecognizer CUDA batch of %d hit GPU OOM (%s); retrying page-by-page",
+            feed_b,
+            type(oom_exc).__name__,
+        )
+        return [self._recognize_one(page, turn, defer_shrink=False) for page, turn in chunk]
+
     def recognize(self, page: Image.Image, turn: int = 0) -> list[TableObject]:
         """Find the rows, columns, headers and merged cells of all tables on *page*.
 
@@ -1191,23 +1272,58 @@ class TableRecognizer:
     def recognize_batch(self, pages: Sequence[tuple[Image.Image, int]]) -> list[list[TableObject]]:
         """:meth:`recognize` for several ``(page, turn)`` pairs.
 
-        On CPU the pages are spread over the shared pool for parallel inference, in bounded
-        waves. The answers are the same as one after the other.
+        On CPU the pages are spread over the shared pool for parallel inference, in a bounded
+        sliding window (sequential on single-queue backends such as Apple Silicon MLX). On CUDA
+        pages run in chunks up to ``BIBR_TABLE_CUDA_BATCH`` (default 4), padding partial tail
+        chunks when multiple chunks run in one call so cuDNN Conv plans stay warm across chunks.
+        The answers are the same as one after the other.
         """
         if not self._loaded or self._session is None:
             raise RuntimeError("TableRecognizer is not loaded")
         n = len(pages)
+        if n == 0:
+            return []
         for page, _ in pages:
             page.load()
 
-        if self._device != "cuda" and n > 1:
-            from bibr.utils.onnx_providers import cpu_data_parallel_workers, run_cpu_dp_bounded
+        if self._device == "cuda" and n > 1:
+            bs = _table_cuda_batch_size()
+            if self._cuda_batch_cap is not None:
+                bs = min(bs, self._cuda_batch_cap)
+            if bs > 1:
+                chunks = [pages[start : start + bs] for start in range(0, n, bs)]
+                # Pad partial tail chunks when multiple chunks run so ORT's single-entry
+                # cuDNN plan cache never re-plans across a bs -> tail batch transition.
+                pad_tail = bs if len(chunks) > 1 else 0
+                out: list[list[TableObject]] = []
+                for idx, chunk in enumerate(chunks):
+                    if self._cuda_batch_cap == 1:
+                        out.extend(
+                            self._recognize_one(page, turn, defer_shrink=False)
+                            for page, turn in chunk
+                        )
+                        continue
+                    out.extend(
+                        self._recognize_cuda_chunk(
+                            chunk,
+                            pad_to=pad_tail if len(chunk) < bs else 0,
+                            defer_shrink=idx < len(chunks) - 1,
+                        )
+                    )
+                return out
 
-            workers = min(n, cpu_data_parallel_workers(cap=6))
-            if workers > 1:
-                return run_cpu_dp_bounded(
-                    pages, lambda item: self._recognize_one(*item), workers=workers
-                )
+        if self._device != "cuda" and n > 1:
+            opt_req = getattr(self._session, "_optimal_requests", None)
+            if opt_req != 1:
+                from bibr.utils.onnx_providers import cpu_data_parallel_workers, run_cpu_dp_bounded
+
+                workers = min(n, cpu_data_parallel_workers(cap=6))
+                if isinstance(opt_req, int) and opt_req > 1:
+                    workers = min(workers, opt_req)
+                if workers > 1:
+                    return run_cpu_dp_bounded(
+                        pages, lambda item: self._recognize_one(*item), workers=workers
+                    )
 
         return [
             self._recognize_one(page, turn, defer_shrink=i < n - 1)

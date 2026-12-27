@@ -416,10 +416,11 @@ async def run_table_specialist(ctx: PipelineContext, pending: list[FileState]) -
                 table.region.pop("_text_layer_table_tsr_meta", None)
                 result.decision(table.file, gate == "accept")
 
-    # One wave of up to four CPU workers at a time, even in a file with many tables.
+    # Pass all table pages to recognize_batch so CPU sliding-window DP and
+    # CUDA fixed-size batching stream without wave barriers while preserving
+    # bounded peak RAM and per-page failure isolation.
     groups = list(pages.values())
-    for start in range(0, len(groups), 4):
-        await asyncio.to_thread(_run_batch, groups[start : start + 4])
+    await asyncio.to_thread(_run_batch, groups)
     result.report()
     for fs in pending:
         if id(fs) in result.touched:

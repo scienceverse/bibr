@@ -70,7 +70,7 @@ _QUANTIZED_OPS = frozenset(
 
 # Elementwise binary ops that preserve NHWC when inputs are compatible.
 _BIN_ELEMENTWISE = frozenset({"Add", "Sub", "Mul", "Div"})
-_UNARY_ELEMENTWISE = frozenset({"Relu", "Sigmoid", "Erf", "Log", "Floor", "Clip", "Cast"})
+_UNARY_ELEMENTWISE = frozenset({"Abs", "Relu", "Sigmoid", "Erf", "Log", "Floor", "Clip", "Cast"})
 
 
 def mlx_layout_mode() -> str:
@@ -95,7 +95,7 @@ def should_try_mlx_layout(model_path: Path, *, model_name: str = "") -> bool:
     if not mlx_available():
         return False
     lower = (model_name or "").lower()
-    if lower and "layout" not in lower:
+    if lower and not any(tok in lower for tok in ("layout", "table_tsr", "ae3")):
         return False
     try:
         if not model_path.is_file() or model_path.resolve().stat().st_size < 10_000_000:
@@ -219,6 +219,23 @@ def _eval_static_np(node: _PbNode, args: list[np.ndarray | None]) -> list[np.nda
     if op == "Log":
         assert args[0] is not None
         return [np.log(args[0])]
+    if op == "Abs":
+        assert args[0] is not None
+        return [np.abs(args[0])]
+    if op == "ReduceMean":
+        assert args[0] is not None
+        keepdims = bool(attrs.get("keepdims", 1))
+        noop_empty = bool(attrs.get("noop_with_empty_axes", 0))
+        axes_rm: tuple[int, ...] | None = None
+        if len(args) >= 2 and args[1] is not None:
+            axes_rm = tuple(int(x) for x in args[1].reshape(-1).tolist())
+        elif "axes" in attrs and attrs["axes"] is not None:
+            axes_rm = tuple(int(x) for x in attrs["axes"])
+        if axes_rm == ():
+            if noop_empty:
+                return [args[0]]
+            axes_rm = None
+        return [np.mean(args[0], axis=axes_rm, keepdims=keepdims)]
     if op == "And":
         assert args[0] is not None and args[1] is not None
         return [np.logical_and(args[0], args[1])]
@@ -362,7 +379,7 @@ def _infer_dynamic_node(
         out_sh = _broadcast_shape(sh(inps[0]), sh(inps[1]))
         return {"op": op, "in": [inps[0], inps[1]], "out": node.output}, [out_sh]
 
-    if op in {"Relu", "Sigmoid", "Erf", "Log", "Floor", "Identity"}:
+    if op in {"Abs", "Relu", "Sigmoid", "Erf", "Log", "Floor", "Identity"}:
         return {"op": op, "in": [inps[0]], "out": node.output}, [sh(inps[0])]
 
     if op == "Clip":
@@ -425,6 +442,28 @@ def _infer_dynamic_node(
             batch = _broadcast_shape(a_sh[:-2], b_sh[:-2])
             out_sh = batch + (a_sh[-2], b_sh[-1])
         return {"op": "MatMul", "in": [inps[0], inps[1]], "out": node.output}, [out_sh]
+
+    if op == "Gemm":
+        a_sh, b_sh = sh(inps[0]), sh(inps[1])
+        trans_a = int(attrs.get("transA", 0))
+        trans_b = int(attrs.get("transB", 0))
+        m_dim = a_sh[1] if trans_a else a_sh[0]
+        n_dim = b_sh[0] if trans_b else b_sh[1]
+        gemm_in = [inps[0], inps[1]] + ([inps[2]] if len(inps) >= 3 and inps[2] else [])
+        return (
+            {
+                "op": "Gemm",
+                "in": gemm_in,
+                "out": node.output,
+                "a": {
+                    "alpha": float(attrs.get("alpha", 1.0)),
+                    "beta": float(attrs.get("beta", 1.0)),
+                    "transA": trans_a,
+                    "transB": trans_b,
+                },
+            },
+            [(m_dim, n_dim)],
+        )
 
     if op == "LayerNormalization":
         axis = int(attrs.get("axis", -1))
@@ -584,14 +623,19 @@ def _infer_dynamic_node(
             "a": {"axis": axis},
         }, [idx_sh]
 
-    if op in {"ReduceMax", "ReduceMin", "ReduceSum"}:
+    if op in {"ReduceMax", "ReduceMin", "ReduceSum", "ReduceMean"}:
         x_sh = sh(inps[0])
         keepdims = bool(attrs.get("keepdims", 1))
+        noop_empty = bool(attrs.get("noop_with_empty_axes", 0))
         if len(inps) >= 2 and inps[1]:
             ax_l = [a % len(x_sh) for a in c_ints(inps[1])]
         elif "axes" in attrs and attrs["axes"] is not None:
             ax_l = [a % len(x_sh) for a in attrs["axes"]]
         else:
+            ax_l = []
+        if not ax_l:
+            if noop_empty:
+                return {"op": "Identity", "in": [inps[0]], "out": node.output}, [x_sh]
             ax_l = list(range(len(x_sh)))
         ax_set = set(ax_l)
         if keepdims:
@@ -1069,15 +1113,22 @@ def _extract_layout_bundle(
 
     if any(n.op_type in _QUANTIZED_OPS for n in nodes):
         return None
-    if len(inputs_meta) != 1 or inputs_meta[0]["name"] != "pixel_values":
+    if len(inputs_meta) != 1 or inputs_meta[0]["name"] not in ("pixel_values", "images"):
         return None
+    in_name = str(inputs_meta[0]["name"])
 
     # Prune unused PP-DocLayoutV4 warp_params (deform_head: 144 ops, 2.42 MB)
-    # when all four detection outputs are present.
+    # when all four detection outputs are present, and unused AE3-TL outputs
+    # (query_embeddings, encoder_indices) when logits + boxes are present.
     _v4_req = {"logits", "pred_boxes", "relative_order_logits", "successor_order_logits"}
+    _ae3_req = {"logits", "boxes"}
     _meta_names = {m["name"] for m in outputs_meta}
     if "warp_params" in _meta_names and _v4_req.issubset(_meta_names):
         outputs_meta = [m for m in outputs_meta if m["name"] != "warp_params"]
+    elif _ae3_req.issubset(_meta_names) and ({"query_embeddings", "encoder_indices"} & _meta_names):
+        outputs_meta = [
+            m for m in outputs_meta if m["name"] not in ("query_embeddings", "encoder_indices")
+        ]
 
     # Hoist PP-DocLayoutV4 enc_bbox_head after TopK(300) GatherElements_1
     # (13,125 -> 300 tokens, 43.75x fewer FLOPs, bit-exact).
@@ -1248,7 +1299,7 @@ def _extract_layout_bundle(
             nodes = [nd for idx, nd in enumerate(nodes) if idx in _live_idx]
 
             # Stable O(V + E log V) Kahn topological sort so GatherElements_1 precedes enc_bbox_head.
-            _known = {"pixel_values", *inits.keys(), *consts.keys()}
+            _known = {in_name, *inits.keys(), *consts.keys()}
             _n_nodes = len(nodes)
             _cons: dict[str, list[int]] = {}
             _in_deg = [0] * _n_nodes
@@ -1291,7 +1342,7 @@ def _extract_layout_bundle(
 
     # Seed constant pool + shapes.
     const_vals: dict[str, np.ndarray] = {}
-    shapes: dict[str, tuple[int, ...]] = {"pixel_values": static_in_shape}
+    shapes: dict[str, tuple[int, ...]] = {in_name: static_in_shape}
     for k, v in inits.items():
         const_vals[k] = v
         shapes[k] = tuple(v.shape)
@@ -1356,7 +1407,7 @@ def _extract_layout_bundle(
     last_use: dict[str, int] = {}
     for idx, node in enumerate(final_nodes):
         for inp in node["in"]:
-            if inp not in live_consts and inp != "pixel_values":
+            if inp not in live_consts and inp != in_name:
                 last_use[inp] = idx
     for o in out_names:
         last_use[o] = len(final_nodes)
@@ -1384,11 +1435,26 @@ def _extract_layout_bundle(
     for node in final_nodes:
         node["in"] = [key_map.get(i, i) for i in node["in"]]
 
+    # Populate concrete compiler-inferred trailing dimensions in outputs_meta
+    # (preserving symbolic batch axis 0) so downstream validators like
+    # TableRecognizer._load never see symbolic or empty output shapes.
+    resolved_outputs_meta: list[dict[str, Any]] = []
+    for meta in outputs_meta:
+        oname = meta["name"]
+        inferred = shapes.get(oname)
+        if inferred is not None and len(inferred) >= 1:
+            orig_sh = meta.get("shape") or []
+            lead = orig_sh[0] if (orig_sh and isinstance(orig_sh[0], str)) else "batch"
+            resolved_sh: list[int | str] = [lead, *(int(d) for d in inferred[1:])]
+            resolved_outputs_meta.append({**meta, "shape": resolved_sh})
+        else:
+            resolved_outputs_meta.append(meta)
+
     spec: dict[str, Any] = {
         "schema_version": _CACHE_SCHEMA_VERSION,
-        "input_name": "pixel_values",
+        "input_name": in_name,
         "input_shape": list(static_in_shape),
-        "outputs": outputs_meta,
+        "outputs": resolved_outputs_meta,
         "inputs": inputs_meta,
         "const_outputs": {o: key_map[o] for o in out_names if o in key_map},
         "nodes": final_nodes,
@@ -1653,9 +1719,10 @@ def _mlx_resize_linear_nhwc(mx: Any, x: Any, a: dict[str, Any]) -> Any:
 
 
 class MlxLayoutSession:
-    """ORT ``InferenceSession``-compatible Metal GPU runner for PP-DocLayout models."""
+    """ORT ``InferenceSession``-compatible Metal GPU runner for PP-DocLayout & AE3-TL models."""
 
     _optimal_requests = 1
+    _input_name: str = "pixel_values"
 
     def __init__(self, spec: dict[str, Any], weights_path: Path, model_name: str = "") -> None:
         import mlx.core as mx
@@ -1663,6 +1730,7 @@ class MlxLayoutSession:
         _configure_mlx_cache_limit(mx)
         self._mx = mx
         self._spec = spec
+        self._input_name = str(spec.get("input_name", "pixel_values"))
         self._model_name = model_name
         self._closed = False
 
@@ -1729,7 +1797,7 @@ class MlxLayoutSession:
     def _exec_single(self, pixel_values: Any) -> tuple[Any, ...]:
         mx = self._mx
         env: dict[str, Any] = dict(self._consts)
-        env["pixel_values"] = pixel_values
+        env[self._input_name] = pixel_values
 
         for idx, node in enumerate(self._nodes):
             op = node["op"]
@@ -1761,10 +1829,30 @@ class MlxLayoutSession:
                 env[outs[0]] = env[inps[0]] / env[inps[1]]
             elif op == "Relu":
                 env[outs[0]] = mx.maximum(env[inps[0]], 0.0)
+            elif op == "Abs":
+                env[outs[0]] = mx.abs(env[inps[0]])
             elif op == "Sigmoid":
                 env[outs[0]] = mx.sigmoid(env[inps[0]])
             elif op == "MatMul":
                 env[outs[0]] = env[inps[0]] @ env[inps[1]]
+            elif op == "Gemm":
+                a_t = env[inps[0]]
+                b_t = env[inps[1]]
+                if a.get("transA"):
+                    a_t = a_t.T
+                if a.get("transB"):
+                    b_t = b_t.T
+                y = a_t @ b_t
+                alpha = float(a.get("alpha", 1.0))
+                if alpha != 1.0:
+                    y = y * alpha
+                if len(inps) == 3:
+                    c_t = env[inps[2]]
+                    beta = float(a.get("beta", 1.0))
+                    if beta != 1.0:
+                        c_t = c_t * beta
+                    y = y + c_t
+                env[outs[0]] = y
             elif op == "Reshape":
                 env[outs[0]] = env[inps[0]].reshape(a["shape"])
             elif op == "Transpose":
@@ -1811,6 +1899,8 @@ class MlxLayoutSession:
                 env[outs[0]] = mx.min(env[inps[0]], axis=tuple(a["axes"]), keepdims=a["keepdims"])
             elif op == "ReduceSum":
                 env[outs[0]] = mx.sum(env[inps[0]], axis=tuple(a["axes"]), keepdims=a["keepdims"])
+            elif op == "ReduceMean":
+                env[outs[0]] = mx.mean(env[inps[0]], axis=tuple(a["axes"]), keepdims=a["keepdims"])
             elif op == "Log":
                 env[outs[0]] = mx.log(env[inps[0]])
             elif op == "Erf":
@@ -1897,8 +1987,15 @@ class MlxLayoutSession:
         del run_options
         if self._closed:
             raise RuntimeError("MlxLayoutSession has been closed")
-        pv = np.asarray(input_feed["pixel_values"], dtype=np.float32)
+        pv = np.asarray(input_feed[self._input_name], dtype=np.float32)
         want = list(output_names) if output_names is not None else list(self._out_names)
+        missing = [name for name in want if name not in self._out_names]
+        if missing:
+            raise ValueError(
+                f"MlxLayoutSession does not expose output(s) {missing!r} (has {self._out_names!r})"
+            )
+        if pv.shape[0] == 0:
+            raise ValueError(f"MlxLayoutSession received an empty batch for {self._input_name!r}")
 
         with _MLX_EXEC_LOCK:
             if pv.shape[0] == 1:

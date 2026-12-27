@@ -840,6 +840,25 @@ class BaseSentenceSegmenter:
         # start and runs on CPU.
         session = self.model.model.ort_session
         device = session_device(session, providers, model_name="wtpsplit-sat")
+        if device == "cpu" and selected_device(providers) == "cuda":
+            # ORT silently dropped CUDA and kept the CUDA SessionOptions (CPU
+            # arena on = ~2.8 GB, 2 host threads, no exact-INT8). Reopen cleanly
+            # on CPU so SaT uses its tuned CPU options and cached CPU graph.
+            self.model = None
+            session = None
+            providers = get_ort_providers(
+                enable_cuda=False, enable_coreml=False, model_name="wtpsplit-sat (CPU)"
+            )
+            model_kwargs["ort_providers"] = providers
+            model_kwargs.pop("ort_kwargs", None)
+            cpu_options = cpu_ort_session_options()
+            if cpu_options is not None:
+                model_kwargs["ort_kwargs"] = {"sess_options": cpu_options}
+            self.model = _open_sat_with_cache(
+                SaT, sat_target, model_kwargs, providers, allow_mlx=False
+            )
+            session = self.model.model.ort_session
+            device = "cpu"
         # What a CPU copy needs, opened only when one text does not fit on a
         # nearly full GPU (see ``_split_batch_with_retry``).
         self._device = device

@@ -19,9 +19,11 @@ formula reading.
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import logging
 import re
+import threading
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -376,6 +378,8 @@ class Pix2TextMfrRecognizer:
         self._ov_bos1: Any = None
         self._ov_empty_kv1: Any = None
         self._ov_dummy_enc1: Any = None
+        self._step_shrink_lock = threading.Lock()
+        self._cpu_step_calls_since_shrink = 0
         self._device = "cpu"
         self._loaded = False
         self._load(device)
@@ -417,7 +421,9 @@ class Pix2TextMfrRecognizer:
         dec_dev = enc_dev
         if split_paths is not None:
             pre_path, stp_path = split_paths
+            loading_path: Path | None = None
             try:
+                loading_path = pre_path
                 pre_session, pre_dev = create_session(
                     pre_path,
                     device=enc_dev,
@@ -428,6 +434,7 @@ class Pix2TextMfrRecognizer:
                     allow_mlx=False,
                     allow_graph_opt=False,
                 )
+                loading_path = stp_path
                 stp_session, stp_dev = create_session(
                     stp_path,
                     device=enc_dev,
@@ -441,8 +448,33 @@ class Pix2TextMfrRecognizer:
                 )
                 dec_session = pre_session
                 dec_dev = "cuda" if pre_dev == "cuda" and stp_dev == "cuda" else "cpu"
-            except Exception:  # noqa: BLE001 — fall back to merged decoder
-                logger.debug("Split MFR decoder load failed; falling back to merged", exc_info=True)
+            except Exception as exc:  # noqa: BLE001 — fall back to merged decoder
+                logger.warning(
+                    "Split MFR decoder load failed for %s (%s); falling back to merged decoder",
+                    loading_path.name if loading_path is not None else "split",
+                    exc,
+                )
+                msg = str(exc).lower()
+                is_corrupt = (
+                    not isinstance(exc, MemoryError)
+                    and "out of memory" not in msg
+                    and "failed to allocate" not in msg
+                    and any(
+                        tok in msg
+                        for tok in (
+                            "protobuf",
+                            "invalid_protobuf",
+                            "invalid_graph",
+                            "corrupt",
+                            "parse",
+                            "eof",
+                            "truncat",
+                        )
+                    )
+                )
+                if is_corrupt and loading_path is not None:
+                    with contextlib.suppress(OSError):
+                        loading_path.unlink()
                 pre_session = stp_session = None
                 dec_session = None
 
@@ -611,6 +643,21 @@ class Pix2TextMfrRecognizer:
         if self._split_has_argmax:
             return arr[:, -1] if arr.ndim >= 2 else arr
         return np.asarray(arr[:, -1].argmax(axis=-1))
+
+    def _should_defer_cpu_step_shrink(self, session: Any, *, period: int = 64) -> bool:
+        """Amortize arena shrinkage every *period* decode steps across chunks."""
+        if not hasattr(session, "defer_shrink"):
+            return False
+        lock = getattr(self, "_step_shrink_lock", None)
+        if lock is None:
+            return False
+        with lock:
+            count = getattr(self, "_cpu_step_calls_since_shrink", 0) + 1
+            if count >= period:
+                self._cpu_step_calls_since_shrink = 0
+                return False
+            self._cpu_step_calls_since_shrink = count
+            return True
 
     def _finish_predictions(
         self, seqs: list[list[int]], hit_eos: list[bool], aborted_repeat: list[bool]
@@ -810,44 +857,51 @@ class Pix2TextMfrRecognizer:
             inp_arr = np.empty((len(active), 1), dtype=np.int64)
             step_feed["input_ids"] = ort.OrtValue.ortvalue_from_numpy(inp_arr)
 
-            with defer_arena_shrink(self._dec_step):
-                for _step in range(1, cap):
-                    for pos, orig_i in enumerate(active):
-                        inp_arr[pos, 0] = seqs[orig_i][-1]
+            for _step in range(1, cap):
+                for pos, orig_i in enumerate(active):
+                    inp_arr[pos, 0] = seqs[orig_i][-1]
+                # Amortize CPU arena shrinkage every 64 steps across chunks so
+                # short formulas still shrink and KV blocks never stay pinned.
+                step_ctx = (
+                    defer_arena_shrink(self._dec_step)
+                    if self._should_defer_cpu_step_shrink(self._dec_step, period=64)
+                    else nullcontext()
+                )
+                with step_ctx:
                     outs = self._dec_step.run_with_ort_values(self._stepn_out_names, step_feed)
-                    nxts = self._extract_next_tokens(outs[0])
-                    still_pos: list[int] = []
-                    new_active: list[int] = []
-                    for pos, orig_i in enumerate(active):
-                        tok_id = int(nxts[pos])
-                        if tok_id == self._eos_id:
-                            hit_eos[orig_i] = True
-                            continue
-                        seqs[orig_i].append(tok_id)
-                        if _has_trailing_token_repeat(seqs[orig_i]):
-                            aborted_repeat[orig_i] = True
-                            continue
-                        still_pos.append(pos)
-                        new_active.append(orig_i)
+                nxts = self._extract_next_tokens(outs[0])
+                still_pos: list[int] = []
+                new_active: list[int] = []
+                for pos, orig_i in enumerate(active):
+                    tok_id = int(nxts[pos])
+                    if tok_id == self._eos_id:
+                        hit_eos[orig_i] = True
+                        continue
+                    seqs[orig_i].append(tok_id)
+                    if _has_trailing_token_repeat(seqs[orig_i]):
+                        aborted_repeat[orig_i] = True
+                        continue
+                    still_pos.append(pos)
+                    new_active.append(orig_i)
 
-                    if not new_active:
-                        break
-                    if len(new_active) == len(active):
-                        for pn, val in zip(self._stepn_past_names, outs[1:], strict=True):
-                            step_feed[pn] = val
-                    else:
-                        idx_arr = np.array(still_pos, dtype=np.int64)
-                        for pn, val in zip(self._stepn_past_names, outs[1:], strict=True):
-                            step_feed[pn] = ort.OrtValue.ortvalue_from_numpy(
-                                np.ascontiguousarray(val.numpy()[idx_arr])
-                            )
-                        for en in self._enc_past_names:
-                            step_feed[en] = ort.OrtValue.ortvalue_from_numpy(
-                                np.ascontiguousarray(step_feed[en].numpy()[idx_arr])
-                            )
-                        active = new_active
-                        inp_arr = np.empty((len(active), 1), dtype=np.int64)
-                        step_feed["input_ids"] = ort.OrtValue.ortvalue_from_numpy(inp_arr)
+                if not new_active:
+                    break
+                if len(new_active) == len(active):
+                    for pn, val in zip(self._stepn_past_names, outs[1:], strict=True):
+                        step_feed[pn] = val
+                else:
+                    idx_arr = np.array(still_pos, dtype=np.int64)
+                    for pn, val in zip(self._stepn_past_names, outs[1:], strict=True):
+                        step_feed[pn] = ort.OrtValue.ortvalue_from_numpy(
+                            np.ascontiguousarray(val.numpy()[idx_arr])
+                        )
+                    for en in self._enc_past_names:
+                        step_feed[en] = ort.OrtValue.ortvalue_from_numpy(
+                            np.ascontiguousarray(step_feed[en].numpy()[idx_arr])
+                        )
+                    active = new_active
+                    inp_arr = np.empty((len(active), 1), dtype=np.int64)
+                    step_feed["input_ids"] = ort.OrtValue.ortvalue_from_numpy(inp_arr)
 
         return self._finish_predictions(seqs, hit_eos, aborted_repeat)
 
@@ -968,59 +1022,65 @@ class Pix2TextMfrRecognizer:
             inp_ov = ort.OrtValue.ortvalue_from_numpy(inp_arr)
             step_feed["input_ids"] = inp_ov
 
-            with defer_arena_shrink(self._dec):
-                for _step in range(1, cap):
-                    for pos, orig_i in enumerate(active):
-                        inp_arr[pos, 0] = seqs[orig_i][-1]
+            period = 128 if self._device == "cuda" else 64
+            for _step in range(1, cap):
+                for pos, orig_i in enumerate(active):
+                    inp_arr[pos, 0] = seqs[orig_i][-1]
+                step_ctx = (
+                    defer_arena_shrink(self._dec)
+                    if self._should_defer_cpu_step_shrink(self._dec, period=period)
+                    else nullcontext()
+                )
+                with step_ctx:
                     outs = self._dec.run_with_ort_values(step_out_names, step_feed)
-                    nxts = outs[0].numpy()[:, -1].argmax(axis=-1)
-                    still_pos: list[int] = []
-                    new_active: list[int] = []
-                    for pos, orig_i in enumerate(active):
-                        tok_id = int(nxts[pos])
-                        if tok_id == self._eos_id:
-                            hit_eos[orig_i] = True
-                            continue
-                        seqs[orig_i].append(tok_id)
-                        if _has_trailing_token_repeat(seqs[orig_i]):
-                            aborted_repeat[orig_i] = True
-                            continue
-                        still_pos.append(pos)
-                        new_active.append(orig_i)
+                nxts = outs[0].numpy()[:, -1].argmax(axis=-1)
+                still_pos: list[int] = []
+                new_active: list[int] = []
+                for pos, orig_i in enumerate(active):
+                    tok_id = int(nxts[pos])
+                    if tok_id == self._eos_id:
+                        hit_eos[orig_i] = True
+                        continue
+                    seqs[orig_i].append(tok_id)
+                    if _has_trailing_token_repeat(seqs[orig_i]):
+                        aborted_repeat[orig_i] = True
+                        continue
+                    still_pos.append(pos)
+                    new_active.append(orig_i)
 
-                    if not new_active:
-                        break
-                    if len(new_active) == len(active):
-                        for pn, val in zip(step_past_names, outs[1:], strict=True):
-                            step_feed[pn] = val
+                if not new_active:
+                    break
+                if len(new_active) == len(active):
+                    for pn, val in zip(step_past_names, outs[1:], strict=True):
+                        step_feed[pn] = val
+                else:
+                    idx_arr = np.array(still_pos, dtype=np.int64)
+                    for pn, val in zip(step_past_names, outs[1:], strict=True):
+                        step_feed[pn] = ort.OrtValue.ortvalue_from_numpy(
+                            np.ascontiguousarray(val.numpy()[idx_arr])
+                        )
+                    if self._has_branch:
+                        for en in self._enc_past_names:
+                            step_feed[en] = ort.OrtValue.ortvalue_from_numpy(
+                                np.ascontiguousarray(step_feed[en].numpy()[idx_arr])
+                            )
+                        step_feed["encoder_hidden_states"] = (
+                            self._ov_dummy_enc1
+                            if len(new_active) == 1
+                            else ort.OrtValue.ortvalue_from_numpy(
+                                np.zeros((len(new_active), 1, self._enc_dim), dtype=np.float32)
+                            )
+                        )
                     else:
-                        idx_arr = np.array(still_pos, dtype=np.int64)
-                        for pn, val in zip(step_past_names, outs[1:], strict=True):
-                            step_feed[pn] = ort.OrtValue.ortvalue_from_numpy(
-                                np.ascontiguousarray(val.numpy()[idx_arr])
+                        step_feed["encoder_hidden_states"] = ort.OrtValue.ortvalue_from_numpy(
+                            np.ascontiguousarray(
+                                step_feed["encoder_hidden_states"].numpy()[idx_arr]
                             )
-                        if self._has_branch:
-                            for en in self._enc_past_names:
-                                step_feed[en] = ort.OrtValue.ortvalue_from_numpy(
-                                    np.ascontiguousarray(step_feed[en].numpy()[idx_arr])
-                                )
-                            step_feed["encoder_hidden_states"] = (
-                                self._ov_dummy_enc1
-                                if len(new_active) == 1
-                                else ort.OrtValue.ortvalue_from_numpy(
-                                    np.zeros((len(new_active), 1, self._enc_dim), dtype=np.float32)
-                                )
-                            )
-                        else:
-                            step_feed["encoder_hidden_states"] = ort.OrtValue.ortvalue_from_numpy(
-                                np.ascontiguousarray(
-                                    step_feed["encoder_hidden_states"].numpy()[idx_arr]
-                                )
-                            )
-                        active = new_active
-                        inp_arr = np.empty((len(active), 1), dtype=np.int64)
-                        inp_ov = ort.OrtValue.ortvalue_from_numpy(inp_arr)
-                        step_feed["input_ids"] = inp_ov
+                        )
+                    active = new_active
+                    inp_arr = np.empty((len(active), 1), dtype=np.int64)
+                    inp_ov = ort.OrtValue.ortvalue_from_numpy(inp_arr)
+                    step_feed["input_ids"] = inp_ov
 
         preds: list[MfrPrediction] = []
         for i in range(bs):
@@ -1081,19 +1141,22 @@ class Pix2TextMfrRecognizer:
                 run_cpu_dp_bounded,
             )
 
-            workers = min(len(chunks) - 1, cpu_data_parallel_workers(cap=6))
+            workers = min(len(chunks), cpu_data_parallel_workers(cap=6))
             if workers > 1:
-                # Crops are sorted descending by area, so chunks[:-1] are the
-                # heaviest formulas (run with rolling-window parallelism and
-                # deferred arena shrink) and chunks[-1] is the smallest chunk
-                # (run last to shrink the arena cleanly).
+                # Submit all chunks into the bounded sliding-window pool (so 5-8
+                # formulas run in parallel instead of serially). Never defer
+                # arena shrink on the heaviest chunk (idx 0) or the final
+                # ``workers`` chunks so whichever worker finishes last reclaims
+                # peak buffers cleanly without a tail wave barrier.
+                tail_start = max(0, len(chunks) - workers)
                 for part in run_cpu_dp_bounded(
-                    chunks[:-1],
-                    lambda ch: self._decode_chunk(ch, cap, defer_enc_shrink=True),
+                    list(enumerate(chunks)),
+                    lambda item: self._decode_chunk(
+                        item[1], cap, defer_enc_shrink=(item[0] != 0 and item[0] < tail_start)
+                    ),
                     workers=workers,
                 ):
                     flat.extend(part)
-                flat.extend(self._decode_chunk(chunks[-1], cap, defer_enc_shrink=False))
             else:
                 for idx, ch in enumerate(chunks):
                     flat.extend(

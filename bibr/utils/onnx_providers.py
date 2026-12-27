@@ -1046,30 +1046,44 @@ def cpu_ort_session_options():
     return options
 
 
+def apply_cuda_cpu_threading(options, *, spinning: bool = False) -> None:
+    """Cap the host CPU thread pool on a CUDA session to avoid idle spinning bloat.
+
+    By default ORT creates a spinning CPU thread pool sized to every logical core
+    for *each* CUDA session (8+ sessions x N cores contending with PDF rendering,
+    tokenization, and async workers). Cap CUDA host intra-op threads to
+    ``min(2, available_cpu_count())`` with spinning off, independent of CPU-only
+    ``ML_ONNX_THREADS`` settings.
+    """
+    options.intra_op_num_threads = min(2, available_cpu_count())
+    options.inter_op_num_threads = 1
+    if not spinning:
+        options.add_session_config_entry(_INTRA_OP_SPINNING, "0")
+
+
 def cuda_ort_session_options(
     *, gpu_mem_limit: int | None = None, device_id: int = 0
 ) -> tuple[object | None, bool]:
-    """``(SessionOptions, shared_arena)`` configured to use the shared CUDA env arena.
+    """``(SessionOptions, shared_arena)`` tuned for CUDA callers outside :func:`create_session`.
 
     Used by callers like ``wtpsplit_lite.SaT`` that open their own
-    ``InferenceSession`` rather than going through :func:`create_session`.
-    Returns ``(None, False)`` when the shared arena is disabled or unavailable.
+    ``InferenceSession``. Caps the CUDA session's host CPU thread pool and
+    disables idle spin-waiting; also binds the shared ``kNextPowerOfTwo`` CUDA
+    env arena when ``BIBR_CUDA_SHARED_ARENA=1``.
     """
-    if not _cuda_shared_arena_enabled(gpu_mem_limit):
-        return None, False
     try:
         import onnxruntime as ort
     except ImportError:
         return None, False
-    if not _ensure_shared_cuda_arena(ort, device_id):
-        return None, False
     options = ort.SessionOptions()
     options.log_severity_level = 3
-    try:
-        options.add_session_config_entry("session.use_env_allocators", "1")
-    except Exception:  # noqa: BLE001 — older ORT without env allocator config
-        return None, False
-    return options, True
+    apply_cuda_cpu_threading(options)
+    shared = False
+    if _cuda_shared_arena_enabled(gpu_mem_limit) and _ensure_shared_cuda_arena(ort, device_id):
+        with contextlib.suppress(Exception):
+            options.add_session_config_entry("session.use_env_allocators", "1")
+            shared = True
+    return options, shared
 
 
 def _ort_graph_cache_dir() -> Path | None:
@@ -1293,8 +1307,10 @@ def mark_graph_used(graph: Path) -> None:
             os.utime(file)
 
 
-# Graphs, their weights, and what a crash or bibr 0.9.5 left beside them.
-_GRAPH_FILES = re.compile(r"\.?[0-9a-f]{24}(_opt)?((\..+)?\.(onnx|weights|tmp)|_sat|_sat_src)")
+# Graphs, their weights, split MFR decoders, and what a crash or bibr 0.9.5 left beside them.
+_GRAPH_FILES = re.compile(
+    r"\.?[0-9a-f]{24}(?:(?:_opt|_prefill|_step)?(?:\..+)?\.(?:onnx|weights|tmp)|_sat|_sat_src)"
+)
 
 
 def _remove_unused_graphs(cache_dir: Path, *, replaced: Path | None) -> None:
@@ -1595,7 +1611,7 @@ def create_session(
                     model_name or Path(model_path).name,
                     exc,
                 )
-        elif should_try_mlx_layout(Path(model_path), model_name=model_name):
+        if should_try_mlx_layout(Path(model_path), model_name=model_name):
             try:
                 mlx_layout_session = create_mlx_layout_session(model_path, model_name=model_name)
                 if mlx_layout_session is not None:
@@ -1654,6 +1670,7 @@ def create_session(
     if selected_device(providers) == "cuda":
         options = ort.SessionOptions()
         options.log_severity_level = 3
+        apply_cuda_cpu_threading(options)
         cuda_dev_id = cuda_device_id_for(device)
         eff_dev_id = int(cuda_dev_id) if cuda_dev_id is not None else 0
         if _cuda_shared_arena_enabled(gpu_mem_limit) and _ensure_shared_cuda_arena(ort, eff_dev_id):
