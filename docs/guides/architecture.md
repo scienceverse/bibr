@@ -204,7 +204,11 @@ and page numbers do.
 A PDF does not say whether the hyphen at the end of a line belongs to the word.
 bibr reads the word as the rest of the document prints it, with a hyphen or
 without. Where the document does not tell, it asks a dictionary
-(`bibr/input/consolidate_text.py`).
+(`bibr/input/consolidate_text.py`). Chinese and Japanese print no space between
+words, so bibr joins their lines without one, and closes the gaps that a PDF leaves
+between the letters of a filled line. Rows of names keep theirs. A line that opens
+something new stays apart: a name, an address, the text under a heading, or an entry
+of a list of references.
 
 The layout model can draw two text boxes that overlap, so that both hold the same
 printed line. bibr leaves the line to the box where it belongs. It goes by the print:

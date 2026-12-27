@@ -17,6 +17,7 @@ from bibr.input.consolidate_text import (
     _wrap_joins,
     clean_formula_text,
     clean_text_content,
+    joins_unspaced,
 )
 from bibr.paper_contents import (
     CanonicalSection,
@@ -720,6 +721,8 @@ class TextHandlersMixin(PDFParserState):
                 return prev, ""
             if resolved == before[:-1] + after:
                 return prev[:-1], ""
+        if joins_unspaced(prev, nxt):
+            return prev, ""
         return prev_text, " "
 
     @staticmethod

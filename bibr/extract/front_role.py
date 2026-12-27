@@ -36,6 +36,7 @@ from bibr.extract.front_role_features import (
     FrontRegion,
     region_features,
 )
+from bibr.input.consolidate_text import join_unspaced_lines
 
 if TYPE_CHECKING:
     from bibr.config import GlobalSettings
@@ -114,7 +115,7 @@ def build_front_regions(
                     page=first_page_index + page_idx,
                     index=int(index if index is not None else pos),
                     label=str(label) if label else None,
-                    text=str(_region_attr(region, "content") or ""),
+                    text=join_unspaced_lines(str(_region_attr(region, "content") or "")),
                     font_size=float(font_size) if isinstance(font_size, (int, float)) else None,
                     font_bold=font_bold if isinstance(font_bold, bool) else None,
                     styled=_region_attr(region, "styled"),
