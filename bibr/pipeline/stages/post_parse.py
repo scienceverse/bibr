@@ -2601,6 +2601,12 @@ async def post_parse(
                 doc_info_keywords=doc_info.get("keywords"),
                 abstained=metadata_abstained,
             )
+            # An abstract printed without a heading stands in the title's section
+            # until its text is known.
+            if not native_metadata:
+                from bibr.structure.abstract_section import section_abstract_rows
+
+                section_abstract_rows(contents, paper_metadata.abstract)
 
             # Superscript cleanup runs last: it needs the ``^{N}`` markers
             # preserved through citation detection above, and must follow
