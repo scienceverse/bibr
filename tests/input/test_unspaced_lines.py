@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from bibr.extract.front_role import build_front_regions
@@ -19,6 +21,15 @@ from bibr.structure.parse_text import TextHandlersMixin
         ("睡眠の質は改善し、日中の眠 \n けも減った。", "睡眠の質は改善し、日中の眠けも減った。"),
         # The last word of a title.
         ("肺癌联合治疗的\n应用", "肺癌联合治疗的应用"),
+        # A few letters between two citations.
+        ("研究发现[3]\n报\n道,可能与此有关[4]。", "研究发现[3]\n报道,可能与此有关[4]。"),
+        # An address in a row of them.
+        (
+            "车国卫(四川大学华西医院),许峰(四川\n大学华西医院),李潞",
+            "车国卫(四川大学华西医院),许峰(四川大学华西医院),李潞",
+        ),
+        # What opens like an entry of a list of references, and is none.
+        ("共纳入患者一百例。\n其中, 男性六十例", "共纳入患者一百例。其中, 男性六十例"),
     ],
 )
 def test_a_line_break_inside_a_sentence_leaves_no_space(printed, text):
@@ -40,6 +51,11 @@ SENTENCES = (
         ("讨 论", "讨论"),
         ("2 结 果", "2 结果"),
         ("参 考 文 献", "参考文献"),
+        ("2.1 统 计 学 方 法", "2.1 统计学方法"),
+        ("通 过 改 变 代 谢", "通过改变代谢"),
+        # One gap inside each name, and one between two people.
+        ("罗 燕1 汤 曦2", "罗燕1 汤曦2"),
+        ("罗 燕，汤 曦 崔 蕾", "罗燕,汤 曦 崔 蕾"),
         ("[24] 张 骞, 高雅仪. 竞争与博弈", "[24] 张骞, 高雅仪. 竞争与博弈"),
         # In a sentence, also a letter beside a word.
         (
@@ -64,8 +80,12 @@ def test_the_gaps_between_the_letters_of_a_word_go(printed, text):
 @pytest.mark.parametrize(
     "printed",
     [
-        # Two people, and words that are listed.
+        # Two people and more, and words that are listed.
         "罗 燕 汤 曦",
+        "罗 燕 汤 曦 崔 蕾*",
+        "罗 燕 汤 曦\n北京大学第三医院骨科",
+        "罗 燕 汤 曦(北京大学第三医院骨科)",
+        "选取患者\n罗 燕 汤 曦\n北京",
         "湿浊证 证候分布规律 海昆肾喜 疗效",
         "口服 组",
         "2.1 研究对象 选取住院患者",
@@ -82,17 +102,51 @@ def test_the_gaps_between_words_stay(printed):
         "孙伟臻 周宇珩\n冯寿铖 李明",
         "孙伟臻\n周宇珩",
         "孙伟臻\n北京大学第三医院骨科",
+        "孙伟臻* 周宇珩\n冯寿铖",
+        "王小明1 周宇珩\n孙伟臻1",
+        "長谷川健太郎\n佐藤花子",
+        # Two addresses.
+        "北京大学第三医院骨科\n清华大学附属医院内科",
+        # A heading, and the labels of a title page.
+        "1 对象与方法\n本研究纳入患者",
+        "2.1 一般资料\n选取我院患者",
+        "一、研究方法\n本研究纳入患者",
+        "关键词：护理；睡眠\n中图分类号：R473",
+        "通信作者：张伟\n电子信箱",
+        # The entries of a list of references.
+        "山田太郎(2010)心理学入門 東京大学出版会\n佐藤花子(2012)発達心理学 有斐閣",
+        "张三. 心理健康研究. 心理学报。\n李四. 自我效能研究. 教育研究。",
         # A new item, and a word of another script.
         "北京大学第三医院骨科\n2. 清华大学附属医院",
         "随机分为两组\nControl",
         # A new paragraph.
         "随机分为两组。\n\n结果如下",
-        # Korean prints spaces.
+        # Korean prints spaces, also between its Chinese words.
         "수면의 질이 유의하게\n개선되었다",
+        "선행 硏究\n結果를 보면",
+        "硏 究 結 果를 보면",
     ],
 )
 def test_other_line_breaks_stay(printed):
     assert fix_ocr_artifacts(printed) == printed
+
+
+def test_an_entry_of_a_list_of_references_opens_with_its_authors():
+    printed = "张三, 李四. 心理健康研究. 心理学报。\n李四, 王五. 自我效能研究. 教育研究。"
+    assert fix_ocr_artifacts(printed, reference=True) == printed
+    assert "\n" not in fix_ocr_artifacts(printed)
+
+
+@pytest.mark.parametrize(
+    "row", ["甲 ", "甲乙 ", "甲 甲乙 ", "甲,", "大学 ", "大学", "甲1 ", "张三,", "甲\n"]
+)
+@pytest.mark.parametrize("end", ["", "x", "\n甲", "(", "。"])
+def test_a_long_row_takes_no_long_time(row, end):
+    printed = row * (20_000 // len(row)) + end
+    started = time.monotonic()
+    fix_ocr_artifacts(printed)
+    # A quadratic pattern took more than ten seconds.
+    assert time.monotonic() - started < 4
 
 
 def test_a_sentence_goes_on_in_the_next_column_without_a_space():

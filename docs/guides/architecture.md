@@ -197,7 +197,9 @@ bibr reads the word as the rest of the document prints it, with a hyphen or
 without. Where the document does not tell, it asks a dictionary
 (`bibr/input/consolidate_text.py`). Chinese and Japanese print no space between
 words, so bibr joins their lines without one, and closes the gaps that a PDF leaves
-between the letters of a filled line. Rows of names keep theirs.
+between the letters of a filled line. Rows of names keep theirs. A line that opens
+something new stays apart: a name, an address, the text under a heading, or an entry
+of a list of references.
 
 When a hyphenated word joins two regions on a page, bibr combines their
 formatting and exports one enclosing region. It keeps both original boxes

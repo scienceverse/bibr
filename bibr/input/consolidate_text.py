@@ -727,25 +727,73 @@ _UNSPACED_MARKS = (
     "\u3001\u3002\uff01\uff0c\uff1a\uff1b\uff1f\u3009\u300b\u300d\u300f\u3011\uff09\uff3d"
 )
 _UNSPACED_RE = re.compile(f"[{_UNSPACED}]")
+_UNSPACED_MARK_RE = re.compile(f"[{_UNSPACED_MARKS},;:]")
+# Korean prints spaces, and can hold Chinese words.
+_HANGUL_RE = re.compile("[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]")
 _LINE_BREAK_RE = re.compile(r"(\r\n?|\n)")
 _ENDS_UNSPACED_RE = re.compile(rf"[{_UNSPACED}{_UNSPACED_MARKS}]\s*\Z")
 _OPENS_UNSPACED_RE = re.compile(rf"\s*[{_UNSPACED}]")
-# "孙伟臻 周宇珩 冯寿铖": the line break behind these names keeps two people apart. A single
-# short word below a longer line is the end of it.
-_NAMES_LINE_RE = re.compile(rf"\s*[{_UNSPACED}]{{1,4}}(?:\s+[{_UNSPACED}]{{1,4}})*\s*")
-_MORE_NAMES_LINE_RE = re.compile(rf"\s*[{_UNSPACED}]{{1,4}}(?:\s+[{_UNSPACED}]{{1,4}})+\s*")
-# Words and letters with one space between them, as in "组间采 用 协 方 差 分 析 ，结 果".
-_SPACED_WORDS_RE = re.compile(
-    rf"[{_UNSPACED}{_UNSPACED_MARKS},;:]+(?: [{_UNSPACED}{_UNSPACED_MARKS},;:]+)+"
+_MIN_SENTENCE_LETTERS = 40
+
+# "孙伟臻 周宇珩 冯寿铖", "张伟* 李娜1": the line break behind these names keeps two people
+# apart. A single short word below a longer line is the end of it.
+_NAME = (
+    rf"[{_UNSPACED}]{{1,4}}"
+    r"[\d*\uff0a\u2217\u2020\u2021\u00a7#\u25b3\u25b2\u00b9\u00b2\u00b3\u2070-\u2079]{0,4}"
 )
-_UNSPACED_MARK_RE = re.compile(f"[{_UNSPACED_MARKS},;:]")
+_NAMES_LINE_RE = re.compile(rf"\s*(?![{_UNSPACED}]\s*\Z){_NAME}(?:\s+{_NAME})*\s*")
+_MORE_NAMES_LINE_RE = re.compile(rf"\s*{_NAME}(?:\s+{_NAME})+\s*")
+# Two lines as short as this are two names ("長谷川健太郎") and no wrapped word.
+_LONGEST_SHORT_LINE = 6
+_NUMBERED_HEADING_RE = re.compile(
+    r"\s*(?:\d{1,2}(?:[.\uff0e]\d{1,2}){0,3}[.\uff0e\u3001]?"
+    r"|[(\uff08]?[一二三四五六七八九十]{1,3}[)\uff09\u3001.\uff0e])"
+    rf"\s*[{_UNSPACED}]{{2,15}}\s*"
+)
+# What opens a row of its own on a title page.
+_LABELLED_RE = re.compile(
+    r"\s*(?:中图分类号|文献标[识志]码|文章编号|关键词|關鍵詞|基金项目|作者简介|通[信讯訊]作者|收稿日期"
+    r"|修回日期|电子信箱|电子邮箱|邮箱|キーワード|連絡先)\s*(?:[:\uff1a]|\Z)"
+)
+_INSTITUTION = "(?:大学|大學|学院|學院|医院|醫院|病院|研究所|研究院|研究科|中心|公司)"
+_ADDRESS_LINE_RE = re.compile(rf"\s*[{_UNSPACED}]{{2,40}}?{_INSTITUTION}[{_UNSPACED}\s]{{0,40}}")
+# An entry of a list of references: "佐藤花子（2012）" below another such one, or "李四. "
+# and "李四, 王五. " behind a full stop. "其中, " opens a sentence.
+_DATED_ENTRY_RE = re.compile(
+    rf"\s*[{_UNSPACED}]{{2,8}}(?:\s*[,\uff0c\u3001\u30fb]\s*[{_UNSPACED}]{{2,8}}){{0,8}}"
+    r"\s*[(\uff08]\s*(?:19|20)\d\d[a-z]?\s*[)\uff09]"
+)
+_ENTRY_RE = re.compile(rf"\s*[{_UNSPACED}]{{2,4}}\s*[.\uff0e,\uff0c]")
+_TITLED_ENTRY_RE = re.compile(rf"\s*[{_UNSPACED}]{{2,4}}\s*[.\uff0e]")
+
+# Words and letters with one space between them, as in "组间采 用 协 方 差 分 析 ，结 果".
+_WORD = rf"[{_UNSPACED}{_UNSPACED_MARKS},;:]"
+_SPACED_WORDS_RE = re.compile(rf"(?<!{_WORD}){_WORD}++(?: {_WORD}++)++")
+# A line of short words and their keys, with commas between them or an address behind:
+# "罗 燕 汤 曦*", "罗 燕，汤 曦（北京大学第三医院）".
+_SPACED_NAMES_LINE_RE = re.compile(
+    rf"\s*{_NAME}(?:[ \u3000,\uff0c\u3001]+{_NAME})*\s*"
+    rf"(?:[(\uff08][^()\uff08\uff09\r\n]*{_INSTITUTION}[^\r\n]*)?"
+)
+_LONGEST_NAMES_LINE = 200
+_SINGLE_LETTERS_RE = re.compile(
+    rf"(?<![{_UNSPACED}])[{_UNSPACED}](?: [{_UNSPACED}](?![{_UNSPACED}]))+"
+)
+_LONGEST_NAME = 3
+# Single letters in a line of their own that are no names: "参 考 文 献", "统 计 学 方 法",
+# "通 过 改 变 代 谢".
+_NO_NAMES_RE = re.compile(
+    "方法|结果|結果|讨论|結論|结论|研究|文献|文獻|分析|背景|对象|资料|資料|材料|统计|摘要|关键词"
+    "|基金|作者|贡献|冲突|通过|影响|患者|的|了|是|及|与"
+)
 # What stands apart from the sentence behind it.
 _RUN_IN_HEADINGS = frozenset(
     {"摘要", "目的", "背景", "方法", "结果", "结论", "讨论", "前言", "引言", "关键词"}
 )
-_REFERENCES_HEADING_RE = re.compile(r"\s*参\s*考\s*文\s*献\s*")
-_LONGEST_NAME = 3
-_MIN_SENTENCE_LETTERS = 40
+
+
+def _is_running_text(text: str) -> bool:
+    return "。" in text and len(_UNSPACED_RE.findall(text)) >= _MIN_SENTENCE_LETTERS
 
 
 def joins_unspaced(before: str, after: str) -> bool:
@@ -756,24 +804,46 @@ def joins_unspaced(before: str, after: str) -> bool:
     return bool(
         re.search(rf"(?:[{_UNSPACED}{_UNSPACED_MARKS}][,)]?|\])\s*\Z", before[-8:])
         and _OPENS_UNSPACED_RE.match(after[:8])
+        and not _HANGUL_RE.search(before[-40:] + after[:40])
     )
 
 
-def join_unspaced_lines(text: str) -> str:
+def _opens_anew(before: str, after: str, *, running: bool) -> bool:
+    """Whether the line *after* begins something new, and does not go on with *before*.
+
+    In *running* text, which holds whole sentences, no line is a name or an address.
+    """
+    if _NUMBERED_HEADING_RE.fullmatch(before) or _LABELLED_RE.match(after):
+        return True
+    return not running and bool(
+        _NAMES_LINE_RE.fullmatch(before)
+        or _MORE_NAMES_LINE_RE.fullmatch(after)
+        or max(len(before.strip()), len(after.strip())) <= _LONGEST_SHORT_LINE
+        or (_ADDRESS_LINE_RE.fullmatch(before) and _ADDRESS_LINE_RE.match(after))
+    )
+
+
+def join_unspaced_lines(text: str, *, reference: bool = False) -> str:
     """Take out the line breaks inside sentences of Chinese and Japanese.
 
     They would become spaces, and a word with a space inside is never found again.
+    The breaks behind names, headings and addresses stay, and those between the entries
+    of a list of references. *reference*: whether the text is known to be such a list.
     """
-    if text.isascii() or not _UNSPACED_RE.search(text):
+    if text.isascii() or not _UNSPACED_RE.search(text) or _HANGUL_RE.search(text):
         return text
+    running = _is_running_text(text)
+    dated = _DATED_ENTRY_RE.match(text) is not None
+    entry = _ENTRY_RE if reference else _TITLED_ENTRY_RE
     first, *rest = _LINE_BREAK_RE.split(text)
     joined, before = [first], first
     for line_break, after in zip(rest[::2], rest[1::2], strict=True):
         if (
             _ENDS_UNSPACED_RE.search(before[-8:])
             and _OPENS_UNSPACED_RE.match(after)
-            and not _NAMES_LINE_RE.fullmatch(before)
-            and not _MORE_NAMES_LINE_RE.fullmatch(after)
+            and not (dated and _DATED_ENTRY_RE.match(after))
+            and not (before.rstrip().endswith("。") and entry.match(after))
+            and not _opens_anew(before, after, running=running)
         ):
             joined[-1] = joined[-1].rstrip()
             joined.append(after.lstrip())
@@ -783,34 +853,52 @@ def join_unspaced_lines(text: str) -> str:
     return "".join(joined)
 
 
+def _stands_among_names(text: str, start: int, end: int) -> bool:
+    """Whether the line around text[start:end] holds nothing but short words, as names are."""
+    opens = max(text.rfind("\n", 0, start), text.rfind("\r", 0, start)) + 1
+    breaks = [at for at in (text.find("\n", end), text.find("\r", end)) if at >= 0]
+    closes = min(breaks, default=len(text))
+    return (
+        closes - opens <= _LONGEST_NAMES_LINE
+        and _SPACED_NAMES_LINE_RE.fullmatch(text, opens, closes) is not None
+    )
+
+
+def _join_a_name(row: re.Match[str]) -> str:
+    """Close up "罗 燕", one name. "罗 燕 汤 曦" is two, unless a word tells that it is none."""
+    letters = row.group().replace(" ", "")
+    one = len(letters) <= _LONGEST_NAME or _NO_NAMES_RE.search(letters)
+    return letters if one else row.group()
+
+
 def _join_spaced_letters(text: str) -> str:
     """Take out the gaps beside single letters of Chinese and Japanese.
 
     A line is filled that way ("采 用 协 方 差 分 析"), and a short word is widened
-    ("讨 论"). In a row of nothing but short words, "罗 燕 汤 曦" is two people.
-    Whole words keep their gaps, and outside running text so does a single letter
-    beside one.
+    ("讨 论"). Whole words keep their gaps, and outside running text so does a single
+    letter beside one. A line of names keeps the gap between two people.
     """
-    names = _NAMES_LINE_RE.fullmatch(text) and not _REFERENCES_HEADING_RE.fullmatch(text)
-    sentences = "。" in text and len(_UNSPACED_RE.findall(text)) >= _MIN_SENTENCE_LETTERS
+    if _HANGUL_RE.search(text):
+        return text
+    running = _is_running_text(text)
 
     def _join(match: re.Match[str]) -> str:
-        # The letters of each word up to its first mark, and behind its last one.
-        words = [_UNSPACED_MARK_RE.split(word) for word in match.group().split(" ")]
-        if names and sum(len(word[0]) for word in words) > _LONGEST_NAME:
-            return match.group()
+        if not running and _stands_among_names(text, *match.span()):
+            return _SINGLE_LETTERS_RE.sub(_join_a_name, match.group())
         joined: list[str] = []
         last = so_far = ""
-        for word, letters in zip(match.group().split(" "), words, strict=True):
-            single = len(last) <= 1, len(letters[0]) <= 1
+        for word in match.group().split(" "):
+            # Its letters up to the first mark, and behind the last one.
+            parts = _UNSPACED_MARK_RE.split(word)
+            single = len(last) <= 1, len(parts[0]) <= 1
             if joined and not (
-                all(single) or (sentences and any(single) and so_far not in _RUN_IN_HEADINGS)
+                all(single) or (running and any(single) and so_far not in _RUN_IN_HEADINGS)
             ):
                 joined.append(" ")
                 so_far = ""
             joined.append(word)
-            last = letters[-1]
-            so_far = last if len(letters) > 1 else (so_far + last)[-4:]
+            last = parts[-1]
+            so_far = last if len(parts) > 1 else (so_far + last)[-4:]
         return "".join(joined)
 
     return _SPACED_WORDS_RE.sub(_join, text)
@@ -1918,7 +2006,7 @@ def fix_ocr_artifacts(
     if not text.isascii():
         text = _BREAK_AT_HYPHEN_RE.sub("", text)
         if _UNSPACED_RE.search(text):
-            text = join_unspaced_lines(_join_spaced_letters(text))
+            text = join_unspaced_lines(_join_spaced_letters(text), reference=reference is True)
         for artifact, replacement in _OCR_ARTIFACT_MAP.items():
             if artifact in text:
                 text = text.replace(artifact, replacement)
