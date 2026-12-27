@@ -67,6 +67,20 @@ column name, and names the tables to check first.
   rows empty.
 - A note below the last row that belongs to the table's area gets a row of its own.
   Before, its words ran into the cells above.
+- bibr warns about authors and abstracts only where it has found something wrong.
+  `VAL_AUTHOR_MISSING` gives the names in the byline that the list of authors lacks,
+  `VAL_AUTHOR_UNGROUNDED` the authors that the paper does not print, or that stand in
+  another place of the byline. `VAL_ABSTRACT_SUSPECT` comes when the paper does not
+  print the words of the abstract, when it stops in the middle of a sentence, when it
+  holds keywords, dates, an address or a licence, or when it is very long. On 272
+  papers we had not used before, these warnings and `VAL_AUTHOR_UNCHECKED` named 92
+  papers instead of 215, and 82 of them had such a mistake; before, it was 111. The
+  extracted data are the same.
+- `VAL_ABSTRACT_SUSPECT` has new reasons: `other_text`, `no_sentence_end` and
+  `length_gt_4000`. The reasons `cross_boundary` and `length_gt_2500` are gone.
+- In Standard mode, `FRONT_TAGGER_FLAGGED` comes when the model for the first pages
+  holds its answer for more likely wrong than right, or when bibr found a fault in it.
+  Before, it came below 90% confidence.
 
 ### Fixed
 

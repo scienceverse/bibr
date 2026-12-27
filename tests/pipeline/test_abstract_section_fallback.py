@@ -19,12 +19,11 @@ unsafe role marks it either.  The neighbour's rows are then indistinguishable
 from the owned rows in the resolution, and the join ships both articles'
 abstracts under this article's DOI.
 
-``ungrounded``/``cross_boundary`` cannot report it: the grounding text is
-computed from the same over-admitting ownership set, so the shipped text is a
-substring of its own grounding.  On a realistically sized paper the size
-heuristic ``non_reference_share_gt_20pct`` does not fire either, so the wrong
-abstract ships with NO validation issue at all — strictly worse than the empty
-abstract plus VAL_ABSTRACT_MISSING that this code emits today.
+``VAL_ABSTRACT_SUSPECT`` cannot report it: the file prints both abstracts, so the
+text is found there, and on a realistically sized paper it is not too long
+either.  The wrong abstract ships with NO validation issue at all — strictly
+worse than the empty abstract plus VAL_ABSTRACT_MISSING that this code emits
+today.
 
 These tests use resolutions produced by ``resolve_front_matter`` itself.  A
 hand-built ``FrontMatterResolution`` can express an ownership split the real
