@@ -507,7 +507,7 @@ def tag_front_matter(
     replaces the missing one; every other field keeps the first window's
     answer, also when a later window fails to run.
 
-    With ``rules``, seven more readings:
+    With ``rules``, eight more readings:
 
     - an author list whose lines are boxes of their own is read as one region
       (:func:`~bibr.front_tagger.byline_boxes.with_byline_joined`);
@@ -530,7 +530,9 @@ def tag_front_matter(
     - an abstract that runs off the end of its window
       (:attr:`~bibr.front_tagger.assemble.TaggedFrontMatter.abstract_runs_on`)
       is read on from the window that starts on its page
-      (:func:`_continue_abstract`).
+      (:func:`_continue_abstract`);
+    - the author for correspondence can stand under a label at the end of the paper
+      (:func:`~bibr.front_tagger.contact_label.with_labelled_contact`).
     """
     if rules:
         from bibr.front_tagger.byline_boxes import with_byline_joined
@@ -553,7 +555,12 @@ def tag_front_matter(
             ):
                 return replace(later, disclosure_cover=True)
 
-    return _tag_windows(tagger, regions, first_page_index, rules, min_confidence)
+    result = _tag_windows(tagger, regions, first_page_index, rules, min_confidence)
+    if rules:
+        from bibr.front_tagger.contact_label import with_labelled_contact
+
+        result = with_labelled_contact(regions, result)
+    return result
 
 
 def _tag_windows(

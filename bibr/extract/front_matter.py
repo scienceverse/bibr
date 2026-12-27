@@ -10,6 +10,7 @@ from __future__ import annotations
 import bisect
 import difflib
 import hashlib
+import itertools
 import logging
 import math
 import re
@@ -33,11 +34,15 @@ from bibr.utils.text import DOI_CANDIDATE_RE, DOI_HYPHENS, normalize_doi
 from bibr.validation import IssueSeverity, ValidationIssue
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from bibr.config import GlobalSettings
     from bibr.extract.front_role import FrontRolePredictions, RoleScores
+    from bibr.front_tagger.assemble import TaggedFrontMatter
     from bibr.models import PaperMetadata
     from bibr.paper_contents import PaperContents, PaperSection, PaperSentence, RegionSummary
     from bibr.pipeline.identity import ExpectedIdentity
+    from bibr.schemas import AuthorLLM
 
 logger = logging.getLogger(__name__)
 
@@ -2977,6 +2982,8 @@ class _RecordIdentity:
     cover: bool
     # The figures its abstract rows print, with decimal commas read as points.
     figures: frozenset[str] = frozenset()
+    # The opening rows all of this was read from.
+    rows: tuple[FrontMatterCandidate, ...] = ()
 
     @property
     def is_record(self) -> bool:
@@ -3391,6 +3398,7 @@ def _record_identity(
             for match in _FIGURE_RE.finditer(row.raw_text)
             if not _is_list_number(figure := match.group(0).replace(",", "."))
         ),
+        rows=tuple(window),
     )
 
 
@@ -3949,6 +3957,171 @@ def _try_merge_split_byline_block(
     return _merge_front_matter_blocks(identity.block, next_identity.block)
 
 
+# The initials of a person in a contribution statement ("HP", "GFS").
+_PERSON_INITIALS_RE = re.compile(r"[A-ZÀ-Þ]{2,4}")
+# A paragraph of this many words is running text, not a title, a name or an address.
+_MIN_PROSE_WORDS = 25
+
+
+def _is_prose(row: FrontMatterCandidate) -> bool:
+    return row.source_kind != "heading" and len(row.raw_text.split()) >= _MIN_PROSE_WORDS
+
+
+def _lists_initials(text: str) -> bool:
+    """A contribution statement: "Visualization: HP, HV, GFS Writing: HP, GFS"."""
+
+    _label, *lists = text.split(":")
+    found = 0
+    for part in lists:
+        initials = list(
+            itertools.takewhile(_PERSON_INITIALS_RE.fullmatch, re.findall(r"[^\s,;&/.]+", part))
+        )
+        if not initials:
+            return False
+        found += len(initials)
+    return found > 1
+
+
+def _named_people(
+    identity: _RecordIdentity, *, on_title_page: bool = False
+) -> frozenset[str] | None:
+    """The surnames in the block's byline; ``None`` when it is in a script without capitals.
+
+    Capitals alone name nobody: a heading in the running text ("Klinische
+    Präsentation") and the initials in a contribution statement are no byline.
+    With *on_title_page*, neither is what stands on the page behind the title: a
+    notice of the journal ("Eine Frage der Gerechtigkeit").
+    """
+
+    names: set[str] = set()
+    prose = False
+    titled = next((row.page for row in identity.rows if row.raw_text in identity.titles), None)
+    for index, row in enumerate(identity.rows):
+        if on_title_page and titled is not None and row.page is not None and row.page > titled:
+            break
+        prose = prose or _is_prose(row)
+        text = _identity_byline_text(row)
+        if text is None or _lists_initials(text):
+            continue
+        if (
+            prose
+            and row.source_kind == "heading"
+            and any(_is_prose(after) for after in identity.rows[index + 1 : index + 2])
+        ):
+            continue
+        if not any(char.isupper() or char.islower() for char in text):
+            return None
+        names |= _person_surnames(text) - {"email"}
+    return frozenset(names)
+
+
+def _select_unsigned_record(
+    identities: list[_RecordIdentity],
+    by_id: dict[str, FrontMatterCandidate],
+    title_key: str,
+) -> FrontMatterBlock | None:
+    """The block printing the tagger's title when the paper names nobody, in two languages.
+
+    A guideline is signed by a society. Its title page and the translation right
+    below print a title and an abstract each, no block names people, and
+    nothing else on these pages has a title.
+    """
+
+    titled = [identity for identity in identities if identity.titles]
+    if [len(identity.titles) for identity in titled] != [1, 1] or any(
+        _named_people(identity) != frozenset() for identity in identities
+    ):
+        return None
+    first, second = titled
+    pages = (*first.block.pages[:1], *second.block.pages[:1])
+    if (
+        second.order != first.order + 1
+        or (pages and pages[-1] - pages[0] > 1)
+        or not (first.abstract and second.abstract)
+        or (first.dois and second.dois - first.dois)
+        or not _languages_differ(
+            _record_text_language(first, by_id) or first.language, second.language
+        )
+    ):
+        return None
+    for identity in titled:
+        if title_key and title_key in _identity_key(identity.titles[0]):
+            return identity.block
+    return None
+
+
+def _is_second_paper(
+    other: _RecordIdentity,
+    record: _RecordIdentity,
+    authors: list[tuple[str, str]],
+    by_id: dict[str, FrontMatterCandidate],
+) -> bool:
+    """Whether *other* can be another paper than *record*, whose title and *authors* are known.
+
+    A block without a byline is none, as for every tagger record, unless its
+    names can be in a script that hides them ("孙伟臻" has no capitals). Nor is
+    the paper's own title page printed again, or translated: directly below the
+    record, in another language, by the same people. Names in two scripts can't
+    be compared; their number can.
+    """
+
+    language = _record_text_language(record, by_id) or record.language
+    foreign = _languages_differ(language, other.language)
+    if not other.byline:
+        cased = {"latin", "cyrillic", "greek", None}
+        script = (_dominant_script(" ".join(other.titles)) or "").casefold() or None
+        return bool(other.titles) and other.abstract and not foreign and script not in cased
+    people = _named_people(other, on_title_page=foreign)
+    if people is None:
+        return True
+    if not people:
+        return False
+    if record.dois and other.dois - record.dois:
+        return True
+    if not foreign:
+        return not _titles_agree(record, other)
+    families = frozenset(family for _given, family in authors)
+    if any(char.isascii() for family in families for char in family):
+        return not _surnames_agree(people, families)
+    pages = (*record.block.pages[:1], *other.block.pages[:1])
+    beside = other.order == record.order + 1 and (not pages or pages[-1] - pages[0] <= 1)
+    return not beside or 2 * len(people) < len(families)
+
+
+def _select_whole_byline(
+    identities: list[_RecordIdentity],
+    by_id: dict[str, FrontMatterCandidate],
+    title_key: str,
+    authors: list[tuple[str, str]],
+) -> tuple[FrontMatterBlock | None, tuple[str, ...]]:
+    """The block printing the tagger's title and the full name of everybody it read.
+
+    Such a block is a paper's title page, also when nothing marks its names as
+    a byline. It is chosen when no other block can be a second paper.
+    """
+
+    if not title_key or not authors or not all(given and family for given, family in authors):
+        return None, ()
+    for identity in identities:
+        printed = "".join(
+            _identity_key(row.raw_text)
+            for row in _block_candidates(identity.block, by_id)
+            if "abstract" not in row.roles
+        )
+        if title_key in printed and all(
+            given + family in printed or family + given in printed for given, family in authors
+        ):
+            if any(
+                _is_second_paper(other, identity, authors, by_id)
+                for other in identities
+                if other is not identity
+            ):
+                return None, ()
+            block_id = identity.block.block_id
+            return identity.block, (f"tagger_record:{block_id}", "tagger_byline_whole")
+    return None, ()
+
+
 def _select_tagger_record(
     blocks: tuple[FrontMatterBlock, ...],
     by_id: dict[str, FrontMatterCandidate],
@@ -3964,7 +4137,8 @@ def _select_tagger_record(
     journal masthead, a running head) costs nothing there. Two blocks that each
     print a byline can be two papers (an abstract book, a proceedings page).
     Except for a verified disclosure cover, those still abstain, as does a
-    tagger answer without a title or an author,
+    tagger answer without a title, or without an author where the blocks are
+    not one title page in two languages,
     or a title that no block prints as a record: a title in a block without one
     is the tail of the article before.
     """
@@ -3975,12 +4149,41 @@ def _select_tagger_record(
     tagged = getattr(contents, "front_tagger_result", None)
     title = getattr(getattr(tagged, "title_keywords", None), "title", None)
     authors = getattr(getattr(tagged, "byline", None), "authors", None)
-    if not title or not authors:
+    if tagged is None or not title:
         return None, ("tagger_record_incomplete",)
     identities = [
         _record_identity(block, order, by_id, detected_title=contents.detected_title)
         for order, block in enumerate(blocks)
     ]
+    if not authors:
+        unsigned = _select_unsigned_record(identities, by_id, _identity_key(title))
+        if unsigned is None:
+            return None, ("tagger_record_incomplete",)
+        return unsigned, (f"tagger_record:{unsigned.block_id}", "tagger_names_nobody")
+    selected, flags = _match_tagger_record(identities, by_id, tagged, title, authors)
+    if selected is None:
+        names = [
+            (
+                _identity_key(getattr(author, "given", None) or ""),
+                _identity_key(author.family or ""),
+            )
+            for author in authors
+        ]
+        whole, whole_flags = _select_whole_byline(identities, by_id, _identity_key(title), names)
+        if whole is not None:
+            return whole, whole_flags
+    return selected, flags
+
+
+def _match_tagger_record(
+    identities: list[_RecordIdentity],
+    by_id: dict[str, FrontMatterCandidate],
+    tagged: TaggedFrontMatter,
+    title: str,
+    authors: Sequence[AuthorLLM],
+) -> tuple[FrontMatterBlock | None, tuple[str, ...]]:
+    """The block of :func:`_select_tagger_record`, by the bylines the blocks print."""
+
     bylined = [identity for identity in identities if identity.byline]
     families = [key for author in authors if (key := _identity_key(author.family or ""))]
     title_key = _identity_key(title)
