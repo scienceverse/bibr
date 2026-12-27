@@ -21,7 +21,7 @@ _LABEL_RE = re.compile(
     r"[^\S\r\n]*+:?[^\S\r\n]*+(?:[\r\n]|$)",
     re.IGNORECASE,
 )
-_EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}")
+_EMAIL_RE = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){0,8}\.[A-Za-z]{2,}")
 _WORD_RE = re.compile(r"[^\W\d_]+(?:[-‐‑'’][^\W\d_]+)*")
 # The rows below the label that can belong to it, and the regions they stand in.
 _MAX_ROWS = 9

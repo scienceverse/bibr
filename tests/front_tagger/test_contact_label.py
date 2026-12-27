@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from bibr.front_tagger.assemble import TaggedFrontMatter
-from bibr.front_tagger.contact_label import with_labelled_contact
+from bibr.front_tagger.contact_label import _EMAIL_RE, with_labelled_contact
 from bibr.schemas import AuthorLLM, AuthorsLLM
 
 from .helpers import regions
@@ -84,3 +84,11 @@ def test_an_address_read_before_is_kept():
     assert _corresponding(with_labelled_contact(regions(*rows), tagged)) == [
         ("Gerda", "Keller", "keller@example.org")
     ]
+
+
+def test_a_long_word_is_searched_for_an_address_in_no_time():
+    # Minutes when each of its letters starts a search of its own.
+    assert _EMAIL_RE.search("reeds." * 50_000) is None
+    assert _EMAIL_RE.search(f"{'reeds.' * 50_000} ana.ruiz@mail.example.org")[0] == (
+        "ana.ruiz@mail.example.org"
+    )

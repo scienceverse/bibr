@@ -148,9 +148,12 @@ title page (`_select_whole_byline` in `bibr/extract/front_matter.py`). A guideli
 signed by a society names nobody; there the block with the title the tagger has read
 is taken, if the only other title is its translation right below. bibr still
 gives no front matter when another block can be a second paper: one in the same
-language with a title of its own, or one with other authors. The names under
-a Chinese title are read by rules (`bibr/front_tagger/chinese_names.py`), since the
-tagger has learned from few Chinese papers. Japanese names are left to the tagger.
+language with a title of its own, one with other authors, or one that stands apart.
+Chinese or Russian names can't be compared with names in Latin letters, so a paper by
+other people that follows directly in such a pair is not noticed, unless it names less
+than half as many. The names under a Chinese title are read by rules
+(`bibr/front_tagger/chinese_names.py`), since the tagger has learned from few Chinese
+papers. Japanese names are left to the tagger.
 The author for correspondence comes from the notes of a Chinese title page
 ("通信作者：…"), and in German papers from the address under "Korrespondenzadresse" at
 the end (`bibr/front_tagger/contact_label.py`).
