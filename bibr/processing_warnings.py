@@ -46,6 +46,7 @@ class WarningCode(StrEnum):
     TEXT_LAYER_READ_ERROR = "TEXT_LAYER_READ_ERROR"
     TEXT_LAYER_OCR_LAYER_READ = "TEXT_LAYER_OCR_LAYER_READ"
     SCAN_ARTICLE_SPLIT = "SCAN_ARTICLE_SPLIT"
+    NEIGHBOUR_ARTICLES_DROPPED = "NEIGHBOUR_ARTICLES_DROPPED"
     LOW_TEXT_QUALITY = "LOW_TEXT_QUALITY"
     PAGE_DPI_REDUCED = "PAGE_DPI_REDUCED"
     # Classifiers
@@ -175,6 +176,9 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     WarningCode.SCAN_ARTICLE_SPLIT: "Regions of neighbouring articles on scanned pages (the "
     "previous article's tail, the next article's start, floats above the title) were dropped "
     "before parsing.",
+    WarningCode.NEIGHBOUR_ARTICLES_DROPPED: "The PDF also prints the end of the article before "
+    "or the start of the next one (or a filler of the journal), as journals do that cut it from "
+    "whole pages of an issue; those regions were dropped before parsing.",
     WarningCode.LOW_TEXT_QUALITY: "The text-quality score is below the warning threshold.",
     WarningCode.PAGE_DPI_REDUCED: "A page too large for the render budget at the configured "
     "DPI was rendered at a lower DPI for layout and OCR.",

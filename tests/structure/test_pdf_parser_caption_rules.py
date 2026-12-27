@@ -143,3 +143,28 @@ def test_panel_letter_inside_a_single_captioned_figure_does_not_take_its_caption
 
     (figure,) = contents.figures
     assert figure.caption.startswith("Sup. Fig. PSEUDOTIME")
+
+
+@pytest.mark.parametrize(
+    ("word", "box", "caption"),
+    [
+        ("EVs", [480, 287, 496, 299], None),
+        ("Vesicles", [560, 430, 640, 442], "Vesicles"),
+        ("Isolated vesicles", [480, 287, 560, 299], "Isolated vesicles"),
+    ],
+    ids=["word inside", "word under", "two words"],
+)
+def test_a_word_inside_a_figure_is_a_part_of_the_picture(word, box, caption):
+    page = [
+        _region(0, "image", bbox=[476, 284, 874, 426], image_b64="fig"),
+        _region(1, "figure_title", word, box),
+        _region(2, "text", "Results were consistent across sites.", [100, 500, 900, 550]),
+    ]
+
+    parser, contents = _parse([page])
+
+    (figure,) = contents.figures
+    assert figure.caption == caption
+    assert [entry.text for entry in parser.assembler.entries] == [
+        "Results were consistent across sites."
+    ]

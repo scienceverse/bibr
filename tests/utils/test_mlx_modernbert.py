@@ -293,3 +293,37 @@ def test_metal_local_attention_matches_masked_sdpa():
         rtol=2e-5,
         atol=2e-6,
     )
+
+
+def test_mlx_modernbert_session_keeps_embedding_tables_lazy(monkeypatch):
+    """Embedding tensors (emb.*) are not eagerly mx.eval'd on session startup."""
+    eval_calls: list[list[str]] = []
+    fake_mx = types.ModuleType("mlx.core")
+    fake_mx.eval = lambda *tensors: eval_calls.append(list(tensors))
+    fake_mx.clear_cache = lambda: None
+    fake_pkg = types.ModuleType("mlx")
+    fake_pkg.core = fake_mx
+    monkeypatch.setitem(sys.modules, "mlx", fake_pkg)
+    monkeypatch.setitem(sys.modules, "mlx.core", fake_mx)
+    monkeypatch.setattr(mm, "_configure_mlx_cache_limit", lambda _mx: None)
+    spec = {
+        "schema": mm._CACHE_SCHEMA_VERSION,
+        "num_layers": 0,
+        "hidden_size": 4,
+        "num_heads": 1,
+        "head_dim": 4,
+        "rope_theta": 160000.0,
+        "local_half_window": 64,
+        "global_attn_every": 3,
+        "emb_kind": "fp32",
+        "head_kind": "ref_seg",
+        "head_meta": {},
+        "inputs": [{"name": "input_ids", "shape": ["b", "t"], "type": "tensor(int64)"}],
+        "outputs": [{"name": "logits", "shape": ["b", "t", 3], "type": "tensor(float)"}],
+    }
+    sess = mm.MlxModernBertSession(
+        spec,
+        {"emb.weight": "EMB_TENSOR", "layer0.w": "LAYER_TENSOR"},
+    )
+    assert eval_calls == [["LAYER_TENSOR"]]
+    sess.close()

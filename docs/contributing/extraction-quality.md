@@ -213,7 +213,7 @@ These example codes belong to the monitoring layer.
 | `FRONT.AUTHORS_MISSING`, `FRONT.TITLE_WRONG` | Empty byline, truncated authors or title disagreement | Compare the printed first page, including group authors and notices |
 | `TEXT.GLYPH_LOSS`, `TEXT.ORDER`, `TEXT.TRUNCATED` | Unmapped characters, column jumps or short body relative to source | Inspect the affected region or page boundary |
 | `PROCESSING.FORMULA_FAILED`, `PROCESSING.TABLE_FAILED` | `OCR_SPECIALIST_FAILED` with verified component detail | Check which pinned resources were available and whether the fallback retained the source content |
-| `TABLE.DROPPED`, `TABLE.CELL_WRONG`, `MATH.SYMBOL_WRONG` | Missing grid, shifted numeric cell or changed symbol | Compare the rendered table or formula with its output |
+| `TABLE.DROPPED`, `TABLE.CELL_WRONG`, `MATH.SYMBOL_WRONG` | Missing grid, shifted numeric cell (`VAL_TABLE_SUSPECT` names likely tables) or changed symbol | Compare the rendered table or formula with its output |
 | `REF.INCOMPLETE`, `XREF.UNRESOLVED` | `VAL_REFERENCES_INCOMPLETE`, low citation coverage or reference count discrepancy | Check reference boundaries and citation targets |
 | `REF.BYLINE_SEPARATORS` | Personal names in a reference collapse into a single literal author | Compare the PDF, reference text and parsed list, including punctuation and group names |
 | `XREF.LOST`, `XREF.RETARGETED` | A proposed repair removes a link or changes its target | Inspect the same citation span and both targets before accepting any improvement |

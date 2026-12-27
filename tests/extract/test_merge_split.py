@@ -484,13 +484,6 @@ def test_onset_lands_at_the_second_reference_start():
     ("first", "second"),
     [
         (
-            "Rodd, J. M., Cai, Z. G., & Betts, H. N. (2016). The impact of recent and long-term "
-            "experience on access to word meanings. Journal of Memory and Language, 87, 16–37. "
-            "DOI: https://doi.org/10.1016/j.jml.2015.10.006 TO CITE THIS ARTICLE:",
-            "Gilbert, R. A., & Rodd, J. M. (2022). Dominance Norms and Data for Spoken Ambiguous "
-            "Words in British English. Journal of Cognition, 5(1): 4.",
-        ),
-        (
             "Fernández-López, M., & Gómez, P. (2021). Does letter rotation slow down word "
             "recognition? Psicológica, 42(1), 1–20. DOI: https://doi.org/10.20350/digitalCSIC/15259",
             "Perea, M., Marcet, A., Lozano, M., & Gomez, P. (2018). Is masked priming modulated "
@@ -767,6 +760,82 @@ def test_bareyear_rejects_org_acronyms_and_non_title_tails(single):
 )
 def test_parendate_rejects_preposition_or_cue_leads(single):
     assert find_interior_onsets(single) == []
+
+
+@pytest.mark.parametrize(
+    "journal_part",
+    [
+        "Quarterly Journal of Experimental Psychology (2006), 74(6), 1021–1036.",
+        "Quarterly Journal of Experimental Psychology (2006). 74(6), 1021–1036.",
+        "Q J Exp Psychol (2006) 74:1021–1036.",
+    ],
+)
+def test_a_journal_named_with_its_first_year_opens_no_entry(journal_part):
+    # The catalogue name of a journal can hold the year it began. A title follows
+    # the date of an entry; here the volume does.
+    single = (
+        "Bonmassar, C., & van Zoest, W. (2021). Eye movement patterns to social and "
+        f"non-social cues in early deaf adults. {journal_part} "
+        "https://doi.org/10.1177/1747021821998511"
+    )
+    assert split_merged_refs([single]) == ([single], 0)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "Baker, M. (2016). 1,500 scientists lift the lid on reproducibility. Nature, 533, 452–454.",
+        "Shah, A. (2019). 1,500-2,000 steps a day. Lancet, 3, 2–9.",
+        "Orwell, G. (1949). 1984: A novel. Secker & Warburg.",
+        "Orwell, G. (1949). 1984 (2nd ed.). Secker & Warburg.",
+        "World Bank. (2019). 100,000 jobs for the young. World Bank.",
+    ],
+)
+def test_an_entry_whose_title_opens_with_a_number_is_split_off(second):
+    first = "Aarts, A. A. (2015). Estimating reproducibility. Science, 349(6251), aac4716."
+    assert split_merged_refs([f"{first} {second}"]) == ([first, second], 1)
+
+
+def test_the_articles_own_citation_is_no_entry_of_its_list():
+    # The box with the article's own citation, read in the middle of the list.
+    first = (
+        "Rodd, J. M., Cai, Z. G., & Betts, H. N. (2016). The impact of recent and long-term "
+        "experience on access to word meanings. Journal of Memory and Language, 87, 16–37. "
+        "DOI: https://doi.org/10.1016/j.jml.2015.10.006 TO CITE THIS ARTICLE:"
+    )
+    own = (
+        "Gilbert, R. A., & Rodd, J. M. (2022). Dominance Norms and Data for Spoken Ambiguous "
+        "Words in British English. Journal of Cognition, 5(1): 4. "
+        "DOI: https://doi.org/10.5334/joc.2019.194"
+    )
+    last = "Swinney, D. A. (1979). Lexical access. Journal of Verbal Behavior, 18(6), 645–659."
+
+    assert split_merged_refs([f"{first} {own}"]) == ([first], 0)
+    assert split_merged_refs([f"{first} {own} {last}"]) == ([first, last], 1)
+
+
+@pytest.mark.parametrize(
+    "own_and_next",
+    [
+        # An entry without a date in brackets is no onset and stays in the piece before it.
+        "Gilbert, R. A. (2022). Dominance Norms. Journal of Cognition, 5(1): 4. "
+        "R Core Team. R: A language for statistical computing. Vienna, 2022.",
+        "Gilbert, R. A. (2022). Dominance Norms. Journal of Cognition, 5(1): 4. "
+        "DOI: https://doi.org/10.5334/joc.194 R Core Team. R: A language. Vienna.",
+    ],
+)
+def test_an_entry_read_together_with_the_articles_own_citation_is_kept(own_and_next):
+    first = "Rodd, J. M. (2016). The impact. Memory, 87, 16–37. TO CITE THIS ARTICLE:"
+    assert split_merged_refs([f"{first} {own_and_next}"]) == ([first, own_and_next], 1)
+
+
+def test_an_entry_after_a_journal_named_with_its_first_year_is_split_off():
+    first = (
+        "Bonmassar, C. (2021). Eye movements in early deaf adults. Quarterly Journal of "
+        "Experimental Psychology (2006), 74(6), 1021–1036."
+    )
+    second = "Bosworth, R. G. (2002). Spatial attention. Brain and Cognition, 49(1), 152–169."
+    assert split_merged_refs([f"{first} {second}"]) == ([first, second], 1)
 
 
 def test_parendate_allows_explicit_author_surname_matching_preposition():

@@ -521,3 +521,63 @@ def test_back_matter_type_outside_a_guess_in_the_gap_stays(source, header, after
     texts = [text for text, _, _ in _reading(contents)]
 
     assert GAP_ROW not in texts
+
+
+@pytest.mark.parametrize("answered_type", ["endnote", "acknowledgment"])
+async def test_names_under_an_authors_heading_on_page_two_are_read(answered_type):
+    """Behind a cover sheet the title page prints its authors under a heading of their own."""
+    from bibr.schemas import AuthorLLM, CoreMetadataLLM
+    from tests.layout_pages import ReadingLlmClient, post_parse_pages, region
+
+    title = "Long-Term Outcomes in a National Cardiovascular Cohort"
+    pages = [
+        [
+            region("doc_title", title, (100, 60, 900, 100)),
+            region(
+                "text",
+                "Manuscript accepted for publication in the journal.",
+                (100, 110, 900, 140),
+            ),
+        ],
+        [
+            region("paragraph_title", "Author(s)", (100, 120, 300, 140)),
+            region("text", "Nora Lind1,2, David Holm1, Priya Nair2", (100, 150, 900, 170)),
+            region(
+                "text",
+                "1 Department of Cardiology, Northbridge University, Northbridge, UK; "
+                "2 Department of Medicine, Southwell University, Southwell, UK",
+                (100, 190, 900, 230),
+            ),
+        ],
+        [
+            region("paragraph_title", "Abstract", (100, 100, 300, 120)),
+            region(
+                "text",
+                "We followed a national cohort of adults over five years.",
+                (100, 130, 900, 200),
+            ),
+            region("paragraph_title", "Introduction", (100, 300, 300, 320)),
+            region(
+                "text",
+                "Cardiovascular risk rises steadily after age seventy.",
+                (100, 330, 900, 400),
+            ),
+        ],
+    ]
+
+    def answer(_text: str, authors_text: str) -> CoreMetadataLLM:
+        names = [("Nora", "Lind"), ("David", "Holm"), ("Priya", "Nair")]
+        return CoreMetadataLLM(
+            title=title,
+            authors=[
+                AuthorLLM(given=given, family=family)
+                for given, family in names
+                if family in authors_text
+            ],
+        )
+
+    paper = await post_parse_pages(
+        pages, llm_client=ReadingLlmClient(answer, {"Author(s)": answered_type})
+    )
+
+    assert [author.family for author in paper.metadata.authors] == ["Lind", "Holm", "Nair"]

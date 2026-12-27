@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections.abc import Callable
+from itertools import pairwise
 
 # Parenthesized date anchor — mirrors geom_features.early_year_paren's date body,
 # extended with "(in press)". The date must sit immediately after "(", so a year
@@ -20,6 +21,15 @@ from collections.abc import Callable
 _DATE_ANCHOR = re.compile(
     r"\((?:(?:19|20)\d\d[a-z]?|n\.?\s?d\.?|in press[a-z]?)\)",
     re.IGNORECASE,
+)
+
+# The volume after a date in parentheses, with its issue or its pages: a journal is
+# named with the year it began ("Quarterly Journal of Experimental Psychology (2006),
+# 74(6)"). The date of an entry is followed by its title, which can also open with a
+# number ("1984: A novel", "1984 (2nd ed.)", "1,500 scientists").
+_VOLUME_AFTER_DATE = re.compile(
+    r"[\s.,]*\d{1,4}(?:\s*\(\d{1,4}(?:[-\u2010-\u2013]\d{1,4})?\)"
+    r"|(?:\s*:\s*|,\s+)\d+\s*[-\u2010-\u2013]\s*\d)"
 )
 
 # Words that mark a parenthetical date as part of one reference, not a new onset.
@@ -250,11 +260,12 @@ def _is_author_like(lead: str) -> bool:
 # DOI with its label, which closes the reference before, and the label of the box
 # with the article's own citation, read in the middle of the list ("TO CITE THIS
 # ARTICLE: Gilbert, R. A. (2022)").
+_OWN_CITATION_LABEL = r"\bcite\s+this\s+(?:article|paper)(?:\s+as)?\s*:"
 _BEFORE_LEAD_RE = re.compile(
-    r"(?:\bdoi\s*:\s*|https?://|www\.|\b10\.\d{4,9}/)\S+"
-    r"|\bcite\s+this\s+(?:article|paper)(?:\s+as)?\s*:",
+    rf"(?:\bdoi\s*:\s*|https?://|www\.|\b10\.\d{{4,9}}/)\S+|{_OWN_CITATION_LABEL}",
     re.IGNORECASE,
 )
+_OWN_CITATION_NEXT_RE = re.compile(rf"{_OWN_CITATION_LABEL}$", re.IGNORECASE)
 
 
 def _lead_start(
@@ -383,7 +394,8 @@ def _parendate_interior_onsets(ref_string: str) -> list[int]:
     ``ref_string`` — the author-date onset shape ("Author, A. (YEAR). ..."). An
     onset is a date anchor (``_DATE_ANCHOR``) whose preceding text is an
     author/org lead (``_lead_start``), skipping second dates that are reference
-    metadata (``_META_BEFORE``) or an in-title citation (``_INTITLE_CITE``).
+    metadata (``_META_BEFORE``), part of a journal's name (``_VOLUME_AFTER_DATE``)
+    or an in-title citation (``_INTITLE_CITE``).
     Empty unless the string carries at least two parenthesized dates.
 
     A merge puts reference 1's title (and container) between its date and
@@ -404,7 +416,7 @@ def _parendate_interior_onsets(ref_string: str) -> list[int]:
     for i in range(1, len(anchors)):
         at = anchors[i].start()
         between = ref_string[anchors[i - 1].end() : at]
-        if _META_BEFORE.search(between):
+        if _META_BEFORE.search(between) or _VOLUME_AFTER_DATE.match(ref_string, anchors[i].end()):
             continue
         if _INTITLE_CITE.search(ref_string, max(0, at - _INTITLE_REACH), at):
             continue
@@ -553,10 +565,7 @@ def split_merged_refs(ref_strings: list[str]) -> tuple[list[str], int]:
     accepted only when every resulting piece is non-empty after stripping; an
     all-non-empty check keeps the count strictly non-decreasing.
 
-    A split-off piece that repeats an entry segmented on its own elsewhere
-    (same list marker, same opening words) is a copy the segmenter carried
-    over from overlapping regions; it is cut off the entry it was glued to and
-    not kept, so splitting never creates a duplicate reference.
+    :func:`kept_pieces` says which of the pieces stay in the list.
     """
     find_onsets = _onset_finder_for_bibliography(ref_strings)
     listed = _entries_by_marker(ref_strings)
@@ -573,15 +582,49 @@ def split_merged_refs(ref_strings: list[str]) -> tuple[list[str], int]:
         bounds = [0, *offsets, len(s)]
         pieces = [s[a:b].strip() for a, b in zip(bounds, bounds[1:], strict=False)]
         if all(pieces):
-            out.append(pieces[0])
-            out.extend(
-                piece
-                for piece in pieces[1:]
-                if not _repeats_listed_entry(piece, listed, unnumbered, source_index=idx)
-            )
+            out.extend(kept_pieces(pieces, listed, unnumbered, source_index=idx))
         else:
             out.append(s)
     return out, len(out) - len(ref_strings)
+
+
+def kept_pieces(
+    pieces: list[str],
+    listed: dict[str, list[tuple[int, str]]],
+    unnumbered: dict[str, list[tuple[int, str]]],
+    *,
+    source_index: int,
+) -> list[str]:
+    """The *pieces* of a split string that are references of the list.
+
+    The first one always is. A split-off piece that repeats an entry segmented
+    on its own elsewhere (same list marker, same opening words) is a copy the
+    segmenter carried over from overlapping regions; it is cut off the entry it
+    was glued to and not kept, so splitting never creates a duplicate reference.
+    The article's own citation, which its label announces, is no reference of the
+    list either.
+    """
+    kept = pieces[:1]
+    for before, piece in pairwise(pieces):
+        if _OWN_CITATION_NEXT_RE.search(before) and _is_one_work(piece):
+            continue
+        if not _repeats_listed_entry(piece, listed, unnumbered, source_index=source_index):
+            kept.append(piece)
+    return kept
+
+
+def _is_one_work(piece: str) -> bool:
+    """Whether *piece* prints a year once at most, and nothing after its DOI or link.
+
+    An entry whose start was not recognised can stand behind a citation. It
+    prints a year of its own, often the same one.
+    """
+    link = _BEFORE_LEAD_RE.search(piece)
+    if link is not None:
+        if link.end() < len(piece):
+            return False
+        piece = piece[: link.start()]
+    return len(_YEAR_4D_RE.findall(piece)) <= 1
 
 
 # A segment's list marker ("[12] " or "12. ") and how much text two segments

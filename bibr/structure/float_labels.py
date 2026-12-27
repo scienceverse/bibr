@@ -36,6 +36,14 @@ _CAPTION_WORDS: dict[str, str] = {
     "table": rf"(?:{TABLE_WORD}|{OTHER_TABLE_WORD})",
 }
 
+# The caption of a float that is numbered as neither a figure nor a table. It opens
+# with a capital: a line that opens "graph A shows" goes on with a sentence.
+OTHER_FLOAT_CAPTION_RE = re.compile(
+    r"^(?=(?-i:[A-Z]))(?:Scheme|Box|Chart|Plate|Exhibit|Graph|Map|Diagram|Illustration|Photo)s?\.?"
+    r"\s*(?:\d|[IVX]+\b|[A-Z]\b)",
+    re.IGNORECASE,
+)
+
 # "Supplementary Table 4", "Supplemental Figure 2", "Suppl. Fig. 1", "Sup. Fig. 1".
 SUPPLEMENT_WORD = r"(?:(?:Online\s+)?(?:Supplementa(?:ry|l)\s+|Sup(?:pl?)?\.\s*))"
 
@@ -121,9 +129,10 @@ def caption_label(caption: str | None, kind: FloatKind) -> str | None:
 
 # What follows the label where a caption opens: nothing, a separator (not the
 # dash of "Figs. 2–4") or a title, perhaps after panel letters ("(A) ", "a–c ").
+# Text in brackets is no title when the sentence goes on after it ("(Panel A) plots").
 _TITLE_RE = re.compile(
     r"\s*(?:$|[.:|]|[—–-](?!\s*\w?\d)"
-    r"|(?:\(?[A-Za-z]\)?[\s,&–-]+)*[(\[“\"‘']?(?:[A-Z]\w|\d))"
+    r"|(?:\(?[A-Za-z]\)?[\s,&–-]+)*(?!\([^()]*\)\s+[a-z])[(\[“\"‘']?(?:[A-Z]\w|\d))"
 )
 
 

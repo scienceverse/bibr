@@ -1383,3 +1383,239 @@ async def test_missing_contents_fail_only_that_file_before_extraction():
     assert missing.error_code == "extraction_failed"
     assert missing.failed_stage == "extract"
     assert parsed.paper is paper
+
+
+def _region(content, y, label="paragraph_title"):
+    return {"label": label, "content": content, "bbox_2d": [100, y, 900, y + 20]}
+
+
+_SEEDS = "Kelp forests shelter fish and crabs along temperate coasts. "
+_WARMING = "The coast warmed by two degrees within the last three decades. "
+_SURVEY = "Divers counted the plants on forty plots in every summer since. "
+
+
+async def _sections_after_post_parse(pages, title="Kelp Forests in Warmer Water"):
+    """Parse layout pages and run post_parse; (header, type, rows) of each section."""
+    from bibr.clients.skipped import SkippedLlmClient
+    from bibr.models import PaperMetadata
+    from bibr.structure.pdf_parser import PDFParser
+
+    parser = PDFParser(pages)
+    contents = parser.parse()
+    parser.apply_segmentation(
+        contents,
+        [
+            [f"{row.strip(' .')}." for row in entry.text.split(". ") if row.strip()]
+            for entry in parser.assembler
+            if entry.needs_segmentation
+        ],
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Mateo Alejandro", family="Morales Ríos", affiliation="")
+    ]
+    extractor = MagicMock()
+    extractor.validation_issues = []
+    extractor.extract_all_metadata = AsyncMock(
+        return_value=PaperMetadata(doi="", title=title, authors=authors)
+    )
+    with (
+        patch("bibr.extract.extractor.MetadataExtractor", return_value=extractor),
+        patch("bibr.structure.citation_linker.detect_bib_xrefs", AsyncMock(return_value=[])),
+    ):
+        paper = await post_parse(
+            contents=contents,
+            file_name="kelp.pdf",
+            file_hash="deadbeef",
+            llm_client=SkippedLlmClient(),
+            extract_equations=False,
+            ref_parse_strategy="off",
+        )
+    rows = {}
+    for sentence in paper.contents.sentences:
+        rows.setdefault(sentence.section_id, []).append(sentence.text)
+    return [
+        (section.header, section.section_type.value, rows.get(section.section_id, []))
+        for section in paper.contents.sections
+    ]
+
+
+@pytest.mark.asyncio
+async def test_cover_sheet_lines_boxed_as_headings_are_text():
+    """The article type, an author and the date on a preprint's cover sheet (#123)."""
+    title = "Kelp Forests in Warmer Water"
+    sections = await _sections_after_post_parse(
+        [
+            [
+                _region("Research Article", 50),
+                _region(title, 90, "text"),
+                _region("Mateo Alejandro Morales Ríos", 155, "doc_title"),
+                _region("Posted Date: September 29th, 2026", 230),
+                _region("Introduction", 400),
+                _region(_SEEDS, 435, "text"),
+            ]
+        ]
+    )
+
+    assert [section[0] for section in sections[1:]] == ["Introduction"]
+    assert sections[0][2][-2:] == [
+        "Mateo Alejandro Morales Ríos",
+        "Posted Date: September 29th, 2026",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_affiliation_and_repeated_title_boxed_as_headings_open_no_section():
+    title = "Kelp Forests in Warmer Water"
+    sections = await _sections_after_post_parse(
+        [
+            [
+                _region(title, 120, "doc_title"),
+                _region("Universidade Estadual de Campinas", 190),
+            ],
+            [
+                _region(title, 200),
+                _region("Introduction", 260),
+                _region(_SEEDS, 295, "text"),
+            ],
+        ]
+    )
+
+    assert [section[:2] for section in sections[1:]] == [
+        (title, "title"),
+        ("Introduction", "intro"),
+    ]
+    assert sections[1][2] == ["Universidade Estadual de Campinas"]
+
+
+@pytest.mark.asyncio
+async def test_headings_of_the_article_on_its_first_page_stay():
+    """A part heading over the introduction and "Case report" over its first
+    subheading hold no text either, but they are not labels of the page."""
+    sections = await _sections_after_post_parse(
+        [
+            [
+                _region("Kelp Forests in Warmer Water", 60, "doc_title"),
+                _region("PART ONE: FOUNDATIONS", 140),
+                _region("Introduction", 180),
+                _region(_SEEDS + _WARMING, 210, "text"),
+                _region("Case report", 600),
+                _region("Case 1", 630),
+                _region(_SURVEY, 660, "text"),
+            ],
+            [_region("Discussion", 200), _region(_WARMING, 230, "text")],
+        ]
+    )
+
+    assert [section[0] for section in sections[2:]] == [
+        "PART ONE: FOUNDATIONS",
+        "Introduction",
+        "Case report",
+        "Case 1",
+        "Discussion",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_article_type_that_names_a_method_does_not_unseat_the_abstract():
+    """ "METHODS NOTE" is typed Methods; without text it starts no body, so the
+    abstract under it stays the abstract."""
+    sections = await _sections_after_post_parse(
+        [
+            [
+                _region("Kelp Forests in Warmer Water", 60, "doc_title"),
+                _region("METHODS NOTE", 140),
+                _region("ABSTRACT", 300),
+                _region(_SEEDS + _WARMING, 330, "text"),
+            ],
+            [_region("METHODS", 200), _region(_SURVEY, 230, "text")],
+        ]
+    )
+
+    assert [section[:2] for section in sections[1:]] == [
+        ("Kelp Forests in Warmer Water", "title"),
+        ("ABSTRACT", "abstract"),
+        ("METHODS", "method"),
+    ]
+    assert sections[1][2] == ["METHODS NOTE"]
+
+
+@pytest.mark.parametrize(
+    ("repeated", "answered_type"),
+    [
+        pytest.param(
+            "Mateo Alejandro Morales Ríos",
+            "intro",
+            id="author",
+        ),
+        pytest.param(
+            "Universidade Estadual de Campinas",
+            "acknowledgment",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason=(
+                    "#123: a heading that only repeats an affiliation keeps the section "
+                    "type a model gave it"
+                ),
+            ),
+            id="affiliation",
+        ),
+    ],
+)
+async def test_heading_that_repeats_an_author_or_affiliation_is_no_typed_section(
+    repeated, answered_type
+):
+    """On a cover page the layout model takes names and institutions for headings.
+
+    Such a heading may go, or stay without a type as other cover-page headings do.
+    """
+    from bibr.schemas import AuthorLLM, CoreMetadataLLM
+    from tests.layout_pages import ReadingLlmClient, post_parse_pages, region
+
+    title = "Effects of Coastal Warming on Kelp Forest Recovery"
+    author = "Mateo Alejandro Morales Ríos"
+    affiliation = "Universidade Estadual de Campinas"
+
+    def label(text: str) -> str:
+        return "paragraph_title" if text == repeated else "text"
+
+    cover = [
+        region("paragraph_title", "Research Article", (100, 50, 350, 75)),
+        region("doc_title", title, (100, 90, 900, 140)),
+        region(label(author), author, (100, 155, 600, 175)),
+        region(label(affiliation), affiliation, (100, 180, 600, 200)),
+        region("paragraph_title", "Posted Date: September 29th, 2026", (100, 230, 550, 255)),
+    ]
+    article = [
+        region("doc_title", title, (100, 60, 900, 110)),
+        region("text", author, (100, 120, 600, 140)),
+        region("text", affiliation, (100, 150, 600, 170)),
+        region("paragraph_title", "Abstract", (100, 200, 400, 220)),
+        region(
+            "text",
+            "We measured kelp recovery at twelve sites over six years.",
+            (100, 230, 900, 300),
+        ),
+        region("paragraph_title", "Introduction", (100, 400, 400, 420)),
+        region(
+            "text",
+            "Kelp forests provide vital habitat along temperate coasts.",
+            (100, 430, 900, 480),
+        ),
+    ]
+
+    def answer(_text: str, _authors_text: str) -> CoreMetadataLLM:
+        return CoreMetadataLLM(
+            title=title,
+            authors=[
+                AuthorLLM(given="Mateo Alejandro", family="Morales Ríos", affiliation=affiliation)
+            ],
+        )
+
+    paper = await post_parse_pages(
+        [cover, article], llm_client=ReadingLlmClient(answer, {repeated: answered_type})
+    )
+
+    assert [author.family for author in paper.metadata.authors] == ["Morales Ríos"]
+    type_of = {section.header: section.section_type for section in paper.contents.sections}
+    assert type_of["Introduction"] == CanonicalSection.INTRODUCTION
+    assert type_of.get(repeated, CanonicalSection.UNKNOWN) == CanonicalSection.UNKNOWN

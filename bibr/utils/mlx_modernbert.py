@@ -128,9 +128,9 @@ def should_try_mlx_mmbert(model_path: Path, *, model_name: str = "") -> bool:
     if not mlx_available():
         return False
     lower = (model_name or "").lower()
-    # Layout, SaT, and tiny geometry line tagger are not ModernBERT graphs;
-    # skip them cheaply before inspecting protobufs.
-    if any(tok in lower for tok in ("layout", "wtpsplit", "sat", "geometry")):
+    # Layout, AE3-TL table detector, SaT, and tiny geometry line tagger are not
+    # ModernBERT graphs; skip them cheaply before inspecting protobufs.
+    if any(tok in lower for tok in ("layout", "table_tsr", "ae3", "wtpsplit", "sat", "geometry")):
         return False
     try:
         if not model_path.is_file() or model_path.resolve().stat().st_size < 10_000_000:
@@ -1144,11 +1144,15 @@ class MlxModernBertSession:
         ]
         self._output_names = [o.name for o in self._outputs]
 
-        # Configure bounded Metal buffer cache and pre-materialize weights so first
-        # call pays zero transfer stall without exhausting unified RAM.
+        # Configure bounded Metal buffer cache and pre-materialize non-embedding
+        # transformer weights so first call pays zero transfer stall while keeping
+        # giant 256k-row embedding tables lazily mmap'd (only rows actually indexed
+        # by a paper page into unified memory, saving ~0.5-1 GB across models).
         with _MLX_EXEC_LOCK:
             _configure_mlx_cache_limit(mx)
-            mx.eval(*weights.values())
+            non_emb = [v for k, v in weights.items() if not k.startswith("emb.")]
+            if non_emb:
+                mx.eval(*non_emb)
 
     def get_inputs(self) -> list[_NodeArg]:
         return list(self._inputs)

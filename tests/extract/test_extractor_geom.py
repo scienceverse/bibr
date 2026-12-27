@@ -1,6 +1,8 @@
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from bibr.extract.ref_extractor import ReferenceExtractor
 from bibr.paper_contents import PaperContents
 from bibr.processing_warnings import WarningCode
@@ -367,6 +369,57 @@ async def test_geom_segment_count_gate_skipped_without_regions():
     ex.llm_client.segment_references.assert_not_awaited()
 
 
+_COLON_ENTRIES = [
+    "Alvarez M: Civic assemblies: Participation and legitimacy. Oxford University Press; 2012.",
+    "Bauer K: Local governance: Networks and accountability. Cambridge University Press; 2013.",
+    "Chen L: Electoral systems: Representation in practice. Routledge; 2014.",
+    "Diaz R: Coalition politics: Bargaining under uncertainty. Princeton University Press; 2015.",
+    "Evans P: Digital campaigning: Mobilization and turnout. Sage; 2016.",
+    "Foster A: Party reform: Causes and consequences of change. Oxford University Press; 2017.",
+]
+
+
+@pytest.mark.parametrize("tier", ["geom", "geom_tagger"])
+async def test_one_span_over_a_list_of_many_years_cascades(tier):
+    """A confident answer of one span over a whole list found no entry boundary.
+
+    The region floor cannot tell when the layout labelled the entries ``text``:
+    there is then no reference onset to compare with.
+    """
+    ref_text = "\n".join(_COLON_ENTRIES)
+    ex = _extractor(_GEO)
+    segmenter = MagicMock(threshold=0.5)
+    segmenter.segment_spans.return_value = ([(0, len(ref_text))], 0.96, 1, 1)
+    with (
+        patch("bibr.extract.ref_extractor._get_geom_segmenter", return_value=segmenter),
+        patch(
+            "bibr.extract.ref_extractor._get_geom_tagger",
+            return_value=segmenter if tier == "geom_tagger" else None,
+        ),
+        patch("bibr.extract.ref_extractor.segment_by_anchors", return_value=_COLON_ENTRIES),
+        patch.object(ex, "_save_seg_training_data"),
+        patch.object(ex._settings, "REF_GEOM_TAGGER_MODEL_ID", "m"),
+    ):
+        out = await ex._segment_references(ref_text, "geom")
+    assert out == _COLON_ENTRIES
+    declined = {a.strategy: a.reason_flags[0] for a in ex._segmentation_attempts if not a.selected}
+    assert declined[tier] == "one_span_over_a_list"
+    assert any(w.code == WarningCode.REF_SEG_GEOM_CASCADE for w in ex.contents.processing_warnings)
+
+
+async def test_one_span_over_a_single_work_is_kept():
+    # One work can print its year several times, and a second one.
+    ref_text = (
+        "World Health Organization. Global report 2015-2016. Geneva: WHO; 2016. "
+        "Accessed 3 May 2016. https://example.org/2016/report-2016.pdf"
+    )
+    ex = _extractor(_GEO)
+    segmenter = MagicMock()
+    segmenter.segment_spans.return_value = ([(0, len(ref_text))], 0.96, 1, 1)
+    with patch("bibr.extract.ref_extractor._get_geom_segmenter", return_value=segmenter):
+        assert await ex._segment_references(ref_text, "geom") == [ref_text]
+
+
 # A located 20-entry list on pages 1-2 and a second, unrelated 20-entry list on
 # pages 3-4 (a multi-article PDF, or supplementary references the locator did
 # not select). Only the first list is in ref_text.
@@ -495,3 +548,104 @@ async def test_crf_strategy_unchanged():
         ner.return_value.segment.return_value = ["A. (2013).", "B. (2009)."]
         out = await ex._segment_references("ref blob", "crf")
     assert out == ["A. (2013).", "B. (2009)."]
+
+
+async def test_geom_single_span_over_five_or_more_years_cascades():
+    """One span over eight entries, each with its own year, is not one reference."""
+    entries = [
+        "Alvarez M: Civic assemblies: Participation and legitimacy. Oxford University Press; 2012.",
+        "Bauer K: Local governance: Networks and accountability. Cambridge University Press; 2013.",
+        "Chen L: Electoral systems: Representation in practice. Routledge; 2014.",
+        "Diaz R: Coalition politics: Bargaining under uncertainty. Princeton University Press; 2015.",
+        "Evans P: Digital campaigning: Mobilization and turnout. Sage; 2016.",
+        "Foster A: Party reform: Causes and consequences of change. Oxford University Press; 2017.",
+        "Gomez T: Online deliberation: Platforms and public debate. MIT Press; 2018.",
+        "Hayes AO: Institutional exit: Responses to organizational decline. Harvard University Press; 2019.",
+    ]
+    ref_text = "\n".join(entries)
+    geo = [
+        {
+            "text": entry,
+            "page": 5,
+            "x0": 72.0,
+            "y_top": 710.0 - 14.0 * i,
+            "x1": 520.0,
+            "y_bottom": 700.0 - 14.0 * i,
+            "font_size": 10.0,
+        }
+        for i, entry in enumerate(entries)
+    ]
+    ex = _extractor(geo)
+    # The layout model calls every entry "text", so no region tells where an entry starts.
+    ex.contents.region_summaries = [
+        RegionSummary(page=5, index=i, label="text", bbox=None, content=entry)
+        for i, entry in enumerate(entries)
+    ]
+    seg = MagicMock()
+    seg.segment_spans.return_value = ([(0, len(ref_text))], 0.96, 1, 1)
+    with (
+        patch("bibr.extract.ref_extractor._get_geom_segmenter", return_value=seg),
+        patch("bibr.extract.ref_extractor.segment_by_anchors", return_value=entries),
+        patch.object(ex, "_save_seg_training_data"),
+    ):
+        out = await ex._segment_references(ref_text, "geom")
+    assert out == entries
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: a numbered reference list keeps the reading order of the layout model, "
+        "so bib_id 1 is the entry printed as [2]"
+    ),
+)
+async def test_numbered_references_are_ordered_by_printed_number():
+    import re
+
+    import pandas as pd
+
+    from bibr.extract.anchor_snap import starts_to_spans
+    from bibr.paper import PaperReference
+
+    entries = [
+        f"[{number}] Author, {letter}. ({2000 + number}). Study {number}. "
+        f"Journal of Tests, {number}, 1-9."
+        for number, letter in enumerate("ABCDEFGHIJKL", start=1)
+    ]
+    # The layout model reads entry [2] before entry [1].
+    read = [entries[1], entries[0], *entries[2:]]
+    ex = _extractor(_GEO)
+    ex.contents.region_summaries = [
+        RegionSummary(page=5, index=i, label="reference_content", bbox=None, content=text)
+        for i, text in enumerate(read)
+    ]
+    ref_text = "\n".join(read)
+    seg = MagicMock()
+    spans = starts_to_spans(ref_text, [ref_text.find(entry) for entry in read])
+    seg.segment_spans.return_value = (spans, 0.99, len(read), len(read))
+
+    def fake_parse(self, segments):
+        return [
+            PaperReference(
+                bib_id=bib_id,
+                title=re.search(r"Study \d+", segment).group(),
+                authors="Author, A.",
+                year=2001,
+                container="Journal of Tests",
+                volume="1",
+                first_page="1",
+            )
+            for bib_id, segment in enumerate(segments, start=1)
+        ]
+
+    with (
+        patch("bibr.extract.ref_extractor._get_geom_segmenter", return_value=seg),
+        patch.object(ReferenceExtractor, "_parse_references_ner_aligned", fake_parse),
+    ):
+        ex._ref_seg_strategy, ex._ref_parse_strategy = "geom", "ner"
+        refs = await ex.extract(pd.DataFrame({"text": read, "page_number": [5] * len(read)}))
+
+    # With more than nine entries, an order as text ("[10]" before "[2]") shows as well.
+    assert [(ref.bib_id, ref.title) for ref in refs] == [
+        (number, f"Study {number}") for number in range(1, 13)
+    ]

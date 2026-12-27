@@ -111,6 +111,25 @@ def test_float_ids_are_positions_in_document_order(demo_paper):
     ]
 
 
+def test_a_late_first_row_leaves_its_section_in_place(demo_paper):
+    """The order is that of the rows: an inserted row has a new, higher text_id."""
+    contents = demo_paper.contents
+    contents.sentences = [
+        PaperSentence(text_id=9, text="RESEARCH ARTICLE", section_id=1, paragraph_id=1),
+        PaperSentence(text_id=1, text="We measured the thing.", section_id=1, paragraph_id=2),
+        PaperSentence(text_id=2, text="It replicated prior work.", section_id=2, paragraph_id=3),
+    ]
+    contents.xrefs = []
+    contents.links = []
+    contents.equations = []
+    headers = [section.header for section in contents.sections if section.section_id in (1, 2)]
+
+    payload = _export_paper_payload(demo_paper)
+
+    assert [section["header"] for section in payload["section"]][:2] == headers
+    assert [row["section_id"] for row in payload["text"]] == [1, 1, 2]
+
+
 def test_section_ids_are_positions_in_document_order(demo_paper):
     """A section appended late (an unheaded abstract found after the body) is
     numbered where its text is, and links to sections follow."""
@@ -219,6 +238,36 @@ def test_a_heading_without_text_keeps_its_place(demo_paper):
         "Methods",
         "Participants",
         "Results",
+    ]
+
+
+def test_a_parent_section_comes_before_its_children(demo_paper):
+    """A heading without text goes behind the section listed before it, but never
+    ahead of the section it belongs to."""
+    contents = demo_paper.contents
+    contents.sections = [
+        contents.sections[0],
+        PaperSection(1, "Introduction", 1, 0, section_type=CanonicalSection.INTRODUCTION),
+        PaperSection(2, "Aims", 1, 0, section_type=CanonicalSection.INTRODUCTION),
+        PaperSection(3, "Methods", 1, 0, section_type=CanonicalSection.METHODS),
+        PaperSection(4, "Results", 2, 2, section_type=CanonicalSection.RESULTS),
+    ]
+    contents.sentences = [
+        PaperSentence(text_id=1, text="Intro sentence.", section_id=1, paragraph_id=1),
+        PaperSentence(text_id=2, text="Methods sentence.", section_id=3, paragraph_id=2),
+        PaperSentence(text_id=3, text="Aims sentence.", section_id=2, paragraph_id=3),
+    ]
+    contents.xrefs = []
+    contents.links = []
+    contents.equations = []
+
+    payload = _export_paper_payload(demo_paper)
+
+    assert [(s["section_id"], s["header"], s["parent_section_id"]) for s in payload["section"]] == [
+        (1, "Introduction", None),
+        (2, "Methods", None),
+        (3, "Aims", None),
+        (4, "Results", 3),
     ]
 
 

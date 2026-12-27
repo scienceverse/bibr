@@ -172,3 +172,35 @@ def test_shared_tokenizer_blocks_vocab_mutations_and_overlay_rejects_pairs(tmp_p
         t_sec.encode_batch([("a", "b")])
     with pytest.raises(ValueError, match="_AddedTokensOverlay"):
         t_sec.encode_batch([["a", "b"]], is_pretokenized=True)
+
+
+def test_tokenizer_spec_disk_cache_and_clear_cache(tmp_path, monkeypatch):
+    """Canonical tokenizer spec is cached on disk and clear_tokenizer_cache drops in-RAM state."""
+    monkeypatch.setenv("BIBR_ORT_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(ot, "_MIN_SPEC_CACHE_BYTES", 0)
+    monkeypatch.setattr(ot, "_PARSED_TOKENIZER_CACHE", ot.OrderedDict())
+    monkeypatch.setattr(ot, "_PATH_SPEC_CACHE", {})
+
+    p = _make_bpe_tokenizer_json(tmp_path / "tok.json")
+    t1 = ot.load_shared_tokenizer(p)
+    assert t1.encode("hello world").ids
+
+    # Disk spec cache file was written; clearing in-memory caches reloads without re-canonicalizing.
+    spec_files = list((tmp_path / "cache").glob("tokspec_*.json"))
+    assert len(spec_files) == 1
+
+    ot.clear_tokenizer_cache()
+    assert len(ot._PARSED_TOKENIZER_CACHE) == 0
+    assert len(ot._PATH_SPEC_CACHE) == 0
+
+    called = {"canon": 0}
+    real_canon = ot._canonicalize_tokenizer_json
+
+    def _spy(*args, **kwargs):
+        called["canon"] += 1
+        return real_canon(*args, **kwargs)
+
+    monkeypatch.setattr(ot, "_canonicalize_tokenizer_json", _spy)
+    t2 = ot.load_shared_tokenizer(p)
+    assert called["canon"] == 0
+    assert t2.encode("hello world").ids == t1.encode("hello world").ids

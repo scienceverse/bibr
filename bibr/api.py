@@ -899,6 +899,9 @@ def _preflight_llm(settings: GlobalSettings | None, pipeline_kwargs: Mapping[str
             from bibr.exceptions import ConfigurationError
 
             raise ConfigurationError(problem)
+    from bibr.clients.ref_llm import preflight_key
+
+    preflight_key(effective, pipeline_kwargs.get("ref_parse_strategy"))
     return mode
 
 

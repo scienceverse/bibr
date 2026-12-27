@@ -74,13 +74,14 @@ class OpenAIProvider:
         api_key = self._settings.llm.api_key
         if not api_key and not self._settings.llm.base_url:
             raise ValueError("OpenAI API key required. Set LLM_API_KEY environment variable.")
+        refuse_plaintext_llm_key(
+            self._settings.llm.base_url,
+            api_key,
+            allow_insecure_http=self._settings.llm.allow_insecure_http,
+            provider=self.name,
+        )
         kwargs: dict = {"async_client": True, "api_key": api_key or "not-needed"}
         if self._settings.llm.base_url:
-            refuse_plaintext_llm_key(
-                self._settings.llm.base_url,
-                api_key,
-                allow_insecure_http=self._settings.llm.allow_insecure_http,
-            )
             kwargs["base_url"] = self._settings.llm.base_url
             # A custom base_url means a local/self-hosted OpenAI-compatible
             # server (LM Studio, vLLM, llama.cpp, …). Those commonly reject

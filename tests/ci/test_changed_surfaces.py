@@ -76,6 +76,23 @@ def test_dockerfile_selects_container_and_the_suite_that_tests_it() -> None:
     }
 
 
+def test_native_sources_select_python_package_and_container() -> None:
+    changed_surfaces = load_changed_surfaces()
+    for path in (
+        "native/_bibr_gbm.pyx",
+        "native/pyproject.toml",
+        "native/setup.py",
+        "native/build-constraints.txt",
+    ):
+        assert changed_surfaces.classify_paths([path]) == {
+            "python": True,
+            "package": True,
+            "docs": False,
+            "container": True,
+            "workflow": False,
+        }
+
+
 def test_spaces_scaffold_selects_python_suite_without_serve_container() -> None:
     changed_surfaces = load_changed_surfaces()
     assert changed_surfaces.classify_paths(["spaces/huggingface/app.py"]) == {

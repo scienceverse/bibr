@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 def _caption(
     caption_id: str,
@@ -416,3 +418,94 @@ def test_margin_side_caption_attaches_two_column_side_by_side_figures():
     assert "margin_side_caption" in assigned["f5"].reasons
     assert assigned["f4"].object_id == "figure:4"
     assert "margin_side_caption" in assigned["f4"].reasons
+
+
+def test_captions_below_their_figures_skip_a_figure_without_a_caption():
+    """The number would match the second figure, the place says the third."""
+    captions = [
+        _caption("c1", "Figure 1. First plot.", "figure", 1, (100, 210, 900, 240), 1),
+        _caption("c2", "Figure 2. Second plot.", "figure", 1, (100, 810, 900, 840), 4),
+    ]
+    targets = [
+        _target("figure:1", "figure", 1, (100, 50, 900, 200), 0),
+        _target("figure:2", "figure", 1, (100, 450, 900, 550), 2),
+        _target("figure:3", "figure", 1, (100, 650, 900, 800), 3),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["c1"].object_id == "figure:1"
+    assert assigned["c2"].object_id == "figure:3"
+
+
+def _paper_with_a_caption_between_two_figures(sides: list[str]):
+    """One caption and one figure on each page of *sides*, then a page with two figures."""
+    boxes = {"above": (100, 100, 900, 380), "below": (100, 440, 900, 720)}
+    captions = [
+        _caption(
+            f"c{page}", f"Figure {page}. Plot.", "figure", page, (100, 400, 900, 420), 3 * page
+        )
+        for page in range(1, len(sides) + 2)
+    ]
+    targets = [
+        _target(f"figure:{page}", "figure", page, boxes[side], 3 * page + 1)
+        for page, side in enumerate(sides, start=1)
+    ]
+    last = len(sides) + 1
+    targets += [
+        _target("figure:98", "figure", last, boxes["above"], 3 * last - 1),
+        _target("figure:99", "figure", last, boxes["below"], 3 * last + 1),
+    ]
+    return _assigned(captions, targets, same_page_only=True)[f"c{last}"].object_id
+
+
+def test_a_caption_between_two_figures_has_the_one_on_the_papers_usual_side():
+    assert _paper_with_a_caption_between_two_figures(["above", "above"]) == "figure:98"
+    assert _paper_with_a_caption_between_two_figures(["below", "below"]) == "figure:99"
+
+
+def test_a_caption_between_two_figures_abstains_without_a_usual_side():
+    assert _paper_with_a_caption_between_two_figures(["above"]) is None
+    assert _paper_with_a_caption_between_two_figures(["above", "below", "above"]) is None
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: a caption joined to the right figure is still marked "
+        '"explicit_number_mismatch" when the figure\'s running number is another one '
+        "than the printed number"
+    ),
+)
+def test_correct_assignment_with_shifted_provisional_id_records_pair_not_mismatch():
+    captions = [
+        _caption("c1", "Figure 1. First plot.", "figure", 1, (50, 210, 450, 240), 1),
+        _caption("c2", "Figure 2. Second plot.", "figure", 1, (550, 760, 950, 790), 4),
+    ]
+    targets = [
+        _target("figure:1", "figure", 1, (50, 50, 450, 200), 0),
+        _target("figure:2", "figure", 1, (50, 450, 450, 600), 2),
+        _target("figure:3", "figure", 1, (550, 550, 950, 750), 3),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["c2"].object_id == "figure:3"
+    assert "explicit_number_mismatch" not in assigned["c2"].reasons
+
+
+def test_order_consistent_alignment_handles_intervening_uncaptioned_figure():
+    captions = [
+        _caption("c1", "Figure 1. First plot.", "figure", 1, (100, 210, 900, 240), 1),
+        _caption("c2", "Figure 2. Second plot.", "figure", 1, (100, 810, 900, 840), 4),
+    ]
+    targets = [
+        _target("figure:1", "figure", 1, (100, 50, 900, 200), 0),
+        _target("figure:2", "figure", 1, (100, 450, 900, 550), 2),
+        _target("figure:3", "figure", 1, (100, 650, 900, 800), 3),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["c1"].object_id == "figure:1"
+    assert assigned["c2"].object_id == "figure:3"

@@ -20,10 +20,12 @@ Pure Python — no torch, no gold dependency. Ported from the boundary-eval
 
 from __future__ import annotations
 
+import re
+
 from rapidfuzz import fuzz
 
 from bibr.utils.constants import ANCHOR_LEN, ANCHOR_PROMPT_CHARS
-from bibr.utils.text import collapse_ws
+from bibr.utils.text import ENTRY_NUMBER, collapse_ws
 
 __all__ = [
     "ANCHOR_LEN",
@@ -35,6 +37,11 @@ __all__ = [
 ]
 
 _FUZZY_MIN_SCORE = 85
+
+# A fuzzy match this few characters away from the start of a line means that line.
+_FUZZY_START_SLACK = 3
+
+_ENTRY_NUMBER_RE = re.compile(rf"{ENTRY_NUMBER}\D")
 
 # A layout line whose collapsed text is shorter than this cannot be located
 # reliably (page numbers, stray markers) — skip it rather than fuzzy-match it
@@ -82,6 +89,32 @@ def _best_fuzzy_position(text: str, anchor: str) -> int:
 
 def _is_line_start(text: str, pos: int) -> bool:
     return pos == 0 or text[pos - 1] == "\n"
+
+
+def _nearest_line_start(text: str, pos: int) -> int:
+    """The line start next to *pos*, where a fuzzy match begins, or *pos* itself.
+
+    The best alignment can take in the last characters of the line before, or
+    miss the first ones of its own line ("slam, A." for "Aslam, A.").
+    """
+    for distance in range(_FUZZY_START_SLACK + 1):
+        for near in (pos - distance, pos + distance):
+            if 0 <= near < len(text) and _is_line_start(text, near):
+                return near
+    return pos
+
+
+def _continues_a_number(text: str, pos: int, line: str) -> bool:
+    """Whether *line*, located at *pos*, goes on with a number of the text.
+
+    The text joins a DOI over a line break, so the printed line "003. PubMed
+    PMID: 26365896." stands in it right after "...2015.08.", and a fuzzy match
+    can begin on the last digit of a DOI. A line with the number of an entry
+    opens one all the same: its number can be joined to the DOI by mistake.
+    """
+    if pos == 0 or not text[pos].isdigit() or text[pos - 1].isspace():
+        return False
+    return not _ENTRY_NUMBER_RE.match(line)
 
 
 def _choose_exact_position(
@@ -178,12 +211,14 @@ def align_line_starts(ref_text: str, line_texts: list[str], is_boundary: list[bo
             advance = False
             if chosen == -1:
                 fuzzy = _best_fuzzy_position(ref_text[cursor:], probe)
-                if fuzzy != -1 and cursor + fuzzy not in claimed:
-                    chosen = cursor + fuzzy
-                    advance = True
+                if fuzzy != -1:
+                    start = _nearest_line_start(ref_text, cursor + fuzzy)
+                    if start not in claimed:
+                        chosen = start
+                        advance = True
         if chosen == -1:
             continue
-        if boundary:
+        if boundary and not _continues_a_number(ref_text, chosen, full):
             starts.append(chosen)
             claimed.add(chosen)
         if advance:

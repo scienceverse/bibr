@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import ExitStack
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -171,6 +171,10 @@ _METHODS_PART_HEADING_RE = re.compile(
 )
 
 
+# Headings have six levels.
+_DEEPEST_LEVEL = 6
+
+
 def _names_its_part(section: PaperSection) -> bool:
     """Whether a heading's own words name the part it is typed as: a part
     word ("Data and methods", "Результаты исследования") or, for methods, a
@@ -216,9 +220,10 @@ def _inherit_child_section_types(
     The classifier and the LLM type each heading alone, so "3.2 Structural
     characterization" under "3 Results" reads as methods. A child that is
     ENDNOTE or IMRaD-typed by the model, the LLM or a parent takes its
-    parent's IMRaD type when the parent is confirmed: by numbering (3.2 -> 3)
-    or as a part-name heading ("Results"). An untyped child takes the type of
-    any IMRaD-typed parent. Under an untyped parent (a "Study 1" scope or a
+    parent's IMRaD type when the parent is confirmed: by numbering (3.2 -> 3),
+    as a part-name heading ("Results"), or as a subsection that lies in such a
+    part and has its type. An untyped child takes the type of any IMRaD-typed
+    parent. Under an untyped parent (a "Study 1" scope or a
     topic heading) an untyped child takes the methods, results or discussion
     type of the sibling printed just before it, so "Virtual reality scenario"
     after "Participants" stays methods. Children typed from their own heading text (alias hits) keep
@@ -226,11 +231,14 @@ def _inherit_child_section_types(
     inherited type. ``only_ids`` limits the children considered.
     """
     from bibr.paper_contents import CanonicalSection
+    from bibr.structure.section_classifier import may_be_ai_topic
     from bibr.structure.section_tree import (
         IMRAD_ANCHORS,
         is_part_heading,
+        names_discussion_part,
         numbering_parent_ids,
     )
+    from bibr.utils.text import normalize_text
 
     inheriting = IMRAD_ANCHORS | {CanonicalSection.UNKNOWN, CanonicalSection.ENDNOTE, None}
     # A results or discussion guess is not pulled back into the introduction
@@ -242,6 +250,19 @@ def _inherit_child_section_types(
     untyped_types = (CanonicalSection.UNKNOWN, None)
     by_id = {section.section_id: section for section in sections}
     numbered_parents = numbering_parent_ids(sections)
+
+    def in_a_part(section: PaperSection) -> bool:
+        above: PaperSection | None = section
+        for _ in range(_DEEPEST_LEVEL):
+            if above is None or above.level == 0 or above.section_type != section.section_type:
+                return False
+            if is_part_heading(above.header or ""):
+                return True
+            if above.parent_section_id is None:
+                return False
+            above = by_id.get(above.parent_section_id)
+        return False
+
     last_child: dict[int, PaperSection] = {}
     for section in sections:
         previous = None
@@ -251,6 +272,16 @@ def _inherit_child_section_types(
         if only_ids is not None and section.section_id not in only_ids:
             continue
         if section.level == 0 or section.section_type not in inheriting:
+            continue
+        if section.section_type == CanonicalSection.ENDNOTE and may_be_ai_topic(section.header):
+            holder = by_id.get(section.parent_section_id or 0)
+            if holder is not None and holder.section_type in (
+                CanonicalSection.METHODS,
+                CanonicalSection.RESULTS,
+            ):
+                section.section_type = holder.section_type
+                section.classification_score = 0.75
+                section.classification_source = "parent_context"
             continue
         if section.classification_source in _HEADING_TYPE_SOURCES:
             continue
@@ -262,7 +293,7 @@ def _inherit_child_section_types(
             if section.parent_section_id is None:
                 continue
             parent = by_id.get(section.parent_section_id)
-            if parent is None or not (untyped or is_part_heading(parent.header or "")):
+            if parent is None or not (untyped or in_a_part(parent)):
                 continue
         source = parent
         if (
@@ -282,6 +313,16 @@ def _inherit_child_section_types(
             or source.section_type not in IMRAD_ANCHORS
             or source.section_type == section.section_type
             or (section.section_type in late_types and source.section_type in early_types)
+            # "Discussion of the results", printed as the last subsection of "Results".
+            # A "Focus group discussion" is a topic.
+            or (
+                section.section_type == CanonicalSection.DISCUSSION
+                and names_discussion_part(section.header or "")
+                and (
+                    is_part_heading(section.header or "")
+                    or normalize_text(section.header or "").startswith("discussion")
+                )
+            )
         ):
             continue
         section.section_type = source.section_type
@@ -450,6 +491,10 @@ def _gate_non_imrad_section_types(
             section.classification_score = 0.0
             retitled.add(section.section_id)
     if retitled:
+        for section in body:
+            # What they hold waited for their type.
+            if section.parent_section_id in retitled:
+                retitled.add(section.section_id)
         _inherit_child_section_types(sections, only_ids=retitled)
 
     if not review_body:
@@ -469,11 +514,13 @@ def _gate_non_imrad_section_types(
     # ("4. Literature review" > "4.1") or guessed introduction on their own
     # ("Introduction" > "Scope of this review"). A heading that only follows
     # the Introduction in an unnumbered commentary got its type from that
-    # parent, and is body.
+    # parent, and is body. So is one below an introduction whose heading bibr
+    # added.
     intro_roots = {
         s.section_id
         for s in body
         if s.section_type == CanonicalSection.INTRODUCTION
+        and not s.header_is_synthetic
         and (s.section_id == first_intro or s.classification_source in _HEADING_TYPE_SOURCES)
     }
     numbered_parents = numbering_parent_ids(sections)
@@ -623,11 +670,13 @@ async def _classify_sections(
     *,
     classifier_resources: ClassifierResources | None = None,
     settings: GlobalSettings | None = None,
-) -> None:
+) -> set[int]:
     """Section classification (lookup + LLM fallback), title tagging,
     layout-hint overrides, and scoped hierarchy assignment. Mutates
-    ``contents``. Study-scope ids are transient locals — never serialized."""
+    ``contents``. Study-scope ids are transient locals — never serialized.
+    Returns the headings for :func:`nest_below_introduction`."""
     from bibr.paper_contents import CanonicalSection
+    from bibr.structure.heading_styles import nest_by_print
     from bibr.structure.section_classifier import (
         classify_headers_batch,
         classify_headers_batch_async,
@@ -755,12 +804,55 @@ async def _classify_sections(
     # the same IMRaD 1-2 shape as the PDF path (output uniformity by design —
     # see specs/2026-06-15-docx-hierarchy-flattening-issue.md).
     assign_hierarchy_from_top_level(contents.sections, scope_ids=scope_ids, marker_ids=set(markers))
+    # The type a heading is printed in shows levels its name and order cannot.
+    lower = nest_by_print(contents.sections, marker_ids=set(markers))
     if structured_abstract is not None:
         abstract, labels = structured_abstract
         for section in labels:
             section.level = min(abstract.level + 1, 6)
             section.parent_section_id = abstract.section_id
     _inherit_child_section_types(contents.sections)
+    return lower
+
+
+def _join_empty_abstract_heading(contents: PaperContents, populated_ids: set[int]) -> None:
+    """Name the abstract by the heading in another language printed above it.
+
+    The parser opens an "Abstract" of its own for a region the layout model
+    labels abstract, unless the heading above it reads "Abstract" or "Summary".
+    Under "RIASSUNTO" the printed heading then stands empty beside it. With a
+    third abstract heading in the paper it is open whose text that is.
+    """
+    from bibr.paper_contents import CanonicalSection, is_foreign_abstract_heading
+
+    abstracts = [
+        section
+        for section in contents.sections
+        if section.level > 0 and section.section_type == CanonicalSection.ABSTRACT
+    ]
+    if len(abstracts) != 2:
+        return
+    printed, added = abstracts
+    held_ids = (
+        populated_ids
+        | {figure._body_section_id for figure in contents.figures}
+        | {table._body_section_id for table in contents.tables}
+        | {section.parent_section_id for section in contents.sections}
+    )
+    if (
+        contents.sections.index(added) != contents.sections.index(printed) + 1
+        or not is_foreign_abstract_heading(printed.header or "")
+        or printed.section_id in held_ids
+        or not added.header_is_synthetic
+        or added.section_id not in populated_ids
+    ):
+        return
+    added.header = printed.header
+    added.header_is_synthetic = False
+    added.classification_source = printed.classification_source
+    added.classification_score = printed.classification_score
+    added.provenance = printed.provenance
+    contents.sections.remove(printed)
 
 
 async def _normalize_section_structure(
@@ -780,11 +872,24 @@ async def _normalize_section_structure(
     passes run unconditionally (pure, no LLM). Mutates ``contents``.
     """
     from bibr.paper import enforce_imrad_order, enforce_section_sanity
-    from bibr.paper_contents import CanonicalSection
+    from bibr.paper_contents import CanonicalSection, is_box_heading
     from bibr.structure.implicit_sections import (
+        _BODY_TYPES,
         _demote_synthetic_non_imrad_abstract,
         resume_body_after_floats,
+        resume_introduction_after_asides,
     )
+
+    # A box ("Highlights") is no part of the body, whatever its text reads like.
+    opening_boxes = []
+    for section in contents.sections:
+        if is_box_heading(section.header or "") and section.section_type in _BODY_TYPES:
+            if section.section_type == CanonicalSection.INTRODUCTION:
+                opening_boxes.append(
+                    (section, section.classification_source, section.classification_score)
+                )
+            section.section_type = CanonicalSection.UNKNOWN
+            section.classification_source, section.classification_score = None, 0.0
 
     # Before the front matter is read: an opening cut by a page-foot author note
     # is one run of text again when the implicit Introduction is looked for.
@@ -801,6 +906,14 @@ async def _normalize_section_structure(
         )
     else:
         _demote_synthetic_non_imrad_abstract(contents)
+
+    # An Introduction found just now, without a heading, can be cut by a box too.
+    resume_introduction_after_asides(contents)
+    if not any(s.section_type == CanonicalSection.INTRODUCTION for s in contents.sections):
+        # The opening can still be filed under the box: its type says where.
+        for section, source, score in opening_boxes:
+            section.section_type = CanonicalSection.INTRODUCTION
+            section.classification_source, section.classification_score = source, score
 
     # Keep a front-matter TITLE section ahead of any opening ABSTRACT/INTRODUCTION
     # when front-matter splitting placed them before it.
@@ -827,8 +940,9 @@ async def _normalize_section_structure(
             contents.sections.insert(first_open_idx, title_sec)
 
     populated_ids = {s.section_id for s in contents.sentences if s.section_id is not None}
+    _join_empty_abstract_heading(contents, populated_ids)
     enforce_imrad_order(contents.sections, populated_ids)
-    enforce_section_sanity(contents.sections)
+    enforce_section_sanity(contents.sections, populated_ids)
 
 
 def _attach_front_matter_resolution(
@@ -1447,6 +1561,28 @@ async def _read_printed_citation(
         logger.warning("Reading the printed citation failed", exc_info=True)
 
 
+def _read_page_heads(contents: PaperContents, settings: GlobalSettings) -> None:
+    """Collect the running heads that print the paper's volume (``page_head_citation``).
+
+    With ``SELF_CITATION_METADATA`` on, on an input that does not declare its own
+    metadata. No model reads them, so it needs neither an LLM nor the parser.
+    """
+    if (
+        getattr(settings, "SELF_CITATION_METADATA", False) is not True
+        or getattr(contents, "preparsed_metadata", None) is not None
+    ):
+        return
+    from bibr.extract.page_head_citation import manuscript_lines, read_page_heads
+
+    contents.page_heads = read_page_heads(
+        [
+            *(contents.detected_headers or ()),
+            *(contents.detected_footers or ()),
+            *manuscript_lines(contents),
+        ]
+    )
+
+
 def _decide_record_fields(paper_metadata, *, native: bool, doc_info_authors=None) -> None:
     """Decide the fields the core extractor decides, when it did not run.
 
@@ -1496,6 +1632,33 @@ def _decide_record_fields(paper_metadata, *, native: bool, doc_info_authors=None
         )
 
 
+def _lists_linked_affiliations(text: str, linked: Collection[str], names: Collection[str]) -> bool:
+    """Whether *text* is a list that has gone to its authors: "West University (Kell); East ...".
+
+    The tagger can read such a list as one affiliation, which no author carries, or read one
+    address of it up to somewhere in its names: "West University (Kell, Moss". *linked* are the
+    addresses of the authors and *names* their family names and initials.
+    """
+    from bibr.extract.research_integrity import affiliation_key
+
+    people = " ".join(re.findall(r"\(([^()]*)", text)).casefold()
+    if not any(
+        re.search(rf"\b{re.escape(name.casefold())}(?!\w)", people) for name in names if name
+    ):
+        return False
+    keys = {affiliation_key(address) for address in linked} - {""}
+    address, bracket, _ = text.rpartition(" (")
+    if bracket and affiliation_key(address) in keys:
+        return True
+    rest = affiliation_key(text)
+    found = 0
+    for key in sorted(keys, key=len, reverse=True):
+        if key in rest:
+            rest = rest.replace(key, " ")
+            found += 1
+    return found > 1
+
+
 def _apply_front_matter_rules(contents, paper_metadata, *, abstained: bool = False) -> None:
     """What the local front-matter rules add to the tagger's answer, in a run with no LLM.
 
@@ -1524,6 +1687,12 @@ def _apply_front_matter_rules(contents, paper_metadata, *, abstained: bool = Fal
         return
     tagged = getattr(contents, "front_tagger_result", None)
     rows = tagged.affiliation_rows() if tagged is not None else []
+    linked = {t for a in paper_metadata.authors for t in (a.affiliation or "").split("; ")}
+    names = {a.family or "" for a in paper_metadata.authors}
+    for author in paper_metadata.authors:
+        initials = [word[0] for word in f"{author.given or ''} {author.family or ''}".split()]
+        names |= {"".join(initials), "".join(f"{letter}." for letter in initials)}
+    rows = [row for row in rows if not _lists_linked_affiliations(row.text, linked, names)]
     if rows and not paper_metadata.affiliations:
         apply_decision(
             paper_metadata,
@@ -2066,6 +2235,7 @@ async def post_parse(
     )
     from bibr.extract.ref_extractor import _resolve_ref_strategies
     from bibr.paper import doc_info_candidates
+    from bibr.structure.heading_styles import nest_below_introduction
 
     # Single LLMClient for the entire post-parse pipeline — shared across
     # section classification, implicit section detection, and metadata extraction
@@ -2139,6 +2309,8 @@ async def post_parse(
         def on_core_ready(metadata: Any) -> None:
             _prefetch_ror_for(metadata, include_funders=False)
 
+    _read_page_heads(contents, effective_settings)
+
     # The client is shared across concurrently-processed files; the contextvar
     # scopes usage attribution to this file's task tree (no snapshot diffing).
     # The key is unique per invocation (not the bare content hash) so
@@ -2207,7 +2379,7 @@ async def post_parse(
     with ExitStack() as pending_prefetches, usage_file_context(usage_key):
         try:
             # --- Sections: classify then normalize (implicit + enforce) ---
-            await _classify_sections(
+            lower_headings = await _classify_sections(
                 contents,
                 layout_hints,
                 no_llm,
@@ -2228,6 +2400,9 @@ async def post_parse(
                 file_hash,
                 settings=effective_settings,
             )
+            if lower_headings:
+                moved = nest_below_introduction(contents.sections, lower_headings)
+                _inherit_child_section_types(contents.sections, only_ids=moved)
             detected_title = contents.detected_title
             if expected_identity is None and _tagged_title_page_stands(contents):
                 contents.front_matter_resolution, front_matter_issues = None, ()
@@ -2398,6 +2573,16 @@ async def post_parse(
             from bibr.structure.statement_sections import section_labelled_statements
 
             section_labelled_statements(contents)
+
+            # The title and the authors are known now. They were read from the
+            # headings of the first page, so those could not change before.
+            from bibr.structure.page_labels import unsection_page_labels
+
+            unsection_page_labels(
+                contents,
+                paper_metadata.title,
+                [(author.given, author.family) for author in paper_metadata.authors],
+            )
 
             if cite_issues:
                 metadata_issues.extend(cite_issues)
@@ -2647,6 +2832,11 @@ def _build_paper(
         ".htm": "HTML",
         ".epub": "EPUB",
     }.get(ext_lower, "UNKNOWN")
+
+    # The front-matter readers see the first two pages; many papers print their
+    # licence on the last one, or without the version those readers ask for.
+    if not paper_metadata.license and (licence := contents.printed_licence):
+        paper_metadata.license = licence
 
     input_file_obj = InputFile(path=file_name)
     input_file_obj.file_hash = file_hash

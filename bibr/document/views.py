@@ -267,16 +267,17 @@ def page_lines(page: Page) -> list[dict[str, Any]]:
     [] for a page without columns, including a failed page: check
     ``page.error`` and ``DocumentLayer.columns_freed``.
     """
-    from bibr.ocr.pdf_inspection import _break_wrapped_lines, _page_line_dicts
+    from bibr.ocr.pdf_inspection import _break_wrapped_lines, _chars_as_shown, _page_line_dicts
     from bibr.ocr.ref_geometry import group_chars_into_lines
 
     if page.cols is None or page.crop_box is None or page.rotation is None:
         return []
+    chars, box, turn = _chars_as_shown(page_chars(page), page.crop_box, page.rotation)
     return _page_line_dicts(
-        group_chars_into_lines(_break_wrapped_lines(page_chars(page)), page.index),
+        group_chars_into_lines(_break_wrapped_lines(chars), page.index),
         page.index + 1,
-        page.crop_box,
-        page.rotation,
+        box,
+        turn,
     )
 
 

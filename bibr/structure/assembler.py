@@ -12,14 +12,154 @@ to segmented prose with :class:`bibr.input.sentence_offsets.SentenceIndex`.
 
 from __future__ import annotations
 
+import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from bibr.paper_contents import PaperSentence, Provenance
 
+from bibr.utils.inline_markup import escape
 from bibr.utils.text import normalize_unicode
+
+# A number set directly after a full stop, before a capital or at the end of the text
+# ("UK sites.16 Country-specific approval"), or a list of them ("sites.16,18–20", "sites.16 18").
+_NUMBER_AFTER_STOP_RE = re.compile(
+    r"(?<!\S)(?P<word>\S+?)[.!?][)”\"’]?"
+    r"(?P<number>(?P<first>\d{1,3})(?:(?:\s?[,–-]\s?|\s)\d{1,3})*)"
+    r"(?:\s+(?=[“\"‘]?[A-ZÀ-ÖØ-Þ])|\s*$)"
+)
+_SPACE_IN_NUMBER_RE = re.compile(r"\d\s+\d")
+# Words whose full stop ends no sentence: shortened ones, initials, and "M.Sc" or "e.g".
+_SHORTENED_WORD_RE = re.compile(
+    r"\W*(?:(?i:al|approx|cf|co|corp|dr|inc|jr|ltd|sr|vs)|[^\W\d_]|.*[^\W\d_]\..*)"
+)
+_FONT_TAG_RE = re.compile(r"</?[bi]>")
+_RAISED_NUMBER_RE = re.compile(r"<sup>\s*(\d{1,3})")
+
+
+def _counts_its_items(markup: str) -> bool:
+    """Whether a paragraph is a list with raised numbers: "¹ Univ A, Oslo. ² Univ B, Rome.³ Univ C".
+
+    It opens with such a number, and the others count on from there. Each belongs to the
+    words behind it, also where no space is printed before it.
+    """
+    numbers = [int(number) for number in _RAISED_NUMBER_RE.findall(markup)]
+    return (
+        len(numbers) > 1
+        and _RAISED_NUMBER_RE.match(markup.lstrip()) is not None
+        and all(after == before + 1 for before, after in pairwise(numbers))
+    )
+
+
+def _break_after_citations(text: str, segments: list[str], styled: str | None) -> list[str]:
+    """*segments* of *text*, each sentence with the raised citation number set after it.
+
+    The segmenter reads "sites.16 Country" with no space after the full stop. It then
+    finds no break there, or one that gives the number to the next sentence. *styled* is
+    *text* with its formatting. Only a raised number is a citation: one on the line belongs
+    to the word before it ("SPSS ver.26 Armonk", "Exp.1 Group A").
+    """
+    if not styled or "<sup>" not in styled:
+        return segments
+    markup = _FONT_TAG_RE.sub("", styled)
+    if _counts_its_items(markup):
+        return segments
+    numbers = []
+    for match in _NUMBER_AFTER_STOP_RE.finditer(text):
+        start = match.start("number")
+        before = escape(text[max(match.start(), start - 4) : start])
+        if _SPACE_IN_NUMBER_RE.search(match["number"]):
+            # "in vivo.16 18 It": all of them are raised, or the last one opens the sentence.
+            parts = match["number"].split()
+            lists = [f"{gap.join(parts)}</sup>" for gap in (" ", "</sup> <sup>")]
+        else:
+            lists = [match["first"]]
+        if not _SHORTENED_WORD_RE.fullmatch(match["word"]) and any(
+            f"{before}<sup>{number}" in markup for number in lists
+        ):
+            numbers.append((start, match.end()))
+    if not numbers:
+        return segments
+    breaks = {len(text)}
+    cursor = 0
+    for segment in segments:
+        cursor = text.find(segment.strip(), cursor)
+        if cursor < 0:  # not a piece of the text as it stands
+            return segments
+        breaks.add(cursor)
+        cursor += len(segment.strip())
+    for start, end in numbers:
+        breaks.difference_update(range(start, end))
+        breaks.add(end)
+    return [text[start:end] for start, end in pairwise(sorted(breaks))]
+
+
+# The letter of a figure's panel, which opens a sentence: "(D)", "E.", "b".
+_PANEL_LETTER_RE = re.compile(r"\(?[A-Za-z][).,]?")
+# The panels behind the number of their figure: "Figures 2" + "A–C show".
+_PANELS_RE = re.compile(r"[A-Z](?![\w\s])")
+# The next item of a list or line of affiliations: "2. Second", "6 Pukka". No item: "2.0 Facilitators".
+_NEXT_ITEM_RE = re.compile(r"\d+(?:[,;–-]\d+)*\.?\)?\s+[A-Z]")
+# The number of a note or an address, alone in front of its text: "1" + "Of course, this".
+_NOTE_NUMBER_RE = re.compile(r"\d{1,2}")
+_WORD_RE = re.compile(r"[^\W_]+")
+_LONGEST_WORD = 60
+
+
+def _inside_word(text: str, at: int, words: Counter[str]) -> bool:
+    """Whether *at* lies inside a word or a number of *text*.
+
+    That no space is printed there does not show it. A sentence can open right
+    behind a raised citation number ("a poor outcome.14|We hypothesize"), and a
+    line can lose its break ("Conceptualisation|PAA: Writing"). Before a capital
+    the two parts are one word only when the paper has it elsewhere too
+    ("js|Psych"; *words* counts the words of the whole paper).
+    """
+    before, after = text[at - 1], text[at]
+    if not (before.isalnum() and after.isalnum()):
+        return False
+    if after.isdigit():
+        return before.isdigit() or _NEXT_ITEM_RE.match(text, at) is None
+    if not after.isupper():
+        return True
+    if before.isdigit():
+        return _PANELS_RE.match(text, at) is not None
+    start = end = at
+    while start > 0 and at - start < _LONGEST_WORD and text[start - 1].isalnum():
+        start -= 1
+    while end < len(text) and end - at < _LONGEST_WORD and text[end].isalnum():
+        end += 1
+    return words[text[start:end].casefold()] > 1
+
+
+def _mend_cuts(text: str, segments: list[str], words: Counter[str]) -> list[str]:
+    """Join what a limit inside a word, behind a panel's letter or a note's number cut apart.
+
+    The sentence model sets such a limit now and then: "Huatuo|GPT-o1 is a model",
+    "(D) | Response times by group.", "1|Of course, this is one view."
+    """
+    mended: list[str] = []
+    end = 0
+    for segment in filter(None, map(str.strip, segments)):
+        start = text.find(segment, end)
+        if start < 0:
+            mended.append(segment)
+            continue
+        if mended and (
+            (start == end and _inside_word(text, end, words))
+            or _PANEL_LETTER_RE.fullmatch(mended[-1])
+            or (len(mended) == 1 and _NOTE_NUMBER_RE.fullmatch(mended[0]))
+        ):
+            mended[-1] += text[end:start] + segment
+        else:
+            mended.append(segment)
+        end = start + len(segment)
+    return mended
 
 
 @dataclass
@@ -203,6 +343,7 @@ class DocumentAssembler:
         sentence_counter: int,
         paragraph_counter: int,
         on_sentence: Callable[[Any], None] | None = None,
+        styled_source: Callable[[DeferredText], str | None] = attrgetter("styled"),
     ) -> tuple[list[PaperSentence], int, int]:
         """Turn deferred entries into sentences via *sentence_factory*.
 
@@ -214,7 +355,8 @@ class DocumentAssembler:
         :class:`PaperSentence` (parser-specific fields live there). Every entry
         advances ``paragraph_counter`` — even one that yields no sentence — to
         preserve historical paragraph numbering. ``on_sentence`` runs once per
-        emitted sentence when provided.
+        emitted sentence when provided. ``styled_source(entry)`` is the entry's text
+        with its formatting, which tells raised citation numbers from others.
 
         Populates :attr:`last_text_id` (one slot per entry). Returns
         ``(sentences, next_sentence_counter, next_paragraph_counter)`` so the
@@ -226,6 +368,9 @@ class DocumentAssembler:
             )
 
         seg_iter = iter(all_segments)
+        words = Counter(
+            word.casefold() for entry in self.entries for word in _WORD_RE.findall(entry.text)
+        )
         self.last_text_id = []
         sentences: list[PaperSentence] = []
 
@@ -238,10 +383,8 @@ class DocumentAssembler:
                 # Walk the joined text so each segment is attributed to the page
                 # it was printed on, not the page the paragraph started on.
                 cursor = 0
-                for segment in next(seg_iter):
-                    segment = segment.strip()
-                    if not segment:
-                        continue
+                segments = _break_after_citations(entry.text, next(seg_iter), styled_source(entry))
+                for segment in _mend_cuts(entry.text, segments, words):
                     segment_entry = entry
                     if entry.page_spans:
                         found = entry.text.find(segment, cursor)

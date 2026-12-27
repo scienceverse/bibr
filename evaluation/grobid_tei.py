@@ -44,7 +44,10 @@ can credit survives the conversion. The mapping, element by element:
   roles), each paragraph a text row; figure and table captions and footnotes
   follow as rows of their own. A back-matter wrapper that holds only nested
   divisions is not a section itself; one with a heading or text of its own
-  is, with the nested divisions as its subsections.
+  is, with the nested divisions as its subsections. A typed wrapper often holds
+  the next printed sections, too ("Publisher's note" after "Conflict of
+  interest"). If a heading in it names its role and has text under it, only the
+  sections under such a heading get the role, and the others are ``unknown``.
 
 Every DOI is written bare and lowercase, as the schema requires. A value GROBID
 typed as a DOI but wrapped in other text (``https://doi.org.10.1000/x``,
@@ -85,10 +88,11 @@ from bibr.export.models import _SCHEMA_VERSION, DOI_PATTERN, ISO_DATE_PATTERN, P
 from bibr.input.xml_entities import parse_xml
 from bibr.models import canonicalize_orcid
 from bibr.utils.text import collapse_ws, normalize_doi
+from evaluation.jats_statements import names_contributor_role, under_heading
 
 CONVERTER_NAME = "bibr-grobid-tei"
 # Bump whenever a mapping rule changes, so converted runs can be told apart.
-CONVERTER_VERSION = "1.0"
+CONVERTER_VERSION = "1.1"
 # A converter's own warning codes start with its name (see WarningExport).
 WARNING_PREFIX = "BIBR_GROBID_TEI_"
 
@@ -477,7 +481,7 @@ def _reference(bibl: Any, warnings: list[dict[str, str]], bib_id: int) -> dict[s
 
     article_title = _title(analytic, "a", None, "m", "j")
     if article_title:
-        title = article_title
+        title: str | None = article_title
         container = _title(monogr, "j", "m", None, "s")
     else:
         # No article-level title: the monograph (book, report, thesis) is the work.
@@ -703,12 +707,27 @@ class _Document:
             self.figure.append({"figure_id": len(self.figure) + 1, **row})
 
 
+def _section_types(kind: str | None, divs: Sequence[Any]) -> list[str]:
+    """The type of each section in one of GROBID's typed blocks: that of the block, but only for the
+    sections whose heading names it, if there is such a heading with text under it. Lines such as "Data
+    curation: Ada Quill", which GROBID takes for headings, belong to the contributions above them."""
+    section_type = _BACK_SECTION_TYPES.get(kind or "", "unknown")
+    has_text = [any(block[0] != "head" for block in _blocks(div)) for div in divs]
+    heads = [_text(_find(div, "tei:head")) for div in divs]
+    named = under_heading(
+        section_type, [h if t else None for h, t in zip(heads, has_text, strict=True)]
+    )
+    if named and section_type == "author_contributions":
+        named += [i for i, head in enumerate(heads) if names_contributor_role(head)]
+    return [section_type if not named or i in named else "unknown" for i in range(len(divs))]
+
+
 def _document(root: Any, abstract: Any, references: list[Any]) -> tuple[_Document, list[int]]:
     """The text tables, plus the text row of each printed reference (or 0)."""
     doc = _Document()
     if texts := _abstract_texts(abstract):
         # The same blocks as metadata.abstract; GROBID prints no "Abstract" heading.
-        section_id = doc.add_section(None, 1, "abstract")
+        section_id: int | None = doc.add_section(None, 1, "abstract")
         for text in texts:
             doc.add_text(text, section_id, kind="abstract")
     text_el = _find(root, "tei:text")
@@ -720,17 +739,17 @@ def _document(root: Any, abstract: Any, references: list[Any]) -> tuple[_Documen
         if kind == "references":
             continue
         doc.part_start = len(doc.section)
-        section_type = _BACK_SECTION_TYPES.get(kind or "", "unknown")
         blocks = _blocks(wrapper)
         if blocks and all(block[0] == "div" for block in blocks):
             # GROBID's usual shape: a typed wrapper holding only the printed
             # sections, each a section of its own.
-            for _, _, div in blocks:
+            divs = [div for _, _, div in blocks]
+            for div, section_type in zip(divs, _section_types(kind, divs), strict=True):
                 doc.add_division(div, section_type)
         else:
             # The wrapper has a heading or text of its own: it is the section,
             # and any nested division is its subsection.
-            doc.add_division(wrapper, section_type)
+            doc.add_division(wrapper, _BACK_SECTION_TYPES.get(kind or "", "unknown"))
     doc.part_start = len(doc.section)
 
     reference_rows = []

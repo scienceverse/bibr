@@ -46,7 +46,7 @@ import re
 import statistics
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -57,7 +57,7 @@ from bibr.extract.region_seg import (
     _VANCOUVER_START,
     _looks_like_ref_onset,
 )
-from bibr.input.consolidate_text import fix_ocr_artifacts
+from bibr.input.consolidate_text import count_printed_words, fix_ocr_artifacts
 from bibr.ocr.pdf_links import doi_from_uri
 from bibr.ocr.ref_patterns import _OPEN_AUTHOR_LIST
 from bibr.utils.link_targets import LinkTargets
@@ -164,13 +164,15 @@ class LineStream:
     # The rows of a references section split in two at a page break were
     # added in front of the located ones.
     split_section: bool = False
-    # A page of the section is rotated. Its lines' boxes are turned into the
-    # layout frame, but their point geometry (indent, gaps, the geometry
+    # A page of the section shows its text sideways. Its lines' boxes are turned
+    # into the layout frame, but their point geometry (indent, gaps, the geometry
     # model's features) is not, so the stream's votes there are unreliable.
     rotated: bool = False
     # The targets of the PDF's link annotations: a line break one of them runs
     # through is inside a printed link and joins with no space.
     link_targets: LinkTargets | None = None
+    # How often the document prints each word, to settle the hyphens at line ends.
+    printed_words: Mapping[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -637,6 +639,8 @@ def build_line_stream(contents: PaperContents, ref_df: pd.DataFrame) -> LineStre
     uri_links = getattr(contents, "pdf_uri_links", None)
     _attach_link_dois(stream, uri_links or [])
     stream.link_targets = LinkTargets.from_uri_dicts(uri_links)
+    # The rows have their own line ends settled, so an entry reads as its row does.
+    stream.printed_words = count_printed_words("\n".join(s.text for s in contents.sentences))
     return stream
 
 
@@ -1200,9 +1204,18 @@ def _printed_dois(text: str) -> list[str]:
     return found
 
 
-def _entry_text(lines: Sequence[StreamLine], links: LinkTargets | None = None) -> str:
+def _entry_text(
+    lines: Sequence[StreamLine],
+    links: LinkTargets | None = None,
+    printed_words: Mapping[str, int] | None = None,
+) -> str:
     return collapse_ws(
-        fix_ocr_artifacts("\r\n".join(line.text for line in lines), reference=True, links=links)
+        fix_ocr_artifacts(
+            "\r\n".join(line.text for line in lines),
+            reference=True,
+            links=links,
+            printed_words=printed_words,
+        )
     )
 
 
@@ -1278,7 +1291,7 @@ def segment_line_stream(
     numbered: list[bool] = []
     link_dois: list[str | None] = []
     for group in groups:
-        text = _entry_text([lines[i] for i in group], stream.link_targets)
+        text = _entry_text([lines[i] for i in group], stream.link_targets, stream.printed_words)
         if not text:
             continue
         entries.append(text)
@@ -1597,6 +1610,16 @@ def numbered_entries(entries: Sequence[str]) -> list[bool]:
             )
         )
     return flags
+
+
+def has_full_numbering(entries: Sequence[str]) -> bool:
+    """Whether the entries print the numbers 1, 2, 3 up to their count, in one style."""
+    markers = [_parse_marker(collapse_ws(entry)) or ("", 0) for entry in entries]
+    return (
+        len(entries) >= _MIN_CHAIN
+        and len({_marker_family(kind) for kind, _ in markers}) == 1
+        and [number for _, number in markers] == list(range(1, len(entries) + 1))
+    )
 
 
 def typical_entry_length(*segmentations: Sequence[str]) -> float:

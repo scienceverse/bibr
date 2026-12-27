@@ -431,9 +431,11 @@ def _apply_affiliation_rules(
     """Decide ``affiliations`` with the parts the local rules read (no LLM).
 
     One row per byline string, and the rows already decided (the tagger's
-    affiliations that no author carries) with their parts added. Rows that
-    already carry a parsed part are left as they are. False when there was
-    nothing to read.
+    affiliations that no author carries) with their parts added. One of those
+    is left out when it is the postal address for correspondence: the unit and
+    place of a listed affiliation again, with its street. Rows that already
+    carry a parsed part are left as they are. False when there was nothing to
+    read.
     """
     from bibr.extract.affiliation_rules import parse_affiliation
     from bibr.extract.field_decisions import FieldCandidate, apply_decision, decide_value
@@ -471,14 +473,28 @@ def _apply_affiliation_rules(
             )
         )
     ]
-    rows += [
+
+    def place(row: Affiliation) -> tuple[str, ...]:
+        # A university can have the same school in two countries. Where a city is printed, the
+        # country is left out: one paper prints "China" and "P.R. China".
+        unit = (row.institution, row.department, row.city or row.country)
+        return tuple(affiliation_key(part or "") for part in unit)
+
+    listed = {place(row) for row in rows}
+    from_tagger = [
         Affiliation(
             text=a.text, author_ids=list(a.author_ids), ror=a.ror, **parse_affiliation(a.text)
         )
         for a in carried
     ]
+    from_tagger = [
+        row
+        for row in from_tagger
+        if row.author_ids or row.ror or not row.institution or place(row) not in listed
+    ]
+    rows += from_tagger
     candidate = FieldCandidate(
-        "affiliations", "rules", rows, transforms=("front_tagger_rows",) if carried else ()
+        "affiliations", "rules", rows, transforms=("front_tagger_rows",) if from_tagger else ()
     )
     apply_decision(metadata, decide_value("affiliations", candidate))
     return True
@@ -505,11 +521,13 @@ def _keep_unparsed(metadata: PaperMetadata, rule: str, skip: Collection[str] = (
 
 
 def _clean_component(value: str | None) -> str | None:
-    """Strip a parsed affiliation component; empty-after-strip → ``None``."""
+    """A parsed affiliation component on one line; empty-after-strip → ``None``.
+
+    The LLM copies the page's line breaks, some of them written out as "\\n".
+    """
     if value is None:
         return None
-    stripped = value.strip()
-    return stripped or None
+    return re.sub(r"(?:\\[rn]|\s)+", " ", value).strip() or None
 
 
 def _build_affiliations(

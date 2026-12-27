@@ -188,6 +188,21 @@ _DOI_URL_PREFIXES = (
 # reference locators (segment_filter).
 DOI_BODY = r"10\.\d{4,9}/"
 
+# What a record or a publisher prints after a DOI. A number right before it is the end of
+# the DOI, printed on a line of its own; before a name it is the number of the next
+# reference. Where only one word is read, the first word of a longer label must end the
+# text: "Google" is left of "Google Scholar", but "22. Google. (2020)" is an author.
+AFTER_DOI = (
+    r"(?:PM[Ii][Dd]|PMCID|PubMed|Epub|Cross[Rr]ef|Medline|MEDLINE|Scopus|CAS"
+    r"|Google(?=\s+Scholar|\s*$)|View(?=\s+(?:in\s+)?Article|\s*$)|Web(?=\s+of\s+Science|\s*$)"
+    r"|Full(?=\s+Text|\s*$)|Article(?=\s+(?:CAS|PubMed|Google)|\s*$)"
+    r"|Last(?=\s+(?:accessed|visited|viewed|retrieved)|\s*$)"
+    r"|Accessed|Retrieved|Available|Cited|Visited|Viewed)(?![A-Za-z])"
+)
+# The number of a list entry, up to the text on the same line. Of the numbers with a leading
+# zero only two digits are one ("08. Silva"); "003" is the end of a DOI.
+ENTRY_NUMBER = rf"(?:[1-9]\d{{0,2}}|0[1-9])[.,)]?[^\S\r\n]+(?!{AFTER_DOI})"
+
 # A DOI as printed in running text, for the paper-DOI extractors
 # (doi_identity, front_matter). The suffix class stops at whitespace and prose
 # punctuation. Wiley's 1996–2004 SICI DOIs
@@ -481,9 +496,12 @@ _WRAPPED_DOI_SUFFIX_RE = re.compile(r"(?=[a-z0-9]*[a-z])(?=[a-z0-9]*\d)[a-z0-9]{
 # Known hosts read as a link with no path, where a paper names the place it
 # deposited or registered something ("preregistered at aspredicted.org"). The
 # DOI, handle and short-link resolvers are left out: on its own their name points
-# to nothing.
+# to nothing. So is BioRender: "Created with BioRender.com" credits the program a
+# figure was drawn with.
 _BARE_KNOWN_HOSTS = tuple(
-    host for host in _SCHEMELESS_KNOWN_HOSTS if host not in {"bit.ly", "doi.org", "hdl.handle.net"}
+    host
+    for host in _SCHEMELESS_KNOWN_HOSTS
+    if host not in {"biorender.com", "bit.ly", "doi.org", "hdl.handle.net"}
 )
 _BARE_KNOWN_HOST_RE = re.compile(
     r"(?<![\w@/.:=~%+#&?\-])((?:www\.)?(?:"
@@ -1110,11 +1128,12 @@ YEARISH_RE = re.compile(
 # can't silently normalize the curly glyphs to a plain ASCII apostrophe.
 _NAME_APOS = chr(0x27) + chr(0x2018) + chr(0x2019)
 # Latin name characters for in-text author-year patterns: ASCII letters,
-# Latin-1/Extended-A/B accented letters (À-ɏ == U+00C0–U+024F), the three
+# Latin-1/Extended-A/B accented letters (À-ɏ == U+00C0–U+024F) and those of
+# Latin Extended Additional (Ḁ-ỿ == U+1E00–U+1EFF: "Nguyễn", "Chromỳ"), the three
 # apostrophe variants above, and the hyphen. A *superset* of the per-module
 # classes it consolidates, so a surname matched in one detector is matched in
 # every detector ("Müller", "O'Brien", "O'Brien").
-NAME_CHAR_CLS = "[a-zA-ZÀ-ɏ" + _NAME_APOS + r"\-]"
+NAME_CHAR_CLS = "[a-zA-ZÀ-ɏḀ-ỿ" + _NAME_APOS + r"\-]"
 
 
 # In-text "in press" / "forthcoming" citation label, shared by the two in-text

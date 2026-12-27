@@ -185,7 +185,15 @@ class AnthropicBatchAdapter:
                 )
             import anthropic  # lazy: optional `anthropic` / `batch` extra
 
+            from bibr.utils.hosts import refuse_plaintext_llm_key
+
             api_key = self._settings.llm.api_key or self._settings.ANTHROPIC_API_KEY
+            refuse_plaintext_llm_key(
+                None,
+                api_key,
+                allow_insecure_http=self._settings.llm.allow_insecure_http,
+                provider="anthropic",
+            )
             self._client = anthropic.Anthropic(api_key=api_key)
         return self._client
 

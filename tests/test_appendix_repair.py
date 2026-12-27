@@ -7,6 +7,10 @@ Covers the numbered-prefix space collapse for letters, and
 
 from __future__ import annotations
 
+from itertools import zip_longest
+
+import pytest
+
 from bibr.paper_contents import CanonicalSection, PaperSection
 from bibr.structure.section_tree import (
     assign_hierarchy_from_top_level,
@@ -421,6 +425,69 @@ class TestAppendixNeedsARealAnchor:
         assert secs[1].section_type == CanonicalSection.TITLE
         assert secs[1].classification_source == "title"
 
+    @pytest.mark.parametrize(
+        "headings",
+        [
+            # "A" is also the article.
+            ["A Priori Strategy"],
+            ["A gene controlling wing size"],
+            # Letter-spaced words, a running head read twice, names of species.
+            ["A U T H O R S", "F U N D I N G"],
+            ["J. Biol. Chem.", "J. Biol. Chem."],
+            ["C. elegans strains", "E. coli strains"],
+        ],
+    )
+    def test_headings_that_only_look_lettered_are_no_appendix(self, headings):
+        secs = [
+            _sec(1, "Introduction", CanonicalSection.INTRODUCTION, level=1),
+            _sec(2, "References", CanonicalSection.REFERENCES, level=1),
+            *(_sec(3 + i, heading) for i, heading in enumerate(headings)),
+        ]
+
+        assert repair_appendix_hierarchy(secs) == set()
+        assert {s.section_type for s in secs[2:]} == {CanonicalSection.UNKNOWN}
+
+    @pytest.mark.parametrize(
+        "roots, others",
+        [
+            (["A. Proofs"], []),
+            (["A Prompt Templates"], []),
+            # Headings without a letter stand between the appendices.
+            (["A Proofs", "B Training", "C Tables"], ["Proof of Theorem 1", "Settings"]),
+            (["A Proofs", "B R Code"], []),
+            # The first appendix, or one in the middle, was not read as a heading.
+            (["B. Training", "C. Tables"], []),
+            (["A. Proofs", "C. Tables"], []),
+            (["B Training"], ["B.1 Data"]),
+            (["Appendix", "C Tables"], ["Proofs"]),
+        ],
+    )
+    def test_lettered_appendices_after_the_references(self, roots, others):
+        headings = [h for pair in zip_longest(roots, others) for h in pair if h is not None]
+        secs = [
+            _sec(1, "Introduction", CanonicalSection.INTRODUCTION, level=1),
+            _sec(2, "References", CanonicalSection.REFERENCES, level=1),
+            *(_sec(3 + i, heading) for i, heading in enumerate(headings)),
+        ]
+
+        repair_appendix_hierarchy(secs)
+
+        appendices = [s for s in secs if s.section_type == CanonicalSection.APPENDIX]
+        assert [(s.header, s.level) for s in appendices] == [(root, 1) for root in roots]
+
+    def test_references_above_the_title_are_no_anchor(self):
+        # The end of the previous article, then an essay with lettered parts.
+        secs = [
+            _sec(1, "References", CanonicalSection.REFERENCES, level=1),
+            _sec(2, "The Study", CanonicalSection.TITLE, level=1),
+            _sec(3, "A. A gene controlling wing size"),
+            _sec(4, "B. Background and theory"),
+        ]
+        secs[1].classification_source = "title"
+
+        assert repair_appendix_hierarchy(secs) == set()
+        assert secs[2].section_type == CanonicalSection.UNKNOWN
+
 
 class TestTocAnchorGuard:
     def test_contents_never_becomes_anchor(self):
@@ -437,3 +504,53 @@ class TestTocAnchorGuard:
         # Following headings do NOT fold under CONTENTS.
         assert by[2].parent_section_id != 1
         assert by[3].parent_section_id != 1
+
+
+_AFTER_THE_REFERENCES = [
+    [
+        ("doc_title", "Effects of Light on Plant Growth in Two Greenhouses"),
+        ("paragraph_title", "Introduction"),
+        ("text", "Plants grow faster in light than in darkness, as many have shown."),
+        ("paragraph_title", "References"),
+        ("reference_content", "1. Roe J. Field protocol for light studies. Flora. 2022;1:1-9."),
+        ("paragraph_title", "A Priori Strategy"),
+        ("text", "The plan for the analysis was written before the data were collected."),
+    ]
+]
+
+
+_REFERENCES_OF_THE_PREVIOUS_ARTICLE = [
+    [
+        ("paragraph_title", "References"),
+        ("reference_content", "1. Roe J. Field protocol for light studies. Flora. 2022;1:1-9."),
+        ("doc_title", "Wing Patterns of a Small Butterfly in Two Valleys"),
+        ("text", "Ada Lovelace and Carl Gray"),
+        ("paragraph_title", "A gene controlling wing size"),
+        ("text", "The size of the wing depends on one gene, as we show here."),
+    ]
+]
+
+
+@pytest.mark.parametrize(
+    ("pages", "header"),
+    [
+        (_AFTER_THE_REFERENCES, "A Priori Strategy"),
+        (_REFERENCES_OF_THE_PREVIOUS_ARTICLE, "A gene controlling wing size"),
+    ],
+    ids=["heading_behind_the_references", "references_of_the_previous_article"],
+)
+async def test_a_single_heading_that_begins_with_the_word_a_is_no_appendix(pages, header):
+    from tests.layout_pages import post_parse_pages, region
+
+    paper = await post_parse_pages(
+        [
+            [
+                region(label, text, (100, 40 + 100 * row, 900, 90 + 100 * row))
+                for row, (label, text) in enumerate(page)
+            ]
+            for page in pages
+        ]
+    )
+
+    (section,) = (s for s in paper.contents.sections if s.header == header)
+    assert section.section_type != CanonicalSection.APPENDIX

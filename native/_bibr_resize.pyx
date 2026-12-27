@@ -10,6 +10,8 @@ import numpy as np
 from libc.math cimport rintf
 from libc.stdint cimport int64_t, uint8_t
 
+API_VERSION = 1
+
 
 @cython.boundscheck(False)
 @cython.wraparound(False)

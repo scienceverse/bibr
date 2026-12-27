@@ -8,6 +8,7 @@ providers ad-hoc.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import functools
 import hashlib
 import importlib
@@ -19,6 +20,7 @@ import platform
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -784,9 +786,9 @@ def single_call_cpu_threads(requested: int = 0) -> int:
 def cpu_data_parallel_workers(intra_threads: int | None = None, *, cap: int = 6) -> int:
     """Bounded data-parallel worker count for CPU ONNX inference.
 
-    Sizes ``workers = floor(available_cpu_count() / intra)`` clamped to
-    ``[1, cap]``, so ``workers * intra`` never oversubscribes the host or cgroup
-    CPU quota even when ``ML_ONNX_THREADS`` is raised manually.
+    Each concurrent data-parallel call shares the session's ``intra - 1`` pool
+    threads plus its own calling thread, so ``workers + (intra - 1) <= cores``
+    keeps all cores utilized without oversubscribing the host or cgroup quota.
     """
     cores = available_cpu_count()
     if intra_threads is None:
@@ -794,21 +796,32 @@ def cpu_data_parallel_workers(intra_threads: int | None = None, *, cap: int = 6)
         intra = cpu_session_threads(req)
     else:
         intra = max(1, int(intra_threads))
-    return max(1, min(cap, cores // intra))
+    shared_budget = max(1, (cores - max(0, intra - 1)) // 2)
+    return max(1, min(cap, max(cores // intra, shared_budget)))
 
 
 def get_cpu_inference_pool() -> ThreadPoolExecutor:
     """Shared bounded worker pool for CPU ONNX data-parallel inference."""
     global _cpu_inference_pool, _cpu_inference_pool_workers
     target = cpu_data_parallel_workers(cap=8)
+    req_threads, _spin = _onnx_thread_settings()
+    if req_threads <= 0 and available_cpu_count() >= 8:
+        # Cover SaT's 2-thread CPU sessions on 8-18 CPU hosts without resizing
+        # the shared pool per caller.
+        target = max(target, cpu_data_parallel_workers(2, cap=8))
+    old_pool: ThreadPoolExecutor | None = None
     with _cpu_pool_lock:
         if _cpu_inference_pool is None or _cpu_inference_pool_workers != target:
+            old_pool = _cpu_inference_pool
             _cpu_inference_pool = ThreadPoolExecutor(
                 max_workers=target,
                 thread_name_prefix="ort-cpu-dp",
             )
             _cpu_inference_pool_workers = target
-        return _cpu_inference_pool
+        pool = _cpu_inference_pool
+    if old_pool is not None:
+        old_pool.shutdown(wait=False)
+    return pool
 
 
 _T = TypeVar("_T")
@@ -1033,30 +1046,44 @@ def cpu_ort_session_options():
     return options
 
 
+def apply_cuda_cpu_threading(options, *, spinning: bool = False) -> None:
+    """Cap the host CPU thread pool on a CUDA session to avoid idle spinning bloat.
+
+    By default ORT creates a spinning CPU thread pool sized to every logical core
+    for *each* CUDA session (8+ sessions x N cores contending with PDF rendering,
+    tokenization, and async workers). Cap CUDA host intra-op threads to
+    ``min(2, available_cpu_count())`` with spinning off, independent of CPU-only
+    ``ML_ONNX_THREADS`` settings.
+    """
+    options.intra_op_num_threads = min(2, available_cpu_count())
+    options.inter_op_num_threads = 1
+    if not spinning:
+        options.add_session_config_entry(_INTRA_OP_SPINNING, "0")
+
+
 def cuda_ort_session_options(
     *, gpu_mem_limit: int | None = None, device_id: int = 0
 ) -> tuple[object | None, bool]:
-    """``(SessionOptions, shared_arena)`` configured to use the shared CUDA env arena.
+    """``(SessionOptions, shared_arena)`` tuned for CUDA callers outside :func:`create_session`.
 
     Used by callers like ``wtpsplit_lite.SaT`` that open their own
-    ``InferenceSession`` rather than going through :func:`create_session`.
-    Returns ``(None, False)`` when the shared arena is disabled or unavailable.
+    ``InferenceSession``. Caps the CUDA session's host CPU thread pool and
+    disables idle spin-waiting; also binds the shared ``kNextPowerOfTwo`` CUDA
+    env arena when ``BIBR_CUDA_SHARED_ARENA=1``.
     """
-    if not _cuda_shared_arena_enabled(gpu_mem_limit):
-        return None, False
     try:
         import onnxruntime as ort
     except ImportError:
         return None, False
-    if not _ensure_shared_cuda_arena(ort, device_id):
-        return None, False
     options = ort.SessionOptions()
     options.log_severity_level = 3
-    try:
-        options.add_session_config_entry("session.use_env_allocators", "1")
-    except Exception:  # noqa: BLE001 — older ORT without env allocator config
-        return None, False
-    return options, True
+    apply_cuda_cpu_threading(options)
+    shared = False
+    if _cuda_shared_arena_enabled(gpu_mem_limit) and _ensure_shared_cuda_arena(ort, device_id):
+        with contextlib.suppress(Exception):
+            options.add_session_config_entry("session.use_env_allocators", "1")
+            shared = True
+    return options, shared
 
 
 def _ort_graph_cache_dir() -> Path | None:
@@ -1126,7 +1153,102 @@ def _model_content_fingerprint(model_path: Path, resolved: Path, size: int) -> s
     return h.hexdigest()
 
 
-def _graph_cache_path(model_path: Path, providers, ort, *, old_format=False) -> Path | None:
+_GRAPH_CACHE_VERSION = "v4"
+_MIN_PREPACK_ORT_VERSION = (1, 20)
+
+
+def _ort_version_tuple(ort) -> tuple[int, int]:
+    ver = getattr(ort, "__version__", "")
+    if not isinstance(ver, str):
+        return (0, 0)
+    parts = ver.split(".")
+    try:
+        return (int(parts[0]), int(re.match(r"\d+", parts[1]).group()))  # type: ignore[union-attr]
+    except (IndexError, ValueError, AttributeError):
+        return (0, 0)
+
+
+def _ort_prepack_cache_enabled(ort) -> bool:
+    """Whether to save & zero-copy mmap prepacked constant initializers in the CPU graph cache."""
+    raw = os.environ.get("BIBR_ORT_PREPACK_CACHE", "1").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return _ort_version_tuple(ort) >= _MIN_PREPACK_ORT_VERSION
+
+
+@functools.lru_cache(maxsize=1)
+def _os_cpu_feature_flags() -> frozenset[str]:
+    """Read OS-reported CPU feature flags not exposed in NumPy (e.g. ARM I8MM, x86 AMX)."""
+    flags: set[str] = set()
+    if sys.platform.startswith("linux"):
+        with (
+            contextlib.suppress(OSError),
+            open("/proc/cpuinfo", encoding="utf-8", errors="ignore") as fh,
+        ):
+            for line in fh:
+                if line.startswith(("flags", "Features")):
+                    _, _, val = line.partition(":")
+                    flags.update(tok.lower() for tok in val.split())
+                    break
+    elif sys.platform == "darwin":
+        with contextlib.suppress(Exception):
+            libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            for sysctl_key, flag in (
+                (b"hw.optional.arm.FEAT_I8MM", "i8mm"),
+                (b"hw.optional.arm.FEAT_DotProd", "asimddp"),
+            ):
+                val = ctypes.c_int(0)
+                sz = ctypes.c_size_t(ctypes.sizeof(val))
+                if (
+                    libc.sysctlbyname(sysctl_key, ctypes.byref(val), ctypes.byref(sz), None, 0) == 0
+                    and val.value == 1
+                ):
+                    flags.add(flag)
+    return frozenset(flags)
+
+
+def _cpu_extra_isa_flags() -> str:
+    """Extra ISA flags that change MLAS prepacked weight layouts across CPUs."""
+    is_x86 = platform.machine().lower() in ("x86_64", "amd64", "i386", "i686")
+    tags: list[str] = []
+    for module in ("numpy._core._multiarray_umath", "numpy.core._multiarray_umath"):
+        with contextlib.suppress(Exception):
+            feats = importlib.import_module(module).__cpu_features__
+            pairs: tuple[tuple[str, str], ...]
+            if is_x86:
+                pairs = (
+                    ("AVX512VNNI", "avx512vnni"),
+                    ("AVX512BF16", "avx512bf16"),
+                    ("AVX512FP16", "avx512fp16"),
+                    ("AVX512_SPR", "avx512spr"),
+                )
+            else:
+                pairs = (
+                    ("ASIMDDP", "dotprod"),
+                    ("SVE", "sve"),
+                )
+            tags.extend(flag for key, flag in pairs if feats.get(key))
+            break
+    os_flags = _os_cpu_feature_flags()
+    if is_x86:
+        for key, flag in (("amx_int8", "amxint8"), ("amx_bf16", "amxbf16")):
+            if key in os_flags and flag not in tags:
+                tags.append(flag)
+    else:
+        for key, flag in (("asimddp", "dotprod"), ("i8mm", "i8mm")):
+            if key in os_flags and flag not in tags:
+                tags.append(flag)
+    return "".join(f"|{t}" for t in tags)
+
+
+def _graph_cache_path(
+    model_path: Path,
+    providers,
+    ort,
+    *,
+    old_format: bool = False,
+    opt_tag: str | None = None,
+) -> Path | None:
     """Path without suffix of a CPU-optimized ONNX graph in the cache, or ``None`` to bypass.
 
     ``old_format`` asks for the graph of bibr 0.9.5, which had its weights inside.
@@ -1160,13 +1282,20 @@ def _graph_cache_path(model_path: Path, providers, ort, *, old_format=False) -> 
         return None
     fingerprint = _model_content_fingerprint(model_path, resolved, st.st_size)
     key = f"{fingerprint}|{st.st_size}|{ort_version}|cpu|{platform.machine()}"
-    key = f"v2|{key}" if old_format else f"v3|{key}"
-    if not old_format and cpu_clips_int8_sums(ort):
-        key += "|exact-int8"
-    if not old_format and _cpu_has_avx512():
-        # ORT stores convolution weights in blocks of 16 numbers there and of 8
-        # elsewhere. The other kind loads without an error and finds nothing.
-        key += "|avx512"
+    if old_format:
+        key = f"v2|{key}"
+    else:
+        ver = _GRAPH_CACHE_VERSION if _ort_prepack_cache_enabled(ort) else "v3"
+        key = f"{ver}|{key}"
+        if cpu_clips_int8_sums(ort):
+            key += "|exact-int8"
+        if _cpu_has_avx512():
+            # ORT stores convolution weights in blocks of 16 numbers there and of 8
+            # elsewhere. The other kind loads without an error and finds nothing.
+            key += "|avx512"
+        key += _cpu_extra_isa_flags()
+        if opt_tag:
+            key += f"|opt={opt_tag}"
     digest = hashlib.sha256(key.encode()).hexdigest()[:24]
     return cache_dir / digest
 
@@ -1178,8 +1307,10 @@ def mark_graph_used(graph: Path) -> None:
             os.utime(file)
 
 
-# Graphs, their weights, and what a crash or bibr 0.9.5 left beside them.
-_GRAPH_FILES = re.compile(r"\.?[0-9a-f]{24}(_opt)?((\..+)?\.(onnx|weights|tmp)|_sat|_sat_src)")
+# Graphs, their weights, split MFR decoders, and what a crash or bibr 0.9.5 left beside them.
+_GRAPH_FILES = re.compile(
+    r"\.?[0-9a-f]{24}(?:(?:_opt|_prefill|_step)?(?:\..+)?\.(?:onnx|weights|tmp)|_sat|_sat_src)"
+)
 
 
 def _remove_unused_graphs(cache_dir: Path, *, replaced: Path | None) -> None:
@@ -1209,11 +1340,18 @@ def _cached_graphs(cached: Path) -> list[Path]:
         return []
 
 
-def _open_cached_graph(ort, cached: Path, options, providers):
+def _open_cached_graph(ort, cached: Path, options, providers, *, use_direct_buffers: bool = False):
     """A session on a graph that :func:`_write_cached_graph` saved, or ``None`` if none loads."""
     level = options.graph_optimization_level
+    direct_set = False
     for graph in _cached_graphs(cached):
         options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+        if use_direct_buffers and not direct_set:
+            with contextlib.suppress(Exception):
+                options.add_session_config_entry(
+                    "session.use_external_initializer_file_buffers_directly", "1"
+                )
+            direct_set = True
         try:
             session = ort.InferenceSession(str(graph), sess_options=options, providers=providers)
         except Exception:  # noqa: BLE001 — a missing or cut file only costs a rebuild
@@ -1227,7 +1365,23 @@ def _open_cached_graph(ort, cached: Path, options, providers):
     return None
 
 
-def _write_cached_graph(ort, model_path: Path, cached: Path, options, providers) -> Path | None:
+# Serialize first-run cache builds across threads within one process so
+# concurrent model startup (e.g. ClassifierResources.start) does not spike RAM
+# by running 5 graph rewrites + ORT optimizations simultaneously. Reentrant so
+# in-thread test hooks (test_two_processes_write_at_once) never deadlock.
+_CACHE_BUILD_LOCK = threading.RLock()
+
+
+def _write_cached_graph(
+    ort,
+    model_path: Path,
+    cached: Path,
+    options,
+    providers,
+    *,
+    prepack: bool = False,
+    build_source: Callable[[Path], Path] | None = None,
+) -> Path | None:
     """Have ORT optimize ``model_path`` and save the graph with its weights in a second file.
 
     A session maps the weights instead of copying them, so nobody may replace
@@ -1236,42 +1390,66 @@ def _write_cached_graph(ort, model_path: Path, cached: Path, options, providers)
     write therefore adds a pair with a name of its own, ``<cached>.<token>``.
     Returns the new weights file.
     """
-    stem = f"{cached.name}.{uuid.uuid4().hex[:12]}"
-    weights = cached.with_name(f"{stem}.weights")
-    tmp_dir = cached.with_name(f".{stem}.tmp")
-    try:
-        tmp_dir.mkdir(parents=True)
-    except OSError:  # a read-only cache directory
-        return None
-    try:
-        options.optimized_model_filepath = str(tmp_dir / f"{stem}.onnx")
-        options.add_session_config_entry(
-            "session.optimized_model_external_initializers_file_name", weights.name
-        )
-        ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
-        # Weights first: a graph in the cache then has them. A graph without
-        # large tensors comes without a weights file.
-        files = [f for f in (tmp_dir / weights.name, tmp_dir / f"{stem}.onnx") if f.is_file()]
-        for file in files:
-            # Without this a graph could find zeros after a power cut. Windows
-            # flushes only a file that is open for writing.
-            with open(file, "rb+") as fh:
-                os.fsync(fh.fileno())
+    with _CACHE_BUILD_LOCK:
         if _cached_graphs(cached):
-            return None  # another process was faster
-        for file in files:
-            os.replace(file, cached.with_name(file.name))
-        return weights
-    except Exception as exc:  # noqa: BLE001 — a full disk must not fail model load
-        with contextlib.suppress(OSError):
-            weights.unlink()
-        logger.warning(
-            "ORT graph cache write failed for %s (%s); opening it uncached", model_path, exc
-        )
-        return None
-    finally:
-        options.optimized_model_filepath = ""
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+            return None
+        stem = f"{cached.name}.{uuid.uuid4().hex[:12]}"
+        weights = cached.with_name(f"{stem}.weights")
+        tmp_dir = cached.with_name(f".{stem}.tmp")
+        try:
+            tmp_dir.mkdir(parents=True)
+        except OSError as exc:  # a read-only cache directory
+            logger.debug("ORT graph cache directory %s is not writable (%s)", cached.parent, exc)
+            return None
+        try:
+            effective_src = build_source(tmp_dir) if build_source is not None else model_path
+            options.optimized_model_filepath = str(tmp_dir / f"{stem}.onnx")
+            options.add_session_config_entry(
+                "session.optimized_model_external_initializers_file_name", weights.name
+            )
+            if prepack:
+                with contextlib.suppress(Exception):
+                    options.add_session_config_entry(
+                        "session.save_external_prepacked_constant_initializers", "1"
+                    )
+                    options.add_session_config_entry("session.prepack.enable_parallel", "1")
+            build_sess = ort.InferenceSession(
+                str(effective_src), sess_options=options, providers=providers
+            )
+            del build_sess
+            # Weights first: a graph in the cache then has them. A graph without
+            # large tensors comes without a weights file.
+            files = [f for f in (tmp_dir / weights.name, tmp_dir / f"{stem}.onnx") if f.is_file()]
+            for file in files:
+                # Without this a graph could find zeros after a power cut. Windows
+                # flushes only a file that is open for writing.
+                with open(file, "rb+") as fh:
+                    os.fsync(fh.fileno())
+            if _cached_graphs(cached):
+                return None  # another process was faster
+            for file in files:
+                os.replace(file, cached.with_name(file.name))
+            return weights
+        except Exception as exc:  # noqa: BLE001 — a full disk must not fail model load
+            with contextlib.suppress(OSError):
+                weights.unlink()
+            logger.warning(
+                "ORT graph cache write failed for %s (%s); opening it uncached", model_path, exc
+            )
+            return None
+        finally:
+            options.optimized_model_filepath = ""
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            # First-ever cache builds run once per model and allocate hundreds of
+            # MB of transient protobuf/prepack buffers across concurrent startup
+            # threads; return freed glibc arena pages immediately so multi-model
+            # cold startup does not accumulate dead arena holes across threads.
+            import gc
+
+            from bibr.utils.heap import release_free_heap
+
+            gc.collect()
+            release_free_heap(min_interval=0.0)
 
 
 def open_ort_session(
@@ -1281,6 +1459,8 @@ def open_ort_session(
     providers,
     *,
     use_graph_cache: bool = True,
+    opt_tag: str | None = None,
+    build_source: Callable[[Path], Path] | None = None,
 ):
     """Open an ``ort.InferenceSession``, caching ORT's pre-optimized CPU graph on disk.
 
@@ -1288,16 +1468,27 @@ def open_ort_session(
     once per immutable ``(model, size, mtime, ort_version, arch)``. Every
     session, the first one too, is opened on the cached files with
     ``ORT_DISABLE_ALL``: that skips redundant graph optimization (~3.7x faster
-    cold startup across bibr's ONNX models, bit-identical outputs) and maps the
-    weights (see :func:`_write_cached_graph`).
+    cold startup across bibr's ONNX models, bit-identical outputs) and zero-copy
+    mmaps prepacked weights directly from ``.weights`` (~92% lower ``RssAnon``).
     """
     path = Path(model_path)
-    cached = _graph_cache_path(path, providers, ort) if use_graph_cache else None
+    prepack = _ort_prepack_cache_enabled(ort)
+    cached = _graph_cache_path(path, providers, ort, opt_tag=opt_tag) if use_graph_cache else None
     if cached is not None:
-        session = _open_cached_graph(ort, cached, options, providers)
+        session = _open_cached_graph(ort, cached, options, providers, use_direct_buffers=prepack)
         if session is None:
-            weights = _write_cached_graph(ort, path, cached, options, providers)
-            session = _open_cached_graph(ort, cached, options, providers)
+            weights = _write_cached_graph(
+                ort,
+                path,
+                cached,
+                options,
+                providers,
+                prepack=prepack,
+                build_source=build_source,
+            )
+            session = _open_cached_graph(
+                ort, cached, options, providers, use_direct_buffers=prepack
+            )
             if session is not None:
                 old = _graph_cache_path(path, providers, ort, old_format=True)
                 _remove_unused_graphs(cached.parent, replaced=old and old.with_suffix(".onnx"))
@@ -1306,17 +1497,26 @@ def open_ort_session(
                     weights.unlink()  # its graph does not load here
         if session is not None:
             return session
-    try:
-        return ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
-    except Exception as exc:
-        if selected_device(providers) != "cpu" or not cpu_clips_int8_sums(ort):
-            raise
-        # ORT's exact mode refuses a weight or zero point that several INT8 products share.
-        logger.warning(
-            "%s does not open with exact INT8 sums (%s); opening it without", model_path, exc
-        )
-        options.add_session_config_entry("session.x64quantprecision", "0")
-        return ort.InferenceSession(str(model_path), sess_options=options, providers=providers)
+    with contextlib.ExitStack() as stack:
+        eff_path: str | Path = model_path
+        if build_source is not None:
+            td = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="bibr-gopt-")))
+            eff_path = build_source(td)
+        try:
+            return ort.InferenceSession(str(eff_path), sess_options=options, providers=providers)
+        except Exception as exc:
+            if selected_device(providers) != "cpu" or not cpu_clips_int8_sums(ort):
+                raise
+            if opt_tag and "lint8=1" in opt_tag:
+                # Never silently fall back to clipping INT8 sums on the layout detector;
+                # let create_session reopen the unquantized FP32 source graph instead.
+                raise
+            # ORT's exact mode refuses a weight or zero point that several INT8 products share.
+            logger.warning(
+                "%s does not open with exact INT8 sums (%s); opening it without", eff_path, exc
+            )
+            options.add_session_config_entry("session.x64quantprecision", "0")
+            return ort.InferenceSession(str(eff_path), sess_options=options, providers=providers)
 
 
 def create_session(
@@ -1411,7 +1611,7 @@ def create_session(
                     model_name or Path(model_path).name,
                     exc,
                 )
-        elif should_try_mlx_layout(Path(model_path), model_name=model_name):
+        if should_try_mlx_layout(Path(model_path), model_name=model_name):
             try:
                 mlx_layout_session = create_mlx_layout_session(model_path, model_name=model_name)
                 if mlx_layout_session is not None:
@@ -1470,9 +1670,10 @@ def create_session(
     if selected_device(providers) == "cuda":
         options = ort.SessionOptions()
         options.log_severity_level = 3
+        apply_cuda_cpu_threading(options)
         cuda_dev_id = cuda_device_id_for(device)
         eff_dev_id = int(cuda_dev_id) if cuda_dev_id is not None else 0
-        if _cuda_shared_arena_enabled(gpu_mem_limit) and eff_dev_id in _REGISTERED_CUDA_ARENAS:
+        if _cuda_shared_arena_enabled(gpu_mem_limit) and _ensure_shared_cuda_arena(ort, eff_dev_id):
             with contextlib.suppress(Exception):
                 options.add_session_config_entry("session.use_env_allocators", "1")
                 shared_cuda_arena = True
@@ -1487,14 +1688,60 @@ def create_session(
         return get_optimized_model_path(model_path, target_device=target_dev, model_name=model_name)
 
     def _open_with_fallback(target_dev: str, sess_opts, sess_providers):
+        # On pure CPU with the ORT graph cache enabled, optimize directly into
+        # the ORT cache build step so we do not persist duplicate *_opt.onnx
+        # copies alongside .onnx + .weights (~1.3 GB disk savings across models).
+        if (
+            allow_graph_opt
+            and target_dev == "cpu"
+            and _ort_graph_cache_dir() is not None
+            and sess_providers == ["CPUExecutionProvider"]
+        ):
+            from bibr.utils.onnx_graph_opt import cpu_opt_cache_tag, write_optimized_model_temp
+
+            exact_int8 = cpu_clips_int8_sums(ort)
+            opt_tag = cpu_opt_cache_tag(model_path, model_name=model_name, exact_int8=exact_int8)
+            if opt_tag is not None:
+                try:
+                    return open_ort_session(
+                        ort,
+                        model_path,
+                        sess_opts,
+                        sess_providers,
+                        opt_tag=opt_tag,
+                        build_source=lambda td: write_optimized_model_temp(
+                            model_path,
+                            td / "gopt_input.onnx",
+                            target_device="cpu",
+                            model_name=model_name,
+                            exact_int8=exact_int8,
+                        ),
+                    )
+                except Exception as opt_exc:
+                    logger.warning(
+                        "Optimized ONNX graph failed to load for %s (%s); falling back to source graph",
+                        model_name or Path(model_path).name,
+                        opt_exc,
+                    )
+                    return open_ort_session(ort, model_path, sess_opts, sess_providers)
         opt_p = _resolve_opt(target_dev)
         if opt_p == Path(model_path):
             return open_ort_session(ort, model_path, sess_opts, sess_providers)
+        fallback_opt_tag: str | None = None
+        if target_dev == "cpu":
+            from bibr.utils.onnx_graph_opt import cpu_opt_cache_tag
+
+            fallback_opt_tag = cpu_opt_cache_tag(
+                model_path, model_name=model_name, exact_int8=cpu_clips_int8_sums(ort)
+            )
         try:
-            return open_ort_session(ort, opt_p, sess_opts, sess_providers)
+            return open_ort_session(ort, opt_p, sess_opts, sess_providers, opt_tag=fallback_opt_tag)
         except Exception as opt_exc:
             if is_session_gpu_oom(opt_exc, sess_providers):
                 raise
+            if opt_p.name.endswith("_opt.onnx"):
+                with contextlib.suppress(OSError):
+                    opt_p.unlink()
             logger.warning(
                 "Optimized ONNX graph failed to load for %s (%s); falling back to source graph",
                 model_name or Path(model_path).name,

@@ -236,14 +236,13 @@ async def test_formula_specialist_upgrades_numbered_display_formula_to_latex(
     assert formula_regions and formula_regions[0]["read_as"] == "formula_latex"
 
 
-async def test_table_specialist_upgrades_table_with_tatr_structure(
+async def test_table_specialist_reads_the_table_with_the_models_boxes(
     tmp_path, monkeypatch, created_backends
 ):
     from types import SimpleNamespace
 
     from bibr.export.json_export import validate_export
-    from bibr.ocr.table_tsr import TatrPrediction
-    from bibr.ocr.text_layer_tables import RebuiltTable
+    from bibr.ocr.table_tsr import TableObject
 
     monkeypatch.setattr(Settings.ocr, "formula_specialist", "off")
     monkeypatch.setattr(Settings.ocr, "table_specialist", "auto")
@@ -252,25 +251,16 @@ async def test_table_specialist_upgrades_table_with_tatr_structure(
     pipeline, rm = _pipeline(
         monkeypatch, layout=_FormulaLayout(), ocr_backend="text-layer", include_regions=True
     )
-    tsr_rebuilt = RebuiltTable(
-        "<table><thead><tr><th>Name</th><th>Age</th><th>Score</th></tr></thead>"
-        "<tbody><tr><td>Ann</td><td>34</td><td>12.5</td></tr>"
-        "<tr><td>Bob</td><td>41</td><td>9.0</td></tr></tbody></table>",
-        [["Name", "Age", "Score"], ["Ann", "34", "12.5"], ["Bob", "41", "9.0"]],
-        1,
-    )
+    # In points from the lower left corner of the page, as in _FORMULA_LINES.
+    boxes = [(1, x0, 510, x1, 468) for x0, x1 in [(95, 200), (200, 350), (350, 450)]]
+    boxes += [(2, 95, top, 450, top - 14) for top in (510, 496, 482)]
+    boxes.append((3, 95, 510, 450, 496))
+    objects = [
+        TableObject(cls, 0.99, x0 / 612, 1 - top / 792, x1 / 612, 1 - bottom / 792)
+        for cls, x0, top, x1, bottom in boxes
+    ]
     rm._table_tsr = SimpleNamespace(
-        loaded=True,
-        recognize=lambda crop, words: TatrPrediction(
-            tsr_rebuilt,
-            n_rows=3,
-            n_cols=3,
-            header_rows=1,
-            has_spans=False,
-            n_raw_preds=7,
-            char_coverage=1.0,
-        ),
-        unload=lambda: None,
+        loaded=True, recognize=lambda page, turn: objects, unload=lambda: None
     )
 
     result = await _run(pipeline, pdf)

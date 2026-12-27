@@ -6,6 +6,8 @@ labels a point of a BMJ key-messages box ``abstract``. None of them is
 abstract text.
 """
 
+import pytest
+
 from bibr.structure.pdf_parser import PDFParser
 
 
@@ -75,6 +77,62 @@ def test_author_notes_inside_the_abstract_are_footnotes():
     assert any("Southern California" in t for t in footnotes)
     assert any("Eisai" in t for t in footnotes)
     assert any(t == "L. Amezcua" for t in footnotes)
+
+
+def _article_with_box_under_the_abstract(box):
+    return [
+        [
+            _region("doc_title", "Outcomes of dissection in older patients", 60),
+            _region("abstract", "Conclusions Dissection may not provide a benefit.", 140),
+            _region("text", "Keywords Neoplasms · Dissection · Recurrence", 180),
+            _region("reference", box, 700),
+        ],
+        [
+            _region("paragraph_title", "Introduction", 60),
+            _region("text", "Dissection is sometimes omitted in older patients.", 100),
+            _region("paragraph_title", "References", 400),
+            _region("reference", "1. Smith J, Jones A. A trial. Lancet 2020; 1: 1-9.", 430),
+        ],
+    ]
+
+
+def test_numbered_addresses_labelled_reference_do_not_open_the_reference_list():
+    """The layout model reads numbered addresses under the abstract as a numbered list.
+
+    The References section then opened on page 1, the printed heading joined it, and
+    the addresses became the first references.
+    """
+    parser = _parse(
+        _article_with_box_under_the_abstract(
+            "1 Department of Surgery, Tohoku University, Sendai, Japan\r\n"
+            "2 Department of Surgery, Tokai University, Isehara, Japan"
+        )
+    )
+
+    assert not _in_text(parser, "Tohoku")
+    assert any("Tohoku" in text for text, *_ in parser._footnotes)
+    references = _section_of(parser, "A trial.")
+    assert not references.header_is_synthetic
+    assert [e.text for e in parser.assembler.entries if e.section_id == references.section_id] == [
+        "1. Smith J, Jones A. A trial. Lancet 2020; 1: 1-9."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("box", "heading_follows"),
+    [
+        ("1. Brown K. Surgery at the University of Leeds. BMJ 2019; 2: 3-4.", True),
+        ("1. Brown K. Surgery in older patients. BMJ; in press.", True),
+        ("1. Brown K. Surgery in older patients. University of Leeds Press.", False),
+    ],
+    ids=["a year", "no institution", "no printed heading"],
+)
+def test_a_reference_under_the_abstract_still_opens_the_reference_list(box, heading_follows):
+    pages = _article_with_box_under_the_abstract(box)
+    if not heading_follows:
+        pages[1] = [region for region in pages[1] if region["content"] != "References"]
+
+    assert _section_of(_parse(pages), "Brown K").header == "References"
 
 
 def test_a_lettered_heading_in_the_abstract_is_still_a_heading():

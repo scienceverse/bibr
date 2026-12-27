@@ -83,7 +83,7 @@ from bibr.structure.equation_labels import PARENTHESIZED_LABEL
 from bibr.structure.float_labels import FIGURE_WORD, SUPPLEMENT_WORD, TABLE_WORD, caption_label
 from bibr.structure.html_table import rendered_size as _rendered_size
 from bibr.structure.section_tree import infer_level_from_numbering
-from bibr.structure.xref_utils import detect_xrefs
+from bibr.structure.xref_utils import detect_caption_xrefs, detect_xrefs
 from bibr.utils.frame_html import frame_html
 from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
 from bibr.utils.text import YEARISH_RE, CollapsedLength, normalize_unicode
@@ -1523,6 +1523,8 @@ class DocxParser:
                     text_id=source_text_id,
                 )
             )
+
+        contents.xrefs.extend(detect_caption_xrefs(contents))
 
     # ------------------------------------------------------------------
     # The opening as page regions

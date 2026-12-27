@@ -200,18 +200,18 @@ def export_ids(contents: PaperContents) -> ExportIds:
     # A display equation can be a section's first or only content, but
     # only text[] rows can own a caption or a footnote.
     held_internal: dict[int, list[int]] = {}
-    first_internal_text_id: dict[int, int] = {}
+    first_row: dict[int, int] = {}
     first_exported_text_id: dict[int, int] = {}
-    for sentence in contents.sentences:
+    for row, sentence in enumerate(contents.sentences, start=1):
         sid = sentence.section_id
         tid = sentence.text_id
-        first_internal_text_id.setdefault(sid, tid)
+        first_row.setdefault(sid, row)
         if not sentence.is_display_formula:
             held_internal.setdefault(sid, []).append(tid)
             first_exported_text_id.setdefault(sid, text_map[tid])
 
     body = [s for s in contents.sections if s.section_id != 0 and s.section_id not in synthetic]
-    sections = _document_order(body, first_internal_text_id)
+    sections = _document_order(body, first_row)
     section_map = {s.section_id: position for position, s in enumerate(sections, start=1)}
     figures = _float_order(contents.figures)
     tables = _float_order(contents.tables)
@@ -327,19 +327,18 @@ def _float_order(items: Sequence[_Float]) -> list[_Float]:
     ]
 
 
-def _document_order(
-    sections: list[PaperSection], first_text_id: dict[int, int]
-) -> list[PaperSection]:
+def _document_order(sections: list[PaperSection], first_row: dict[int, int]) -> list[PaperSection]:
     """Sort sections by where their text starts; ties keep the list order.
 
     A section's text starts at its own first sentence or its first
     descendant's, whichever comes first. A section with no text anywhere below
     it (a heading whose paragraphs went to its subsections, or the title once
     its sentences moved into a synthesized Abstract) stays right after the
-    section listed before it. The list is in reading order, with each section
-    ``implicit_sections`` synthesizes inserted where its text is, so an empty
-    heading keeps its place behind those; a section a stage appended (the
-    positional Abstract, added after the body) is put back by its text.
+    section listed before it, but never ahead of its parent. The list is in
+    reading order, with each section ``implicit_sections`` synthesizes inserted
+    where its text is, so an empty heading keeps its place behind those; a
+    section a stage appended (the positional Abstract, added after the body) is
+    put back by its text.
     """
     children: dict[int, list[PaperSection]] = {}
     for section in sections:
@@ -353,7 +352,7 @@ def _document_order(
         if section.section_id in seen:  # a cycle in the parent links
             return None
         seen.add(section.section_id)
-        found = [first_text_id[section.section_id]] if section.section_id in first_text_id else []
+        found = [first_row[section.section_id]] if section.section_id in first_row else []
         found += [
             child_start
             for child in children.get(section.section_id, [])
@@ -366,6 +365,9 @@ def _document_order(
     previous = 0
     for index, section in enumerate(sections):
         section_start = start(section, set())
-        previous = previous if section_start is None else section_start
+        if section_start is None:
+            previous = max(previous, keys.get(section.parent_section_id or 0, (0, 0))[0])
+        else:
+            previous = section_start
         keys[section.section_id] = (previous, index)
     return sorted(sections, key=lambda s: keys[s.section_id])

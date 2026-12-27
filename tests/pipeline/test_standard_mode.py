@@ -1883,14 +1883,15 @@ async def test_a_standard_run_whose_tagger_did_not_load_says_so(tmp_path, monkey
     assert [e["verbatim"] for e in result["stat"]] == ["t(28) = 3.42", "p < .001"]
 
 
-# Two headings the alias table does not know, so the trained section classifier decides them.
+# Two subsections of the results the alias table does not know, so the trained section
+# classifier decides them. They are set smaller than the names of the parts.
 _ODD = (
-    ("paragraph_title", 14, "Wholly unfamiliar heading"),
+    ("paragraph_title", 12, "Wholly unfamiliar heading"),
     ("text", 10, "Participants gave written consent before the first session."),
-    ("paragraph_title", 14, "Another odd heading"),
+    ("paragraph_title", 12, "Another odd heading"),
     ("text", 10, "Nothing else was recorded in the study."),
 )
-_PAGE_WITH_ODD_HEADINGS = _PAGE[:-3] + _ODD + _PAGE[-3:]
+_PAGE_WITH_ODD_HEADINGS = _PAGE[:8] + _ODD + _PAGE[8:]
 
 
 def _both_classifiers_set_up(settings):
@@ -1968,7 +1969,8 @@ async def test_standard_run_with_trained_classifiers_keeps_their_answers_at_the_
     # 0.6 is under the 0.9 a run with an LLM to escalate to asks for, and over standard mode's 0.5.
     types = _section_types(result)
     assert types["Wholly unfamiliar heading"] == "ethics"
-    assert types["Another odd heading"] == "unknown"
+    # 0.4 is under it too: the heading takes the type of the section it is in.
+    assert types["Another odd heading"] == "results"
     assert result["metadata"]["paper_type"] == "empirical"
     codes = _export_codes(result)
     assert not [c for c in codes if c.endswith("_FAILED") and c != "REF_SEG_FAILED"]

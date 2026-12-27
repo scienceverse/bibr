@@ -378,7 +378,7 @@ class TestEndToEndRulingLines:
         ]
         result = read_text_layer(pdf, layout)
         assert result.pages[0].ok is True
-        tbl_region = result.layout_results[0][1]
+        tbl_region = next(r for r in result.layout_results[0] if r["label"] == "table")
         assert '<th colspan="2">Treatment A</th>' in tbl_region["content"]
         assert '<th colspan="2">Treatment B</th>' in tbl_region["content"]
         assert tbl_region["_text_layer_table_header_rows"] == 2

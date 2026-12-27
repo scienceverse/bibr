@@ -42,6 +42,11 @@ _WS_RE = re.compile(r"\s+")
 # source before any style is carried over; below it the source is taken to be
 # some other text and the target gets no formatting.
 MIN_ALIGNED_SHARE = 0.6
+# The aligned source characters stand together: over a stretch longer than this
+# many times the target (and _SPREAD_ROOM more), its letters were found one here and
+# one there in some other text.
+_MAX_SPREAD = 2.0
+_SPREAD_ROOM = 64
 # Above this many characters of source times target, the character alignment
 # is too slow to run; the target gets no formatting.
 _MAX_ALIGN_WORK = 25_000_000
@@ -494,6 +499,9 @@ class StyleAligner:
         if last is not None and aligned >= MIN_ALIGNED_SHARE * letters:
             self._cursor = max(self._cursor, last)
         if aligned < MIN_ALIGNED_SHARE * letters:
+            return None
+        found_at = [src for src in matched if src is not None]
+        if found_at[-1] - found_at[0] > _MAX_SPREAD * len(target_norm) + _SPREAD_ROOM:
             return None
         src_styles = self._styles
         raw_styles = [src_styles[src] if src is not None else None for src in matched]

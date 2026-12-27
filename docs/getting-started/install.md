@@ -241,3 +241,13 @@ uv sync --extra all --all-groups
 ```
 
 `--all-groups` adds the dev and docs dependency groups (tests, linting, mkdocs) on top of the `all` extras. See the [development setup](../contributing/setup.md) for running the tests and [evaluation](../contributing/evaluation.md) for the evaluation suites.
+
+### Optional native acceleration
+
+From a source checkout with a C compiler and Python development headers, install the optional Cython accelerators (`bibr-native`) into your environment:
+
+```bash
+uv pip install ./native
+```
+
+`bibr` produces the same results without it (the `bibr serve` container image compiles and includes it automatically). Re-run `uv pip install ./native` after a plain `uv sync`, which removes packages outside `uv.lock`. `bibr-native` is not published on PyPI yet, and there is no `bibr[native]` extra yet. Set `BIBR_NATIVE=0` to disable the extensions at startup; `bibr doctor` reports whether all five accelerators are active. See [Optional native acceleration](../guides/model-runtime.md#optional-native-acceleration) for details.

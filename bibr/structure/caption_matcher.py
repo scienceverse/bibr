@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -19,6 +21,8 @@ _ROMAN_BODY = (
 )
 
 _VALID_ROMAN_RE = re.compile(rf"^{_ROMAN_BODY}$", re.IGNORECASE)
+
+Box = tuple[float, float, float, float]
 
 _NUMBERED_CAPTION_RE = re.compile(
     rf"^(?:fig(?:ure)?\.?|table|{OTHER_FIGURE_WORD}|{OTHER_TABLE_WORD})\s+"
@@ -103,6 +107,44 @@ def _vertical_gap(
     if target[3] <= caption[1]:
         return caption[1] - target[3], "caption_after"
     return 0.0, "vertical_overlap"
+
+
+def box_gap(left: Box, right: Box) -> float:
+    """Distance between two boxes on a page; zero when they overlap."""
+    return math.hypot(_vertical_gap(left, right, 0)[0], _horizontal_gap(left, right))
+
+
+def box_union(left: Box, right: Box) -> Box:
+    """The smallest box that holds both."""
+    return (
+        min(left[0], right[0]),
+        min(left[1], right[1]),
+        max(left[2], right[2]),
+        max(left[3], right[3]),
+    )
+
+
+def printed_side(box: Box, captions: list[Box], figures: list[Box]) -> str | None:
+    """Where the captions printed in one column with *box* stand, if that shows.
+
+    Captions and figures take turns down a page. A figure over the first caption
+    and none under the last means that each caption is under its figure
+    ("caption_after"); the other way round, each is over it ("caption_before").
+    """
+    column = sorted((c for c in captions if _horizontal_overlap(c, box) >= 0.2), key=lambda c: c[1])
+    in_column = [f for f in figures if any(_horizontal_overlap(f, c) >= 0.2 for c in column)]
+
+    def figure_between(top: float, bottom: float) -> bool:
+        return any(f[1] >= top - 8 and f[3] <= bottom + 8 for f in in_column)
+
+    if len(column) < 2 or not all(
+        figure_between(upper[3], lower[1]) for upper, lower in itertools.pairwise(column)
+    ):
+        return None
+    over, under = figure_between(0, column[0][1]), figure_between(column[-1][3], math.inf)
+    if over == under:
+        return None
+    return "caption_after" if over else "caption_before"
 
 
 def _intervening_count(
@@ -558,6 +600,73 @@ def _resolve_stacked_tables(
                     }
 
 
+_CAPTION_SIDES = ("caption_before", "caption_after")
+
+
+def _resolve_by_usual_side(
+    captions: tuple[CaptionCandidate, ...],
+    edges: list[dict[int, _ScoredEdge]],
+    ambiguous: set[int],
+    margin: float,
+) -> None:
+    """Let a numbered caption between two floats have the one on the paper's usual side.
+
+    A paper prints its figure captions all above or all below their figures, and
+    likewise its table captions. Require two other captions of the kind with a
+    clear float, and none of them on the other side.
+    """
+    sides: dict[str, Counter[str]] = defaultdict(Counter)
+    for i, caption in enumerate(captions):
+        if i in ambiguous or not edges[i] or not _NUMBERED_CAPTION_RE.match(caption.text.strip()):
+            continue
+        best = max(edges[i].values(), key=lambda edge: edge.score)
+        sides[caption.object_type].update(side for side in _CAPTION_SIDES if side in best.reasons)
+    for i in sorted(ambiguous):
+        votes = sides[captions[i].object_type]
+        if len(votes) != 1 or votes.total() < 2:
+            continue
+        if not _NUMBERED_CAPTION_RE.match(captions[i].text.strip()):
+            continue
+        usual = {j: edge for j, edge in edges[i].items() if next(iter(votes)) in edge.reasons}
+        ranked = sorted((edge.score for edge in usual.values()), reverse=True)
+        if ranked and (len(ranked) == 1 or ranked[0] - ranked[1] > margin):
+            ambiguous.remove(i)
+            edges[i] = usual
+
+
+def _printed_sides(
+    captions: tuple[CaptionCandidate, ...], targets: tuple[CaptionTarget, ...]
+) -> dict[int, str]:
+    """The side of its figure each numbered figure caption stands on, where its page shows it."""
+    figures: dict[int | None, list[Box]] = defaultdict(list)
+    for target in targets:
+        if target.object_type == "figure" and target.bbox is not None:
+            figures[target.page_number].append(target.bbox)
+    numbered: dict[int | None, dict[int, Box]] = defaultdict(dict)
+    for i, caption in enumerate(captions):
+        if (
+            caption.object_type == "figure"
+            and caption.bbox is not None
+            and _NUMBERED_CAPTION_RE.match(caption.text.strip())
+        ):
+            numbered[caption.page_number][i] = caption.bbox
+    return {
+        i: side
+        for page, boxes in numbered.items()
+        for i, box in boxes.items()
+        if (side := printed_side(box, list(boxes.values()), figures[page])) is not None
+    }
+
+
+def _on_printed_side(edge: _ScoredEdge, side: str | None) -> bool:
+    """Is this the next figure on the side the page prints its captions on?"""
+    if side is None:
+        return True
+    return "intervening_object:0" in edge.reasons and not any(
+        other in edge.reasons for other in _CAPTION_SIDES if other != side
+    )
+
+
 def assign_captions(
     captions: list[CaptionCandidate] | tuple[CaptionCandidate, ...],
     targets: list[CaptionTarget] | tuple[CaptionTarget, ...],
@@ -578,6 +687,7 @@ def assign_captions(
     )
     ordered_targets = tuple(sorted(targets, key=lambda item: (item.source_index, item.object_id)))
     offsets = _number_offsets(ordered_captions, ordered_targets)
+    sides = _printed_sides(ordered_captions, ordered_targets)
     near = _targets_near_pages(ordered_captions, ordered_targets, adjacent=not same_page_only)
     types_missing_geometry = {
         target.object_type
@@ -601,6 +711,7 @@ def assign_captions(
                 )
             )
             is not None
+            and _on_printed_side(edge, sides.get(caption_index))
         }
         missing_geometry = (
             caption.page_number is None
@@ -618,6 +729,7 @@ def assign_captions(
 
     if forced_ambiguous:
         _resolve_stacked_tables(ordered_captions, ordered_targets, edges, forced_ambiguous)
+        _resolve_by_usual_side(ordered_captions, edges, forced_ambiguous, ambiguity_margin)
         for index in forced_ambiguous:
             edges[index] = {}
 

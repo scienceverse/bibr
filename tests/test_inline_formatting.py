@@ -85,6 +85,28 @@ def test_transfer_follows_repairs_and_splits():
     assert second == "Then <i>R</i><sup>2</sup> = .4 &amp; more."
 
 
+def test_letters_found_all_over_another_text_carry_no_style():
+    """A title without formatting is looked for in the first paragraphs, which do not hold it."""
+    source = (
+        "The <i>Journal</i> of Tests. Ann <b>Example</b><sup>1</sup>, Bo Sample<sup>2</sup>. "
+        "<b>Background:</b> The role of pharmacists is not clear. <b>Methods:</b> We asked clinical "
+        "staff about contrast. <i>Results:</i> They had media training. The safety was good, and "
+        "the assessment of it <i>in vivo</i> was fair."
+    )
+    title = "The role of the clinical pharmacist in contrast media safety assessment"
+    assert transfer(title, source) is None
+    # The same words together, one of them repaired, do carry their style.
+    kept = "They had media traning. The safety was good, and the assessment of it in vivo was fair."
+    assert transfer(kept, source) == kept.replace("in vivo", "<i>in vivo</i>")
+
+
+def test_words_found_far_apart_carry_no_style():
+    gap = " 0123456789" * 8
+    title = "alpha beta gamma delta"
+    assert transfer(title, f"alpha{gap} beta{gap} <b>gamma</b>{gap} delta") is None
+    assert transfer(title, "alpha, beta, <b>gamma</b>, delta") == "alpha beta <b>gamma</b> delta"
+
+
 def test_transfer_matches_ligatures_and_dashes():
     assert transfer("the first test-retest", "the <i>ﬁrst</i> test–retest") == (
         "the <i>first</i> test-retest"
@@ -215,6 +237,9 @@ def test_a_page_in_one_roman_font_records_no_styles():
         ("NimbusRomNo9L-ReguItal", ITALIC),
         ("AdvOT596495f2.I", ITALIC),
         ("AdvOT596495f2.B", BOLD),
+        ("AdvOT596495f2.I+fb", ITALIC),
+        ("AdvOT596495f2.B+20", BOLD),
+        ("AdvOT07517017+fb", 0),
         ("Arial-BoldMT", BOLD),
         ("Calibri", 0),
         ("Digit", 0),
@@ -364,6 +389,36 @@ def test_pdf_sentences_carry_text_layer_and_ocr_formatting():
     assert formatted["A plain paragraph."] is None
 
 
+def test_a_pdf_sentence_ends_after_its_raised_citation_number():
+    """The PDF parser knows the formatting from the regions, across which the text is joined."""
+    parser = PDFParser(
+        [
+            [
+                _region("Introduction", [100, 50, 900, 80], label="paragraph_title"),
+                _region(
+                    "The groups were recruited within the",
+                    [100, 100, 900, 300],
+                    native=True,
+                ),
+                _region(
+                    "same UK sites.16 Country-specific approval was given.",
+                    [100, 310, 900, 400],
+                    styled="same UK sites.<sup>16</sup> Country-specific approval was given.",
+                    native=True,
+                ),
+            ]
+        ]
+    )
+    contents = parser.parse()
+    _segment(parser, contents)
+    assert _formatted(_export(contents)) == {
+        "The groups were recruited within the same UK sites.16": (
+            "The groups were recruited within the same UK sites.<sup>16</sup>"
+        ),
+        "Country-specific approval was given.": None,
+    }
+
+
 @pytest.mark.parametrize("backend", ["native", "text-layer"])
 def test_pdfium_hyphen_at_a_region_boundary_retains_text_and_styles(backend):
     """PDFium can return a line-end hyphen as STX even in a born-digital PDF."""
@@ -429,6 +484,23 @@ def test_jats_inline_markup_reaches_text_title_and_abstract():
     assert payload["metadata"]["abstract_formatted"] == (
         "Flies (<i>n</i> = 40) slept more. Effects were large."
     )
+
+
+def test_a_jats_sentence_ends_after_its_raised_citation_number():
+    parser = JatsParser(
+        b"<article><body><sec><title>Methods</title><p>Groups were recruited within UK sites."
+        b"<sup><xref ref-type='bibr'>16</xref></sup> Country-specific approval was given in"
+        b" SPSS ver.26 Armonk.</p></sec></body></article>"
+    )
+    contents = parser.parse()
+    _segment(parser, contents)
+    payload = _export(contents, suffix=".xml", mime="application/xml", kind="xml")
+    assert _formatted(payload) == {
+        "Groups were recruited within UK sites.16": (
+            "Groups were recruited within UK sites.<sup>16</sup>"
+        ),
+        "Country-specific approval was given in SPSS ver.26 Armonk.": None,
+    }
 
 
 def test_metadata_formatting_keys_are_omitted_without_formatting():

@@ -11,9 +11,7 @@ from collections.abc import Iterator
 from typing import NamedTuple
 
 from bibr.paper_contents import CaptionCandidate, PaperFigure
-from bibr.structure.caption_matcher import _horizontal_overlap
-
-Box = tuple[float, float, float, float]
+from bibr.structure.caption_matcher import Box, _horizontal_overlap, printed_side
 
 # Distances in 0..1000 layout coordinates.
 _SEED_GAP = 60.0
@@ -21,10 +19,15 @@ _GROW_GAP = 100.0
 _LABEL_MARGIN = 30.0
 
 
+# Where a figure lies from its caption, by the side the page prints captions on.
+_FIGURE_SIDES = {"caption_after": ("above",), "caption_before": ("below",)}
+
+
 class _Anchor(NamedTuple):
     caption: CaptionCandidate
     page: int
     box: Box
+    sides: tuple[str, ...] = ("above", "below")
 
 
 def single_figure_regions(figures: list[PaperFigure]) -> Iterator[tuple[PaperFigure, int, Box]]:
@@ -51,19 +54,19 @@ def _side_gap(box: Box, caption: Box, side: str) -> float | None:
     return box[1] - caption[3] if box[1] >= caption[3] - 8 else None
 
 
-def _beside_gap(box: Box, caption: Box) -> float | None:
+def _beside_gap(box: Box, caption: Box, reach: float = _SEED_GAP) -> float | None:
     """Gap to a side legend that overlaps the figure vertically."""
     height = max(0.0, min(box[3], caption[3]) - max(box[1], caption[1]))
     if height < 0.5 * max(1.0, caption[3] - caption[1]):
         return None
     gap = max(caption[0] - box[2], box[0] - caption[2])
-    return gap if 0 <= gap <= _SEED_GAP else None
+    return gap if 0 <= gap <= reach else None
 
 
 def _nearest_caption(box: Box, page: int, captions: list[_Anchor]) -> str | None:
     """Keep the original candidate order for ties, including overlapping captions."""
     best: tuple[float, str] | None = None
-    for candidate, number, bounds in captions:
+    for candidate, number, bounds, sides in captions:
         if number != page:
             continue
         if _horizontal_overlap(box, bounds) < 0.2:
@@ -71,9 +74,8 @@ def _nearest_caption(box: Box, page: int, captions: list[_Anchor]) -> str | None
             if gap is None:
                 continue
         else:
-            gap = _side_gap(box, bounds, "above")
-            if gap is None:
-                gap = _side_gap(box, bounds, "below")
+            gaps = (_side_gap(box, bounds, side) for side in sides)
+            gap = next((gap for gap in gaps if gap is not None), None)
         distance = float("inf") if gap is None else gap
         if best is None or distance < best[0]:
             best = (distance, candidate.caption_id)
@@ -105,8 +107,9 @@ def _cluster(
     pool: list[tuple[PaperFigure, Box]],
     caption: Box,
     barriers: list[Box],
+    sides: tuple[str, ...],
 ) -> tuple[list[PaperFigure], Box, str] | None:
-    """Seed above the caption first, then below. Expand on that same side."""
+    """Seed on the first of *sides* that has a figure. Expand on that same side."""
 
     def blocked(first: Box, second: Box) -> bool:
         low, high = min(first[3], second[3]), max(first[1], second[1])
@@ -118,7 +121,7 @@ def _cluster(
             for other in barriers
         )
 
-    for side in ("above", "below"):
+    for side in sides:
         cluster = [
             (figure, box)
             for figure, box in pool
@@ -167,6 +170,15 @@ def figure_groups(
     block an intervening region even though they cannot start a group.
     """
     anchors = _located(captions)
+    boxes = [(page, box) for _, page, box in single_figure_regions(figures)]
+    for index, anchor in enumerate(anchors):
+        side = printed_side(
+            anchor.box,
+            [other.box for other in anchors if other.page == anchor.page],
+            [box for page, box in boxes if page == anchor.page],
+        )
+        if side is not None:
+            anchors[index] = anchor._replace(sides=_FIGURE_SIDES[side])
     free = sorted(
         (item for item in anchors if item.caption.caption_id not in taken),
         key=lambda item: item.caption.source_index,
@@ -198,11 +210,20 @@ def figure_groups(
                 if item.page == anchor.page and item.caption is not anchor.caption
             ),
         ]
-        result = _cluster(pool, anchor.box, barriers)
+        result = _cluster(pool, anchor.box, barriers, anchor.sides)
         if result is None:
             continue
         cluster, union, side = result
-        if any(_stacked(anchor, other, union, side) for other in anchors):
+        if any(
+            _stacked(anchor, other, union, side)
+            # A caption printed beside a figure is that figure's.
+            and all(
+                _beside_gap(box, other.box, _GROW_GAP) is None
+                for page, box in boxes
+                if page == anchor.page
+            )
+            for other in anchors
+        ):
             # A legend list beside a block does not identify which panel
             # belongs to which caption. Leave it to the global matcher.
             continue

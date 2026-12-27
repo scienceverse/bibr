@@ -11,6 +11,8 @@ import sys
 import pypdfium2 as pdfium
 from libc.stdint cimport uintptr_t
 
+API_VERSION = 1
+
 
 cdef struct Rect:
     float left

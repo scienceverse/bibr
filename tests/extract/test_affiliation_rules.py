@@ -50,6 +50,37 @@ from bibr.extract.affiliation_rules import parse_affiliation
             "Cambridge",
             "USA",
         ),
+        # Nor is a district before the city.
+        (
+            "Example Medical University, 35 Dingxi East Road, Chengguan District, Lanzhou 730000, "
+            "People’s Republic of China",
+            "Example Medical University",
+            None,
+            "Lanzhou",
+            "People’s Republic of China",
+        ),
+        (
+            "Example University, Haidian District, Beijing, China",
+            "Example University",
+            None,
+            "Beijing",
+            "China",
+        ),
+        # Alone or with only a postcode behind it, it is the closest there is to a city.
+        (
+            "Example University, Haidian District, 100871, China",
+            "Example University",
+            None,
+            "Haidian District",
+            "China",
+        ),
+        (
+            "Unit of Care, Hospital District, Helsinki, Finland",
+            "Hospital District",
+            "Unit of Care",
+            "Helsinki",
+            "Finland",
+        ),
         # A street and a postcode are not the city; "75000 Paris" is Paris.
         (
             "Institute of Example Studies, 12 Example Street, 75000 Paris, France",

@@ -238,6 +238,29 @@ def test_author_grounding_reports_empty_and_strict_prefix_as_missing():
 
 
 @pytest.mark.parametrize(
+    ("line", "probation", "accused"),
+    [
+        ("E-mail: asmith@univ.edu, Alice Smith", {"byline_probation"}, False),
+        ("* Correspondence: Alice Smith", {"byline_probation"}, False),
+        ("Alice Smith, Carol Other", {"byline_probation"}, True),
+        # A row that is a byline without probation counts whatever it opens with.
+        ("Correspondence: Alice Smith, Carol Other", set(), True),
+    ],
+)
+def test_a_contact_line_taken_for_the_byline_accuses_no_coauthor(line, probation, accused):
+    from bibr.extract.core_metadata import assess_author_grounding, build_byline_group
+
+    candidate = _candidate("c1", line, roles=frozenset({"byline", *probation}), text_ids=(2,))
+    authors = [_author(1, "Alice", "Smith"), _author(2, "Bob", "Jones")]
+
+    issues = assess_author_grounding(authors, build_byline_group(_resolution(candidate)))
+
+    codes = {issue.code for issue in issues}
+    assert ("VAL_AUTHOR_UNGROUNDED" in codes) == accused
+    assert ("VAL_AUTHOR_UNCHECKED" in codes) != accused
+
+
+@pytest.mark.parametrize(
     ("byline", "authors"),
     [
         (
@@ -2358,3 +2381,166 @@ def test_block_context_sidebar_rows_need_their_label():
         "Published work shows a gap.",
         "Copyright 2026 Arslan et al.",
     ]
+
+
+@pytest.mark.parametrize(
+    ("cell", "caption", "page", "email"),
+    [
+        ("Address for correspondence: Ada Kell, West College. E-mail: tides7@west.edu", None, 1, 1),
+        ("Address for correspondence: Ada Kell, West College. E-mail: tides7@west.edu", None, 2, 0),
+        ("Address for correspondence: Ada Kell. E-mail: tides7@west.edu", "Table 1. Labs", 1, 0),
+        ("Ada Kell, West College, tides7@west.edu", None, 1, 0),
+    ],
+)
+def test_a_framed_correspondence_note_read_as_a_table_names_the_author(cell, caption, page, email):
+    from bibr.extract.core_metadata import CoreMetadataExtractor
+    from bibr.paper_contents import PaperTable
+
+    contents = _paper_contents([(1, "A Study of Tides", 0), (2, "Ada Kell and Bea Moss", 0)])
+    contents.tables = [
+        PaperTable(
+            table_id=1,
+            section_id=9,
+            tbl_html="",
+            page_number=page,
+            caption=caption,
+            # A cell that spans two columns is in the grid twice.
+            df=pd.DataFrame([["", "", "Submitted: 14 Apr. 2026"]], columns=[cell, cell, "Dates"]),
+        )
+    ]
+    title = _candidate("c1", "A Study of Tides", roles=frozenset({"title"}), text_ids=(1,))
+    byline = _candidate("c2", "Ada Kell and Bea Moss", roles=frozenset({"byline"}), text_ids=(2,))
+    authors = [_author(1, "Ada", "Kell"), _author(2, "Bea", "Moss")]
+    extractor = CoreMetadataExtractor(
+        contents, file_hash="t", front_matter_resolution=_resolution(title, byline)
+    )
+    extractor._email_harvester.harvest(authors)
+    assert authors[0].email == ("tides7@west.edu" if email else None)
+    assert [a.corresponding for a in authors] == [bool(email), False]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#108: journal, ISSN, volume, year and pages printed in the table of a repository "
+        "cover sheet are not read"
+    ),
+)
+async def test_repository_cover_sheet_table_gives_the_bibliographic_fields():
+    from bibr.schemas import AuthorLLM, CoreMetadataLLM
+    from tests.layout_pages import ReadingLlmClient, post_parse_pages, region
+
+    title = "Causa rara di noduli polmonari: l'iperplasia bronchiale focale"
+    abstract = "Gli autori descrivono un raro caso clinico osservato nel reparto chirurgico."
+    journal = "Bollettino della Società Clinica Emiliana"
+    cells = [
+        ("Titolo", title),
+        ("Autori", "Ferraro, Giovanni; Conti, Andrea"),
+        ("Rivista", journal),
+        ("ISSN", "0391-8421"),
+        ("Volume", "64"),
+        ("Anno", "1981"),
+        ("Pagine", "23-31"),
+    ]
+    rows = "".join(f"<tr><td>{name}</td><td>{value}</td></tr>" for name, value in cells)
+    pages = [
+        [
+            region("text", "Archivio Istituzionale della Ricerca", (100, 40, 900, 70)),
+            region("table", f"<table>{rows}</table>", (100, 120, 900, 520)),
+        ],
+        [
+            region("doc_title", title, (100, 50, 900, 80)),
+            region("text", "G. Ferraro, A. Conti", (100, 90, 900, 120)),
+            region("paragraph_title", "RIASSUNTO", (100, 130, 900, 160)),
+            region("text", abstract, (100, 170, 900, 200)),
+            region("paragraph_title", "DISCUSSIONE E CONCLUSIONI", (100, 300, 900, 330)),
+            region(
+                "text",
+                "Il caso descritto conferma i dati della letteratura clinica.",
+                (100, 340, 900, 370),
+            ),
+        ],
+    ]
+
+    def answer(text: str, _authors_text: str) -> CoreMetadataLLM:
+        def printed(value: str, evidence: str = "") -> str | None:
+            return value if (evidence or value) in text else None
+
+        return CoreMetadataLLM(
+            title=title,
+            abstract=abstract,
+            authors=[
+                AuthorLLM(given="G.", family="Ferraro"),
+                AuthorLLM(given="A.", family="Conti"),
+            ],
+            journal=printed(journal),
+            issn=printed("0391-8421"),
+            volume=printed("64", evidence="Volume"),
+            published=printed("1981"),
+            first_page=printed("23", evidence="23-31"),
+            last_page=printed("31", evidence="23-31"),
+        )
+
+    paper = await post_parse_pages(pages, llm_client=ReadingLlmClient(answer))
+
+    metadata = paper.metadata
+    assert (metadata.journal, metadata.issn, metadata.volume) == (journal, "0391-8421", "64")
+    assert (metadata.published, metadata.first_page, metadata.last_page) == ("1981", "23", "31")
+
+
+def test_probation_correspondence_footnote_does_not_trigger_val_author_ungrounded():
+    from bibr.extract.core_metadata import assess_author_grounding, build_byline_group
+    from bibr.extract.front_matter import resolve_front_matter
+    from bibr.models import PaperAuthor
+    from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection, PaperSentence
+
+    contents = PaperContents(
+        sections=[
+            PaperSection(0, "Root", 0, None),
+            PaperSection(
+                1,
+                "Effects of Sleep Deprivation on Memory Consolidation",
+                1,
+                0,
+                section_type=CanonicalSection.TITLE,
+            ),
+            PaperSection(2, "Abstract", 1, 0, section_type=CanonicalSection.ABSTRACT),
+            PaperSection(
+                3,
+                "Footnote 1",
+                1,
+                0,
+                section_type=CanonicalSection.FOOTNOTE,
+                synthetic_kind="footnote",
+            ),
+        ],
+        sentences=[
+            PaperSentence(
+                1,
+                "We examined memory consolidation across two nights of sleep.",
+                2,
+                1,
+                page_number=1,
+            ),
+            PaperSentence(
+                2,
+                "Email: Alice Smith, asmith@univ.edu",
+                3,
+                2,
+                page_number=1,
+            ),
+        ],
+        tables=[],
+        links=[],
+        sections_text={},
+    )
+    resolution, _ = resolve_front_matter(contents)
+    byline = build_byline_group(resolution)
+    authors = [
+        PaperAuthor(author_id=1, given="Alice", family="Smith", affiliation=""),
+        PaperAuthor(author_id=2, given="Bob", family="Jones", affiliation=""),
+    ]
+
+    codes = [issue.code for issue in assess_author_grounding(authors, byline)]
+
+    assert "VAL_AUTHOR_UNGROUNDED" not in codes

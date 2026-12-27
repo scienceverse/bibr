@@ -61,10 +61,10 @@ consumers can distinguish model, lookup, LLM, and later hierarchy decisions. Wit
 uses the lookup-only path.
 
 Some sections have no printed heading: an abstract or introduction found by its
-position, a section named after a layout region, and the acknowledgment and
-author-contribution sections the statement tagger adds. Their
-`section[].header` is bibr's own wording ("Abstract", "Introduction",
-"Acknowledgments", "Author contributions"), and their row in
+position, a section named after a layout region, and a statement split off the
+paragraph or section it was printed in. Their `section[].header` is bibr's own
+wording ("Abstract", "Introduction", "Acknowledgments", "Author contributions")
+or the label the statement opens with ("Funding"), and their row in
 `extraction.diagnostics.section_classification` carries `header_supplied: true`.
 The key is absent for a printed heading. To list the headings a paper prints,
 leave out the sections whose row has it.

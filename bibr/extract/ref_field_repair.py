@@ -28,7 +28,12 @@ text itself, without retraining:
   ("Deppe, U. et al.");
 * a title that kept the closing quote of a quoted-title style ("…in Sumatra,”"),
   or a short quoted title right after the byline left untagged ("Ardupilot,
-  “MissionPlanner,” https://…").
+  “MissionPlanner,” https://…");
+* a title that ran on into the proceedings after "In:", or over the editors of a
+  book into the name of the book;
+* a volume tagged as a page or a page as an issue ("(2013) 7.", "5:14");
+* a link that took in the date of access printed after it;
+* the full stop behind a title or a journal's name.
 
 Each rule fires only on a clear textual signal and leaves fields that look well
 formed alone: a cut keeps the part of the title before the signal, sibling
@@ -36,7 +41,8 @@ fields are filled only when empty (a year read off an access date is the one
 value replaced), and a cut is refused when it would leave less than two words
 of title. Rules run on the parser's flat output (PaperReference field names)
 together with the parser-input text the spans were cut from.
-:func:`repair_ner_reference_fields` is the hook the NER parse path calls.
+:func:`repair_ner_reference_fields` is the hook the NER parse path calls, and
+:func:`drop_container_stops` the one for the list as a whole.
 """
 
 from __future__ import annotations
@@ -1003,6 +1009,36 @@ def _rule_author_final_initial(fields: dict[str, Any], text: str) -> bool:
     return True
 
 
+# Names like "Cloninger, C.R.," up to the year. An accent that the PDF prints
+# apart from its letter can stand before the initials ("Kähonen, ¨ M.").
+_STRAY_ACCENT = r"[¨´`ˆ˜˘]\s*"
+_FURTHER_NAMES_RE = re.compile(
+    r"\s*((?:(?:(?:and|&)\s+)?(?:[^\W\d_][\w'’-]*\s+){0,3}[^\W\d_][\w'’-]+,"
+    rf"\s*(?:{_STRAY_ACCENT})?[^\W\d_a-zß-ÿ]\.(?:[\s-]*[^\W\d_a-zß-ÿ]\.){{0,3}},?\s+)+)"
+    r"(?=\(?(?:19|20)\d\d[a-z]?\b)"
+)
+
+
+def _rule_author_list_cut(fields: dict[str, Any], text: str) -> bool:
+    """Give a byline that ends in a comma the names printed after it.
+
+    In a long list the tagger can stop halfway ("Zwir, I., Arnedo, J.," before
+    "Konte, B., Yang, S.S., 2020."). Only names in the form of the family name,
+    a comma and initials may stand between its end and the year.
+    """
+    authors = fields.get("authors")
+    if not isinstance(authors, str) or not authors.rstrip().endswith(".,"):
+        return False
+    byline = authors.rstrip()
+    at = text.find(byline)
+    match = _FURTHER_NAMES_RE.match(text, at + len(byline)) if at >= 0 else None
+    if match is None:
+        return False
+    names = re.sub(rf"(?<=,)\s*{_STRAY_ACCENT}", " ", match.group(1))
+    fields["authors"] = f"{byline} {names.strip()}"
+    return True
+
+
 def _rule_author_trailing_colon(fields: dict[str, Any], _text: str) -> bool:
     """ "Kling CC, Kunegis J, Hartmann H, et al.: Voting behaviour …": the colon
     that closes a colon-style byline is punctuation, not part of the author list."""
@@ -1130,6 +1166,133 @@ def _rule_title_quoted_after_byline(fields: dict[str, Any], text: str) -> bool:
     if not _has_word(title, 2):
         return False
     fields["title"] = title
+    return True
+
+
+# "… and leveraging. In: 2025 Conference on Smart Computing": "In:" behind a full stop
+# names the work that holds the paper.
+_TITLE_IN_WORK_RE = re.compile(r"(?P<title>.{15,}?[.?!])\s+In:\s+(?P<work>[^\W_].{8,})", re.DOTALL)
+_IN_BEFORE_EDITORS_RE = re.compile(r"[,.]?\s+[Ii]n:?\s*$")
+
+
+def _rule_title_in_work(fields: dict[str, Any], text: str) -> bool:
+    """End a title where the work that holds the paper is named, and make that the container."""
+    title, editors = fields.get("title"), fields.get("editors") or ""
+    if fields.get("container") or not isinstance(title, str):
+        return False
+    if match := _TITLE_IN_WORK_RE.fullmatch(title.strip()):
+        fields["title"], fields["container"] = _clean_cut(match["title"]), match["work"]
+        return True
+    # "Reading, in A. Kell (Ed.), The Handbook": the editors were taken out, and
+    # the words before and behind them read as one title.
+    at = text.find(editors) if editors else -1
+    cue = _IN_BEFORE_EDITORS_RE.search(text, max(0, at - 8), at) if at > 0 else None
+    if cue is None or title in text:
+        return False
+    behind = text[at + len(editors) :]
+    for gap in re.finditer(r"\s+", title):
+        work = title[gap.end() :]
+        if text.endswith(title[: gap.start()], 0, cue.start()) and work in behind:
+            fields["title"], fields["container"] = title[: gap.start()], work
+            return True
+    return False
+
+
+# The last number of a reference, but for a link.
+_LAST_NUMBER = r"\s*(?:$|[.;,]\s*(?:$|doi\b|https?:))"
+
+
+def _rule_volume_not_page(fields: dict[str, Any], text: str) -> bool:
+    """The short number behind "Journal (2013)" is the volume when no other is printed."""
+    container, page = fields.get("container"), fields.get("first_page")
+    if not container or fields.get("volume") or fields.get("last_page"):
+        return False
+    # A longer number is the one of an article: "J Clean Prod (2021) 126543".
+    if not page or not re.fullmatch(r"\d{1,3}", str(page)):
+        return False
+    printed = rf"{re.escape(str(container))}\W*\((?:19|20)\d\d[a-z]?\)\s*{page}{_LAST_NUMBER}"
+    if not re.search(printed, text, re.IGNORECASE):
+        return False
+    fields["volume"], fields["first_page"] = page, None
+    return True
+
+
+def _rule_page_not_issue(fields: dict[str, Any], text: str) -> bool:
+    """The 14 that ends a reference in "5:14" is a page; an issue has pages behind it."""
+    volume, issue = fields.get("volume"), fields.get("issue")
+    if not volume or not issue or fields.get("first_page"):
+        return False
+    printed = rf"(?<![\w.]){re.escape(str(volume))}\s?:\s?{re.escape(str(issue))}{_LAST_NUMBER}"
+    if not re.search(printed, text, re.IGNORECASE):
+        return False
+    fields["first_page"], fields["issue"] = issue, None
+    return True
+
+
+def _rule_open_bracket(fields: dict[str, Any], text: str) -> bool:
+    """Close the bracket that ends a title or the name of the work around it.
+
+    The tagger can stop right before it: "Isolates in Bogotá (2009-2014" in
+    "Isolates in Bogotá (2009-2014). PLoS One".
+    """
+    changed = False
+    for name in ("title", "container"):
+        for opening, closing in ("()", "[]"):
+            value = fields.get(name)
+            if (
+                isinstance(value, str)
+                and value.count(opening) == value.count(closing) + 1
+                and value + closing in text
+            ):
+                fields[name] = value + closing
+                changed = True
+    return changed
+
+
+_TITLE_STOP_RE = re.compile(r"(?:[a-zß-öø-ÿ]{4}|[)\]”\"’?!])\.$")
+
+
+def _rule_title_closing_stop(fields: dict[str, Any], _text: str) -> bool:
+    """Leave out the full stop that ends the title in the print."""
+    title = fields.get("title")
+    if not isinstance(title, str) or not _TITLE_STOP_RE.search(title):
+        return False
+    fields["title"] = title[:-1]
+    return True
+
+
+_STOP_INSIDE_RE = re.compile(r"\.[\s,-]*[^\W\d_]")
+_STOP_AT_END_RE = re.compile(r"[^.]*[^\W\d_]\)?\.")
+
+
+def drop_container_stops(entries: list[dict[str, Any]]) -> None:
+    """Leave out the full stop the print sets behind a journal: "Nat Med. (2016) 22:238".
+
+    A list that spells its journals with stops ("Nat. Med.") keeps them all: there
+    the last one belongs to the short form ("Cell Metab."). One name in ten that is
+    spelled so is enough, as many names are a single word.
+    """
+    names = [str(fields["container"]) for fields in entries if fields.get("container")]
+    if 10 * sum(bool(_STOP_INSIDE_RE.search(name)) for name in names) >= len(names):
+        return
+    for fields in entries:
+        container = fields.get("container")
+        if isinstance(container, str) and _STOP_AT_END_RE.fullmatch(container):
+            fields["container"] = container[:-1]
+
+
+# A date of access that the link span took in ("….php. 2025-06-19"). The space before it
+# would be lost on export and leave a link that leads nowhere.
+_URL_DATE_TAIL_RE = re.compile(r"[.,;]?\s+(?:19|20)\d{2}-\d{1,2}-\d{1,2}[.,;]?$")
+
+
+def _rule_url_date_tail(fields: dict[str, Any], _text: str) -> bool:
+    """A link ends before the date printed after it."""
+    url = fields.get("url")
+    match = _URL_DATE_TAIL_RE.search(url) if isinstance(url, str) else None
+    if match is None:
+        return False
+    fields["url"] = match.string[: match.start()]
     return True
 
 
@@ -1533,6 +1696,7 @@ def lone_container_as_title(fields: dict[str, Any], segment: str | None = None) 
 
 _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("author_final_initial", _rule_author_final_initial),
+    ("author_list_cut", _rule_author_list_cut),
     ("author_trailing_colon", _rule_author_trailing_colon),
     ("author_initial_hyphen_break", _rule_author_initial_hyphen_break),
     ("title_et_al_byline", _rule_title_et_al_byline),
@@ -1549,15 +1713,21 @@ _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("title_responsibility", _rule_title_responsibility),
     ("title_year_tail", _rule_title_year_tail),
     ("title_imprint_tail", _rule_title_imprint_tail),
+    ("title_in_work", _rule_title_in_work),
     ("year_not_page_token", _rule_year_not_page_token),
     ("year_not_access_date", _rule_year_not_access_date),
     ("year_from_text", _rule_year_from_text),
+    ("url_date_tail", _rule_url_date_tail),
     ("container_trailing_noise", _rule_container_trailing_noise),
     ("container_city_publisher_tail", _rule_container_city_publisher_tail),
     ("container_leading_prefix", _rule_container_leading_prefix),
     ("container_arxiv", _rule_container_arxiv),
     ("container_in_venue", _rule_container_in_venue),
     ("container_after_quote_or_before_vol", _rule_container_after_quote_or_before_vol),
+    ("volume_not_page", _rule_volume_not_page),
+    ("page_not_issue", _rule_page_not_issue),
+    ("open_bracket", _rule_open_bracket),
+    ("title_closing_stop", _rule_title_closing_stop),
     ("editorial_note", _rule_editorial_note),
 )
 

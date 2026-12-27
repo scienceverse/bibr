@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import numpy as np
 
-try:
-    from _bibr_crf import decode as _native_decode  # type: ignore[import-not-found]
-except ImportError:
-    _native_decode = None
+from bibr.utils.native import load as _load_native
+
+_native_crf_mod = _load_native("_bibr_crf", api=1)
+_native_decode = _native_crf_mod.decode if _native_crf_mod is not None else None
 
 
 def _check_shapes(num_tags: int, start: np.ndarray, end: np.ndarray, trans: np.ndarray) -> None:

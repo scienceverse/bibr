@@ -53,6 +53,18 @@ def test_numbered_heading_level_is_its_depth():
     assert sec.parent_section_id == 0
 
 
+def test_a_study_with_a_dotted_number_is_a_subsection():
+    """ "3.1 Study 1" belongs to "3 Results"; "2 Study 1" opens a part."""
+    secs = [
+        _section(1, "3 Experiments", CanonicalSection.RESULTS, True),
+        _section(2, "3.1 Study 1", CanonicalSection.RESULTS, True),
+        _section(3, "3.2 Study 2", CanonicalSection.RESULTS, True),
+        _section(4, "4 Study 3", CanonicalSection.RESULTS, True),
+    ]
+    assign_hierarchy_from_top_level(secs, marker_ids={2, 3, 4})
+    assert [(s.level, s.parent_section_id) for s in secs] == [(1, 0), (2, 1), (2, 1), (1, 0)]
+
+
 def test_top_level_resets_recent_anchor():
     secs = [
         _section(1, "Method", CanonicalSection.METHODS, True),
@@ -663,11 +675,14 @@ def test_statements_under_a_declarations_heading_are_its_subsections():
             3, "Ethics approval and consent to participate", CanonicalSection.ETHICS, "exact_alias"
         ),
         _parsed(4, "Competing interests", CanonicalSection.COI, "exact_alias"),
-        _parsed(5, "References", CanonicalSection.REFERENCES, "exact_alias"),
-        _parsed(6, "Funding", CanonicalSection.FUNDING, "exact_alias"),
+        _parsed(5, "Declaration of generative AI use", CanonicalSection.ENDNOTE, "exact_alias"),
+        _parsed(6, "References", CanonicalSection.REFERENCES, "exact_alias"),
+        _parsed(7, "Funding", CanonicalSection.FUNDING, "exact_alias"),
+        _parsed(8, "Declaration of generative AI use", CanonicalSection.ENDNOTE, "exact_alias"),
     ]
     assign_hierarchy_from_top_level(secs)
-    assert _tree(secs) == [(1, 1, 0), (2, 1, 0), (3, 2, 2), (4, 2, 2), (5, 1, 0), (6, 1, 0)]
+    below = [(3, 2, 2), (4, 2, 2), (5, 2, 2)]
+    assert _tree(secs) == [(1, 1, 0), (2, 1, 0), *below, (6, 1, 0), (7, 1, 0), (8, 1, 0)]
 
 
 def test_numbered_study_markers_parent_their_subsections():
@@ -805,6 +820,24 @@ def test_a_panel_heading_does_not_take_the_body_after_it():
     assign_hierarchy_from_top_level(secs)
     parents = {s.section_id: s.parent_section_id for s in secs}
     assert (parents[4], parents[6], parents[7]) == (0, 2, 2)
+
+
+def test_a_box_beside_the_introduction_is_no_part_of_it_but_key_points_of_a_part_are():
+    for title in (str, str.upper):
+        secs = [
+            _title(),
+            _parsed(2, title("Highlights")),
+            _parsed(3, title("Introduction"), CanonicalSection.INTRODUCTION, "exact_alias"),
+            _parsed(4, title("Highlights")),
+            _parsed(5, title("Diagnosis"), CanonicalSection.METHODS, "exact_alias"),
+            _parsed(6, "Red flags"),
+            _parsed(7, "Key points"),
+            _parsed(8, "Referral"),
+        ]
+        assign_hierarchy_from_top_level(secs)
+        parents = {s.section_id: s.parent_section_id for s in secs}
+        assert (parents[2], parents[4]) == (0, 0)
+        assert (parents[6], parents[7], parents[8]) == (5, 5, 5)
 
 
 def test_guessed_back_matter_after_an_unnumbered_discussion_sits_at_level_one():

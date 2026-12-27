@@ -8,6 +8,8 @@ letter-mismatch case is another HAL deposit, whose legacy OCR layer misreads
 "Al2O3" on the article page. Other text is invented.
 """
 
+import pytest
+
 from bibr.extract.archive_cover import reground_title_off_archive_cover
 from bibr.paper_contents import PaperSentence, RegionSummary
 from bibr.schemas import AuthorLLM, CoreMetadataLLM
@@ -232,3 +234,48 @@ def test_two_article_blocks_that_print_the_title_differently_keep_the_cover_text
         _CAIRN_COVER_TITLE,
         None,
     )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        '#146: the "Title:" line of a submission cover sheet becomes the paper\'s title '
+        "although the article's first page prints another one"
+    ),
+)
+async def test_article_page_title_is_preferred_over_the_cover_sheets_title_line():
+    from tests.layout_pages import post_parse_pages, region
+
+    article_title = "Neural Mechanisms of Spatial Memory Consolidation in Adult Rodents"
+    cover_sheet = [
+        region("text", "Manuscript Submission Cover Sheet", (100, 60, 900, 90)),
+        region("doc_title", "Title: Short Submission Form Entry", (100, 120, 900, 155)),
+        region(
+            "text",
+            "Authors: Alice Smith, Bob Jones\n"
+            "Date Submitted: 2025-03-10\n"
+            "Journal: Journal of Synthetic Testing",
+            (100, 170, 900, 230),
+        ),
+    ]
+    first_page = [
+        region("doc_title", article_title, (100, 100, 900, 160)),
+        region("text", "Alice Smith, Bob Jones", (100, 175, 900, 200)),
+        region("paragraph_title", "Abstract", (100, 230, 300, 250)),
+        region(
+            "text",
+            "Spatial memory consolidation requires coordinated hippocampal replay across "
+            "sleep stages.",
+            (100, 260, 900, 340),
+        ),
+        region("paragraph_title", "1. Introduction", (100, 360, 350, 385)),
+        region(
+            "text",
+            "Understanding how episodic traces stabilize in neocortex remains a central question.",
+            (100, 395, 900, 490),
+        ),
+    ]
+
+    paper = await post_parse_pages([cover_sheet, first_page])
+
+    assert paper.metadata.title == article_title

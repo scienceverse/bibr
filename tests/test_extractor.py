@@ -329,6 +329,28 @@ class TestBuildRefText:
         rows = ["Smith, J. (2020).", "   \t \xa0 ", "Jones, A. (2019)."]
         assert _build_ref_text(rows) == "Smith, J. (2020).\nJones, A. (2019)."
 
+    def test_reads_a_line_that_two_boxes_share_once(self):
+        shared = "2024;30(6):1642-72. https://doi.org/10.1212/CON.0000000000001506"
+        rows = [
+            f"1. Clark DG. Frontotemporal dementia. Continuum.\r\n{shared}",
+            f"{shared} \r\n2. Snowden JS. Changing perspectives.\r\nJ Neuropsychol. 2023;17(2):211-34.",
+        ]
+        assert _build_ref_text(rows) == (
+            f"1. Clark DG. Frontotemporal dementia. Continuum. {shared}\n"
+            "2. Snowden JS. Changing perspectives. J Neuropsychol. 2023;17(2):211-34."
+        )
+
+    def test_keeps_two_references_that_open_with_the_same_line(self):
+        rows = [
+            "World Health Organization. World health statistics.",
+            "World Health Organization. World health statistics.\r\nGeneva, 2019.",
+        ]
+        assert _build_ref_text(rows) == "\n".join(row.replace("\r\n", " ") for row in rows)
+
+    def test_keeps_a_number_on_a_line_of_its_own_that_ends_the_row_before(self):
+        rows = ["1. Smith J. Sleep. London; 2001. p.\r\n2", "2\r\nJones A. Dreams. 2002."]
+        assert _build_ref_text(rows) == "\n".join(row.replace("\r\n", " ") for row in rows)
+
     def test_leaves_already_clean_rows_untouched(self):
         rows = ["Baldauf, D., & Desimone, R. (2014). Neural mechanisms. Science, 344, 424-427."]
         assert _build_ref_text(rows) == rows[0]

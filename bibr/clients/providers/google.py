@@ -11,6 +11,7 @@ from bibr.clients.providers import register
 from bibr.clients.providers.base import sdk_timeout_seconds
 from bibr.clients.sdk_extras import missing_llm_sdk
 from bibr.config import snapshot_settings
+from bibr.utils.hosts import refuse_plaintext_llm_key
 
 if TYPE_CHECKING:
     from bibr.config import GlobalSettings
@@ -90,6 +91,12 @@ class GoogleProvider:
             raise ValueError(
                 "Google API key required. Set LLM_API_KEY or GOOGLE_API_KEY environment variable."
             )
+        refuse_plaintext_llm_key(
+            None,
+            api_key,
+            allow_insecure_http=self._settings.llm.allow_insecure_http,
+            provider=self.name,
+        )
         missing = missing_llm_sdk(self.name)
         if missing:
             # The SDKs are the ``google`` extra: say so before Instructor's own

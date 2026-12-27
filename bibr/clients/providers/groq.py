@@ -9,6 +9,7 @@ import instructor
 from bibr.clients.providers import register
 from bibr.clients.providers.base import bound_sdk_client
 from bibr.config import snapshot_settings
+from bibr.utils.hosts import refuse_plaintext_llm_key
 
 if TYPE_CHECKING:
     from bibr.config import GlobalSettings
@@ -27,6 +28,12 @@ class GroqProvider:
             raise ValueError(
                 "Groq API key required. Set LLM_API_KEY or GROQ_API_KEY environment variable."
             )
+        refuse_plaintext_llm_key(
+            None,
+            api_key,
+            allow_insecure_http=self._settings.llm.allow_insecure_http,
+            provider=self.name,
+        )
         client = instructor.from_provider(
             f"groq/{self._settings.llm.model}", async_client=True, api_key=api_key
         )

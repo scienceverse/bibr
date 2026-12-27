@@ -1,0 +1,450 @@
+"""Are the numbers of a table there, and do they stand in the right place?
+
+The tables of the publisher's XML, of a bibr export and of GROBID's TEI are
+turned into the same grid. Two questions are asked of it:
+
+- ``table_numbers``: which numbers does the table hold, and under which column
+  name? This does not say whether a number is in the right row.
+- ``score_places``: does each number cell stand in the right row and column,
+  and are the row label and the column name right, too?
+
+To find the right place, the rows of the two tables are paired first, then
+their columns. Rows are paired by what stands in them, and pairs may not cross:
+no reader changes the order of the rows. The work grows with the number of
+cells, not with its square.
+
+GROBID does not say where the header of a table ends (``Grid.head`` is None).
+Its tables get the number of header rows, 1 to 6, that suits them best.
+"""
+
+from __future__ import annotations
+
+import re
+from bisect import bisect_left
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from itertools import pairwise
+from typing import Any
+
+from rapidfuzz import fuzz
+
+from evaluation.jats_text import key, numbers, p_values
+
+_MAX_SPAN = 60
+# A content that stands in more rows than this (such as "0" or "-") does not help to pair rows.
+_MAX_REPEATS = 12
+MAX_HEADER_ROWS = 6
+
+
+# ---------------------------------------------------------------------------
+# The grid
+# ---------------------------------------------------------------------------
+
+
+@dataclass(eq=False)
+class Cell:
+    """One printed cell, at its first row and column."""
+
+    row: int
+    col: int
+    rowspan: int
+    colspan: int
+    text: str
+
+    def __post_init__(self) -> None:
+        self.numbers = tuple(numbers(self.text))
+        # What the cell is recognised by: its numbers and its letters. One of them may be misread.
+        self.contents: list[Any] = [c for c in (self.numbers, key(self.text)) if c]
+
+    def rows(self) -> range:
+        return range(self.row, self.row + self.rowspan)
+
+    def places(self) -> Iterable[tuple[int, int]]:
+        for r in self.rows():
+            for c in range(self.col, self.col + self.colspan):
+                yield r, c
+
+
+@dataclass(eq=False)
+class Grid:
+    """A table. ``cells`` has each printed cell once; ``at`` has a merged cell at every place it covers.
+    ``head`` is the number of header rows, or None where the source does not say."""
+
+    cells: list[Cell]
+    head: int | None
+    rows: int
+    cols: int = 0
+    at: dict[tuple[int, int], Cell] = field(default_factory=dict)
+
+    def text(self, row: int, col: int) -> str:
+        cell = self.at.get((row, col))
+        return cell.text if cell else ""
+
+
+def span(value: str | None) -> int:
+    """A rowspan or colspan attribute."""
+    try:
+        return max(1, min(_MAX_SPAN, int(value or 1)))
+    except ValueError:
+        return 1
+
+
+def make_grid(rows: Sequence[Sequence[tuple[int, int, str]]], head: int | None) -> Grid:
+    """A grid from rows of (rowspan, colspan, text)."""
+    grid = Grid([], head, len(rows))
+    for r, row in enumerate(rows):
+        c = 0
+        for rowspan, colspan, content in row:
+            while (r, c) in grid.at:
+                c += 1
+            cell = Cell(r, c, min(rowspan, len(rows) - r), colspan, content.strip())
+            grid.cells.append(cell)
+            grid.at.update(dict.fromkeys(cell.places(), cell))
+            c += colspan
+    grid.cols = max((c for _, c in grid.at), default=-1) + 1
+    return grid
+
+
+def column_name(grid: Grid, head: int, col: int) -> list[str]:
+    """The header cells above a column, from top to bottom; a merged one once."""
+    texts = [t for r in range(head) if (t := grid.text(r, col))]
+    return texts[:1] + [b for a, b in pairwise(texts) if a != b]
+
+
+# ---------------------------------------------------------------------------
+# Which numbers, and under which column name
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class TableNumbers:
+    """``plain`` counts numbers; ``named`` counts (names of the column, number). A column may be called by
+    its lowest header cell, alone or together with those above it: some publishers put the unit in a row
+    of its own. ``p`` counts the numbers in columns that hold p-values, except for p-values with a power
+    of ten, which are in ``powers`` as (relation, value, readable)."""
+
+    plain: Counter[float] = field(default_factory=Counter)
+    named: Counter[tuple[frozenset[str], float]] = field(default_factory=Counter)
+    p: Counter[float] = field(default_factory=Counter)
+    powers: Counter[Any] = field(default_factory=Counter)
+
+    def add(self, other: TableNumbers) -> None:
+        self.plain += other.plain
+        self.named += other.named
+        self.p += other.p
+        self.powers += other.powers
+
+
+def table_numbers(grid: Grid, head: int, is_p_column: Any) -> TableNumbers:
+    """The numbers below the header rows. *is_p_column* says whether a header cell names a p-value."""
+    out = TableNumbers()
+    names: dict[int, frozenset[str]] = {}
+    p_columns = set()
+    for col in range(grid.cols):
+        cells = column_name(grid, head, col)
+        joined = (key(" ".join(cells[i:])) for i in range(len(cells)))
+        names[col] = frozenset(filter(None, joined))
+        if any(is_p_column(c) for c in cells):
+            p_columns.add(col)
+    for cell in grid.cells:
+        if cell.row < head:
+            continue
+        for x in cell.numbers:
+            out.plain[x] += 1
+            if names[cell.col]:
+                out.named[names[cell.col], x] += 1
+        if cell.col in p_columns:
+            relation = "" if cell.text[:1] in tuple("<>=≤≥") else "="
+            _, powers = p_values(f"p {relation}{cell.text}")
+            out.powers += powers
+            if not powers:
+                out.p.update(cell.numbers)
+    return out
+
+
+def named_hits(asked: Counter[Any], given: Counter[Any]) -> int:
+    """How many of the given numbers are asked for under a name they share."""
+    by_number: dict[float, tuple[list[Any], list[Any]]] = defaultdict(lambda: ([], []))
+    for side, counts in enumerate((asked, given)):
+        for (names, x), n in counts.items():
+            by_number[x][side].append([names, n])
+    hits = 0
+    for wanted, offers in by_number.values():
+
+        def fits(one: Any, others: list[Any]) -> list[Any]:
+            return [o for o in others if o[0] & one[0]]
+
+        for a in sorted(wanted, key=lambda a: (len(fits(a, offers)), sorted(a[0]))):
+            for b in sorted(fits(a, offers), key=lambda b: (len(fits(b, wanted)), sorted(b[0]))):
+                n = min(a[1], b[1])
+                a[1] -= n
+                b[1] -= n
+                hits += n
+    return hits
+
+
+# ---------------------------------------------------------------------------
+# The right row and column
+# ---------------------------------------------------------------------------
+
+
+def _pair_in_order(votes: dict[tuple[int, int], float]) -> dict[int, int]:
+    """One-to-one pairs from votes for (a, b). Of all sets in which no pair crosses another, the one with
+    the most votes in total: one strong pair in the wrong place, such as a header that is printed again
+    on the next page, does not keep the others apart."""
+    # The heaviest chain of pairs that ends at a given b, for rising b. One that ends at a later b is
+    # kept only if it is heavier. A chain is (votes, pair, the chain before it).
+    ends: list[int] = []
+    chains: list[tuple[float, tuple[int, int], Any]] = []
+    for (a, b), vote in sorted(votes.items(), key=lambda v: (v[0][0], -v[0][1])):
+        i = bisect_left(ends, b)
+        before = chains[i - 1] if i else None
+        total = vote + (before[0] if before else 0)
+        if i < len(ends) and ends[i] == b and chains[i][0] >= total:
+            continue
+        lighter = i
+        while lighter < len(ends) and chains[lighter][0] <= total:
+            lighter += 1
+        ends[i:lighter], chains[i:lighter] = [b], [(total, (a, b), before)]
+    pairs = {}
+    chain = chains[-1] if chains else None
+    while chain:
+        _, (a, b), chain = chain
+        pairs[a] = b
+    return pairs
+
+
+def _fill_gaps(pairs: dict[int, int], asked_size: int, given_size: int) -> dict[int, int]:
+    """Where as many rows (or columns) stand between two pairs, or before the first or after the last, on
+    one side as on the other, they belong together, too. They hold only what stands everywhere, such as
+    "0", or were misread."""
+    out = dict(pairs)
+    a, b = -1, -1
+    for next_a, next_b in [*sorted(pairs.items()), (asked_size, given_size)] if pairs else ():
+        if next_a - a == next_b - b:
+            out.update(zip(range(a + 1, next_a), range(b + 1, next_b), strict=True))
+        a, b = next_a, next_b
+    return out
+
+
+def _votes(found: dict[Any, set[int]], contents: Iterable[Any]) -> Iterable[tuple[int, float]]:
+    """The rows (or columns) of the XML that hold one of these contents, each with its vote: all that
+    share a content divide one vote, so that a rare content weighs more."""
+    for content in contents:
+        places = found.get(content, ())
+        if len(places) <= _MAX_REPEATS:
+            yield from ((place, 1 / len(places)) for place in places)
+
+
+def pair_rows(asked: Grid, given: Grid) -> dict[int, int]:
+    """Row of *asked* -> row of *given*, by the contents that both hold. A merged cell stands in each row
+    that it covers: a reader may print it in any of them. A header may be printed again on the next
+    page, so its votes weigh a tenth of those of the numbers below it."""
+    rows_with: dict[Any, set[int]] = defaultdict(set)
+    for cell in asked.cells:
+        for content in cell.contents:
+            rows_with[content].update(cell.rows())
+    votes: dict[tuple[int, int], float] = defaultdict(float)
+    for cell in given.cells:
+        for row, vote in _votes(rows_with, cell.contents):
+            for given_row in cell.rows():
+                votes[row, given_row] += vote if row >= (asked.head or 0) else vote / 10
+    return _fill_gaps(_pair_in_order(votes), asked.rows, given.rows)
+
+
+def pair_columns(asked: Grid, given: Grid, rows: dict[int, int]) -> dict[int, int]:
+    """Column of *asked* -> column of *given*, by the contents that both hold in the same row."""
+    columns_with: dict[tuple[int, Any], set[int]] = defaultdict(set)
+    for cell in asked.cells:
+        if cell.row in rows:
+            for content in cell.contents:
+                columns_with[rows[cell.row], content].add(cell.col)
+    votes: dict[tuple[int, int], float] = defaultdict(float)
+    for cell in given.cells:
+        for col, vote in _votes(columns_with, ((cell.row, content) for content in cell.contents)):
+            votes[col, cell.col] += vote
+    return _fill_gaps(_pair_in_order(votes), asked.cols, given.cols)
+
+
+def _alike(a: str, b: str) -> bool:
+    a, b = key(a), key(b)
+    return a == b or fuzz.ratio(a, b) >= 90
+
+
+def _row_labels(grid: Grid, row: int) -> list[Cell]:
+    """What a row is called: its first filled cell. If that one spans several rows, it names a group, and
+    the next cell with letters belongs to the name, too ("Drug", "Before")."""
+    labels: list[Cell] = []
+    for col in range(grid.cols):
+        cell = grid.at.get((row, col))
+        if cell is None or not key(cell.text) or cell in labels:
+            continue
+        if labels and not re.search(r"[^\W\d_]{2}", cell.text):
+            break
+        labels.append(cell)
+        if cell.rowspan == 1:
+            break
+    return labels
+
+
+def _label_is_right(label: Cell, first: int, given: Grid, row: int, col: int) -> bool:
+    """Whether a given row has this label: in one of its *first* filled cells (a merged one once), or,
+    where the label spans several rows of the XML, above it in the same column with the cells below
+    left empty."""
+    texts = dict.fromkeys(given.text(row, c) for c in range(given.cols))
+    filled = [t for t in texts if key(t)][:first]
+    if label.rowspan > 1 and not key(given.text(row, col)):
+        above = (given.text(r, col) for r in range(row - 1, max(-1, row - _MAX_SPAN), -1))
+        filled += [next((t for t in above if key(t)), "")]
+    return any(_alike(label.text, t) for t in filled)
+
+
+@dataclass
+class Places:
+    """Number cells below the header and right of the first column.
+
+    ``asked`` and ``given`` count those of the XML and of the reader, ``placed``
+    those that stand in the right row and column. ``named`` counts the placed
+    ones that also have the right row labels and the whole column name, of
+    ``asked_named`` that have both in the XML; a placed cell that has not both
+    in the XML counts neither way in ``given_named``. ``wrong`` lists the
+    others as (what is wrong, row label, column name, cell).
+    """
+
+    asked: int = 0
+    given: int = 0
+    placed: int = 0
+    asked_named: int = 0
+    given_named: int = 0
+    named: int = 0
+    wrong: list[tuple[str, str, str, str]] = field(default_factory=list)
+
+    def add_given(self, grid: Grid, head: int) -> None:
+        n = len(_number_cells(grid, head))
+        self.given += n
+        self.given_named += n
+
+
+def _number_cells(grid: Grid, head: int) -> list[Cell]:
+    return [c for c in grid.cells if c.numbers and c.row >= head and c.col > 0]
+
+
+class _Pairing:
+    """One given piece of a table, paired with one table of the XML."""
+
+    def __init__(self, asked: Grid, given: Grid) -> None:
+        self.given = given
+        self.rows = pair_rows(asked, given)
+        self.columns = pair_columns(asked, given, self.rows)
+        self.labels = {
+            a: [
+                (label, _label_is_right(label, i + 2, given, b, self.columns.get(label.col, 0)))
+                for i, label in enumerate(_row_labels(asked, a))
+            ]
+            for a, b in self.rows.items()
+        }
+        self.head = self._header_rows(asked) if given.head is None else given.head
+        self.name_right = self._names_right(asked, self.head)
+
+    def _names_right(self, asked: Grid, head: int) -> dict[int, bool]:
+        """For each column of the XML, whether the given one has its name with this many header rows."""
+        return {
+            a: _alike(
+                " ".join(column_name(asked, asked.head or 0, a)),
+                " ".join(column_name(self.given, head, b)),
+            )
+            for a, b in self.columns.items()
+        }
+
+    def _header_rows(self, asked: Grid) -> int:
+        """The number of header rows that gives the most right names, up to the first row that belongs to
+        a row with numbers in the XML."""
+        with_numbers = {cell.row for cell in _number_cells(asked, asked.head or 0)}
+        body = min((b for a, b in self.rows.items() if a in with_numbers), default=1)
+        return max(
+            range(min(body, 1), min(body, MAX_HEADER_ROWS) + 1),
+            key=lambda head: (sum(self._names_right(asked, head).values()), head),
+        )
+
+    def find(self, cell: Cell) -> Iterable[tuple[Cell, bool, bool]]:
+        """The given cells with the same numbers, in the row and column paired with those of this cell
+        and below the header, each with whether its row labels and its column name are right. A merged
+        cell may be printed in any of the rows and columns that it covers."""
+        for row, col in cell.places():
+            if self.rows.get(row, -1) >= self.head and col in self.columns:
+                there = self.given.at.get((self.rows[row], self.columns[col]))
+                if there and there.numbers == cell.numbers:
+                    labels_right = all(ok for label, ok in self.labels[row] if label is not cell)
+                    yield there, labels_right, self.name_right[col]
+
+
+def score_places(
+    asked: Sequence[Sequence[Grid]], given: Sequence[tuple[int | None, Grid]]
+) -> Places:
+    """*asked* has the grids of each table in the XML, more than one where the XML splits a table.
+    *given* has each given piece of a table with the place in *asked* of its table, or None."""
+    out = Places()
+    pieces: dict[int | None, list[Grid]] = defaultdict(list)
+    for number, grid in given:
+        pieces[number].append(grid)
+    for grid in pieces[None]:
+        out.add_given(grid, 1 if grid.head is None else grid.head)
+    for number, grids in enumerate(asked):
+        pairings = [[_Pairing(grid, piece) for piece in pieces[number]] for grid in grids]
+        used: set[Cell] = set()
+        for grid, pairs in zip(grids, pairings, strict=True):
+            _score_table(grid, pairs, used, out)
+        for i, piece in enumerate(pieces[number]):
+            out.add_given(piece, min((pairs[i].head for pairs in pairings), default=1))
+    return out
+
+
+def _score_table(grid: Grid, pairings: list[_Pairing], used: set[Cell], out: Places) -> None:
+    """Look for each number cell of the grid. A given cell answers for one cell only."""
+    head = grid.head or 0
+    labels = [_row_labels(grid, row) for row in range(grid.rows)]
+    names = [" ".join(column_name(grid, head, col)) for col in range(grid.cols)]
+    for cell in _number_cells(grid, head):
+        label = " / ".join(c.text for c in labels[cell.row] if c is not cell)
+        name = names[cell.col]
+        has_both = bool(label and key(name))
+        out.asked += 1
+        out.asked_named += has_both
+        found = [f for pairing in pairings for f in pairing.find(cell) if f[0] not in used]
+        if found:
+            there, label_right, name_right = max(found, key=lambda f: f[1] + f[2])
+            used.add(there)
+            out.placed += 1
+            out.given_named -= not has_both
+            out.named += has_both and label_right and name_right
+            faults = [("label", label_right), ("name", name_right)] if has_both else []
+        else:
+            faults = [("place", False)]
+        if what := " and ".join(fault for fault, right in faults if not right):
+            out.wrong.append((what, label, name, cell.text))
+
+
+def find_owners(
+    given: Sequence[tuple[str | None, Grid]], tables: Sequence[tuple[str | None, Sequence[Grid]]]
+) -> list[int | None]:
+    """For each given piece, the table of the XML that it belongs to (its place in *tables*).
+
+    It belongs to a table that holds at least half of its cells: to the one
+    with the same number if there is such a one, else to the one that holds
+    most. Without one, the number decides alone, and without that nothing.
+    """
+
+    def contents(grids: Iterable[Grid]) -> Counter[Any]:
+        return Counter(x for grid in grids for cell in grid.cells for x in cell.contents)
+
+    in_tables = [contents(grids) for _, grids in tables]
+    owners: list[int | None] = []
+    for number, grid in given:
+        same = [i for i, (n, _) in enumerate(tables) if number and n == number]
+        mine = contents([grid])
+        shared = [sum((mine & there).values()) for there in in_tables]
+        holders = [i for i, n in enumerate(shared) if n and n >= 0.5 * sum(mine.values())]
+        fitting = [i for i in same if i in holders] or sorted(holders, key=lambda i: -shared[i])
+        owners.append(next(iter(fitting + same), None))
+    return owners

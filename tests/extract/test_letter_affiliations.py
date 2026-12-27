@@ -62,6 +62,34 @@ def test_late_label_resolves_glued_letters_and_ignores_numeric_notes():
     assert original[0].family == "Silvaa"
 
 
+def test_the_orcid_icon_of_the_byline_is_no_part_of_a_mark():
+    # PNAS prints "iD" in a green disc behind the marks of each author.
+    frame = _frame(
+        "Lena Silvaa,b,1 ID , and Omar Mornb iD",
+        (6, "Author affiliations: aWest University, York; and bState College, Boise ID, USA"),
+    )
+    assert [(a.family, a.affiliation) for a in reconcile_letter_byline(_authors(), frame, 1)] == [
+        ("Silva", "West University, York; State College, Boise ID, USA"),
+        ("Morn", "State College, Boise ID, USA"),
+    ]
+
+
+def test_an_address_without_a_word_for_an_institution_counts_when_it_ends_in_a_country():
+    frame = _frame(
+        "Lena Silvaa,b,1, and Omar Mornb",
+        (
+            6,
+            "Author affiliations: aWest University, York; and bScience Hub Vienna, Vienna, Austria",
+        ),
+    )
+    assert [a.affiliation for a in reconcile_letter_byline(_authors(), frame, 1)] == [
+        "West University, York; Science Hub Vienna, Vienna, Austria",
+        "Science Hub Vienna, Vienna, Austria",
+    ]
+    frame.loc[1, "text"] = "Author affiliations: aWest University, York; and bScience Hub, Vienna"
+    assert not reconcile_letter_byline(_authors(), frame, 1)
+
+
 def test_entirely_glued_markers_need_independent_confirmation_of_every_name():
     frame = _frame(
         "Lena Silvaa,*, Omar Mornb",

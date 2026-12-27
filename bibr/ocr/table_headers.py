@@ -14,6 +14,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import zip_longest
 from typing import Any
 
 # A merged cell: first and last row, first and last column, and its score.
@@ -83,6 +84,16 @@ def _is_numeric_data_row(row: Sequence[str]) -> bool:
         return False
     num_cnt = sum(1 for c in non_empty if _is_numeric_cell(c))
     return num_cnt >= max(1, len(non_empty) * 0.4)
+
+
+def has_number_column(rows: Sequence[Sequence[str]]) -> bool:
+    """Whether a column after the first has two numbers or more, and they are at least half of it."""
+    for column in list(zip_longest(*rows, fillvalue=""))[1:]:
+        texts = [text for text in column if text.strip()]
+        numbers = sum(map(_is_numeric_cell, texts))
+        if numbers >= 2 and 2 * numbers >= len(texts):
+            return True
+    return False
 
 
 def _is_concise_header_row(row: Sequence[str]) -> bool:

@@ -1951,7 +1951,7 @@
           ]
         },
         "source": {
-          "description": "The step that produced the value, e.g. 'llm', 'layout_title', 'front_matter_candidate', 'doc_info', 'keywords_section', 'identity', 'classifier', 'self_citation' (the citation the paper prints of itself), 'native' (declared by the input); for doi, the selected identity candidate's source_kind; for a failed field the step that failed. Null when unknown or when nothing was produced.",
+          "description": "The step that produced the value, e.g. 'llm', 'layout_title', 'front_matter_candidate', 'doc_info', 'keywords_section', 'identity', 'classifier', 'self_citation' (the citation the paper prints of itself, on its first page or in its running heads), 'native' (declared by the input); for doi, the selected identity candidate's source_kind; for a failed field the step that failed. Null when unknown or when nothing was produced.",
           "title": "Source",
           "type": [
             "string",
@@ -2701,7 +2701,7 @@
         },
         "issue": {
           "default": null,
-          "description": "The paper's own issue, as printed. A standard run leaves it empty unless the input declares it or the paper's printed citation gives it (extraction.diagnostics.self_citation).",
+          "description": "The paper's own issue, as printed. A standard run leaves it empty unless the input declares it, or the paper's printed citation (extraction.diagnostics.self_citation) or a running head gives it.",
           "title": "Issue",
           "type": [
             "string",
@@ -4208,7 +4208,7 @@
           "type": "array"
         },
         "text_ids": {
-          "description": "text[].text_id of the rows the citation was read from, its label's row first.",
+          "description": "text[].text_id of the rows the citation was read from, its label's row first; a label set as a heading has no row.",
           "items": {
             "minimum": 1,
             "type": "integer"

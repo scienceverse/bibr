@@ -293,9 +293,11 @@ def test_drop_edge_fragments_sets_aside_only_short_edge_lines_the_haystack_holds
     # a short line the haystack lacks stays, and so does everything after it
     kept = "Rees P,\nview purposes\n" + entry
     assert drop_edge_fragments(kept, haystack) == kept
-    # four words are not a fragment
+    # four words are not a fragment, unless the caller compares whole lines
     longer = "this copy and its\n" + entry
     assert drop_edge_fragments(longer, haystack) == longer
+    assert drop_edge_fragments("Rees P,\n" + entry, haystack, max_words=99) == "Rees P,"
+    assert drop_edge_fragments(longer, haystack, max_words=4) == entry
 
 
 def test_entry_box_of_short_lines_is_not_held_once_its_fragments_are_set_aside():

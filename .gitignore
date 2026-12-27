@@ -64,6 +64,11 @@ docs/superpowers/
 !/evaluation/evaluate.py
 !/evaluation/grobid_run.py
 !/evaluation/grobid_tei.py
+!/evaluation/jats_metrics.py
+!/evaluation/jats_statements.py
+!/evaluation/jats_tables.py
+!/evaluation/jats_text.py
+!/evaluation/paper_shares.py
 !/evaluation/section_metrics.py
 !/evaluation/stats.py
 !/evaluation/table_metrics.py

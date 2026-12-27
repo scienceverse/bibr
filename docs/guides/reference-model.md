@@ -74,9 +74,8 @@ REF_NER_LLM_FALLBACK=true
 
 In such a run, automatic review is on when both the endpoint and the model are set.
 Without them, NER continues locally. `REF_NER_LLM_FALLBACK=false` disables review.
-`bibr doctor` checks that both are set. It does not look at the run mode, so it can
-print `automatic NER review=on` for Standard mode, too. It also does not check that the
-server answers or has loaded the adapter.
+`bibr doctor` says whether the settings and the run mode turn the review on. It does
+not check that the server answers or has loaded the adapter.
 
 Review defaults to at most 32 entries per parsing batch, four concurrent requests,
 a 30-second per-call timeout and a 120-second overall deadline. Use

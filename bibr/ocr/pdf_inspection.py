@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 from bibr.extract.pdf_doi_evidence import (
@@ -15,19 +16,26 @@ from bibr.extract.pdf_doi_evidence import (
     _printed_char_records,
     build_pdf_doi_evidence,
 )
+from bibr.input.consolidate_text import count_printed_words
 from bibr.input.pdf_metadata import harvest_docinfo, read_docinfo
 from bibr.input.pdf_outline import OutlineItem, _walk_pdfium_outline
+from bibr.ocr.envelope_icons import mark_envelopes
 from bibr.ocr.native_text import (
     DEFAULT_ELIGIBLE_LABELS,
     _attach_bbox_pdf_pts,
     _build_page_char_records,
+    _cached_image_coverage,
+    _cached_invisible_share,
+    _coverage_qualifies,
     _fill_page_regions_from_textpage,
     _is_invisible_text_layer_page_cached,
     _page_crop_box,
     _page_rotation,
+    _part_stacked_headings,
     _pdf_points_to_normalized_bbox,
     _prepare_page_fill_cache,
     _sample_page_font_metadata,
+    _share_qualifies,
     open_text_page,
 )
 from bibr.ocr.pdf_links import PdfUriLink, link_text_spans, page_uri_links
@@ -86,11 +94,11 @@ class PdfInspection:
     component_errors: dict[str, str] = field(default_factory=dict)
     # Every text-layer line of every page, each with its box in the 0..1000
     # layout space as ``bbox``, ``page`` as the 1-based PDF page number (the
-    # one region summaries carry, also under ``--start-page``) and the page's
-    # ``rotation``, plus the PDF-point geometry the geom features read (in the
-    # unrotated page frame). The reference line stream selects the lines
-    # inside the located section's layout regions from these. Captured with
-    # ``include_ref_geometry``.
+    # one region summaries carry, also under ``--start-page``), plus the
+    # PDF-point geometry the geom features read and the ``rotation`` left
+    # between it and the page as shown (0 unless the text is shown sideways).
+    # The reference line stream selects the lines inside the located section's
+    # layout regions from these. Captured with ``include_ref_geometry``.
     page_lines: list[dict[str, Any]] = field(default_factory=list)
     # URI link annotations (``page``, layout-space ``bbox``, ``uri``), same
     # frame and capture condition as ``page_lines``. Web links with a visible
@@ -232,6 +240,12 @@ def inspect_pdf(
                     page_heights[page_index] = float(height)
                     crop_box = _page_crop_box(page)
                     rotation = _page_rotation(page)
+                    # Address lists stand on the first page or at the paper's end.
+                    if page_index in (0, doc_len - 1):
+                        try:
+                            mark_envelopes(page, regions, crop_box, rotation)
+                        except Exception as exc:  # noqa: BLE001 - best-effort component
+                            component_errors[f"envelopes:{page_index}"] = _error_text(exc)
                     if (
                         include_ref_geometry
                         or collect_doi_page
@@ -302,6 +316,15 @@ def inspect_pdf(
                                     records = None
                             if fill_native_text and not invisible_text_layer:
                                 try:
+                                    if not rotation:
+                                        _part_stacked_headings(
+                                            textpage, crop_box, char_count, regions, page_cache
+                                        )
+                                except Exception as exc:  # noqa: BLE001
+                                    component_errors[f"font_metadata:{page_index}"] = _error_text(
+                                        exc
+                                    )
+                                try:
                                     records = _prepare_page_fill_cache(
                                         page,
                                         textpage,
@@ -327,6 +350,9 @@ def inspect_pdf(
                                         regions,
                                         rotation,
                                         page_cache=page_cache,
+                                        scanned=_looks_scanned(
+                                            page, textpage, crop_box, page_cache
+                                        ),
                                     )
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"font_metadata:{page_index}"] = _error_text(
@@ -510,6 +536,12 @@ def inspect_pdf(
 
     # Pure-Python post-processing runs after releasing the process-wide
     # pdfium_lock so C++ PDFium renders on other threads can overlap it.
+    document_words = count_printed_words(
+        "\n".join(
+            "".join(record[0] for record in records or ())
+            for *_, records, _cache, _targets, _chars, _ref, _links in pending_pages
+        )
+    )
     pending_pages.reverse()
     while pending_pages:
         (
@@ -552,6 +584,7 @@ def inspect_pdf(
                         page=None,
                         page_cache=fill_cache,
                         links=page_link_targets,
+                        document_words=document_words,
                     )
                 except Exception as exc:  # noqa: BLE001
                     component_errors[f"native_text:{page_index}"] = _error_text(exc)
@@ -568,24 +601,25 @@ def inspect_pdf(
                         rotation=rotation,
                         records=records,
                         page_cache=fill_cache,
+                        document_words=document_words,
                     )
                 except Exception as exc:  # noqa: BLE001
                     component_errors[f"native_text:{page_index}"] = _error_text(exc)
 
         if include_ref_geometry and not invisible_text_layer and page_chars is not None:
             try:
-                broken_chars = _break_wrapped_lines(page_chars)
+                shown_chars, shown_box, turn = _chars_as_shown(page_chars, crop_box, rotation)
+                broken_chars = _break_wrapped_lines(shown_chars)
                 broken_lines = group_chars_into_lines(broken_chars, page_index)
                 if capture_ref:
                     page_lines[page_index] = (
                         broken_lines
-                        if broken_chars is page_chars
-                        else group_chars_into_lines(page_chars, page_index)
+                        if broken_chars is shown_chars
+                        else group_chars_into_lines(shown_chars, page_index)
                     )
-                broken_lines_by_slot[layout_slot] = broken_lines
-                stream_lines.extend(
-                    _page_line_dicts(broken_lines, page_index + 1, crop_box, rotation)
-                )
+                if rotation == 0:  # the text layer reads lines in the page's own frame
+                    broken_lines_by_slot[layout_slot] = broken_lines
+                stream_lines.extend(_page_line_dicts(broken_lines, page_index + 1, shown_box, turn))
             except Exception as exc:  # noqa: BLE001
                 component_errors[f"ref_geometry:{page_index}"] = _error_text(exc)
 
@@ -601,7 +635,9 @@ def inspect_pdf(
             )
 
     if text_layer is not None:
-        text_layer.process_pending(broken_lines_by_slot=broken_lines_by_slot)
+        text_layer.process_pending(
+            broken_lines_by_slot=broken_lines_by_slot, document_words=document_words
+        )
 
     pdf_doi_evidence: PdfDoiEvidence | None = None
     if not doi_evidence_failed and doi_raw_pages:
@@ -638,6 +674,19 @@ def inspect_pdf(
         document=document,
         pdf_doi_evidence=pdf_doi_evidence,
     )
+
+
+def _looks_scanned(page, textpage, crop_box, page_cache: PageTextCache) -> bool:
+    """Whether a picture covers the page, or most of its text is invisible.
+
+    Such text comes from an OCR engine, which guesses the size of every line.
+    """
+    if _coverage_qualifies(_cached_image_coverage(page, crop_box, page_cache)):
+        return True
+    try:
+        return _share_qualifies(_cached_invisible_share(page, textpage, page_cache))
+    except RuntimeError:  # this PDFium build cannot tell invisible text apart
+        return False
 
 
 def _error_text(exc: Exception) -> str:
@@ -729,6 +778,49 @@ def _keep_layer_text_as_ocr_fallback(textpage, crop_box, regions: list[dict], **
     for region, candidate in zip(regions, candidates, strict=True):
         if candidate.get("_native_text_used"):
             region["_invisible_layer_text"] = candidate["content"]
+
+
+def _chars_as_shown(
+    chars: list[tuple[str, tuple[float, float, float, float]]],
+    crop_box: tuple[float, float, float, float],
+    rotation: int,
+) -> tuple[
+    list[tuple[str, tuple[float, float, float, float]]], tuple[float, float, float, float], int
+]:
+    """The glyph boxes and the page box as the reader sees the page, and the turn still left.
+
+    ``/Rotate`` turns the page but not the frame of its text layer. There the
+    printed lines run up, down or backwards, so neither their breaks nor their
+    indents and gaps can be read from the boxes. A page whose text is shown
+    sideways has its lines upright in its own frame and stays in it.
+    """
+    if rotation == 0:
+        return chars, crop_box, 0
+    width, height = crop_box[2] - crop_box[0], crop_box[3] - crop_box[1]
+    if rotation in (90, 270):
+        width, height = height, width
+    shown = []
+    for char, box in chars:
+        left, top, right, bottom = _pdf_points_to_normalized_bbox(box, crop_box, rotation)
+        shown.append(
+            (
+                char,
+                (
+                    left * width / 1000.0,
+                    height - bottom * height / 1000.0,
+                    right * width / 1000.0,
+                    height - top * height / 1000.0,
+                ),
+            )
+        )
+    glyphs = [box for char, box in shown if not char.isspace()]
+    rightward = sum(
+        after[0] > box[0] and after[1] < box[3] and after[3] > box[1]
+        for box, after in pairwise(glyphs)
+    )
+    if 2 * rightward < len(glyphs):
+        return chars, crop_box, rotation
+    return shown, (0.0, 0.0, width, height), 0
 
 
 def _break_wrapped_lines(

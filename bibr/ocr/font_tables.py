@@ -16,9 +16,13 @@ something false there, or something that no reader of the text looks for:
   release of it (``bibr/data/stix_two_math.json``).
 * **Joined letters.** In PDFs of Hindawi the glyph of "ffi" is only an "f"
   (``coefcient``), and in some of Frontiers that of "ff" is nothing at all
-  (``dierent``). Hindawi's can also have a space for a digit, so that ``<0.001``
-  becomes ``<0.00``. The font lists the names of its glyphs, though, and these say what
-  they are: ``/f_f_i``, ``/one``.
+  (``dierent``). It can be another letter as well (``eRects``). Hindawi's can also have a
+  space for a digit, so that ``<0.001`` becomes ``<0.00``. The font lists the names of its
+  glyphs, though, and these say what they are: ``/f_f_i``, ``/one``.
+* **Missing signs.** TeX's fonts are named ``TeX_CM_...`` in PDFs of several publishers. In
+  Hindawi's the table can have U+FFFD, the character for an unknown one, for ± and −. In some
+  of Elsevier's it has that for all accents and Greek letters, and ``€`` for the diaeresis
+  (``M€uller``). Other PDFs have the same fonts with a right table.
 * **Private codes.** The Royal Society of Chemistry's typeface has "fi", "fl" and "ft"
   on codes that mean nothing in Unicode, so its papers read ``signicant``.
 
@@ -43,6 +47,7 @@ from importlib import resources
 from string import ascii_lowercase, ascii_uppercase
 
 from bibr.ocr import _lzw
+from bibr.ocr.math_font_repair import TEX_PLACE, TEX_PLACES
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +80,7 @@ _LONG = 6  # from here on, a range of characters takes less room than their list
 # number the glyphs anew begin with 1.
 _FIRST_KNOWN_GLYPH = 256
 _LATIN = ascii_uppercase + ascii_lowercase
+_LETTERS = frozenset(_LATIN)
 
 # The names of the glyphs for ASCII characters. A joined glyph has several: "f_f_i".
 _SIGN_NAMES = (
@@ -105,6 +111,13 @@ _CHEMISTRY_LETTERS = str.maketrans(
         "\ue104": "fl",
     }
 )
+
+_TEX_FONTS = {
+    b"TeX_CM_Roman": "roman",
+    b"TeX_CM_Maths_Italic": "italic",
+    b"TeX_CM_Maths_Symbols": "symbols",
+    b"TeX_CM_Bold_Maths_Symbols": "symbols",
+}
 
 
 # A small file can unpack to much more than its size. So the time that a PDF takes is
@@ -230,7 +243,9 @@ def _fonts(text: bytes, clock: _Clock) -> Iterator[_Font]:
 def _kind(name: bytes) -> str:
     if name.startswith(b"STIXTwoMath"):
         return "math"
-    return "chemistry" if _CHEMISTRY_FONT.fullmatch(name) else ""
+    if _CHEMISTRY_FONT.fullmatch(name):
+        return "chemistry"
+    return _TEX_FONTS.get(name, "")
 
 
 def _glyph_names(pdf: bytes, clock: _Clock) -> dict[int, dict[int, str]]:
@@ -394,7 +409,8 @@ def _by_glyph_number(characters: dict[int, str]) -> dict[int, str]:
 
 
 def _by_glyph_name(characters: dict[int, str], names: dict[int, str]) -> dict[int, str]:
-    """*characters* with the joined letters that are cut off and the signs that are a space."""
+    """*characters* with the joined letters that are cut off or wrong, and the signs that are
+    a space."""
     joined: dict[int, str] = {}
     signs: dict[int, str] = {}
     agree = differ = 0
@@ -402,7 +418,11 @@ def _by_glyph_name(characters: dict[int, str], names: dict[int, str]) -> dict[in
         text = unicodedata.normalize("NFKC", characters.get(code, ""))
         if text == " ":
             signs[code] = name
-        elif name != text and len(name) > 1 and name.startswith(text):
+        elif (
+            name != text
+            and len(name) > 1
+            and (name.startswith(text) or name.isalpha() and text in _LETTERS)
+        ):
             joined[code] = name
         elif text:
             agree += name == text
@@ -414,11 +434,34 @@ def _by_glyph_name(characters: dict[int, str], names: dict[int, str]) -> dict[in
     return {**characters, **joined} if agree == differ else characters
 
 
+def _by_tex_place(characters: dict[int, str], kinds: set[str]) -> dict[int, str]:
+    """The characters of fonts of TeX's, of which the table does not know some.
+
+    A code is the place in TeX's font, counted from 1 or from 0. The *kinds* of font that
+    share the table can have different signs in it. Then an unknown one gets its place, and
+    :mod:`bibr.ocr.math_font_repair` looks at the font of each glyph.
+    """
+
+    def sign(place: int, text: str) -> str:
+        signs = {TEX_PLACES[kind].get(place, text) for kind in kinds}
+        if len(signs) == 1:
+            return signs.pop()
+        return chr(TEX_PLACE + place) if text == "\ufffd" else text
+
+    for first in (0, 1):
+        if characters.get(first + ord("A")) == "A":  # written as if for a font of text
+            return {code: sign(code - first, text) for code, text in characters.items()}
+    return {
+        code: sign(code - 1, text) if text == "\ufffd" else text
+        for code, text in characters.items()
+    }
+
+
 def _may_be_false(table: bytes, names: dict[int, str], fonts: set[_Font]) -> bool:
     """Whether *table*, whose glyphs have *names*, is worth reading. Most tables are not."""
     return (
         _STYLED_HEX.search(table) is not None
-        or any(font.kind == "chemistry" for font in fonts)
+        or any(font.kind == "chemistry" or font.kind in TEX_PLACES for font in fonts)
         or any(len(name) > 1 for name in names.values())
         or bool(names)
         and len(_SPACE_HEX.findall(table)) > 1
@@ -433,6 +476,9 @@ def _repaired(
         characters = _by_glyph_number(characters)
     if any(font.kind == "chemistry" for font in fonts):
         characters = {code: text.translate(_CHEMISTRY_LETTERS) for code, text in characters.items()}
+    kinds = {font.kind for font in fonts}
+    if kinds and kinds <= TEX_PLACES.keys() and "\ufffd" in characters.values():
+        characters = _by_tex_place(characters, kinds)
     plain = {code: _plain(text) for code, text in characters.items()}
     return _by_glyph_name(plain, names)
 

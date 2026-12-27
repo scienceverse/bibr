@@ -835,6 +835,33 @@ def test_dedup_blanks_reference_region_with_ocr_noise():
     assert ref_regions[0]["content"] == ""
 
 
+def test_dedup_blanks_reference_region_that_begins_in_the_paragraph_above():
+    from bibr.pipeline.stages.ocr import _deduplicate_reference_regions
+
+    above = "Both authors wrote the article and approved the\nsubmitted version."
+    below = "The data can be requested\nfrom the first author on request."
+    giant = "\n".join(["submitted version.", *_REF_ENTRIES, "The data can be requested"])
+    page = _ref_dup_page(giant_content=giant)
+    # The entries are read before the paragraph: no long run of the box's text stands in the others.
+    page += [
+        {"native_label": "text", "label": "text", "content": t, "bbox_2d": [112, 90, 888, 165]}
+        for t in (below, above)
+    ]
+    result = _deduplicate_reference_regions([page])
+
+    assert [r["content"] for r in result[0] if r["native_label"] == "reference"] == [""]
+
+
+def test_dedup_keeps_reference_region_with_an_entry_between_known_lines():
+    from bibr.pipeline.stages.ocr import _deduplicate_reference_regions
+
+    unboxed = "Vale, S. (2016). Editorial note. Social Science, 7(1), 3-7."
+    giant = "\n".join([_REF_ENTRIES[0], unboxed, *_REF_ENTRIES[1:]])
+    result = _deduplicate_reference_regions([_ref_dup_page(giant_content=giant)])
+
+    assert [r["content"] for r in result[0] if r["native_label"] == "reference"] == [giant]
+
+
 def test_dedup_still_removes_reference_overlapping_reference_content():
     from bibr.pipeline.stages.ocr import _deduplicate_reference_regions
 

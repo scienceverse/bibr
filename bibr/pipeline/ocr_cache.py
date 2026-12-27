@@ -74,7 +74,14 @@ logger = logging.getLogger(__name__)
 # drops a glyph with no character at code 2 as a hyphen.
 # Version 28 keeps a caption's label line that its layout box cuts off.
 # Version 29 reads the letters of math fonts as plain letters, false ones corrected.
-_CACHE_FORMAT_VERSION = 29
+# Version 30 keeps the two ones of "11" together in table cells, and the points of a last row.
+# Version 31 settles line-end hyphens by the words of the whole document, reads the
+# signs of more publishers' math fonts, and reads the lines of a page turned by /Rotate
+# as the page is shown.
+# Version 32 keeps the type each heading is set in.
+# Version 33 also removes line numbers that are drawn one digit at a time.
+# Version 34 keeps the title of a table caption that is printed up the page.
+_CACHE_FORMAT_VERSION = 34
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.
@@ -291,16 +298,16 @@ def _key(
         and getattr(effective.ocr, "table_specialist", "off") == "auto"
     ):
         from bibr.ocr.table_tsr import (
-            TATR_DEFAULT_MODEL_ID,
-            TATR_DEFAULT_REVISION,
-            TATR_NORMALIZER_VERSION,
+            TSR_DEFAULT_MODEL_ID,
+            TSR_DEFAULT_REVISION,
+            TSR_NORMALIZER_VERSION,
         )
 
-        tsr_id = getattr(effective.ocr, "table_specialist_model_id", TATR_DEFAULT_MODEL_ID)
-        tsr_rev = getattr(effective.ocr, "table_specialist_revision", TATR_DEFAULT_REVISION)
+        tsr_id = getattr(effective.ocr, "table_specialist_model_id", TSR_DEFAULT_MODEL_ID)
+        tsr_rev = getattr(effective.ocr, "table_specialist_revision", TSR_DEFAULT_REVISION)
         parts.append(
             f"table_specialist={effective.ocr.table_specialist}:"
-            f"{tsr_id}@{tsr_rev}:{TATR_NORMALIZER_VERSION}"
+            f"{tsr_id}@{tsr_rev}:{TSR_NORMALIZER_VERSION}"
         )
     # Scan-path consensus rewrites scanned regions. Appended only when it is
     # on, so turning it on does not invalidate the entries of runs without it.

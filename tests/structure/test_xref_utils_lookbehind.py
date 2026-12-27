@@ -59,8 +59,30 @@ class TestFigureXrefFalsePositives:
         xrefs = detect_xrefs(_sent("We used config 3 for all runs."), [], _figures(3))
         assert xrefs == []
 
+    def test_a_letter_glued_to_a_short_form_is_another_word(self):
+        text = "FIGO stage and TBLC were noted; see FIGS and Fig. A."
+        xrefs = detect_xrefs(_sent(text), [], [])
+        assert [x.contents for x in xrefs] == ["Fig. A"]
+
+    def test_raised_digits_behind_a_label_are_no_part_of_it(self):
+        # The last citation number was read as set on the line.
+        (sentence,) = _sent("As in Table 110,11,47 and Fig. 23.")
+        sentence.styled_source = "As in Table 1<sup>10,11,</sup>47 and Fig. 2<sup>3</sup>."
+        xrefs = detect_xrefs([sentence], _tables(1), _figures(2))
+        assert [(x.contents, x.xref_id, x.start) for x in xrefs] == [
+            ("Table 1", 1, 6),
+            ("Fig. 2", 2, 26),
+        ]
+
 
 class TestSupplementaryXrefFalsePositives:
+    def test_the_label_of_a_file_refers_to_nothing(self):
+        # The list of supplementary files at the end of a paper.
+        assert detect_xrefs(_sent("Supplementary Material 1."), [], []) == []
+        assert detect_xrefs(_sent("Supplementary information"), [], []) == []
+        xrefs = detect_xrefs(_sent("(Supplementary Material 1)."), [], [])
+        assert [x.xref_id for x in xrefs] == [1]
+
     def test_unstable_s_not_matched(self):
         # word ending in "table" + "S<digit>" — supp xrefs are unvalidated,
         # so the regex is the only line of defense.

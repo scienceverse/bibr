@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from bibr.front_tagger.assemble import assemble
+import pytest
 
-from .helpers import label, tagger_input
+from bibr.front_tagger.assemble import assemble
+from bibr.front_tagger.contract import build_tagger_input
+
+from .helpers import label, regions, tagger_input
 
 _TITLE = "Tidal patterns of the northern shelf"
 
@@ -681,6 +684,62 @@ def test_empty_authors_recover_collective_spaced_caps_and_above_title_honorifics
     assert _names(inp3, tags3) == [("Bartosz", "Straszak"), ("Paweł", "Łabuz")]
 
 
+@pytest.mark.parametrize(
+    ("line", "names"),
+    [
+        ("I-SPY2 Trial Investigators", [("", "I-SPY2 Trial Investigators")]),
+        ("Study Group 2", []),
+        # The second line of the title.
+        ("A Phase-2 Study", []),
+        ("Phase-2 Study", []),
+        ("A Pilot Study", []),
+    ],
+)
+def test_a_group_author_may_have_a_number_in_its_trials_name(line, names):
+    inp = tagger_input(("doc_title", _TITLE), ("text", line), ("abstract", _ABSTRACT))
+    assert _names(inp, label(inp, ("TITLE", _TITLE), ("ABSTRACT", _ABSTRACT))) == names
+
+
+@pytest.mark.parametrize(
+    ("byline", "ivo"),
+    [
+        ("Orla Venn a,b, Tilde Brask a,*, Ivo Marn c and Bea van Roth b", "Ivo"),
+        ("Orla Venn 1,2, Tilde Brask 1, Ivo J. Marn 3, Bea van Roth 2", "Ivo J."),
+        ("Orla Venn, Tilde Brask, Ivo J. Marn, Bea van Roth", "Ivo J."),
+    ],
+)
+def test_a_list_of_names_read_as_an_address_is_the_byline(byline, ivo):
+    inp = tagger_input(
+        ("doc_title", _TITLE), ("text", byline), ("text", "a Institute of Tides, Bergen")
+    )
+    tags = label(
+        inp, ("TITLE", _TITLE), ("AFFILIATION", byline), ("AFFILIATION", "Institute of Tides")
+    )
+    assert _names(inp, tags) == [
+        ("Orla", "Venn"),
+        ("Tilde", "Brask"),
+        (ivo, "Marn"),
+        ("Bea", "van Roth"),
+    ]
+    assert _names(inp, tags, rules=False) == []
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "Orla Venn Institute, Tilde Brask, Ivo Marn",  # an institution
+        "New York, New Jersey, United States",  # a country
+        "Port Blair, South Andaman",  # two items only
+        "New York, San Francisco, Los Angeles",  # cities only
+        "Port Blair, South Andaman, 744101 India",  # more than names
+    ],
+)
+def test_an_address_is_no_list_of_names(address):
+    inp = tagger_input(("doc_title", _TITLE), ("text", address), ("abstract", _ABSTRACT))
+    tags = label(inp, ("TITLE", _TITLE), ("AFFILIATION", address), ("ABSTRACT", _ABSTRACT))
+    assert _names(inp, tags) == []
+
+
 def test_credit_statement_role_surname_and_clipped_duplicate_author_guards():
     # 1. CRediT authorship contribution line on page 2 must not be read as a byline
     inp1 = tagger_input(
@@ -1182,3 +1241,125 @@ def test_cyrillic_coauthor_recovers_untagged_first_cyrillic_affiliation():
         "ФГБОУ ВО Кубанский государственный медицинский университет, Краснодар, Россия",
         "Уральский государственный педагогический университет, Екатеринбург, Россия",
     ]
+
+
+def test_an_untagged_address_ends_at_the_contact_data_in_its_box():
+    first, second = "Department of Sand, Norland University", "Department of Tides, Lake University"
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Ada Kell"),
+        ("text", f"{first} ada@norland.example; a.kell@mail.example"),
+        ("text", "Ivo Marn"),
+        ("text", second),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "Kell"),
+        ("EMAIL", "ada@norland.example"),
+        ("EMAIL", "a.kell@mail.example"),
+        ("GIVEN", "Ivo"),
+        ("FAMILY", "Marn"),
+        ("AFFILIATION", second),
+    )
+    got = assemble(inp, tags, [1.0] * len(tags), rules=True)
+    assert [a.affiliation for a in got.byline.authors] == [first, second]
+
+
+# A byline that goes on elsewhere, or that the tagger read as an address.
+
+
+@pytest.mark.parametrize(
+    ("last_line", "below", "top", "added"),
+    [
+        # One name per line, and only notes and the running head in between.
+        ("Tea Roth,", "*Contributed equally", ["Ivo Marn,", "Elise De Vos†"], 2),
+        ("Tea Roth,", "*Contributed equally", ["Ivo Marn, Elise De Vos†"], 2),
+        # The names have come to an end.
+        ("Tea Roth,", "*Contributed equally", ["Ivo Marn", "Elise De Vos"], 1),
+        ("Tea Roth", "*Contributed equally", ["Ivo Marn,", "Elise De Vos"], 0),
+        ("Tea Roth, Lake University,", "*Contributed equally", ["Harbour Survey Bureau"], 0),
+        # The top of page 2 is no list of names.
+        ("Tea Roth,", "*Contributed equally", ["Ivo Marn and the tides", "Elise De Vos"], 0),
+        ("Tea Roth,", "*Contributed equally", ["Ivo Marn Elise De Vos Jo Kell"], 0),
+        ("Tea Roth,", "*Contributed equally", ["Key Points", "Tides move sand."], 0),
+        ("Tea Roth,", "*Contributed equally", ["Key Points,", "Ivo Marn"], 0),
+        ("Tea Roth,", "*Contributed equally", ["Warm Tides, Cold Tides, Wet Sand"], 0),
+        # A study group is no person, also where a note names it again.
+        ("Tea Roth,", "*Contributed equally", ["Ivo Marn, Norland Tide Network†"], 0),
+        ("Tea Roth,", "*Contributed equally", ["Ivo Marn,", "Norland Tide Office Network†"], 1),
+        ("Tea Roth,", "*Contributed equally", ["Graphical Abstract", "Abstract"], 0),
+    ],
+)
+def test_a_byline_goes_on_at_the_top_of_the_next_page(last_line, below, top, added):
+    front = [("doc_title", _TITLE), ("text", "Orla Venn,"), ("text", last_line)]
+    after = [("header", "Venn et al."), *(("text", row) for row in top)]
+    after.append(("text", "Norland Tide Office, Bergen (O Venn PhD, T Roth MD, I Marn MSc)"))
+    inp = build_tagger_input([*regions(*front, ("footnote", below)), *regions(*after, page=1)])
+    names = [("Orla", "Venn"), ("Tea", "Roth"), ("Ivo", "Marn"), ("Elise", "De Vos")]
+    spans = (("GIVEN", "Orla"), ("FAMILY", "Venn"), ("GIVEN", "Tea"), ("FAMILY", "Roth"))
+    assert _names(inp, label(inp, ("TITLE", _TITLE), *spans)) == names[: 2 + added]
+
+
+@pytest.mark.parametrize("below", ["Tides move sand.", "Norland Shelf, Baltic Shelf"])
+def test_text_below_the_byline_ends_it(below):
+    front = [("doc_title", _TITLE), ("text", "Orla Venn, Tea Roth,"), ("text", below)]
+    after = regions(("text", "Ivo Marn, Elise De Vos"), page=1)
+    inp = build_tagger_input([*regions(*front), *after])
+    spans = (("GIVEN", "Orla"), ("FAMILY", "Venn"), ("GIVEN", "Tea"), ("FAMILY", "Roth"))
+    assert _names(inp, label(inp, ("TITLE", _TITLE), *spans)) == [("Orla", "Venn"), ("Tea", "Roth")]
+
+
+def test_an_address_at_the_top_of_the_next_page_is_no_name():
+    inp = build_tagger_input(
+        [
+            *regions(("doc_title", _TITLE), ("text", "Orla Venn,")),
+            *regions(("text", "Norland Tide Office"), page=1),
+        ]
+    )
+    spans = (("GIVEN", "Orla"), ("FAMILY", "Venn"), ("AFFILIATION", "Norland Tide Office"))
+    assert _names(inp, label(inp, ("TITLE", _TITLE), *spans)) == [("Orla", "Venn")]
+
+
+@pytest.mark.parametrize("between", [", ", "\n"])
+def test_an_address_beside_a_name_and_again_below_it_is_no_name(between):
+    office = "Norland Tide Office"
+    rows = [f"Orla Venn{between}{office}", f"{office}, Bergen", f"{office}, Department of Sand"]
+    inp = tagger_input(("doc_title", _TITLE), *(("text", row) for row in rows))
+    spans = (("GIVEN", "Orla"), ("FAMILY", "Venn"), ("AFFILIATION", office))
+    assert _names(inp, label(inp, ("TITLE", _TITLE), *spans)) == [("Orla", "Venn")]
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_last_names_of_a_byline_read_as_an_address_are_names_where_a_list_repeats_them(listed):
+    tail = "Ivo Marn, Tea Roth"
+    addresses = ["Lake University, Bergen", "Institute of Sand, Oslo"]
+    names = ("Orla Venn", "Ivo Marn", "Tea Roth") if listed else ()
+    rows = [f"{n}, {a}" for n, a in zip(names, [*addresses, addresses[1]], strict=False)]
+    rows = rows or addresses
+    inp = tagger_input(
+        ("doc_title", _TITLE), ("text", f"Orla Venn, {tail}"), *(("text", row) for row in rows)
+    )
+    spans = (("GIVEN", "Orla"), ("FAMILY", "Venn"), ("AFFILIATION", tail))
+    tags = label(inp, ("TITLE", _TITLE), *spans, *(("AFFILIATION", text) for text in addresses))
+    others = [("Ivo", "Marn"), ("Tea", "Roth")] if listed else []
+    assert _names(inp, tags) == [("Orla", "Venn"), *others]
+
+
+@pytest.mark.parametrize(
+    ("printed", "given", "family"),
+    [
+        ("Elise De Vos", "Elise", "De Vos"),
+        ("Marco Di Leo", "Marco", "Di Leo"),
+        ("Ana Dos Reis", "Ana", "Dos Reis"),
+        ("Pia Del Monte", "Pia", "Del Monte"),
+        ("Kai Von Berg", "Kai", "Von Berg"),
+        ("Minh Van Le", "Minh Van", "Le"),
+    ],
+)
+def test_a_particle_in_capitals_opens_a_family_name(printed, given, family):
+    inp = tagger_input(("doc_title", _TITLE), ("text", f"Orla Venn, {printed}, Tea Roth"))
+    spans = (("GIVEN", "Orla"), ("FAMILY", "Venn"), ("GIVEN", "Tea"), ("FAMILY", "Roth"))
+    names = [("Orla", "Venn"), (given, family), ("Tea", "Roth")]
+    assert _names(inp, label(inp, ("TITLE", _TITLE), *spans)) == names

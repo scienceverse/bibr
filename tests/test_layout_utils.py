@@ -749,3 +749,27 @@ def test_local_layout_gpu_onnx_double_buffers_preprocess():
     assert events[0] == "pre:1:10"
     assert sum(1 for e in events if e.startswith("pre:")) == 3
     assert [e for e in events if e.startswith("run:")] == ["run:10:1", "run:11:1", "run:12:1"]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "#146: a title and byline printed over a photograph that fills the page's width are "
+        "dropped with the text inside pictures"
+    ),
+)
+def test_title_and_byline_over_a_page_wide_photograph_are_kept():
+    from bibr.layout_utils import _CORRECT_ID2LABEL
+
+    label_id = {label: number for number, label in _CORRECT_ID2LABEL.items()}
+    result = {
+        "scores": np.array([0.95, 0.90, 0.85]),
+        "labels": np.array([label_id["image"], label_id["doc_title"], label_id["text"]]),
+        "boxes": np.array(
+            [[0, 0, 1000, 750], [80, 100, 900, 200], [80, 220, 900, 260]], dtype=float
+        ),
+    }
+
+    regions = _bare_detector()._postprocess(result, 1000, 1000)
+
+    assert {"doc_title", "text"} <= {region["label"] for region in regions}

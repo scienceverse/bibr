@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from bibr.ocr.formula_mfr import Pix2TextMfrRecognizer
     from bibr.ocr.profiles import OcrRuntimeIdentity
     from bibr.ocr.registry import OcrBackendCandidate
-    from bibr.ocr.table_tsr import TatrTableRecognizer
+    from bibr.ocr.table_tsr import TableRecognizer
     from bibr.pipeline.context import RunConfig
 
 logger = logging.getLogger(__name__)
@@ -178,7 +178,7 @@ class ResourceManager:
         self._formula_mfr: Pix2TextMfrRecognizer | None = None
         self._formula_mfr_resolved = False
         self._formula_mfr_lock = threading.Lock()
-        self._table_tsr: TatrTableRecognizer | None = None
+        self._table_tsr: TableRecognizer | None = None
         self._table_tsr_resolved = False
         self._table_tsr_lock = threading.Lock()
         self._ocr: OcrBackend | None = None
@@ -324,12 +324,21 @@ class ResourceManager:
         self._front_tagger_resolved = False
         if not self._owns_models:
             return
-        # The NER parser singleton is process-global rather than an owned
-        # model object. Release it in aggressive mode only: balanced
-        # one-shot chew() calls share the process, and unloading there
-        # would reload the ~1 GB parser on every file.
+        # The NER parser and statement tagger singletons are process-global rather
+        # than owned model objects. Release them in aggressive mode only: balanced
+        # one-shot chew() calls share the process, and unloading there would reload
+        # them on every file.
         if self.memory_mode == "aggressive":
             self.unload_ner_parser()
+            from bibr.extract.ref_models import unload_all_ref_models
+
+            unload_all_ref_models()
+            from bibr.statement_tagger.pipeline import release_statement_tagger
+
+            release_statement_tagger()
+            from bibr.utils.onnx_tokenizer import clear_tokenizer_cache
+
+            clear_tokenizer_cache()
         for model in models:
             if model is None:
                 continue
@@ -393,6 +402,10 @@ class ResourceManager:
 
     def unload_front_tagger(self) -> None:
         """Drop the cached front-matter tagger to reclaim RAM/VRAM."""
+        if self._front_tagger is not None:
+            from bibr.front_tagger.runtime import release_front_tagger
+
+            release_front_tagger(self._front_tagger)
         self._front_tagger = None
         self._front_tagger_resolved = False
 
@@ -1028,19 +1041,19 @@ class ResourceManager:
             if getattr(self._settings.ocr, "table_specialist", "auto") == "off":
                 return None
             from bibr.ocr.table_tsr import (
-                TATR_DEFAULT_MODEL_ID,
-                TATR_DEFAULT_REVISION,
-                TatrTableRecognizer,
+                TSR_DEFAULT_MODEL_ID,
+                TSR_DEFAULT_REVISION,
+                TableRecognizer,
             )
 
             model_id = getattr(
-                self._settings.ocr, "table_specialist_model_id", TATR_DEFAULT_MODEL_ID
+                self._settings.ocr, "table_specialist_model_id", TSR_DEFAULT_MODEL_ID
             )
             revision = getattr(
-                self._settings.ocr, "table_specialist_revision", TATR_DEFAULT_REVISION
+                self._settings.ocr, "table_specialist_revision", TSR_DEFAULT_REVISION
             )
             try:
-                rec = TatrTableRecognizer(
+                rec = TableRecognizer(
                     model_id=model_id,
                     revision=revision,
                     device=self.device,
@@ -1356,6 +1369,14 @@ class ResourceManager:
         if self._front_tagger is not None:
             self.unload_front_tagger()
             released.append("front-matter tagger")
+        from bibr.statement_tagger.pipeline import (
+            release_statement_tagger,
+            statement_tagger_loaded,
+        )
+
+        if statement_tagger_loaded():
+            release_statement_tagger()
+            released.append("statement tagger")
         if self._ocr is not None or self._ocr_future is not None:
             from bibr.pipeline.stages.ocr import REMOTE_OCR_BACKENDS
 

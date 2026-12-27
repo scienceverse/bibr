@@ -58,8 +58,8 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
     "scienceverse/bibr-layout-onnx": "0.13 GB",
     # Pix2Text MFR 1.5 ONNX display-formula specialist (encoder + merged KV-cache decoder).
     "strangelab/pix2text-mfr-1.5-onnx-cache": "120 MB",
-    # TATR v1.1 FP32 ONNX table-structure specialist (onnx/model.onnx).
-    "Xenova/table-transformer-structure-recognition-v1.1-all": "116 MB",
+    # AE3-TL page model, FP32 ONNX table-structure specialist.
+    "scienceverse/bibr-ae3-tl": "124 MB",
     # MiniLM two-head section classifier, ~22M params (legacy v5).
     "scienceverse/bibr-section-classifier": "90 MB",
     # jhu-clsp/mmBERT two-head multilingual section classifiers (v6 ONNX).
@@ -498,7 +498,7 @@ def _dry_run_model_specs(
         ):
             specs.append(
                 (
-                    "table specialist (TATR v1.1)",
+                    "table specialist (AE3-TL)",
                     _hub_or_local(Settings.ocr.table_specialist_model_id),
                 )
             )
@@ -773,22 +773,36 @@ def _dry_run_cloud_credential_blocker() -> str | None:
     except ValueError as exc:
         return str(exc)
     llm = effective.llm
+    key, base_url = llm.api_key, None
     if name == "google":
-        if not (llm.api_key or effective.GOOGLE_API_KEY):
+        key = key or effective.GOOGLE_API_KEY
+        if not key:
             return (
                 "Google API key required. Set LLM_API_KEY or GOOGLE_API_KEY environment variable."
             )
     elif name == "anthropic":
-        if not (llm.api_key or effective.ANTHROPIC_API_KEY):
+        key = key or effective.ANTHROPIC_API_KEY
+        if not key:
             return (
                 "Anthropic API key required. "
                 "Set LLM_API_KEY or ANTHROPIC_API_KEY environment variable."
             )
     elif name == "groq":
-        if not (llm.api_key or effective.GROQ_API_KEY):
+        key = key or effective.GROQ_API_KEY
+        if not key:
             return "Groq API key required. Set LLM_API_KEY or GROQ_API_KEY environment variable."
-    elif name == "openai" and not llm.api_key and not llm.base_url:
-        return "OpenAI API key required. Set LLM_API_KEY environment variable."
+    elif name == "openai":
+        base_url = llm.base_url
+        if not key and not base_url:
+            return "OpenAI API key required. Set LLM_API_KEY environment variable."
+    from bibr.utils.hosts import refuse_plaintext_llm_key
+
+    try:
+        refuse_plaintext_llm_key(
+            base_url, key, allow_insecure_http=llm.allow_insecure_http, provider=name
+        )
+    except ValueError as exc:
+        return str(exc)
     from bibr.clients.sdk_extras import missing_llm_sdk
 
     # The adapters' next check: the provider's SDK extra is installed.
@@ -798,8 +812,8 @@ def _dry_run_cloud_credential_blocker() -> str | None:
 def _dry_run_blockers(config, files: list, missing_count: int) -> list[str]:
     """Cheap preflight verdicts for ``--dry-run``: blockers the real run exits 1 on.
 
-    Covers missing inputs, LLM credentials (provider key lookup only —
-    no client is built), the managed local-LLM backend, and the PDF
+    Covers missing inputs, LLM and reference server credentials (key lookup
+    only — no client is built), the managed local-LLM backend, and the PDF
     OCR/image runtime. Nothing is constructed or downloaded; every probe
     is local and cheap.
     """
@@ -810,6 +824,14 @@ def _dry_run_blockers(config, files: list, missing_count: int) -> list[str]:
         credential_blocker = _dry_run_cloud_credential_blocker()
         if credential_blocker is not None:
             blockers.append(credential_blocker)
+    if config.uses_llm:
+        from bibr.clients.ref_llm import preflight_key
+        from bibr.config import snapshot_settings
+
+        try:
+            preflight_key(snapshot_settings(), config.refs)
+        except ValueError as exc:
+            blockers.append(str(exc))
     from bibr.local.pipeline import LOCAL_LLM_BACKENDS
 
     if config.uses_llm and config.llm_backend in LOCAL_LLM_BACKENDS:

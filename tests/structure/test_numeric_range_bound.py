@@ -26,8 +26,8 @@ def test_plausible_ranges_are_still_filled():
     assert _expand_nums("1-3") == [1, 2, 3]
     assert _expand_nums("2, 5-7") == [2, 5, 6, 7]
     assert _expand_numeric_range("4-7") == [4, 5, 6, 7]
-    # Reversed ranges from OCR typos keep their ascending interpretation.
-    assert _expand_numeric_range("5-3,9") == [3, 4, 5, 9]
+    # A list with a range that runs backwards ("10−4, 10−1") is none.
+    assert _expand_numeric_range("5-3,9") == []
 
 
 def test_printed_label_ranges_are_bounded_too():

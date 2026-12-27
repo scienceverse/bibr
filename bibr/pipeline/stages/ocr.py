@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import math
 import time
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
@@ -23,7 +24,7 @@ from bibr.ocr.profiles import (
     resolve_ocr_profile,
     resolve_ocr_runtime_identity,
 )
-from bibr.ocr.ref_patterns import alnum_key, alnum_text_covered
+from bibr.ocr.ref_patterns import alnum_key, alnum_text_covered, drop_edge_fragments
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
 from bibr.ocr.types import OcrRegionResult
 from bibr.processing_warnings import NOT_FINAL_CODES, ProcessingWarning, WarningCode
@@ -333,7 +334,9 @@ def _deduplicate_reference_regions(
     Both passes tolerate OCR noise between the two reads, but not a run of
     text the other regions lack (``alnum_text_covered``): a region holding a
     line or a DOI that no text region has, such as the end of a reference
-    continued from the previous page, keeps its content.
+    continued from the previous page, keeps its content. A box that reaches into
+    the paragraph above the list, or below it, begins or ends with a line of that
+    paragraph. Pass 2 looks up such lines one by one.
     """
     containment_threshold = _effective_settings(settings).layout.containment_threshold
 
@@ -389,8 +392,14 @@ def _deduplicate_reference_regions(
                 continue
             if region.get("_native_text_candidate") is not None:
                 continue
-            ref_norm = alnum_key(region.get("content") or "")
-            if ref_norm and alnum_text_covered(ref_norm, blob):
+            text = region.get("content") or ""
+            ref_norm = alnum_key(text)
+            if ref_norm and (
+                alnum_text_covered(ref_norm, blob)
+                or alnum_text_covered(
+                    alnum_key(drop_edge_fragments(text, blob, max_words=math.inf)), blob
+                )
+            ):
                 logger.info(
                     "Blanked duplicate reference region (%d chars already "
                     "covered by text regions on the page)",

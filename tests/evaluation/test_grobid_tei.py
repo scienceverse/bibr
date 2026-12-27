@@ -514,6 +514,55 @@ class TestBody:
         assert texts["Direct text"] == appendix["section_id"]
         assert texts["Nested text."] == nested["section_id"]
 
+    @staticmethod
+    def types(kind: str, *sections: tuple[str, str]) -> list[str]:
+        """The section types of a typed block with these (heading, text) sections."""
+        divs = "".join(
+            f"<div><head>{head}</head>{f'<p>{text}</p>' if text else ''}</div>"
+            for head, text in sections
+        )
+        out = convert(tei(back=f'<div type="{kind}">{divs}</div>'))
+        return [s["section_type"] for s in out["section"]]
+
+    @pytest.mark.parametrize(
+        ("kind", "section_type", "heading"),
+        [
+            ("conflict", "coi", "Competing interests"),
+            ("funding", "funding", "Funding"),
+            ("availability", "data_availability", "Data availability statement"),
+            ("acknowledgement", "acknowledgment", "Acknowledgements"),
+            ("contribution", "author_contributions", "Author contributions"),
+        ],
+    )
+    def test_a_typed_block_types_the_sections_whose_heading_fits(self, kind, section_type, heading):
+        """GROBID puts the next sections into the block, too, before or after the right one."""
+        sections = [
+            ("Generative AI statement", "None."),
+            (heading, "Text."),
+            ("Publisher's note", "Text."),
+        ]
+        assert self.types(kind, *sections) == ["unknown", section_type, "unknown"]
+
+    def test_lines_with_a_contributor_role_belong_to_the_contributions(self):
+        """PLOS prints each role on a line of its own, and GROBID takes some of them for headings."""
+        sections = [
+            ("Author contributions", "Conceptualization: Ada Quill."),
+            ("Data curation: Ada Quill, Bo Sample.", ""),
+            ("Writing -original draft: Ada Quill.", "Writing -review: Bo Sample."),
+            ("Supervision:", "Bo Sample."),
+            ("Software availability", "Text."),
+        ]
+        assert self.types("contribution", *sections) == ["author_contributions"] * 4 + ["unknown"]
+
+    def test_without_a_fitting_heading_the_whole_block_keeps_its_type(self):
+        assert self.types("conflict", ("Declaration", "None."), ("Note", "Text.")) == ["coi", "coi"]
+        # GROBID took the statement itself for a heading: nothing stands under the right one.
+        assert self.types("conflict", ("Conflict of interest", ""), ("None declared", "")) == [
+            "coi",
+            "coi",
+        ]
+        assert self.types("annex", ("Funding", "None."), ("Table A1", "Text.")) == ["appendix"] * 2
+
     def test_section_benchmark_reads_the_text(self):
         from evaluation.evaluate import extract_sections_from_json
 

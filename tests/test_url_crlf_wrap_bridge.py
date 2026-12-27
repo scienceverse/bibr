@@ -107,6 +107,10 @@ MUST_NOT_JOIN = [
     # over-join: URL end -> prose ampersand, numbered next reference, or publication year line
     ("https://example.org/report\r\n& Smith (2024)", "report&"),
     ("http://example.org/2479/\r\n2870\r\n8. D.A. Kosyu", "28708."),
+    ("https://doi.org/10.1016/j.jmpt.2014.09.005\r\n22. Glucina TT, Krageloh CU", "00522"),
+    ("doi: 10.1136/jnnp.57.4.416\r\n58. Smith J.", "41658"),
+    ("https://doi.org/10.7326/M14-0697\r\n8. von Elm E, Altman DG", "06978"),
+    ("https://www.who.int/publications/i/item/12345\r\n34. de Vries N", "1234534"),
     ("DOI: 10.24425/jwld.2024.151557\r\n2024, No. 62 (VII–IX): 97–105", "1515572024"),
     # NOT this function's domain: DOI-body letter->letter (left -> handled by the
     # other bridge); must remain unjoined by THIS function.

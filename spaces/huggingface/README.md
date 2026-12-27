@@ -20,6 +20,7 @@ models:
   - scienceverse/bibr-statement-tagger-v2
   - scienceverse/bibr-ref-line-tagger-v2
   - scienceverse/bibr-ref-text-segmenter-v2
+  - scienceverse/bibr-ae3-tl
 # The files bibr's Standard mode loads, at the commits bibr pins, downloaded into
 # the image when it is built. Hugging Face takes at most 10 entries: these are
 # the 10 largest repositories (all but about 20 MB), and the Space fetches the
@@ -34,7 +35,7 @@ preload_from_hub:
   - scienceverse/bibr-statement-tagger-v2 onnx/bibr_onnx.json,onnx/model.onnx,onnx/tokenizer.json 2c6cf05ab6f120a3accdec7db77df041eae66173
   - scienceverse/bibr-layout-onnx onnx/bibr_onnx.json,onnx/model.onnx 4b2f0ed6ff146a92f59bace402c0666e636d80aa
   - strangelab/pix2text-mfr-1.5-onnx-cache decoder_model_merged.onnx,encoder_model.onnx,tokenizer.json 876b9db2c04562782a112fa036f8e2abec20e431
-  - Xenova/table-transformer-structure-recognition-v1.1-all onnx/model.onnx 76c3afa174a0f36bafa9438934f57dcdb6e486a5
+  - scienceverse/bibr-ae3-tl weights/ae3tl_pages_v3_ep1_fp32_opset17.onnx 14d6d8bbdc89b0d5ccf7eb832b8ccc2fbd323c4f
   - segment-any-text/sat-6l-sm config.json,model_optimized.onnx d85d2b6ddfb19036c4c8e8b3b7ca45da684b0905
 ---
 
