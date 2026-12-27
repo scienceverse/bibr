@@ -1120,8 +1120,8 @@ class BaseSentenceSegmenter:
         """Call model.split() and normalize the result to list[list[str]].
 
         ``model`` defaults to the loaded SaT (the CPU copy after a GPU OOM). It misses
-        many sentence ends of Chinese text, so its sentences are cut once more behind
-        the clear full stops of Chinese and Japanese.
+        sentence ends of Chinese and Japanese, so its sentences are cut once more behind
+        the clear full stops of these scripts.
         """
         assert self.model is not None  # noqa: S101 — segment_batch ensures load
         batch = [_coerce_split_text(text) for text in batch]

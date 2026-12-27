@@ -366,7 +366,7 @@ column name, and names the tables to check first.
   start the next sentence or stand in a row of its own. A sentence no longer ends inside
   a word ("Huatuo" / "GPT-o1") or behind the letter of a panel ("(D)").
 - In Chinese and Japanese papers a sentence also ends at the full stops ("。") that the
-  sentence model misses. In 23 Chinese papers it missed one in four, so that two or more
+  sentence model misses. In 23 Chinese papers it missed one in five, so that two or more
   sentences stood in one row of `text`.
 - Icons and other glyphs without a meaning are dropped from titles, headings,
   abstracts and footnotes as well, and counted in `TEXT_LAYER_PRIVATE_USE_DROPPED`.
