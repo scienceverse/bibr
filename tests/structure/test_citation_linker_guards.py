@@ -8,6 +8,7 @@ from bibr.paper_contents import CanonicalSection, PaperSection, PaperSentence
 from bibr.schemas import CitationMatch
 from bibr.structure.citation_linker import (
     _citation_number_to_bib_id,
+    _numbered_pieces,
     cited_reference_numbers,
     detect_bib_xrefs_with_receipt,
     reanchor_xrefs,
@@ -56,7 +57,9 @@ def _body(texts):
     ]
 
 
-async def _link_numbered(texts, count, *, missing=(), row="{n}. ", styled=False, front=()):
+async def _link_numbered(
+    texts, count, *, missing=(), row="{n}. ", styled=False, front=(), formulas=()
+):
     """Link *texts* against a printed, numbered reference list of *count* rows."""
     numbers = [n for n in range(1, count + 1) if n not in missing]
     refs = [_ref(n, authors="Smith AB", text_id=10_000 + n) for n in numbers]
@@ -78,6 +81,8 @@ async def _link_numbered(texts, count, *, missing=(), row="{n}. ", styled=False,
     for index in front:
         body[index].section_id = 0
         body[index].page_number = 1
+    for index in formulas:
+        body[index].is_display_formula = True
     sentences = body + rows
     xrefs, receipt = await detect_bib_xrefs_with_receipt(sentences, _sections(), refs)
     return xrefs, receipt, sentences
@@ -1458,6 +1463,26 @@ async def test_captions_and_notes_cite_in_the_style_of_the_body(section_type):
     assert xrefs == []
 
 
+async def test_captions_cite_in_parentheses_where_the_body_does_only_that():
+    refs = [_ref(n, authors="Smith AB", text_id=100 + n) for n in range(1, 31)]
+    rows = [PaperSentence(100 + n, f"{n}. Smith AB. Work {n}.", 2, 2) for n in range(1, 31)]
+    notes = [
+        "Fig. 1. Range of each sensor. Optical (6) and thermal (7, 8) ones do not suffice.",
+        "The three steps: (1) sensing, (2) connecting, and (3) responding.",
+        "(4) Scale bar, 5 mm.",
+        "Higher in the first group [19 (18, 21), n = 53] than in the second.",
+    ]
+    sentences, sections = _with_notes(_CITES_IN_PARENTHESES, notes, CanonicalSection.FIGURE)
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences + rows, sections, refs)
+    assert [link for link in _links(xrefs) if link[0] >= 500] == [(500, 6), (500, 7), (500, 8)]
+
+    # Next to brackets the parentheses can mean anything.
+    texts = [*_BRACKET_STYLE, *_CITES_IN_PARENTHESES]
+    sentences, sections = _with_notes(texts, notes, CanonicalSection.FIGURE)
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences + rows, sections, refs)
+    assert [link for link in _links(xrefs) if link[0] >= 500] == []
+
+
 async def test_captions_and_notes_carry_raised_and_author_year_citations():
     refs = [_ref(n, authors="Smith AB", text_id=100 + n) for n in range(1, 21)]
     rows = [PaperSentence(100 + n, f"{n}. Smith AB. Work {n}.", 2, 2) for n in range(1, 21)]
@@ -1511,8 +1536,12 @@ async def test_a_caption_links_to_a_work_in_each_sentence_that_cites_it():
     )
     sentences, sections = _with_notes(["No citation."], [caption], CanonicalSection.FIGURE)
     xrefs, _ = await detect_bib_xrefs_with_receipt(sentences, sections, refs)
-    first, second = (caption.index("(Bailey"), caption.index("(Bailey", 70))
-    assert [(x.text_id, x.xref_id, x.start) for x in xrefs] == [(500, 1, first), (500, 1, second)]
+    starts = [
+        caption.index("(Bailey"),
+        caption.index("(Bailey", 70),
+        caption.index("Bailey et al. ("),
+    ]
+    assert [(x.text_id, x.xref_id, x.start) for x in xrefs] == [(500, 1, start) for start in starts]
 
 
 @pytest.mark.parametrize("brackets", ["()", "[]"])
@@ -1534,3 +1563,470 @@ async def test_digits_of_names_are_no_citations_in_a_paper_that_cites_in_bracket
     # Brackets that cite a small part of the list settle nothing.
     xrefs, _, _ = await _link_numbered(cited[:3] + names, 20)
     assert _links(xrefs, glued)
+
+
+async def test_each_marker_of_a_sentence_is_a_citation():
+    text = "Use was high in Oslo [1], Rome [2] and Bern [1, 3], and in Oslo again [1]."
+    xrefs, _, _ = await _link_numbered([text], 3)
+    assert sorted((x.start, x.xref_id, text[x.start : x.end]) for x in xrefs) == [
+        (21, 1, "[1]"),
+        (31, 2, "[2]"),
+        (44, 1, "[1, 3]"),
+        (44, 3, "[1, 3]"),
+        (70, 1, "[1]"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "As shown in [1] by Smith (2020), it holds.",
+        "As shown (Smith, 2020; Smith, 2020), it holds.",
+        "As shown [1][1], it holds.",
+    ],
+)
+async def test_two_prints_of_one_citation_are_one_link(text):
+    refs = [_ref(1, authors="Smith, A.", year=2020), _ref(2, authors="Jones, B.", year=2019)]
+    xrefs, _ = await detect_bib_xrefs_with_receipt(_body([text]), _sections(), refs)
+    assert [x.xref_id for x in xrefs] == [1]
+
+
+# Four sentences that prove a paper cites as "(21)".
+_CITES_IN_PARENTHESES = [f"Earlier work agrees on this ({n})." for n in range(21, 25)]
+
+
+@pytest.mark.parametrize(
+    ("text", "cited"),
+    [
+        ("The disease spreads fast (2).", [2]),
+        ("Fusion improves the forecast (2, 3), as it did before (1–3).", [1, 2, 2, 3, 3]),
+        ("Dong et al. (3) proposed another fusion.", [3]),
+        ("The older models (1), and the newer ones, agree.", [1]),
+        # The number of an equation.
+        ("Plugging (3) into (1) gives the result.", []),
+        ("The gain follows from (2).", []),
+        ("At each step we minimise (2), as the others do.", []),
+        ("Solving it for the gain yields (2).", []),
+        ("The same sample was obtained (2).", [2]),
+        ("The additive formulation (2) does not change it.", []),
+        ("The loss is y = a + b (2).", []),
+        ("As equation (2) shows, both agree.", []),
+        ("The weights in (1) and (2), respectively, sum to one.", []),
+    ],
+)
+async def test_a_number_that_an_equation_has_too_is_cited(text, cited):
+    formulas = [f"y = a + b , \\quad ({n})" for n in range(1, 4)]
+    texts = [*formulas, *_CITES_IN_PARENTHESES, text]
+    xrefs, _, _ = await _link_numbered(texts, 30, formulas=range(3))
+    assert sorted(x.xref_id for x in xrefs if x.text_id == len(texts) - 1) == cited
+
+    # A paper that does not cite this way elsewhere: only equations.
+    xrefs, _, _ = await _link_numbered([*formulas, text], 30, formulas=range(3))
+    assert xrefs == []
+
+
+async def test_equations_close_no_gap_in_the_numbering():
+    formulas = ["y = a + b , \\quad (4)", "y = c + d , \\quad (5)"]
+    cited = [f"Earlier work agrees on this ({n})." for n in (1, 2, 3)]
+    here = "The loss in (4) and the bound (5) hold."
+    later = [f"Later work agrees on this ({n})." for n in range(6, 12)]
+    xrefs, _, _ = await _link_numbered(
+        [*formulas, *cited, here, *later], 30, formulas=range(len(formulas))
+    )
+    assert [bib for _, bib in _links(xrefs)] == [1, 2, 3, *range(6, 12)]
+
+
+async def test_a_number_behind_a_name_that_ends_in_a_digit_is_cited():
+    text = "We used CRISPR-Cas9 (24) and the promoters KST1 (25) and SIG6 (12, 26)."
+    xrefs, _, _ = await _link_numbered([*_CITES_IN_PARENTHESES, text], 30)
+    here = len(_CITES_IN_PARENTHESES)
+    assert [bib for row, bib in _links(xrefs) if row == here] == [12, 24, 25, 26]
+
+    # A paper that cites in brackets: the parentheses count something.
+    xrefs, _, _ = await _link_numbered([*_BRACKET_STYLE, text], 30)
+    assert [bib for row, bib in _links(xrefs) if row == len(_BRACKET_STYLE)] == []
+
+
+@pytest.mark.parametrize(
+    ("before", "text", "after", "cited"),
+    [
+        # What the paper would skip between 20 and 25, and behind 28.
+        (
+            20,
+            "Rates vary from 76.6% (21) and 86% (22) to 40% (23) and 59.7% (24).",
+            25,
+            [*range(21, 25)],
+        ),
+        (28, "It was more frequent in younger age groups (29, 30).", None, [29, 30]),
+        # A unit behind the numbers is no coincidence.
+        (4, "The median stay was 6 (5–8) days.", 9, []),
+        (4, "Children aged (5–8) years took part.", 9, []),
+        # One of the skipped numbers is not here, so these can be counts.
+        (20, "Rates vary from 76.6% (21) and 86% (22) to 40% (24).", 25, []),
+        (20, "Rates vary from 76.6% (21) and 86% (22).", 21, []),
+        (20, "Rates vary from 76.6% (17) and 86% (18).", 21, []),
+    ],
+)
+async def test_refused_numbers_that_close_a_gap_in_the_numbering(before, text, after, cited):
+    counted = "In all, 12.5% (3) and 50% (4) of them left."
+    texts = [
+        *(f"Work of this kind is known to help people ({n})." for n in range(1, before + 1)),
+        counted,
+        text,
+        *([f"It is known to help elsewhere ({after})."] if after else []),
+    ]
+    xrefs, _, _ = await _link_numbered(texts, 30)
+    links = _links(xrefs)
+    assert [bib for row, bib in links if row == before] == []
+    assert [bib for row, bib in links if row == before + 1] == cited
+
+
+@pytest.mark.parametrize(
+    ("text", "cited"),
+    [
+        ("Models forecast the disease stage (17–19).", [17, 18, 19]),
+        ("They did so at this stage (20).", [20]),
+        ("All had cancer of stage (3).", []),
+        ("The answers to item (17) were left out.", []),
+        ("It was estimated with the MDRD equation (26).", [26]),
+        ("It was estimated with the Cockcroft-Gault formula (26), as before.", [26]),
+        ("They need an amino acid formula (26).", [26]),
+        # Equations that bibr did not find.
+        ("We put this into equation (26).", []),
+        ("Solving equation (26), we find the rate.", []),
+        ("It is given by the following formula (26).", []),
+        ("It was estimated with the equation (1).", []),
+        ("See Equation (26).", []),
+    ],
+)
+async def test_a_word_that_takes_a_label_can_end_a_cited_clause(text, cited):
+    texts = ["y = a + b , \\quad (1)", *_CITES_IN_PARENTHESES, text]
+    xrefs, _, _ = await _link_numbered(texts, 30, formulas=[0])
+    assert sorted(x.xref_id for x in xrefs if x.text_id == len(texts) - 1) == cited
+
+
+async def test_a_marker_cut_off_from_its_sentence_is_a_citation():
+    texts = [
+        *_CITES_IN_PARENTHESES,
+        "The risk was described by Chen et al",
+        "(20).",
+        "(3) Third point.",
+    ]
+    xrefs, _, _ = await _link_numbered(texts, 30)
+    assert [(x.text_id, x.xref_id) for x in xrefs if x.text_id > 3] == [(5, 20)]
+
+    # A page break parts the paragraphs. Without a full stop the row can be the
+    # number of an equation.
+    refs = [_ref(n, authors="Smith AB", text_id=100 + n) for n in range(1, 31)]
+    rows = [PaperSentence(100 + n, f"{n}. Smith AB. Work {n}.", 2, 2) for n in range(1, 31)]
+    for row, linked in (("(20).", [(5, 20)]), ("(20)", [])):
+        sentences = _body([*texts[:5], row])
+        sentences[-1].paragraph_id += 1
+        xrefs, _ = await detect_bib_xrefs_with_receipt(sentences + rows, _sections(), refs)
+        assert [link for link in _links(xrefs) if link[0] > 3] == linked
+
+
+async def test_a_spaced_list_is_read_on_where_its_raised_print_is_lost():
+    def raised(*numbers):
+        return " ".join(f"<sup>{number}</sup>" for number in numbers)
+
+    texts = [
+        f"Pain was common.{raised(1, 2)}",
+        f"Sleep was poor.{raised(3, 5)}",
+        f"Mood was low.{raised(4, 6)}",
+        f"Severity mattered.{raised(7, 8)} 9 11–13 15",
+        f"In women,{raised(2, 4)} 6 8 10 although not in men, it rose.",
+        f"It took time.{raised(1, 3)} 12 15 patients left.",
+        f"It took days.{raised(1, 3)} 12 were enough.",
+        f"The dose was low.{raised(2, 5)} 7.5 mg helped.",
+        f"The order is wrong.{raised(5, 7)} 6 9",
+        f"Reference 40 is missing.{raised(5, 7)} 9 40",
+        f"They were seen after surgery.{raised(5, 7)} 12 18 and 20 hours were enough.",
+        f"There were groups.{raised(5, 7)} 12 18 animals each were used.",
+        f"We added the drug.{raised(5, 7)} 12 18 nM of it were enough.",
+        f"They took it.{raised(5, 7)} 12 18 IU were enough.",
+        f"They waited.{raised(5, 7)} 12 18 ms of it were enough.",
+        f"They turned.{raised(5, 7)} 12 18 rpm were enough.",
+    ]
+    xrefs, _, _ = await _link_numbered(texts, 20, styled=True)
+    cited = {n: [x.xref_id for x in xrefs if x.text_id == n] for n in range(3, 16)}
+    assert cited == {
+        3: [7, 8, 9, 11, 12, 13, 15],
+        4: [2, 4, 6, 8, 10],
+        5: [1, 3],
+        6: [1, 3],
+        7: [2, 5],
+        8: [5, 7],
+        9: [5, 7],
+        10: [5, 7],
+        11: [5, 7],
+        12: [5, 7],
+        13: [5, 7],
+        14: [5, 7],
+        15: [5, 7],
+    }
+
+
+async def test_a_number_at_the_end_of_a_name_is_no_citation():
+    raised = [f"Earlier work agrees<sup>{n},{n + 1}</sup> with this." for n in (1, 5, 7)]
+    lost = [f"Later work differs{n},{n + 1} from this." for n in (9, 11, 13)]
+    names = [
+        "The OCI-AML3 cells grew.",
+        "Models were fitted with lme4 in R.",
+        "Reads were aligned to hg18 first.",
+        # A protein, though the word is printed alone as well.
+        "Activity of caspase was measured, and cells lacked caspase3 in this.",
+    ]
+    glued = "flattened-superscript"
+    row = "{n}. AML in adults. "
+    cited = [(3, 9), (3, 10), (4, 11), (4, 12), (5, 13), (5, 14)]
+    texts = [*raised, *lost, *names, "The cells grew.17", "It fell in 3 of the cells.18"]
+    xrefs, receipt, _ = await _link_numbered(texts, 20, styled=True, row=row)
+    # Behind a full stop a number belongs to no name.
+    assert _links(xrefs, glued) == [*cited, (10, 17), (11, 18)]
+    assert {c.raw for c in receipt.candidates if "numbered_name" in c.rejection_reasons} == {
+        "3",
+        "4",
+        "18",
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "cited"),
+    [
+        ("Earlier work agrees [4—8].", [4, 5, 6, 7, 8]),
+        ("Earlier work agrees [4―6, 9].", [4, 5, 6, 9]),
+        ("Earlier work agrees [4-6 ].", [4, 5, 6]),
+        ("Earlier work agrees [ 4–6, 9 ].", [4, 5, 6, 9]),
+        ("The mean age was 6 [4—8] years.", []),
+        ("The mean was 6 [4–8] versus 3 [2–5]; p = 0.008.", []),
+        ("Agreement was good (ICC [2,1] was 0.8).", []),
+    ],
+)
+async def test_the_dashes_and_spaces_of_a_bracket(text, cited):
+    xrefs, _, _ = await _link_numbered([*_BRACKET_STYLE, text], 20)
+    assert [x.xref_id for x in xrefs if x.text_id == len(_BRACKET_STYLE)] == cited
+
+
+async def test_the_steps_of_a_scale_are_no_citation():
+    cited = [f"Earlier work agrees on this ({n})." for n in range(1, 11)]
+    scales = [
+        "Pain was rated on a Likert scale (1–5).",
+        "We noted the grade (1–4) of each case.",
+        "The rooms were numbered (1–8).",
+    ]
+    xrefs, receipt, _ = await _link_numbered([*cited, *scales], 20)
+    assert [x.xref_id for x in xrefs] == list(range(1, 11))
+    assert sum("scale_steps" in c.rejection_reasons for c in receipt.candidates) == 3
+
+    # Two of them in a sentence about ratings are scales whatever stands in front of them.
+    pair = "They rated their anger (1–5) and blame (1–6)."
+    xrefs, _, _ = await _link_numbered([*cited, pair], 20)
+    assert [x.xref_id for x in xrefs] == list(range(1, 11))
+
+    # The first citation of a paper can stand behind such a word.
+    first = "They used the usual scale (1–3)."
+    later = [f"Earlier work agrees on this ({n})." for n in range(4, 14)]
+    xrefs, _, _ = await _link_numbered([first, *later], 20)
+    assert [x.xref_id for x in xrefs if x.text_id == 0] == [1, 2, 3]
+
+
+@pytest.mark.parametrize("brackets", ["()", "[]"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Several frailty scales {} have been proposed.",
+        "Expression levels {} rise in tumours.",
+        "It is alike at the population level {}.",
+        "Several treatment options {} exist.",
+        "Large-scale studies {} agree.",
+        "Many patients with type 2 {} diabetes take part.",
+        "Outcomes in wave 3 {} were worse than before (p < 0.01).",
+    ],
+)
+async def test_the_first_works_are_cited_again_behind_scales_and_labels(brackets, text):
+    opening, closing = brackets
+    cited = [f"Earlier work agrees on this {opening}{n}{closing}." for n in range(1, 11)]
+    here = text.format(f"{opening}1–4{closing}")
+    xrefs, _, _ = await _link_numbered([*cited, here], 20)
+    assert [x.xref_id for x in xrefs if x.text_id == len(cited)] == [1, 2, 3, 4]
+
+    twice = f"Large-scale studies {opening}1–3{closing} and reviews {opening}1–4{closing} agree."
+    xrefs, _, _ = await _link_numbered([*cited, twice], 20)
+    assert [x.xref_id for x in xrefs if x.text_id == len(cited)] == [1, 2, 3, 1, 2, 3, 4]
+
+
+async def test_the_codes_of_answers_are_no_citations():
+    codes = [
+        "Sex was coded as male (1), female (2).",
+        "Smoking was coded as never (1), current (2).",
+        "The outcome was coded as alive (1), dead (2).",
+    ]
+    xrefs, _, _ = await _link_numbered(codes, 30)
+    assert xrefs == []
+
+    cited = [f"Earlier work agrees on this ({n})." for n in range(1, 11)]
+    answers = "The answers were yes (1), no (2), unsure (3)."
+    doubled = "It doubled until 2019 (3), and most now have the disease (4)."
+    xrefs, _, _ = await _link_numbered([*cited, answers, doubled], 30)
+    assert [link for link in _links(xrefs) if link[0] > 9] == [(11, 3), (11, 4)]
+
+
+@pytest.mark.parametrize(
+    ("text", "cited"),
+    [
+        ("We tried peak widths of [1, 8], [2, 8], [1, 6] and [2, 6].", []),
+        ("The bins were [1, 5], [5, 9] and [9, 13].", []),
+        # Two brackets can cite one work for two things.
+        ("Networks [3, 7] and [5, 7] are in use.", [3, 7, 5, 7]),
+        ("Others agree [3, 8], [8, 12].", [3, 8, 12]),
+        ("Others agree [1, 2], [3, 4].", [1, 2, 3, 4]),
+        ("Others agree [1, 2]. So do we [2, 3].", [1, 2, 2, 3]),
+    ],
+)
+async def test_neighbouring_brackets_that_share_a_number_are_ranges(text, cited):
+    xrefs, _, _ = await _link_numbered([*_BRACKET_STYLE, text], 20)
+    assert [x.xref_id for x in xrefs if x.text_id == len(_BRACKET_STYLE)] == cited
+
+
+async def test_a_paper_that_cites_in_brackets_grades_in_parentheses():
+    cited = [f"Earlier work agrees on this [{n}]." for n in range(1, 19)]
+    grades = [
+        "Strokes were minor (1–4), moderate (5–15) or severe (16–20).",
+        "The outcome was good (1–2) or poor (3–6).",
+        "A poor outcome (3–6) was rare.",
+    ]
+    xrefs, _, _ = await _link_numbered([*cited, *grades], 20)
+    assert [x.xref_id for x in xrefs] == list(range(1, 19))
+
+    # The word before it tells a citation, and few brackets prove no style.
+    xrefs, _, _ = await _link_numbered([*cited, *grades, "It fits two trials (13, 14)."], 20)
+    assert [x.xref_id for x in xrefs if x.text_id > 17] == [13, 14]
+    xrefs, _, _ = await _link_numbered([*cited[:3], *(t.replace("(1–", "(7–") for t in grades)], 20)
+    assert any(x.tier == "paren-numeric" for x in xrefs)
+
+
+async def test_a_bracket_is_read_on_behind_the_foot_of_a_page():
+    sections = _sections()
+    sections.append(
+        PaperSection(section_id=3, header="", level=1, parent_section_id=0, section_type="other")
+    )
+    sentences = _body([*_BRACKET_STYLE, "Others found the same [12,", "Received 3 May.", "13]."])
+    sentences[-2].section_id = 3
+    refs = [_ref(n, authors="Smith AB", text_id=100 + n) for n in range(1, 21)]
+    rows = [PaperSentence(100 + n, f"{n}. Smith AB. Work {n}.", 2, 2) for n in range(1, 21)]
+    xrefs, _ = await detect_bib_xrefs_with_receipt(sentences + rows, sections, refs)
+    assert [link for link in _links(xrefs) if link[0] > 9] == [(10, 12), (12, 13)]
+
+
+def test_numbers_that_cannot_be_read_do_not_end_a_shared_row():
+    def cut(row):
+        return [int(piece.partition(".")[0]) for piece in _numbered_pieces(row)]
+
+    entry = "{}. Smith AB. Work {} of the river."
+    row = " ".join(entry.format(n, "abc"[n % 3]) for n in range(4, 15) if n not in (6, 7, 11))
+    assert cut(row) == [4, 5, 8, 9, 10, 12, 13, 14]
+    # Four in a row are too many: the numbers can be something else.
+    row = " ".join(entry.format(n, "abc"[n % 3]) for n in (4, 5, 6, 11, 12, 13))
+    assert cut(row) == [4, 5, 6]
+
+
+@pytest.mark.parametrize(
+    ("text", "cited"),
+    [
+        ("They had: (1) a stroke as defined in 2019 (9); (2) an age of 18 years.", [9]),
+        ("(5) Patients with lesions; (6) a long illness; and (7) use of drugs (12);", [12]),
+        ("It was used before (5); (6) and (7) did so as well.", [5, 6, 7]),
+        # Nothing follows these numbers, so they are no list.
+        ("It doubled until 2019 (3), and most now have the disease (4).", [3, 4]),
+        ("These were (1) age, (2) sex, and (3) weight.", []),
+    ],
+)
+async def test_numbered_items_with_a_citation_between_them(text, cited):
+    texts = [*_CITES_IN_PARENTHESES, text]
+    xrefs, _, _ = await _link_numbered(texts, 30)
+    assert sorted(x.xref_id for x in xrefs if x.text_id == len(texts) - 1) == cited
+
+
+@pytest.mark.parametrize(
+    ("text", "cited"),
+    [
+        ("Ann Berg1 Jo van Silver1,2", []),
+        ("Ann C. Berg, MD, PhD1 and Jo Silver, MBBS2", []),
+        ("Ann Berg and Jo Silver found this in their work1,2.", [1, 2]),
+    ],
+)
+async def test_a_row_of_names_cites_nothing(text, cited):
+    texts = [text, *(f"Earlier work agrees{n},{n + 1} with this." for n in (1, 3, 5))]
+    xrefs, _, _ = await _link_numbered(texts, 30)
+    assert sorted(x.xref_id for x in xrefs if x.text_id == 0) == cited
+    assert {x.xref_id for x in xrefs if x.text_id} == {1, 2, 3, 4, 5, 6}
+
+
+@pytest.mark.parametrize(
+    ("text", "cited"),
+    [
+        ("They filled in the Patient Health Questionnaire (PHQ-9; 8).", [8]),
+        ("It was tested in a randomised controlled trial (RCT; 9, 12), with success.", [9, 12]),
+        ("They used the short form (see the Model of Fear; MoF; 7).", [7]),
+        ("It matters for this disease (5; Appendix 2, reference 51).", [5]),
+        ("This was seen in two families (1–3; https://example.org/list).", [1, 2, 3]),
+        # Values that share their bracket.
+        ("They were older than that sample (M = 4.57 vs. 3.30; 13).", []),
+        ("Most were young (12; SD 3) and lived alone.", []),
+        ("They had two groups (n = 12; 14).", []),
+        ("It has more entries than the list (Appendix; 45).", []),
+        ("The first case (15; male) was sent home.", []),
+        ("Groups were small (12; control) or large (24; treatment).", []),
+        ("The dose was low (mg/kg; 10), as was the spread (SD; 12).", []),
+        ("Overweight was defined by the usual cut-off (BMI; 25).", []),
+        ("Cells were kept in a buffer (NaCl; 15).", []),
+    ],
+)
+async def test_a_citation_that_shares_its_bracket_with_words(text, cited):
+    texts = [*_CITES_IN_PARENTHESES, text]
+    xrefs, _, _ = await _link_numbered(texts, 30)
+    links = [x for x in xrefs if x.text_id == len(texts) - 1]
+    assert [x.xref_id for x in links] == cited
+    assert {x.start is not None and text[x.start : x.end] for x in links} <= {
+        "8", "9, 12", "7", "5", "1–3"
+    }  # fmt: skip
+
+    # Such numbers don't prove that a paper cites this way.
+    xrefs, _, _ = await _link_numbered([*_BRACKET_STYLE, text], 30)
+    assert [x for x in xrefs if x.text_id == len(_BRACKET_STYLE)] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "cited"),
+    [
+        ("The loadings were.67 for anger and.51 for fear.", []),
+        ("The share of variance fell from.23 to.06 in the end.", []),
+        ("It differed by.05 at most.", []),
+        ("This was shown before.12 It holds for all.", [12]),
+    ],
+)
+async def test_a_decimal_that_lost_its_space_is_no_citation(text, cited):
+    texts = [*(f"Earlier work agrees.{n},{n + 1} It holds." for n in range(1, 9, 2)), text]
+    xrefs, _, _ = await _link_numbered(texts, 70)
+    assert [x.xref_id for x in xrefs if x.text_id == len(texts) - 1] == cited
+    assert {x.xref_id for x in xrefs if x.text_id < len(texts) - 1} == set(range(1, 9))
+
+
+async def test_degrees_of_freedom_behind_a_space_are_no_citation():
+    text = "The effect of the day was clear: F [1, 13] = 5.2, and t [12] > 2.1 as before [14]."
+    xrefs, _, _ = await _link_numbered([*_BRACKET_STYLE, text], 20)
+    assert [x.xref_id for x in xrefs if x.text_id == len(_BRACKET_STYLE)] == [14]
+
+
+async def test_the_number_at_the_end_of_a_raised_name_is_no_citation():
+    # Some letters of the raised name were read as set on the line or below it.
+    name = "Cx3cr1<sup>C</sup>r<sub>eERT</sub><sup>2</sup>"
+    texts = [
+        *(f"Earlier work agrees<sup>{n},{n + 1}</sup> on this." for n in range(1, 9, 2)),
+        f"We used {name} mice in this study.",
+        "The protein CD<sup>9</sup> was measured.",
+    ]
+    xrefs, _, _ = await _link_numbered(texts, 20, styled=True)
+    assert [x.xref_id for x in xrefs if x.text_id == 4] == []
+    assert [x.xref_id for x in xrefs if x.text_id == 5] == [9]

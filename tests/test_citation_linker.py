@@ -2034,7 +2034,7 @@ class TestCitationReceipt:
             llm_client=FakeLLM(),
         )
 
-        assert [(xref.text_id, xref.xref_id) for xref in xrefs] == [(1, 1)]
+        assert [(xref.xref_id, xref.start, xref.end) for xref in xrefs] == [(1, 8, 21), (1, 32, 45)]
         accepted = [candidate for candidate in receipt.candidates if candidate.accepted]
         assert [(candidate.start, candidate.end) for candidate in accepted] == [(8, 21), (32, 45)]
         assert [text[candidate.start : candidate.end] for candidate in accepted] == [

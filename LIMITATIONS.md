@@ -510,9 +510,10 @@ Known caveats:
   footnote-heavy styles, unusual author-year punctuation, and OCR-damaged
   citation text can still be missed or linked incorrectly. A range of numbers in
   square brackets can be taken for citations, and so can a digit in the name of a gene
-  or cell line (ABA2, OCI-AML3). Raised numbers with only spaces between them are often
-  missed. In 161 of 298 [new papers](#on-300-new-papers), at least one citation was
-  missing or wrong.
+  or cell line (ABA2, OCI-AML3). In 161 of 298 [new papers](#on-300-new-papers), at
+  least one citation was missing or wrong.
+- Standard mode doesn't link a citation that fits two entries equally well, for example
+  "Smith, 2020" where the list has 2020a and 2020b by the same authors.
 - bibr leaves out a citation that it cannot link to an entry of the reference list. A
   work that is cited but missing from the list therefore never shows up in `xref`, and
   a check for such gaps, as in Metacheck, finds nothing.

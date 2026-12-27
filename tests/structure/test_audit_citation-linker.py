@@ -398,8 +398,11 @@ async def test_tier3_bookkeeping_keeps_its_results():
         (5, 5, "llm", 45, 54),
         (1, 3, "llm", 29, 34),
         (2, 3, "llm", 13, 23),
+        (2, 4, "llm", 13, 23),
         (4, 4, "llm", 4, 9),
         (4, 5, "llm", 4, 9),
+        (4, 4, "llm", 14, 19),
+        (4, 5, "llm", 14, 19),
         (5, 2, "llm", 6, 24),
     ]
     assert [
@@ -425,7 +428,7 @@ async def test_tier3_bookkeeping_keeps_its_results():
 
 
 async def test_tier3_bookkeeping_is_linear_in_the_candidates(counting_candidates):
-    sentence = _sent(1, " ".join(f"[Ab{number}]" for number in range(1_000)))
+    sentence = _sent(1, " and ".join(f"[Ab{number}]" for number in range(1_000)))
     llm = _FakeLlm(lambda text: [1])
 
     xrefs, receipt = await citation_linker.detect_bib_xrefs_with_receipt(
@@ -433,7 +436,7 @@ async def test_tier3_bookkeeping_is_linear_in_the_candidates(counting_candidates
     )
 
     assert len(llm.asked) == 1_000
-    assert len(xrefs) == 1
+    assert len(xrefs) == 1_000
     assert sum(c.accepted for c in receipt.candidates) == 1_000
     # Each ambiguous citation scanned every candidate, twice: 1,000 x 1,000.
     assert counting_candidates["text_id"] < 20 * len(receipt.candidates)
