@@ -432,14 +432,6 @@ _ONLY_ABSTRACT_RE = re.compile(
 _OPENING_WORD_RE = re.compile(
     r"[\W\d_]*([^\W\d_]+)[^\S\r\n]*(?:$|[\r\n]|[:：.】—–-](?![^\S\r\n]*\d))"
 )
-# Headings of an abstract in languages the tagger is not asked to know as such.
-_FURTHER_ABSTRACT_WORDS = frozenset(
-    {"kurzfassung", "sammendrag", "resumé", "tiivistelmä", "ágrip", "resum", "rezumat"}
-    | {"összefoglalás", "összefoglaló", "kivonat", "souhrn", "súhrn", "sažetak", "povzetek"}
-    | {"izvleček", "santrauka", "kopsavilkums", "kokkuvõte", "öz", "περίληψη", "реферат"}
-    | {"апстракт", "сажетак", "резиме", "چکیده", "ملخص", "الملخص", "תקציר", "tóm tắt"}
-    | {"국문초록", "요약", "抄録", "要約", "概要"}
-)
 
 
 _DISCLOSURE = re.compile(
@@ -572,6 +564,7 @@ def _tag_windows(
     min_confidence: float | None,
 ) -> TaggedFrontMatter:
     """Read the opening window and, when needed, continue the abstract."""
+    from bibr.front_tagger.abstract_choice import comes_too_late
     from bibr.front_tagger.assemble import assemble
     from bibr.front_tagger.contract import build_tagger_input
 
@@ -597,6 +590,12 @@ def _tag_windows(
             continue  # a blank page does not end the paper
         later_inp = build_tagger_input(regions, first_page_index=start)
         if not later_inp.words:
+            continue
+        if (
+            rules
+            and start != own_page
+            and comes_too_late(later_inp, inp, tags, result.title_keywords.title)
+        ):
             continue
         try:
             later = assemble(later_inp, *tagger.tag(later_inp), rules=rules)
@@ -628,6 +627,7 @@ def _tag_windows(
             confidence=confidence,
             problems=problems,
             abstract_runs_on=later.abstract_runs_on,
+            prints_no_abstract=False,
         )
         return _continue_abstract(tagger, regions, result) if rules else result
     return _continue_abstract(tagger, regions, result) if misplaced else result
@@ -665,7 +665,7 @@ def _is_from_before(abstract: str | None, before: Sequence[FrontRegion]) -> bool
     ("Abstract", "Summary:"; "Abstract: 250 words" is a count), or with the word
     right in front of the text ("Abstract We asked ...", "A B S T R A C T").
     """
-    from bibr.front_tagger.assemble import _ABSTRACT_HEADING_RE
+    from bibr.front_tagger.assemble import _ABSTRACT_HEADING_RE, _FURTHER_ABSTRACT_WORDS
 
     words: list[str] = []
     boxes: list[int] = []  # where each region starts in ``words``

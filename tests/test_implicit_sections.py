@@ -1,11 +1,13 @@
 """Tests for implicit section boundary detection."""
 
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from bibr.clients.prompts import prompt_text
+from bibr.front_tagger.assemble import TaggedFrontMatter
 from bibr.paper_contents import (
     CanonicalSection,
     PaperContents,
@@ -3660,3 +3662,129 @@ def test_implicit_intro_stops_at_untyped_printed_heading_section():
     intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
     assert [s.section_id for s in sentences[:4]] == [intro.section_id, intro.section_id, 2, 2]
     assert "Paziente di anni 52" in contents.sections_text.get(2, "")
+
+
+# ---------------------------------------------------------------------------
+# A letter whose opening the layout calls an abstract
+# ---------------------------------------------------------------------------
+
+LETTER = [_prose(n, "the reeds") for n in range(4)]
+
+
+def _letter(
+    *,
+    printed: str | None = None,
+    above: str | None = None,
+    page: int = 1,
+    reader_found_none: bool = True,
+    record: set[int] | None = None,
+) -> PaperContents:
+    """A letter under the layout's "Abstract", with ``printed`` as a heading of its own.
+
+    ``above``: an empty printed heading right above it. ``page``: where the letter starts.
+    ``record``: the sections of the paper on a page that also prints another one.
+    """
+    sections = [
+        PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title"),
+        PaperSection(2, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 0.9, "exact_alias"),
+        PaperSection(3, "Funding", 1, 0, CanonicalSection.FUNDING, 1.0, "exact_alias"),
+    ]
+    sections[1].header_is_synthetic = printed != "Abstract"
+    rows = [PaperSentence(n + 1, text, 2, n + 1, page_number=page) for n, text in enumerate(LETTER)]
+    if above:
+        sections.insert(1, PaperSection(5, above, 1, 0))
+    if page > 1:
+        rows.insert(0, PaperSentence(9, "Cover sheet of the River Trust.", 1, 9, page_number=1))
+    if printed == "Introduction":
+        intro = CanonicalSection.INTRODUCTION
+        sections.insert(2, PaperSection(4, printed, 1, 0, intro, 1.0, "exact_alias"))
+        rows.append(PaperSentence(5, "Reeds grow along the rivers.", 4, 5, page_number=2))
+    rows.append(PaperSentence(6, "The author has nothing to report.", 3, 6, page_number=2))
+    contents = _make_contents(sections, rows)
+    contents.front_tagger_result = TaggedFrontMatter(
+        None, None, prints_no_abstract=reader_found_none
+    )
+    if record is not None:
+        from bibr.extract.front_matter import FrontMatterResolution
+
+        contents.front_matter_resolution = FrontMatterResolution(
+            candidates=(),
+            blocks=(),
+            selected_block_id="paper",
+            selection_method="byline",
+            reason_flags=(),
+            allowed_text_ids=frozenset(row.text_id for row in rows if row.section_id in record),
+            allowed_section_ids=frozenset(record),
+        )
+    return contents
+
+
+@pytest.mark.parametrize(
+    ("case", "kept"),
+    [
+        ({}, False),
+        ({"record": {1, 2}}, False),
+        ({"reader_found_none": False}, True),
+        # The paper prints the heading, or an introduction after the text.
+        ({"printed": "Abstract"}, True),
+        ({"printed": "Introduction"}, True),
+        # The abstract of the other paper on the page, or the text of this one's introduction.
+        ({"record": {1, 3}}, True),
+        ({"record": {1, 3}, "above": "1 Introduction"}, False),
+        # The heading of an abstract the reader missed, or a page it does not read.
+        ({"above": "Sammendrag"}, True),
+        ({"above": "To the Editor"}, False),
+        ({"page": 5}, True),
+        ({"page": 4}, False),
+    ],
+)
+def test_the_layouts_abstract_over_a_letter_is_its_introduction(case, kept):
+    contents = _letter(**case)
+    with patch(
+        "bibr.structure.implicit_sections._detect_via_llm", new_callable=AsyncMock
+    ) as mock_detect:
+        asyncio.run(detect_implicit_sections(contents))
+    mock_detect.assert_not_called()
+    section = next(section for section in contents.sections if section.section_id == 2)
+    want = CanonicalSection.ABSTRACT if kept else CanonicalSection.INTRODUCTION
+    assert (section.section_type, section.header) == (
+        want,
+        want.value.capitalize() if kept else "Introduction",
+    )
+    assert [sent.section_id for sent in contents.sentences].count(2) == 4
+
+
+@pytest.mark.parametrize(
+    ("heading", "record", "kept"),
+    [
+        ("To the Editor:", None, False),
+        ("To the Editor:", {1, 2, 5}, False),
+        ("To the Editor:", {1, 2}, True),
+        ("English Summary", None, True),
+    ],
+)
+def test_only_a_printed_heading_makes_another_section_of_a_letter_its_abstract(
+    heading, record, kept
+):
+    contents = _letter(above=heading, record=record)
+    other = next(section for section in contents.sections if section.section_id == 5)
+    summary = contents.sections[-1]
+    summary.header = "Kurzfassung"
+    other.section_type = summary.section_type = CanonicalSection.ABSTRACT
+    asyncio.run(detect_implicit_sections(contents))
+    assert (other.section_type == CanonicalSection.ABSTRACT) is kept
+    assert contents.sections[2].section_type == CanonicalSection.INTRODUCTION
+    assert summary.section_type == CanonicalSection.ABSTRACT
+
+
+def test_no_abstract_is_made_of_a_letter():
+    title = PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
+    methods = PaperSection(2, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias")
+    rows = [PaperSentence(n + 1, text, 1, n + 1, page_number=1) for n, text in enumerate(LETTER)]
+    rows.append(PaperSentence(5, "We counted the reeds.", 2, 5, page_number=2))
+    for found_none in (False, True):
+        contents = _make_contents([replace(title), replace(methods)], [replace(r) for r in rows])
+        contents.front_tagger_result = TaggedFrontMatter(None, None, prints_no_abstract=found_none)
+        _apply_positional_abstract_fallback(contents)
+        types = {section.section_type for section in contents.sections}
+        assert (CanonicalSection.ABSTRACT in types) is not found_none

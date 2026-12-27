@@ -15,6 +15,7 @@ from bibr.extract.integrity_statements import (
     has_word_of,
     resolve_integrity_statements,
 )
+from bibr.front_tagger.assemble import TaggedFrontMatter
 from bibr.models import PaperMetadata
 from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection, PaperSentence
 from bibr.processing_warnings import WarningCode
@@ -903,18 +904,62 @@ def test_a_section_under_a_printed_body_heading_is_never_retyped(heading):
     assert "funded by the Council" in metadata.funding_statement
 
 
-def test_a_section_under_an_unrecognised_printed_heading_is_still_retyped():
+@pytest.mark.parametrize("letter", [True, False])
+def test_a_section_under_an_unrecognised_printed_heading_is_still_retyped(letter):
     contents = _paper(
         [
             (1, "Introduction", 1, CanonicalSection.INTRODUCTION, [("Text.", 1)]),
             (2, "Thanks", 1, CanonicalSection.UNKNOWN, [("We thank the staff.", 2)]),
         ]
     )
+    contents.front_tagger_result = TaggedFrontMatter(None, None, prints_no_abstract=letter)
     statements = KeywordTagger().tag([b.text for b in content_blocks(contents)])
     assert apply_section_statements(contents, statements, content_blocks(contents)) == [
         "acknowledgment"
     ]
     assert contents.sections[2].section_type == CanonicalSection.ACKNOWLEDGMENT
+
+
+@pytest.mark.parametrize("letter", [True, False])
+def test_a_reply_that_opens_with_thanks_keeps_its_introduction(letter):
+    contents = _paper(
+        [
+            (1, "Introduction", 1, CanonicalSection.INTRODUCTION, [("We thank A for asking.", 1)]),
+            (2, "The count", 1, CanonicalSection.RESULTS, [("The reeds were counted.", 2)]),
+        ]
+    )
+    contents.sections[1].header_is_synthetic = True
+    contents.front_tagger_result = TaggedFrontMatter(None, None, prints_no_abstract=letter)
+    statements = KeywordTagger().tag([b.text for b in content_blocks(contents)])
+    assert statements
+    done = apply_section_statements(contents, statements, content_blocks(contents))
+    assert done == ([] if letter else ["acknowledgment"])
+    assert (contents.sections[1].section_type == CanonicalSection.INTRODUCTION) is letter
+
+
+THANKS = "We thank the staff."
+
+
+@pytest.mark.parametrize(
+    ("heading", "before", "made_up", "text", "after"),
+    [
+        ("A word of thanks", "INTRODUCTION", False, THANKS, "ACKNOWLEDGMENT"),
+        ("Text", "UNKNOWN", True, THANKS, "ACKNOWLEDGMENT"),
+        ("Introduction", "INTRODUCTION", True, "A and B contributed.", "AUTHOR_CONTRIBUTIONS"),
+    ],
+)
+def test_other_statements_of_a_letter_are_still_retyped(heading, before, made_up, text, after):
+    contents = _paper(
+        [
+            (1, heading, 1, CanonicalSection[before], [(text, 1)]),
+            (2, "The count", 1, CanonicalSection.RESULTS, [("The reeds were counted.", 2)]),
+        ]
+    )
+    contents.sections[1].header_is_synthetic = made_up
+    contents.front_tagger_result = TaggedFrontMatter(None, None, prints_no_abstract=True)
+    statements = KeywordTagger().tag([b.text for b in content_blocks(contents)])
+    assert apply_section_statements(contents, statements, content_blocks(contents))
+    assert contents.sections[1].section_type == CanonicalSection[after]
 
 
 def test_a_paper_that_has_the_section_keeps_it_untouched():

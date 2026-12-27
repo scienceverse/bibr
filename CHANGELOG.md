@@ -275,6 +275,12 @@ column name, and names the tables to check first.
 - Where a manuscript has its abstract on a page of its own, bibr reads it there. It could
   take a statement, a word count or the highlights from the pages before for the abstract
   (10 of the same 200).
+- More abstracts are complete in Standard mode. An abstract is read on past a box beside it
+  and over the end of a column or a page, and a statement for the public behind it is left
+  out. Of 520 papers whose publisher gives the abstract, 480 are right instead of 454.
+- A letter or an editorial without an abstract gets none. In 66 of 74 such papers Standard
+  mode took the opening of the text for the abstract, and the text then stood under a
+  heading "Abstract" that nobody had printed. This still happens in 11 of them.
 - More authors of manuscripts in Standard mode. A list of authors in double spacing is read
   to its end, "Reed, A., Heron, B. C." gives two authors instead of up to four, and a title
   page with one card for each author (name, ORCID iD or e-mail address, university) gives
