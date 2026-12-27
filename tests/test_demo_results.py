@@ -318,6 +318,28 @@ def test_notes_put_warnings_in_plain_words(export):
     assert "REF_SEG" not in notes
 
 
+@pytest.mark.parametrize(
+    ("reasons", "fields"),
+    [
+        ("low_confidence_title", "the title"),
+        ("affiliations_unlinked", "the affiliations"),
+        ("untagged_byline_word", "the authors and the affiliations"),
+        (
+            "short_abstract, low_confidence_authors",
+            "the authors, the affiliations and the abstract",
+        ),
+    ],
+)
+def test_a_flagged_title_page_names_the_fields_in_doubt(export, reasons, fields):
+    message = f"the front-matter tagger's answer was taken despite: {reasons}"
+    export["extraction"]["warnings"] = [{"code": "FRONT_TAGGER_FLAGGED", "message": message}]
+    export["extraction"]["validation"] = {"issues": []}
+
+    notes = local_app._build_notes_md(export)
+
+    assert notes == f"- bibr is less sure of {fields}; check them against the paper."
+
+
 def test_status_summary_is_plain_words():
     standard = local_app._build_status_summary("text-layer", "standard", None)
     assert "Standard mode" in standard

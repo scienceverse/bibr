@@ -1259,6 +1259,18 @@ def _standard_mode_note(message: str) -> str:
     )
 
 
+def _fields_the_tagger_doubts(message: str) -> list[str]:
+    """The fields the reasons name: "low_confidence_title", "affiliation_mark_unresolved"."""
+    is_byline = "author" in message or "byline" in message
+    fields = {
+        "the title": "title" in message,
+        "the authors": is_byline,
+        "the affiliations": is_byline or "affiliation" in message,
+        "the abstract": "abstract" in message,
+    }
+    return [field for field, is_named in fields.items() if is_named]
+
+
 def _build_notes_md(paper_json: dict) -> str:
     """Plain-language notes on one run: what it did not do, and what to double-check."""
     extraction = paper_json.get("extraction") or {}
@@ -1274,7 +1286,7 @@ def _build_notes_md(paper_json: dict) -> str:
             notes.append(_standard_mode_note(warning.get("message") or ""))
         elif code == "FRONT_TAGGER_FLAGGED":
             # The title page was hard to read: said once, with the fields below.
-            fields.extend(f for f in ("the authors", "the affiliations") if f not in fields)
+            fields.extend(_fields_the_tagger_doubts(warning.get("message") or ""))
         elif code in _WARNING_NOTES:
             notes.append(_WARNING_NOTES[code])
         else:

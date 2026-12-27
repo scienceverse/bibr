@@ -113,11 +113,11 @@ class TestAbstractFinalize:
         assert meta.abstract == (f"{text} shallow lakes." if completed else text)
         decision = meta._field_decisions.get("abstract")
         assert ("printed_abstract_completed" in decision.selected.transforms) == completed
+        warnings = [issue.message for issue in issues if issue.code == "VAL_ABSTRACT_SUSPECT"]
         if completed:
-            warning = next(issue for issue in issues if issue.code == "VAL_ABSTRACT_SUSPECT")
-            assert ("ungrounded" in warning.message) == (not matches)
-            assert ("cross_boundary" in warning.message) == (not matches)
-            assert "non_reference_share_gt_20pct" in warning.message
+            assert "no_sentence_end" not in warnings[0]
+        elif blocks:
+            assert "no_sentence_end" in warnings[0]
 
     def test_llm_abstract_kept_and_stripped(self):
         meta = PaperMetadata(doi="10.1/x", title="T", abstract="  The clean LLM abstract. ")
@@ -537,7 +537,7 @@ class TestSelectedAbstractFinalize:
         assert issue.blocking is False
         assert "ungrounded" in issue.message
 
-    def test_cross_boundary_llm_abstract_is_preserved_and_warned(self):
+    def test_one_warning_names_all_reasons(self):
         contents = self._bounded_contents()
         explicit = _candidate(
             "abstract-1",
@@ -547,34 +547,7 @@ class TestSelectedAbstractFinalize:
             roles={"abstract"},
         )
         resolution = _selected_resolution(explicit, allowed_text_ids={1, 2})
-        combined = "Selected abstract sentence one. Body sentence outside the selected block."
-        meta = PaperMetadata(doi="10.1/x", title="T", abstract=combined)
-        issues = []
-
-        _finalize_abstract_and_keywords(
-            contents,
-            meta,
-            resolution=resolution,
-            validation_issue_sink=issues,
-        )
-
-        assert meta.abstract == combined
-        issue = next(issue for issue in issues if issue.code == "VAL_ABSTRACT_SUSPECT")
-        assert "cross_boundary" in issue.message
-
-    def test_source_warning_canonically_combines_all_four_reasons_once(self):
-        contents = self._bounded_contents()
-        explicit = _candidate(
-            "abstract-1",
-            1,
-            (2,),
-            "Selected abstract sentence one.",
-            roles={"abstract"},
-        )
-        resolution = _selected_resolution(explicit, allowed_text_ids={1, 2})
-        abstract = (
-            "Invented abstract text. " + ("A" * 2500) + " Body sentence outside the selected block."
-        )
+        abstract = "Invented abstract text. " + "A" * 4000 + " Keywords: sleep"
         meta = PaperMetadata(doi="10.1/x", title="T", abstract=abstract)
         issues = []
 
@@ -588,7 +561,7 @@ class TestSelectedAbstractFinalize:
         suspect = [issue for issue in issues if issue.code == "VAL_ABSTRACT_SUSPECT"]
         assert len(suspect) == 1
         assert suspect[0].message == (
-            "abstract suspicion: ungrounded, cross_boundary, length_gt_2500, "
+            "abstract suspicion: ungrounded, other_text, no_sentence_end, length_gt_4000, "
             "non_reference_share_gt_20pct"
         )
         assert suspect[0].count == 1

@@ -362,7 +362,7 @@ def test_author_grounding_does_not_treat_affiliation_prose_as_truncation():
         ),
         (
             _author(1, "", "Smith"),
-            ["VAL_AUTHOR_UNGROUNDED", "VAL_AUTHOR_MISSING"],
+            ["VAL_AUTHOR_UNGROUNDED"],
         ),
     ],
 )

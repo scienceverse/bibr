@@ -1726,84 +1726,6 @@ def _body_text_excluding_references(contents: PaperContents) -> str:
     return " ".join(s.text for s in contents.sentences if s.section_id not in ref_section_ids)
 
 
-def _abstract_suspicion_reasons(
-    contents,
-    abstract_text,
-    selection,
-    *,
-    incumbent_source: str | None = None,
-    resolution=None,
-    completed_from: str | None = None,
-) -> tuple[str, ...]:
-    from bibr.paper_contents import CanonicalSection
-    from bibr.structure.implicit_sections import _first_processed_page, _selected_body_anchor
-    from bibr.validation import abstract_suspicion_reasons
-
-    section_types = {section.section_id: section.section_type for section in contents.sections}
-    reference_ids = {
-        section_id
-        for section_id, section_type in section_types.items()
-        if section_type in {CanonicalSection.REFERENCES, CanonicalSection.ENDNOTE}
-    }
-    selected_ids = frozenset(selection.text_ids)
-    source_text = selection.text
-    prose_sentences = [
-        sentence
-        for sentence in contents.sentences
-        if sentence.section_id not in reference_ids and not sentence.is_display_formula
-    ]
-    # When the abstract came verbatim from the front-matter tagger on a paper with
-    # an unheaded abstract (so select_abstract_span returned empty), ground against
-    # the selected block's pre-body front matter instead of an empty string. Body
-    # spillover and oversized (>2500 / >20%) abstracts are still caught.
-    if not source_text and incumbent_source == "front_tagger" and resolution is not None:
-        allowed_ids = frozenset(getattr(resolution, "allowed_text_ids", ()))
-        if allowed_ids:
-            body_anchor = _selected_body_anchor(contents, allowed_ids)
-            front_page = _first_processed_page(contents)
-            fm_sents = [
-                sentence
-                for sentence in prose_sentences
-                if sentence.text_id in allowed_ids
-                and (
-                    (body_anchor is not None and sentence.text_id < body_anchor)
-                    or (
-                        body_anchor is None
-                        and (
-                            front_page is None
-                            or sentence.page_number in {front_page, front_page + 1}
-                        )
-                    )
-                )
-            ]
-            if fm_sents:
-                selected_ids = frozenset(sentence.text_id for sentence in fm_sents)
-                source_text = " ".join(
-                    sentence.text.strip() for sentence in fm_sents if sentence.text.strip()
-                )
-    if source_text and completed_from:
-        # A selected block may contain other metadata around the abstract.
-        # Require the entire original reading there, then independently check
-        # the printed edges against that source span.
-        from bibr.structure.abstract_lines import complete_abstract
-
-        selected = " ".join(source_text.split())
-        original = " ".join(completed_from.split())
-        start = selected.find(original)
-        if start >= 0:
-            source_text = complete_abstract(
-                selected[start : start + len(original)], contents.ref_page_lines
-            )
-    return abstract_suspicion_reasons(
-        abstract_text,
-        source_text=source_text,
-        outside_texts=(
-            sentence.text for sentence in prose_sentences if sentence.text_id not in selected_ids
-        ),
-        non_reference_prose=" ".join(sentence.text for sentence in prose_sentences),
-    )
-
-
 def _finalize_abstract_and_keywords(
     contents,
     paper_metadata,
@@ -1870,7 +1792,6 @@ def _finalize_abstract_and_keywords(
     # The layout can clip a paragraph even when the PDF text is intact.
     # Printed lines have no record ownership on multi-article pages.
     lines = getattr(contents, "ref_page_lines", None)
-    completed_from = None
     if (
         not native
         and extracted_abstract
@@ -1886,7 +1807,6 @@ def _finalize_abstract_and_keywords(
 
         completed = complete_abstract(extracted_abstract, lines)
         if completed != extracted_abstract:
-            completed_from = extracted_abstract
             abstract_incumbent = replace(
                 abstract_incumbent,
                 value=completed,
@@ -1999,17 +1919,29 @@ def _finalize_abstract_and_keywords(
                 section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
 
     if abstract_text and selection is not None and validation_issue_sink is not None:
-        reasons = _abstract_suspicion_reasons(
-            contents,
+        from bibr.validation import (
+            IssueSeverity,
+            ValidationIssue,
+            abstract_suspicion_reasons,
+        )
+
+        reference_ids = {
+            section.section_id
+            for section in contents.sections
+            if section.section_type in {CanonicalSection.REFERENCES, CanonicalSection.ENDNOTE}
+        }
+        # A Word file can print its abstract in a table or a text box, outside the sentences.
+        opening_text = getattr(contents.front_tagger_result, "opening_text", "")
+        reasons = abstract_suspicion_reasons(
             abstract_text,
-            selection,
-            incumbent_source=abstract_incumbent.source if extracted_abstract else None,
-            resolution=resolution,
-            completed_from=completed_from,
+            " ".join(
+                sentence.text
+                for sentence in contents.sentences
+                if sentence.section_id not in reference_ids and not sentence.is_display_formula
+            ),
+            opening_text=opening_text,
         )
         if reasons:
-            from bibr.validation import IssueSeverity, ValidationIssue
-
             validation_issue_sink.append(
                 ValidationIssue(
                     code="VAL_ABSTRACT_SUSPECT",

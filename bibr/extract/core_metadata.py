@@ -14,6 +14,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from itertools import chain, zip_longest
 from typing import TYPE_CHECKING
@@ -809,8 +810,9 @@ def _strip_email_fragments(value: str) -> str:
 
 # Printed affiliation markers ride the name as superscripts; NFKC folds them
 # into trailing ASCII digits ("Kian Jafari¹" -> "Jafari1"). Strip only digits
-# directly attached to letters so standalone numbers stay untouched.
-_ATTACHED_MARKER_DIGITS_RE = re.compile(r"(?<=[^\W\d_])\d+", re.UNICODE)
+# directly attached to letters, or a range of them ("Jun Lv1–3"), so standalone
+# numbers stay untouched.
+_ATTACHED_MARKER_DIGITS_RE = re.compile(r"(?<=[^\W\d_])\d+(?:[-–]\d+)?", re.UNICODE)
 _ATTACHED_MARKER_LIST_RE = re.compile(
     r"(?<=[^\W\d_])[a-z](?:\s*,\s*[a-z])+(?![^\W\d_])", re.UNICODE
 )
@@ -1170,17 +1172,21 @@ def _rejoin_wrapped_group_names(authors: list[PaperAuthor], context: str) -> lis
     return authors
 
 
-def _name_tokens(value: str) -> tuple[str, ...]:
+def _name_text(value: str) -> str:
+    """*value* as names are compared: without markers glued to a name, in one spelling."""
     # Marker stripping happens here, before casefolding, so that every name
     # comparison in this module is symmetric: printed byline text and extracted
     # author values are folded the same way, whichever side carries the marker.
     # Case joins split after it, once "Aksoy1" has lost its marker.
-    normalized = _split_case_joins(
+    return _split_case_joins(
         _strip_attached_markers(
             _fold_broken_diacritics(value).translate(_NAME_PUNCTUATION_TRANSLATION)
         )
     )
-    return tuple(token.casefold() for token in _NAME_TOKEN_RE.findall(normalized))
+
+
+def _name_tokens(value: str) -> tuple[str, ...]:
+    return tuple(token.casefold() for token in _NAME_TOKEN_RE.findall(_name_text(value)))
 
 
 def _bounded_byline_text(value: str, roles: frozenset[str]) -> str | None:
@@ -1253,17 +1259,41 @@ def _author_token_variants(author: PaperAuthor) -> tuple[tuple[str, ...], ...]:
     return tuple(dict.fromkeys(tokens for value in values if (tokens := _name_tokens(value))))
 
 
+# The most letters a byline glues to a name as affiliation keys ("Kella", "Marnab").
+_MAX_GLUED_KEY_LETTERS = 2
+
+
 def _find_token_sequences(
     haystack: tuple[str, ...],
     needle: tuple[str, ...],
+    *,
+    glued_keys: bool = False,
 ) -> tuple[tuple[int, int], ...]:
+    """Where *needle* stands in *haystack*; with ``glued_keys`` also under a letter key.
+
+    A key is one or two letters printed tight behind the last of several words ("Ada Kella").
+    """
     if not needle or len(needle) > len(haystack):
         return ()
+    head, last = needle[:-1], needle[-1]
     matches = []
-    for start in range(len(haystack) - len(needle) + 1):
-        end = start + len(needle)
-        if haystack[start:end] == needle:
-            matches.append((start, end))
+    start = -1
+    with suppress(ValueError):  # A byline of 3,000 authors: go from first word to first word.
+        while True:
+            start = haystack.index(needle[0], start + 1, len(haystack) - len(needle) + 1)
+            end = start + len(needle)
+            printed = haystack[end - 1]
+            if haystack[start : end - 1] == head and (
+                printed == last
+                or (
+                    glued_keys
+                    and head
+                    and printed.startswith(last)
+                    and len(printed) - len(last) <= _MAX_GLUED_KEY_LETTERS
+                    and printed[len(last) :].isalpha()
+                )
+            ):
+                matches.append((start, end))
     return tuple(matches)
 
 
@@ -1274,6 +1304,7 @@ def _locate_author(
     *,
     after: tuple[int, int, int] | None,
     used: set[tuple[int, int, int]],
+    glued_keys: bool = False,
 ) -> tuple[int, int, int] | None:
     matches: list[tuple[int, int, int]] = []
     for candidate_index, tokens in enumerate(byline_tokens):
@@ -1290,7 +1321,7 @@ def _locate_author(
                 )
                 if variant not in entries:
                     continue
-            for match in _find_token_sequences(tokens, variant):
+            for match in _find_token_sequences(tokens, variant, glued_keys=glued_keys):
                 location = (candidate_index, *match)
                 overlaps_previous = bool(
                     after is not None
@@ -1336,29 +1367,6 @@ def grounded_authors_in_context(
     return grounded, rejected
 
 
-# The most letters a byline glues to a name as affiliation keys ("Kella", "Marnab").
-_MAX_GLUED_KEY_LETTERS = 2
-
-
-def _printed_with_glued_key(haystack: tuple[str, ...], needle: tuple[str, ...]) -> bool:
-    """Whether *needle* is printed in *haystack* with letter keys glued to its last token."""
-
-    if len(needle) < 2 or len(needle) > len(haystack):
-        return False
-    head, last = needle[:-1], needle[-1]
-    for start in range(len(haystack) - len(needle) + 1):
-        end = start + len(needle) - 1
-        printed = haystack[end]
-        if (
-            haystack[start:end] == head
-            and printed.startswith(last)
-            and len(printed) - len(last) <= _MAX_GLUED_KEY_LETTERS
-            and (printed == last or printed[len(last) :].isalpha())
-        ):
-            return True
-    return False
-
-
 def tagged_authors_printed_with_keys(authors: list[PaperAuthor], context: str) -> bool:
     """Whether every tagged author is printed in *context* under glued letter keys.
 
@@ -1372,7 +1380,8 @@ def tagged_authors_printed_with_keys(authors: list[PaperAuthor], context: str) -
     haystack = _name_tokens(context)
     return bool(authors) and all(
         any(
-            _printed_with_glued_key(haystack, variant) for variant in _author_token_variants(author)
+            len(variant) > 1 and _find_token_sequences(haystack, variant, glued_keys=True)
+            for variant in _author_token_variants(author)
         )
         for author in authors
     )
@@ -1451,30 +1460,6 @@ def _has_name_like_residual(tokens: list[str] | tuple[str, ...]) -> bool:
         if not token.isdigit():
             bounded.append(token)
     return len(bounded) >= 2
-
-
-def _has_unmatched_author_evidence(
-    byline_tokens: tuple[tuple[str, ...], ...],
-    locations: list[tuple[int, int, int]],
-) -> bool:
-    for left, right in zip(locations, locations[1:], strict=False):
-        left_candidate, _, left_end = left
-        right_candidate, right_start, _ = right
-        if left_candidate == right_candidate:
-            gap = list(byline_tokens[left_candidate][left_end:right_start])
-        else:
-            gap = list(byline_tokens[left_candidate][left_end:])
-            for middle in byline_tokens[left_candidate + 1 : right_candidate]:
-                gap.extend(middle)
-            gap.extend(byline_tokens[right_candidate][:right_start])
-        if _has_name_like_residual(gap):
-            return True
-
-    candidate_index, _, end = locations[-1]
-    suffix = list(byline_tokens[candidate_index][end:])
-    for later in byline_tokens[candidate_index + 1 :]:
-        suffix.extend(later)
-    return _has_name_like_residual(suffix)
 
 
 # The word a byline joins its last two names with: "and", French "et", Dutch
@@ -1561,40 +1546,6 @@ def byline_recovery_context(resolution: FrontMatterResolution | None) -> str | N
     if not texts:
         return None
     return "\n".join(dict.fromkeys(texts))
-
-
-def _entry_matching_author(entry: tuple[str, ...], author: PaperAuthor) -> bool:
-    variants = _author_token_variants(author)
-    if "organization" in (author.role or []):
-        return entry in variants
-    return any(_find_token_sequences(entry, variant) for variant in variants)
-
-
-def _anchored_title_missing_count(
-    byline: BylineGroup,
-    byline_tokens: tuple[tuple[str, ...], ...],
-    grounded_locations: list[tuple[int, int, int]],
-) -> int:
-    missing_count = 0
-    for candidate_index in byline.title_candidate_indices:
-        candidate_locations = sorted(
-            location for location in grounded_locations if location[0] == candidate_index
-        )
-        if not candidate_locations:
-            continue
-
-        for left, right in zip(candidate_locations, candidate_locations[1:], strict=False):
-            if _has_name_like_residual(byline_tokens[candidate_index][left[2] : right[1]]):
-                missing_count += 1
-
-        bounded_text = byline.title_bounded_raw_texts[candidate_index]
-        if bounded_text is None:
-            continue
-        bounded_tokens = _name_tokens(bounded_text)
-        last_end = candidate_locations[-1][2]
-        if last_end <= len(bounded_tokens) and _has_name_like_residual(bounded_tokens[last_end:]):
-            missing_count += 1
-    return missing_count
 
 
 # A rewrite worth repairing is a near-copy: same title, a word or two altered.
@@ -1950,11 +1901,58 @@ def ground_title_to_printed_text(
     )
 
 
+def _printed_authors(authors: Sequence[PaperAuthor], *texts: tuple[str, ...]) -> list[PaperAuthor]:
+    """Those of the authors whose name stands in the words of one of the texts."""
+    return [
+        author
+        for author in authors
+        if any(
+            _find_token_sequences(text, variant, glued_keys=True)
+            for variant in _author_token_variants(author)
+            for text in texts
+        )
+    ]
+
+
+def _authors_in_paper(authors: Sequence[PaperAuthor], paper_text: str) -> list[PaperAuthor]:
+    if not authors:
+        return []
+    as_printed = _fold_broken_diacritics(paper_text).translate(_NAME_PUNCTUATION_TRANSLATION)
+    return _printed_authors(
+        authors,
+        _name_tokens(paper_text),
+        # "Gloria Balboa,b": the reading above takes "a,b" for two affiliation keys.
+        tuple(token.casefold() for token in _NAME_TOKEN_RE.findall(as_printed)),
+    )
+
+
+def _is_printed_by_one_name(author: PaperAuthor, byline_texts: tuple[str, ...]) -> bool:
+    """Whether a person or a group without a given name is an entry of the byline.
+
+    "Ada Kell | Fardous | Bo Lee", "... on behalf of the ATLAS Working Group".
+    """
+    name = _name_tokens(author.family or "")
+    if author.given or not name:
+        return False
+    return any(
+        _find_token_sequences(_name_tokens(text), ("the", *name))
+        or name in map(_name_tokens, re.split(r"[;,&|•·\n]|\band\b", text))
+        for text in byline_texts
+    )
+
+
 def assess_author_grounding(
     authors: list[PaperAuthor],
     byline: BylineGroup,
+    paper_text: str = "",
+    title: str = "",
 ) -> tuple[ValidationIssue, ...]:
-    """Report selected-byline omissions and hallucinations without mutating authors."""
+    """Report selected-byline omissions and hallucinations without mutating authors.
+
+    An author the byline rows lack is looked up in ``paper_text``: the byline can stand in more
+    rows than those taken for it, and a letter can print its authors at the end. A name in the
+    ``title`` is no author's.
+    """
 
     if not byline.raw_texts:
         # No byline reached the selected block. Returning silently here made the
@@ -1978,6 +1976,8 @@ def assess_author_grounding(
             )
         # No byline reached the selected block, so this is missing evidence rather than a
         # contradiction of the extracted author list. Report the scope limitation separately.
+        if len(_authors_in_paper(authors, paper_text)) == len(authors):
+            return ()
         return (
             ValidationIssue(
                 code="VAL_AUTHOR_UNCHECKED",
@@ -2042,14 +2042,21 @@ def assess_author_grounding(
             grounding_texts,
             after=previous,
             used=used_locations,
+            glued_keys=True,
         )
         locations.append(location)
         if location is not None:
             used_locations.add(location)
             previous = location
     ungrounded = [
-        author for author, location in zip(authors, locations, strict=True) if not location
+        author
+        for author, location in zip(authors, locations, strict=True)
+        if not location and not _is_printed_by_one_name(author, grounding_texts)
     ]
+    # One row prints the authors in their order. Several rows can stand in another one.
+    misplaced = _printed_authors(ungrounded, *byline_tokens) if len(byline_tokens) == 1 else []
+    elsewhere = _authors_in_paper(ungrounded, paper_text)
+    ungrounded = [author for author in ungrounded if author in misplaced or author not in elsewhere]
     issues: list[ValidationIssue] = []
     if ungrounded:
         issues.append(
@@ -2057,7 +2064,11 @@ def assess_author_grounding(
                 code="VAL_AUTHOR_UNGROUNDED",
                 severity=IssueSeverity.WARNING,
                 message=(
-                    f"{len(ungrounded)} extracted author(s) are not grounded in the selected byline"
+                    "The byline does not print these authors at their place in the list: "
+                    + "; ".join(
+                        f"{author.given or ''} {author.family or ''}".strip()
+                        for author in ungrounded
+                    )
                 ),
                 origin_stage="extract",
                 evidence_ids=(
@@ -2068,53 +2079,17 @@ def assess_author_grounding(
             )
         )
 
-    grounded_locations = [location for location in locations if location is not None]
     grounded_authors = [
         author for author, location in zip(authors, locations, strict=True) if location is not None
     ]
-    matched_entry_indices: list[int] = []
-    remaining_authors = list(grounded_authors)
-    for entry_index, entry in enumerate(expected_entries):
-        match_index = next(
-            (
-                index
-                for index, author in enumerate(remaining_authors)
-                if _entry_matching_author(entry, author)
-            ),
-            None,
-        )
-        if match_index is not None:
-            matched_entry_indices.append(entry_index)
-            remaining_authors.pop(match_index)
-    missing_entry_indices = [
-        index for index in range(len(expected_entries)) if index not in matched_entry_indices
-    ]
-    missing_count = len(missing_entry_indices)
-    anchored_title_missing_count = _anchored_title_missing_count(
-        byline,
-        byline_tokens,
-        grounded_locations,
-    )
-    missing_count += anchored_title_missing_count
-    if (
-        missing_count == 0
-        and byline.missing_inference_raw_texts == byline.raw_texts
-        and grounded_locations
-        and _has_unmatched_author_evidence(byline_tokens, grounded_locations)
-    ):
-        missing_count = 1
+    from bibr.extract.unlisted_authors import unlisted_names
 
-    if missing_count:
-        strict_prefix = bool(
-            anchored_title_missing_count == 0
-            and not ungrounded
-            and matched_entry_indices == list(range(len(matched_entry_indices)))
-            and missing_entry_indices
-            and min(missing_entry_indices) >= len(matched_entry_indices)
-        )
+    names = unlisted_names(byline, authors, title)
+    if names:
+        strict_prefix = set(names.values()) == {"behind"} and not ungrounded
         if strict_prefix:
             reason = "reason:strict_prefix_or_truncation"
-        elif anchored_title_missing_count:
+        elif "title" in names.values():
             reason = "reason:anchored_byline_gap"
         else:
             reason = "reason:byline_omission"
@@ -2123,8 +2098,7 @@ def assess_author_grounding(
                 code="VAL_AUTHOR_MISSING",
                 severity=IssueSeverity.WARNING,
                 message=(
-                    "Selected byline contains author-like evidence missing from the extracted "
-                    "list"
+                    f"The byline prints names that the list of authors lacks: {'; '.join(names)}"
                     + ("; this may be a strict prefix or truncation" if strict_prefix else "")
                 ),
                 origin_stage="extract",
@@ -2133,7 +2107,7 @@ def assess_author_grounding(
                     *(f"author:{author.author_id}" for author in grounded_authors),
                     *byline.candidate_ids,
                 ),
-                count=missing_count,
+                count=len(names),
             )
         )
     return tuple(issues)
@@ -2439,6 +2413,10 @@ _IGNORECASE_I_TRANSLATION = str.maketrans({"İ": "i", "ı": "i"})
 # The fields a run with the tagger alone leaves empty: against the Crossref record
 # of papers with a DOI, fewer than nine in ten of its readings of them are right.
 _TAGGER_WITHHELD_FIELDS = ("issue", "publisher")
+# A run with the tagger alone warns about an answer the tagger holds for more likely wrong than
+# right. The bar at which it asks a language model instead (``front_tagger_min_confidence``) is
+# far higher: of the names read below that bar, all but a few are right.
+_DOUBTFUL_CONFIDENCE = 0.5
 
 
 def _ignorecase_key(word: str) -> str:
@@ -3094,7 +3072,8 @@ class CoreMetadataExtractor:
             # What the tagger read in a Word file is checked against the pages it
             # read: a title page in a table or a text box is in none of the rows.
             tagged = getattr(self.contents, "front_tagger_result", None)
-            if opening_text := getattr(tagged, "opening_text", ""):
+            opening_text = getattr(tagged, "opening_text", "")
+            if opening_text:
                 full_text = f"{full_text}\n{opening_text}".strip()
 
             if not full_text:
@@ -3479,6 +3458,9 @@ class CoreMetadataExtractor:
                     assess_author_grounding(
                         final_authors,
                         build_byline_group(resolution),
+                        f"{precision_context}\n{opening_text}\n"
+                        + "\n".join(self._printed_rows().values()),
+                        title,
                     )
                 )
 
@@ -4183,9 +4165,13 @@ class CoreMetadataExtractor:
                 PaperClassificationLLM(),
                 front_tagger_parts=parts,
             )
-        flags = result.rejection_reasons(
-            float(getattr(self._settings.ml, "front_tagger_min_confidence", 0.9))
-        )
+        # No model reads the page again, so the bar for a warning is a tagger that doubts its
+        # own answer. That no abstract was found is told by the field's state.
+        flags = [
+            reason
+            for reason in result.rejection_reasons(_DOUBTFUL_CONFIDENCE)
+            if reason != "no_abstract"
+        ]
         if flags:
             logger.info(
                 "Front-matter tagger answer taken despite %s (hash=%s)",
