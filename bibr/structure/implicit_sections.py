@@ -951,7 +951,10 @@ _INTRO_META_LINE_RE = re.compile(
     r"available\s+online\b|online\s+(?:publication|first|appendix|supplementary|issn|only)\b|"
     r"doi\s*:|https?://|©|copyright\b|correspond(?:ing|ence)|\*?\s*e-?mail|"
     r"abbreviations?\s*:|jel\s+classification|article\s+history\s*:|funding\s*:|"
-    r"open\s+access|creative\s+commons|e-?issn\b|p-?issn\b|issn\b|udc\b|удк\b)",
+    r"open\s+access|creative\s+commons|e-?issn\b|p-?issn\b|issn\b|udc\b|удк\b|"
+    # Chinese and Japanese title pages: "[基金项目] …", "收稿日期：…".
+    r"[\[［【]?\s?(?:关键词|關鍵詞|中图分类号|文献标[识志]码|文章编号|收稿日期|修回日期|录用日期|"
+    r"基金项目|作者简介|第一作者|通[信讯]作者|引用(?:格式|本文)|キーワード|連絡先|責任著者))",
     re.IGNORECASE,
 )
 _FRONT_BYLINE_AFFIL_RE = re.compile(
@@ -1110,7 +1113,7 @@ _EDGE_TOLERANCE = 6
 _NOTE_CONTACT_RE = re.compile(
     r"@|\b(?:e-?mail|telephone|tel|phone|fax)\b\s*[:.]|\+\d[\d\s().-]{6,}", re.IGNORECASE
 )
-_SENTENCE_CLOSERS = ".?!\"'”’)]"
+_SENTENCE_CLOSERS = ".?!。\"'”’)]"
 # Citation numbers set behind the full stop ("symptoms.26–28"), not a decimal.
 _CITED_SENTENCE_END_RE = re.compile(r"[^\W\d_)\]”’%][)\]”’%]?[.?!]\d[\d,–-]*$")
 
@@ -1496,7 +1499,7 @@ def _is_intro_prose_sentence(text: str) -> bool:
     stripped = text.strip()
     if len(stripped) < 40 or _INTRO_META_LINE_RE.match(stripped):
         return False
-    return stripped[-1] in ".?!\"'”’)]" or len(stripped) >= 90
+    return stripped[-1] in _SENTENCE_CLOSERS or len(stripped) >= 90
 
 
 _ABSTRACT_CLOSING_WORDS = 6

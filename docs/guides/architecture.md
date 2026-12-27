@@ -293,7 +293,7 @@ paper's reference list.
 `PDFParser` converts OCR regions into `PaperContents`:
 
 - Maps region labels to content handlers via `LABEL_TREATMENT` dispatch dict
-- Runs sentence segmentation through the pipeline's wtpsplit-lite segmenter (local or served)
+- Runs sentence segmentation through the pipeline's wtpsplit-lite segmenter (local or served), and cuts behind the clear full stops of Chinese and Japanese that the model missed (`bibr/utils/wide_stops.py`)
 - Reconstructs heading hierarchy from section numbers, from the names and order of the headings and, where they carry no numbers, from the way they are printed (`heading_styles.py`); uses the PDF outline as a hint when `PIPELINE_OUTLINE_HEADINGS=true` (off by default), and handles multi-study scopes
 - Extracts tables, figures, footnotes, URL links, and inline figure/table references
 - Assigns captions and preserves ordered physical parts when figures or tables span multiple regions/pages
