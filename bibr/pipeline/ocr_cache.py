@@ -81,7 +81,8 @@ logger = logging.getLogger(__name__)
 # Version 32 keeps the type each heading is set in.
 # Version 33 also removes line numbers that are drawn one digit at a time.
 # Version 34 keeps the title of a table caption that is printed up the page.
-_CACHE_FORMAT_VERSION = 34
+# Version 35 reads the ligatures of Calibri in files of Microsoft's PDF printer.
+_CACHE_FORMAT_VERSION = 35
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

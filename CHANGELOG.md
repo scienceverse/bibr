@@ -71,6 +71,9 @@ column name, and names the tables to check first.
 - A comma in a table stays with its number or word. In some fonts bibr read "1,614" as
   "1 , 614" and "adults," as "adults ,". This concerned about one paper in ten, mostly
   in its texts.
+- PDFs made with "Microsoft Print to PDF" and the font Calibri keep all their letters.
+  bibr read "attention" as "aƩenƟon" and "after" as "aŌer", up to 1,800 times in one
+  manuscript. This concerned 2 of 300 manuscripts from PsyArXiv.
 - The last row of a table keeps its decimal points and commas. When the detected
   table ended in the middle of that row, bibr read "0.855" as "0 855" and "2,4" as
   "24". This concerned about one paper in 200.

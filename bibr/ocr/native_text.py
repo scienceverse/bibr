@@ -232,6 +232,13 @@ _INNER_WHITESPACE_OVERSHOOT = 0.25
 _INNER_WHITESPACE_MAX_GAP = 0.25
 # Latin ligature presentation forms (ff, fi, fl, ffi, ffl, long st, st).
 _LIGATURE_CHARS = frozenset("\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06")
+# "Microsoft Print to PDF" writes no table of the characters. pdfium then returns a ligature
+# as the number of its glyph in the font, and in Calibri "ti" is 415: "funcƟon".
+_CALIBRI_LIGATURES = {"Ɵ": "ti", "Ō": "ft", "Ʃ": "tt", "ƫ": "tti", "Ư": "ff"}
+# One of them inside a word, and no theta or sum in a formula: "dƟd", "sinƟcosφ", "nƩxy".
+_LIGATURE_IN_WORD_RE = re.compile(
+    r"[a-z][ŌƫƯ][a-z]|(?<!sin)(?<!cos)(?<!tan)(?<=[a-z][a-zƟŌƩƫƯ])[ƟƩ][a-z]"
+)
 # pdfium returns a glyph its font leaves unmapped as the raw char code, so a
 # font that draws a symbol at a low code puts a C0 control char in the text.
 # Cambridge's fonts (Psychological Medicine) draw the minus sign at code 1 or
@@ -1046,6 +1053,26 @@ def compose_spacing_accents(
     ]
 
 
+def with_calibri_ligatures(chars: list[Any]) -> list[Any]:
+    """A page's ``(char, ...)`` tuples, with the letters of Calibri's ligatures.
+
+    A page of such a file has them inside words. Elsewhere "Ɵ" is a theta ("cosƟ", "dƟ").
+    Beside small letters, none of the letters that stand for them is then real ("aƩenƟon",
+    "AŌer"). Only the one for "ti" can open a word ("Ɵme"): "Ōe" is a name.
+    """
+    found = [n for n, char in enumerate(chars) if char[0] in _CALIBRI_LIGATURES]
+    if not found or not _LIGATURE_IN_WORD_RE.search("".join(char[0] for char in chars)):
+        return chars
+    for n in found:
+        ch, *rest = chars[n]
+        # Latin letters only: "βƩ" is a sum.
+        before = chars[n - 1][0] if n and chars[n - 1][0] <= "ÿ" else ""
+        behind = chars[n + 1][0] if n + 1 < len(chars) else ""
+        if before.islower() or (behind.islower() and (ch == "Ɵ" or before.isupper())):
+            chars[n] = (_CALIBRI_LIGATURES[ch], *rest)
+    return chars
+
+
 _CharRecord = tuple[str, float, float, bool]
 _LineRun = tuple[float, float, float, float, str, list[_CharRecord]]
 
@@ -1192,7 +1219,7 @@ def _build_page_char_records(
             has_legacy_math_font=has_legacy_math_font,
             prefetched=prefetched,
         )
-    return _IndexedRecords(records)
+    return _IndexedRecords(with_calibri_ligatures(records))
 
 
 def _page_char_records(
