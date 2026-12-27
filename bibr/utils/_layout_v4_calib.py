@@ -1,9 +1,8 @@
 """Calibrated activation bounds for pinned PP-DocLayoutV4 selective CPU INT8 QDQ.
 
 Keyed strictly by the exact file size and content fingerprints (HuggingFace blob
-SHA and sampled blake2b digest) of the pinned ``scienceverse/bibr-layout-onnx``
-``model.onnx`` (revision ``4b2f0ed6ff146a92f59bace402c0666e636d80aa``). Any other
-checkpoint automatically skips QDQ and stays on lossless FP32.
+SHA and sampled blake2b digest) of the pinned PP-DocLayoutV4 ``model.onnx``. Any
+other checkpoint automatically skips QDQ and stays on lossless FP32.
 
 Quantized scope (62 standard group=1 Convs):
   - Backbone HGNetV2 stages 0, 1, and stage 2 1x1 Convs (``stages.0``,

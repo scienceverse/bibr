@@ -545,21 +545,33 @@ def create_static_layout_session(model_path: str | Path, precision: str) -> Open
     return session
 
 
-def _compressed_ir_path(model_path: Path, ov_version: str) -> Path:
+def _nncf_version_str() -> str:
+    """Cheaply read installed ``nncf`` version without importing ``nncf``."""
+    import importlib.metadata
+
+    try:
+        return importlib.metadata.version("nncf")
+    except Exception:  # noqa: BLE001 — optional package / editable stub
+        return "unknown"
+
+
+def _compressed_ir_path(model_path: Path, ov_version: str, nncf_version: str | None = None) -> Path:
     from bibr.utils.onnx_providers import _model_content_fingerprint
 
     resolved = model_path.resolve()
     st = resolved.stat()
     fingerprint = _model_content_fingerprint(model_path, resolved, st.st_size)
+    nv = _nncf_version_str() if nncf_version is None else nncf_version
     digest = hashlib.sha256(
-        f"wc_int8_sym_fp32_v2|{fingerprint}|{st.st_size}|{ov_version}|{platform.machine()}".encode()
+        f"wc_int8_sym_fp32_v3|{fingerprint}|{st.st_size}|{ov_version}|{nv}|{platform.machine()}".encode()
     ).hexdigest()[:24]
     return _ov_cache_root() / "ir" / digest / "model.xml"
 
 
 def _ensure_compressed_ir(core: Any, model_path: Path, ov_version: str) -> Path:
     """Return path to cached ``WC-INT8_SYM`` OpenVINO IR, building atomically on miss."""
-    ir_xml = _compressed_ir_path(model_path, ov_version)
+    nncf_ver = _nncf_version_str()
+    ir_xml = _compressed_ir_path(model_path, ov_version, nncf_ver)
     ir_bin = ir_xml.with_suffix(".bin")
     if ir_xml.is_file() and ir_bin.is_file() and ir_bin.stat().st_size > 0:
         return ir_xml

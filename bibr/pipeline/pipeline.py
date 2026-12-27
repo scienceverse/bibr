@@ -273,7 +273,11 @@ class Pipeline:
             await self._resources.close_models()
         except Exception:  # noqa: BLE001 — best-effort teardown
             logger.warning("Resident model shutdown failed during aclose", exc_info=True)
-        # The caller's process may live on without these models. min_interval=0:
-        # the last paper's trim may have run a moment ago, before they were closed.
+        # The caller's process may live on without these models. Collect cyclic
+        # references before trimming so freed arenas return to the OS.
+        # min_interval=0: the last paper's trim may have run just before close.
         if heap_trim_mode(self._settings) != "off":
+            import gc
+
+            gc.collect()
             await arelease_free_heap(min_interval=0)

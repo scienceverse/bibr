@@ -1203,7 +1203,7 @@ class TableRecognizer:
         if self._device != "cuda" and n > 1:
             from bibr.utils.onnx_providers import cpu_data_parallel_workers, run_cpu_dp_bounded
 
-            workers = min(n, cpu_data_parallel_workers(cap=4))
+            workers = min(n, cpu_data_parallel_workers(cap=6))
             if workers > 1:
                 return run_cpu_dp_bounded(
                     pages, lambda item: self._recognize_one(*item), workers=workers

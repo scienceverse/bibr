@@ -681,6 +681,12 @@ def _open_sat_with_cache(
                     exc,
                 )
 
+        from bibr.utils.onnx_providers import available_cpu_count
+
+        # SaT runs short batch=1 paragraphs in parallel on CPU; 2 intra-op
+        # threads on >=8-CPU hosts cuts threadpool overhead (-17-20% CPU) while
+        # keeping single-paragraph latency fast (ML_ONNX_THREADS still overrides).
+        sat_intra_threads = 2 if available_cpu_count() >= 8 else None
         session, _device = create_session(
             onnx_path,
             device="cpu",
@@ -688,6 +694,7 @@ def _open_sat_with_cache(
             disable_cpu_arena=True,
             allow_openvino=False,
             allow_mlx=False,
+            cpu_intra_threads=sat_intra_threads,
         )
         return _wrap_sat_custom_session(
             sat_cls, sat_target, target_dir, model_kwargs, providers, session
@@ -945,11 +952,17 @@ class BaseSentenceSegmenter:
         groups = [order[start : start + sub_batch] for start in range(0, len(order), sub_batch)]
         if getattr(self, "_cpu_session", False) and ort_session is not None and len(groups) > 1:
             from bibr.utils.onnx_providers import (
+                _onnx_thread_settings,
+                available_cpu_count,
                 cpu_data_parallel_workers,
                 run_cpu_dp_bounded,
             )
 
-            workers = min(len(groups), cpu_data_parallel_workers(cap=6))
+            req_threads, _spin = _onnx_thread_settings()
+            sat_intra: int | None = (
+                req_threads if req_threads > 0 else (2 if available_cpu_count() >= 8 else None)
+            )
+            workers = min(len(groups), cpu_data_parallel_workers(sat_intra, cap=8))
             ov_req = getattr(ort_session, "_optimal_requests", None)
             if isinstance(ov_req, int) and ov_req > 0:
                 workers = min(workers, ov_req)

@@ -1081,7 +1081,7 @@ class Pix2TextMfrRecognizer:
                 run_cpu_dp_bounded,
             )
 
-            workers = min(len(chunks) - 1, cpu_data_parallel_workers(cap=4))
+            workers = min(len(chunks) - 1, cpu_data_parallel_workers(cap=6))
             if workers > 1:
                 # Crops are sorted descending by area, so chunks[:-1] are the
                 # heaviest formulas (run with rolling-window parallelism and

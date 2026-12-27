@@ -804,6 +804,11 @@ def get_cpu_inference_pool() -> ThreadPoolExecutor:
     """Shared bounded worker pool for CPU ONNX data-parallel inference."""
     global _cpu_inference_pool, _cpu_inference_pool_workers
     target = cpu_data_parallel_workers(cap=8)
+    req_threads, _spin = _onnx_thread_settings()
+    if req_threads <= 0 and available_cpu_count() >= 8:
+        # Cover SaT's 2-thread CPU sessions on 8-18 CPU hosts without resizing
+        # the shared pool per caller.
+        target = max(target, cpu_data_parallel_workers(2, cap=8))
     old_pool: ThreadPoolExecutor | None = None
     with _cpu_pool_lock:
         if _cpu_inference_pool is None or _cpu_inference_pool_workers != target:

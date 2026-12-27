@@ -330,6 +330,9 @@ class ResourceManager:
         # them on every file.
         if self.memory_mode == "aggressive":
             self.unload_ner_parser()
+            from bibr.extract.ref_models import unload_all_ref_models
+
+            unload_all_ref_models()
             from bibr.statement_tagger.pipeline import release_statement_tagger
 
             release_statement_tagger()
