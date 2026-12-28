@@ -99,6 +99,12 @@ column name, and names the tables to check first.
   refuse to start without it, and warns about a `REDIS_URL` it cannot read.
 - "Created with BioRender.com" below a figure is no longer listed as a link. An
   address with a path (`BioRender.com/m3o0ecx`) still is.
+- **ORCID iDs stand with the right author.** An author could get somebody else's iD when
+  the iDs stand in a list below the authors, in front of the names or on the names
+  themselves, and when two authors share a family name. In 1,160 published papers this
+  happened to five authors, and now to none. bibr also finds iDs in a list that is set in
+  two columns, in author notes where the iD stands some lines below the name, and behind
+  names with an affiliation letter ("Berga,b").
 - **A paper's own volume and pages.** Standard mode left `metadata.volume` empty for two
   of three papers, although most print it on their pages: "BMC Psychology (2026) 14:1934",
   "J. Clin. Med. 2026, 15, 9498". bibr now reads the volume, the issue and the pages or

@@ -5669,6 +5669,9 @@ def assemble(
 
     # Marks, emails and ORCIDs printed after an author and before the next
     # belong to that author.
+    by_surname: dict[str, list[_Author]] = {}
+    for author in authors:
+        by_surname.setdefault(_surname_ending(author), []).append(author)
     for pos, author in enumerate(authors):
         stop = authors[pos + 1].first_word if pos + 1 < len(authors) else len(inp.words)
         zone_end = stop
@@ -5709,6 +5712,7 @@ def assemble(
                 span.field == "ORCID"
                 and author.orcid is None
                 and (m := _ORCID_RE.search(span.text))
+                and not (rules and _names_somebody_else(inp, tags, span, author, by_surname))
             ):
                 author.orcid = "-".join(m.groups()).upper()
 
@@ -6586,6 +6590,45 @@ def _has_family_name(text: str, author: _Author) -> bool:
     family = " ".join(span.text for span in author.family)
     name, printed = (" ".join(map(_fold, part.split())) for part in (family, text))
     return bool(name) and f" {name} " in f" {printed} "
+
+
+def _surname_ending(author: _Author) -> str:
+    """The last word of the family name, by which a text can be searched for many authors."""
+    return _fold((" ".join(span.text for span in author.family).split() or [""])[-1])
+
+
+def _names_somebody_else(
+    inp: TaggerInput,
+    tags: Sequence[str],
+    orcid: Span,
+    author: _Author,
+    by_surname: dict[str, list[_Author]],
+) -> bool:
+    """Whether another author is printed between *author* and the ORCID iD, nearest to it.
+
+    A list "Ada Kell https://orcid.org/..." below the byline opens with the first author, and
+    stands behind the last one.
+    """
+    first = orcid.words[0]
+    start = first
+    while start > author.last_word + 1 and _field(tags[start - 1]) != "ORCID":
+        start -= 1
+    if start == first:
+        return False
+    text = inp.text[inp.words[start].start : inp.words[first].start]
+    endings = {_fold(word) for word in re.split(r"[^\w'’-]+", text)}
+    named = [a for ending in endings - {""} for a in by_surname.get(ending, ())]
+    named = [a for a in named if _has_family_name(text, a)]
+    letters = _fold(text)
+
+    def place(a: _Author) -> int:
+        given, family = (_fold(" ".join(s.text for s in part)) for part in (a.given, a.family))
+        return max(letters.rfind(given + family), letters.rfind(family + given))
+
+    nearest = max(named, key=place, default=None)
+    if nearest is not None and place(nearest) >= 0:
+        return nearest is not author
+    return bool(named) and not any(a is author for a in named)
 
 
 def _assign_loose_emails(
