@@ -687,6 +687,18 @@ def test_build_job_store_defaults_to_memory(monkeypatch):
     assert store.replica_id == default_replica_id()
 
 
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_build_job_store_refuses_a_ttl_that_leaves_no_time_to_fetch_a_result(monkeypatch, value):
+    from bibr.config import GlobalSettings
+
+    monkeypatch.setenv("JOBS_TTL_SECONDS", value)
+    settings = GlobalSettings()  # the commands that use no job store still start
+    with pytest.raises(ConfigurationError, match="JOBS_TTL_SECONDS"):
+        build_job_store(settings)
+    settings.jobs.ttl_seconds = 1
+    assert isinstance(build_job_store(settings), MemoryJobStore)
+
+
 def test_build_job_store_requires_a_url_for_redis(monkeypatch):
     monkeypatch.setattr(Settings.jobs, "store", "redis")
     monkeypatch.setattr(Settings.jobs, "redis_url", None)

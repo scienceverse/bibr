@@ -37,7 +37,7 @@ use the [Colab notebook](https://colab.research.google.com/github/scienceverse/b
 **Try your own file.** The Space accepts a single PDF with selectable text,
 Word (`.docx`), JATS XML, HTML or ePub, up to 10 MB and 50 PDF pages.
 Choose the file, then click **Extract**. Choosing another file clears the
-previous result. If the demo cannot
+previous result and stops a paper that is still being read. If the demo cannot
 read your paper, the result area shows the problem and what to try next.
 
 For [scanned PDFs](#scanned-pdfs) or a Google Drive folder, use the
@@ -91,10 +91,11 @@ A notice explains what to expect. Later papers reuse the loaded models.
 
 Check **Settings in use** for the mode, PDF reader, language model and
 reference parser. If an LLM is configured and the demo allows switching,
-use **Extraction mode** to switch between Standard and XL. To keep the PDF
-reader on selectable text and turn off LLM checks, start with
-`bibr demo --standard --ocr text-layer`. For private work also check that
-`CROSSREF_ENRICH=false`, the default.
+use **Extraction mode** to switch between Standard and XL. The switch applies
+to everyone using the demo: a page that still shows the old settings reads no
+paper until it shows those in use. To keep the PDF reader on selectable text
+and turn off LLM checks, start with `bibr demo --standard --ocr text-layer`.
+For private work also check that `CROSSREF_ENRICH=false`, the default.
 
 ## Scanned PDFs
 

@@ -84,9 +84,57 @@ column name, and names the tables to check first.
 - In Standard mode, `FRONT_TAGGER_FLAGGED` comes when the model for the first pages
   holds its answer for more likely wrong than right, or when bibr found a fault in it.
   Before, it came below 90% confidence.
+- `bibr serve` does not start when `JOBS_TTL_SECONDS` is below 1. With such a value,
+  a finished job was gone before its client could fetch the result. Remove the
+  setting for the default of one hour, or set the time you want.
+- `bibr serve` answers `408` when no part of a request body arrives for 60 seconds,
+  or when an upload does not finish arriving within 10 minutes.
+  `bibr batch --serve-url` sends such a paper again. bibr 0.9.6 and older record it
+  as failed (`http_408`): update the client, or run the batch again with
+  `--retry-failed`.
+- `POST /papers/jobs/status` and `POST /papers/jobs/results` take bodies up to
+  1 MiB. The 500 ids they accept need about 18 KB.
+- With `PIPELINE_RESTART_WORKERS=true`, async jobs that still wait in the queue when
+  the worker dies stay `queued` and run on the new worker. Before, all of them
+  failed with it. The papers in work still fail with `503`, and so do the waiting
+  ones when no new worker is ready after 10 minutes.
+- `docker-compose.yml` gives `bibr serve` 40 seconds to stop, so that open requests
+  (`POST /papers/extract`) can finish. With Docker's default of 10 seconds it was
+  killed. The server does not wait for async jobs: they end when it stops, and have
+  to be sent again.
+- The mode switch and preset selector of the web demo are off while papers are read
+  on ZeroGPU. They changed the page only: the GPU worker keeps the startup
+  configuration.
 
 ### Fixed
 
+- **`bibr serve` keeps taking uploads.** Clients that stopped sending or trickled
+  bytes indefinitely in the middle of an upload could block all others until they
+  hung up. After a clean-up of `/tmp` had removed the server's upload folder, every
+  upload failed until a restart; the server now makes the folder again, and refuses
+  to write, sweep, or delete inside a folder replaced by a symlink or another user.
+- **Large inputs hold up the other requests of `bibr serve` less.** Large JSON
+  bodies on the two bulk job routes are refused, and the step that looks for the
+  title and authors in very long HTML, XML, ePub and Word files is faster and runs
+  beside the other work.
+- Malformed requests get `400` instead of `500` or `503`: JSON that is nested too
+  deeply, half an emoji in a job id, a table name or an option, and a form with a
+  character set that cannot be read. Half an emoji in a file name is replaced with
+  `U+FFFD`; before, the status of that job could not be read.
+- **The web demo shows the settings it uses.** After somebody switched the mode or
+  chose a preset, other pages still showed the old settings, also after a reload. So
+  a paper could go to a cloud LLM, OCR endpoint, or Crossref while the page said
+  something else. The page is now up to date after a reload, shows endpoint URLs and
+  Crossref enrichment, and reads no paper while the page shows stale settings.
+- Choosing another file in the web demo stops the paper that is still being read.
+  Before, its result came up beside the name of the new file.
+- `save_paper` and `save_references` of the MCP server keep the old file when the new
+  one cannot be written, for example on a full disk, and leave no part of a file
+  behind that blocks the next try. A file with a second hard link, or in a folder
+  that takes no new file, is written in place as before.
+- The REST API reference now documents the two bulk job routes
+  (`POST /papers/jobs/status` and `POST /papers/jobs/results`) alongside the upload
+  timeout and worker-restart behaviour.
 - Authors, addresses and the contact line of a title page are rows of their own where
   each is printed in its own text box, or the addresses are numbered. Some ran together,
   and an address or the corresponding author was missing. E-mail addresses that the page

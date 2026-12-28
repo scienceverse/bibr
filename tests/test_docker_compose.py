@@ -22,3 +22,9 @@ def test_redis_password_is_not_interpolated_into_the_url():
     entries = dict(item.split("=", 1) for item in _serve_service()["environment"])
     assert entries["REDIS_URL"] == "redis://redis:6379/0"
     assert entries["REDIS_PASSWORD"] == "${REDIS_PASSWORD:-}"
+
+
+def test_serve_gets_time_to_finish_the_papers_in_work():
+    """bibr serve waits up to 30 s for the requests in work and then stops its worker;
+    Docker's default of 10 s would kill it while papers are still being read."""
+    assert _serve_service().get("stop_grace_period") == "40s"

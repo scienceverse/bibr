@@ -8,6 +8,9 @@ monkeypatched ``Chewer.achew_file``; ``save_paper`` runs against the
 
 from __future__ import annotations
 
+import contextlib
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -184,3 +187,142 @@ def test_write_file_allows_visible_paths_and_roots_inside_dot_directories(tmp_pa
     dot_root = root / ".cache" / "work"
     dot_root.mkdir(parents=True)
     assert _write_file(dot_root / "paper.json", (dot_root,), "{}", overwrite=False) == 2
+
+
+@contextlib.contextmanager
+def _files_stop_at(size: int):
+    """No file can grow past size bytes, as on a disk that runs full."""
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (size, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+
+def test_write_file_keeps_the_old_file_when_the_disk_runs_full(tmp_path):
+    """The old export was cut to nothing before the new one was known to fit."""
+    from bibr.mcp_server import _write_file
+
+    root = tmp_path.resolve()
+    target = root / "paper.json"
+    target.write_text("the old export")
+    with _files_stop_at(1000), pytest.raises(OSError):
+        _write_file(target, (root,), "x" * 100_000, overwrite=True)
+    assert target.read_text() == "the old export"
+    assert [p.name for p in root.iterdir()] == ["paper.json"]
+
+
+def test_write_file_leaves_no_part_of_a_new_file_behind(tmp_path):
+    """A part file made the next try fail with "refusing to overwrite"."""
+    from bibr.mcp_server import _write_file
+
+    root = tmp_path.resolve()
+    target = root / "paper.json"
+    with _files_stop_at(1000), pytest.raises(OSError):
+        _write_file(target, (root,), "x" * 100_000, overwrite=False)
+    assert list(root.iterdir()) == []
+    assert _write_file(target, (root,), "{}", overwrite=False) == 2
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_write_file_cleans_up_after_a_text_it_cannot_encode(tmp_path, overwrite):
+    from bibr.mcp_server import _write_file
+
+    root = tmp_path.resolve()
+    target = root / "paper.json"
+    if overwrite:
+        target.write_text("the old export")
+    with pytest.raises(UnicodeEncodeError):
+        _write_file(target, (root,), "half an emoji: \ud83d", overwrite=overwrite)
+    assert [p.read_text() for p in root.iterdir()] == ["the old export"] * overwrite
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file rights")
+def test_write_file_keeps_the_rights_of_the_file_it_replaces(tmp_path):
+    from bibr.mcp_server import _write_file
+
+    root = tmp_path.resolve()
+    target = root / ("p" * 250 + ".json")  # as long as a name may be
+    target.write_text("old")
+    target.chmod(0o664)
+    assert _write_file(target, (root,), "new\r\n", overwrite=True, newline="") == 5
+    assert target.read_bytes() == b"new\r\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o664
+    assert len(list(root.iterdir())) == 1
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file rights that count")
+def test_write_file_overwrites_in_a_folder_that_takes_no_new_file(tmp_path):
+    """Rights on the file are enough to overwrite it."""
+    from bibr.mcp_server import _write_file
+
+    root = tmp_path.resolve()
+    target = root / "paper.json"
+    target.write_text("the old export")
+    root.chmod(0o555)
+    try:
+        assert _write_file(target, (root,), "{}", overwrite=True) == 2
+    finally:
+        root.chmod(0o755)
+    assert target.read_text() == "{}"
+
+
+def test_write_file_overwrites_every_name_of_a_file(tmp_path):
+    """A replaced file would leave the old text under its other names (hard links)."""
+    from bibr.mcp_server import _write_file
+
+    root = tmp_path.resolve()
+    target = root / "paper.json"
+    target.write_text("the old export")
+    os.link(target, root / "other.json")
+    assert _write_file(target, (root,), "{}", overwrite=True) == 2
+    assert (root / "other.json").read_text() == "{}"
+
+
+def test_write_file_takes_a_file_that_appears_while_it_writes(tmp_path, monkeypatch):
+    """Two saves to one new path at the same moment: with overwrite=True both succeed."""
+    from bibr import mcp_server
+
+    root = tmp_path.resolve()
+    target = root / "paper.json"
+    replace = os.replace
+
+    def replace_later(part, path):
+        target.write_text("the other save")
+        replace(part, path)
+
+    monkeypatch.setattr(mcp_server.os, "replace", replace_later)
+    assert mcp_server._write_file(target, (root,), "{}", overwrite=True) == 2
+    assert target.read_text() == "{}"
+    assert [p.name for p in root.iterdir()] == ["paper.json"]
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs file rights that count")
+def test_write_file_still_refuses_a_write_protected_file(tmp_path):
+    """Replacing needs rights on the folder only; the file's own must still count."""
+    from bibr.mcp_server import _write_file
+
+    root = tmp_path.resolve()
+    target = root / "paper.json"
+    target.write_text("keep")
+    target.chmod(0o444)
+    with pytest.raises(PermissionError):
+        _write_file(target, (root,), "{}", overwrite=True)
+    assert target.read_text() == "keep"
+
+
+def test_write_file_still_refuses_a_link(tmp_path):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from bibr.mcp_server import _write_file
+
+    root = tmp_path.resolve()
+    (root / "other.json").write_text("keep")
+    link = root / "paper.json"
+    link.symlink_to(root / "other.json")
+    with pytest.raises(ToolError, match="symbolic link"):
+        _write_file(link, (root,), "{}", overwrite=True)
+    assert link.is_symlink()
+    assert (root / "other.json").read_text() == "keep"

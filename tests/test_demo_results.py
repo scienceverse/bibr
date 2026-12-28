@@ -508,3 +508,447 @@ def test_demo_renders_inline_formatting_and_escapes_disallowed_html(export):
     assert "<i>E. coli</i> at 10<sup>-3</sup> M." in card_html
     assert "<img " not in card_html
     assert "<b><i>Bold italic</i></b> x<sup>2</sup>." in text_html
+
+
+# --- the settings on the page and the settings in use ------------------------------
+
+
+@pytest.fixture
+def _switchable_demo(monkeypatch, _demo_env):
+    """Makes a demo with an LLM configured, so its page can switch modes; and its runs."""
+    from bibr.config import GlobalSettings
+
+    settings = GlobalSettings()
+    settings.GOOGLE_API_KEY = "test-key"
+    settings.pipeline.mode = "standard"
+    monkeypatch.setattr("bibr.config.Settings", settings)
+    runs: list[tuple[str, str]] = []
+
+    class _Pipeline:
+        def __init__(self, *, mode=None, llm_backend=None, **_kwargs):
+            self.mode = mode or settings.pipeline.mode
+            self.ocr_backend = "text-layer"
+            self.llm_backend = llm_backend or settings.llm.backend
+
+        async def process_file(self, path, progress=None):
+            runs.append((Path(path).name, self.mode))
+            raise ProcessingError("no text", error_code="scan_needs_ocr", failed_stage="ocr")
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
+    return local_app.create_local_demo, runs
+
+
+def _handlers(demo, name: str) -> list:
+    return [f for f in demo.fns.values() if getattr(f.fn, "__name__", "") == name]
+
+
+def _mode_radio(demo):
+    return next(b for b in demo.blocks.values() if isinstance(b, gr.Radio))
+
+
+def _status_line(demo):
+    return next(
+        b for b in demo.blocks.values() if "bibr-status" in (getattr(b, "elem_classes", None) or [])
+    )
+
+
+def _settings_panel(demo):
+    return next(
+        b for b in demo.blocks.values() if str(getattr(b, "value", "")).startswith("- **Mode")
+    )
+
+
+def _version_state(demo):
+    return next(
+        b for b in demo.blocks.values() if isinstance(b, gr.State) and isinstance(b.value, int)
+    )
+
+
+async def _reload(demo) -> dict:
+    """What a page gets when it is opened again."""
+    loads = [f for f in demo.fns.values() if (demo._id, "load") in f.targets]
+    assert loads, "a reloaded page keeps what it was built with"
+    shown = {}
+    for load in loads:
+        shown.update(await load.fn())
+        assert set(shown) <= set(load.outputs)
+        # It must not take a place in a queue that DEMO_QUEUE_MAX_SIZE keeps short.
+        assert load.queue is False
+    return shown
+
+
+async def test_a_reloaded_page_shows_the_mode_in_use(_switchable_demo):
+    """The page is built once with the mode of the start, and every reload gets that copy."""
+    demo = _switchable_demo[0]()
+    await _handlers(demo, "_on_mode_change")[0].fn("xl")
+
+    shown = await _reload(demo)
+    assert shown[_mode_radio(demo)].value == "xl"
+    assert shown[_status_line(demo)] == local_app._build_status_summary("text-layer", "xl", "cloud")
+    assert "**Mode:** xl" in shown[_settings_panel(demo)]
+    assert shown[_version_state(demo)] == 1
+    assert any("bibr-notice" in (c.elem_classes or []) for c in shown)
+
+
+async def test_a_run_is_refused_while_the_page_shows_another_mode(_switchable_demo, tmp_path):
+    """Another visitor switched to XL: a page that says "no LLM" must not send a paper to one."""
+    create_demo, runs = _switchable_demo
+    demo = create_demo()
+    radio, panel, ver = _mode_radio(demo), _settings_panel(demo), _version_state(demo)
+    extracts = _handlers(demo, "_process_file")
+    assert all(f.inputs[1:] == [radio, panel, ver] for f in extracts)
+    await _handlers(demo, "_on_mode_change")[0].fn("xl")
+
+    run = extracts[0].fn
+    updates = await run(_paper(tmp_path), "standard", panel.value, ver.value, progress=_no_progress)
+    assert runs == []
+    assert set(updates) <= set(extracts[0].outputs)
+    card = _card(demo, updates)
+    assert "not read" in card
+    assert "Extract" in card
+    # The page now shows the mode in use, so the next click is an informed one.
+    assert updates[radio].value == "xl"
+    assert "**Mode:** xl" in updates[panel]
+    assert updates[ver] == 1
+    assert updates[_status_line(demo)] == local_app._build_status_summary(
+        "text-layer", "xl", "cloud"
+    )
+
+    # Standard was chosen, but the paper came first: the switch has yet to happen.
+    await run(_paper(tmp_path), "standard", updates[panel], updates[ver], progress=_no_progress)
+    assert runs == []
+
+    await run(_paper(tmp_path), "xl", updates[panel], updates[ver], progress=_no_progress)
+    assert runs == [("paper.pdf", "xl")]
+
+
+async def test_a_run_is_refused_after_another_visitor_chose_a_preset(
+    monkeypatch, _switchable_demo, tmp_path
+):
+    """A preset can keep the mode and still send the paper somewhere else."""
+    from bibr.presets import PresetManager
+
+    manager = PresetManager(tmp_path / "presets")
+    manager.save("google", {"LLM_BACKEND": "cloud", "LLM_PROVIDER": "google"})
+    manager.save("groq", {"LLM_BACKEND": "cloud", "LLM_PROVIDER": "groq"})
+    monkeypatch.setenv("BIBR_PRESETS_DIR", str(tmp_path / "presets"))
+    monkeypatch.setattr("bibr.presets.effective_env_file", lambda: None)
+    bibr.config.Settings.llm.backend = "vllm"
+    create_demo, runs = _switchable_demo
+    demo = create_demo(mode="xl", llm_backend=None, presets_enabled=True)
+    status, panel, ver = _status_line(demo), _settings_panel(demo), _version_state(demo)
+    presets = next(b for b in demo.blocks.values() if isinstance(b, gr.Dropdown))
+    assert "running on this machine" in status.value
+    extract = _handlers(demo, "_process_file")[0]
+    choose = _handlers(demo, "_switch_preset")[0].fn
+
+    shown = panel.value
+    shown_ver = ver.value
+    for preset in ("google", "groq"):
+        await choose(preset)
+        updates = await extract.fn(_paper(tmp_path), "xl", shown, shown_ver, progress=_no_progress)
+        assert runs == []
+        assert "not read" in _card(demo, updates)
+        assert "cloud language model" in updates[status]
+        assert updates[presets]["value"] == preset
+        shown = updates[panel]
+        shown_ver = updates[ver]
+        assert f"{preset}/" in shown
+    await extract.fn(_paper(tmp_path), "xl", shown, shown_ver, progress=_no_progress)
+    assert runs == [("paper.pdf", "xl")]
+
+    # A reload sets the list too. That must not count as a choice, which would drop
+    # the loaded models.
+    assert (await _reload(demo))[presets]["value"] == "groq"
+    monkeypatch.setattr("bibr.demo.local_app._swap_demo_pipeline", None)
+    assert await choose("groq") == shown
+
+
+async def test_a_run_is_refused_after_endpoint_switch_with_identical_provider_and_model(
+    monkeypatch, _demo_env, tmp_path
+):
+    """Switching LLM_BASE_URL, OCR_BASE_URL, or CROSSREF_ENRICH with identical provider/model
+    must refuse a stale browser tab."""
+    from bibr.config import GlobalSettings
+    from bibr.presets import PresetManager
+
+    settings = GlobalSettings()
+    settings.llm.api_key = "test-key"
+    settings.llm.backend = "cloud"
+    settings.llm.provider = "openai"
+    settings.llm.model = "gpt-4o-mini"
+    settings.llm.base_url = "http://127.0.0.1:8080/v1"
+    settings.ocr.backend = "paddle-http"
+    settings.OCR_BASE_URL = "http://127.0.0.1:8774"
+    settings.crossref.enrich = False
+    monkeypatch.setattr("bibr.config.Settings", settings)
+
+    runs: list[tuple[str, str | None, str, bool]] = []
+
+    class _Pipeline:
+        def __init__(self, *, mode=None, ocr_backend=None, llm_backend=None, **_kwargs):
+            self.mode = mode or "xl"
+            self.ocr_backend = ocr_backend or settings.ocr.backend
+            self.llm_backend = llm_backend or settings.llm.backend
+
+        async def process_file(self, path, progress=None):
+            runs.append(
+                (
+                    Path(path).name,
+                    settings.llm.base_url,
+                    settings.OCR_BASE_URL,
+                    settings.crossref.enrich,
+                )
+            )
+            raise ProcessingError("no text", error_code="scan_needs_ocr", failed_stage="ocr")
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
+
+    manager = PresetManager(tmp_path / "presets")
+    manager.save(
+        "local_ep",
+        {
+            "LLM_BACKEND": "cloud",
+            "LLM_PROVIDER": "openai",
+            "LLM_MODEL": "gpt-4o-mini",
+            "LLM_BASE_URL": "http://127.0.0.1:8080/v1",
+            "OCR_BACKEND": "paddle-http",
+            "OCR_BASE_URL": "http://127.0.0.1:8774",
+            "CROSSREF_ENRICH": "false",
+        },
+    )
+    manager.save(
+        "cloud_ep",
+        {
+            "LLM_BACKEND": "cloud",
+            "LLM_PROVIDER": "openai",
+            "LLM_MODEL": "gpt-4o-mini",
+            "LLM_BASE_URL": "https://api.external.example/v1",
+            "OCR_BACKEND": "paddle-http",
+            "OCR_BASE_URL": "http://127.0.0.1:8774",
+            "CROSSREF_ENRICH": "false",
+        },
+    )
+    manager.save(
+        "remote_ocr",
+        {
+            "LLM_BACKEND": "cloud",
+            "LLM_PROVIDER": "openai",
+            "LLM_MODEL": "gpt-4o-mini",
+            "LLM_BASE_URL": "https://api.external.example/v1",
+            "OCR_BACKEND": "paddle-http",
+            "OCR_BASE_URL": "https://ocr.external.example",
+            "CROSSREF_ENRICH": "false",
+        },
+    )
+    manager.save(
+        "with_crossref",
+        {
+            "LLM_BACKEND": "cloud",
+            "LLM_PROVIDER": "openai",
+            "LLM_MODEL": "gpt-4o-mini",
+            "LLM_BASE_URL": "https://api.external.example/v1",
+            "OCR_BACKEND": "paddle-http",
+            "OCR_BASE_URL": "https://ocr.external.example",
+            "CROSSREF_ENRICH": "true",
+        },
+    )
+    monkeypatch.setenv("BIBR_PRESETS_DIR", str(tmp_path / "presets"))
+    monkeypatch.setattr("bibr.presets.effective_env_file", lambda: None)
+
+    demo = local_app.create_local_demo(mode="xl", presets_enabled=True)
+    panel, ver = _settings_panel(demo), _version_state(demo)
+    extract = _handlers(demo, "_process_file")[0].fn
+    choose = _handlers(demo, "_switch_preset")[0].fn
+
+    # Tab A starts on local_ep.
+    await choose("local_ep")
+    tab_a = await _reload(demo)
+    stale_panel, stale_ver = tab_a[panel], tab_a[ver]
+    assert "http://127.0.0.1:8080/v1" in stale_panel
+    assert "http://127.0.0.1:8774" in stale_panel
+    assert "**Crossref enrichment:** off" in stale_panel
+
+    # Tab B switches to cloud_ep (identical provider/model, different LLM_BASE_URL).
+    await choose("cloud_ep")
+    # Refused both with stale version AND even if version were omitted (details check).
+    updates = await extract(_paper(tmp_path), "xl", stale_panel, stale_ver, progress=_no_progress)
+    assert runs == []
+    assert "not read" in _card(demo, updates)
+    assert "https://api.external.example/v1" in updates[panel]
+    assert updates[ver] > stale_ver
+    updates_no_ver = await extract(_paper(tmp_path), "xl", stale_panel, progress=_no_progress)
+    assert runs == []
+    assert "not read" in _card(demo, updates_no_ver)
+
+    # Even if details somehow matched, a stale version still refuses.
+    updates_ver_only = await extract(
+        _paper(tmp_path), "xl", updates[panel], stale_ver, progress=_no_progress
+    )
+    assert runs == []
+    assert "not read" in _card(demo, updates_ver_only)
+
+    # Switch OCR_BASE_URL -> refused on previous snapshot.
+    prev_panel, prev_ver = updates[panel], updates[ver]
+    await choose("remote_ocr")
+    updates = await extract(_paper(tmp_path), "xl", prev_panel, prev_ver, progress=_no_progress)
+    assert runs == []
+    assert "https://ocr.external.example" in updates[panel]
+
+    # Toggle CROSSREF_ENRICH -> refused on previous snapshot.
+    prev_panel, prev_ver = updates[panel], updates[ver]
+    await choose("with_crossref")
+    updates = await extract(_paper(tmp_path), "xl", prev_panel, prev_ver, progress=_no_progress)
+    assert runs == []
+    assert "**Crossref enrichment:** on" in updates[panel]
+
+    # Clicking Extract again with the refreshed state runs the paper.
+    await extract(_paper(tmp_path), "xl", updates[panel], updates[ver], progress=_no_progress)
+    assert runs == [
+        ("paper.pdf", "https://api.external.example/v1", "https://ocr.external.example", True)
+    ]
+
+
+async def test_preset_then_mode_then_same_preset_does_not_get_stuck(
+    monkeypatch, _switchable_demo, tmp_path
+):
+    """Switching mode after choosing a preset must reset preset_shown so re-selecting the
+    same preset works, and empty/None dropdown values normalize to '(current .env)'."""
+    from bibr.presets import PresetManager
+
+    manager = PresetManager(tmp_path / "presets")
+    manager.save(
+        "cloud_xl",
+        {
+            "PIPELINE_MODE": "xl",
+            "LLM_BACKEND": "cloud",
+            "LLM_PROVIDER": "google",
+        },
+    )
+    monkeypatch.setenv("BIBR_PRESETS_DIR", str(tmp_path / "presets"))
+    monkeypatch.setattr("bibr.presets.effective_env_file", lambda: None)
+
+    create_demo, _runs = _switchable_demo
+    demo = create_demo(presets_enabled=True)
+    presets = next(b for b in demo.blocks.values() if isinstance(b, gr.Dropdown))
+    radio = _mode_radio(demo)
+    choose = _handlers(demo, "_switch_preset")[0].fn
+    switch_mode = _handlers(demo, "_on_mode_change")[0].fn
+
+    # Empty string and None normalize to "(current .env)" without breaking state.
+    assert "**Mode:** standard" in await choose("")
+    assert "**Mode:** standard" in await choose(None)
+    assert (await _reload(demo))[presets]["value"] == "(current .env)"
+
+    # 1. Select preset "cloud_xl" -> demo switches into XL mode.
+    status_xl = await choose("cloud_xl")
+    assert "**Mode:** xl" in status_xl
+    assert (await _reload(demo))[presets]["value"] == "cloud_xl"
+
+    # 2. Switch mode manually to "standard" -> resets preset_shown to None.
+    mode_updates = await switch_mode("standard")
+    assert mode_updates[radio].value == "standard"
+    assert mode_updates[presets]["value"] is None
+    assert (await _reload(demo))[presets]["value"] is None
+
+    # 3. Re-select the SAME preset "cloud_xl" -> must re-apply instead of getting stuck!
+    status_again = await choose("cloud_xl")
+    assert "**Mode:** xl" in status_again
+    assert (await _reload(demo))[presets]["value"] == "cloud_xl"
+    assert (await _reload(demo))[radio].value == "xl"
+
+    # 4. Clearing the dropdown ("" or None) restores "(current .env)".
+    status_restored = await choose("")
+    assert "**Mode:** standard" in status_restored
+    assert (await _reload(demo))[presets]["value"] == "(current .env)"
+
+
+async def test_concurrent_preset_changes_serialize_preset_shown(monkeypatch, _demo_env, tmp_path):
+    """Concurrent preset switches must not clobber preset_shown out of lock order."""
+    import asyncio
+
+    from bibr.config import GlobalSettings
+    from bibr.presets import PresetManager
+
+    settings = GlobalSettings()
+    settings.GOOGLE_API_KEY = "test-key"
+    settings.pipeline.mode = "standard"
+    monkeypatch.setattr("bibr.config.Settings", settings)
+
+    entered_first_aclose = asyncio.Event()
+    release_first_aclose = asyncio.Event()
+    aclose_count = 0
+
+    class _Pipeline:
+        def __init__(self, *, mode=None, llm_backend=None, **_kwargs):
+            self.mode = mode or "xl"
+            self.ocr_backend = "text-layer"
+            self.llm_backend = llm_backend or settings.llm.backend
+            self.provider = settings.llm.provider
+
+        async def aclose(self):
+            nonlocal aclose_count
+            aclose_count += 1
+            if aclose_count == 1:
+                entered_first_aclose.set()
+                await release_first_aclose.wait()
+
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
+    manager = PresetManager(tmp_path / "presets")
+    manager.save("google", {"LLM_BACKEND": "cloud", "LLM_PROVIDER": "google"})
+    manager.save("groq", {"LLM_BACKEND": "cloud", "LLM_PROVIDER": "groq"})
+    monkeypatch.setenv("BIBR_PRESETS_DIR", str(tmp_path / "presets"))
+    monkeypatch.setattr("bibr.presets.effective_env_file", lambda: None)
+
+    demo = local_app.create_local_demo(mode="xl", presets_enabled=True)
+    presets = next(b for b in demo.blocks.values() if isinstance(b, gr.Dropdown))
+    choose = _handlers(demo, "_switch_preset")[0].fn
+
+    t1 = asyncio.create_task(choose("google"))
+    await entered_first_aclose.wait()
+    t2 = asyncio.create_task(choose("groq"))
+    await asyncio.sleep(0)  # let t2 block on pipeline_lock
+    release_first_aclose.set()
+    await asyncio.gather(t1, t2)
+
+    assert settings.llm.provider == "groq"
+    assert (await _reload(demo))[presets]["value"] == "groq"
+
+
+# --- another file while a paper is read --------------------------------------------
+
+
+def _cancelled_by(demo, component, event: str) -> set:
+    return {
+        cancelled
+        for f in demo.fns.values()
+        if (component._id, event) in f.targets
+        for cancelled in f.cancels or ()
+    }
+
+
+def test_choosing_another_file_stops_the_run_in_work(monkeypatch, _demo_env):
+    """The first paper's result came up under the name of the second."""
+
+    async def never(_path, _progress):
+        raise AssertionError("must not run")
+
+    demo, _ = _demo_with(monkeypatch, never)
+    picker = next(b for b in demo.blocks.values() if isinstance(b, gr.File))
+    runs = {f._id: f for f in _handlers(demo, "_process_file")}
+    assert len(runs) == 2  # Extract and Try a sample paper
+    for event in ("upload", "clear"):
+        assert _cancelled_by(demo, picker, event) == set(runs)
+
+    # The sample replaces the file too. It must not stop the run it starts itself.
+    sample = _handlers(demo, "_select_sample")[0]
+    button = next(b for b in demo.blocks.values() if (b._id, "click") in sample.targets)
+    chained = {i for i, f in runs.items() if f.trigger_after == sample._id}
+    assert len(chained) == 1
+    assert _cancelled_by(demo, button, "click") == set(runs) - chained

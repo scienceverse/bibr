@@ -1541,3 +1541,122 @@ async def test_memory_store_poll_sweeps_every_job_past_the_ttl(monkeypatch):
     clock.advance(60)  # a poll for a job the store never had still sweeps
     assert await store.get("no-such-job") is None
     assert store._jobs == {}
+
+
+class TestWaitingForAWorker:
+    """While a dead inference worker is being replaced, the queue waits for the new one."""
+
+    @staticmethod
+    def _dispatcher(monkeypatch, *, max_running=1):
+        started = []
+
+        async def run_job(*, job_id, **_kwargs):
+            started.append(job_id)
+
+        monkeypatch.setattr(jobs_mod, "_run_job", run_job)
+        monkeypatch.setattr(jobs_mod, "_RESTART_POLL_SECONDS", 0.01, raising=False)
+        tracker = _FakeTracker()
+        tracker.restarting = True
+        dispatcher = jobs_mod.JobDispatcher(
+            store=MemoryJobStore(), tracker=tracker, max_running=max_running
+        )
+        return dispatcher, tracker, started
+
+    async def test_jobs_stay_in_the_queue_until_the_worker_is_back(self, monkeypatch):
+        dispatcher, tracker, started = self._dispatcher(monkeypatch, max_running=2)
+        for job_id in ("a", "b", "c", "d"):
+            await dispatcher.submit(job_id, jobs_mod.JobPayload(descriptor={"upload_id": job_id}))
+        await asyncio.sleep(0.1)
+        assert started == []
+
+        # A job that waits can still be cancelled, also the one that is next.
+        await dispatcher.release_cancelled("a")
+        assert tracker.discarded == [{"upload_id": "a"}]
+
+        tracker.restarting = False
+        await asyncio.wait_for(dispatcher.join(), timeout=5)
+        await dispatcher.close()
+        assert started == ["b", "c", "d"]
+
+    async def test_a_queue_emptied_during_the_wait_takes_the_next_job(self, monkeypatch):
+        dispatcher, tracker, started = self._dispatcher(monkeypatch)
+        await dispatcher.submit("a", jobs_mod.JobPayload(descriptor={"upload_id": "a"}))
+        await asyncio.sleep(0.05)
+        await dispatcher.release_cancelled("a")
+        tracker.restarting = False
+        await asyncio.sleep(0.05)
+        await dispatcher.submit("b", jobs_mod.JobPayload(descriptor={"upload_id": "b"}))
+        await asyncio.wait_for(dispatcher.join(), timeout=5)
+        await dispatcher.close()
+        assert started == ["b"]
+
+    async def test_close_does_not_wait_for_the_worker(self, monkeypatch):
+        dispatcher, tracker, started = self._dispatcher(monkeypatch)
+        await dispatcher.submit("a", jobs_mod.JobPayload(descriptor={"upload_id": "a"}))
+        await asyncio.sleep(0.05)
+        await asyncio.wait_for(dispatcher.close(), timeout=5)
+        assert started == []
+        assert tracker.discarded == [{"upload_id": "a"}]
+
+
+class TestMalformedBulkRequests:
+    """A request nobody can answer is the client's mistake: 400, never 500 or 503."""
+
+    @pytest.fixture
+    async def client(self, harness):
+        client = _client(harness.make())
+        # An unhandled error is a 500 for a real client, not an exception.
+        client = TestClient(client.app, raise_server_exceptions=False)
+        with client:
+            yield client
+        await client.app.state.upload_store.close()
+
+    @pytest.mark.parametrize("route", ["status", "results"])
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(b"[" * 200_000, id="nested-too-deep"),
+            pytest.param(b'{"job_ids": ["\\ud800"]}', id="half-an-emoji-as-an-id"),
+            pytest.param(b'{"job_ids": ["a", "\\udc00b"]}', id="half-an-emoji-in-an-id"),
+        ],
+    )
+    def test_bulk_routes_answer_400(self, client, route, body):
+        response = client.post(
+            f"/papers/jobs/{route}", content=body, headers={"Content-Type": "application/json"}
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"]
+
+    @pytest.mark.parametrize("tables", ['"\\ud800"', '["bib", "\\ud800"]'])
+    def test_an_unknown_table_name_with_half_an_emoji_is_a_400(self, client, tables):
+        response = client.post(
+            "/papers/jobs/results",
+            content=f'{{"job_ids": ["a"], "tables": {tables}}}'.encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        assert response.status_code == 400
+        assert "unknown table(s)" in response.json()["detail"]
+
+
+def test_a_job_whose_file_name_holds_half_an_emoji_can_be_read_back():
+    """Its status answered 500, and so did every bulk status request that named it."""
+    store = MemoryJobStore()
+    client = _client(store, tracker=_FakeTracker(result={"paper_id": "abc"}))
+    body = (
+        b'--B\r\nContent-Disposition: form-data; name="file"; filename="+2D0-.pdf"\r\n\r\n'
+        b"%PDF-1.4\r\n--B--\r\n"
+    )
+    try:
+        with client:
+            response = client.post(
+                "/papers/jobs",
+                content=body,
+                headers={"Content-Type": "multipart/form-data; boundary=B; charset=utf-7"},
+            )
+            assert response.status_code == 202
+            job_id = response.json()["job_id"]
+            assert _poll_until(client, job_id, "succeeded")["filename"] == "\ufffd.pdf"
+            bulk = client.post("/papers/jobs/status", json={"job_ids": [job_id]})
+            assert bulk.json()["jobs"][job_id]["filename"] == "\ufffd.pdf"
+    finally:
+        asyncio.run(client.app.state.upload_store.close())

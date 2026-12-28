@@ -3387,3 +3387,72 @@ def test_same_column_affiliation_lines_keep_vertical_order_when_region_order_inv
     resolution, _ = module.resolve_front_matter(contents)
     author_context = render_author_context(resolution, full_text=render_block_context(resolution))
     assert author_context.splitlines() == [byline, *printed]
+
+
+def test_contextual_byline_scan_does_not_copy_the_rows_behind_each_step():
+    """A book-length file has tens of thousands of rows; copying the rest of them at
+    every step took minutes."""
+    module = _front_matter_module()
+
+    class Rows(tuple):
+        def __getitem__(self, key):
+            assert not isinstance(key, slice), "copied the rest of the rows"
+            return super().__getitem__(key)
+
+    def row(index: int, text: str):
+        return module.FrontMatterCandidate(
+            candidate_id=f"row-{index}",
+            source_kind="paragraph",
+            reading_order=index,
+            page=1,
+            bbox=None,
+            region_label="text",
+            font_size=None,
+            font_bold=None,
+            section_id=0,
+            text_ids=(index,),
+            paragraph_id=index,
+            raw_text=text,
+            normalized_text=text.casefold(),
+            roles=frozenset(),
+        )
+
+    texts = ["A title", "Ada Vole; Boris Capybarov;", "Cora Lynx; Dan Otter", "One plain line"]
+    rows = Rows(row(index, text) for index, text in enumerate(texts))
+    assert module._separator_run(rows, 1) == (rows[1], rows[2])
+    assert module._separator_run(rows, 2) == (rows[2],)
+    assert module._separator_run(rows, 3) == ()
+    assert module._separator_run(rows, 4) == ()
+
+
+async def test_post_parse_resolves_front_matter_off_the_event_loop(monkeypatch):
+    """On a very long text this step is seconds of plain Python, and bibr serve runs
+    every paper on one event loop."""
+    import threading
+
+    from bibr.pipeline.stages import post_parse as post_parse_module
+
+    ran_on: list[int] = []
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    def attach(*_args, **_kwargs):
+        ran_on.append(threading.get_ident())
+        return ()
+
+    async def extract(*_args, **_kwargs):
+        return PaperMetadata(doi="", title="")
+
+    monkeypatch.setattr(post_parse_module, "_classify_sections", nothing)
+    monkeypatch.setattr(post_parse_module, "_attach_front_matter_resolution", attach)
+    monkeypatch.setattr(post_parse_module, "_normalize_section_structure", nothing)
+    monkeypatch.setattr(post_parse_module, "_extract_metadata_and_equations", extract)
+    monkeypatch.setattr(
+        post_parse_module, "_finalize_abstract_and_keywords", lambda *_args, **_kwargs: None
+    )
+
+    await post_parse_module.post_parse(_contents([]), "source.pdf", "source-hash", no_llm=True)
+
+    assert len(ran_on) == 1
+    assert ran_on[0] != threading.get_ident()

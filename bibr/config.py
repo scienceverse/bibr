@@ -2522,6 +2522,7 @@ class PipelineOptions(_BibrSettings):
         False,
         description="Start a new inference worker when it dies, instead of stopping bibr serve. "
         "Either way the requests in flight on the dead worker are answered with a 503 at once; "
+        "with true, async jobs still in the queue wait for the new worker; "
         "the default (false) stops the server so a supervisor restarts it.",
     )
     upload_spool_memory_bytes: int = Field(
@@ -2709,7 +2710,10 @@ class JobsOptions(_BibrSettings):
         description="Identifier of this bibr serve replica, recorded on each job it "
         "executes and reported as `replica` in job status. Defaults to `<hostname>:<pid>`.",
     )
-    ttl_seconds: int = Field(3600, description="TTL in seconds for completed job records.")
+    ttl_seconds: int = Field(
+        3600,
+        description="TTL in seconds for completed job records. bibr serve needs at least 1.",
+    )
     max_active: int = Field(32, description="Max admitted queued plus running jobs.")
     max_running: int = Field(
         8,

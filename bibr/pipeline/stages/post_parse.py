@@ -2533,7 +2533,9 @@ async def post_parse(
                 classifier_resources=classifier_resources,
                 settings=effective_settings,
             )
-            front_matter_issues = _attach_front_matter_resolution(
+            # Off the event loop: on a book-length text this is seconds of plain Python.
+            front_matter_issues = await asyncio.to_thread(
+                _attach_front_matter_resolution,
                 contents,
                 expected_identity,
                 metadata_llm_active=not no_llm,

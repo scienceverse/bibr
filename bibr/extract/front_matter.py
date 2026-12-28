@@ -2430,7 +2430,9 @@ def _separator_run(
     """
 
     run: list[FrontMatterCandidate] = []
-    for row in selected_candidates[start:]:
+    # By index: a slice would copy the rest of the paper at every row.
+    for position in range(start, len(selected_candidates)):
+        row = selected_candidates[position]
         if (
             "byline" in row.roles
             or not row.roles.isdisjoint(_PROMOTION_BOUNDARY_ROLES)

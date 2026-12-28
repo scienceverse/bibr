@@ -17,12 +17,13 @@ after it was sent is answered 504 without running.
 
 The API process watches the worker: when it exits, every request still waiting
 on it is answered with a 503 (``inference_worker_stopped``) at once, and new
-requests get a 503 until a worker is ready again. 503 because the requests in
+extract requests get a 503 until a worker is ready again. 503 because the requests in
 flight are mostly bystanders of whatever killed the worker: ``bibr batch
 --serve-url`` resubmits a 503 a bounded number of times, as it does a job whose
 replica died, and takes a 500 as the paper's own failure. With ``restart`` a new
-worker is started; without it (the default) ``on_fatal`` is called so the
-server can stop and let its supervisor restart the service.
+worker is started, and async jobs still in the queue wait for it; without it
+(the default) ``on_fatal`` is called so the server can stop and let its
+supervisor restart the service.
 
 The worker is an API object with ``setup(device)``, ``decode_request``,
 ``predict`` and ``encode_response`` (sync or async), pickled into the child.
@@ -56,6 +57,10 @@ WORKER_STOPPED_DETAIL = {
 }
 #: The detail a request gets when no worker is ready to take it.
 WORKER_UNAVAILABLE_DETAIL = "Inference worker is not running"
+
+#: How long async jobs in the queue wait for the worker that replaces a dead one.
+#: After that they get the 503, so a model load that hangs does not hold them for ever.
+RESTART_WAIT_SECONDS = 600.0
 
 #: How long ``stop`` waits for the worker to exit after asking it to, and again
 #: after SIGTERM, before killing it.
@@ -142,6 +147,7 @@ class InferenceWorker:
         self._ready = False
         self._stopping = False
         self._died = False
+        self._exited_at: float | None = None  # while a dead worker is being replaced
         self._reader: threading.Thread | None = None
         # Dedicated 1-thread executor so pipe sends never stall behind default
         # thread-pool work (PDFium, Pillow, disk I/O).
@@ -149,12 +155,23 @@ class InferenceWorker:
 
     @property
     def ready(self) -> bool:
-        return self._ready
+        with self._lock:
+            return self._ready
 
     @property
     def died(self) -> bool:
         """The worker exited unexpectedly and was not replaced."""
-        return self._died
+        with self._lock:
+            return self._died
+
+    @property
+    def restarting(self) -> bool:
+        """``restart`` is replacing a dead worker, and queued jobs still wait for it."""
+        with self._lock:
+            exited_at = self._exited_at
+            if exited_at is None or not self._restart or self._stopping or self._died:
+                return False
+        return time.monotonic() - exited_at < RESTART_WAIT_SECONDS
 
     @property
     def pid(self) -> int | None:
@@ -210,6 +227,7 @@ class InferenceWorker:
                 self._requests = request_writer
                 self._ready = True
                 self._died = False
+                self._exited_at = None
         if stop_now:
             _end_process(process, request_writer)
             response_reader.close()
@@ -279,6 +297,7 @@ class InferenceWorker:
         with self._lock:
             self._stopping = True
             self._ready = False
+            self._exited_at = None
             process, requests = self._process, self._requests
         if process is not None:
             _end_process(process, requests, send_lock=self._send_lock)
@@ -329,13 +348,17 @@ class InferenceWorker:
         return len(entries)
 
     def _worker_exited(self, process, generation: int) -> None:
-        process.join(timeout=_STOP_GRACE_SECONDS)
         with self._lock:
             if generation != self._generation:
                 return
-            self._ready = False
             stopping = self._stopping
+            if not stopping and self._restart:
+                self._exited_at = time.monotonic()
+            self._ready = False
         failed = self._fail_pending(generation)
+        process.join(timeout=_STOP_GRACE_SECONDS)
+        with self._lock:
+            stopping = self._stopping
         if stopping:
             return
         logger.error(
@@ -352,6 +375,7 @@ class InferenceWorker:
                 logger.exception("Inference worker could not be restarted")
         with self._lock:
             self._died = True
+            self._exited_at = None
         if self.on_fatal is not None:
             self.on_fatal()
 

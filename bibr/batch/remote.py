@@ -13,10 +13,11 @@ Backpressure and failure policy (mirrors the bibr-training campaign script):
   under load. In-flight drops to ``--min-concurrency`` and the submit waits
   up to 60 seconds plus jitter. After an hour of backpressure, the attempt
   counts as a transient failure.
-* **5xx / connection errors / an upstream OCR-LLM outage** reported by a
-  failed job are *transient*: in-flight shrinks by one, the paper is retried
-  with backoff up to ``--retries`` times, and the last transient code is
-  recorded if it never recovers (resume runs it again by default).
+* **5xx / 408 (the upload stalled on its way) / connection errors / an upstream
+  OCR-LLM outage** reported by a failed job are *transient*: in-flight shrinks
+  by one, the paper is retried with backoff up to ``--retries`` times, and the
+  last transient code is recorded if it never recovers (resume runs it again by
+  default).
 * A job the serve failed with **504** ran out of its ``PIPELINE_TIMEOUT``: the
   serve is up, the paper was too slow. It is retried once (contention can
   starve a paper) without shrinking in-flight, then recorded as
@@ -676,7 +677,7 @@ class RemoteExecutor:
                 retry_at = now + delay
                 await self._wait_to_resubmit(min(delay, budget_end - now), deadline)
                 continue
-            if status >= 500:
+            if status >= 500 or status == 408:  # 408: the upload stopped on its way
                 raise TransientError(f"http_{status}", bounded_text(response.text, 300) or "")
             raise PermanentError(
                 f"http_{status}", bounded_text(response.text, 500) or "", http_status=status

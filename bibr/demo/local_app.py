@@ -21,12 +21,12 @@ import time
 import traceback
 import zipfile
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from html import escape as _esc
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import gradio as gr
 
@@ -401,6 +401,7 @@ def _extract_paper_for_zerogpu(
             "status": "shown_error",
             "heading": shown.heading,
             "paragraphs": list(shown.paragraphs),
+            "file_path": str(file_path),
         }
 
     from bibr.exceptions import (
@@ -439,8 +440,9 @@ def _extract_paper_for_zerogpu(
             "outage": bool(getattr(exc, "outage", False)),
             "message": str(exc),
             "traceback": traceback.format_exc(),
+            "file_path": str(file_path),
         }
-    return {"status": "ok", "paper_json": paper_json}
+    return {"status": "ok", "paper_json": paper_json, "file_path": str(file_path)}
 
 
 def _warm_up_pipeline(
@@ -1722,6 +1724,27 @@ def _build_status_summary(ocr_backend: str | None, mode: str, llm_backend: str |
     return f"{how}. {reading[:1].upper() + reading[1:]}." if reading else f"{how}."
 
 
+def _display_url(raw: str | None) -> str | None:
+    """Return *raw* stripped of any embedded userinfo for display in the settings panel."""
+    if not raw or not str(raw).strip():
+        return None
+    parts = urlsplit(str(raw).strip())
+    if not parts.scheme and not parts.netloc:
+        return str(raw).strip()
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parts.port}" if parts.port is not None else host
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def _active_preset_label(pipeline_state: Mapping[str, Any]) -> str | None:
+    shown = pipeline_state.get("preset_shown")
+    if shown and shown != "(current .env)":
+        return str(shown)
+    return None
+
+
 def _build_status_md(
     ocr_backend: str | None,
     llm_provider: str,
@@ -1729,6 +1752,11 @@ def _build_status_md(
     refs_strategy: str = "llm",
     llm_backend: str | None = None,
     mode: str = "xl",
+    *,
+    llm_base_url: str | None = None,
+    ocr_base_url: str | None = None,
+    crossref_enrich: bool | None = None,
+    preset: str | None = None,
 ) -> str:
     """The settings this demo runs with, for the "Settings in use" panel."""
     if mode == "standard":
@@ -1738,20 +1766,68 @@ def _build_status_md(
         mode_line = "xl (an LLM checks uncertain fields)"
         backend = f" via `{llm_backend}`" if llm_backend else ""
         llm = f"`{llm_provider}/{llm_model}`{backend}"
+        clean_llm_url = _display_url(llm_base_url)
+        if clean_llm_url:
+            llm = f"{llm} at `{clean_llm_url}`"
     if ocr_backend == "text-layer":
         reading = "the PDF text layer (`text-layer`), no OCR"
     elif not ocr_backend:
         reading = "OCR with the default backend for this machine"
     else:
         reading = f"OCR with `{ocr_backend}`"
+        clean_ocr_url = _display_url(ocr_base_url)
+        if clean_ocr_url:
+            reading = f"{reading} at `{clean_ocr_url}`"
     refs = "the local model" if refs_strategy == "ner" else "the LLM"
-    return "\n".join(
-        [
-            f"- **Mode:** {mode_line}",
-            f"- **PDF text:** {reading}",
-            f"- **Language model (LLM):** {llm}",
-            f"- **Reference parsing:** {refs} (`{refs_strategy}`)",
-        ]
+    lines = [
+        f"- **Mode:** {mode_line}",
+        f"- **PDF text:** {reading}",
+        f"- **Language model (LLM):** {llm}",
+        f"- **Reference parsing:** {refs} (`{refs_strategy}`)",
+    ]
+    if crossref_enrich is not None:
+        lines.append(f"- **Crossref enrichment:** {'on' if crossref_enrich else 'off'}")
+    if preset:
+        lines.append(f"- **Preset:** `{preset}`")
+    return "\n".join(lines)
+
+
+def _status_md_for(
+    settings,
+    *,
+    ocr_backend: str | None,
+    llm_backend: str | None,
+    refs: str | None,
+    mode: str,
+    preset: str | None = None,
+) -> str:
+    """Build the Settings-in-use panel from *settings* and effective pipeline state."""
+    llm_opts = getattr(settings, "llm", None)
+    llm_provider = getattr(llm_opts, "provider", "")
+    llm_model = getattr(llm_opts, "model", "")
+    llm_base_url = getattr(llm_opts, "base_url", None)
+    if not llm_base_url and llm_provider == "ollama":
+        llm_base_url = getattr(llm_opts, "ollama_base_url", None)
+    ocr_base_url: str | None = None
+    if ocr_backend in {"paddle-http", "glm-http", "serve-http"}:
+        ocr_base_url = getattr(settings, "OCR_BASE_URL", None)
+    elif ocr_backend in {"openai", "gemini", "anthropic"}:
+        ocr_base_url = getattr(getattr(settings, "ocr_vision", None), "base_url", None)
+    crossref_opts = getattr(settings, "crossref", None)
+    crossref_enrich = (
+        bool(getattr(crossref_opts, "enrich", False)) if crossref_opts is not None else None
+    )
+    return _build_status_md(
+        ocr_backend,
+        llm_provider,
+        llm_model,
+        _effective_refs(refs, settings, mode),
+        llm_backend,
+        mode,
+        llm_base_url=llm_base_url,
+        ocr_base_url=ocr_base_url,
+        crossref_enrich=crossref_enrich,
+        preset=preset,
     )
 
 
@@ -1824,6 +1900,7 @@ def _mode_toggle_state(
     llm_backend: str | None,
     current_mode: str,
     locked_standard: bool,
+    zerogpu: bool = False,
 ) -> tuple[bool, str]:
     """Return ``(interactive, info_text)`` for the demo's Standard/XL mode toggle."""
     from bibr.run_mode import llm_configured
@@ -1833,6 +1910,9 @@ def _mode_toggle_state(
             False,
             "Started with --standard (no LLM calls). Restart without --standard to switch modes.",
         )
+    if zerogpu:
+        # The GPU worker gets the mode of the start (gpu_config), whatever the page says.
+        return (False, "This demo reads papers on ZeroGPU in the mode it was started with.")
     if not llm_configured(settings, llm_backend) and current_mode == "standard":
         return (
             False,
@@ -1876,13 +1956,13 @@ async def _switch_demo_mode(
             "llm_backend",
             pipeline_state.get("llm_backend") or settings.llm.backend,
         )
-        return _build_status_md(
-            effective_ocr,
-            settings.llm.provider,
-            settings.llm.model,
-            _effective_refs(refs, settings, target_mode),
-            effective_backend,
-            target_mode,
+        return _status_md_for(
+            settings,
+            ocr_backend=effective_ocr,
+            llm_backend=effective_backend,
+            refs=refs,
+            mode=target_mode,
+            preset=_active_preset_label(pipeline_state),
         )
 
     base_ocr = pipeline_state.get("base_ocr_backend", pipeline_state["ocr_backend"])
@@ -1906,6 +1986,9 @@ async def _switch_demo_mode(
     pipeline_state["ocr_backend"] = effective_ocr
     pipeline_state["warm"] = False
     pipeline_state["loop"] = asyncio.get_running_loop()
+    pipeline_state["settings_version"] = int(pipeline_state.get("settings_version", 0)) + 1
+    if "preset_shown" in pipeline_state:
+        pipeline_state["preset_shown"] = None
 
     try:
         await old_pipeline.aclose()
@@ -1914,13 +1997,13 @@ async def _switch_demo_mode(
 
     new_mode = getattr(replacement, "mode", target_mode)
     effective_backend = getattr(replacement, "llm_backend", new_llm)
-    return _build_status_md(
-        effective_ocr,
-        settings.llm.provider,
-        settings.llm.model,
-        _effective_refs(refs, settings, new_mode),
-        effective_backend,
-        new_mode,
+    return _status_md_for(
+        settings,
+        ocr_backend=effective_ocr,
+        llm_backend=effective_backend,
+        refs=refs,
+        mode=new_mode,
+        preset=_active_preset_label(pipeline_state),
     )
 
 
@@ -1933,6 +2016,7 @@ async def _replace_demo_pipeline_with_preset(
     pipeline_factory,
     normalize_ocr_backend,
     refs: str | None,
+    on_commit: Callable[[], None] | None = None,
 ) -> str:
     """Apply one preset, atomically replace the demo pipeline, and close the old one."""
     from bibr.ocr.registry import ocr_route_chosen
@@ -1951,6 +2035,7 @@ async def _replace_demo_pipeline_with_preset(
         pipeline_state=pipeline_state,
         pipeline_factory=pipeline_factory,
         refs=refs,
+        on_commit=on_commit,
     )
 
 
@@ -1967,6 +2052,7 @@ async def _restore_demo_pipeline(
     pipeline_state: dict[str, Any],
     pipeline_factory,
     refs: str | None,
+    on_commit: Callable[[], None] | None = None,
 ) -> str:
     """Put back the settings the demo started with and rebuild its pipeline on them.
 
@@ -1991,6 +2077,7 @@ async def _restore_demo_pipeline(
         pipeline_state=pipeline_state,
         pipeline_factory=pipeline_factory,
         refs=refs,
+        on_commit=on_commit,
     )
 
 
@@ -2001,6 +2088,7 @@ async def _swap_demo_pipeline(
     pipeline_state: dict[str, Any],
     pipeline_factory,
     refs: str | None,
+    on_commit: Callable[[], None] | None = None,
 ) -> str:
     """Change *settings* with *apply*, replace the demo pipeline, and close the old one.
 
@@ -2042,6 +2130,9 @@ async def _swap_demo_pipeline(
     pipeline_state["pipeline"] = replacement
     pipeline_state["ocr_backend"] = effective_ocr
     pipeline_state["loop"] = asyncio.get_running_loop()
+    pipeline_state["settings_version"] = int(pipeline_state.get("settings_version", 0)) + 1
+    if on_commit is not None:
+        on_commit()
 
     try:
         await old_pipeline.aclose()
@@ -2050,13 +2141,13 @@ async def _swap_demo_pipeline(
 
     new_mode = getattr(replacement, "mode", "full")
     effective_backend = getattr(replacement, "llm_backend", new_llm)
-    return _build_status_md(
-        effective_ocr,
-        settings.llm.provider,
-        settings.llm.model,
-        _effective_refs(refs, settings, new_mode),
-        effective_backend,
-        new_mode,
+    return _status_md_for(
+        settings,
+        ocr_backend=effective_ocr,
+        llm_backend=effective_backend,
+        refs=refs,
+        mode=new_mode,
+        preset=_active_preset_label(pipeline_state),
     )
 
 
@@ -2139,11 +2230,6 @@ def create_local_demo(
         Settings, explicit=mode, llm_backend=llm_backend, llm_flags=llm_flags
     )
 
-    # The reference-parse strategy rides the pipeline's per-run config
-    # (mirrors `bibr chew --refs`) instead of mutating the process-global
-    # Settings; the status line shows the effective value.
-    effective_refs = _effective_refs(refs, Settings, run_mode)
-
     # Figure base64 images are only emitted when FIGURE_IMAGES is on; without
     # them a "no images" download would be identical to the full one, so we
     # only offer the second button when figures are actually present.
@@ -2170,6 +2256,7 @@ def create_local_demo(
         "mode": None if mode == "auto" else mode,
         "explicit_mode": None if mode == "auto" else mode,
         "locked_standard": locked_standard,
+        "settings_version": 0,
     }
     pipeline_lock = asyncio.Lock()
     logger.info(
@@ -2179,13 +2266,14 @@ def create_local_demo(
         "none" if run_mode == "standard" else llm_backend or Settings.llm.backend,
         getattr(pipeline, "memory_mode", memory_mode),
     )
-    status_md = _build_status_md(
-        effective_ocr,
-        Settings.llm.provider,
-        Settings.llm.model,
-        effective_refs,
-        getattr(pipeline_state["pipeline"], "llm_backend", llm_backend or Settings.llm.backend),
-        run_mode,
+    status_md = _status_md_for(
+        Settings,
+        ocr_backend=effective_ocr,
+        llm_backend=getattr(
+            pipeline_state["pipeline"], "llm_backend", llm_backend or Settings.llm.backend
+        ),
+        refs=refs,
+        mode=run_mode,
     )
 
     effective_llm_backend = getattr(
@@ -2248,6 +2336,7 @@ def create_local_demo(
         llm_backend=llm_backend,
         current_mode=run_mode,
         locked_standard=locked_standard,
+        zerogpu=zerogpu_active,
     )
     # On a public hosted demo whose mode is fixed (e.g. a Standard-mode Space),
     # hide the disabled local-CLI mode toggle so the uploader sits above the fold.
@@ -2290,6 +2379,7 @@ def create_local_demo(
                 llm_backend=pipeline_state["llm_backend"],
                 current_mode=cur_mode,
                 locked_standard=pipeline_state["locked_standard"],
+                zerogpu=zerogpu_active,
             )
             return gr.Radio(
                 value=cur_mode,
@@ -2310,6 +2400,8 @@ def create_local_demo(
                     elem_classes="bibr-hint",
                 )
 
+            preset_dropdown = None
+            switch_preset_fn = None
             if presets_enabled:
                 from bibr.presets import PresetManager, effective_env_file
 
@@ -2326,6 +2418,9 @@ def create_local_demo(
                 else:
                     env_file = effective_env_file()
                     active = manager.get_active(env_file) if env_file is not None else None
+                    pipeline_state["preset_shown"] = (
+                        active if active in preset_names else "(current .env)"
+                    )
                     # What "(current .env)" goes back to after a preset.
                     initial: _InitialSettings = {
                         "settings": copy.deepcopy(vars(Settings)),
@@ -2334,81 +2429,162 @@ def create_local_demo(
                     }
                     preset_dropdown = gr.Dropdown(
                         choices=["(current .env)"] + preset_names,
-                        value=active if active in preset_names else "(current .env)",
+                        value=pipeline_state["preset_shown"],
                         label="Configuration preset",
-                        interactive=True,
+                        info=(
+                            "This demo reads papers on ZeroGPU with the configuration "
+                            "it was started with."
+                            if zerogpu_active
+                            else None
+                        ),
+                        interactive=not zerogpu_active,
                     )
 
                     async def _switch_preset(name):
+                        if zerogpu_active:
+                            return _details_now()
+                        normalized = name if name else "(current .env)"
                         try:
                             async with pipeline_lock:
-                                if name == "(current .env)" or not name:
-                                    if pipeline_state.get("preset") is None:
-                                        return status_md
-                                    status = await _restore_demo_pipeline(
+                                if normalized == pipeline_state["preset_shown"]:
+                                    return _details_now()
+                                if normalized == "(current .env)":
+                                    if (
+                                        pipeline_state.get("preset") is None
+                                        and pipeline_state["preset_shown"] is not None
+                                    ):
+                                        pipeline_state["preset_shown"] = "(current .env)"
+                                        return _details_now()
+
+                                    def _commit_restore() -> None:
+                                        pipeline_state["preset"] = None
+                                        pipeline_state["preset_shown"] = "(current .env)"
+                                        pipeline_state["base_ocr_backend"] = initial["ocr_backend"]
+                                        pipeline_state["warm"] = False
+
+                                    return await _restore_demo_pipeline(
                                         initial,
                                         settings=Settings,
                                         pipeline_state=pipeline_state,
                                         pipeline_factory=LocalPipeline,
                                         refs=refs,
+                                        on_commit=_commit_restore,
                                     )
-                                    pipeline_state["preset"] = None
-                                    pipeline_state["base_ocr_backend"] = initial["ocr_backend"]
+                                from bibr.ocr.registry import ocr_route_chosen
+
+                                def _commit_preset() -> None:
+                                    pipeline_state["preset"] = normalized
+                                    pipeline_state["preset_shown"] = normalized
+                                    pipeline_state["base_ocr_backend"] = (
+                                        normalize_ocr_backend(Settings.ocr.backend)
+                                        if ocr_route_chosen(Settings)
+                                        else None
+                                    )
                                     pipeline_state["warm"] = False
-                                    return status
-                                status = await _replace_demo_pipeline_with_preset(
-                                    name,
+
+                                return await _replace_demo_pipeline_with_preset(
+                                    normalized,
                                     manager=manager,
                                     settings=Settings,
                                     pipeline_state=pipeline_state,
                                     pipeline_factory=LocalPipeline,
                                     normalize_ocr_backend=normalize_ocr_backend,
                                     refs=refs,
+                                    on_commit=_commit_preset,
                                 )
-                                pipeline_state["preset"] = name
-                                from bibr.ocr.registry import ocr_route_chosen
-
-                                pipeline_state["base_ocr_backend"] = (
-                                    normalize_ocr_backend(Settings.ocr.backend)
-                                    if ocr_route_chosen(Settings)
-                                    else None
-                                )
-                                pipeline_state["warm"] = False
-                                return status
                         except Exception as e:
                             raise gr.Error(f"Failed to apply preset: {e}") from e
 
-                    # The details, then the summary, mode toggle, and cold-start notice.
-                    preset_dropdown.change(
-                        fn=_switch_preset,
-                        inputs=[preset_dropdown],
-                        outputs=[status_display],
-                        api_visibility="private",
-                    ).then(
-                        fn=lambda: (_summary_now(), _mode_toggle_update(), _notice_update()),
-                        outputs=[status_line, mode_toggle, first_run_notice],
-                        show_progress="hidden",
-                        api_visibility="private",
-                    )
+                    switch_preset_fn = _switch_preset
+
+        def _details_now() -> str:
+            current = pipeline_state["pipeline"]
+            cur_mode = _current_mode()
+            return _status_md_for(
+                Settings,
+                ocr_backend=pipeline_state["ocr_backend"],
+                llm_backend=getattr(current, "llm_backend", llm_backend or Settings.llm.backend),
+                refs=refs,
+                mode=cur_mode,
+                preset=_active_preset_label(pipeline_state),
+            )
+
+        # Keep the initial panel consistent with _details_now() when an active preset
+        # was detected at startup.
+        status_display.value = _details_now()
+
+        settings_version_state = (
+            None if zerogpu_active else gr.State(value=pipeline_state["settings_version"])
+        )
+        settings_shown: list[Any] = [status_line, status_display, mode_toggle]
+        if preset_dropdown is not None:
+            settings_shown.append(preset_dropdown)
+        if settings_version_state is not None:
+            settings_shown.append(settings_version_state)
+
+        def _settings_now() -> dict:
+            """What the page says about the settings, which are the same for everyone."""
+            updates: dict[Any, Any] = {
+                status_line: _summary_now(),
+                status_display: _details_now(),
+                mode_toggle: _mode_toggle_update(),
+            }
+            if preset_dropdown is not None:
+                updates[preset_dropdown] = gr.update(
+                    value=pipeline_state["preset_shown"],
+                    interactive=not zerogpu_active,
+                )
+            if settings_version_state is not None:
+                updates[settings_version_state] = pipeline_state["settings_version"]
+            return updates
+
+        if preset_dropdown is not None and switch_preset_fn is not None:
+            # The details, then the summary, mode toggle, version state, and cold-start notice.
+            preset_dropdown.input(
+                fn=switch_preset_fn,
+                inputs=[preset_dropdown],
+                outputs=[status_display],
+                api_visibility="private",
+            ).then(
+                fn=lambda: {**_settings_now(), first_run_notice: _notice_update()},
+                outputs=[*settings_shown, first_run_notice],
+                show_progress="hidden",
+                api_visibility="private",
+            )
 
         async def _on_mode_change(selected_mode):
+            if zerogpu_active:
+                return {**_settings_now(), first_run_notice: _notice_update()}
             try:
                 async with pipeline_lock:
-                    status = await _switch_demo_mode(
+                    await _switch_demo_mode(
                         selected_mode,
                         settings=Settings,
                         pipeline_state=pipeline_state,
                         pipeline_factory=LocalPipeline,
                         refs=refs,
                     )
+                    return {**_settings_now(), first_run_notice: _notice_update()}
             except Exception as e:
                 raise gr.Error(f"Failed to switch mode: {e}") from e
-            return _summary_now(), status, _notice_update(), _mode_toggle_update()
+
+        # Every page load gets the page as it was built at the start, but a switch
+        # since then holds for everyone. Outside the queue, whose places are for papers.
+        async def _on_page_load():
+            return {**_settings_now(), first_run_notice: _notice_update()}
+
+        demo.load(
+            fn=_on_page_load,
+            outputs=[*settings_shown, first_run_notice],
+            queue=False,
+            show_progress="hidden",
+            api_visibility="private",
+        )
 
         mode_toggle.input(
             fn=_on_mode_change,
             inputs=[mode_toggle],
-            outputs=[status_line, status_display, first_run_notice, mode_toggle],
+            outputs=[*settings_shown, first_run_notice],
             show_progress="hidden",
             api_visibility="private",
         )
@@ -2635,7 +2811,30 @@ def create_local_demo(
                     updates[button] = gr.DownloadButton(value=path, visible=bool(path))
             return updates
 
-        async def _process_file(file_path, progress=gr.Progress()):
+        def _settings_changed() -> dict:
+            """Refuse a run on a page that shows settings which are not in use."""
+            return {
+                **_cleared(
+                    _error_html(
+                        _ShownError(
+                            "This page did not show the settings in use",
+                            "Your paper was not read. The settings are the same for everyone "
+                            "who uses this demo, and they can change while a page is open.",
+                            "The page shows them now. To go on with them, click "
+                            "<strong>Extract</strong> again.",
+                        )
+                    )
+                ),
+                **_settings_now(),
+            }
+
+        async def _process_file(
+            file_path,
+            shown_mode=None,
+            shown_details=None,
+            shown_version=None,
+            progress=gr.Progress(),
+        ):
             if file_path is None:
                 return _cleared(
                     _error_html(
@@ -2666,6 +2865,19 @@ def create_local_demo(
                     downloading=downloading,
                 )
                 async with pipeline_lock:
+                    # With the lock held no switch can come between this and the run.
+                    # Both the monotonic version and the rendered details (mode, endpoints,
+                    # Crossref enrichment, preset) must match what is in use.
+                    stale_version = (
+                        shown_version is not None
+                        and shown_version != pipeline_state["settings_version"]
+                    )
+                    stale_details = shown_details is not None and (
+                        shown_mode,
+                        shown_details,
+                    ) != (_current_mode(), _details_now())
+                    if stale_version or stale_details:
+                        return _settings_changed()
                     try:
                         paper_json = await _process_upload(
                             pipeline_state["pipeline"],
@@ -2807,13 +3019,19 @@ def create_local_demo(
         def _select_sample() -> dict:
             return {file_input: _copy_sample_paper(), **_new_selection(has_file=True)}
 
-        sample_loaded = sample_btn.click(
-            fn=_select_sample,
-            outputs=[file_input, *selection_outputs],
-            show_progress="hidden",
-            api_visibility="private",
-        )
+        def _on_sample(cancels=None):
+            return sample_btn.click(
+                fn=_select_sample,
+                outputs=[file_input, *selection_outputs],
+                show_progress="hidden",
+                api_visibility="private",
+                cancels=cancels,
+            )
+
+        # The runs that another file stops: their result would come up beside it.
+        runs: list = []
         if gpu_result_state is not None:
+            sample_loaded = _on_sample()
             gpu_config: _ZeroGPUConfig = {
                 "mode": run_mode,
                 "ocr_backend": effective_ocr,
@@ -2836,6 +3054,9 @@ def create_local_demo(
                             )
                         )
                     )
+                # The worker cannot be stopped, so another file may be chosen by now.
+                if payload.get("file_path", file_path) != file_path:
+                    return gr.skip()
                 status = payload.get("status")
                 if status == "shown_error":
                     return _cleared(
@@ -2893,26 +3114,34 @@ def create_local_demo(
                     api_visibility="private",
                 )
         else:
-            for trigger in (run_btn.click, sample_loaded.success):
-                trigger(
+
+            def _on_run(trigger):
+                return trigger(
                     fn=_process_file,
-                    inputs=[file_input],
-                    outputs=result_outputs,
+                    inputs=[file_input, mode_toggle, status_display, settings_version_state],
+                    outputs=[*settings_shown, *result_outputs],
                     show_progress_on=[result_card],
                     api_visibility="private",
                 )
-        # A new or removed file hides the last paper's results.
+
+            runs.append(_on_run(run_btn.click))
+            # The sample stops a run of Extract only, never the run it starts itself.
+            sample_loaded = _on_sample(cancels=list(runs))
+            runs.append(_on_run(sample_loaded.success))
+        # A new or removed file hides the last paper's results and stops the run in work.
         file_input.upload(
             fn=lambda: _new_selection(has_file=True, message=_READY_HTML),
             outputs=selection_outputs,
             show_progress="hidden",
             api_visibility="private",
+            cancels=runs or None,
         )
         file_input.clear(
             fn=lambda: _new_selection(has_file=False),
             outputs=selection_outputs,
             show_progress="hidden",
             api_visibility="private",
+            cancels=runs or None,
         )
 
     if queue_max_size is not None:

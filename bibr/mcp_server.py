@@ -45,6 +45,7 @@ import os
 import stat
 import sys
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager, redirect_stdout
 from pathlib import Path
@@ -607,7 +608,9 @@ def _write_file(
     """Write *text* to *out* inside an allowed root; returns the bytes written.
 
     Refuses to overwrite an existing file unless *overwrite*, never writes
-    through a symbolic link, and refuses hidden files and directories.
+    through a symbolic link, and refuses hidden files and directories. When the
+    write fails, no part of a new file is left behind, and a file that was there
+    keeps its content unless it could only be written in place.
     """
     # Only the parent is resolved: the file itself must not be a symlink,
     # wherever it points.
@@ -615,6 +618,7 @@ def _write_file(
     # Before mkdir, so a refused path leaves no hidden directory behind.
     _refuse_hidden(out, target, roots)
     target.parent.mkdir(parents=True, exist_ok=True)
+    info: os.stat_result | None = None
     try:
         info = target.lstat()
     except FileNotFoundError:
@@ -628,14 +632,36 @@ def _write_file(
             raise ToolError(
                 f"refusing to overwrite existing file {out} (pass overwrite=True to replace it)"
             )
+        # Replacing a file asks for rights on the folder only: opening it first keeps
+        # a write-protected one safe.
+        os.close(os.open(target, os.O_WRONLY | _O_NOFOLLOW | _O_BINARY))
+    # A new text goes to a file beside the old one, which it replaces once it is
+    # complete. Two files are written in place: one with other names (hard links),
+    # which would keep the old text, and one in a folder that takes no new file.
+    in_place = info is not None and (info.st_nlink > 1 or not os.access(target.parent, os.W_OK))
+    part = target
+    if overwrite and not in_place:
+        part = target.parent / f".bibr-{uuid.uuid4().hex[:12]}.tmp"
     # O_NOFOLLOW and O_EXCL hold the lstat's verdict at open time: a
     # symlink planted in between fails the open instead of being followed.
-    flags = os.O_WRONLY | os.O_CREAT | _O_NOFOLLOW | _O_BINARY
-    flags |= os.O_TRUNC if overwrite else os.O_EXCL
-    with open(os.open(target, flags, 0o666), "w", encoding="utf-8", newline=newline) as fh:
-        fh.write(text)
-        fh.flush()
-        return os.fstat(fh.fileno()).st_size
+    flags = os.O_WRONLY | _O_NOFOLLOW | _O_BINARY
+    flags |= os.O_TRUNC if in_place else os.O_CREAT | os.O_EXCL
+    mode = 0o666 if info is None else stat.S_IMODE(info.st_mode)
+    fd = os.open(part, flags, mode)
+    try:
+        with open(fd, "w", encoding="utf-8", newline=newline) as fh:
+            fh.write(text)
+            fh.flush()
+            size = os.fstat(fh.fileno()).st_size
+        if part != target:
+            if info is not None:
+                os.chmod(part, mode)
+            os.replace(part, target)
+    except BaseException:
+        if not in_place:
+            part.unlink(missing_ok=True)
+        raise
+    return size
 
 
 def _exit_if_terminating() -> None:
