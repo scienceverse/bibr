@@ -77,19 +77,32 @@ def test_serve_image_pins_the_runtime_of_its_stack():
     """The classifier revisions carry both Torch weights and an onnx/ bundle.
     The default serve image is the ONNX stack and fetches only onnx/* for the
     classifiers, while the Torch stack ignores onnx/* and pins ML_RUNTIME=torch."""
-    dockerfile = Path("Dockerfile.serve").read_text()
+    import re
+
+    code = _dockerfile_code()
     # The default stack is the ONNX one; the runtime the image pins is the stack's.
-    assert "ARG ML_STACK=onnx" in dockerfile
-    assert "ENV ML_RUNTIME=${ML_STACK}" in dockerfile
-    assert dockerfile.count("ignore_patterns=['onnx/*']") == 2
-    assert (
-        "snapshot_download('${PAPER_CLASSIFIER_MODEL}', revision='${PAPER_CLASSIFIER_REVISION}', allow_patterns=['onnx/*'])"
-        in dockerfile
+    assert "ARG ML_STACK=onnx" in code
+    assert "ENV ML_RUNTIME=${ML_STACK}" in code
+    match = re.search(
+        r'if \[ "\$ML_STACK" = "onnx" \]; then(?P<onnx>.*?)else(?P<torch>.*?)fi',
+        code,
+        re.DOTALL,
     )
-    assert (
-        "snapshot_download('${SECTION_CLASSIFIER_MODEL}', revision='${SECTION_CLASSIFIER_REVISION}', allow_patterns=['onnx/*'])"
-        in dockerfile
-    )
+    assert match is not None, "Expected an ML_STACK=onnx/else classifier bake branch"
+    onnx_branch = match.group("onnx")
+    torch_branch = match.group("torch")
+
+    # ONNX branch downloads only onnx/* for both classifiers and never ignores onnx/*.
+    assert "PAPER_CLASSIFIER_MODEL" in onnx_branch
+    assert "SECTION_CLASSIFIER_MODEL" in onnx_branch
+    assert len(re.findall(r"allow_patterns\s*=\s*\[['\"]onnx/\*['\"]\]", onnx_branch)) == 2
+    assert "ignore_patterns" not in onnx_branch
+
+    # Torch branch ignores onnx/* for both classifiers and never restricts to allow_patterns.
+    assert "PAPER_CLASSIFIER_MODEL" in torch_branch
+    assert "SECTION_CLASSIFIER_MODEL" in torch_branch
+    assert len(re.findall(r"ignore_patterns\s*=\s*\[['\"]onnx/\*['\"]\]", torch_branch)) == 2
+    assert "allow_patterns" not in torch_branch
 
 
 def _dockerfile_code() -> str:

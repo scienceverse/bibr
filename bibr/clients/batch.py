@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -294,13 +295,22 @@ class AnthropicBatchAdapter:
         timeout_s: float = 86400,
         progress: Callable[[str], None] | None = None,
     ) -> dict[str, BaseModel | BatchError]:
+        # Validate polling interval before submitting any paid batch request.
+        if poll_interval is None:
+            effective_poll_interval = float(self._settings.llm.batch_poll_interval_s)
+            if not math.isfinite(effective_poll_interval) or effective_poll_interval <= 0:
+                raise ValueError(
+                    "LLM_BATCH_POLL_INTERVAL_S must be a positive finite number, "
+                    f"got {self._settings.llm.batch_poll_interval_s!r}"
+                )
+        else:
+            effective_poll_interval = float(poll_interval)
+            if not math.isfinite(effective_poll_interval) or effective_poll_interval < 0:
+                raise ValueError(
+                    f"poll_interval must be a non-negative finite number, got {poll_interval!r}"
+                )
         # Submit, manifest verification and retrieval must see the same rows,
         # including when callers stream requests from a generator.
-        effective_poll_interval = (
-            float(self._settings.llm.batch_poll_interval_s)
-            if poll_interval is None
-            else poll_interval
-        )
         requests = list(requests)
         state_path = Path(state_path) if state_path else None
         if state_path and state_path.exists():

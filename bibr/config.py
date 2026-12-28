@@ -862,6 +862,7 @@ class LlmOptions(_BibrSettings):
     )
     batch_poll_interval_s: int = Field(
         60,
+        ge=1,
         description="Poll interval in seconds for the offline batch LLM layer's job status checks.",
     )
 
