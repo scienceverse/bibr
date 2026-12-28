@@ -3205,3 +3205,49 @@ def test_a_long_list_of_addresses_does_not_part_the_byline_from_its_contact_line
 
     assert [(a.family, a.email) for a in authors if a.email] == [("Sun", "quiet.life@mail.org")]
     assert [a.family for a in authors if a.corresponding] == ["Sun"]
+
+
+@pytest.mark.parametrize("pre_addressed", [False, True])
+@pytest.mark.parametrize("second_first", [False, True])
+def test_second_address_with_wrapped_tld_behind_address_list_does_not_migrate_to_substring_surname(
+    pre_addressed, second_first
+):
+    """Combined title-page-rows + second-email-address invariant.
+
+    When a multi-row affiliation list separates the byline from a correspondence line
+    containing a wrapped TLD, ``long.chunlin@west.ac.uk`` identifies already-addressed
+    Chunlin Long and must never migrate to unassigned co-author Wei Lin (whose surname
+    is a 3-letter substring of ``chunlin``).
+    """
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    pair = ["long@east.org", "long.chunlin@west. ac.uk"]
+    if second_first:
+        pair.reverse()
+    contents = _make_contents_with_text(
+        [
+            "Ethnobotany Study",
+            "Chunlin Long1*, Wei Lin2",
+            "1 West University, Kunming, China,",
+            "2 East Institute, Beijing, China,",
+            "3 North College, Shanghai, China,",
+            "4 South Lab, Guangzhou, China",
+            f"* Correspondence: {'; '.join(pair)}",
+        ]
+    )
+    for sentence in contents.sentences[2:6]:
+        sentence.paragraph_id = 2
+    authors = _authors(("Chunlin", "Long"), ("Wei", "Lin"))
+    if pre_addressed:
+        authors[0].email = "long@east.org"
+        authors[0].corresponding = True
+
+    AuthorEmailHarvester(contents).harvest(authors)
+
+    expected_long = (
+        "long@east.org" if (pre_addressed or not second_first) else "long.chunlin@west.ac.uk"
+    )
+    assert [(a.family, a.email, a.corresponding) for a in authors] == [
+        ("Long", expected_long, True),
+        ("Lin", None, False),
+    ]
