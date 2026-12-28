@@ -939,7 +939,7 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
         return None
 
     first = pieces[0]
-    html_cols = first.n_cols
+    html_cols = max(p.n_cols for p in pieces)
     explicit_hdr = table.get("header_rows")
     if first.header_rows > 0:
         first_hdr_n = first.header_rows
@@ -951,12 +951,18 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
         first_hdr_n = 1
         contents_hdr_n = 1
 
-    html_body_rows_list: list[tuple[GridCell, ...]] = list(first.grid[first_hdr_n:])
+    def _pad_html_row(row: tuple[GridCell, ...], width: int) -> tuple[GridCell, ...]:
+        if len(row) >= width:
+            return row
+        r_idx = row[0].row_start if row else 0
+        return row + tuple(GridCell(r_idx, c, 1, 1, "", False) for c in range(len(row), width))
+
+    html_body_rows_list: list[tuple[GridCell, ...]] = [
+        _pad_html_row(row, html_cols) for row in first.grid[first_hdr_n:]
+    ]
     for piece in pieces[1:]:
-        if piece.header_rows > 0:
-            html_body_rows_list.extend(piece.grid[piece.header_rows :])
-        else:
-            html_body_rows_list.extend(piece.grid)
+        piece_body = piece.grid[piece.header_rows :] if piece.header_rows > 0 else piece.grid
+        html_body_rows_list.extend(_pad_html_row(row, html_cols) for row in piece_body)
 
     contents_body_rows_list = contents_rows[contents_hdr_n:]
     html_body_rows = len(html_body_rows_list)

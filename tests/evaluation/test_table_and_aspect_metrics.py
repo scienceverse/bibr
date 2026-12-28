@@ -534,6 +534,57 @@ class TestAspectMetrics:
         assert all(not c.is_header for c in parsed_flat.grid[1])
         assert all(not c.is_header for c in parsed_flat.grid[2])
 
+    def test_html_contents_consistency_handles_varying_piece_widths(self):
+        # Continuation piece narrower than piece 0 (piece 0 captured a trailing empty column
+        # and contents right-pads piece 1 with "" via _with_empty_last_columns) MUST NOT
+        # raise ValueError in strict zip and MUST report consistent=1.0.
+        padded_cont = {
+            "html": (
+                "<table><thead><tr><th>Var</th><th>Val</th><th></th></tr></thead>"
+                "<tbody><tr><td>A</td><td>1</td><td></td></tr></tbody></table>\n"
+                "<table><thead><tr><th>Var</th><th>Val</th></tr></thead>"
+                "<tbody><tr><td>B</td><td>2</td></tr></tbody></table>"
+            ),
+            "header_rows": 1,
+            "contents": [["Var", "Val", ""], ["A", "1", ""], ["B", "2", ""]],
+        }
+        chk_ok = check_html_contents_consistency(padded_cont)
+        assert chk_ok is not None
+        assert chk_ok["consistent"] == 1.0
+        assert chk_ok["cols_match"] == 1.0
+        assert chk_ok["body_cell_positional_acc"] == 1.0
+        assert chk_ok["html_cols"] == 3
+
+        # If contents puts non-empty data in the padded trailing column where piece 1 has
+        # no cell, positional consistency MUST fail without crashing.
+        mismatch_padded = {
+            "html": padded_cont["html"],
+            "header_rows": 1,
+            "contents": [["Var", "Val", ""], ["A", "1", ""], ["B", "2", "EXTRA"]],
+        }
+        chk_bad = check_html_contents_consistency(mismatch_padded)
+        assert chk_bad is not None
+        assert chk_bad["consistent"] == 0.0
+        assert chk_bad["body_cell_positional_acc"] < 1.0
+
+        # Continuation piece wider than piece 0 while contents truncates to piece 0's width
+        # MUST fail cols_match without crashing.
+        wider_cont_truncated = {
+            "html": (
+                "<table><thead><tr><th>Var</th><th>Val</th></tr></thead>"
+                "<tbody><tr><td>A</td><td>1</td></tr></tbody></table>\n"
+                "<table><thead><tr><th>Var</th><th>Val</th><th>Extra</th></tr></thead>"
+                "<tbody><tr><td>B</td><td>2</td><td>3</td></tr></tbody></table>"
+            ),
+            "header_rows": 1,
+            "contents": [["Var", "Val"], ["A", "1"], ["B", "2"]],
+        }
+        chk_trunc = check_html_contents_consistency(wider_cont_truncated)
+        assert chk_trunc is not None
+        assert chk_trunc["html_cols"] == 3
+        assert chk_trunc["cols_match"] == 0.0
+        assert chk_trunc["consistent"] == 0.0
+
     def test_score_xrefs_aligns_renumbered_bibs_and_rejects_unrelated_markers(self):
         # 1. Completely unrelated citation markers targeting the same positional bib_id
         # MUST NEVER receive perfect span or link F1.
