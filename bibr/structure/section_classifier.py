@@ -42,9 +42,10 @@ from bibr.utils.model_overrides import note_inference_failure, note_inference_su
 from bibr.utils.text import normalize_text
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from bibr.clients.llm_protocol import LlmClient
+    from bibr.paper_contents import PaperSection
     from bibr.pipeline.classifier_resources import ClassifierResources
     from bibr.structure.section_classifier_common import SectionClassifier
 
@@ -347,10 +348,24 @@ def may_be_ai_topic(header_text: str) -> bool:
     )
 
 
-def is_case_report_heading(header_text: str) -> bool:
-    """Whether a heading reads "Case report", "Case presentation" or the like."""
-    header = normalize_text(header_text).strip(_NUMBER_REST)
-    return _CASE_REPORT_RE.fullmatch(header) is not None
+def type_case_reports(sections: Iterable[PaperSection]) -> None:
+    """Type "Case report" below the abstract or introduction as methods, as PubMed does.
+
+    Above a title "CASE REPORT" is the kind of article.
+    """
+    opening = (CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS, CanonicalSection.INTRODUCTION)
+    text_began = False
+    for section in sections:
+        header = normalize_text(section.header or "").strip(_NUMBER_REST)
+        if (
+            text_began
+            and section.level > 0
+            and section.section_type != CanonicalSection.ABSTRACT
+            and _CASE_REPORT_RE.fullmatch(header)
+        ):
+            section.section_type = CanonicalSection.METHODS
+            section.classification_source, section.classification_score = "exact_alias", 1.0
+        text_began = text_began or section.section_type in opening
 
 
 def is_salutation(header_text: str) -> bool:
