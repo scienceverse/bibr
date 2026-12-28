@@ -586,9 +586,15 @@ async def test_sink_backed_consolidation_is_deterministic_by_bib_id_and_service(
     ]
     enriched = copy.deepcopy(core)
     enriched["bib_match"] = [
-        {"bib_id": 1, "service": "other", "doi": "10.1234/other"},
-        {"bib_id": 2, "service": "crossref", "doi": "10.1234/printed", "volume": "2"},
-        {"bib_id": 1, "service": "crossref", "doi": "10.1234/preferred"},
+        {"bib_id": 1, "service": "other", "doi": "10.1234/other", "score": 1.0},
+        {
+            "bib_id": 2,
+            "service": "crossref",
+            "doi": "10.1234/printed",
+            "volume": "2",
+            "score": 1.0,
+        },
+        {"bib_id": 1, "service": "crossref", "doi": "10.1234/preferred", "score": 1.0},
     ]
     fs = FileState(path=tmp_path / "paper.pdf", paper=MagicMock(validation_issues=[]))
     fs.paper.export_to_json.side_effect = [core, enriched]
