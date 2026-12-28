@@ -1317,6 +1317,11 @@ def _year_led_title_reference(ref: PaperReference, citation: str) -> PaperRefere
 # numeric citation links never shift off-by-one.
 _UNRESOLVED_NER_SLOT_PREFIX = "[unresolved_ner_slot"
 _UNRESOLVED_NER_SLOT_RE = re.compile(r"^\[unresolved_ner_slot(?:\s+#\d+)?\]\s*")
+_BARE_LOCATOR_FRAGMENT_RE = re.compile(
+    r"^(?:[cppsСс]\.?\s*\d+(?:\s*[-–—]\s*\d+)?\.?|pp?\.?\s*\d+(?:\s*[-–—]\s*\d+)?\.?)$",
+    re.IGNORECASE,
+)
+_UNRESOLVED_SLOT_MIN_CHARS = 20
 
 # Truncation tail-recovery helpers for >256-token references (e.g. consortium
 # author lists) parsed through OnnxRefParser / RefParser.
@@ -4166,12 +4171,18 @@ class ReferenceExtractor:
                     None if "editorial_note" in fired else _printed_entry_number(ref_text)
                 )
                 raw_body = collapse_ws(parser_text)
-                if (
-                    printed_number is not None
-                    and printed_number > 0
-                    and raw_body
+                looks_substantive = bool(
+                    raw_body
                     and any(ch.isalnum() for ch in raw_body)
-                ):
+                    and not _BARE_LOCATOR_FRAGMENT_RE.fullmatch(raw_body)
+                    and (
+                        len(raw_body) >= _UNRESOLVED_SLOT_MIN_CHARS
+                        or bool(_DOI_RESCUE_BARE_RE.search(raw_body))
+                        or "http" in raw_body.lower()
+                        or "www." in raw_body.lower()
+                    )
+                )
+                if printed_number is not None and printed_number > 0 and looks_substantive:
                     existing_note = (ref_fields.get("note") or "").strip()
                     slot_note = f"{_UNRESOLVED_NER_SLOT_PREFIX} #{printed_number}] {raw_body}"
                     if existing_note and existing_note not in raw_body:

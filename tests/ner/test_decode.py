@@ -97,9 +97,14 @@ def test_non_numeric_year_is_dropped():
     assert map_fields_to_paper_ref({"YEAR": "in press"}) == {}
 
 
-@pytest.mark.parametrize("fragment", ["23", "145", "18.11", "1234", "1449", "2100", "9999"])
+@pytest.mark.parametrize("fragment", ["23", "145", "18.11", "1234", "1299", "2100", "9999"])
 def test_short_or_implausible_year_fragments_are_dropped(fragment):
     assert map_fields_to_paper_ref({"YEAR": fragment}) == {}
+
+
+@pytest.mark.parametrize(("span", "year"), [("1403", 1403), ("1398", 1398)])
+def test_hijri_four_digit_years_are_preserved(span, year):
+    assert map_fields_to_paper_ref({"YEAR": span}) == {"year": year}
 
 
 def test_pages_map_to_first_and_last_page():

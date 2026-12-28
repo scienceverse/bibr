@@ -1586,3 +1586,85 @@ async def test_springer_chapter_doi_keeps_the_part_behind_a_space():
         (reference,) = await extractor.extract(pd.DataFrame({"text": [entry], "page_number": [9]}))
 
     assert reference.doi == "10.1007/978-3-642-28362-8_14"
+
+
+def test_web_lead_title_recovers_ellipsis_truncated_title_with_stray_container():
+    # Repro 10.2478_joeb-2022-0001 bib[2]: INT8 batch=1 cut title at "Electrical imp"
+    # and tagged the remainder as container.
+    text = (
+        'Timeline - Overview for "Electrical imp... in Publications - Dimensions. '
+        "Available at: https://app.dimensions.ai/analytics/publication/overview/timeline"
+    )
+    fields = {
+        "title": 'Timeline - Overview for "Electrical imp',
+        "container": "Publications - Dimensions",
+    }
+    repaired, fired = _repair(fields, text)
+    assert "web_lead_title" in fired
+    assert repaired["title"] == (
+        'Timeline - Overview for "Electrical imp... in Publications - Dimensions'
+    )
+    assert repaired["container"] is None
+
+
+def test_title_responsibility_cuts_bracketed_authors_and_editorial_intros():
+    # Repro 10.32847_ln.2020.10-2.09 bib[4], bib[10], bib[18].
+    f1, fired1 = _repair(
+        {
+            "title": (
+                "Адміністративне право : [підручник] / "
+                "[Ю.П. Битяк, В.М. Гаращук, В.В. Зуй та ін.] ; за заг"
+            ),
+            "year": 2010,
+        },
+        "Адміністративне право : [підручник] / [Ю.П. Битяк, В.М. Гаращук, В.В. Зуй та ін.] ; "
+        "за заг. ред. Ю.П. Битяка. Х. : Право, 2010. 624 с.",
+    )
+    assert "title_responsibility" in fired1
+    assert f1["title"] == "Адміністративне право : [підручник]"
+
+    f2, fired2 = _repair(
+        {
+            "title": "Адміністративна реформа для людини: науково-практичний нарис / за заг",
+            "year": 2001,
+        },
+        "Адміністративна реформа для людини: науково-практичний нарис / за заг. ред. І. Б. Коліушка. 2001.",
+    )
+    assert "title_responsibility" in fired2
+    assert f2["title"] == "Адміністративна реформа для людини: науково-практичний нарис"
+
+
+def test_title_year_tail_handles_glued_period_and_web_trailing_comma_year():
+    # Repro 10.1136_bmjnph-2021-000323 bib[19] and bib[27].
+    t1 = (
+        "Leicester A, Oldfield Z. An Analysis of Consumer Panel Data, IFS Working Paper "
+        "W09/09. 2009.Institute for Fiscal Studies. Available: https://ifs.org.uk/wps/wp0909.pdf"
+    )
+    f1, fired1 = _repair(
+        {
+            "authors": "Leicester A, Oldfield Z",
+            "title": (
+                "An Analysis of Consumer Panel Data, IFS Working Paper W09/09. "
+                "2009.Institute for Fiscal Studies"
+            ),
+        },
+        t1,
+    )
+    assert "title_year_tail" in fired1
+    assert f1["year"] == 2009
+    assert f1["title"] == "An Analysis of Consumer Panel Data, IFS Working Paper W09/09"
+
+    t2 = (
+        "Department for Environment, Food and Rural Affairs. Family food 2015, 2017. "
+        "Available: https://assets.publishing.service.gov.uk/familyfood-2015.pdf [Accessed 21 Feb 2022]."
+    )
+    f2, fired2 = _repair(
+        {
+            "authors": "Department for Environment, Food and Rural Affairs",
+            "title": "Family food 2015, 2017",
+        },
+        t2,
+    )
+    assert "title_year_tail" in fired2
+    assert f2["year"] == 2017
+    assert f2["title"] == "Family food 2015"

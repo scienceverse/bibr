@@ -22,8 +22,9 @@ _PAGE_SPAN_RE = re.compile(
 )
 
 # A publication year printed as its own token inside a YEAR span
-# ("18.11.2011", "March 3, 2011", "2011a"). Plausible range: 1450..2099.
-_YEAR_IN_SPAN_RE = re.compile(r"(?<!\d)(14[5-9]\d|1[5-9]\d\d|20\d\d)(?!\d)")
+# ("18.11.2011", "March 3, 2011", "2011a", or Solar/Islamic Hijri "1403").
+# Plausible range: 1300..2099.
+_YEAR_IN_SPAN_RE = re.compile(r"(?<!\d)(1[3-9]\d\d|20\d\d)(?!\d)")
 
 # BIO field name -> PaperReference field name. Every field type in the tag
 # scheme has a target: the five that used to be dropped here (ARXIV, PMID,

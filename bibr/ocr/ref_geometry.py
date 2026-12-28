@@ -46,8 +46,9 @@ def _find_two_column_split(lines: list[LineRecord], *, min_gap: float = 4.0) -> 
 
     Restricted to the central 50% of the page width so margin line numbers or
     gutter-aligned entry numbers never look like a second text column, and
-    requires at least two non-spanning lines on each side covering at least
-    half the page's lines.
+    requires vertically overlapping left and right columns covering at least
+    half the page's lines with balanced column populations (preventing a
+    lopsided split from cutting a single-column prose block with wide margins).
     """
     if len(lines) < 4:
         return None
@@ -60,7 +61,7 @@ def _find_two_column_split(lines: list[LineRecord], *, min_gap: float = 4.0) -> 
     hi = max_x1 - 0.25 * span
     required_gap = max(min_gap, 0.01 * span)
 
-    best_score: tuple[int, float, float] | None = None
+    best_score: tuple[int, int, float, float] | None = None
     best_split: float | None = None
     center = (min_x0 + max_x1) / 2.0
     for left_end in sorted({ln.x1 for ln in lines if ln.x1 <= hi}):
@@ -77,14 +78,26 @@ def _find_two_column_split(lines: list[LineRecord], *, min_gap: float = 4.0) -> 
             continue
         if len(left) + len(right) < 0.5 * len(lines):
             continue
-        if not any(not ln.text.strip().isdigit() for ln in left) or not any(
-            not ln.text.strip().isdigit() for ln in right
+        if min(len(left), len(right)) < 0.15 * (len(left) + len(right)):
+            continue
+        # True 2-column pages have vertically overlapping left and right columns.
+        ov_lo = max(min(ln.y_bottom for ln in left), min(ln.y_bottom for ln in right))
+        ov_hi = min(max(ln.y_top for ln in left), max(ln.y_top for ln in right))
+        if ov_hi <= ov_lo:
+            continue
+        ov_left = [ln for ln in left if ln.y_top > ov_lo and ln.y_bottom < ov_hi]
+        ov_right = [ln for ln in right if ln.y_top > ov_lo and ln.y_bottom < ov_hi]
+        min_side = min(len(ov_left), len(ov_right))
+        if min_side < 2 or min_side < 0.15 * (len(ov_left) + len(ov_right)):
+            continue
+        if not any(not ln.text.strip().isdigit() for ln in ov_left) or not any(
+            not ln.text.strip().isdigit() for ln in ov_right
         ):
             continue
         gap = min(ln.x0 for ln in right) - max(ln.x1 for ln in left)
         if gap < required_gap:
             continue
-        score = (len(left) + len(right), gap, -abs(x_split - center))
+        score = (min_side, len(ov_left) + len(ov_right), gap, -abs(x_split - center))
         if best_score is None or score > best_score:
             best_score = score
             best_split = x_split
@@ -96,9 +109,10 @@ def _sort_two_column_lines(lines: list[LineRecord]) -> list[LineRecord]:
 
     Single-column pages (including hanging-indent lists) are returned unchanged.
     Full-width or gutter-centered spanning lines (headers, section headings,
-    footers) divide the page into vertical bands; within each band, all
-    left-column lines precede all right-column lines, each sorted top-to-bottom
-    in PDF coordinates (descending ``y_top``).
+    footers) and narrow corner running headers/footers sitting strictly outside
+    the two-column vertical band divide the page into vertical bands; within
+    each band, all left-column lines precede all right-column lines, each sorted
+    top-to-bottom in PDF coordinates (descending ``y_top``).
     """
     x_split = _find_two_column_split(lines)
     if x_split is None:
@@ -123,10 +137,38 @@ def _sort_two_column_lines(lines: list[LineRecord]) -> list[LineRecord]:
         else:
             right.append(ln)
 
+    # Peel narrow corner running headers (strictly above BOTH columns) and corner
+    # page-number footers (strictly below BOTH columns) into ``spanning`` so they
+    # stay at the page edges instead of landing between column 0 and column 1.
+    heights = sorted(max(1.0, ln.y_top - ln.y_bottom) for ln in lines)
+    med_h = heights[len(heights) // 2]
+    margin_gap = max(12.0, 1.8 * med_h)
+    left.sort(key=lambda ln: (-ln.y_top, ln.x0))
+    right.sort(key=lambda ln: (-ln.y_top, ln.x0))
+    for col, other in ((left, right), (right, left)):
+        if not col or not other:
+            continue
+        other_top = other[0].y_top
+        for k in range(1, min(_EDGE_LINES, len(col)) + 1):
+            prefix_bot = col[k - 1].y_bottom
+            next_top = col[k].y_top if k < len(col) else float("-inf")
+            if prefix_bot - other_top >= margin_gap and prefix_bot - next_top >= margin_gap:
+                spanning.extend(col[:k])
+                del col[:k]
+                break
+        if not col or not other:
+            continue
+        other_bot = other[-1].y_bottom
+        for k in range(1, min(_EDGE_LINES, len(col)) + 1):
+            suffix_top = col[-k].y_top
+            prev_bot = col[-k - 1].y_bottom if k < len(col) else float("inf")
+            if other_bot - suffix_top >= margin_gap and prev_bot - suffix_top >= margin_gap:
+                spanning.extend(col[-k:])
+                del col[-k:]
+                break
+
     spanning.sort(key=lambda ln: (-ln.y_top, ln.x0))
     if not spanning:
-        left.sort(key=lambda ln: (-ln.y_top, ln.x0))
-        right.sort(key=lambda ln: (-ln.y_top, ln.x0))
         return left + right
 
     # Group non-spanning lines into vertical bands separated by spanning lines.
@@ -427,10 +469,21 @@ def reference_lines_from_pages(
 
     sorted_pages = {pi: _sort_two_column_lines(plines) for pi, plines in page_lines.items()}
 
+    def _edge_indices(plines: list[LineRecord]) -> set[int]:
+        n = len(plines)
+        idxs = set(range(min(_EDGE_LINES, n))) | set(range(max(0, n - _EDGE_LINES), n))
+        # Also include vertically highest/lowest lines so narrow corner running headers
+        # and page-number footers on 2-column pages are always detected as edge furniture.
+        by_y = sorted(range(n), key=lambda i: (-plines[i].y_top, plines[i].x0))
+        idxs.update(by_y[:_EDGE_LINES])
+        idxs.update(by_y[-_EDGE_LINES:])
+        return idxs
+
+    page_edges = {pi: _edge_indices(plines) for pi, plines in sorted_pages.items()}
     furniture_pages: dict[str, set[int]] = defaultdict(set)
     for pi, plines in sorted_pages.items():
-        for line in [*plines[:_EDGE_LINES], *plines[-_EDGE_LINES:]]:
-            key = _furniture_key(line)
+        for k in page_edges[pi]:
+            key = _furniture_key(plines[k])
             if key:
                 furniture_pages[key].add(pi)
     furniture = {key for key, pages in furniture_pages.items() if len(pages) >= 2}
@@ -438,6 +491,7 @@ def reference_lines_from_pages(
     lines: list[LineRecord] = []
     for pi in sorted(sorted_pages):
         plines = sorted_pages[pi]
+        edges = page_edges[pi]
         start = 0
         if pi == header_page:
             cut = next(
@@ -446,11 +500,10 @@ def reference_lines_from_pages(
             )
             if cut is not None:
                 start = cut + 1
-        last_body = len(plines) - _EDGE_LINES
         lines.extend(
             line
             for k, line in enumerate(plines[start:], start=start)
-            if not ((k < _EDGE_LINES or k >= last_body) and _furniture_key(line) in furniture)
+            if not (k in edges and _furniture_key(line) in furniture)
         )
     return lines
 

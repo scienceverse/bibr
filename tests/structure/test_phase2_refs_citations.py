@@ -505,6 +505,17 @@ async def test_ner_aligned_preserves_unresolved_numbered_slot_without_off_by_one
     assert "unresolved_ner_slot #2" in aligned[1].note
     assert "Garbled OCR entry" in aligned[1].note
 
+    # A tiny bare page-range fragment ("6. C. 4-15.") must NOT become a fake unresolved slot
+    # (repro 10.24833_2071-8160-2017-1-52-36-56).
+    frag_aligned = extractor._parse_references_ner_aligned(
+        [
+            "5. Smith A. First study on memory. Nature. 2019;570:10-15.",
+            "6. C. 4-15.",
+            "7. Jones B. Third study on attention. Science. 2021;372:20-25.",
+        ]
+    )
+    assert frag_aligned[1] is None
+
     sequenced = extractor._parse_references_ner(segments)
     assert [ref.bib_id for ref in sequenced] == [1, 2, 3]
     assert sequenced[2].title == "Third study on attention"
@@ -607,7 +618,7 @@ def test_ner_truncation_deterministic_tail_rescue_without_second_pass(monkeypatc
 
 @pytest.mark.parametrize(
     "bad_year",
-    ["23", "145", "202", "18.11", "3/14", "0001", "1234", "1449", "2100", "9999", "n.d."],
+    ["23", "145", "202", "18.11", "3/14", "0001", "1234", "1299", "2100", "9999", "n.d."],
 )
 def test_decode_rejects_non_year_digit_fragments(bad_year):
     assert map_fields_to_paper_ref({"YEAR": bad_year}) == {}
@@ -615,7 +626,14 @@ def test_decode_rejects_non_year_digit_fragments(bad_year):
 
 @pytest.mark.parametrize(
     ("raw_year", "expected"),
-    [("1455", 1455), ("1859", 1859), ("2024", 2024), ("2099", 2099), ("18.11.2011", 2011)],
+    [
+        ("1403", 1403),
+        ("1455", 1455),
+        ("1859", 1859),
+        ("2024", 2024),
+        ("2099", 2099),
+        ("18.11.2011", 2011),
+    ],
 )
 def test_decode_accepts_plausible_four_digit_years(raw_year, expected):
     assert map_fields_to_paper_ref({"YEAR": raw_year}) == {"year": expected}

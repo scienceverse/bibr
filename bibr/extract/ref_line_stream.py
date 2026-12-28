@@ -517,13 +517,17 @@ def _cut_at_box_edge(key: str, section_key: str) -> bool:
 
 
 def _find_layout_two_column_split(
-    items: Sequence[tuple[float, float, str]], *, min_gap: float = 10.0
+    items: Sequence[tuple[float, float, float, float, str]], *, min_gap: float = 10.0
 ) -> float | None:
-    """Return a vertical gutter x-coordinate in layout space when *items* form 2 columns."""
+    """Return a vertical gutter x-coordinate in layout space when *items* form 2 columns.
+
+    Each item is ``(x0, top, x1, bottom, text)`` with ``top`` increasing downward.
+    Requires vertically overlapping left and right columns with balanced populations.
+    """
     if len(items) < 4:
         return None
-    min_x0 = min(x0 for x0, _x1, _text in items)
-    max_x1 = max(x1 for _x0, x1, _text in items)
+    min_x0 = min(item[0] for item in items)
+    max_x1 = max(item[2] for item in items)
     span = max_x1 - min_x0
     if span <= 0.0:
         return None
@@ -532,30 +536,41 @@ def _find_layout_two_column_split(
     required_gap = max(min_gap, 0.01 * span)
     center = (min_x0 + max_x1) / 2.0
 
-    best_score: tuple[int, float, float] | None = None
+    best_score: tuple[int, int, float, float] | None = None
     best_split: float | None = None
-    for left_end in sorted({x1 for _x0, x1, _text in items if x1 <= hi}):
-        right_starts = [x0 for x0, _x1, _text in items if x0 >= left_end + required_gap]
+    for left_end in sorted({item[2] for item in items if item[2] <= hi}):
+        right_starts = [item[0] for item in items if item[0] >= left_end + required_gap]
         if not right_starts:
             continue
         right_start = min(right_starts)
         x_split = (left_end + right_start) / 2.0
         if not (lo <= x_split <= hi) or right_start < lo:
             continue
-        left = [item for item in items if item[1] <= x_split]
+        left = [item for item in items if item[2] <= x_split]
         right = [item for item in items if item[0] >= x_split]
         if len(left) < 2 or len(right) < 2:
             continue
         if len(left) + len(right) < 0.5 * len(items):
             continue
-        if not any(not item[2].strip().isdigit() for item in left) or not any(
-            not item[2].strip().isdigit() for item in right
+        if min(len(left), len(right)) < 0.15 * (len(left) + len(right)):
+            continue
+        ov_top = max(min(item[1] for item in left), min(item[1] for item in right))
+        ov_bot = min(max(item[3] for item in left), max(item[3] for item in right))
+        if ov_bot <= ov_top:
+            continue
+        ov_left = [item for item in left if item[3] > ov_top and item[1] < ov_bot]
+        ov_right = [item for item in right if item[3] > ov_top and item[1] < ov_bot]
+        min_side = min(len(ov_left), len(ov_right))
+        if min_side < 2 or min_side < 0.15 * (len(ov_left) + len(ov_right)):
+            continue
+        if not any(not item[4].strip().isdigit() for item in ov_left) or not any(
+            not item[4].strip().isdigit() for item in ov_right
         ):
             continue
-        gap = min(item[0] for item in right) - max(item[1] for item in left)
+        gap = min(item[0] for item in right) - max(item[2] for item in left)
         if gap < required_gap:
             continue
-        score = (len(left) + len(right), gap, -abs(x_split - center))
+        score = (min_side, len(ov_left) + len(ov_right), gap, -abs(x_split - center))
         if best_score is None or score > best_score:
             best_score = score
             best_split = x_split
@@ -571,7 +586,7 @@ def _order_two_column_indices(
     Returns ``None`` when the boxes do not form a 2-column layout.
     """
     x_split = _find_layout_two_column_split(
-        [(b[0], b[2], t) for b, t in zip(boxes, texts, strict=True)]
+        [(b[0], b[1], b[2], b[3], t) for b, t in zip(boxes, texts, strict=True)]
     )
     if x_split is None:
         return None

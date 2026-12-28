@@ -370,11 +370,21 @@ def _rule_web_lead_title(fields: dict[str, Any], text: str) -> bool:
     # the title is missing for some other reason.
     if re.search(r"[.!?]\s+[A-ZÀ-ÖØ-ÞА-ЯЁ]", lead) or len(lead.split()) > 20:
         return False
+    # When the tagger truncated a web page title mid-token right before an ellipsis
+    # ("Electrical imp... in Publications - Dimensions"), a stray container tag on
+    # the remainder of that web title should be absorbed rather than blocking repair.
+    truncated_at_ellipsis = bool(not authors and title and text[pos:].startswith("..."))
     for name in _OTHER_SPAN_FIELDS:
+        if truncated_at_ellipsis and name == "container":
+            continue
         value = fields.get(name)
         if isinstance(value, str) and _has_word(value, 3) and value.strip(" ,.;:") in lead:
             return False
     fields["title"] = lead
+    if truncated_at_ellipsis:
+        cont = fields.get("container")
+        if isinstance(cont, str) and cont.strip(" ,.;:") in lead:
+            fields["container"] = None
     return True
 
 
@@ -678,12 +688,23 @@ _INITIALS_NAME_RE = re.compile(
 )
 
 
+# ISBD / GOST editorial statement of responsibility after " / "
+# (" / за заг. ред.", " / под ред.", " / отв. ред.", " / edited by").
+_RESPONSIBILITY_INTRO_RE = re.compile(
+    r"^(?:за\s+(?:заг\.?\s*)?(?:ред|заг)|під\s+ред|под\s+(?:общ\.?\s*)?ред|отв\.?\s*ред"
+    r"|ред\.?\s*кол|ed(?:s|ited)?\.?\s+by|hrsg\.?\s+von|sous\s+la\s+dir)\b",
+    re.IGNORECASE,
+)
+
+
 def _rule_title_responsibility(fields: dict[str, Any], _text: str) -> bool:
     """Cut an ISBD / GOST statement of responsibility (" / A. A. Yuldashev").
 
-    Library-catalogue styles print Title / Author names; the tagger keeps the
-    names (and whatever follows) in the title. Fires on a spaced slash followed
-    by initials-and-surname, or by one of the reference's own author surnames.
+    Library-catalogue styles print Title / Author names (optionally bracketed:
+    " / [Ю.П. Битяк, ...]") or editorial responsibility (" / за заг. ред. ...");
+    the tagger keeps those names (and whatever follows) in the title. Fires on
+    a spaced slash followed by initials-and-surname, an editorial-responsibility
+    introducer, or one of the reference's own author surnames.
     """
     title = fields.get("title")
     if not isinstance(title, str) or " / " not in title:
@@ -693,7 +714,11 @@ def _rule_title_responsibility(fields: dict[str, Any], _text: str) -> bool:
     rest = title[idx + 3 :]
     if len(head.split()) < 2:
         return False
-    signal = _INITIALS_NAME_RE.match(rest) is not None
+    rest_unbracketed = rest.lstrip("[(")
+    signal = (
+        _INITIALS_NAME_RE.match(rest_unbracketed) is not None
+        or _RESPONSIBILITY_INTRO_RE.match(rest_unbracketed) is not None
+    )
     if not signal:
         authors = fields.get("authors")
         if isinstance(authors, str):
@@ -711,7 +736,12 @@ def _rule_title_responsibility(fields: dict[str, Any], _text: str) -> bool:
 
 
 _YEAR_NOTES_TAIL_RE = re.compile(
-    r"^(?P<head>.{8,}?)[,.]\s+(?P<year>(?:19|20)\d{2})[a-z]?\.\s+(?P<rest>\S.*)$", re.DOTALL
+    r"^(?P<head>.{8,}?)[,.]\s+(?P<year>(?:19|20)\d{2})[a-z]?\.(?:\s+|(?=[A-ZÀ-ÖØ-ÞА-ЯЁ]))(?P<rest>\S.*)$",
+    re.DOTALL,
+)
+_TITLE_END_COMMA_YEAR_RE = re.compile(
+    r"^(?P<head>.{8,}?),\s+(?P<year>(?:19|20)\d{2})[a-z]?\.?\s*$",
+    re.DOTALL,
 )
 
 
@@ -719,7 +749,9 @@ def _rule_title_year_tail(fields: dict[str, Any], text: str) -> bool:
     """ "Title, 2024. <notes>" when no year was tagged: the year ends the title.
 
     The tagger found no year, and the title carries ", YYYY." / ". YYYY."
-    followed by more text (product notes, "488 f. Tese ..."): the year is the
+    followed by more text (product notes, "488 f. Tese ...", or a glued
+    "2009.Institute"), OR ends with ", YYYY" directly before a web phrase / URL
+    when no other publication year appears outside the title: the year is the
     reference's own and everything from it on is not title text. When a
     capitalised phrase follows the year and the reference prints a different
     year as a date outside the title ("… Niigata Earthquake of June 16, 1964.
@@ -733,21 +765,40 @@ def _rule_title_year_tail(fields: dict[str, Any], text: str) -> bool:
     if not isinstance(title, str):
         return False
     match = _YEAR_NOTES_TAIL_RE.match(title)
-    if match is None:
-        return False
-    head = _clean_cut(match.group("head"))
-    if len(head.split()) < 2 or not _has_word(match.group("rest"), 2):
-        return False
-    year = int(match.group("year"))
-    if match.group("rest")[:1].isupper():
-        # Volume, pages or thesis notes after the year ("17, 386", "264f.",
-        # "no 57") keep it the reference's even when a later year prints: a
-        # segment holding two works shows the second work's year there.
-        outside = _dated_years(text, _year_shields(fields, text))
-        if outside and year not in outside:
+    if match is not None:
+        head = _clean_cut(match.group("head"))
+        if len(head.split()) < 2 or not _has_word(match.group("rest"), 2):
             return False
+        year = int(match.group("year"))
+        if match.group("rest")[:1].isupper():
+            # Volume, pages or thesis notes after the year ("17, 386", "264f.",
+            # "no 57") keep it the reference's even when a later year prints: a
+            # segment holding two works shows the second work's year there.
+            outside = _dated_years(text, _year_shields(fields, text))
+            if outside and year not in outside:
+                return False
+        fields["title"] = head
+        fields["year"] = year
+        return True
+    if _IMPRINT_TAIL_RE.match(title) is not None:
+        return False
+    end_match = _TITLE_END_COMMA_YEAR_RE.match(title)
+    if end_match is None:
+        return False
+    head = _clean_cut(end_match.group("head"))
+    if len(head.split()) < 2:
+        return False
+    outside = _dated_years(text, _year_shields(fields, text))
+    if outside:
+        return False
+    span = _title_span(fields, text)
+    if span is None:
+        return False
+    after = text[span[1] :].lstrip(" .;")
+    if after and not (_URL_RE.search(after) or _WEB_PHRASE_RE.search(after)):
+        return False
     fields["title"] = head
-    fields["year"] = year
+    fields["year"] = int(end_match.group("year"))
     return True
 
 
