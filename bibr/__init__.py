@@ -92,6 +92,18 @@ if TYPE_CHECKING:
         UpstreamServiceError,
     )
     from bibr.export import PaperExport
+    from bibr.export.archive import (
+        ArchiveInspection,
+        ArchiveReport,
+        ArchiveWriter,
+        ShardedArchiveWriter,
+        inspect_archive,
+        is_bibr_archive,
+        iter_archive,
+        list_paper_ids_from_archive,
+        read_archive,
+        write_archive,
+    )
     from bibr.export.citations import write_references
     from bibr.export.corpus import ShardedJsonlZstWriter, iter_jsonl_zst
     from bibr.export.tables import (
@@ -104,6 +116,9 @@ if TYPE_CHECKING:
     from bibr.pipeline.pipeline import Pipeline
 
 __all__ = [
+    "ArchiveInspection",
+    "ArchiveReport",
+    "ArchiveWriter",
     "BatchResults",
     "BibrError",
     "ChewFailure",
@@ -120,6 +135,7 @@ __all__ = [
     "Records",
     "Result",
     "Settings",
+    "ShardedArchiveWriter",
     "ShardedJsonlZstWriter",
     "StreamingTablesWriter",
     "UpstreamServiceError",
@@ -130,9 +146,15 @@ __all__ = [
     "chew",
     "chew_file",
     "chew_many",
+    "inspect_archive",
+    "is_bibr_archive",
+    "iter_archive",
     "iter_jsonl_zst",
     "iter_papers_from_tables",
+    "list_paper_ids_from_archive",
+    "read_archive",
     "read_paper_from_tables",
+    "write_archive",
     "write_references",
     "write_tables",
 ]
@@ -158,6 +180,16 @@ _LAZY = {
     "StreamingTablesWriter": "bibr.export.tables",
     "ShardedJsonlZstWriter": "bibr.export.corpus",
     "iter_jsonl_zst": "bibr.export.corpus",
+    "ArchiveWriter": "bibr.export.archive",
+    "ShardedArchiveWriter": "bibr.export.archive",
+    "ArchiveReport": "bibr.export.archive",
+    "ArchiveInspection": "bibr.export.archive",
+    "write_archive": "bibr.export.archive",
+    "read_archive": "bibr.export.archive",
+    "iter_archive": "bibr.export.archive",
+    "inspect_archive": "bibr.export.archive",
+    "list_paper_ids_from_archive": "bibr.export.archive",
+    "is_bibr_archive": "bibr.export.archive",
     "write_references": "bibr.export.citations",
     "LocalPipeline": "bibr.local.pipeline",
     "Pipeline": "bibr.pipeline.pipeline",

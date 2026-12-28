@@ -44,6 +44,8 @@ _COMMAND_ORDER = (
     "setup",
     "doctor",
     "inspect",
+    "pack",
+    "export-json",
     "tables",
     "references",
     "preset",

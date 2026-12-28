@@ -345,6 +345,10 @@ def _run_batch(args: Any) -> int:
     if shard_size < 1:
         ui.error(console, f"--shard-size must be >= 1, got {shard_size}")
         return 2
+    compression_level = getattr(args, "compression_level", None)
+    if compression_level is not None and not 1 <= int(compression_level) <= 22:
+        ui.error(console, f"--compression-level must be in 1..22, got {compression_level}")
+        return 2
 
     options = BatchOptions(
         inputs=inputs,
@@ -362,6 +366,9 @@ def _run_batch(args: Any) -> int:
         shard_size=shard_size,
         tables=not args.no_tables,
         pair_pdf=not getattr(args, "no_pair_pdf", False),
+        archive_profile=getattr(args, "profile", "full") or "full",
+        compression_level=int(compression_level) if compression_level is not None else None,
+        drop_table_html=bool(getattr(args, "drop_table_html", False)),
     )
     if args.serve_url:
         options.remote = _remote_options(args, console)

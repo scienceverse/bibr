@@ -21,6 +21,7 @@ from bibr.batch import PUBLISH_INTERVAL_S
 from bibr.batch.ledger import OUTPUT_WRITE_FAILED, Ledger, bounded_text
 
 if TYPE_CHECKING:
+    from bibr.export.archive import ShardedArchiveReport, ShardedArchiveWriter
     from bibr.export.corpus import ShardedJsonlZstReport, ShardedJsonlZstWriter
     from bibr.export.tables import StreamingTablesWriter, TablesReport
 
@@ -59,6 +60,8 @@ def check_layout(out: Path, output_format: str, *, tables: bool) -> None:
             formats.add("parquet")
     if any((out / SHARDS_DIRNAME).glob("part-*.jsonl.zst")):
         formats.add("jsonl-zst")
+    if any((out / SHARDS_DIRNAME).glob("part-*.bibr")):
+        formats.add("bibr")
     if formats - {output_format}:
         raise ValueError(
             f"{out} already uses {', '.join(sorted(formats))} output. "
@@ -104,6 +107,42 @@ def _jsonl_versions(directory: Path, expected: Mapping[str, dict[str, Any]]) -> 
     return latest
 
 
+def _bibr_versions(directory: Path, expected: Mapping[str, dict[str, Any]]) -> dict[str, int]:
+    """Reuse recorded shard membership when unchanged; read lightweight indexes otherwise."""
+    from bibr.export.archive import _SHARD_RE, archive_files, inspect_archive
+
+    if not directory.is_dir():
+        return {}
+    known: dict[int, list[str]] = defaultdict(list)
+    legacy: set[str] = set()
+    for pid, row in expected.items():
+        if isinstance(index := row.get("shard_index"), int):
+            known[index].append(pid)
+        else:
+            legacy.add(pid)
+    latest: dict[str, int] = {}
+    for path in archive_files(directory):
+        if not (match := _SHARD_RE.fullmatch(path.name)):
+            continue
+        index = int(match[1])
+        ids = known.get(index, [])
+        if not legacy and not ids:
+            continue
+        stat = path.stat()
+        if not legacy and all(
+            expected[pid].get("shard_bytes") == stat.st_size
+            and expected[pid].get("shard_mtime_ns") == stat.st_mtime_ns
+            for pid in ids
+        ):
+            latest.update(dict.fromkeys(ids, index))
+        else:
+            info = inspect_archive(path)
+            for entry in info.entries:
+                legacy.discard(entry.paper_id)
+                latest[entry.paper_id] = index
+    return latest
+
+
 def _failed(entry: dict[str, Any], error: str, *, shard: bool) -> dict[str, Any]:
     return {
         **entry,
@@ -142,6 +181,8 @@ def reconcile(
         from bibr.export.tables import latest_paper_shards
 
         versions = latest_paper_shards(out / TABLES_DIRNAME, skip_incomplete=True)
+    elif output_format == "bibr":
+        versions = _bibr_versions(out / SHARDS_DIRNAME, expected)
     else:
         versions = _jsonl_versions(out / SHARDS_DIRNAME, expected)
 
@@ -177,7 +218,7 @@ class ShardPublisher:
 
     def __init__(
         self,
-        writer: StreamingTablesWriter | ShardedJsonlZstWriter,
+        writer: StreamingTablesWriter | ShardedJsonlZstWriter | ShardedArchiveWriter,
         ledger: Ledger,
         on_verdict: Callable[[dict[str, Any]], None],
         *,
@@ -191,8 +232,14 @@ class ShardPublisher:
         self._clock = clock
         self._published_at = clock()
 
+    def _is_file_shard_writer(self) -> bool:
+        from bibr.export.archive import ShardedArchiveWriter
+        from bibr.export.corpus import ShardedJsonlZstWriter
+
+        return isinstance(self.writer, (ShardedJsonlZstWriter, ShardedArchiveWriter))
+
     def add(self, export: Mapping[str, Any], entry: dict[str, Any]) -> None:
-        from bibr.export.corpus import PublishedFileSyncError, ShardedJsonlZstWriter
+        from bibr.export.corpus import PublishedFileSyncError
 
         index = self.writer.shard_index
         entry["shard_index"] = index
@@ -203,10 +250,12 @@ class ShardPublisher:
             self._acknowledge(_failed(entry, f"{type(exc).__name__}: {exc}", shard=True))
             return
         try:
-            if isinstance(self.writer, ShardedJsonlZstWriter):
+            if self._is_file_shard_writer():
                 committed = self.writer.add(export) is not None
             else:
-                committed = self.writer.add(export, label=entry["path"])
+                committed = bool(
+                    self.writer.add(export, label=entry["path"])  # type: ignore[call-arg]
+                )
         except PublishedFileSyncError:
             # Stop and let resume verify the file that is already visible.
             self.pending.clear()
@@ -238,15 +287,15 @@ class ShardPublisher:
         For the runner to call when results have arrived, failures included:
         papers that only fail must not hold back the good ones before them.
         """
-        from bibr.export.corpus import PublishedFileSyncError, ShardedJsonlZstWriter
+        from bibr.export.corpus import PublishedFileSyncError
 
         if not self.pending or self._clock() - self._published_at < PUBLISH_INTERVAL_S:
             return
         try:
-            if isinstance(self.writer, ShardedJsonlZstWriter):
-                self.writer.flush()
+            if self._is_file_shard_writer():
+                self.writer.flush()  # type: ignore[union-attr]
             else:
-                self.writer.commit_shard()
+                self.writer.commit_shard()  # type: ignore[union-attr]
         except PublishedFileSyncError:
             # As in add: resume verifies the file that is already visible.
             self.pending.clear()
@@ -271,21 +320,19 @@ class ShardPublisher:
         self.on_verdict(entry)
 
     def _settle(self, error: str | None = None) -> None:
-        from bibr.export.corpus import ShardedJsonlZstWriter
-
         pending, self.pending = self.pending, []
         if not pending:
             return
         self._published_at = self._clock()
-        if error is None and isinstance(self.writer, ShardedJsonlZstWriter):
-            stat = self.writer.last_shard.stat()
+        if error is None and self._is_file_shard_writer():
+            stat = self.writer.last_shard.stat()  # type: ignore[union-attr]
             for row in pending:
                 row.update(shard_bytes=stat.st_size, shard_mtime_ns=stat.st_mtime_ns)
         for row in pending:
             self._acknowledge(_failed(row, error, shard=True) if error else row)
         self.pending_log.path.unlink(missing_ok=True)
 
-    def close(self) -> TablesReport | ShardedJsonlZstReport | None:
+    def close(self) -> TablesReport | ShardedJsonlZstReport | ShardedArchiveReport | None:
         from bibr.export.corpus import PublishedFileSyncError
 
         try:

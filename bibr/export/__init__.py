@@ -51,6 +51,18 @@ from bibr.export.models import (
 )
 
 if TYPE_CHECKING:
+    from bibr.export.archive import (
+        ArchiveInspection,
+        ArchiveReport,
+        ArchiveWriter,
+        ShardedArchiveWriter,
+        inspect_archive,
+        is_bibr_archive,
+        iter_archive,
+        list_paper_ids_from_archive,
+        read_archive,
+        write_archive,
+    )
     from bibr.export.json_export import (
         build_paper_export,
         export_paper_to_json,
@@ -62,6 +74,16 @@ if TYPE_CHECKING:
     )
 
 _LAZY = {
+    "ArchiveInspection": "bibr.export.archive",
+    "ArchiveReport": "bibr.export.archive",
+    "ArchiveWriter": "bibr.export.archive",
+    "ShardedArchiveWriter": "bibr.export.archive",
+    "inspect_archive": "bibr.export.archive",
+    "is_bibr_archive": "bibr.export.archive",
+    "iter_archive": "bibr.export.archive",
+    "list_paper_ids_from_archive": "bibr.export.archive",
+    "read_archive": "bibr.export.archive",
+    "write_archive": "bibr.export.archive",
     "build_paper_export": "bibr.export.json_export",
     "export_paper_to_json": "bibr.export.json_export",
     "validate_export": "bibr.export.json_export",
@@ -81,6 +103,9 @@ def __getattr__(name: str) -> Any:
 
 
 __all__ = [
+    "ArchiveInspection",
+    "ArchiveReport",
+    "ArchiveWriter",
     "DeploymentIdentity",
     "AffiliationExport",
     "AuthorExport",
@@ -107,6 +132,7 @@ __all__ = [
     "ReviewExport",
     "ReviewTextExport",
     "SectionExport",
+    "ShardedArchiveWriter",
     "SourceExport",
     "StatExport",
     "SubjectExport",
@@ -121,5 +147,11 @@ __all__ = [
     "build_paper_export",
     "build_qualification_provenance",
     "export_paper_to_json",
+    "inspect_archive",
+    "is_bibr_archive",
+    "iter_archive",
+    "list_paper_ids_from_archive",
+    "read_archive",
     "validate_export",
+    "write_archive",
 ]
