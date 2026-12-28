@@ -1,7 +1,9 @@
+import asyncio
+from contextlib import contextmanager
+
 import pytest
 
 pytest.importorskip("fastapi")
-from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.testclient import TestClient
 
 
@@ -14,55 +16,47 @@ def _restore_api_key():
     Settings.auth.api_key = original
 
 
-def _build_app(api_key: str | None):
+@contextmanager
+def _auth_client(api_key: str | None):
     from bibr.config import Settings
-    from bibr.serve.auth import check_bearer
+    from bibr.serve.app import build_server
 
     Settings.auth.api_key = api_key  # mutated for test only
-    app = FastAPI()
+    server = build_server()
 
-    async def _bearer(authorization: str | None = Header(default=None)) -> None:
-        detail = check_bearer(authorization)
-        if detail is not None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=detail,
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
-    @app.get("/protected")
-    async def protected(_=Depends(_bearer)):
+    @server.app.get("/protected")
+    async def protected():
         return {"ok": True}
 
-    return app
+    try:
+        yield TestClient(server.app, base_url="http://127.0.0.1:8000")
+    finally:
+        asyncio.run(server.app.state.inference_tracker.close())
+        asyncio.run(server.app.state.upload_store.close())
 
 
 def test_no_key_configured_allows_unauthenticated():
-    app = _build_app(api_key=None)
-    client = TestClient(app)
-    resp = client.get("/protected")
-    assert resp.status_code == 200
+    with _auth_client(api_key=None) as client:
+        resp = client.get("/protected")
+        assert resp.status_code == 200
 
 
 def test_key_configured_rejects_missing_header():
-    app = _build_app(api_key="sk_test")
-    client = TestClient(app)
-    resp = client.get("/protected")
-    assert resp.status_code == 401
+    with _auth_client(api_key="sk_test") as client:
+        resp = client.get("/protected")
+        assert resp.status_code == 401
 
 
 def test_key_configured_rejects_wrong_token():
-    app = _build_app(api_key="sk_test")
-    client = TestClient(app)
-    resp = client.get("/protected", headers={"Authorization": "Bearer wrong"})
-    assert resp.status_code == 401
+    with _auth_client(api_key="sk_test") as client:
+        resp = client.get("/protected", headers={"Authorization": "Bearer wrong"})
+        assert resp.status_code == 401
 
 
 def test_key_configured_accepts_correct_token():
-    app = _build_app(api_key="sk_test")
-    client = TestClient(app)
-    resp = client.get("/protected", headers={"Authorization": "Bearer sk_test"})
-    assert resp.status_code == 200
+    with _auth_client(api_key="sk_test") as client:
+        resp = client.get("/protected", headers={"Authorization": "Bearer sk_test"})
+        assert resp.status_code == 200
 
 
 def test_constant_time_compare_used(monkeypatch):
@@ -77,9 +71,8 @@ def test_constant_time_compare_used(monkeypatch):
         return real(a, b)
 
     monkeypatch.setattr(mod.hmac, "compare_digest", spy)
-    app = _build_app(api_key="sk_test")
-    client = TestClient(app)
-    client.get("/protected", headers={"Authorization": "Bearer sk_test"})
+    with _auth_client(api_key="sk_test") as client:
+        client.get("/protected", headers={"Authorization": "Bearer sk_test"})
     assert calls, "hmac.compare_digest must be used for token comparison"
 
 
@@ -87,22 +80,19 @@ def test_non_ascii_token_is_rejected_not_a_server_error():
     """A high byte in the header must be a 401, not a TypeError-driven 500."""
     from bibr.serve.auth import check_bearer
 
-    app = _build_app(api_key="sk_test")
-    assert check_bearer("Bearer sk_t\u00e9st") == "Invalid bearer token"
-
-    client = TestClient(app)
-    # Raw bytes bypass httpx's ASCII header validation, as a hostile or
-    # misconfigured client would.
-    r = client.get("/protected", headers={b"authorization": "Bearer sk_t\u00e9st".encode()})
-    assert r.status_code == 401
-    assert r.json()["detail"] == "Invalid bearer token"
+    with _auth_client(api_key="sk_test") as client:
+        assert check_bearer("Bearer sk_t\u00e9st") == "Invalid bearer token"
+        # Raw bytes bypass httpx's ASCII header validation, as a hostile or
+        # misconfigured client would.
+        r = client.get("/protected", headers={b"authorization": "Bearer sk_t\u00e9st".encode()})
+        assert r.status_code == 401
+        assert r.json()["detail"] == "Invalid bearer token"
 
 
 def test_empty_string_key_treated_as_disabled():
-    app = _build_app(api_key="")
-    client = TestClient(app)
-    resp = client.get("/protected")
-    assert resp.status_code == 200
+    with _auth_client(api_key="") as client:
+        resp = client.get("/protected")
+        assert resp.status_code == 200
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "::1", "[::1]", "localhost"])

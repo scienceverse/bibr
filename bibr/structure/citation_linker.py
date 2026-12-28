@@ -200,6 +200,20 @@ def _bracket_spans(text: str) -> Iterator[re.Match[str]]:
     return _BRACKET_SPAN_RE.finditer(text, 0, text.rfind("]") + 1)
 
 
+# Tier 1b: Superscript citations ^{3}, ^{15,16}, ^{1-3}, ^{8,9}
+# Produced by OCR engines that render superscripts as LaTeX.  Note: unwrapping
+# inline math and flattening LaTeX are deferred to finalize_text()
+# (clean_text_content_late, late-phase cleaning) so these patterns are still
+# intact at citation linking time.
+# The (?<!\$) lookbehind excludes math-mode superscripts like $^{2}$
+# (e.g. ηp$^{2}$ for partial eta-squared) which are not citations, and
+# (?<!\}) excludes a braced LaTeX base ($\mathrm{cm}^{2}$) — whose closing
+# brace is neither \w nor $, so it used to emit a false bib xref and have the
+# unit stripped from the sentence, leaving "Each plot measured cm in area."
+SUPERSCRIPT_CITE_RE = re.compile(
+    rf"(?<!\w)(?<!\$)(?<!\}})\^\{{(\d+(?:\s*[{RANGE_DASHES},;]\s*\d+)*)\}}"
+)
+
 # Tier 1c: Bare parenthetical-numeric citations (3), (7, 8), (6-8).
 # Vancouver/Science-style papers where OCR kept the parentheses.  Runs on
 # every paper with printed reference numbers, alongside the bracket and

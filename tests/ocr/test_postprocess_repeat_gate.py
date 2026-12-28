@@ -10,7 +10,7 @@ from __future__ import annotations
 import random
 import time
 
-from bibr.ocr.postprocess import _find_consecutive_repeat
+from bibr.ocr.postprocess import _find_consecutive_repeat, _has_repeated_ngram
 
 
 def _unrepetitive(length: int) -> str:
@@ -44,6 +44,14 @@ def test_repeat_after_a_prefix_keeps_the_prefix():
     assert result.startswith(text[:100])
 
 
+def test_ngram_gate_is_a_necessary_condition_not_a_heuristic():
+    """A unit repeated N times contains its own leading 10-gram N times."""
+    unit = "abcdefghijklmno"
+
+    assert _has_repeated_ngram(unit * 10, 10, 10)
+    assert not _has_repeated_ngram(unit * 9, 10, 10)
+
+
 def test_below_min_repeats_threshold_is_not_truncated():
     unit = "abcdefghijklmno"
 
@@ -53,6 +61,8 @@ def test_below_min_repeats_threshold_is_not_truncated():
 
 def test_non_repetitive_region_is_rejected_quickly():
     text = _unrepetitive(50_000)
+
+    assert not _has_repeated_ngram(text, 10, 10)
 
     started = time.perf_counter()
     assert _find_consecutive_repeat(text) is None

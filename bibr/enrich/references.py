@@ -1299,7 +1299,7 @@ def _best_title_candidate(
             continue
         if cand.work_type in _VETOED_WORK_TYPES:
             continue
-        # Year/author penalties below only scale downward (<= 1.0), so any
+        # Penalties in _score_candidate only scale downward (<= 1.0), so any
         # candidate whose raw title similarity cannot beat both the threshold
         # and current best_score can be rejected before expensive regex vetoes.
         pre_score = float(fuzz.token_sort_ratio(ref_title_lower, cand.title.lower()))

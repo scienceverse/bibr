@@ -95,8 +95,27 @@ async def test_native_text_stage_leaves_regions_unfilled_when_disabled(monkeypat
     await NativeTextStage().run(_ctx(fs))
 
     assert fs.error is None
+    assert fs.pdf_inspection is not None
     assert "_native_text_used" not in fs.layout_results[0][0]
     assert fs.layout_results[0][0]["content"] == ""
+
+    page_img = Image.new("RGB", (1000, 1000), color="white")
+    ocr_calls: list[str] = []
+
+    async def record_ocr(_img, prompt):
+        ocr_calls.append(prompt)
+        return "OCR_FALLBACK_TEXT"
+
+    result = await ocr_page_regions(
+        page_img,
+        fs.layout_results[0],
+        page_idx=0,
+        filename=FIXTURE_NATIVE.name,
+        ocr_fn=record_ocr,
+    )
+
+    assert len(ocr_calls) == 1
+    assert result[0]["content"] == "OCR_FALLBACK_TEXT"
 
 
 def test_local_pipeline_feature_enabled_by_default():
