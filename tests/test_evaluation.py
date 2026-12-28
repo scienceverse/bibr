@@ -1559,7 +1559,7 @@ class TestArtifactProvenance:
         """
         from evaluation.evaluate import METRICS_VERSION
 
-        assert METRICS_VERSION == 8
+        assert METRICS_VERSION == 9
 
     def test_section_artifact_records_the_metrics_version(self, tmp_path):
         import json as _json

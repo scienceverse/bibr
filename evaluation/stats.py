@@ -165,21 +165,22 @@ def cluster_bootstrap_ci(
         clusters = list(grouped.values())
 
     n_clusters = len(clusters)
+    if n_clusters < 2:
+        # Fewer than two independent clusters cannot identify a population CI
+        # (for both continuous and binary observations).
+        return None
+
     is_bin = _is_binary(vals) if binary is None else binary
 
     # Exact Clopper-Pearson when all observations are identical binary outcomes
-    # (or for single-cluster / small binary samples where bootstrap is degenerate).
-    if is_bin and (len(set(vals)) == 1 or n_clusters < 2):
-        k = sum(1 for v in vals if v >= 0.5)
+    # with at least two independent clusters (avoids degenerate [1.0, 1.0]).
+    if is_bin and len(set(vals)) == 1:
         if n_clusters == n:
+            k = sum(1 for v in vals if v >= 0.5)
             return clopper_pearson_ci(k, n, alpha=alpha)
         cluster_means = [sum(c) / len(c) for c in clusters]
         k_c = sum(1 for m in cluster_means if m >= 0.5)
         return clopper_pearson_ci(k_c, n_clusters, alpha=alpha)
-
-    if n_clusters < 2:
-        v = round(vals[0], 6)
-        return (v, v)
 
     rng = random.Random(seed)  # noqa: S311 — deterministic statistical resampling
     cluster_sums = [sum(c) for c in clusters]
@@ -248,6 +249,7 @@ def paired_bootstrap_delta_ci(
             "ci_lo": None,
             "ci_hi": None,
             "significant": False,
+            "insufficient_clusters": True,
             "improved": 0,
             "regressed": 0,
             "unchanged": 0,
@@ -262,9 +264,26 @@ def paired_bootstrap_delta_ci(
     regressed = sum(1 for d in diffs if d < -tie_eps)
     unchanged = n - improved - regressed
 
-    if n == 1:
-        ci_lo = ci_hi = delta
-    elif all(abs(d - diffs[0]) <= tie_eps for d in diffs):
+    is_bin = _is_binary(a) and _is_binary(b)
+    mcnemar_p = mcnemar_exact_pvalue(regressed, improved) if is_bin else None
+
+    if n < 2:
+        return {
+            "n": n,
+            "mean_a": round(mean_a, 4),
+            "mean_b": round(mean_b, 4),
+            "delta": round(delta, 4),
+            "ci_lo": None,
+            "ci_hi": None,
+            "significant": False,
+            "insufficient_clusters": True,
+            "improved": improved,
+            "regressed": regressed,
+            "unchanged": unchanged,
+            "mcnemar_p": mcnemar_p,
+        }
+
+    if all(abs(d - diffs[0]) <= tie_eps for d in diffs):
         ci_lo = ci_hi = diffs[0]
     else:
         rng = random.Random(seed)  # noqa: S311 — deterministic statistical resampling
@@ -274,9 +293,6 @@ def paired_bootstrap_delta_ci(
         boot.sort()
         ci_lo = percentile(boot, alpha / 2.0)
         ci_hi = percentile(boot, 1.0 - alpha / 2.0)
-
-    is_bin = _is_binary(a) and _is_binary(b)
-    mcnemar_p = mcnemar_exact_pvalue(regressed, improved) if is_bin else None
 
     if is_bin:
         # For binary metrics, require both non-zero discordant signal and
@@ -293,6 +309,7 @@ def paired_bootstrap_delta_ci(
         "ci_lo": round(ci_lo, 4),
         "ci_hi": round(ci_hi, 4),
         "significant": bool(significant),
+        "insufficient_clusters": False,
         "improved": improved,
         "regressed": regressed,
         "unchanged": unchanged,
@@ -314,17 +331,25 @@ def summarize_metric(
         return {
             "mean": None,
             "ci_95": None,
+            "ci_status": "empty",
+            "insufficient_clusters": False,
+            "n_clusters": 0,
             "p10": None,
             "median": None,
             "min": None,
             "max": None,
             "n": 0,
         }
+    n_clusters = len({str(cid) for cid in cluster_ids}) if cluster_ids is not None else n
     is_bin = _is_binary(vals) if binary is None else binary
     ci = cluster_bootstrap_ci(values, cluster_ids=cluster_ids, binary=is_bin, seed=seed)
+    insufficient = ci is None
     out: dict[str, Any] = {
         "mean": round(statistics.fmean(vals), 4),
         "ci_95": [round(ci[0], 4), round(ci[1], 4)] if ci is not None else None,
+        "ci_status": "insufficient_clusters" if insufficient else "ok",
+        "insufficient_clusters": insufficient,
+        "n_clusters": n_clusters,
         "p10": round(percentile(vals, 0.10), 4),
         "median": round(statistics.median(vals), 4),
         "min": round(vals[0], 4),

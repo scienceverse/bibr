@@ -174,10 +174,10 @@ def heading_key(s: str) -> str:
 
 _P_VALUE = re.compile(
     r"""(?<![A-Za-z0-9²]) [pP]s? (?:[ _-]?(?:values?|val))? [ ]? (?P<relation>[=<>≤≥]) [ ]?
-    (?: (?P<value>\d?\.\d+|\d) (?: [ ]? (?: [×x*·][ ]?10[ ]?(?P<mark>\^|\*\*)? | (?P<e>[eE]) ) [ ]?
+    (?: (?P<value>\d?[.,]\d+|\d) (?: [ ]? (?: [×x*·][ ]?10[ ]?(?P<mark>\^|\*\*)? | (?P<e>[eE]) ) [ ]?
             \{? (?P<exponent>-[ ]?\d+) )?
       | 10[ ]?(?P<mark10>\^|\*\*)?[ ]? \{? (?P<exponent10>-[ ]?\d+) )
-    (?![\d%])""",
+    (?![\d%]|,\d)""",
     re.VERBOSE,
 )
 _PARTIAL_ETA = re.compile(r"[ηωε] ?_?\^? ?(?:2 ?_? ?[pP]|[pP] ?\^? ?2)(?![A-Za-z])")
@@ -195,7 +195,8 @@ def p_values(s: str) -> tuple[Counter[Any], Counter[Any]]:
     powers: Counter[Any] = Counter()
     for m in _P_VALUE.finditer(_PARTIAL_ETA.sub("η2", norm(s))):  # "η2 p = .02" is no p-value
         exponent = m["exponent"] or m["exponent10"]
-        value = float(m["value"] or 1) * 10 ** int((exponent or "0").replace(" ", ""))
+        raw_val = (m["value"] or "1").replace(",", ".")
+        value = float(raw_val) * 10 ** int((exponent or "0").replace(" ", ""))
         value = float(f"{value:.6g}")
         if value > 1:
             continue
@@ -206,21 +207,126 @@ def p_values(s: str) -> tuple[Counter[Any], Counter[Any]]:
     return plain, powers
 
 
+# Comma/dot normalization rules for numeric tokens and table cells:
+# 1. Explicit mixed separators:
+#    - European thousands + decimal comma: "1.234,56" -> "1234.56"
+#    - English thousands before decimal dot: "1,234.56" -> "1234.56"
+_EU_THOUSANDS_DECIMAL = re.compile(r"(?<![\d.,])([1-9]\d{0,2}(?:\.\d{3})+),(\d+)(?![\d]|[.,]\d)")
+_EN_THOUSANDS_BEFORE_DOT = re.compile(r"(?<![\d.,])([1-9]\d{0,2}(?:,\d{3})+)(?=\.\d)")
+# 2. English multi-group thousands ("1,000,000", "1,234,567")
+_EN_MULTI_THOUSANDS = re.compile(r"(?<![\d.,])([1-9]\d{0,2}(?:,\d{3}){2,})(?![\d]|[.,]\d)")
+# 3. Bracketed integer list/interval syntax ("[1,2]", "[0,1]", "[10,20]") protected from
+#    decimal-comma conversion (does not match leading-zero decimals like "[0,05]" or 3-digit
+#    English thousands like "[1,234]").
+_BRACKET_INT_PAIR = re.compile(r"\[(-?\d+),(-?(?:0|[1-9]\d?))\]")
+# 4. Unambiguous European decimal commas (token-local; no string-wide locale inference):
+#    - leading zero ("0,019", "0,04", "0,5"): English thousands never start with "0,"
+#    - non-3-digit fractional part ("3,42", "12,5", "1,2345"): English thousands always have 3 digits
+_LEADING_ZERO_DECIMAL_COMMA = re.compile(r"(?<![\d.,])0,(\d+)(?![\d]|[.,]\d)")
+_NON_THOUSAND_DECIMAL_COMMA = re.compile(r"(?<![\d.,])(\d+),(\d{1,2}|\d{4,})(?![\d]|[.,]\d)")
+# 5. Default single-group 3-digit comma ("1,234", "1,136") -> English thousands grouping
+_SINGLE_THREE_COMMA = re.compile(r"(?<![\d.,])([1-9]\d{0,2}),(\d{3})(?![\d]|[.,]\d)")
+# 6. Leading decimal comma without integer part (",04", "< ,001", "(,05)")
+_LEADING_DECIMAL_COMMA = re.compile(r"(?:^|(?<=[\s(<>=≤≥\[\ue000\ue001-])),(\d+)(?![\d]|[.,]\d)")
+
+# Strict single-number token grammar for scalar conversion (rejects "2,3,4", "2.5.4", etc.).
+_STRICT_SINGLE_NUM = re.compile(
+    r"^-?(?:"
+    r"[1-9]\d{0,2}(?:\.\d{3})+,\d+"
+    r"|[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?"
+    r"|\d+(?:[.,]\d+)?"
+    r"|[.,]\d+"
+    r")$"
+)
+
+
+def _normalize_numeric_commas(s: str) -> str:
+    """Normalize decimal commas and thousands separators per token without string-wide locale inference.
+
+    - Preserves English thousands separators ("1,234" -> "1234", "1,000,000" -> "1000000",
+      "1,234.56" -> "1234.56", "0,05 (n=1,234)" -> "0.05 (n=1234)").
+    - Preserves list and interval syntax ("1, 2, 3", "1,2,3", "[1,2]").
+    - Converts unambiguous European decimal commas ("0,019" -> "0.019", "3,42" -> "3.42",
+      "12,5%" -> "12.5%", "1.234,56" -> "1234.56", "< ,001" -> "< .001").
+    """
+    out = _EU_THOUSANDS_DECIMAL.sub(lambda m: f"{m.group(1).replace('.', '')}.{m.group(2)}", s)
+    out = _EN_MULTI_THOUSANDS.sub(lambda m: m.group(1).replace(",", ""), out)
+    out = _EN_THOUSANDS_BEFORE_DOT.sub(lambda m: m.group(1).replace(",", ""), out)
+    out = _BRACKET_INT_PAIR.sub(r"[\1, \2]", out)
+    out = _LEADING_ZERO_DECIMAL_COMMA.sub(r"0.\1", out)
+    out = _NON_THOUSAND_DECIMAL_COMMA.sub(r"\1.\2", out)
+    out = _SINGLE_THREE_COMMA.sub(r"\1\2", out)
+    out = _LEADING_DECIMAL_COMMA.sub(r".\1", out)
+    return out
+
+
+def _safe_parse_number_token(token: str) -> float | None:
+    """Parse a single scalar numeric token safely, returning None on malformed inputs."""
+    compact = token.replace(" ", "")
+    if not _STRICT_SINGLE_NUM.fullmatch(compact):
+        return None
+    cleaned = _normalize_numeric_commas(compact)
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
 _NUMBER = r"(?:\d+(?:\.\d+)?|\.\d+)"
+_STAT_VALUE_NUM = (
+    r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+,\d+|\d+(?:[.,]\d+)?|[.,]\d+)"
+)
 _STATISTIC = re.compile(
     r"(?<![A-Za-z])(t|F|r|z|Z|Q|H|χ ?2|χ|X ?2) ?"
-    r"\( ?(\d+(?:\.\d+)?)(?: ?, ?(?:N ?= ?)?(\d+(?:[.,]\d+)?))? ?\) ?"
-    rf"([=<>≤≥]) ?(-? ?{_NUMBER})"
+    r"\( ?([^()]{1,40}) ?\) ?"
+    rf"([=<>≤≥]) ?(-? ?{_STAT_VALUE_NUM})(?![\d]|[.,]\d)"
 )
+
+
+def _parse_df(name: str, raw_df: str) -> tuple[float, float | None] | None:
+    """Parse degrees of freedom inside parentheses safely without raising ValueError.
+
+    Handles ``F(1, 97)``, ``F(1,97)``, ``F(1,97.5)``, ``χ²(2, N = 1,234)``, ``t(28,5)``,
+    and ``t(1,234)`` while rejecting malformed tokens such as ``F(1, 2,3,4)`` or ``F(1, 2.5.4)``.
+    """
+    df_text = raw_df.strip()
+    # Two arguments separated by ", " or ", N = ..." (or ",N=...")
+    m_split = re.match(r"^(\d+(?:[.,]\d+)?)\s*,\s*(?:(N\s*=\s*)|(?<=\s))(.+)$", df_text)
+    if m_split:
+        df1 = _safe_parse_number_token(m_split.group(1))
+        df2 = _safe_parse_number_token(m_split.group(3).strip())
+        if df1 is None or df2 is None:
+            return None
+        return df1, df2
+
+    # Unspaced "a,b" without N=: F(1,97), F(1,97.5), chi2(2,100) take two dfs;
+    # t(28,5) is decimal df1 while t(1,234) preserves English thousands grouping.
+    m_pair = re.fullmatch(r"(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)", df_text)
+    if m_pair:
+        if name in ("F", "chi2"):
+            df1 = _safe_parse_number_token(m_pair.group(1))
+            df2 = _safe_parse_number_token(m_pair.group(2))
+            if df1 is None or df2 is None:
+                return None
+            return df1, df2
+        single = _safe_parse_number_token(df_text)
+        return (single, None) if single is not None else None
+
+    single = _safe_parse_number_token(df_text)
+    return (single, None) if single is not None else None
 
 
 def statistics(s: str) -> Counter[Any]:
     """Test statistics with their degrees of freedom in brackets: "t(23) = 2.45"."""
     out: Counter[Any] = Counter()
-    for name, df1, df2, relation, value in _STATISTIC.findall(norm(s)):
-        second = float(df2.replace(",", "")) if df2 else None
-        name = "chi2" if name[0] in "χX" else name
-        out[name, float(df1), second, relation, float(value.replace(" ", ""))] += 1
+    for raw_name, raw_df, relation, value in _STATISTIC.findall(norm(s)):
+        name = "chi2" if raw_name[0] in "χX" else raw_name
+        parsed_df = _parse_df(name, raw_df)
+        parsed_val = _safe_parse_number_token(value)
+        if parsed_df is None or parsed_val is None:
+            continue
+        df1, second = parsed_df
+        out[name, df1, second, relation, parsed_val] += 1
     return out
 
 
@@ -228,16 +334,37 @@ def statistics(s: str) -> Counter[Any]:
 _MINUS, _DASH = "\ue000", "\ue001"
 _KEEP_SIGNS = str.maketrans({"−": _MINUS, "–": _DASH, "—": _DASH})
 _SIGNED_NUMBER = re.compile(rf"(?<![\d.A-Za-z])([{_MINUS}{_DASH}-]?)( ?)({_NUMBER})")
+_LEADING_RELATION = re.compile(r"([<>=≤≥])\s*$")
+
+
+def number_relations(cell: str) -> list[tuple[str, float]]:
+    """The numbers in a table cell paired with their normalized comparator ('=', '<', '>', '≤', '≥').
+
+    After another number, a minus sign is still a minus ("16 −7.8"),
+    but a dash, or a hyphen with a space after it, is a range ("2–7").
+    Malformed numeric tokens are skipped gracefully.
+    """
+    s = _normalize_numeric_commas(norm((cell or "").translate(_KEEP_SIGNS)))
+    out: list[tuple[str, float]] = []
+    prev_end = 0
+    for m in _SIGNED_NUMBER.finditer(s):
+        sign, space, digits = m.groups()
+        try:
+            num = float(digits)
+        except ValueError:
+            prev_end = m.end()
+            continue
+        after_number = s[: m.start()].rstrip()[-1:].isdigit()
+        minus = sign == _MINUS or (sign and (not after_number or (sign == "-" and not space)))
+        val = -num if minus else num
+        rel_match = _LEADING_RELATION.search(s[prev_end : m.start()])
+        rel = rel_match.group(1) if rel_match else "="
+        out.append((rel, val))
+        prev_end = m.end()
+    return out
 
 
 def numbers(cell: str) -> list[float]:
     """The numbers in a table cell. After another number, a minus sign is still a minus ("16 −7.8"),
     but a dash, or a hyphen with a space after it, is a range ("2–7")."""
-    s = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", norm((cell or "").translate(_KEEP_SIGNS)))
-    out = []
-    for m in _SIGNED_NUMBER.finditer(s):
-        sign, space, digits = m.groups()
-        after_number = s[: m.start()].rstrip()[-1:].isdigit()
-        minus = sign == _MINUS or (sign and (not after_number or (sign == "-" and not space)))
-        out.append(-float(digits) if minus else float(digits))
-    return out
+    return [val for _, val in number_relations(cell)]

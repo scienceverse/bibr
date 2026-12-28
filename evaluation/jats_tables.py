@@ -29,7 +29,7 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
-from evaluation.jats_text import key, numbers, p_values
+from evaluation.jats_text import key, norm, number_relations, p_values
 
 _MAX_SPAN = 60
 # A content that stands in more rows than this (such as "0" or "-") does not help to pair rows.
@@ -53,7 +53,8 @@ class Cell:
     text: str
 
     def __post_init__(self) -> None:
-        self.numbers = tuple(numbers(self.text))
+        self.number_relations = tuple(number_relations(self.text))
+        self.numbers = tuple(val for _, val in self.number_relations)
         # What the cell is recognised by: its numbers and its letters. One of them may be misread.
         self.contents: list[Any] = [c for c in (self.numbers, key(self.text)) if c]
 
@@ -69,13 +70,16 @@ class Cell:
 @dataclass(eq=False)
 class Grid:
     """A table. ``cells`` has each printed cell once; ``at`` has a merged cell at every place it covers.
-    ``head`` is the number of header rows, or None where the source does not say."""
+    ``head`` is the number of header rows in this grid (or None where the source does not say).
+    ``declared_head`` optionally records the physical HTML header depth when a flattened ``contents``
+    array collapses multi-row headers into a single row."""
 
     cells: list[Cell]
     head: int | None
     rows: int
     cols: int = 0
     at: dict[tuple[int, int], Cell] = field(default_factory=dict)
+    declared_head: int | None = None
 
     def text(self, row: int, col: int) -> str:
         cell = self.at.get((row, col))
@@ -119,14 +123,15 @@ def column_name(grid: Grid, head: int, col: int) -> list[str]:
 
 @dataclass
 class TableNumbers:
-    """``plain`` counts numbers; ``named`` counts (names of the column, number). A column may be called by
-    its lowest header cell, alone or together with those above it: some publishers put the unit in a row
-    of its own. ``p`` counts the numbers in columns that hold p-values, except for p-values with a power
-    of ten, which are in ``powers`` as (relation, value, readable)."""
+    """``plain`` counts numbers; ``named`` counts (names of the column, (relation, number)). A column
+    may be called by its lowest header cell, alone or together with those above it: some publishers
+    put the unit in a row of its own. ``p`` counts (relation, value) pairs in columns that hold
+    p-values, except for p-values with a power of ten, which are in ``powers`` as
+    (relation, value, readable)."""
 
     plain: Counter[float] = field(default_factory=Counter)
-    named: Counter[tuple[frozenset[str], float]] = field(default_factory=Counter)
-    p: Counter[float] = field(default_factory=Counter)
+    named: Counter[tuple[frozenset[str], tuple[str, float]]] = field(default_factory=Counter)
+    p: Counter[tuple[str, float]] = field(default_factory=Counter)
     powers: Counter[Any] = field(default_factory=Counter)
 
     def add(self, other: TableNumbers) -> None:
@@ -150,22 +155,28 @@ def table_numbers(grid: Grid, head: int, is_p_column: Any) -> TableNumbers:
     for cell in grid.cells:
         if cell.row < head:
             continue
-        for x in cell.numbers:
+        for rel, x in cell.number_relations:
             out.plain[x] += 1
             if names[cell.col]:
-                out.named[names[cell.col], x] += 1
+                out.named[names[cell.col], (rel, x)] += 1
         if cell.col in p_columns:
-            relation = "" if cell.text[:1] in tuple("<>=≤≥") else "="
-            _, powers = p_values(f"p {relation}{cell.text}")
+            normalized = norm(cell.text).lstrip()
+            if re.match(r"^[pP]\b", normalized):
+                prefix = ""
+            elif normalized[:1] in "<>=≤≥":
+                prefix = "p "
+            else:
+                prefix = "p ="
+            _, powers = p_values(f"{prefix}{cell.text}")
             out.powers += powers
             if not powers:
-                out.p.update(cell.numbers)
+                out.p.update(cell.number_relations)
     return out
 
 
 def named_hits(asked: Counter[Any], given: Counter[Any]) -> int:
     """How many of the given numbers are asked for under a name they share."""
-    by_number: dict[float, tuple[list[Any], list[Any]]] = defaultdict(lambda: ([], []))
+    by_number: dict[Any, tuple[list[Any], list[Any]]] = defaultdict(lambda: ([], []))
     for side, counts in enumerate((asked, given)):
         for (names, x), n in counts.items():
             by_number[x][side].append([names, n])
@@ -320,14 +331,46 @@ class Places:
     named: int = 0
     wrong: list[tuple[str, str, str, str]] = field(default_factory=list)
 
-    def add_given(self, grid: Grid, head: int) -> None:
+    def add_given(self, grid: Grid, head: int, *, include_named: bool = True) -> None:
         n = len(_number_cells(grid, head))
         self.given += n
-        self.given_named += n
+        if include_named:
+            self.given_named += n
+
+
+_ORDINAL_INDEX_RE = re.compile(r"^\d+[.)]$")
+_SCI_NOTATION_RE = re.compile(r"(?<=\d)\s*(?:[×x*·]\s*10\s*\^?\s*[+-]?\d+|[eE][+-]?\d+)")
+_LEADING_P_RE = re.compile(r"^\s*[pP]\s*(?=[<>=≤≥])")
+_TRAILING_UNIT_RE = re.compile(
+    r"(?<=\d)\s*(?:mg|µg|μg|ug|kg|ng|pg|g|ml|mL|µL|μL|uL|L|mm|cm|km|m|ms|µs|μs|ns|s|min|hr|h"
+    r"|Hz|kHz|MHz|GHz|mM|µM|μM|uM|nM|pM|M|mol|mmol|IU|Gy|kPa|MPa|mmHg|°C|°F|K)\s*$"
+)
+_LETTER_RE = re.compile(r"[^\W\d_]")
+
+
+def _is_numeric_col0_cell(cell: Cell) -> bool:
+    """True when a column-0 cell holds genuine numeric data rather than a stub/row-index label."""
+    stripped = norm(cell.text).strip()
+    if not stripped or _ORDINAL_INDEX_RE.fullmatch(stripped):
+        return False
+    without_sci = _SCI_NOTATION_RE.sub("", stripped)
+    without_sci = _LEADING_P_RE.sub("", without_sci)
+    without_sci = _TRAILING_UNIT_RE.sub("", without_sci)
+    return not _LETTER_RE.search(without_sci)
 
 
 def _number_cells(grid: Grid, head: int) -> list[Cell]:
-    return [c for c in grid.cells if c.numbers and c.row >= head and c.col > 0]
+    return [
+        c
+        for c in grid.cells
+        if c.numbers and c.row >= head and (c.col > 0 or _is_numeric_col0_cell(c))
+    ]
+
+
+def _grid_content_overlap(a: Grid, b: Grid) -> int:
+    ca = Counter(x for c in a.cells for x in c.contents)
+    cb = Counter(x for c in b.cells for x in c.contents)
+    return (ca & cb).total()
 
 
 class _Pairing:
@@ -346,6 +389,7 @@ class _Pairing:
         }
         self.head = self._header_rows(asked) if given.head is None else given.head
         self.name_right = self._names_right(asked, self.head)
+        self.eligible_given: set[Cell] = set(_number_cells(given, self.head))
 
     def _names_right(self, asked: Grid, head: int) -> dict[int, bool]:
         """For each column of the XML, whether the given one has its name with this many header rows."""
@@ -367,40 +411,120 @@ class _Pairing:
             key=lambda head: (sum(self._names_right(asked, head).values()), head),
         )
 
-    def find(self, cell: Cell) -> Iterable[tuple[Cell, bool, bool]]:
-        """The given cells with the same numbers, in the row and column paired with those of this cell
-        and below the header, each with whether its row labels and its column name are right. A merged
-        cell may be printed in any of the rows and columns that it covers."""
+    def find(
+        self, cell: Cell, eligible_given: set[Cell] | None = None
+    ) -> Iterable[tuple[Cell, bool, bool, bool]]:
+        """The eligible given cells with the same numbers, in the row and column paired with those of
+        this cell and below the header, each with whether its row labels, column name, and comparators
+        are right. Only cells in the denominator's eligible-cell set may match."""
+        allowed = self.eligible_given if eligible_given is None else eligible_given
         for row, col in cell.places():
             if self.rows.get(row, -1) >= self.head and col in self.columns:
                 there = self.given.at.get((self.rows[row], self.columns[col]))
-                if there and there.numbers == cell.numbers:
+                if there and there in allowed and there.numbers == cell.numbers:
                     labels_right = all(ok for label, ok in self.labels[row] if label is not cell)
-                    yield there, labels_right, self.name_right[col]
+                    comp_right = there.number_relations == cell.number_relations
+                    yield there, labels_right, self.name_right[col], comp_right
 
 
 def score_places(
     asked: Sequence[Sequence[Grid]], given: Sequence[tuple[int | None, Grid]]
 ) -> Places:
     """*asked* has the grids of each table in the XML, more than one where the XML splits a table.
-    *given* has each given piece of a table with the place in *asked* of its table, or None."""
+    *given* has each given piece of a table with the place in *asked* of its table, or None.
+
+    Exclusions for picture-only tables (empty grid list) apply per table, and header-name
+    eligibility applies per grid so an unheaded continuation never wipes out a headed grid.
+    Matching and denominators share the exact same eligible-cell set, guaranteeing
+    ``0 <= placed <= min(asked, given)`` and ``0 <= named <= min(asked_named, given_named)``."""
     out = Places()
     pieces: dict[int | None, list[Grid]] = defaultdict(list)
     for number, grid in given:
         pieces[number].append(grid)
     for grid in pieces[None]:
         out.add_given(grid, 1 if grid.head is None else grid.head)
+
     for number, grids in enumerate(asked):
-        pairings = [[_Pairing(grid, piece) for piece in pieces[number]] for grid in grids]
+        if not grids:
+            continue
+        table_pieces = pieces[number]
+        pairings = [[_Pairing(grid, piece) for piece in table_pieces] for grid in grids]
+        # Compute one authoritative eligible-cell set per predicted piece (shared by denominators
+        # and matching so an ineligible cell can never earn placement credit).
+        piece_heads = [
+            min((pairs[i].head for pairs in pairings), default=1) for i in range(len(table_pieces))
+        ]
+        piece_eligible = [
+            set(_number_cells(piece, piece_heads[i])) for i, piece in enumerate(table_pieces)
+        ]
+        for grid_pairs in pairings:
+            for i, pairing in enumerate(grid_pairs):
+                pairing.eligible_given = piece_eligible[i]
+
         used: set[Cell] = set()
+        used_by_headed: set[Cell] = set()
+        used_by_unheaded: set[Cell] = set()
+        matched_without_both: set[Cell] = set()
+
         for grid, pairs in zip(grids, pairings, strict=True):
-            _score_table(grid, pairs, used, out)
-        for i, piece in enumerate(pieces[number]):
-            out.add_given(piece, min((pairs[i].head for pairs in pairings), default=1))
+            grid_headed = bool(grid.head)
+            _score_table(
+                grid,
+                pairs,
+                used,
+                out,
+                score_named=grid_headed,
+                used_by_headed=used_by_headed,
+                used_by_unheaded=used_by_unheaded,
+                matched_without_both=matched_without_both,
+            )
+
+        headed_grids = [g for g in grids if g.head]
+        unheaded_grids = [g for g in grids if not g.head]
+        named_eligible_cells: set[Cell] = set()
+        for i, piece in enumerate(table_pieces):
+            eligible = piece_eligible[i]
+            out.given += len(eligible)
+            if not headed_grids:
+                continue
+            if not unheaded_grids:
+                named_eligible_cells.update(eligible)
+                continue
+            # Mixed table (both headed and unheaded grids): every cell matched to a headed grid
+            # counts in given_named; cells matched to an unheaded grid do not; unmatched cells
+            # follow the piece's stronger grid alignment.
+            best_headed = max((_grid_content_overlap(g, piece) for g in headed_grids), default=0)
+            best_unheaded = max(
+                (_grid_content_overlap(g, piece) for g in unheaded_grids), default=0
+            )
+            piece_is_headed = best_headed >= best_unheaded
+            for c in eligible:
+                if c in used_by_headed:
+                    named_eligible_cells.add(c)
+                elif c in used_by_unheaded:
+                    continue
+                elif piece_is_headed:
+                    named_eligible_cells.add(c)
+
+        out.given_named += len(named_eligible_cells - matched_without_both)
+
+    assert 0 <= out.placed <= min(out.asked, out.given)
+    assert 0 <= out.named <= min(out.asked_named, out.given_named)
+    assert 0 <= out.given_named <= out.given
     return out
 
 
-def _score_table(grid: Grid, pairings: list[_Pairing], used: set[Cell], out: Places) -> None:
+def _score_table(
+    grid: Grid,
+    pairings: list[_Pairing],
+    used: set[Cell],
+    out: Places,
+    *,
+    score_named: bool = True,
+    used_by_headed: set[Cell] | None = None,
+    used_by_unheaded: set[Cell] | None = None,
+    matched_without_both: set[Cell] | None = None,
+) -> None:
     """Look for each number cell of the grid. A given cell answers for one cell only."""
     head = grid.head or 0
     labels = [_row_labels(grid, row) for row in range(grid.rows)]
@@ -408,17 +532,26 @@ def _score_table(grid: Grid, pairings: list[_Pairing], used: set[Cell], out: Pla
     for cell in _number_cells(grid, head):
         label = " / ".join(c.text for c in labels[cell.row] if c is not cell)
         name = names[cell.col]
-        has_both = bool(label and key(name))
+        has_both = score_named and bool(label and key(name))
         out.asked += 1
         out.asked_named += has_both
-        found = [f for pairing in pairings for f in pairing.find(cell) if f[0] not in used]
-        if found:
-            there, label_right, name_right = max(found, key=lambda f: f[1] + f[2])
+        candidates = [f for pairing in pairings for f in pairing.find(cell) if f[0] not in used]
+        exact = [f for f in candidates if f[3]]
+        if exact:
+            there, label_right, name_right, _ = max(exact, key=lambda f: f[1] + f[2])
             used.add(there)
+            if score_named:
+                if used_by_headed is not None:
+                    used_by_headed.add(there)
+                if not has_both and matched_without_both is not None:
+                    matched_without_both.add(there)
+            elif used_by_unheaded is not None:
+                used_by_unheaded.add(there)
             out.placed += 1
-            out.given_named -= not has_both
             out.named += has_both and label_right and name_right
             faults = [("label", label_right), ("name", name_right)] if has_both else []
+        elif candidates:
+            faults = [("comparator", False)]
         else:
             faults = [("place", False)]
         if what := " and ".join(fault for fault, right in faults if not right):

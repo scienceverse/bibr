@@ -8,7 +8,9 @@ same patterns.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 from rapidfuzz import fuzz
 
@@ -62,22 +64,57 @@ def under_heading(kind: str, headings: Sequence[str | None]) -> list[int]:
     return clear or [i for i, h in enumerate(headings) if names_statement(kind, h, weak=True)]
 
 
-def after_heading(statements: Sequence[tuple[str, str]], given: str) -> list[str]:
+def _section_chunks(given: str | Sequence[str] | Sequence[Mapping[str, Any]]) -> list[str]:
+    """Split reader text into section-scoped chunks without crossing section boundaries."""
+    if isinstance(given, str):
+        return [given]
+    chunks: list[str] = []
+    cur_sid: Any = object()
+    cur_parts: list[str] = []
+    for item in given:
+        if isinstance(item, Mapping):
+            sid = item.get("section_id")
+            row_text = str(item.get("text") or "")
+            if cur_parts and sid != cur_sid:
+                chunks.append(" ".join(cur_parts))
+                cur_parts = []
+            cur_sid = sid
+            if row_text:
+                cur_parts.append(row_text)
+        else:
+            if cur_parts:
+                chunks.append(" ".join(cur_parts))
+                cur_parts = []
+                cur_sid = object()
+            chunks.append(str(item))
+    if cur_parts:
+        chunks.append(" ".join(cur_parts))
+    return chunks
+
+
+def after_heading(
+    statements: Sequence[tuple[str, str]],
+    given: str | Sequence[str] | Sequence[Mapping[str, Any]],
+) -> list[str]:
     """The parts of a reader's text that stand right after the printed heading of a statement. A reader
     that takes a heading for text still gives both in this order, often inside a longer paragraph.
 
-    *statements* has the printed heading and text of each. The heading may have spaces between its
-    letters ("F U N D I N G"). What follows has to begin as the statement does, because "funding" is
-    also a word inside such a text."""
+    *statements* has the printed heading and text of each. *given* may be a single section string,
+    a sequence of section strings, or export text rows with ``section_id``; matching never crosses
+    section boundaries. The heading may have spaces between its letters ("F U N D I N G"). What
+    follows has to begin as the statement does, because "funding" is also a word inside such a text."""
     out: list[str] = []
-    given = norm(given)
+    chunks = [norm(chunk) for chunk in _section_chunks(given)]
     for heading, content in statements:
         begin = key(content)[:20]
         letters = r"[\W_]*".join(map(re.escape, key(heading)))
-        for m in re.finditer(letters, given, re.IGNORECASE) if letters else ():
-            following = given[m.end() : m.end() + 2 * len(content)]
-            if fuzz.ratio(key(following)[: len(begin)], begin) >= 80:
-                out.append(following)
+        if not letters:
+            continue
+        for chunk in chunks:
+            for m in re.finditer(letters, chunk, re.IGNORECASE):
+                following = chunk[m.end() : m.end() + 2 * len(content)]
+                if fuzz.ratio(key(following)[: len(begin)], begin) >= 80:
+                    out.append(following)
     return out
 
 
@@ -96,6 +133,11 @@ def letter_runs(*texts: str) -> set[str]:
     return {t[i : i + 5] for t in map(_letters, texts) for i in range(len(t) - 4)}
 
 
+def _letter_run_counts(*texts: str) -> Counter[str]:
+    """Multiset of five-letter runs so repeated filler words cannot hide behind set deduplication."""
+    return Counter(t[i : i + 5] for t in map(_letters, texts) for i in range(len(t) - 4))
+
+
 def holds(printed: Sequence[str], given: Sequence[str]) -> bool:
     """Whether the printed statement stands in the given text: at least half of its runs of letters,
     or, if it is as short as "None declared." or "Not applicable.", its words in a row."""
@@ -107,8 +149,11 @@ def holds(printed: Sequence[str], given: Sequence[str]) -> bool:
 
 
 def holds_little_else(printed: Sequence[str], given: Sequence[str]) -> bool:
-    """Whether most of the given text is the statement: the other text, counted in runs of letters, is at
-    most as long. Up to 150 always pass, so that the heading and a short sentence beside a statement
-    such as "None declared." do not count."""
-    asked, there = letter_runs(*printed), letter_runs(*given)
-    return len(there - asked) <= max(len(asked), 150)
+    """Whether most of the given text is the statement: extra text, counted as a multiset of
+    five-letter runs, is at most as long as the statement itself. Short statements (< 30 runs,
+    such as "None declared.") allow up to 120 extra runs for the heading and an adjacent short
+    sentence; regular statements allow at most ``max(len(asked), 60)`` extra runs."""
+    asked, there = _letter_run_counts(*printed), _letter_run_counts(*given)
+    asked_total = asked.total()
+    slack = 120 if asked_total < 30 else 60
+    return (there - asked).total() <= max(asked_total, slack)

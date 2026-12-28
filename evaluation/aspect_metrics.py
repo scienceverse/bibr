@@ -83,16 +83,56 @@ def normalize_url(url: str) -> str:
     return urlunsplit((scheme, netloc, path, parts.query, ""))
 
 
+def _extract_url_entries(
+    items: Sequence[str | Mapping[str, Any]],
+) -> tuple[list[str], list[str], list[str], bool, bool]:
+    """Extract (all_urls, table_urls, furniture_urls, saw_table_where, saw_furniture_where)."""
+    all_urls: list[str] = []
+    table_urls: list[str] = []
+    furniture_urls: list[str] = []
+    saw_table = False
+    saw_furniture = False
+    for item in items:
+        if isinstance(item, Mapping):
+            raw = str(item.get("url") or item.get("href") or "").strip()
+            where = str(item.get("where") or "").strip().lower()
+            if where == "table":
+                saw_table = True
+            elif where == "furniture":
+                saw_furniture = True
+            if raw:
+                all_urls.append(raw)
+                if where == "table" or item.get("table_id") is not None:
+                    table_urls.append(raw)
+                if where == "furniture":
+                    furniture_urls.append(raw)
+        else:
+            raw = str(item).strip()
+            if raw:
+                all_urls.append(raw)
+    return all_urls, table_urls, furniture_urls, saw_table, saw_furniture
+
+
 def score_urls(
-    pred_urls: Sequence[str],
-    gold_urls: Sequence[str],
+    pred_urls: Sequence[str | Mapping[str, Any]],
+    gold_urls: Sequence[str | Mapping[str, Any]],
     *,
     pred_table_urls: Sequence[str] | None = None,
     gold_table_urls: Sequence[str] | None = None,
+    pred_furniture_urls: Sequence[str] | None = None,
+    gold_furniture_urls: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Score extracted URLs against gold URLs (simple exact/truncation + normalized F1)."""
-    p_exact = {str(u).strip() for u in pred_urls if str(u).strip()}
-    g_exact = {str(u).strip() for u in gold_urls if str(u).strip()}
+    """Score extracted URLs against gold URLs (simple exact/truncation + normalized F1).
+
+    Accepts either plain URL strings or Schema v13 ``url[]`` dicts carrying ``url`` and
+    ``where`` (``"body"`` | ``"references"`` | ``"table"`` | ``"furniture"``), so drops
+    of furniture URLs (``text_id=None``) are explicitly measured.
+    """
+    p_all, p_tab_auto, p_furn_auto, p_saw_tab, p_saw_furn = _extract_url_entries(pred_urls)
+    g_all, g_tab_auto, g_furn_auto, g_saw_tab, g_saw_furn = _extract_url_entries(gold_urls)
+
+    p_exact = set(p_all)
+    g_exact = set(g_all)
     ex_p, ex_r, ex_f1 = _set_prf(p_exact, g_exact)
 
     p_norm = {normalize_url(u) for u in p_exact if normalize_url(u)}
@@ -109,10 +149,47 @@ def score_urls(
     trunc_rate = round(truncated / len(p_norm), 4) if p_norm else 0.0
 
     table_f1: float | None = None
-    if pred_table_urls is not None or gold_table_urls is not None:
-        pt = {normalize_url(u) for u in (pred_table_urls or []) if normalize_url(u)}
-        gt = {normalize_url(u) for u in (gold_table_urls or []) if normalize_url(u)}
+    if (
+        pred_table_urls is not None
+        or gold_table_urls is not None
+        or p_saw_tab
+        or g_saw_tab
+        or p_tab_auto
+        or g_tab_auto
+    ):
+        pt = {
+            normalize_url(u)
+            for u in (pred_table_urls if pred_table_urls is not None else p_tab_auto)
+            if normalize_url(u)
+        }
+        gt = {
+            normalize_url(u)
+            for u in (gold_table_urls if gold_table_urls is not None else g_tab_auto)
+            if normalize_url(u)
+        }
         _, _, table_f1 = _set_prf(pt, gt)
+
+    furniture_recall: float | None = None
+    furniture_f1: float | None = None
+    if (
+        pred_furniture_urls is not None
+        or gold_furniture_urls is not None
+        or p_saw_furn
+        or g_saw_furn
+        or p_furn_auto
+        or g_furn_auto
+    ):
+        pf = {
+            normalize_url(u)
+            for u in (pred_furniture_urls if pred_furniture_urls is not None else p_furn_auto)
+            if normalize_url(u)
+        }
+        gf = {
+            normalize_url(u)
+            for u in (gold_furniture_urls if gold_furniture_urls is not None else g_furn_auto)
+            if normalize_url(u)
+        }
+        _, furniture_recall, furniture_f1 = _set_prf(pf, gf)
 
     return {
         "n_pred_urls": len(p_exact),
@@ -126,6 +203,8 @@ def score_urls(
         "url_truncated_count": truncated,
         "url_truncated_rate": trunc_rate,
         "url_table_f1": table_f1,
+        "url_furniture_recall": furniture_recall,
+        "url_furniture_f1": furniture_f1,
     }
 
 

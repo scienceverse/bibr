@@ -51,7 +51,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
-from collections import Counter, OrderedDict
+from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,6 +62,7 @@ from lxml import html as lxml_html
 from bibr.input.xml_entities import parse_xml
 from evaluation.grobid_tei import TEI_NS, TEI_SUFFIX
 from evaluation.jats_statements import (
+    _letter_run_counts,
     after_heading,
     holds,
     holds_little_else,
@@ -77,6 +78,7 @@ from evaluation.jats_tables import (
     find_owners,
     make_grid,
     named_hits,
+    pair_rows,
     score_places,
     span,
     table_numbers,
@@ -93,7 +95,7 @@ from evaluation.jats_text import (
 )
 from evaluation.paper_shares import count_papers
 
-JATS_METRICS_VERSION = 1
+JATS_METRICS_VERSION = 2
 
 TEI = f"{{{TEI_NS}}}"
 # Measure -> (section_type of the export, field in the export's metadata, types in the XML)
@@ -107,8 +109,8 @@ STATEMENTS = {
     ),
     "ethics": ("ethics", "ethics_statement", r"ethics(?:-statement)?"),
 }
-# Measures that only ask what is there. What a reader gives beyond that is not looked at.
-RECALL_ONLY = frozenset({"body", "award", "tab_head", *(f"st_{name}" for name in STATEMENTS)})
+# All measures report precision/FP penalties; kept empty for report schema compatibility.
+RECALL_ONLY: frozenset[str] = frozenset()
 
 _OTHER_ARTICLE = frozenset({"sub-article", "response"})
 _NOT_RUNNING_TEXT = _OTHER_ARTICLE | {
@@ -140,12 +142,22 @@ class Answers:
     headings: Counter[str] = field(default_factory=Counter)
     headings_free: Counter[str] = field(default_factory=Counter)
     word_runs: set[Any] = field(default_factory=set)
+    word_run_counts: Counter[Any] = field(default_factory=Counter)
+    word_run_counts_free: Counter[Any] = field(default_factory=Counter)
     statements: dict[str, list[str]] = field(default_factory=dict)
     # The same with their printed headings, as (heading, text); only from the XML.
     headed_statements: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    # Whether absence of each statement kind is confirmed by full XML + PDF text (False when XML
+    # lacks body/back or when the PDF explicitly prints a heading omitted from XML).
+    statement_absence_confirmed: dict[str, bool] = field(default_factory=dict)
+    # Clear (non-weak) statement sections emitted by a reader, for confirmed-absence FP scoring.
+    statement_explicit: dict[str, bool] = field(default_factory=dict)
     fields: dict[str, str | None] = field(default_factory=dict)
     awards: set[str] = field(default_factory=set)
     printed: str = ""
+    printed_text: str = ""
+    page_text: str = ""
+    has_table_headers: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -177,10 +189,15 @@ def is_p_column(name: str) -> bool:
     return bool(re.search(r"(?:^|[ -])[pP][a-z]?$", s)) and not re.search(r"[,;/(]", s)
 
 
+def _word_run_counts(s: str) -> Counter[tuple[str, ...]]:
+    """Multiset of five-word runs. Letters and digits are apart: a raised number may touch its word or not."""
+    words = re.findall(r"[^\W\d_]+|\d+", norm(s).lower())
+    return Counter(tuple(words[i : i + 5]) for i in range(len(words) - 4))
+
+
 def word_runs(s: str) -> set[tuple[str, ...]]:
     """Runs of five words. Letters and digits are apart: a raised number may touch its word or not."""
-    words = re.findall(r"[^\W\d_]+|\d+", norm(s).lower())
-    return {tuple(words[i : i + 5]) for i in range(len(words) - 4)}
+    return set(_word_run_counts(s))
 
 
 def award_key(s: str) -> str:
@@ -347,16 +364,44 @@ def read_key(root: Any, page: str) -> Answers:
         skip = _NOT_A_PARAGRAPH | {"disp-formula"}
         for p in article.iter("{*}p"):
             if not is_inside(p, _NOT_A_PARAGRAPH):
-                out.word_runs |= word_runs(text(p, skip, frozenset({"xref"})))
+                out.word_run_counts += _word_run_counts(text(p, skip, frozenset({"xref"})))
+        out.word_runs = set(out.word_run_counts)
     out.headed_statements = _key_statements(article)
     for name, found in out.headed_statements.items():
         out.statements[name] = [content for _, content in found]
+    out.page_text = page
+    has_full_xml = any(
+        local(part) in ("body", "back") and (list(part) or (part.text or "").strip())
+        for part in article
+    )
+    page_lines = [line.strip() for line in page.splitlines() if line.strip()]
+    for name, (section_type, _, _) in STATEMENTS.items():
+        if out.statements[name]:
+            out.statement_absence_confirmed[name] = True
+            continue
+        printed_on_page = any(
+            names_statement(section_type, line)
+            or names_statement(section_type, _run_in_heading(line)[0])
+            for line in page_lines
+        )
+        # Absence is confirmed only when XML has body/back content AND the PDF page does not
+        # print an unannotated statement heading of that kind.
+        out.statement_absence_confirmed[name] = has_full_xml and not printed_on_page
     # A funding note can stand on the first page, which the XML keeps in <front>.
     front_notes = [
         text(e)
         for e in article.iter("{*}fn", "{*}notes", "{*}funding-statement")
         if is_inside(e, frozenset({"front"}))
     ]
+    # Printed non-body text (front/captions/tables/paragraph joins/PDF) counts neither way so
+    # legitimate extra prose is excused while hallucinations and duplicated paragraphs are caught.
+    printed_xml_runs = _word_run_counts(running) + _word_run_counts(other)
+    for note in front_notes:
+        printed_xml_runs += _word_run_counts(note)
+    xml_free = printed_xml_runs - out.word_run_counts
+    page_runs = _word_run_counts(page)
+    out.word_run_counts_free = xml_free + (page_runs - out.word_run_counts - xml_free)
+    out.printed_text = " ".join(s for s in (running, other, *front_notes, page) if s)
     out.printed = re.sub(r"[^0-9a-z]", "", norm(" ".join([running, *front_notes])).lower())
     awards = {
         award_key(text(e)) for e in article.iter("{*}award-id") if not is_inside(e, _OTHER_ARTICLE)
@@ -370,15 +415,82 @@ def read_key(root: Any, page: str) -> Answers:
 # ---------------------------------------------------------------------------
 
 
+def _explicit_header_rows(table: dict[str, Any]) -> int | None:
+    raw = table.get("header_rows")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return raw
+    return None
+
+
+def _markup_header_rows(rows: list[Any]) -> int:
+    head = _header_rows(rows)
+    if head:
+        return head
+    body = (i for i, tr in enumerate(rows) if any(local(c) == "td" for c in tr))
+    return next(body, 0)
+
+
+def _html_table_elements(html_str: str) -> list[Any]:
+    """Top-level ``<table>`` elements in an HTML snippet (handling multi-table continuations)."""
+    fragments = lxml_html.fragments_fromstring(html_str)
+    tables: list[Any] = []
+    for frag in fragments:
+        if isinstance(frag, str):
+            continue
+        if local(frag) == "table":
+            tables.append(frag)
+        else:
+            for el in frag.iter("table"):
+                if not is_inside(el, frozenset({"table"})):
+                    tables.append(el)
+    return tables
+
+
 def _export_tables(export: dict[str, Any]) -> Iterable[PaperTable]:
     for table in export.get("table") or []:
-        rows = list(lxml_html.fromstring(table["html"]).iter("tr")) if table.get("html") else []
-        if rows:
-            grid = markup_grid(rows, _header_rows(rows) or table.get("header_rows") or 1)
-        else:  # contents repeats merged cells, and its first row is the header
+        explicit_head = _explicit_header_rows(table)
+        grids: list[Grid] = []
+        raw_html = table.get("html")
+        if isinstance(raw_html, str) and raw_html.strip():
+            table_els = _html_table_elements(raw_html)
+            if table_els:
+                for idx, tbl in enumerate(table_els):
+                    rows = list(tbl.iter("tr"))
+                    if not rows:
+                        continue
+                    markup_head = _markup_header_rows(rows)
+                    if markup_head:
+                        head = markup_head
+                    elif explicit_head is not None and idx == 0:
+                        head = min(explicit_head, len(rows))
+                    else:
+                        head = 0
+                    grid = markup_grid(rows, head)
+                    grid.declared_head = head
+                    grids.append(grid)
+            else:
+                rows = list(lxml_html.fromstring(raw_html).iter("tr"))
+                if rows:
+                    markup_head = _markup_header_rows(rows)
+                    head = (
+                        markup_head
+                        if markup_head
+                        else (min(explicit_head, len(rows)) if explicit_head is not None else 0)
+                    )
+                    grid = markup_grid(rows, head)
+                    grid.declared_head = head
+                    grids.append(grid)
+        if not grids:
             contents = [[(1, 1, str(c or "")) for c in row] for row in table.get("contents") or []]
-            grid = make_grid(contents, 1)
-        yield PaperTable(table_number(table.get("label")), [grid])
+            if contents:
+                # Per Schema v13 TableExport, ``contents`` flattens multi-row HTML headers
+                # into a single header row ``contents[0]``, while ``header_rows`` records the
+                # physical HTML header depth (0 when unheaded, >=1 collapsed to 1 row here).
+                contents_head = 0 if (explicit_head is None or explicit_head == 0) else 1
+                grid = make_grid(contents, contents_head)
+                grid.declared_head = explicit_head
+                grids.append(grid)
+        yield PaperTable(table_number(table.get("label")), grids)
 
 
 def _tei_tables(tei: Any) -> Iterable[PaperTable]:
@@ -405,7 +517,7 @@ def _best_header(grid: Grid, asked: TableNumbers) -> TableNumbers:
 def read_prediction(export: dict[str, Any], tei: Any, asked: Answers) -> Answers:
     """The answers of a reader. *asked* is used for two things only: the header rows of GROBID's tables,
     and the statements that stand after their printed heading in the text."""
-    out = Answers()
+    out = Answers(has_table_headers=tei is None)
     metadata, sections = export.get("metadata") or {}, export.get("section") or []
     rows = [r for r in export.get("text") or [] if r.get("kind") != "reference"]
     if tei is not None:
@@ -426,9 +538,9 @@ def read_prediction(export: dict[str, Any], tei: Any, asked: Answers) -> Answers
     paragraphs: OrderedDict[Any, list[str]] = OrderedDict()
     for r in rows:
         paragraphs.setdefault(r.get("paragraph_id") or f"t{r.get('text_id')}", []).append(r["text"])
-    out.word_runs = word_runs(
-        " ".join(s for p in paragraphs.values() for s in p) or " ".join(parts)
-    )
+    body_text = " ".join(s for p in paragraphs.values() for s in p) or " ".join(parts)
+    out.word_run_counts = _word_run_counts(body_text)
+    out.word_runs = set(out.word_run_counts)
 
     out.tables = list(_export_tables(export) if tei is None else _tei_tables(tei))
     for table in out.tables:
@@ -445,16 +557,40 @@ def read_prediction(export: dict[str, Any], tei: Any, asked: Answers) -> Answers
     )
     out.headings = Counter(filter(None, headings))
 
+    other_section_types = frozenset(
+        {"introduction", "methods", "results", "discussion", "conclusions", "references"}
+        | {st for st, _, _ in STATEMENTS.values()}
+    )
     for name, (section_type, meta_field, _) in STATEMENTS.items():
         headed = asked.headed_statements.get(name, [])
         printed = {key(heading) for heading, _ in headed} - {""}
         typed = [i for i, s in enumerate(sections) if s.get("section_type") == section_type]
         chosen = {i for i, s in enumerate(sections) if key(s.get("header")) in printed}
-        chosen.update(under_heading(section_type, [s.get("header") for s in sections]))
+        clear_headings = [
+            i for i, s in enumerate(sections) if names_statement(section_type, s.get("header"))
+        ]
+        if clear_headings:
+            chosen.update(clear_headings)
+        else:
+            # Weak headings (e.g. "Disclosure") cannot steal sections explicitly typed as another
+            # statement or core body section.
+            weak_headings = [
+                i
+                for i in under_heading(section_type, [s.get("header") for s in sections])
+                if (sections[i].get("section_type") or "unknown")
+                not in (other_section_types - {section_type})
+            ]
+            chosen.update(weak_headings)
         out.statements[name] = [
             *_section_text(sections, sorted(chosen) or typed, rows),
-            *after_heading(headed, " ".join(r["text"] for r in rows)),
+            *after_heading(headed, rows),
         ]
+        # Explicit claim of this statement kind (non-weak heading or explicit section_type)
+        # so unrelated generic "Disclosure" sections do not trigger false FPs on 0-statement papers.
+        explicit_idxs = sorted(set(clear_headings) | set(typed))
+        out.statement_explicit[name] = any(
+            s.strip() for s in _section_text(sections, explicit_idxs, rows)
+        )
         if tei is None:
             out.fields[name] = metadata.get(meta_field) or ""
         else:  # GROBID marks the section instead of filling a field; it has no mark for ethics
@@ -487,112 +623,360 @@ def _counted(asked: Counter[Any], free: Counter[Any], given: Counter[Any]) -> li
     return [found, given.total() - unasked, asked.total(), found]
 
 
-def _power_row(asked: Answers, given: Answers) -> list[int]:
-    """Only a readable power is found or right. One that lost its raised sign is given, but wrong."""
+def _is_printed_in_paper(candidate: str, paper_text: str) -> bool:
+    """Whether a predicted statement is genuinely printed in the JATS XML or PDF page text.
 
-    def values(counts: Counter[Any], readable: bool | None = None) -> Counter[Any]:
-        out: Counter[Any] = Counter()
-        for (relation, value, is_readable), n in counts.items():
-            if readable is None or readable == is_readable:
-                out[relation, value] += n
-        return out
+    Uses multiset 5-letter runs (so repetitive filler padding fails) for texts >= 15 runs,
+    and word-boundary containment via ``holds()`` for short statements ("None declared.").
+    """
+    if not candidate.strip() or not paper_text.strip():
+        return False
+    cand_counts = _letter_run_counts(candidate)
+    total = cand_counts.total()
+    if total >= 15:
+        paper_counts = _letter_run_counts(paper_text)
+        matched = (cand_counts & paper_counts).total()
+        return matched >= 0.7 * total
+    return holds([candidate], [paper_text])
 
-    wanted = values(asked.powers + asked.numbers.powers)
-    free = values(asked.powers_free)
-    given_powers = given.powers + given.numbers.powers
-    found, count, total, right = _counted(wanted, free, values(given_powers, readable=True))
-    return [found, count + values(given_powers, readable=False).total(), total, right]
+
+def _power_values(counts: Counter[Any], readable: bool | None = None) -> Counter[Any]:
+    out: Counter[Any] = Counter()
+    for (relation, value, is_readable), n in counts.items():
+        if readable is None or readable == is_readable:
+            out[relation, value] += n
+    return out
+
+
+def _power_counts(
+    asked_powers: Counter[Any], free_powers: Counter[Any], given_powers: Counter[Any]
+) -> list[int]:
+    """[found, given, asked, right] for powers of ten; flattened exponents count as given/wrong."""
+    wanted = _power_values(asked_powers)
+    free = _power_values(free_powers)
+    found, count, total, right = _counted(wanted, free, _power_values(given_powers, readable=True))
+    return [found, count + _power_values(given_powers, readable=False).total(), total, right]
 
 
 def score(asked: Answers, given: Answers) -> dict[str, list[int]]:
     """{measure: [found, given, asked, right]} for one paper."""
+    table_scores, table_power = _table_rows(asked, given)
+    text_power = _power_counts(asked.powers, asked.powers_free, given.powers)
+    p_power = [a + b for a, b in zip(text_power, table_power, strict=True)]
     out = {
         "p_text": _counted(asked.p, asked.p_free, given.p),
-        "p_power": _power_row(asked, given),
+        "p_power": p_power,
         "stat_text": _counted(asked.statistics, asked.statistics_free, given.statistics),
         "heading": _counted(asked.headings, asked.headings_free, given.headings),
     }
-    out.update(_table_rows(asked, given))
-    n = len(asked.word_runs & given.word_runs)
-    out["body"] = [n, n, len(asked.word_runs), n]
-    for name, printed in asked.statements.items():
-        if not printed:
-            continue
+    out.update(table_scores)
+    out["body"] = _counted(asked.word_run_counts, asked.word_run_counts_free, given.word_run_counts)
+    for name in STATEMENTS:
+        printed = asked.statements.get(name, [])
+        given_st = given.statements.get(name, [])
         in_field = given.fields.get(name)
-        there = holds(printed, given.statements.get(name, [])) or holds(printed, [in_field or ""])
-        out[f"st_{name}"] = [int(there), int(there), 1, int(there)]
-        if in_field is not None:
-            clean = holds(printed, [in_field]) and holds_little_else(printed, [in_field])
-            out[f"stf_{name}"] = [int(clean), int(bool(in_field)), 1, int(clean)]
-    if asked.awards:
-        # A number that is printed, but not marked in the XML, counts neither way.
+        has_field = bool((in_field or "").strip())
+        has_section = any(s.strip() for s in given_st)
+        has_given = has_section or has_field
+        if printed:
+            there = holds(printed, given_st) or holds(printed, [in_field or ""])
+            out[f"st_{name}"] = [int(there), int(there or has_given), 1, int(there)]
+            if in_field is not None:
+                clean = holds(printed, [in_field]) and holds_little_else(printed, [in_field])
+                out[f"stf_{name}"] = [int(clean), int(has_field), 1, int(clean)]
+        else:
+            # Mirror ``award``'s exemption: real statement text printed in the JATS XML or PDF
+            # (e.g., an ethics note inside Methods or funding inside Acknowledgements) that XML
+            # simply did not wrap in statement tags counts neither way; only genuinely unprinted
+            # hallucinations or filler-padded predictions count as false positives.
+            confirmed_absent = asked.statement_absence_confirmed.get(name, True)
+            explicit_section = given.statement_explicit.get(name, has_section)
+            paper_source = asked.printed_text if confirmed_absent else asked.page_text
+            if explicit_section or has_field:
+                section_body = " ".join(s for s in given_st if s.strip())
+                field_text = (in_field or "").strip()
+                section_printed = bool(
+                    section_body and _is_printed_in_paper(section_body, paper_source)
+                )
+                field_printed = bool(field_text and _is_printed_in_paper(field_text, paper_source))
+                if confirmed_absent or asked.page_text:
+                    if (explicit_section and not section_printed) or (
+                        has_field and not field_printed
+                    ):
+                        out[f"st_{name}"] = [0, 1, 0, 0]
+                    if in_field is not None and has_field and not field_printed:
+                        out[f"stf_{name}"] = [0, 1, 0, 0]
+    # A number that is printed, but not marked in the XML, counts neither way.
+    wrong_awards = sum(a not in asked.printed for a in given.awards - asked.awards)
+    if asked.awards or wrong_awards:
         n = len(asked.awards & given.awards)
-        wrong = sum(a not in asked.printed for a in given.awards - asked.awards)
-        out["award"] = [n, n + wrong, len(asked.awards), n]
+        out["award"] = [n, n + wrong_awards, len(asked.awards), n]
     return out
 
 
-def _table_rows(asked: Answers, given: Answers) -> dict[str, list[int]]:
-    pictures = any(not t.grids for t in asked.tables)
-    unnamed = any(not g.head for t in asked.tables for g in t.grids)
+def _table_rows(asked: Answers, given: Answers) -> tuple[dict[str, list[int]], list[int]]:
+    """Score tables per table (and per grid for header-dependent measures) to avoid cross-table
+    value/power leakage and whole-paper wipeouts."""
+    pieces = [(t.number, grid) for t in given.tables for grid in t.grids]
+    owners = find_owners(pieces, [(t.number, t.grids) for t in asked.tables])
+    by_owner: dict[int | None, list[Grid]] = defaultdict(list)
+    for (_, grid), owner in zip(pieces, owners, strict=True):
+        by_owner[owner].append(grid)
 
-    def row(found: int, given_count: int, asked_count: int, unknown: bool) -> list[int]:
-        """Where a table of the XML is a picture or does not mark its header, a number that the XML
-        does not have may still be printed: the paper then counts for recall only."""
-        return [found, 0 if unknown else given_count, asked_count, 0 if unknown else found]
+    num_found = num_given = num_asked = num_right = 0
+    val_found = val_given = val_asked = val_right = 0
+    p_found = p_given = p_asked = p_right = 0
+    pw_found = pw_given = pw_asked = pw_right = 0
 
-    a, g = asked.numbers, given.numbers
-    places = table_places(asked, given)
-    return {
+    for idx, table in enumerate(asked.tables):
+        if not table.grids:
+            # Picture-only XML table: excluded per table without wiping out other tables.
+            continue
+        a_nums = TableNumbers()
+        for grid in table.grids:
+            a_nums.add(table_numbers(grid, grid.head or 0, is_p_column))
+        g_nums = TableNumbers()
+        for piece in by_owner[idx]:
+            if piece.head is None:
+                g_nums.add(_best_header(piece, a_nums))
+            else:
+                g_nums.add(table_numbers(piece, piece.head, is_p_column))
+
+        nf = _shared(a_nums.plain, g_nums.plain)
+        num_found += nf
+        num_given += g_nums.plain.total()
+        num_asked += a_nums.plain.total()
+        num_right += nf
+
+        # Per-grid header eligibility: never let one unheaded continuation erase a headed grid.
+        headed_grids = [g for g in table.grids if g.head]
+        unheaded_grids = [g for g in table.grids if not g.head]
+        if not headed_grids:
+            continue
+        if not unheaded_grids:
+            a_headed = a_nums
+            g_headed = g_nums
+            mixed = False
+        else:
+            mixed = True
+            a_headed = TableNumbers()
+            for g in headed_grids:
+                a_headed.add(table_numbers(g, g.head or 0, is_p_column))
+            g_headed = TableNumbers()
+            for piece in by_owner[idx]:
+                best_h = max((_grid_overlap(g, piece) for g in headed_grids), default=0)
+                best_u = max((_grid_overlap(g, piece) for g in unheaded_grids), default=0)
+                if best_h >= best_u:
+                    if piece.head is None:
+                        g_headed.add(_best_header(piece, a_headed))
+                    else:
+                        g_headed.add(table_numbers(piece, piece.head, is_p_column))
+
+        vf = named_hits(a_headed.named, g_headed.named)
+        pf = _shared(a_headed.p, g_headed.p)
+        val_found += vf
+        val_asked += a_headed.named.total()
+        p_found += pf
+        p_asked += a_headed.p.total()
+        val_given += g_headed.named.total() if not mixed or g_headed.named else vf
+        val_right += vf
+        p_given += g_headed.p.total() if not mixed or g_headed.p else pf
+        p_right += pf
+
+        t_pw = _power_counts(a_headed.powers, Counter(), g_headed.powers)
+        pw_found += t_pw[0]
+        pw_given += t_pw[1]
+        pw_asked += t_pw[2]
+        pw_right += t_pw[3]
+
+    # Unowned predicted pieces count as false positives unless matched to an unmatched nameless
+    # picture-only XML table.
+    unmatched_nameless_pics = sum(
+        1
+        for i, t in enumerate(asked.tables)
+        if not t.grids and t.number is None and not by_owner[i]
+    )
+    place_pieces: list[tuple[int | None, Grid]] = []
+    for (num, piece), owner in zip(pieces, owners, strict=True):
+        if owner is None:
+            if num is None and unmatched_nameless_pics > 0:
+                unmatched_nameless_pics -= 1
+                continue
+            u_nums = table_numbers(piece, 1 if piece.head is None else piece.head, is_p_column)
+            num_given += u_nums.plain.total()
+            val_given += u_nums.named.total()
+            p_given += u_nums.p.total()
+            pw_given += u_nums.powers.total()
+        place_pieces.append((owner, piece))
+
+    places = score_places([t.grids for t in asked.tables], place_pieces)
+    scores = {
         "tab_found": _tables_found(asked, given),
-        "tab_num": row(_shared(a.plain, g.plain), g.plain.total(), a.plain.total(), pictures),
-        "tab_val": row(
-            named_hits(a.named, g.named), g.named.total(), a.named.total(), pictures or unnamed
-        ),
-        "tab_p": row(_shared(a.p, g.p), g.p.total(), a.p.total(), pictures or unnamed),
-        "tab_head": _header_rows_right(asked, given),
-        "cell_place": row(places.placed, places.given, places.asked, pictures),
-        "cell_named": row(
-            places.named, places.given_named, places.asked_named, pictures or unnamed
-        ),
+        "tab_num": [num_found, num_given, num_asked, num_right],
+        "tab_val": [val_found, val_given, val_asked, val_right],
+        "tab_p": [p_found, p_given, p_asked, p_right],
+        "tab_head": _header_rows_right(asked, given, by_owner),
+        "cell_place": [places.placed, places.given, places.asked, places.placed],
+        "cell_named": [places.named, places.given_named, places.asked_named, places.named],
     }
+    return scores, [pw_found, pw_given, pw_asked, pw_right]
 
 
 def _shared(asked: Counter[Any], given: Counter[Any]) -> int:
     return (asked & given).total()
 
 
+def _table_body_sig(table: PaperTable) -> Counter[str]:
+    body = Counter(
+        cell.text
+        for grid in table.grids
+        for cell in grid.cells
+        if cell.row >= (grid.head or 0) and cell.text
+    )
+    if body:
+        return body
+    return Counter(cell.text for grid in table.grids for cell in grid.cells if cell.text)
+
+
 def _tables_found(asked: Answers, given: Answers) -> list[int]:
-    numbers, offered = ({t.number for t in a.tables} - {None} for a in (asked, given))
+    asked_counts = Counter(t.number for t in asked.tables if t.number is not None)
+    numbers = set(asked_counts)
+    by_num: dict[str, list[PaperTable]] = defaultdict(list)
+    for t in given.tables:
+        if t.number is not None:
+            by_num[t.number].append(t)
+
+    offered_count = 0
+    for num, tables in by_num.items():
+        # Permutation-invariant duplicate classification: sort deterministically by descending
+        # body size + canonical cell multiset, and compare overlap against min(|A|, |B|) so
+        # subset/identical duplicates are flagged regardless of input order while disjoint
+        # multi-page continuations stay merged as one logical table.
+        sigs = [_table_body_sig(tbl) for tbl in tables]
+        ordered = sorted(sigs, key=lambda s: (-s.total(), tuple(sorted(s.items()))))
+        kept_sigs: list[Counter[str]] = []
+        duplicates = 0
+        for sig in ordered:
+            is_dup = any(
+                (not sig and not prev)
+                or (sig and prev and (sig & prev).total() >= 0.5 * min(sig.total(), prev.total()))
+                for prev in kept_sigs
+            )
+            if is_dup:
+                duplicates += 1
+            else:
+                kept_sigs.append(sig)
+        allowed_extra = max(0, asked_counts.get(num, 1) - 1)
+        offered_count += 1 + max(0, duplicates - allowed_extra)
+
     # A table without a number is right only if the XML has one, too.
     nameless = [sum(t.number is None for t in a.tables) for a in (asked, given)]
-    found = len(numbers & offered)
-    return [found, len(offered) + max(0, nameless[1] - nameless[0]), len(numbers), found]
+    found = len(numbers & set(by_num))
+    return [found, offered_count + max(0, nameless[1] - nameless[0]), len(numbers), found]
 
 
-def _header_rows_right(asked: Answers, given: Answers) -> list[int]:
-    wanted, offered = {}, {}
-    for t in asked.tables:
-        if t.number and len(t.grids) == 1:
-            grid = t.grids[0]  # an empty header row only draws a rule
-            wanted[t.number] = len(
-                {c.row for c in grid.cells if c.row < (grid.head or 0) and c.text}
-            )
-    for t in reversed(given.tables):
-        if t.number:
-            offered[t.number] = t.grids[0].head
-    both = [n for n, rows in wanted.items() if rows and offered.get(n)]
-    right = sum(wanted[n] == offered[n] for n in both)
-    return [right, len(both), len(both), right]
+def _nonempty_header_rows(grid: Grid) -> int:
+    """Count non-empty header rows (an empty header row only draws a rule)."""
+    return len({c.row for c in grid.cells if c.row < (grid.head or 0) and c.text})
+
+
+def _effective_declared_head(grid: Grid) -> int | None:
+    """Physical header depth of a predicted grid (using declared_head for flattened contents)."""
+    return grid.declared_head if grid.declared_head is not None else grid.head
+
+
+def _grid_overlap(a: Grid, b: Grid) -> int:
+    ca = Counter(x for c in a.cells for x in c.contents)
+    cb = Counter(x for c in b.cells for x in c.contents)
+    return (ca & cb).total()
+
+
+def _header_rows_right(
+    asked: Answers,
+    given: Answers,
+    by_owner: dict[int | None, list[Grid]] | None = None,
+) -> list[int]:
+    if not given.has_table_headers:
+        return [0, 0, 0, 0]
+    if by_owner is None:
+        pieces = [(t.number, grid) for t in given.tables for grid in t.grids]
+        owners = find_owners(pieces, [(t.number, t.grids) for t in asked.tables])
+        by_owner = defaultdict(list)
+        for (_, grid), owner in zip(pieces, owners, strict=True):
+            by_owner[owner].append(grid)
+
+    found = given_count = asked_count = right = 0
+    for idx, table in enumerate(asked.tables):
+        if not table.grids:
+            continue
+        g_pieces = [g for g in by_owner[idx] if _effective_declared_head(g) is not None]
+        if len(table.grids) == 1:
+            g_a = table.grids[0]
+            wanted = _nonempty_header_rows(g_a)
+            asked_count += 1
+            if not g_pieces:
+                continue
+            given_count += 1
+            ok = _effective_declared_head(g_pieces[0]) == wanted
+            for extra in g_pieces[1:]:
+                extra_head = _effective_declared_head(extra)
+                if extra_head == wanted:
+                    continue
+                if extra_head == 0 and wanted > 0:
+                    # A continuation piece with no repeated header must start at a body row.
+                    row_map = pair_rows(g_a, extra)
+                    first_asked = next((a for a, b in row_map.items() if b == 0), None)
+                    if first_asked is not None and first_asked >= (g_a.head or 0):
+                        continue
+                ok = False
+            if ok:
+                found += 1
+                right += 1
+        else:
+            # Multi-grid XML table: one-to-one matching without reopening exhausted pieces so
+            # one predicted grid can never receive credit for two independent gold grids.
+            asked_count += len(table.grids)
+            if not g_pieces:
+                continue
+            scored_edges = [
+                (_grid_overlap(g_a, g_p), gi, pi)
+                for gi, g_a in enumerate(table.grids)
+                for pi, g_p in enumerate(g_pieces)
+            ]
+            scored_edges.sort(key=lambda e: (-e[0], e[1], e[2]))
+            used_g: set[int] = set()
+            used_p: set[int] = set()
+            for _ov, gi, pi in scored_edges:
+                if gi in used_g or pi in used_p:
+                    continue
+                used_g.add(gi)
+                used_p.add(pi)
+                wanted = _nonempty_header_rows(table.grids[gi])
+                given_count += 1
+                if _effective_declared_head(g_pieces[pi]) == wanted:
+                    found += 1
+                    right += 1
+    return [found, given_count, asked_count, right]
 
 
 def table_places(asked: Answers, given: Answers) -> Places:
     pieces = [(t.number, grid) for t in given.tables for grid in t.grids]
     owners = find_owners(pieces, [(t.number, t.grids) for t in asked.tables])
-    return score_places(
-        [t.grids for t in asked.tables],
-        [(owner, grid) for owner, (_, grid) in zip(owners, pieces, strict=True)],
+    by_owner: dict[int | None, list[Grid]] = defaultdict(list)
+    for (_, grid), owner in zip(pieces, owners, strict=True):
+        by_owner[owner].append(grid)
+    unmatched_nameless_pics = sum(
+        1
+        for i, t in enumerate(asked.tables)
+        if not t.grids and t.number is None and not by_owner[i]
     )
+    place_pieces: list[tuple[int | None, Grid]] = []
+    for (num, grid), owner in zip(pieces, owners, strict=True):
+        if owner is None and num is None and unmatched_nameless_pics > 0:
+            unmatched_nameless_pics -= 1
+            continue
+        place_pieces.append((owner, grid))
+    return score_places([t.grids for t in asked.tables], place_pieces)
 
 
 def summarise(per_paper: dict[str, dict[str, list[int]]]) -> dict[str, dict[str, Any]]:
