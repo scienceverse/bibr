@@ -38,6 +38,7 @@ from bibr.extract.author_email_harvester import (
     has_correspondence_cue,
 )
 from bibr.extract.author_orcid_harvester import AuthorOrcidHarvester, collect_printed_orcid_lines
+from bibr.extract.contact_block import opens_contact_block
 from bibr.extract.copied_label import without_copied_label
 from bibr.extract.field_decisions import (
     Classification,
@@ -3029,10 +3030,22 @@ class CoreMetadataExtractor:
                     ):
                         extra_footnote_section_ids.add(section.section_id)
 
+            unselected = {
+                text_id
+                for candidate in front_matter_resolution.candidates
+                for text_id in candidate.text_ids
+            } - set(allowed_text_ids)
             scoped_sentences = [
                 sentence
                 for sentence in contents.sentences
                 if sentence.text_id in allowed_text_ids
+                # A contact note in a column beside the text is in any section.
+                or (
+                    single_front_page is not None
+                    and getattr(sentence, "page_number", None) == single_front_page
+                    and sentence.text_id not in unselected
+                    and opens_contact_block(sentence.text or "")
+                )
                 or (
                     single_front_page is not None
                     and sentence.section_id in extra_footnote_section_ids

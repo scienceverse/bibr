@@ -2433,6 +2433,30 @@ def test_a_framed_correspondence_note_read_as_a_table_names_the_author(cell, cap
     assert [a.corresponding for a in authors] == [bool(email), False]
 
 
+@pytest.mark.parametrize(("page", "email"), [(1, "tides7@west.edu"), (None, None)])
+def test_a_correspondence_note_beside_the_text_is_in_any_section(page, email):
+    from bibr.extract.core_metadata import CoreMetadataExtractor
+
+    contents = _paper_contents(
+        [
+            (1, "A Study of Tides", 0),
+            (2, "Ada Kell and Bea Moss", 0),
+            (3, "We thank the harbour.", 5),
+            (4, "Correspondence\r\nAda Kell, West College, Leeds, UK.", 5),
+            (5, "Email: tides7@west.edu", 5),
+        ]
+    )
+    contents.sentences[3].page_number = page
+    title = _candidate("c1", "A Study of Tides", roles=frozenset({"title"}), text_ids=(1,))
+    byline = _candidate("c2", "Ada Kell and Bea Moss", roles=frozenset({"byline"}), text_ids=(2,))
+    authors = [_author(1, "Ada", "Kell"), _author(2, "Bea", "Moss")]
+    extractor = CoreMetadataExtractor(
+        contents, file_hash="t", front_matter_resolution=_resolution(title, byline)
+    )
+    extractor._email_harvester.harvest(authors)
+    assert [(a.email, a.corresponding) for a in authors] == [(email, bool(email)), (None, False)]
+
+
 @pytest.mark.xfail(
     strict=True,
     reason=(

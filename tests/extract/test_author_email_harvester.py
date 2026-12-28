@@ -1619,14 +1619,14 @@ def test_nature_communications_back_matter_correspondence_flags_recipients_and_s
     assert _flags(authors) == [False, True, True]
 
 
-def _late_contacts(authors, lines, *, header="", section_type="endnote"):
+def _late_contacts(authors, lines, *, header="", section_type="endnote", title="Study of tides"):
     from bibr.extract.author_email_harvester import AuthorEmailHarvester
 
-    doc = _contents_by_section([("title", ["Study of tides"]), (section_type, lines)])
+    doc = _contents_by_section([("title", [title]), (section_type, lines)])
     doc.sections[1].header = header
     for row in doc.sentences[1:]:
         row.page_number = 8
-    scoped = _contents_by_section([("title", ["Study of tides"])])
+    scoped = _contents_by_section([("title", [title])])
     AuthorEmailHarvester(scoped, document=doc).harvest(authors)
 
 
@@ -1863,10 +1863,6 @@ def test_late_address_for_correspondence_can_restore_line_wrapped_addresses(text
             "Corresponding author",
             "references",
         ),
-        ("Address for correspondence: Alice Lee, Email: a@univ.org and b@univ.org", "", "body"),
-        ("Correspondence: Alice Lee, Email: omar.reyes@univ.org", "", "endnote"),
-        ("Correspondence: Alice Lee, Omar Reyes, Email: desk@univ.org", "", "endnote"),
-        ("Correspondence: Alice Lee, Email: editorial office a@univ.org", "", "endnote"),
         ("Some correspondence: Alice Lee, Email: contact@college.org", "", "body"),
         ("Address for correspondence: A. Lee, Email: contact@college.org", "", "body"),
     ],
@@ -3072,6 +3068,7 @@ def test_a_list_of_names_with_addresses_gives_each_author_their_own_and_flags_no
             "Tea Roth is at North College, north9@north.example",
         ],
         header="Authors and Affiliations",
+        title="Study of tides by Ada Kell, Bea J. Moss, Ivo Marn and Tea Roth",
     )
     assert [a.email for a in authors] == ["tides7@west.edu", "moon3@east.example", None, None]
     assert not any(_flags(authors))

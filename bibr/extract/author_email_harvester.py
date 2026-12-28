@@ -197,6 +197,50 @@ def _with_drawn_envelopes(sentences: list, contents) -> list:
     ]
 
 
+def _with_contact_headings(
+    paper: PaperContents, front_matter: PaperContents, scoped: list
+) -> tuple[list, set[int]]:
+    """All rows of the *paper*, and which of them are in its *front_matter*.
+
+    A heading that opens a contact block ("Correspondence to Ada Kell; a.kell@x.org") is a row
+    in front of those of its section. The *scoped* rows can hold more than the paper's text.
+    """
+    from bibr.extract.contact_block import opens_contact_block
+
+    ids = {getattr(s, "text_id", id(s)) for s in scoped}
+    known = {getattr(s, "text_id", id(s)) for s in paper.sentences}
+    rows = [
+        *paper.sentences,
+        *(s for s in scoped if getattr(s, "text_id", id(s)) not in known),
+    ]
+    first: dict[int, int] = {}
+    for n, row in enumerate(rows):
+        if row.section_id is not None:
+            first.setdefault(row.section_id, n)
+    headings: dict[int, list] = {}
+    for section in paper.sections:
+        text = f"{section.header}\n"
+        if opens_contact_block(text):
+            later = (n for known_id, n in first.items() if known_id > section.section_id)
+            at = first.get(section.section_id, min(later, default=len(rows)))
+            page = next((p.page_no for p in getattr(section, "provenance", None) or ()), None)
+            row = SimpleNamespace(text=text, section_id=section.section_id, page_number=page)
+            headings.setdefault(at, []).append(row)
+    selected = {section.section_id for section in front_matter.sections}
+    merged: list = []
+    front: set[int] = set()
+    for n in range(len(rows) + 1):
+        for heading in headings.get(n, ()):
+            if heading.section_id in selected:
+                front.add(len(merged))
+            merged.append(heading)
+        if n < len(rows):
+            if getattr(rows[n], "text_id", id(rows[n])) in ids:
+                front.add(len(merged))
+            merged.append(rows[n])
+    return merged, front
+
+
 def _expand_braced_emails(sentences: list) -> list:
     """*sentences*, with wrapped emails rejoined and braced address lists expanded."""
 
@@ -406,7 +450,7 @@ def is_a_second_address(
 # so it is matched against the author list by surname and initials, which makes
 # the footnote safe to read wherever it landed (it usually sits outside the
 # front-matter block and is often typed as a footnote or even a references section).
-_EMAIL_LABEL_RE = re.compile(r"\be-?\s?mail(?:\s+address(?:es)?)?\s*:", re.IGNORECASE)
+_EMAIL_LABEL_RE = re.compile(r"\be[-\u2010\u2011]?\s?mail(?:\s+address(?:es)?)?\s*:", re.IGNORECASE)
 _NAMED_EMAIL_RE = re.compile(_EMAIL_RE.pattern + r"\s*\(\s*([^()@;:]{3,70}?)\s*\)")
 # A "Corresponding author(s)" / "Correspondence" / envelope phrase that OPENS a line or
 # sentence, as a footnote marker does ("* Corresponding author at: ..."). Anchoring it keeps
@@ -1019,6 +1063,10 @@ class AuthorEmailHarvester:
     def harvest(self, authors: list[PaperAuthor]) -> None:
         """Backfill ``email`` / ``corresponding`` from explicit author footers.
 
+        The block that prints names beside addresses is read first and decides
+        (:mod:`bibr.extract.contact_block`): who is corresponding, and which address is whose.
+        The rules below read what it leaves open, row by row.
+
         Many psych-journal PDFs print a "Corresponding Author:" footer that
         names the author and gives their email — but the LLM metadata pass
         rarely surfaces those emails into ``PaperAuthor.email``.  This pass
@@ -1060,32 +1108,34 @@ class AuthorEmailHarvester:
         if not authors:
             return
 
-        from bibr.extract.contact_block import printed_contacts
+        from bibr.extract.contact_block import (
+            late_byline,
+            late_contacts,
+            printed_contacts,
+            starred_contacts,
+        )
         from bibr.paper_contents import CanonicalSection
 
-        def without_references(contents: PaperContents) -> list:
-            """Reference URLs, DOIs and addresses are no author's."""
-            references = {
-                s.section_id
-                for s in contents.sections
-                if s.section_type == CanonicalSection.REFERENCES
-            }
-            return [s for s in contents.sentences if s.section_id not in references]
-
-        # Whom the paper names for correspondence outranks what an address spells. The names
-        # can go on behind the rows of the selected block.
-        scoped = without_references(self.contents)
-        ids = {getattr(s, "text_id", id(s)) for s in scoped}
-        rows = without_references(self._document)
-        known = {getattr(s, "text_id", id(s)) for s in rows}
-        rows += [s for s in scoped if getattr(s, "text_id", id(s)) not in known]
-        contacts = printed_contacts(
-            _with_drawn_envelopes(rows, self._document),
-            authors,
-            [s.header or "" for s in self.contents.sections],
-            {n for n, s in enumerate(rows) if getattr(s, "text_id", id(s)) in ids},
-        )
-        for contact in contacts:
+        # Reference URLs, DOIs and addresses are no author's.
+        references = {
+            s.section_id
+            for s in self.contents.sections
+            if s.section_type == CanonicalSection.REFERENCES
+        }
+        scoped = [s for s in self.contents.sentences if s.section_id not in references]
+        rows, front = _with_contact_headings(self._document, self.contents, scoped)
+        # A letter prints its authors behind its text, often in the section of the references.
+        if late := late_byline(rows, authors, front):
+            front |= set(late)
+            scoped = [row for n, row in enumerate(rows) if n in front]
+        rows = _with_drawn_envelopes(rows, self._document)
+        # Whom the paper names for correspondence outranks what an address spells.
+        headings = [s.header or "" for s in self.contents.sections]
+        contacts = printed_contacts(rows, authors, headings, front)
+        behind = [] if contacts else late_contacts(rows, authors, front)
+        if late and not contacts:
+            behind += starred_contacts([rows[n].text or "" for n in sorted(late)], authors)
+        for contact in [*contacts, *behind]:
             if contact.email:
                 for author in authors:
                     if (author.email or "").lower() == contact.email.lower():
@@ -1097,6 +1147,8 @@ class AuthorEmailHarvester:
         if contacts:
             for author in authors:
                 author.corresponding = any(author is contact.author for contact in contacts)
+        for contact in behind:
+            contact.author.corresponding = True
 
     def _harvest_rows(self, authors: list[PaperAuthor], sentences: list) -> None:
         """The rules that read row by row; :meth:`harvest` describes them."""
@@ -2354,7 +2406,7 @@ class AuthorEmailHarvester:
         attached = 0
         steps = _reading_steps(sentences)
         for i, sent in enumerate(sentences):
-            text = sent.text or ""
+            text = _repair_wrapped_emails(sent.text or "")
             if "@" not in text:
                 continue
             label = _EMAIL_LABEL_RE.search(text)
