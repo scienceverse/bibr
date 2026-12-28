@@ -139,8 +139,25 @@ def test_invisible_characters_between_two_addresses():
         )
     )
 
-    assert len(rows) == 3
-    assert rows[2] == "2 East Institute, Oslo, Norway"
+    assert rows == [
+        "Jane Doe1, John Roe2",
+        "1 West University, Perth, Australia,",
+        "2 East Institute, Oslo, Norway",
+    ]
+
+
+def test_a_contact_line_in_the_margin_beside_the_addresses():
+    rows = _rows(
+        [
+            _region("text", "1 West University, Perth, Australia", 200, left=300),
+            _region("text", "*For correspondence: jane.doe@west.edu (JD)", 180, right=280),
+        ]
+    )
+
+    assert rows == [
+        "1 West University, Perth, Australia",
+        "*For correspondence: jane.doe@west.edu (JD)",
+    ]
 
 
 @pytest.mark.parametrize(

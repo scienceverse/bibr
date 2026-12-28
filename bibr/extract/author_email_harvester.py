@@ -96,8 +96,10 @@ _KNOWN_WRAPPED_TLDS = frozenset(
 _PROSE_AMBIGUOUS_TLDS = frozenset(
     {"at", "be", "in", "it", "my", "no", "us", "de", "es", "se", "il"}
 )
+# The ending can have two parts: "jdoe@west. ac.uk".
 _SPACE_WRAPPED_TLD_RE = re.compile(
-    r"([\w.+-]+@[\w.-]+\.)[ \t]+([a-z]{2,3})(?=$|\.(?:$|\s)|[\s,;)\]}])"
+    r"([\w.+-]+@[\w.-]+\.)[ \t]+((?:(?:ac|co|com|edu|gov|net|org)\.)?[a-z]{2,3})"
+    r"(?=$|\.(?:$|\s)|[\s,;)\]}])"
 )
 _STANDALONE_EMAIL_LINE_RE = re.compile(r"^\s*[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\s*$")
 _NON_CORR_STAR_NOTE_RE = re.compile(
@@ -139,6 +141,8 @@ def _repair_wrapped_emails(text: str) -> str:
     def _join_tld(m: re.Match[str]) -> str:
         prefix = m.group(1)
         tld = m.group(2)
+        if "." in tld:
+            return f"{prefix}{tld}"
         if tld not in _KNOWN_WRAPPED_TLDS:
             return m.group(0)
         # If the prefix before the space already ends with a known country/gTLD
@@ -1031,6 +1035,7 @@ class AuthorEmailHarvester:
         ):
             authors[0].corresponding = True
 
+        self._complete_short_addresses(authors)
         # A labelled, full-name pairing outranks a nearby surname. It can
         # occur after the article in a dedicated correspondence section.
         self._harvest_explicit_contacts(authors)
@@ -2058,6 +2063,26 @@ class AuthorEmailHarvester:
             ]
             if len(owners) == 1:
                 self._attach_email(owners[0], emails[0], claimed)
+
+    def _complete_short_addresses(self, authors: list[PaperAuthor]) -> None:
+        """Give an address that stops at a line break the end that the page prints.
+
+        "jdoe@west-uni" becomes "jdoe@west-uni.de" if that is the only printed address that
+        goes on from there.
+        """
+        if not any(author.email for author in authors):
+            return
+        printed = {
+            m[1].lower(): m[1]
+            for s in getattr(self._document, "sentences", None) or ()
+            for m in _EMAIL_RE.finditer(_repair_wrapped_emails(s.text or ""))
+        }
+        for author in authors:
+            email = (author.email or "").lower()
+            if email and email not in printed:
+                longer = [full for low, full in printed.items() if low.startswith(f"{email}.")]
+                if len(longer) == 1:
+                    author.email = longer[0]
 
     @staticmethod
     def _harvest_sole_author_row(authors: list[PaperAuthor], sentences: list) -> None:

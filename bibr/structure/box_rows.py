@@ -35,6 +35,11 @@ _OWN_LINE_RE = re.compile(
     r"|(?:received|revised|accepted|published|submitted|keywords?|correspondence|e-?mail)\s?:"
     r"|https?://|(?:www|orcid)\.\w|[\w.+-]+@\w"
 )
+# A contact line, which some journals print in the margin beside the addresses.
+_CONTACT_RE = re.compile(
+    rf"(?:{_NOTE_RE.pattern}\s*)?"
+    r"(?:(?:For|Address)\s+correspondence|Correspond(?:ence|ing)|CORRESPOND(?:ENCE|ING))\b"
+)
 # A phrase that goes on: "Doe, Jane and", "a line of the", "Breitner,".
 _GOES_ON_RE = re.compile(
     r"(?:[,;:(–&/-]|\b(?:a|an|and|as|at|by|for|from|in|into|is|of|on|or|than|that|the|to|via|vs?\.?"
@@ -99,20 +104,21 @@ def _item_starts(entry: DeferredText) -> Iterator[int]:
         pairwise(boxes), pairwise([0, *entry.box_starts]), strict=True
     ):
         # Without a space before it, the box goes on inside a word or a link.
-        if (
-            0 < start < len(text)
-            and text[start - 1].isspace()
-            and _is_below(above, below)
-            and _opens_item(text, begin, start)
+        if not (0 < start < len(text) and text[start - 1].isspace()):
+            continue
+        if _CONTACT_RE.match(text, start) or (
+            _is_below(above, below) and _opens_item(text, begin, start)
         ):
             yield start
 
 
+# Some journals print these, not spaces, between two addresses.
+_INVISIBLE = "\u200b\u200c\u200d\ufeff"
 # The number or letter of an address in the middle of a box. After a comma without a space
-# it belongs to a name ("Doe1,2 John Roe"). Some journals print invisible characters, not
-# spaces, between two addresses. "4" can stand on a line of its own above "3rd Department".
+# it belongs to a name ("Doe1,2 John Roe"). "4" can stand on a line of its own above
+# "3rd Department".
 _ADDRESS_MARK_RE = re.compile(
-    rf"(?:(?<=[\s\u200b-\u200d\ufeff])|^)(\d{{1,2}}|[a-z])[.)]?(?:\s*(?={_CAPITAL})|\r?\n)"
+    rf"(?:(?<=[\s{_INVISIBLE}])|^)(\d{{1,2}}|[a-z])[.)]?(?:\s*(?={_CAPITAL})|\r?\n)"
 )
 # A line can begin with "1" for other reasons; so many are tried in one paragraph.
 _MOST_LISTS = 20
@@ -174,7 +180,7 @@ def _cut(text: str, segments: list[str], starts: list[int]) -> list[str]:
             return segments
         cuts.add(cursor)
         cursor += len(segment)
-    return [text[start:end] for start, end in pairwise(sorted(cuts))]
+    return [text[start:end].rstrip(_INVISIBLE) for start, end in pairwise(sorted(cuts))]
 
 
 def end_rows_with_boxes(assembler: DocumentAssembler, segments: list[list[str]]) -> list[list[str]]:

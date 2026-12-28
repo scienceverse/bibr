@@ -1707,6 +1707,7 @@ def test_plural_or_repeated_correspondence_cues_cover_multiple_named_addresses(h
     ("text", "email"),
     [
         ("Dr Hui-Kai Tan, East College; E-mail: hktan@college. edu.", "hktan@college.edu"),
+        ("Dr Hui-Kai Tan, East College; E-mail: hktan@college. ac.uk", "hktan@college.ac.uk"),
         ("Hui-Kai Tan, School of Arts. Email: hui. tan@uni.example.", "hui.tan@uni.example"),
     ],
 )
@@ -1738,6 +1739,16 @@ def test_late_contact_requires_unambiguous_name_and_address(text, header, sectio
     authors = _trio()
     _late_contacts(authors, [text], header=header, section_type=section_type)
     assert all(not a.email and not a.corresponding for a in authors)
+
+
+def test_an_address_that_stops_early_gets_the_end_that_the_page_prints():
+    authors = _trio()
+    authors[0].email, authors[1].email, authors[2].email = "lee@west-uni", "tan@east", "oreyes@lab"
+    rows = ["Email: lee@west-uni. de", "tan@east.org or tan@east.edu", "oreyes@laboratory.org"]
+    _harvest([("title", [_TRIO_BYLINE]), ("endnote", rows)], authors)
+
+    # Two printed addresses go on from the second one, none from the third.
+    assert [a.email for a in authors] == ["lee@west-uni.de", "tan@east", "oreyes@lab"]
 
 
 def test_no_space_repair_across_a_title_or_sentence_break():
