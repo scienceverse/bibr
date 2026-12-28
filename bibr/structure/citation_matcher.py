@@ -28,7 +28,7 @@ from difflib import SequenceMatcher
 
 from bibr.models import PaperReference
 from bibr.paper_contents import CitationCandidate, PaperSentence, PaperXref
-from bibr.utils.text import IN_PRESS_LABEL, collapse_ws
+from bibr.utils.text import IN_PRESS_LABEL, collapse_ws, normalize_doi
 
 # ---------------------------------------------------------------------------
 # Author family extraction
@@ -369,14 +369,98 @@ class _RefIdx:
 _NON_WORD_RE = re.compile(r"[\W_]+")
 # What tells two entries with the same authors, year and title apart: the
 # issues of a series, the parts of a work, the editions of a book
-_WORK_FIELDS = ("volume", "issue", "first_page", "last_page", "doi", "edition", "version")
+_WORK_FIELDS = ("volume", "issue", "first_page", "last_page", "edition", "version")
 # How much of two titles must agree for one work printed in other words ("vs.", "versus")
 _SAME_TITLE_RATIO = 0.9
+# Minimum folded alphanumeric length for an informative title (blocks empty / trivial
+# placeholders from getting a spurious SequenceMatcher ratio of 1.0).
+_MIN_TITLE_ALNUM = 4
+_CONTAINER_GLOSS_RE = re.compile(r"\([^)]*\)")
+_CONTAINER_STOPWORDS = frozenset({"of", "the", "and", "in", "for", "on"})
 
 
 def _folded_alnum(text: str | None) -> str:
     """The letters and digits of ``text``, lowercased and without diacritics."""
     return _NON_WORD_RE.sub("", _fold(text))
+
+
+def _canonical_doi(doi: str | None) -> str:
+    """Normalized bare DOI (lowercased, preserving suffix punctuation), or ``""``."""
+    cleaned = normalize_doi(doi)
+    return cleaned.lower() if cleaned else ""
+
+
+def _doi_key_for_conflict(doi: str | None) -> str:
+    """DOI representation for conflict detection (preserves punctuation even on raw strings)."""
+    if not doi or not doi.strip():
+        return ""
+    return _canonical_doi(doi) or re.sub(r"\s+", "", doi).lower()
+
+
+def _container_tokens(text: str | None) -> list[str]:
+    """Folded significant tokens of a journal/book container."""
+    folded = _fold(text).replace("&amp;", " and ").replace("&", " and ")
+    return [t for t in re.split(r"[^\w]+", folded) if t and t not in _CONTAINER_STOPWORDS]
+
+
+def _token_abbreviates(short: str, long: str) -> bool:
+    """Whether *short* can be an ISO 4 truncation or contraction of *long*."""
+    if short == long:
+        return True
+    if not short or not long or len(short) > len(long):
+        return False
+    if short.isdigit() or long.isdigit() or (len(short) == 1 and len(long) == 1):
+        return False
+    if long.startswith(short):
+        return True
+    if len(short) < 3 or short[0] != long[0]:
+        return False
+    rest = iter(long)
+    return all(ch in rest for ch in short)
+
+
+def _container_token_lists_match(ta: list[str], tb: list[str]) -> bool:
+    """Whether two non-empty container token lists represent the same venue."""
+    if ta == tb:
+        return True
+    short, long = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    if len(short) == 1 and len(long) > 1 and short[0] == "".join(t[0] for t in long):
+        return True
+    if len(ta) != len(tb):
+        return False
+    return all(
+        _token_abbreviates(x, y) or _token_abbreviates(y, x) for x, y in zip(ta, tb, strict=True)
+    )
+
+
+def _containers_compatible(a: str | None, b: str | None) -> bool:
+    """Whether two containers are compatible (same journal, abbreviation, or one omitted)."""
+    variants_a = [
+        tokens
+        for raw in (
+            a or "",
+            _CONTAINER_GLOSS_RE.sub(" ", a or ""),
+            (a or "").partition(":")[0],
+        )
+        if (tokens := _container_tokens(raw))
+    ]
+    variants_b = [
+        tokens
+        for raw in (
+            b or "",
+            _CONTAINER_GLOSS_RE.sub(" ", b or ""),
+            (b or "").partition(":")[0],
+        )
+        if (tokens := _container_tokens(raw))
+    ]
+    if not variants_a or not variants_b:
+        return True
+    return any(_container_token_lists_match(ta, tb) for ta in variants_a for tb in variants_b)
+
+
+def _is_informative_title(folded_title: str) -> bool:
+    """Whether a folded alphanumeric title carries enough signal to identify a work."""
+    return len(folded_title) >= _MIN_TITLE_ALNUM and any(ch.isalpha() for ch in folded_title)
 
 
 def _is_same_work(a: PaperReference, b: PaperReference) -> bool:
@@ -388,23 +472,36 @@ def _is_same_work(a: PaperReference, b: PaperReference) -> bool:
         )
         if printed_a and printed_b and printed_a != printed_b:
             return False
-    return True
+    doi_a, doi_b = _doi_key_for_conflict(a.doi), _doi_key_for_conflict(b.doi)
+    if doi_a and doi_b and doi_a != doi_b:
+        return False
+    canon_a = _canonical_doi(a.doi)
+    same_doi = bool(canon_a) and canon_a == _canonical_doi(b.doi)
+    return same_doi or _containers_compatible(a.container, b.container)
 
 
 def _is_listed_again(a: PaperReference, b: PaperReference) -> bool:
     """Whether two entries of one first author and year print one work in other words.
 
     "Flexibility vs. efficiency?" and "Flexibility versus efficiency?" are one work when both
-    print the same DOI, or the same volume and first page, and nothing that differs.
+    print the same normalized DOI, or the same volume and first page in compatible containers,
+    and nothing that differs.
     """
 
     def same(field: str) -> bool:
         printed = _folded_alnum(getattr(a, field, None))
         return bool(printed) and printed == _folded_alnum(getattr(b, field, None))
 
-    if not (same("doi") or (same("volume") and same("first_page"))) or not _is_same_work(a, b):
+    doi_a = _canonical_doi(a.doi)
+    same_doi = bool(doi_a) and doi_a == _canonical_doi(b.doi)
+    same_locator = (
+        same("volume") and same("first_page") and _containers_compatible(a.container, b.container)
+    )
+    if not (same_doi or same_locator) or not _is_same_work(a, b):
         return False
     first, second = _folded_alnum(a.title), _folded_alnum(b.title)
+    if not (_is_informative_title(first) and _is_informative_title(second)):
+        return False
     return (
         re.findall(r"\d+", first) == re.findall(r"\d+", second)
         and SequenceMatcher(None, first, second, autojunk=False).ratio() >= _SAME_TITLE_RATIO
@@ -448,7 +545,11 @@ def _build_ref_index(
             families=families,
             is_in_press=is_in_press,
             family_key_sets=tuple(frozenset(_family_keys_for(f, rules=rules)) for f in families),
-            duplicate_key=(authors, year, title) if rules and authors and title else None,
+            duplicate_key=(
+                (authors, year, title)
+                if rules and authors and _is_informative_title(title)
+                else None
+            ),
             authors=names,
             whole_name=whole_name,
             entry=r,
@@ -1364,11 +1465,17 @@ def _break_tie(tied: list[_RefIdx], cand: _Candidate, reading: _Reading) -> _Ref
         ((_tie_key(ref, cand, reading), ref) for ref in tied), key=lambda p: p[0], reverse=True
     )
     best_key, best = ranked[0]
-    # The first of those that fit equally well, when they are one work listed again.
-    if best_key[0] and all(
-        best.entry and ref.entry and _is_listed_again(best.entry, ref.entry)
-        for key, ref in ranked[1:]
-        if key == best_key
+    if not best_key[0]:
+        return None
+    top = [ref for key, ref in ranked if key == best_key]
+    if len(top) == 1:
+        return best
+    # The first of those that fit equally well, when every pair among them is
+    # one work listed again (pairwise check prevents nontransitive chains where
+    # entry 0 omits a field on which entries 1 and 2 disagree).
+    entries = [ref.entry for ref in top if ref.entry is not None]
+    if len(entries) == len(top) and all(
+        _is_listed_again(a, b) for i, a in enumerate(entries) for b in entries[i + 1 :]
     ):
         return best
     return None

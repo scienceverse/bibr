@@ -25,10 +25,9 @@ def _ref(bib_id, authors, year=2020, year_suffix=None, is_in_press=False, title=
         title=title,
         authors=authors,
         year=year,
-        container=None,
         year_suffix=year_suffix,
         is_in_press=is_in_press,
-        **{"first_page": None, "volume": None, **printed},
+        **{"container": None, "first_page": None, "volume": None, **printed},
     )
 
 
@@ -523,6 +522,152 @@ class TestDuplicateReferences:
         ]
         sents = [_sent(0, "As shown (Lindqvist et al., 2020) here.")]
         assert _rule_xrefs(sents, refs) == []
+
+    @pytest.mark.parametrize(
+        ("title_a", "title_b"),
+        [
+            ("", ""),
+            ("   ", "..."),
+            ("1234", "1234"),
+            ("n/a", "n/a"),
+            ("", "Speed vs. accuracy? A study of signal recovery"),
+        ],
+    )
+    def test_empty_or_uninformative_titles_do_not_tie_break_as_same_work(self, title_a, title_b):
+        refs = [
+            _ref(1, "Lindqvist, K., Brandt, H., & Okafor, D.", title=title_a, **self.REWORDED),
+            _ref(2, "Lindqvist, K., Brandt, H., & Okafor, D.", title=title_b, **self.REWORDED),
+        ]
+        sents = [_sent(0, "As shown (Lindqvist et al., 2020) here.")]
+        assert _rule_xrefs(sents, refs) == []
+
+    def test_doi_suffix_punctuation_is_preserved_in_duplicate_work_check(self):
+        # 10.1234/a-b and 10.1234/ab are distinct DOIs and must NOT match as one work
+        # (even when volume and first_page also agree).
+        title_a = "Speed vs. accuracy? A study of signal recovery"
+        title_b = "Speed versus accuracy? A study of signal recovery"
+        distinct_doi_refs = [
+            _ref(
+                1,
+                "Lindqvist, K., Brandt, H., & Okafor, D.",
+                title=title_a,
+                doi="10.1234/a-b",
+                **self.REWORDED,
+            ),
+            _ref(
+                2,
+                "Lindqvist, K., Brandt, H., & Okafor, D.",
+                title=title_b,
+                doi="10.1234/ab",
+                **self.REWORDED,
+            ),
+        ]
+        sents = [_sent(0, "As shown (Lindqvist et al., 2020) here.")]
+        assert _rule_xrefs(sents, distinct_doi_refs) == []
+
+        # Also rejected when DOI is the only evidence (no volume/page).
+        doi_only_distinct_refs = [
+            _ref(1, "Lindqvist, K., Brandt, H., & Okafor, D.", title=title_a, doi="10.1234/a-b"),
+            _ref(2, "Lindqvist, K., Brandt, H., & Okafor, D.", title=title_b, doi="10.1234/ab"),
+        ]
+        assert _rule_xrefs(sents, doi_only_distinct_refs) == []
+
+        # Normalized forms of the same DOI (URL/prefix/case/trailing period) DO match.
+        same_doi_refs = [
+            _ref(
+                1,
+                "Lindqvist, K., Brandt, H., & Okafor, D.",
+                title=title_a,
+                doi="https://doi.org/10.1234/A-B.",
+            ),
+            _ref(
+                2,
+                "Lindqvist, K., Brandt, H., & Okafor, D.",
+                title=title_b,
+                doi="doi:10.1234/a-b",
+            ),
+        ]
+        assert [x.xref_id for x in _rule_xrefs(sents, same_doi_refs)] == [1]
+
+    @pytest.mark.parametrize(
+        ("container_a", "container_b", "should_link"),
+        [
+            ("Journal of Experimental Psychology", "Nature Neuroscience", False),
+            ("Nature", "Nature Neuroscience", False),
+            ("Physical Review A", "Physical Review B", False),
+            ("Journal of Cognitive Neuroscience", "J. Cogn. Neurosci.", True),
+            ("Proceedings of the National Academy of Sciences", "PNAS", True),
+            ("JAMA: The Journal of the American Medical Association", "JAMA", True),
+            ("Nature (London)", "Nature", True),
+            ("Nature", None, True),
+        ],
+    )
+    def test_volume_page_tie_break_requires_compatible_containers(
+        self, container_a, container_b, should_link
+    ):
+        refs = [
+            _ref(
+                1,
+                "Lindqvist, K., Brandt, H., & Okafor, D.",
+                title="Speed vs. accuracy? A study of signal recovery",
+                container=container_a,
+                **self.REWORDED,
+            ),
+            _ref(
+                2,
+                "Lindqvist, K., Brandt, H., & Okafor, D.",
+                title="Speed versus accuracy? A study of signal recovery",
+                container=container_b,
+                **self.REWORDED,
+            ),
+        ]
+        sents = [_sent(0, "As shown (Lindqvist et al., 2020) here.")]
+        got = [x.xref_id for x in _rule_xrefs(sents, refs)]
+        assert got == ([1] if should_link else [])
+
+    @pytest.mark.parametrize(
+        ("third_overrides", "second_overrides", "should_link"),
+        [
+            # Entry 1 omits issue; entries 2 and 3 disagree (issue "1" vs "2") -> nontransitive!
+            ({"issue": "2"}, {"issue": "1"}, False),
+            # Entry 1 omits container; entries 2 and 3 disagree ("Nature" vs "Science")!
+            ({"container": "Science"}, {"container": "Nature"}, False),
+            # All three are pairwise compatible -> links to entry 1.
+            (
+                {"container": "J. Cogn. Neurosci."},
+                {"container": "Journal of Cognitive Neuroscience"},
+                True,
+            ),
+        ],
+    )
+    def test_three_way_tie_requires_pairwise_consistency_across_all_winners(
+        self, third_overrides, second_overrides, should_link
+    ):
+        refs = [
+            _ref(
+                1,
+                "Lindqvist K.S, Brandt H., and Okafor",
+                title="Speed vs. accuracy? A study of signal recovery",
+                **self.REWORDED,
+            ),
+            _ref(
+                2,
+                "Lindqvist, K. S., Brandt, H., & Okafor, D. I.",
+                title="Speed versus accuracy? A study of signal recovery",
+                **self.REWORDED,
+                **second_overrides,
+            ),
+            _ref(
+                3,
+                "Lindqvist, K., Brandt, H., & Okafor, D.",
+                title="Speed versus accuracy? A study of signal recovery!",
+                **self.REWORDED,
+                **third_overrides,
+            ),
+        ]
+        sents = [_sent(0, "As shown (Lindqvist et al., 2020) here.")]
+        got = [x.xref_id for x in _rule_xrefs(sents, refs)]
+        assert got == ([1] if should_link else [])
 
     def test_index_keeps_every_entry_in_refs_list(self):
         from bibr.structure.citation_matcher import _build_ref_index
