@@ -768,10 +768,12 @@ _ADDRESS_LINE_RE = re.compile(
 )
 # An entry of a list of references: "佐藤花子（2012）" beside others of this form, or
 # "李四. " and "李四, 王五. " behind a full stop. "其中, " opens a sentence.
-_PERSON = rf"[{_UNSPACED}]{{1,20}}(?:[ \u3000][{_UNSPACED}]{{1,8}})?"
+# The dot \u30fb parts names and words, and opens an item: it is no letter of a name here.
+_IN_A_NAME = _UNSPACED.replace("\u30ff", "\u30fa\u30fc-\u30ff")
+_PERSON = rf"[{_IN_A_NAME}]{{1,20}}(?:[ \u3000][{_IN_A_NAME}]{{1,8}})?"
 _DATED_ENTRY_RE = re.compile(
-    rf"\s*{_PERSON}(?:\s*[,\uff0c\u3001\u30fb&\uff06]\s*{_PERSON}){{0,8}}"
-    r"\s*[(\uff08]\s*(?:19|20)\d\d[a-z]?\s*[)\uff09]"
+    rf"[\s\u30fb]*{_PERSON}(?:\s*[,\uff0c\u3001\u30fb&\uff06][\s\u30fb]*{_PERSON}){{0,20}}"
+    r"[\s\u30fb]*[(\uff08]\s*(?:19|20)\d\d[a-z]?\s*[)\uff09]"
 )
 _ENTRY_RE = re.compile(rf"\s*[{_UNSPACED}]{{2,4}}\s*[.\uff0e,\uff0c]")
 _TITLED_ENTRY_RE = re.compile(rf"\s*[{_UNSPACED}]{{2,4}}\s*[.\uff0e]")
