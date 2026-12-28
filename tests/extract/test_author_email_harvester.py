@@ -1707,6 +1707,7 @@ def test_plural_or_repeated_correspondence_cues_cover_multiple_named_addresses(h
     ("text", "email"),
     [
         ("Dr Hui-Kai Tan, East College; E-mail: hktan@college. edu.", "hktan@college.edu"),
+        ("Dr Hui-Kai Tan, East College; E-mail: hktan@college. ac.uk", "hktan@college.ac.uk"),
         ("Hui-Kai Tan, School of Arts. Email: hui. tan@uni.example.", "hui.tan@uni.example"),
     ],
 )
@@ -1738,6 +1739,16 @@ def test_late_contact_requires_unambiguous_name_and_address(text, header, sectio
     authors = _trio()
     _late_contacts(authors, [text], header=header, section_type=section_type)
     assert all(not a.email and not a.corresponding for a in authors)
+
+
+def test_an_address_that_stops_early_gets_the_end_that_the_page_prints():
+    authors = _trio()
+    authors[0].email, authors[1].email, authors[2].email = "lee@west-uni", "tan@east", "oreyes@lab"
+    rows = ["Email: lee@west-uni. de", "tan@east.org or tan@east.edu", "oreyes@laboratory.org"]
+    _harvest([("title", [_TRIO_BYLINE]), ("endnote", rows)], authors)
+
+    # Two printed addresses go on from the second one, none from the third.
+    assert [a.email for a in authors] == ["lee@west-uni.de", "tan@east", "oreyes@lab"]
 
 
 def test_no_space_repair_across_a_title_or_sentence_break():
@@ -2779,6 +2790,20 @@ def test_two_addresses_in_a_footnote_mark_nobody_unless_it_is_one_starred_name(l
             ["Corresponding author: Ada Kell", "Department of Tides", "Hill College, Leeds"]
             + ["tides7@west.edu"],
         ),
+        # Each line of the postal address is a row, as in the journals of JMIR.
+        (
+            "Corresponding Author:",
+            [
+                "Ada Kell, PhD",
+                "Department of Tides",
+                "Hill College",
+                "19 Bay Street, West Riding",
+                "Leeds LS2 9JT",
+                "United Kingdom",
+                "Phone: 44 113 496 0000",
+                "Email: tides7@west.edu",
+            ],
+        ),
         # The heading holds the name. The citation below it repeats the surname.
         (
             "CORRESPONDING AUTHOR: Dr Ada Kell",
@@ -2811,11 +2836,12 @@ def test_the_name_below_a_correspondence_label_owns_the_address_after_it(header,
         # The next statement has an address of its own.
         ("", ["Corresponding author: Ada Kell", "Data requests: tides7@west.edu"]),
         ("Correspondence", ["Ada Kell, West College", "Data availability", "tides7@west.edu"]),
+        ("Correspondence", ["Ada Kell", "Hill College", "Data availability", "tides7@west.edu"]),
         ("", ["Corresponding author: Ada Kell", "Reviewed by J. Frey, Hill College, jf@x.org"]),
         # Three rows of something else stand between the label and the entry.
         ("Correspondence", [*["It is about the tides."] * 3, "Ada Kell, Hill College, t7@x.org"]),
         # The address stands too far below the label.
-        ("Correspondence", ["Ada Kell", "Hill College", "Bay Hospital, Leeds", "tides7@west.edu"]),
+        ("Correspondence", ["Ada Kell", *["Hill College, Leeds"] * 11, "tides7@west.edu"]),
     ],
 )
 def test_a_correspondence_label_without_one_name_and_one_address_attaches_nothing(header, rows):
@@ -3052,3 +3078,30 @@ def test_an_empty_email_from_the_language_model_is_exported_as_null():
     )
 
     assert [_export_author(author).email for author in authors] == [None, None]
+
+
+def test_a_long_list_of_addresses_does_not_part_the_byline_from_its_contact_line():
+    """The star in the byline decides whose address it is, not the letters it starts with.
+
+    Every address is a row of its own; counted row by row, the byline is out of sight of the
+    contact line, and "quiet" went to the one author whose family name opens it.
+    """
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(
+        [
+            "Xia Song1, Lu Sun 1 *, Huafeng Qu2, Jing Jin3, Lulu Feng4",
+            "1 West University, Perth, Australia,",
+            "2 East Institute, Oslo, Norway,",
+            "3 North College, York, United Kingdom,",
+            "4 South Hospital, Porto, Portugal",
+            "* quiet.life@mail.org",
+        ]
+    )
+    for sentence in contents.sentences:
+        sentence.paragraph_id = 1
+    authors = _authors(("Xia", "Song"), ("Lu", "Sun"), ("Huafeng", "Qu"), ("Jing", "Jin"))
+    AuthorEmailHarvester(contents).harvest(authors)
+
+    assert [(a.family, a.email) for a in authors if a.email] == [("Sun", "quiet.life@mail.org")]
+    assert [a.family for a in authors if a.corresponding] == ["Sun"]

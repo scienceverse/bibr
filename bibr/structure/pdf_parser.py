@@ -66,6 +66,7 @@ from bibr.paper_contents import (
 )
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.assembler import DocumentAssembler
+from bibr.structure.box_rows import end_rows_with_boxes
 from bibr.structure.caption_continuations import (
     find_caption_continuations,
     is_bare_figure_label,
@@ -587,6 +588,7 @@ class PDFParser(HeadingHandlersMixin):
         reference entries) are emitted as single sentences in document
         order without consulting *all_segments*.
         """
+        all_segments = end_rows_with_boxes(self.assembler, all_segments)
         if contents.pdf_uri_links:
             all_segments = keep_link_labels_together(
                 self.assembler, all_segments, contents.pdf_uri_links

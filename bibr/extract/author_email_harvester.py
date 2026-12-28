@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from bisect import bisect_left, bisect_right
 from functools import partial
 from itertools import islice, takewhile
 from types import SimpleNamespace
@@ -95,8 +96,10 @@ _KNOWN_WRAPPED_TLDS = frozenset(
 _PROSE_AMBIGUOUS_TLDS = frozenset(
     {"at", "be", "in", "it", "my", "no", "us", "de", "es", "se", "il"}
 )
+# The ending can have two parts: "jdoe@west. ac.uk".
 _SPACE_WRAPPED_TLD_RE = re.compile(
-    r"([\w.+-]+@[\w.-]+\.)[ \t]+([a-z]{2,3})(?=$|\.(?:$|\s)|[\s,;)\]}])"
+    r"([\w.+-]+@[\w.-]+\.)[ \t]+((?:(?:ac|co|com|edu|gov|net|org)\.)?[a-z]{2,3})"
+    r"(?=$|\.(?:$|\s)|[\s,;)\]}])"
 )
 _STANDALONE_EMAIL_LINE_RE = re.compile(r"^\s*[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\s*$")
 _NON_CORR_STAR_NOTE_RE = re.compile(
@@ -138,6 +141,8 @@ def _repair_wrapped_emails(text: str) -> str:
     def _join_tld(m: re.Match[str]) -> str:
         prefix = m.group(1)
         tld = m.group(2)
+        if "." in tld:
+            return f"{prefix}{tld}"
         if tld not in _KNOWN_WRAPPED_TLDS:
             return m.group(0)
         # If the prefix before the space already ends with a known country/gTLD
@@ -250,6 +255,33 @@ def correspondence_note(text: str) -> str:
 # author name — the "Corresponding Author: <Name> ... E-mail: <addr>" line
 # is often emitted as two separate sentences by the segmenter.
 _EMAIL_NAME_WINDOW = 3
+# The address of a list, without an e-mail: "2 East Institute, Oslo", "bUniversité, Lyon".
+_LISTED_ADDRESS_RE = re.compile(r"\s*(?:\d{1,2}|[a-z])[.)]?\s*(?=[^\W\d_a-zß-ÿ])[^@,]*,[^@]*")
+
+
+def _reading_steps(sentences: list) -> list[int]:
+    """How far down each row is printed; the addresses of one list share a step.
+
+    A byline and its contact line are close to each other however many addresses stand
+    between them.
+    """
+    steps: list[int] = []
+    list_above = None
+    for sentence in sentences:
+        listed = _LISTED_ADDRESS_RE.fullmatch(sentence.text or "") is not None
+        paragraph = getattr(sentence, "paragraph_id", None) if listed else None
+        goes_on = paragraph is not None and paragraph == list_above
+        steps.append(steps[-1] + (not goes_on) if steps else 0)
+        list_above = paragraph
+    return steps
+
+
+def _rows_near(steps: list[int], row: int) -> range:
+    """The rows within :data:`_EMAIL_NAME_WINDOW` steps of *row*."""
+    return range(
+        bisect_left(steps, steps[row] - _EMAIL_NAME_WINDOW),
+        bisect_right(steps, steps[row] + _EMAIL_NAME_WINDOW),
+    )
 
 
 def _drop_filled_author(
@@ -624,6 +656,26 @@ def _is_contact_detail(row: str) -> bool:
     return not any(map(str.isalpha, before)) or _names_org(before) or bool(_UNIT.search(before))
 
 
+def _is_line_of_a_postal_address(row: str) -> bool:
+    """Whether a row can be a street, a town or a country ("19 Bay Street, West Leeds")."""
+    words = re.findall(r"\w+", row)
+    return len(words) <= 8 and all(len(word) <= 3 or not word[0].islower() for word in words)
+
+
+def _are_contact_details(rows: list[str]) -> bool:
+    """Whether the rows below a name, up to its address, only say where to reach it.
+
+    Street, town and country can be lines of their own below the institution.
+    """
+    institution = False
+    for row in rows:
+        if _is_contact_detail(row):
+            institution = institution or _names_org(row)
+        elif not (institution and _is_line_of_a_postal_address(row)):
+            return False
+    return True
+
+
 def _is_starred_note_of(author: PaperAuthor, note: str, authors: list[PaperAuthor]) -> bool:
     """Whether a note is a star, this author's full name and their addresses, nothing else.
 
@@ -983,6 +1035,7 @@ class AuthorEmailHarvester:
         ):
             authors[0].corresponding = True
 
+        self._complete_short_addresses(authors)
         # A labelled, full-name pairing outranks a nearby surname. It can
         # occur after the article in a dedicated correspondence section.
         self._harvest_explicit_contacts(authors)
@@ -1068,16 +1121,16 @@ class AuthorEmailHarvester:
             return any_unqualified
 
         harvested = 0
+        steps = _reading_steps(sentences)
+
+        def distance(row: int, other: int) -> int:
+            return max(abs(steps[row] - steps[other]), int(row != other))
+
         for i, sent in enumerate(sentences):
             if "@" not in sent.text:
                 continue
             window_indices = [
-                j
-                for j in range(
-                    max(0, i - _EMAIL_NAME_WINDOW),
-                    min(len(sentences), i + _EMAIL_NAME_WINDOW + 1),
-                )
-                if sentences[j].section_id == sent.section_id
+                j for j in _rows_near(steps, i) if sentences[j].section_id == sent.section_id
             ]
             window_has_marker = any(
                 _CORRESPONDING_MARKER_RE.search(sentences[j].text) for j in window_indices
@@ -1129,7 +1182,7 @@ class AuthorEmailHarvester:
                                 if _sentence_mentions_shared_author(
                                     sentences[j].text, family, family_pat, author
                                 ):
-                                    dist = abs(j - i)
+                                    dist = distance(i, j)
                                     if best_dist is None or dist < best_dist:
                                         best_dist = dist
                             if best_dist is not None:
@@ -1148,7 +1201,7 @@ class AuthorEmailHarvester:
                         best_dist = None
                         for j in window_indices:
                             if family_pat.search(sentences[j].text):
-                                dist = abs(j - i)
+                                dist = distance(i, j)
                                 if best_dist is None or dist < best_dist:
                                     best_dist = dist
                         if best_dist is None:
@@ -1888,8 +1941,8 @@ class AuthorEmailHarvester:
 
         The label is a row or a heading of its own ("Correspondence", "Corresponding author:",
         "CORRESPONDING AUTHOR: Ada Kell"). The name has to stand directly behind or below it, in
-        full or as initials and surname, and the address within three rows. The address may spell
-        nobody's name if only contact details stand between them. A label without a name can
+        full or as initials and surname, and the address within twelve rows. The address may
+        spell nobody's name if only contact details stand between them. A label without a name can
         introduce several such entries. Nothing is read from or behind an entry that names two
         authors or an editor.
         """
@@ -1925,7 +1978,7 @@ class AuthorEmailHarvester:
         chosen: list[PaperAuthor] = []
         for label, below in blocks:
             entry = [label["name"]] if label["name"] else []
-            longest = len(entry) + 3
+            longest = len(entry) + 12
             for row in below:
                 entry.append(row.text or "")
                 text = _repair_wrapped_emails(" ".join(entry))
@@ -1939,7 +1992,7 @@ class AuthorEmailHarvester:
                     and len(_authors_named_in_text(text, index)) <= 1
                     and not _EDITOR_RE.search(text)
                     and _can_belong_to(named[0], emails[0], authors)
-                    and (_spells(named[0], emails[0]) or all(map(_is_contact_detail, entry[1:])))
+                    and (_spells(named[0], emails[0]) or _are_contact_details(entry[1:]))
                     and self._attach_email(named[0], emails[0], claimed)
                 ):
                     break
@@ -2011,6 +2064,26 @@ class AuthorEmailHarvester:
             if len(owners) == 1:
                 self._attach_email(owners[0], emails[0], claimed)
 
+    def _complete_short_addresses(self, authors: list[PaperAuthor]) -> None:
+        """Give an address that stops at a line break the end that the page prints.
+
+        "jdoe@west-uni" becomes "jdoe@west-uni.de" if that is the only printed address that
+        goes on from there.
+        """
+        if not any(author.email for author in authors):
+            return
+        printed = {
+            m[1].lower(): m[1]
+            for s in getattr(self._document, "sentences", None) or ()
+            for m in _EMAIL_RE.finditer(_repair_wrapped_emails(s.text or ""))
+        }
+        for author in authors:
+            email = (author.email or "").lower()
+            if email and email not in printed:
+                longer = [full for low, full in printed.items() if low.startswith(f"{email}.")]
+                if len(longer) == 1:
+                    author.email = longer[0]
+
     @staticmethod
     def _harvest_sole_author_row(authors: list[PaperAuthor], sentences: list) -> None:
         """The only address of the front matter, on a row of its own, is the sole author's.
@@ -2058,6 +2131,7 @@ class AuthorEmailHarvester:
         claimed = {a.email.lower() for a in authors if a.email}
         groups: list[list[PaperAuthor]] = []
         attached = 0
+        steps = _reading_steps(sentences)
         for i, sent in enumerate(sentences):
             text = sent.text or ""
             if "@" not in text:
@@ -2072,7 +2146,7 @@ class AuthorEmailHarvester:
                 index = _index_authors_by_family(authors)
             window = [
                 sentences[j].text or ""
-                for j in range(max(0, i - _EMAIL_NAME_WINDOW), i)
+                for j in range(_rows_near(steps, i).start, i)
                 if sentences[j].section_id == sent.section_id
             ]
             openers = [*window, text[: label.start()]]
@@ -2242,16 +2316,12 @@ class AuthorEmailHarvester:
 
         promoted = 0
         affinity_only_promoted: list[PaperAuthor] = []
+        steps = _reading_steps(sentences)
         for i, sent in enumerate(sentences):
             if "@" not in sent.text:
                 continue
             window_indices = [
-                j
-                for j in range(
-                    max(0, i - _EMAIL_NAME_WINDOW),
-                    min(len(sentences), i + _EMAIL_NAME_WINDOW + 1),
-                )
-                if sentences[j].section_id == sent.section_id
+                j for j in _rows_near(steps, i) if sentences[j].section_id == sent.section_id
             ]
             joined_window = " ".join(sentences[j].text for j in window_indices)
             section = section_meta.get(sent.section_id)

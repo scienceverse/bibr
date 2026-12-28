@@ -84,6 +84,10 @@ column name, and names the tables to check first.
 
 ### Fixed
 
+- Authors, addresses and the contact line of a title page are rows of their own where
+  each is printed in its own text box, or the addresses are numbered. Some ran together,
+  and an address or the corresponding author was missing. E-mail addresses that the page
+  breaks before their last part ("jdoe@west. ac.uk") are read whole.
 - Numbers with "11" in a table stay whole. In some fonts the two ones stand far
   apart, and bibr read "0.311" as "0.31 1" and "11.4" as "1 1.4". This concerned
   about one table in 40, in journals of Dove, BMC and SpringerOpen.
