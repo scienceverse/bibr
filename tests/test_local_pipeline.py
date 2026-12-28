@@ -683,7 +683,7 @@ class TestLocalPipelineMode:
         local = LocalPipeline(mode="xl", llm_backend="vllm", settings=keyed_settings)
         assert standard._settings_for(standard._config).ml.front_tagger_mode == "only"
         assert cloud._settings_for(cloud._config).ml.front_tagger_mode == "off"
-        assert local._settings_for(local._config).ml.front_tagger_mode == "primary"
+        assert local._settings_for(local._config).ml.front_tagger_mode == "first"
         assert cloud.settings.ml.front_tagger_mode == keyed_settings.ml.front_tagger_mode
 
     def test_the_standard_overlay_leaves_the_pipelines_own_settings_alone(self, keyless_settings):

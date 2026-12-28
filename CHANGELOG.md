@@ -56,9 +56,9 @@ column name, and names the tables to check first.
 
 - With one of bibr's own language models, which `--llm local` loads unless you name
   another, `--xl` and `--llm` read title, authors, abstract and keywords the way Standard
-  mode does. They ask the language model only where that reading is unsure, or leaves out a
-  name the byline prints. In our 420 test papers the abstracts were better, the author
-  lists at least as good, and a run took about 20% less time. With any other model nothing
+  mode does. They ask the language model only for what that reading misses, or more likely
+  has wrong than right. In our 420 test papers the abstracts were better, the author lists
+  at least as good, and a run took about 20% less time. With any other model nothing
   changes. `ML_FRONT_TAGGER_MODE=off` asks the language model for everything, as before.
 - Standard mode finds the rows and columns of tables with another model,
   [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl) by APEX:E3. bibr loads it from

@@ -545,7 +545,7 @@ def unused_models(settings: Any, *, no_llm: bool = False) -> dict[str, str]:
     if getattr(ml, "front_tagger_mode", "off") == "off":
         unused["ML_FRONT_TAGGER_MODEL_ID"] = (
             "ML_FRONT_TAGGER_MODE is off for this run; a standard run, one of bibr's own LLMs, or "
-            "the mode primary or only turns it on"
+            "the mode first, primary or only turns it on"
         )
     if not getattr(ml, "statement_tagger_model_id", None):
         unused["ML_STATEMENT_TAGGER_MODEL_ID"] = "it is set to null"

@@ -2286,21 +2286,22 @@ class MlOptions(_BibrSettings):
     )
     # Front-matter tagger (bibr/front_tagger/): an encoder + CRF that labels the
     # printed title, names, affiliations and abstract on the first two pages, so
-    # the title/keywords and authors LLM calls run only when it is unsure.
+    # the title/keywords and authors LLM calls run only when it misses something.
     # bibr.run_mode.run_settings decides 'auto' for each run; standard mode sets 'only'.
-    front_tagger_mode: Literal["auto", "off", "primary", "only"] = Field(
+    front_tagger_mode: Literal["auto", "off", "first", "primary", "only"] = Field(
         "auto",
         description="Who reads title, abstract, keywords and authors when a run has an LLM. "
-        "'primary': the front-matter tagger where it is confident, else the LLM. 'off': always "
-        "the LLM. 'auto': 'primary' when the LLM is one of bibr's own models (what `--llm local` "
-        "loads by default), 'off' with any other. 'only': the tagger alone, whatever its "
-        "confidence, as standard mode does.",
+        "'first': the front-matter tagger, and the LLM where that misses a part or is more likely "
+        "wrong than right. 'primary': the tagger where it is confident "
+        "(ML_FRONT_TAGGER_MIN_CONFIDENCE), else the LLM. 'off': always the LLM. 'auto': 'first' "
+        "when the LLM is one of bibr's own models (what `--llm local` loads by default), 'off' "
+        "with any other. 'only': the tagger alone, whatever its confidence, as standard mode does.",
     )
     front_tagger_model_id: str | None = Field(
         "scienceverse/bibr-front-tagger",
         description="HF Hub repo id or local directory of the front-matter tagger's ONNX bundle "
-        "(an onnx/ directory with bibr_onnx.json). Only read when ML_FRONT_TAGGER_MODE is "
-        "'primary' or 'only'; null leaves the tagger off.",
+        "(an onnx/ directory with bibr_onnx.json). Not read when ML_FRONT_TAGGER_MODE is 'off'; "
+        "null leaves the tagger off.",
     )
     front_tagger_revision: str | None = Field(
         "3af857ad9ba4821f5e7033389a7b565d2a1d9107",
@@ -2333,7 +2334,8 @@ class MlOptions(_BibrSettings):
         ge=0.0,
         le=1.0,
         description="Lowest tag posterior on the title and author names (and mean on the "
-        "abstract) at which the tagger's answer replaces the LLM calls.",
+        "abstract) at which the tagger's answer replaces the LLM calls with "
+        "ML_FRONT_TAGGER_MODE=primary.",
     )
     classifiers_required: bool = Field(
         False,

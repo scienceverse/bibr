@@ -2430,6 +2430,10 @@ _TAGGER_WITHHELD_FIELDS = ("issue", "publisher")
 # right. The bar at which it asks a language model instead (``front_tagger_min_confidence``) is
 # far higher: of the names read below that bar, all but a few are right.
 _DOUBTFUL_CONFIDENCE = 0.5
+# What the tagger's authors are kept with where it goes first (``front_tagger_mode="first"``): a
+# word of the byline without a tag, a mark that no affiliation carries. The names are there all
+# the same, and bibr's own models read them no better.
+_KEPT_IN_DOUBT = frozenset({"untagged_byline_word", "affiliation_mark_unresolved"})
 
 
 def _ignorecase_key(word: str) -> str:
@@ -4151,20 +4155,25 @@ class CoreMetadataExtractor:
     def _accepted_front_tagger(self, block_text: str):
         """The parts of the front-matter tagger's answer that may replace LLM calls.
 
-        The tagger must be on (``ML_FRONT_TAGGER_MODE=primary``) and its title
-        printed in the front-matter record the resolver selected, so the tagger
-        and the LLM context read the same article on a multi-article page.
-        Each part (title/keywords, authors) must then be complete and
-        confident on its own; a part that is not goes to its LLM call, so a
+        The tagger must be on (``ML_FRONT_TAGGER_MODE`` ``first`` or ``primary``)
+        and its title printed in the front-matter record the resolver selected,
+        so the tagger and the LLM context read the same article on a
+        multi-article page. Each part (title/keywords, authors) must then be
+        complete on its own; a part that is not goes to its LLM call, so a
         paper whose affiliations are printed past page 2 still saves the
         title/keywords call. So do the authors when the byline prints a name
-        the tagger left out.
+        the tagger left out. ``primary`` also gives up a part the tagger is not
+        confident of, ``first`` only one it holds for more likely wrong than right.
         """
         ml = self._settings.ml
         result = getattr(self.contents, "front_tagger_result", None)
-        if result is None or getattr(ml, "front_tagger_mode", "off") != "primary":
+        mode = getattr(ml, "front_tagger_mode", "off")
+        if result is None or mode not in ("first", "primary"):
             return None
         threshold = float(getattr(ml, "front_tagger_min_confidence", 0.9))
+        kept_in_doubt: frozenset[str] = frozenset()
+        if mode == "first":
+            threshold, kept_in_doubt = _DOUBTFUL_CONFIDENCE, _KEPT_IN_DOUBT
         title = (result.title_keywords.title if result.title_keywords else None) or ""
         if not title or _normalize_for_grounding(title) not in _normalize_for_grounding(block_text):
             reasons = result.title_reasons(threshold) or ["title_outside_selected_record"]
@@ -4173,7 +4182,7 @@ class CoreMetadataExtractor:
             )
             return None
         title_reasons = result.title_reasons(threshold)
-        byline_reasons = result.byline_reasons(threshold)
+        byline_reasons = [r for r in result.byline_reasons(threshold) if r not in kept_in_doubt]
         is_sure = result.byline is not None and not byline_reasons
         if is_sure and self._leaves_out_a_name(result.byline, title):
             byline_reasons = ["name_left_out"]

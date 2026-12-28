@@ -327,7 +327,7 @@ def test_unused_models_name_why_for_each_mode_and_strategy():
     assert unused_models(settings) == {
         "ML_FRONT_TAGGER_MODEL_ID": (
             "ML_FRONT_TAGGER_MODE is off for this run; a standard run, one of bibr's own LLMs, or "
-            "the mode primary or only turns it on"
+            "the mode first, primary or only turns it on"
         ),
         "REF_TEXT_SEG_MODEL_ID": "it is set to null",
         "ML_STATEMENT_TAGGER_MODEL_ID": "it is set to null",

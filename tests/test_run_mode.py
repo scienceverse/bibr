@@ -425,7 +425,7 @@ def test_mode_rejects_other_values(monkeypatch):
 def test_front_tagger_mode_takes_only(monkeypatch):
     monkeypatch.delenv("ML_FRONT_TAGGER_MODE", raising=False)
     assert GlobalSettings().ml.front_tagger_mode == "auto"
-    for value in ("auto", "off", "primary", "only"):
+    for value in ("auto", "off", "first", "primary", "only"):
         monkeypatch.setenv("ML_FRONT_TAGGER_MODE", value)
         assert GlobalSettings().ml.front_tagger_mode == value
     monkeypatch.setenv("ML_FRONT_TAGGER_MODE", "always")
@@ -437,12 +437,12 @@ def test_front_tagger_mode_takes_only(monkeypatch):
     ("setting", "backend", "model", "no_llm", "expected"),
     [
         # One of bibr's own models, which a managed server loads when no other is named.
-        ("auto", "vllm", None, False, "primary"),
-        ("auto", "llama-cpp", None, False, "primary"),
-        ("auto", "vllm", "scienceverse/bibr-extract-qwen35-2b", False, "primary"),
-        ("auto", "llama-cpp", "/models/Bibr-Extract-Qwen35-4b-Q8_0.gguf", False, "primary"),
-        ("auto", "rapid-mlx", "scienceverse/bibr-extract-qwen35-4b-mlx", False, "primary"),
-        ("auto", "cloud", "scienceverse/bibr-extract-qwen35-4b", False, "primary"),
+        ("auto", "vllm", None, False, "first"),
+        ("auto", "llama-cpp", None, False, "first"),
+        ("auto", "vllm", "scienceverse/bibr-extract-qwen35-2b", False, "first"),
+        ("auto", "llama-cpp", "/models/Bibr-Extract-Qwen35-4b-Q8_0.gguf", False, "first"),
+        ("auto", "rapid-mlx", "scienceverse/bibr-extract-qwen35-4b-mlx", False, "first"),
+        ("auto", "cloud", "scienceverse/bibr-extract-qwen35-4b", False, "first"),
         # Another model, or a structure-only run, which reads no front matter.
         ("auto", "vllm", "Qwen/Qwen3.8-27B", False, "off"),
         ("auto", "rapid-mlx", None, False, "off"),
@@ -452,6 +452,7 @@ def test_front_tagger_mode_takes_only(monkeypatch):
         ("auto", "vllm", None, True, "off"),
         # What the user chose stands.
         ("off", "vllm", None, False, "off"),
+        ("first", "cloud", None, False, "first"),
         ("primary", "cloud", None, False, "primary"),
         ("only", "cloud", None, False, "only"),
     ],
@@ -479,7 +480,7 @@ def test_a_run_knows_the_model_that_its_llm_server_enters_later():
     settings.pipeline.max_concurrent_post_parse = 9
     assert (run.llm.provider, run.llm.model) == ("openai", settings.llm.model)
     assert run.pipeline.max_concurrent_post_parse == 9
-    assert (run.ml.front_tagger_mode, settings.ml.front_tagger_mode) == ("primary", "auto")
+    assert (run.ml.front_tagger_mode, settings.ml.front_tagger_mode) == ("first", "auto")
 
 
 def test_a_run_with_nothing_left_to_decide_keeps_its_settings():

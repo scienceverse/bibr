@@ -385,8 +385,8 @@ failed_required`, whatever `ML_CLASSIFIERS_REQUIRED` says: the server would
 otherwise return every paper with those three fields empty. Setting
 `ML_FRONT_TAGGER_MODEL_ID` to null serves without the tagger on purpose.
 
-An XL server with one of bibr's own models asks the tagger first, and the LLM where it is
-unsure (`ML_FRONT_TAGGER_MODE`). Without the tagger's model it asks the LLM for
+An XL server with one of bibr's own models asks the tagger first, and the LLM for what the
+tagger misses (`ML_FRONT_TAGGER_MODE`). Without the tagger's model it asks the LLM for
 everything; `/ready` stays `200` and says `classifiers: degraded`.
 
 **An OCR server.** Every other server sends the PDF regions that need

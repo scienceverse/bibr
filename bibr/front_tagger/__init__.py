@@ -5,6 +5,6 @@ A multilingual encoder + CRF tags every word of the first pages' OCR regions
 line, page furniture). :mod:`.assemble` turns the tags into the same response
 objects the front-matter LLM calls return, so everything downstream (grounding,
 field decisions, validation) runs unchanged. Standard mode has only the tagger.
-Where the LLM runs on this machine, it is called when the tagger is unsure
+One of bibr's own LLMs is asked for what the tagger misses
 (``ML_FRONT_TAGGER_MODE``, :func:`bibr.run_mode.front_tagger_mode`).
 """

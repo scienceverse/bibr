@@ -275,8 +275,8 @@ than the 27B, and the 2B passed 4 fewer.
 ### Choosing an extraction model
 
 With `--llm` or `--xl`, a language model checks titles, authors and other
-front matter. bibr's own language models are asked only where its small model for
-title pages is unsure; in the comparison below they still read everything.
+front matter. bibr's own language models are asked only for what its small model for
+title pages misses; in the comparison below they still read everything.
 `--xl` requests OCR as well. `bibr setup` suggests a model
 for your machine. We scored the following models the same way on
 252 development papers in October 2026. A paper passes when its title, DOI,

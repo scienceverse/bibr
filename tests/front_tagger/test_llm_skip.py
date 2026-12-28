@@ -121,6 +121,34 @@ def test_off_unsure_incomplete_or_elsewhere_goes_to_the_llm():
     assert _accepted(_extractor(None), block) is None
 
 
+@pytest.mark.parametrize(
+    ("conf", "problems", "kept"),
+    [
+        # In doubt: the answer is there, and bibr's own models read it no better.
+        (0.6, [], {"title_keywords", "byline"}),
+        (0.99, ["untagged_byline_word"], {"title_keywords", "byline"}),
+        (0.6, ["affiliation_mark_unresolved"], {"title_keywords", "byline"}),
+        # More likely wrong than right, or something is missing.
+        (0.4, [], set()),
+        (0.99, ["no_abstract"], {"byline"}),
+        (0.99, ["incomplete_author_name", "untagged_byline_word"], {"title_keywords"}),
+        (0.99, ["affiliations_unlinked"], {"title_keywords"}),
+    ],
+)
+def test_first_asks_the_llm_only_for_what_the_tagger_lacks(conf, problems, kept):
+    block = "Prevalence of Handedness\nThais de Oliveira"
+    used = _accepted(_extractor(_tagged(conf=conf, problems=problems), mode="first"), block)
+    assert {part for part in ("title_keywords", "byline") if getattr(used, part, None)} == kept
+
+
+@pytest.mark.parametrize(
+    ("conf", "problems"), [(0.6, []), (0.99, ["untagged_byline_word", "no_title"])]
+)
+def test_primary_asks_the_llm_wherever_the_tagger_is_in_doubt(conf, problems):
+    block = "Prevalence of Handedness\nThais de Oliveira"
+    assert _accepted(_extractor(_tagged(conf=conf, problems=problems)), block) is None
+
+
 # ---------------------------------------------------------------------------
 # ML_FRONT_TAGGER_MODE=only: the tagger's whole answer, no LLM to ask
 # ---------------------------------------------------------------------------

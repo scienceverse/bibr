@@ -292,13 +292,13 @@ def front_tagger_mode(
     """``ML_FRONT_TAGGER_MODE`` of a run that is not standard, with ``auto`` decided.
 
     The tagger and bibr's own small LLMs were measured against each other: the tagger reads the
-    title page better and faster where it is confident, so it goes first. Other LLMs are asked
-    for everything.
+    title page better and faster, and no worse where it is in doubt, so it goes first and the LLM
+    fills the gaps. Other LLMs are asked for everything.
     """
     mode = getattr(settings.ml, "front_tagger_mode", "off")
     if mode != "auto":
         return mode
-    return "primary" if not no_llm and _asks_bibrs_own_llm(settings, llm_backend) else "off"
+    return "first" if not no_llm and _asks_bibrs_own_llm(settings, llm_backend) else "off"
 
 
 def _asks_bibrs_own_llm(settings: GlobalSettings, llm_backend: str) -> bool:
