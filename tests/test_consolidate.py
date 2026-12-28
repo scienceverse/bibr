@@ -523,3 +523,160 @@ def test_a_catch_all_type_still_fills_a_missing_one():
     )
     assert consolidate_bibs(data, mode="fill") == 1
     assert data["bib"][0]["bib_type"] == "other"
+
+
+def test_replace_blocks_wrong_paper_doi_match_from_overwriting_printed_fields():
+    """Even when bib_match carries the exact same DOI and score=1.0, a match
+    whose title/author points to a different paper must NOT overwrite printed
+    fields in mode='replace'."""
+    data = _data(
+        bib=[
+            {
+                "bib_id": 1,
+                "doi": "10.1000/typo",
+                "title": "Neural Correlates of Spatial Working Memory",
+                "authors": "Smith, J., & Doe, A.",
+                "year": 2020,
+                "container": "Journal of Neuroscience",
+                "volume": "40",
+                "first_page": "100",
+            }
+        ],
+        bib_match=[
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1000/typo",
+                "title": "Macroeconomic Effects of Carbon Pricing in Europe",
+                "author": [{"given": "Maria", "family": "Jones"}],
+                "year": 2020,
+                "container": "American Economic Review",
+                "volume": "110",
+                "first_page": "500",
+            }
+        ],
+    )
+    assert consolidate_bibs(data, mode="replace") == 0
+    row = data["bib"][0]
+    assert row["title"] == "Neural Correlates of Spatial Working Memory"
+    assert row["container"] == "Journal of Neuroscience"
+    assert row["volume"] == "40"
+    assert row["first_page"] == "100"
+    assert _taken(data) == {}
+
+
+def test_replace_blocks_unverified_low_score_and_lookup_vetoed_doi_matches():
+    """Unverified (low-score or lookup-flagged) and vetoed DOI matches must
+    not destructively overwrite printed fields in mode='replace'."""
+    data = {
+        "bib": [
+            {
+                "bib_id": 1,
+                "doi": "10.1000/unverified",
+                "title": "Printed Bare Title",
+                "volume": "12",
+            },
+            {
+                "bib_id": 2,
+                "doi": "10.1000/vetoed",
+                "title": "Printed Vetoed Title",
+                "volume": "14",
+                "issue": None,
+            },
+            {
+                "bib_id": 3,
+                "doi": "10.1000/lowscore",
+                "title": "Printed Low Score Title",
+                "volume": "16",
+            },
+        ],
+        "bib_match": [
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1000/unverified",
+                "title": "Printed Bare Title",
+                "volume": "99",
+            },
+            {
+                "bib_id": 2,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1000/vetoed",
+                "title": "Printed Vetoed Title",
+                "volume": "88",
+                "issue": "7",
+            },
+            {
+                "bib_id": 3,
+                "service": "crossref",
+                "score": 0.5,
+                "doi": "10.1000/lowscore",
+                "title": "Printed Low Score Title",
+                "volume": "77",
+            },
+        ],
+        "extraction": {
+            "warnings": [],
+            "diagnostics": {},
+            "enrichment": {
+                "complete": True,
+                "refs_enriched": 3,
+                "refs_total": 3,
+                "lookups": [
+                    {"bib_id": 1, "outcome": "doi_unverified"},
+                    {"bib_id": 2, "outcome": "doi_rejected", "record_doi": "10.1000/vetoed"},
+                    {"bib_id": 3, "outcome": "doi_hit"},
+                ],
+            },
+        },
+    }
+    assert consolidate_bibs(data, mode="replace") == 0
+    assert data["bib"][0]["volume"] == "12"
+    assert data["bib"][1]["volume"] == "14"
+    assert data["bib"][1]["issue"] is None  # vetoed DOI record cannot even fill gaps
+    assert data["bib"][2]["volume"] == "16"
+    assert _taken(data) == {}
+
+
+def test_replace_blocks_erratum_and_edition_collision_same_doi():
+    data = _data(
+        bib=[
+            {
+                "bib_id": 1,
+                "doi": "10.1000/erratum",
+                "title": "Defaults and donation decisions in the transplant setting",
+                "volume": "10",
+            },
+            {
+                "bib_id": 2,
+                "doi": "10.1000/edition",
+                "title": "Statistical Methods for Psychology",
+                "edition": "2nd ed.",
+                "volume": "1",
+            },
+        ],
+        bib_match=[
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1000/erratum",
+                "title": "Erratum: Defaults and donation decisions in the transplant setting",
+                "volume": "11",
+            },
+            {
+                "bib_id": 2,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1000/edition",
+                "title": "Statistical Methods for Psychology (5th Edition)",
+                "volume": "5",
+            },
+        ],
+    )
+    assert consolidate_bibs(data, mode="replace") == 0
+    assert data["bib"][0]["volume"] == "10"
+    assert data["bib"][1]["volume"] == "1"

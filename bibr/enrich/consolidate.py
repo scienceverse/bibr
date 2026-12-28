@@ -46,11 +46,150 @@ SERVICE_PRECEDENCE = ("crossref",)
 _CATCH_ALL = {"bib_type": "other"}
 
 
+# Minimum normalized confidence (0-1) required for an explicitly scored match
+# to overwrite existing printed fields in ``mode="replace"``.
+_MIN_REPLACE_SCORE = 0.8
+
+# Lookup outcomes that explicitly disqualify a printed-DOI match from
+# overwriting existing printed fields.
+_DISQUALIFIED_LOOKUP_OUTCOMES = frozenset(
+    {"doi_rejected", "doi_vetoed", "doi_unverified", "doi_404"}
+)
+_VETOED_LOOKUP_OUTCOMES = frozenset({"doi_rejected", "doi_vetoed"})
+_EDITION_DATED_TYPES = frozenset({"book", "book_chapter"})
+_MAJOR_IDENTITY_FIELDS = frozenset({"doi", "title", "author"})
+
+
 def _doi_key(value) -> str | None:
     """Case-folded DOI for identity checks; DOIs are case-insensitive."""
     if not isinstance(value, str) or not value.strip():
         return None
     return (normalize_doi(value) or value.strip()).casefold()
+
+
+def _normalized_score(match: dict) -> float | None:
+    """Match score on the 0-1 scale, or ``None`` when omitted. Invalid scores
+    (bool, out-of-range, non-numeric) return ``-1.0`` so they cannot authorize
+    destructive overwrites."""
+    if "score" not in match or match.get("score") is None:
+        return None
+    score = match.get("score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)) or not 0 <= score <= 100:
+        return -1.0
+    return score / 100.0 if score > 1.0 else float(score)
+
+
+def _match_authors(match: dict):
+    from bibr.enrich.schemas import CrossrefAuthor
+
+    raw = match.get("author") or match.get("authors") or []
+    if not isinstance(raw, list):
+        return ()
+    out: list[CrossrefAuthor] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        given = entry.get("given")
+        family = entry.get("family")
+        literal = entry.get("literal") or entry.get("name")
+        out.append(
+            CrossrefAuthor(
+                given=given.strip() if isinstance(given, str) else "",
+                family=family.strip() if isinstance(family, str) else "",
+                literal=literal.strip() if isinstance(literal, str) else "",
+            )
+        )
+    return tuple(out)
+
+
+def _doi_match_corroborates(
+    bib: dict,
+    match: dict,
+    *,
+    lookup: dict | None = None,
+    check_row: dict | None = None,
+) -> bool:
+    """Whether a same-DOI match is safe to overwrite existing printed fields
+    in ``mode="replace"``.
+
+    Blocks destructive overwrites from:
+    - lookups explicitly recorded as rejected/vetoed/unverified/404,
+    - ``bib_check`` rows already reporting a major doi/title/author conflict,
+    - explicitly low/unverified match scores (``< _MIN_REPLACE_SCORE``),
+    - matches whose title, first author, edition, or non-book year contradict
+      what the reference printed.
+    """
+    if match.get("verified") is False:
+        return False
+    if lookup is not None and lookup.get("outcome") in _DISQUALIFIED_LOOKUP_OUTCOMES:
+        return False
+    if check_row is not None and check_row.get("status") == "fields_disagree":
+        notes = check_row.get("notes") or []
+        if any(
+            isinstance(n, dict)
+            and n.get("severity") == "major"
+            and n.get("field") in _MAJOR_IDENTITY_FIELDS
+            for n in notes
+        ):
+            return False
+
+    score = _normalized_score(match)
+    if score is not None and score < _MIN_REPLACE_SCORE:
+        return False
+
+    from bibr.enrich.references import (
+        _TITLE_MATCH_THRESHOLD,
+        _about_the_work,
+        _doi_title_similarity,
+        _edition_conflicts,
+        _first_author_agrees,
+        _informative_authors_text,
+    )
+
+    bib_title = (bib.get("title") or "").strip() if isinstance(bib.get("title"), str) else ""
+    match_title = (match.get("title") or "").strip() if isinstance(match.get("title"), str) else ""
+    if bib_title and match_title and _about_the_work(bib_title, match_title):
+        return False
+    if _edition_conflicts(
+        bib.get("edition") if isinstance(bib.get("edition"), str) else None,
+        bib_title or None,
+        match.get("edition") if isinstance(match.get("edition"), str) else None,
+        match_title or None,
+    ):
+        return False
+
+    title_sim = (
+        _doi_title_similarity(bib_title, match_title) if (bib_title and match_title) else None
+    )
+    if title_sim is not None and title_sim < _TITLE_MATCH_THRESHOLD:
+        return False
+
+    author_text = _informative_authors_text(
+        bib.get("authors") if isinstance(bib.get("authors"), str) else None
+    )
+    if author_text is not None:
+        match_authors = _match_authors(match)
+        if _first_author_agrees(author_text, match_authors, title_sim=title_sim) is False:
+            return False
+
+    bib_year = bib.get("year")
+    match_year = match.get("year")
+    if (
+        isinstance(bib_year, int)
+        and not isinstance(bib_year, bool)
+        and bib_year > 0
+        and isinstance(match_year, int)
+        and not isinstance(match_year, bool)
+        and abs(bib_year - match_year) > 2
+    ):
+        edition_dated = (
+            bib.get("bib_type") in _EDITION_DATED_TYPES
+            or match.get("bib_type") in _EDITION_DATED_TYPES
+        )
+        if not edition_dated:
+            return False
+
+    return True
 
 
 def consolidation_fields(diagnostics: dict | None) -> dict[int, list[str]]:
@@ -99,21 +238,59 @@ def consolidate_bibs(data: dict, mode: Literal["fill", "replace"] = "fill") -> i
         if mode == "replace" and isinstance(extraction, dict)
         else None
     )
+    enrichment = extraction.get("enrichment") if isinstance(extraction, dict) else None
+    lookups_by_bib: dict[int, dict] = {
+        row["bib_id"]: row
+        for row in (enrichment.get("lookups") or [] if isinstance(enrichment, dict) else [])
+        if isinstance(row, dict) and row.get("bib_id") is not None
+    }
+    checks_by_bib: dict[int, dict] = {
+        row["bib_id"]: row
+        for row in (data.get("bib_check") or [])
+        if isinstance(row, dict) and row.get("bib_id") is not None
+    }
     taken_by_bib: dict[int, list[str]] = {}
     modified = 0
     for bib in data.get("bib") or []:
         matches = matches_by_bib.get(bib.get("bib_id"))
         if not matches:
             continue
-        matches = sorted(matches, key=lambda m: rank.get(m.get("service", ""), len(rank)))
-        # A fuzzy title match can also score 1. Only a DOI that predates
-        # consolidation can identify a work, even across a save and reload.
+        bib_id = bib["bib_id"]
+        lookup = lookups_by_bib.get(bib_id)
+        check_row = checks_by_bib.get(bib_id)
+        matches = sorted(
+            matches,
+            key=lambda m: (
+                rank.get(m.get("service", ""), len(rank)),
+                -(s if (s := _normalized_score(m)) is not None else 1.0),
+            ),
+        )
+        # Drop matches whose DOI was explicitly vetoed in enrichment lookups so
+        # a rejected DOI record cannot silently pollute empty fields either.
+        if lookup is not None and lookup.get("outcome") in _VETOED_LOOKUP_OUTCOMES:
+            vetoed_doi = _doi_key(lookup.get("record_doi") or bib.get("doi"))
+            if vetoed_doi is not None:
+                matches = [m for m in matches if _doi_key(m.get("doi")) != vetoed_doi]
+                if not matches:
+                    continue
+        # A fuzzy title match can also score 1. Only a verified, non-conflicting
+        # match carrying a DOI that predates consolidation can overwrite printed
+        # fields, even across a save and reload.
         printed = (
             _doi_key(bib.get("doi"))
-            if prior is not None and "doi" not in prior.get(bib["bib_id"], ())
+            if prior is not None and "doi" not in prior.get(bib_id, ())
             else None
         )
-        same_work = [m for m in matches if _doi_key(m.get("doi")) == printed] if printed else []
+        same_work = (
+            [
+                m
+                for m in matches
+                if _doi_key(m.get("doi")) == printed
+                and _doi_match_corroborates(bib, m, lookup=lookup, check_row=check_row)
+            ]
+            if printed
+            else []
+        )
         normalized_doi = False
         taken: list[str] = []
         for field in CONSOLIDATABLE_FIELDS:

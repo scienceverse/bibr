@@ -23,7 +23,7 @@ import httpx
 from rapidfuzz import fuzz
 
 from bibr.config import GlobalSettings, snapshot_settings
-from bibr.enrich.schemas import CrossrefAuthor, CrossrefWorkItem, plain_text
+from bibr.enrich.schemas import CrossrefAuthor, CrossrefWorkItem, plain_text, strip_notice_prefix
 from bibr.models import BibAuthor, MatchFunder, MatchOrganization, canonicalize_orcid
 from bibr.paper import ExternalMatch, MatchSource, PaperReference, migrate_bib_type
 from bibr.processing_warnings import ProcessingWarning, WarningCode
@@ -71,6 +71,36 @@ def _printed_fields(ref: PaperReference) -> dict[str, str | None]:
     }
 
 
+# Canonical lookup outcome strings shared with check.py and EnrichmentExport reporting.
+LOOKUP_OUTCOMES: tuple[str, ...] = (
+    "doi_hit",
+    "doi_unverified",
+    "doi_rejected",
+    "doi_404",
+    "search_hit",
+    "fingerprint_hit",
+    "raw_hit",
+    "clean_miss",
+    "rate_limited",
+    "error",
+    "unchecked",
+)
+
+DoiVerificationStatus = Literal["verified", "unverified", "vetoed"]
+
+
+@dataclass(frozen=True)
+class DoiVerificationResult:
+    """Outcome of Strategy-1 direct DOI verification across Crossref and Resolver."""
+
+    status: DoiVerificationStatus
+    score: float | None
+    reason: str
+    title_score: float | None = None
+    first_author_match: bool | None = None
+    year_diff: int | None = None
+
+
 @dataclass
 class ResolutionStats:
     """Per-batch tally of how references were resolved. Counts are not mutually
@@ -78,6 +108,8 @@ class ResolutionStats:
 
     doi_attempts: int = 0
     doi_matches: int = 0
+    doi_vetoes: int = 0
+    doi_unverified: int = 0
     search_attempts: int = 0
     search_matches: int = 0
     resolver_attempts: int = 0
@@ -95,6 +127,10 @@ class ResolutionStats:
     raw_duplicates: int = 0
     failed_bib_ids: set[int] = field(default_factory=set)
     failure_details: list[ProcessingWarning] = field(default_factory=list)
+    lookup_outcomes: dict[int, dict[str, Any]] = field(default_factory=dict)
+    rejected_dois: dict[int, set[str]] = field(default_factory=dict)
+    doi_404_refs: set[int] = field(default_factory=set)
+    conflicting_candidates: dict[int, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -105,6 +141,123 @@ class EnrichmentReport:
     matched: int = 0
     failed: int = 0
     details: tuple[ProcessingWarning, ...] = ()
+    lookups: tuple[dict[str, Any], ...] = ()
+
+
+def enrichment_export_status(report: EnrichmentReport) -> dict[str, Any]:
+    """Serialize *report* to the ``extraction.enrichment`` status shape aligned
+    with ``EnrichmentExport`` and :func:`bibr.enrich.check.check_bibs`."""
+    return {
+        "complete": report.failed == 0,
+        "refs_enriched": report.matched,
+        "refs_total": report.attempted,
+        "lookups": [dict(row) for row in report.lookups],
+    }
+
+
+def _record_lookup_outcome(
+    stats: ResolutionStats | None,
+    ref: PaperReference,
+    outcome: str,
+    **extra: Any,
+) -> None:
+    if stats is None:
+        return
+    row: dict[str, Any] = {"bib_id": ref.bib_id, "outcome": outcome}
+    for key, value in extra.items():
+        if value is not None:
+            row[key] = value
+    stats.lookup_outcomes[ref.bib_id] = row
+
+
+def _record_rejected_doi(
+    stats: ResolutionStats | None,
+    ref: PaperReference,
+    doi: str | None,
+) -> None:
+    if stats is None:
+        return
+    key = _doi_key(doi)
+    if key is not None:
+        stats.rejected_dois.setdefault(id(ref), set()).add(key)
+
+
+def _record_conflicting_candidate(
+    stats: ResolutionStats | None,
+    ref: PaperReference,
+    cand: _TitleCandidate,
+    score: float,
+) -> None:
+    if stats is None:
+        return
+    existing = stats.conflicting_candidates.get(ref.bib_id)
+    if existing is not None and float(existing.get("score") or 0.0) >= score:
+        return
+    stats.conflicting_candidates[ref.bib_id] = {
+        "doi": cand.doi,
+        "title": cand.title,
+        "year": cand.year,
+        "score": round(score, 2),
+    }
+
+
+def _is_rate_limit_error(exc: BaseException) -> bool:
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
+
+
+def _record_lookup_failure_outcome(
+    stats: ResolutionStats | None,
+    ref: PaperReference,
+    exc: BaseException,
+) -> None:
+    if stats is None:
+        return
+    existing = stats.lookup_outcomes.get(ref.bib_id)
+    if existing is not None and existing.get("outcome") in (
+        "doi_hit",
+        "search_hit",
+        "fingerprint_hit",
+        "raw_hit",
+        "doi_rejected",
+        "doi_unverified",
+        "doi_404",
+    ):
+        return
+    outcome = "rate_limited" if _is_rate_limit_error(exc) else "error"
+    _record_lookup_outcome(stats, ref, outcome)
+
+
+def _finalize_lookups(
+    references: list[PaperReference],
+    stats: ResolutionStats,
+    *,
+    raw_strings: dict[int, str] | None = None,
+) -> tuple[dict[str, Any], ...]:
+    rows: list[dict[str, Any]] = []
+    for ref in references:
+        existing = stats.lookup_outcomes.get(ref.bib_id)
+        if existing is not None:
+            row = dict(existing)
+        elif ref.match:
+            row = {"bib_id": ref.bib_id, "outcome": "search_hit"}
+        elif ref.bib_id in stats.failed_bib_ids:
+            row = {"bib_id": ref.bib_id, "outcome": "error"}
+        else:
+            title_usable = bool(ref.title) and len(ref.title) >= 10
+            fingerprint_usable = bool(
+                ref.authors and ref.volume and ref.year and (ref.container or ref.first_page)
+            )
+            raw_usable = bool(
+                raw_strings
+                and raw_strings.get(ref.bib_id)
+                and len(raw_strings[ref.bib_id].split()) >= 5
+            )
+            queried = bool(ref.doi) or title_usable or fingerprint_usable or raw_usable
+            row = {"bib_id": ref.bib_id, "outcome": "clean_miss" if queried else "unchecked"}
+        if not ref.match and ref.bib_id in stats.conflicting_candidates:
+            row["conflicting_candidate"] = dict(stats.conflicting_candidates[ref.bib_id])
+        rows.append(row)
+    return tuple(rows)
 
 
 def _record_terminal_failure(
@@ -505,6 +658,7 @@ async def enrich_references(
         matched=matched,
         failed=len(stats.failed_bib_ids & unresolved),
         details=tuple(dict.fromkeys(stats.failure_details)),
+        lookups=_finalize_lookups(references, stats, raw_strings=raw_strings),
     )
 
 
@@ -590,10 +744,12 @@ async def enrich_paper_identity(
             stats,
             resolver_authoritative=effective.resolver.authoritative,
             settings=effective,
+            self_doi_probe=True,
         )
     except Exception as e:  # noqa: BLE001 — self-DOI enrichment must never fail the pipeline
         logger.debug("Self-DOI enrichment failed for %s: %s", metadata.doi, e)
         _record_terminal_failure(stats, probe, "paper DOI enrichment", e)
+        _record_lookup_failure_outcome(stats, probe, e)
         outcome = None
     finally:
         if owns_resolver and resolver_client is not None:
@@ -602,6 +758,7 @@ async def enrich_paper_identity(
     if outcome is not None:
         source, match = outcome
         metadata.match[source] = match
+        probe.match[source] = match
     return EnrichmentReport(
         attempted=1,
         matched=1 if outcome is not None else 0,
@@ -609,16 +766,22 @@ async def enrich_paper_identity(
         # later one succeeded is not a failure of the enrichment.
         failed=0 if outcome is not None else len(stats.failed_bib_ids),
         details=tuple(dict.fromkeys(stats.failure_details)),
+        lookups=_finalize_lookups([probe], stats),
     )
 
 
 async def _fetch_crossref_item(
-    ref: PaperReference, client, stats: ResolutionStats | None = None
+    ref: PaperReference,
+    client,
+    stats: ResolutionStats | None = None,
+    *,
+    self_doi_probe: bool = False,
 ) -> tuple[CrossrefWorkItem, float] | None:
     """Fetch a Crossref work item for a reference.
 
-    Strategy 1: Direct DOI lookup (most reliable) — score = 100.0
+    Strategy 1: Direct DOI lookup verified by :func:`_verify_doi_candidate` — score = 100.0
     Strategy 2: Bibliographic search + title validation — score = fuzzy ratio
+    Strategy 3: Title-less fingerprint search — score = container similarity
 
     Returns:
         (CrossrefWorkItem, score) tuple or None if no match found.
@@ -629,28 +792,100 @@ async def _fetch_crossref_item(
             stats.doi_attempts += 1
         try:
             result = await client.works(ids=ref.doi)
-            if result and "message" in result:
+            if isinstance(result, dict) and "message" in result:
                 cr_item = CrossrefWorkItem.from_raw(result["message"])
-                if ref.year and cr_item.year and abs(ref.year - cr_item.year) > 1:
+                cand = _TitleCandidate.from_crossref(cr_item)
+                verdict = _verify_doi_candidate(ref, cand, self_doi_probe=self_doi_probe)
+                if verdict.status == "verified" and verdict.score is not None:
+                    if stats is not None:
+                        stats.doi_matches += 1
+                    _record_lookup_outcome(stats, ref, "doi_hit")
+                    return cr_item, verdict.score
+                if verdict.status == "unverified":
+                    if stats is not None:
+                        stats.doi_unverified += 1
+                    _record_rejected_doi(stats, ref, cand.doi or ref.doi)
+                    _record_lookup_outcome(
+                        stats,
+                        ref,
+                        "doi_unverified",
+                        reason=verdict.reason,
+                        record_doi=cand.doi,
+                        record_title=cand.title,
+                        record_year=cand.year,
+                        record_bib_type=(
+                            migrate_bib_type(cand.work_type) if cand.work_type else None
+                        ),
+                    )
+                    logger.debug(
+                        "DOI %s unverified (%s) for bib_id=%s — preserving printed DOI",
+                        ref.doi,
+                        verdict.reason,
+                        ref.bib_id,
+                    )
+                    return None
+                # Strategy-1 vetoed: record diagnostic outcome and block re-entry
+                # unless it is a recoverable <=2 yr online-first year mismatch.
+                if stats is not None:
+                    stats.doi_vetoes += 1
+                _record_lookup_outcome(
+                    stats,
+                    ref,
+                    "doi_rejected",
+                    reason=verdict.reason,
+                    record_doi=cand.doi,
+                    record_title=cand.title,
+                    record_year=cand.year,
+                    record_bib_type=migrate_bib_type(cand.work_type) if cand.work_type else None,
+                    record_authors=[
+                        name for a in cand.authors[:3] if (name := a.family or a.literal)
+                    ]
+                    or None,
+                )
+                if verdict.reason == "year_mismatch":
                     logger.warning(
-                        "DOI %s year mismatch: ref=%d, crossref=%d — discarding match",
+                        "DOI %s year mismatch: ref=%s, crossref=%s — discarding Strategy-1 match",
                         ref.doi,
                         ref.year,
                         cr_item.year,
                     )
+                else:
+                    logger.warning(
+                        "DOI %s failed Strategy-1 verification (%s) — discarding match",
+                        ref.doi,
+                        verdict.reason,
+                    )
+                if self_doi_probe:
                     return None
-                if stats is not None:
-                    stats.doi_matches += 1
-                return cr_item, 100.0
+                recoverable_online_first = (
+                    verdict.reason == "year_mismatch"
+                    and verdict.year_diff is not None
+                    and abs(verdict.year_diff) <= 2
+                )
+                if not recoverable_online_first:
+                    _record_rejected_doi(stats, ref, cand.doi or ref.doi)
+                # Fall through to Strategy 2 (bibliographic title search) so
+                # +2 yr online-first DOIs can be recovered and conflicting
+                # candidates can be recorded as diagnostics.
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 404:
                 logger.debug("DOI not found in Crossref (404): %s", ref.doi)
+                if stats is not None:
+                    stats.doi_404_refs.add(id(ref))
+                _record_lookup_outcome(stats, ref, "doi_404", registration_agency=None)
                 return None
             logger.debug("Crossref DOI lookup HTTP error for %s: %s", ref.doi, e)
             _record_terminal_failure(stats, ref, "DOI lookup", e)
+            _record_lookup_failure_outcome(stats, ref, e)
         except Exception as e:
             logger.debug("Crossref DOI lookup failed for %s: %s", ref.doi, e)
             _record_terminal_failure(stats, ref, "DOI lookup", e)
+            _record_lookup_failure_outcome(stats, ref, e)
+
+    if self_doi_probe:
+        return None
+
+    excluded_dois = stats.rejected_dois.get(id(ref)) if stats is not None else None
 
     # Strategy 2: Bibliographic search (requires a meaningful title)
     if ref.title and len(ref.title) >= 10:
@@ -666,21 +901,30 @@ async def _fetch_crossref_item(
         query_str = " ".join(query_parts)
         try:
             result = await client.search(query=query_str, limit=3)
-            if result and "message" in result and "items" in result["message"]:
+            if isinstance(result, dict) and "message" in result and "items" in result["message"]:
                 items = result["message"]["items"]
+                conflicts: list[tuple[_TitleCandidate, float]] = []
                 match = _find_best_match(
                     ref.title,
                     items,
                     ref_year=ref.year,
                     ref_authors=ref.authors,
+                    ref_edition=ref.edition,
+                    excluded_dois=excluded_dois,
+                    conflicting_out=conflicts,
                     **_printed_fields(ref),
                 )
-                if match is not None and stats is not None:
-                    stats.search_matches += 1
+                for cand_conflict, conflict_score in conflicts:
+                    _record_conflicting_candidate(stats, ref, cand_conflict, conflict_score)
+                if match is not None:
+                    if stats is not None:
+                        stats.search_matches += 1
+                    _record_lookup_outcome(stats, ref, "search_hit")
                 return match
         except Exception as e:
             logger.debug(f"Crossref search failed for '{ref.title[:50]}...': {e}")
             _record_terminal_failure(stats, ref, "bibliographic search", e)
+            _record_lookup_failure_outcome(stats, ref, e)
 
     # Strategy 3: title-less fingerprint match.
     # Science/Nature/physics citation styles omit the article title entirely
@@ -706,14 +950,19 @@ async def _fetch_crossref_item(
             # by _score_fingerprint's exact volume/page/year/container gates, not by
             # truncating the candidate list.
             result = await client.search(query=_fingerprint_query(ref), limit=_FINGERPRINT_ROWS)
-            if result and "message" in result and "items" in result["message"]:
-                match = _find_best_fingerprint_match(ref, result["message"]["items"])
-                if match is not None and stats is not None:
-                    stats.fingerprint_matches += 1
+            if isinstance(result, dict) and "message" in result and "items" in result["message"]:
+                match = _find_best_fingerprint_match(
+                    ref, result["message"]["items"], excluded_dois=excluded_dois
+                )
+                if match is not None:
+                    if stats is not None:
+                        stats.fingerprint_matches += 1
+                    _record_lookup_outcome(stats, ref, "fingerprint_hit")
                 return match
         except Exception as e:
             logger.debug(f"Crossref fingerprint search failed for bib_id={ref.bib_id}: {e}")
             _record_terminal_failure(stats, ref, "fingerprint search", e)
+            _record_lookup_failure_outcome(stats, ref, e)
 
     return None
 
@@ -818,11 +1067,15 @@ def _parse_search_items(items: list[dict]) -> list[CrossrefWorkItem]:
     return parsed
 
 
-def _find_best_fingerprint_match(ref, items: list[dict]) -> tuple[CrossrefWorkItem, float] | None:
+def _find_best_fingerprint_match(
+    ref, items: list[dict], *, excluded_dois: set[str] | None = None
+) -> tuple[CrossrefWorkItem, float] | None:
     """Pick the highest-scoring candidate that clears every fingerprint gate."""
     best_item = None
     best_score = 0.0
     for cand in _parse_search_items(items):
+        if excluded_dois and (cand_key := _doi_key(cand.doi)) and cand_key in excluded_dois:
+            continue
         if not _doi_agrees(ref.doi, cand.doi):
             continue
         score = _score_fingerprint(ref, cand)
@@ -1150,12 +1403,22 @@ def _initials_conflict(ref_authors: str | None, cand_authors: list) -> bool:
     return False
 
 
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u3040-\u30ff]")
+
+
 def _families_overlap(ref_authors: str, families: list[str]) -> bool:
-    """True if any family surname (>= 2 chars) appears as a word in the ref author
-    string, ignoring case and diacritics."""
-    return any(
-        family and len(family) >= 2 and _surname_spans(ref_authors, family) for family in families
-    )
+    """True if any family surname (>= 2 chars, or CJK surname) appears in the
+    ref author string, ignoring case and diacritics."""
+    for family in families:
+        if not family:
+            continue
+        if _CJK_RE.search(family):
+            if family.strip() in ref_authors:
+                return True
+            continue
+        if len(family) >= 2 and _surname_spans(ref_authors, family):
+            return True
+    return False
 
 
 def _score_candidate(
@@ -1206,6 +1469,7 @@ class _TitleCandidate:
     container: str | None
     volume: str | None
     first_page: str | None
+    edition: str | None = None
 
     @classmethod
     def from_crossref(cls, item: CrossrefWorkItem) -> _TitleCandidate:
@@ -1236,6 +1500,7 @@ class _TitleCandidate:
                 CrossrefAuthor(
                     given=_str_or_none(a.get("given")) or "",
                     family=_str_or_none(a.get("family")) or "",
+                    literal=_str_or_none(a.get("literal")) or _str_or_none(a.get("name")) or "",
                 )
                 for a in cand.get("authors") or []
                 if isinstance(a, dict)
@@ -1243,6 +1508,7 @@ class _TitleCandidate:
             container=plain_text(cand.get("container")),
             volume=_str_or_none(cand.get("volume")),
             first_page=_str_or_none(cand.get("first_page")),
+            edition=_str_or_none(cand.get("edition")),
         )
 
 
@@ -1264,6 +1530,409 @@ def _doi_agrees(printed_doi: str | None, candidate_doi: str | None) -> bool:
 # At most this many words, a title does not identify a work on its own
 # ("Introduction", "Emotion regulation", "Capital structure").
 _GENERIC_TITLE_WORDS = 3
+
+_SUBTITLE_SPLIT_RE = re.compile(r"\s*:\s+|(?<=[?!])\s+|\s+[-–—]\s+")
+_CONTAINMENT_MIN_CHARS = 20
+_REPEATED_AUTHOR_RULE_RE = re.compile(r"^\s*(?:\[\d+\]|\d+\.)?\s*[-\u2010-\u2015_]{2,}")
+_NON_INFORMATIVE_AUTHORS = frozenset(
+    {"anonymous", "anon", "unknown", "editor", "editors", "ed", "eds", "et al", "etal"}
+)
+_EDITION_WORDS: dict[str, int] = {
+    "first": 1,
+    "second": 2,
+    "third": 3,
+    "fourth": 4,
+    "fifth": 5,
+    "sixth": 6,
+    "seventh": 7,
+    "eighth": 8,
+    "ninth": 9,
+    "tenth": 10,
+    "eleventh": 11,
+    "twelfth": 12,
+}
+_EDITION_IN_TEXT_RE = re.compile(
+    r"\b(?:(?P<num>\d{1,2})\s*(?:st|nd|rd|th)?|(?P<word>"
+    + "|".join(_EDITION_WORDS)
+    + r"))\s*(?:ed\.?|edn\.?|edition)\b",
+    re.IGNORECASE,
+)
+_BARE_EDITION_RE = re.compile(
+    r"^\s*(?:(?P<num>\d{1,2})(?:st|nd|rd|th)?|(?P<word>" + "|".join(_EDITION_WORDS) + r"))\s*$",
+    re.IGNORECASE,
+)
+
+
+def _extract_edition_number(text: str | None, *, bare: bool = False) -> int | None:
+    """Extract an explicit edition ordinal (e.g. ``2nd ed.`` -> ``2``), or ``None``."""
+    if not text or not isinstance(text, str):
+        return None
+    m = _EDITION_IN_TEXT_RE.search(text)
+    if m is None and bare:
+        m = _BARE_EDITION_RE.match(text)
+    if m is None:
+        return None
+    if m.group("num"):
+        val = int(m.group("num"))
+        return val if val > 0 else None
+    word = (m.group("word") or "").lower()
+    return _EDITION_WORDS.get(word)
+
+
+def _edition_conflicts(
+    ref_edition: str | None,
+    ref_title: str | None,
+    cand_edition: str | None,
+    cand_title: str | None,
+) -> bool:
+    """True when both sides explicitly specify an edition number and they disagree."""
+    ref_ed = _extract_edition_number(ref_edition, bare=True) or _extract_edition_number(ref_title)
+    cand_ed = _extract_edition_number(cand_edition, bare=True) or _extract_edition_number(
+        cand_title
+    )
+    return ref_ed is not None and cand_ed is not None and ref_ed != cand_ed
+
+
+def _main_title(title: str | None) -> str | None:
+    if not title:
+        return None
+    head = _SUBTITLE_SPLIT_RE.split(title.strip(), maxsplit=1)[0].strip()
+    return head if head and head != title.strip() else None
+
+
+_GENERIC_HEAD_WORDS = frozenset(
+    {
+        "abstract",
+        "acknowledgments",
+        "acknowledgements",
+        "appendix",
+        "background",
+        "comment",
+        "commentary",
+        "conclusion",
+        "conclusions",
+        "correction",
+        "discussion",
+        "editorial",
+        "erratum",
+        "foreword",
+        "introduction",
+        "letter",
+        "methods",
+        "notes",
+        "overview",
+        "preface",
+        "reply",
+        "response",
+        "results",
+        "review",
+        "summary",
+    }
+)
+
+
+def _usable_subtitle_head(head: str | None) -> bool:
+    """Whether a main title (before its subtitle) is informative enough to
+    compare against a subtitle-less title (e.g. "Mindless eating", "Power
+    posing"), while rejecting bare one-word section labels ("Introduction")."""
+    if not head:
+        return False
+    folded = _fold(head)
+    words = folded.split()
+    if not words:
+        return False
+    if len(words) == 1:
+        return len(words[0]) >= 10 and words[0] not in _GENERIC_HEAD_WORDS
+    return len(folded.replace(" ", "")) >= 8
+
+
+def _doi_title_similarity(ref_title: str, cand_title: str) -> float:
+    """Title agreement score (0-100) for Strategy-1 DOI verification and
+    consolidation corroboration.
+
+    Strips registry notice prefixes ("RETRACTED:"), folds diacritics and
+    punctuation, tolerates subtitle omission on informative heads, and
+    recognizes verbatim containment of long titles when the parser ran the
+    venue into ``ref.title``.
+    """
+    cleaned_cand = strip_notice_prefix(plain_text(cand_title) or cand_title)
+    cleaned_ref = plain_text(ref_title) or ref_title
+
+    def _pair_score(a: str, b: str) -> float:
+        fa, fb = _fold(a), _fold(b)
+        if not fa or not fb:
+            return 0.0
+        sq_a, sq_b = fa.replace(" ", ""), fb.replace(" ", "")
+        best = max(float(fuzz.token_sort_ratio(fa, fb)), float(fuzz.ratio(sq_a, sq_b)))
+        # Umlaut transliteration tolerance ("Müller" vs "Mueller").
+        if a != a.translate(_UMLAUT_SPELLED_OUT) or b != b.translate(_UMLAUT_SPELLED_OUT):
+            ua = _fold(a.translate(_UMLAUT_SPELLED_OUT))
+            ub = _fold(b.translate(_UMLAUT_SPELLED_OUT))
+            if ua and ub:
+                best = max(
+                    best,
+                    float(fuzz.token_sort_ratio(ua, ub)),
+                    float(fuzz.ratio(ua.replace(" ", ""), ub.replace(" ", ""))),
+                )
+        return best
+
+    sq_ref = _fold(cleaned_ref).replace(" ", "")
+    sq_cand = _fold(cleaned_cand).replace(" ", "")
+    if len(sq_cand) >= _CONTAINMENT_MIN_CHARS and sq_cand in sq_ref:
+        return 100.0
+    if (
+        len(sq_ref) >= _CONTAINMENT_MIN_CHARS
+        and len(_fold(cleaned_ref).split()) > _GENERIC_TITLE_WORDS
+        and sq_ref in sq_cand
+    ):
+        return 100.0
+
+    best = _pair_score(cleaned_ref, cleaned_cand)
+    ref_head = _main_title(cleaned_ref)
+    cand_head = _main_title(cleaned_cand)
+    if _usable_subtitle_head(ref_head):
+        assert ref_head is not None
+        best = max(best, _pair_score(ref_head, cleaned_cand))
+    if _usable_subtitle_head(cand_head):
+        assert cand_head is not None
+        best = max(best, _pair_score(cleaned_ref, cand_head))
+    return best
+
+
+def _informative_authors_text(authors: str | None) -> str | None:
+    """Return *authors* when it names an actual author (not blank, not a
+    repeated-author rule "——", not a placeholder like "Anonymous")."""
+    if not authors or not isinstance(authors, str):
+        return None
+    stripped = authors.strip()
+    if not stripped or _REPEATED_AUTHOR_RULE_RE.match(stripped):
+        return None
+    folded = _fold(stripped)
+    if not folded or folded in _NON_INFORMATIVE_AUTHORS:
+        return None
+    if _CJK_RE.search(stripped):
+        return stripped
+    words = [w for w in folded.split() if len(w) >= 2 and w.isalpha()]
+    return stripped if words else None
+
+
+def _first_author_agrees(
+    ref_authors: str,
+    cand_authors: tuple[CrossrefAuthor, ...] | list[CrossrefAuthor],
+    *,
+    title_sim: float | None = None,
+) -> bool | None:
+    """Whether the candidate's first author is compatible with *ref_authors*.
+
+    Returns ``None`` when the candidate exposes no comparable personal first
+    author (empty list or organization-only lead author that is not matched),
+    ``True`` on agreement, and ``False`` on conflict.
+    """
+    if not cand_authors:
+        return None
+    lead = cand_authors[0]
+    family = (lead.family or "").strip()
+    if not family or (not _CJK_RE.search(family) and len(family) < 2):
+        # Organization / consortium author: positive overlap confirms, absence
+        # is non-comparable (references often abbreviate or omit org names).
+        literal = (lead.literal or "").strip()
+        if literal and _families_overlap(ref_authors, [literal]):
+            return True
+        return None
+    if _initials_conflict(ref_authors, [lead]):
+        return False
+    if _families_overlap(ref_authors, [family]):
+        return True
+    # Compound surname parts ("Giraldo Peláez", "van der Berg").
+    parts = [
+        p
+        for p in re.split(r"[\s\-‐'’]+", family)
+        if len(p) >= 3 and _fold(p) not in _SURNAME_PARTICLES
+    ]
+    if parts and _families_overlap(ref_authors, parts):
+        return True
+    # Swapped given/family deposit ("Isabelle" / "Carrard") when title strongly matches.
+    given = (lead.given or "").strip()
+    if (
+        title_sim is not None
+        and title_sim >= 90.0
+        and len(given) >= 3
+        and _families_overlap(ref_authors, [given])
+    ):
+        return True
+    # Single-character OCR typo on >=4-letter surnames when title agrees well.
+    folded_family = _fold(family).replace(" ", "")
+    if title_sim is not None and title_sim >= 85.0 and len(folded_family) >= 4:
+        printed_words = [w for w in _fold(ref_authors).split() if len(w) >= 3 and w.isalpha()]
+        if any(fuzz.ratio(w, folded_family) >= 80 for w in printed_words):
+            return True
+    return False
+
+
+def _verify_doi_candidate(
+    ref: PaperReference,
+    cand: _TitleCandidate | None,
+    *,
+    self_doi_probe: bool = False,
+) -> DoiVerificationResult:
+    """Single shared Strategy-1 direct DOI verifier for BOTH Crossref and Resolver.
+
+    - Preserves the special self-DOI probe (``self_doi_probe=True``), which
+      intentionally carries an empty title and no authors.
+    - For normal references, enforces normalized DOI equality, related-work /
+      work-type / edition / printed-field safeguards, title and first-author
+      agreement, and year tolerance (``<= 1``).
+    - Handles missing title/author evidence explicitly as ``"unverified"``
+      instead of silently granting ``score=100.0``, while preserving the
+      reference's original printed DOI.
+    """
+    if cand is None:
+        return DoiVerificationResult(status="vetoed", score=None, reason="invalid_candidate")
+
+    printed_doi = normalize_doi(ref.doi) if ref.doi else None
+    cand_doi = normalize_doi(cand.doi) if cand.doi else None
+    if printed_doi is not None and (
+        cand_doi is None or cand_doi.casefold() != printed_doi.casefold()
+    ):
+        return DoiVerificationResult(status="vetoed", score=None, reason="doi_mismatch")
+
+    year_diff = (ref.year - cand.year) if (ref.year and ref.year > 0 and cand.year) else None
+
+    if self_doi_probe:
+        if year_diff is not None and abs(year_diff) > 1:
+            return DoiVerificationResult(
+                status="vetoed", score=None, reason="year_mismatch", year_diff=year_diff
+            )
+        return DoiVerificationResult(
+            status="verified", score=100.0, reason="self_doi_probe", year_diff=year_diff
+        )
+
+    if cand.work_type in _VETOED_WORK_TYPES:
+        return DoiVerificationResult(
+            status="vetoed", score=None, reason="vetoed_work_type", year_diff=year_diff
+        )
+
+    ref_title = (ref.title or "").strip()
+    cand_title = (cand.title or "").strip()
+    if ref_title and cand_title and _about_the_work(ref_title, cand_title):
+        return DoiVerificationResult(
+            status="vetoed", score=None, reason="about_the_work", year_diff=year_diff
+        )
+    if _edition_conflicts(ref.edition, ref_title, cand.edition, cand_title):
+        return DoiVerificationResult(
+            status="vetoed", score=None, reason="edition_conflict", year_diff=year_diff
+        )
+    if ref_title and _printed_fields_conflict(
+        ref_title, cand, container=ref.container, volume=ref.volume, first_page=ref.first_page
+    ):
+        return DoiVerificationResult(
+            status="vetoed", score=None, reason="printed_fields_conflict", year_diff=year_diff
+        )
+    if (
+        not ref_title
+        and not _fingerprint_field_match(ref.volume, cand.volume)
+        and not _fingerprint_field_match(ref.first_page, cand.first_page)
+    ):
+        return DoiVerificationResult(
+            status="vetoed", score=None, reason="printed_fields_conflict", year_diff=year_diff
+        )
+
+    title_sim = _doi_title_similarity(ref_title, cand_title) if (ref_title and cand_title) else None
+    author_text = _informative_authors_text(ref.authors)
+    author_ok = (
+        _first_author_agrees(author_text, cand.authors, title_sim=title_sim)
+        if author_text
+        else None
+    )
+
+    title_disagrees = title_sim is not None and title_sim < _TITLE_MATCH_THRESHOLD
+    author_disagrees = author_ok is False
+    if title_disagrees and author_disagrees:
+        return DoiVerificationResult(
+            status="vetoed",
+            score=None,
+            reason="title_and_author_mismatch",
+            title_score=title_sim,
+            first_author_match=False,
+            year_diff=year_diff,
+        )
+    if title_disagrees:
+        return DoiVerificationResult(
+            status="vetoed",
+            score=None,
+            reason="title_mismatch",
+            title_score=title_sim,
+            first_author_match=author_ok,
+            year_diff=year_diff,
+        )
+    if author_disagrees:
+        return DoiVerificationResult(
+            status="vetoed",
+            score=None,
+            reason="first_author_mismatch",
+            title_score=title_sim,
+            first_author_match=False,
+            year_diff=year_diff,
+        )
+
+    if year_diff is not None and abs(year_diff) > 1:
+        return DoiVerificationResult(
+            status="vetoed",
+            score=None,
+            reason="year_mismatch",
+            title_score=title_sim,
+            first_author_match=author_ok,
+            year_diff=year_diff,
+        )
+
+    title_agrees = title_sim is not None and title_sim >= _TITLE_MATCH_THRESHOLD
+    distinctive_title = bool(ref_title) and len(_fold(ref_title).split()) > _GENERIC_TITLE_WORDS
+    locator_pins = bool(
+        ref.volume
+        and cand.volume
+        and ref.first_page
+        and cand.first_page
+        and _fingerprint_field_match(ref.volume, cand.volume)
+        and _fingerprint_field_match(ref.first_page, cand.first_page)
+    )
+    fingerprint_verified = bool(
+        author_ok is True
+        and ref.volume
+        and cand.volume
+        and _fingerprint_field_match(ref.volume, cand.volume)
+        and _fingerprint_field_match(ref.first_page, cand.first_page)
+        and (
+            (
+                ref.container
+                and cand.container
+                and _container_matches(ref.container, cand.container) is not None
+            )
+            or (ref.first_page and cand.first_page)
+        )
+    )
+
+    if (
+        (title_agrees and author_ok is True)
+        or (title_agrees and author_ok is None and (distinctive_title or locator_pins))
+        or fingerprint_verified
+    ):
+        return DoiVerificationResult(
+            status="verified",
+            score=100.0,
+            reason="doi_verified",
+            title_score=title_sim,
+            first_author_match=author_ok,
+            year_diff=year_diff,
+        )
+
+    return DoiVerificationResult(
+        status="unverified",
+        score=None,
+        reason="insufficient_evidence",
+        title_score=title_sim,
+        first_author_match=author_ok,
+        year_diff=year_diff,
+    )
 
 
 def _printed_fields_conflict(
@@ -1311,15 +1980,20 @@ def _best_title_candidate(
     container: str | None = None,
     volume: str | None = None,
     first_page: str | None = None,
+    edition: str | None = None,
+    excluded_dois: set[str] | None = None,
+    conflicting_out: list[tuple[_TitleCandidate, float]] | None = None,
 ) -> tuple[int, float] | None:
     """Index and final score of the best candidate at or above the title threshold.
 
     Selects the candidate with the highest *final* (post-penalty) score so
     that a strong-but-penalized candidate can't displace a weaker but
     unpenalized one below the threshold gate. Vetoes, before scoring: works
-    *about* the cited work, a DOI other than the printed one, printed
-    bibliographic fields that rule the candidate out, and a same-surname
-    author with another initial.
+    *about* the cited work, a DOI other than the printed one, previously
+    rejected DOIs, conflicting editions, printed bibliographic fields that
+    rule the candidate out, and a same-surname author with another initial.
+    Candidates that clear every check except ``_doi_agrees`` are appended to
+    *conflicting_out* as diagnostics without authorizing replacement.
     """
     best_index = None
     best_score = 0.0
@@ -1329,15 +2003,21 @@ def _best_title_candidate(
             continue
         if cand.work_type in _VETOED_WORK_TYPES:
             continue
+        if excluded_dois and (cand_key := _doi_key(cand.doi)) and cand_key in excluded_dois:
+            continue
         # Penalties in _score_candidate only scale downward (<= 1.0), so any
-        # candidate whose raw title similarity cannot beat both the threshold
-        # and current best_score can be rejected before expensive regex vetoes.
+        # candidate whose raw title similarity cannot beat the threshold can be
+        # rejected before expensive regex vetoes. (When capturing conflicting
+        # diagnostics we still evaluate candidates above threshold even if a
+        # higher-scoring non-conflicting match hasn't been chosen yet.)
         pre_score = float(fuzz.token_sort_ratio(ref_title_lower, cand.title.lower()))
-        if pre_score < _TITLE_MATCH_THRESHOLD or pre_score <= best_score:
+        if pre_score < _TITLE_MATCH_THRESHOLD:
+            continue
+        if conflicting_out is None and pre_score <= best_score:
             continue
         if _about_the_work(title, cand.title):
             continue
-        if not _doi_agrees(doi, cand.doi):
+        if _edition_conflicts(edition, title, cand.edition, cand.title):
             continue
         if _printed_fields_conflict(
             title, cand, container=container, volume=volume, first_page=first_page
@@ -1351,6 +2031,10 @@ def _best_title_candidate(
         cand_families = [name for a in cand.authors if (name := a.family or a.literal)]
         if ref_authors and cand_families and not _families_overlap(ref_authors, cand_families):
             score *= 0.7
+        if not _doi_agrees(doi, cand.doi):
+            if conflicting_out is not None and score >= _TITLE_MATCH_THRESHOLD:
+                conflicting_out.append((cand, score))
+            continue
         if score > best_score:
             best_score = score
             best_index = index
@@ -1369,6 +2053,9 @@ def _find_best_match(
     container: str | None = None,
     volume: str | None = None,
     first_page: str | None = None,
+    ref_edition: str | None = None,
+    excluded_dois: set[str] | None = None,
+    conflicting_out: list[tuple[_TitleCandidate, float]] | None = None,
 ) -> tuple[CrossrefWorkItem, float] | None:
     """Find the best-matching Crossref search item (see :func:`_best_title_candidate`).
 
@@ -1385,6 +2072,9 @@ def _find_best_match(
         container=container,
         volume=volume,
         first_page=first_page,
+        edition=ref_edition,
+        excluded_dois=excluded_dois,
+        conflicting_out=conflicting_out,
     )
     if best is None:
         return None
@@ -1500,6 +2190,9 @@ def _best_resolver_match(
     container: str | None = None,
     volume: str | None = None,
     first_page: str | None = None,
+    ref_edition: str | None = None,
+    excluded_dois: set[str] | None = None,
+    conflicting_out: list[tuple[_TitleCandidate, float]] | None = None,
 ) -> tuple[dict, float] | None:
     """Pick the best resolver candidate (see :func:`_best_title_candidate`)."""
     best = _best_title_candidate(
@@ -1511,6 +2204,9 @@ def _best_resolver_match(
         container=container,
         volume=volume,
         first_page=first_page,
+        edition=ref_edition,
+        excluded_dois=excluded_dois,
+        conflicting_out=conflicting_out,
     )
     if best is None:
         return None
@@ -1532,8 +2228,11 @@ def _resolver_search_eligible(ref) -> bool:
     return not ref.doi and bool(ref.title) and len(ref.title) >= 10
 
 
-def _resolver_fallback_eligible(ref: PaperReference) -> bool:
-    """A second-pass search only considers still-unmatched, title-bearing refs."""
+def _resolver_fallback_eligible(ref: PaperReference, stats: ResolutionStats | None = None) -> bool:
+    """A second-pass search only considers still-unmatched, title-bearing refs
+    that did not receive an explicit Crossref DOI 404."""
+    if stats is not None and id(ref) in stats.doi_404_refs:
+        return False
     return not ref.match and bool(ref.title) and len(ref.title) >= 10
 
 
@@ -1552,7 +2251,7 @@ async def _enrich_resolver_fallback(
     threw away every search that had already come back.
     """
     sources = settings.resolver.effective_fallback_sources
-    eligible = [ref for ref in references if _resolver_fallback_eligible(ref)]
+    eligible = [ref for ref in references if _resolver_fallback_eligible(ref, stats)]
     if not sources or not eligible:
         return
 
@@ -1571,13 +2270,21 @@ async def _enrich_resolver_fallback(
                     sources=sources,
                     raise_on_error=True,
                 )
+            if not isinstance(candidates, list):
+                candidates = []
+            conflicts: list[tuple[_TitleCandidate, float]] = []
             best = _best_resolver_match(
                 ref.title,
                 candidates,
                 ref_year=ref.year,
                 ref_authors=ref.authors,
+                ref_edition=ref.edition,
+                excluded_dois=stats.rejected_dois.get(id(ref)),
+                conflicting_out=conflicts,
                 **_printed_fields(ref),
             )
+            for cand_conflict, conflict_score in conflicts:
+                _record_conflicting_candidate(stats, ref, cand_conflict, conflict_score)
         except Exception as e:  # noqa: BLE001 — one bad answer costs only its own reference
             answered += 1
             stats.fallback_errors += 1
@@ -1596,6 +2303,7 @@ async def _enrich_resolver_fallback(
         if ref.match:
             return
         ref.match[_resolver_match_source(candidate)] = _build_match_from_candidate(candidate, score)
+        _record_lookup_outcome(stats, ref, "search_hit")
         stats.fallback_matches += 1
 
     try:
@@ -1644,7 +2352,14 @@ def _token_printed(folded_raw: str, value: str | None) -> bool:
     return bool(folded) and f" {folded} " in f" {folded_raw} "
 
 
-def _raw_candidate_score(raw: str, cand: _TitleCandidate | None) -> float | None:
+def _raw_candidate_score(
+    raw: str,
+    cand: _TitleCandidate | None,
+    *,
+    ref: PaperReference | None = None,
+    excluded_dois: set[str] | None = None,
+    conflicting_out: list[tuple[_TitleCandidate, float]] | None = None,
+) -> float | None:
     """How well *cand* is printed in the reference string *raw*, or ``None``.
 
     Validation in the style of Crossref's search-based matching: the string was
@@ -1652,10 +2367,30 @@ def _raw_candidate_score(raw: str, cand: _TitleCandidate | None) -> float | None
     it. The title must be printed (up to OCR noise), the year within one of a
     printed year, and the work pinned by its first author's surname or by its
     volume and first page. A generic title ("Introduction") identifies nothing
-    on its own and is never accepted this way.
+    on its own and is never accepted this way. Applies the same final
+    acceptance policy (rejected DOIs, ``_doi_agrees``, related-work, edition,
+    printed-field and initial vetoes) so rejected matches cannot re-enter.
     """
     if cand is None or not cand.title or cand.work_type in _VETOED_WORK_TYPES:
         return None
+    if excluded_dois and (cand_key := _doi_key(cand.doi)) and cand_key in excluded_dois:
+        return None
+    ref_title_for_about = ref.title if (ref is not None and ref.title) else raw
+    if _about_the_work(ref_title_for_about, cand.title):
+        return None
+    if ref is not None:
+        if _edition_conflicts(ref.edition, ref.title, cand.edition, cand.title):
+            return None
+        if _printed_fields_conflict(
+            ref.title or cand.title,
+            cand,
+            container=ref.container,
+            volume=ref.volume,
+            first_page=ref.first_page,
+        ):
+            return None
+        if _initials_conflict(ref.authors, list(cand.authors)):
+            return None
     title = _fold(plain_text(cand.title) or "")
     if len(title.split()) <= _GENERIC_TITLE_WORDS:
         return None
@@ -1670,17 +2405,34 @@ def _raw_candidate_score(raw: str, cand: _TitleCandidate | None) -> float | None
     pinned = _token_printed(folded_raw, first_family) or (
         _token_printed(folded_raw, cand.volume) and _token_printed(folded_raw, cand.first_page)
     )
-    return score if pinned else None
+    if not pinned:
+        return None
+    if ref is not None and not _doi_agrees(ref.doi, cand.doi):
+        if conflicting_out is not None:
+            conflicting_out.append((cand, score))
+        return None
+    return score
 
 
 def _best_raw_candidate(
-    raw: str, candidates: list[dict]
+    raw: str,
+    candidates: list[dict],
+    *,
+    ref: PaperReference | None = None,
+    excluded_dois: set[str] | None = None,
+    conflicting_out: list[tuple[_TitleCandidate, float]] | None = None,
 ) -> tuple[dict, float] | None | Literal["ambiguous"]:
     """The one candidate *raw* prints, ``None`` for none, or ``"ambiguous"``
     when two different works are printed about equally well."""
     scored = []
     for cand in candidates:
-        score = _raw_candidate_score(raw, _TitleCandidate.from_resolver(cand))
+        score = _raw_candidate_score(
+            raw,
+            _TitleCandidate.from_resolver(cand),
+            ref=ref,
+            excluded_dois=excluded_dois,
+            conflicting_out=conflicting_out,
+        )
         if score is not None:
             scored.append((score, cand))
     if not scored:
@@ -1696,7 +2448,11 @@ def _best_raw_candidate(
     return best, best_score
 
 
-def _raw_search_eligible(ref: PaperReference, raw: str | None) -> bool:
+def _raw_search_eligible(
+    ref: PaperReference, raw: str | None, stats: ResolutionStats | None = None
+) -> bool:
+    if stats is not None and id(ref) in stats.doi_404_refs:
+        return False
     return not ref.match and raw is not None and len(raw.split()) >= 5
 
 
@@ -1722,7 +2478,9 @@ async def _enrich_raw_strings(
     references in one block, the string search finds the sibling's work for the
     fragment, which is a duplicate at best and the wrong work at worst.
     """
-    eligible = [ref for ref in references if _raw_search_eligible(ref, raw_strings.get(ref.bib_id))]
+    eligible = [
+        ref for ref in references if _raw_search_eligible(ref, raw_strings.get(ref.bib_id), stats)
+    ]
     if not eligible:
         return
     stats.raw_attempts += len(eligible)
@@ -1742,8 +2500,20 @@ async def _enrich_raw_strings(
         except Exception as exc:  # noqa: BLE001 — isolate per-ref failure so other hits survive
             logger.debug("Resolver raw-string search failed for bib_id=%s: %s", ref.bib_id, exc)
             _record_terminal_failure(stats, ref, "resolver raw-string search", exc)
+            _record_lookup_failure_outcome(stats, ref, exc)
             return
-        best = _best_raw_candidate(raw, candidates)
+        if not isinstance(candidates, list):
+            candidates = []
+        conflicts: list[tuple[_TitleCandidate, float]] = []
+        best = _best_raw_candidate(
+            raw,
+            candidates,
+            ref=ref,
+            excluded_dois=stats.rejected_dois.get(id(ref)),
+            conflicting_out=conflicts,
+        )
+        for cand_conflict, conflict_score in conflicts:
+            _record_conflicting_candidate(stats, ref, cand_conflict, conflict_score)
         if best == "ambiguous":
             stats.raw_ambiguous += 1
             return
@@ -1776,6 +2546,7 @@ async def _enrich_raw_strings(
         if doi is not None:
             held.add(doi)
         ref.match[_resolver_match_source(candidate)] = _build_match_from_candidate(candidate, score)
+        _record_lookup_outcome(stats, ref, "raw_hit")
         stats.raw_matches += 1
 
 
@@ -1823,17 +2594,20 @@ async def _try_resolver(
     *,
     settings: GlobalSettings | None = None,
     raise_on_error: bool = False,
+    self_doi_probe: bool = False,
 ) -> tuple[MatchSource, ExternalMatch] | None:
     """Try to resolve a reference via the bibr-resolver service.
 
     Returns ``(MatchSource, ExternalMatch)`` — the MatchSource reflects the
     candidate's true ``source`` (OpenAlex or Crossref), the ExternalMatch scores
-    100 for a DOI hit and the fuzzy ratio for a search hit — or None to fall
-    through to CrossRef.
+    100 for a verified DOI hit and the fuzzy ratio for a search hit — or None to
+    fall through to CrossRef.
 
     Title-search candidates come from ``prefetch`` (the batch resolved up front in
-    enrich_references) when supplied; ``prefetch=None`` falls back to a per-ref /search,
-    preserving direct callers.
+    enrich_references) when present for *ref*; when ``prefetch`` is ``None`` OR
+    *ref* was excluded from prefetch (e.g. a DOI-bearing reference falling back
+    to title search after Strategy-1 veto / year mismatch), an on-demand
+    ``/search`` query is issued.
 
     With ``raise_on_error=True`` a transient resolver error propagates (a prefetch slot
     holding an ``Exception`` is re-raised, live calls pass the flag through) so the caller
@@ -1846,22 +2620,96 @@ async def _try_resolver(
         cand = await resolver_client.lookup_doi(ref.doi, raise_on_error=raise_on_error)
         if cand is None:
             return None
-        cand_year = cand.get("year")
-        if ref.year and cand_year and abs(ref.year - cand_year) > 1:
-            logger.warning(
-                "Resolver DOI %s year mismatch: ref=%d, resolver=%d — discarding match",
+        parsed_cand = _TitleCandidate.from_resolver(cand)
+        verdict = _verify_doi_candidate(ref, parsed_cand, self_doi_probe=self_doi_probe)
+        if verdict.status == "verified" and verdict.score is not None:
+            if stats is not None:
+                stats.resolver_matches += 1
+            _record_lookup_outcome(stats, ref, "doi_hit")
+            return _resolver_match_source(cand), _build_match_from_candidate(cand, verdict.score)
+        if verdict.status == "unverified":
+            if stats is not None:
+                stats.doi_unverified += 1
+            _record_rejected_doi(
+                stats, ref, (parsed_cand.doi if parsed_cand is not None else None) or ref.doi
+            )
+            _record_lookup_outcome(
+                stats,
+                ref,
+                "doi_unverified",
+                reason=verdict.reason,
+                record_doi=parsed_cand.doi if parsed_cand is not None else None,
+                record_title=parsed_cand.title if parsed_cand is not None else None,
+                record_year=parsed_cand.year if parsed_cand is not None else None,
+                record_bib_type=(
+                    migrate_bib_type(parsed_cand.work_type)
+                    if parsed_cand is not None and parsed_cand.work_type
+                    else None
+                ),
+            )
+            logger.debug(
+                "Resolver DOI %s unverified (%s) for bib_id=%s — preserving printed DOI",
                 ref.doi,
-                ref.year,
-                cand_year,
+                verdict.reason,
+                ref.bib_id,
             )
             return None
+        # Strategy-1 vetoed on resolver DOI lookup.
         if stats is not None:
-            stats.resolver_matches += 1
-        return _resolver_match_source(cand), _build_match_from_candidate(cand, 100.0)
+            stats.doi_vetoes += 1
+        _record_lookup_outcome(
+            stats,
+            ref,
+            "doi_rejected",
+            reason=verdict.reason,
+            record_doi=parsed_cand.doi if parsed_cand is not None else None,
+            record_title=parsed_cand.title if parsed_cand is not None else None,
+            record_year=parsed_cand.year if parsed_cand is not None else None,
+            record_bib_type=(
+                migrate_bib_type(parsed_cand.work_type)
+                if parsed_cand is not None and parsed_cand.work_type
+                else None
+            ),
+            record_authors=(
+                [name for a in parsed_cand.authors[:3] if (name := a.family or a.literal)] or None
+                if parsed_cand is not None
+                else None
+            ),
+        )
+        if verdict.reason == "year_mismatch":
+            logger.warning(
+                "Resolver DOI %s year mismatch: ref=%s, resolver=%s — discarding Strategy-1 match",
+                ref.doi,
+                ref.year,
+                cand.get("year") if isinstance(cand, dict) else None,
+            )
+        else:
+            logger.warning(
+                "Resolver DOI %s failed Strategy-1 verification (%s) — discarding match",
+                ref.doi,
+                verdict.reason,
+            )
+        if self_doi_probe:
+            return None
+        recoverable_online_first = (
+            verdict.reason == "year_mismatch"
+            and verdict.year_diff is not None
+            and abs(verdict.year_diff) <= 2
+        )
+        if not recoverable_online_first:
+            _record_rejected_doi(
+                stats, ref, (parsed_cand.doi if parsed_cand is not None else None) or ref.doi
+            )
+        # Fall through to an on-demand title search below!
+
+    if self_doi_probe:
+        return None
+
+    excluded_dois = stats.rejected_dois.get(id(ref)) if stats is not None else None
 
     if ref.title and len(ref.title) >= 10:
-        if prefetch is not None:
-            candidates = prefetch.get(id(ref), [])
+        if prefetch is not None and id(ref) in prefetch:
+            candidates = prefetch[id(ref)]
             if isinstance(candidates, Exception):
                 # Authoritative prefetch preserved a per-query error in this slot —
                 # re-raise so _resolve_reference treats it as an error (→ CrossRef), not a miss.
@@ -1874,17 +2722,26 @@ async def _try_resolver(
                 sources=effective.resolver.sources,
                 raise_on_error=raise_on_error,
             )
+        if not isinstance(candidates, list):
+            candidates = []
+        conflicts: list[tuple[_TitleCandidate, float]] = []
         best = _best_resolver_match(
             ref.title,
             candidates,
             ref_year=ref.year,
             ref_authors=ref.authors,
+            ref_edition=ref.edition,
+            excluded_dois=excluded_dois,
+            conflicting_out=conflicts,
             **_printed_fields(ref),
         )
+        for cand_conflict, conflict_score in conflicts:
+            _record_conflicting_candidate(stats, ref, cand_conflict, conflict_score)
         if best is not None:
             cand, score = best
             if stats is not None:
                 stats.resolver_matches += 1
+            _record_lookup_outcome(stats, ref, "search_hit")
             return _resolver_match_source(cand), _build_match_from_candidate(cand, score)
 
     return None
@@ -1899,6 +2756,7 @@ async def _resolve_reference(
     *,
     resolver_authoritative: bool = False,
     settings: GlobalSettings | None = None,
+    self_doi_probe: bool = False,
 ) -> tuple[MatchSource, ExternalMatch] | None:
     """Resolve one reference: resolver first (if available), else CrossRef.
 
@@ -1916,6 +2774,7 @@ async def _resolve_reference(
                 resolver_prefetch,
                 settings=settings,
                 raise_on_error=resolver_authoritative,
+                self_doi_probe=self_doi_probe,
             )
         except Exception as e:
             logger.warning(
@@ -1926,6 +2785,7 @@ async def _resolve_reference(
             resolver_outcome = None
             resolver_raised = True
             _record_terminal_failure(stats, ref, "resolver", e)
+            _record_lookup_failure_outcome(stats, ref, e)
         if resolver_outcome is not None:
             return resolver_outcome
         # Clean miss (queried OK, no accepted match) against an authoritative resolver:
@@ -1936,7 +2796,7 @@ async def _resolve_reference(
         if resolver_authoritative and not resolver_raised and _resolver_query_eligible(ref):
             return None
 
-    cr = await _fetch_crossref_item(ref, crossref_client, stats)
+    cr = await _fetch_crossref_item(ref, crossref_client, stats, self_doi_probe=self_doi_probe)
     if cr is not None:
         cr_item, score = cr
         return MatchSource.CROSSREF, _build_match(cr_item, score)
