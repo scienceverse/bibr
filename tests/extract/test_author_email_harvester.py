@@ -412,6 +412,106 @@ def test_plos_star_email_line_assigns_in_fallback():
     assert next(a for a in authors if a.family == "Roe").email in (None, "")
 
 
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ["Corresponding author: Ana Lindqvist, ana1@gmail.com, alindqvist@uni.edu"],
+        ["Corresponding author: Ana Lindqvist, ana1@gmail.com", "E-mail: alindqvist@uni.edu"],
+        ["Corresponding author: Ana Lindqvist, ana1@gmail.com; lindqvist.lab@uni.edu"],
+    ],
+)
+def test_the_second_address_of_an_author_goes_to_nobody_else(rows):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    authors = [
+        PaperAuthor(author_id=1, given="Bo", family="Okafor", affiliation="X"),
+        PaperAuthor(author_id=2, given="Ana", family="Lindqvist", affiliation="X"),
+    ]
+    AuthorEmailHarvester(
+        _make_contents_with_text(["A title", "Bo Okafor, Ana Lindqvist", *rows])
+    ).harvest(authors)
+
+    assert [(a.email, a.corresponding) for a in authors] == [
+        (None, False),
+        ("ana1@gmail.com", True),
+    ]
+
+
+def test_an_address_with_the_initials_of_another_author_is_theirs():
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    authors = [
+        PaperAuthor(author_id=1, given="Bo K.", family="Okafor", affiliation="X"),
+        PaperAuthor(author_id=2, given="Ana M.", family="Lindqvist", affiliation="X"),
+    ]
+    AuthorEmailHarvester(
+        _make_contents_with_text(
+            [
+                "A title",
+                "Bo K. Okafor, Ana M. Lindqvist",
+                "Correspondence: ana1@uni.edu (A.M.L.); lindqvist.lab@uni.edu (B.K.O.)",
+            ]
+        )
+    ).harvest(authors)
+
+    assert [a.email for a in authors] == ["lindqvist.lab@uni.edu", "ana1@uni.edu"]
+
+
+@pytest.mark.parametrize("short_first", [True, False])
+def test_an_address_that_holds_a_short_name_by_chance_is_not_theirs(short_first):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    addresses = ["tang@inst.example", "tang.suwlin@uni.edu"][:: 1 if short_first else -1]
+
+    authors = [
+        PaperAuthor(author_id=1, given="Bohai", family="Lin", affiliation="X"),
+        PaperAuthor(author_id=2, given="Suwlin", family="Tang", affiliation="X"),
+    ]
+    AuthorEmailHarvester(
+        _make_contents_with_text(
+            [
+                "A title",
+                "Bohai Lin, Suwlin Tang",
+                f"Correspondence: {'; '.join(addresses)}",
+            ]
+        )
+    ).harvest(authors)
+
+    assert [a.email for a in authors] == [None, addresses[0]]
+
+
+@pytest.mark.parametrize(
+    ("given", "family", "address"),
+    [
+        # They share the family name, or the address holds a short name by chance.
+        ("Bo", "Lindqvist", "b.lindqvist@uni.edu"),
+        ("Caroline", "Okafor", "caroline@uni.edu"),
+        # The address names nobody.
+        ("Bo", "Okafor", "xk2041@uni.edu"),
+    ],
+)
+def test_an_address_after_another_author_s_still_goes_to_its_owner(given, family, address):
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    first = "Lindqvist" if family == "Lindqvist" else "Lin"
+    authors = [
+        PaperAuthor(author_id=1, given="Ana", family=first, affiliation="X"),
+        PaperAuthor(author_id=2, given=given, family=family, affiliation="X"),
+    ]
+    AuthorEmailHarvester(
+        _make_contents_with_text(
+            [
+                "A title",
+                f"Ana {first}, {given} {family}",
+                f"Corresponding authors: Ana {first}, ana.{first.lower()}@uni.edu; {given} {family}, {address}",
+            ]
+        )
+    ).harvest(authors)
+
+    assert [a.email for a in authors] == [f"ana.{first.lower()}@uni.edu", address]
+    assert [a.corresponding for a in authors] == [True, True]
+
+
 def test_lower_ranked_candidate_with_name_match_wins():
     """When the top-ranked candidate fails the gate, a lower-ranked
     candidate whose local part names them still gets the address — instead
