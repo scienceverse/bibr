@@ -19,7 +19,7 @@ would read as a paper without tagged text, so they raise
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -131,12 +131,13 @@ def _record_mask(cols: PageColumns, box: Box) -> np.ndarray:
     )
 
 
-def text_in_box(page: Page, box: Box) -> str:
+def text_in_box(page: Page, box: Box, others: Sequence[Box] = ()) -> str:
     """Text of the page's records in *box* (PDF points), as the native-text fill reads it.
 
     A record belongs to the box when its centre lies inside. A line that the top
     or bottom edge runs through is read whole when most of it lies inside
-    (``_reconstruct_text_from_records``). Lines are joined with ``"\\r\\n"``.
+    (``_reconstruct_text_from_records``), and by one box only: *others* are the
+    text boxes of the page. Lines are joined with ``"\\r\\n"``.
     """
     from bibr.ocr.native_text import _reconstruct_text_from_records
 
@@ -150,7 +151,7 @@ def text_in_box(page: Page, box: Box) -> str:
         ("\n" if newline else cols.record_char(index), x, y, newline)
         for index, (x, y, newline) in enumerate(columns)
     ]
-    return _reconstruct_text_from_records(records, *box, complete_lines=True)
+    return _reconstruct_text_from_records(records, *box, complete_lines=True, others=others)
 
 
 def block_text(layer: DocumentLayer, block_id: str, source: str = "native") -> str | None:
@@ -178,10 +179,15 @@ def block_text(layer: DocumentLayer, block_id: str, source: str = "native") -> s
         return block.text.get("ocr")
     if page.cols is None or page.text_source != source or block.bbox_pdf is None:
         return None
-    text = text_in_box(page, block.bbox_pdf)
-    if "\x02" in text:
-        from bibr.ocr.native_text import _resolve_region_hyphens
+    from bibr.ocr.native_text import _NOT_TEXT_LABELS, _resolve_region_hyphens
 
+    others = [
+        other.bbox_pdf
+        for other in page.blocks
+        if other.bbox_pdf is not None and other.native_label not in _NOT_TEXT_LABELS
+    ]
+    text = text_in_box(page, block.bbox_pdf, others)
+    if "\x02" in text:
         text = _resolve_region_hyphens(text, block.label)
     return text
 
