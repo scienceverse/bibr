@@ -116,6 +116,8 @@ def _doi_match_corroborates(
     - lookups explicitly recorded as rejected/vetoed/unverified/404,
     - ``bib_check`` rows already reporting a major doi/title/author conflict,
     - explicitly low/unverified match scores (``< _MIN_REPLACE_SCORE``),
+    - scoreless matches (``score is None``) lacking positive title or author
+      identity corroboration,
     - matches whose title, first author, edition, or non-book year contradict
       what the reference printed.
     """
@@ -167,9 +169,20 @@ def _doi_match_corroborates(
     author_text = _informative_authors_text(
         bib.get("authors") if isinstance(bib.get("authors"), str) else None
     )
+    author_ok: bool | None = None
     if author_text is not None:
         match_authors = _match_authors(match)
-        if _first_author_agrees(author_text, match_authors, title_sim=title_sim) is False:
+        author_ok = _first_author_agrees(author_text, match_authors, title_sim=title_sim)
+        if author_ok is False:
+            return False
+
+    # A scoreless same-DOI match (score is None — e.g. an unverified lookup or
+    # a bare external match without confidence score) must supply positive title
+    # or first-author corroboration before overwriting printed fields.
+    if score is None:
+        title_corroborates = title_sim is not None and title_sim >= _TITLE_MATCH_THRESHOLD
+        author_corroborates = author_ok is True
+        if not (title_corroborates or author_corroborates):
             return False
 
     bib_year = bib.get("year")
@@ -262,7 +275,7 @@ def consolidate_bibs(data: dict, mode: Literal["fill", "replace"] = "fill") -> i
             matches,
             key=lambda m: (
                 rank.get(m.get("service", ""), len(rank)),
-                -(s if (s := _normalized_score(m)) is not None else 1.0),
+                -(s if (s := _normalized_score(m)) is not None else -0.5),
             ),
         )
         # Drop matches whose DOI was explicitly vetoed in enrichment lookups so

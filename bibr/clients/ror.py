@@ -207,6 +207,8 @@ class RorClient:
             if now_client < self._blocked_until:
                 return False, 0.0, self._block_reason
             self._recover_budget_locked(now_client)
+            if deadline is not None and now_client >= deadline:
+                return False, 0.0, "request budget spent"
             with self._limiter._window_lock:
                 now_win = _WINDOW_MONOTONIC()
                 window = self._limiter.window_seconds

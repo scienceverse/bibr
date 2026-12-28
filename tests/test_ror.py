@@ -165,6 +165,23 @@ def test_a_lookup_does_not_wait_for_a_slot_past_its_deadline(monkeypatch):
     assert calls == ["First University"]
 
 
+def test_already_expired_deadline_never_issues_http_request_even_when_capacity_open():
+    calls: list[str] = []
+    client = _client(_answering(calls), requests_per_5min=10)
+
+    async def run():
+        now = time.monotonic()
+        past = await client.lookup("Expired Past University", deadline=now - 1.0)
+        at_now = await client.lookup("Expired Now University", deadline=now)
+        return past, at_now
+
+    past, at_now = asyncio.run(run())
+    assert past == (None, "request budget spent")
+    assert at_now == (None, "request budget spent")
+    assert calls == []
+    assert len(client._limiter._timestamps) == 0
+
+
 def test_a_lookup_waits_for_the_oldest_slot_when_it_frees_before_the_deadline(monkeypatch):
     # Two slots in a 10 s window, taken 9.5 s and 1 s ago: the older one frees
     # in 0.5 s, before the 3 s deadline, so the lookup waits for it and is
