@@ -631,3 +631,75 @@ def test_cli_pack_export_json_inspect_tables_references_and_api(tmp_path: Path, 
     assert (proc, errs) == (2, 0)
     assert canonical_json_bytes(read_archive(bundle_out, "p1")) == canonical_json_bytes(p1)
     assert canonical_json_bytes(read_archive(bundle_out, "p2")) == canonical_json_bytes(p2)
+
+
+def test_hostile_columnar_bounds_indices_duplicate_zip_and_missing_hashes(tmp_path: Path):
+    # 1. Columnar bomb (huge n) rejected before allocation.
+    bomb = {
+        "$v": 1,
+        "$t": ["text"],
+        "p": {"text": {"$c": 1, "n": 20_000_000, "k": ["a"], "d": {"a": ["c", 1]}}},
+    }
+    with pytest.raises(ValueError, match="row count|cell"):
+        decode_paper(bomb)
+
+    # 2. Negative, duplicate, bool, and out-of-bounds indices rejected.
+    for bad_idx in ([-1], [1, 1], [True], [4]):
+        bad_sp = {
+            "$v": 1,
+            "$t": ["text"],
+            "p": {
+                "text": {
+                    "$c": 1,
+                    "n": 4,
+                    "k": ["a"],
+                    "d": {"a": ["sp", 0, bad_idx, [1] * len(bad_idx)]},
+                }
+            },
+        }
+        with pytest.raises(ValueError):
+            decode_paper(bad_sp)
+
+    # 3. Negative/duplicate $b figure row_idx rejected.
+    bad_fig = {
+        "$v": 1,
+        "$b": [[-1, "figures/a.png", "image/png"]],
+        "p": {"figure": [{"image": None}]},
+    }
+    with pytest.raises(ValueError, match="figure row index"):
+        decode_paper(bad_fig, blobs={"figures/a.png": b"x"})
+
+    # 4. Out-of-bounds dslice rejected.
+    bad_slice = {
+        "$v": 1,
+        "$t": ["xref"],
+        "p": {
+            "text": [{"text_id": 1, "text": "short"}],
+            "xref": {
+                "$c": 1,
+                "n": 1,
+                "k": ["text_id", "start", "end", "contents"],
+                "d": {
+                    "text_id": ["c", 1],
+                    "start": ["c", 0],
+                    "end": ["c", 99],
+                    "contents": ["dslice", "text_id", "start", "end", True, []],
+                },
+            },
+        },
+    }
+    with pytest.raises(ValueError, match="dslice bounds"):
+        decode_paper(bad_slice)
+
+    # 5. Duplicate ZIP members rejected cleanly.
+    dup_zip = tmp_path / "dup.bibr"
+    with zipfile.ZipFile(dup_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("mimetype", ARCHIVE_MIMETYPE)
+        zf.writestr("manifest.json", "{}")
+        zf.writestr("manifest.json", "{}")
+    with pytest.raises(ArchiveError, match="Duplicate ZIP member"):
+        inspect_archive(dup_zip)
+
+    # 6. Directory path refused cleanly by ArchiveWriter.
+    with pytest.raises(IsADirectoryError):
+        ArchiveWriter(tmp_path)

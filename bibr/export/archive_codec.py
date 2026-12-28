@@ -41,6 +41,11 @@ logger = logging.getLogger(__name__)
 CODEC_VERSION = 1
 CONTENT_HASH_DOMAIN = b"bibr-content-13-v1\0"
 
+# Hard decoding caps against hostile/corrupt columnar payloads.
+_MAX_TABLE_ROWS = 2_000_000
+_MAX_TABLE_CELLS = 20_000_000
+_MAX_RESTORED_FIGURE_BYTES = 256 * 1024 * 1024
+
 ArchiveProfile = Literal["full", "core"]
 
 # Exact fields retained on ``extraction`` by the portable CC0 Core Paper Schema
@@ -325,12 +330,39 @@ def _encode_value_list(vals: list[Any]) -> list[Any]:
     return ["v", vals]
 
 
-def _decode_value_list(spec: list[Any], n: int) -> list[Any]:
+def _validate_indices(
+    indices: Any,
+    n: int,
+    label: str,
+    *,
+    require_unique: bool = True,
+) -> list[int]:
+    """Strictly validate a 0-based JSON integer index array against ``0 <= idx < n``."""
+    if not isinstance(indices, list):
+        raise ValueError(f"Invalid {label}: expected a list of integer indices")
+    if require_unique and len(indices) > n:
+        raise ValueError(f"Invalid {label}: index count ({len(indices)}) exceeds row count ({n})")
+    out: list[int] = []
+    seen: set[int] = set()
+    for idx in indices:
+        if type(idx) is not int or idx < 0 or idx >= n:
+            raise ValueError(f"Invalid {label}: index {idx!r} out of range 0..{n - 1}")
+        if require_unique:
+            if idx in seen:
+                raise ValueError(f"Duplicate index {idx} in {label}")
+            seen.add(idx)
+        out.append(idx)
+    return out
+
+
+def _decode_value_list(spec: Any, n: int) -> list[Any]:
+    if not isinstance(spec, list) or len(spec) < 2:
+        raise ValueError("Malformed column encoding specification")
     tag = spec[0]
     if tag == "v":
         vals = spec[1]
-        if len(vals) != n:
-            raise ValueError(f"Column length mismatch: expected {n}, got {len(vals)}")
+        if not isinstance(vals, list) or len(vals) != n:
+            raise ValueError(f"Column length mismatch: expected {n}, got {type(vals).__name__}")
         return list(vals)
     if tag == "c":
         val = spec[1]
@@ -343,8 +375,11 @@ def _decode_value_list(spec: list[Any], n: int) -> list[Any]:
             raise ValueError(f"Invalid seq start: {start!r}")
         return list(range(start, start + n))
     if tag == "sp":
-        default_val, indices, overrides = spec[1], spec[2], spec[3]
-        if len(indices) != len(overrides):
+        if len(spec) < 4:
+            raise ValueError("Malformed sparse column encoding")
+        default_val, raw_indices, overrides = spec[1], spec[2], spec[3]
+        indices = _validate_indices(raw_indices, n, "sparse column indices", require_unique=True)
+        if not isinstance(overrides, list) or len(indices) != len(overrides):
             raise ValueError("Sparse column index/value length mismatch")
         if isinstance(default_val, (dict, list)):
             out = [copy.deepcopy(default_val) for _ in range(n)]
@@ -503,15 +538,42 @@ def _encode_table(
 
 
 def _decode_table(
-    spec: Mapping[str, Any],
+    spec: Any,
     text_by_id: Mapping[int, str],
+    *,
+    cell_budget: list[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Decode a columnar table back into a list of dicts."""
-    n = spec["n"]
-    keys: list[str] = spec["k"]
-    cols: Mapping[str, list[Any]] = spec["d"]
-    if type(n) is not int or n < 0:
+    """Decode a columnar table back into a list of dicts with strict bounds."""
+    if not isinstance(spec, Mapping):
+        raise ValueError("Malformed columnar table specification")
+    marker = spec.get(_COL_MARKER)
+    if type(marker) is not int or marker != 1:
+        raise ValueError(f"Invalid columnar marker: {marker!r}")
+    n = spec.get("n")
+    if type(n) is not int or n < 0 or n > _MAX_TABLE_ROWS:
         raise ValueError(f"Invalid columnar row count: {n!r}")
+    raw_keys = spec.get("k")
+    if not isinstance(raw_keys, list) or not all(isinstance(k, str) for k in raw_keys):
+        raise ValueError("Invalid columnar key list")
+    if len(set(raw_keys)) != len(raw_keys):
+        raise ValueError("Duplicate column key in columnar table")
+    keys: list[str] = raw_keys
+    cols = spec.get("d")
+    if not isinstance(cols, Mapping):
+        raise ValueError("Invalid columnar data object")
+
+    cells = n * max(1, len(keys))
+    if cells > _MAX_TABLE_CELLS:
+        raise ValueError(f"Columnar table exceeds decoded cell limit ({_MAX_TABLE_CELLS})")
+    if cell_budget is not None:
+        cell_budget[0] += cells
+        if cell_budget[0] > cell_budget[1]:
+            raise ValueError(f"Archive paper exceeds decoded cell budget ({cell_budget[1]})")
+
+    if n == 0:
+        return []
+    if not keys:
+        return [{} for _ in range(n)]
 
     # Pass 1: decode non-derived columns first so derived columns can reference them.
     decoded_cols: dict[str, list[Any]] = {}
@@ -519,12 +581,18 @@ def _decode_table(
     deferred: list[tuple[str, list[Any]]] = []
 
     for k in keys:
+        if k not in cols:
+            raise ValueError(f"Columnar table is missing column {k!r}")
         col_spec = cols[k]
+        if not isinstance(col_spec, list) or not col_spec:
+            raise ValueError(f"Malformed column spec for {k!r}")
         tag = col_spec[0]
         if tag in ("dfmt", "dref", "dslice", "dhtml"):
             deferred.append((k, col_spec))
         elif tag == "opt":
-            p_idx = col_spec[1]
+            if len(col_spec) < 3:
+                raise ValueError(f"Malformed opt column {k!r}")
+            p_idx = _validate_indices(col_spec[1], n, f"opt indices for {k}", require_unique=True)
             p_vals = _decode_value_list(col_spec[2], len(p_idx))
             col_arr = [None] * n
             for idx, val in zip(p_idx, p_vals, strict=True):
@@ -538,30 +606,58 @@ def _decode_table(
     for k, col_spec in deferred:
         tag = col_spec[0]
         if tag == "dfmt":
+            if len(col_spec) < 4:
+                raise ValueError(f"Malformed dfmt column {k!r}")
             src_col, idx_enc, remaining = col_spec[1], col_spec[2], col_spec[3]
+            if not isinstance(src_col, str) or src_col not in decoded_cols:
+                raise ValueError(f"Missing dfmt source column {src_col!r}")
             src_vals = decoded_cols[src_col]
-            matched_set = set(range(n)) if idx_enc is True else set(idx_enc)
+            matched_set = (
+                set(range(n))
+                if idx_enc is True
+                else set(_validate_indices(idx_enc, n, "dfmt indices", require_unique=True))
+            )
+            if not isinstance(remaining, list) or len(remaining) != n - len(matched_set):
+                raise ValueError("dfmt remaining value count mismatch")
             rem_it = iter(remaining)
             out_col: list[Any] = []
             for i in range(n):
                 if i in matched_set:
-                    out_col.append(strip_inline_markup(src_vals[i]))
+                    sv = src_vals[i]
+                    if type(sv) is not str:
+                        raise ValueError("dfmt source value must be a string")
+                    out_col.append(strip_inline_markup(sv))
                 else:
                     out_col.append(next(rem_it))
             decoded_cols[k] = out_col
         elif tag == "dref":
+            if len(col_spec) < 4:
+                raise ValueError(f"Malformed dref column {k!r}")
             id_col, idx_enc, remaining = col_spec[1], col_spec[2], col_spec[3]
+            if not isinstance(id_col, str) or id_col not in decoded_cols:
+                raise ValueError(f"Missing dref id column {id_col!r}")
             id_vals = decoded_cols[id_col]
-            matched_set = set(range(n)) if idx_enc is True else set(idx_enc)
+            matched_set = (
+                set(range(n))
+                if idx_enc is True
+                else set(_validate_indices(idx_enc, n, "dref indices", require_unique=True))
+            )
+            if not isinstance(remaining, list) or len(remaining) != n - len(matched_set):
+                raise ValueError("dref remaining value count mismatch")
             rem_it = iter(remaining)
             out_col = []
             for i in range(n):
                 if i in matched_set:
-                    out_col.append(text_by_id[id_vals[i]])
+                    tid = id_vals[i]
+                    if type(tid) is not int or tid not in text_by_id:
+                        raise ValueError(f"dref references missing text_id {tid!r}")
+                    out_col.append(text_by_id[tid])
                 else:
                     out_col.append(next(rem_it))
             decoded_cols[k] = out_col
         elif tag == "dslice":
+            if len(col_spec) < 6:
+                raise ValueError(f"Malformed dslice column {k!r}")
             id_col, start_col, end_col, idx_enc, remaining = (
                 col_spec[1],
                 col_spec[2],
@@ -569,29 +665,69 @@ def _decode_table(
                 col_spec[4],
                 col_spec[5],
             )
+            if not (
+                isinstance(id_col, str)
+                and isinstance(start_col, str)
+                and isinstance(end_col, str)
+                and id_col in decoded_cols
+                and start_col in decoded_cols
+                and end_col in decoded_cols
+            ):
+                raise ValueError("Missing dslice source column")
             id_vals = decoded_cols[id_col]
             starts = decoded_cols[start_col]
             ends = decoded_cols[end_col]
-            matched_set = set(range(n)) if idx_enc is True else set(idx_enc)
+            matched_set = (
+                set(range(n))
+                if idx_enc is True
+                else set(_validate_indices(idx_enc, n, "dslice indices", require_unique=True))
+            )
+            if not isinstance(remaining, list) or len(remaining) != n - len(matched_set):
+                raise ValueError("dslice remaining value count mismatch")
             rem_it = iter(remaining)
             out_col = []
             for i in range(n):
                 if i in matched_set:
-                    out_col.append(text_by_id[id_vals[i]][starts[i] : ends[i]])
+                    tid = id_vals[i]
+                    st, en = starts[i], ends[i]
+                    if type(tid) is not int or tid not in text_by_id:
+                        raise ValueError(f"dslice references missing text_id {tid!r}")
+                    txt = text_by_id[tid]
+                    if (
+                        type(st) is not int
+                        or type(en) is not int
+                        or not (0 <= st <= en <= len(txt))
+                    ):
+                        raise ValueError(f"Invalid dslice bounds ({st!r}, {en!r})")
+                    out_col.append(txt[st:en])
                 else:
                     out_col.append(next(rem_it))
             decoded_cols[k] = out_col
         elif tag == "dhtml":
+            if len(col_spec) < 5:
+                raise ValueError(f"Malformed dhtml column {k!r}")
             contents_col, idx_enc, var_spec, remaining = (
                 col_spec[1],
                 col_spec[2],
                 col_spec[3],
                 col_spec[4],
             )
+            if not isinstance(contents_col, str) or contents_col not in decoded_cols:
+                raise ValueError(f"Missing dhtml contents column {contents_col!r}")
             contents_vals = decoded_cols[contents_col]
-            matched_list = list(range(n)) if idx_enc is True else list(idx_enc)
+            matched_list = (
+                list(range(n))
+                if idx_enc is True
+                else _validate_indices(idx_enc, n, "dhtml indices", require_unique=True)
+            )
             variants = _decode_value_list(var_spec, len(matched_list))
-            var_by_idx = dict(zip(matched_list, variants, strict=True))
+            if not isinstance(remaining, list) or len(remaining) != n - len(matched_list):
+                raise ValueError("dhtml remaining value count mismatch")
+            var_by_idx: dict[int, int] = {}
+            for idx, v in zip(matched_list, variants, strict=True):
+                if type(v) is not int or v not in (0, 1, 2):
+                    raise ValueError(f"Invalid dhtml variant: {v!r}")
+                var_by_idx[idx] = v
             rem_it = iter(remaining)
             out_col = []
             for i in range(n):
@@ -831,8 +967,7 @@ def encode_paper(
 
     if verify_roundtrip:
         try:
-            merged_blobs = {**(blobs or {}), **staged_blobs}
-            decoded = decode_paper(record, blobs=merged_blobs)
+            decoded = decode_paper(record, blobs=staged_blobs)
             if canonical_json_bytes(decoded) != canonical_json_bytes(payload):
                 logger.warning(
                     "Archive codec round-trip mismatch for %r; falling back to literal storage",
@@ -855,10 +990,12 @@ def encode_paper(
 def decode_paper(
     record: Mapping[str, Any],
     blobs: Mapping[str, bytes] | None = None,
+    *,
+    max_cells: int = _MAX_TABLE_CELLS,
 ) -> dict[str, Any]:
     """Decode one Codec v1 archive record back into the exact bibr export dict."""
     version = record.get(_VER_KEY)
-    if version != CODEC_VERSION:
+    if type(version) is not int or version != CODEC_VERSION:
         raise ValueError(f"Unsupported archive codec version: {version!r}")
 
     if _RAW_KEY in record:
@@ -867,42 +1004,64 @@ def decode_paper(
             raise ValueError("Archive raw payload must be a JSON object")
         return copy.deepcopy(raw)
 
-    doc = copy.deepcopy(record["p"])
-    if not isinstance(doc, dict):
+    raw_doc = record.get("p")
+    if not isinstance(raw_doc, dict):
         raise ValueError("Archive payload 'p' must be a JSON object")
+    doc = copy.deepcopy(raw_doc)
 
-    encoded_root_tables: list[str] = list(record.get(_TABLES_KEY) or ())
-    encoded_ext_tables: list[list[str]] = list(record.get(_EXT_TABLES_KEY) or ())
-    meta_derivs: list[str] = list(record.get(_META_DERIV_KEY) or ())
-    blob_refs: list[list[Any]] = list(record.get(_BLOBS_KEY) or ())
+    raw_root_tables = record.get(_TABLES_KEY)
+    raw_ext_tables = record.get(_EXT_TABLES_KEY)
+    raw_meta_derivs = record.get(_META_DERIV_KEY)
+    raw_blob_refs = record.get(_BLOBS_KEY)
+
+    encoded_root_tables: list[str] = list(raw_root_tables or ())
+    if not all(isinstance(t, str) and t for t in encoded_root_tables):
+        raise ValueError("Invalid $t table list")
+    encoded_ext_tables: list[list[str]] = list(raw_ext_tables or ())
+    meta_derivs: list[str] = list(raw_meta_derivs or ())
+    blob_refs: list[Any] = list(raw_blob_refs or ())
+
+    cell_budget = [0, max_cells]
 
     # 1. Decode ``text`` first so cross-table derivations (dref, dslice) can reference it.
     if "text" in encoded_root_tables:
-        doc["text"] = _decode_table(doc["text"], {})
+        doc["text"] = _decode_table(doc.get("text"), {}, cell_budget=cell_budget)
     text_by_id = _build_unambiguous_text_map(doc.get("text"))
 
     # 2. Decode remaining root tables.
     for tname in encoded_root_tables:
         if tname == "text":
             continue
-        doc[tname] = _decode_table(doc[tname], text_by_id)
+        doc[tname] = _decode_table(doc.get(tname), text_by_id, cell_budget=cell_budget)
 
     # 3. Decode nested extraction tables.
     extraction = doc.get("extraction")
     if isinstance(extraction, dict):
         for path_list in encoded_ext_tables:
+            if (
+                not isinstance(path_list, list)
+                or not path_list
+                or not all(isinstance(p, str) and p for p in path_list)
+            ):
+                raise ValueError("Malformed $et path entry")
             path = tuple(path_list)
             spec = _get_nested(extraction, path)
-            _set_nested(extraction, path, _decode_table(spec, text_by_id))
+            _set_nested(extraction, path, _decode_table(spec, text_by_id, cell_budget=cell_budget))
 
     # 4. Restore derived metadata scalars.
     metadata = doc.get("metadata")
     if isinstance(metadata, dict):
         for rule in meta_derivs:
             if rule == "title:fmt":
-                metadata["title"] = strip_inline_markup(metadata["title_formatted"])
+                tf = metadata.get("title_formatted")
+                if type(tf) is not str:
+                    raise ValueError("title:fmt requires string title_formatted")
+                metadata["title"] = strip_inline_markup(tf)
             elif rule == "abstract:fmt":
-                metadata["abstract"] = strip_inline_markup(metadata["abstract_formatted"])
+                af = metadata.get("abstract_formatted")
+                if type(af) is not str:
+                    raise ValueError("abstract:fmt requires string abstract_formatted")
+                metadata["abstract"] = strip_inline_markup(af)
             elif rule == "abstract:join":
                 text_rows = doc.get("text") or []
                 metadata["abstract"] = " ".join(
@@ -922,10 +1081,30 @@ def decode_paper(
         figures = doc.get("figure")
         if not isinstance(figures, list):
             raise ValueError("Archive record references figure blobs, but 'figure' is not a list")
-        for row_idx, blob_name, media_type in blob_refs:
+        seen_fig_rows: set[int] = set()
+        restored_bytes = 0
+        for ref in blob_refs:
+            if not isinstance(ref, list) or len(ref) != 3:
+                raise ValueError("Malformed $b blob reference")
+            row_idx, blob_name, media_type = ref
+            if type(row_idx) is not int or not (0 <= row_idx < len(figures)):
+                raise ValueError(f"Invalid $b figure row index: {row_idx!r}")
+            if row_idx in seen_fig_rows:
+                raise ValueError(f"Duplicate $b figure row index: {row_idx}")
+            seen_fig_rows.add(row_idx)
+            if not isinstance(blob_name, str) or not isinstance(media_type, str):
+                raise ValueError("Malformed $b blob reference types")
+            if not isinstance(figures[row_idx], dict):
+                raise ValueError(f"Figure row {row_idx} is not a JSON object")
             if blob_name not in blobs:
                 raise KeyError(f"Missing figure blob in archive: {blob_name!r}")
             raw_bytes = blobs[blob_name]
+            est_b64 = ((len(raw_bytes) + 2) // 3) * 4 + len(media_type) + 16
+            restored_bytes += est_b64
+            if restored_bytes > _MAX_RESTORED_FIGURE_BYTES:
+                raise ValueError(
+                    f"Restored figure data URIs exceed limit ({_MAX_RESTORED_FIGURE_BYTES} bytes)"
+                )
             b64 = base64.b64encode(raw_bytes).decode("ascii")
             figures[row_idx]["image"] = f"data:{media_type};base64,{b64}"
 

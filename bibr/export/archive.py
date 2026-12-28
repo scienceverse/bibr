@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from bibr.export.archive_codec import (
+    _MAX_TABLE_CELLS,
     CODEC_VERSION,
     ArchiveProfile,
     canonical_json_bytes,
@@ -103,6 +104,15 @@ _DECOMPRESS_CHUNK = 1 << 20  # 1 MiB
 _SHARD_RE = re.compile(r"^part-(\d+)\.bibr$")
 _ZIP_LOCAL_MAGIC = b"PK\x03\x04"
 _SAFE_MEMBER_RE = re.compile(r"^[a-zA-Z0-9._/-]+$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _require_sha256_hex(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not _SHA256_HEX_RE.fullmatch(value):
+        raise ArchiveIntegrityError(
+            f"Archive is missing or has malformed SHA-256 digest for {label}"
+        )
+    return value
 
 
 class ArchiveError(ValueError):
@@ -273,6 +283,14 @@ def _zstd_decompress_capped(
     """Incrementally decompress a Zstd frame with strict output-size and digest bounds."""
     import pyarrow as pa
 
+    if expected_raw_bytes is not None and (
+        type(expected_raw_bytes) is not int
+        or expected_raw_bytes < 0
+        or expected_raw_bytes > max_bytes
+    ):
+        raise ArchiveIntegrityError(
+            f"Archive {label} declares invalid raw_bytes: {expected_raw_bytes!r}"
+        )
     limit = max_bytes if expected_raw_bytes is None else min(max_bytes, expected_raw_bytes)
     chunks: list[bytes] = []
     total = 0
@@ -406,6 +424,10 @@ class ArchiveWriter:
             raise ValueError(f"block_max_raw_bytes must be >= 1024, got {block_max_raw_bytes}")
 
         self.out_path = Path(out_path)
+        if self.out_path.is_dir():
+            raise IsADirectoryError(
+                f"Output archive path is an existing directory: {self.out_path}"
+            )
         self.profile: ArchiveProfile = profile
         self.compression_level = compression_level
         self.drop_table_html = drop_table_html
@@ -781,6 +803,12 @@ def _open_archive_manifest_and_index(
     infos = zf.infolist()
     if not infos or infos[0].filename != "mimetype":
         raise ArchiveError("Not a valid .bibr archive (missing leading 'mimetype' member)")
+    seen_names: set[str] = set()
+    for info in infos:
+        _validate_member_name(info.filename)
+        if info.filename in seen_names:
+            raise ArchiveError(f"Duplicate ZIP member in archive: {info.filename!r}")
+        seen_names.add(info.filename)
     mime = (
         _read_stored_member(zf, "mimetype", max_bytes=256).decode("ascii", errors="strict").strip()
     )
@@ -796,35 +824,49 @@ def _open_archive_manifest_and_index(
         raise ArchiveError("manifest.json must be a JSON object")
     if manifest.get("format") != "bibr-archive":
         raise ArchiveError(f"Unsupported archive format: {manifest.get('format')!r}")
-    if manifest.get("format_version") != ARCHIVE_FORMAT_VERSION:
-        raise ArchiveError(
-            f"Unsupported archive format_version: {manifest.get('format_version')!r}"
-        )
-    if manifest.get("codec_version") != CODEC_VERSION:
-        raise ArchiveError(f"Unsupported archive codec_version: {manifest.get('codec_version')!r}")
+    fmt_ver = manifest.get("format_version")
+    if type(fmt_ver) is not int or fmt_ver != ARCHIVE_FORMAT_VERSION:
+        raise ArchiveError(f"Unsupported archive format_version: {fmt_ver!r}")
+    cdc_ver = manifest.get("codec_version")
+    if type(cdc_ver) is not int or cdc_ver != CODEC_VERSION:
+        raise ArchiveError(f"Unsupported archive codec_version: {cdc_ver!r}")
 
     idx_meta = manifest.get("index")
     if not isinstance(idx_meta, dict):
         raise ArchiveError("manifest.json is missing 'index' descriptor")
     idx_name = str(idx_meta.get("name", "index.jsonl.zst"))
     idx_zstd = _read_stored_member(zf, idx_name, max_bytes=_MAX_INDEX_RAW_BYTES)
-    if verify and idx_meta.get("zstd_sha256"):
+    if verify:
+        expected_z = _require_sha256_hex(idx_meta.get("zstd_sha256"), "index zstd")
         actual_z = hashlib.sha256(idx_zstd).hexdigest()
-        if actual_z != idx_meta["zstd_sha256"]:
+        if actual_z != expected_z:
             raise ArchiveIntegrityError("Archive index Zstd SHA-256 mismatch")
 
+    expected_idx_raw_sha = (
+        _require_sha256_hex(idx_meta.get("raw_sha256"), "index") if verify else None
+    )
     idx_raw = _zstd_decompress_capped(
         idx_zstd,
         max_bytes=_MAX_INDEX_RAW_BYTES,
         expected_raw_bytes=idx_meta.get("raw_bytes"),
-        expected_raw_sha256=idx_meta.get("raw_sha256") if verify else None,
+        expected_raw_sha256=expected_idx_raw_sha,
         label="index",
     )
     entries: list[ArchiveIndexEntry] = []
     for line in idx_raw.splitlines():
         if not line.strip():
             continue
-        entries.append(ArchiveIndexEntry.from_dict(json.loads(line)))
+        entry = ArchiveIndexEntry.from_dict(json.loads(line))
+        if verify:
+            _require_sha256_hex(entry.export_sha256, f"paper {entry.paper_id!r} export")
+        entries.append(entry)
+    declared_papers = manifest.get("papers")
+    if declared_papers is not None and (
+        type(declared_papers) is not int or declared_papers != len(entries)
+    ):
+        raise ArchiveIntegrityError(
+            f"Manifest paper count mismatch: declared {declared_papers!r}, index has {len(entries)}"
+        )
     return manifest, entries
 
 
@@ -836,15 +878,19 @@ def _read_block_lines(
 ) -> list[bytes]:
     name = str(block_meta["name"])
     comp = _read_stored_member(zf, name, max_bytes=_MAX_BLOCK_RAW_BYTES)
-    if verify and block_meta.get("zstd_sha256"):
+    if verify:
+        expected_z = _require_sha256_hex(block_meta.get("zstd_sha256"), f"block {name!r} zstd")
         actual_z = hashlib.sha256(comp).hexdigest()
-        if actual_z != block_meta["zstd_sha256"]:
+        if actual_z != expected_z:
             raise ArchiveIntegrityError(f"Archive block {name!r} Zstd SHA-256 mismatch")
+    expected_raw_sha = (
+        _require_sha256_hex(block_meta.get("raw_sha256"), f"block {name!r}") if verify else None
+    )
     raw = _zstd_decompress_capped(
         comp,
         max_bytes=_MAX_BLOCK_RAW_BYTES,
         expected_raw_bytes=block_meta.get("raw_bytes"),
-        expected_raw_sha256=block_meta.get("raw_sha256") if verify else None,
+        expected_raw_sha256=expected_raw_sha,
         label=name,
     )
     lines = [ln for ln in raw.splitlines() if ln.strip()]
@@ -867,18 +913,24 @@ def _load_referenced_blobs(
     blob_refs = record.get("$b")
     if not blob_refs:
         return {}
+    if not isinstance(blob_refs, list):
+        raise ArchiveError("Malformed $b blob reference list")
     needed: dict[str, bytes] = {}
-    for _, blob_name, _ in blob_refs:
+    for ref in blob_refs:
+        if not isinstance(ref, list) or len(ref) != 3 or not isinstance(ref[1], str):
+            raise ArchiveError("Malformed $b blob reference")
+        blob_name = ref[1]
         if blob_name in cache:
             needed[blob_name] = cache[blob_name]
             continue
         raw = _read_stored_member(zf, blob_name, max_bytes=_MAX_FIGURE_BYTES)
         if verify:
             expected_meta = figures_meta.get(blob_name)
-            if isinstance(expected_meta, Mapping):
-                expected_sha = expected_meta.get("sha256")
-                if expected_sha and hashlib.sha256(raw).hexdigest() != expected_sha:
-                    raise ArchiveIntegrityError(f"Figure blob {blob_name!r} SHA-256 mismatch")
+            if not isinstance(expected_meta, Mapping):
+                raise ArchiveIntegrityError(f"Figure blob {blob_name!r} missing from manifest.json")
+            expected_sha = _require_sha256_hex(expected_meta.get("sha256"), f"figure {blob_name!r}")
+            if hashlib.sha256(raw).hexdigest() != expected_sha:
+                raise ArchiveIntegrityError(f"Figure blob {blob_name!r} SHA-256 mismatch")
         cache[blob_name] = raw
         needed[blob_name] = raw
     return needed
@@ -897,7 +949,17 @@ def _decode_and_verify(
     if not isinstance(record, dict):
         raise ArchiveError(f"Malformed encoded paper record for {entry.paper_id!r}")
     blobs = _load_referenced_blobs(zf, record, figures_meta, blob_cache, verify=verify)
-    decoded = decode_paper(record, blobs=blobs)
+    entry_max_cells = _MAX_TABLE_CELLS
+    if entry.raw_json_bytes > 0:
+        entry_max_cells = min(_MAX_TABLE_CELLS, max(10_000, entry.raw_json_bytes * 2))
+    try:
+        decoded = decode_paper(record, blobs=blobs, max_cells=entry_max_cells)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ArchiveError(f"Failed to decode paper {entry.paper_id!r}: {exc}") from exc
+    if str(decoded.get("paper_id")) != entry.paper_id:
+        raise ArchiveIntegrityError(
+            f"Decoded paper_id {decoded.get('paper_id')!r} does not match index entry {entry.paper_id!r}"
+        )
     if verify:
         actual_sha = compute_export_sha256(decoded)
         if actual_sha != entry.export_sha256:
