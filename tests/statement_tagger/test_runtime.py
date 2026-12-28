@@ -70,10 +70,28 @@ def test_each_block_is_read_with_the_start_of_the_one_before(bundle):
 def test_probabilities_keep_block_order_across_batches(bundle):
     blocks = ["the", "funded by a grant", "we", "thank", "results " * 20, "ethics"]
     one = StatementTagger(bundle, batch_size=1).probabilities(blocks)
-    many = StatementTagger(bundle, batch_size=4).probabilities(blocks)
+    tagger = StatementTagger(bundle, batch_size=4)
+    tagger.device = "cuda"  # only a graphics card runs batches
+    many = tagger.probabilities(blocks)
     np.testing.assert_allclose(one, many, atol=1e-6)
     assert one.shape == (len(blocks), len(LABELS))
     assert StatementTagger(bundle).probabilities([]).shape == (0, len(LABELS))
+
+
+@pytest.mark.parametrize(("device", "sizes"), [("cpu", [1, 1, 1, 1]), ("cuda", [3, 1])])
+def test_a_processor_reads_each_block_alone(bundle, monkeypatch, device, sizes):
+    """An INT8 graph scales a whole batch at once: a block's types would depend on the others."""
+    tagger = StatementTagger(bundle, batch_size=3)
+    tagger.device = device
+    forward, seen = tagger._forward, []
+
+    def recorded(pairs, **kwargs):
+        seen.append(len(pairs))
+        return forward(pairs, **kwargs)
+
+    monkeypatch.setattr(tagger, "_forward", recorded)
+    tagger.probabilities(["the", "funded by a grant", "we", "thank"])
+    assert seen == sizes
 
 
 def test_normalisation_matches_training():
