@@ -698,6 +698,9 @@ def _script_style(glyphs, index: int, origin, angle_of=None) -> int:
     return 0
 
 
+_UNICODE_SUPERSCRIPT_CHARS = frozenset("⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
 def styled_text_in_box(
     records: Iterable[tuple[str, float, float, bool]],
     styles: dict[tuple[float, float], int],
@@ -768,6 +771,8 @@ def styled_text_in_box(
                     if (run_has_style and not ch.isspace())
                     else 0
                 )
+                if style & SUP and ch in _UNICODE_SUPERSCRIPT_CHARS:
+                    style &= ~SUP
                 if style:
                     any_style = True
                 builder.add(ch, style)
@@ -788,6 +793,8 @@ def styled_text_in_box(
                     if not ch.isspace()
                     else 0
                 )
+                if style & SUP and ch in _UNICODE_SUPERSCRIPT_CHARS:
+                    style &= ~SUP
                 if style:
                     any_style = True
                 builder.add(ch, style)

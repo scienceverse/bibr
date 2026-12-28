@@ -64,8 +64,8 @@ _COMPARATORS = {
 
 
 # A value printed on past a parsed rhs: its digits or decimals continue, or a
-# range does ("n = 5" is not the start of "n = 5–6")
-_VALUE_CONTINUES = r"(?!\d|\.\d|[−–‐‑-]\d)"
+# range does ("n = 5" is not the start of "n = 5–6", "p = 6·10" is not "p = 6·10-²0")
+_VALUE_CONTINUES = r"(?!\d|\.\d|[−–‐‑-]\s*[\d⁰¹²³⁴⁵⁶⁷⁸⁹])"
 
 
 @functools.lru_cache(maxsize=512)

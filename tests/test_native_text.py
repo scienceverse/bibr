@@ -1638,7 +1638,10 @@ def test_rotated_figure_title_strip_uses_native_text():
 
 
 def test_zero_ink_soft_hyphen_dropped_while_printed_soft_hyphen_kept(monkeypatch):
-    """Mode A: zero-height U+00AD after thin/NBSP space is dropped; inked U+00AD stays."""
+    """Mode A + Blocker 1/2: zero-ink U+00AD is dropped, raised 10−6 -> 10⁻⁶, inked U+00AD preserved."""
+    from bibr.ocr.native_text import _resolve_region_hyphens
+    from evaluation.jats_text import p_values
+
     # Recorded from 10.1186/s44342-026-00097-0 p.8: "×\u2009\xad10−6"
     sci_chars = [
         ("P", (315.0, 458.9, 320.0, 465.3), (314.5, 456.0, 320.5, 466.5)),
@@ -1656,8 +1659,11 @@ def test_zero_ink_soft_hyphen_dropped_while_printed_soft_hyphen_kept(monkeypatch
         ("6", (361.8, 462.7, 364.8, 467.4), (361.4, 461.5, 365.0, 468.0)),
     ]
     got = _line_text(monkeypatch, sci_chars, 310.0, 450.0, 370.0, 475.0)
-    assert got == "P=2.45\u00d7\u200910\u22126"
+    assert got == "P=2.45\u00d7\u200910\u207b\u2076"
     assert "\u00ad" not in got
+    resolved = _resolve_region_hyphens(got, "text")
+    _, powers = p_values(resolved)
+    assert powers == {("=", 2.45e-6, True): 1}
 
     # Zero-height U+00AD after NBSP before a word ("of\xa0\xadBrdU").
     word_chars = [
@@ -1670,17 +1676,23 @@ def test_zero_ink_soft_hyphen_dropped_while_printed_soft_hyphen_kept(monkeypatch
     ]
     assert _line_text(monkeypatch, word_chars, 95.0, 450.0, 130.0, 475.0) == "of\u00a0Br"
 
-    # Negative control: inked U+00AD (height = 0.58 pt) mid-word is preserved.
+    # Negative control: inked U+00AD (height = 0.58 pt) mid-word or minus stays literal "-".
     inked_chars = [
         ("t", (100.0, 458.9, 103.5, 465.0), (100.0, 456.0, 103.5, 466.5)),
         ("\u00ad", (103.8, 461.1, 106.5, 461.68), (103.6, 456.0, 106.7, 466.5)),
         ("s", (106.8, 458.9, 110.5, 464.0), (106.7, 456.0, 110.8, 466.5)),
     ]
     assert _line_text(monkeypatch, inked_chars, 95.0, 450.0, 120.0, 475.0) == "t\u00ads"
+    assert _resolve_region_hyphens("y = 2 \u00d7 \u00ad10.5 and z = \u00adx", "text") == (
+        "y = 2 \u00d7 -10.5 and z = -x"
+    )
+    assert _resolve_region_hyphens("SARS-\u00adCoV-2", "text") == "SARS-CoV-2"
 
 
-def test_raised_non_breaking_hyphen_in_exponent_rewrites_to_minus_not_inline_range(monkeypatch):
-    """Mode B: raised U+2011 in 10‑4 becomes U+2212; baseline (10‑12) and shUSP1‑1 stay U+2011."""
+def test_raised_non_breaking_hyphen_in_exponent_rewrites_to_superscript_not_inline_range(
+    monkeypatch,
+):
+    """Mode B + Nit 1: raised 10‑4 / 10‐12 -> 10⁻⁴ / 10⁻¹² (no synthetic space); baseline (10‑12) stays."""
     # Raised U+2011 after "10" and before raised "4" (10.3892/or.2026.9232 geometry).
     exp_chars = [
         ("1", (100.0, 188.3, 105.0, 198.0), (99.5, 185.0, 105.5, 198.6)),
@@ -1688,7 +1700,17 @@ def test_raised_non_breaking_hyphen_in_exponent_rewrites_to_minus_not_inline_ran
         ("\u2011", (111.2, 194.0, 114.2, 195.0), (111.1, 191.2, 114.4, 199.4)),
         ("4", (114.5, 192.5, 118.0, 198.5), (114.4, 191.2, 118.2, 199.4)),
     ]
-    assert _line_text(monkeypatch, exp_chars, 95.0, 180.0, 125.0, 205.0) == "10\u22124"
+    assert _line_text(monkeypatch, exp_chars, 95.0, 180.0, 125.0, 205.0) == "10\u207b\u2074"
+
+    # Multi-digit raised U+2010 with wider gap between sign and "12" must NOT get a synthetic space.
+    exp12_chars = [
+        ("1", (100.0, 188.3, 105.0, 198.0), (99.5, 185.0, 105.5, 198.6)),
+        ("0", (105.5, 188.3, 110.5, 198.0), (105.5, 185.0, 111.0, 198.6)),
+        ("\u2010", (111.2, 194.0, 114.2, 195.0), (111.1, 191.2, 114.4, 199.4)),
+        ("1", (116.2, 192.5, 119.5, 198.5), (116.0, 191.2, 119.8, 199.4)),
+        ("2", (119.8, 192.5, 123.0, 198.5), (119.8, 191.2, 123.3, 199.4)),
+    ]
+    assert _line_text(monkeypatch, exp12_chars, 95.0, 180.0, 130.0, 205.0) == "10\u207b\u00b9\u00b2"
 
     # Negative control: same-baseline range "(10‑12)" stays U+2011.
     range_chars = [
@@ -1706,7 +1728,7 @@ def test_raised_non_breaking_hyphen_in_exponent_rewrites_to_minus_not_inline_ran
 def test_generated_space_inside_raised_negative_exponent_dropped_but_printed_or_baseline_kept(
     monkeypatch,
 ):
-    """Mode C: PDFium generated space in raised 10− 3 is dropped; printed/baseline spaces stay."""
+    """Mode C: PDFium generated space in raised 10− 3 is dropped -> 10⁻³; printed/baseline spaces stay."""
     # Real 10.1002/nap2.70402 loose-box geometry where (117.8 - 116.7)/9.0 = 0.1222 > 0.12.
     raised_chars = [
         ("1", (106.5, 290.8, 111.0, 297.2), (106.2, 289.2, 111.3, 298.2)),
@@ -1718,12 +1740,14 @@ def test_generated_space_inside_raised_negative_exponent_dropped_but_printed_or_
     monkeypatch.setattr(
         pypdfium2.raw, "FPDFText_GetUnicode", lambda _raw, index: ord(raised_chars[index][0])
     )
-    # Generated space (index 3) is dropped.
+    # Generated space (index 3) is dropped and exponent becomes Unicode superscript.
     monkeypatch.setattr(
         pypdfium2.raw, "FPDFText_IsGenerated", lambda _raw, index: 1 if index == 3 else 0
     )
     gen_records = _build_page_char_records(_BoxTextPage(raised_chars))
-    assert _reconstruct_text_from_records(gen_records, 100.0, 285.0, 135.0, 305.0) == "10\u22123"
+    assert (
+        _reconstruct_text_from_records(gen_records, 100.0, 285.0, 135.0, 305.0) == "10\u207b\u00b3"
+    )
 
     # Negative control 1: printed space (gen=0) is kept.
     monkeypatch.setattr(pypdfium2.raw, "FPDFText_IsGenerated", lambda _raw, _index: 0)
@@ -1748,3 +1772,55 @@ def test_generated_space_inside_raised_negative_exponent_dropped_but_printed_or_
     )
     base_records = _build_page_char_records(_BoxTextPage(baseline_chars))
     assert _reconstruct_text_from_records(base_records, 100.0, 285.0, 135.0, 305.0) == "10 \u2212 3"
+
+
+def test_ocr_to_export_to_jats_p_power_end_to_end(monkeypatch):
+    """End-to-end OCR -> PaperContents -> export_paper_to_json -> JATS p_power scorer check."""
+    from bibr.export.json_export import export_paper_to_json
+    from bibr.extract.equation_extractor import EquationExtractor
+    from bibr.input.file import InputFile, InputFormat
+    from bibr.input.xml_entities import parse_xml
+    from bibr.ocr.native_text import _resolve_region_hyphens
+    from bibr.paper import Paper
+    from bibr.paper_contents import PaperContents, PaperSection, PaperSentence
+    from evaluation.jats_metrics import read_key, read_prediction, score
+
+    sci_chars = [
+        ("P", (315.0, 458.9, 320.0, 465.3), (314.5, 456.0, 320.5, 466.5)),
+        ("=", (320.5, 460.5, 325.5, 463.5), (320.5, 456.0, 325.5, 466.5)),
+        ("2", (326.0, 458.9, 330.0, 465.3), (325.8, 456.0, 330.2, 466.5)),
+        (".", (330.3, 458.9, 332.0, 460.0), (330.2, 456.0, 332.2, 466.5)),
+        ("4", (332.3, 458.9, 336.0, 465.3), (332.2, 456.0, 336.2, 466.5)),
+        ("5", (336.3, 458.9, 339.0, 465.3), (336.2, 456.0, 339.2, 466.5)),
+        ("\u00d7", (339.3, 458.7, 344.7, 464.1), (339.2, 456.0, 345.0, 466.5)),
+        ("\u2009", (345.3, 458.9, 346.0, 458.9), (345.0, 456.0, 346.0, 466.5)),
+        ("\u00ad", (346.0, 458.9, 346.6, 458.9), (346.0, 456.0, 346.6, 466.5)),
+        ("1", (347.5, 458.9, 350.9, 465.3), (347.0, 456.0, 351.2, 466.5)),
+        ("0", (352.0, 458.8, 356.4, 465.3), (351.5, 456.0, 356.8, 466.5)),
+        ("\u2212", (357.2, 464.3, 361.0, 464.8), (357.0, 461.5, 361.2, 468.0)),
+        ("6", (361.8, 462.7, 364.8, 467.4), (361.4, 461.5, 365.0, 468.0)),
+    ]
+    cleaned = _resolve_region_hyphens(
+        _line_text(monkeypatch, sci_chars, 310.0, 450.0, 370.0, 475.0), "text"
+    )
+    sec = PaperSection(section_id=1, header="Results", level=1, parent_section_id=None)
+    sent = PaperSentence(text_id=1, text=cleaned, section_id=1, paragraph_id=1, from_ocr=False)
+    contents = PaperContents(
+        sentences=[sent], sections=[sec], tables=[], links=[], sections_text={1: cleaned}
+    )
+    contents.equations = EquationExtractor().extract_from_sentences(
+        contents.sentences, contents.sections, repair_glitches=True
+    )
+    contents.finalize_text()
+    out = export_paper_to_json(
+        Paper(
+            InputFile("paper.pdf", input_format=InputFormat(".pdf", "", "pdf")), contents=contents
+        )
+    )
+    xml = (
+        b"<article><front><article-meta/></front>"
+        b"<body><p>P=2.45\xc3\x9710<sup>\xe2\x88\x926</sup></p></body><back/></article>"
+    )
+    asked = read_key(parse_xml(xml), "")
+    assert score(asked, read_prediction(out, None, asked))["p_power"] == [1, 1, 1, 1]
+    assert out["stat"][0]["rhs"] == "2.45\u00d7 10\u207b\u2076"

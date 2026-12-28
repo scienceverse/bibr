@@ -2601,6 +2601,14 @@ class TestScientificNotationHardening:
             ("Threshold was P < 10- 5 across genes.", ("P", "", "<", "10- 5")),
             ("McNemar P = 4\u00d710-\u00b20 in group A.", ("P", "", "=", "4\u00d710-\u00b20")),
             ("McNemar P = 1\u00d710-\u00b907 in group B.", ("P", "", "=", "1\u00d710-\u00b907")),
+            (
+                "Mid-dot mixed p = 6\u00b710-\u00b20 in group A.",
+                ("p", "", "=", "6\u00b710-\u00b20"),
+            ),
+            (
+                "Mid-dot mixed P = 6\u00b710-\u00b20 in group B.",
+                ("P", "", "=", "6\u00b710-\u00b20"),
+            ),
         ],
     )
     def test_extracts_unicode_hyphen_and_mixed_superscript_scientific_notation(
@@ -2633,10 +2641,17 @@ class TestScientificNotationHardening:
         assert _components(_extract("Here P = 25 is the number of fields.")) == [
             ("P", "", "=", "25")
         ]
-        # Count followed by "x 10." is not cut as an unparsed exponent.
+        # Count followed by "x 10." or "x 10-minute trials" is not cut as an unparsed exponent.
         assert _components(_extract_repaired("The design used n = 20 x 10.")) == [
             ("n", "", "=", "20")
         ]
+        assert _components(_extract_repaired("Participants ran n = 20 x 10-minute trials.")) == [
+            ("n", "", "=", "20")
+        ]
+        # Trailing citation superscripts after ASCII exponent must not be absorbed.
+        assert _components(
+            _extract("Significance was p = 7.3x10\u22126\u00b9,\u00b2 in cohorts.")
+        ) == [("p", "", "=", "7.3x10\u22126")]
 
     def test_equation_pattern_respects_non_breaking_hyphen_continuation(self):
         from bibr.export.spans import equation_pattern
@@ -2649,3 +2664,7 @@ class TestScientificNotationHardening:
         assert truncated is not None
         assert truncated.search("threshold p < 10\u20115 here") is None
         assert truncated.search("threshold p < 10 here") is not None
+
+        middot = equation_pattern("p", None, "=", "6\u00b710")
+        assert middot is not None
+        assert middot.search("effect p = 6\u00b710-\u00b20 here") is None

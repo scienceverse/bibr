@@ -194,6 +194,10 @@ _POWER = (
     r"|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
 )
 
+# Mixed Latin-1 superscript + ASCII exponent digits ("²0", "¹07") without
+# absorbing trailing citation superscripts after an ASCII exponent ("10−6¹,²").
+_MIXED_EXP_DIGITS = r"(?:[⁰¹²³⁴⁵⁶⁷⁸⁹]+\d*|\d+)"
+
 # Exponent of a number in scientific notation, as the extractor sees it
 # (sentence text before late clean-up). Without it "p = 2.3 × 10−5" exported
 # as "p = 2.3".
@@ -206,15 +210,20 @@ _EXPONENT = (
     # "\times 10^{-5}", "× 10−5" / "× 10‑4" / "× 103" where a JATS or PDF
     # text layer flattened the superscript, and mixed Latin-1 superscript +
     # ASCII digits ("4×10-²0", "1×10-¹07").
-    r"|\s*(?:[×xX*·⋅∙]|\\times|\\cdot)\s*10(?:" + _POWER + r"|\s*[+−–‐‑-]\s*[\d⁰¹²³⁴⁵⁶⁷⁸⁹]+|\d+))"
+    r"|\s*(?:[×xX*·⋅∙]|\\times|\\cdot)\s*10(?:"
+    + _POWER
+    + r"|\s*[+−–‐‑-]\s*"
+    + _MIXED_EXP_DIGITS
+    + r"|\d+))"
 )
 
 # A whole number: not continued by a digit or a decimal fraction
 _WHOLE = r"\d+(?!\d|[.,·⋅∙]\d)"
+_MIXED_WHOLE = _MIXED_EXP_DIGITS + r"(?!\d|[.,·⋅∙]\d)"
 
 # A power of ten ahead, whose "10" a "·" before it multiplies ("6·10−6" is
 # 6 × 10⁻⁶): its exponent is a whole number, so "0·10–0·20" is a range
-_POWER_OF_TEN_AHEAD = r"10(?:\s*(?:\^|\*\*)|[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]|\s*[+−–‐‑-]\s*" + _WHOLE + r")"
+_POWER_OF_TEN_AHEAD = r"10(?:\s*(?:\^|\*\*)|[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]|\s*[+−–‐‑-]\s*" + _MIXED_WHOLE + r")"
 
 _NUMBER = (
     # Grouped digits first: without it "1,204" matched only "1", so a sample
@@ -366,8 +375,11 @@ _BROAD_EQUATION_RE = re.compile(
     r"\s*"
     r"("  # group 3: rhs
     r"[−–‐‑-]?10" + _POWER + r"|" + _IMPLICIT_PRODUCT + r"|"  #   power of ten
-    #   number, e-5, × 10−5, 10 −9; a mid-dot decimal, 0·008
-    r"[0-9.,·⋅∙+\-\u2010\u2011\u2212\u2013]*[0-9](?:"
+    #   number, e-5, × 10−5, 10 −9; a mid-dot decimal, 0·008 (stop before
+    #   ·10-²0 so "P = 6·10-²0" does not swallow "·10" as a decimal fraction)
+    r"(?:[+\-\u2010\u2011\u2212\u2013]*\d+(?:\.\d+)?(?=[·⋅∙]"
+    + _POWER_OF_TEN_AHEAD
+    + r")|[0-9.,·⋅∙+\-\u2010\u2011\u2212\u2013]*[0-9])(?:"
     + _EXPONENT
     + r"|"
     + _FLATTENED_EXPONENT
@@ -450,11 +462,12 @@ _THOUSANDS_RE = re.compile(r"[−–‐‑-]?\s*\d{1,3}(?:,\d{3})+(?!\d)")
 # A power of ten whose exponent the value pattern could not read, because the
 # text layer printed it as boxes, spaces or a letter: "p = 1.57 × 10 □ⁿ". The
 # rhs stops before the "×" and is not the value printed. Something of an
-# exponent must follow the 10 (a sign, a superscript, one letter), or nothing
-# at all (a box is a space by then): "N = 20 × 10 trials" is a product.
+# exponent must follow the 10 (a sign not starting a hyphenated word like
+# "10-minute", a superscript, one letter), or nothing at all (a box is a space
+# by then): "N = 20 × 10 trials" and "n = 20 x 10-minute trials" are products.
 _CUT_POWER_RE = re.compile(
-    r"\s*(?:×\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^−–‐‑-]|[A-Za-z](?![A-Za-z])|[,;.)\]]|$))"
-    r"|[xX·⋅∙]\s*[−–‐‑-]?\s*10(?=\s*[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^−–‐‑-]))"
+    r"\s*(?:×\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^]|[−–‐‑-](?![A-Za-z])|[A-Za-z](?![A-Za-z])|[,;.)\]]|$))"
+    r"|[xX·⋅∙]\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^]|[−–‐‑-](?![A-Za-z]))))"
 )
 
 

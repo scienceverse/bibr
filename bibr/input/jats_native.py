@@ -2925,6 +2925,7 @@ class JatsParser:
                         cname = (_attr(child, "colname") or "").strip()
                         raw_num = (_attr(child, "colnum") or "").strip()
                         cnum = int(raw_num) if raw_num.isdigit() and int(raw_num) > 0 else seq
+                        seq = cnum
                         if cname:
                             cmap[cname] = cnum
                     colspec_maps[owner] = cmap

@@ -53,7 +53,10 @@ def export_files(
                 path / "tables", PAPER_TABLE
             ) is not None
             shards_subdir = path / "shards"
-            has_shards_subdir = shards_subdir.is_dir() and bool(jsonl_files(shards_subdir))
+            has_shards_subdir = shards_subdir.is_dir() and any(
+                p.name not in _OWN_NON_EXPORT_JSONL for p in jsonl_files(shards_subdir)
+            )
+            has_direct_jsonl = any(p.name not in _OWN_NON_EXPORT_JSONL for p in jsonl_files(path))
             if not direct_json:
                 if allow_tables_dir and has_tables_subdir and has_shards_subdir:
                     raise ValueError(
@@ -63,7 +66,7 @@ def export_files(
                 if has_shards_subdir:
                     files.append(shards_subdir)
                     continue
-                if bool(jsonl_files(path)):
+                if has_direct_jsonl:
                     files.append(path)
                     continue
                 if allow_tables_dir and has_tables_subdir:

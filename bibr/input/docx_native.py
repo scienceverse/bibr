@@ -1191,6 +1191,11 @@ class DocxParser:
         # caption, but their text must remain in the document body.
         orphaned = {cap for i, cap in figure_captions.items() if not pictures[i].images}
         caption_paragraphs.difference_update(orphaned)
+        paragraph_positions = {
+            block.paragraph._p: idx
+            for idx, block in enumerate(blocks)
+            if isinstance(block, _ParagraphBlock)
+        }
         for index, block in enumerate(blocks):
             if isinstance(block, _ParagraphBlock):
                 if block.paragraph._p not in caption_paragraphs:
@@ -1214,17 +1219,24 @@ class DocxParser:
                 caption_p = table_captions.get(index)
                 caption = None
                 caption_note_indices: list[int] = []
+                caption_after_table = (
+                    caption_p is not None and paragraph_positions.get(caption_p, -1) > index
+                )
                 if caption_p is not None:
                     caption = _paragraph_text(caption_p).strip()
                     self._remember_paragraph_style(caption, caption_p)
-                    caption_note_indices = self._queue_notes_in_element(caption_p)
+                    if not caption_after_table:
+                        caption_note_indices = self._queue_notes_in_element(caption_p)
                 cell_rows, header_row_count = table_data
                 tbl_id = self._table_counter
                 self._handle_table(cell_rows, caption=caption, header_row_count=header_row_count)
+                # Preserve footnotes/endnotes in document order (caption above ->
+                # table cells; table cells -> caption below).
+                self._queue_notes_in_element(block.table._tbl)
+                if caption_p is not None and caption_after_table:
+                    caption_note_indices = self._queue_notes_in_element(caption_p)
                 if caption and caption_note_indices:
                     self._table_caption_notes.setdefault(tbl_id, []).extend(caption_note_indices)
-                # Preserve footnotes/endnotes referenced only inside table cells.
-                self._queue_notes_in_element(block.table._tbl)
             else:
                 self._unfilled_caption_figures.clear()
                 self._handle_math_para(block.element)

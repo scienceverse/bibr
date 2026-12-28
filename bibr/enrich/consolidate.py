@@ -201,9 +201,9 @@ def _doi_match_corroborates(
         and not isinstance(match_year, bool)
         and abs(bib_year - match_year) > 2
     ):
+        bib_type = None if "bib_type" in prior_fields else bib.get("bib_type")
         edition_dated = (
-            bib.get("bib_type") in _EDITION_DATED_TYPES
-            or match.get("bib_type") in _EDITION_DATED_TYPES
+            bib_type in _EDITION_DATED_TYPES or match.get("bib_type") in _EDITION_DATED_TYPES
         )
         if not edition_dated:
             return False

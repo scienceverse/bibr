@@ -653,7 +653,11 @@ class TableSpans:
                 start_col = None
             rem_cells = n_cells - idx
             if start_col is not None and start_col > len(texts):
-                while placed < len(pending) and pending[placed][0] < start_col:
+                while (
+                    placed < len(pending)
+                    and pending[placed][0] < start_col
+                    and pending[placed][0] + rem_cells + (len(pending) - placed) <= self._max_width
+                ):
                     take_open()
                 if start_col > len(texts):
                     rem_pending = len(pending) - placed

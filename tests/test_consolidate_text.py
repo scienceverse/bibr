@@ -44,16 +44,19 @@ class TestFixOcrArtifacts:
         hyphen = printed.strip("\u00ad")
         assert fix_ocr_artifacts(f"SARS{printed}CoV-2") == f"SARS{hyphen}CoV-2"
 
-    def test_soft_hyphen_after_times_before_ten_or_after_space_before_word_is_dropped(self):
-        # Springer Nature WarnockPro/MyriadPro emits zero-ink U+00AD after thin/NBSP
-        # spaces before "10" ("P=2.45×\u2009\xad10−6") or words ("of\xa0\xadBrdU").
+    def test_soft_hyphen_after_times_before_power_of_ten_is_dropped_without_harming_minus(self):
+        # Non-PDF/cached fallback strips U+00AD only before an unmistakable power of 10.
         assert (
             fix_ocr_artifacts("P=2.45\u00d7\u2009\u00ad10\u22126") == "P=2.45\u00d7\u200910\u22126"
         )
-        assert fix_ocr_artifacts("5\u00d7\u2009\u00ad104") == "5\u00d7\u2009104"
-        assert fix_ocr_artifacts("5\u00d7\u00ad104") == "5\u00d7104"
-        assert fix_ocr_artifacts("of\u00a0\u00adBrdU+SOX2+") == "of\u00a0BrdU+SOX2+"
-        # Negative controls: mid-word soft hyphen and numeric minus stay intact.
+        assert (
+            fix_ocr_artifacts("P=2.45\u00d7\u2009\u00ad10\u207b\u2076")
+            == "P=2.45\u00d7\u200910\u207b\u2076"
+        )
+        assert fix_ocr_artifacts("5\u00d7\u00ad10^-6") == "5\u00d710^-6"
+        # Negative controls: decimal operands, algebraic minus, and mid-word soft hyphens stay "-".
+        assert fix_ocr_artifacts("y = 2 \u00d7 \u00ad10.5") == "y = 2 \u00d7 -10.5"
+        assert fix_ocr_artifacts("z = \u00adx") == "z = -x"
         assert fix_ocr_artifacts("pre\u00adprocessing") == "pre-processing"
         assert fix_ocr_artifacts("instrument\u00adspecific") == "instrument-specific"
         assert fix_ocr_artifacts("t = \u00ad2.31") == "t = -2.31"

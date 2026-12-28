@@ -91,7 +91,9 @@ logger = logging.getLogger(__name__)
 # Version 43 invalidates caches written before the scientific-notation text-layer fixes
 # (zero-ink U+00AD soft hyphens, raised U+2010/U+2011 exponent dashes, and generated spaces
 # inside raised negative exponents).
-_CACHE_FORMAT_VERSION = 43
+# Version 44 invalidates caches written before encoding geometry-verified raised signed
+# powers of ten as Unicode superscripts in native plain text (e.g. "10⁻⁶").
+_CACHE_FORMAT_VERSION = 44
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

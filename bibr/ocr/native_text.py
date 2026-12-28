@@ -543,11 +543,26 @@ def _rising_script(a: _Box, b: _Box) -> bool:
     )
 
 
-_EXPONENT_DASHES = frozenset("-\u2010\u2011\u2013\u2212")
-_REWRITABLE_EXPONENT_HYPHENS = frozenset("\u2010\u2011")
+_EXPONENT_SIGNS = frozenset("+-\u2010\u2011\u2013\u2212")
+_SUPERSCRIPT_SIGN_MAP: dict[str, str] = {
+    "+": "\u207a",
+    "-": "\u207b",
+    "\u2010": "\u207b",
+    "\u2011": "\u207b",
+    "\u2013": "\u207b",
+    "\u2212": "\u207b",
+}
+_SUPERSCRIPT_DIGIT_TABLE = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+_UNICODE_SUPERSCRIPT_DIGITS = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹")
 
 
-def _is_raised_exponent_sign(base: _Box | None, sign: _Box | None, digit: _Box | None) -> bool:
+def _is_exponent_digit(ch: str) -> bool:
+    return (ch.isascii() and ch.isdigit()) or ch in _UNICODE_SUPERSCRIPT_DIGITS
+
+
+def _is_raised_exponent_sign(
+    base: _Box | None, sign: _Box | None, digit: _Box | None, digit_ch: str = "0"
+) -> bool:
     """True when *sign* and *digit* sit on a smaller raised baseline right after *base* ('0' of '10')."""
     if base is None or sign is None or digit is None:
         return False
@@ -562,8 +577,36 @@ def _is_raised_exponent_sign(base: _Box | None, sign: _Box | None, digit: _Box |
         return False
     if not (-0.25 <= (sign[0] - base[2]) / ha <= 0.30):
         return False
+    if digit_ch in _UNICODE_SUPERSCRIPT_DIGITS:
+        dx = (digit[0] - sign[2]) / ha
+        return -0.25 <= dx <= 0.50 and min(base[3], digit[3]) > max(base[1], digit[1])
     gap = _same_line_gap(sign, digit)
     return gap is not None and gap <= 0.50
+
+
+def _continues_raised_exponent(
+    base: _Box | None,
+    sign: _Box | None,
+    prev: _Box | None,
+    cur: _Box | None,
+    cur_ch: str,
+) -> bool:
+    """True when *cur* continues the raised exponent digit run started at *sign*."""
+    if base is None or sign is None or prev is None or cur is None:
+        return False
+    ha = base[3] - base[1]
+    hb = sign[3] - sign[1]
+    hc = cur[3] - cur[1]
+    if ha <= 0 or hb <= 0 or hc <= 0:
+        return False
+    if cur_ch in _UNICODE_SUPERSCRIPT_DIGITS:
+        dx = (cur[0] - prev[2]) / ha
+        return -0.25 <= dx <= 0.50 and min(base[3], cur[3]) > max(base[1], cur[1])
+    h = max(hb, hc)
+    tolerance = _SAME_LINE_TOLERANCE * h
+    if not (abs(sign[1] - cur[1]) <= tolerance and abs(sign[3] - cur[3]) <= tolerance):
+        return False
+    return -0.25 <= (cur[0] - prev[2]) / h <= 0.50
 
 
 def _is_tight_word_gap(
@@ -774,6 +817,8 @@ def _repair_word_boundaries(
     blank: frozenset[int] = frozenset(),
     generated_spaces: frozenset[int] = frozenset(),
     meta: list[tuple[int, int]] | None = None,
+    *,
+    exponent_pairs: frozenset[tuple[int, int]] = frozenset(),
 ) -> list[tuple[str, float, float, bool]]:
     """Fix pdfium's whitespace between consecutive glyphs of one line.
 
@@ -812,28 +857,18 @@ def _repair_word_boundaries(
         if la is None or lb is None:
             continue
         adjacent = rb == ra + 1
+        if exponent_pairs and (ra, rb) in exponent_pairs:
+            if not adjacent:
+                between = range(ra + 1, rb)
+                if all(
+                    i in generated_spaces or i in generated_breaks or i in blank for i in between
+                ):
+                    drop.update(
+                        i for i in between if i in generated_spaces or i in generated_breaks
+                    )
+            continue
         if not adjacent:
             between = range(ra + 1, rb)
-            if (
-                k >= 2
-                and ca in _EXPONENT_DASHES
-                and cb.isascii()
-                and cb.isdigit()
-                and glyphs[k - 2][1] == "1"
-                and glyphs[k - 1][1] == "0"
-                and glyphs[k - 1][0] == glyphs[k - 2][0] + 1
-                and all(
-                    i in generated_spaces or i in generated_breaks or i in blank
-                    for i in range(glyphs[k - 1][0] + 1, ra)
-                )
-                and any(i in generated_spaces or i in generated_breaks for i in between)
-                and all(
-                    i in generated_spaces or i in generated_breaks or i in blank for i in between
-                )
-                and _is_raised_exponent_sign(glyphs[k - 1][2], la, lb)
-            ):
-                drop.update(i for i in between if i in generated_spaces or i in generated_breaks)
-                continue
             if rb == ra + 2:
                 adjacent = ra + 1 in blank
                 if not adjacent and ra + 1 not in generated_breaks:
@@ -1761,14 +1796,17 @@ def _page_char_records(
             at = glyphs[k][0]
             if glyphs[k][1] == "\u02c6" and k not in accents and glyphs[k + 1][1] in _POWER_NEXT:
                 records[at] = ("^", *records[at][1:])
+    exponent_pairs: set[tuple[int, int]] = set()
     for k in range(2, len(glyphs) - 1):
         if (
-            glyphs[k][1] in _REWRITABLE_EXPONENT_HYPHENS
+            glyphs[k][1] in _EXPONENT_SIGNS
             and glyphs[k - 2][1] == "1"
             and glyphs[k - 1][1] == "0"
             and glyphs[k - 1][0] == glyphs[k - 2][0] + 1
-            and glyphs[k + 1][1].isascii()
-            and glyphs[k + 1][1].isdigit()
+            and not (
+                k >= 3 and glyphs[k - 2][0] == glyphs[k - 3][0] + 1 and glyphs[k - 3][1].isdigit()
+            )
+            and _is_exponent_digit(glyphs[k + 1][1])
             and all(
                 j in generated_breaks or j in generated_spaces
                 for j in range(glyphs[k - 1][0] + 1, glyphs[k][0])
@@ -1777,11 +1815,39 @@ def _page_char_records(
                 j in generated_breaks or j in generated_spaces
                 for j in range(glyphs[k][0] + 1, glyphs[k + 1][0])
             )
-            and _is_raised_exponent_sign(glyphs[k - 1][2], glyphs[k][2], glyphs[k + 1][2])
+            and _is_raised_exponent_sign(
+                glyphs[k - 1][2], glyphs[k][2], glyphs[k + 1][2], glyphs[k + 1][1]
+            )
         ):
-            at = glyphs[k][0]
-            records[at] = ("\u2212", *records[at][1:])
-            glyphs[k] = (at, "\u2212", glyphs[k][2])
+            end_m = k + 2
+            while (
+                end_m < len(glyphs)
+                and _is_exponent_digit(glyphs[end_m][1])
+                and all(
+                    j in generated_breaks or j in generated_spaces
+                    for j in range(glyphs[end_m - 1][0] + 1, glyphs[end_m][0])
+                )
+                and _continues_raised_exponent(
+                    glyphs[k - 1][2],
+                    glyphs[k][2],
+                    glyphs[end_m - 1][2],
+                    glyphs[end_m][2],
+                    glyphs[end_m][1],
+                )
+            ):
+                end_m += 1
+            sign_at = glyphs[k][0]
+            sup_sign = _SUPERSCRIPT_SIGN_MAP[glyphs[k][1]]
+            records[sign_at] = (sup_sign, *records[sign_at][1:])
+            glyphs[k] = (sign_at, sup_sign, glyphs[k][2])
+            for idx in range(k + 1, end_m):
+                dig_at = glyphs[idx][0]
+                sup_dig = glyphs[idx][1].translate(_SUPERSCRIPT_DIGIT_TABLE)
+                records[dig_at] = (sup_dig, *records[dig_at][1:])
+                glyphs[idx] = (dig_at, sup_dig, glyphs[idx][2])
+            for j in range(k - 1, end_m - 1):
+                exponent_pairs.add((glyphs[j][0], glyphs[j + 1][0]))
+    frozen_exponent_pairs = frozenset(exponent_pairs)
     if not accents:
         repaired = _repair_word_boundaries(
             records,
@@ -1789,6 +1855,7 @@ def _page_char_records(
             generated_breaks,
             generated_spaces=frozenset(generated_spaces),
             meta=meta,
+            exponent_pairs=frozen_exponent_pairs,
         )
         if trace is not None and meta is not None:
             _finish_trace(trace, meta)
@@ -1803,7 +1870,13 @@ def _page_char_records(
     kept = [glyph for index, glyph in enumerate(glyphs) if index not in accents]
     blank = frozenset(glyphs[accent][0] for accent in accents)
     repaired = _repair_word_boundaries(
-        records, kept, generated_breaks, blank, frozenset(generated_spaces), meta=meta
+        records,
+        kept,
+        generated_breaks,
+        blank,
+        frozenset(generated_spaces),
+        meta=meta,
+        exponent_pairs=frozen_exponent_pairs,
     )
     if trace is None or meta is None:
         return [record for record in repaired if record[0]], misplaced
@@ -1858,6 +1931,14 @@ def _resolve_region_hyphens(
         end = text.rstrip()
         if end.endswith("\x02") and end[-2:-1].isalpha():
             text = end[:-1] + "-"
+    if "\u00ad" in text:
+        # Native PDF text already dropped zero-ink U+00AD in _page_char_records.
+        # Strip break marks beside printed hyphens ("SARS-\xadCoV-2"), then turn
+        # any remaining inked soft hyphen into a literal "-" so geometry-free OCR
+        # soft-hyphen rules cannot drop a genuine printed minus sign.
+        text = re.sub(r"(?<=[-\u2010\u2011])\u00ad+|\u00ad+(?=[-\u2010\u2011])", "", text).replace(
+            "\u00ad", "-"
+        )
     return fix_ocr_artifacts(
         text,
         reference=label in _REFERENCE_LABELS,

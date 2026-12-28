@@ -191,22 +191,25 @@ class GpuBatcher(Generic[T, R]):
         A synchronous call already running in the executor can still finish.
         """
         collector = self._collector
-        if collector is not None:
-            collector.cancel()
-            try:
-                await collector
-            except asyncio.CancelledError:
-                current = asyncio.current_task()
-                if current is not None and current.cancelling():
-                    raise
-            except Exception:  # noqa: BLE001
-                logger.debug("batcher %s collector raised during close", self._name, exc_info=True)
-        # Keep submissions on the same queue until we can drain and detach
-        # it without yielding. Another close may have already done this.
-        if self._collector is not collector:
-            return
-        if self._queue is not None:
-            while not self._queue.empty():
-                self._queue.get_nowait().future.cancel()
-        self._collector = None
-        self._queue = None
+        try:
+            if collector is not None:
+                collector.cancel()
+                try:
+                    await collector
+                except asyncio.CancelledError:
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise
+                except Exception:  # noqa: BLE001
+                    logger.debug(
+                        "batcher %s collector raised during close", self._name, exc_info=True
+                    )
+        finally:
+            # Keep submissions on the same queue until we can drain and detach
+            # it without yielding. Another close may have already done this.
+            if self._collector is collector:
+                if self._queue is not None:
+                    while not self._queue.empty():
+                        self._queue.get_nowait().future.cancel()
+                self._collector = None
+                self._queue = None

@@ -1149,6 +1149,7 @@ class StreamingTablesWriter:
                 # reading the results shows one of another table.
                 with table.path.open("rb+") as handle:
                     os.fsync(handle.fileno())
+            from bibr.export.corpus import PublishedFileSyncError
             from bibr.local.artifacts import _fsync_directory
 
             for table in all_tables:
@@ -1159,7 +1160,18 @@ class StreamingTablesWriter:
                 moved.append(target)
                 # Sync child directories before committing paper/ so a power
                 # cut cannot leave paper/part-N visible over an unpersisted child.
-                _fsync_directory(table_dir)
+                # Once paper/ itself is renamed into place, a directory-sync
+                # failure must surface as PublishedFileSyncError so callers keep
+                # the recovery journal instead of marking the visible shard failed.
+                if table is self._paper_table:
+                    try:
+                        _fsync_directory(table_dir)
+                    except OSError as exc:
+                        raise PublishedFileSyncError(
+                            f"Published {target} but directory sync failed: {exc}"
+                        ) from exc
+                else:
+                    _fsync_directory(table_dir)
             for table in all_tables:
                 self._total_rows[table.name] += table.n_rows
             if not self.allow_duplicate_ids:
