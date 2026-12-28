@@ -62,6 +62,7 @@ if TYPE_CHECKING:
         list_paper_ids_from_archive,
         read_archive,
         write_archive,
+        write_archive_bytes,
     )
     from bibr.export.json_export import (
         build_paper_export,
@@ -84,6 +85,7 @@ _LAZY = {
     "list_paper_ids_from_archive": "bibr.export.archive",
     "read_archive": "bibr.export.archive",
     "write_archive": "bibr.export.archive",
+    "write_archive_bytes": "bibr.export.archive",
     "build_paper_export": "bibr.export.json_export",
     "export_paper_to_json": "bibr.export.json_export",
     "validate_export": "bibr.export.json_export",
@@ -154,4 +156,5 @@ __all__ = [
     "read_archive",
     "validate_export",
     "write_archive",
+    "write_archive_bytes",
 ]

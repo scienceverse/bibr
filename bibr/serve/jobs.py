@@ -1124,11 +1124,13 @@ def register_job_routes(
 
     @app.post("/papers/jobs/results")
     async def bulk_job_results(request: Request):  # pyright: ignore[reportUnusedFunction]
-        """Fetch completed results for up to 500 jobs as Zstd NDJSON or nested Parquet."""
+        """Fetch completed results for up to 500 jobs as Zstd NDJSON, Parquet, or ``.bibr``."""
         import io
 
         from bibr.serve.ingress import (
+            ARCHIVE_MEDIA_TYPE,
             PARQUET_MEDIA_TYPE,
+            SERVE_ARCHIVE_COMPRESSION_LEVEL,
             parse_tables_param,
             project_tables,
         )
@@ -1150,11 +1152,29 @@ def register_job_routes(
         if not all(isinstance(jid, str) and jid for jid in raw_ids):
             return JSONResponse({"detail": "job_ids must be non-empty strings"}, status_code=400)
         fmt = str(body.get("format") or "jsonl-zst").strip().lower()
-        if fmt not in ("jsonl-zst", "jsonl", "parquet"):
+        if fmt not in ("jsonl-zst", "jsonl", "parquet", "bibr"):
             return JSONResponse(
-                {"detail": "format must be 'jsonl-zst', 'jsonl', or 'parquet'"},
+                {"detail": "format must be 'jsonl-zst', 'jsonl', 'parquet', or 'bibr'"},
                 status_code=400,
             )
+        profile_raw = body.get("profile")
+        profile: Literal["full", "core"] = "full"
+        if profile_raw is not None:
+            if fmt != "bibr":
+                return JSONResponse(
+                    {"detail": "profile is only supported with format='bibr'"},
+                    status_code=400,
+                )
+            norm_profile = str(profile_raw).strip().lower()
+            if norm_profile == "full":
+                profile = "full"
+            elif norm_profile == "core":
+                profile = "core"
+            else:
+                return JSONResponse(
+                    {"detail": "profile must be 'full' or 'core'"},
+                    status_code=400,
+                )
         tables_raw = body.get("tables")
         tables: list[str] | None = None
         if tables_raw is not None:
@@ -1171,6 +1191,11 @@ def register_job_routes(
                 tables = parse_tables_param(tables_str)
             except InvalidUploadOptionError as exc:
                 return JSONResponse({"detail": str(exc)}, status_code=400)
+        if fmt == "bibr" and tables:
+            return JSONResponse(
+                {"detail": "tables projection cannot be combined with format='bibr'"},
+                status_code=400,
+            )
 
         unique_ids = list(dict.fromkeys(raw_ids))
         try:
@@ -1190,6 +1215,28 @@ def register_job_routes(
             "X-Bibr-Succeeded-Count": str(len(succeeded_raw)),
             "X-Bibr-Missing-Count": str(missing_count),
         }
+
+        if fmt == "bibr":
+            from bibr.export.archive import write_archive_bytes
+
+            def _build_archive() -> bytes:
+                docs = [loads_bytes(b) for b in succeeded_raw]
+                return write_archive_bytes(
+                    docs,
+                    profile=profile,
+                    compression_level=SERVE_ARCHIVE_COMPRESSION_LEVEL,
+                    allow_duplicate_ids=True,
+                )
+
+            arch_bytes = await asyncio.to_thread(_build_archive)
+            return Response(
+                content=arch_bytes,
+                media_type=ARCHIVE_MEDIA_TYPE,
+                headers={
+                    **common_headers,
+                    "Content-Disposition": 'attachment; filename="papers.bibr"',
+                },
+            )
 
         if fmt == "parquet":
             from bibr.export.corpus import write_nested_parquet
@@ -1283,6 +1330,7 @@ def register_job_routes(
             parse_tables_param,
             render_json_response,
             resolve_response_format,
+            validate_format_tables,
         )
         from bibr.serve.worker import PreEncodedJson
         from bibr.utils.compression import negotiate_encoding, zstd_compress
@@ -1293,6 +1341,7 @@ def register_job_routes(
                 request.query_params.get("format"),
                 request.headers.get("accept", ""),
             )
+            validate_format_tables(fmt, tables)
         except InvalidUploadOptionError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
 

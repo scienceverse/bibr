@@ -80,6 +80,7 @@ __all__ = [
     "list_paper_ids_from_archive",
     "read_archive",
     "write_archive",
+    "write_archive_bytes",
 ]
 
 ARCHIVE_EXTENSION = ".bibr"
@@ -404,7 +405,7 @@ class ArchiveWriter:
 
     def __init__(
         self,
-        out_path: str | Path,
+        out_path: str | Path | None,
         *,
         profile: ArchiveProfile = "full",
         compression_level: int = DEFAULT_ARCHIVE_COMPRESSION_LEVEL,
@@ -413,6 +414,7 @@ class ArchiveWriter:
         block_max_raw_bytes: int = DEFAULT_BLOCK_MAX_RAW_BYTES,
         allow_duplicate_ids: bool = False,
         fsync: bool = True,
+        _stream: io.BytesIO | None = None,
     ) -> None:
         if profile not in ("full", "core"):
             raise ValueError(f"Unsupported archive profile {profile!r}; choose 'full' or 'core'")
@@ -422,9 +424,12 @@ class ArchiveWriter:
             raise ValueError(f"block_papers must be >= 1, got {block_papers}")
         if block_max_raw_bytes < 1024:
             raise ValueError(f"block_max_raw_bytes must be >= 1024, got {block_max_raw_bytes}")
+        if _stream is None and out_path is None:
+            raise ValueError("out_path is required when writing to disk")
 
-        self.out_path = Path(out_path)
-        if self.out_path.is_dir():
+        self._stream = _stream
+        self.out_path = Path(out_path) if out_path is not None else Path("<memory>")
+        if _stream is None and self.out_path.is_dir():
             raise IsADirectoryError(
                 f"Output archive path is an existing directory: {self.out_path}"
             )
@@ -466,6 +471,13 @@ class ArchiveWriter:
 
     def _ensure_open(self) -> None:
         if self._zf is not None:
+            return
+        if self._stream is not None:
+            self._zf = zipfile.ZipFile(
+                self._stream, "w", compression=zipfile.ZIP_STORED, allowZip64=True
+            )
+            # First member: uncompressed mimetype at fixed offset 30 (EPUB/ODF convention).
+            self._zf.writestr(_make_zipinfo("mimetype"), ARCHIVE_MIMETYPE.encode("ascii"))
             return
         self.out_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.out_path.parent / f".bibr-{uuid.uuid4().hex[:12]}.tmp"
@@ -597,6 +609,53 @@ class ArchiveWriter:
             self._tmp_path.unlink(missing_ok=True)
             self._tmp_path = None
 
+    def _finalize_zip(self) -> None:
+        """Flush pending papers, write index + manifest, and close the ZIP writer."""
+        self._ensure_open()
+        assert self._zf is not None
+
+        self._flush_block()
+
+        # Write Zstd-compressed index.jsonl.zst
+        index_raw = b"".join(dumps_bytes(e.to_dict()) + b"\n" for e in self._entries)
+        index_raw_sha256 = hashlib.sha256(index_raw).hexdigest()
+        index_zstd = zstd_compress(index_raw, level=self.compression_level)
+        index_zstd_sha256 = hashlib.sha256(index_zstd).hexdigest()
+        self._zf.writestr(_make_zipinfo("index.jsonl.zst"), index_zstd)
+
+        transforms: list[str] = []
+        if self.drop_table_html:
+            transforms.append("drop_table_html")
+
+        manifest = {
+            "format": "bibr-archive",
+            "format_version": ARCHIVE_FORMAT_VERSION,
+            "codec_version": CODEC_VERSION,
+            "profile": self.profile,
+            "transforms": transforms,
+            "compression": "zstd",
+            "compression_level": self.compression_level,
+            "writer": {"name": "bibr", "version": _bibr_version()},
+            "papers": len(self._entries),
+            "raw_json_bytes": self._total_raw_json_bytes,
+            "index": {
+                "name": "index.jsonl.zst",
+                "raw_bytes": len(index_raw),
+                "compressed_bytes": len(index_zstd),
+                "raw_sha256": index_raw_sha256,
+                "zstd_sha256": index_zstd_sha256,
+            },
+            "blocks": self._blocks_meta,
+            "figures": {
+                name: {"bytes": size, "sha256": sha}
+                for name, (size, sha) in sorted(self._written_blobs.items())
+            },
+        }
+        self._zf.writestr(_make_zipinfo("manifest.json"), canonical_json_bytes(manifest))
+
+        self._zf.close()
+        self._zf = None
+
     def close(self) -> ArchiveReport:
         """Finalize blocks, write index + manifest, and atomically publish the archive."""
         if self._closed:
@@ -608,50 +667,23 @@ class ArchiveWriter:
         from bibr.local.artifacts import _fsync_directory
 
         try:
-            self._ensure_open()
-            assert self._zf is not None and self._fh is not None and self._tmp_path is not None
+            self._finalize_zip()
+            if self._stream is not None:
+                archive_bytes = self._stream.tell()
+                self._report = ArchiveReport(
+                    path=self.out_path,
+                    papers=len(self._entries),
+                    blocks=len(self._blocks_meta),
+                    figures=len(self._written_blobs),
+                    raw_json_bytes=self._total_raw_json_bytes,
+                    archive_bytes=archive_bytes,
+                    profile=self.profile,
+                    compression_level=self.compression_level,
+                )
+                self._closed = True
+                return self._report
 
-            self._flush_block()
-
-            # Write Zstd-compressed index.jsonl.zst
-            index_raw = b"".join(dumps_bytes(e.to_dict()) + b"\n" for e in self._entries)
-            index_raw_sha256 = hashlib.sha256(index_raw).hexdigest()
-            index_zstd = zstd_compress(index_raw, level=self.compression_level)
-            index_zstd_sha256 = hashlib.sha256(index_zstd).hexdigest()
-            self._zf.writestr(_make_zipinfo("index.jsonl.zst"), index_zstd)
-
-            transforms: list[str] = []
-            if self.drop_table_html:
-                transforms.append("drop_table_html")
-
-            manifest = {
-                "format": "bibr-archive",
-                "format_version": ARCHIVE_FORMAT_VERSION,
-                "codec_version": CODEC_VERSION,
-                "profile": self.profile,
-                "transforms": transforms,
-                "compression": "zstd",
-                "compression_level": self.compression_level,
-                "writer": {"name": "bibr", "version": _bibr_version()},
-                "papers": len(self._entries),
-                "raw_json_bytes": self._total_raw_json_bytes,
-                "index": {
-                    "name": "index.jsonl.zst",
-                    "raw_bytes": len(index_raw),
-                    "compressed_bytes": len(index_zstd),
-                    "raw_sha256": index_raw_sha256,
-                    "zstd_sha256": index_zstd_sha256,
-                },
-                "blocks": self._blocks_meta,
-                "figures": {
-                    name: {"bytes": size, "sha256": sha}
-                    for name, (size, sha) in sorted(self._written_blobs.items())
-                },
-            }
-            self._zf.writestr(_make_zipinfo("manifest.json"), canonical_json_bytes(manifest))
-
-            self._zf.close()
-            self._zf = None
+            assert self._fh is not None and self._tmp_path is not None
             self._fh.flush()
             if self.fsync:
                 os.fsync(self._fh.fileno())
@@ -1413,3 +1445,31 @@ def write_archive(
         compression_level=report.compression_level,
         skipped=tuple(skipped),
     )
+
+
+def write_archive_bytes(
+    payloads: Iterable[Mapping[str, Any]],
+    *,
+    profile: ArchiveProfile = "full",
+    compression_level: int = DEFAULT_ARCHIVE_COMPRESSION_LEVEL,
+    drop_table_html: bool = False,
+    block_papers: int = DEFAULT_BLOCK_PAPERS,
+    block_max_raw_bytes: int = DEFAULT_BLOCK_MAX_RAW_BYTES,
+    allow_duplicate_ids: bool = False,
+) -> bytes:
+    """Encode one or more paper export dicts directly into ``.bibr`` archive bytes in memory."""
+    buf = io.BytesIO()
+    with ArchiveWriter(
+        None,
+        profile=profile,
+        compression_level=compression_level,
+        drop_table_html=drop_table_html,
+        block_papers=block_papers,
+        block_max_raw_bytes=block_max_raw_bytes,
+        allow_duplicate_ids=allow_duplicate_ids,
+        fsync=False,
+        _stream=buf,
+    ) as writer:
+        for payload in payloads:
+            writer.add(payload)
+    return buf.getvalue()

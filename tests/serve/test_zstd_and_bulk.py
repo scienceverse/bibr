@@ -377,3 +377,140 @@ async def test_serve_routes_zstd_projection_parquet_and_bulk():
         assert len(lines) == 2
         assert json.loads(lines[0])["paper_id"] == payload["paper_id"]
         assert json.loads(lines[1])["paper_id"] == "paper-2"
+
+
+async def test_serve_routes_bibr_archive_opt_in(tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from bibr.export.archive import (
+        ARCHIVE_MIMETYPE,
+        inspect_archive,
+        is_bibr_archive,
+        iter_archive,
+        read_archive,
+    )
+    from bibr.serve.ingress import (
+        SERVE_ARCHIVE_COMPRESSION_LEVEL,
+        render_json_response,
+        resolve_response_format,
+    )
+    from bibr.serve.jobs import MemoryJobStore, register_job_routes
+
+    # 1. Response format resolution keeps JSON default and accepts bibr via query or Accept.
+    assert resolve_response_format(None, "") == "json"
+    assert resolve_response_format("bibr", "") == "bibr"
+    assert resolve_response_format(None, ARCHIVE_MIMETYPE) == "bibr"
+
+    payload = _export_paper_payload(_demo_paper(with_refs=True))
+    # Direct render_json_response (used by POST /papers/extract?format=bibr).
+    direct_resp = render_json_response(payload, "zstd, gzip", fmt="bibr")
+    assert direct_resp.media_type == ARCHIVE_MIMETYPE
+    assert "content-encoding" not in direct_resp.headers
+    assert direct_resp.headers["content-disposition"].endswith('.bibr"')
+    assert is_bibr_archive(direct_resp.body)
+    direct_path = tmp_path / "direct.bibr"
+    direct_path.write_bytes(direct_resp.body)
+    assert read_archive(direct_path) == payload
+    assert inspect_archive(direct_path).compression_level == SERVE_ARCHIVE_COMPRESSION_LEVEL
+
+    store = MemoryJobStore()
+    j1 = await store.create(filename="a.pdf")
+    j2 = await store.create(filename="b.pdf")
+    j3 = await store.create(filename="a_dup.pdf")
+    await store.set_succeeded(j1.job_id, payload)
+    await store.set_succeeded(j2.job_id, {**payload, "paper_id": "paper-2"})
+    await store.set_succeeded(j3.job_id, payload)  # duplicate paper_id across distinct jobs
+
+    app = FastAPI()
+    register_job_routes(app, store=store, upload_store=object(), tracker=object())
+    with TestClient(app) as client:
+        # 2. GET /papers/jobs/{id}/result?format=bibr
+        r_bibr = client.get(f"/papers/jobs/{j1.job_id}/result?format=bibr")
+        assert r_bibr.status_code == 200
+        assert r_bibr.headers["content-type"] == ARCHIVE_MIMETYPE
+        assert is_bibr_archive(r_bibr.content)
+        p_single = tmp_path / "single.bibr"
+        p_single.write_bytes(r_bibr.content)
+        assert read_archive(p_single) == payload
+
+        # 3. Accept: application/vnd.bibr.archive+zip negotiation
+        r_accept = client.get(
+            f"/papers/jobs/{j1.job_id}/result",
+            headers={"Accept": ARCHIVE_MIMETYPE},
+        )
+        assert r_accept.status_code == 200
+        assert r_accept.headers["content-type"] == ARCHIVE_MIMETYPE
+        assert is_bibr_archive(r_accept.content)
+
+        # 4. ?tables= + ?format=bibr rejected cleanly with 400
+        r_bad = client.get(f"/papers/jobs/{j1.job_id}/result?format=bibr&tables=metadata")
+        assert r_bad.status_code == 400
+
+        # 5. POST /papers/jobs/results with format="bibr" (multi-paper + duplicate paper_id)
+        r_bulk = client.post(
+            "/papers/jobs/results",
+            json={"job_ids": [j1.job_id, j2.job_id, j3.job_id], "format": "bibr"},
+        )
+        assert r_bulk.status_code == 200
+        assert r_bulk.headers["content-type"] == ARCHIVE_MIMETYPE
+        assert r_bulk.headers["x-bibr-succeeded-count"] == "3"
+        assert r_bulk.headers["x-bibr-missing-count"] == "0"
+        assert is_bibr_archive(r_bulk.content)
+        p_bulk = tmp_path / "bulk.bibr"
+        p_bulk.write_bytes(r_bulk.content)
+        docs = list(iter_archive(p_bulk, verify=True, latest_only=False))
+        assert [d["paper_id"] for d in docs] == [
+            payload["paper_id"],
+            "paper-2",
+            payload["paper_id"],
+        ]
+        info_bulk = inspect_archive(p_bulk)
+        assert info_bulk.profile == "full"
+        assert info_bulk.compression_level == SERVE_ARCHIVE_COMPRESSION_LEVEL
+
+        # 6. POST /papers/jobs/results with format="bibr", profile="core"
+        r_core = client.post(
+            "/papers/jobs/results",
+            json={"job_ids": [j1.job_id], "format": "bibr", "profile": "core"},
+        )
+        assert r_core.status_code == 200
+        p_core = tmp_path / "core.bibr"
+        p_core.write_bytes(r_core.content)
+        assert inspect_archive(p_core).profile == "core"
+
+        # 7. Validation errors for incompatible options on /papers/jobs/results
+        assert (
+            client.post(
+                "/papers/jobs/results",
+                json={"job_ids": [j1.job_id], "format": "bibr", "tables": ["metadata"]},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/papers/jobs/results",
+                json={"job_ids": [j1.job_id], "format": "jsonl-zst", "profile": "core"},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/papers/jobs/results",
+                json={"job_ids": [j1.job_id], "format": "bibr", "profile": "invalid"},
+            ).status_code
+            == 400
+        )
+
+        # 8. Empty result set produces valid 0-paper .bibr archive
+        r_empty = client.post(
+            "/papers/jobs/results",
+            json={"job_ids": ["nonexistent"], "format": "bibr"},
+        )
+        assert r_empty.status_code == 200
+        assert r_empty.headers["x-bibr-succeeded-count"] == "0"
+        assert r_empty.headers["x-bibr-missing-count"] == "1"
+        p_empty = tmp_path / "empty.bibr"
+        p_empty.write_bytes(r_empty.content)
+        assert list(iter_archive(p_empty, verify=True)) == []

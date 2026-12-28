@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import hmac
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -81,6 +82,9 @@ _PROJECTABLE_ROOT_KEYS = frozenset(
 )
 _ENVELOPE_ROOT_KEYS = ("paper_id", "schema_version", "source")
 PARQUET_MEDIA_TYPE = "application/vnd.apache.parquet"
+ARCHIVE_MEDIA_TYPE = "application/vnd.bibr.archive+zip"
+SERVE_ARCHIVE_COMPRESSION_LEVEL = 6
+_SAFE_ARCHIVE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 #: Text parts one request may carry. Unknown names are ignored but still
 #: counted by the parser, so they get an allowance of their own on top of the
 #: options: every option plus a few names this server does not know (a newer
@@ -732,15 +736,31 @@ def project_tables(payload: Mapping[str, Any], tables: list[str]) -> dict[str, A
 
 
 def resolve_response_format(query_format: str | None, accept_header: str) -> str:
-    """Resolve ``?format=json|parquet`` or ``Accept: application/vnd.apache.parquet``."""
+    """Resolve ``?format=json|parquet|bibr`` or ``Accept`` media types."""
     if query_format:
         norm = query_format.strip().lower()
-        if norm in ("json", "parquet"):
+        if norm in ("json", "parquet", "bibr"):
             return norm
-        raise InvalidUploadOptionError("format must be 'json' or 'parquet'")
-    if PARQUET_MEDIA_TYPE in (accept_header or "").lower():
+        raise InvalidUploadOptionError("format must be 'json', 'parquet', or 'bibr'")
+    accept_lower = (accept_header or "").lower()
+    if ARCHIVE_MEDIA_TYPE in accept_lower:
+        return "bibr"
+    if PARQUET_MEDIA_TYPE in accept_lower:
         return "parquet"
     return "json"
+
+
+def validate_format_tables(fmt: str, tables: list[str] | None) -> None:
+    """Reject incompatible ``format`` / ``tables`` combinations before doing work."""
+    if fmt == "bibr" and tables:
+        raise InvalidUploadOptionError("tables projection cannot be combined with format='bibr'")
+
+
+def _safe_archive_stem(payload: Mapping[str, Any]) -> str:
+    raw_id = payload.get("paper_id")
+    if isinstance(raw_id, str) and _SAFE_ARCHIVE_FILENAME_RE.fullmatch(raw_id):
+        return raw_id
+    return "paper"
 
 
 def render_json_response(
@@ -750,7 +770,7 @@ def render_json_response(
     tables: list[str] | None = None,
     fmt: str = "json",
 ) -> Response:
-    """Render ``content`` as Zstd/gzip/plain JSON (or nested Parquet) off the event loop.
+    """Render ``content`` as Zstd/gzip/plain JSON, nested Parquet, or ``.bibr`` off the event loop.
 
     Negotiates ``Content-Encoding`` via :func:`bibr.utils.compression.negotiate_encoding`
     (preferring ``zstd`` over ``gzip``). When *content* is a :class:`PreEncodedJson`
@@ -762,6 +782,28 @@ def render_json_response(
     from bibr.serve.worker import PreEncodedJson
     from bibr.utils.compression import negotiate_encoding, zstd_compress
     from bibr.utils.json_fast import dumps_bytes, loads_bytes
+
+    validate_format_tables(fmt, tables)
+
+    if fmt == "bibr":
+        from bibr.export.archive import write_archive_bytes
+
+        payload = loads_bytes(content.data) if isinstance(content, PreEncodedJson) else content
+        if not isinstance(payload, Mapping):
+            raise InvalidUploadOptionError("Archive export requires a JSON object payload")
+        arch_bytes = write_archive_bytes(
+            [payload],
+            compression_level=SERVE_ARCHIVE_COMPRESSION_LEVEL,
+        )
+        stem = _safe_archive_stem(payload)
+        return Response(
+            arch_bytes,
+            media_type=ARCHIVE_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": f'attachment; filename="{stem}.bibr"',
+                "Vary": "Accept",
+            },
+        )
 
     if fmt == "parquet":
         from bibr.export.corpus import write_nested_parquet
@@ -851,6 +893,7 @@ def register_extract_route(
                 request.query_params.get("format"),
                 request.headers.get("accept", ""),
             )
+            validate_format_tables(fmt, tables)
             stored, options = await persist_multipart_request(request, store)
             descriptor = stored.to_descriptor(options)
             descriptor["_raw_json"] = True
