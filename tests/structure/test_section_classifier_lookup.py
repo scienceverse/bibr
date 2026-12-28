@@ -191,6 +191,9 @@ async def test_cover_sheet_labels_and_containers_never_reach_the_model_or_llm():
         "Clinical Perspective",
         "What is new?",
         "What this study adds",
+        "PAPER CONTEXT",
+        "Abbreviations",
+        "List of abbreviations:",
     ]
 
     out = await mod.classify_headers_batch_async(headings, llm_client=None)
@@ -198,6 +201,80 @@ async def test_cover_sheet_labels_and_containers_never_reach_the_model_or_llm():
     assert [section for section, *_ in out] == [CanonicalSection.UNKNOWN] * len(headings)
     assert all(source is None for *_, source in out)
     assert mod.classify_headers_batch(headings) == [(CanonicalSection.UNKNOWN, 0.0)] * len(headings)
+
+
+def test_the_dates_and_versions_of_an_article_are_no_sections():
+    from bibr.paper_contents import is_section_furniture_heading
+
+    labels = [
+        "Published: July 24, 2026",
+        "Received November 6, 2025",
+        "Submitted: 31\u2011Aug\u20112026 Accepted: 02\u2011Oct\u20112026",
+        "Received: 9 June 2025 / Accepted: 10 November 2025",
+        "Accepted for publication August 5, 2026.",
+        # eLife's list of the versions of a paper.
+        "Reviewed preprint v1",
+        "Version of Record:",
+    ]
+    assert [label for label in labels if not is_section_furniture_heading(label)] == []
+
+    # Headings that only begin with such a word are left to the classifier.
+    headings = [
+        "Received support",
+        "Received pronunciation in 12 speakers",
+        "Accepted: 3 proposals of the panel",
+        "Published norms",
+        "Published studies, 1990 to 2020",
+        "Submitted manuscripts",
+        "Revised model",
+        "Version of record keeping",
+    ]
+
+    assert [h for h in headings if is_section_furniture_heading(h)] == []
+
+
+async def test_the_heading_over_a_journals_end_matter_needs_no_model():
+    """Nature's journals, PeerJ and the American Chemical Society group supplementary
+    files, statements and rights under a heading of their own. A model without an answer
+    for PeerJ's made it the title of a second paper."""
+    import bibr.structure.section_classifier as mod
+
+    headings = [
+        "Additional information",
+        "ADDITIONAL INFORMATION AND DECLARATIONS",
+        "Associated Content",
+        "■ ASSOCIATED CONTENT",
+    ]
+
+    out = await mod.classify_headers_batch_async(headings, llm_client=None)
+
+    assert [(section, source) for section, _, _, source in out] == [
+        (CanonicalSection.ENDNOTE, "exact_alias")
+    ] * len(headings)
+    # A topic that only begins with these words is no such heading.
+    section, _score, trusted = _classify_lookup_full("additional information about the sample")
+    assert not (section == CanonicalSection.ENDNOTE and trusted)
+
+
+async def test_names_of_whole_headings_need_no_model():
+    """Without a type of its own, "Transparency and openness" became an acknowledgment."""
+    import bibr.structure.section_classifier as mod
+
+    expected = {
+        "2.4 Transparency and Openness Statements": CanonicalSection.OPEN_DATA,
+        "OPENNESS AND TRANSPARENCY": CanonicalSection.OPEN_DATA,
+        "Transparency": CanonicalSection.ACKNOWLEDGMENT,
+        "2 | Study Area": CanonicalSection.METHODS,
+        "Study sites:": CanonicalSection.METHODS,
+    }
+
+    out = await mod.classify_headers_batch_async(list(expected), llm_client=None)
+
+    assert [(section, source) for section, _, _, source in out] == [
+        (section, "exact_alias") for section in expected.values()
+    ]
+    for topic in ("transparency and openness in 12 journals", "study area and sample"):
+        assert _classify_lookup_full(topic)[1:] != (1.0, True)
 
 
 async def test_cover_label_guard_keeps_author_sections():
@@ -239,6 +316,8 @@ _AUTHOR_METADATA_HEADINGS = (
     "ORCID",
     "ORCID iD",
     "ORCID iDs",
+    "Author ORCIDs",
+    "Authors’ ORCID iDs",
     "Endereço para correspondência",
     "Correspondencia:",
     "Autor para correspondência",

@@ -636,11 +636,17 @@ def is_exact_front_matter_furniture(text: str) -> bool:
 # Headings that group other sections without being a section type of their
 # own: the BMC/Springer "Declarations" block, and the fixed box headings of
 # Lancet ("Research in context"), AHA ("Clinical Perspective") and BMJ ("What
-# this study adds") papers. The classifier types them UNKNOWN without asking
-# the model or the LLM, which read them as Acknowledgments or as IMRaD parts,
-# and the hierarchy keeps them top level without letting them parent the body.
+# this study adds") papers. A list of abbreviations is no part of the paper
+# either. The classifier types them UNKNOWN without asking the model or the LLM,
+# which read them as Acknowledgments or as IMRaD parts, and the hierarchy keeps
+# them top level without letting them parent the body.
 SECTION_CONTAINER_HEADINGS = frozenset(
     {
+        "abbreviations",
+        "abbreviations used",
+        "abbreviations and acronyms",
+        "list of abbreviations",
+        "paper context",
         "declarations",
         "statements and declarations",
         "research in context",
@@ -660,13 +666,18 @@ SECTION_CONTAINER_HEADINGS = frozenset(
 
 # Manuscript and preprint cover-sheet labels printed as headings ("Word count",
 # "Running title: ...", "Posted Date: September 29th, 2026", "Manuscript
-# Number: ...", "Disclaimer: The manuscript ...", "RESPONSIBLE EDITOR Ada Lee"). They
-# name no section: the classifier types them UNKNOWN instead of letting the model or the
-# LLM guess a title or an abstract.
+# Number: ...", "Disclaimer: The manuscript ...", "RESPONSIBLE EDITOR Ada Lee"), the
+# dates of an article ("Published: July 24, 2026") and eLife's list of its versions
+# ("Reviewed preprint v1"). They name no section: the classifier types them UNKNOWN
+# instead of letting the model or the LLM guess a title or an abstract.
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _SECTION_FURNITURE_RE = re.compile(
     r"^(?:word counts?|running (?:title|head)|short title|posted date|"
     r"manuscript (?:number|no|id)|author(?:s|\(s\))?|corresponding authors?|disclaimer)\s*(?::.*)?$"
     r"|^responsible editor\b"
+    r"|^(?:received|revised|submitted|accepted|published)(?: online| on| for publication)?\s*:?\s*"
+    rf"(?:{_MONTH}\s+\d|\d{{1,4}}[\s./‐–-]+(?:\d|{_MONTH}))"
+    r"|^reviewed preprint(?: v\d+)?$|^version of record\s*:?$"
 )
 
 # Author-metadata labels printed as headings: where to write to an author, who
@@ -686,7 +697,7 @@ _AUTHOR_METADATA_HEADING_RE = re.compile(
     r"|authors? and affiliations?|affiliations?"
     r"|about the authors?(?: ?\(s\))?|information about the authors?(?: ?\(s\))?"
     r"|notes on (?:the )?contributors?|biographical notes?"
-    r"|orcid(?: ids?)?(?: of the authors?)?"
+    r"|(?:authors?['’]?s?['’]? )?orcid(?:s| ids?)?(?: of the authors?)?"
     r"|(?:информация|сведения) об автор(?:е|ах)|об автор(?:е|ах)"
     r"|(?:endere[cç]o para |direcci[oó]n (?:de|para) |autora? (?:de|para) )?correspond[eê]ncia"
     r"|korrespondenzadresse|korrespondierende[rn]? autor(?:in)?"

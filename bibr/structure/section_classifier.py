@@ -42,9 +42,10 @@ from bibr.utils.model_overrides import note_inference_failure, note_inference_su
 from bibr.utils.text import normalize_text
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from bibr.clients.llm_protocol import LlmClient
+    from bibr.paper_contents import PaperSection
     from bibr.pipeline.classifier_resources import ClassifierResources
     from bibr.structure.section_classifier_common import SectionClassifier
 
@@ -268,6 +269,27 @@ def _llm_section_type_prompt_block() -> str:
 _ALIAS_EXACT_LOOKUP: dict[str, CanonicalSection] = {
     alias: section for section, aliases in CANONICAL_SECTION_ALIASES.items() for alias in aliases
 }
+# Names that count only as the whole heading.
+_WHOLE_HEADINGS: dict[str, CanonicalSection] = {
+    # The end matter that Nature's journals, PeerJ and the American Chemical Society print
+    # under one heading: supplementary files, statements, rights.
+    "additional information": CanonicalSection.ENDNOTE,
+    "additional information and declarations": CanonicalSection.ENDNOTE,
+    "associated content": CanonicalSection.ENDNOTE,
+    # The American Psychological Association asks for this part of the methods. It says
+    # where the data, materials and code are. "Transparency" alone heads end notes.
+    "transparency and openness": CanonicalSection.OPEN_DATA,
+    "transparency and openness statement": CanonicalSection.OPEN_DATA,
+    "transparency and openness statements": CanonicalSection.OPEN_DATA,
+    "openness and transparency": CanonicalSection.OPEN_DATA,
+    "openness and transparency statement": CanonicalSection.OPEN_DATA,
+    "study area": CanonicalSection.METHODS,
+    "study areas": CanonicalSection.METHODS,
+    "study site": CanonicalSection.METHODS,
+    "study sites": CanonicalSection.METHODS,
+}
+# What stays of a number or a bullet, and a colon: "2 | Study Area", "3) Case report:", "■ NOTES".
+_NUMBER_REST = " |)■:"
 # The subject of a disclosure matters. Match these labels in full so a
 # topical heading such as "Attitudes toward AI disclosure" stays eligible
 # for body classification.
@@ -297,6 +319,20 @@ _AI_STATEMENT_RE = re.compile(
 
 _AI_STATEMENT_WORD_RE = re.compile(r"statement|declaration|manuscript|writing process")
 
+# The main part of a case report.
+_CASE_REPORT_RE = re.compile(
+    r"(?:clinical )?case (?:report|presentation|description)s?"
+    r"|(?:report|presentation|description) of (?:the |a )?(?:clinical )?cases?"
+    r"|caso cl[ií]nico|cas clinique|fallbericht|(?:relato|reporte) del? caso|relato do caso"
+    r"|(?:presentaci[oó]n|descripci[oó]n) del caso|pr[eé]sentation du cas"
+)
+
+# How a letter opens.
+_SALUTATION_RE = re.compile(
+    r"(?:dear (?:sirs?|madam|sir or madam|editors?(?:[- ]in[- ]chief)?)|to the editors?|sirs?)"
+    r"\s*[,:;!–—-]*"
+)
+
 
 def is_ai_statement(header_text: str) -> bool:
     """Whether a heading opens a statement on the use of AI."""
@@ -310,6 +346,31 @@ def may_be_ai_topic(header_text: str) -> bool:
         is_ai_statement(header_text)
         and _AI_STATEMENT_WORD_RE.search(normalize_text(header_text)) is None
     )
+
+
+def type_case_reports(sections: Iterable[PaperSection]) -> None:
+    """Type "Case report" below the abstract or introduction as methods, as PubMed does.
+
+    Above a title "CASE REPORT" is the kind of article.
+    """
+    opening = (CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS, CanonicalSection.INTRODUCTION)
+    text_began = False
+    for section in sections:
+        header = normalize_text(section.header or "").strip(_NUMBER_REST)
+        if (
+            text_began
+            and section.level > 0
+            and section.section_type != CanonicalSection.ABSTRACT
+            and _CASE_REPORT_RE.fullmatch(header)
+        ):
+            section.section_type = CanonicalSection.METHODS
+            section.classification_source, section.classification_score = "exact_alias", 1.0
+        text_began = text_began or section.section_type in opening
+
+
+def is_salutation(header_text: str) -> bool:
+    """Whether a heading is the salutation of a letter ("Dear Editor,")."""
+    return _SALUTATION_RE.fullmatch(normalize_text(header_text)) is not None
 
 
 # Some topics share the classifier's vocabulary with interest declarations.
@@ -409,7 +470,7 @@ def _classify_lookup_full(header_text: str) -> tuple[CanonicalSection, float, bo
     header = header_text.lower()  # defensive: never trust the caller to normalize
 
     # Direct Lookup (O(1) via precomputed reverse dict)
-    exact = _ALIAS_EXACT_LOOKUP.get(header)
+    exact = _ALIAS_EXACT_LOOKUP.get(header) or _WHOLE_HEADINGS.get(header.strip(_NUMBER_REST))
     if exact is not None:
         return exact, 1.0, True
     if _AI_STATEMENT_RE.fullmatch(header):
