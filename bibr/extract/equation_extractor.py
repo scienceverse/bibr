@@ -190,7 +190,7 @@ _LHS_PATTERN = _DELTA + r"(?:" + _STAT_WITH_DF.pattern + r"|" + _STAT_SIMPLE_NAM
 # "10**-5", or Unicode superscripts "10⁻⁵". Appended to a literal "10".
 _POWER = (
     r"(?:\s*(?:\^|\*\*)\s*"
-    r"(?:\{\s*[+−–-]?\s*\d+\s*\}|\(\s*[+−–-]?\s*\d+\s*\)|[+−–-]?\s*\d+)"
+    r"(?:\{\s*[+−–‐‑-]?\s*\d+\s*\}|\(\s*[+−–‐‑-]?\s*\d+\s*\)|[+−–‐‑-]?\s*\d+)"
     r"|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
 )
 
@@ -201,11 +201,12 @@ _EXPONENT = (
     # e notation without a sign, printed tight: "2.3e5", "8.0E04"
     r"(?:[eE]\d+"
     # with a sign, tight or spaced: "2.3e-5", "1E−06", "3.2 e -5"
-    r"|\s*[eE]\s*[+−–-]\s*\d+"
+    r"|\s*[eE]\s*[+−–‐‑-]\s*\d+"
     # times a power of ten: "× 10⁻⁵", "x 10^-4", "3.8∙10−35", OCR LaTeX
-    # "\times 10^{-5}", and "× 10−5" or "× 103" where a JATS or PDF text
-    # layer flattened the superscript
-    r"|\s*(?:[×xX*·⋅∙]|\\times|\\cdot)\s*10(?:" + _POWER + r"|\s*[+−–-]\s*\d+|\d+))"
+    # "\times 10^{-5}", "× 10−5" / "× 10‑4" / "× 103" where a JATS or PDF
+    # text layer flattened the superscript, and mixed Latin-1 superscript +
+    # ASCII digits ("4×10-²0", "1×10-¹07").
+    r"|\s*(?:[×xX*·⋅∙]|\\times|\\cdot)\s*10(?:" + _POWER + r"|\s*[+−–‐‑-]\s*[\d⁰¹²³⁴⁵⁶⁷⁸⁹]+|\d+))"
 )
 
 # A whole number: not continued by a digit or a decimal fraction
@@ -213,7 +214,7 @@ _WHOLE = r"\d+(?!\d|[.,·⋅∙]\d)"
 
 # A power of ten ahead, whose "10" a "·" before it multiplies ("6·10−6" is
 # 6 × 10⁻⁶): its exponent is a whole number, so "0·10–0·20" is a range
-_POWER_OF_TEN_AHEAD = r"10(?:\s*(?:\^|\*\*)|[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]|\s*[+−–-]\s*" + _WHOLE + r")"
+_POWER_OF_TEN_AHEAD = r"10(?:\s*(?:\^|\*\*)|[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]|\s*[+−–‐‑-]\s*" + _WHOLE + r")"
 
 _NUMBER = (
     # Grouped digits first: without it "1,204" matched only "1", so a sample
@@ -226,7 +227,7 @@ _NUMBER = (
     # safe, since they belong to the LHS ("F(1,23)"), and the value lists that
     # APA prints ("p = .03, .04") put a space after the comma. A count takes
     # no decimal comma at all (_count_value).
-    r"|\d+,\d+(?!\d|,[\d.…−–-])"
+    r"|\d+,\d+(?!\d|,[\d.…−–‐‑-])"
     r"|\d+\{,\}\d+"  # decimal comma in OCR LaTeX: "0{,}05"
     # Mid-dot decimal. PDF fonts map the raised decimal in "p=0·008" to
     # a middle dot, dot operator or bullet operator. Keep the printed glyph.
@@ -238,7 +239,7 @@ _NUMBER = (
 # A decimal coefficient followed by a negative power of ten can lose its
 # multiplication sign in the text layer. Require a real minus or a caret:
 # "1.5 10–14" could be two columns, the second a range.
-_IMPLICIT_PRODUCT = r"[1-9]\.\d+\s+10(?:\^[−–-]|−)" + _WHOLE
+_IMPLICIT_PRODUCT = r"[1-9]\.\d+\s+10(?:\^[−–‐‑-]|−)" + _WHOLE
 
 # One printed value: a power of ten, or a number with an optional exponent
 _VALUE = r"(?:10" + _POWER + r"|" + _IMPLICIT_PRODUCT + r"|(?:" + _NUMBER + r")" + _EXPONENT + r"?)"
@@ -246,7 +247,7 @@ _VALUE = r"(?:10" + _POWER + r"|" + _IMPLICIT_PRODUCT + r"|(?:" + _NUMBER + r")"
 # A dash spaced on one side only, then a whole number: a power of ten a text
 # layer flattened, "p < 10 −9" and "P < 10− 3" from 10⁻⁹ and 10⁻³, and
 # "p = 3.10 −9" from 3·10⁻⁹
-_FLATTENED_EXPONENT = r"(?:\s+[−–-]|[−–-]\s+)" + _WHOLE
+_FLATTENED_EXPONENT = r"(?:\s+[−–‐‑-]|[−–‐‑-]\s+)" + _WHOLE
 
 # A range is one value: cut at its dash, "r = .85–.94" read "r = .85". Its
 # dash is tight or spaced on both sides, or an en dash after a space, as
@@ -254,12 +255,14 @@ _FLATTENED_EXPONENT = r"(?:\s+[−–-]|[−–-]\s+)" + _WHOLE
 # after a space alone is the sign of the next number of a table flattened to
 # text, "β = 0.21 −0.05 0.47", unless it is a flattened exponent. "p < 10−8"
 # reads as a range too.
-_RANGE_END = r"(?:(?:[−–-]\s*|\s+[−–-]\s+|\s+–)[−–-]?" + _VALUE + r"|" + _FLATTENED_EXPONENT + r")?"
+_RANGE_END = (
+    r"(?:(?:[−–‐‑-]\s*|\s+[−–‐‑-]\s+|\s+–)[−–‐‑-]?" + _VALUE + r"|" + _FLATTENED_EXPONENT + r")?"
+)
 
 _RHS_PATTERN = (
     r"(?:"
-    r"\[[\d.,;\s−–-]+\]"  # bracket range [a, b] or European [0,12; 0,45]
-    r"|[−–-]?\s*" + _VALUE + _RANGE_END + r")"
+    r"\[[\d.,;\s−–‐‑-]+\]"  # bracket range [a, b] or European [0,12; 0,45]
+    r"|[−–‐‑-]?\s*" + _VALUE + _RANGE_END + r")"
 )
 
 # APA 7 bracketed confidence interval printed without an explicit comparator,
@@ -269,9 +272,9 @@ _RHS_PATTERN = (
 # _structured_component. Export uses normalized comp="=" (StatCompLiteral
 # v13.0 requires one of the 10 standard comparators) while spans.py locates
 # the exact printed slice so verbatim stays "95% CI [1.1, 1.9]".
-_CI_ENDPOINT = r"[+−–-]?\s*(?:\d+(?:[.,·⋅∙]\d+)?|\.\d+)"
+_CI_ENDPOINT = r"[+−–‐‑-]?\s*(?:\d+(?:[.,·⋅∙]\d+)?|\.\d+)"
 _BRACKET_CI_RHS_PATTERN = (
-    r"\[\s*" + _CI_ENDPOINT + r"\s*(?:,|;|–|−|-|\bto\b)\s*" + _CI_ENDPOINT + r"\s*\]"
+    r"\[\s*" + _CI_ENDPOINT + r"\s*(?:,|;|–|−|‐|‑|-|\bto\b)\s*" + _CI_ENDPOINT + r"\s*\]"
 )
 _BRACKET_CI_RE = re.compile(
     r"(?<!["
@@ -362,9 +365,13 @@ _BROAD_EQUATION_RE = re.compile(
     r"([" + _BROAD_OP_CHARS + r"]{1,2})"  # group 2: comp
     r"\s*"
     r"("  # group 3: rhs
-    r"[−–-]?10" + _POWER + r"|" + _IMPLICIT_PRODUCT + r"|"  #   power of ten
+    r"[−–‐‑-]?10" + _POWER + r"|" + _IMPLICIT_PRODUCT + r"|"  #   power of ten
     #   number, e-5, × 10−5, 10 −9; a mid-dot decimal, 0·008
-    r"[0-9.,·⋅∙+\-\u2212\u2013]*[0-9](?:" + _EXPONENT + r"|" + _FLATTENED_EXPONENT + r")?"
+    r"[0-9.,·⋅∙+\-\u2010\u2011\u2212\u2013]*[0-9](?:"
+    + _EXPONENT
+    + r"|"
+    + _FLATTENED_EXPONENT
+    + r")?"
     r"|\[[^\]]+\]"  #   or bracketed range
     r")",
     re.UNICODE,
@@ -406,7 +413,7 @@ _GREEK_SUBSCRIPT_OWNER_RE = re.compile(_STANDALONE + _GREEK_SYMBOL + r"\s$")
 # Greek letter or product sign a coefficient ("M \leq 14\eta M"), though
 # "63.0\pm 9.0" is whole. A count before "/" is kept, cut at the slash:
 # "n = 12/20 cells" is n = 12 of 20, and "n = 150/123 WT/KO" n = 150 and 123.
-_INTEGER_RE = re.compile(r"[−–-]?\s*\d+")
+_INTEGER_RE = re.compile(r"[−–‐‑-]?\s*\d+")
 _FRACTION_OR_TIME_RE = re.compile(r"[/:]\d")
 _COEFFICIENT_RE = re.compile(
     r"\\(?:var)?(?:[Aa]lpha|[Bb]eta|[Gg]amma|[Dd]elta|epsilon|[Zz]eta|[Ee]ta|[Tt]heta|iota"
@@ -434,10 +441,10 @@ _UNBRACED_LATEX_PREFIX_RE = re.compile(
 _SPACED_THOUSANDS_RE = re.compile(
     r"(?:[ \u00a0\u2009\u202f]\d{3})++"
     # Not a second value with its unit or its range: "n = 12 100 mg", "n = 12 120–140 kg".
-    r"(?!\d|\.\d|\s?[–−-]\s?\d|\s?(?:[%°]|(?:[cmnkµμp]?(?:[gmlLMs]|mol)|[kMG]?(?:Hz|Pa)|k?(?:cal|Da)"
+    r"(?!\d|\.\d|\s?[–−‐‑-]\s?\d|\s?(?:[%°]|(?:[cmnkµμp]?(?:[gmlLMs]|mol)|[kMG]?(?:Hz|Pa)|k?(?:cal|Da)"
     r"|[mkM][WJV]|mmHg|I?U|rpm|min|h)\b))"
 )
-_THOUSANDS_RE = re.compile(r"[−–-]?\s*\d{1,3}(?:,\d{3})+(?!\d)")
+_THOUSANDS_RE = re.compile(r"[−–‐‑-]?\s*\d{1,3}(?:,\d{3})+(?!\d)")
 
 
 # A power of ten whose exponent the value pattern could not read, because the
@@ -446,7 +453,8 @@ _THOUSANDS_RE = re.compile(r"[−–-]?\s*\d{1,3}(?:,\d{3})+(?!\d)")
 # exponent must follow the 10 (a sign, a superscript, one letter), or nothing
 # at all (a box is a space by then): "N = 20 × 10 trials" is a product.
 _CUT_POWER_RE = re.compile(
-    r"\s*×\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^−–-]|[A-Za-z](?![A-Za-z])|[,;.)\]]|$))"
+    r"\s*(?:×\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^−–‐‑-]|[A-Za-z](?![A-Za-z])|[,;.)\]]|$))"
+    r"|[xX·⋅∙]\s*[−–‐‑-]?\s*10(?=\s*[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^−–‐‑-]))"
 )
 
 
@@ -500,7 +508,7 @@ def _count_value(lhs: str, rhs: str, text: str, end: int) -> str:
         # Three groups of three digits are a list: "n = 120 130 115 in the three arms".
         return rhs if len(rhs) == 3 and len(m.group()) > 4 else rhs + m.group()
     whole = _INTEGER_RE.match(rhs)
-    if whole and rhs.startswith((",", "{,}"), whole.end()) and whole.group().strip("−–- 0"):
+    if whole and rhs.startswith((",", "{,}"), whole.end()) and whole.group().strip("−–‐‑- 0"):
         return whole.group()
     return rhs
 
@@ -515,7 +523,7 @@ def _llm_rhs_is_grounded(rhs: str | None, source_text: str) -> bool:
         return False
 
     def _compact(value: str) -> str:
-        return re.sub(r"\s+", "", value.translate(str.maketrans("−–", "--")))
+        return re.sub(r"\s+", "", value.translate(str.maketrans("−–‐‑", "----")))
 
     compact_rhs = _compact(rhs)
     compact_source = _compact(source_text)
@@ -812,7 +820,7 @@ _NAME_BEFORE_FIVE = r"\b(?:[tFrRZUHpPdgM]s?|x2|χ2|χ²)"
 # is at most 1 (``_is_possible_p``).
 _FIVE_FOR_EQUALS_RE = re.compile(
     r"(?<!\d\s)(" + _NAME_BEFORE_FIVE + r"\s*(?:\([^)]{1,20}\))?\s)5"
-    r"(\s+(?=[-−–]?(?:\d+\.\d+|\d+|\.\d+)(?!\d|\.\d)(?!\s+[-−–]?\.?\d)))"
+    r"(\s+(?=[-−–‐‑]?(?:\d+\.\d+|\d+|\.\d+)(?!\d|\.\d)(?!\s+[-−–‐‑]?\.?\d)))"
 )
 # "p , .01", the "<" of "p < .01" printed as a comma
 _COMMA_FOR_LESS_RE = re.compile(r"(\bps?\s),(\s+(?=\.?\d))")
@@ -820,7 +828,7 @@ _COMMA_FOR_LESS_RE = re.compile(r"(\bps?\s),(\s+(?=\.?\d))")
 # "F (1, 208) 5.01, p 0.026", "t 2.73, p .008"
 _NAME_BEFORE_DROPPED_EQUALS = r"\b(?:[tFZUWrdg]|χ2|χ²|X2)\s*(?:\([\d.,\s=]{1,24}\))?"
 _DROPPED_EQUALS_RE = re.compile(
-    r"(" + _NAME_BEFORE_DROPPED_EQUALS + r")\s(?=[-−]?(?:\d+)?\.\d+\s*[,;]\s*[pP]\b)"
+    r"(" + _NAME_BEFORE_DROPPED_EQUALS + r")\s(?=[-−‐‑]?(?:\d+)?\.\d+\s*[,;]\s*[pP]\b)"
 )
 # "p 0.026" after a number and a comma, the "=" of "p = 0.026" not printed. Not
 # after a year ("(Smith, 2010, p .5)"), and not for the values p is compared
@@ -830,7 +838,7 @@ _DROPPED_P_EQUALS_RE = re.compile(
     r"(?<!\b(?:18|19|20)\d)(\d\s*[,;]\s*[pP])\s(?=0?\.\d)(?!0?\.(?:05|01|001|0001)0*(?!\d))"
 )
 _P_NAME_RE = re.compile(r"\bps?\s*$", re.IGNORECASE)
-_NUMBER_AT_RE = re.compile(r"[-−–]?\s*(?:\d+\.?\d*|\.\d+)")
+_NUMBER_AT_RE = re.compile(r"[-−–‐‑]?\s*(?:\d+\.?\d*|\.\d+)")
 
 
 def _is_possible_p(text: str, end: int) -> bool:
@@ -839,7 +847,7 @@ def _is_possible_p(text: str, end: int) -> bool:
     if match is None:
         return False
     try:
-        value = float(match.group().replace("−", "-").replace("–", "-").replace(" ", ""))
+        value = float(match.group().translate(str.maketrans("−–‐‑", "----")).replace(" ", ""))
     except ValueError:
         return False
     return 0 <= value <= 1

@@ -402,12 +402,16 @@ def _extract_page_chars(
             # where a glyph has them.
             ch = "\x01"
         if ch:
+            cached = char_boxes[i] if char_boxes is not None else None
+            box = cached if cached is not None else _box(i)
+            if ch == "\u00ad" and (box[3] <= box[1] or box[2] <= box[0]):
+                i += 1
+                continue
             if ch in spacing_accents:
                 has_spacing_accent = True
             if ch in calibri_ligatures:
                 has_calibri_ligature = True
-            cached = char_boxes[i] if char_boxes is not None else None
-            out_append((ch, cached if cached is not None else _box(i)))
+            out_append((ch, box))
             if is_real_tp:
                 out_src_append(i)
         i += 1

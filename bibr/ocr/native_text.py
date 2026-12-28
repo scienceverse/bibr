@@ -543,6 +543,29 @@ def _rising_script(a: _Box, b: _Box) -> bool:
     )
 
 
+_EXPONENT_DASHES = frozenset("-\u2010\u2011\u2013\u2212")
+_REWRITABLE_EXPONENT_HYPHENS = frozenset("\u2010\u2011")
+
+
+def _is_raised_exponent_sign(base: _Box | None, sign: _Box | None, digit: _Box | None) -> bool:
+    """True when *sign* and *digit* sit on a smaller raised baseline right after *base* ('0' of '10')."""
+    if base is None or sign is None or digit is None:
+        return False
+    ha = base[3] - base[1]
+    hb = sign[3] - sign[1]
+    if ha <= 0 or hb <= 0 or not (0.35 * ha <= hb <= 0.90 * ha):
+        return False
+    if not (
+        sign[1] > base[1] + _SAME_LINE_TOLERANCE * ha
+        and min(base[3], sign[3]) > max(base[1], sign[1])
+    ):
+        return False
+    if not (-0.25 <= (sign[0] - base[2]) / ha <= 0.30):
+        return False
+    gap = _same_line_gap(sign, digit)
+    return gap is not None and gap <= 0.50
+
+
 def _is_tight_word_gap(
     gap: float,
     before: str,
@@ -791,6 +814,26 @@ def _repair_word_boundaries(
         adjacent = rb == ra + 1
         if not adjacent:
             between = range(ra + 1, rb)
+            if (
+                k >= 2
+                and ca in _EXPONENT_DASHES
+                and cb.isascii()
+                and cb.isdigit()
+                and glyphs[k - 2][1] == "1"
+                and glyphs[k - 1][1] == "0"
+                and glyphs[k - 1][0] == glyphs[k - 2][0] + 1
+                and all(
+                    i in generated_spaces or i in generated_breaks or i in blank
+                    for i in range(glyphs[k - 1][0] + 1, ra)
+                )
+                and any(i in generated_spaces or i in generated_breaks for i in between)
+                and all(
+                    i in generated_spaces or i in generated_breaks or i in blank for i in between
+                )
+                and _is_raised_exponent_sign(glyphs[k - 1][2], la, lb)
+            ):
+                drop.update(i for i in between if i in generated_spaces or i in generated_breaks)
+                continue
             if rb == ra + 2:
                 adjacent = ra + 1 in blank
                 if not adjacent and ra + 1 not in generated_breaks:
@@ -1607,6 +1650,13 @@ def _page_char_records(
             i += 2
             continue
 
+        # An invisible soft hyphen (zero-area tight box) carries no ink on the page;
+        # Springer Nature's WarnockPro/MyriadPro emits one after U+2009/U+00A0
+        # ("P=2.45×\u2009\xad10−6"), which consolidate_text otherwise turns into "-".
+        if ch == "\u00ad" and not unmapped_minus and (ct <= cb or cr <= cl):
+            i += consumed
+            continue
+
         generated_space = (
             code_unit == 32
             and (generated[i] if bulk is not None else is_generated_fn(raw_handle, i)) == 1
@@ -1711,6 +1761,27 @@ def _page_char_records(
             at = glyphs[k][0]
             if glyphs[k][1] == "\u02c6" and k not in accents and glyphs[k + 1][1] in _POWER_NEXT:
                 records[at] = ("^", *records[at][1:])
+    for k in range(2, len(glyphs) - 1):
+        if (
+            glyphs[k][1] in _REWRITABLE_EXPONENT_HYPHENS
+            and glyphs[k - 2][1] == "1"
+            and glyphs[k - 1][1] == "0"
+            and glyphs[k - 1][0] == glyphs[k - 2][0] + 1
+            and glyphs[k + 1][1].isascii()
+            and glyphs[k + 1][1].isdigit()
+            and all(
+                j in generated_breaks or j in generated_spaces
+                for j in range(glyphs[k - 1][0] + 1, glyphs[k][0])
+            )
+            and all(
+                j in generated_breaks or j in generated_spaces
+                for j in range(glyphs[k][0] + 1, glyphs[k + 1][0])
+            )
+            and _is_raised_exponent_sign(glyphs[k - 1][2], glyphs[k][2], glyphs[k + 1][2])
+        ):
+            at = glyphs[k][0]
+            records[at] = ("\u2212", *records[at][1:])
+            glyphs[k] = (at, "\u2212", glyphs[k][2])
     if not accents:
         repaired = _repair_word_boundaries(
             records,

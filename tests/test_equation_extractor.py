@@ -2565,3 +2565,87 @@ class TestRepairedRows:
 
         assert eqs
         assert not any(eq.repaired for eq in eqs)
+
+
+class TestScientificNotationHardening:
+    """U+2010/U+2011 exponent dashes, spaced exponents, mixed superscript digits, and cut-power guards."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("Effect reached significance (P=6.6x10\u20113).", ("P", "", "=", "6.6x10\u20113")),
+            (
+                "Effect reached significance, P=6.6x10\u20113 in cohort.",
+                ("P", "", "=", "6.6x10\u20113"),
+            ),
+            (
+                "The test was significant (p = 2.3 \u00d7 10\u20116).",
+                ("p", "", "=", "2.3 \u00d7 10\u20116"),
+            ),
+            (
+                "The test was significant, p = 2.3 \u00d7 10\u20106.",
+                ("p", "", "=", "2.3 \u00d7 10\u20106"),
+            ),
+            ("Threshold was p < 10\u20115 across genes.", ("p", "", "<", "10\u20115")),
+            ("Threshold was P < 10\u20115 across genes.", ("P", "", "<", "10\u20115")),
+            ("Threshold was p = 2.3e\u20115 across genes.", ("p", "", "=", "2.3e\u20115")),
+            (
+                "Threshold was p = 6\u00b710\u20116 across genes.",
+                ("p", "", "=", "6\u00b710\u20116"),
+            ),
+            (
+                "Threshold was p = 2.3 \u00d7 10\u2011 5 across genes.",
+                ("p", "", "=", "2.3 \u00d7 10\u2011 5"),
+            ),
+            ("Threshold was P < 10\u2011 3 across genes.", ("P", "", "<", "10\u2011 3")),
+            ("Threshold was P < 10- 5 across genes.", ("P", "", "<", "10- 5")),
+            ("McNemar P = 4\u00d710-\u00b20 in group A.", ("P", "", "=", "4\u00d710-\u00b20")),
+            ("McNemar P = 1\u00d710-\u00b907 in group B.", ("P", "", "=", "1\u00d710-\u00b907")),
+        ],
+    )
+    def test_extracts_unicode_hyphen_and_mixed_superscript_scientific_notation(
+        self, text, expected
+    ):
+        eqs = _extract(text)
+        assert expected in _components(eqs)
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Enrichment remained significant (P = 2.45 \u00d7 -10\u22126).",
+            "Enrichment remained significant (P = 6.6x10\u2011).",
+            "Enrichment remained significant, q = 1.50 \u00d7 -10\u22124.",
+        ],
+    )
+    def test_cut_power_guard_rejects_unparsed_scientific_mantissa(self, text):
+        assert _extract_repaired(text) == []
+
+    def test_scientific_notation_false_positive_controls(self):
+        # Inline range without comparator emits nothing.
+        assert _extract("Cells were counted in each group (10\u201112).") == []
+        # Hyphenated compound stops cleanly at the numeric value.
+        assert _components(_extract("The change was t = 2.3\u2011fold higher.")) == [
+            ("t", "", "=", "2.3")
+        ]
+        # Two columns separated by space where second is a range with U+2011 stays split.
+        assert _components(_extract("Mean M = 1.5 10\u201114 in table.")) == [("M", "", "=", "1.5")]
+        # Legitimate uppercase P > 1 (e.g. number of fields/parameters) is preserved.
+        assert _components(_extract("Here P = 25 is the number of fields.")) == [
+            ("P", "", "=", "25")
+        ]
+        # Count followed by "x 10." is not cut as an unparsed exponent.
+        assert _components(_extract_repaired("The design used n = 20 x 10.")) == [
+            ("n", "", "=", "20")
+        ]
+
+    def test_equation_pattern_respects_non_breaking_hyphen_continuation(self):
+        from bibr.export.spans import equation_pattern
+
+        whole = equation_pattern("P", None, "=", "6.6x10\u20113")
+        assert whole is not None
+        assert whole.search("significant (P=6.6x10\u20113)") is not None
+
+        truncated = equation_pattern("p", None, "<", "10")
+        assert truncated is not None
+        assert truncated.search("threshold p < 10\u20115 here") is None
+        assert truncated.search("threshold p < 10 here") is not None

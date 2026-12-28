@@ -88,7 +88,10 @@ logger = logging.getLogger(__name__)
 # printed-contacts). Version 41 invalidates caches written before the audit-2 integrated build.
 # Version 42 invalidates caches written before the final audit-2 OCR/TSR fidelity, rotation,
 # and reference-geometry fixes.
-_CACHE_FORMAT_VERSION = 42
+# Version 43 invalidates caches written before the scientific-notation text-layer fixes
+# (zero-ink U+00AD soft hyphens, raised U+2010/U+2011 exponent dashes, and generated spaces
+# inside raised negative exponents).
+_CACHE_FORMAT_VERSION = 43
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

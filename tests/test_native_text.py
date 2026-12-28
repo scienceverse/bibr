@@ -1635,3 +1635,116 @@ def test_rotated_figure_title_strip_uses_native_text():
 
     assert regions[0].get("_native_text_used") is True
     assert "Figure 1." in regions[0]["content"]
+
+
+def test_zero_ink_soft_hyphen_dropped_while_printed_soft_hyphen_kept(monkeypatch):
+    """Mode A: zero-height U+00AD after thin/NBSP space is dropped; inked U+00AD stays."""
+    # Recorded from 10.1186/s44342-026-00097-0 p.8: "×\u2009\xad10−6"
+    sci_chars = [
+        ("P", (315.0, 458.9, 320.0, 465.3), (314.5, 456.0, 320.5, 466.5)),
+        ("=", (320.5, 460.5, 325.5, 463.5), (320.5, 456.0, 325.5, 466.5)),
+        ("2", (326.0, 458.9, 330.0, 465.3), (325.8, 456.0, 330.2, 466.5)),
+        (".", (330.3, 458.9, 332.0, 460.0), (330.2, 456.0, 332.2, 466.5)),
+        ("4", (332.3, 458.9, 336.0, 465.3), (332.2, 456.0, 336.2, 466.5)),
+        ("5", (336.3, 458.9, 339.0, 465.3), (336.2, 456.0, 339.2, 466.5)),
+        ("\u00d7", (339.3, 458.7, 344.7, 464.1), (339.2, 456.0, 345.0, 466.5)),
+        ("\u2009", (345.3, 458.9, 346.0, 458.9), (345.0, 456.0, 346.0, 466.5)),
+        ("\u00ad", (346.0, 458.9, 346.6, 458.9), (346.0, 456.0, 346.6, 466.5)),  # zero height
+        ("1", (347.5, 458.9, 350.9, 465.3), (347.0, 456.0, 351.2, 466.5)),
+        ("0", (352.0, 458.8, 356.4, 465.3), (351.5, 456.0, 356.8, 466.5)),
+        ("\u2212", (357.2, 464.3, 361.0, 464.8), (357.0, 461.5, 361.2, 468.0)),
+        ("6", (361.8, 462.7, 364.8, 467.4), (361.4, 461.5, 365.0, 468.0)),
+    ]
+    got = _line_text(monkeypatch, sci_chars, 310.0, 450.0, 370.0, 475.0)
+    assert got == "P=2.45\u00d7\u200910\u22126"
+    assert "\u00ad" not in got
+
+    # Zero-height U+00AD after NBSP before a word ("of\xa0\xadBrdU").
+    word_chars = [
+        ("o", (100.0, 458.9, 105.0, 464.0), (100.0, 456.0, 105.0, 466.5)),
+        ("f", (105.2, 458.9, 108.5, 465.5), (105.0, 456.0, 108.5, 466.5)),
+        ("\u00a0", (108.5, 458.9, 111.0, 458.9), (108.5, 456.0, 111.0, 466.5)),
+        ("\u00ad", (111.0, 458.9, 111.6, 458.9), (111.0, 456.0, 111.6, 466.5)),  # zero height
+        ("B", (111.8, 458.9, 117.0, 465.3), (111.6, 456.0, 117.2, 466.5)),
+        ("r", (117.2, 458.9, 120.5, 464.0), (117.2, 456.0, 120.8, 466.5)),
+    ]
+    assert _line_text(monkeypatch, word_chars, 95.0, 450.0, 130.0, 475.0) == "of\u00a0Br"
+
+    # Negative control: inked U+00AD (height = 0.58 pt) mid-word is preserved.
+    inked_chars = [
+        ("t", (100.0, 458.9, 103.5, 465.0), (100.0, 456.0, 103.5, 466.5)),
+        ("\u00ad", (103.8, 461.1, 106.5, 461.68), (103.6, 456.0, 106.7, 466.5)),
+        ("s", (106.8, 458.9, 110.5, 464.0), (106.7, 456.0, 110.8, 466.5)),
+    ]
+    assert _line_text(monkeypatch, inked_chars, 95.0, 450.0, 120.0, 475.0) == "t\u00ads"
+
+
+def test_raised_non_breaking_hyphen_in_exponent_rewrites_to_minus_not_inline_range(monkeypatch):
+    """Mode B: raised U+2011 in 10‑4 becomes U+2212; baseline (10‑12) and shUSP1‑1 stay U+2011."""
+    # Raised U+2011 after "10" and before raised "4" (10.3892/or.2026.9232 geometry).
+    exp_chars = [
+        ("1", (100.0, 188.3, 105.0, 198.0), (99.5, 185.0, 105.5, 198.6)),
+        ("0", (105.5, 188.3, 110.5, 198.0), (105.5, 185.0, 111.0, 198.6)),
+        ("\u2011", (111.2, 194.0, 114.2, 195.0), (111.1, 191.2, 114.4, 199.4)),
+        ("4", (114.5, 192.5, 118.0, 198.5), (114.4, 191.2, 118.2, 199.4)),
+    ]
+    assert _line_text(monkeypatch, exp_chars, 95.0, 180.0, 125.0, 205.0) == "10\u22124"
+
+    # Negative control: same-baseline range "(10‑12)" stays U+2011.
+    range_chars = [
+        ("(", (100.0, 129.0, 104.0, 141.0), (99.5, 127.2, 104.5, 144.1)),
+        ("1", (104.5, 130.0, 110.0, 140.0), (104.5, 127.2, 110.2, 144.1)),
+        ("0", (110.5, 130.0, 116.0, 140.0), (110.2, 127.2, 116.2, 144.1)),
+        ("\u2011", (116.5, 133.5, 120.5, 135.0), (116.2, 127.2, 120.8, 144.1)),
+        ("1", (121.0, 130.0, 126.5, 140.0), (120.8, 127.2, 126.8, 144.1)),
+        ("2", (127.0, 130.0, 132.5, 140.0), (126.8, 127.2, 132.8, 144.1)),
+        (")", (133.0, 129.0, 137.0, 141.0), (132.8, 127.2, 137.5, 144.1)),
+    ]
+    assert _line_text(monkeypatch, range_chars, 95.0, 120.0, 145.0, 150.0) == "(10\u201112)"
+
+
+def test_generated_space_inside_raised_negative_exponent_dropped_but_printed_or_baseline_kept(
+    monkeypatch,
+):
+    """Mode C: PDFium generated space in raised 10− 3 is dropped; printed/baseline spaces stay."""
+    # Real 10.1002/nap2.70402 loose-box geometry where (117.8 - 116.7)/9.0 = 0.1222 > 0.12.
+    raised_chars = [
+        ("1", (106.5, 290.8, 111.0, 297.2), (106.2, 289.2, 111.3, 298.2)),
+        ("0", (111.5, 290.8, 116.4, 297.2), (111.3, 289.2, 116.7, 298.2)),
+        ("\u2212", (118.0, 296.0, 121.7, 296.8), (117.8, 293.9, 121.9, 299.5)),
+        (" ", (121.9, 293.9, 123.3, 299.5), (121.9, 293.9, 123.3, 299.5)),
+        ("3", (123.5, 294.8, 126.2, 299.2), (123.3, 293.5, 126.4, 299.8)),
+    ]
+    monkeypatch.setattr(
+        pypdfium2.raw, "FPDFText_GetUnicode", lambda _raw, index: ord(raised_chars[index][0])
+    )
+    # Generated space (index 3) is dropped.
+    monkeypatch.setattr(
+        pypdfium2.raw, "FPDFText_IsGenerated", lambda _raw, index: 1 if index == 3 else 0
+    )
+    gen_records = _build_page_char_records(_BoxTextPage(raised_chars))
+    assert _reconstruct_text_from_records(gen_records, 100.0, 285.0, 135.0, 305.0) == "10\u22123"
+
+    # Negative control 1: printed space (gen=0) is kept.
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_IsGenerated", lambda _raw, _index: 0)
+    printed_records = _build_page_char_records(_BoxTextPage(raised_chars))
+    assert (
+        _reconstruct_text_from_records(printed_records, 100.0, 285.0, 135.0, 305.0) == "10\u2212 3"
+    )
+
+    # Negative control 2: baseline subtraction "10 − 3" keeps its generated space.
+    baseline_chars = [
+        ("1", (106.5, 290.8, 111.0, 297.2), (106.2, 289.2, 111.3, 298.2)),
+        ("0", (111.5, 290.8, 116.4, 297.2), (111.3, 289.2, 116.7, 298.2)),
+        ("\u2212", (118.0, 293.0, 121.7, 293.8), (117.8, 289.2, 121.9, 298.2)),
+        (" ", (121.9, 289.2, 123.3, 298.2), (121.9, 289.2, 123.3, 298.2)),
+        ("3", (123.5, 290.8, 126.2, 297.2), (123.3, 289.2, 126.4, 298.2)),
+    ]
+    monkeypatch.setattr(
+        pypdfium2.raw, "FPDFText_GetUnicode", lambda _raw, index: ord(baseline_chars[index][0])
+    )
+    monkeypatch.setattr(
+        pypdfium2.raw, "FPDFText_IsGenerated", lambda _raw, index: 1 if index == 3 else 0
+    )
+    base_records = _build_page_char_records(_BoxTextPage(baseline_chars))
+    assert _reconstruct_text_from_records(base_records, 100.0, 285.0, 135.0, 305.0) == "10 \u2212 3"
