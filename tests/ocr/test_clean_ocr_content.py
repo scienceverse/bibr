@@ -173,3 +173,29 @@ def test_short_repeat_filter_never_eats_legitimate_tables_or_citations():
     )
     assert 256 <= len(citations) < 2048
     assert clean_ocr_content(citations) == citations
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("- b.moss@example.org", "* b.moss@example.org"),
+        (
+            "1 Harbour Institute, Oslo, Norway\n\n- b.moss@example.org (BM)",
+            "1 Harbour Institute, Oslo, Norway\n\n* b.moss@example.org (BM)",
+        ),
+    ],
+)
+def test_the_star_of_a_contact_line_is_put_back(raw, expected):
+    assert clean_ocr_content(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- a.kell@example.org\n- b.moss@example.org",
+        "- The panel wrote to b.moss@example.org.",
+        "Contact: a-kell@example.org",
+    ],
+)
+def test_the_marks_of_a_list_stay(text):
+    assert clean_ocr_content(text) == text

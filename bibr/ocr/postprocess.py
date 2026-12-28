@@ -22,6 +22,12 @@ _NUMBERED_PAREN_RE = re.compile(r"^(\(|\uff08)(\d+|[A-Za-z])(\)|\uff09)(.+)$")
 # "1.text" or "1)text" or "A)text" → "1. text" etc.
 _NUMBERED_DOT_RE = re.compile(r"^(\d+|[A-Za-z])(\.|\)|\uff09)(.+)$")
 
+# The star of a contact line, which the OCR model writes as a Markdown bullet:
+# "- name@host". A list of addresses has more than one such line.
+_BULLET_ADDRESS_RE = re.compile(
+    r"^[ \t]*-[ \t]+(?=[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b)", re.MULTILINE
+)
+
 # A leading literal "\t" is a GLM-OCR tab artifact in prose, but in a formula
 # it is the start of \theta, \tau, \text, \tilde or \times.  Formula regions
 # strip a leading one only when no command name follows.  A trailing one
@@ -368,6 +374,7 @@ def clean_ocr_content(content: str, *, formula: bool = False) -> str:
     * Remove hallucinated repeated content (full mode >=2,048 chars; guarded
       catastrophic-loop mode for 256..2,047 chars skipping tabular markup).
     * Normalise numbered-list items (``(1)text`` → ``(1) text``).
+    * Put back the star of a contact line (``- name@host`` → ``* name@host``).
 
     Only OCR output needs this: text taken from the PDF text layer carries
     none of these artifacts. ``formula=True`` marks LaTeX from a formula
@@ -405,6 +412,8 @@ def clean_ocr_content(content: str, *, formula: bool = False) -> str:
     # 4. Normalise numbered-list formatting
     if formula:
         return result.strip()
+    if "@" in result and len(_BULLET_ADDRESS_RE.findall(result)) == 1:
+        result = _BULLET_ADDRESS_RE.sub("* ", result)
     #    Full-width parentheses become ASCII whether or not a space goes in.
     m = _NUMBERED_PAREN_RE.match(result)
     if m:

@@ -1060,21 +1060,46 @@ class AuthorEmailHarvester:
         if not authors:
             return
 
+        from bibr.extract.contact_block import printed_contacts
         from bibr.paper_contents import CanonicalSection
 
-        # Skip references section so reference URLs/DOIs/emails don't bleed in.
-        section_type_by_id = {s.section_id: s.section_type for s in self.contents.sections}
-        sentences = _expand_braced_emails(
-            _with_drawn_envelopes(
-                [
-                    s
-                    for s in self.contents.sentences
-                    if section_type_by_id.get(s.section_id) != CanonicalSection.REFERENCES
-                ],
-                self._document,
-            )
-        )
+        def without_references(contents: PaperContents) -> list:
+            """Reference URLs, DOIs and addresses are no author's."""
+            references = {
+                s.section_id
+                for s in contents.sections
+                if s.section_type == CanonicalSection.REFERENCES
+            }
+            return [s for s in contents.sentences if s.section_id not in references]
 
+        # Whom the paper names for correspondence outranks what an address spells. The names
+        # can go on behind the rows of the selected block.
+        scoped = without_references(self.contents)
+        ids = {getattr(s, "text_id", id(s)) for s in scoped}
+        rows = without_references(self._document)
+        known = {getattr(s, "text_id", id(s)) for s in rows}
+        rows += [s for s in scoped if getattr(s, "text_id", id(s)) not in known]
+        contacts = printed_contacts(
+            _with_drawn_envelopes(rows, self._document),
+            authors,
+            [s.header or "" for s in self.contents.sections],
+            {n for n, s in enumerate(rows) if getattr(s, "text_id", id(s)) in ids},
+        )
+        for contact in contacts:
+            if contact.email:
+                for author in authors:
+                    if (author.email or "").lower() == contact.email.lower():
+                        author.email = None
+                contact.author.email = contact.email
+        self._harvest_rows(
+            authors, _expand_braced_emails(_with_drawn_envelopes(scoped, self._document))
+        )
+        if contacts:
+            for author in authors:
+                author.corresponding = any(author is contact.author for contact in contacts)
+
+    def _harvest_rows(self, authors: list[PaperAuthor], sentences: list) -> None:
+        """The rules that read row by row; :meth:`harvest` describes them."""
         # A sole author with an explicit correspondence cue is the corresponding author,
         # which also lets sole-author fallback attach opaque local-part emails.
         if (
