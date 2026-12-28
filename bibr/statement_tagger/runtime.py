@@ -440,11 +440,12 @@ class StatementTagger:
         out = np.zeros((len(pairs), len(self.labels)), dtype=np.float32)
         if not pairs:
             return out
-        # Length-sorted batches pad less; smaller micro-batches on CPU avoid
-        # padding short headings to 256-token paragraphs.
+        # On a graphics card, length-sorted batches pad less. A processor runs one block at a
+        # time: its INT8 graph scales the numbers of a whole batch at once, and a statement
+        # could come or go with the paragraphs beside it. It takes no longer without padding.
         order = np.argsort([len(c) + len(t) for c, t in pairs], kind="stable")
         on_gpu = getattr(self, "device", None) == "cuda"
-        step = self.batch_size if on_gpu else max(1, min(self.batch_size, 8))
+        step = self.batch_size if on_gpu else 1
         defer = getattr(self._session, "defer_shrink", None)
         chunks = [
             (order[begin : begin + step], [pairs[j] for j in order[begin : begin + step]])

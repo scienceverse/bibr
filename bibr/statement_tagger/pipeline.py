@@ -250,12 +250,14 @@ def _field_statements(
     blocks: Sequence[ContentBlock],
     rows_by_id: dict[int, PaperSentence],
     sections: dict[int, PaperSection],
+    *,
+    rules_found: bool,
 ) -> list[tuple[TaggedStatement, list[PaperSentence]]]:
     """The statements of a field with their rows, without those tagged by mistake.
 
     An address without a word of the field is none. Text of another section
     without such a word (a Methods paragraph), and a "Disclosure" that tells no
-    interest, are left out when there is another statement.
+    interest, are left out when there is another statement, the rules' included.
     """
     from bibr.extract.integrity_statements import (
         _answer_to_other_heading,
@@ -286,7 +288,7 @@ def _field_statements(
             field == "coi_statement" and discloses_other_matter(section, rows, sections.values())
         )
         (aside if beside else found).append((statement, rows))
-    return found or aside
+    return found if found or rules_found else aside
 
 
 def _field_candidates(
@@ -309,9 +311,12 @@ def _field_candidates(
     for tagger_type, field in FIELD_TYPES.items():
         if field in answered:
             continue  # the rules paired the label with its answer
-        flag = "replaces_rules" if resolution.candidate_indices(field) else "rules_found_none"
+        rules_found = bool(resolution.candidate_indices(field))
+        flag = "replaces_rules" if rules_found else "rules_found_none"
         own = [statement for statement in statements if statement.type == tagger_type]
-        for statement, whole in _field_statements(field, own, blocks, rows_by_id, sections):
+        for statement, whole in _field_statements(
+            field, own, blocks, rows_by_id, sections, rules_found=rules_found
+        ):
             rows = rows_of_statement(field, whole, sections)
             # A heading is the statement's own only when its heading block is in the run.
             first = next(

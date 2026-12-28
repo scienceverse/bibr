@@ -434,6 +434,34 @@ def test_body_text_on_other_matter_is_left_out_where_the_statement_is_found(
     assert getattr(metadata, field) == (statement if stated else REGISTERED)
 
 
+@pytest.mark.parametrize(
+    ("kind", "field", "heading", "type_", "statement"),
+    [
+        ("coi", "coi_statement", "Competing interests", CanonicalSection.COI, "None declared."),
+        ("ethics", "ethics_statement", "Ethics statement", CanonicalSection.ETHICS, APPROVAL),
+        (
+            "funding",
+            "funding_statement",
+            "Funding",
+            CanonicalSection.FUNDING,
+            "The Alpine Science Board funded the work.",
+        ),
+    ],
+)
+def test_body_text_on_other_matter_does_not_replace_the_statement_of_the_rules(
+    kind, field, heading, type_, statement
+):
+    contents = _paper(
+        [
+            (1, "Methods", 1, CanonicalSection.METHODS, [(REGISTERED, 1)]),
+            (2, heading, 1, type_, [(statement, 2)]),
+        ]
+    )
+    # The tagger tags the paragraph of the methods and misses the statement.
+    _, _, metadata = _resolve(contents, SpanTagger(kind, REGISTERED))
+    assert getattr(metadata, field) == statement
+
+
 def test_a_discussion_paragraph_is_left_out_where_the_ethics_statement_is_found():
     advice = "Doctors can use these results to plan the care of their patients."
     contents = _paper(
