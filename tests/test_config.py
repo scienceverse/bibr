@@ -1427,9 +1427,9 @@ def test_llm_provider_swap_follows_an_unset_model():
     assert opts.model == "llama-3.3-70b-versatile"
 
 
-def test_front_tagger_names_the_published_repo_and_stays_off_for_xl_runs(monkeypatch):
-    """The id is ready for standard mode, which turns the tagger on for itself; an XL run
-    keeps it off until ML_FRONT_TAGGER_MODE says otherwise."""
+def test_front_tagger_names_the_published_repo_and_each_run_decides_its_mode(monkeypatch):
+    """The id is ready for the runs that ask the tagger: every standard one, and an XL run
+    with a local LLM (bibr.run_mode.front_tagger_mode)."""
     monkeypatch.delenv("ML_FRONT_TAGGER_MODEL_ID", raising=False)
     monkeypatch.delenv("ML_FRONT_TAGGER_MODE", raising=False)
     from bibr.config import GlobalSettings
@@ -1437,8 +1437,8 @@ def test_front_tagger_names_the_published_repo_and_stays_off_for_xl_runs(monkeyp
 
     s = GlobalSettings()
     assert s.ml.front_tagger_model_id == "scienceverse/bibr-front-tagger"
-    assert s.ml.front_tagger_mode == "off"
+    assert s.ml.front_tagger_mode == "auto"
     standard = standard_settings(s)
     assert standard.ml.front_tagger_mode == "only"
     assert standard.ml.front_tagger_model_id == "scienceverse/bibr-front-tagger"
-    assert s.ml.front_tagger_mode == "off"
+    assert s.ml.front_tagger_mode == "auto"

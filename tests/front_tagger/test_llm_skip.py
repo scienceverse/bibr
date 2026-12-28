@@ -44,13 +44,14 @@ async def test_tagged_answer_skips_the_two_calls():
     assert result._front_tagger_parts == {"title_keywords", "authors"}
 
 
-def _extractor(result, mode="primary"):
+def _extractor(result, mode="primary", resolution=None):
     ml = SimpleNamespace(front_tagger_mode=mode, front_tagger_min_confidence=0.9)
-    return SimpleNamespace(
-        _settings=SimpleNamespace(ml=ml),
-        contents=SimpleNamespace(front_tagger_result=result),
-        file_hash="h",
-    )
+    extractor = CoreMetadataExtractor.__new__(CoreMetadataExtractor)
+    extractor._settings = SimpleNamespace(ml=ml)
+    extractor.contents = SimpleNamespace(front_tagger_result=result)
+    extractor.file_hash = "h"
+    extractor._front_matter_resolution = resolution
+    return extractor
 
 
 def _accepted(extractor, block_text):
@@ -69,6 +70,27 @@ def test_an_unlinked_byline_still_saves_the_title_call():
     block = "Prevalence of Handedness\nThais de Oliveira"
     used = _accepted(_extractor(_tagged(problems=["affiliations_unlinked"])), block)
     assert used.title_keywords is not None and used.byline is None
+
+
+@pytest.mark.parametrize(
+    ("byline", "is_whole"),
+    [
+        ("Thais de Oliveira1,2", True),
+        ("Thais de Oliveira1 and Ann Lee2", False),
+        ("Hang (Heather) Do1, Thais de Oliveira2", False),
+    ],
+)
+def test_a_name_the_tagger_left_out_leaves_the_authors_to_the_llm(byline, is_whole):
+    from tests.extract.test_core_metadata_front_matter import _candidate, _resolution
+
+    title = "Prevalence of Handedness"
+    resolution = _resolution(
+        _candidate("c1", title, roles=frozenset({"title"}), text_ids=(1,)),
+        _candidate("c2", byline, roles=frozenset({"byline"}), text_ids=(2,)),
+    )
+    used = _accepted(_extractor(_tagged(), resolution=resolution), f"{title}\n{byline}")
+    assert used.title_keywords is not None
+    assert (used.byline is not None) is is_whole
 
 
 async def test_a_partial_answer_asks_only_for_the_missing_call():

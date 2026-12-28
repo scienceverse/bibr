@@ -63,6 +63,7 @@ async def test_pipeline_constructor_threads_settings_and_runner_cleans_up():
 
     stage = _RecordingParseStage()
     pipeline = _make_pipeline([stage])
+    pipeline.settings.ml.front_tagger_mode = "off"  # else each run decides it, on a copy
     fs = FileState(path=Path("paper.pdf"))
     fs.free_pre_parse = MagicMock()
 
@@ -114,6 +115,7 @@ async def test_a_standard_chunk_runs_on_the_overlay_and_an_xl_chunk_on_the_pipel
 async def test_the_pipeline_default_config_can_be_standard():
     stage = _SettingsRecorder()
     pipeline = _make_pipeline([stage])
+    pipeline.settings.ml.front_tagger_mode = "off"
     pipeline._config = RunConfig(mode="standard")
 
     await pipeline.process_chunk([FileState(path=Path("a.pdf"))], progress=NullProgress())
@@ -131,6 +133,7 @@ async def test_no_llm_alone_keeps_the_pipelines_settings():
     """``--no-llm`` is not the overlay: its settings and behaviour are unchanged."""
     stage = _SettingsRecorder()
     pipeline = _make_pipeline([stage])
+    pipeline.settings.ml.front_tagger_mode = "off"
 
     await pipeline.process_chunk(
         [FileState(path=Path("a.pdf"))], progress=NullProgress(), config=RunConfig(no_llm=True)

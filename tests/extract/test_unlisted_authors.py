@@ -67,6 +67,9 @@ def test_a_complete_list_raises_nothing(rows):
         ("Ana Maria Ruiz1, Bo Lee2, Carl de Souza1", [ANA, CARL], "Bo Lee"),
         ("ANA MARIA RUIZ, BO LEE, CARL DE SOUZA", [ANA, CARL], "BO LEE"),
         ("Ana Maria Ruiz, José F. Peña, PhD, Bo Lee", [ANA, BO], "José F. Peña"),
+        # Another first name in brackets or quotes.
+        ("Hang (Heather) Do1, Ana Maria Ruiz1, Bo Lee2", [ANA, BO], "Hang (Heather) Do"),
+        ("Ana Maria Ruiz, William “Bill” Orr, Bo Lee", [ANA, BO], "William “Bill” Orr"),
         (
             "Ana Maria Ruiz, Bo Lee, Carl de Souza",
             [ANA, ("Carla", "de Souza")],
@@ -77,6 +80,12 @@ def test_a_complete_list_raises_nothing(rows):
 def test_a_missing_author_is_named(row, listed, message):
     issues = _issues([row], listed)
     assert issues["MISSING"] == f"The byline prints names that the list of authors lacks: {message}"
+
+
+@pytest.mark.parametrize("given", ["Ana Maria", "Ana Maria (Annie)"])
+def test_a_listed_author_with_a_nickname_is_not_missing(given):
+    row = "Ana Maria (Annie) Ruiz1, Bo Lee2, Carl de Souza1"
+    assert "MISSING" not in _issues([row], [(given, "Ruiz"), BO, CARL])
 
 
 @pytest.mark.parametrize(

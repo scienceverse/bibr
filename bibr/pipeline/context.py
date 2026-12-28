@@ -120,14 +120,14 @@ class RunConfig:
     def effective_settings(self, settings: GlobalSettings) -> GlobalSettings:
         """Apply the run's mode before selecting models or resolving request defaults.
 
-        A structure-only run skips the standard overlay, including its front tagger.
+        A structure-only run skips the standard overlay and the front tagger.
         The base settings can be shared by standard and XL requests on one worker.
         """
-        if self.mode != "standard" or self.no_llm:
-            return settings
-        from bibr.run_mode import standard_settings
+        from bibr.run_mode import run_settings
 
-        return standard_settings(settings)
+        return run_settings(
+            settings, mode=self.mode, llm_backend=self.llm_backend, no_llm=self.no_llm
+        )
 
     def reference_strategies(self, settings: GlobalSettings) -> tuple[str, str]:
         """Resolve this run's overrides against its mode-specific settings."""

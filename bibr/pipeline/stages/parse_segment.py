@@ -187,8 +187,7 @@ async def _tag_front_matter(
         tagger = await asyncio.to_thread(ensure, settings)
         if tagger is None:
             return None
-        # The run decides: a standard run reads the front matter with the local rules,
-        # an XL run leaves those readings to the LLM.
+        # The run decides (bibr.run_mode.run_settings): the local rules go with the tagger.
         rules = bool(getattr(settings, "FRONT_TAGGER_RULES", False))
         min_confidence = getattr(getattr(settings, "ml", None), "front_tagger_min_confidence", None)
         from bibr.extract.front_role import build_front_regions

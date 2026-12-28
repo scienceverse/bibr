@@ -17,6 +17,8 @@ column name, and names the tables to check first.
   while it is online, or copy the model there. Without it, bibr only warns and rebuilds
   tables from the positions of the words alone, which is much worse.
 - Papers in the OCR cache are read again once.
+- With one of bibr's own language models, `--xl` and `--llm` also need the model that
+  Standard mode reads title pages with (0.3 GB). bibr downloads it if it is not there yet.
 - If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old model, remove the
   setting. bibr cannot use that model any more: it logs a warning and rebuilds tables
   from the positions of the words alone.
@@ -52,6 +54,12 @@ column name, and names the tables to check first.
 
 ### Changed
 
+- With one of bibr's own language models, which `--llm local` loads unless you name
+  another, `--xl` and `--llm` read title, authors, abstract and keywords the way Standard
+  mode does. They ask the language model only where that reading is unsure, or leaves out a
+  name the byline prints. In our 420 test papers the abstracts were better, the author
+  lists at least as good, and a run took about 20% less time. With any other model nothing
+  changes. `ML_FRONT_TAGGER_MODE=off` asks the language model for everything, as before.
 - Standard mode finds the rows and columns of tables with another model,
   [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl) by APEX:E3. bibr loads it from
   [our unchanged copy](https://huggingface.co/scienceverse/bibr-ae3-tl). It looks at the

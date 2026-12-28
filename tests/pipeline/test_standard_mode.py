@@ -1989,13 +1989,13 @@ async def test_a_standard_run_loads_the_tagger_from_its_own_settings_and_device(
     loads: list[tuple] = []
     result = await standard_page_run(tmp_path, monkeypatch, tagger=PageTagger(), tagger_loads=loads)
 
-    # The pipeline's settings have the tagger off; the standard overlay turned it on, with the
+    # The pipeline's settings leave the mode open; the standard overlay turned the tagger on, with the
     # configured model, and the session opened on the device the run uses (on macOS the
     # tagger always runs on the CPU).
     import sys
 
     device = "cpu" if sys.platform == "darwin" else LocalPipeline(crossref=False).device
-    assert GlobalSettings().ml.front_tagger_mode == "off"
+    assert GlobalSettings().ml.front_tagger_mode == "auto"
     assert loads == [
         (
             GlobalSettings().ml.front_tagger_model_id,

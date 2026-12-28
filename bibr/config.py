@@ -2287,14 +2287,14 @@ class MlOptions(_BibrSettings):
     # Front-matter tagger (bibr/front_tagger/): an encoder + CRF that labels the
     # printed title, names, affiliations and abstract on the first two pages, so
     # the title/keywords and authors LLM calls run only when it is unsure.
-    # Off by default until it is measured against the LLM on the dev sets;
-    # standard mode (PIPELINE_MODE) sets 'only' for the run.
-    front_tagger_mode: Literal["off", "primary", "only"] = Field(
-        "off",
-        description="'primary' takes title, abstract, keywords and authors from the front-matter "
-        "tagger when it is confident and asks the LLM otherwise; 'only' takes the tagger's "
-        "answer whatever its confidence and never asks the LLM for them (what standard mode sets); "
-        "'off' always asks the LLM.",
+    # bibr.run_mode.run_settings decides 'auto' for each run; standard mode sets 'only'.
+    front_tagger_mode: Literal["auto", "off", "primary", "only"] = Field(
+        "auto",
+        description="Who reads title, abstract, keywords and authors when a run has an LLM. "
+        "'primary': the front-matter tagger where it is confident, else the LLM. 'off': always "
+        "the LLM. 'auto': 'primary' when the LLM is one of bibr's own models (what `--llm local` "
+        "loads by default), 'off' with any other. 'only': the tagger alone, whatever its "
+        "confidence, as standard mode does.",
     )
     front_tagger_model_id: str | None = Field(
         "scienceverse/bibr-front-tagger",
@@ -2928,8 +2928,8 @@ class GlobalSettings(_BibrSettings):
         False,
         description="Read the front matter with the local rules that put right what the tagger "
         "alone leaves wrong: author names and keywords it cut short, abstracts it split, "
-        "affiliations it left untagged, and the title's language. Standard mode sets it; an XL "
-        "run leaves those readings to the LLM.",
+        "affiliations it left untagged, and the title's language. A run that asks the tagger "
+        "sets it; where the LLM reads the front matter, those readings are left to it.",
     )
     EQUATION_REPAIR_GLITCHES: bool = Field(
         False,

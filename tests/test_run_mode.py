@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from bibr.clients.llm import preflight_credentials
 from bibr.config import GlobalSettings, compute_behavior_fingerprint
 from bibr.exceptions import InputValidationError
+from bibr.pipeline.context import RunConfig
 from bibr.presets import InvalidPresetError, PresetManager
 from bibr.run_mode import (
     STANDARD_SKIPS,
@@ -423,13 +424,68 @@ def test_mode_rejects_other_values(monkeypatch):
 
 def test_front_tagger_mode_takes_only(monkeypatch):
     monkeypatch.delenv("ML_FRONT_TAGGER_MODE", raising=False)
-    assert GlobalSettings().ml.front_tagger_mode == "off"  # XL mode downloads nothing
-    for value in ("off", "primary", "only"):
+    assert GlobalSettings().ml.front_tagger_mode == "auto"
+    for value in ("auto", "off", "primary", "only"):
         monkeypatch.setenv("ML_FRONT_TAGGER_MODE", value)
         assert GlobalSettings().ml.front_tagger_mode == value
     monkeypatch.setenv("ML_FRONT_TAGGER_MODE", "always")
     with pytest.raises(ValidationError):
         GlobalSettings()
+
+
+@pytest.mark.parametrize(
+    ("setting", "backend", "model", "no_llm", "expected"),
+    [
+        # One of bibr's own models, which a managed server loads when no other is named.
+        ("auto", "vllm", None, False, "primary"),
+        ("auto", "llama-cpp", None, False, "primary"),
+        ("auto", "vllm", "scienceverse/bibr-extract-qwen35-2b", False, "primary"),
+        ("auto", "llama-cpp", "/models/Bibr-Extract-Qwen35-4b-Q8_0.gguf", False, "primary"),
+        ("auto", "rapid-mlx", "scienceverse/bibr-extract-qwen35-4b-mlx", False, "primary"),
+        ("auto", "cloud", "scienceverse/bibr-extract-qwen35-4b", False, "primary"),
+        # Another model, or a structure-only run, which reads no front matter.
+        ("auto", "vllm", "Qwen/Qwen3.8-27B", False, "off"),
+        ("auto", "rapid-mlx", None, False, "off"),
+        ("auto", "llmster", None, False, "off"),
+        ("auto", "cloud", None, False, "off"),
+        ("auto", "cloud", "claude-haiku-5-5", False, "off"),
+        ("auto", "vllm", None, True, "off"),
+        # What the user chose stands.
+        ("off", "vllm", None, False, "off"),
+        ("primary", "cloud", None, False, "primary"),
+        ("only", "cloud", None, False, "only"),
+    ],
+)
+def test_a_run_with_bibrs_own_llm_asks_the_front_tagger_first(
+    setting, backend, model, no_llm, expected
+):
+    settings = GlobalSettings()
+    settings.ml.front_tagger_mode = setting
+    if model:
+        setattr(settings.llm, "model" if backend == "cloud" else "local_model", model)
+    run = RunConfig(mode="xl", llm_backend=backend, no_llm=no_llm).effective_settings(settings)
+    assert run.ml.front_tagger_mode == expected
+    assert run.FRONT_TAGGER_RULES is (expected != "off")  # the rules go with the tagger
+    assert settings.ml.front_tagger_mode == setting and settings.FRONT_TAGGER_RULES is False
+
+
+def test_a_run_knows_the_model_that_its_llm_server_enters_later():
+    settings = GlobalSettings()
+    run = RunConfig(mode="xl", llm_backend="vllm").effective_settings(settings)
+    assert run is not settings
+    # What bibr.local.vllm_llm writes when the server is up, after the run has its settings.
+    settings.llm.provider = "openai"
+    settings.llm.model = "scienceverse/bibr-extract-qwen35-4b"
+    settings.pipeline.max_concurrent_post_parse = 9
+    assert (run.llm.provider, run.llm.model) == ("openai", settings.llm.model)
+    assert run.pipeline.max_concurrent_post_parse == 9
+    assert (run.ml.front_tagger_mode, settings.ml.front_tagger_mode) == ("primary", "auto")
+
+
+def test_a_run_with_nothing_left_to_decide_keeps_its_settings():
+    settings = GlobalSettings()
+    settings.ml.front_tagger_mode = "off"
+    assert RunConfig(mode="xl").effective_settings(settings) is settings
 
 
 def test_the_mode_is_part_of_the_cache_fingerprint(monkeypatch):

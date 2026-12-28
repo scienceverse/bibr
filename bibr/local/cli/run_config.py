@@ -517,14 +517,16 @@ def _preflight_model_overrides(config: ResolvedRunConfig, warn=None) -> str | No
     loaded: ``warn`` receives one line for it, naming the setting and why.
     """
     from bibr.config import Settings, snapshot_settings
+    from bibr.run_mode import run_settings
     from bibr.utils.model_overrides import check_model_overrides
 
     try:
-        settings = snapshot_settings(Settings)
-        if getattr(config, "mode", "xl") == "standard" and not getattr(config, "no_llm", False):
-            from bibr.run_mode import standard_settings
-
-            settings = standard_settings(settings)
+        settings = run_settings(
+            snapshot_settings(Settings),
+            mode=getattr(config, "mode", "xl"),
+            llm_backend=getattr(config, "llm_backend", "cloud"),
+            no_llm=getattr(config, "no_llm", False) is True,
+        )
         if config.refs:
             settings.REF_PARSE_STRATEGY = config.refs
         if config.ref_seg:

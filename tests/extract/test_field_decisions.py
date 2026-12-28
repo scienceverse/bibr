@@ -60,6 +60,8 @@ _OTHER_OBJECTS = {
     ("input/docx_front.py", "read.model_copy"),
     # The same answer without what a run with the tagger alone does not export.
     ("extract/core_metadata.py", "title_keywords.model_copy"),
+    # The same answer's authors, held against the names in the byline.
+    ("extract/core_metadata.py", "byline.authors"),
     # PaperMetadata's own copy, which drops the receipts of the fields an
     # update rewrites.
     ("models.py", "super().model_copy"),

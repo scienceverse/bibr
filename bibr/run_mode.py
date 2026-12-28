@@ -286,6 +286,56 @@ def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     return standard
 
 
+def front_tagger_mode(
+    settings: GlobalSettings, *, llm_backend: str = "cloud", no_llm: bool = False
+) -> str:
+    """``ML_FRONT_TAGGER_MODE`` of a run that is not standard, with ``auto`` decided.
+
+    The tagger and bibr's own small LLMs were measured against each other: the tagger reads the
+    title page better and faster where it is confident, so it goes first. Other LLMs are asked
+    for everything.
+    """
+    mode = getattr(settings.ml, "front_tagger_mode", "off")
+    if mode != "auto":
+        return mode
+    return "primary" if not no_llm and _asks_bibrs_own_llm(settings, llm_backend) else "off"
+
+
+def _asks_bibrs_own_llm(settings: GlobalSettings, llm_backend: str) -> bool:
+    names = {
+        "cloud": ["model"],
+        "llmster": ["llmster_model"],
+        "rapid-mlx": ["local_model", "rapid_mlx_model"],
+    }.get(llm_backend)
+    llm = getattr(settings, "llm", None)
+    for name in names or ["local_model"]:
+        if model := getattr(llm, name, None):
+            return "bibr-extract" in model.lower()
+    return names is None  # the other managed servers load one of bibr's own by default
+
+
+def run_settings(
+    settings: GlobalSettings, *, mode: str, llm_backend: str = "cloud", no_llm: bool = False
+) -> GlobalSettings:
+    """The settings of one run. ``settings`` itself is not changed.
+
+    A standard run takes :func:`standard_settings`. Any other gets its front-matter tagger's
+    mode decided (:func:`front_tagger_mode`), with the local rules on where the tagger is asked.
+    """
+    if mode == "standard" and not no_llm:
+        return standard_settings(settings)
+    tagger = front_tagger_mode(settings, llm_backend=llm_backend, no_llm=no_llm)
+    rules = settings.FRONT_TAGGER_RULES or tagger != "off"
+    if (tagger, rules) == (settings.ml.front_tagger_mode, settings.FRONT_TAGGER_RULES):
+        return settings
+    # The rest stays shared: the server of a local LLM writes its model and limits into
+    # settings.llm and settings.pipeline when it starts, which is after this.
+    run = settings.model_copy()
+    run.ml = settings.ml.model_copy(update={"front_tagger_mode": tagger})
+    run.FRONT_TAGGER_RULES = rules
+    return run
+
+
 @functools.cache
 def _log_local_strategy(name: str, asked: str, used: str) -> None:
     # Once per process and value: the run makes the same swap every time.

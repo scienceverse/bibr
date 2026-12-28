@@ -636,7 +636,7 @@ class TestLocalPipelineMode:
         pipe = LocalPipeline(no_llm=True, mode="standard", settings=keyless_settings)
         assert pipe.mode == "xl"
         assert pipe._config.mode == "xl"
-        assert pipe._settings_for(pipe._config) is pipe.settings
+        assert pipe._settings_for(pipe._config).ml.front_tagger_mode == "off"
 
     def test_default_and_auto_with_no_llm_configured_are_standard(self, keyless_settings):
         for requested in (None, "auto"):
@@ -677,12 +677,14 @@ class TestLocalPipelineMode:
         with pytest.raises(InputValidationError, match="Unknown run mode"):
             LocalPipeline(mode="turbo", settings=keyless_settings)
 
-    def test_a_standard_run_turns_the_front_tagger_on_and_an_xl_run_leaves_it(self, keyed_settings):
+    def test_the_mode_and_the_backend_decide_about_the_front_tagger(self, keyed_settings):
         standard = LocalPipeline(mode="standard", settings=keyed_settings)
-        xl = LocalPipeline(mode="xl", settings=keyed_settings)
+        cloud = LocalPipeline(mode="xl", settings=keyed_settings)
+        local = LocalPipeline(mode="xl", llm_backend="vllm", settings=keyed_settings)
         assert standard._settings_for(standard._config).ml.front_tagger_mode == "only"
-        assert xl._settings_for(xl._config) is xl.settings
-        assert xl.settings.ml.front_tagger_mode == keyed_settings.ml.front_tagger_mode
+        assert cloud._settings_for(cloud._config).ml.front_tagger_mode == "off"
+        assert local._settings_for(local._config).ml.front_tagger_mode == "primary"
+        assert cloud.settings.ml.front_tagger_mode == keyed_settings.ml.front_tagger_mode
 
     def test_the_standard_overlay_leaves_the_pipelines_own_settings_alone(self, keyless_settings):
         pipe = LocalPipeline(mode="standard", settings=keyless_settings)

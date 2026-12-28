@@ -39,6 +39,9 @@ _KEY_RE = re.compile(
     r"(?<=[^\W\d_])(?:\s?,)?[\d¹²³⁰-⁹]{1,2}(?:[-–,][\d¹²³⁰-⁹]{1,2})*(?![^\W_¹²³⁰-⁹])"
 )
 _KEY = " | "  # What stands for it in the text that is searched for names.
+# A second first name in brackets or quotes: "Hang (Heather) Do", "William “Bill” Orr".
+_NICKNAME = r" [(“‘\"'][^\W\d_]{2,15}[)”’\"'](?= [^\W\d_])"
+_NICKNAME_RE = re.compile(rf"(?<=[^\W\d_]){_NICKNAME}")
 # Behind these words a row names no author any more: "Received: 27 April", "Department of".
 _BELOW_THE_NAMES = _BYLINE_SUFFIX_STOP_WORDS | {"cite", "key", "keywords"}
 
@@ -88,7 +91,7 @@ def unlisted_names(
 
 
 def _in_row(row: str, authors: Sequence[PaperAuthor], has_title: bool = False) -> _Row:
-    text = _name_text(_KEY_RE.sub(_KEY, _DEGREE_RE.sub(";", row)))
+    text = _name_text(_KEY_RE.sub(_KEY, _DEGREE_RE.sub(";", _NICKNAME_RE.sub("", row))))
     words = list(_NAME_TOKEN_RE.finditer(text))
     tokens = tuple(word.group().casefold() for word in words)
     printed = {
@@ -179,6 +182,7 @@ def _name(words: list[str], in_capitals: bool) -> list[str]:
 def _as_printed(name: Sequence[str], row: str) -> str:
     """The name with the accents and full stops of the row."""
     letters = (r"[\u0300-\u036f]*".join(map(re.escape, word)) for word in name)
-    match = re.search(r"[\u0300-\u036f]*[.\s]*".join(letters), unicodedata.normalize("NFKD", row))
+    between = rf"[\u0300-\u036f]*(?:{_NICKNAME})?[.\s]*"
+    match = re.search(between.join(letters), unicodedata.normalize("NFKD", row))
     printed = match.group() if match else " ".join(name)
     return unicodedata.normalize("NFC", " ".join(printed.split()))

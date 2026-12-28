@@ -4157,7 +4157,8 @@ class CoreMetadataExtractor:
         Each part (title/keywords, authors) must then be complete and
         confident on its own; a part that is not goes to its LLM call, so a
         paper whose affiliations are printed past page 2 still saves the
-        title/keywords call.
+        title/keywords call. So do the authors when the byline prints a name
+        the tagger left out.
         """
         ml = self._settings.ml
         result = getattr(self.contents, "front_tagger_result", None)
@@ -4173,6 +4174,9 @@ class CoreMetadataExtractor:
             return None
         title_reasons = result.title_reasons(threshold)
         byline_reasons = result.byline_reasons(threshold)
+        is_sure = result.byline is not None and not byline_reasons
+        if is_sure and self._leaves_out_a_name(result.byline, title):
+            byline_reasons = ["name_left_out"]
         if title_reasons and byline_reasons:
             logger.info(
                 "Front-matter tagger not used (hash=%s): %s",
@@ -4200,6 +4204,15 @@ class CoreMetadataExtractor:
             title_keywords=None if title_reasons else result.title_keywords,
             byline=None if byline_reasons else result.byline,
         )
+
+    def _leaves_out_a_name(self, byline: AuthorsLLM, title: str) -> bool:
+        """Whether the selected byline prints a name that the tagger's authors lack."""
+        if (resolution := self._front_matter_resolution) is None:
+            return False
+        from bibr.extract.unlisted_authors import unlisted_names
+
+        authors = self._convert_llm_authors(byline.authors, tagged=True)
+        return bool(unlisted_names(build_byline_group(resolution), authors, title))
 
     def _tagged_core_metadata(self) -> CoreMetadataLLM:
         """The front-matter tagger's answer as the core-metadata record.

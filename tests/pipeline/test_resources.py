@@ -721,6 +721,7 @@ def test_preload_honors_pipeline_overrides_and_keeps_going_on_failure():
 
     rm = _tagger_manager("primary")
     rm._settings.pipeline.mode = "standard"
+    rm._settings.FRONT_TAGGER_RULES = True
     rm._settings.REF_PARSE_STRATEGY = "off"
     config = RunConfig(mode="xl", ref_parse_strategy="ner")
     with (

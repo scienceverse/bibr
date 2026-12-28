@@ -82,7 +82,6 @@ SETTING_MATURITY: dict[str, FeatureMaturity] = {
     # Opt-in experimental features (visible with explicit [Experimental] tag)
     "LLM_MERGED_CORE_METADATA": FeatureMaturity.EXPERIMENTAL,
     "LLM_POINTER_OUTPUTS": FeatureMaturity.EXPERIMENTAL,
-    "ML_FRONT_TAGGER_MODE": FeatureMaturity.EXPERIMENTAL,
     "OCR_NATIVE_TEXT_FORMULA_NUMBER": FeatureMaturity.EXPERIMENTAL,
     "MCP_ENABLED": FeatureMaturity.EXPERIMENTAL,
     "FIGURE_IMAGES": FeatureMaturity.EXPERIMENTAL,

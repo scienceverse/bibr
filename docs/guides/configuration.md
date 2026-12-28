@@ -554,7 +554,14 @@ through ONNX Runtime — with no `torch`, `transformers` or OpenCV in the
 environment. The `torch` extra remains the training-parity runtime, the Apple
 MPS path, and the `torch.compile` path `bibr serve` uses for layout.
 
-These bundles are published, so a core install needs no configuration (the front-matter tagger additionally stays off in an XL run until `ML_FRONT_TAGGER_MODE=primary`; standard mode turns it on):
+Standard mode reads title, authors, abstract and keywords with the front-matter tagger
+alone. With one of bibr's own LLMs (`scienceverse/bibr-extract-...`, which `--llm local`
+loads unless you name another), the tagger is asked first, and the LLM where the tagger is
+unsure. Any other LLM is asked for everything, because we have not measured the tagger
+against it. `ML_FRONT_TAGGER_MODE=primary` asks the tagger first with every LLM, `off`
+never does; the default is `auto`.
+
+These bundles are published, so a core install needs no configuration:
 
 | Model | Repo | Pinned revision |
 |---|---|---|

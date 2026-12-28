@@ -385,6 +385,10 @@ failed_required`, whatever `ML_CLASSIFIERS_REQUIRED` says: the server would
 otherwise return every paper with those three fields empty. Setting
 `ML_FRONT_TAGGER_MODEL_ID` to null serves without the tagger on purpose.
 
+An XL server with one of bibr's own models asks the tagger first, and the LLM where it is
+unsure (`ML_FRONT_TAGGER_MODE`). Without the tagger's model it asks the LLM for
+everything; `/ready` stays `200` and says `classifiers: degraded`.
+
 **An OCR server.** Every other server sends the PDF regions that need
 recognition to the external OCR service at `OCR_BASE_URL` (default
 `http://localhost:8080`; Compose overrides it with its private `bibr-ocr`
@@ -567,7 +571,7 @@ layout, and pins `ML_RUNTIME=torch`. It runs the default layout model,
 PP-DocLayoutV4, too. To run PP-DocLayoutV3 instead, pass
 `--build-arg LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors
 --build-arg LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e`. Either stack bakes the front-matter
-tagger's `onnx/` bundle, which standard mode reads titles, authors and abstracts with.
+tagger's `onnx/` bundle, which reads titles, authors and abstracts.
 
 The image holds most of the models. It does not hold the table and formula models,
 which a new container downloads when it first needs them, or the optimised copies
