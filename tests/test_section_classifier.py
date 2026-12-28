@@ -1079,10 +1079,10 @@ class TestLlmEscalation:
         assert sc._collapsed_below_threshold(CanonicalSection.UNKNOWN, True) is False
         assert sc._collapsed_below_threshold(CanonicalSection.METHODS, None) is False
 
-    async def test_confident_unknown_still_escalates_to_llm(self, monkeypatch):
-        """Pins the deferred half of structure-sections-classifiers-7: a
-        confidently predicted 'unknown' still reaches the LLM (narrowing
-        escalation to collapses-only needs a val-set measurement)."""
+    async def test_confident_unknown_does_not_escalate_to_llm(self, monkeypatch):
+        """Confidently predicted 'unknown' (>= 0.9) is trusted directly and
+        does not escalate to the LLM (empirically validated at 93.6% precision
+        on audit_gold_v2)."""
         import bibr.structure.section_classifier as sc
         from bibr.paper_contents import CanonicalSection
 
@@ -1105,18 +1105,18 @@ class TestLlmEscalation:
 
         results = await sc.classify_headers_batch_async(["Stimuli"])
 
-        assert llm_calls == [["stimuli"]]
-        assert results[0][0] == CanonicalSection.METHODS
+        assert llm_calls == []
+        assert results[0] == (CanonicalSection.UNKNOWN, 0.99, False, None)
 
-    async def test_llm_overwrite_resets_is_top_level_pending_measurement(self, monkeypatch):
-        """Deferred with the escalation narrowing: the LLM overwrite resets
-        is_top_level to None (as on main), pending a val-set hierarchy
-        measurement. The trained model's top/sub bit is not followed yet."""
+    async def test_llm_overwrite_preserves_trained_is_top_level(self, monkeypatch):
+        """When an uncertain 'unknown' (< 0.9) escalates to the LLM, the LLM
+        type replacement preserves the trained model's explicit is_top_level
+        hierarchy signal."""
         import bibr.structure.section_classifier as sc
         from bibr.paper_contents import CanonicalSection
 
         async def fake_trained(pairs):
-            return [(CanonicalSection.UNKNOWN, 0.99, False) for _ in pairs]
+            return [(CanonicalSection.UNKNOWN, 0.55, False) for _ in pairs]
 
         async def fake_llm(texts, **kw):
             return [(CanonicalSection.METHODS, 0.85) for _ in texts]
@@ -1130,7 +1130,7 @@ class TestLlmEscalation:
 
         results = await sc.classify_headers_batch_async(["Stimuli"])
 
-        assert results[0] == (CanonicalSection.METHODS, 0.85, None, "llm")
+        assert results[0] == (CanonicalSection.METHODS, 0.85, False, "llm")
 
     async def test_llm_overwrite_of_collapse_keeps_none_is_top_level(self, monkeypatch):
         """A below-threshold collapse carries no hierarchy signal, so the LLM

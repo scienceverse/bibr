@@ -735,13 +735,16 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
 
         words = stripped.split()
 
-        # (d) 1-3-word period-terminated fragment that is NOT a canonical alias
-        # and has no numbering prefix — kills "Best case." / "Data access."
-        # while keeping "Conclusion." (a DISCUSSION alias).
+        # (d) 1-3-word period-terminated fragment that is NOT a canonical alias,
+        # NOT a standalone study marker ("Study 1.", "Experiment 2."), and has
+        # no numbering prefix — kills "Best case." / "Data access." /
+        # "Study 2 replicated." while keeping "Conclusion." (a DISCUSSION alias)
+        # and standalone study markers.
         if (
             stripped.endswith(".")
             and 1 <= len(words) <= 3
             and infer_level_from_numbering(stripped) is None
+            and STUDY_MARKER_RE.fullmatch(stripped[:-1].rstrip()) is None
         ):
             from bibr.structure.section_classifier import _classify_lookup
 
