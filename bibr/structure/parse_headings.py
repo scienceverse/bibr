@@ -234,6 +234,12 @@ _REF_LEADIN_RE = re.compile(r"^[A-Z][\w'’\-]+\s*(?:\[\d{4}\]|\(\d{4}\))\s*[:.]
 # next doc_title region is not appended to it.
 _SPLIT_TITLE_MASTHEAD_RE = re.compile(r"\bjournal\b|https?://|www\.|\bISSN\b", re.IGNORECASE)
 
+# "https://doi.org/10.1234/5", "DOI: 10.1234/5", and the rest of a broken link ("no.html").
+_WEB_ADDRESS_RE = re.compile(
+    r"\W{0,2}(?:(?:doi|url)\W{0,3})?(?:https?\W|www\.|10\.\d{4,9}/|[\w./~%-]*\.html?\b)",
+    re.IGNORECASE,
+)
+
 # Nor is an article-type kicker the layout model labelled ``doc_title`` above
 # the title ("Retraction" over "Retracted: …", "ARTICLES" on an old scan,
 # "Original Article"): the next doc_title region is the title, and the kicker
@@ -721,8 +727,9 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         ):
             return True
 
-        # (b) Reference-list lead-in ("Breiman [2001]:").
-        if _REF_LEADIN_RE.match(stripped):
+        # (b) Reference-list lead-in ("Breiman [2001]:"), or the web address of an entry,
+        # which would end the list.
+        if _REF_LEADIN_RE.match(stripped) or _WEB_ADDRESS_RE.match(stripped):
             return True
 
         # (c) Alphabetic-char ratio < 0.4 — kills numeric OCR garbage
@@ -1052,7 +1059,13 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         if "References" in self._created_hint_sections:
             return False
         current_id = self._current_section_id
-        if not current_id or current_id in self._hint_section_ids:
+        if not current_id:
+            # Above the first heading: a manuscript can open with its own citation.
+            return (
+                self._printed_reference_heading_follows()
+                and self._source_region_index < self._early_reference_limit
+            )
+        if current_id in self._hint_section_ids:
             return False
         current = next(
             (section for section in reversed(self.sections) if section.section_id == current_id),

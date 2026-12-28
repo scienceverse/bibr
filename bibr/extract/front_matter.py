@@ -1795,8 +1795,10 @@ def _candidate_roles(
     # The model sees geometry and script-independent shape, so it admits the
     # 18-author consortium byline the 45-word cap rejects and the Cyrillic or
     # CJK byline the Latin name shape cannot read.
-    byline = lexical_byline or (model_byline and not model_title)
+    # It also took "PREPRINT" for one: a heading of one Latin word is read as a label.
     words = _WORD_RE.findall(draft.raw_text)
+    is_label = "heading" in roles and len(words) == 1 and draft.raw_text.isascii()
+    byline = lexical_byline or (model_byline and not model_title and not is_label)
     paragraph_title = _paragraph_title_evidence(
         draft,
         label=label,

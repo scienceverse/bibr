@@ -2142,6 +2142,23 @@ def _untagged_line_keys(
     return keyed
 
 
+_MAX_WORDS_IN_BRACKETS = 20
+
+
+def _behind_brackets(inp: TaggerInput, i: int, stop: int) -> int:
+    """The word behind the words in brackets that open at *i*, or *i* where none do.
+
+    "Ada Kell (Norland Nation),1": the key behind what the author belongs to is the author's.
+    In "Ada Kell (1)" the brackets hold the key itself.
+    """
+    if i >= stop or inp.words[i].text != "(":
+        return i
+    end = min(stop, i + _MAX_WORDS_IN_BRACKETS)
+    close = next((j for j in range(i, end) if inp.words[j].text == ")"), i)
+    inside = [inp.words[j].text for j in range(i, close)]
+    return close + 1 if any(len(word) > 2 and word.isalpha() for word in inside) else i
+
+
 def _read_untagged_marks(
     authors: list[_Author], inp: TaggerInput, tags, keys: Collection[str]
 ) -> None:
@@ -2158,9 +2175,10 @@ def _read_untagged_marks(
     """
     words = inp.words
     for pos, author in enumerate(authors):
-        region = words[author.last_word].region
         stop = authors[pos + 1].first_word if pos + 1 < len(authors) else len(words)
-        zone = [i for i in range(author.last_word + 1, stop) if words[i].region == region]
+        first = _behind_brackets(inp, author.last_word + 1, stop)
+        region = words[first - 1].region
+        zone = [i for i in range(first, stop) if words[i].region == region]
         marks: list[str] = []
         found = False
         behind_degree = 0
@@ -3251,6 +3269,10 @@ def _names_between(inp: TaggerInput, tags: list[str], authors: list[_Author]) ->
             continue
         i = lo
         while i < hi:
+            if words[i].text == "(":
+                # "Ada Kell (Norland Nation), Bo Moss": what the author belongs to, no coauthor.
+                i = next((j for j in range(i, hi) if words[j].text == ")"), i) + 1
+                continue
             units = _name_units(inp, tags, i, hi)
             if not units:
                 i += 1
@@ -4899,6 +4921,93 @@ def _stacked_author_cards(
         _tag_whole_name(inp, tags, units)
 
 
+_MIN_NUMBERED_AUTHORS = 2
+
+
+def _names_in_a_numbered_list(
+    inp: TaggerInput, tags: list[str], authors: list[_Author], lines: list[tuple[int, int]]
+) -> None:
+    """Tag the names the tagger left out of a numbered list of authors.
+
+    "1. Ada Kell / Norland University / 2. Bo Moss / Reed University / 3. Cy Orr": where two
+    authors stand behind their numbers at the start of a line, the name behind another
+    number of the list is an author's too.
+    """
+    words = inp.words
+    read = {author.first_word for author in authors}
+    lists: list[list[int]] = []
+    for i in range(len(words) - 2):
+        if (
+            not re.fullmatch(r"[0-9]{1,3}", words[i].text)
+            or words[i + 1].text not in (".", ")")
+            or lines[i + 2] != lines[i]
+            or (i > 0 and lines[i - 1] == lines[i])
+        ):
+            continue
+        if words[i].text == "1":
+            lists.append([])
+        if lists and int(words[i].text) == len(lists[-1]) + 1:
+            lists[-1].append(i + 2)
+    for items in lists:
+        if sum(i in read for i in items) < _MIN_NUMBERED_AUTHORS:
+            continue
+        for i in items:
+            stop = next((j for j in range(i, len(words)) if lines[j] != lines[i]), len(words))
+            units = _name_units(inp, tags, i, stop)
+            if not units or not _whole_name(inp, units):
+                continue
+            end = units[-1][-1] + 1
+            fields = {_field(tags[j]) for j in range(i, end)}
+            # A name alone on its line can have been read as the start of the affiliation below.
+            if fields == {None} and end < stop:
+                alone = words[end].text in _LIST_SEPARATORS | _SYMBOL_MARKS
+            else:
+                alone = end == stop and fields <= {None, "AFFILIATION"}
+            if alone:
+                _tag_whole_name(inp, tags, units)
+                if end < len(words) and tags[end] == "I-AFFILIATION":
+                    tags[end] = "B-AFFILIATION"
+
+
+def _names_on_keyed_lines(inp: TaggerInput, tags: list[str], lines: list[tuple[int, int]]) -> None:
+    """Tag a name that fills the line up to a key the tagger read as an author's.
+
+    "Ada Kell1 / 1Norland University / Bo Moss2 / 2Reed University": the tagger read both
+    keys "2", the author's and the affiliation's, but left out the name before them.
+    """
+    words = inp.words
+    keys = {words[i].text for i, tag in enumerate(tags) if tag == "B-AFF_MARK"}
+    for i, tag in enumerate(tags):
+        if tag != "B-AUTHOR_MARK" or words[i].text not in keys:
+            continue
+        first = i
+        while first > 0 and lines[first - 1] == lines[i] and tags[first - 1] == "O":
+            first -= 1
+        if first > 0 and lines[first - 1] == lines[i]:
+            continue
+        units = _name_units(inp, tags, first, i)
+        if units and units[-1][-1] == i - 1 and _whole_name(inp, units):
+            _tag_whole_name(inp, tags, units)
+
+
+def _drop_names_in_brackets(inp: TaggerInput, tags: list[str], authors: list[_Author]) -> None:
+    """Untag a name in brackets right behind an author's.
+
+    "Ada Kell (Norland Nation),1 Bo Moss2": the brackets hold what the author belongs to.
+    """
+    words = inp.words
+    for before, author in zip(authors, authors[1:], strict=False):
+        start, end = author.first_word - 1, author.last_word + 1
+        if (
+            start == before.last_word + 1
+            and end < len(words)
+            and words[start].text == "("
+            and words[end].text == ")"
+        ):
+            for i in range(author.first_word, end):
+                tags[i] = "O"
+
+
 def _drop_title_bleed_orphan_authors(
     inp: TaggerInput, spans: list[Span], authors: list[_Author]
 ) -> list[_Author]:
@@ -5245,6 +5354,11 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
         inp, repaired, _spans(inp, repaired, conf), _group_authors(_spans(inp, repaired, conf), inp)
     )
     _stacked_author_cards(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines)
+    _names_in_a_numbered_list(
+        inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines
+    )
+    _names_on_keyed_lines(inp, repaired, lines)
+    _drop_names_in_brackets(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _names_from_emails(inp, repaired, _spans(inp, repaired, conf))
     _drop_names_in_affiliations(
         inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines

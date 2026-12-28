@@ -99,6 +99,13 @@ column name, and names the tables to check first.
   refuse to start without it, and warns about a `REDIS_URL` it cannot read.
 - "Created with BioRender.com" below a figure is no longer listed as a link. An
   address with a path (`BioRender.com/m3o0ecx`) still is.
+- **Manuscripts keep all their authors.** bibr could leave out an author in a numbered
+  list ("3. Ada Kell") or in front of an affiliation number, and read the words in
+  brackets behind a name as one more author ("Ada Kell (Norland Nation)"). Authors with
+  such brackets had no affiliation. When a manuscript opens with its own citation or with
+  the heading "PREPRINT", bibr no longer misses its authors.
+- **A web address in the reference list no longer ends it.** When the layout model took
+  such a line for a heading, the references behind it were missing.
 - **A paper's own volume and pages.** Standard mode left `metadata.volume` empty for two
   of three papers, although most print it on their pages: "BMC Psychology (2026) 14:1934",
   "J. Clin. Med. 2026, 15, 9498". bibr now reads the volume, the issue and the pages or

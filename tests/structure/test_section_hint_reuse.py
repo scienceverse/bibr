@@ -376,7 +376,7 @@ def test_reference_region_with_entry_signals_still_opens_references():
     assert not any(h == "Contributors" and t.startswith("1 Smith") for h, t in entries)
 
 
-def _intervening_prose(*, supplement=False):
+def _intervening_prose(*, supplement=False, heading="Cite this article"):
     cite = "Smith, J. (2022). Recommended citation. doi:10.1234/abc"
     paragraph = (
         "Each observer received the list in random order and recorded every response "
@@ -384,8 +384,9 @@ def _intervening_prose(*, supplement=False):
     )
     pages = [
         [
-            _region("paragraph_title", "Cite this article", 60),
+            *([_region("paragraph_title", heading, 60)] if heading else []),
             _region("reference_content", cite, 100),
+            _region("text", "A Study of Tides", 200),
         ],
         [
             _region("paragraph_title", "Appendix A" if supplement else "Introduction", 60),
@@ -413,9 +414,50 @@ def test_source_followed_by_main_article_does_not_open_the_reference_list():
     )
 
 
+def test_a_paper_that_opens_with_its_own_citation_does_not_open_with_its_references():
+    """An accepted manuscript prints "Smith, J. (2022). ..." above its title."""
+    parser, _cite = _intervening_prose(heading=None)
+    assert [text for header, text in _entry_headers(parser) if "éférences" in header] == [
+        "Jones, K. (2021). Another article."
+    ]
+    assert [s.header for s in _printed_sections(parser)] == [
+        "Introduction",
+        "Methods",
+        "Références bibliographiques",
+    ]
+
+
 def test_appendix_with_its_own_methods_does_not_displace_earlier_references():
     parser, cite = _intervening_prose(supplement=True)
     assert ("Cite this article", cite) not in _entry_headers(parser)
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://www.norland.example/doi/abs/10.1234/56",
+        "DOI: 10.1234/shelf.56",
+        "tides-of-the-shelf.html Accessed 28 August 2023",
+    ],
+)
+def test_a_web_address_labelled_heading_does_not_end_the_reference_list(link):
+    entries = [
+        "Kell, A. (2019). Dunes. Shelf Letters, 1, 1-9.",
+        "Moss, B. (2020). Tides. Shelf Letters, 2, 1-9.",
+    ]
+    parser, _ = _parse(
+        [
+            [
+                _region("paragraph_title", "References", 60),
+                _region("reference_content", entries[0], 100),
+                _region("paragraph_title", link, 130),
+                _region("text", entries[1], 160),
+            ]
+        ]
+    )
+    assert [s.header for s in _printed_sections(parser)] == ["References"]
+    text = " ".join(text for header, text in _entry_headers(parser) if header == "References")
+    assert [part in text for part in (*entries, link)] == [True] * 3
 
 
 def test_reference_region_without_a_later_printed_heading_opens_references():
