@@ -976,3 +976,59 @@ def test_furniture_url_drop_detected_by_score_urls():
     assert dropped["url_norm_recall"] == pytest.approx(2 / 3, abs=1e-4)
     assert dropped["url_furniture_recall"] == 0.0
     assert dropped["url_furniture_f1"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# 11. Unprinted accessibility descriptions in JATS XML (Exp-B bonus bug)
+# ---------------------------------------------------------------------------
+
+
+def test_jats_metrics_excludes_unprinted_accessibility_blocks_but_keeps_printed_appendix():
+    assert JATS_METRICS_VERSION >= 3
+    body = """
+    <sec>
+      <title>Results</title>
+      <p>Participants completed the behavioral memory task with high accuracy across blocks.</p>
+      <long-desc><p>Screen reader only description of a hidden plot with p = 0.041.</p></long-desc>
+      <alt-text><p>Alternative text only description never printed in the PDF body.</p></alt-text>
+    </sec>
+    """
+    back = """
+    <app-group>
+      <app id="app1" content-type="Appendix">
+        <title>Appendix A</title>
+        <p>Printed appendix derivation verifying the primary regression model assumptions cleanly.</p>
+      </app>
+      <app id="app2" content-type="long-desc-mach-gen">
+        <label>Figure 1.</label>
+        <title>Long description</title>
+        <p>A blue sphere labeled l P C U N stands beside a red bar chart with t(253) = 0.444 and p = 0.658.</p>
+      </app>
+    </app-group>
+    """
+    asked = _key(body=body, back=back)
+    # Neither the machine-generated long-desc appendix nor <long-desc>/<alt-text> may leak
+    # into asked headings, body runs, p-values, or statistics.
+    assert "longdescription" not in asked.headings
+    assert "appendixa" in asked.headings
+    assert "results" in asked.headings
+    assert not asked.p
+    assert not asked.statistics
+
+    # A prediction containing the printed body + printed Appendix A (and NO screen-reader text)
+    # achieves 100% body recall and 100% heading recall!
+    pred_clean = _export(
+        "Results:: Participants completed the behavioral memory task with high accuracy across blocks.",
+        "Appendix A:: Printed appendix derivation verifying the primary regression model assumptions cleanly.",
+    )
+    sc_clean = _score(asked, pred_clean)
+    assert sc_clean["body"][0] == sc_clean["body"][2] > 0
+    assert sc_clean["heading"] == [2, 2, 2, 2]
+
+    # Control: dropping the real printed Appendix A MUST still be caught as missing body/heading!
+    pred_missing_app = _export(
+        "Results:: Participants completed the behavioral memory task with high accuracy across blocks.",
+    )
+    sc_missing = _score(asked, pred_missing_app)
+    assert sc_missing["body"][0] < sc_missing["body"][2]
+    assert sc_missing["heading"][0] == 1 and sc_missing["heading"][2] == 2

@@ -29,6 +29,30 @@ def is_inside(element: Any, names: frozenset[str]) -> bool:
     return any(local(parent) in names for parent in element.iterancestors())
 
 
+def is_unprinted_accessibility(element: Any) -> bool:
+    """Whether *element* is an unprinted screen-reader accessibility block.
+
+    JATS XMLs (e.g. Cambridge University Press and Taylor & Francis) embed
+    unprinted screen-reader descriptions inside ``<long-desc>``, ``<alt-text>``,
+    or ``<app content-type="long-desc-mach-gen">`` (and related ``long-desc*``
+    content types). None of those appear in the printed PDF.
+    """
+    tag = local(element)
+    if tag in ("long-desc", "alt-text"):
+        return True
+    if tag == "app":
+        ctype = (element.get("content-type") or "").strip().lower()
+        return ctype.startswith("long-desc")
+    return False
+
+
+def is_inside_unprinted(element: Any) -> bool:
+    """Whether *element* is itself or sits inside an unprinted accessibility block."""
+    return is_unprinted_accessibility(element) or any(
+        is_unprinted_accessibility(parent) for parent in element.iterancestors()
+    )
+
+
 # ---------------------------------------------------------------------------
 # From XML to text
 # ---------------------------------------------------------------------------
@@ -71,7 +95,7 @@ def text(
 
     def walk(x: Any) -> None:
         tag = local(x)
-        if not tag or tag in skip or tag in _NOT_PRINTED:
+        if not tag or tag in skip or tag in _NOT_PRINTED or is_unprinted_accessibility(x):
             return
         children = list(x)
         if tag == "alternatives" and any(local(c) == "math" for c in children):

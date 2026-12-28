@@ -86,6 +86,7 @@ from evaluation.jats_tables import (
 from evaluation.jats_text import (
     heading_key,
     is_inside,
+    is_inside_unprinted,
     key,
     local,
     norm,
@@ -95,7 +96,7 @@ from evaluation.jats_text import (
 )
 from evaluation.paper_shares import count_papers
 
-JATS_METRICS_VERSION = 2
+JATS_METRICS_VERSION = 3
 
 TEI = f"{{{TEI_NS}}}"
 # Measure -> (section_type of the export, field in the export's metadata, types in the XML)
@@ -114,10 +115,11 @@ RECALL_ONLY: frozenset[str] = frozenset()
 
 _OTHER_ARTICLE = frozenset({"sub-article", "response"})
 _NOT_RUNNING_TEXT = _OTHER_ARTICLE | {
-    "table-wrap", "table-wrap-group", "ref-list", "supplementary-material",
+    "table-wrap", "table-wrap-group", "ref-list", "supplementary-material", "alt-text", "long-desc",
 }  # fmt: skip
 _NOT_A_PARAGRAPH = _OTHER_ARTICLE | {
     "table-wrap", "fig", "boxed-text", "supplementary-material", "front", "ref-list",
+    "alt-text", "long-desc",
 }  # fmt: skip
 
 
@@ -237,7 +239,9 @@ def _key_tables(article: Any) -> list[PaperTable]:
     """The tables. One that is only a picture has no grid."""
     tables = []
     for wrap in article.iter("{*}table-wrap"):
-        if is_inside(wrap, _OTHER_ARTICLE | {"supplementary-material"}):
+        if is_inside(wrap, _OTHER_ARTICLE | {"supplementary-material"}) or is_inside_unprinted(
+            wrap
+        ):
             continue
         table = PaperTable(table_number(_own_text(wrap, "label")))
         for element in wrap.iter("{*}table"):
@@ -256,9 +260,11 @@ def _key_headings(article: Any, page_headings: set[str], out: Answers) -> None:
     whole_page = " ".join(page_headings)
     for title in article.iter("{*}title"):
         parent = title.getparent()
-        if is_inside(title, _NOT_A_PARAGRAPH) or local(parent) not in (
-            "sec", "ack", "app", "notes", "glossary", "def-list",
-        ):  # fmt: skip
+        if (
+            is_inside(title, _NOT_A_PARAGRAPH)
+            or is_inside_unprinted(title)
+            or local(parent) not in ("sec", "ack", "app", "notes", "glossary", "def-list")
+        ):
             continue
         heading, kind = heading_key(text(title)), (parent.get("sec-type") or "").lower()
         # Publishers add two headings to the XML that they do not print: "Introduction" and the one of
@@ -291,8 +297,10 @@ def _key_statements(article: Any) -> dict[str, list[tuple[str, str]]]:
     for e in article.iter():
         tag = local(e)
         outside = _OTHER_ARTICLE | ({"table-wrap", "body"} if tag == "fn" else set())
-        if tag not in ("sec", "notes", "fn", "ack", "funding-statement", "app") or is_inside(
-            e, outside
+        if (
+            tag not in ("sec", "notes", "fn", "ack", "funding-statement", "app")
+            or is_inside(e, outside)
+            or is_inside_unprinted(e)
         ):
             continue
         if any(local(child) in ("sec", "notes", "fn") for child in e):
@@ -363,7 +371,7 @@ def read_key(root: Any, page: str) -> Answers:
     if any(local(part) == "body" for part in article):
         skip = _NOT_A_PARAGRAPH | {"disp-formula"}
         for p in article.iter("{*}p"):
-            if not is_inside(p, _NOT_A_PARAGRAPH):
+            if not is_inside(p, _NOT_A_PARAGRAPH) and not is_inside_unprinted(p):
                 out.word_run_counts += _word_run_counts(text(p, skip, frozenset({"xref"})))
         out.word_runs = set(out.word_run_counts)
     out.headed_statements = _key_statements(article)
@@ -404,7 +412,9 @@ def read_key(root: Any, page: str) -> Answers:
     out.printed_text = " ".join(s for s in (running, other, *front_notes, page) if s)
     out.printed = re.sub(r"[^0-9a-z]", "", norm(" ".join([running, *front_notes])).lower())
     awards = {
-        award_key(text(e)) for e in article.iter("{*}award-id") if not is_inside(e, _OTHER_ARTICLE)
+        award_key(text(e))
+        for e in article.iter("{*}award-id")
+        if not is_inside(e, _OTHER_ARTICLE) and not is_inside_unprinted(e)
     }
     out.awards = {a for a in awards if len(a) >= 4 and re.search(r"\d", a) and a in out.printed}
     return out
