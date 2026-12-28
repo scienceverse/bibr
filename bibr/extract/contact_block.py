@@ -332,7 +332,7 @@ def _marked(texts: Sequence[str], authors: list[PaperAuthor], mark: str) -> list
     """
     # "Kell1,2*", "Kell a,b,*"; the star of "Kell, *Bo Moss" is the next author's.
     behind = re.compile(
-        rf"[^\w{mark}]*(?:\d+[^\w{mark}]*)*(?:[a-z]\s*,\s*)*"
+        rf"[^\w{mark}]*(?:\d++[^\w{mark}]*)*+(?:[a-z]\s*,\s*)*"
         rf"(?:(?<!\s)[{mark}]|[{mark}](?![^\W\d_]))"
     )
     in_front = re.compile(rf"(?:^|[\r\n])\s*[{mark}]\s*$")

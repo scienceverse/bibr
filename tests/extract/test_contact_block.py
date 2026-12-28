@@ -154,10 +154,16 @@ def test_an_author_with_one_name():
     assert [c.email for c in printed_contacts(rows, authors)] == ["blue@x.org", "green@x.org"]
 
 
-def test_a_long_row_of_broken_addresses_is_read_at_once():
-    row = "✉ " + "a@b.cc-dd-ee-" * 4000 + "!x"
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ("Ada Kell✉, Bo Moss", "✉ " + "a@b.cc-dd-ee-" * 4000 + "!x"),
+        ("Ada Kell " + "1" * 27 + " and Bo Moss*", "* blue@x.org"),
+    ],
+)
+def test_a_long_row_takes_no_long_time(rows):
     start = time.perf_counter()
-    printed_contacts(_rows("Ada Kell✉, Bo Moss", row), _authors(KELL, MOSS))
+    printed_contacts(_rows(*rows), _authors(KELL, MOSS))
     assert time.perf_counter() - start < 2
 
 
