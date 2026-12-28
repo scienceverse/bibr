@@ -75,7 +75,10 @@ from evaluation.jats_tables import (
     Grid,
     Places,
     TableNumbers,
+    _alike,
+    column_name,
     find_owners,
+    inherit_continuation_headers,
     make_grid,
     named_hits,
     pair_rows,
@@ -96,7 +99,7 @@ from evaluation.jats_text import (
 )
 from evaluation.paper_shares import count_papers
 
-JATS_METRICS_VERSION = 3
+JATS_METRICS_VERSION = 4
 
 TEI = f"{{{TEI_NS}}}"
 # Measure -> (section_type of the export, field in the export's metadata, types in the XML)
@@ -339,6 +342,8 @@ def read_key(root: Any, page: str) -> Answers:
     for part in article:
         if local(part) == "front":
             for abstract in part.iter("{*}abstract", "{*}trans-abstract"):
+                if is_inside_unprinted(abstract):
+                    continue
                 main = local(abstract) == "abstract" and not abstract.get("abstract-type")
                 (asked if main else free).append(abstract)
         elif local(part) in ("body", "back", "floats-group"):
@@ -347,7 +352,7 @@ def read_key(root: Any, page: str) -> Answers:
     free += [
         e
         for e in article.iter("{*}table-wrap", "{*}supplementary-material")
-        if not is_inside(e, apart)
+        if not is_inside(e, apart) and not is_inside_unprinted(e)
     ]
 
     running, other = (
@@ -399,7 +404,7 @@ def read_key(root: Any, page: str) -> Answers:
     front_notes = [
         text(e)
         for e in article.iter("{*}fn", "{*}notes", "{*}funding-statement")
-        if is_inside(e, frozenset({"front"}))
+        if is_inside(e, frozenset({"front"})) and not is_inside_unprinted(e)
     ]
     # Printed non-body text (front/captions/tables/paragraph joins/PDF) counts neither way so
     # legitimate extra prose is excused while hallucinations and duplicated paragraphs are caught.
@@ -456,6 +461,61 @@ def _html_table_elements(html_str: str) -> list[Any]:
     return tables
 
 
+def _same_header_columns(a: Grid, b: Grid) -> bool:
+    """Whether two headed grids with equal column counts carry the same column names."""
+    if a.cols != b.cols or a.cols <= 0 or not a.head or not b.head:
+        return False
+    return all(
+        _alike(
+            " ".join(column_name(a, a.head, col)),
+            " ".join(column_name(b, b.head, col)),
+        )
+        for col in range(a.cols)
+    )
+
+
+def _merge_compatible_table_pieces(
+    piece_specs: list[tuple[list[list[tuple[int, int, str]]], int]],
+) -> list[Grid]:
+    """Join compatible multi-``<table>`` continuation pieces inside one exported table.
+
+    - A headerless continuation piece (``head == 0``) with the same column count joins
+      onto the preceding grid with all of its body rows preserved (never dropping row 0)
+      so it inherits column names and p-value column semantics cleanly.
+    - A repeated-header continuation piece with the same column count, header depth, and
+      matching column names strips its repeated header rows and joins its body rows.
+    - Incompatible pieces (different column count, header depth, or distinct column names)
+      remain separate grids.
+    """
+    if not piece_specs:
+        return []
+    out: list[Grid] = []
+    acc_rows, acc_head = list(piece_specs[0][0]), piece_specs[0][1]
+    acc_grid = make_grid(acc_rows, acc_head)
+    for rows_k, head_k in piece_specs[1:]:
+        grid_k = make_grid(rows_k, head_k)
+        same_cols = acc_grid.cols > 0 and grid_k.cols == acc_grid.cols
+        if same_cols and head_k == 0:
+            acc_rows.extend(rows_k)
+        elif (
+            same_cols
+            and head_k > 0
+            and head_k == acc_head
+            and _same_header_columns(acc_grid, grid_k)
+        ):
+            acc_rows.extend(rows_k[head_k:])
+        else:
+            finalized = make_grid(acc_rows, acc_head)
+            finalized.declared_head = acc_head
+            out.append(finalized)
+            acc_rows, acc_head = list(rows_k), head_k
+            acc_grid = grid_k
+    finalized = make_grid(acc_rows, acc_head)
+    finalized.declared_head = acc_head
+    out.append(finalized)
+    return inherit_continuation_headers(out)
+
+
 def _export_tables(export: dict[str, Any]) -> Iterable[PaperTable]:
     for table in export.get("table") or []:
         explicit_head = _explicit_header_rows(table)
@@ -464,6 +524,7 @@ def _export_tables(export: dict[str, Any]) -> Iterable[PaperTable]:
         if isinstance(raw_html, str) and raw_html.strip():
             table_els = _html_table_elements(raw_html)
             if table_els:
+                piece_specs: list[tuple[list[list[tuple[int, int, str]]], int]] = []
                 for idx, tbl in enumerate(table_els):
                     rows = list(tbl.iter("tr"))
                     if not rows:
@@ -475,9 +536,9 @@ def _export_tables(export: dict[str, Any]) -> Iterable[PaperTable]:
                         head = min(explicit_head, len(rows))
                     else:
                         head = 0
-                    grid = markup_grid(rows, head)
-                    grid.declared_head = head
-                    grids.append(grid)
+                    rows_cells = [_cells(tr, ("td", "th"), ("rowspan", "colspan")) for tr in rows]
+                    piece_specs.append((rows_cells, head))
+                grids.extend(_merge_compatible_table_pieces(piece_specs))
             else:
                 rows = list(lxml_html.fromstring(raw_html).iter("tr"))
                 if rows:
@@ -553,7 +614,19 @@ def read_prediction(export: dict[str, Any], tei: Any, asked: Answers) -> Answers
     out.word_runs = set(out.word_run_counts)
 
     out.tables = list(_export_tables(export) if tei is None else _tei_tables(tei))
+    by_num_grids: dict[str, list[Grid]] = defaultdict(list)
     for table in out.tables:
+        if table.number is not None:
+            by_num_grids[table.number].extend(table.grids)
+    inherited_by_num = {num: inherit_continuation_headers(gs) for num, gs in by_num_grids.items()}
+    num_offsets: dict[str, int] = defaultdict(int)
+    for table in out.tables:
+        if table.number is not None:
+            start = num_offsets[table.number]
+            table.grids = inherited_by_num[table.number][start : start + len(table.grids)]
+            num_offsets[table.number] = start + len(table.grids)
+        else:
+            table.grids = inherit_continuation_headers(table.grids)
         for grid in table.grids:
             if grid.head is None:
                 out.numbers.add(_best_header(grid, asked.numbers))
@@ -742,11 +815,12 @@ def _table_rows(asked: Answers, given: Answers) -> tuple[dict[str, list[int]], l
         if not table.grids:
             # Picture-only XML table: excluded per table without wiping out other tables.
             continue
+        owned_pieces = inherit_continuation_headers(by_owner[idx])
         a_nums = TableNumbers()
         for grid in table.grids:
             a_nums.add(table_numbers(grid, grid.head or 0, is_p_column))
         g_nums = TableNumbers()
-        for piece in by_owner[idx]:
+        for piece in owned_pieces:
             if piece.head is None:
                 g_nums.add(_best_header(piece, a_nums))
             else:
@@ -773,7 +847,7 @@ def _table_rows(asked: Answers, given: Answers) -> tuple[dict[str, list[int]], l
             for g in headed_grids:
                 a_headed.add(table_numbers(g, g.head or 0, is_p_column))
             g_headed = TableNumbers()
-            for piece in by_owner[idx]:
+            for piece in owned_pieces:
                 best_h = max((_grid_overlap(g, piece) for g in headed_grids), default=0)
                 best_u = max((_grid_overlap(g, piece) for g in unheaded_grids), default=0)
                 if best_h >= best_u:

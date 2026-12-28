@@ -34,7 +34,7 @@ from evaluation.stats import summarize_metric
 
 # Independent per-family scorer version so table-scorer adjustments do not
 # invalidate metadata compare_runs comparisons.
-TABLE_METRICS_VERSION = 4
+TABLE_METRICS_VERSION = 5
 
 # ---------------------------------------------------------------------------
 # Normalization & numeric / LaTeX residue detection
@@ -290,9 +290,10 @@ def _parse_html_rows(
 
     When *html* contains multiple ``<table>...</table>`` fragments (one per printed
     page), fragment 0 contributes its header and body rows, and each subsequent
-    fragment strips any repeated leading header rows (``<thead>`` / all-``<th>``
-    rows, or an exact case-folded match to fragment 0's first row) before appending
-    its remaining rows as body rows.
+    fragment strips genuine leading ``<thead>`` / all-``<th>`` header rows before
+    appending its remaining rows as body rows. Headerless continuation pieces
+    (no ``<thead>`` / ``<th>`` header rows) preserve all of their rows intact so a
+    legitimate repeated first data row is never discarded.
     """
     fragments = _TABLE_FRAGMENT_RE.findall(html)
     if len(fragments) < 2:
@@ -314,11 +315,6 @@ def _parse_html_rows(
         return piece_rows[0]
 
     first_rows = piece_rows[0]
-    first_pt = _rows_to_parsed_table(first_rows)
-    first_hdr_sig = (
-        tuple(c.text.casefold() for c in first_pt.grid[0]) if first_pt.n_rows > 0 else ()
-    )
-
     merged: list[tuple[bool, list[tuple[str, int, int, str]]]] = list(first_rows)
     for frag_rows in piece_rows[1:]:
         frag_hdr = 0
@@ -327,17 +323,7 @@ def _parse_html_rows(
                 frag_hdr += 1
             else:
                 break
-        if frag_hdr > 0:
-            body_rows = frag_rows[frag_hdr:]
-        else:
-            frag_pt = _rows_to_parsed_table(frag_rows)
-            if (
-                frag_pt.n_rows > 0
-                and tuple(c.text.casefold() for c in frag_pt.grid[0]) == first_hdr_sig
-            ):
-                body_rows = frag_rows[1:]
-            else:
-                body_rows = frag_rows
+        body_rows = frag_rows[frag_hdr:] if frag_hdr > 0 else frag_rows
         for _is_hdr, cells in body_rows:
             merged.append(
                 (
@@ -358,7 +344,11 @@ def parse_table(table: str | Mapping[str, Any]) -> ParsedTable:
 
     caption = str(table.get("caption") or "")
     header_rows_val = table.get("header_rows")
-    header_override = int(header_rows_val) if isinstance(header_rows_val, int) else None
+    header_override = (
+        int(header_rows_val)
+        if isinstance(header_rows_val, int) and not isinstance(header_rows_val, bool)
+        else None
+    )
 
     html = table.get("html")
     if isinstance(html, str) and "<tr" in html.lower():
@@ -370,14 +360,17 @@ def parse_table(table: str | Mapping[str, Any]) -> ParsedTable:
 
     contents = table.get("contents") or []
     rows: list[tuple[bool, list[tuple[str, int, int, str]]]] = []
-    hdr_n = header_override if header_override is not None else 0
+    # Per Schema v13 TableExport, ``contents`` flattens multi-row HTML headers
+    # into a single header row ``contents[0]``; only an explicit ``header_rows == 0``
+    # denotes an unheaded contents grid.
+    hdr_n = 0 if header_override == 0 else (1 if contents else 0)
     for r_idx, row in enumerate(contents):
         if not isinstance(row, Sequence) or isinstance(row, str):
             continue
         is_hdr = r_idx < hdr_n
         tag = "th" if is_hdr else "td"
         rows.append((is_hdr, [(tag, 1, 1, "" if c is None else str(c)) for c in row]))
-    return _rows_to_parsed_table(rows, header_rows_override=header_override, caption=caption)
+    return _rows_to_parsed_table(rows, header_rows_override=hdr_n, caption=caption)
 
 
 # ---------------------------------------------------------------------------
@@ -947,20 +940,27 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
 
     first = pieces[0]
     html_cols = first.n_cols
-    first_hdr_n = first.header_rows if first.header_rows > 0 else 1
-    first_hdr_sig = tuple(c.text.casefold() for c in first.grid[0]) if first.n_rows > 0 else ()
+    explicit_hdr = table.get("header_rows")
+    if first.header_rows > 0:
+        first_hdr_n = first.header_rows
+        contents_hdr_n = 1
+    elif isinstance(explicit_hdr, int) and not isinstance(explicit_hdr, bool) and explicit_hdr == 0:
+        first_hdr_n = 0
+        contents_hdr_n = 0
+    else:
+        first_hdr_n = 1
+        contents_hdr_n = 1
 
     html_body_rows_list: list[tuple[GridCell, ...]] = list(first.grid[first_hdr_n:])
     for piece in pieces[1:]:
         if piece.header_rows > 0:
             html_body_rows_list.extend(piece.grid[piece.header_rows :])
-        elif piece.n_rows > 0 and tuple(c.text.casefold() for c in piece.grid[0]) == first_hdr_sig:
-            html_body_rows_list.extend(piece.grid[1:])
         else:
             html_body_rows_list.extend(piece.grid)
 
+    contents_body_rows_list = contents_rows[contents_hdr_n:]
     html_body_rows = len(html_body_rows_list)
-    contents_body_rows = max(0, len(contents_rows) - 1)
+    contents_body_rows = len(contents_body_rows_list)
     contents_cols = len(contents_rows[0])
 
     cols_match = all(len(r) == html_cols for r in contents_rows)
@@ -971,7 +971,7 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
     ]
     contents_body_cells = [
         norm.casefold()
-        for row in contents_rows[1:]
+        for row in contents_body_rows_list
         for cell in row
         if (norm := normalize_cell_text(cell))
     ]
@@ -980,8 +980,28 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
     else:
         _, _, body_cell_f1 = _multiset_prf(contents_body_cells, html_body_cells)
 
-    explicit_hdr = table.get("header_rows")
-    if isinstance(explicit_hdr, int):
+    # Row-positional cell equality catches row/column swaps (e.g. ".05" <-> ".02"
+    # swapped across rows) that a flat cell multiset F1 misses.
+    positional_total = 0
+    positional_matches = 0
+    if cols_match and body_rows_match:
+        for html_row, cont_row in zip(html_body_rows_list, contents_body_rows_list, strict=True):
+            for h_cell, c_raw in zip(html_row, cont_row, strict=True):
+                h_norm = h_cell.text.casefold()
+                c_norm = normalize_cell_text(c_raw).casefold()
+                if h_norm or c_norm:
+                    positional_total += 1
+                    if h_norm == c_norm:
+                        positional_matches += 1
+        body_cell_pos_acc: float | None = (
+            1.0 if positional_total == 0 else positional_matches / positional_total
+        )
+        positional_exact = positional_matches == positional_total
+    else:
+        body_cell_pos_acc = 0.0 if (html_body_cells or contents_body_cells) else 1.0
+        positional_exact = positional_total == 0 and not (html_body_cells or contents_body_cells)
+
+    if isinstance(explicit_hdr, int) and not isinstance(explicit_hdr, bool):
         if first.header_rows > 0:
             header_rows_match = explicit_hdr == first.header_rows
         else:
@@ -996,6 +1016,7 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
         and header_rows_match
         and not tuple_hdr
         and (body_cell_f1 is None or body_cell_f1 >= 0.99)
+        and positional_exact
     )
     return {
         "consistent": 1.0 if consistent else 0.0,
@@ -1003,6 +1024,9 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
         "body_rows_match": 1.0 if body_rows_match else 0.0,
         "header_rows_match": 1.0 if header_rows_match else 0.0,
         "body_cell_f1": round(body_cell_f1, 4) if body_cell_f1 is not None else None,
+        "body_cell_positional_acc": (
+            round(body_cell_pos_acc, 4) if body_cell_pos_acc is not None else None
+        ),
         "has_multiindex_tuple_header": 1.0 if tuple_hdr else 0.0,
         "html_cols": html_cols,
         "contents_cols": contents_cols,

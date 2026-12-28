@@ -472,3 +472,106 @@ class TestAspectMetrics:
         assert res["n_matched_formulas"] == 2
         assert res["formula_norm_match"] == 1.0
         assert res["formula_ned"] == 1.0
+
+    def test_html_contents_consistency_catches_row_swaps_and_preserves_repeated_data_rows(self):
+        # Swapping ".05" and ".02" between rows preserves flat multiset F1=1.0, but MUST fail
+        # row-positional consistency!
+        swapped_table = {
+            "html": (
+                "<table><thead><tr><th>Group</th><th>p</th></tr></thead>"
+                "<tbody><tr><td>A</td><td>.05</td></tr><tr><td>B</td><td>.02</td></tr></tbody></table>"
+            ),
+            "header_rows": 1,
+            "contents": [["Group", "p"], ["A", ".02"], ["B", ".05"]],
+        }
+        chk_swap = check_html_contents_consistency(swapped_table)
+        assert chk_swap is not None
+        assert chk_swap["body_cell_f1"] == 1.0
+        assert chk_swap["body_cell_positional_acc"] == pytest.approx(0.5)
+        assert chk_swap["consistent"] == 0.0
+
+        # Legitimate repeated first data row in a headerless continuation (piece 2 has no <thead>)
+        # MUST NOT be discarded by either parse_table() or check_html_contents_consistency().
+        repeated_data_cont = {
+            "html": (
+                "<table><tbody><tr><td>Control</td><td>0.05</td></tr></tbody></table>\n"
+                "<table><tbody><tr><td>Control</td><td>0.05</td></tr>"
+                "<tr><td>Treated</td><td>0.01</td></tr></tbody></table>"
+            ),
+            "header_rows": 0,
+            "contents": [["Control", "0.05"], ["Control", "0.05"], ["Treated", "0.01"]],
+        }
+        parsed = parse_table(repeated_data_cont)
+        assert (parsed.n_rows, parsed.n_cols, parsed.header_rows) == (3, 2, 0)
+        assert [[c.text for c in row] for row in parsed.grid] == [
+            ["Control", "0.05"],
+            ["Control", "0.05"],
+            ["Treated", "0.01"],
+        ]
+        chk_rep = check_html_contents_consistency(repeated_data_cont)
+        assert chk_rep is not None
+        assert chk_rep["consistent"] == 1.0
+        assert chk_rep["html_body_rows"] == 3
+
+        # Flattened contents-only table with header_rows=2 MUST treat contents[0] as the single
+        # flattened header row, NOT mark contents[1] (first data row) as a second header row!
+        flat_contents_only = {
+            "header_rows": 2,
+            "contents": [
+                ["Group", "Treatment A / Mean", "Treatment A / SD"],
+                ["Control", "12.4", "1.2"],
+                ["Treated", "18.1", "2.3"],
+            ],
+        }
+        parsed_flat = parse_table(flat_contents_only)
+        assert parsed_flat.header_rows == 1
+        assert all(c.is_header for c in parsed_flat.grid[0])
+        assert all(not c.is_header for c in parsed_flat.grid[1])
+        assert all(not c.is_header for c in parsed_flat.grid[2])
+
+    def test_score_xrefs_aligns_renumbered_bibs_and_rejects_unrelated_markers(self):
+        # 1. Completely unrelated citation markers targeting the same positional bib_id
+        # MUST NEVER receive perfect span or link F1.
+        unrelated = score_xrefs(
+            [{"xref_type": "bib", "target_id": 3, "contents": "Unrelated, 1999"}],
+            [{"xref_type": "bib", "target": 3, "marker": "Smith, 2020"}],
+        )
+        assert unrelated["xref_span_f1"] == 0.0
+        assert unrelated["xref_bib_f1"] == 0.0
+
+        # 2. Bibliography renumbering: predicted bib list recovers an extra entry at bib_id=1,
+        # shifting Dupuy (1977) from gold bib_id=2 to pred bib_id=3. Alignment by bibliographic
+        # identity preserves perfect xref_bib_f1=1.0!
+        gold_bibs = [
+            {"bib_id": 1, "authors": "Birnie, P.", "title": "International Law", "year": 2020},
+            {"bib_id": 2, "authors": "Dupuy, P. M.", "title": "Essais nucleaires", "year": 1977},
+        ]
+        pred_bibs = [
+            {"bib_id": 1, "authors": "Extra, A.", "title": "Recovered Earlier Entry", "year": 2018},
+            {"bib_id": 2, "authors": "Birnie, P.", "title": "International Law", "year": 2020},
+            {"bib_id": 3, "authors": "Dupuy, P. M.", "title": "Essais nucleaires", "year": 1977},
+        ]
+        gold_xrefs = [
+            {"xref_type": "bib", "target": 1, "marker": "Birnie, 2020"},
+            {"xref_type": "bib", "target": 2, "marker": "Dupuy, 1977"},
+        ]
+        pred_xrefs = [
+            {"xref_type": "bib", "target_id": 2, "contents": "Birnie, 2020"},
+            {"xref_type": "bib", "target_id": 3, "contents": "Dupuy, 1977"},
+        ]
+        aligned = score_xrefs(pred_xrefs, gold_xrefs, pred_bibs=pred_bibs, gold_bibs=gold_bibs)
+        assert aligned["xref_span_f1"] == 1.0
+        assert aligned["xref_bib_f1"] == 1.0
+        assert aligned["xref_target_acc"] == 1.0
+
+        # 3. Swapped bibliography linking to the wrong work at the same positional bib_id MUST fail!
+        wrong_link_preds = [
+            {"xref_type": "bib", "target_id": 1, "contents": "Birnie, 2020"},
+            {"xref_type": "bib", "target_id": 2, "contents": "Dupuy, 1977"},
+        ]
+        mislinked = score_xrefs(
+            wrong_link_preds, gold_xrefs, pred_bibs=pred_bibs, gold_bibs=gold_bibs
+        )
+        assert mislinked["xref_span_f1"] == 1.0
+        assert mislinked["xref_bib_f1"] == 0.0
+        assert mislinked["xref_target_acc"] == 0.0

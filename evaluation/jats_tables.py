@@ -72,7 +72,10 @@ class Grid:
     """A table. ``cells`` has each printed cell once; ``at`` has a merged cell at every place it covers.
     ``head`` is the number of header rows in this grid (or None where the source does not say).
     ``declared_head`` optionally records the physical HTML header depth when a flattened ``contents``
-    array collapses multi-row headers into a single row."""
+    array collapses multi-row headers into a single row.
+    ``inherited_headers`` optionally carries column header labels inherited from a preceding
+    headed piece of the same table onto a compatible headerless continuation (``head == 0``),
+    preserving its physical header depth while retaining column semantics."""
 
     cells: list[Cell]
     head: int | None
@@ -80,6 +83,7 @@ class Grid:
     cols: int = 0
     at: dict[tuple[int, int], Cell] = field(default_factory=dict)
     declared_head: int | None = None
+    inherited_headers: tuple[tuple[str, ...], ...] | None = None
 
     def text(self, row: int, col: int) -> str:
         cell = self.at.get((row, col))
@@ -112,8 +116,50 @@ def make_grid(rows: Sequence[Sequence[tuple[int, int, str]]], head: int | None) 
 
 def column_name(grid: Grid, head: int, col: int) -> list[str]:
     """The header cells above a column, from top to bottom; a merged one once."""
+    if head == 0 and grid.inherited_headers is not None and 0 <= col < len(grid.inherited_headers):
+        return list(grid.inherited_headers[col])
     texts = [t for r in range(head) if (t := grid.text(r, col))]
     return texts[:1] + [b for a, b in pairwise(texts) if a != b]
+
+
+def inherit_continuation_headers(grids: Sequence[Grid]) -> list[Grid]:
+    """Propagate column header names from a headed piece onto compatible headerless continuations.
+
+    A headerless continuation (``head == 0``) with the same column count as a preceding headed
+    piece of the same table inherits its column names via ``inherited_headers`` while keeping its
+    physical ``head == 0`` and ``declared_head`` intact. Returns a new list without mutating inputs.
+    """
+    last_headers_by_cols: dict[int, tuple[tuple[str, ...], ...]] = {}
+    out: list[Grid] = []
+    for grid in grids:
+        if grid.head is not None and grid.head > 0 and grid.cols > 0:
+            hdrs = tuple(tuple(column_name(grid, grid.head, c)) for c in range(grid.cols))
+            if any(hdrs):
+                last_headers_by_cols[grid.cols] = hdrs
+            out.append(grid)
+        elif (
+            grid.head == 0 and grid.inherited_headers is None and grid.cols in last_headers_by_cols
+        ):
+            out.append(
+                Grid(
+                    cells=grid.cells,
+                    head=grid.head,
+                    rows=grid.rows,
+                    cols=grid.cols,
+                    at=grid.at,
+                    declared_head=grid.declared_head,
+                    inherited_headers=last_headers_by_cols[grid.cols],
+                )
+            )
+        else:
+            if (
+                grid.head == 0
+                and grid.inherited_headers is not None
+                and any(grid.inherited_headers)
+            ):
+                last_headers_by_cols[grid.cols] = grid.inherited_headers
+            out.append(grid)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -447,7 +493,7 @@ def score_places(
     for number, grids in enumerate(asked):
         if not grids:
             continue
-        table_pieces = pieces[number]
+        table_pieces = inherit_continuation_headers(pieces[number])
         pairings = [[_Pairing(grid, piece) for piece in table_pieces] for grid in grids]
         # Compute one authoritative eligible-cell set per predicted piece (shared by denominators
         # and matching so an ineligible cell can never earn placement credit).

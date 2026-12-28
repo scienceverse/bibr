@@ -1032,3 +1032,31 @@ def test_jats_metrics_excludes_unprinted_accessibility_blocks_but_keeps_printed_
     sc_missing = _score(asked, pred_missing_app)
     assert sc_missing["body"][0] < sc_missing["body"][2]
     assert sc_missing["heading"][0] == 1 and sc_missing["heading"][2] == 2
+
+
+def test_jats_metrics_excludes_nested_table_wrap_caption_inside_long_desc_app():
+    assert JATS_METRICS_VERSION >= 4
+    body = (
+        "<sec><title>Results</title><p>Printed main body paragraph with no test values.</p></sec>"
+    )
+    back = """
+    <app-group>
+      <app id="app_ld" content-type="long-desc-mach-gen">
+        <title>Long description</title>
+        <table-wrap id="tw_ld">
+          <label>Table 99</label>
+          <caption><p>Unprinted screen-reader table caption reporting p = 0.041 for hidden chart.</p></caption>
+          <table>
+            <thead><tr><th>Group</th><th>p</th></tr></thead>
+            <tbody><tr><td>Hidden</td><td>0.041</td></tr></tbody>
+          </table>
+        </table-wrap>
+      </app>
+    </app-group>
+    """
+    asked = _key(body=body, back=back)
+    assert not asked.tables
+    assert not asked.p
+    assert not asked.p_free
+    assert "screen-reader table caption" not in asked.printed_text
+    assert "0.041" not in asked.printed_text
