@@ -134,3 +134,28 @@ async def test_immediate_parse_failure_does_not_create_unowned_coroutines(monkey
     assert fs.error_code == "parse_failed"
     roles.assert_not_called()
     tagger.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rules", [True, False])
+async def test_the_tagger_reads_a_line_where_only_a_gap_parts_two_names(monkeypatch, rules):
+    """The tagger's input alone gets the "|", and only in a run with the local rules."""
+    from bibr.config import GlobalSettings
+
+    fs = _make_fs()
+    fs.ocr_regions[0][0]["content"] = "Ada Berg Carl Dahl"
+    fs.native_metadata = {"_gap_rows": [("Ada Berg", "Carl Dahl")]}
+    ctx = _make_ctx([fs])
+    ctx.settings = GlobalSettings(FRONT_TAGGER_RULES=rules)
+    tagger, roles = AsyncMock(return_value=None), AsyncMock(return_value=None)
+    monkeypatch.setattr("bibr.pipeline.stages.parse_segment._tag_front_matter", tagger)
+    monkeypatch.setattr("bibr.pipeline.stages.parse_segment._predict_front_roles", roles)
+
+    await ParseSegmentStage().run(ctx)
+
+    read = [region.text for region in tagger.call_args.kwargs["front_regions"]]
+    assert read == ["Ada Berg | Carl Dahl" if rules else "Ada Berg Carl Dahl"]
+    assert [region.text for region in roles.call_args.kwargs["front_regions"]] == [
+        "Ada Berg Carl Dahl"
+    ]
+    assert fs.ocr_regions[0][0]["content"] == "Ada Berg Carl Dahl"
