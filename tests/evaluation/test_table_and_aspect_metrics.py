@@ -378,6 +378,33 @@ class TestAspectMetrics:
         assert chk_cont is not None
         assert chk_cont["consistent"] == 1.0
 
+        # parse_table merges multi-<table> Schema v13 continuations and strips repeated <thead>,
+        # scoring TEDS=1.0 and exact_shape=1.0 against the single logical gold table.
+        gold_logical = (
+            "<table><thead><tr><th>Var</th><th>Val</th></tr></thead>"
+            "<tbody><tr><td>A</td><td>1</td></tr><tr><td>B</td><td>2</td></tr></tbody></table>"
+        )
+        res_cont = score_table_pair(continued_table, gold_logical)
+        assert res_cont["exact_shape_acc"] == 1.0
+        assert res_cont["teds"] == 1.0
+        assert res_cont["grits_con"] == 1.0
+
+        # Headerless continuation piece (no <thead>) keeps all its rows intact.
+        continued_headerless = {
+            "html": (
+                "<table><thead><tr><th>Var</th><th>Val</th></tr></thead>"
+                "<tbody><tr><td>A</td><td>1</td></tr></tbody></table>\n"
+                "<table><tbody><tr><td>B</td><td>2</td></tr><tr><td>C</td><td>3</td></tr></tbody></table>"
+            ),
+            "contents": [["Var", "Val"], ["A", "1"], ["B", "2"], ["C", "3"]],
+            "header_rows": 1,
+        }
+        parsed_hl = parse_table(continued_headerless)
+        assert (parsed_hl.n_rows, parsed_hl.n_cols, parsed_hl.header_rows) == (4, 2, 1)
+        assert [row[0].text for row in parsed_hl.grid] == ["Var", "A", "B", "C"]
+        chk_hl = check_html_contents_consistency(continued_headerless)
+        assert chk_hl is not None and chk_hl["consistent"] == 1.0
+
         # Directory-level summary exposes html_contents_consistency_rate & tuple rate
         gold_dir = tmp_path / "gold"
         pred_dir = tmp_path / "pred"

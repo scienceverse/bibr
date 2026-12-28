@@ -34,7 +34,7 @@ from evaluation.stats import summarize_metric
 
 # Independent per-family scorer version so table-scorer adjustments do not
 # invalidate metadata compare_runs comparisons.
-TABLE_METRICS_VERSION = 3
+TABLE_METRICS_VERSION = 4
 
 # ---------------------------------------------------------------------------
 # Normalization & numeric / LaTeX residue detection
@@ -283,13 +283,78 @@ def _rows_to_parsed_table(
     )
 
 
-def parse_table(table: str | Mapping[str, Any]) -> ParsedTable:
-    """Parse an HTML string or Schema 12.6 ``table[]`` dict into a ``ParsedTable``."""
-    if isinstance(table, str):
+def _parse_html_rows(
+    html: str,
+) -> list[tuple[bool, list[tuple[str, int, int, str]]]]:
+    """Parse HTML markup into logical rows, merging Schema v13 multi-``<table>`` continuations.
+
+    When *html* contains multiple ``<table>...</table>`` fragments (one per printed
+    page), fragment 0 contributes its header and body rows, and each subsequent
+    fragment strips any repeated leading header rows (``<thead>`` / all-``<th>``
+    rows, or an exact case-folded match to fragment 0's first row) before appending
+    its remaining rows as body rows.
+    """
+    fragments = _TABLE_FRAGMENT_RE.findall(html)
+    if len(fragments) < 2:
         parser = _HtmlTableParser()
-        parser.feed(table)
+        parser.feed(html)
         parser.close()
-        return _rows_to_parsed_table(parser.rows)
+        return parser.rows
+
+    piece_rows: list[list[tuple[bool, list[tuple[str, int, int, str]]]]] = []
+    for frag in fragments:
+        parser = _HtmlTableParser()
+        parser.feed(frag)
+        parser.close()
+        if parser.rows:
+            piece_rows.append(parser.rows)
+    if not piece_rows:
+        return []
+    if len(piece_rows) == 1:
+        return piece_rows[0]
+
+    first_rows = piece_rows[0]
+    first_pt = _rows_to_parsed_table(first_rows)
+    first_hdr_sig = (
+        tuple(c.text.casefold() for c in first_pt.grid[0]) if first_pt.n_rows > 0 else ()
+    )
+
+    merged: list[tuple[bool, list[tuple[str, int, int, str]]]] = list(first_rows)
+    for frag_rows in piece_rows[1:]:
+        frag_hdr = 0
+        for is_hdr, _ in frag_rows:
+            if is_hdr:
+                frag_hdr += 1
+            else:
+                break
+        if frag_hdr > 0:
+            body_rows = frag_rows[frag_hdr:]
+        else:
+            frag_pt = _rows_to_parsed_table(frag_rows)
+            if (
+                frag_pt.n_rows > 0
+                and tuple(c.text.casefold() for c in frag_pt.grid[0]) == first_hdr_sig
+            ):
+                body_rows = frag_rows[1:]
+            else:
+                body_rows = frag_rows
+        for _is_hdr, cells in body_rows:
+            merged.append(
+                (
+                    False,
+                    [
+                        ("td" if tag == "th" else tag, rspan, cspan, raw)
+                        for tag, rspan, cspan, raw in cells
+                    ],
+                )
+            )
+    return merged
+
+
+def parse_table(table: str | Mapping[str, Any]) -> ParsedTable:
+    """Parse an HTML string or Schema 13 ``table[]`` dict into a ``ParsedTable``."""
+    if isinstance(table, str):
+        return _rows_to_parsed_table(_parse_html_rows(table))
 
     caption = str(table.get("caption") or "")
     header_rows_val = table.get("header_rows")
@@ -297,12 +362,10 @@ def parse_table(table: str | Mapping[str, Any]) -> ParsedTable:
 
     html = table.get("html")
     if isinstance(html, str) and "<tr" in html.lower():
-        parser = _HtmlTableParser()
-        parser.feed(html)
-        parser.close()
-        if parser.rows:
+        parsed_rows = _parse_html_rows(html)
+        if parsed_rows:
             return _rows_to_parsed_table(
-                parser.rows, header_rows_override=header_override, caption=caption
+                parsed_rows, header_rows_override=header_override, caption=caption
             )
 
     contents = table.get("contents") or []

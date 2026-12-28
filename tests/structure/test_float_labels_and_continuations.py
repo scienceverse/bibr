@@ -570,3 +570,63 @@ class TestContinuationTableNormalization:
                 {"html": tbl.tbl_html, "contents": tbl.contents, "header_rows": 1}
             )
             assert chk is not None and chk["consistent"] == 1.0
+
+    def test_headerless_continuation_demotes_page_local_thead_in_both_mergers(self) -> None:
+        # Continuation piece is headerless (first row is data "Calcium", not a repeated header),
+        # but page-local HTML wrapped its first row in <thead><tr><th>...</th></tr></thead>
+        # (repro 10.4236_jwarp.2022.142009 Table 1 & 10.5539_ijbm.v13n4p127 Table 1).
+        first_html = (
+            "<table><thead><tr><th>Element</th><th>Conc</th><th>Ref</th></tr></thead>"
+            "<tbody><tr><td>Antimony</td><td>N/A</td><td></td></tr></tbody></table>"
+        )
+        second_html_bogus_thead = (
+            "<table><thead><tr><th>Calcium</th><th>ND - 74,185</th><th>USGS</th></tr></thead>"
+            "<tbody><tr><td>Chloride</td><td>2 - 254,923</td><td>USGS</td></tr></tbody></table>"
+        )
+        # 1) Inline parse_media grouping:
+        pages = [
+            [
+                _region(0, "figure_title", "Table 1. Elements", [80, 100, 900, 125]),
+                _region(1, "table", first_html, [80, 130, 900, 880]),
+            ],
+            [
+                _region(0, "header", "Table 1 (Continued)", [80, 40, 300, 55]),
+                _region(1, "table", second_html_bogus_thead, [80, 65, 900, 400]),
+            ],
+        ]
+        (inline_tbl,) = PDFParser(pages).parse().tables
+        assert inline_tbl.tbl_html.count("<table") == 2
+        assert inline_tbl.contents == [
+            ["Element", "Conc", "Ref"],
+            ["Antimony", "N/A", ""],
+            ["Calcium", "ND - 74,185", "USGS"],
+            ["Chloride", "2 - 254,923", "USGS"],
+        ]
+
+        # 2) Post-assembly floats_normalize merging:
+        df1 = pd.DataFrame([["Antimony", "N/A", ""]], columns=["Element", "Conc", "Ref"])
+        df2 = pd.DataFrame(
+            [["Chloride", "2 - 254,923", "USGS"]],
+            columns=["Calcium", "ND - 74,185", "USGS"],
+        )
+        (norm_tbl,) = merge_table_continuations_with_remap(
+            [
+                _tbl(1, 1, "Table 1. Elements", df1, first_html),
+                _tbl(2, 2, "Table 1 (Continued)", df2, second_html_bogus_thead),
+            ]
+        )[0]
+        assert norm_tbl.tbl_html.count("<table") == 2
+        assert norm_tbl.contents == inline_tbl.contents
+
+        # 3) Both pieces pass html/contents consistency AND parse_table keeps "Calcium".
+        from evaluation.table_metrics import parse_table
+
+        for tbl in (inline_tbl, norm_tbl):
+            assert tbl.tbl_html.lower().count("<thead") == 1
+            chk = check_html_contents_consistency(
+                {"html": tbl.tbl_html, "contents": tbl.contents, "header_rows": 1}
+            )
+            assert chk is not None and chk["consistent"] == 1.0
+            parsed = parse_table({"html": tbl.tbl_html, "contents": tbl.contents, "header_rows": 1})
+            assert (parsed.n_rows, parsed.n_cols, parsed.header_rows) == (4, 3, 1)
+            assert [c.text for c in parsed.grid[2]] == ["Calcium", "ND - 74,185", "USGS"]

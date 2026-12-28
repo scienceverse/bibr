@@ -57,7 +57,9 @@ from bibr.structure.floats_normalize import (
     _EDITORIAL_COLOPHON_TABLE_RE,
     _continuation_pieces,
     _header_key,
+    _is_synthetic_int_columns,
     _stack_frames,
+    demote_continuation_table_headers,
 )
 from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.html_table import HtmlParserName, html_table_frame, resolved_html_parser
@@ -2320,11 +2322,18 @@ class MediaHandlersMixin(PDFParserState):
             pieces = _continuation_pieces(previous.df.columns, part_df)
             if pieces is not None:
                 frames.extend(pieces)
-                strip_rows = (table.header_rows or 1) if len(pieces) == 1 else 0
+                strip_rows = (
+                    0
+                    if len(pieces) != 1 or _is_synthetic_int_columns(part_df.columns)
+                    else (table.header_rows or 1)
+                )
                 pending_html_parts[pid].append((table.tbl_html, strip_rows))
             else:
                 frames.append(table.df)
-                pending_html_parts[pid].append((table.tbl_html, 0))
+                strip_rows = (
+                    0 if _is_synthetic_int_columns(table.df.columns) else (table.header_rows or 1)
+                )
+                pending_html_parts[pid].append((table.tbl_html, strip_rows))
             self._table_source_indices[pid] = min(
                 self._table_source_indices[pid], self._table_source_indices[id(table)]
             )
@@ -2373,8 +2382,24 @@ class MediaHandlersMixin(PDFParserState):
 
     @staticmethod
     def _merge_continuation_table_html(parts: list[tuple[str, int]]) -> str:
-        """Join multi-page table HTML pieces per Schema v13 (one ``<table>`` per printed piece)."""
-        return "\n".join(html_str for html_str, _ in parts if html_str and html_str.strip())
+        """Join multi-page table HTML pieces per Schema v13 (one ``<table>`` per printed piece).
+
+        Continuation pieces whose first row was restored as data (``strip_rows == 0``)
+        have any page-local ``<thead>`` / ``<th>`` demoted to ``<tbody>`` / ``<td>`` so
+        each piece's HTML stays consistent with the merged ``contents`` matrix.
+        """
+        non_empty = [
+            (html_str, strip) for html_str, strip in parts if html_str and html_str.strip()
+        ]
+        if not non_empty:
+            return ""
+        rendered = [non_empty[0][0]]
+        for html_str, strip_rows in non_empty[1:]:
+            if strip_rows == 0:
+                rendered.append(demote_continuation_table_headers(html_str))
+            else:
+                rendered.append(html_str)
+        return "\n".join(rendered)
 
     @staticmethod
     def _with_empty_last_columns(df: pd.DataFrame, first: pd.DataFrame) -> pd.DataFrame:

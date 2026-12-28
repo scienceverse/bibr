@@ -319,6 +319,54 @@ def _is_non_table_endmatter_box(table: PaperTable) -> bool:
     return bool(_EDITORIAL_COLOPHON_TABLE_RE.search(flat) or _BACKMATTER_DECL_TABLE_RE.search(flat))
 
 
+def demote_continuation_table_headers(html_str: str) -> str:
+    """Demote bogus page-local ``<thead>`` / ``<th>`` markup on a headerless continuation piece.
+
+    Each page of a continued table is initially read on its own, so a headerless
+    continuation page often arrives with its first data row wrapped in
+    ``<thead><tr><th>...</th></tr></thead>``. When continuation merging restores
+    that first row as data into ``contents``, demoting its ``<thead>`` / ``<th>``
+    to ``<tbody>`` / ``<td>`` keeps Schema v13's per-piece ``<table>`` HTML
+    semantically truthful and 100% consistent with ``contents``.
+    """
+    if not html_str or not html_str.strip():
+        return html_str
+    lower = html_str.lower()
+    if "<thead" not in lower and "<th" not in lower:
+        return html_str
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html_str, "html.parser")
+    tbl = soup.find("table")
+    if tbl is None:
+        return html_str
+    changed = False
+    thead = tbl.find("thead")
+    if thead is not None:
+        thead_rows = list(thead.find_all("tr"))
+        for tr in thead_rows:
+            for th in tr.find_all("th"):
+                th.name = "td"
+        tbody = tbl.find("tbody")
+        if tbody is None:
+            tbody = soup.new_tag("tbody")
+            thead.insert_after(tbody)
+        for tr in reversed(thead_rows):
+            tr.extract()
+            tbody.insert(0, tr)
+        thead.decompose()
+        changed = True
+    else:
+        first_tr = tbl.find("tr")
+        if first_tr is not None:
+            cells = first_tr.find_all(["th", "td"], recursive=False)
+            if cells and all(c.name == "th" for c in cells):
+                for th in cells:
+                    th.name = "td"
+                changed = True
+    return str(soup) if changed else html_str
+
+
 def merge_table_continuations_with_remap(
     tables: list[PaperTable],
 ) -> tuple[list[PaperTable], dict[str, str]]:
@@ -372,13 +420,21 @@ def merge_table_continuations_with_remap(
             pieces = _continuation_pieces(survivor.df.columns, table.df)
             if pieces is None:
                 pieces = _ragged_continuation_pieces(survivor.df.columns, table.df)
+                header_restored = len(pieces) == 1 and len(pieces[0]) > len(table.df)
+            else:
+                header_restored = len(pieces) > 1 or _is_synthetic_int_columns(table.df.columns)
             sid = id(survivor)
             frames = pending_frames.get(sid)
             if frames is None:
                 frames = pending_frames[sid] = [survivor.df]
                 pending_html[sid] = [survivor.tbl_html]
             frames.extend(pieces)
-            pending_html[sid].append(table.tbl_html)
+            part_html = (
+                demote_continuation_table_headers(table.tbl_html)
+                if header_restored and table.tbl_html
+                else table.tbl_html
+            )
+            pending_html[sid].append(part_html)
             survivor.provenance.extend(table.provenance)
             survivor.parts.extend(table.parts)
             merges += 1
