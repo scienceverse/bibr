@@ -306,12 +306,16 @@ async def test_redis_job_store_zero_recompress_gzip_and_legacy_fallback():
         assert gz_job.result_json is None
         assert gzip.decompress(gz_job.result_gzip) == encoded
 
+        # Direct helper works too.
+        assert gzip.decompress(await store.get_result_gzip(job.job_id)) == encoded
+
         # Legacy record missing result_crc32 falls back transparently.
         await fake_r_zlib.hdel(store.job_key(job.job_id), b"result_crc32")
         legacy_job = await store.get_with_gzip(job.job_id, min_bytes=_RESULT_GZIP_MIN_BYTES)
         assert legacy_job is not None
         assert legacy_job.result_gzip is None
         assert legacy_job.result_json == encoded
+        assert gzip.decompress(await store.get_result_gzip(job.job_id)) == encoded
 
         # End-to-end HTTP route test with Accept-Encoding: gzip (with crc32 restored).
         job2 = await store.create(filename="big2.pdf")
@@ -368,6 +372,7 @@ async def test_upload_store_throttles_sweep_and_hashes_large_uploads(monkeypatch
 
     store = UploadStore.create(
         max_size=4 * 1024 * 1024,
+        spool_memory_bytes=64 * 1024,
         stale_after_seconds=3600,
     )
     sweeps = 0
@@ -391,7 +396,7 @@ async def test_upload_store_throttles_sweep_and_hashes_large_uploads(monkeypatch
         await store.close()
 
     # stale_after_seconds=0 still sweeps every call.
-    store0 = UploadStore.create(max_size=1024, stale_after_seconds=0)
+    store0 = UploadStore.create(max_size=1024, spool_memory_bytes=1024, stale_after_seconds=0)
     sweeps0 = 0
     real_sweep0 = store0.sweep_stale
 

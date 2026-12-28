@@ -79,7 +79,7 @@ async def _tool_session(
     max_papers: int = 8,
     admission_gate: UploadAdmissionGate | None = None,
 ):
-    store = UploadStore.create(max_size=max_size, stale_after_seconds=60)
+    store = UploadStore.create(max_size=max_size, spool_memory_bytes=1024, stale_after_seconds=60)
     try:
         server = build_serve_mcp(
             upload_store=store,
@@ -105,7 +105,7 @@ async def test_serve_surface_has_no_filesystem_tools():
 
 
 async def test_chew_url_can_be_disabled():
-    store = UploadStore.create(max_size=1_000_000, stale_after_seconds=60)
+    store = UploadStore.create(max_size=1_000_000, spool_memory_bytes=1024, stale_after_seconds=60)
     try:
         server = build_serve_mcp(
             upload_store=store,
@@ -241,7 +241,7 @@ async def test_chew_url_option_validation_precedes_fetch(monkeypatch):
 
 
 async def test_chew_url_enforces_allowlist_and_policy():
-    store = UploadStore.create(max_size=1_000_000, stale_after_seconds=60)
+    store = UploadStore.create(max_size=1_000_000, spool_memory_bytes=1024, stale_after_seconds=60)
     try:
         server = build_serve_mcp(
             upload_store=store,
@@ -552,7 +552,7 @@ async def _mounted_app(tracker: _FakeTracker, *, max_size: int = 1_000_000, max_
             )
         return await call_next(request)
 
-    store = UploadStore.create(max_size=max_size, stale_after_seconds=60)
+    store = UploadStore.create(max_size=max_size, spool_memory_bytes=1024, stale_after_seconds=60)
     try:
         mount_mcp(app, Settings, upload_store=store, tracker=tracker, admission_gate=gate)
         async with app.router.lifespan_context(app):
@@ -578,7 +578,7 @@ async def test_http_mount_expires_idle_sessions(monkeypatch):
     """A client that vanishes without DELETE must not pin its papers forever."""
     from bibr.config import Settings
 
-    store = UploadStore.create(max_size=1_000_000, stale_after_seconds=60)
+    store = UploadStore.create(max_size=1_000_000, spool_memory_bytes=1024, stale_after_seconds=60)
     try:
         monkeypatch.setattr(Settings.mcp, "session_idle_timeout_seconds", 123.0)
         server = mount_mcp(FastAPI(), Settings, upload_store=store, tracker=_FakeTracker())
@@ -760,7 +760,7 @@ async def _keyless_mounted_app(tracker: _FakeTracker, cors_origins: list[str] | 
     Settings.auth.api_key = None
     Settings.cors.origins = cors_origins or []
     app = FastAPI()
-    store = UploadStore.create(max_size=1_000_000, stale_after_seconds=60)
+    store = UploadStore.create(max_size=1_000_000, spool_memory_bytes=1024, stale_after_seconds=60)
     try:
         mount_mcp(app, Settings, upload_store=store, tracker=tracker)
         async with app.router.lifespan_context(app):

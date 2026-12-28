@@ -34,7 +34,7 @@ def _extract_app(result, *, gzip_middleware=False):
     app = FastAPI()
     if gzip_middleware:
         app.add_middleware(GZipMiddleware, minimum_size=1000)
-    store = UploadStore.create(max_size=1000, stale_after_seconds=120)
+    store = UploadStore.create(max_size=1000, spool_memory_bytes=4, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     return app, store, tracker, received
@@ -501,7 +501,7 @@ def test_job_route_takes_every_option_beside_unknown_fields():
             pass
 
     app = FastAPI()
-    store = UploadStore.create(max_size=1000, stale_after_seconds=120)
+    store = UploadStore.create(max_size=1000, spool_memory_bytes=4, stale_after_seconds=120)
     register_job_routes(app, store=MemoryJobStore(), upload_store=store, tracker=_Tracker())
     try:
         response = TestClient(app).post(

@@ -214,6 +214,7 @@ def _write_and_hash(handle: Any, digest: Any, chunk: bytes) -> None:
 class UploadStore:
     root: Path
     max_size: int
+    spool_memory_bytes: int
     stale_after_seconds: int
     _leased_uploads: set[str] = field(default_factory=set, init=False, repr=False)
     _lease_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
@@ -225,6 +226,7 @@ class UploadStore:
         cls,
         *,
         max_size: int,
+        spool_memory_bytes: int,
         stale_after_seconds: int,
     ) -> UploadStore:
         root = Path(tempfile.mkdtemp(prefix="bibr-serve-upload-"))
@@ -232,6 +234,7 @@ class UploadStore:
         return cls(
             root=root,
             max_size=max_size,
+            spool_memory_bytes=max(1, spool_memory_bytes),
             stale_after_seconds=stale_after_seconds,
         )
 

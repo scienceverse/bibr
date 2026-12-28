@@ -690,6 +690,7 @@ class TestJobDispatcher:
 
         upload_store = UploadStore.create(
             max_size=100,
+            spool_memory_bytes=4,
             stale_after_seconds=10,
         )
         tracker = InferenceDispatchTracker(dispatch=dispatch, store=upload_store)
@@ -740,6 +741,7 @@ def _client(store: JobStore, *, tracker: _FakeTracker | None = None) -> TestClie
     app = FastAPI()
     upload_store = UploadStore.create(
         max_size=Settings.pipeline.max_file_size,
+        spool_memory_bytes=1,
         stale_after_seconds=120,
     )
     app.state.upload_store = upload_store
