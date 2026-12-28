@@ -295,6 +295,23 @@ def test_the_addresses_of_coauthors_stay_and_say_nothing_about_correspondence():
 
 
 @pytest.mark.parametrize(
+    ("entry", "note", "is_contact"),
+    [
+        ("Cleo Orr\norr@x.org", "Full list of author information is at the end.", True),
+        ("Cleo Orr\norr@x.org", "* These authors contributed equally to this work.", False),
+        ("Cleo Orr", "Full list of author information is at the end.", False),
+    ],
+    ids=["the star of the contacts", "a star for something else", "no address"],
+)
+def test_the_last_entry_of_a_block_that_the_layout_cuts_in_two(entry, note, is_contact):
+    authors = _authors(KELL, MOSS, ORR, ("Dot", "Pym"))
+    byline = "Ada Kell1*, Bo Moss2*, Cleo Orr3* and Dot Pym4"
+    block = ("*Correspondence:\nAda Kell", "kell@x.org\nBo Moss", "moss@x.org")
+    flags = {f: flag for f, _, flag in _harvested(_rows(byline, entry, *block, note), authors)}
+    assert flags == {"Kell": True, "Moss": True, "Orr": is_contact, "Pym": False}
+
+
+@pytest.mark.parametrize(
     ("rows", "expected"),
     [
         (

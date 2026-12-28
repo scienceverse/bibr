@@ -147,6 +147,27 @@ def starred_contacts(rows: Sequence[str], authors: list[PaperAuthor]) -> list[Co
     return [Contact(author, None) for author in _marked(rows, authors, "*∗⁎")]
 
 
+def share_the_star(
+    contacts: list[Contact],
+    rows: Sequence,
+    authors: list[PaperAuthor],
+    headings: Sequence[str],
+    front: Collection[int],
+) -> list[PaperAuthor]:
+    """The authors with an address and the star that all contacts wear in the byline.
+
+    The layout can cut the block in two, so that its last entries stand elsewhere.
+    """
+    if any(_OTHER_STAR_RE.search(row.text or "") for row in rows):
+        return []
+    byline = [rows[at].text or "" for at in sorted(front) if "@" not in (rows[at].text or "")]
+    starred = _marked([*byline, *headings], authors, "*∗⁎")
+    has_star = all(any(contact.author is a for a in starred) for contact in contacts)
+    if not has_star or len(starred) == len(authors) > 2:
+        return []
+    return [author for author in starred if author.email]
+
+
 def lists_addresses(text: str, authors: list[PaperAuthor]) -> bool:
     """Whether a row is a list of all authors: "a@x.org (A. Kell), b@x.org (B. Moss)"."""
     return any(_names(m[2], authors) for m in _NAMED_EMAIL_RE.finditer(text))

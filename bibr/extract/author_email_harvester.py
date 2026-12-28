@@ -1160,6 +1160,7 @@ class AuthorEmailHarvester:
             late_byline,
             late_contacts,
             printed_contacts,
+            share_the_star,
             starred_contacts,
         )
         from bibr.paper_contents import CanonicalSection
@@ -1193,8 +1194,10 @@ class AuthorEmailHarvester:
             authors, _expand_braced_emails(_with_drawn_envelopes(scoped, self._document))
         )
         if contacts:
+            named = [contact.author for contact in contacts]
+            named += share_the_star(contacts, rows, authors, headings, front)
             for author in authors:
-                author.corresponding = any(author is contact.author for contact in contacts)
+                author.corresponding = any(author is one for one in named)
         for contact in behind:
             contact.author.corresponding = True
 
