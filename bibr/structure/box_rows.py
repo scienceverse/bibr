@@ -44,6 +44,12 @@ _GOES_ON_RE = re.compile(
 _LONGEST_NAME = 80
 _NAMES_WITH_MARKS_RE = re.compile(r"[^\W\d_]\s?\d{1,2}(?:\s?,\s?\d{1,2})*\s*[*∗†‡]?\s*,")
 _ENDS_WITHOUT_MARK_RE = re.compile(r"[,&]\s*[^\W\d_][^\d,&]*$")
+# "Jane Doe, John Q. Roe, Richard" + "Miles, ": two whole names, half of one, and the rest of it.
+_NAME_PART = rf"{_CAPITAL}[^\W\d_]*(?:['’.-]{_CAPITAL}?[^\W\d_]*)*"
+_BREAKS_IN_A_NAME_RE = re.compile(
+    rf"(?:,|^)(?:\s*{_NAME_PART}(?:\s+{_NAME_PART}){{1,3}},){{2}}\s*{_NAME_PART}\s*$"
+)
+_REST_OF_A_NAME_RE = re.compile(rf"{_NAME_PART}(?:\s+{_NAME_PART})?\s*(?:,|and\b|&)")
 
 
 def _is_below(above: Provenance, below: Provenance) -> bool:
@@ -79,7 +85,9 @@ def _opens_item(text: str, begin: int, start: int) -> bool:
         return False
     # "Marco Schlosser 3,4, Tim" + "Whitfield 3": a line of names, broken inside a name.
     last = text[max(begin, start - _LONGEST_NAME) : start].rstrip()
-    return not (_NAMES_WITH_MARKS_RE.search(last) and _ENDS_WITHOUT_MARK_RE.search(last))
+    if _NAMES_WITH_MARKS_RE.search(last) and _ENDS_WITHOUT_MARK_RE.search(last):
+        return False
+    return not (_BREAKS_IN_A_NAME_RE.search(last) and _REST_OF_A_NAME_RE.match(text, start))
 
 
 def _item_starts(entry: DeferredText) -> Iterator[int]:

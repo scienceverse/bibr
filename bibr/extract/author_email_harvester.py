@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from bisect import bisect_left, bisect_right
 from functools import partial
 from itertools import islice, takewhile
 from types import SimpleNamespace
@@ -250,6 +251,33 @@ def correspondence_note(text: str) -> str:
 # author name — the "Corresponding Author: <Name> ... E-mail: <addr>" line
 # is often emitted as two separate sentences by the segmenter.
 _EMAIL_NAME_WINDOW = 3
+# The address of a list, without an e-mail: "2 East Institute, Oslo", "bUniversité, Lyon".
+_LISTED_ADDRESS_RE = re.compile(r"\s*(?:\d{1,2}|[a-z])[.)]?\s*(?=[^\W\d_a-zß-ÿ])[^@,]*,[^@]*")
+
+
+def _reading_steps(sentences: list) -> list[int]:
+    """How far down each row is printed; the addresses of one list share a step.
+
+    A byline and its contact line are close to each other however many addresses stand
+    between them.
+    """
+    steps: list[int] = []
+    list_above = None
+    for sentence in sentences:
+        listed = _LISTED_ADDRESS_RE.fullmatch(sentence.text or "") is not None
+        paragraph = getattr(sentence, "paragraph_id", None) if listed else None
+        goes_on = paragraph is not None and paragraph == list_above
+        steps.append(steps[-1] + (not goes_on) if steps else 0)
+        list_above = paragraph
+    return steps
+
+
+def _rows_near(steps: list[int], row: int) -> range:
+    """The rows within :data:`_EMAIL_NAME_WINDOW` steps of *row*."""
+    return range(
+        bisect_left(steps, steps[row] - _EMAIL_NAME_WINDOW),
+        bisect_right(steps, steps[row] + _EMAIL_NAME_WINDOW),
+    )
 
 
 def _drop_filled_author(
@@ -1068,16 +1096,16 @@ class AuthorEmailHarvester:
             return any_unqualified
 
         harvested = 0
+        steps = _reading_steps(sentences)
+
+        def distance(row: int, other: int) -> int:
+            return max(abs(steps[row] - steps[other]), int(row != other))
+
         for i, sent in enumerate(sentences):
             if "@" not in sent.text:
                 continue
             window_indices = [
-                j
-                for j in range(
-                    max(0, i - _EMAIL_NAME_WINDOW),
-                    min(len(sentences), i + _EMAIL_NAME_WINDOW + 1),
-                )
-                if sentences[j].section_id == sent.section_id
+                j for j in _rows_near(steps, i) if sentences[j].section_id == sent.section_id
             ]
             window_has_marker = any(
                 _CORRESPONDING_MARKER_RE.search(sentences[j].text) for j in window_indices
@@ -1129,7 +1157,7 @@ class AuthorEmailHarvester:
                                 if _sentence_mentions_shared_author(
                                     sentences[j].text, family, family_pat, author
                                 ):
-                                    dist = abs(j - i)
+                                    dist = distance(i, j)
                                     if best_dist is None or dist < best_dist:
                                         best_dist = dist
                             if best_dist is not None:
@@ -1148,7 +1176,7 @@ class AuthorEmailHarvester:
                         best_dist = None
                         for j in window_indices:
                             if family_pat.search(sentences[j].text):
-                                dist = abs(j - i)
+                                dist = distance(i, j)
                                 if best_dist is None or dist < best_dist:
                                     best_dist = dist
                         if best_dist is None:
@@ -2058,6 +2086,7 @@ class AuthorEmailHarvester:
         claimed = {a.email.lower() for a in authors if a.email}
         groups: list[list[PaperAuthor]] = []
         attached = 0
+        steps = _reading_steps(sentences)
         for i, sent in enumerate(sentences):
             text = sent.text or ""
             if "@" not in text:
@@ -2072,7 +2101,7 @@ class AuthorEmailHarvester:
                 index = _index_authors_by_family(authors)
             window = [
                 sentences[j].text or ""
-                for j in range(max(0, i - _EMAIL_NAME_WINDOW), i)
+                for j in range(_rows_near(steps, i).start, i)
                 if sentences[j].section_id == sent.section_id
             ]
             openers = [*window, text[: label.start()]]
@@ -2242,16 +2271,12 @@ class AuthorEmailHarvester:
 
         promoted = 0
         affinity_only_promoted: list[PaperAuthor] = []
+        steps = _reading_steps(sentences)
         for i, sent in enumerate(sentences):
             if "@" not in sent.text:
                 continue
             window_indices = [
-                j
-                for j in range(
-                    max(0, i - _EMAIL_NAME_WINDOW),
-                    min(len(sentences), i + _EMAIL_NAME_WINDOW + 1),
-                )
-                if sentences[j].section_id == sent.section_id
+                j for j in _rows_near(steps, i) if sentences[j].section_id == sent.section_id
             ]
             joined_window = " ".join(sentences[j].text for j in window_indices)
             section = section_meta.get(sent.section_id)

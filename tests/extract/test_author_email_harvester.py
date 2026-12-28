@@ -3052,3 +3052,30 @@ def test_an_empty_email_from_the_language_model_is_exported_as_null():
     )
 
     assert [_export_author(author).email for author in authors] == [None, None]
+
+
+def test_a_long_list_of_addresses_does_not_part_the_byline_from_its_contact_line():
+    """The star in the byline decides whose address it is, not the letters it starts with.
+
+    Every address is a row of its own; counted row by row, the byline is out of sight of the
+    contact line, and "quiet" went to the one author whose family name opens it.
+    """
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(
+        [
+            "Xia Song1, Lu Sun 1 *, Huafeng Qu2, Jing Jin3, Lulu Feng4",
+            "1 West University, Perth, Australia,",
+            "2 East Institute, Oslo, Norway,",
+            "3 North College, York, United Kingdom,",
+            "4 South Hospital, Porto, Portugal",
+            "* quiet.life@mail.org",
+        ]
+    )
+    for sentence in contents.sentences:
+        sentence.paragraph_id = 1
+    authors = _authors(("Xia", "Song"), ("Lu", "Sun"), ("Huafeng", "Qu"), ("Jing", "Jin"))
+    AuthorEmailHarvester(contents).harvest(authors)
+
+    assert [(a.family, a.email) for a in authors if a.email] == [("Sun", "quiet.life@mail.org")]
+    assert [a.family for a in authors if a.corresponding] == ["Sun"]

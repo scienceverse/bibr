@@ -137,6 +137,7 @@ def test_invisible_characters_between_two_addresses():
         ("We thank Jane Doe, John Roe,", "Ada Kell and the students"),
         # A name goes on in the next box.
         ("Jane Doe 1,2, John Roe 3, Ada", "Kell 1, Max Webb 2"),
+        ("Interviews: Jane Doe, John Roe, Max Webb, Ada", "Kell, Lea Orth and Tim Moss"),
         # "a" is an article, not the letter of an address.
         ("They were asked to draw", "a Venn diagram with three circles"),
     ],
