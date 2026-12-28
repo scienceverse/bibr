@@ -613,8 +613,8 @@ def inspect_pdf(
                 shown_chars, shown_box, turn = _chars_as_shown(page_chars, crop_box, rotation)
                 broken_chars = _break_wrapped_lines(shown_chars)
                 broken_lines = group_chars_into_lines(broken_chars, page_index)
-                if page_index < 2:  # the title page, also behind a cover
-                    gap_rows.extend(rows_with_wide_gaps(broken_chars))
+                if layout_slot == 0:  # the title page
+                    gap_rows = rows_with_wide_gaps(broken_chars)
                 if capture_ref:
                     page_lines[page_index] = (
                         broken_lines

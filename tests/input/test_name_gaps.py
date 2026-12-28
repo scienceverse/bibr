@@ -39,6 +39,9 @@ def test_a_wide_gap_parts_the_names_of_a_row():
         ("Ada Berg1", "Carl Dahl2"),  # marks keep the names apart already
         ("Ada Berg,", "Carl Dahl"),
         ("Ada Berg |", "Carl Dahl"),
+        ("Ada Berg", "| Carl Dahl"),
+        ("Ada Berg", ", Carl Dahl"),
+        ("Memory of Names", "Berg, Dahl, Falk"),
     ],
 )
 def test_other_rows_stay_as_they_are(groups):

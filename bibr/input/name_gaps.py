@@ -15,16 +15,18 @@ from statistics import median
 # How much wider than a space, and than a capital is high, the gap between two names is.
 _SPACES = 3.0
 _CAPITALS = 1.5
-_NAME_WORDS = range(2, 6)
+# Two to five words of letters. A row with a comma, a "|" or a number keeps its names apart itself.
+_WORD = r"[^\W\d_](?:[^\W\d_]|[.'’‐‑-])*"
+_NAME_RE = re.compile(rf"{_WORD}(?: {_WORD}){{1,4}}")
 
 
 def rows_with_wide_gaps(
     chars: Iterable[tuple[str, tuple[float, float, float, float]]],
 ) -> list[tuple[str, ...]]:
-    """The page's rows that wide gaps part into groups of two to five words, group by group.
+    """The page's rows that are names with wide gaps between them, name by name.
 
-    *chars* are the page's characters in reading order with their boxes. A row counts when no
-    group but the last ends with a mark or a comma: those keep names apart already.
+    *chars* are the page's characters in reading order with their boxes. Nothing but letters
+    counts as a name here, so running heads and other words are among them.
     """
 
     rows: list[tuple[str, ...]] = []
@@ -58,11 +60,11 @@ def _groups(words: Sequence[tuple[str, float, float, float]]) -> tuple[str, ...]
         if gap > wide:
             groups.append([])
         groups[-1].append(word[0])
-    if len(groups) < 2 or not all(len(group) in _NAME_WORDS for group in groups):
+    names = tuple(" ".join(group) for group in groups)
+    # A mark behind the last name ("Eva Falk*") parts it from nobody.
+    if len(names) < 2 or not all(map(_NAME_RE.fullmatch, (*names[:-1], names[-1].rstrip("*†‡")))):
         return None
-    if not all(re.fullmatch(r"[^\W\d_].*[^\W\d_.]\.?", " ".join(group)) for group in groups[:-1]):
-        return None
-    return tuple(" ".join(group) for group in groups)
+    return names
 
 
 def set_names_apart(text: str, rows: Iterable[Sequence[str]]) -> str:
@@ -74,5 +76,5 @@ def set_names_apart(text: str, rows: Iterable[Sequence[str]]) -> str:
         if not all(map(_looks_like_person_name_row, names)):
             continue
         printed = r"\s+".join(re.escape(word) for name in names for word in name.split())
-        text = re.sub(rf"(?<!\S){printed}(?!\S)", lambda _, names=names: " | ".join(names), text)
+        text = re.sub(rf"(?<!\S){printed}(?!\S)", " | ".join(names), text)
     return text
