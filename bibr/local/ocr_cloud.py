@@ -74,7 +74,12 @@ class OcrResult(BaseModel):
 _MANAGED_LOCAL_PLACEHOLDER_KEYS = frozenset({"not-needed", "lm-studio"})
 
 
-def _api_key_for_provider(provider: str, settings: GlobalSettings) -> str | None:
+def _api_key_for_provider(
+    provider: str,
+    settings: GlobalSettings,
+    *,
+    vision_base_url: str | None = None,
+) -> str | None:
     """Credential for a vision provider, without cross-provider contamination.
 
     ``settings.llm.api_key`` is used only when it is a real key for the SAME
@@ -94,8 +99,14 @@ def _api_key_for_provider(provider: str, settings: GlobalSettings) -> str | None
     if llm_key:
         llm_provider = _PROVIDER_STRINGS.get(settings.llm.provider, settings.llm.provider)
         llm_base_url = getattr(settings.llm, "base_url", None)
-        vision_base_url = getattr(settings.ocr_vision, "base_url", None)
-        if llm_provider == vision and (not llm_base_url or llm_base_url == vision_base_url):
+        resolved_vision_base_url = (
+            vision_base_url
+            if vision_base_url is not None
+            else getattr(settings.ocr_vision, "base_url", None)
+        )
+        if llm_provider == vision and (
+            not llm_base_url or llm_base_url == resolved_vision_base_url
+        ):
             return llm_key
     if vision == "google":
         return settings.GOOGLE_API_KEY
@@ -168,7 +179,12 @@ class CloudOcrClient:
     _REGION_MIN_TOKENS: ClassVar[int] = 2048
 
     def __init__(
-        self, provider: str = "google", settings: GlobalSettings | None = None, **_kw: object
+        self,
+        provider: str = "google",
+        settings: GlobalSettings | None = None,
+        model: str | None = None,
+        base_url: str | None = None,
+        **_kw: object,
     ):
         from bibr.clients.sdk_extras import missing_ocr_sdk
 
@@ -178,6 +194,10 @@ class CloudOcrClient:
             raise ValueError(missing)
         self._settings = settings if settings is not None else snapshot_settings()
         self._provider = provider
+        self._model = model.strip() if isinstance(model, str) and model.strip() else None
+        self._base_url = (
+            base_url.strip() if isinstance(base_url, str) and base_url.strip() else None
+        )
         self._client = None  # lazy-init
         self._init_lock = asyncio.Lock()
         self._loaded = True
@@ -207,6 +227,21 @@ class CloudOcrClient:
         settings: GlobalSettings | None = getattr(self, "_settings", None)
         return settings if settings is not None else snapshot_settings()
 
+    def _effective_model(self, settings: GlobalSettings | None = None) -> str:
+        explicit = getattr(self, "_model", None)
+        if isinstance(explicit, str) and explicit.strip():
+            return explicit.strip()
+        eff_settings = settings if settings is not None else self._effective_settings
+        return cloud_vision_model(self._provider, eff_settings)
+
+    def _effective_base_url(self, settings: GlobalSettings | None = None) -> str | None:
+        explicit = getattr(self, "_base_url", None)
+        if isinstance(explicit, str) and explicit.strip():
+            return explicit.strip()
+        eff_settings = settings if settings is not None else self._effective_settings
+        base_url: str | None = getattr(eff_settings.ocr_vision, "base_url", None)
+        return base_url
+
     async def _aget_client(self):
         """Lazily create the async Instructor client (race-safe)."""
         if self._client is not None:
@@ -217,12 +252,12 @@ class CloudOcrClient:
             import instructor
 
             settings = self._effective_settings
-            cfg = settings.ocr_vision
             instructor_provider = _PROVIDER_STRINGS.get(self._provider, self._provider)
-            model_string = f"{instructor_provider}/{cloud_vision_model(self._provider, settings)}"
+            model_string = f"{instructor_provider}/{self._effective_model(settings)}"
+            base_url = self._effective_base_url(settings)
 
             kwargs: dict[str, Any] = {"async_client": True}
-            api_key = _api_key_for_provider(self._provider, settings)
+            api_key = _api_key_for_provider(self._provider, settings, vision_base_url=base_url)
             if api_key is not None:
                 kwargs["api_key"] = api_key
             from bibr.utils.hosts import refuse_plaintext_llm_key
@@ -232,13 +267,13 @@ class CloudOcrClient:
             # docker-compose, is for the OCR server's own token). With no
             # key passed, the SDK sends the one in the environment instead.
             refuse_plaintext_llm_key(
-                cfg.base_url,
+                base_url,
                 api_key or os.environ.get(_SDK_KEY_ENV.get(instructor_provider, "")),
                 allow_insecure_http=settings.llm.allow_insecure_http,
                 provider=instructor_provider,
             )
-            if cfg.base_url:
-                kwargs["base_url"] = cfg.base_url
+            if base_url:
+                kwargs["base_url"] = base_url
 
             self._client = instructor.from_provider(model_string, **kwargs)
         return self._client
@@ -410,7 +445,7 @@ class CloudOcrClient:
     def _quota_error(self, original_error: BaseException | None = None) -> UpstreamServiceError:
         from bibr.exceptions import UpstreamServiceError
 
-        model = cloud_vision_model(self._provider, self._effective_settings)
+        model = self._effective_model()
         return UpstreamServiceError(
             f"ocr_vision/{self._provider}",
             f"rate limited (429) on {self._RATE_LIMIT_TRIP_REGIONS} regions in a row with "
@@ -451,6 +486,8 @@ class CloudOcrClient:
 
 class _CloudOptions(TypedDict, total=False):
     settings: GlobalSettings | None
+    model: str | None
+    base_url: str | None
 
 
 def _make_provider_backend(provider_name: str) -> type[CloudOcrClient]:

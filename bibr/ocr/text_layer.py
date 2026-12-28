@@ -219,6 +219,7 @@ class TextLayerRead:
     private_use_dropped: int = 0
     private_use_inside: int = 0
     unmapped_glyphs: int = 0
+    table_stats: Counter = field(default_factory=Counter)
 
 
 @dataclass
@@ -1001,12 +1002,48 @@ def _collect_table_chars(
     return out
 
 
+def _provisional_table_rescue_meta(
+    tsr_meta: Mapping[str, Any],
+    *,
+    crop_bbox: list[float],
+    page_index: int,
+    region_index: int | None,
+    failure_reason: str,
+) -> dict[str, Any]:
+    """Package valid extracted table words and geometry for AE3-TL rescue."""
+    payload: dict[str, Any] = {
+        "words_turned": list(tsr_meta["words_turned"]),
+        "crop_bbox": list(crop_bbox),
+        "turn": int(tsr_meta.get("turn") or 0),
+        "page_index": page_index,
+        "region_index": region_index,
+        "rescue_candidate": True,
+        "failure_reason": failure_reason,
+    }
+    if tsr_meta.get("words_html") is not None:
+        payload["words_html"] = list(tsr_meta["words_html"])
+    return payload
+
+
+def _region_identity_index(
+    region: dict[str, Any], page_regions: Sequence[dict[str, Any]]
+) -> int | None:
+    idx = region.get("index")
+    if isinstance(idx, int):
+        return idx
+    for pos, other in enumerate(page_regions):
+        if other is region:
+            return pos
+    return None
+
+
 def _fill_region(
     page: _PageText,
     region: dict[str, Any],
     *,
     min_printable_ratio: float,
     page_regions: Sequence[dict[str, Any]] = (),
+    table_stats: Counter | None = None,
 ) -> str:
     """Fill one region from the text layer: "filled", "rejected" or "empty"."""
     from bibr.ocr.char_styles import styled_text_in_box
@@ -1018,14 +1055,22 @@ def _fill_region(
         _resolve_region_hyphens,
     )
     from bibr.ocr.table_headers import has_number_column
-    from bibr.ocr.text_layer_tables import build_table_structure, ruling_lines_in_box
+    from bibr.ocr.text_layer_tables import (
+        build_table_structure,
+        prepare_table_words,
+        ruling_lines_in_box,
+    )
 
     label = str(region.get("label") or "")
     bbox = region.get("bbox_2d")
     if not bbox or len(bbox) < 4:
+        if _region_task(region) == "table" and table_stats is not None:
+            table_stats["missing_bbox"] += 1
         return "empty"
     if _region_task(region) == "table":
         table_bbox = _expanded_table_bbox(bbox, page, page_regions, region)
+        crop_bbox = [table_bbox[0], float(bbox[1]), table_bbox[2], float(bbox[3])]
+        region_index = _region_identity_index(region, page_regions)
         # Whitespace stays in, wherever it sits: it only ever ends a word.
         chars = _clean_table_chars(
             _collect_table_chars(
@@ -1044,6 +1089,9 @@ def _fill_region(
             text = text.replace(_UNMAPPED_GLYPH, "", region["_unmapped_glyphs"])
         if not _is_native_text_usable(_TABLE_MARK_RE.sub("", text), min_printable_ratio):
             region["_native_gate"] = "usability"
+            region.pop("_text_layer_table_tsr_meta", None)
+            if table_stats is not None:
+                table_stats["usability_rejected"] += 1
             return "rejected"
         region_rules = (
             ruling_lines_in_box(page.ruling_lines, table_bbox) if page.ruling_lines else None
@@ -1069,20 +1117,92 @@ def _fill_region(
                         ] = st & script_mask
                 if mapped_scripts:
                     table_script_styles = mapped_scripts
-        tsr_meta: dict[str, Any] = {}
-        rebuilt = build_table_structure(
-            chars,
-            aspect=_page_aspect(page),
-            rules=region_rules or None,
-            tsr_meta=tsr_meta,
-            script_styles=table_script_styles,
-        )
+        aspect = _page_aspect(page)
+        tsr_meta: dict[str, Any] = {
+            "crop_bbox": crop_bbox,
+            "page_index": page.index,
+            "region_index": region_index,
+        }
+        try:
+            rebuilt = build_table_structure(
+                chars,
+                aspect=aspect,
+                rules=region_rules or None,
+                tsr_meta=tsr_meta,
+                script_styles=table_script_styles,
+            )
+        except Exception:
+            if not tsr_meta.get("words_turned"):
+                try:
+                    prepared = prepare_table_words(
+                        chars, aspect=aspect, script_styles=table_script_styles
+                    )
+                except Exception:  # noqa: BLE001 — never mask original builder failure
+                    prepared = None
+                if prepared is not None and prepared.words_turned:
+                    tsr_meta["words_turned"] = prepared.words_turned
+                    if prepared.words_html is not None:
+                        tsr_meta["words_html"] = prepared.words_html
+                    tsr_meta["turn"] = prepared.turn
+            if tsr_meta.get("words_turned"):
+                region["_text_layer_table_tsr_meta"] = _provisional_table_rescue_meta(
+                    tsr_meta,
+                    crop_bbox=crop_bbox,
+                    page_index=page.index,
+                    region_index=region_index,
+                    failure_reason="builder_exception",
+                )
+            else:
+                region.pop("_text_layer_table_tsr_meta", None)
+            if table_stats is not None:
+                table_stats["builder_exception"] += 1
+            raise
         if rebuilt is None:
+            failure_reason = tsr_meta.get("failure_reason")
+            if failure_reason is None and not tsr_meta.get("words_turned"):
+                prepared = prepare_table_words(
+                    chars, aspect=aspect, script_styles=table_script_styles
+                )
+                if prepared.words_turned:
+                    tsr_meta["words_turned"] = prepared.words_turned
+                    if prepared.words_html is not None:
+                        tsr_meta["words_html"] = prepared.words_html
+                    tsr_meta["turn"] = prepared.turn
+                    failure_reason = "builder_failed"
+                else:
+                    failure_reason = prepared.failure_reason or "no_words_or_lines"
+            if table_stats is not None:
+                if failure_reason == "no_visible_glyphs":
+                    table_stats["no_visible_glyphs"] += 1
+                elif failure_reason == "no_words_or_lines":
+                    table_stats["no_words_or_lines"] += 1
+                else:
+                    table_stats["builder_failed"] += 1
+            if tsr_meta.get("words_turned") and failure_reason not in {
+                "no_visible_glyphs",
+                "no_words_or_lines",
+            }:
+                region["_text_layer_table_tsr_meta"] = _provisional_table_rescue_meta(
+                    tsr_meta,
+                    crop_bbox=crop_bbox,
+                    page_index=page.index,
+                    region_index=region_index,
+                    failure_reason=str(failure_reason or "builder_failed"),
+                )
+            else:
+                region.pop("_text_layer_table_tsr_meta", None)
             return "empty"
         if region.get("_unmapped_glyphs") and _words_unmapped(rebuilt.grid):
             region["_native_gate"] = "usability"
+            region.pop("_text_layer_table_tsr_meta", None)
+            if table_stats is not None:
+                table_stats["usability_rejected"] += 1
             return "rejected"
-        tsr_meta["crop_bbox"] = [table_bbox[0], float(bbox[1]), table_bbox[2], float(bbox[3])]
+        tsr_meta["crop_bbox"] = crop_bbox
+        tsr_meta["page_index"] = page.index
+        tsr_meta["region_index"] = region_index
+        tsr_meta.pop("rescue_candidate", None)
+        tsr_meta.pop("failure_reason", None)
         region["content"] = rebuilt.html
         region["_text_layer_table_rows"] = rebuilt.grid
         region["_text_layer_table_header_rows"] = rebuilt.header_rows
@@ -1093,6 +1213,8 @@ def _fill_region(
         _accept(region)
         region["_text_layer_table"] = True
         region["_text_layer_kind"] = "table_rebuilt"
+        if table_stats is not None:
+            table_stats["rebuilt"] += 1
         return "filled"
     read_box = bbox
     if label in _CAPTION_LABELS:
@@ -1268,7 +1390,15 @@ def _page_ranges(numbers: Sequence[int]) -> str:
     return f"page{'s' if len(ordered) != 1 else ''} {listed}"
 
 
-def _blank(region: dict[str, Any]) -> None:
+def _blank(region: dict[str, Any], *, keep_table_rescue: bool = False) -> None:
+    rescue_meta = region.get("_text_layer_table_tsr_meta") if keep_table_rescue else None
+    keep_rescue = (
+        isinstance(rescue_meta, dict)
+        and bool(rescue_meta.get("rescue_candidate"))
+        and bool(rescue_meta.get("words_turned"))
+        and bool(rescue_meta.get("crop_bbox"))
+        and region.get("_native_gate") != "usability"
+    )
     region["content"] = ""
     region.pop("_styled", None)
     region.pop("_native_text_used", None)
@@ -1278,6 +1408,8 @@ def _blank(region: dict[str, Any]) -> None:
     region.pop("_text_layer_table_header_rows", None)
     region.pop("_text_layer_table_doubtful", None)
     region.pop("_text_layer_table_tsr_meta", None)
+    if keep_rescue:
+        region["_text_layer_table_tsr_meta"] = rescue_meta
     region["_text_layer_kind"] = "unread"
     region["_text_layer_unread"] = True
 
@@ -2045,6 +2177,7 @@ def _read_page(
                     region,
                     min_printable_ratio=min_printable_ratio,
                     page_regions=regions,
+                    table_stats=result.table_stats,
                 )
             except Exception:  # noqa: BLE001 - a fault in one region must not cost the paper its text
                 label = str(region.get("label") or "")
@@ -2073,6 +2206,8 @@ def _read_page(
             rollback_formula_grid_proposals(regions, committed_formula_grids)
             readable = [r for r in regions if _region_task(r) not in _UNREAD_TASKS]
         for region in readable:
+            if _region_task(region) == "table":
+                result.table_stats["page_unusable_dropped"] += 1
             _blank(region)
             result.unread[str(region.get("label") or "")] += 1
         if readable:
@@ -2099,10 +2234,19 @@ def _read_page(
             result.private_use_inside += int(region.get("_private_use_inside") or 0)
             result.unmapped_glyphs += int(region.get("_unmapped_glyphs") or 0)
         elif id(region) in failed_ids:  # reported above, as bibr's fault and not the PDF's
-            _blank(region)
+            region["_text_layer_read_error"] = True
+            _blank(region, keep_table_rescue=True)
+            if isinstance(region.get("_text_layer_table_tsr_meta"), dict) and region[
+                "_text_layer_table_tsr_meta"
+            ].get("rescue_candidate"):
+                result.table_stats["rescue_candidate"] += 1
             result.unread[label] += 1
         else:
-            _blank(region)
+            _blank(region, keep_table_rescue=True)
+            if isinstance(region.get("_text_layer_table_tsr_meta"), dict) and region[
+                "_text_layer_table_tsr_meta"
+            ].get("rescue_candidate"):
+                result.table_stats["rescue_candidate"] += 1
             unread_labels[label] += 1
     result.unread.update(unread_labels)
     if unread_labels:

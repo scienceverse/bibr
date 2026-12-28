@@ -711,3 +711,51 @@ async def test_cut_off_answer_logs_its_cap_and_crop(_mock_image_utils, caplog):
     assert client._client.create.await_count == 1  # not retried
     assert "failed after 1 attempt(s) (output cap 2048 tokens, crop (708, 28)): " in caplog.text
     assert "max_tokens length limit" in caplog.text
+
+
+async def test_cloud_ocr_client_preserves_explicit_model_and_base_url_kwargs(monkeypatch):
+    """Explicit ``model`` and ``base_url`` kwargs must override settings, not be dropped."""
+    import instructor
+
+    from bibr.config import GlobalSettings
+    from bibr.ocr import registry
+
+    settings = GlobalSettings()
+    settings.ocr_vision.model = "settings-model"
+    settings.ocr_vision.base_url = "https://settings-vision.example/v1"
+    settings.llm.provider = "openai"
+    settings.llm.base_url = "https://override-vision.example/v1"
+    settings.llm.api_key = "sk-matching-proxy-key"
+
+    captured: dict[str, object] = {}
+
+    def fake_from_provider(model_string: str, **kwargs: object):
+        captured["model_string"] = model_string
+        captured["kwargs"] = kwargs
+        return "fake-client"
+
+    monkeypatch.setattr(instructor, "from_provider", fake_from_provider)
+
+    client = registry.create(
+        "openai",
+        settings=settings,
+        model="gpt-4o-mini",
+        base_url="https://override-vision.example/v1",
+    )
+    assert await client._aget_client() == "fake-client"
+    assert captured["model_string"] == "openai/gpt-4o-mini"
+    assert captured["kwargs"] == {
+        "async_client": True,
+        "api_key": "sk-matching-proxy-key",
+        "base_url": "https://override-vision.example/v1",
+    }
+    assert "gpt-4o-mini" in str(client._quota_error())
+
+    # Passing None falls back cleanly to settings.ocr_vision.
+    captured.clear()
+    fallback_client = CloudOcrClient(
+        provider="openai", settings=settings, model=None, base_url=None
+    )
+    await fallback_client._aget_client()
+    assert captured["model_string"] == "openai/settings-model"
+    assert captured["kwargs"]["base_url"] == "https://settings-vision.example/v1"

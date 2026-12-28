@@ -1425,6 +1425,9 @@ class TestDoubtfulTables:
         assert not self._doubtful(row=0.69, words=("",))
         assert not self._doubtful(row=0.69, names=("1", "2", "3", "4", "5", "All"))
         assert not self._doubtful(row=0.69, heading=True)
+        # Legitimate missing-value / reference placeholders must not falsely trigger doubtful.
+        for placeholder in ("-", "—", "–", "NA", "N/A", "n/a", "ND", "NR", "NS", "Ref."):
+            assert not self._doubtful(row=0.69, words=(placeholder,)), placeholder
 
     def test_an_added_row_or_column_is_an_unsure_one(self):
         assert self._doubtful(column=0.89, missed_row=4)
@@ -1511,14 +1514,17 @@ class TestPageModel:
             logits[0, 6, 2] = -0.1  # just below one half
             logits[0, 8, 1] = -0.1  # a column can still fill a gap,
             logits[0, 9, 1] = -3.0  # but not with a score below 0.1
-            logits[0, 7, 10] = 5.0  # a row of a turned table
+            logits[0, 7, 10] = 5.0  # a row of a turned table (preserved for turn=0 fallback)
+            logits[0, 10, 0] = 5.0  # whole table box (ignored)
+            logits[0, 11, 8] = 5.0  # rotated whole table box (ignored)
+            logits[0, 12, 14] = 5.0  # rotated caption (ignored)
             return [logits, boxes]
 
         rec = self._recognizer(monkeypatch, tmp_path, run=run)
         page = Image.new("L", (850, 1100), 255)
         [first, second] = rec.recognize_batch([(page, 0), (page, 0)])
         assert first == second == rec.recognize(page)
-        assert [obj.cls for obj in first] == [2, 4, 1]
+        assert [obj.cls for obj in first] == [2, 4, 10, 1]
         assert first[0].score == pytest.approx(0.953, abs=1e-3)
         assert first[0][2:] == pytest.approx((0.1, 0.2, 0.9, 0.3))
         assert all(x.shape == (1, 3, 768, 768) and x.dtype == np.float32 for x in seen)

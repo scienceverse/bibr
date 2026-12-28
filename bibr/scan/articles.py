@@ -123,6 +123,20 @@ _CONTINUATION_RE = re.compile(
     r"acknowledge?ments?|notes?|figure|fig|table|errat(?:um|a)|corrigend(?:um|a)|"
     r"author information|about the authors?)\b"
 )
+# Section headings and journal rubric banners that layout can mislabel as
+# ``doc_title`` inside a previous article's tail on page 0.
+_SECTION_OR_RUBRIC_RE = re.compile(
+    r"^(?:introduction|background|methods|materials and methods|"
+    r"experimental (?:procedures?|section|methods?)|results(?: and discussion)?|"
+    r"general discussion|conclusions?|concluding remarks|general conclusions?|"
+    r"summary(?: and conclusions?)?|limitations?|statistical analysis|data analysis|"
+    r"funding(?: information)?|financial support|competing interests?|"
+    r"conflicts? of interest|declarations?|ethics(?: statement)?|"
+    r"data availability|author contributions?|footnotes?|"
+    r"original article|research article|research letters?|brief report|"
+    r"short communication|case report|review article|letters? to the editor|"
+    r"special article|editorial|commentary|perspectives?|correspondence)$"
+)
 # A discussion item prints its replies after the paper's references: "Reply to
 # the discussants", "Remarks on comments of Prof. X", "Author's response".
 # Searched anywhere in a short title, since the cue is rarely its first word.
@@ -160,7 +174,7 @@ def _can_start_article(region: OcrRegionResult) -> bool:
     if _title_chars(text) < _MIN_TITLE_CHARS or is_reference_heading(text):
         return False
     folded = _fold(text)
-    if _CONTINUATION_RE.match(folded):
+    if _CONTINUATION_RE.match(folded) or _SECTION_OR_RUBRIC_RE.fullmatch(folded):
         return False
     return not (len(folded.split()) <= _DISCUSSION_MAX_WORDS and _DISCUSSION_RE.search(folded))
 
@@ -228,6 +242,7 @@ def split_articles(
         if kinds.get(i) == PageKind.SCAN and any(r.content.strip() for r in page)
     ]
     search = set(text_pages[:_TITLE_SEARCH_PAGES])
+    first_scan_page = text_pages[0] if text_pages else None
     start = next(
         (
             k
@@ -238,20 +253,81 @@ def split_articles(
     )
     if start is None:
         return unchanged
+
+    def _find_next_article(after: int) -> int:
+        seen_references = False
+        for k in range(after + 1, len(order)):
+            page_idx, _, region = order[k]
+            if (
+                seen_references
+                and kinds.get(page_idx) == PageKind.SCAN
+                and _can_start_article(region)
+            ):
+                return k
+            if _is_reference_marker(region):
+                seen_references = True
+        return len(order)
+
+    def _body_chars(slice_items: Sequence[tuple[int, int, OcrRegionResult]]) -> int:
+        return sum(
+            len(r.content.strip())
+            for _, _, r in slice_items
+            if _label(r) not in _FURNITURE_LABELS and not _is_reference_marker(r)
+        )
+
+    def _has_body_before_on_first_page(idx: int) -> bool:
+        return any(
+            p == first_scan_page
+            and r.content.strip()
+            and _label(r) not in _FURNITURE_LABELS | _FLOAT_LABELS
+            for p, _, r in order[:idx]
+        )
+
+    def _starts_page_before_refs(idx: int) -> bool:
+        target_page = order[idx][0]
+        return not any(p == target_page and _is_reference_marker(r) for p, _, r in order[:idx])
+
+    # Guard against a previous-article heading on the first scanned page being
+    # mislabeled ``doc_title``: if it is followed by the previous article's
+    # references and then the real article's title (which carries the rest of
+    # the document), advance ``start`` to the real article instead of dropping
+    # the real article as ``next_article``.
+    end = _find_next_article(start)
+    while end < len(order) and first_scan_page is not None:
+        start_page = order[start][0]
+        next_page = order[end][0]
+        if start_page != first_scan_page or next_page not in search:
+            break
+        same_first_page = next_page == first_scan_page
+        preceded_by_body = _has_body_before_on_first_page(start)
+        next_end = _find_next_article(end)
+        if same_first_page and (
+            len(text_pages) >= 2
+            or preceded_by_body
+            or _body_chars(order[end:next_end]) > _body_chars(order[start:end])
+        ):
+            start, end = end, next_end
+            continue
+        if (
+            not same_first_page
+            and _starts_page_before_refs(end)
+            and (
+                preceded_by_body
+                or (
+                    len(text_pages) >= 3
+                    and all(p == first_scan_page for p, _, _ in order[start:end])
+                )
+            )
+        ):
+            start, end = end, next_end
+            continue
+        break
+
     title_page, _, title = order[start]
 
     drop: dict[tuple[int, int], str] = {}
 
     # 2. The next article.
-    seen_references = False
-    end = len(order)
-    for k in range(start + 1, len(order)):
-        page_idx, pos, region = order[k]
-        if seen_references and kinds.get(page_idx) == PageKind.SCAN and _can_start_article(region):
-            end = k
-            break
-        if _is_reference_marker(region):
-            seen_references = True
     for page_idx, pos, region in order[end:]:
         if _label(region) not in _FURNITURE_LABELS:
             drop[(page_idx, pos)] = "next_article"
