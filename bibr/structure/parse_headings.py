@@ -122,6 +122,8 @@ _FRONT_ABSTRACT_HEADING_ALIASES = frozenset({"abstract", "summary"})
 _REFERENCE_ENTRY_SIGNAL_RE = re.compile(
     r"(?<!\d)(?:1[5-9]\d\d|20\d\d)(?!\d)|\bet al\b|\bdoi\b", re.IGNORECASE
 )
+# Its digits are no year: "0000-0002-1623-1634".
+_ORCID_ID_RE = re.compile(r"\d{4}-\s*\d{4}-\s*\d{4}-\s*\d{3}[\dXx]")
 _HINT_ALIAS_PUNCT_RE = re.compile(r"[^\w\s]")
 # The headings of a key-messages box printed beside the abstract (BMJ "What is
 # already known on this topic", "What this study adds"; "Key points").
@@ -198,6 +200,11 @@ def _split_short_answer(text: str) -> tuple[str, str]:
         if _names_declaration(heading):
             return heading, match[1]
     return text, ""
+
+
+def has_reference_signal(text: str) -> bool:
+    """Whether a text carries a year, "et al." or a DOI, as an entry of a reference list does."""
+    return bool(_REFERENCE_ENTRY_SIGNAL_RE.search(_ORCID_ID_RE.sub(" ", text)))
 
 
 def _hint_alias_key(header: str) -> str:
@@ -1069,10 +1076,8 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             return False
         if not self._printed_reference_heading_follows():
             return False
-        return (
-            self._source_region_index < self._early_reference_limit
-            or not _REFERENCE_ENTRY_SIGNAL_RE.search(content)
-        )
+        is_before_the_body = self._source_region_index < self._early_reference_limit
+        return is_before_the_body or not has_reference_signal(content)
 
     def _promotable_content_heading(self, text: str, region_meta: dict | None = None) -> str | None:
         """Return repaired heading text when a body row is a trusted section.

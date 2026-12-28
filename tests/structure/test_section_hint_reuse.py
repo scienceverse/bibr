@@ -367,6 +367,34 @@ def test_back_matter_paragraph_labelled_reference_stays_in_its_section():
     assert [t for h, t in entries if h == "References"][0].startswith("1 Smith J")
 
 
+def test_a_list_of_orcid_ids_labelled_reference_is_no_list_of_references():
+    """The digits of an iD are no year ("1623"), so its box stays below "ORCID"."""
+    parser, _ = _parse(
+        [
+            [
+                _region("paragraph_title", "Discussion", 60),
+                _region("text", "The trial shows a benefit of radiotherapy.", 100),
+                _region("paragraph_title", "ORCID", 600),
+                _region("reference_content", "Ada Kell http://orcid.org/0000-0002-1825-0097", 630),
+                _region(
+                    "reference_content",
+                    "Bo Moss http://orcid.org/0009-0003-4901-8551\r\n"
+                    "Cy Orr http://orcid.org/0000-0002-1623-\r\n1634",
+                    660,
+                ),
+                _region("paragraph_title", "References", 720),
+                _region(
+                    "reference_content", "1 Smith J, Jones A. A trial. Lancet 2020; 1: 1.", 750
+                ),
+            ]
+        ]
+    )
+    entries = _entry_headers(parser)
+    ids = " ".join(text for header, text in entries if header == "ORCID")
+    assert [name in ids for name in ("Ada Kell", "Bo Moss", "Cy Orr")] == [True] * 3
+    assert [text[:9] for header, text in entries if header == "References"] == ["1 Smith J"]
+
+
 def test_reference_region_with_entry_signals_still_opens_references():
     """A ``reference`` region that reads like entries keeps opening the References section."""
     parser, _ = _parse(_lancet_back_matter("1 Smith J, et al. An early trial. Lancet 2019; 1: 1."))

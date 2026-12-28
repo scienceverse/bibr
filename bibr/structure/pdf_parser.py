@@ -83,9 +83,9 @@ from bibr.structure.floats_normalize import (
 from bibr.structure.footnote_buffer import marks_an_author, printed_marker
 from bibr.structure.parse_headings import (
     _FRONT_ABSTRACT_HEADING_ALIASES,
-    _REFERENCE_ENTRY_SIGNAL_RE,
     HeadingHandlersMixin,
     _hint_alias_key,
+    has_reference_signal,
     is_short_declaration_answer,
 )
 from bibr.structure.parse_media import (
@@ -439,7 +439,7 @@ class PDFParser(HeadingHandlersMixin):
         if label in {"reference", "reference_content"}:
             return (
                 bool(_AUTHOR_NOTE_EVIDENCE_RE.search(text))
-                and not _REFERENCE_ENTRY_SIGNAL_RE.search(text)
+                and not has_reference_signal(text)
                 and self._printed_reference_heading_follows()
             )
         if label == "paragraph_title":
