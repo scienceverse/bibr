@@ -387,12 +387,18 @@ class Result:
     ) -> list[dict[str, Any]]:
         """The references as CSL-JSON items, for Zotero, Mendeley or Pandoc.
 
-        Values are as printed; a field a reference does not print stays
-        empty. ``prefer="record"`` (opt-in) takes a matched record's values
-        over the printed ones and fills the gaps from it, noting which values
-        came from the record. ``check_note`` adds a note naming the fields that
-        differ when a reference clearly disagrees with its matched record; one small
-        difference gets no note. bibr does not check for retractions. See
+        By default (``prefer="printed"``), values are read from the export's
+        stored ``bib`` fields: on an unconsolidated export those are the
+        printed values and absent fields stay empty, while after
+        :meth:`consolidate` (or ``consolidate=True``) registry-filled fields
+        stored in ``bib`` are emitted too — keep an unconsolidated export when
+        strictly printed values are required. ``prefer="record"`` (opt-in) takes
+        a matched record's values over the stored ones and fills gaps from it,
+        noting which values came from the record. ``check_note=True`` adds both
+        discrepancy check notes (when a reference clearly disagrees with its
+        matched record; one small difference gets no note) and
+        ``prefer="record"`` record-source notes; ``check_note=False`` omits
+        both. bibr does not check for retractions. See
         :mod:`bibr.export.citations`; ``bibr.write_references()`` writes a file.
         """
         from bibr.export.citations import to_csl_json
@@ -1262,10 +1268,12 @@ def chew(
     (``"llm"``/``"ner"``/``"llm-chunked"``/``"ref-llm"``, or ``"off"``/``False`` to skip
     reference extraction entirely), ``ref_seg`` (segmentation strategy:
     ``"geom"``/``"region"``/``"llm"``/``"crf"``), ``no_llm`` (structure only),
-    ``mode`` (``"standard"``: local models only, no LLM call and no key — the
-    default; ``"xl"``: also uses the configured LLM and OCR backend;
-    ``"auto"``: ``"xl"`` when an LLM is configured, else ``"standard"``;
-    omitted follows ``PIPELINE_MODE``), ``device``,
+    ``mode`` (``"standard"``: local metadata extraction with no LLM call — the
+    default; unlike ``bibr chew --standard``, a saved OCR backend or
+    ``CROSSREF_ENRICH=true`` still applies unless you also pass ``ocr=False``
+    and ``crossref=False``; ``"xl"``: also uses the configured LLM and OCR
+    backend; ``"auto"``: ``"xl"`` when an LLM is configured, else
+    ``"standard"``; omitted follows ``PIPELINE_MODE``), ``device``,
     ``crossref`` (tri-state: ``True`` runs Crossref/resolver reference
     enrichment for this call, ``False`` skips it, ``None``/omitted follows
     the ``CROSSREF_ENRICH`` setting, which is off by default),

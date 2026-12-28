@@ -445,3 +445,59 @@ class TestAspectMetrics:
         assert res["n_matched_formulas"] == 2
         assert res["formula_norm_match"] == 1.0
         assert res["formula_ned"] == 1.0
+
+    def test_score_equations_supports_schema13_stat_rows_for_triples(self):
+        v13_stats = [
+            {
+                "stat_id": 1,
+                "text_id": 12,
+                "grp_id": 1,
+                "verbatim": "t(28) = 2.10",
+                "lhs": "t",
+                "df": "28",
+                "comp": "=",
+                "rhs": "2.10",
+            },
+            {
+                "stat_id": 2,
+                "text_id": 12,
+                "grp_id": 1,
+                "verbatim": "p = .02",
+                "lhs": "p",
+                "df": None,
+                "comp": "=",
+                "rhs": ".02",
+            },
+            {
+                "stat_id": 3,
+                "text_id": 15,
+                "grp_id": 2,
+                "verbatim": "F(2, 45) = 3.45",
+                "lhs": "F",
+                "df": "2, 45",
+                "comp": "=",
+                "rhs": "3.45",
+            },
+            {
+                "stat_id": 4,
+                "text_id": 15,
+                "grp_id": 2,
+                "verbatim": "p < .001",
+                "lhs": "p",
+                "df": None,
+                "comp": "<",
+                "rhs": ".001",
+            },
+        ]
+        # Identical v13 stat rows match each other.
+        self_res = score_equations(v13_stats, v13_stats)
+        assert self_res["stat_triple_exact_f1"] == 1.0
+        assert self_res["formula_norm_match"] == 1.0
+
+        # v13 stat rows also match legacy combined gold records.
+        legacy_gold = [
+            {"test": "t", "df": 28, "statistic": 2.1, "p_value": 0.02},
+            {"test": "F", "df": [2, 45], "statistic": 3.45, "p_value": 0.001},
+        ]
+        cross_res = score_equations(v13_stats, legacy_gold)
+        assert cross_res["stat_triple_exact_f1"] == 1.0

@@ -515,8 +515,9 @@ class LlmOptions(_BibrSettings):
     )
     api_key: str | None = Field(
         None,
-        description="Generic API key, used by the openai provider and OpenAI-compatible endpoints. "
-        "Google/Anthropic/Groq use their provider-specific keys.",
+        description="Generic API key for the openai provider and OpenAI-compatible endpoints. "
+        "When set, it also takes precedence over GOOGLE_API_KEY, ANTHROPIC_API_KEY, and "
+        "GROQ_API_KEY; clear LLM_API_KEY when switching to a provider-specific key.",
     )
     base_url: str | None = Field(
         None, description="Base URL override for custom OpenAI-compatible endpoints."
@@ -2464,10 +2465,14 @@ class PipelineOptions(_BibrSettings):
     timeout: int = Field(300, description="Pipeline timeout in seconds.")
     mode: Literal["standard", "xl", "auto"] = Field(
         "standard",
-        description='Run mode: "standard" (default) runs local models only with no LLM call '
-        '(the front-matter tagger reads the title, authors and abstract), "xl" adds the '
-        'configured LLM and OCR backend, and "auto" runs xl when an LLM is configured and '
-        "standard otherwise. The --standard and --xl flags override it for one run.",
+        description='Run mode: "standard" (default) uses local models for metadata extraction '
+        "with no LLM call (the front-matter tagger reads the title, authors and abstract), "
+        '"xl" adds the configured LLM and OCR backend, and "auto" runs xl when an LLM is '
+        "configured and standard otherwise. OCR and Crossref enrichment are configured "
+        "separately: `bibr chew --standard` also resets a saved OCR backend to text-layer "
+        "unless an explicit OCR option is passed, whereas `bibr.chew(..., mode='standard')`, "
+        "`bibr mcp --standard`, and `bibr serve --standard` keep an explicitly configured OCR "
+        "backend unless overridden (e.g. `ocr=False`, `--no-ocr`, or `--ocr text-layer`).",
     )
     bibr_sha: str | None = Field(
         None,

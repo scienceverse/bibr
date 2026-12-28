@@ -145,7 +145,7 @@ error). The query parameters are:
 |---|---|---|
 | `format` | `csl-json` | `csl-json`, `bibtex`, `ris` |
 | `prefer` | `printed` | `printed`, `record` |
-| `check_note` | `true` | `false` leaves out the reference-check note |
+| `check_note` | `true` | `false` leaves out both reference-check notes and `prefer=record` source notes |
 
 | `format` | `Content-Type` | File name |
 |---|---|---|
@@ -154,9 +154,11 @@ error). The query parameters are:
 | `ris` | `application/x-research-info-systems; charset=utf-8` | `{id}.ris` |
 
 The file name comes in a `Content-Disposition: attachment` header. Any other
-`format` or `prefer` answers `422`. With the default `prefer=printed` every
-value is printed in the reference; `prefer=record` lets a matched Crossref
-record fill or replace them, with a note naming the values it supplied. The values written are those of
+`format` or `prefer` answers `422`. With the default `prefer=printed`, values
+come from the stored `bib` rows (strictly printed values unless the job ran
+with `consolidate` enabled); `prefer=record` lets a matched Crossref record
+fill or replace them on export, with a note naming the values it supplied
+(omitted when `check_note=false`). The values written are those of
 [`Result.to_bibtex()`](../guides/library.md#reference-manager-files):
 
 ```bash

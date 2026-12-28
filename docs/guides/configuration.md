@@ -23,7 +23,7 @@ commands with `uv run`.
 |---|---|---|
 | `PIPELINE_MODE` | `standard` | `standard` uses local metadata extraction. `xl` requests OCR and the configured LLM by default. `auto` picks `xl` when an LLM is configured and `standard` otherwise. |
 | `LLM_PROVIDER` | `{{ default_llm_provider }}` | The provider for LLM checks when requested. Choose `google`, `openai`, `anthropic`, `groq` or `ollama`. |
-| API key | none | `google`: `GOOGLE_API_KEY` (also read as `GEMINI_API_KEY`). `anthropic`: `ANTHROPIC_API_KEY`. `groq`: `GROQ_API_KEY`. `openai`: `LLM_API_KEY`. `ollama`: no key. `LLM_API_KEY` works for every provider that needs a key. |
+| API key | none | `google`: `GOOGLE_API_KEY` (also read as `GEMINI_API_KEY`). `anthropic`: `ANTHROPIC_API_KEY`. `groq`: `GROQ_API_KEY`. `openai`: `LLM_API_KEY`. `ollama`: no key. `LLM_API_KEY` works for every provider that needs a key and takes precedence over provider-specific keys when set — clear `LLM_API_KEY` when switching to a provider-specific key. |
 | `LLM_MODEL` | follows the provider | The model to call; see [Choosing an LLM](#choosing-an-llm). |
 | `OCR_BACKEND` | not set | The [PDF reader](#ocr-backends). A saved backend also applies to plain standard runs. |
 | `CROSSREF_ENRICH` | `false` | `true` looks each reference up in Crossref. `--crossref` / `--no-crossref` choose for one run. |

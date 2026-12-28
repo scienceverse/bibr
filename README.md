@@ -205,7 +205,8 @@ compares the options.
 With the defaults, the content of your papers stays on your machine, even if an
 API key such as `GOOGLE_API_KEY` is in your environment. For a PDF with selectable
 text, preview a local run with `bibr chew paper.pdf --standard --no-ocr --no-crossref --dry-run`.
-The last two options disable OCR and enrichment. `--standard` alone still
+`--no-ocr` and `--no-crossref` disable OCR and enrichment, and `--dry-run` previews
+the run without processing. `--standard` alone still
 allows explicit OCR options and Crossref lookups enabled by `CROSSREF_ENRICH=true`.
 [What leaves your machine](https://bibr.org/guides/privacy/) covers cloud OCR,
 LLMs, enrichment and the two hosted options.

@@ -959,9 +959,10 @@ def main():
     run_mode.add_argument(
         "--standard",
         action="store_true",
-        help="Serve in standard mode (default): local models only, no LLM call and no API key "
-        "(PIPELINE_MODE=standard). A request's mode field can still ask for xl where an LLM "
-        "is configured.",
+        help="Serve in standard mode (default): local metadata extraction with no LLM call "
+        "(PIPELINE_MODE=standard). OCR (--ocr text-layer vs configured OCR_BASE_URL / "
+        "OCR_BACKEND) and Crossref enrichment remain configured separately. A request's "
+        "mode field can still ask for xl where an LLM is configured.",
     )
     run_mode.add_argument(
         "--lite",

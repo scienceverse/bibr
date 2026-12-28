@@ -343,7 +343,7 @@ def test_sync_script_fetches_https_only(url):
 
 @pytest.mark.parametrize("old_version", ["0.9.5", "0.9.6", "0.9.10"])
 def test_sync_script_waits_for_the_release_the_space_needs(monkeypatch, capsys, old_version):
-    # A 0.9.x release can lack the controls that limit the public demo.
+    # A 0.9.x release lacks defer_warmup and the controls that limit the public demo.
     mod = _load_sync_module()
     uploads = []
     monkeypatch.setattr(mod, "sync_space", lambda **kwargs: uploads.append(kwargs))
@@ -357,13 +357,22 @@ def test_sync_script_waits_for_the_release_the_space_needs(monkeypatch, capsys, 
     assert uploads == []
     assert "Skipping the Space sync" in capsys.readouterr().out
 
-    # An explicit build is the operator's choice, and a new enough release syncs.
-    assert mod.main(["--source-dir", str(SPACE_DIR), "--bibr-spec", "bibr[demo]==0.9.5"]) == 0
+    # Explicit pins older than 0.10.0 are rejected rather than staging a broken Space.
+    with pytest.raises(mod.ReleaseTooOldError, match=r"needs 0\.10\.0 or newer"):
+        mod.resolve_bibr_spec(f"bibr[demo]=={old_version}")
+    assert (
+        mod.main(["--source-dir", str(SPACE_DIR), "--bibr-spec", f"bibr[demo]=={old_version}"]) == 1
+    )
+    assert uploads == []
+    assert "0.10.0 or newer" in capsys.readouterr().err
+
+    # Compatible explicit pins and new enough PyPI releases sync cleanly.
+    assert mod.main(["--source-dir", str(SPACE_DIR), "--bibr-spec", "bibr[demo]==0.10.0"]) == 0
     monkeypatch.setattr(
         mod, "_fetch_https_json", lambda _url, timeout=15.0: {"info": {"version": "0.10.0"}}
     )
     assert mod.main(["--source-dir", str(SPACE_DIR)]) == 0
-    assert [u["bibr_spec"] for u in uploads] == ["bibr[demo]==0.9.5", "bibr[demo]==0.10.0"]
+    assert [u["bibr_spec"] for u in uploads] == ["bibr[demo]==0.10.0", "bibr[demo]==0.10.0"]
 
 
 @pytest.mark.parametrize("bad", ['bibr[demo]=="1"', "bibr[demo]\nevil", "bibr[demo]==$VER"])
@@ -377,10 +386,10 @@ def test_sync_script_stages_requirements_without_mutating_source(tmp_path):
     mod = _load_sync_module()
     original_reqs = (SPACE_DIR / "requirements.txt").read_text(encoding="utf-8")
 
-    staged = mod.stage_space(SPACE_DIR, tmp_path / "stage", bibr_spec="bibr[demo]==0.9.6")
+    staged = mod.stage_space(SPACE_DIR, tmp_path / "stage", bibr_spec="bibr[demo]==0.10.0")
 
     staged_lines = (staged / "requirements.txt").read_text(encoding="utf-8").splitlines()
-    assert "bibr[demo]==0.9.6" in staged_lines
+    assert "bibr[demo]==0.10.0" in staged_lines
     assert "tokenizers>=0.21.0,<1" in staged_lines
     assert (SPACE_DIR / "requirements.txt").read_text(encoding="utf-8") == original_reqs
     assert (staged / "app.py").is_file()
@@ -396,7 +405,7 @@ def test_sync_script_leaves_bytecode_caches_out_of_the_space(tmp_path):
     (source / "__pycache__").mkdir()
     (source / "__pycache__" / "app.cpython-313.pyc").write_bytes(b"\0")
 
-    staged = mod.stage_space(source, tmp_path / "stage", bibr_spec="bibr[demo]==0.9.6")
+    staged = mod.stage_space(source, tmp_path / "stage", bibr_spec="bibr[demo]==0.10.0")
 
     assert sorted(path.name for path in staged.iterdir()) == [
         "README.md",
@@ -412,7 +421,7 @@ def test_sync_script_dry_run_and_validation():
         mod.sync_space(
             source_dir=SPACE_DIR,
             space_repo="bad repo/name",
-            bibr_spec="bibr[demo]==0.9.6",
+            bibr_spec="bibr[demo]==0.10.0",
             token="",
             dry_run=True,
         )
@@ -420,7 +429,7 @@ def test_sync_script_dry_run_and_validation():
         mod.sync_space(
             source_dir=SPACE_DIR,
             space_repo="thesanogoeffect/bibr",
-            bibr_spec="bibr[demo]==0.9.6",
+            bibr_spec="bibr[demo]==0.10.0",
             token="",
         )
     # Dry run succeeds without a token or network access.
@@ -432,7 +441,7 @@ def test_sync_script_dry_run_and_validation():
                 "--space-repo",
                 "thesanogoeffect/bibr",
                 "--bibr-spec",
-                "bibr[demo]==0.9.6",
+                "bibr[demo]==0.10.0",
                 "--dry-run",
             ]
         )

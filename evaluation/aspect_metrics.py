@@ -456,30 +456,166 @@ def canonicalize_formula(formula: str) -> str:
     return text
 
 
+_STAT_P_LABELS = frozenset({"p", "p-value", "p_value", "pval"})
+_STAT_TEST_LABELS = frozenset(
+    {
+        "t",
+        "f",
+        "r",
+        "z",
+        "u",
+        "w",
+        "h",
+        "q",
+        "chi2",
+        "chi^2",
+        "χ2",
+        "χ²",
+        "x2",
+        "x²",
+        "g",
+        "g2",
+        "g²",
+        "bf",
+        "bf10",
+        "bf01",
+    }
+)
+_STAT_EFFECT_LABELS = frozenset(
+    {"d", "g", "η2", "η²", "η²p", "r2", "r²", "omega2", "ω²", "or", "hr"}
+)
+
+
+def _norm_stat_num(v: Any) -> str:
+    if v is None:
+        return ""
+    s = str(v).strip().replace("\u2212", "-").replace("\u2013", "-")
+    try:
+        return f"{float(s):.4g}"
+    except ValueError:
+        return s.lower()
+
+
+def _is_numeric_stat_value(v: Any) -> bool:
+    if v is None:
+        return False
+    s = str(v).strip().replace("\u2212", "-").replace("\u2013", "-")
+    if not s:
+        return False
+    try:
+        float(s)
+    except ValueError:
+        return False
+    return True
+
+
+def _norm_stat_df(df: Any) -> str:
+    if df is None:
+        return ""
+    if isinstance(df, (list, tuple)):
+        return ",".join(_norm_stat_num(x) for x in df)
+    s = str(df).strip()
+    if "," in s:
+        return ",".join(_norm_stat_num(part) for part in s.split(","))
+    return _norm_stat_num(s)
+
+
+def _norm_stat_test_label(raw: Any) -> str:
+    label = re.sub(r"\s+", "", str(raw or "").strip().lower())
+    if label in {"χ2", "χ²", "x2", "x²", "chi^2", "chi-square", "chisquare"}:
+        return "chi2"
+    return label
+
+
 def _stat_triple_key(eq: Mapping[str, Any]) -> tuple[str, ...] | None:
     """Extract canonical statistical test signature (e.g. t(df)=val, p=pval) if present."""
-    test = str(eq.get("test") or eq.get("stat_type") or "").strip().lower()
+    test = _norm_stat_test_label(eq.get("test") or eq.get("stat_type"))
     stat_val = eq.get("statistic") if eq.get("statistic") is not None else eq.get("value")
     p_val = eq.get("p_value") if eq.get("p_value") is not None else eq.get("p")
     df = eq.get("df")
     if not test and stat_val is None and p_val is None:
         return None
+    return (test, _norm_stat_df(df), _norm_stat_num(stat_val), _norm_stat_num(p_val))
 
-    def _norm_num(v: Any) -> str:
-        if v is None:
-            return ""
-        s = str(v).strip().replace("\u2212", "-")
-        try:
-            return f"{float(s):.4g}"
-        except ValueError:
-            return s.lower()
 
-    df_str = ",".join(_norm_num(x) for x in df) if isinstance(df, (list, tuple)) else _norm_num(df)
-    return (test, df_str, _norm_num(stat_val), _norm_num(p_val))
+def _extract_stat_triples(eqs: Sequence[Mapping[str, Any]]) -> list[tuple[str, ...]]:
+    """Extract canonical stat triples from legacy combined dicts or v13 ``stat[]`` rows.
+
+    Schema 13 exports decomposed rows (``grp_id``, ``lhs``, ``df``, ``comp``, ``rhs``)
+    where a test statistic (e.g. ``t(28) = 2.10``) and its p-value (``p = .02``)
+    share ``(text_id, grp_id)``. Group those rows back into canonical
+    ``(test, df, statistic, p_value)`` signatures so v13 exports match both
+    each other and legacy combined gold records.
+    """
+    triples: list[tuple[str, ...]] = []
+    grouped: dict[tuple[Any, Any], list[Mapping[str, Any]]] = {}
+    ungrouped_idx = 0
+
+    for eq in eqs:
+        direct = _stat_triple_key(eq)
+        if direct is not None:
+            triples.append(direct)
+            continue
+        lhs = str(eq.get("lhs") or "").strip()
+        rhs = eq.get("rhs")
+        if not lhs or rhs is None or not str(rhs).strip():
+            continue
+        grp_id = eq.get("grp_id")
+        if grp_id is not None:
+            key: tuple[Any, Any] = (eq.get("text_id"), grp_id)
+        else:
+            ungrouped_idx += 1
+            key = ("__ungrouped__", ungrouped_idx)
+        grouped.setdefault(key, []).append(eq)
+
+    for rows in grouped.values():
+        p_rows: list[Mapping[str, Any]] = []
+        test_rows: list[tuple[int, str, Mapping[str, Any]]] = []
+        for row in rows:
+            raw_lhs = str(row.get("lhs") or "").strip()
+            norm_lhs = _norm_stat_test_label(raw_lhs)
+            rhs = row.get("rhs")
+            if not _is_numeric_stat_value(rhs):
+                continue
+            if norm_lhs in _STAT_P_LABELS:
+                p_rows.append(row)
+                continue
+            has_df = row.get("df") is not None and bool(str(row.get("df")).strip())
+            if has_df:
+                priority = 0
+            elif norm_lhs in _STAT_TEST_LABELS:
+                priority = 1
+            elif norm_lhs not in _STAT_EFFECT_LABELS:
+                priority = 2
+            else:
+                priority = 3
+            test_rows.append((priority, norm_lhs, row))
+
+        if test_rows:
+            test_rows.sort(key=lambda item: item[0])
+            best_priority, best_lhs, best_row = test_rows[0]
+            # Without a p-value in the same group, only treat genuine test rows
+            # (known test symbol or explicit df) as statistical triples so plain
+            # numeric equations like "a = 2" do not pollute stat F1.
+            if p_rows or best_priority <= 1:
+                p_str = _norm_stat_num(p_rows[0].get("rhs")) if p_rows else ""
+                triples.append(
+                    (
+                        best_lhs,
+                        _norm_stat_df(best_row.get("df")),
+                        _norm_stat_num(best_row.get("rhs")),
+                        p_str,
+                    )
+                )
+        elif p_rows:
+            for p_row in p_rows:
+                triples.append(("", "", "", _norm_stat_num(p_row.get("rhs"))))
+
+    return triples
 
 
 def _extract_formula_text(eq: Mapping[str, Any]) -> str:
-    """Extract formula text from legacy gold keys or Schema 12 ``eq[]`` fields."""
+    """Extract formula text from legacy gold keys or Schema 12/13 ``stat[]``/``eq[]`` fields."""
     for key in ("latex", "formula", "text", "verbatim"):
         val = eq.get(key)
         if val is not None and str(val).strip():
@@ -508,8 +644,8 @@ def score_equations(
     count_exact = 1.0 if n_p == n_g else 0.0
 
     # Statistical triples (simple exact multiset F1 — directly tracks Metacheck statcheck inputs).
-    p_stats = [k for eq in pred_eqs if (k := _stat_triple_key(eq)) is not None]
-    g_stats = [k for eq in gold_eqs if (k := _stat_triple_key(eq)) is not None]
+    p_stats = _extract_stat_triples(pred_eqs)
+    g_stats = _extract_stat_triples(gold_eqs)
     pc, gc = Counter(p_stats), Counter(g_stats)
     stat_tp = sum((pc & gc).values())
     stat_p, stat_r, stat_f1 = _prf(stat_tp, len(p_stats), len(g_stats))

@@ -288,13 +288,12 @@ def test_openapi_shaped_json_exits_one(tmp_path, capsys):
     assert "bibr export" in err.lower()
 
 
-def test_legacy_export_without_a_root_schema_version_exits_zero(tmp_path):
+def test_legacy_export_without_a_root_schema_version_exits_zero(tmp_path, capsys):
     """Fixture-free, always-running regression coverage for pre-v10.3 exports
     that predate a root ``schema_version``. v11 dispatches on
     a root ``schema_version``, but a file that predates it must still be
-    *recognized* as a bibr export by ``_looks_like_bibr_export`` (via its
-    bibr-only top-level blocks) and degrade to exit 0 rather than being rejected
-    as foreign JSON.
+    recognized as a bibr export by ``_looks_like_bibr_export`` and render its
+    ``info`` metadata (title, DOI, paper type) instead of dashes.
 
     Built by deep-copying the redistributable, schema-validated
     ``inspect_full_export.json`` fixture and reverting it to the v10 root shape
@@ -315,8 +314,28 @@ def test_legacy_export_without_a_root_schema_version_exits_zero(tmp_path):
     legacy.write_text(json.dumps(data))
 
     code = run_inspect(str(legacy))
+    out = capsys.readouterr().out
 
     assert code == 0
+    assert "Title: Deep Learning for Something Great" in out
+    assert "DOI: 10.1234/example.5678" in out
+    assert "Paper type: empirical" in out
+
+
+def test_versioned_preset_json_is_rejected(tmp_path, capsys):
+    """A versioned bibr preset has ``schema_version`` (int) + ``settings`` but
+    is not a paper export and must be rejected with exit 1."""
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    preset = tmp_path / "preset.json"
+    preset.write_text(json.dumps({"schema_version": 1, "settings": {"PIPELINE_MODE": "xl"}}))
+
+    code = run_inspect(str(preset))
+
+    assert code == 1
+    assert "bibr export" in capsys.readouterr().err.lower()
 
 
 # --- crash-safety: malformed-but-parseable payloads must not traceback ------

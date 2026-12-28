@@ -18,10 +18,11 @@ _DEFAULT_SPACE_REPO = "thesanogoeffect/bibr"
 _PYPI_JSON_URL = "https://pypi.org/pypi/bibr/json"
 _STABLE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 # The first release whose demo reads the settings app.py protects the public
-# Space with (DEMO_PUBLIC_NOTICE, DEMO_MAX_PAGES, DEMO_QUEUE_MAX_SIZE) and the
-# one that loads its models at start (DEMO_WARMUP). An older bibr ignores them
-# all: no confidentiality notice, file names in the log, no page limit.
+# Space with (DEMO_PUBLIC_NOTICE, DEMO_MAX_PAGES, DEMO_QUEUE_MAX_SIZE) and
+# supports create_local_demo(..., defer_warmup=True) plus DEMO_WARMUP. Older
+# releases lack defer_warmup and fail on import/startup or ignore the caps.
 _MIN_STABLE_VERSION = (0, 10, 0)
+_SPEC_VERSION_CLAUSE_RE = re.compile(r"(===|==|~=|<|<=)\s*(\d+)\.(\d+)\.(\d+)")
 _SPACE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _UNSAFE_SPEC_CHARS = ('"', "\n", "\r", "$", "`")
 
@@ -71,13 +72,32 @@ class ReleaseTooOldError(RuntimeError):
     """The newest stable bibr on PyPI predates the demo settings the Space relies on."""
 
 
+def _check_explicit_spec_version(spec: str) -> None:
+    """Reject explicit version pins older than :data:`_MIN_STABLE_VERSION`."""
+    needed = ".".join(str(part) for part in _MIN_STABLE_VERSION)
+    for op, major, minor, patch in _SPEC_VERSION_CLAUSE_RE.findall(spec):
+        version_tuple = (int(major), int(minor), int(patch))
+        too_old = (
+            version_tuple <= _MIN_STABLE_VERSION
+            if op == "<"
+            else version_tuple < _MIN_STABLE_VERSION
+        )
+        if too_old:
+            raise ReleaseTooOldError(
+                f"Explicit specifier {spec!r} targets bibr {major}.{minor}.{patch}; "
+                f"the Space scaffold needs {needed} or newer (defer_warmup and public-demo controls)"
+            )
+
+
 def resolve_bibr_spec(raw_spec: str | None) -> str:
     """Validate an explicit specifier or resolve ``bibr[demo]==<latest stable PyPI>``.
 
-    Raises :class:`ReleaseTooOldError` when that release is older than the
-    Space scaffold needs. An explicit specifier is taken as given.
+    Raises :class:`ReleaseTooOldError` when the resolved or explicitly pinned
+    release is older than the Space scaffold needs.
     """
     spec = (raw_spec or "").strip()
+    if any(ch in spec for ch in _UNSAFE_SPEC_CHARS):
+        raise ValueError(f"Refusing unsafe bibr requirement specifier: {spec!r}")
     if not spec:
         version = latest_stable_pypi_version()
         if tuple(int(part) for part in version.split(".")) < _MIN_STABLE_VERSION:
@@ -86,9 +106,8 @@ def resolve_bibr_spec(raw_spec: str | None) -> str:
                 f"bibr {version} is the newest stable release on PyPI; the Space needs "
                 f"{needed} or newer for its public-demo settings"
             )
-        spec = f"bibr[demo]=={version}"
-    if any(ch in spec for ch in _UNSAFE_SPEC_CHARS):
-        raise ValueError(f"Refusing unsafe bibr requirement specifier: {spec!r}")
+        return f"bibr[demo]=={version}"
+    _check_explicit_spec_version(spec)
     return spec
 
 
@@ -177,6 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         spec = resolve_bibr_spec(args.bibr_spec)
     except ReleaseTooOldError as exc:
+        if (args.bibr_spec or "").strip():
+            print(f"::error::{exc}", file=sys.stderr)
+            return 1
         # Nothing to publish yet: the release workflow syncs the Space once it exists.
         print(
             f"::notice::Skipping the Space sync: {exc}. Pass --bibr-spec to publish another build."

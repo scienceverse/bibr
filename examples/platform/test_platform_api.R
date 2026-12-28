@@ -3,8 +3,9 @@
 # Mirrors the metacheck sv_convert() function for debugging the async job queue.
 #
 # Usage:
-#   Rscript examples/platform/test_platform_api.R <file.pdf>
-#   PLATFORM_API_KEY=sv_... Rscript examples/platform/test_platform_api.R paper.pdf
+#   Rscript examples/platform/test_platform_api.R <file.pdf> [api_url]
+#   PLATFORM_API_URL=https://platform.metacheck.app PLATFORM_API_KEY=sv_... \
+#     Rscript examples/platform/test_platform_api.R paper.pdf
 
 library(httr2)
 library(jsonlite)
@@ -19,7 +20,14 @@ if (length(args) == 0) {
 }
 
 FILE_PATH  <- args[1]
-API_URL    <- if (length(args) >= 2) args[2] else "https://platform.metacheck.app"
+env_url    <- trimws(Sys.getenv("PLATFORM_API_URL", unset = ""))
+API_URL    <- if (length(args) >= 2 && nzchar(trimws(args[2]))) {
+  trimws(args[2])
+} else if (nzchar(env_url)) {
+  env_url
+} else {
+  "https://platform.metacheck.app"
+}
 API_KEY    <- Sys.getenv("PLATFORM_API_KEY")
 POLL_INTERVAL <- 2
 TIMEOUT    <- 600

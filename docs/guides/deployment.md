@@ -584,10 +584,10 @@ Set these in `.env` (run `bibr config example --full` or see the
 | `PIPELINE_MODE` | Run mode: `standard` (local metadata extraction), `xl` (OCR + LLM) or `auto` | `standard` |
 | `LLM_PROVIDER` | LLM backend in XL mode: `google`, `openai`, `anthropic`, `groq` (needs the `groq` package, which the image does not hold), or `ollama` | `google` |
 | `LLM_MODEL` | Model for the selected provider. Unset, it follows `LLM_PROVIDER`: `claude-haiku-5-5` for `anthropic`, `gpt-5-nano` for `openai`, `llama-3.3-70b-versatile` for `groq`, `gpt-oss:20b` for `ollama`. Set it for an `openai` provider with `LLM_BASE_URL` | `gemini-3.5-flash-lite` |
-| `GOOGLE_API_KEY` | Google AI API key (`google` provider) | — |
-| `LLM_API_KEY` | OpenAI-compatible API key (`openai` provider) | — |
-| `ANTHROPIC_API_KEY` | Anthropic API key (`anthropic` provider) | — |
-| `GROQ_API_KEY` | Groq API key (`groq` provider) | — |
+| `GOOGLE_API_KEY` | Google AI API key (`google` provider; overridden if `LLM_API_KEY` is set) | — |
+| `LLM_API_KEY` | OpenAI-compatible API key (`openai` provider); when set, takes precedence over `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, and `GROQ_API_KEY` | — |
+| `ANTHROPIC_API_KEY` | Anthropic API key (`anthropic` provider; overridden if `LLM_API_KEY` is set) | — |
+| `GROQ_API_KEY` | Groq API key (`groq` provider; overridden if `LLM_API_KEY` is set) | — |
 | `OCR_BACKEND` | Which family of server sits at `OCR_BASE_URL`: `paddle-http` (Paddle alias + profile defaults) or `glm-http` (GLM defaults); or `text-layer` for no OCR server at all. `bibr serve` otherwise proxies over HTTP; the local `paddle-*`/`glm-*` runtimes are `bibr chew` only | `paddle` (GLM defaults for `bibr serve`; set `paddle-http` for a Paddle endpoint) |
 | `OCR_BASE_URL` | External OCR server root URL, without a `/v1` suffix | `http://localhost:8080` (Compose: private `bibr-ocr`) |
 | `OCR_MODEL` | Served model name | `glm-ocr`; `paddle-ocr-vl-1.8` under `OCR_BACKEND=paddle-http` |

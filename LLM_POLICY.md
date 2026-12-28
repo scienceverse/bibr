@@ -33,8 +33,11 @@ numbers and their limits.
 
 - By default, bibr runs in standard mode and makes no LLM call: its own local
   models read the paper. Pass `--xl` (or set `PIPELINE_MODE=xl` via
-  `bibr setup`) to add OCR and an LLM; `--standard` keeps a run local even when
-  XL mode is configured.
+  `bibr setup`) to add OCR and an LLM; `--standard` returns metadata extraction
+  to local models with no LLM call even when XL mode is configured. For a
+  strictly local text-layer run without external OCR services or Crossref/ROR
+  lookups, pass `--standard --no-ocr --no-crossref` (see
+  [what leaves your machine](docs/guides/privacy.md)).
 - OCR and extraction models can run locally or through cloud providers.
 - `--no-llm` is a structure-only run, with reduced output (no authors or
   references for PDF and DOCX). PDF OCR is configured separately and may still
