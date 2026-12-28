@@ -35,8 +35,6 @@ from bibr.utils.text import IN_PRESS_LABEL, collapse_ws
 # Author family extraction
 # ---------------------------------------------------------------------------
 
-# Capitalized name token — allows hyphens, apostrophes, Latin extended.
-_FAMILY_CORE = r"[A-Z][a-zA-ZÀ-ɏḀ-ỿ'\-]+"
 _HYPHENATED_INITIALS_RE = re.compile(r"[A-Z]\.?(?:[-\u2010\u2011][A-Z]\.?)+")
 
 
@@ -434,7 +432,6 @@ _YEAR_RE = re.compile(r"\b(?P<year>\d{4})(?P<suffix>[a-z])?\b")
 # abbreviation in parentheses of its own is part of the group: "(see the
 # Behavioral Trials (ORBIT) model; Czajkowski, 2015)".
 _PAREN_CHUNK_RE = re.compile(r"\(((?:[^()]|\([^()\d]*+\))++)\)")
-_YEAR_PAREN_RE = re.compile(r"\(\s*(\d{4})([a-z])?\s*\)")
 # Year at the OPEN of a paren, allowing trailing content: "(2010; Study 1)",
 # "(2010, p. 5)", "(2010a, 2010b)", "(1954/2004)". Does NOT match
 # "(Smith, 2010)" (author first).

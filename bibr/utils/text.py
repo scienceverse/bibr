@@ -266,12 +266,6 @@ def is_url_safe_doi(doi: str | None) -> bool:
     return not any(seg in _DOI_TRAVERSAL_SEGMENTS for seg in doi.split("/"))
 
 
-# Trailing punctuation that shouldn't be part of a DOI. The lookbehind starts a
-# match only where a run of it starts: tried from inside a long run that does not
-# end the string, ``[...]+$`` backtracks quadratically. (``rstrip`` would differ
-# where ``$`` matches before a final newline.)
-_DOI_TRAILING_JUNK_RE = re.compile(r"(?<![.,;:)\]}>])[.,;:)\]}>]+$")
-
 # URL-like patterns that get concatenated onto DOIs by OCR (no whitespace between
 # the DOI and the following URL on the page).  Truncate at the first match.
 _DOI_EMBEDDED_URL_RE = re.compile(r"(https?://|www\.)", re.IGNORECASE)

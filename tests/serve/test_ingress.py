@@ -21,7 +21,7 @@ def _upload(content: bytes, filename: str = "paper.pdf") -> UploadFile:
 async def test_dispatch_cleans_original_upload_when_descriptor_changes():
     from bibr.serve.ingress import InferenceDispatchTracker, UploadStore
 
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     try:
         original = await store.persist(_upload(b"paper"))
         other = await store.persist(_upload(b"another paper"))
@@ -54,7 +54,7 @@ async def test_cancelled_waiter_keeps_admission_until_dispatch_finishes(close_be
         return {"ok": True}
 
     gate = UploadAdmissionGate(1)
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     stored = await store.persist(_upload(b"paper"))
 
@@ -94,7 +94,7 @@ async def test_store_accepts_exact_limit_and_returns_path_free_descriptor():
     """Catches accepting a limit as exclusive or leaking a disk path downstream."""
     from bibr.serve.ingress import UploadStore
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=10, stale_after_seconds=120)
     try:
         stored = await store.persist(_upload(b"x" * 10))
         descriptor = stored.to_descriptor({"refs": "off"})
@@ -117,7 +117,7 @@ async def test_store_rejects_one_byte_over_limit_and_removes_partial_file():
     """Catches retaining a partial file after the byte cap is crossed."""
     from bibr.serve.ingress import UploadStore, UploadTooLargeError
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=10, stale_after_seconds=120)
     try:
         with pytest.raises(UploadTooLargeError):
             await store.persist(_upload(b"x" * 11))
@@ -130,7 +130,7 @@ async def test_store_rejects_empty_content_and_removes_created_file():
     """Catches accepting an empty PDF or leaving its empty owned entry behind."""
     from bibr.serve.ingress import EmptyUploadError, UploadStore
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=10, stale_after_seconds=120)
     try:
         with pytest.raises(EmptyUploadError, match="empty upload"):
             await store.persist(_upload(b""))
@@ -143,7 +143,7 @@ async def test_store_caps_filename_at_filesystem_safe_length():
     """Catches passing an attacker-controlled filename beyond common file limits."""
     from bibr.serve.ingress import UploadStore
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=10, stale_after_seconds=120)
     try:
         stored = await store.persist(_upload(b"x", "a" * 5_000))
         assert stored.filename == "a" * 255
@@ -155,7 +155,7 @@ async def test_store_uses_canonical_uuid_hex_for_owned_entry_name():
     """Catches descriptors that could name paths outside the owned upload root."""
     from bibr.serve.ingress import UploadStore
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=10, stale_after_seconds=120)
     try:
         stored = await store.persist(_upload(b"x"))
         assert len(stored.upload_id) == 32
@@ -170,7 +170,7 @@ async def test_store_root_is_owner_accessible_only():
     """Catches upload files being placed in a root readable by other users."""
     from bibr.serve.ingress import UploadStore
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=10, stale_after_seconds=120)
     try:
         assert stat.S_IMODE(store.root.stat().st_mode) == 0o700
     finally:
@@ -181,7 +181,7 @@ async def test_store_sanitizes_disk_quota_errors_and_removes_partial_file(monkey
     """Catches exposing storage internals or retaining data after ENOSPC."""
     from bibr.serve.ingress import UploadStorageError, UploadStore
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=10, stale_after_seconds=120)
     original_open = type(store.root).open
 
     class _NoSpaceWriter:
@@ -210,7 +210,7 @@ async def test_sweep_stale_preserves_leased_upload_and_fresh_entries(tmp_path):
     """Catches orphan cleanup deleting a queued or dispatched upload it still owns."""
     from bibr.serve.ingress import UploadStore
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=10)
+    store = UploadStore.create(max_size=10, stale_after_seconds=10)
     outside = tmp_path / "outside.pdf"
     outside.write_bytes(b"outside")
     try:
@@ -246,7 +246,7 @@ async def test_remove_releases_ownership_and_removes_only_canonical_entry():
     """Catches explicit cleanup retaining either the upload or its stale lease."""
     from bibr.serve.ingress import UploadStore
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=10)
+    store = UploadStore.create(max_size=10, stale_after_seconds=10)
     try:
         stored = await store.persist(_upload(b"owned"))
         path = store.root / stored.upload_id
@@ -267,7 +267,7 @@ async def test_close_removes_leased_entries_and_owned_root():
     """Catches shutdown leaving leased uploads or the private root behind."""
     from bibr.serve.ingress import UploadStore
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=10)
+    store = UploadStore.create(max_size=10, stale_after_seconds=10)
     root = store.root
     await store.persist(_upload(b"owned"))
 
@@ -503,7 +503,7 @@ async def test_cancelled_waiter_does_not_cancel_dispatch_or_leak_file():
         await release.wait()
         return {"ok": True}
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=10, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     stored = await store.persist(_upload(b"payload"))
     waiter = asyncio.create_task(tracker.submit(stored.to_descriptor({})))
@@ -540,7 +540,7 @@ async def test_tracker_close_removes_upload_when_dispatch_task_never_started():
         dispatch_started = True
         return {"ok": True}
 
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=10, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     stored = await store.persist(_upload(b"payload"))
     waiter = asyncio.create_task(tracker.submit(stored.to_descriptor({})))
@@ -582,7 +582,7 @@ def test_extract_route_persists_descriptor_and_maps_upload_errors(monkeypatch):
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=10, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=10, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
 
@@ -692,7 +692,7 @@ def test_extract_route_rejects_duplicate_or_extra_multipart_parts(parts):
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     try:
@@ -733,7 +733,7 @@ def test_extract_route_maps_parser_disk_exhaustion_to_sanitized_507(
 
     monkeypatch.setattr(UploadFile, "write", fail_write)
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=lambda _: None, store=store)
     register_extract_route(app, store, tracker)
     try:
@@ -775,7 +775,7 @@ def test_extract_route_maps_native_multipart_parse_errors_to_400(body):
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     try:
@@ -825,7 +825,7 @@ def test_native_multipart_parse_error_closes_partial_file_spool(monkeypatch):
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     body = (
@@ -902,7 +902,7 @@ def test_incomplete_file_part_successful_parse_closes_private_spool(monkeypatch)
             return JSONResponse({"detail": detail}, status_code=401)
         return await call_next(request)
 
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     body = (
@@ -957,7 +957,7 @@ def test_extract_route_rejects_invalid_options_before_descriptor_dispatch(field,
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     try:
@@ -989,7 +989,7 @@ def test_extract_route_closes_starlette_upload_before_dispatch(monkeypatch):
 
     captured = {}
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     real_persist = store.persist
 
     async def capture_upload(upload):
@@ -1056,7 +1056,7 @@ def test_extract_route_passes_crossref_option_through():
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     try:
@@ -1104,7 +1104,7 @@ def test_extract_route_treats_empty_optional_boolean_as_absent(field):
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     try:
@@ -1148,7 +1148,7 @@ def test_extract_route_ignores_unrecognized_option_field():
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     try:
@@ -1190,7 +1190,7 @@ def test_extract_route_passes_region_meta_option_through():
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     try:
@@ -1232,7 +1232,7 @@ def test_extract_route_cleans_upload_if_tracker_rejects_before_task_creation():
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     asyncio.run(tracker.close())
     register_extract_route(app, store, tracker)
@@ -1264,7 +1264,7 @@ def test_extract_route_openapi_retains_multipart_contract():
         return {"ok": True}
 
     app = FastAPI()
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
     try:
@@ -1315,7 +1315,7 @@ def test_extract_route_links_request_id_into_descriptor():
         request.state.request_id = request.headers.get("x-request-id", "generated")
         return await call_next(request)
 
-    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=100, stale_after_seconds=120)
     tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
     register_extract_route(app, store, tracker)
 

@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING
 
 from bibr.paper_contents import (
     CANONICAL_SECTION_ALIASES,
-    FRONT_MATTER_FURNITURE_LABELS,
     FRONT_MATTER_MASTHEAD_RE,
     CanonicalSection,
     is_author_metadata_heading,
@@ -173,9 +172,6 @@ _ABSTRACT_HEADING_RE = re.compile(
 # Defined in ``bibr.paper_contents`` so running-header detection can consult the
 # same pattern one stage earlier; kept aliased here for readability.
 _MASTHEAD_RE = FRONT_MATTER_MASTHEAD_RE
-# Article-type labels, publisher badges, and information-box headings are page furniture rather
-# than independent article titles. Match complete labels only.
-_FRONT_MATTER_FURNITURE_LABELS = FRONT_MATTER_FURNITURE_LABELS
 _NAME_PARTICLES = frozenset(
     {
         "al",

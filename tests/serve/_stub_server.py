@@ -21,9 +21,7 @@ def main(port: int) -> None:
     from tests.serve._worker_stub import STUB_MAX_SIZE, StubBehaviour
 
     logging.basicConfig(level=logging.INFO)
-    store = UploadStore.create(
-        max_size=STUB_MAX_SIZE, spool_memory_bytes=1 << 20, stale_after_seconds=600
-    )
+    store = UploadStore.create(max_size=STUB_MAX_SIZE, stale_after_seconds=600)
     worker = InferenceWorker(StubBehaviour(str(store.root)), timeout=30)
     app = FastAPI()
     tracker = InferenceDispatchTracker(dispatch=worker.dispatch, store=store)

@@ -369,7 +369,6 @@ def _build_server(upload_stores: list["UploadStore"]) -> BibrServer:
 
     upload_store = UploadStore.create(
         max_size=Settings.pipeline.max_file_size,
-        spool_memory_bytes=Settings.pipeline.upload_spool_memory_bytes,
         stale_after_seconds=max(Settings.pipeline.timeout + 60, 120),
     )
     upload_stores.append(upload_store)

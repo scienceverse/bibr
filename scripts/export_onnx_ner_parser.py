@@ -113,18 +113,12 @@ def main() -> int:
     model.crf.start_transitions.data[model._start_mask] = -10000.0
 
     bundle = bundle_dir(args.out)
-    tokenizer_json = (
-        Path(torch_parser.tokenizer.vocab_file).parent
-        if getattr(torch_parser.tokenizer, "vocab_file", None)
-        else None
-    )
     # Save the exact tokenizer the torch parser uses (its encoder's tokenizer.json).
     torch_parser.tokenizer.save_pretrained(str(bundle / "_tok"))
     (bundle / "_tok" / "tokenizer.json").replace(bundle / "tokenizer.json")
     for leftover in (bundle / "_tok").iterdir():
         leftover.unlink()
     (bundle / "_tok").rmdir()
-    del tokenizer_json
 
     model_path = bundle / "model.onnx"
     example = torch_parser.tokenizer(

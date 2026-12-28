@@ -59,7 +59,6 @@ _INTITLE_CITE = re.compile(
 _INTITLE_REACH = 120
 
 _TOKEN = re.compile(r"\S+")
-_CAP_TOKEN = re.compile(r"[A-Z][\w.''\-]*$")
 _CAP_TOKEN_BODY = re.compile(r"[\w.''\-]+$")
 _CONNECTOR = {"and", "of", "for", "the", "&", "de", "van", "von", "der"}
 _MAX_LEAD = 60

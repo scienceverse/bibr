@@ -126,7 +126,9 @@ def test_build_bootstrap_and_extract_scripts_contain_required_guards():
         extra_env={"ML_FRONT_TAGGER_MODEL_ID": "/content/ft-v3"},
     )
     assert '"CROSSREF_ENRICH": "false"' in ext
-    assert '"OCR_MODE": "text-layer"' in ext
+    assert '"OCR_MODE"' not in ext
+    assert '"EXTRACT_MODE"' not in ext
+    assert '"--standard", "--ocr", "text-layer"' in ext
     assert "/papers/extract?" not in ext
     compile(ext, "<remote extract>", "exec")
     assert "/content/bibr-work/runs/val120" in ext

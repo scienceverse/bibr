@@ -12,9 +12,6 @@ _KEY_RE = re.compile(r"^#?\s*([A-Z][A-Z0-9_]*)=", re.MULTILINE)
 # Read by docker-compose / external tools, not by bibr.config — keep justified.
 _EXTERNAL_KEYS = {
     "WITH_GPU",  # docker-compose build arg (onnxruntime-gpu image variant)
-    "GRAFANA_ADMIN_USER",  # grafana container
-    "GRAFANA_ADMIN_PASSWORD",  # grafana container
-    "DISCORD_WEBHOOK_URL",  # alerting sidecar
     "HF_TOKEN",  # read by huggingface_hub directly
 }
 

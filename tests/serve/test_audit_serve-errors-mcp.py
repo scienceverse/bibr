@@ -533,9 +533,7 @@ async def test_chew_paper_sessions_share_one_server_wide_bound(serve_mcp):
         payload = result.structured_content
         return payload["result"] if set(payload) == {"result"} else payload
 
-    upload_store = UploadStore.create(
-        max_size=1_000_000, spool_memory_bytes=1024, stale_after_seconds=60
-    )
+    upload_store = UploadStore.create(max_size=1_000_000, stale_after_seconds=60)
     try:
         server = serve_mcp.build_serve_mcp(
             upload_store=upload_store,

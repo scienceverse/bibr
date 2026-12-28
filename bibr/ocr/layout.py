@@ -26,21 +26,11 @@ SECTION_HINT_LABELS: frozenset[str] = frozenset(
     }
 )
 
-# Labels that should use specialised GLM-OCR prompts
-FORMULA_LABELS: frozenset[str] = frozenset({"formula", "formula_number"})
-TABLE_LABELS: frozenset[str] = frozenset({"table"})
-
 # Deprecated compatibility alias for the vendored glmocr SDK. New bibr runtime
 # code must use the resolved OcrProfile instead. Keep this as the exact GLM
 # profile mapping so legacy consumers cannot drift from the compatibility profile.
 # See: https://huggingface.co/zai-org/GLM-OCR
 TASK_PROMPTS: dict[OcrTask, str] = GLM_PROFILE.prompts
-
-# Labels that map to markdown heading levels
-HEADING_LABELS: dict[str, int] = {
-    "doc_title": 1,
-    "paragraph_title": 2,
-}
 
 
 def bbox_containment(inner: list, outer: list) -> float:

@@ -358,33 +358,6 @@ def is_jats_xml_head(head: bytes, *, complete: bool) -> bool:
     return first is not None and _xml_localname(first[1]) == "article"
 
 
-def _check_docx_encryption(file_content: bytes) -> bool:
-    """Check if a DOCX file is password-protected.
-
-    Encrypted OOXML documents are stored as an OLE Compound File with an
-    ``EncryptedPackage`` stream rather than as a plain zip archive. Third-party
-    tools instead produce an ordinary zip whose *members* are encrypted, which
-    the CFB check cannot see — detected here from the entry's general-purpose
-    flag so such a file is reported as password-protected rather than as
-    generic corruption.
-
-    Args:
-        file_content: Raw DOCX bytes.
-
-    Returns:
-        True if the file is password-protected.
-    """
-    if file_content.startswith(_CFB_MAGIC):
-        return _cfb_has_encrypted_package(file_content)
-    import io
-
-    try:
-        with zipfile.ZipFile(io.BytesIO(file_content)) as zf:
-            return any(info.flag_bits & 0x1 for info in zf.infolist())
-    except Exception:  # noqa: BLE001 — unreadable archives are the corruption check's job
-        return False
-
-
 def _check_pdf_encryption(file_content: bytes, *, verdict: str | None = None) -> bool:
     """Check if a PDF is encrypted by attempting to open it.
 

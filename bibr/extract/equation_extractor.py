@@ -817,17 +817,6 @@ _EQ_FAST_PRESCAN_RE = re.compile(r"[$=<>~≤≥⩽⩾≈≠≪≫\\]")
 _FIVE_FOR_EQUALS_RULE = _stand_in_for("=", _FIVE_FOR_EQUALS_RE)
 _COMMA_FOR_LESS_RULE = _stand_in_for("<", _COMMA_FOR_LESS_RE)
 
-# The rules of ``repair_statistic_glitches``, in the order they apply
-_GLITCH_RULES: tuple[Callable[[str], str], ...] = (
-    _fold_math_alnum,
-    lambda text: text.replace(_BOX, " "),
-    lambda text: _CYRILLIC_P_RE.sub("p", text),
-    _FIVE_FOR_EQUALS_RULE,
-    _COMMA_FOR_LESS_RULE,
-    lambda text: _DROPPED_EQUALS_RE.sub(r"\1=", text),
-    lambda text: _DROPPED_P_EQUALS_RE.sub(r"\1=", text),
-)
-
 
 def repair_statistic_glitches(text: str) -> str:
     """*text* with the usual text-layer glitches in reported statistics put right.

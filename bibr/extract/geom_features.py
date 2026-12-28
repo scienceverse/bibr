@@ -31,7 +31,6 @@ _TEXT_KEYS = frozenset(
 )
 PROD_FEATURE_KEYS = _GEOM_KEYS | _TEXT_KEYS
 
-# group(1) captures the integer so _parse_ref_number can read it; bool(.match()) still works
 _NUMBERED = re.compile(r"^\[?(\d{1,3})(?:\][\s.]|[.)])")
 _STARTS_YEAR = re.compile(r"^\(?(?:19|20)\d\d")
 _PREV_YEAR_END = re.compile(r"(?:19|20)\d\d[a-z]?\)?\.?$")
@@ -40,8 +39,6 @@ _PREV_YEAR_END = re.compile(r"(?:19|20)\d\d[a-z]?\)?\.?$")
 # (dx_prev≈0) and the author-date check misses the lead (corporate authors with
 # no comma). Targets the geom psych merge failure.
 _EARLY_YEAR_PAREN = re.compile(r"^.{0,70}?\((?:(?:19|20)\d\d[a-z]?|n\.?\s?d\.?)\)", re.IGNORECASE)
-# Page ranges: "123-456", "123–456", "123—456" optionally followed by "."
-_PAGE_RANGE_END = re.compile(r"\d+[-–—]\d+\.?$")
 
 
 def _caps_ratio(s: str) -> float:
@@ -49,11 +46,6 @@ def _caps_ratio(s: str) -> float:
     if not letters:
         return 0.0
     return sum(c.isupper() for c in letters) / len(letters)
-
-
-def _parse_ref_number(text: str) -> int:
-    m = _NUMBERED.match(text)
-    return int(m.group(1)) if m else 0
 
 
 def line_features(lines: list[LineRecord]) -> list[dict]:

@@ -156,7 +156,7 @@ def _extract_client(tracker):
     from bibr.serve.ingress import UploadStore, register_extract_route
 
     app = FastAPI()
-    store = UploadStore.create(max_size=1000, spool_memory_bytes=4, stale_after_seconds=120)
+    store = UploadStore.create(max_size=1000, stale_after_seconds=120)
     register_extract_route(app, store, tracker)
     return TestClient(app), store
 
@@ -218,7 +218,7 @@ def test_job_route_refuses_mode_xl_with_no_llm_before_a_job_exists(keyless):
 
     tracker = _CountingTracker()
     app = FastAPI()
-    upload_store = UploadStore.create(max_size=1000, spool_memory_bytes=4, stale_after_seconds=120)
+    upload_store = UploadStore.create(max_size=1000, stale_after_seconds=120)
     job_store = _Store()
     register_job_routes(app, store=job_store, upload_store=upload_store, tracker=tracker)
     try:
@@ -237,7 +237,7 @@ def test_job_route_accepts_mode_standard_with_no_llm(keyless):
 
     tracker = _CountingTracker()
     app = FastAPI()
-    upload_store = UploadStore.create(max_size=1000, spool_memory_bytes=4, stale_after_seconds=120)
+    upload_store = UploadStore.create(max_size=1000, stale_after_seconds=120)
     register_job_routes(app, store=MemoryJobStore(), upload_store=upload_store, tracker=tracker)
     try:
         response = _post_paper(TestClient(app), "/papers/jobs", mode="standard")

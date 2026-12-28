@@ -372,7 +372,6 @@ async def test_upload_store_throttles_sweep_and_hashes_large_uploads(monkeypatch
 
     store = UploadStore.create(
         max_size=4 * 1024 * 1024,
-        spool_memory_bytes=64 * 1024,
         stale_after_seconds=3600,
     )
     sweeps = 0
@@ -396,7 +395,7 @@ async def test_upload_store_throttles_sweep_and_hashes_large_uploads(monkeypatch
         await store.close()
 
     # stale_after_seconds=0 still sweeps every call.
-    store0 = UploadStore.create(max_size=1024, spool_memory_bytes=1024, stale_after_seconds=0)
+    store0 = UploadStore.create(max_size=1024, stale_after_seconds=0)
     sweeps0 = 0
     real_sweep0 = store0.sweep_stale
 

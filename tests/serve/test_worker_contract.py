@@ -44,9 +44,7 @@ def _bibr_harness(*, timeout: float, restart: bool = False):
     from bibr.serve.worker import InferenceWorker
     from tests.serve._worker_stub import STUB_MAX_SIZE, StubBehaviour
 
-    store = UploadStore.create(
-        max_size=STUB_MAX_SIZE, spool_memory_bytes=1 << 20, stale_after_seconds=600
-    )
+    store = UploadStore.create(max_size=STUB_MAX_SIZE, stale_after_seconds=600)
     worker = InferenceWorker(StubBehaviour(str(store.root)), timeout=timeout, restart=restart)
     try:
         worker.start()
