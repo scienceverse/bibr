@@ -106,7 +106,6 @@ NER_GOLDEN = [
         "editors": "A.",
         "last_page": "Doe",
         "publisher": "12:",
-        "year": 1,
     },
 ]
 

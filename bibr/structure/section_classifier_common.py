@@ -142,13 +142,22 @@ _RAW_HEADING_MODEL_ID_RE = re.compile(
     re.IGNORECASE,
 )
 _LEGACY_VERSION_MODEL_ID_RE = re.compile(r"[-_]v[1-6](?:$|[-_/])", re.IGNORECASE)
-_RAW_HEADING_REVISIONS: frozenset[str] = frozenset(
-    {
-        # Pinned v7 mmBERT-small release (trained on raw headings before
-        # heading_form was written into bibr_onnx.json).
-        "2be80ea3cef22e8d8c01421235b4906e20ac0920",
-    }
-)
+
+
+def _default_raw_heading_revisions() -> frozenset[str]:
+    """Return pinned revision(s) whose default section classifier repo is v7+ raw."""
+    from bibr.config import MlOptions
+
+    default_id = MlOptions.model_fields["section_classifier_model_id"].default
+    default_rev = MlOptions.model_fields["section_classifier_revision"].default
+    if (
+        isinstance(default_id, str)
+        and isinstance(default_rev, str)
+        and default_rev
+        and _RAW_HEADING_MODEL_ID_RE.search(default_id)
+    ):
+        return frozenset({default_rev})
+    return frozenset()
 
 
 def clean_raw_heading(text: str) -> str:
@@ -246,7 +255,7 @@ def resolve_heading_form(
         return "raw"
     if (
         model_id
-        and revision in _RAW_HEADING_REVISIONS
+        and revision in _default_raw_heading_revisions()
         and "section-classifier" in model_id.lower()
         and _LEGACY_VERSION_MODEL_ID_RE.search(model_id) is None
     ):
