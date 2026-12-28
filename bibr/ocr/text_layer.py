@@ -1220,7 +1220,7 @@ def _fill_region(
     if label in _CAPTION_LABELS:
         read_box = _snapped_caption_box(page, bbox, page_regions) or bbox
     text = _read_text(page, read_box)
-    if "\x02" in text:
+    if "\x02" in text or "\u00ad" in text:
         text = _resolve_region_hyphens(text, label, page.records, page.links, page.document_words)
     if not text.strip():
         return "empty"

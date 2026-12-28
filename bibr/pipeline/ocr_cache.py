@@ -93,7 +93,9 @@ logger = logging.getLogger(__name__)
 # inside raised negative exponents).
 # Version 44 invalidates caches written before encoding geometry-verified raised signed
 # powers of ten as Unicode superscripts in native plain text (e.g. "10⁻⁶").
-_CACHE_FORMAT_VERSION = 44
+# Version 45 invalidates caches written before restricting SUP-tag stripping to 10-exponents
+# and routing all native regions with U+00AD through inked soft-hyphen preservation.
+_CACHE_FORMAT_VERSION = 45
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

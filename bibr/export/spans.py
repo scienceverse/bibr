@@ -64,8 +64,13 @@ _COMPARATORS = {
 
 
 # A value printed on past a parsed rhs: its digits or decimals continue, or a
-# range does ("n = 5" is not the start of "n = 5–6", "p = 6·10" is not "p = 6·10-²0")
+# range does ("n = 5" is not the start of "n = 5–6", "p = 6·10" is not "p = 6·10-²0").
+# When the parsed rhs itself ends with a Unicode superscript digit ("6×10⁻¹"),
+# another superscript digit also continues it ("6×10⁻¹²"), whereas after an ASCII
+# exponent ("7.3x10−6") a superscript digit can be a trailing citation ("7.3x10−6¹,²").
 _VALUE_CONTINUES = r"(?!\d|\.\d|[−–‐‑-]\s*[\d⁰¹²³⁴⁵⁶⁷⁸⁹])"
+_SUP_VALUE_CONTINUES = r"(?!\d|\.\d|[⁰¹²³⁴⁵⁶⁷⁸⁹]|[−–‐‑-]\s*[\d⁰¹²³⁴⁵⁶⁷⁸⁹])"
+_UNICODE_SUP_DIGITS = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹")
 
 
 @functools.lru_cache(maxsize=512)
@@ -115,7 +120,8 @@ def equation_pattern(
             df_p = rf"(?:\s*[(\[]\s*{df_inner.pattern}\s*[)\]]|\s*{df_inner.pattern})"
         else:
             df_p = rf"\s*[(\[]\s*{df_inner.pattern}\s*[)\]]"
-    return re.compile(rf"{lhs_p}{df_p}\s*{comp_p}\s*{rhs_p}{_VALUE_CONTINUES}")
+    tail = _SUP_VALUE_CONTINUES if rhs_tokens[-1][-1] in _UNICODE_SUP_DIGITS else _VALUE_CONTINUES
+    return re.compile(rf"{lhs_p}{df_p}\s*{comp_p}\s*{rhs_p}{tail}")
 
 
 def _read_text(text: str) -> tuple[str, list[int] | None]:

@@ -224,11 +224,16 @@ def jsonl_files(directory: Path) -> list[Path]:
     )
 
 
+_BATCH_LOG_JSONL = frozenset({"outcomes.jsonl", "runs.jsonl"})
+
+
 def iter_jsonl_zst(path_or_dir: str | Path) -> Iterator[tuple[str, dict[str, Any]]]:
     """Yield ``(label, payload)`` from a ``.jsonl.zst`` / ``.jsonl`` file or shard directory."""
     target = Path(path_or_dir)
     if target.is_dir():
         for file_path in jsonl_files(target):
+            if file_path.name in _BATCH_LOG_JSONL:
+                continue
             yield from _iter_jsonl_file(file_path)
         return
     yield from _iter_jsonl_file(target)

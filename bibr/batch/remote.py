@@ -347,11 +347,13 @@ class RemoteExecutor:
                 raise _StoppedError("stopped while waiting for readiness")
             return await task
         finally:
+            to_await = []
             for pending in (task, stop_task):
                 if not pending.done():
                     pending.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await pending
+                    to_await.append(pending)
+            if to_await:
+                await asyncio.gather(*to_await, return_exceptions=True)
 
     async def wait_ready(
         self,

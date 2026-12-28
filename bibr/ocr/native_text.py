@@ -589,6 +589,7 @@ def _continues_raised_exponent(
     sign: _Box | None,
     prev: _Box | None,
     cur: _Box | None,
+    prev_ch: str,
     cur_ch: str,
 ) -> bool:
     """True when *cur* continues the raised exponent digit run started at *sign*."""
@@ -600,6 +601,10 @@ def _continues_raised_exponent(
     if ha <= 0 or hb <= 0 or hc <= 0:
         return False
     if cur_ch in _UNICODE_SUPERSCRIPT_DIGITS:
+        # Never jump from a raised ASCII exponent digit into a trailing Unicode
+        # superscript citation mark ("10−5 ¹,²").
+        if prev_ch.isascii() and prev_ch.isdigit():
+            return False
         dx = (cur[0] - prev[2]) / ha
         return -0.25 <= dx <= 0.50 and min(base[3], cur[3]) > max(base[1], cur[1])
     h = max(hb, hc)
@@ -1804,7 +1809,12 @@ def _page_char_records(
             and glyphs[k - 1][1] == "0"
             and glyphs[k - 1][0] == glyphs[k - 2][0] + 1
             and not (
-                k >= 3 and glyphs[k - 2][0] == glyphs[k - 3][0] + 1 and glyphs[k - 3][1].isdigit()
+                k >= 3
+                and glyphs[k - 3][1].isdigit()
+                and all(
+                    j in generated_breaks or j in generated_spaces
+                    for j in range(glyphs[k - 3][0] + 1, glyphs[k - 2][0])
+                )
             )
             and _is_exponent_digit(glyphs[k + 1][1])
             and all(
@@ -1824,18 +1834,29 @@ def _page_char_records(
                 end_m < len(glyphs)
                 and _is_exponent_digit(glyphs[end_m][1])
                 and all(
-                    j in generated_breaks or j in generated_spaces
-                    for j in range(glyphs[end_m - 1][0] + 1, glyphs[end_m][0])
+                    j in generated_breaks for j in range(glyphs[end_m - 1][0] + 1, glyphs[end_m][0])
                 )
                 and _continues_raised_exponent(
                     glyphs[k - 1][2],
                     glyphs[k][2],
                     glyphs[end_m - 1][2],
                     glyphs[end_m][2],
+                    glyphs[end_m - 1][1],
                     glyphs[end_m][1],
                 )
             ):
                 end_m += 1
+            # Keep the rewrite atomic across contiguous ASCII exponent digits: if an
+            # immediately adjacent ASCII digit failed to absorb (e.g. missing loose
+            # box on the final digit of "10−20"), leave the exponent untouched rather
+            # than producing a torn half-superscript "10⁻²0".
+            if (
+                end_m < len(glyphs)
+                and glyphs[end_m][1].isascii()
+                and glyphs[end_m][1].isdigit()
+                and glyphs[end_m][0] == glyphs[end_m - 1][0] + 1
+            ):
+                continue
             sign_at = glyphs[k][0]
             sup_sign = _SUPERSCRIPT_SIGN_MAP[glyphs[k][1]]
             records[sign_at] = (sup_sign, *records[sign_at][1:])
@@ -3069,7 +3090,7 @@ def _fill_page_regions_from_textpage(
         )
         if not native_text:
             continue
-        if "\x02" in native_text:
+        if "\x02" in native_text or "\u00ad" in native_text:
             native_text = _resolve_region_hyphens(
                 native_text, label, records, links, document_words
             )

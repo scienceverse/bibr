@@ -50,8 +50,8 @@ _OCR_ARTIFACT_MAP: dict[str, str] = {
 # mid-word soft hyphens ("pre\xadprocessing" -> "pre-processing").
 _BREAK_AT_HYPHEN_RE = re.compile(
     r"(?<=[-\u2010\u2011])\u00ad+|\u00ad+(?=[-\u2010\u2011])"
-    r"|(?<=[×·⋅∙])\u00ad+(?=10(?:\s*[+−–‐‑-]\s*\d+|\^|[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]))"
-    r"|(?<=[×·⋅∙][ \t\u00a0\u2009])\u00ad+(?=10(?:\s*[+−–‐‑-]\s*\d+|\^|[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]))"
+    r"|(?<=[×·⋅∙])\u00ad+(?=10(?:\s*[+−–‐‑-]\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹]+\d*|\d+)|\^|[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]))"
+    r"|(?<=[×·⋅∙][ \t\u00a0\u2009])\u00ad+(?=10(?:\s*[+−–‐‑-]\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹]+\d*|\d+)|\^|[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]))"
 )
 
 # DOI/URL starters: inside such a token a printed line-end hyphen is a literal

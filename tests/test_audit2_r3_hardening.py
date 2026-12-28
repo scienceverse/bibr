@@ -281,3 +281,131 @@ def test_remote_await_or_stop_cancels_coro_task_on_caller_cancellation():
         assert probe_cancelled is True
 
     asyncio.run(_run())
+
+
+def test_remote_await_or_stop_cleans_stop_task_when_probe_raises_on_cancel():
+    """If probe raises a non-CancelledError on cancellation, stop_task must still be cancelled and caller CancelledError preserved."""
+
+    async def _run():
+        probe_started = asyncio.Event()
+
+        async def raising_probe() -> dict[str, str]:
+            probe_started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                raise RuntimeError("cleanup boom") from None
+            return {}
+
+        ex = RemoteExecutor(
+            RemoteOptions(serve_url="http://127.0.0.1:8000", allow_insecure_http=True)
+        )
+        stop = asyncio.Event()
+        outer = asyncio.create_task(ex._await_or_stop(raising_probe(), stop))
+        await probe_started.wait()
+        outer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await outer
+        assert len(stop._waiters) == 0
+
+    asyncio.run(_run())
+
+
+def test_r3b_scientific_notation_and_style_edge_cases(monkeypatch, tmp_path: Path):
+    """Verify all Astra R3b & Opus R3b edge cases: implicit product, citation boundary, atomicity, SUP scope, spans, corpus logs."""
+    import pypdfium2
+
+    from bibr.export.corpus import iter_latest_jsonl_zst
+    from bibr.export.spans import equation_pattern
+    from bibr.extract.equation_extractor import EquationExtractor
+    from bibr.input.consolidate_text import fix_ocr_artifacts
+    from bibr.ocr.char_styles import SUP, styled_text_in_box
+    from bibr.ocr.native_text import _build_page_char_records, _reconstruct_text_from_records
+    from bibr.paper_contents import PaperSentence
+    from tests.test_native_text import _BoxTextPage
+
+    ext = EquationExtractor()
+
+    def mk(s: str) -> list[PaperSentence]:
+        return [PaperSentence(text_id=1, text=s, section_id=1, paragraph_id=1, from_ocr=False)]
+
+    # 1. _IMPLICIT_PRODUCT accepts Unicode superscript negative powers.
+    eqs = ext.extract_from_sentences(
+        mk("Effect held (p = 4.7 10\u207b\u2075)."), [], repair_glitches=True
+    )
+    assert any(e.lhs == "p" and e.rhs == "4.7 10\u207b\u2075" for e in eqs)
+
+    # 2. _CUT_POWER_RE rejects "p = 4.7 × 10−n" while still keeping "n = 20 x 10-minute trials".
+    assert (
+        ext.extract_from_sentences(
+            mk("The rate was p = 4.7 \u00d7 10\u2212n here."), [], repair_glitches=True
+        )
+        == []
+    )
+    eqs_min = ext.extract_from_sentences(
+        mk("Participants ran n = 20 x 10-minute trials."), [], repair_glitches=True
+    )
+    assert any(e.lhs == "n" and e.rhs == "20" for e in eqs_min)
+
+    # 3. consolidate_text mixed-exponent soft-hyphen fallback keeps "p = 6×10-²0".
+    assert fix_ocr_artifacts("p = 6\u00d7\u00ad10-\u00b20") == "p = 6\u00d710-\u00b20"
+
+    # 4. spans.py rejects superscript digit continuation after Unicode superscript rhs ("6×10⁻¹" in "6×10⁻¹²").
+    pat = equation_pattern("p", None, "=", "6\u00d710\u207b\u00b9")
+    assert pat is not None
+    txt = "p = 6\u00d710\u207b\u00b9\u00b2 and p = 6\u00d710\u207b\u00b9"
+    m = pat.search(txt)
+    assert m is not None and m.start() == txt.index("and ") + 4
+
+    # 5. Trailing citation superscript "10−5 ¹,²" with generated space must NOT merge into "10⁻⁵¹,²".
+    cite_chars = [
+        ("1", (100.0, 290.8, 105.0, 297.2), (100.0, 289.2, 105.0, 298.2)),
+        ("0", (105.5, 290.8, 110.5, 297.2), (105.5, 289.2, 110.5, 298.2)),
+        ("\u2212", (111.0, 295.5, 114.5, 296.5), (111.0, 293.9, 114.5, 299.5)),
+        ("5", (115.0, 294.5, 118.0, 299.0), (114.8, 293.5, 118.2, 299.8)),
+        (" ", (118.2, 293.9, 119.5, 299.5), (118.2, 293.9, 119.5, 299.5)),
+        ("\u00b9", (119.8, 294.5, 122.5, 299.0), (119.6, 289.2, 122.7, 299.8)),
+        (",", (122.8, 294.5, 124.2, 296.0), (122.7, 293.5, 124.4, 299.8)),
+        ("\u00b2", (124.5, 294.5, 127.2, 299.0), (124.4, 289.2, 127.4, 299.8)),
+    ]
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_GetUnicode", lambda _r, i: ord(cite_chars[i][0]))
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_IsGenerated", lambda _r, i: 1 if i == 4 else 0)
+    recs = _build_page_char_records(_BoxTextPage(cite_chars))
+    assert (
+        _reconstruct_text_from_records(recs, 95.0, 285.0, 135.0, 305.0)
+        == "10\u207b\u2075 \u00b9,\u00b2"
+    )
+
+    # 6. Atomic multi-digit rewrite: missing loose box on trailing digit leaves "10−20" intact (not "10⁻²0").
+    torn_chars = [
+        ("1", (100.0, 290.8, 105.0, 297.2), (100.0, 289.2, 105.0, 298.2)),
+        ("0", (105.5, 290.8, 110.5, 297.2), (105.5, 289.2, 110.5, 298.2)),
+        ("\u2212", (111.0, 295.5, 114.5, 296.5), (111.0, 293.9, 114.5, 299.5)),
+        ("2", (115.0, 294.5, 118.0, 299.0), (114.8, 293.5, 118.2, 299.8)),
+        ("0", (118.4, 294.5, 121.4, 299.0), None),
+    ]
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_GetUnicode", lambda _r, i: ord(torn_chars[i][0]))
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_IsGenerated", lambda _r, _i: 0)
+    torn_recs = _build_page_char_records(_BoxTextPage(torn_chars))
+    assert _reconstruct_text_from_records(torn_recs, 95.0, 285.0, 135.0, 305.0) == "10\u221220"
+
+    # 7. char_styles.py strips SUP only on 10[⁺⁻]digits, keeping <sup>¹</sup> on "Ann Lee¹".
+    byline_recs = [("A", 1.0, 1.0, False), ("n", 2.0, 1.0, False), ("\u00b9", 3.0, 1.5, False)]
+    byline_styles = {(3.0, 1.5): SUP}
+    assert (
+        styled_text_in_box(byline_recs, byline_styles, 0.0, 0.0, 10.0, 5.0) == "An<sup>\u00b9</sup>"
+    )
+    ten_recs = [
+        ("1", 1.0, 1.0, False),
+        ("0", 2.0, 1.0, False),
+        ("\u207b", 3.0, 1.5, False),
+        ("\u2076", 4.0, 1.5, False),
+    ]
+    ten_styles = {(3.0, 1.5): SUP, (4.0, 1.5): SUP}
+    assert styled_text_in_box(ten_recs, ten_styles, 0.0, 0.0, 10.0, 5.0) is None
+
+    # 8. iter_latest_jsonl_zst(dir) skips batch log files outcomes.jsonl / runs.jsonl.
+    (tmp_path / "part-00001.jsonl").write_text('{"paper_id":"p1","v":1}\n', encoding="utf-8")
+    (tmp_path / "outcomes.jsonl").write_text('{"paper_id":"p1","status":"ok"}\n', encoding="utf-8")
+    rows = list(iter_latest_jsonl_zst(tmp_path))
+    assert len(rows) == 1 and rows[0][1]["v"] == 1

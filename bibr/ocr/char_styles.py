@@ -698,7 +698,26 @@ def _script_style(glyphs, index: int, origin, angle_of=None) -> int:
     return 0
 
 
-_UNICODE_SUPERSCRIPT_CHARS = frozenset("⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
+_UNICODE_SUPERSCRIPT_SIGNS = frozenset("⁺⁻")
+_UNICODE_SUPERSCRIPT_DIGITS = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def _advance_sup_ten_state(state: int, prev_digit: bool, ch: str) -> tuple[int, bool, bool]:
+    """Track whether *ch* is inside a ``10[⁺⁻][⁰¹²³⁴⁵⁶⁷⁸⁹]+`` Unicode exponent run.
+
+    Returns ``(new_state, is_digit, strip_sup)`` so redundant ``<sup>`` tags are
+    stripped only on rewritten scientific exponents without removing ``<sup>``
+    from raised Unicode affiliation or title-note marks (e.g. ``Ann Lee¹``).
+    """
+    if state == 2 and ch in _UNICODE_SUPERSCRIPT_SIGNS:
+        return 3, False, True
+    if state == 3 and ch in _UNICODE_SUPERSCRIPT_DIGITS:
+        return 3, False, True
+    if ch == "1" and not prev_digit:
+        return 1, True, False
+    if state == 1 and ch == "0":
+        return 2, True, False
+    return 0, ch.isdigit(), False
 
 
 def styled_text_in_box(
@@ -762,16 +781,19 @@ def styled_text_in_box(
                 read = [run_items[k] for k in own]
             else:
                 read = [item for item in run_items if left <= item[1] <= right]
+            exp_state = 0
+            prev_digit = False
             for ch, cx, cy, _ in read:
                 if pending_break:
                     builder.add_char("\n", 0)
                     pending_break = False
+                exp_state, prev_digit, strip_sup = _advance_sup_ten_state(exp_state, prev_digit, ch)
                 style = (
                     get_style((round(cx, _KEY_DIGITS), round(cy, _KEY_DIGITS)), 0)
                     if (run_has_style and not ch.isspace())
                     else 0
                 )
-                if style & SUP and ch in _UNICODE_SUPERSCRIPT_CHARS:
+                if strip_sup and (style & SUP):
                     style &= ~SUP
                 if style:
                     any_style = True
@@ -779,8 +801,12 @@ def styled_text_in_box(
             if builder:
                 pending_break = True
     else:
+        exp_state = 0
+        prev_digit = False
         for ch, cx, cy, is_newline in records:
             if is_newline:
+                exp_state = 0
+                prev_digit = False
                 if builder:
                     pending_break = True
                 continue
@@ -788,12 +814,13 @@ def styled_text_in_box(
                 if pending_break:
                     builder.add_char("\n", 0)
                     pending_break = False
+                exp_state, prev_digit, strip_sup = _advance_sup_ten_state(exp_state, prev_digit, ch)
                 style = (
                     get_style((round(cx, _KEY_DIGITS), round(cy, _KEY_DIGITS)), 0)
                     if not ch.isspace()
                     else 0
                 )
-                if style & SUP and ch in _UNICODE_SUPERSCRIPT_CHARS:
+                if strip_sup and (style & SUP):
                     style &= ~SUP
                 if style:
                     any_style = True
