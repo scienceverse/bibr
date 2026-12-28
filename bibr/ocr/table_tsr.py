@@ -826,8 +826,10 @@ def _join_broken_rows(
     return [row for row, _ in joined]
 
 
-def _table_printed_lines(words: Sequence[_Word]) -> list[list[_Word]]:
-    """Cluster table words into printed lines while safely attaching raised superscripts.
+def _table_printed_lines_with_bands(
+    words: Sequence[_Word],
+) -> tuple[list[list[_Word]], list[tuple[float, float]]]:
+    """Cluster table words into printed lines and base-line ``(top, bottom)`` bands.
 
     Unlike :func:`_word_lines` (which uses a single global max height and would treat
     normal body words as "small" whenever a table has one tall header), this checks
@@ -835,18 +837,28 @@ def _table_printed_lines(words: Sequence[_Word]) -> list[list[_Word]]:
     its adjacent normal-height line and only attaches genuinely small superscript
     tokens sitting strictly within that line's upper vertical band and beside one of
     its words.
+
+    Each returned vertical band is computed strictly from the line's **base
+    (non-absorbed) words** so absorbed superscripts never skew row boundaries and
+    ordinary x-height words (e.g. ``"as"``, ``"a"``) beside taller ascender/descender
+    words (e.g. ``"strategy"``) are never discarded from their own line's median.
     """
     if not words:
-        return []
+        return [], []
     raw_lines = _lines_by_center(words)
-    if len(raw_lines) < 2:
-        return [sorted(line, key=lambda w: w[1]) for line in raw_lines]
 
     def _line_geom(line: Sequence[_Word]) -> tuple[float, float, float, float]:
         top = _median([w[2] for w in line])
         bot = _median([w[4] for w in line])
         h = max(1e-4, _median([max(1e-4, w[4] - w[2]) for w in line]))
         return top, bot, (top + bot) / 2.0, h
+
+    geoms = [_line_geom(line) for line in raw_lines]
+    if len(raw_lines) < 2:
+        return (
+            [sorted(line, key=lambda w: w[1]) for line in raw_lines],
+            [(g[0], g[1]) for g in geoms],
+        )
 
     def _is_superscript_token(text: str) -> bool:
         stripped = text.strip()
@@ -883,7 +895,6 @@ def _table_printed_lines(words: Sequence[_Word]) -> list[list[_Word]]:
             dists.append(abs(w_yc - t_top))
         return sum(dists) / len(dists)
 
-    geoms = [_line_geom(line) for line in raw_lines]
     absorbed: dict[int, int] = {}
     for i, line in enumerate(raw_lines):
         if not all(_is_superscript_token(w[0]) for w in line):
@@ -921,9 +932,12 @@ def _table_printed_lines(words: Sequence[_Word]) -> list[list[_Word]]:
                 absorbed[i] = best_target
 
     if not absorbed:
-        return [sorted(line, key=lambda w: w[1]) for line in raw_lines]
+        return (
+            [sorted(line, key=lambda w: w[1]) for line in raw_lines],
+            [(g[0], g[1]) for g in geoms],
+        )
 
-    merged: list[tuple[float, list[_Word]]] = []
+    merged: list[tuple[float, list[_Word], tuple[float, float]]] = []
     for i, line in enumerate(raw_lines):
         if i in absorbed:
             continue
@@ -931,17 +945,17 @@ def _table_printed_lines(words: Sequence[_Word]) -> list[list[_Word]]:
         for src, dst in absorbed.items():
             if dst == i:
                 combined.extend(raw_lines[src])
-        merged.append((geoms[i][2], sorted(combined, key=lambda w: w[1])))
+        merged.append(
+            (geoms[i][2], sorted(combined, key=lambda w: w[1]), (geoms[i][0], geoms[i][1]))
+        )
     merged.sort(key=lambda item: item[0])
-    return [line for _, line in merged]
+    return [line for _, line, _ in merged], [band for _, _, band in merged]
 
 
-def _line_vertical_band(line: Sequence[_Word]) -> tuple[float, float]:
-    """Representative ``(top, bottom)`` of a printed line, anchored on its normal-height words."""
-    max_h = max((max(1e-4, w[4] - w[2]) for w in line), default=0.0)
-    normal = [w for w in line if (w[4] - w[2]) >= _MARK_HEIGHT * max_h]
-    base = normal if normal else line
-    return (_median([w[2] for w in base]), _median([w[4] for w in base]))
+def _table_printed_lines(words: Sequence[_Word]) -> list[list[_Word]]:
+    """Cluster table words into printed lines while safely attaching raised superscripts."""
+    lines, _ = _table_printed_lines_with_bands(words)
+    return lines
 
 
 def _words_by_row(
@@ -1039,8 +1053,7 @@ def _rows_of_lines(
     """The model's rows, corrected with the lines that are printed, and the words of a note below them."""
     if not words:
         return rows, []
-    lines = _table_printed_lines(words)
-    bands = [_line_vertical_band(line) for line in lines]
+    lines, bands = _table_printed_lines_with_bands(words)
     cells = [_line_cells(line, cols) for line in lines]
     has_header = header[1] > 0.0
     if not has_header and (entries := _entries_of_a_list(bands, cells, len(cols))):
@@ -1176,10 +1189,21 @@ def _select_upright_or_rotated(
     if not (rot_cols and rot_rows):
         return upright, list(words_rel), False
 
-    use_rotated = not (up_cols and up_rows) or (
-        sum(o.score for o in (*rot_cols, *rot_rows)) > sum(o.score for o in (*up_cols, *up_rows))
+    rot_score = sum(o.score for o in (*rot_cols, *rot_rows))
+    up_score = sum(o.score for o in (*up_cols, *up_rows))
+    if rot_score <= up_score:
+        return upright, list(words_rel), False
+
+    # Never rotate an upright table whose words are horizontally oriented (e.g. an
+    # upright matrix with narrow sideways column headers where AE3-TL emits upright
+    # columns plus stray rotated classes).
+    horiz_words = sum(
+        1 for text, x0, y0, x1, y1 in words_rel if len(text.strip()) >= 3 and (x1 - x0) > (y1 - y0)
     )
-    if not use_rotated:
+    vert_words = sum(
+        1 for text, x0, y0, x1, y1 in words_rel if len(text.strip()) >= 3 and (y1 - y0) > (x1 - x0)
+    )
+    if horiz_words + vert_words > 0 and vert_words <= horiz_words:
         return upright, list(words_rel), False
 
     # Infer 90° CCW (+1, header on left) vs 90° CW (-1, header on right) from rotated headers.
@@ -1263,27 +1287,51 @@ def _compute_fidelity_diagnostics(
         for w in ws:
             word_to_rect[id(w)] = rect
 
-    # 1. Body/table numeric token multiplicity retention (unique cells vs table band words).
-    expected_nums: Counter[str] = Counter()
-    for w in band_words:
-        expected_nums.update(_extract_numeric_tokens(w[0]))
-    emitted_nums: Counter[str] = Counter()
-    for rect in unique_cells:
-        emitted_nums.update(_extract_numeric_tokens(cell_text[rect]))
-    numbers_lost = sum((expected_nums - emitted_nums).values())
+    # 1. Body/table numeric token retention.
+    # Unassigned numeric words in the table band are lost directly; for assigned cells,
+    # compare digit retention per cell so split PDF word boxes joining cleanly inside a
+    # cell (e.g. "<." + "001" -> "<.001") never trigger a false numeric-loss rejection.
+    numbers_lost = sum(
+        len(_extract_numeric_tokens(w[0])) for w in band_words if id(w) not in word_to_rect
+    )
+    for rect, ws in zip(unique_cells, assigned, strict=True):
+        ws_digits = Counter(ch for w in ws for ch in w[0] if ch.isdigit())
+        if not ws_digits:
+            continue
+        cell_digits = Counter(ch for ch in cell_text[rect] if ch.isdigit())
+        if ws_digits - cell_digits:
+            exp_cell_nums: Counter[str] = Counter()
+            for w in ws:
+                exp_cell_nums.update(_extract_numeric_tokens(w[0]))
+            got_cell_nums = Counter(_extract_numeric_tokens(cell_text[rect]))
+            numbers_lost += max(1, sum((exp_cell_nums - got_cell_nums).values()))
 
     # 2. Comparison and sign operator retention (including standalone operators before numbers).
-    expected_ops: Counter[str] = Counter()
-    for w in band_words:
+    def _word_op_tokens(w: _Word) -> list[str]:
         stripped = w[0].strip()
         if _STANDALONE_OP_RE.fullmatch(stripped):
-            if stripped not in ("-", "\u2212"):
-                expected_ops[stripped] += 1
-        else:
-            expected_ops.update(_extract_operator_tokens(w[0]))
+            return [] if stripped in ("-", "\u2212") else [stripped]
+        return _extract_operator_tokens(w[0])
+
+    def _op_chars(ops: Sequence[str]) -> Counter[str]:
+        # Expand "<=" / ">=" into "<" / ">" so split "<" + "=" joined inside a cell matches.
+        chars: Counter[str] = Counter()
+        for op in ops:
+            if op == "<=":
+                chars["<"] += 1
+            elif op == ">=":
+                chars[">"] += 1
+            else:
+                chars[op] += 1
+        return chars
+
+    unassigned_ops_lost = sum(
+        len(_word_op_tokens(w)) for w in band_words if id(w) not in word_to_rect
+    )
 
     band_lines = _table_printed_lines(band_words)
     split_op_count = 0
+    cell_expected_dash: Counter[tuple[int, int, int, int]] = Counter()
     for line in band_lines:
         line_h = max(1e-4, _median([max(1e-4, w[4] - w[2]) for w in line]))
         for a, b in pairwise(line):
@@ -1300,17 +1348,24 @@ def _compute_fidelity_diagnostics(
             max_gap = 0.8 * line_h if is_dash else max(1.5 * line_h, 0.04)
             if gap > max_gap:
                 continue
-            if is_dash:
-                expected_ops["-"] += 1
             rect_a = word_to_rect.get(id(a))
             rect_b = word_to_rect.get(id(b))
             if rect_a is None or rect_b is None or rect_a != rect_b:
                 split_op_count += 1
+            elif is_dash:
+                cell_expected_dash[rect_a] += 1
 
-    emitted_ops: Counter[str] = Counter()
-    for rect in unique_cells:
-        emitted_ops.update(_extract_operator_tokens(cell_text[rect]))
-    operators_lost = max(sum((expected_ops - emitted_ops).values()), split_op_count)
+    cell_ops_lost = 0
+    for rect, ws in zip(unique_cells, assigned, strict=True):
+        exp_ops = _op_chars([op for w in ws for op in _word_op_tokens(w)])
+        if cell_expected_dash[rect]:
+            exp_ops["-"] += cell_expected_dash[rect]
+        if not exp_ops:
+            continue
+        got_ops = _op_chars(_extract_operator_tokens(cell_text[rect]))
+        cell_ops_lost += sum((exp_ops - got_ops).values())
+
+    operators_lost = max(unassigned_ops_lost + cell_ops_lost, split_op_count)
 
     # 3. Superscript markup preservation.
     superscripts_lost = 0
@@ -1363,6 +1418,10 @@ def _compute_fidelity_diagnostics(
                 numbers_displaced += len(num_cols_hit)
 
     # 4c. Same printed body line split across disjoint rows (without a shared rowspan).
+    # Flag only when either (i) the body numeric cells on the line are themselves split
+    # across disjoint rows, or (ii) a col-0 stub on the line landed in a disjoint row and
+    # left the numeric row(s) orphaned without any col-0 text of their own (avoiding false
+    # rejects on vertically-centered multi-row group labels straddling two intact data rows).
     body_top = rows[n_hdr][0] if n_hdr < len(rows) else rows[0][0]
     for line in band_lines:
         if _center_y(line) < body_top:
@@ -1370,15 +1429,23 @@ def _compute_fidelity_diagnostics(
         assigned_line = [(w, word_to_rect[id(w)]) for w in line if id(w) in word_to_rect]
         if len(assigned_line) < 2:
             continue
-        has_body_num = any(
-            rect[2] > 0 and _extract_numeric_tokens(w[0]) for w, rect in assigned_line
-        )
-        if not has_body_num:
+        num_rects = [
+            rect for w, rect in assigned_line if rect[2] > 0 and _extract_numeric_tokens(w[0])
+        ]
+        if not num_rects:
             continue
-        max_r0 = max(rect[0] for _, rect in assigned_line)
-        min_r1 = min(rect[1] for _, rect in assigned_line)
-        if max_r0 > min_r1:
+        num_lo = max(r[0] for r in num_rects)
+        num_hi = min(r[1] for r in num_rects)
+        if num_lo > num_hi:
             numbers_displaced += 1
+            continue
+        stub_rects = [rect for _, rect in assigned_line if rect[2] == 0]
+        if stub_rects:
+            all_rects = [*stub_rects, *num_rects]
+            if max(r[0] for r in all_rects) > min(r[1] for r in all_rects) and all(
+                not grid[r][0].strip() for r in range(num_lo, min(num_hi + 1, len(grid)))
+            ):
+                numbers_displaced += 1
 
     return numbers_lost, operators_lost, superscripts_lost, numbers_displaced
 

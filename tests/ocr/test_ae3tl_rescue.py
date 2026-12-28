@@ -768,3 +768,114 @@ class TestRotatedClasses8To15:
         assert pred.rotated_classes_used is False
         assert pred.rebuilt is not None
         assert pred.rebuilt.grid[1] == ["A", "10.0", "0.05"]
+
+    def test_upright_table_with_horizontal_words_and_no_upright_rows_is_never_rotated(self):
+        # Upright matrix with 5 upright columns, 0 upright rows, horizontal multi-char words,
+        # and stray rotated classes (9/10/11) from narrow sideways headers (10.7769_gesec.v7i3.557).
+        dets = [
+            (1, 0.65, (0.02, 0.05, 0.18, 0.95)),
+            (1, 0.60, (0.20, 0.05, 0.38, 0.95)),
+            (1, 0.60, (0.40, 0.05, 0.58, 0.95)),
+            (1, 0.60, (0.60, 0.05, 0.78, 0.95)),
+            (1, 0.60, (0.80, 0.05, 0.97, 0.95)),
+            (9, 0.85, (0.02, 0.05, 0.97, 0.25)),
+            (9, 0.80, (0.02, 0.25, 0.97, 0.95)),
+            (10, 0.55, (0.75, 0.05, 0.85, 0.95)),
+            (10, 0.55, (0.85, 0.05, 0.97, 0.95)),
+            (11, 0.55, (0.02, 0.05, 0.18, 0.95)),
+        ]
+        words = [
+            ("Legislacao", 0.02, 0.10, 0.15, 0.13),
+            ("Potenciais", 0.02, 0.35, 0.14, 0.38),
+            ("ampliacao", 0.02, 0.40, 0.14, 0.43),
+            ("interfaces", 0.02, 0.45, 0.14, 0.48),
+            ("Tecnologias", 0.02, 0.70, 0.15, 0.73),
+            ("informacao", 0.02, 0.75, 0.15, 0.78),
+        ]
+        pred = decode_table_objects(_objs(dets), words)
+        assert pred.rotated_classes_used is False
+        assert pred.rebuilt is None
+        assert reason_to_keep_text_layer(pred) == "no_grid"
+
+
+class TestPhase2Ae3tlRegressionFixes:
+    def test_split_decimal_word_boxes_joining_in_cell_not_flagged_as_numbers_lost(self):
+        # PDF text layer splits "<." and "001" into adjacent words that join cleanly into
+        # "p <.001" inside one cell (10.1162_opmi.a.365 Table 2).
+        dets = [
+            (1, 0.99, (0.00, 0.00, 0.45, 1.00)),
+            (1, 0.99, (0.45, 0.00, 1.00, 1.00)),
+            (2, 0.99, (0.00, 0.00, 1.00, 0.45)),
+            (2, 0.99, (0.00, 0.48, 1.00, 1.00)),
+            (3, 0.95, (0.00, 0.00, 1.00, 0.45)),
+        ]
+        words = [
+            ("Contrast", 0.04, 0.12, 0.30, 0.28),
+            ("Result", 0.50, 0.12, 0.70, 0.28),
+            ("SEMD-SYNTS > SEMS-SYNTD", 0.04, 0.62, 0.42, 0.78),
+            ("z = 8.33,", 0.48, 0.62, 0.68, 0.78),
+            ("p", 0.70, 0.62, 0.73, 0.78),
+            ("<.", 0.74, 0.62, 0.77, 0.78),
+            ("001", 0.771, 0.62, 0.85, 0.78),
+        ]
+        pred = decode_table_objects(_objs(dets), words)
+        assert pred.kept == 1.0
+        assert pred.numbers_lost == 0
+        assert pred.operators_lost == 0
+        assert reason_to_keep_text_layer(pred) is None
+
+    def test_centered_multirow_stub_straddling_intact_rows_not_flagged_as_displaced(self):
+        # Vertically-centered multi-row group stub ("Knowledge Protection") straddles the
+        # row boundary between intact data rows while a rowspanning numeric cell covers both
+        # rows and the shared numeric row already carries col-0 text (10.5539_ijbm.v13n4p127).
+        dets = [
+            (1, 0.99, (0.00, 0.00, 0.28, 1.00)),
+            (1, 0.99, (0.28, 0.00, 0.50, 1.00)),
+            (1, 0.99, (0.50, 0.00, 0.75, 1.00)),
+            (1, 0.99, (0.75, 0.00, 1.00, 1.00)),
+            (2, 0.99, (0.00, 0.00, 1.00, 0.20)),
+            (2, 0.99, (0.00, 0.20, 1.00, 0.46)),
+            (2, 0.99, (0.00, 0.46, 1.00, 0.72)),
+            (2, 0.99, (0.00, 0.72, 1.00, 1.00)),
+            (3, 0.95, (0.00, 0.00, 1.00, 0.20)),
+            (5, 0.95, (0.50, 0.20, 0.75, 1.00)),
+        ]
+        words = [
+            ("Variable", 0.03, 0.06, 0.20, 0.14),
+            ("Item", 0.32, 0.06, 0.42, 0.14),
+            ("Alpha", 0.55, 0.06, 0.68, 0.14),
+            ("CRI", 0.80, 0.06, 0.90, 0.14),
+            # Row 1 intact data
+            ("KR5", 0.32, 0.28, 0.42, 0.34),
+            # Vertically centered group label + summary straddling boundary at 0.46:
+            # "Protection", "0.914" (rowspan 1..3), "0.915" sit in row 1; "Knowledge" dips into row 2.
+            ("Knowledge", 0.02, 0.445, 0.12, 0.485),
+            ("Protection", 0.13, 0.425, 0.24, 0.455),
+            ("0.914", 0.55, 0.425, 0.68, 0.455),
+            ("0.915", 0.80, 0.425, 0.92, 0.455),
+            # Row 2 intact data
+            ("KR6", 0.32, 0.58, 0.42, 0.64),
+            # Row 3 intact data
+            ("KR7", 0.32, 0.82, 0.42, 0.88),
+        ]
+        pred = decode_table_objects(_objs(dets), words)
+        assert pred.numbers_displaced == 0
+        assert reason_to_keep_text_layer(pred) is None
+
+    def test_xheight_words_beside_ascender_descender_word_keep_base_line_band(self):
+        # Line ["Silence", "as", "a", "strategy"] has NO absorbed superscript: x-height
+        # words ("as", "a") must stay in the line's median vertical band so a tall word
+        # ("strategy") does not push the band across a stray row box boundary
+        # (10.35631_ijlgc.1041001).
+        from bibr.ocr.table_tsr import _table_printed_lines_with_bands
+
+        words = [
+            ("Silence", 0.50, 0.6168, 0.56, 0.6274),
+            ("as", 0.57, 0.6168, 0.60, 0.6274),
+            ("a", 0.61, 0.6168, 0.63, 0.6274),
+            ("strategy", 0.69, 0.6138, 0.77, 0.6319),
+        ]
+        lines, bands = _table_printed_lines_with_bands(words)
+        assert len(lines) == 1
+        assert [w[0] for w in lines[0]] == ["Silence", "as", "a", "strategy"]
+        assert bands[0] == pytest.approx((0.6168, 0.6274), abs=1e-4)
