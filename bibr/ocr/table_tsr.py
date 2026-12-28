@@ -30,9 +30,11 @@ import numpy as np
 
 from bibr.ocr.table_headers import (
     _COLUMN_NUMBER_RE,
+    Span,
     _is_numeric_cell,
     _is_numeric_data_row,
     is_whole_number_label_row,
+    should_extend_header_lookahead,
     spanned_columns,
 )
 from bibr.ocr.text_layer_tables import RebuiltTable, _cell_text, _median
@@ -797,6 +799,7 @@ def _count_header_rows(
     header_boxes: Sequence[tuple[float, float]],
     texts: Sequence[Sequence[str]],
     spanned_above: Callable[[int], list[bool]] | None = None,
+    span_rects: Sequence[Span] = (),
 ) -> int:
     """The number of header rows: those in the model's header box, corrected with their text."""
     if len(rows) < 2:
@@ -833,6 +836,17 @@ def _count_header_rows(
         ):
             break
         count += 1
+
+    # Strictly bounded 1-row lookahead at ``in_box`` for whole-number column label rows
+    # (``1 | 2 | 3``, repeated years, supported dose levels) beneath a genuine geometric
+    # spanner when the header box stopped right above them.
+    if (
+        in_box > 0
+        and count == in_box
+        and span_rects
+        and should_extend_header_lookahead(texts, in_box, span_rects)
+    ):
+        count = in_box + 1
     return count
 
 
@@ -920,27 +934,6 @@ def decode_table_objects(
         row_words[r].extend(ws)
         row_cell_texts[r][c] = join_cell_words(ws)
 
-    def _spanned_in_row(r_idx: int) -> list[bool]:
-        """Columns of row *r_idx* under a spanning cell, or left without a word of their own."""
-        ry0, ry1, _ = rows[r_idx]
-        spanned = spanned_columns(row_cell_texts[r_idx])
-        for sx0, sy0, sx1, sy1, _score in spans:
-            if max(0.0, min(ry1, sy1) - max(ry0, sy0)) / max(1e-6, ry1 - ry0) < 0.45:
-                continue
-            covered = [
-                ci
-                for ci, (cx0, cx1, _) in enumerate(cols)
-                if (max(0.0, min(cx1, sx1) - max(cx0, sx0)) / max(1e-6, cx1 - cx0)) >= 0.45
-            ]
-            if len(covered) > 1:
-                for ci in covered:
-                    spanned[ci] = True
-        return spanned
-
-    n_hdr = _count_header_rows(
-        rows, [(y0, y1) for _, y0, _, y1, _ in col_hdrs], row_cell_texts, _spanned_in_row
-    )
-
     # Merged cells (class 5).
     span_rects: list[tuple[int, int, int, int, float]] = []
     for sx0, sy0, sx1, sy1, sc_ in spans:
@@ -956,6 +949,23 @@ def decode_table_objects(
         ]
         if rs and cs and (len(rs) > 1 or len(cs) > 1):
             span_rects.append((min(rs), max(rs), min(cs), max(cs), sc_))
+
+    def _spanned_in_row(r_idx: int) -> list[bool]:
+        """Columns of row *r_idx* under a spanning cell, or left without a word of their own."""
+        spanned = spanned_columns(row_cell_texts[r_idx])
+        for r0, r1, c0, c1, _score in span_rects:
+            if r0 <= r_idx <= r1 and c0 < c1:
+                for ci in range(c0, c1 + 1):
+                    spanned[ci] = True
+        return spanned
+
+    n_hdr = _count_header_rows(
+        rows,
+        [(y0, y1) for _, y0, _, y1, _ in col_hdrs],
+        row_cell_texts,
+        _spanned_in_row,
+        span_rects=span_rects,
+    )
 
     # Projected row headers (class 4): only emit full-row colspan when text crosses past col 0
     # and trailing columns contain no numeric data cells.

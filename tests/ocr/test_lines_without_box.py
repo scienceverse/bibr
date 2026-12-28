@@ -657,3 +657,186 @@ def test_failure(monkeypatch):
     pages = _inspect([*FULL, ("", "the work was over.")])
     assert pages.component_errors == {"lines_without_box:0": "RuntimeError: bad line"}
     assert _boxes(pages) == [("text", *_texts(FULL))]
+
+
+def _build_multi_page_pdf(
+    pages_rows: list[list[tuple]], *, turns: list[int] | None = None
+) -> tuple[bytes, list[list[dict]]]:
+    doc = pypdfium2.PdfDocument.new()
+    layouts: list[list[dict]] = []
+    for page_idx, rows in enumerate(pages_rows):
+        page = doc.new_page(WIDTH, HEIGHT)
+        boxes: dict[str, list[tuple]] = {}
+        baseline = 100.0
+        for box, words, *more in rows:
+            how = {**USUAL, **(more[0] if more else {})}
+            baseline += how["step"]
+            x, size = how["x"], how["size"]
+            right = _draw(doc, page, words, baseline, how)
+            if box:
+                right = x + how["part"] * (right - x)
+                edges = (x, baseline - 0.8 * size, right, baseline + 0.3 * size)
+                boxes.setdefault(box, []).append(edges)
+        if turns and turns[page_idx]:
+            page.set_rotation(turns[page_idx])
+        pdfium_raw.FPDFPage_GenerateContent(page.raw)
+        page.close()
+        regions = []
+        for name, parts in boxes.items():
+            x0, y0, x1, y1 = (f(p[k] for p in parts) for k, f in enumerate((min, min, max, max)))
+            bbox = [1000 * x0 / WIDTH, 1000 * y0 / HEIGHT, 1000 * x1 / WIDTH, 1000 * y1 / HEIGHT]
+            regions.append(
+                {"label": name.rstrip(" 0123456789"), "task_type": "text", "bbox_2d": bbox}
+            )
+        layouts.append(regions)
+    buf = io.BytesIO()
+    doc.save(buf)
+    doc.close()
+    return buf.getvalue(), layouts
+
+
+def test_page_three_without_ref_geometry_primes_char_boxes_and_recovers_lines(monkeypatch):
+    """Page >= 3 with ``include_doc_layer=False, text_layer=None, include_ref_geometry=False``
+    must prime raw char boxes before ``take_up_lines`` and match the ref-geometry route."""
+    from bibr.ocr import pdf_inspection
+
+    page3_rows = [
+        *FULL,
+        ("", "the work was over."),
+        ("", "Winter counts", {**BOLD, "step": 24}),
+        *_set(FLUSH, {}, {"step": 20}),
+    ]
+    pdf_bytes, layouts = _build_multi_page_pdf([DONE, DONE, page3_rows])
+
+    seen_cache: list[tuple[int, int]] = []
+    real_take_up = pdf_inspection.take_up_lines
+
+    def spy_take_up(textpage, crop_box, regions, page_cache):
+        seen_cache.append((len(page_cache.get("codes") or ()), len(page_cache.get("boxes") or ())))
+        return real_take_up(textpage, crop_box, regions, page_cache)
+
+    monkeypatch.setattr(pdf_inspection, "take_up_lines", spy_take_up)
+
+    no_ref = inspect_pdf(
+        pdf_bytes,
+        layouts,
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=False,
+        include_doc_layer=False,
+        text_layer=None,
+        min_chars=3,
+        min_printable_ratio=0.85,
+    )
+    with_ref = inspect_pdf(
+        pdf_bytes,
+        layouts,
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=True,
+        include_doc_layer=False,
+        text_layer=None,
+        min_chars=3,
+        min_printable_ratio=0.85,
+    )
+
+    assert not no_ref.component_errors
+    assert not with_ref.component_errors
+    # All 3 pages in both runs received non-empty codes and char boxes before take_up_lines.
+    assert len(seen_cache) == 6
+    assert all(codes > 0 and boxes > 0 for codes, boxes in seen_cache)
+    assert seen_cache[:3] == seen_cache[3:]
+
+    page3 = no_ref.layout_results[2]
+    assert [(r["label"], r.get("content") or "") for r in page3] == [
+        ("text", *_texts(DONE)),
+        ("paragraph_title", "Winter counts"),
+        ("text", *_texts(FLUSH)),
+    ]
+    # Post-mutation style/font prep ran on the newly added heading without duplicating text.
+    heading = page3[1]
+    assert heading.get("_print_style") is not None
+    assert heading["_print_style"][1] >= 6
+    assert "Winter counts" not in page3[2]["content"]
+    assert no_ref.layout_results == with_ref.layout_results
+
+
+def test_rotated_page_without_ref_geometry_fills_text_and_skips_take_up_lines(monkeypatch):
+    from bibr.ocr import pdf_inspection
+
+    pdf_bytes, layouts = _build_multi_page_pdf(
+        [DONE, DONE, [*FULL, ("", "the work was over.")]], turns=[0, 0, 90]
+    )
+    called_pages = []
+    real_take_up = pdf_inspection.take_up_lines
+
+    def spy_take_up(textpage, crop_box, regions, page_cache):
+        called_pages.append(len(page_cache.get("codes") or ()))
+        return real_take_up(textpage, crop_box, regions, page_cache)
+
+    monkeypatch.setattr(pdf_inspection, "take_up_lines", spy_take_up)
+
+    inspection = inspect_pdf(
+        pdf_bytes,
+        layouts,
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=False,
+        include_doc_layer=False,
+        text_layer=None,
+        min_chars=3,
+        min_printable_ratio=0.85,
+    )
+    assert not inspection.component_errors
+    # Only the two upright pages (0 and 1) run take_up_lines; rotated page 2 is skipped.
+    assert len(called_pages) == 2
+    assert all(count > 0 for count in called_pages)
+    assert len(inspection.layout_results[2]) == 1
+
+
+def test_newly_recovered_heading_above_existing_paragraph_preserves_order_and_styles():
+    rows = [
+        ("", "Methods", {**BOLD, "step": 24}),
+        *_set(FLUSH, {}, {"step": 20}),
+    ]
+    pages = _inspect(rows)
+    assert not pages.component_errors
+    regions = pages.layout_results[0]
+    assert [(r["label"], r.get("content") or "") for r in regions] == [
+        ("paragraph_title", "Methods"),
+        ("text", *_texts(FLUSH)),
+    ]
+    assert regions[0].get("_print_style") is not None
+    assert regions[0]["_print_style"][1] >= 6
+    assert "Methods" not in regions[1]["content"]
+
+
+def test_overlapping_paragraphs_on_page_three_without_ref_geometry_emit_shared_line_once():
+    """Two vertically overlapping paragraphs cutting through the same printed line on page 3
+    with ``include_ref_geometry=False`` keep that line exactly once."""
+    shared = "the shared boundary line between the two paragraphs."
+    page3_rows = [
+        *FULL,
+        ("text", shared),
+        *FLUSH,
+    ]
+    pdf_bytes, layouts = _build_multi_page_pdf([DONE, DONE, page3_rows])
+    # Extend the second paragraph's top edge up so both boxes cut through ``shared``.
+    top_box = layouts[2][0]["bbox_2d"]
+    bot_box = layouts[2][1]["bbox_2d"]
+    bot_box[1] = top_box[3] - 18.0
+
+    inspection = inspect_pdf(
+        pdf_bytes,
+        layouts,
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=False,
+        include_doc_layer=False,
+        text_layer=None,
+        min_chars=3,
+        min_printable_ratio=0.85,
+    )
+    assert not inspection.component_errors
+    contents = [r.get("content") or "" for r in inspection.layout_results[2]]
+    assert sum(shared in text for text in contents) == 1

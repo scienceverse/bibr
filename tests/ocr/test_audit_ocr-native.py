@@ -105,6 +105,8 @@ def _inspect(pdf_bytes: bytes, region: dict = _WHOLE_PAGE, **overrides):
 _CALIBRI_CODES = {
     **{0x21: "014C", 0x22: "01A9", 0x23: "019F", 0x24: "01AF", 0x25: "01AB"},
     0x26: "03B2",
+    0x2A: "0394",
+    0x2B: "2202",
 }
 
 
@@ -117,6 +119,21 @@ _CALIBRI_CODES = {
         ('T$ DUY, sta#on, # = 0.5, " x = 4, &"x', "TƯ DUY, station, Ɵ = 0.5, Ʃ x = 4, βƩx"),
         ("The e$ect of the #me", "The effect of the time"),
         ('Reeds are sca"ered, h"p', "Reeds are scattered, http"),
+        # Math tokens stay untouched even when real Calibri ligatures enable the page.
+        ('a"en#on; cos# and d#', "attention; cosƟ and dƟ"),
+        ('le! #me s#ll a"en#on', "left time still attention"),
+        (
+            'a"en#on; sin#, tan#, sec#, csc#, cot#, log#, ln#, exp#, d#, *#, +#, d", *", +"',
+            "attention; sinƟ, tanƟ, secƟ, cscƟ, cotƟ, logƟ, lnƟ, expƟ, dƟ, ΔƟ, ∂Ɵ, dƩ, ΔƩ, ∂Ʃ",
+        ),
+        (
+            'a"en#on; x#, s", d#/dt, sin#cos#d#d, tan#sec#, n"xy, "x"y, #i, *#i, +#x',
+            "attention; xƟ, sƩ, dƟ/dt, sinƟcosƟdƟd, tanƟsecƟ, nƩxy, ƩxƩy, Ɵi, ΔƟi, ∂Ɵx",
+        ),
+        (
+            'a"en#on; sec#on, cos#ng, substan#al, bed#me, le!, s#ll, #me, o$, h"ps',
+            "attention; section, costing, substantial, bedtime, left, still, time, off, https",
+        ),
         # No such letter inside a word: the thetas and sums of another font.
         ("2d sin#, d#/dt, #i, sin#cos#d#d, tan#sec#", "2d sinƟ, dƟ/dt, Ɵi, sinƟcosƟdƟd, tanƟsecƟ"),
         ('r = n"xy - "x"y, s"', "r = nƩxy - ƩxƩy, sƩ"),
@@ -126,9 +143,77 @@ def test_a_ligature_read_as_the_number_of_its_glyph(line, printed):
     printed = printed or "After attention, the time of effects and cutting"
     pdf = _pdf(_lines(line), _CALIBRI_CODES)
     assert _inspect(pdf).layout_results[0][0]["content"] == printed
-    # Tables are read from the characters.
-    page = pypdfium2.PdfDocument(pdf)[0]
-    assert "".join(ch for ch, _box in _extract_page_chars(page.get_textpage())) == printed
+    # Tables and ref_geometry read from _extract_page_chars using the exact same guarded helper.
+    doc = pypdfium2.PdfDocument(pdf)
+    try:
+        tp = doc[0].get_textpage()
+        try:
+            assert "".join(ch for ch, _box in _extract_page_chars(tp)) == printed
+        finally:
+            tp.close()
+    finally:
+        doc.close()
+
+
+def _multi_font_calibri_pdf() -> bytes:
+    """One-page PDF with Helvetica (/F1), Times-Roman (/F2) and Helvetica-Oblique (/F3)."""
+    pairs = " ".join(f"<{code:02X}> <{target}>" for code, target in _CALIBRI_CODES.items())
+    cmap = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def "
+        "1 begincodespacerange <00> <FF> endcodespacerange "
+        f"{len(_CALIBRI_CODES)} beginbfchar {pairs} endbfchar endcmap "
+        "CMapName currentdict /CMap defineresource pop end end"
+    ).encode()
+    content = (
+        b'BT /F1 12.0 Tf 72 700 Td (a"en#on) Tj ET\n'
+        b"BT /F3 12.0 Tf 72 680 Td (le! #me s#ll) Tj ET\n"
+        b"BT /F2 12.0 Tf 72 660 Td (cos# d# a#b) Tj ET\n"
+    )
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+        b"/Resources << /Font << /F1 5 0 R /F2 6 0 R /F3 7 0 R >> >> /Contents 4 0 R >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 8 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /ToUnicode 8 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /ToUnicode 8 0 R >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(cmap), cmap),
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    for offset in offsets:
+        out += b"%010d 00000 n \n" % offset
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+        len(objects) + 1,
+        xref,
+    )
+    return bytes(out)
+
+
+def test_calibri_ligature_scopes_per_font_run_across_native_and_ref_geometry():
+    """Only font runs in the ligature font family change; another font run stays untouched."""
+    pdf = _multi_font_calibri_pdf()
+    expected_lines = ["attention", "left time still", "cosƟ dƟ aƟb"]
+
+    content = _inspect(pdf).layout_results[0][0]["content"]
+    assert content.splitlines() == expected_lines
+
+    doc = pypdfium2.PdfDocument(pdf)
+    try:
+        tp = doc[0].get_textpage()
+        try:
+            ref_text = "".join(ch for ch, _box in _extract_page_chars(tp))
+        finally:
+            tp.close()
+    finally:
+        doc.close()
+    assert ref_text.splitlines() == expected_lines
 
 
 # ---------------------------------------------------------------------------

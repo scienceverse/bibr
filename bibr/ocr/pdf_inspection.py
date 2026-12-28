@@ -293,28 +293,37 @@ def inspect_pdf(
                                     component_errors[f"invisible_text_layer:{page_index}"] = (
                                         _error_text(exc)
                                     )
+                            # Prime raw char geometry (``codes`` / ``boxes``) before
+                            # ``_part_stacked_headings`` and ``take_up_lines`` so unboxed-line
+                            # recovery runs on every page (including page >= 3 when
+                            # ``include_doc_layer=False``, ``text_layer=None``, and
+                            # ``include_ref_geometry=False``). Style and region-dependent
+                            # preparation stays in ``_prepare_page_fill_cache`` afterwards
+                            # because those two passes mutate ``regions``.
                             if (
-                                records is None
-                                and fill_native_text
+                                fill_native_text
                                 and not invisible_text_layer
                                 and (
-                                    text_layer is not None
-                                    or include_ref_geometry
-                                    or collect_doi_page
+                                    records is None
+                                    or "codes" not in page_cache
+                                    or "boxes" not in page_cache
                                 )
                             ):
                                 raw_out: PageTextCache = {}
                                 try:
-                                    records = _build_page_char_records(
+                                    built = _build_page_char_records(
                                         textpage,
                                         raw_out=raw_out,
                                         has_legacy_math_font=page_cache.get("has_legacy_math_font"),
                                     )
+                                    if records is None:
+                                        records = built
                                     if "codes" in raw_out:
-                                        page_cache["codes"] = raw_out["codes"]
-                                        page_cache["boxes"] = raw_out["boxes"]
+                                        page_cache.setdefault("codes", raw_out["codes"])
+                                        page_cache.setdefault("boxes", raw_out["boxes"])
                                 except Exception:  # noqa: BLE001
-                                    records = None
+                                    if records is None:
+                                        records = None
                             if fill_native_text and not invisible_text_layer:
                                 try:
                                     if not rotation:

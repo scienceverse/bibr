@@ -108,7 +108,9 @@ def _extract_page_chars(
 
     from bibr.ocr.math_font_repair import math_font_repairs
     from bibr.ocr.native_text import (
+        _CALIBRI_LIGATURES,
         _SPACING_ACCENTS,
+        _font_lookup_for_indices,
         compose_spacing_accents,
         with_calibri_ligatures,
     )
@@ -118,6 +120,7 @@ def _extract_page_chars(
         return []
 
     spacing_accents = _SPACING_ACCENTS
+    calibri_ligatures = _CALIBRI_LIGATURES
     ascii_chars = _ASCII_CHARS
 
     pdfium_c = pdfium.raw
@@ -184,7 +187,10 @@ def _extract_page_chars(
 
     out: list[tuple[str, tuple[float, float, float, float]]] = []
     out_append = out.append
+    out_src: list[int] = []
+    out_src_append = out_src.append
     has_spacing_accent = False
+    has_calibri_ligature = False
     i = 0
     while i < n_chars:
         # get_text_range is UCS-2: it drops a char beyond the BMP, whether
@@ -214,6 +220,8 @@ def _extract_page_chars(
                 else:
                     box = b0
                 out_append((chr(code), box))
+                if is_real_tp:
+                    out_src_append(i)
             i += width
             continue
         if (
@@ -240,10 +248,19 @@ def _extract_page_chars(
         if ch:
             if ch in spacing_accents:
                 has_spacing_accent = True
+            if ch in calibri_ligatures:
+                has_calibri_ligature = True
             cached = char_boxes[i] if char_boxes is not None else None
             out_append((ch, cached if cached is not None else _box(i)))
+            if is_real_tp:
+                out_src_append(i)
         i += 1
-    return with_calibri_ligatures(compose_spacing_accents(out) if has_spacing_accent else out)
+    if has_spacing_accent:
+        out = compose_spacing_accents(out, src=out_src if is_real_tp else None)
+    if not has_calibri_ligature:
+        return out
+    font_of = _font_lookup_for_indices(textpage, out_src) if is_real_tp else None
+    return with_calibri_ligatures(out, font_of=font_of)
 
 
 def recover_reference_lines(pdf_bytes: bytes) -> list[LineRecord]:

@@ -239,6 +239,29 @@ _CALIBRI_LIGATURES = {"Ɵ": "ti", "Ō": "ft", "Ʃ": "tt", "ƫ": "tti", "Ư": "ff
 _LIGATURE_IN_WORD_RE = re.compile(
     r"[a-z][ŌƫƯ][a-z]|(?<!sin)(?<!cos)(?<!tan)(?<=[a-z][a-zƟŌƩƫƯ])[ƟƩ][a-z]"
 )
+# Token boundary for math-token exclusion during Calibri ligature repair.
+_CALIBRI_TOKEN_RE = re.compile(r"[^\s,;:.()\[\]{}<>=+\-*/^|\\\"'“”‘’′!?~`]+")
+# Whole math / variable tokens containing theta-like "Ɵ" or sigma-like "Ʃ" that
+# stay untouched even when another token on the same page has real Calibri ligatures.
+_CALIBRI_MATH_TOKEN_RE = re.compile(
+    r"^(?:"
+    r"\d*(?:(?:(?:arc)?(?:sin|cos|tan|sec|csc|cot)h?|log|ln|exp|[dΔ∂])[²³\d]*[ƟƩ\u0370-\u03ff]\d*)+d?"
+    r"|\d*[A-Za-z\u0370-\u03ffΔ∂][ƟƩ]\d*"
+    r"|[\u0370-\u03ffΔ∂][ƟƩ][A-Za-z\u0370-\u03ff\d]*"
+    r"|Ʃ[A-Za-zƟƩ\u0370-\u03ff\d]*"
+    r"|[bcdfgjklmnpqrstvwxyzBCDFGJKLMNPQRSTVWXYZ]Ʃ[A-Za-zƟƩ\u0370-\u03ff\d]*"
+    r"|Ɵ(?:[ijkxyz]|\d+)"
+    r")$"
+)
+_FONT_SUBSET_PREFIX_RE = re.compile(r"^[A-Z]{6}\+")
+_FONT_STYLE_SUFFIX_RE = re.compile(
+    r"(?:[-,](?:bold|italic|oblique|regular|roman|medium|light|semibold|demibold|black|"
+    r"condensed|narrow|book|heavy|thin|mt|ps|std|pro|it|bd|bi|rg|lt))+$",
+    re.IGNORECASE,
+)
+_FONT_CAMEL_STYLE_RE = re.compile(
+    r"(?:bolditalic|boldoblique|bold|italic|oblique|regular|roman|mt|ps)+$"
+)
 # pdfium returns a glyph its font leaves unmapped as the raw char code, so a
 # font that draws a symbol at a low code puts a C0 control char in the text.
 # Cambridge's fonts (Psychological Medicine) draw the minus sign at code 1 or
@@ -1035,6 +1058,8 @@ def _with_accent(letter: str, accent: str) -> str:
 
 def compose_spacing_accents(
     chars: list[tuple[str, _Box]],
+    *,
+    src: list[int] | None = None,
 ) -> list[tuple[str, _Box]]:
     """Merge spacing accents into the letters they are set on, for ``(char, box)`` lists."""
     positions = [index for index, (ch, _box) in enumerate(chars) if not ch.isspace()]
@@ -1046,6 +1071,8 @@ def compose_spacing_accents(
         at = positions[letter]
         composed[at] = _with_accent(composed.get(at, chars[at][0]), chars[positions[accent]][0])
     dropped = {positions[accent] for accent in targets}
+    if src is not None and len(src) == len(chars):
+        src[:] = [src[index] for index in range(len(chars)) if index not in dropped]
     return [
         (composed.get(index, ch), box)
         for index, (ch, box) in enumerate(chars)
@@ -1053,22 +1080,132 @@ def compose_spacing_accents(
     ]
 
 
-def with_calibri_ligatures(chars: list[Any]) -> list[Any]:
+def _is_calibri_math_token(token: str) -> bool:
+    """True when *token* is a math/variable expression whose ``Ɵ``/``Ʃ`` is not a ligature."""
+    if "Ɵ" not in token and "Ʃ" not in token:
+        return False
+    return bool(_CALIBRI_MATH_TOKEN_RE.match(token))
+
+
+def _calibri_font_family(font_name: str) -> str:
+    """Normalize a PDF font name to its family key for Calibri ligature scoping."""
+    if not font_name:
+        return ""
+    name = _FONT_SUBSET_PREFIX_RE.sub("", font_name).strip()
+    name = _FONT_STYLE_SUFFIX_RE.sub("", name).strip("-, ")
+    lowered = _FONT_CAMEL_STYLE_RE.sub("", name.lower())
+    return lowered or name.lower()
+
+
+def _font_lookup_for_indices(textpage, src: Sequence[int]) -> Callable[[int], str]:
+    """Lazy per-char font name lookup mapped from output index to PDFium char index."""
+    cache: dict[int, str] = {}
+
+    def lookup(index: int) -> str:
+        if not (0 <= index < len(src)):
+            return ""
+        pdf_idx = src[index]
+        if pdf_idx < 0:
+            return ""
+        name = cache.get(pdf_idx)
+        if name is None:
+            try:
+                name, _flags = _char_font_info(textpage, pdf_idx)
+            except Exception:  # noqa: BLE001 - best-effort font scoping
+                name = ""
+            cache[pdf_idx] = name
+        return name
+
+    return lookup
+
+
+def with_calibri_ligatures(
+    chars: list[Any],
+    *,
+    font_of: Callable[[int], str] | Sequence[str] | None = None,
+) -> list[Any]:
     """A page's ``(char, ...)`` tuples, with the letters of Calibri's ligatures.
 
     A page of such a file has them inside words. Elsewhere "Ɵ" is a theta ("cosƟ", "dƟ").
     Beside small letters, none of the letters that stand for them is then real ("aƩenƟon",
     "AŌer"). Only the one for "ti" can open a word ("Ɵme"): "Ōe" is a name.
+
+    Page-level enabling preserves short/edge ligature words such as ``leŌ``, ``Ɵme`` and
+    ``sƟll``, while whole math/variable tokens (``cosƟ``, ``dƟ``, ``sinƟ``, ``ΔƟ``, ``∂Ɵ``,
+    ``xƟ``, ``sƩ``, ``nƩxy``, etc.) and distinct non-ligature font runs (when *font_of*
+    is available) stay untouched.
     """
     found = [n for n, char in enumerate(chars) if char[0] in _CALIBRI_LIGATURES]
-    if not found or not _LIGATURE_IN_WORD_RE.search("".join(char[0] for char in chars)):
+    if not found:
         return chars
+    parts = [char[0] for char in chars]
+    text = "".join(parts)
+    if not _LIGATURE_IN_WORD_RE.search(text):
+        return chars
+
+    offsets: list[int] = []
+    pos = 0
+    for part in parts:
+        offsets.append(pos)
+        pos += len(part)
+
+    # Map each candidate index to its enclosing non-punctuation token in linear time.
+    token_of: dict[int, str] = {}
+    found_idx = 0
+    n_found = len(found)
+    for match in _CALIBRI_TOKEN_RE.finditer(text):
+        m_start, m_end = match.span()
+        while found_idx < n_found and offsets[found[found_idx]] < m_start:
+            found_idx += 1
+        if found_idx >= n_found:
+            break
+        tok = match.group(0)
+        while found_idx < n_found and offsets[found[found_idx]] < m_end:
+            token_of[found[found_idx]] = tok
+            found_idx += 1
+
+    evidence = [
+        n
+        for n in found
+        if (cand_tok := token_of.get(n, ""))
+        and not _is_calibri_math_token(cand_tok)
+        and _LIGATURE_IN_WORD_RE.search(cand_tok)
+    ]
+    if not evidence:
+        return chars
+
+    font_lookup: Callable[[int], str] | None
+    if callable(font_of):
+        font_lookup = font_of
+    elif font_of is not None:
+        seq = font_of
+        font_lookup = lambda idx: seq[idx] if 0 <= idx < len(seq) else ""  # noqa: E731
+    else:
+        font_lookup = None
+
+    ligature_families: set[str] = set()
+    if font_lookup is not None:
+        for n in evidence:
+            fam = _calibri_font_family(font_lookup(n))
+            if fam:
+                ligature_families.add(fam)
+
     for n in found:
+        if _is_calibri_math_token(token_of.get(n, "")):
+            continue
+        if ligature_families and font_lookup is not None:
+            fam = _calibri_font_family(font_lookup(n))
+            if fam and fam not in ligature_families:
+                continue
         ch, *rest = chars[n]
-        # Latin letters only: "βƩ" is a sum.
-        before = chars[n - 1][0] if n and chars[n - 1][0] <= "ÿ" else ""
+        # Latin letters only: "βƩ" is a sum, and "ΔƟi"/"∂Ɵx" do not open a word.
+        raw_before = chars[n - 1][0] if n else ""
+        before = raw_before if raw_before <= "ÿ" else ""
         behind = chars[n + 1][0] if n + 1 < len(chars) else ""
-        if before.islower() or (behind.islower() and (ch == "Ɵ" or before.isupper())):
+        opens_word = not raw_before or (not raw_before.isalpha() and raw_before not in "Δ∂")
+        if before.islower() or (
+            behind.islower() and ((ch == "Ɵ" and opens_word) or before.isupper())
+        ):
             chars[n] = (_CALIBRI_LIGATURES[ch], *rest)
     return chars
 
@@ -1219,7 +1356,27 @@ def _build_page_char_records(
             has_legacy_math_font=has_legacy_math_font,
             prefetched=prefetched,
         )
-    return _IndexedRecords(with_calibri_ligatures(records))
+    if any(rec[0] in _CALIBRI_LIGATURES for rec in records):
+        import pypdfium2 as pdfium
+
+        font_of: Callable[[int], str] | None = None
+        if isinstance(textpage, pdfium.PdfTextPage):
+            src = trace.record_src if (trace is not None and trace.complete) else None
+            if src is None:
+                local_trace = PageCharTrace()
+                _page_char_records(
+                    textpage,
+                    local_trace,
+                    spaces_at_glyph_end=spaces_misplaced,
+                    has_legacy_math_font=has_legacy_math_font,
+                    prefetched=prefetched,
+                )
+                if local_trace.complete and len(local_trace.record_src) == len(records):
+                    src = local_trace.record_src
+            if src is not None:
+                font_of = _font_lookup_for_indices(textpage, src)
+        records = with_calibri_ligatures(records, font_of=font_of)
+    return _IndexedRecords(records)
 
 
 def _page_char_records(

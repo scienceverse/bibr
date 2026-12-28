@@ -40,7 +40,13 @@ from itertools import pairwise
 from statistics import median
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from bibr.ocr.formula_grid_tables import may_hold_formula_grid, recover_formula_grid_tables
+from bibr.ocr.formula_grid_tables import (
+    FormulaGridProposal,
+    is_valid_formula_grid_table,
+    may_hold_formula_grid,
+    recover_formula_grid_tables,
+    rollback_formula_grid_proposals,
+)
 from bibr.ocr.registry import TEXT_LAYER_BACKEND, TEXT_LAYER_MODEL, register
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 
@@ -1963,6 +1969,42 @@ def _reads_a_table(regions: list[dict[str, Any]]) -> bool:
     return any(_region_task(r) == "table" for r in regions) or may_hold_formula_grid(regions)
 
 
+def _recover_formula_grids_on_page(
+    page: _PageText,
+    regions: list[dict[str, Any]],
+    *,
+    min_printable_ratio: float,
+    committed: list[FormulaGridProposal],
+) -> int:
+    """Provisionally validate and commit candidate formula-grid tables on *page*."""
+    from bibr.ocr.native_text import _attach_bbox_pdf_pts
+
+    def _validate(candidate: dict[str, Any], provisional_regions: list[dict[str, Any]]) -> bool:
+        had_pdf_pts = "_bbox_pdf_pts" in candidate
+        outcome = _fill_region(
+            page,
+            candidate,
+            min_printable_ratio=min_printable_ratio,
+            page_regions=provisional_regions,
+        )
+        if outcome != "filled" or not candidate.get("_text_layer_table"):
+            return False
+        rows = candidate.get("_text_layer_table_rows")
+        if not rows or not is_valid_formula_grid_table(rows):
+            return False
+        if had_pdf_pts:
+            _attach_bbox_pdf_pts(page.crop_box, [candidate], page.rotation)
+        return True
+
+    return recover_formula_grid_tables(
+        regions,
+        lambda box: _read_text(page, box),
+        page.chars,
+        validate=_validate,
+        committed=committed,
+    )
+
+
 def _read_page(
     page: _PageText,
     regions: list[dict[str, Any]],
@@ -1972,12 +2014,18 @@ def _read_page(
 ) -> TextLayerPage:
     if page.index < 3 and page.char_count and not page.invisible:
         _recover_declarations(page, regions)
-    if page.char_count and not page.invisible and may_hold_formula_grid(regions):
-        recover_formula_grid_tables(regions, lambda box: _read_text(page, box), page.chars)
     if page.char_count and not page.invisible:
         _read_boxed_text(page, regions)
         _split_tables_at_captions(page, regions)
         _box_missed_captions(page, regions)
+    committed_formula_grids: list[FormulaGridProposal] = []
+    if page.char_count and not page.invisible and may_hold_formula_grid(regions):
+        _recover_formula_grids_on_page(
+            page,
+            regions,
+            min_printable_ratio=min_printable_ratio,
+            committed=committed_formula_grids,
+        )
     readable = [r for r in regions if _region_task(r) not in _UNREAD_TASKS]
     outcomes: dict[int, str] = {}
     failed: Counter = Counter()
@@ -2021,6 +2069,9 @@ def _read_page(
             )
         )
     if not verdict.ok:
+        if committed_formula_grids:
+            rollback_formula_grid_proposals(regions, committed_formula_grids)
+            readable = [r for r in regions if _region_task(r) not in _UNREAD_TASKS]
         for region in readable:
             _blank(region)
             result.unread[str(region.get("label") or "")] += 1
