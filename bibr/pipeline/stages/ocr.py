@@ -430,6 +430,7 @@ def _postprocess_ocr_regions(
     Regions filled from the PDF text layer (``_native_text_used``) skip the
     OCR-artifact cleanup; they are only trimmed.
     """
+    from bibr.ocr.half_lines import drop_half_lines
     from bibr.ocr.normalization import strip_one_balanced_formula_wrapper
     from bibr.ocr.postprocess import (
         clean_ocr_content,
@@ -461,6 +462,7 @@ def _postprocess_ocr_regions(
                 region["content"] = clean_ocr_content(
                     content, formula=region.get("label") == "formula"
                 )
+        drop_half_lines(page_regions)
 
         # 1. Pre-wrap formula content in $$\n...\n$$ so that
         #    merge_formula_numbers can detect endswith("\n$$") for \tag{}.

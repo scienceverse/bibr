@@ -65,6 +65,12 @@ column name, and names the tables to check first.
 
 ### Fixed
 
+- The reference list of a scanned paper holds no invented lines any more (`--ocr` and
+  `--xl`). When a page is scanned a little askew, the box of a reference cuts the line
+  above or below it in half. The OCR model made up the rest, so a wrong DOI stood in front
+  of the next reference, or a reference was listed twice. This concerned 27 of 90 papers
+  in a test with imitated scans. The number of references is now right in 81% of them
+  instead of 73%.
 - Numbers with "11" in a table stay whole. In some fonts the two ones stand far
   apart, and bibr read "0.311" as "0.31 1" and "11.4" as "1 1.4". This concerned
   about one table in 40, in journals of Dove, BMC and SpringerOpen.
