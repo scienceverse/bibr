@@ -363,12 +363,15 @@ class _RefIdx:
     # The words of the whole author string, or of the title that stands in its
     # place (``_whole_name_words``)
     whole_name: tuple[str, ...] = ()
+    entry: PaperReference | None = None
 
 
 _NON_WORD_RE = re.compile(r"[\W_]+")
 # What tells two entries with the same authors, year and title apart: the
 # issues of a series, the parts of a work, the editions of a book
 _WORK_FIELDS = ("volume", "issue", "first_page", "last_page", "doi", "edition", "version")
+# How much of two titles must agree for one work printed in other words ("vs.", "versus")
+_SAME_TITLE_RATIO = 0.9
 
 
 def _folded_alnum(text: str | None) -> str:
@@ -386,6 +389,26 @@ def _is_same_work(a: PaperReference, b: PaperReference) -> bool:
         if printed_a and printed_b and printed_a != printed_b:
             return False
     return True
+
+
+def _is_listed_again(a: PaperReference, b: PaperReference) -> bool:
+    """Whether two entries of one first author and year print one work in other words.
+
+    "Flexibility vs. efficiency?" and "Flexibility versus efficiency?" are one work when both
+    print the same DOI, or the same volume and first page, and nothing that differs.
+    """
+
+    def same(field: str) -> bool:
+        printed = _folded_alnum(getattr(a, field, None))
+        return bool(printed) and printed == _folded_alnum(getattr(b, field, None))
+
+    if not (same("doi") or (same("volume") and same("first_page"))) or not _is_same_work(a, b):
+        return False
+    first, second = _folded_alnum(a.title), _folded_alnum(b.title)
+    return (
+        re.findall(r"\d+", first) == re.findall(r"\d+", second)
+        and SequenceMatcher(None, first, second, autojunk=False).ratio() >= _SAME_TITLE_RATIO
+    )
 
 
 def _build_ref_index(
@@ -428,6 +451,7 @@ def _build_ref_index(
             duplicate_key=(authors, year, title) if rules and authors and title else None,
             authors=names,
             whole_name=whole_name,
+            entry=r,
         )
         refs.append(idx)
         if idx.duplicate_key is not None:
@@ -1317,7 +1341,7 @@ def _break_tie(tied: list[_RefIdx], cand: _Candidate, reading: _Reading) -> _Ref
     both end in "Education"). Otherwise the best-ranked reference wins if it
     fits the author count and strictly out-ranks every other on ``_tie_key``;
     two references that fit equally stay tied (a bare "et al." does not tell a
-    three-author reference from a six-author one).
+    three-author reference from a six-author one), unless they are one work.
     """
     if cand.families:
         first_cited = _whole_name_keys(cand.families[0])
@@ -1340,7 +1364,12 @@ def _break_tie(tied: list[_RefIdx], cand: _Candidate, reading: _Reading) -> _Ref
         ((_tie_key(ref, cand, reading), ref) for ref in tied), key=lambda p: p[0], reverse=True
     )
     best_key, best = ranked[0]
-    if best_key[0] and best_key > ranked[1][0]:
+    # The first of those that fit equally well, when they are one work listed again.
+    if best_key[0] and all(
+        best.entry and ref.entry and _is_listed_again(best.entry, ref.entry)
+        for key, ref in ranked[1:]
+        if key == best_key
+    ):
         return best
     return None
 

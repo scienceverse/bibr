@@ -478,6 +478,52 @@ class TestDuplicateReferences:
         sents = [_sent(0, "As shown (Lindqvist, 2020) here.")]
         assert [x.xref_id for x in _rule_xrefs(sents, refs)] == [1]
 
+    REWORDED = {"volume": "10", "first_page": "43"}
+
+    def test_a_repeat_in_other_words_is_one_work(self):
+        refs = [
+            _ref(
+                1,
+                "Lindqvist K.S, Brandt H., and Okafor",
+                title="Speed vs. accuracy? A study of signal recovery",
+                last_page="68",
+                **self.REWORDED,
+            ),
+            _ref(
+                2,
+                "Lindqvist, K. S., Brandt, H., & Okafor, D. I.",
+                title="Speed versus accuracy? A study of signal recovery",
+                issue="1",
+                **self.REWORDED,
+            ),
+        ]
+        sents = [_sent(0, "As shown (Lindqvist et al., 2020) here.")]
+        assert [x.xref_id for x in _rule_xrefs(sents, refs)] == [1]
+
+    @pytest.mark.parametrize(
+        ("title", "fields"),
+        [
+            # another part, another page, another short text on the same page
+            ("Speed versus accuracy? A study of signal recovery 2", REWORDED),
+            ("Speed versus accuracy? A study of signal recovery", {**REWORDED, "first_page": "69"}),
+            ("A letter on the use of models", REWORDED),
+            # nothing but a similar title says that it is the same
+            ("Speed versus accuracy? A study of signal recovery", {}),
+        ],
+    )
+    def test_another_work_of_the_same_authors_and_year_is_no_repeat(self, title, fields):
+        refs = [
+            _ref(
+                1,
+                "Lindqvist, K., Brandt, H., & Okafor, D.",
+                title="Speed vs. accuracy? A study of signal recovery",
+                **self.REWORDED,
+            ),
+            _ref(2, "Lindqvist, K., Brandt, H., & Okafor, D.", title=title, **fields),
+        ]
+        sents = [_sent(0, "As shown (Lindqvist et al., 2020) here.")]
+        assert _rule_xrefs(sents, refs) == []
+
     def test_index_keeps_every_entry_in_refs_list(self):
         from bibr.structure.citation_matcher import _build_ref_index
 
