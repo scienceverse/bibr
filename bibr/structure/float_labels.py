@@ -20,8 +20,13 @@ from typing import Literal
 FloatKind = Literal["figure", "table"]
 
 # The words a figure or table caption, and a mention of one, open with.
-FIGURE_WORD = r"(?:Figures?|Figs?\.?)"
-TABLE_WORD = r"(?:Tables?|Tab\.?|Tbl\.?)"
+# None may run on into another letter ("TABLET 2", "Tablet2", "Tabs 2",
+# "FIGURED 2", "FIGO", "TBLC"). Short table abbreviations ("Tab", "Tbl")
+# require either a dot ("Tab. 2", "Tab.2", "Tab. IV", "Tab. S2") or a digit
+# ("Tab 2", "Tab2", "Tab S2") so ordinary prose or UI labels ("Tablet",
+# "Tab A") never match.
+FIGURE_WORD = r"(?:Figures?(?![A-Za-z])|Figs?\.|Figs?(?![A-Za-z]))"
+TABLE_WORD = r"(?:Tables?(?![A-Za-z])|(?:Tab|Tbl)(?:\.|(?=\d|\s+(?:[Ss]\s?)?\d)))"
 _WORDS: dict[str, str] = {"figure": FIGURE_WORD, "table": TABLE_WORD}
 
 # The words a caption opens with in papers written in Dutch, a Scandinavian
@@ -32,9 +37,10 @@ _WORDS: dict[str, str] = {"figure": FIGURE_WORD, "table": TABLE_WORD}
 OTHER_TABLE_WORD = r"(?:Tabella|Tabelle|Tabela|Tabell|Tabel|Tableau|Tabla)(?![A-Za-z])"
 OTHER_FIGURE_WORD = r"(?:Figura|Figuur|Figur|Abbildung|Abb\.)(?![A-Za-z])"
 # What a table caption opens with, up to its label: the word and the space
-# after it ("Table 2", "Tabelle 2"), or the abbreviation "Tab. 2" of German
-# and central European journals, which may be printed without the space.
-TABLE_CAPTION_OPENER = rf"(?:(?:Table|{OTHER_TABLE_WORD})\s+|Tab\.\s*)"
+# after it ("Table 2", "Tabelle 2"), or the abbreviation "Tab. 2" / "Tab.2"
+# (German and central European journals, where the dot may omit the space) or
+# "Tab 2" / "Tab2" (when followed by a digit).
+TABLE_CAPTION_OPENER = rf"(?:(?:Table|{OTHER_TABLE_WORD})\s+|(?:Tab|Tbl)(?:\.\s*|\s*(?=\d)))"
 _CAPTION_WORDS: dict[str, str] = {
     "figure": rf"(?:{FIGURE_WORD}|{OTHER_FIGURE_WORD})",
     "table": rf"(?:{TABLE_WORD}|{OTHER_TABLE_WORD})",
@@ -59,8 +65,17 @@ SUPPLEMENT_WORD = r"(?:(?:Online\s+)?(?:Supplementa(?:ry|l)\s+|Sup(?:pl?)?\.\s*)
 # "C"); it is case-sensitive even inside an IGNORECASE pattern, so prose
 # ("table civil") is no label. Numbers take at most three digits, so a year
 # ("Tables 2019") is not read as one.
+_ROMAN_UPPER = (
+    r"(?:M{1,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})"
+    r"|(?:CM|CD|D?C{1,3}|D)(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})"
+    r"|(?:XC|XL|L?X{1,3}|L)(?:IX|IV|V?I{0,3})"
+    r"|(?:IX|IV|V?I{1,3}|V))"
+)
+_VALID_ROMAN_RE = re.compile(rf"^{_ROMAN_UPPER}$", re.IGNORECASE)
+_ROMAN_VALUES: dict[str, int] = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
+
 NUMBERED_LABEL = r"(?:[Ss]\s?|[A-Za-z][.-]?)?\d{1,3}(?:\.\d{1,3})*(?:[A-Za-z](?![A-Za-z]))?(?!\d)"
-LETTERED_LABEL = r"(?-i:[IVXLCDM]+|[A-Z])(?![A-Za-z0-9])"
+LETTERED_LABEL = rf"(?-i:{_ROMAN_UPPER}|[A-Z])(?![A-Za-z0-9])"
 LABEL = rf"(?:{NUMBERED_LABEL}|{LETTERED_LABEL})"
 
 # eLife-style supplements print their parent's label and then name themselves
@@ -79,7 +94,10 @@ _NAMED_SUPPLEMENT_LABEL = (
     r"(?-i:(?!(?:AND|OF|FOR|THE|LEGENDS?|CAPTIONS?)\b)[A-Z][A-Z0-9]{1,15})"
     r"(?=\s*(?:[:.–\-—|]|$)|\s+(?-i:[A-Z][a-z]|\())"
 )
-_SINGULAR_WORDS: dict[str, str] = {"figure": r"(?:Figure|Fig\.?)", "table": r"(?:Table|Tab\.?)"}
+_SINGULAR_WORDS: dict[str, str] = {
+    "figure": r"(?:Figure(?![A-Za-z])|Fig\.|Fig(?![A-Za-z]))",
+    "table": r"(?:Table(?![A-Za-z])|(?:Tab|Tbl)(?:\.|(?=\d|\s+(?:[Ss]\s?)?\d)))",
+}
 
 _CAPTION_LABEL_RES = {
     kind: re.compile(
@@ -133,51 +151,162 @@ def caption_label(caption: str | None, kind: FloatKind) -> str | None:
 
 # What a caption says when its float is a later piece of an earlier one. The
 # word stands in brackets at the caption's end ("Table 3 Uses (continued)",
-# "Table 3 (Cont.)"), or the caption is the label and the word and nothing
-# else ("Table 2. Cont.", "Table 3 continued"). A bare word after a title is
-# too likely to be caption prose.
-_CONTINUED_WORD = r"cont(?:inued|['’]d|d|\.)"
+# "Table 3 (Cont.)"), or the caption is the label (or bare float word) and the
+# word and nothing else ("Table 2. Cont.", "Tab. 2. Cont.", "Table 3
+# continued", "Table continued"). A bare word after a title is too likely to be
+# caption prose ("Table 2. Continued use of the drug").
+_CONTINUED_WORD = r"cont(?:inued|inuation|['’]d|d\.?|\.)"
+_BRACKETED_CONTINUED_RE = re.compile(rf"[(\[]\s*{_CONTINUED_WORD}\s*[)\]]", re.IGNORECASE)
 _CLOSING_CONTINUED_RE = re.compile(rf"[(\[]\s*{_CONTINUED_WORD}\s*[)\]]\s*[.:]?\s*$", re.IGNORECASE)
-_ONLY_CONTINUED_RE = re.compile(rf"[\s.:|]*{_CONTINUED_WORD}\s*[.:]?\s*$", re.IGNORECASE)
+_ONLY_CONTINUED_RE = re.compile(rf"[\s.:|-]*{_CONTINUED_WORD}\s*[.:]?\s*$", re.IGNORECASE)
+_UNLABELLED_CONTINUED_RES = {
+    kind: re.compile(
+        rf"{SUPPLEMENT_WORD}?{word}\s*[\s.:|-]*\(?\s*{_CONTINUED_WORD}\s*\)?\s*[.:]?\s*$",
+        re.IGNORECASE,
+    )
+    for kind, word in _CAPTION_WORDS.items()
+}
+_BARE_LABEL_TAIL_RE = re.compile(r"\s*[.:|]?\s*$")
 
 
-def is_continuation_caption(caption: str | None, kind: FloatKind) -> bool:
+def is_continuation_caption(
+    caption: str | None,
+    kind: FloatKind,
+    *,
+    allow_inline_marker: bool = False,
+) -> bool:
     """Whether *caption* marks its float as a later piece of an earlier one.
 
-    "Table 3 Uses (Continued)", "Table 2. Cont." and "Table 3 continued" do;
-    "Table 2. Continued use of the drug" does not.
+    "Table 3 Uses (Continued)", "Table 2 (Cont.)", "Tab. 2. Cont." and
+    "Table 3 continued" do; "Table 2. Continued use of the drug" does not.
+
+    With *allow_inline_marker*, a bracketed marker near the opening label
+    ("FIGURE 2 (Cont.) Panels C and D.", "Table 1 (continued) | Scores")
+    also counts, for unmerged-piece xref preference and inline grouping.
     """
     if not caption:
         return False
     text = caption.strip()
+    if not text:
+        return False
+    other_kind: FloatKind = "figure" if kind == "table" else "table"
+    if caption_label(text, kind) is None and caption_label(text, other_kind) is not None:
+        return False
     if _CLOSING_CONTINUED_RE.search(text):
         return True
+    if allow_inline_marker and _BRACKETED_CONTINUED_RE.search(text[:120]):
+        return True
     match = _CAPTION_LABEL_RES[kind].match(text)
-    return match is not None and _ONLY_CONTINUED_RE.match(text, match.end()) is not None
+    if match is not None and _ONLY_CONTINUED_RE.match(text, match.end()) is not None:
+        return True
+    return _UNLABELLED_CONTINUED_RES[kind].fullmatch(text) is not None
+
+
+def is_bare_label(text: str | None, kind: FloatKind) -> bool:
+    """Whether *text* is only a figure or table label ("FIGURE 7", "Tab. 2.", "Table 1 |")."""
+    if not text:
+        return False
+    stripped = text.strip()
+    match = _CAPTION_LABEL_RES[kind].match(stripped)
+    return match is not None and _BARE_LABEL_TAIL_RE.fullmatch(stripped, match.end()) is not None
 
 
 # What follows the label where a caption opens: nothing, a separator (not the
-# dash of "Figs. 2–4") or a title, perhaps after panel letters ("(A) ", "a–c ").
+# dash of "Figs. 2–4"), a bracketed continuation marker ("(continued)",
+# "(Cont.)"), or a title, perhaps after panel letters ("(A) ", "a–c ").
 # Text in brackets is no title when the sentence goes on after it ("(Panel A) plots").
 _TITLE_RE = re.compile(
     r"\s*(?:$|[.:|]|[—–-](?!\s*\w?\d)"
+    r"|(?i:[(\[]\s*cont(?:inued|inuation|['’]d|d\.?|\.)\s*[)\]])(?!\s+[a-z])"
     r"|(?:\(?[A-Za-z]\)?[\s,&–-]+)*(?!\([^()]*\)\s+[a-z])[(\[“\"‘']?(?:[A-Z]\w|\d))"
 )
+
+
+def _has_panel_suffix(label: str) -> bool:
+    """True when a numbered label ends with a panel letter ("2a", "2A", "S2b")."""
+    return len(label) >= 2 and label[-1].isalpha() and label[-2].isdigit()
 
 
 def opening_label(text: str | None, kind: FloatKind) -> str | None:
     """The label of a *text* that opens a caption, else ``None``.
 
-    "Fig. 3 Survival curves", "Figure 2. (A) Mean" and "Figure 4" do. A sentence
-    about the figure does not: it goes on in lower case or closes a bracket
-    ("Figure 2 shows", "Fig. 2 B shows", "Fig. 3). The"), names a panel ("Fig.
-    2A. The") or prints the word in lower case ("figure 2. The").
+    "Fig. 3 Survival curves", "Figure 2. (A) Mean", "Tab. 2: Second",
+    "Table IV. Items", "Table 2 (continued)" and "Figure 4" do. A sentence
+    about the float does not: it goes on in lower case or closes a bracket
+    ("Figure 2 shows", "Tab. 2 shows...", "Fig. 2 B shows", "Fig. 3). The"),
+    names a panel ("Fig. 2A. The") or prints the word in lower case ("figure
+    2. The").
     """
-    text = (text or "").strip()
-    match = _CAPTION_LABEL_RES[kind].match(text)
-    if match is None or text[0].islower() or text[match.end() - 1].isalpha():
+    stripped = (text or "").strip()
+    match = _CAPTION_LABEL_RES[kind].match(stripped)
+    if match is None or stripped[0].islower():
         return None
-    return caption_label(text, kind) if _TITLE_RE.match(text, match.end()) else None
+    label = (
+        match.group("named")
+        if match.group("named") is not None
+        else printed_label(match.group("label"), supplement=bool(match.group("supplement")))
+    )
+    if _has_panel_suffix(label):
+        return None
+    if _TITLE_RE.match(stripped, match.end()) or is_continuation_caption(stripped, kind):
+        return label
+    return None
+
+
+def opens_caption(text: str | None, kind: FloatKind) -> bool:
+    """Whether *text* opens a figure or table caption rather than prose mentioning one."""
+    return opening_label(text, kind) is not None
+
+
+def roman_value(value: str) -> int | None:
+    """Positive integer value of an Arabic decimal string or valid Roman numeral, else ``None``."""
+    if value.isdecimal():
+        number = int(value)
+        return number if number > 0 else None
+    if not _VALID_ROMAN_RE.match(value):
+        return None
+    total = previous = 0
+    for character in reversed(value.casefold()):
+        current = _ROMAN_VALUES.get(character)
+        if current is None:
+            return None
+        if current < previous:
+            total -= current
+        else:
+            total += current
+            previous = current
+    return total or None
+
+
+def reserved_numeric_id(
+    caption: str | None,
+    kind: FloatKind,
+    *,
+    allow_roman: bool | None = None,
+) -> int | None:
+    """Simple positive numeric ID a caption may reserve, or ``None``.
+
+    "Table 2. ...", "Tab. 2: ...", "Tab.2 ..." and "TABLE IV" reserve 2, 2, 2
+    and 4 respectively. Supplementary captions ("Supplementary Table 4" → "S4",
+    "Table S2" → "S2"), hierarchical sub-numbers ("Table 3.1" vs "Table 3.2"),
+    letter-prefixed labels ("Table A1") and panel labels ("Figure 2a") return
+    ``None`` so their distinct printed ``.label`` identities stay intact
+    without colliding on a single integer ID.
+
+    By default Roman numerals reserve numeric IDs for tables ("TABLE IV" → 4)
+    and not for figures; pass ``allow_roman=True`` when figure Roman numerals
+    should also be decoded (e.g. caption-offset matching).
+    """
+    label = caption_label(caption, kind)
+    if label is None:
+        return None
+    if label.isdecimal():
+        number = int(label)
+        return number if number > 0 else None
+    use_roman = (kind == "table") if allow_roman is None else allow_roman
+    if use_roman and _VALID_ROMAN_RE.fullmatch(label):
+        return roman_value(label)
+    return None
 
 
 # A caption that has no label and yet numbers its float, as another kind

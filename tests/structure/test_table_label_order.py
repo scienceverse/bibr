@@ -202,8 +202,9 @@ def test_a_caption_that_was_boxed_as_a_page_head_names_the_table_under_it(words)
 @pytest.mark.parametrize(
     ("words", "table"),
     [
-        # The table's next part, a head that names a table, and a head over no table.
-        ("Table 3 | (Continued)", [73, 60, 919, 500]),
+        # An unlabelled continuation marker, a head that mentions a table in prose,
+        # and a head over no table.
+        ("(Continued)", [73, 60, 919, 500]),
         ("Table 3 of the report on traits", [73, 60, 919, 500]),
         ("Table 3 | Patient characteristics.", [73, 10, 919, 30]),
         ("Table 3 | Patient characteristics.", [880, 60, 980, 500]),

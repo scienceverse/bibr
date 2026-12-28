@@ -15,6 +15,7 @@ from typing import Literal, NamedTuple
 
 import pandas as pd
 
+from bibr.ocr.table_headers import flatten_dataframe_columns
 from bibr.paper_contents import (
     CaptionAssignment,
     CaptionAssignmentReceipt,
@@ -50,11 +51,13 @@ from bibr.structure.float_labels import (
     named_otherwise,
     normalize_label,
     opening_label,
+    reserved_numeric_id,
 )
 from bibr.structure.floats_normalize import (
     _EDITORIAL_COLOPHON_TABLE_RE,
     _continuation_pieces,
     _header_key,
+    _stack_frames,
 )
 from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.html_table import HtmlParserName, html_table_frame, resolved_html_parser
@@ -376,7 +379,7 @@ class MediaHandlersMixin(PDFParserState):
     # table region on the same page.
     _UNPUNCTUATED_TABLE_CAPTION_RE = re.compile(
         rf"^({SUPPLEMENT_WORD}?{TABLE_CAPTION_OPENER}{LABEL}\s+"
-        r"(?:(?-i:[A-Z])|\(?\s*cont(?:inued|inuation|\.)\b).*)$",
+        r"(?:(?-i:[A-Z])|\(?\s*cont(?:(?:inued|inuation|['’]d|d)\b|\.)).*)$",
         re.IGNORECASE | re.DOTALL,
     )
     _FIGURE_CAPTION_RE = re.compile(
@@ -420,7 +423,8 @@ class MediaHandlersMixin(PDFParserState):
         re.IGNORECASE,
     )
     _EXPLICIT_FIGURE_RE = re.compile(
-        rf"^(?P<supplement>{SUPPLEMENT_WORD})?(?:Figure|Fig\.?|{OTHER_FIGURE_WORD})\s+(?P<label>{LABEL})",
+        rf"^(?P<supplement>{SUPPLEMENT_WORD})?(?:(?:Figure|{OTHER_FIGURE_WORD})\s+"
+        rf"|Fig(?:\.\s*|\s+(?=\S)|\s*(?=\d)))(?P<label>{LABEL})",
         re.IGNORECASE,
     )
     _TABLE_LABEL_RE = re.compile(
@@ -430,19 +434,13 @@ class MediaHandlersMixin(PDFParserState):
     # A caption region that opens with the word "Table" is a table's even when
     # OCR garbled the label ("Table Il", "T able |"); it never captions a figure.
     _TABLE_WORD_CAPTION_RE = re.compile(
-        rf"^{SUPPLEMENT_WORD}?(?:(?:T\s?able|{OTHER_TABLE_WORD})\b|Tab\.(?![A-Za-z]))",
+        rf"^{SUPPLEMENT_WORD}?(?:(?:T\s?able|{OTHER_TABLE_WORD})(?![A-Za-z])|(?:Tab|Tbl)\.(?![A-Za-z]))",
         re.IGNORECASE,
     )
-    _ROMAN_LABEL_RE = re.compile(r"[IVXLCDM]+")
-    _DOTTED_NUMBER_RE = re.compile(r"(?P<major>\d+)(?:\.\d+)*")
-    # Parenthesized continuation marker anywhere in the caption. The claims
-    # suppressed below are those of captions with this marker or of the shapes
-    # ``is_continuation_caption`` reads, which the continuation merger
-    # resolves.
-    _CONTINUED_MARKER_RE = re.compile(r"[(\[]\s*continued\s*[)\]]", re.IGNORECASE)
     # The label over a table's next part, in brackets as a whole: "(Table 1 continued)".
     _CONTINUED_LABEL_RE = re.compile(
-        rf"\(\s*({TABLE_CAPTION_OPENER}{LABEL}\s*,?\s*continued)\s*\.?\)\.?", re.IGNORECASE
+        rf"\(\s*({TABLE_CAPTION_OPENER}{LABEL}\s*,?\s*cont(?:inued|['’]d|d\.?|\.)?)\s*\.?\)\.?",
+        re.IGNORECASE,
     )
     # A cell of numbers and signs only: "69", ".92*", "4 (0-6)". A year names a column.
     _NUMBER_CELL_RE = re.compile(
@@ -1310,29 +1308,9 @@ class MediaHandlersMixin(PDFParserState):
         resolve by the whole printed label
         (``PaperTable.label``/``PaperFigure.label``) instead.
         """
-        figure_match = cls._EXPLICIT_FIGURE_RE.match(text.strip())
-        match = figure_match or cls._TABLE_LABEL_RE.match(text.strip())
-        if match is None or match.group("supplement"):
-            return None
-        label = match.group("label")
-        if "." in label:
-            return None
-        if number := cls._DOTTED_NUMBER_RE.fullmatch(label):
-            return int(number.group("major"))
-        # Only a table's roman numeral reserves an id, as before labels.
-        if figure_match is not None or not cls._ROMAN_LABEL_RE.fullmatch(label):
-            return None
-        label = label.casefold()
-        values = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
-        total = previous = 0
-        for character in reversed(label):
-            current = values[character]
-            if current < previous:
-                total -= current
-            else:
-                total += current
-                previous = current
-        return total or None
+        if (fig_id := reserved_numeric_id(text, "figure")) is not None:
+            return fig_id
+        return reserved_numeric_id(text, "table")
 
     @classmethod
     def _is_label_of(cls, left: CaptionCandidate, right: CaptionCandidate) -> bool:
@@ -1373,7 +1351,7 @@ class MediaHandlersMixin(PDFParserState):
             text = candidate_by_id[caption_id].text
             label = caption_label(text, kind)
             labels.add(normalize_label(label) if label is not None else None)
-            if cls._CONTINUED_MARKER_RE.search(text) or is_continuation_caption(text, kind):
+            if is_continuation_caption(text, kind, allow_inline_marker=True):
                 continued = True
         return len(labels) == 1 and continued
 
@@ -1386,6 +1364,7 @@ class MediaHandlersMixin(PDFParserState):
         candidate_by_id: dict[str, CaptionCandidate],
     ) -> tuple[dict[str, str], list[str]]:
         """Reserve unique printed IDs and place unclaimed objects above them."""
+        kind: Literal["figure", "table"] = "table" if object_type == "table" else "figure"
         old_object_ids = {f"{object_type}:{getattr(item, id_attribute)}": item for item in objects}
         claims_by_printed_id: dict[int, set[str]] = {}
         claims_by_object_id: dict[str, set[int]] = {}
@@ -1396,7 +1375,7 @@ class MediaHandlersMixin(PDFParserState):
             candidate = candidate_by_id[assignment.caption_id]
             if candidate.object_type != object_type:
                 continue
-            printed_id = self._caption_explicit_label(candidate.text)
+            printed_id = reserved_numeric_id(candidate.text, kind)
             if printed_id is None:
                 continue
             claims_by_printed_id.setdefault(printed_id, set()).add(assignment.object_id)
@@ -2167,8 +2146,12 @@ class MediaHandlersMixin(PDFParserState):
             current_label = self._table_label(table.caption)
             part_df = self._with_empty_last_columns(table.df, previous.df)
             same_column_count = len(previous.df.columns) == len(part_df.columns)
-            previous_header_keys = [_header_key(item) for item in previous.df.columns]
-            current_header_keys = [_header_key(item) for item in part_df.columns]
+            previous_header_keys = [
+                _header_key(item) for item in flatten_dataframe_columns(previous.df.columns)
+            ]
+            current_header_keys = [
+                _header_key(item) for item in flatten_dataframe_columns(part_df.columns)
+            ]
             same_headers = same_column_count and current_header_keys in (
                 previous_header_keys,
                 last_header_keys.get(id(previous)),
@@ -2180,8 +2163,8 @@ class MediaHandlersMixin(PDFParserState):
                 and previous.parts[-1].page_number is not None
                 and table.parts[0].page_number == previous.parts[-1].page_number + 1
             )
-            explicit_continuation = bool(
-                table.caption and re.search(r"\bcontin(?:ued|uation)\b", table.caption, re.I)
+            explicit_continuation = is_continuation_caption(
+                table.caption, "table", allow_inline_marker=True
             )
             same_explicit_label = previous_label is not None and previous_label == current_label
             continuation_of_previous = bool(
@@ -2258,7 +2241,8 @@ class MediaHandlersMixin(PDFParserState):
             stacked = self._is_stacked_table_block(previous_bbox, current_bbox, previous, table)
             # Over a block with column names of its own, the words are its title.
             unnamed = same_headers or any(
-                self._NUMBER_CELL_RE.fullmatch(str(name)) for name in part_df.columns[1:]
+                self._NUMBER_CELL_RE.fullmatch(name)
+                for name in flatten_dataframe_columns(part_df.columns)[1:]
             )
             rows_between = [
                 item
@@ -2355,11 +2339,11 @@ class MediaHandlersMixin(PDFParserState):
         for table in grouped:
             frames = pending_frames.get(id(table))
             if frames is not None:
-                table.df = pd.concat(frames, ignore_index=True)
-                # Keep each printed piece's source markup (rowspans, multi-level
-                # headers) rather than re-rendering the merged frame, which is lossy
-                # (see ``_handle_table``), while stripping repeated header rows that
-                # ``_continuation_pieces`` already dropped from ``table.df``.
+                table.df = _stack_frames(frames)
+                # Preserve one HTML <table> per printed piece per Schema v13
+                # (matching ``floats_normalize.merge_table_continuations_with_remap``
+                # and ``TableExport.html``), while ``table.df`` / ``contents`` holds
+                # the deduplicated merged rows.
                 table.tbl_html = (
                     self._merge_continuation_table_html(pending_html_parts.get(id(table), []))
                     or "\n".join(part.tbl_html for part in table.parts if part.tbl_html)
@@ -2389,49 +2373,8 @@ class MediaHandlersMixin(PDFParserState):
 
     @staticmethod
     def _merge_continuation_table_html(parts: list[tuple[str, int]]) -> str:
-        """Merge multi-page table HTML pieces into one ``<table>``, dropping repeated headers."""
-        non_empty = [
-            (html_str, strip) for html_str, strip in parts if html_str and html_str.strip()
-        ]
-        if not non_empty:
-            return ""
-        if len(non_empty) == 1:
-            return non_empty[0][0]
-        from bs4 import BeautifulSoup
-
-        base_soup = BeautifulSoup(non_empty[0][0], "html.parser")
-        base_tbl = base_soup.find("table")
-        if base_tbl is None:
-            return "\n".join(html_str for html_str, _ in non_empty)
-        base_tbody = base_tbl.find("tbody")
-        append_target = base_tbody if base_tbody is not None else base_tbl
-
-        for part_html, strip_rows in non_empty[1:]:
-            part_soup = BeautifulSoup(part_html, "html.parser")
-            part_tbl = part_soup.find("table")
-            if part_tbl is None:
-                continue
-            remaining_strip = strip_rows
-            if remaining_strip > 0:
-                thead = part_tbl.find("thead")
-                if thead is not None:
-                    for tr in list(thead.find_all("tr")):
-                        if remaining_strip <= 0:
-                            break
-                        tr.decompose()
-                        remaining_strip -= 1
-                    if not thead.find("tr"):
-                        thead.decompose()
-                if remaining_strip > 0:
-                    for tr in list(part_tbl.find_all("tr"))[:remaining_strip]:
-                        tr.decompose()
-            for tr in list(part_tbl.find_all("tr")):
-                if strip_rows == 0:
-                    for th in tr.find_all("th"):
-                        th.name = "td"
-                tr.extract()
-                append_target.append(tr)
-        return str(base_soup)
+        """Join multi-page table HTML pieces per Schema v13 (one ``<table>`` per printed piece)."""
+        return "\n".join(html_str for html_str, _ in parts if html_str and html_str.strip())
 
     @staticmethod
     def _with_empty_last_columns(df: pd.DataFrame, first: pd.DataFrame) -> pd.DataFrame:
@@ -2444,7 +2387,7 @@ class MediaHandlersMixin(PDFParserState):
         extra = first.iloc[:, len(df.columns) :]
         if (
             not len(extra.columns)
-            or any(map(_header_key, extra.columns))
+            or any(map(_header_key, flatten_dataframe_columns(extra.columns)))
             or extra.astype(str).ne("").any(axis=None)
         ):
             return df
@@ -2770,7 +2713,12 @@ class MediaHandlersMixin(PDFParserState):
                 self._EXPLICIT_FIGURE_RE.match(cand.text)
             )
             is_tbl = cand.object_type == "table" and bool(self._TABLE_LABEL_RE.match(cand.text))
-            if not (is_fig or is_tbl) or self._CONTINUED_MARKER_RE.search(cand.text):
+            cand_kind: Literal["figure", "table"] = (
+                "table" if cand.object_type == "table" else "figure"
+            )
+            if not (is_fig or is_tbl) or is_continuation_caption(
+                cand.text, cand_kind, allow_inline_marker=True
+            ):
                 continue
             printed_lbl = self._caption_printed_label(cand)
             if printed_lbl is not None and printed_lbl in owned_labels[cand.object_type]:

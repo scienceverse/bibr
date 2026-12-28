@@ -423,10 +423,16 @@ def test_continued_html_table_keeps_each_pages_source_markup():
     assert len(table.parts) == 2
     assert table.parts[0].tbl_html == first
     assert table.parts[1].tbl_html == second
+    assert table.tbl_html == f"{first}\n{second}"
+    assert table.tbl_html.count("<table") == 2
     assert 'rowspan="2"' in table.tbl_html
     assert "Action" in table.tbl_html and "20" in table.tbl_html
-    assert table.tbl_html.count("Domain") == 1
-    assert table.tbl_html.count("<tr") == len(table.contents) == 4
+    assert table.contents == [
+        ["Domain", "Score"],
+        ["Monitoring", "10"],
+        ["Monitoring", "11"],
+        ["Action", "20"],
+    ]
     assert "dataframe" not in table.tbl_html
 
 
@@ -1900,8 +1906,10 @@ def test_continued_td_only_spanner_header_table_strips_all_repeated_header_rows(
         ["Alpha", "1.2", "0.3"],
         ["Beta", "4.5", "0.6"],
     ]
-    assert table.tbl_html.count("<tr>") == 4
-    assert table.tbl_html.count("Mean") == 1
+    # Per Schema v13 TableExport.html, each printed piece keeps its own <table>
+    # element joined by newlines while logical contents strips repeated headers.
+    assert table.tbl_html == f"{page1_html}\n{page2_html}"
+    assert table.tbl_html.count("<table") == 2
     assert "Alpha" in table.tbl_html
     assert "Beta" in table.tbl_html
 

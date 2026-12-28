@@ -1196,11 +1196,7 @@ class PDFParser(HeadingHandlersMixin):
         box = bbox_to_tuple(self.json_result[page_idx][region_idx].bbox_2d)
         if (
             box is None
-            or not (
-                self._TABLE_CAPTION_RE.match(text)
-                or self._UNPUNCTUATED_TABLE_CAPTION_RE.match(text)
-            )
-            or self._TABLE_GOES_ON_RE.fullmatch(text)
+            or opening_label(text, "table") is None
             or _margin_key(text) in self._repeated_margin_texts()
         ):
             return False
