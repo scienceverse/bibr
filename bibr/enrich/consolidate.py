@@ -108,6 +108,7 @@ def _doi_match_corroborates(
     *,
     lookup: dict | None = None,
     check_row: dict | None = None,
+    consolidated_fields: tuple[str, ...] | list[str] | set[str] | frozenset[str] = (),
 ) -> bool:
     """Whether a same-DOI match is safe to overwrite existing printed fields
     in ``mode="replace"``.
@@ -148,12 +149,15 @@ def _doi_match_corroborates(
         _informative_authors_text,
     )
 
-    bib_title = (bib.get("title") or "").strip() if isinstance(bib.get("title"), str) else ""
+    prior_fields = frozenset(consolidated_fields)
+    raw_bib_title = None if "title" in prior_fields else bib.get("title")
+    bib_title = (raw_bib_title or "").strip() if isinstance(raw_bib_title, str) else ""
     match_title = (match.get("title") or "").strip() if isinstance(match.get("title"), str) else ""
     if bib_title and match_title and _about_the_work(bib_title, match_title):
         return False
+    raw_bib_edition = None if "edition" in prior_fields else bib.get("edition")
     if _edition_conflicts(
-        bib.get("edition") if isinstance(bib.get("edition"), str) else None,
+        raw_bib_edition if isinstance(raw_bib_edition, str) else None,
         bib_title or None,
         match.get("edition") if isinstance(match.get("edition"), str) else None,
         match_title or None,
@@ -166,8 +170,9 @@ def _doi_match_corroborates(
     if title_sim is not None and title_sim < _TITLE_MATCH_THRESHOLD:
         return False
 
+    raw_bib_authors = None if "authors" in prior_fields else bib.get("authors")
     author_text = _informative_authors_text(
-        bib.get("authors") if isinstance(bib.get("authors"), str) else None
+        raw_bib_authors if isinstance(raw_bib_authors, str) else None
     )
     author_ok: bool | None = None
     if author_text is not None:
@@ -178,14 +183,15 @@ def _doi_match_corroborates(
 
     # A scoreless same-DOI match (score is None — e.g. an unverified lookup or
     # a bare external match without confidence score) must supply positive title
-    # or first-author corroboration before overwriting printed fields.
+    # or first-author corroboration from printed fields (not prior filled fields)
+    # before overwriting printed fields.
     if score is None:
         title_corroborates = title_sim is not None and title_sim >= _TITLE_MATCH_THRESHOLD
         author_corroborates = author_ok is True
         if not (title_corroborates or author_corroborates):
             return False
 
-    bib_year = bib.get("year")
+    bib_year = None if "year" in prior_fields else bib.get("year")
     match_year = match.get("year")
     if (
         isinstance(bib_year, int)
@@ -289,17 +295,22 @@ def consolidate_bibs(data: dict, mode: Literal["fill", "replace"] = "fill") -> i
         # A fuzzy title match can also score 1. Only a verified, non-conflicting
         # match carrying a DOI that predates consolidation can overwrite printed
         # fields, even across a save and reload.
+        prior_for_bib = prior.get(bib_id, ()) if prior is not None else ()
         printed = (
-            _doi_key(bib.get("doi"))
-            if prior is not None and "doi" not in prior.get(bib_id, ())
-            else None
+            _doi_key(bib.get("doi")) if prior is not None and "doi" not in prior_for_bib else None
         )
         same_work = (
             [
                 m
                 for m in matches
                 if _doi_key(m.get("doi")) == printed
-                and _doi_match_corroborates(bib, m, lookup=lookup, check_row=check_row)
+                and _doi_match_corroborates(
+                    bib,
+                    m,
+                    lookup=lookup,
+                    check_row=check_row,
+                    consolidated_fields=prior_for_bib,
+                )
             ]
             if printed
             else []
@@ -345,8 +356,10 @@ def consolidate_bibs(data: dict, mode: Literal["fill", "replace"] = "fill") -> i
             # the work only by year, the year stands in, filling a gap in either
             # mode and replacing a stale date only for a trusted year.
             year, published = bib.get("year"), bib.get("published_date")
-            if isinstance(year, int) and (
-                not published or any(m.get("year") == year for m in same_work)
+            if (
+                isinstance(year, int)
+                and not isinstance(year, bool)
+                and (not published or any(m.get("year") == year for m in same_work))
             ):
                 iso_year = f"{year:04d}"
                 if not isinstance(published, str) or not published.startswith(iso_year):

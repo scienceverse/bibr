@@ -5330,9 +5330,8 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
     _names_before_in_region(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _keyed_last_name(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _given_across_regions(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
-    _adjacent_stacked_authors(
-        inp, repaired, _spans(inp, repaired, conf), _group_authors(_spans(inp, repaired, conf), inp)
-    )
+    cur_spans = _spans(inp, repaired, conf)
+    _adjacent_stacked_authors(inp, repaired, cur_spans, _group_authors(cur_spans, inp))
     _stacked_author_cards(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines)
     _names_from_emails(inp, repaired, _spans(inp, repaired, conf))
     _drop_names_in_affiliations(

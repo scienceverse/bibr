@@ -492,6 +492,16 @@ def _postprocess_ocr_regions(
                     or (content.startswith("* ") and not region.get("_native_text_used"))
                 ):
                     region["content"] = "- " + content[1:].lstrip()
+                    styled = region.get("_styled")
+                    if (
+                        isinstance(styled, str)
+                        and styled
+                        and (
+                            styled.startswith(("·", "•"))
+                            or (styled.startswith("* ") and not region.get("_native_text_used"))
+                        )
+                    ):
+                        region["_styled"] = "- " + styled[1:].lstrip()
 
         # 3. Run the three self-contained merge/format functions.
         page_regions[:] = merge_formula_numbers(page_regions)

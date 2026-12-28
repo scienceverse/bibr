@@ -610,17 +610,22 @@ class TableSpans:
         self._pending: list[_Pending] = []
 
     def expand_row(
-        self, cells: list[Any], read_cell: Callable[[Any], tuple[str, int, int]]
+        self,
+        cells: list[Any],
+        read_cell: Callable[[Any], tuple[str, int, int] | tuple[str, int, int, int | None]],
     ) -> list[str] | None:
-        """Expand cells read as (text, rowspan, colspan) in column order.
+        """Expand cells read as ``(text, rowspan, colspan)`` or
+        ``(text, rowspan, colspan, start_col)`` in column order.
 
-        Reserve one column for each cell and each carried slot. Only the
-        remaining columns can extend a colspan. Return None if the row
-        cannot fit even with every colspan reduced to one.
+        An optional 0-based *start_col* (used by CALS ``colname``/``namest``)
+        drains any open rowspans ahead of that column and pads empty gap cells
+        up to it within ``max_width``. Reserve one column for each cell and
+        each carried slot; only the remaining columns can extend a colspan or
+        insert gap padding. Return ``None`` if the row cannot fit even with
+        every colspan reduced to one.
         """
         pending = self._pending
-        extra = self._max_width - len(cells) - len(pending)
-        if extra < 0:
+        if self._max_width - len(cells) - len(pending) < 0:
             return None
         texts: list[str] = []
         still_open: list[_Pending] = []
@@ -638,10 +643,27 @@ class TableSpans:
             if rows_left > 1:
                 still_open.append((column, text, rows_left - 1))
 
-        for cell in cells:
-            text, rowspan, colspan = read_cell(cell)
-            width = min(colspan, 1 + extra)
-            extra -= width - 1
+        n_cells = len(cells)
+        for idx, cell in enumerate(cells):
+            parsed = read_cell(cell)
+            if len(parsed) == 4:
+                text, rowspan, colspan, start_col = parsed
+            else:
+                text, rowspan, colspan = parsed
+                start_col = None
+            rem_cells = n_cells - idx
+            if start_col is not None and start_col > len(texts):
+                while placed < len(pending) and pending[placed][0] < start_col:
+                    take_open()
+                if start_col > len(texts):
+                    rem_pending = len(pending) - placed
+                    max_pad = max(0, self._max_width - len(texts) - rem_cells - rem_pending)
+                    pad = min(start_col - len(texts), max_pad)
+                    if pad > 0:
+                        texts.extend([""] * pad)
+            rem_pending = len(pending) - placed
+            avail_extra = max(0, self._max_width - len(texts) - rem_cells - rem_pending)
+            width = min(colspan, 1 + avail_extra)
             for _ in range(width):
                 # Check every slot because even the middle of a colspan
                 # can encounter a rowspan from an earlier row.

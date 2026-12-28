@@ -816,8 +816,17 @@ class HtmlParser:
         # find_all takes a snapshot. Removing an ancestor also destroys the
         # attributes of every descendant still in that snapshot.
         for tag in soup.find_all(_DROP_TAGS):
-            if not tag.decomposed:
-                tag.decompose()
+            if tag.decomposed:
+                continue
+            # ASP.NET WebForms and similar frameworks wrap the entire page body
+            # in an outer <form>. Keep a form that encloses the article root or
+            # substantial structured prose instead of deleting the document.
+            if tag.name == "form" and (
+                tag.find(("article", "main", "h1", "h2")) is not None
+                or len(tag.find_all("p", limit=2)) >= 2
+            ):
+                continue
+            tag.decompose()
         for tag in soup.find_all(role=True):
             if tag.decomposed:
                 continue

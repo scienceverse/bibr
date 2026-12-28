@@ -2496,6 +2496,7 @@ async def _enrich_raw_strings(
                     ref.year,
                     settings.resolver.limit,
                     sources=settings.resolver.sources,
+                    raise_on_error=True,
                 )
         except Exception as exc:  # noqa: BLE001 — isolate per-ref failure so other hits survive
             logger.debug("Resolver raw-string search failed for bib_id=%s: %s", ref.bib_id, exc)

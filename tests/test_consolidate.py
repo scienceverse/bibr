@@ -788,3 +788,44 @@ def test_replace_allows_scoreless_same_doi_match_when_author_or_title_corroborat
     assert consolidate_bibs(data, mode="replace") == 1
     assert data["bib"][0]["volume"] == "13"
     assert _taken(data) == {1: ["volume"]}
+
+
+def test_replace_blocks_scoreless_doi_title_laundering_across_passes():
+    """A scoreless same-DOI match that filled a missing title/author on pass 1
+    must not treat those consolidated fields as printed corroboration on pass 2."""
+    data = _data(
+        bib=[
+            {
+                "bib_id": 1,
+                "doi": "10.1000/bare-launder",
+                "title": None,
+                "authors": None,
+                "volume": "12",
+                "year": 2020,
+            }
+        ],
+        bib_match=[
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": None,
+                "doi": "10.1000/bare-launder",
+                "title": "Unverified Registry Title",
+                "author": [{"given": "Alex", "family": "Taylor"}],
+                "volume": "99",
+                "year": 2024,
+            }
+        ],
+    )
+    # Pass 1 fills the missing title but preserves printed volume & year.
+    assert consolidate_bibs(data, mode="fill") == 1
+    assert data["bib"][0]["title"] == "Unverified Registry Title"
+    assert data["bib"][0]["volume"] == "12"
+    assert data["bib"][0]["year"] == 2020
+
+    # Pass 2 (mode="replace") sees the filled title in the consolidation receipt
+    # and must still block destructive overwrite of printed volume & year.
+    assert consolidate_bibs(data, mode="replace") == 0
+    assert data["bib"][0]["volume"] == "12"
+    assert data["bib"][0]["year"] == 2020
+    assert _taken(data) == {1: ["title"]}

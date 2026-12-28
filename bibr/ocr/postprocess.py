@@ -679,5 +679,7 @@ def format_bullet_points(
             and abs(current_left - next_left) <= left_align_threshold
         ):
             current_block["content"] = "- " + current_content
+            if styled := current_block.get("_styled"):
+                current_block["_styled"] = "- " + styled
 
     return json_page_results

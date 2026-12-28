@@ -2934,36 +2934,53 @@ class JatsParser:
             max_width = max_table_width(
                 len(all_trs), sum(map(len, row_cells)), max(map(len, row_cells), default=0)
             )
+            if cals_mode and colspec_maps:
+                max_colspec = max(
+                    (max(cmap.values(), default=0) for cmap in colspec_maps.values()),
+                    default=0,
+                )
+                if max_colspec > max_width:
+                    max_width = min(max_colspec, _MAX_COLSPAN)
             # The rowspans still open below each table's rows so far.
             spans: dict[object, TableSpans] = defaultdict(lambda: TableSpans(max_width))
             cut_tags = ("table", "tgroup", "row") if cals_mode else ("table", "tr")
 
-            def _cals_spans(cell, owner) -> tuple[int, int]:
+            def _cals_spans(cell, owner) -> tuple[int, int, int | None]:
                 raw_more = (_attr(cell, "morerows") or "").strip()
                 rowspan = _span(str(int(raw_more) + 1), _MAX_ROWSPAN) if raw_more.isdigit() else 1
                 namest = (_attr(cell, "namest") or "").strip()
                 nameend = (_attr(cell, "nameend") or "").strip()
+                colname = (_attr(cell, "colname") or "").strip()
+                cmap = colspec_maps.get(owner, {})
                 colspan = 1
-                if namest and nameend:
-                    cmap = colspec_maps.get(owner, {})
-                    s_col, e_col = cmap.get(namest), cmap.get(nameend)
-                    if s_col is not None and e_col is not None and e_col >= s_col:
-                        colspan = _span(str(e_col - s_col + 1), _MAX_COLSPAN)
-                return rowspan, colspan
+                start_col: int | None = None
+                if namest:
+                    s_col = cmap.get(namest)
+                    if s_col is not None and s_col >= 1:
+                        start_col = s_col - 1
+                        e_col = cmap.get(nameend) if nameend else None
+                        if e_col is not None and e_col >= s_col:
+                            colspan = _span(str(e_col - s_col + 1), _MAX_COLSPAN)
+                elif colname:
+                    c_col = cmap.get(colname)
+                    if c_col is not None and c_col >= 1:
+                        start_col = c_col - 1
+                return rowspan, colspan, start_col
 
             def cells(tr, row_els) -> list[str] | None:
                 owner = owners[tr]
 
-                def read_cell(c) -> tuple[str, int, int]:
+                def read_cell(c) -> tuple[str, int, int, int | None]:
                     # Nested tables and rows are read separately. Stop at
                     # their boundaries to avoid walking their text twice.
                     text = collapse_ws(_Walker(None, cut=cut_tags).run(c)).strip()
                     if cals_mode:
-                        rowspan, colspan = _cals_spans(c, owner)
+                        rowspan, colspan, start_col = _cals_spans(c, owner)
                     else:
                         rowspan = _span(c.get("rowspan"), _MAX_ROWSPAN)
                         colspan = _span(c.get("colspan"), _MAX_COLSPAN)
-                    return text, rowspan, colspan
+                        start_col = None
+                    return text, rowspan, colspan, start_col
 
                 return spans[owner].expand_row(row_els, read_cell)
 

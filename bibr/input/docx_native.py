@@ -1057,6 +1057,10 @@ class DocxParser:
         # its own has no offset and follows the preceding entry.
         self._note_marks: dict[int, list[tuple[int, int | None]]] = {}
         self._note_refs: list[tuple[int, int]] = []  # (queue index, source text_id)
+        # Notes referenced inside paired/styled figure or table captions; linked
+        # directly to the caption sentence's text_id in create_content_sections.
+        self._figure_caption_notes: dict[int, list[int]] = {}
+        self._table_caption_notes: dict[int, list[int]] = {}
         # Hyperlink captures awaiting text_id resolution at segmentation time.
         # Each entry: (url, link_text, section_id, deferred_text_index, offset)
         self._pending_url_links: list[tuple[str, str, int, int, int]] = []
@@ -1209,11 +1213,18 @@ class DocxParser:
                 self._end_generated_list()
                 caption_p = table_captions.get(index)
                 caption = None
+                caption_note_indices: list[int] = []
                 if caption_p is not None:
                     caption = _paragraph_text(caption_p).strip()
                     self._remember_paragraph_style(caption, caption_p)
+                    caption_note_indices = self._queue_notes_in_element(caption_p)
                 cell_rows, header_row_count = table_data
+                tbl_id = self._table_counter
                 self._handle_table(cell_rows, caption=caption, header_row_count=header_row_count)
+                if caption and caption_note_indices:
+                    self._table_caption_notes.setdefault(tbl_id, []).extend(caption_note_indices)
+                # Preserve footnotes/endnotes referenced only inside table cells.
+                self._queue_notes_in_element(block.table._tbl)
             else:
                 self._unfilled_caption_figures.clear()
                 self._handle_math_para(block.element)
@@ -1456,9 +1467,10 @@ class DocxParser:
 
             if fig.caption:
                 self._paragraph_counter += 1
+                caption_text_id = self._sentence_counter
                 contents.sentences.append(
                     PaperSentence(
-                        text_id=self._sentence_counter,
+                        text_id=caption_text_id,
                         text=fig.caption,
                         section_id=self._section_counter,
                         paragraph_id=self._paragraph_counter,
@@ -1468,6 +1480,10 @@ class DocxParser:
                     )
                 )
                 self._sentence_counter += 1
+                for note_idx in self._figure_caption_notes.get(fig.figure_id, ()):
+                    key = (note_idx, caption_text_id)
+                    if key not in self._note_refs:
+                        self._note_refs.append(key)
 
         # --- Table sections ---
         for tbl in self.tables:
@@ -1486,9 +1502,10 @@ class DocxParser:
 
             if tbl.caption:
                 self._paragraph_counter += 1
+                caption_text_id = self._sentence_counter
                 contents.sentences.append(
                     PaperSentence(
-                        text_id=self._sentence_counter,
+                        text_id=caption_text_id,
                         text=tbl.caption,
                         section_id=self._section_counter,
                         paragraph_id=self._paragraph_counter,
@@ -1498,6 +1515,10 @@ class DocxParser:
                     )
                 )
                 self._sentence_counter += 1
+                for note_idx in self._table_caption_notes.get(tbl.table_id, ()):
+                    key = (note_idx, caption_text_id)
+                    if key not in self._note_refs:
+                        self._note_refs.append(key)
 
         # --- Footnote / endnote sections + xrefs ---
         # Word numbers footnotes and endnotes independently, so the *printed*
@@ -1701,10 +1722,8 @@ class DocxParser:
     # Block handlers
     # ------------------------------------------------------------------
 
-    def _record_note_mark(
-        self, kind: str, note_id: str, deferred_idx: int, offset: int | None
-    ) -> None:
-        """Queue the note text on first use and keep each mark's position."""
+    def _queue_note(self, kind: str, note_id: str) -> int | None:
+        """Queue the note text on first use and return its index, or ``None`` if empty."""
         index = self._note_index.get((kind, note_id))
         if index is None:
             if kind == "footnote":
@@ -1713,9 +1732,42 @@ class DocxParser:
                 source, styles = self._endnotes_map, self._endnote_styles_map
             text = source.get(note_id, "").strip()
             if not text:
-                return
+                return None
             index = self._note_index[kind, note_id] = len(self._pending_footnotes)
             self._pending_footnotes.append((text, kind, styles.get(note_id)))
+        return index
+
+    def _queue_notes_in_element(self, root_el) -> list[int]:
+        """Queue any live footnote/endnote references inside a heading, caption, or table."""
+        w = _NS["w"]
+        fn_tag = f"{{{w}}}footnoteReference"
+        en_tag = f"{{{w}}}endnoteReference"
+        del_tags = {f"{{{w}}}del", f"{{{w}}}moveFrom"}
+        queued: list[int] = []
+        seen: set[int] = set()
+        for el in root_el.iter():
+            tag = el.tag
+            if tag != fn_tag and tag != en_tag:
+                continue
+            if any(anc.tag in del_tags for anc in el.iterancestors()):
+                continue
+            note_id = el.get(f"{{{w}}}id")
+            if note_id is None:
+                continue
+            kind = "footnote" if tag == fn_tag else "endnote"
+            idx = self._queue_note(kind, note_id)
+            if idx is not None and idx not in seen:
+                seen.add(idx)
+                queued.append(idx)
+        return queued
+
+    def _record_note_mark(
+        self, kind: str, note_id: str, deferred_idx: int, offset: int | None
+    ) -> None:
+        """Queue the note text on first use and keep each mark's position."""
+        index = self._queue_note(kind, note_id)
+        if index is None:
+            return
         self._note_marks.setdefault(deferred_idx, []).append((index, offset))
 
     def _handle_paragraph(
@@ -1756,6 +1808,7 @@ class DocxParser:
         if level is not None:
             if plain:
                 self._handle_heading(plain, level, style_name)
+            self._queue_notes_in_element(paragraph._p)
             return
 
         if bibliography and plain:
@@ -1783,6 +1836,9 @@ class DocxParser:
             fig.caption = plain
             self._remember_paragraph_style(plain, paragraph._p)
             fig.label = caption_label(plain, "figure")
+            note_indices = self._queue_notes_in_element(paragraph._p)
+            if note_indices:
+                self._figure_caption_notes.setdefault(fig.figure_id, []).extend(note_indices)
             return
 
         # Walk the paragraph XML in document order to interleave:
@@ -2023,6 +2079,11 @@ class DocxParser:
             )
             if paired_caption_text:
                 self._remember_paragraph_style(paired_caption_text, paired_figure_caption_p)
+            paired_caption_notes = (
+                self._queue_notes_in_element(paired_figure_caption_p)
+                if paired_caption_text and paired_figure_caption_p is not None
+                else []
+            )
             for img_pos, image_part in enumerate(images):
                 image_b64 = self._figure_image(image_part)
                 cap_for_fig = paired_caption_text if img_pos == 0 and paired_caption_text else None
@@ -2042,6 +2103,10 @@ class DocxParser:
                     ],
                 )
                 self.figures.append(fig)
+                if cap_for_fig is not None and paired_caption_notes:
+                    self._figure_caption_notes.setdefault(fig.figure_id, []).extend(
+                        paired_caption_notes
+                    )
                 if cap_for_fig is None:
                     self._unfilled_caption_figures.append(fig)
                 self._figure_counter += 1
