@@ -636,11 +636,17 @@ def is_exact_front_matter_furniture(text: str) -> bool:
 # Headings that group other sections without being a section type of their
 # own: the BMC/Springer "Declarations" block, and the fixed box headings of
 # Lancet ("Research in context"), AHA ("Clinical Perspective") and BMJ ("What
-# this study adds") papers. The classifier types them UNKNOWN without asking
-# the model or the LLM, which read them as Acknowledgments or as IMRaD parts,
-# and the hierarchy keeps them top level without letting them parent the body.
+# this study adds") papers. A list of abbreviations is no part of the paper
+# either. The classifier types them UNKNOWN without asking the model or the LLM,
+# which read them as Acknowledgments or as IMRaD parts, and the hierarchy keeps
+# them top level without letting them parent the body.
 SECTION_CONTAINER_HEADINGS = frozenset(
     {
+        "abbreviations",
+        "abbreviations used",
+        "abbreviations and acronyms",
+        "list of abbreviations",
+        "paper context",
         "declarations",
         "statements and declarations",
         "research in context",

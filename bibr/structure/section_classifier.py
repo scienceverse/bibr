@@ -268,20 +268,27 @@ def _llm_section_type_prompt_block() -> str:
 _ALIAS_EXACT_LOOKUP: dict[str, CanonicalSection] = {
     alias: section for section, aliases in CANONICAL_SECTION_ALIASES.items() for alias in aliases
 }
-# The end matter that Nature's journals, PeerJ and the American Chemical Society ("■
-# ASSOCIATED CONTENT") print under one heading: supplementary files, statements, rights.
-# Only the whole heading counts.
-_ALIAS_EXACT_LOOKUP.update(
-    dict.fromkeys(
-        (
-            "additional information",
-            "additional information and declarations",
-            "associated content",
-            "■ associated content",
-        ),
-        CanonicalSection.ENDNOTE,
-    )
-)
+# Names that count only as the whole heading.
+_WHOLE_HEADINGS: dict[str, CanonicalSection] = {
+    # The end matter that Nature's journals, PeerJ and the American Chemical Society print
+    # under one heading: supplementary files, statements, rights.
+    "additional information": CanonicalSection.ENDNOTE,
+    "additional information and declarations": CanonicalSection.ENDNOTE,
+    "associated content": CanonicalSection.ENDNOTE,
+    # The American Psychological Association asks for this part of the methods. It says
+    # where the data, materials and code are. "Transparency" alone heads end notes.
+    "transparency and openness": CanonicalSection.OPEN_DATA,
+    "transparency and openness statement": CanonicalSection.OPEN_DATA,
+    "transparency and openness statements": CanonicalSection.OPEN_DATA,
+    "openness and transparency": CanonicalSection.OPEN_DATA,
+    "openness and transparency statement": CanonicalSection.OPEN_DATA,
+    "study area": CanonicalSection.METHODS,
+    "study areas": CanonicalSection.METHODS,
+    "study site": CanonicalSection.METHODS,
+    "study sites": CanonicalSection.METHODS,
+}
+# What stays of a number or a bullet, and a colon: "2 | Study Area", "3) Case report:", "■ NOTES".
+_NUMBER_REST = " |)■:"
 # The subject of a disclosure matters. Match these labels in full so a
 # topical heading such as "Attitudes toward AI disclosure" stays eligible
 # for body classification.
@@ -311,6 +318,14 @@ _AI_STATEMENT_RE = re.compile(
 
 _AI_STATEMENT_WORD_RE = re.compile(r"statement|declaration|manuscript|writing process")
 
+# The main part of a case report.
+_CASE_REPORT_RE = re.compile(
+    r"(?:clinical )?case (?:report|presentation|description)s?"
+    r"|(?:report|presentation|description) of (?:the |a )?(?:clinical )?cases?"
+    r"|caso cl[ií]nico|cas clinique|fallbericht|(?:relato|reporte) del? caso|relato do caso"
+    r"|(?:presentaci[oó]n|descripci[oó]n) del caso|pr[eé]sentation du cas"
+)
+
 # How a letter opens.
 _SALUTATION_RE = re.compile(
     r"(?:dear (?:sirs?|madam|sir or madam|editors?(?:[- ]in[- ]chief)?)|to the editors?|sirs?)"
@@ -330,6 +345,12 @@ def may_be_ai_topic(header_text: str) -> bool:
         is_ai_statement(header_text)
         and _AI_STATEMENT_WORD_RE.search(normalize_text(header_text)) is None
     )
+
+
+def is_case_report_heading(header_text: str) -> bool:
+    """Whether a heading reads "Case report", "Case presentation" or the like."""
+    header = normalize_text(header_text).strip(_NUMBER_REST)
+    return _CASE_REPORT_RE.fullmatch(header) is not None
 
 
 def is_salutation(header_text: str) -> bool:
@@ -434,7 +455,7 @@ def _classify_lookup_full(header_text: str) -> tuple[CanonicalSection, float, bo
     header = header_text.lower()  # defensive: never trust the caller to normalize
 
     # Direct Lookup (O(1) via precomputed reverse dict)
-    exact = _ALIAS_EXACT_LOOKUP.get(header)
+    exact = _ALIAS_EXACT_LOOKUP.get(header) or _WHOLE_HEADINGS.get(header.strip(_NUMBER_REST))
     if exact is not None:
         return exact, 1.0, True
     if _AI_STATEMENT_RE.fullmatch(header):

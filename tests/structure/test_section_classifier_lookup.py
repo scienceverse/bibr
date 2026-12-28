@@ -191,6 +191,9 @@ async def test_cover_sheet_labels_and_containers_never_reach_the_model_or_llm():
         "Clinical Perspective",
         "What is new?",
         "What this study adds",
+        "PAPER CONTEXT",
+        "Abbreviations",
+        "List of abbreviations:",
     ]
 
     out = await mod.classify_headers_batch_async(headings, llm_client=None)
@@ -251,6 +254,27 @@ async def test_the_heading_over_a_journals_end_matter_needs_no_model():
     # A topic that only begins with these words is no such heading.
     section, _score, trusted = _classify_lookup_full("additional information about the sample")
     assert not (section == CanonicalSection.ENDNOTE and trusted)
+
+
+async def test_names_of_whole_headings_need_no_model():
+    """Without a type of its own, "Transparency and openness" became an acknowledgment."""
+    import bibr.structure.section_classifier as mod
+
+    expected = {
+        "2.4 Transparency and Openness Statements": CanonicalSection.OPEN_DATA,
+        "OPENNESS AND TRANSPARENCY": CanonicalSection.OPEN_DATA,
+        "Transparency": CanonicalSection.ACKNOWLEDGMENT,
+        "2 | Study Area": CanonicalSection.METHODS,
+        "Study sites:": CanonicalSection.METHODS,
+    }
+
+    out = await mod.classify_headers_batch_async(list(expected), llm_client=None)
+
+    assert [(section, source) for section, _, _, source in out] == [
+        (section, "exact_alias") for section in expected.values()
+    ]
+    for topic in ("transparency and openness in 12 journals", "study area and sample"):
+        assert _classify_lookup_full(topic)[1:] != (1.0, True)
 
 
 async def test_cover_label_guard_keeps_author_sections():

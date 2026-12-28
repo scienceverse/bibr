@@ -1537,6 +1537,43 @@ async def test_the_text_of_a_letter_opens_at_its_salutation():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "heading", ["2 | Case Report", "Case presentation", "Presentación del caso"]
+)
+async def test_the_main_part_of_a_case_report_is_its_methods(heading):
+    """PubMed files "Case report" so. Above the title it is the kind of article."""
+    sections = await _sections_after_post_parse(
+        [
+            [
+                _region("CASE REPORT", 30),
+                _region("Kelp Forests in Warmer Water", 60, "doc_title"),
+                _region("ABSTRACT", 300),
+                _region(_SEEDS + _WARMING, 330, "text"),
+            ],
+            [_region("Introduction", 100), _region(_WARMING, 130, "text")],
+            [_region(heading, 200), _region(_SURVEY, 230, "text")],
+        ]
+    )
+
+    types = {header: type_ for header, type_, _ in sections}
+    assert types[heading] == "method"
+    assert types.get("CASE REPORT") != "method"
+
+
+@pytest.mark.asyncio
+async def test_a_list_of_abbreviations_is_no_discussion():
+    sections = await _sections_after_post_parse(
+        [
+            [_region("Kelp Forests in Warmer Water", 60, "doc_title")],
+            [_region("Conclusions", 100), _region(_WARMING, 130, "text")],
+            [_region("Abbreviations", 200), _region("SST: Sea surface temperature", 230, "text")],
+        ]
+    )
+
+    assert {header: type_ for header, type_, _ in sections}["Abbreviations"] == "unknown"
+
+
+@pytest.mark.asyncio
 async def test_article_type_that_names_a_method_does_not_unseat_the_abstract():
     """ "METHODS NOTE" is typed Methods; without text it starts no body, so the
     abstract under it stays the abstract."""

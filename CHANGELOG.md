@@ -117,6 +117,10 @@ column name, and names the tables to check first.
   letters it had no type. A list of "Author ORCIDs" is a note about the authors
   (`endnote`), and dates ("Published: July 24, 2026") and versions ("Reviewed preprint
   v1") never belong to the part printed above them.
+- "Transparency and openness", which psychology journals ask for, is
+  `data_availability`. In Standard mode it could be an acknowledgment. "Case report" and
+  "Case presentation" below the abstract or introduction are `method`, as in PubMed. A
+  list of abbreviations has no type (`unknown`): it could count as discussion.
 - **Headings nest as they are printed.** In a paper without section numbers bibr put
   every heading between two parts on level 2: the subsections of "Participants"
   stood beside it, and the "Method" and "Results" of each study beside "Study 1".

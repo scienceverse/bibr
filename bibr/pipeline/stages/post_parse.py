@@ -801,6 +801,7 @@ async def _classify_sections(
             section.section_type = CanonicalSection.ABSTRACT
             section.classification_source = "parent_context"
             section.classification_score = max(float(section.classification_score or 0.0), 0.8)
+    _type_case_reports(contents.sections)
 
     # Scope closing needs the final section types: General Discussion and
     # back matter revert themselves and all followers to scope 0.
@@ -826,6 +827,28 @@ async def _classify_sections(
             section.parent_section_id = abstract.section_id
     _inherit_child_section_types(contents.sections)
     return lower
+
+
+def _type_case_reports(sections: list[PaperSection]) -> None:
+    """Type "Case report" below the abstract or introduction as methods, as PubMed does.
+
+    Above a title "CASE REPORT" is the kind of article.
+    """
+    from bibr.paper_contents import CanonicalSection
+    from bibr.structure.section_classifier import is_case_report_heading
+
+    opening = (CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS, CanonicalSection.INTRODUCTION)
+    text_began = False
+    for section in sections:
+        if (
+            text_began
+            and section.level > 0
+            and section.section_type != CanonicalSection.ABSTRACT
+            and is_case_report_heading(section.header or "")
+        ):
+            section.section_type = CanonicalSection.METHODS
+            section.classification_source, section.classification_score = "exact_alias", 1.0
+        text_began = text_began or section.section_type in opening
 
 
 def _join_empty_abstract_heading(contents: PaperContents, populated_ids: set[int]) -> None:
