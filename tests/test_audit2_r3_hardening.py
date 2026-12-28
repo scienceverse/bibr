@@ -335,16 +335,20 @@ def test_r3b_scientific_notation_and_style_edge_cases(monkeypatch, tmp_path: Pat
     )
     assert any(e.lhs == "p" and e.rhs == "4.7 10\u207b\u2075" for e in eqs)
 
-    # 2. _CUT_POWER_RE rejects "p = 4.7 × 10−n" while keeping "n = 20 x 10-minute/10-m/10-s".
-    assert (
-        ext.extract_from_sentences(
-            mk("The rate was p = 4.7 \u00d7 10\u2212n here."), [], repair_glitches=True
+    # 2. _CUT_POWER_RE rejects "10−n"/"10-n"/"10–n" while keeping "10-minute"/"10-m sprints"/"10-s trials".
+    for cut_phrase in (
+        "The rate was p = 4.7 \u00d7 10\u2212n here.",
+        "The rate was p = 4.7 \u00d7 10-n here.",
+        "Effect held (p = 4.7 x 10-n).",
+        "Effect held (p = 4.7 \u00d7 10\u2013n).",
+    ):
+        assert ext.extract_from_sentences(mk(cut_phrase), [], repair_glitches=True) == [], (
+            cut_phrase
         )
-        == []
-    )
     for phrase in (
         "Participants ran n = 20 x 10-minute trials.",
         "Participants ran n = 20 x 10-m sprints.",
+        "Participants ran n = 20 \u00d7 10-m sprints.",
         "Participants ran n = 20 x 10-s trials.",
     ):
         eqs_unit = ext.extract_from_sentences(mk(phrase), [], repair_glitches=True)

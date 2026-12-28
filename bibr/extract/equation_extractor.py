@@ -462,12 +462,12 @@ _THOUSANDS_RE = re.compile(r"[−–‐‑-]?\s*\d{1,3}(?:,\d{3})+(?!\d)")
 # A power of ten whose exponent the value pattern could not read, because the
 # text layer printed it as boxes, spaces or a letter: "p = 1.57 × 10 □ⁿ". The
 # rhs stops before the "×" and is not the value printed. Something of an
-# exponent must follow the 10 (a minus sign, a hyphen not starting a multi-letter
-# word like "10-minute", a superscript, one letter), or nothing at all (a box is
-# a space by then): "N = 20 × 10 trials" and "n = 20 x 10-minute trials" are products.
+# exponent must follow the 10 (a minus/dash not starting a hyphenated word or
+# unit compound like "10-minute", "10-m sprints", "10-s trials", a superscript,
+# one letter), or nothing at all: "N = 20 × 10 trials" is a product.
 _CUT_POWER_RE = re.compile(
-    r"\s*(?:×\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^\u2212]|[–‐‑-](?![A-Za-z])|[A-Za-z](?![A-Za-z])|[,;.)\]]|$))"
-    r"|[xX·⋅∙]\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^\u2212]|[–‐‑-](?![A-Za-z]))))"
+    r"\s*(?:×\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^\u2212]|[–‐‑-](?!(?:[A-Za-z]{2}|[msgh](?=\s+[A-Za-z])))|[A-Za-z](?![A-Za-z])|[,;.)\]]|$))"
+    r"|[xX·⋅∙]\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^\u2212]|[–‐‑-](?!(?:[A-Za-z]{2}|[msgh](?=\s+[A-Za-z]))))))"
 )
 
 
