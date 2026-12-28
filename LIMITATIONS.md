@@ -411,10 +411,13 @@ lost some publication years. Read a paper again if it was read there.
 
 ## The text-layer route reads born-digital PDFs only
 
-By default, bibr reads each PDF from its embedded text layer. This needs
-no GPU or OCR server. `--no-ocr` or `--ocr text-layer` selects this reader
-even with LLM checks. A saved OCR setting may choose a different reader.
-Check the plan with `bibr chew paper.pdf --dry-run`.
+By default, bibr reads each PDF from its embedded text layer (and can
+automatically recover eligible searchable scans that already carry a usable
+embedded OCR layer; see the last bullet below). Image-only scans have no text
+layer and need OCR. This route needs no GPU or OCR server. `--no-ocr` or
+`--ocr text-layer` selects this reader even with LLM checks. A saved OCR
+setting may choose a different reader. Check the plan with
+`bibr chew paper.pdf --dry-run`.
 
 With `--regions` (`include_regions=true` in the API),
 `extraction.regions[].read_as` records how bibr read each region.

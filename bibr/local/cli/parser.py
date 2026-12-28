@@ -406,11 +406,12 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Use OCR_BACKEND or paddle. Does not enable the LLM. "
-            "text-layer: no OCR model, born-digital PDFs only. paddle: PaddleOCR-VL on "
-            "the runtime that fits this machine. anthropic, gemini, openai: a cloud "
-            "vision model (page images leave this machine). A specific runtime: "
-            "paddle-vllm, paddle-rapid-mlx, paddle-mlx-vlm, paddle-http, glm, glm-llama, "
-            "glm-rapid-mlx, glm-http."
+            "text-layer: no OCR model, reads born-digital PDFs (and eligible searchable "
+            "scans; image-only scans are refused). paddle: automatic local selector "
+            "(chooses PaddleOCR-VL or GLM-OCR for this hardware/runtime). anthropic, "
+            "gemini, openai: a cloud vision model (page images leave this machine). A "
+            "specific runtime: paddle-vllm, paddle-rapid-mlx, paddle-mlx-vlm, paddle-http, "
+            "glm, glm-llama, glm-rapid-mlx, glm-http."
         ),
     )
     ocr_route.add_argument(
@@ -1049,10 +1050,10 @@ def _build_parser() -> argparse.ArgumentParser:
             "tables and the extraction_* processing lists — each row keyed by "
             "paper_id. Column types come from the export schema, so every file has "
             "the same columns however many papers it holds. Directories are "
-            "searched recursively for *.json, leaving out what 'bibr chew -o' writes "
-            "beside each export x.json (x.core.json, x.json.receipt.json, "
-            "x.json.enrichment.json, _quarantine/); other JSON files and exports of "
-            "another schema major are skipped."
+            "searched recursively for *.json, *.jsonl, and *.jsonl.zst, leaving out what "
+            "'bibr chew -o' writes beside each export x.json (x.core.json, "
+            "x.json.receipt.json, x.json.enrichment.json, _quarantine/); other JSON files "
+            "and exports of another schema major are skipped."
         ),
     )
     tables_parser.add_argument(

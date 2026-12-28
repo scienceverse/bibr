@@ -456,14 +456,12 @@ def _dry_run_model_specs(
     # Standard mode answers title, authors and abstract from the front-matter tagger.
     if config.mode == "standard" and not config.no_llm and ml.front_tagger_model_id:
         specs.append(("front-matter tagger", _hub_or_local(ml.front_tagger_model_id)))
-    # The opt-in statement tagger runs in every mode except --no-llm.
+    # The statement tagger is enabled by default and runs in every mode except --no-llm.
     if not config.no_llm and ml.statement_tagger_model_id:
         specs.append(("statement tagger", _hub_or_local(ml.statement_tagger_model_id)))
 
-    # Reference seg/parse models only load under LLM-enabled PDF/OCR runs —
-    # --no-llm skips reference extraction entirely for OCR'd input (see
-    # post_parse.py ``_extract_metadata_and_equations``), and --refs off
-    # skips it for every input type.
+    # Reference seg/parse models run in both standard and XL modes whenever
+    # --no-llm is not set and --refs is not off.
     if not config.no_llm and parse_strategy != "off":
         if seg_strategy == "geom":
             specs.append(("ref segmenter (geom)", Settings.REF_GEOM_SEG_MODEL_ID))

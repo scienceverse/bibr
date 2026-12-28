@@ -15,8 +15,9 @@ For one-off use, :func:`chew` processes a paper in a single call:
 
 (Inside Jupyter or other running event loops: ``await bibr.achew(...)``.)
 
-Directories and lists of paths run as a batch on one pipeline (models load
-once) and return a :class:`BatchResults` list with one outcome per paper.
+Directories and lists of paths run as a batch on one pipeline (reusing
+resources according to the active memory mode) and return a
+:class:`BatchResults` list with one outcome per paper.
 Use ``results.by_input`` for each path, including paired PDFs.
 
 .. code-block:: python

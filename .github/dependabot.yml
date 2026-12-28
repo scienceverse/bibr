@@ -1,6 +1,6 @@
 # Ecosystem ownership is split to avoid two bots contending over one lockfile:
 #   - Renovate owns the ROOT uv project (Python / root uv.lock) — see
-#     renovate.json5. It expresses holds (sglang/vllm/mkdocs-gen-files),
+#     renovate.json5. It expresses holds (vllm/mkdocs-gen-files/vllm-mlx),
 #     groups non-majors, and isolates majors for eval; Dependabot cannot.
 #   - Dependabot owns everything below: the /ci/tools uv project, GitHub
 #     Actions, and Docker.

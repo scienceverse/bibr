@@ -994,9 +994,10 @@ def main():
         "--ocr",
         choices=["text-layer"],
         help="text-layer: read each PDF's own text layer and contact no OCR server "
-        "(OCR_BACKEND=text-layer). Born-digital PDFs only: a scanned PDF is refused with the "
-        "code scan_needs_ocr. A standard server with none of OCR_BACKEND, OCR_MODEL, OCR_PROFILE "
-        "and OCR_BASE_URL set does this by default. An OCR server is chosen with OCR_BASE_URL.",
+        "(OCR_BACKEND=text-layer). Reads born-digital PDFs and eligible searchable scans; "
+        "image-only scans are refused with code scan_needs_ocr. A standard server with none of "
+        "OCR_BACKEND, OCR_MODEL, OCR_PROFILE and OCR_BASE_URL set does this by default. An OCR "
+        "server is chosen with OCR_BASE_URL.",
     )
 
     args = parser.parse_args()

@@ -3,7 +3,8 @@
 Default extraction needs no configuration. To change how bibr reads a PDF,
 checks metadata or looks up references, [pick a mode](#pick-a-mode) for one
 run or save settings for later. The [Settings reference](../reference/settings.md)
-lists every variable and its default.
+lists every public variable and its default (run
+`bibr config example --full --include-internal` for internal research flags too).
 
 ## Start here
 
@@ -399,16 +400,18 @@ left unmatched; see
 Reference parsing has its own strategy knob, `--refs` (or `REF_PARSE_STRATEGY`):
 
 - **`ner`** (default) — the default `geom` segmentation locates each
-  reference with a local geometry model, cascading through layout-region
-  anchors, LLM segmentation, and CRF when earlier tiers cannot resolve it; a
-  segmentation of the section's printed lines replaces a fallback,
-  under-yielding or clearly weaker result. A local encoder-CRF model parses
-  the resulting entries. The core install
+  reference with the local line tagger and geometry model, cascading through
+  layout-region anchors, optional LLM segmentation, and the ONNX text reference
+  tagger (or legacy torch ModernBERT+CRF when `REF_TEXT_SEG_MODEL_ID=null`)
+  when earlier tiers cannot resolve it; a segmentation of the section's printed
+  lines replaces a fallback, under-yielding or clearly weaker result. A local
+  encoder-CRF model parses the resulting entries. The core install
   supports geometry and ONNX parsing. When a dedicated fine-tuned endpoint is
   configured, flagged entries receive bounded model review with NER retention
   on failed or weaker results. Without that endpoint, parsing is local.
-  `REF_SEG_STRATEGY=crf` runs the ONNX text reference segmenter. The older CRF
-  segmenter runs only with `REF_TEXT_SEG_MODEL_ID=null` and requires the `torch` extra.
+  `REF_SEG_STRATEGY=crf` runs the ONNX text reference segmenter by default; the
+  older torch ModernBERT+CRF segmenter runs only with
+  `REF_TEXT_SEG_MODEL_ID=null` and requires the `torch` extra.
 - **`llm`** — parses references with the configured LLM in batches of up to
   `REF_PARSE_BATCH_SIZE` entries (default 15), with NER recovery for failed
   batches when available.
@@ -624,9 +627,9 @@ your laptop's `.env` at that server.
 
 Re-running `bibr setup` merges into an existing `.env` by default and keeps
 values it does not ask about. When you choose an LLM provider, it also writes
-`LLM_BACKEND=cloud`, and a blank `LLM_API_KEY` or `LLM_BASE_URL` where you
-entered none, so that a key or server left by an earlier setup, in `./.env`
-or `~/.bibr/.env`, cannot override the one you entered.
+`LLM_BACKEND=cloud`, blanks `LLM_API_KEY` for non-Ollama providers when you did
+not enter one, and blanks `LLM_BASE_URL` for OpenAI when you left it unset, so
+an older value in `./.env` or `~/.bibr/.env` cannot override the new selection.
 
 Environment variables still override it: when your
 shell exports a setting the wizard writes (`LLM_API_KEY`, `LLM_BASE_URL`,

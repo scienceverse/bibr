@@ -981,18 +981,20 @@ class OcrOptions(_BibrSettings):
     request_timeout: int = Field(90, description="OCR request timeout in seconds.")
     backend: str = Field(
         "paddle",
-        description='OCR server backend: "paddle" (default), "paddle-vllm" (GPU/vLLM), '
+        description='OCR server backend: "paddle" (default automatic local selector: chooses '
+        'PaddleOCR-VL or GLM-OCR for the current hardware/runtime), "paddle-vllm" (GPU/vLLM), '
         '"paddle-rapid-mlx" (Apple Silicon/Rapid-MLX), "paddle-mlx-vlm" '
         '(Apple Silicon/MLX-VLM), or "paddle-http" (external Paddle server); '
         '"glm-mlx" (disabled — use glm-rapid-mlx), '
         '"glm-rapid-mlx" (Apple Silicon/Rapid-MLX), "glm-llama" (Windows default; llama.cpp), '
         'or "glm-http" (external GLM server) — plus the cloud vision-LLM providers "gemini", '
         '"openai", and "anthropic", and "text-layer", which runs no OCR model and reads '
-        "born-digital PDFs from their embedded text layer (a scanned PDF is refused: it needs "
-        "a real OCR route). A standard run (the default, no LLM call) with none of OCR_BACKEND, "
-        "OCR_MODEL or OCR_PROFILE set, and no --ocr or --ocr-url, uses the text-layer backend, "
-        "whatever GPU the machine has. A standard bibr serve does the same when OCR_BASE_URL is "
-        "not set either.",
+        "born-digital PDFs from their embedded text layer (image-only scans are refused as "
+        "scan_needs_ocr, while eligible searchable scans with an embedded OCR text layer can be "
+        "recovered automatically; see OCR_TEXT_LAYER_READ_OCR_LAYER). A standard run (the default, "
+        "no LLM call) with none of OCR_BACKEND, OCR_MODEL or OCR_PROFILE set, and no --ocr or "
+        "--ocr-url, uses the text-layer backend, whatever GPU the machine has. A standard bibr "
+        "serve does the same when OCR_BASE_URL is not set either.",
     )
     fallback_to_text_layer: Literal["off", "auto"] = Field(
         "off",
@@ -1774,20 +1776,23 @@ class ResolverOptions(_BibrSettings):
     timeout: float = Field(
         30.0,
         gt=0,
-        description="Per-request timeout in seconds for resolver calls (/search, /works, /health).",
+        description="Per-request timeout in seconds for resolver /search and /works calls "
+        "(/health probes cap this at 10 s and do not retry timeouts).",
     )
     # A busy resolver answers 503; bibr used to take that as a failed search.
     retries: int = Field(
         3,
         ge=0,
-        description="Times a resolver call is tried again after a busy answer (429/502/503/504), "
-        "a timeout (once at most) or a dropped connection. 0 disables retries.",
+        description="Retries for busy answers (429/502/503/504) and dropped connections; "
+        "search timeouts retry at most once and /health probes do not retry timeouts. "
+        "0 disables retries.",
     )
     retry_backoff: float = Field(
         1.0,
         ge=0,
         description="First wait in seconds before retrying a resolver call; it doubles on each "
-        "retry (with jitter, capped at 30 s) and is never shorter than the resolver's Retry-After.",
+        "retry (with jitter) and honors a longer Retry-After from the resolver, with every wait "
+        "capped at 30 s.",
     )
     # Each paper builds its own resolver client, so the per-paper limits below
     # multiply by the papers in flight: 12 papers x 8 searches flooded a
@@ -1990,7 +1995,8 @@ class AuthOptions(_BibrSettings):
 
     api_key: str | None = Field(
         None,
-        description="When set, bibr serve enforces bearer-token auth on every request. "
+        description="When set, bibr serve enforces bearer-token auth on all endpoints except "
+        "the public /health and /ready probes (anonymous /ready returns status only). "
         "Required in production (ENVIRONMENT=production refuses to start without it).",
     )
 
@@ -2981,9 +2987,11 @@ class GlobalSettings(_BibrSettings):
     # REF_SEG_STRATEGY=llm (CLI `--ref-seg llm`) to force the LLM segmenter.
     REF_SEG_STRATEGY: Literal["llm", "crf", "geom", "region"] | None = Field(
         "geom",
-        description='Reference-segmentation strategy: "geom" (default; local geometry GBM, cascades '
-        'region anchors -> LLM -> CRF), "region" (zero-cost layout-region anchors as primary tier), '
-        '"llm" (force the LLM segmenter), or "crf" (ModernBERT+CRF segmenter).',
+        description='Reference-segmentation strategy: "geom" (default; local line tagger and '
+        "geometry GBM, cascading through layout-region anchors, optional LLM, and the ONNX text "
+        'tagger / legacy CRF), "region" (zero-cost layout-region anchors as primary tier), '
+        '"llm" (force the LLM segmenter), or "crf" (ONNX text reference tagger by default; falls '
+        "back to the torch ModernBERT+CRF segmenter when REF_TEXT_SEG_MODEL_ID is null).",
     )
     REF_PARSE_STRATEGY: Literal["llm", "ner", "llm-chunked", "ref-llm", "off"] | None = Field(
         "ner",
@@ -3198,16 +3206,15 @@ class GlobalSettings(_BibrSettings):
         "Hub repo id; unset reads main. Ignored for a local directory.",
     )
     # Parser default is v8: mmBERT-small + feature-gated CRF on 1.60M leak-free BIO
-    # refs, published as one ONNX file (onnx/model.onnx), so it loads with ONNX Runtime
-    # only. A torch run (ML_RUNTIME=torch) needs a torch checkpoint here, such as the
-    # earlier v5.1 default scienceverse/bibr-parser-v5-1-ultrabert (0.8.0 pins its
-    # revision). The torch parser path
-    # (RefParser → FeatureGatedEncoderCRF, add_special_tokens=False) requires a
-    # v4-format checkpoint; the legacy v1 parser is no longer loadable here.
+    # refs, published as an ONNX bundle (onnx/model.onnx), so it runs through ONNX
+    # Runtime by default (including under ML_RUNTIME=torch when no torch weights are
+    # bundled). To load PyTorch weights instead, point this at a torch v4-format
+    # checkpoint such as scienceverse/bibr-parser-v5-1-ultrabert; legacy v1 parser
+    # checkpoints are no longer loadable here.
     NER_PARSER_CKPT: str = Field(
         "scienceverse/bibr-parser-v8-mmbert-small",
-        description="Local path or HF Hub repo id for the NER reference-parser checkpoint "
-        "(optionally suffixed :filename.pt). Requires a v4-format checkpoint.",
+        description="Local path or HF Hub repo id for the NER reference-parser bundle/checkpoint "
+        "(ONNX bundle or torch v4-format checkpoint, optionally suffixed :filename.pt).",
     )
     # Pin each checkpoint to an immutable commit SHA. This makes loads
     # reproducible and lets ``hf_hub_download`` serve the cached snapshot with no

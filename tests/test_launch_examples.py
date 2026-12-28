@@ -53,16 +53,25 @@ def test_colab_quickstart_notebook_cells_parse_and_avoid_magics():
         ast.parse(code, filename=f"colab_quickstart.ipynb#cell-{idx}")
 
 
-def test_colab_form_fields_end_with_their_annotation():
+@pytest.mark.parametrize(
+    "nb_path",
+    [
+        "notebooks/colab_quickstart.ipynb",
+        "notebooks/colab_large_scale_validation.ipynb",
+    ],
+)
+def test_colab_form_fields_end_with_their_annotation(nb_path):
     # Colab treats typed fields as plain text if a comment follows #@param.
-    cells = _notebook_code("notebooks/colab_quickstart.ipynb")
+    cells = _notebook_code(nb_path)
     params = [line for code in cells for line in code.splitlines() if "#@param" in line]
-    assert all(line.rstrip().endswith("}") for line in params)
-    assert {line.split()[0] for line in params if 'type:"boolean"' in line} == {
-        "USE_GPU",
-        "CACHE_MODELS_ON_DRIVE",
-        "EXPORT_JSON_AND_BIBTEX",
-    }
+    assert params
+    assert all(line.rstrip().endswith(("}", "]")) for line in params)
+    if nb_path.endswith("colab_quickstart.ipynb"):
+        assert {line.split()[0] for line in params if 'type:"boolean"' in line} == {
+            "USE_GPU",
+            "CACHE_MODELS_ON_DRIVE",
+            "EXPORT_JSON_AND_BIBTEX",
+        }
 
 
 def test_platform_notebook_requires_key_before_client(monkeypatch):

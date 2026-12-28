@@ -28,10 +28,12 @@ applies to [batches](#batch).
 By default, `chew()` runs in **standard mode**: local models only, no LLM call
 and no API key. A PDF is read from its own text layer, so no OCR model, GPU or
 OCR server is needed (the export records this as
-`extraction.ocr.backend == "text-layer"`). That works for born-digital PDFs. A
-scanned PDF has no usable text layer and fails with the error code
-`scan_needs_ocr` until you pass `mode="xl"` or choose an OCR backend with `ocr=`
-or `ocr_url=` (see [Errors](#errors)).
+`extraction.ocr.backend == "text-layer"`). That works for born-digital PDFs
+(and eligible searchable scans carrying a usable embedded OCR layer; see
+`OCR_TEXT_LAYER_READ_OCR_LAYER`). An image-only scanned PDF has no usable text
+layer and fails with the error code `scan_needs_ocr` until you pass
+`mode="xl"` or choose an OCR backend with `ocr=` or `ocr_url=` (see
+[Errors](#errors)).
 
 Choose the PDF reader and LLM checks independently. Run the example that
 matches your setup. OCR and LLM options require the corresponding models

@@ -15,12 +15,14 @@ Inside an already-running event loop (Jupyter, async apps) use the async
 twin: ``result = await bibr.achew("paper.pdf")``.
 
 Single paths return a :class:`Result`. Directories and lists of paths run as
-a batch on one pipeline (models load once). The :class:`BatchResults` list
-holds one outcome per paper. Iterate over ``results.by_input`` for every
-input path, including PDFs paired with JATS XML files.
+a batch on one pipeline (reusing resources according to the active memory
+mode). The :class:`BatchResults` list holds one outcome per paper. Iterate
+over ``results.by_input`` for every input path, including PDFs paired with
+JATS XML files.
 
 For repeated calls over time (notebooks, queue workers), :class:`Chewer`
-keeps the pipeline warm across calls instead of reloading models each time::
+reuses a pipeline session across calls (model residency follows the configured
+memory mode)::
 
     with bibr.Chewer() as chewer:
         r1 = chewer.chew("a.pdf")
@@ -250,14 +252,15 @@ class ChewFailure:
 
 
 class Result:
-    """Read-only view over a bibr v13 export dict.
+    """View over a bibr v13 export dict (intended for read-only use).
 
     Table keys (``bib``, ``author``, ``text``, ...) and their friendly
     aliases (``references``, ``authors``, ``sections``) come back as
     :class:`Records`; ``metadata`` fields (``title``, ``doi``, ...) and
     ``source`` fields (``file_name``, ``sha256``, ``input_format``) resolve
     as attributes, as do the remaining top-level keys (``paper_id``,
-    ``extraction``, ...). The raw dict stays available as :attr:`data`.
+    ``extraction``, ...). The underlying dict stays available as :attr:`data`;
+    copy it before mutating so :attr:`model` does not become stale.
 
     A dict is validated with the lenient
     :data:`~bibr.export.PaperExportReader`, so an export written by
@@ -350,7 +353,12 @@ class Result:
 
     @classmethod
     def from_tables(cls, tables_dir: str | Path, paper_id: str) -> Result:
-        """Load one paper losslessly from a flat or partitioned Parquet tables directory."""
+        """Load one paper from a flat or partitioned Parquet tables directory.
+
+        Exact round-trip reconstruction covers all supported v13.0 schema
+        fields; keep the original JSON export if you need to preserve unknown
+        fields added by a newer 13.x minor version.
+        """
         from bibr.export.tables import read_paper_from_tables
 
         return cls(read_paper_from_tables(tables_dir, paper_id))
@@ -975,7 +983,11 @@ def _private_runner() -> asyncio.Runner:
 
 
 class Chewer:
-    """Warm-pipeline session: models load once, then :meth:`chew` many times.
+    """Reusable pipeline session across multiple :meth:`chew` calls.
+
+    Model residency between calls follows the configured memory mode
+    (``keep_all`` keeps models resident; ``balanced`` and ``aggressive`` may
+    unload heavy stages to bound RAM/VRAM).
 
     .. code-block:: python
 

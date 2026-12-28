@@ -538,8 +538,9 @@ below). Compose always gives `bibr-serve` an `OCR_BASE_URL` (its private
 where `bibr-ocr` cannot run, choose one of two routes:
 
 - **No OCR server (CPU only).** Read each PDF from its own text layer, as
-  `bibr serve --ocr text-layer` does. Born-digital PDFs only; a scanned PDF is
-  answered with `422` and `error_code: scan_needs_ocr`. In `.env`:
+  `bibr serve --ocr text-layer` does. Born-digital PDFs and eligible searchable
+  scans work; an image-only scan is answered with `422` and
+  `error_code: scan_needs_ocr`. In `.env`:
 
     ```bash
     OCR_BACKEND=text-layer     # takes precedence over OCR_BASE_URL: no OCR server is contacted
@@ -559,7 +560,7 @@ The image builds on the ONNX stack by default: no PyTorch and no `ml` extra, eve
 model, layout included, runs on ONNX Runtime, and the image pins `ML_RUNTIME=onnx`.
 `--build-arg ML_STACK=torch` builds the PyTorch stack, which can use torch.compile on
 layout, and pins `ML_RUNTIME=torch`. It runs the default layout model,
-PP-DocLayoutV4, too. To run PP-DocLayoutV3 instead, pass
+PP-DocLayoutV4, too. On the Torch stack, to run PP-DocLayoutV3 instead, pass
 `--build-arg LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors
 --build-arg LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e`. Either stack bakes the front-matter
 tagger's `onnx/` bundle, which standard mode reads titles, authors and abstracts with.
@@ -728,12 +729,16 @@ string prints it, and every comparison is recorded in
 
 ### Optional external resolver (`BIBR_RESOLVER_URL`)
 
-bibr can query the optional bibr-resolver service before falling back to
-Crossref, to speed up reference resolution and reduce Crossref load. It's
-off by default — leaving `BIBR_RESOLVER_URL` unset keeps bibr's enrichment
-behavior unchanged. bibr-resolver is not publicly released yet, so leave
-`BIBR_RESOLVER_URL` unset unless you run one. It is only queried when Crossref
-enrichment is on (`--crossref` or `CROSSREF_ENRICH=true`).
+bibr can query the optional bibr-resolver service for reference matching and
+fall back to Crossref when unmatched. In the default non-authoritative mode
+(`BIBR_RESOLVER_AUTHORITATIVE=false`), resolver searches and Crossref bulk DOI
+lookups are prefetched concurrently so Crossref requests can still occur even
+when the resolver finds a match; set `BIBR_RESOLVER_AUTHORITATIVE=true` to
+treat a clean resolver miss as final. It's off by default — leaving
+`BIBR_RESOLVER_URL` unset keeps bibr's enrichment behavior unchanged.
+bibr-resolver is not publicly released yet, so leave `BIBR_RESOLVER_URL` unset
+unless you run one. It is only queried when Crossref enrichment is on
+(`--crossref` or `CROSSREF_ENRICH=true`).
 
 | Env var | Default | Meaning |
 |---|---|---|

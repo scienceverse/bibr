@@ -3358,7 +3358,7 @@
       "type": "array"
     },
     "paper_id": {
-      "description": "Paper identifier and the key that joins this paper's rows across files: the user-supplied --paper-id, else the input file's name without its extension (bibr batch writes its corpus-unique id). A converter uses the name of source.file_name without its extension.",
+      "description": "Paper identifier and the key that joins this paper's rows across files: the user-supplied --paper-id, else the input file's name without its extension (bibr batch writes its corpus-unique id; bibr serve uses the first 16 hex characters of source.sha256). A converter uses the name of source.file_name without its extension.",
       "minLength": 1,
       "title": "Paper Id",
       "type": "string"

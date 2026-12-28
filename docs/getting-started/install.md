@@ -57,8 +57,9 @@ and reference models). None of them needs PyTorch: the neural models run through
 quickly and stays small in containers.
 
 The models download from Hugging Face the first time a run needs them, at pinned
-revisions; there is nothing to configure. `bibr chew paper.pdf --dry-run` lists each
-one, whether it is cached, and its size. [Local model runtime](../guides/model-runtime.md)
+revisions; there is nothing to configure. `bibr chew paper.pdf --dry-run` previews the
+expected models, cache status, and approximate sizes (conditional fallback models may
+still download when triggered). [Local model runtime](../guides/model-runtime.md)
 explains the ONNX and PyTorch runtimes.
 
 The Google and Anthropic SDKs are extras: `google` for `LLM_PROVIDER=google`
@@ -85,8 +86,8 @@ extras automatically). In a uv project, add one with `uv add 'bibr[<extra>]'`; w
 |---|---|---|
 | `torch` | `transformers`, `torch`, `torchvision`, `pytorch-crf`, `opencv-python-headless`, `sentencepiece` | The PyTorch runtime for bibr's local models. Core already runs them through ONNX Runtime; add this for training parity, Apple MPS, `torch.compile` on the serve layout model, the older CRF reference segmenter (`REF_SEG_STRATEGY=crf` with `REF_TEXT_SEG_MODEL_ID=null`), and as the fallback runtime if an ONNX bundle cannot be resolved. |
 | `ml` | `bibr[torch]` | Older name for `torch`; it means the same thing. |
-| `local` | `vllm-mlx` on Apple Silicon | Local OCR and LLM serving on Apple Silicon. On Linux with an NVIDIA GPU, local serving comes from the `vllm` extra instead. |
-| `local-mlx` | `vllm-mlx` (macOS, Apple Silicon only) | Pinning the vLLM-MLX local-LLM backend directly on Apple Silicon (`local` covers this automatically on macOS). |
+| `local` | `bibr[local-mlx]` (`vllm-mlx` on Apple Silicon) | Local LLM serving on Apple Silicon via `vllm-mlx` (alias for `local-mlx`). Apple Silicon OCR uses `rapid-mlx`, `mlx-vlm`, or `llama.cpp` instead (`vllm-mlx` OCR is disabled). On Linux with an NVIDIA GPU, local serving comes from the `vllm` extra. |
+| `local-mlx` | `vllm-mlx` (macOS, Apple Silicon only) | Managed `vllm-mlx` local-LLM backend on Apple Silicon (`local` is an alias for this extra). |
 | `vllm` | `vllm==0.35.0`, `openai>=2.54.0,<3` (Linux x86_64, Python <3.14) | The *managed* local vLLM server bibr starts for `--llm local` on Linux/CUDA, and the `paddle-vllm` GPU OCR backend. |
 | `gpu` | `onnxruntime-gpu[cuda,cudnn]` (Linux/Windows) | Runs bibr's ONNX models (layout, sentence splitting, the classifiers, the reference parser) on an NVIDIA GPU. It needs one more command after installing; see [GPU ONNX Runtime](#gpu-onnx-runtime). |
 | `metal` | `mlx` on Apple Silicon | Runs supported Standard models on the Mac GPU. See [Apple Silicon](../guides/model-runtime.md#apple-silicon). |

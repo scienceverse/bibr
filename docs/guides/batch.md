@@ -205,9 +205,9 @@ model override fails), 1 when any paper failed, and 0 otherwise.
 
 ## Local vs remote
 
-**Local** (the default) builds one warm pipeline (`bibr.api.Chewer`) and feeds
+**Local** (the default) builds one reusable pipeline (`bibr.api.Chewer`) and feeds
 it chunks of `--batch-size` files (auto-sized from the memory mode like
-`bibr chew`). Models load once. Inside a chunk, bibr takes the files one after the
+`bibr chew`; model residency follows the active memory mode). Inside a chunk, bibr takes the files one after the
 other through layout, text layer and OCR (with a remote OCR server, up to
 `OCR_MAX_CONCURRENT_FILES`, default 4, together), so only the page images of those
 files are in memory. With a managed local LLM or `aggressive` memory, the later

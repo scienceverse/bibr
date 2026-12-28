@@ -2389,11 +2389,12 @@ class ExtractionSettingsExport(_ExportModel):
     )
     mode: Literal["standard", "xl"] | None = Field(
         default=None,
-        description="The run mode that produced this export: 'standard' (default, no LLM call: "
-        "the local models read the title, authors, abstract, references and sections; written as "
-        "'fast' in schema 12.4–12.5) or 'xl' (adds OCR and the configured LLM; written as 'full' "
-        "in schema 12.4–12.5). A --no-llm run is 'xl' with extraction.llm null. Omitted before "
-        "schema 12.4.",
+        description="The extraction policy that produced this export: 'standard' (default, no LLM "
+        "call: local models read the title, authors, abstract, references and sections; written as "
+        "'fast' in schema 12.4–12.5) or 'xl' (LLM extraction policy; written as 'full' in schema "
+        "12.4–12.5). OCR is recorded separately under extraction.ocr.backend, so an LLM-only "
+        "text-layer run still records 'xl'. A --no-llm run is 'xl' with extraction.llm null. "
+        "Omitted before schema 12.4.",
     )
     models: list[ModelProvenanceExport] | None = Field(
         default=None,
@@ -2789,8 +2790,8 @@ class PaperExport(_ExportModel):
         min_length=1,
         description="Paper identifier and the key that joins this paper's rows across files: "
         "the user-supplied --paper-id, else the input file's name without its extension "
-        "(bibr batch writes its corpus-unique id). A converter uses the name of "
-        "source.file_name without its extension.",
+        "(bibr batch writes its corpus-unique id; bibr serve uses the first 16 hex characters of "
+        "source.sha256). A converter uses the name of source.file_name without its extension.",
     )
     schema_version: Literal["13.0"] = Field(
         description="Export schema version. Its presence at the root is how readers "

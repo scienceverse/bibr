@@ -24,7 +24,8 @@ the paths to start from: `{"service": "bibr", "docs": "/docs", "openapi":
 
 The probes are public. With authentication enabled, an anonymous `/ready`
 response contains only `{"status": "ready"}` or `{"status": "not_ready"}`.
-A valid bearer token also exposes `checks` and the deployment `build_sha`.
+A valid bearer token also exposes `checks`, the server's resolved `mode`, and
+the deployment `build_sha`.
 `/ready` reuses its OCR, Redis and job-store results for 2 seconds, and
 concurrent probes share one round of checks, so a change in those services
 shows within 2 seconds and probe traffic does not multiply requests to them.
@@ -33,7 +34,11 @@ shows within 2 seconds and probe traffic does not multiply requests to them.
 
 #### `POST /papers/extract`
 
-Extract metadata from a scientific paper synchronously. Returns JSON.
+Extract metadata from a scientific paper synchronously. Returns JSON by default,
+or nested Parquet when `?format=parquet` or `Accept: application/vnd.apache.parquet`
+is sent. For JSON responses, optional `?tables=metadata,bib,...` restricts the
+returned body to the requested top-level tables alongside the identity envelope
+(`paper_id`, `schema_version`, `source`).
 
 **Request:** `multipart/form-data`
 
@@ -132,8 +137,39 @@ plus timestamps — no result body. A `succeeded` status includes a
 #### `GET /papers/jobs/{id}/result`
 
 Returns the extracted paper JSON once the job has `succeeded` (same shape
-as `/papers/extract`'s response). Responds `409` while the job is still
-queued/running, or the job's original error and status code if it failed.
+as `/papers/extract`'s response, including optional `?tables=...` JSON
+projections and `?format=parquet` / `Accept: application/vnd.apache.parquet`).
+Responds `409` while the job is still queued/running, or the job's original
+error and status code if it failed.
+
+#### `POST /papers/jobs/status`
+
+Fetch status for up to 500 jobs in a single request (`{"job_ids": ["..."]}`).
+Returns `200` with `{"jobs": {<job_id>: <status_dict>}, "missing": [...]}`
+(deduplicated; unknown or expired IDs appear in `missing`). Rejects invalid
+bodies or more than 500 IDs with `400`.
+
+#### `POST /papers/jobs/results`
+
+Fetch completed results for up to 500 jobs in one batch:
+
+```json
+{
+  "job_ids": ["id1", "id2"],
+  "format": "jsonl-zst",
+  "tables": ["metadata", "bib"]
+}
+```
+
+- `format`: `"jsonl-zst"` (default; Zstd-compressed `application/x-ndjson` with
+  `Content-Encoding: zstd`), `"jsonl"` (uncompressed `application/x-ndjson`),
+  or `"parquet"` (`application/vnd.apache.parquet`, nested Parquet).
+- `tables` (optional, JSON formats only): list or comma-separated string of
+  top-level table names to project alongside `paper_id`, `schema_version`, and
+  `source`.
+- Only `succeeded` jobs with stored results are emitted; response headers
+  `X-Bibr-Succeeded-Count` and `X-Bibr-Missing-Count` report how many requested
+  IDs were included vs omitted (queued, running, failed, or unknown).
 
 #### `GET /papers/jobs/{id}/references`
 
