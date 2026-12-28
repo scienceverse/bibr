@@ -686,6 +686,19 @@ def test_what_a_reviewer_found(statement, expected):
 
 
 @pytest.mark.parametrize(
+    "statement",
+    [
+        "Supported, " + "also, " * 25 + "the Alpine Trust.",
+        "Funded by the Alpine Ministry " + "Sport " * 22 + "of Tides and Harbour Trust.",
+    ],
+)
+def test_a_word_that_stands_there_many_times(statement):
+    started = time.perf_counter()
+    parse_funding_statement(statement)
+    assert time.perf_counter() - started < 5.0
+
+
+@pytest.mark.parametrize(
     "piece",
     ["Alpine Trust, ", "Alpine’s ", "A", "(", "[2022] ", "AB12345, ", "Ada Reed was funded. ", "A/", "and the ",
      "Health, ", "\n"],
