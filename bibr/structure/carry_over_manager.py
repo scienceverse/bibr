@@ -48,6 +48,9 @@ class CarryOverState:
         # grows when a paragraph is joined across a page break, so each
         # flushed sentence can be attributed to the page it was printed on.
         self.page_spans: list[tuple[int, int]] = []
+        # Where the text of each further region begins in :attr:`text`,
+        # ascending; see ``DeferredText.box_starts``.
+        self.box_starts: list[int] = []
         # Whether any contributing region was OCR output (not the PDF text
         # layer); a join keeps True once one region sets it.
         self.from_ocr: bool = True
@@ -71,5 +74,6 @@ class CarryOverState:
         self.provenance = []
         self.region_meta = None
         self.page_spans = []
+        self.box_starts = []
         self.from_ocr = True
         self.barrier = False
