@@ -84,7 +84,9 @@ logger = logging.getLogger(__name__)
 # Version 35 reads the ligatures of Calibri in files of Microsoft's PDF printer.
 # Version 36 reads a printed line once where two text boxes overlap (35 is that of #402).
 # Version 37 reads printed lines that no text box holds (35 is that of #402, 36 of #412).
-_CACHE_FORMAT_VERSION = 37
+# Versions 38..40 are reserved for concurrent WIP branches (lost-headings, words-in-pieces,
+# printed-contacts). Version 41 invalidates caches written before the audit-2 integrated build.
+_CACHE_FORMAT_VERSION = 41
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.
