@@ -1687,13 +1687,16 @@ def _split_same_byline_works(
     return strings, (dois if link_dois is not None else None), added
 
 
-# A numbered list ("[12] …" or "12. …") can print several works under one
+# A numbered list ("[12] …", "12. …", or "12- …") can print several works under one
 # number, each with its own initials-first byline after the previous work's
 # pages: "[1] A. Ashtekar, …, 57 (1986), 2244-2247. A. Ashtekar, …" or
 # "[30] J.F. Plebanski, …, 2511; J. Samuel, …". A segmentation can also cut an
 # entry into a numbered head and unnumbered fragments ("Phys. Rev., D36
 # (1987), 1587-1602.") that parse as no reference.
-_LIST_MARKER_RE = re.compile(r"^\s*(?:\[(?P<bracket>\d{1,3})\]|(?P<dotted>\d{1,3})\.)\s")
+_LIST_MARKER_RE = re.compile(
+    r"^\s*(?:\[(?P<bracket>\d{1,3})\]\s|(?P<dotted>\d{1,3})\.\s"
+    r"|(?P<dashed>\d{1,3})[-–—](?:\s+(?=[^\d\s])|(?=[A-ZÀ-ÖØ-ÞА-ЯЁ])))"
+)
 _WORK_INITIALS = r"[A-Z]\.(?:[ \t]?-?[A-Z]\.)*"
 _WORK_SURNAME = (
     r"(?:(?:de|van|von|der|den|di|da|le|la)[ \t]+)*[A-Z][^\W\d_]+(?:[-'’][A-Z]?[^\W\d_]+)*"
@@ -1728,7 +1731,7 @@ def _list_marker(segment: str) -> int | None:
     match = _LIST_MARKER_RE.match(segment)
     if match is None:
         return None
-    return int(match.group("bracket") or match.group("dotted"))
+    return int(match.group("bracket") or match.group("dotted") or match.group("dashed"))
 
 
 def _split_numbered_entry_works(
@@ -2097,6 +2100,33 @@ def _run_on_length(segments: list[str]) -> int | None:
     if len(set(_RUN_ON_YEAR_RE.findall(longest))) < _RUN_ON_MIN_YEARS:
         return None
     return len(longest)
+
+
+def _has_merged_numbered_gap(segments: list[str]) -> bool:
+    """Whether a numbered cascade list skipped an entry number buried inside the preceding segment."""
+    if len(segments) < 4:
+        return False
+    numbered = [
+        (i, num)
+        for i, seg in enumerate(segments)
+        if (num := _printed_entry_number(seg)) is not None
+    ]
+    if len(numbered) < 4 or 2 * len(numbered) < len(segments):
+        return False
+    for pos in range(len(numbered) - 1):
+        idx, num = numbered[pos]
+        _next_idx, next_num = numbered[pos + 1]
+        if not (num + 1 < next_num <= num + 5):
+            continue
+        missing = num + 1
+        body = segments[idx]
+        if re.search(
+            rf"(?:\n|[.?!:/]\s+){missing}"
+            r"(?:\s*[.)]\s*|\s*[-–—]\s+|\s+(?=[\"'“(\[]?[A-ZÀ-ÖØ-ÞА-ЯЁ\uAC00-\uD7AF\u4E00-\u9FFF]))",
+            body[4:],
+        ):
+            return True
+    return False
 
 
 def _one_span_over_a_list(spans: Sequence[tuple[int, int]], ref_text: str) -> bool:
@@ -4250,11 +4280,13 @@ class ReferenceExtractor:
     ) -> _StreamChoice | None:
         tier, tier_spans = self._cascade_selected_tier()
         run_on = _run_on_length(ref_strings) if tier == "geom_tagger" else None
-        if tier == "geom_tagger" and run_on is None:
+        merged_gap = _has_merged_numbered_gap(ref_strings) if tier == "geom_tagger" else False
+        if tier == "geom_tagger" and run_on is None and not merged_gap:
             # An accepted tagger answer is final: skip GBM probabilities, stream
             # segmentation, and shingle quality scoring, and only build the line
             # stream when the PDF actually carries DOI link annotations to borrow.
-            # It is not final when one of its segments is a run of entries.
+            # It is not final when one of its segments is a run of entries or
+            # swallows the next printed list number.
             link_dois: list[str | None] = [None] * len(ref_strings)
             uri_links = getattr(self.contents, "pdf_uri_links", None)
             if uri_links:

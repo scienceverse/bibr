@@ -1589,11 +1589,13 @@ async def test_springer_chapter_doi_keeps_the_part_behind_a_space():
 
 
 def test_web_lead_title_recovers_ellipsis_truncated_title_with_stray_container():
-    # Repro 10.2478_joeb-2022-0001 bib[2]: INT8 batch=1 cut title at "Electrical imp"
-    # and tagged the remainder as container.
+    # Repro 10.2478_joeb-2022-0001 bib[2]: INT8 batch=1 cut title at "Electrical imp",
+    # tagged the remainder as container, and the URL contains a wrapped %22...%22 query.
     text = (
-        'Timeline - Overview for "Electrical imp... in Publications - Dimensions. '
+        '2. Timeline - Overview for "Electrical imp... in Publications - Dimensions. '
         "Available at: https://app.dimensions.ai/analytics/publication/overview/timeline"
+        "?search_mode=content&search_text=%22Electrical impedance tomography%22 "
+        "&search_type=kws. (Accessed: 11th March 2022)"
     )
     fields = {
         "title": 'Timeline - Overview for "Electrical imp',
@@ -1622,6 +1624,7 @@ def test_title_responsibility_cuts_bracketed_authors_and_editorial_intros():
     )
     assert "title_responsibility" in fired1
     assert f1["title"] == "Адміністративне право : [підручник]"
+    assert f1["authors"] == "Ю.П. Битяк, В.М. Гаращук, В.В. Зуй та ін"
 
     f2, fired2 = _repair(
         {
@@ -1632,6 +1635,33 @@ def test_title_responsibility_cuts_bracketed_authors_and_editorial_intros():
     )
     assert "title_responsibility" in fired2
     assert f2["title"] == "Адміністративна реформа для людини: науково-практичний нарис"
+    assert not f2.get("authors")
+
+
+def test_case_docket_author_prefix_merges_back_into_lowercase_title():
+    # Repro 10.32847_ln.2020.10-2.09 bib[22]: court docket number mis-tagged as author.
+    text = (
+        "22. Справа 755/9215/15-ц (провадження № 14-382цс19): "
+        "постанова Великої Палати Верховного Суду від 19 лютого 2020 року. "
+        "URL.: https://reyestr.court.gov.ua/Review/87951334"
+    )
+    fields = {
+        "authors": "Справа 755/9215/15-ц",
+        "title": "постанова Великої Палати Верховного Суду від 19 лютого 2020 року",
+        "url": "https://reyestr.court.gov.ua/Review/87951334",
+    }
+    repaired, fired = _repair(fields, text)
+    assert "case_docket_author_prefix" in fired
+    assert repaired["authors"] is None
+    assert repaired["title"] == (
+        "Справа 755/9215/15-ц (провадження № 14-382цс19): "
+        "постанова Великої Палати Верховного Суду від 19 лютого 2020 року"
+    )
+
+    # Guard: normal author + uppercase title must never trigger.
+    safe = {"authors": "Smith, J.", "title": "On court dockets"}
+    _, safe_fired = _repair(safe, "Smith, J.: On court dockets. 2020.")
+    assert "case_docket_author_prefix" not in safe_fired
 
 
 def test_title_year_tail_handles_glued_period_and_web_trailing_comma_year():

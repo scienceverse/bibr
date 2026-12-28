@@ -815,3 +815,43 @@ async def test_bare_unicode_superscript_citations_link_cleanly_and_block_math_ex
     strip_citation_superscripts(body + ref_rows, _body_and_ref_sections(), receipt, xrefs)
     assert body[0].text == "Several longitudinal studies¹⁻³ support this conclusion."
     assert body[3].text.startswith("Each plot covered 10 m² and 25 cm³ at 10⁻³ M")
+
+
+def test_merged_numbered_gap_detects_swallowed_entry_and_dash_list_rejoins_tail():
+    from bibr.extract.ref_extractor import _has_merged_numbered_gap, _split_numbered_entry_works
+
+    # Repro 10.1093_jacamr_dlae158: entries 6 and 17 swallowed inside 5 and 16.
+    gapped = [
+        "1 Central Drugs Standard Control Organization. Draft Rules. 2018.",
+        "2 Savant PB, Kareppa MS. A review. 2022.",
+        "3 Food and Drugs Administration. BeSafeRx. 2020.",
+        "4 Khanna P. Online pharmacies in India. Vit Law Review.",
+        (
+            "5 Inc42. How the Evolving Regulatory Landscape is Shaping E-Pharmacy.\n"
+            "https://inc42.com/resources/e-pharmacy/\n"
+            "6 Porco TC, Gao D, Scott JC et al. When does overuse become a tragedy? PLoS One 2012."
+        ),
+        "7 World Health Organization. AWaRe classification. 2023.",
+    ]
+    assert _has_merged_numbered_gap(gapped) is True
+
+    clean = [
+        "1 Central Drugs Standard Control Organization. Draft Rules. 2018.",
+        "2 Savant PB, Kareppa MS. A review. 2022.",
+        "3 Food and Drugs Administration. BeSafeRx. 2020.",
+        "4 Khanna P. Online pharmacies in India. Vit Law Review.",
+    ]
+    assert _has_merged_numbered_gap(clean) is False
+
+    # Repro 10.37651_aujlps.2024.151911.1311: dash-delimited numbered list with split tail.
+    dash_entries = [
+        "1- Birnie, Patricia. International law and environment. Oxford Press. (2020). P. 4.",
+        "2- Crawford, James. Brownlie's Principles of Public International Law.",
+        "Oxford Public International Law. 9th edition (2019).",
+        "3- Dupuy, Pierre Marie. L'affaire des essais nucleaires. (1977).",
+    ]
+    merged, _dois, joined, later = _split_numbered_entry_works(dash_entries, None)
+    assert joined == 1
+    assert later == 0
+    assert len(merged) == 3
+    assert "Oxford Public International Law. 9th edition (2019)." in merged[1]

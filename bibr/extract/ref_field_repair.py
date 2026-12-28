@@ -290,7 +290,10 @@ def _clean_cut(text: str) -> str:
 
 def _web_only(tail: str) -> bool:
     """True when ``tail`` carries nothing but URLs, web phrases and dates."""
-    rest = _URL_RE.sub(" ", tail)
+    # Strip URL-encoded quoted query values wrapped across spaces BEFORE _URL_RE
+    # so _URL_RE does not consume the opening "%22" and orphan the middle words.
+    rest = re.sub(r"\S*%22[^%]{1,120}%22\S*", " ", tail, flags=re.IGNORECASE)
+    rest = _URL_RE.sub(" ", rest)
     # URL residue a line break split off ("…/courses/f all2007/sb5002/…").
     rest = re.sub(r"\S*(?:[/=&_#~%]|\.(?:html?|php|aspx?|pdf|jsp)\b)\S*", " ", rest)
     rest = _WEB_PHRASE_RE.sub(" ", rest)
@@ -732,6 +735,57 @@ def _rule_title_responsibility(fields: dict[str, Any], _text: str) -> bool:
     if not signal:
         return False
     fields["title"] = head
+    # In ISBD/GOST 4+ author entries ("Title / [A. B. Surname, ...] ; ed. ..."),
+    # the responsibility clause carries the work's authors when none were tagged.
+    if (
+        not (fields.get("authors") or "").strip()
+        and _RESPONSIBILITY_INTRO_RE.match(rest_unbracketed) is None
+        and _INITIALS_NAME_RE.match(rest_unbracketed) is not None
+    ):
+        r_strip = rest.lstrip()
+        if r_strip.startswith("[") and "]" in r_strip:
+            cand = r_strip[1 : r_strip.find("]")]
+        elif r_strip.startswith("(") and ")" in r_strip:
+            cand = r_strip[1 : r_strip.find(")")]
+        else:
+            cand = re.split(r"\s*[;/]\s*", r_strip, maxsplit=1)[0]
+        cand = cand.strip(" ,.;:[]()")
+        if _has_word(cand, 3) and _RESPONSIBILITY_INTRO_RE.match(cand) is None:
+            fields["authors"] = cand
+    return True
+
+
+_CASE_DOCKET_RE = re.compile(r"\d+/\d+")
+
+
+def _rule_case_docket_author_prefix(fields: dict[str, Any], text: str) -> bool:
+    """Merge a legal case/docket prefix mis-tagged as ``authors`` back into a lowercase title.
+
+    Legal decisions like ``Справа 755/9215/15-ц (провадження № 14-382цс19): постанова ...``
+    carry a numeric docket number with a slash before a colon and a lowercase
+    subtitle; the tagger occasionally places the docket token in ``authors`` and
+    starts ``title`` after the colon.
+    """
+    authors = fields.get("authors")
+    title = fields.get("title")
+    if not isinstance(authors, str) or not isinstance(title, str):
+        return False
+    authors_s = authors.strip()
+    title_s = title.strip()
+    if not authors_s or not title_s or not title_s[0].islower():
+        return False
+    if _CASE_DOCKET_RE.search(authors_s) is None:
+        return False
+    a_at = text.find(authors_s)
+    if a_at < 0 or _LETTER_RE.search(text[:a_at]):
+        return False
+    t_at = text.find(title_s, a_at + len(authors_s))
+    if t_at < 0 or t_at - (a_at + len(authors_s)) > 80:
+        return False
+    if ":" not in text[a_at + len(authors_s) : t_at]:
+        return False
+    fields["title"] = text[a_at : t_at + len(title_s)].strip()
+    fields["authors"] = None
     return True
 
 
@@ -1754,6 +1808,7 @@ _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("title_closing_quote", _rule_title_closing_quote),
     ("title_quoted_after_byline", _rule_title_quoted_after_byline),
     ("web_lead_title", _rule_web_lead_title),
+    ("case_docket_author_prefix", _rule_case_docket_author_prefix),
     ("author_dash_title", _rule_author_dash_title),
     ("dash_byline", _rule_dash_byline),
     ("title_url_tail", _rule_title_url_tail),
