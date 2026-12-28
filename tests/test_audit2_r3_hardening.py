@@ -335,17 +335,20 @@ def test_r3b_scientific_notation_and_style_edge_cases(monkeypatch, tmp_path: Pat
     )
     assert any(e.lhs == "p" and e.rhs == "4.7 10\u207b\u2075" for e in eqs)
 
-    # 2. _CUT_POWER_RE rejects "p = 4.7 × 10−n" while still keeping "n = 20 x 10-minute trials".
+    # 2. _CUT_POWER_RE rejects "p = 4.7 × 10−n" while keeping "n = 20 x 10-minute/10-m/10-s".
     assert (
         ext.extract_from_sentences(
             mk("The rate was p = 4.7 \u00d7 10\u2212n here."), [], repair_glitches=True
         )
         == []
     )
-    eqs_min = ext.extract_from_sentences(
-        mk("Participants ran n = 20 x 10-minute trials."), [], repair_glitches=True
-    )
-    assert any(e.lhs == "n" and e.rhs == "20" for e in eqs_min)
+    for phrase in (
+        "Participants ran n = 20 x 10-minute trials.",
+        "Participants ran n = 20 x 10-m sprints.",
+        "Participants ran n = 20 x 10-s trials.",
+    ):
+        eqs_unit = ext.extract_from_sentences(mk(phrase), [], repair_glitches=True)
+        assert any(e.lhs == "n" and e.rhs == "20" for e in eqs_unit), phrase
 
     # 3. consolidate_text mixed-exponent soft-hyphen fallback keeps "p = 6×10-²0".
     assert fix_ocr_artifacts("p = 6\u00d7\u00ad10-\u00b20") == "p = 6\u00d710-\u00b20"
@@ -357,7 +360,7 @@ def test_r3b_scientific_notation_and_style_edge_cases(monkeypatch, tmp_path: Pat
     m = pat.search(txt)
     assert m is not None and m.start() == txt.index("and ") + 4
 
-    # 5. Trailing citation superscript "10−5 ¹,²" with generated space must NOT merge into "10⁻⁵¹,²".
+    # 5a. Trailing citation superscript "10−5 ¹,²" with generated space keeps boundary ("10⁻⁵ ¹,²").
     cite_chars = [
         ("1", (100.0, 290.8, 105.0, 297.2), (100.0, 289.2, 105.0, 298.2)),
         ("0", (105.5, 290.8, 110.5, 297.2), (105.5, 289.2, 110.5, 298.2)),
@@ -376,6 +379,57 @@ def test_r3b_scientific_notation_and_style_edge_cases(monkeypatch, tmp_path: Pat
         == "10\u207b\u2075 \u00b9,\u00b2"
     )
 
+    # 5b. Unspaced trailing citation "10−5¹,²" stays ASCII "10−5¹,²" so exponent never fuses to -51.
+    unspaced_cite = [c for i, c in enumerate(cite_chars) if i != 4]
+    monkeypatch.setattr(
+        pypdfium2.raw, "FPDFText_GetUnicode", lambda _r, i: ord(unspaced_cite[i][0])
+    )
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_IsGenerated", lambda _r, _i: 0)
+    unspaced_recs = _build_page_char_records(_BoxTextPage(unspaced_cite))
+    unspaced_txt = _reconstruct_text_from_records(unspaced_recs, 95.0, 285.0, 135.0, 305.0)
+    assert unspaced_txt == "10\u22125\u00b9,\u00b2"
+    eqs_unspaced = ext.extract_from_sentences(
+        mk(f"Effect held (p = 3 \u00d7 {unspaced_txt})."), [], repair_glitches=True
+    )
+    assert any(e.lhs == "p" and e.rhs == "3 \u00d7 10\u22125" for e in eqs_unspaced)
+
+    # 5c. Generated space between raised ASCII digits ("10−5 0") stays joined as "10⁻⁵⁰".
+    spaced_dig = [
+        ("1", (100.0, 290.8, 105.0, 297.2), (100.0, 289.2, 105.0, 298.2)),
+        ("0", (105.5, 290.8, 110.5, 297.2), (105.5, 289.2, 110.5, 298.2)),
+        ("\u2212", (111.0, 295.5, 114.5, 296.5), (111.0, 293.9, 114.5, 299.5)),
+        ("5", (115.0, 294.5, 118.0, 299.0), (114.8, 293.5, 118.2, 299.8)),
+        (" ", (118.2, 293.9, 119.2, 299.5), (118.2, 293.9, 119.2, 299.5)),
+        ("0", (119.3, 294.5, 122.3, 299.0), (119.2, 293.5, 122.5, 299.8)),
+    ]
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_GetUnicode", lambda _r, i: ord(spaced_dig[i][0]))
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_IsGenerated", lambda _r, i: 1 if i == 4 else 0)
+    sd_recs = _build_page_char_records(_BoxTextPage(spaced_dig))
+    assert (
+        _reconstruct_text_from_records(sd_recs, 95.0, 285.0, 135.0, 305.0) == "10\u207b\u2075\u2070"
+    )
+
+    # 5d. Implicit product across a generated space ("4.7 10-5") still rewrites to "4.7 10⁻⁵".
+    imp_chars = [
+        ("4", (78.0, 290.8, 82.5, 297.2), (78.0, 289.2, 82.5, 298.2)),
+        (".", (83.0, 290.8, 85.0, 292.0), (83.0, 289.2, 85.0, 298.2)),
+        ("7", (85.5, 290.8, 90.0, 297.2), (85.5, 289.2, 90.0, 298.2)),
+        (" ", (90.0, 289.2, 99.5, 298.2), (90.0, 289.2, 99.5, 298.2)),
+        ("1", (100.0, 290.8, 105.0, 297.2), (100.0, 289.2, 105.0, 298.2)),
+        ("0", (105.5, 290.8, 110.5, 297.2), (105.5, 289.2, 110.5, 298.2)),
+        ("-", (111.0, 295.5, 114.5, 296.5), (111.0, 293.9, 114.5, 299.5)),
+        ("5", (115.0, 294.5, 118.0, 299.0), (114.8, 293.5, 118.2, 299.8)),
+    ]
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_GetUnicode", lambda _r, i: ord(imp_chars[i][0]))
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_IsGenerated", lambda _r, i: 1 if i == 3 else 0)
+    imp_recs = _build_page_char_records(_BoxTextPage(imp_chars))
+    imp_txt = _reconstruct_text_from_records(imp_recs, 70.0, 285.0, 125.0, 305.0)
+    assert imp_txt == "4.7 10\u207b\u2075"
+    eqs_imp = ext.extract_from_sentences(
+        mk(f"Effect held (p = {imp_txt})."), [], repair_glitches=True
+    )
+    assert any(e.lhs == "p" and e.rhs == "4.7 10\u207b\u2075" for e in eqs_imp)
+
     # 6. Atomic multi-digit rewrite: missing loose box on trailing digit leaves "10−20" intact (not "10⁻²0").
     torn_chars = [
         ("1", (100.0, 290.8, 105.0, 297.2), (100.0, 289.2, 105.0, 298.2)),
@@ -389,11 +443,26 @@ def test_r3b_scientific_notation_and_style_edge_cases(monkeypatch, tmp_path: Pat
     torn_recs = _build_page_char_records(_BoxTextPage(torn_chars))
     assert _reconstruct_text_from_records(torn_recs, 95.0, 285.0, 135.0, 305.0) == "10\u221220"
 
-    # 7. char_styles.py strips SUP only on 10[⁺⁻]digits, keeping <sup>¹</sup> on "Ann Lee¹".
+    # 7. char_styles.py strips SUP only on complete 10[⁺⁻]digits; keeps <sup> on "Ann Lee¹", "10⁺", "10⁻n".
     byline_recs = [("A", 1.0, 1.0, False), ("n", 2.0, 1.0, False), ("\u00b9", 3.0, 1.5, False)]
     byline_styles = {(3.0, 1.5): SUP}
     assert (
         styled_text_in_box(byline_recs, byline_styles, 0.0, 0.0, 10.0, 5.0) == "An<sup>\u00b9</sup>"
+    )
+    bare_plus = [("1", 1.0, 1.0, False), ("0", 2.0, 1.0, False), ("\u207a", 3.0, 1.5, False)]
+    assert (
+        styled_text_in_box(bare_plus, {(3.0, 1.5): SUP}, 0.0, 0.0, 10.0, 5.0)
+        == "10<sup>\u207a</sup>"
+    )
+    var_exp = [
+        ("1", 1.0, 1.0, False),
+        ("0", 2.0, 1.0, False),
+        ("\u207b", 3.0, 1.5, False),
+        ("n", 4.0, 1.5, False),
+    ]
+    assert (
+        styled_text_in_box(var_exp, {(3.0, 1.5): SUP, (4.0, 1.5): SUP}, 0.0, 0.0, 10.0, 5.0)
+        == "10<sup>\u207bn</sup>"
     )
     ten_recs = [
         ("1", 1.0, 1.0, False),

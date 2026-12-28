@@ -1811,9 +1811,19 @@ def _page_char_records(
             and not (
                 k >= 3
                 and glyphs[k - 3][1].isdigit()
-                and all(
-                    j in generated_breaks or j in generated_spaces
-                    for j in range(glyphs[k - 3][0] + 1, glyphs[k - 2][0])
+                and (
+                    glyphs[k - 2][0] == glyphs[k - 3][0] + 1
+                    or (
+                        all(
+                            j in generated_breaks
+                            for j in range(glyphs[k - 3][0] + 1, glyphs[k - 2][0])
+                        )
+                        and glyphs[k - 3][2] is not None
+                        and glyphs[k - 2][2] is not None
+                        and (gap_prev := _same_line_gap(glyphs[k - 3][2], glyphs[k - 2][2]))
+                        is not None
+                        and gap_prev < _WORD_GAP_MIN
+                    )
                 )
             )
             and _is_exponent_digit(glyphs[k + 1][1])
@@ -1834,7 +1844,13 @@ def _page_char_records(
                 end_m < len(glyphs)
                 and _is_exponent_digit(glyphs[end_m][1])
                 and all(
-                    j in generated_breaks for j in range(glyphs[end_m - 1][0] + 1, glyphs[end_m][0])
+                    j in generated_breaks
+                    or (
+                        j in generated_spaces
+                        and glyphs[end_m][1].isascii()
+                        and glyphs[end_m][1].isdigit()
+                    )
+                    for j in range(glyphs[end_m - 1][0] + 1, glyphs[end_m][0])
                 )
                 and _continues_raised_exponent(
                     glyphs[k - 1][2],
@@ -1846,14 +1862,13 @@ def _page_char_records(
                 )
             ):
                 end_m += 1
-            # Keep the rewrite atomic across contiguous ASCII exponent digits: if an
-            # immediately adjacent ASCII digit failed to absorb (e.g. missing loose
-            # box on the final digit of "10−20"), leave the exponent untouched rather
-            # than producing a torn half-superscript "10⁻²0".
+            # Keep the rewrite atomic across contiguous exponent digits and preserve
+            # adjacent Unicode citation boundaries: if an immediately adjacent ASCII
+            # or Unicode superscript digit failed to absorb (e.g. missing loose box on
+            # "10−20" or trailing citation "10−5¹,²"), leave the exponent as ASCII.
             if (
                 end_m < len(glyphs)
-                and glyphs[end_m][1].isascii()
-                and glyphs[end_m][1].isdigit()
+                and _is_exponent_digit(glyphs[end_m][1])
                 and glyphs[end_m][0] == glyphs[end_m - 1][0] + 1
             ):
                 continue

@@ -466,8 +466,8 @@ _THOUSANDS_RE = re.compile(r"[−–‐‑-]?\s*\d{1,3}(?:,\d{3})+(?!\d)")
 # word like "10-minute", a superscript, one letter), or nothing at all (a box is
 # a space by then): "N = 20 × 10 trials" and "n = 20 x 10-minute trials" are products.
 _CUT_POWER_RE = re.compile(
-    r"\s*(?:×\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^\u2212]|[–‐‑-](?![A-Za-z]{2})|[A-Za-z](?![A-Za-z])|[,;.)\]]|$))"
-    r"|[xX·⋅∙]\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^\u2212]|[–‐‑-](?![A-Za-z]{2}))))"
+    r"\s*(?:×\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^\u2212]|[–‐‑-](?![A-Za-z])|[A-Za-z](?![A-Za-z])|[,;.)\]]|$))"
+    r"|[xX·⋅∙]\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^\u2212]|[–‐‑-](?![A-Za-z]))))"
 )
 
 

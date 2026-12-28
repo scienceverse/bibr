@@ -698,26 +698,35 @@ def _script_style(glyphs, index: int, origin, angle_of=None) -> int:
     return 0
 
 
-_UNICODE_SUPERSCRIPT_SIGNS = frozenset("⁺⁻")
-_UNICODE_SUPERSCRIPT_DIGITS = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹")
+_SUP_TEN_EXPONENT_RE = re.compile(r"(?<!\d)10([⁺⁻][⁰¹²³⁴⁵⁶⁷⁸⁹]+)")
 
 
-def _advance_sup_ten_state(state: int, prev_digit: bool, ch: str) -> tuple[int, bool, bool]:
-    """Track whether *ch* is inside a ``10[⁺⁻][⁰¹²³⁴⁵⁶⁷⁸⁹]+`` Unicode exponent run.
+def _sup_ten_strip_positions(chars: Sequence[str]) -> frozenset[int]:
+    """Return character indices inside complete ``10[⁺⁻][⁰¹²³⁴⁵⁶⁷⁸⁹]+`` exponent runs.
 
-    Returns ``(new_state, is_digit, strip_sup)`` so redundant ``<sup>`` tags are
-    stripped only on rewritten scientific exponents without removing ``<sup>``
-    from raised Unicode affiliation or title-note marks (e.g. ``Ann Lee¹``).
+    Only complete scientific exponents have redundant ``<sup>`` stripped; bare
+    signs (``10⁺``, ``10⁻n``) and raised Unicode byline/title marks (``Ann Lee¹``)
+    retain their ``<sup>`` tag.
     """
-    if state == 2 and ch in _UNICODE_SUPERSCRIPT_SIGNS:
-        return 3, False, True
-    if state == 3 and ch in _UNICODE_SUPERSCRIPT_DIGITS:
-        return 3, False, True
-    if ch == "1" and not prev_digit:
-        return 1, True, False
-    if state == 1 and ch == "0":
-        return 2, True, False
-    return 0, ch.isdigit(), False
+    if not chars:
+        return frozenset()
+    text = "".join(chars)
+    if "⁺" not in text and "⁻" not in text:
+        return frozenset()
+    if len(text) == len(chars):
+        positions: set[int] = set()
+        for match in _SUP_TEN_EXPONENT_RE.finditer(text):
+            positions.update(range(match.start(1), match.end(1)))
+        return frozenset(positions)
+    # Multi-codepoint records (rare): map string offsets back to item indices.
+    idx_of: list[int] = []
+    for item_idx, ch in enumerate(chars):
+        idx_of.extend([item_idx] * len(ch))
+    positions = set()
+    for match in _SUP_TEN_EXPONENT_RE.finditer(text):
+        for off in range(match.start(1), match.end(1)):
+            positions.add(idx_of[off])
+    return frozenset(positions)
 
 
 def styled_text_in_box(
@@ -781,19 +790,17 @@ def styled_text_in_box(
                 read = [run_items[k] for k in own]
             else:
                 read = [item for item in run_items if left <= item[1] <= right]
-            exp_state = 0
-            prev_digit = False
-            for ch, cx, cy, _ in read:
+            strip_sup_at = _sup_ten_strip_positions([item[0] for item in read])
+            for item_idx, (ch, cx, cy, _) in enumerate(read):
                 if pending_break:
                     builder.add_char("\n", 0)
                     pending_break = False
-                exp_state, prev_digit, strip_sup = _advance_sup_ten_state(exp_state, prev_digit, ch)
                 style = (
                     get_style((round(cx, _KEY_DIGITS), round(cy, _KEY_DIGITS)), 0)
                     if (run_has_style and not ch.isspace())
                     else 0
                 )
-                if strip_sup and (style & SUP):
+                if item_idx in strip_sup_at and (style & SUP):
                     style &= ~SUP
                 if style:
                     any_style = True
@@ -801,30 +808,38 @@ def styled_text_in_box(
             if builder:
                 pending_break = True
     else:
-        exp_state = 0
-        prev_digit = False
-        for ch, cx, cy, is_newline in records:
-            if is_newline:
-                exp_state = 0
-                prev_digit = False
-                if builder:
-                    pending_break = True
-                continue
-            if left <= cx <= right and bottom <= cy <= top:
+        line_buf: list[tuple[str, float, float]] = []
+
+        def _flush_line() -> None:
+            nonlocal pending_break, any_style
+            if not line_buf:
+                return
+            strip_sup_at = _sup_ten_strip_positions([item[0] for item in line_buf])
+            for item_idx, (ch, cx, cy) in enumerate(line_buf):
                 if pending_break:
                     builder.add_char("\n", 0)
                     pending_break = False
-                exp_state, prev_digit, strip_sup = _advance_sup_ten_state(exp_state, prev_digit, ch)
                 style = (
                     get_style((round(cx, _KEY_DIGITS), round(cy, _KEY_DIGITS)), 0)
                     if not ch.isspace()
                     else 0
                 )
-                if strip_sup and (style & SUP):
+                if item_idx in strip_sup_at and (style & SUP):
                     style &= ~SUP
                 if style:
                     any_style = True
                 builder.add(ch, style)
+            line_buf.clear()
+
+        for ch, cx, cy, is_newline in records:
+            if is_newline:
+                _flush_line()
+                if builder:
+                    pending_break = True
+                continue
+            if left <= cx <= right and bottom <= cy <= top:
+                line_buf.append((ch, cx, cy))
+        _flush_line()
     if not any_style:
         return None
     return builder.markup()
