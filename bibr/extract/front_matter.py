@@ -2260,6 +2260,26 @@ def _is_parallel_title_above(title: FrontMatterCandidate, following: FrontMatter
     )
 
 
+def _is_name_printed_above(candidates: tuple[FrontMatterCandidate, ...], index: int) -> bool:
+    """Whether the row is one person's name that a longer row above it on its page holds.
+
+    Journals set the names of the contacts beside the abstract, in the type of a
+    heading, and a language model can take such a heading for a title. The byline
+    above prints the same name, often in capitals.
+    """
+    row = candidates[index]
+    if not _looks_like_person_name_row(row.raw_text):
+        return False
+    name = " ".join(_WORD_RE.findall(row.raw_text))
+    return any(
+        other.page == row.page
+        and (f" {name} " in text or f" {name.upper()} " in text)
+        and len(text) > len(name) + 2
+        for other in candidates[:index]
+        for text in (f" {' '.join(_WORD_RE.findall(other.raw_text))} ",)
+    )
+
+
 def _record_title_indices(
     candidates: tuple[FrontMatterCandidate, ...],
     *,
@@ -2291,6 +2311,8 @@ def _record_title_indices(
             and next_index < len(candidates)
             and _is_parallel_title_above(candidates[index], candidates[next_index])
         ):
+            continue
+        if _is_name_printed_above(candidates, index):
             continue
         # A probation row was admitted purely because it is byline-shaped and
         # sits on page 1 — it carries no evidence that a *record* starts here.

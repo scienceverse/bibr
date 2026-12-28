@@ -494,6 +494,78 @@ def test_probation_row_never_roots_a_record():
 
 
 @pytest.mark.parametrize(
+    ("heading", "records"),
+    [
+        ("Maria Weber", 1),
+        # No name of the byline: the title of a second paper stays one.
+        ("Working Memory", 2),
+        ("Maria Santos", 2),
+    ],
+)
+def test_the_name_of_a_contact_starts_no_second_record(heading, records):
+    """The contacts' names stand beside the abstract as headings; an LLM called one a title."""
+    module = _front_matter_module()
+    contents = _contents(
+        [
+            _paragraph(
+                1,
+                "JOHN MILLER MARIA WEBER ANNA LEE",
+                paragraph_id=1,
+                section_id=1,
+                bbox=(300.0, 150.0, 900.0, 170.0),
+            ),
+            _paragraph(
+                2,
+                "We tested how long people keep the order of tones in working memory.",
+                paragraph_id=2,
+                section_id=2,
+                bbox=(300.0, 230.0, 900.0, 400.0),
+            ),
+            _paragraph(
+                3,
+                "Department of Psychology, Example University",
+                paragraph_id=3,
+                section_id=3,
+                bbox=(80.0, 450.0, 280.0, 480.0),
+            ),
+            _paragraph(
+                4,
+                "Miller, J., Weber, M., & Lee, A. (2026). Order and Tone. https://doi.org/10.1234/x.1",
+                paragraph_id=4,
+                section_id=3,
+                bbox=(80.0, 500.0, 280.0, 560.0),
+            ),
+        ],
+        sections=[
+            _section(0, "Root"),
+            _section(
+                1,
+                "How People Remember the Order of Tones",
+                section_type=CanonicalSection.TITLE,
+                bbox=(300.0, 100.0, 900.0, 140.0),
+            ),
+            _section(
+                2,
+                "ABSTRACT",
+                section_type=CanonicalSection.ABSTRACT,
+                bbox=(300.0, 200.0, 900.0, 220.0),
+            ),
+            _section(
+                3,
+                heading,
+                section_type=CanonicalSection.TITLE,
+                bbox=(80.0, 420.0, 280.0, 440.0),
+            ),
+        ],
+    )
+
+    resolution, issues = module.resolve_front_matter(contents, target_required=True)
+
+    assert len(resolution.blocks) == records
+    assert bool(issues) == (records > 1)
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "Mahdieh Khorsandifard1 · Kian Jafari1 · Arash Sheikhaleh1",
