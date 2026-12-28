@@ -650,8 +650,8 @@ def test_ocr_concurrency_non_mac_default(monkeypatch):
     from bibr.config import GlobalSettings
 
     s = GlobalSettings()
-    assert s.ocr.max_concurrent_regions == 16 * s.ocr.local_gpus
-    assert s.ocr.concurrent_regions_per_file == 6
+    assert s.ocr.max_concurrent_regions == 64 * s.ocr.local_gpus
+    assert s.ocr.concurrent_regions_per_file == 16
 
 
 def test_ocr_concurrency_explicit_override(monkeypatch):

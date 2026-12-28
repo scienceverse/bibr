@@ -1179,3 +1179,24 @@ def test_cache_directory_and_entries_are_owner_only(tmp_path, monkeypatch):
     assert stat.S_IMODE(entry.stat().st_mode) == 0o600
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
     assert ocr_cache.load(fs, cfg, _identity()) is not None
+
+
+def test_key_changes_with_image_format_font_scaled_dpi_and_lazy_crop():
+    from bibr.config import GlobalSettings
+
+    fs = _fs()
+    cfg = RunConfig(ocr_backend="paddle-vllm")
+    paddle = _identity(backend="paddle-vllm", model="paddle-ocr-vl-1.8")
+
+    base = GlobalSettings()
+    png = GlobalSettings()
+    png.ocr.image_format = "png"
+    font_scaled = GlobalSettings()
+    font_scaled.ocr.font_scaled_table_dpi = True
+    no_lazy = GlobalSettings()
+    no_lazy.ocr.lazy_crop_render = False
+
+    k_base = ocr_cache._key(fs, cfg, paddle, base)
+    assert ocr_cache._key(fs, cfg, paddle, png) != k_base
+    assert ocr_cache._key(fs, cfg, paddle, font_scaled) != k_base
+    assert ocr_cache._key(fs, cfg, paddle, no_lazy) != k_base

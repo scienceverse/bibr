@@ -74,6 +74,7 @@ SCAN_NEEDS_OCR_ROUTES_LIBRARY = (
 OCR_BACKEND_NAMES = (
     "paddle",
     "paddle-vllm",
+    "paddle-sglang",
     "paddle-rapid-mlx",
     "paddle-mlx-vlm",
     "paddle-http",
@@ -662,6 +663,16 @@ def local_runtime_unavailable_reason(backend: str) -> str | None:
                 "vllm is not installed and uv is unavailable to bootstrap it "
                 "(install with: uv sync --extra vllm)"
             )
+        return None
+    if backend == "paddle-sglang":
+        import importlib.util
+        import shutil
+
+        reason = paddle_vllm_unavailable_reason()
+        if reason is not None:
+            return reason.replace("paddle-vllm", "paddle-sglang")
+        if importlib.util.find_spec("sglang") is None and shutil.which("sglang") is None:
+            return "sglang is not installed (install with: pip install sglang)"
         return None
     if backend == "glm-llama":
         from bibr.local.llama_cpp import find_llama_server, missing_binary_message

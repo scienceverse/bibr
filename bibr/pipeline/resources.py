@@ -533,6 +533,7 @@ class ResourceManager:
             "glm-http",
             "paddle-http",
             "paddle-vllm",
+            "paddle-sglang",
             "paddle-rapid-mlx",
             "paddle-mlx-vlm",
             "serve-http",
@@ -548,9 +549,9 @@ class ResourceManager:
                 max_tokens=self._settings.ocr.generation_max_tokens,
                 temperature=self._settings.ocr.generation_temperature,
             )
-            if backend_name == "paddle-vllm":
-                # vLLM loads the configured Hugging Face model from model_path,
-                # but its OpenAI endpoint must be addressed by the served alias.
+            if backend_name in ("paddle-vllm", "paddle-sglang"):
+                # Managed Paddle GPU servers load the configured HF model from
+                # model_path, while their OpenAI endpoint is addressed by the served alias.
                 kwargs["model"] = self._settings.ocr.paddle_served_model
                 if candidate is not None and self._requested_ocr_model is None:
                     kwargs["model_path"] = self._settings.ocr.paddle_model
@@ -585,6 +586,11 @@ class ResourceManager:
                 from bibr.ocr.registry import register
 
                 register(_vllm_ocr.PaddleVllmOcrClient)
+            elif backend_name == "paddle-sglang":
+                from bibr.local import sglang_ocr as _sglang_ocr  # noqa: F401 — triggers @register
+                from bibr.ocr.registry import register
+
+                register(_sglang_ocr.PaddleSglangOcrClient)
             elif backend_name == "paddle-mlx-vlm":
                 importlib.import_module("bibr.local.mlx_vlm_ocr")
 
@@ -619,6 +625,11 @@ class ResourceManager:
                 from bibr.ocr.registry import register
 
                 register(_vllm_ocr.PaddleVllmOcrClient)
+            elif backend_name == "paddle-sglang":
+                from bibr.local import sglang_ocr as _sglang_ocr  # noqa: F401 — triggers @register
+                from bibr.ocr.registry import register
+
+                register(_sglang_ocr.PaddleSglangOcrClient)
             elif backend_name == "paddle-mlx-vlm":
                 importlib.import_module("bibr.local.mlx_vlm_ocr")
         from bibr.ocr.registry import create
@@ -678,6 +689,11 @@ class ResourceManager:
                 from bibr.ocr.registry import register
 
                 register(vllm_ocr.PaddleVllmOcrClient)
+            elif backend_name == "paddle-sglang":
+                from bibr.local import sglang_ocr  # noqa: F401 — triggers @register
+                from bibr.ocr.registry import register
+
+                register(sglang_ocr.PaddleSglangOcrClient)
             elif backend_name == "paddle-mlx-vlm":
                 importlib.import_module("bibr.local.mlx_vlm_ocr")
         logger.info("Pre-loading OCR engine in background (%s)...", primary.backend)
@@ -733,6 +749,7 @@ class ResourceManager:
         """Safe, actionable startup diagnostics without exception disclosure."""
         remedies = {
             "paddle-vllm": "install vLLM and verify the Paddle model is available",
+            "paddle-sglang": "install SGLang and verify the Paddle model is available",
             "paddle-rapid-mlx": "install rapid-mlx and make its executable available",
             "paddle-mlx-vlm": "install MLX-VLM dependencies and the Paddle model",
             "glm-rapid-mlx": "install rapid-mlx and verify the GLM model is available",

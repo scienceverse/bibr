@@ -1459,8 +1459,10 @@ async def test_automatic_selector_refreshes_identity_when_retained_client_dies_b
     assert prompts == [
         "Text Recognition:",
         "Table Recognition:",
-        "OCR:",
+        # Chunk 2 runs on managed paddle-vllm, which schedules tables before
+        # text (LPT ordering) while preserving reading order in the output.
         "Table Recognition:",
+        "OCR:",
     ]
     assert [capture["identity"].backend for capture in stage.captures] == [
         "glm-llama",
@@ -2128,3 +2130,128 @@ async def test_region_cap_follows_resolved_runtime_not_requested_backend():
 
     assert fs.error is None
     assert limit.call_args.args[1] == "paddle-vllm"
+
+
+@pytest.mark.asyncio
+async def test_priority_semaphore_lpt_order_and_cancellation():
+    """Waiting tasks acquire permits largest-table-first and never leak on cancel."""
+    from bibr.pipeline.stages.ocr import _ocr_task_priority, _PrioritySemaphore
+
+    sem = _PrioritySemaphore(1)
+    order: list[str] = []
+
+    async with sem:
+
+        async def _worker(name: str, task_type: str, bbox: list[float]):
+            async with sem.prioritize(_ocr_task_priority(task_type, bbox)):
+                order.append(name)
+
+        t_formula = asyncio.create_task(_worker("formula", "formula", [0, 0, 500, 100]))
+        t_small_tbl = asyncio.create_task(_worker("small_tbl", "table", [0, 0, 200, 200]))
+        t_big_tbl = asyncio.create_task(_worker("big_tbl", "table", [0, 0, 800, 800]))
+        t_cancel = asyncio.create_task(_worker("cancelled_tbl", "table", [0, 0, 900, 900]))
+        await asyncio.sleep(0)
+        t_cancel.cancel()
+        await asyncio.sleep(0)
+
+    await asyncio.gather(t_formula, t_small_tbl, t_big_tbl)
+    assert order == ["big_tbl", "small_tbl", "formula"]
+    # Direct handoff must return permit count cleanly to 1.
+    async with sem:
+        assert sem._value == 0
+    assert sem._value == 1
+
+
+@pytest.mark.asyncio
+async def test_managed_paddle_vllm_pools_regions_across_files_in_window():
+    """In a multi-file managed paddle-vllm window, files overlap their OCR calls."""
+    from PIL import Image
+
+    from bibr.ocr.profiles import OcrRuntimeIdentity
+
+    def _mk_fs(name: str) -> FileState:
+        fs = FileState(path=Path(name))
+        fs.page_images = [Image.new("RGB", (64, 64), color=(255, 255, 255))]
+        fs.page_indices = [0]
+        fs.layout_results = [
+            [{"task_type": "table", "label": "table", "bbox_2d": [10, 10, 900, 900]}]
+        ]
+        return fs
+
+    files = [_mk_fs("a.pdf"), _mk_fs("b.pdf"), _mk_fs("c.pdf")]
+    in_flight = 0
+    peak_in_flight = 0
+    barrier = asyncio.Event()
+
+    async def slow_recognize(_img, _prompt):
+        nonlocal in_flight, peak_in_flight
+        in_flight += 1
+        peak_in_flight = max(peak_in_flight, in_flight)
+        if in_flight >= 3:
+            barrier.set()
+        await asyncio.wait_for(barrier.wait(), timeout=2.0)
+        in_flight -= 1
+        return "<table><tr><td>ok</td></tr></table>"
+
+    rm = MagicMock()
+    rm.ocr = MagicMock(recognize=slow_recognize, loaded=True)
+    rm.shutdown_ocr = AsyncMock(return_value=None)
+    rm.await_ocr = AsyncMock(return_value=None)
+    del rm.ocr.wait_for_server
+
+    ctx = _ctx(files, resources=rm, config=RunConfig(ocr_backend="paddle-vllm"))
+    ctx.scratch["ocr_runtime_identity"] = OcrRuntimeIdentity(
+        backend="paddle-vllm",
+        model="paddle-ocr-vl-1.8",
+        profile="paddle",
+        normalizer_version="paddle-canonical-v1",
+    )
+
+    await OcrStage().run(ctx)
+
+    assert peak_in_flight == 3
+    assert all(fs.error is None and fs.ocr_regions is not None for fs in files)
+
+
+@pytest.mark.asyncio
+async def test_lazy_crop_render_feeds_high_dpi_crops_into_ocr_stage():
+    """When LayoutStage ran at 100 DPI, OcrStage renders high-DPI crops from pdf_bytes."""
+    from PIL import Image
+
+    from bibr.ocr.profiles import OcrRuntimeIdentity
+
+    pdf_bytes = Path("tests/fixtures/native_text_sample.pdf").read_bytes()
+    fs = FileState(path=Path("sample.pdf"), pdf_bytes=pdf_bytes)
+    fs.layout_render_dpi = 100
+    fs.page_images = [Image.new("RGB", (827, 1170), color=(255, 255, 255))]
+    fs.page_indices = [0]
+    fs.layout_results = [
+        [{"task_type": "table", "label": "table", "bbox_2d": [100, 100, 600, 400]}]
+    ]
+
+    seen_sizes: list[tuple[int, int]] = []
+
+    async def capture_recognize(img, _prompt):
+        seen_sizes.append(img.size)
+        return "ok"
+
+    rm = MagicMock()
+    rm.ocr = MagicMock(recognize=capture_recognize, loaded=True)
+    rm.shutdown_ocr = AsyncMock(return_value=None)
+    rm.await_ocr = AsyncMock(return_value=None)
+    del rm.ocr.wait_for_server
+
+    ctx = _ctx([fs], resources=rm, config=RunConfig(ocr_backend="paddle-vllm"))
+    ctx.scratch["ocr_runtime_identity"] = OcrRuntimeIdentity(
+        backend="paddle-vllm",
+        model="paddle-ocr-vl-1.8",
+        profile="paddle",
+        normalizer_version="paddle-canonical-v1",
+    )
+
+    await OcrStage().run(ctx)
+
+    assert fs.error is None
+    assert len(seen_sizes) == 1
+    # At 100 DPI, 50% width of 827px would be ~413px; at 200 DPI it must be ~820px+.
+    assert seen_sizes[0][0] > 700

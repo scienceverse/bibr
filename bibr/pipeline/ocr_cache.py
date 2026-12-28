@@ -315,6 +315,33 @@ def _key(
         from bibr.scan.consensus import identity as consensus_identity
 
         parts.append(f"ocr_consensus={consensus_identity(effective)}")
+    # Non-default OCR image/crop knobs affect the pixels sent to the model or
+    # the layout render resolution; append only when active/non-default so
+    # untouched backends keep stable keys.
+    if identity.backend != TEXT_LAYER_BACKEND:
+        from bibr.ocr.crop_render import LAZY_CROP_BACKENDS
+
+        image_fmt = getattr(effective.ocr, "image_format", "jpeg")
+        if image_fmt != "jpeg":
+            parts.append(f"ocr_image_format={image_fmt}")
+        if getattr(effective.ocr, "font_scaled_table_dpi", False) is True:
+            parts.append("ocr_font_scaled_table_dpi=1")
+        if getattr(effective.ocr, "project_pdf_text_on_tables", False) is True:
+            parts.append("ocr_project_pdf_text_on_tables=1")
+        if getattr(effective.ocr, "ground_formulas", False) is True:
+            parts.append("ocr_ground_formulas=1")
+        tl_dpi = layout.text_layer_dpi
+        if (
+            getattr(effective.ocr, "lazy_crop_render", False) is True
+            and effective.ocr.native_text_enabled is True
+            and not include_figures
+            and not effective.ocr.consensus_backend
+            and isinstance(tl_dpi, int)
+            and not isinstance(tl_dpi, bool)
+            and 0 < tl_dpi < layout.dpi
+            and (identity.backend in LAZY_CROP_BACKENDS or bool(cfg.ocr_url))
+        ):
+            parts.append(f"lazy_crop_layout_dpi={tl_dpi}")
     raw = "\x1f".join(parts)
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 

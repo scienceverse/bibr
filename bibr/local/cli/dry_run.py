@@ -40,6 +40,7 @@ _OCR_HTTP_DEFAULT_SERVED_NAME = {
 # either have no local weights (HTTP/vision) or are handled separately.
 _OCR_LOCAL_WEIGHT_FIELD = {
     "paddle-vllm": "paddle_model",
+    "paddle-sglang": "paddle_model",
     "paddle-rapid-mlx": "paddle_rapid_mlx_model",
     "paddle-mlx-vlm": "paddle_mlx_model",
     "glm-rapid-mlx": "rapid_mlx_model",

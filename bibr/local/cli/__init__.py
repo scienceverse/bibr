@@ -177,6 +177,7 @@ _REPEATED_ADVICE = ("unauthenticated requests",)
 _LIFECYCLE_LOGGERS = (
     "bibr.local.ocr",
     "bibr.local.vllm_ocr",
+    "bibr.local.sglang_ocr",
     "bibr.local.vllm_llm",
     "bibr.local.llama_cpp",
     "bibr.local.rapid_mlx",

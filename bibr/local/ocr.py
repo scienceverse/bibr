@@ -533,7 +533,27 @@ class PaddleHttpOcrClient(BaseHttpOcrClient):
         tables. The managed Paddle clients (vLLM, MLX-VLM, Rapid-MLX) all
         delegate here.
         """
-        image_b64 = await asyncio.to_thread(encode_region_for_ocr, image, self._profile.image)
+        if self._local_media_dir is not None and self._local_media_dir.is_dir():
+            import contextlib
+
+            media_path = await asyncio.to_thread(self._write_local_media, image)
+            try:
+                media_uri = media_path.as_uri()
+                result = await self._send_request_url(media_uri, prompt)
+                return await recover_paddle_table(
+                    profile=self._profile,
+                    prompt=prompt,
+                    result=result,
+                    retry=lambda: self._send_request_url(
+                        media_uri, prompt, max_tokens=PADDLE_TABLE_RECOVERY_MAX_TOKENS
+                    ),
+                )
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(media_path)
+        image_b64 = await asyncio.to_thread(
+            encode_region_for_ocr, image, self._profile.image, fmt=self._image_format
+        )
         result = await self._send_request(image_b64, prompt)
         return await recover_paddle_table(
             profile=self._profile,

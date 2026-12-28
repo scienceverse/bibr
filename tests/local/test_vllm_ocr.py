@@ -58,7 +58,7 @@ def test_launch_command_uses_audited_paddle_runtime_settings(monkeypatch):
         # PaddleOCR-VL's ~5 GB on the suite's 24 GB card, not 92% of it.
         "--gpu-memory-utilization": "0.21",
         "--max-model-len": "16384",
-        "--max-num-seqs": "12",
+        "--max-num-seqs": "64",
         "--max-num-batched-tokens": "16384",
         "--mm-processor-cache-gb": "0",
     }
@@ -261,3 +261,22 @@ def test_startup_error_reports_tail_end(tmp_path):
 
     assert "CUDA OOM" in str(excinfo.value)
     assert "shard   0/200" not in str(excinfo.value)
+
+
+def test_launch_command_wires_prefill_interval_and_local_media_dir(monkeypatch):
+    from bibr.local import vllm_ocr
+
+    monkeypatch.setattr(Settings.ocr, "paddle_vllm_max_num_seqs", 96)
+    monkeypatch.setattr(Settings.ocr, "paddle_vllm_prefill_interval", 4)
+    monkeypatch.setattr(vllm_ocr.os, "killpg", MagicMock(), raising=False)
+    server, popen = _mk_server(model="PaddlePaddle/PaddleOCR-VL-1.8", port=9123)
+
+    cmd = popen.call_args.args[0]
+    assert cmd[cmd.index("--max-num-seqs") + 1] == "96"
+    assert cmd[cmd.index("--prefill-schedule-interval") + 1] == "4"
+    media_dir = server.local_media_dir
+    if media_dir is not None:
+        assert cmd[cmd.index("--allowed-local-media-path") + 1] == str(media_dir)
+        assert media_dir.exists()
+        server.shutdown()
+        assert not media_dir.exists()
