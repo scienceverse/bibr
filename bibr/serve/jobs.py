@@ -1219,16 +1219,62 @@ def register_job_routes(
         if fmt == "bibr":
             from bibr.export.archive import write_archive_bytes
 
-            def _build_archive() -> bytes:
-                docs = [loads_bytes(b) for b in succeeded_raw]
-                return write_archive_bytes(
-                    docs,
-                    profile=profile,
-                    compression_level=SERVE_ARCHIVE_COMPRESSION_LEVEL,
-                    allow_duplicate_ids=True,
+            total_raw_bytes = sum(len(b) for b in succeeded_raw)
+            max_bulk_raw_bytes = 128 * 1024 * 1024
+            if total_raw_bytes > max_bulk_raw_bytes:
+                return JSONResponse(
+                    {
+                        "detail": (
+                            f"Bulk .bibr export exceeds {max_bulk_raw_bytes // (1024 * 1024)} MiB "
+                            "raw JSON limit; split into smaller job_ids batches"
+                        )
+                    },
+                    status_code=413,
                 )
 
-            arch_bytes = await asyncio.to_thread(_build_archive)
+            class _DuplicatePaperIdError(Exception):
+                pass
+
+            def _build_archive() -> bytes:
+                def _iter_docs():
+                    seen_ids: set[str] = set()
+                    while succeeded_raw:
+                        raw_b = succeeded_raw.pop(0)
+                        doc = loads_bytes(raw_b)
+                        if isinstance(doc, Mapping):
+                            pid = doc.get("paper_id")
+                            if isinstance(pid, str) and pid:
+                                if pid in seen_ids:
+                                    raise _DuplicatePaperIdError(pid)
+                                seen_ids.add(pid)
+                        yield doc
+
+                return write_archive_bytes(
+                    _iter_docs(),
+                    profile=profile,
+                    compression_level=SERVE_ARCHIVE_COMPRESSION_LEVEL,
+                    allow_duplicate_ids=False,
+                )
+
+            archive_sem = getattr(app.state, "_bulk_archive_sem", None)
+            if archive_sem is None:
+                archive_sem = asyncio.Semaphore(2)
+                app.state._bulk_archive_sem = archive_sem
+
+            try:
+                async with archive_sem:
+                    arch_bytes = await asyncio.to_thread(_build_archive)
+            except _DuplicatePaperIdError as exc:
+                return JSONResponse(
+                    {
+                        "detail": (
+                            f"Duplicate paper_id {str(exc)!r} across job_ids; .bibr archives "
+                            "require unique paper_id values (use format='jsonl-zst' or 'parquet', "
+                            "or fetch duplicate jobs separately)"
+                        )
+                    },
+                    status_code=409,
+                )
             return Response(
                 content=arch_bytes,
                 media_type=ARCHIVE_MEDIA_TYPE,
@@ -1327,6 +1373,7 @@ def register_job_routes(
     async def job_result(job_id: str, request: Request):  # pyright: ignore[reportUnusedFunction]
         from bibr.serve.ingress import (
             GZIP_COMPRESSLEVEL,
+            NotAcceptableFormatError,
             parse_tables_param,
             render_json_response,
             resolve_response_format,
@@ -1344,6 +1391,8 @@ def register_job_routes(
             validate_format_tables(fmt, tables)
         except InvalidUploadOptionError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
+        except NotAcceptableFormatError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=406)
 
         accept_encoding = request.headers.get("accept-encoding", "")
         encoding = negotiate_encoding(accept_encoding)
@@ -1362,7 +1411,7 @@ def register_job_routes(
                 return Response(
                     content=job.result_zstd,
                     media_type="application/json",
-                    headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                    headers={"Content-Encoding": "zstd", "Vary": "Accept, Accept-Encoding"},
                 )
             if job.result_json is None:
                 return JSONResponse({"detail": "job result no longer available"}, status_code=404)
@@ -1372,9 +1421,9 @@ def register_job_routes(
                 return Response(
                     content=zbody,
                     media_type="application/json",
-                    headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                    headers={"Content-Encoding": "zstd", "Vary": "Accept, Accept-Encoding"},
                 )
-            return Response(content=body, media_type="application/json")
+            return Response(content=body, media_type="application/json", headers={"Vary": "Accept"})
 
         # Fast zero-recompress gzip path for legacy zlib records in Redis.
         if fmt == "json" and not tables and encoding == "gzip" and hasattr(store, "get_with_gzip"):
@@ -1390,7 +1439,7 @@ def register_job_routes(
                 return Response(
                     content=job.result_gzip,
                     media_type="application/json",
-                    headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+                    headers={"Content-Encoding": "gzip", "Vary": "Accept, Accept-Encoding"},
                 )
             if job.result_json is None:
                 return JSONResponse({"detail": "job result no longer available"}, status_code=404)
@@ -1415,16 +1464,16 @@ def register_job_routes(
             return Response(
                 content=zbody,
                 media_type="application/json",
-                headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                headers={"Content-Encoding": "zstd", "Vary": "Accept, Accept-Encoding"},
             )
         if encoding == "gzip" and len(body) >= _RESULT_GZIP_MIN_BYTES:
             gbody = await asyncio.to_thread(gzip.compress, body, GZIP_COMPRESSLEVEL)
             return Response(
                 content=gbody,
                 media_type="application/json",
-                headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+                headers={"Content-Encoding": "gzip", "Vary": "Accept, Accept-Encoding"},
             )
-        return Response(content=body, media_type="application/json")
+        return Response(content=body, media_type="application/json", headers={"Vary": "Accept"})
 
     @app.get("/papers/jobs/{job_id}/references")
     async def job_references(  # pyright: ignore[reportUnusedFunction]

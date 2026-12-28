@@ -148,10 +148,12 @@ Fetch up to 500 finished job results in a single response. Send JSON
 `{"job_ids": [...], "format": "jsonl-zst" | "jsonl" | "parquet" | "bibr"}`
 (default `"jsonl-zst"`). With `"format": "bibr"`, returns a single multi-paper
 `.bibr` archive (`application/vnd.bibr.archive+zip`, optional
-`"profile": "full" | "core"`, default `"full"`). Optional `"tables"` projects
-NDJSON/Parquet responses and cannot be combined with `"format": "bibr"`.
-Response headers `X-Bibr-Succeeded-Count` and `X-Bibr-Missing-Count` report
-included and missing jobs.
+`"profile": "full" | "core"`, default `"full"`); duplicate `paper_id` values
+across jobs return `409` (use `jsonl-zst`/`parquet` or fetch duplicate jobs
+separately), and batches exceeding 128 MiB of raw JSON return `413`. Optional
+`"tables"` projects NDJSON/Parquet responses and cannot be combined with
+`"format": "bibr"`. Response headers `X-Bibr-Succeeded-Count` and
+`X-Bibr-Missing-Count` report included and missing jobs.
 
 #### `GET /papers/jobs/{id}/references`
 

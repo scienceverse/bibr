@@ -499,6 +499,10 @@ class ArchiveWriter:
         block_idx = len(self._blocks_meta)
         block_name = f"papers/{block_idx:05d}.jsonl.zst"
         raw = b"".join(self._block_lines)
+        if len(raw) > _MAX_BLOCK_RAW_BYTES:
+            raise ArchiveError(
+                f"Archive block {block_name!r} exceeds maximum block size ({_MAX_BLOCK_RAW_BYTES} bytes)"
+            )
         raw_sha256 = hashlib.sha256(raw).hexdigest()
         compressed = zstd_compress(raw, level=self.compression_level)
         zstd_sha256 = hashlib.sha256(compressed).hexdigest()
@@ -554,6 +558,10 @@ class ArchiveWriter:
         # Stream any newly seen figure blobs directly to the ZIP archive (O(1) RAM).
         for blob_name, raw_bytes in sorted(paper_blobs.items()):
             if blob_name not in self._written_blobs:
+                if len(raw_bytes) > _MAX_FIGURE_BYTES:
+                    raise ArchiveError(
+                        f"Figure blob {blob_name!r} exceeds maximum size ({_MAX_FIGURE_BYTES} bytes)"
+                    )
                 blob_sha = hashlib.sha256(raw_bytes).hexdigest()
                 self._zf.writestr(_make_zipinfo(blob_name), raw_bytes)
                 self._written_blobs[blob_name] = (len(raw_bytes), blob_sha)

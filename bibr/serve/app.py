@@ -389,12 +389,31 @@ def _build_server(upload_stores: list["UploadStore"]) -> BibrServer:
     )
     app = FastAPI()
     server = BibrServer(app, worker)
-    # Innermost first: gzip (level 3 from 1000 bytes; it compresses on the
-    # event loop, where Starlette's default level 9 is much slower), then
+    # Innermost first: gzip (level 3 from 1000 bytes; excludes already-compressed
+    # .bibr and Parquet responses, and guarded so gzip;q=0 is respected), then
     # the body cap, which also covers bodies sent without a length.
-    app.add_middleware(
-        GZipMiddleware, minimum_size=GZIP_MIN_BYTES, compresslevel=GZIP_COMPRESSLEVEL
+    from bibr.serve.ingress import (
+        ARCHIVE_MEDIA_TYPE,
+        PARQUET_MEDIA_TYPE,
+        GZipAcceptEncodingGuard,
     )
+
+    gzip_kwargs: dict[str, Any] = {
+        "minimum_size": GZIP_MIN_BYTES,
+        "compresslevel": GZIP_COMPRESSLEVEL,
+    }
+    try:
+        from starlette.middleware.gzip import DEFAULT_EXCLUDED_CONTENT_TYPES
+
+        gzip_kwargs["exclude_content_types"] = (
+            *DEFAULT_EXCLUDED_CONTENT_TYPES,
+            ARCHIVE_MEDIA_TYPE,
+            PARQUET_MEDIA_TYPE,
+        )
+    except ImportError:
+        pass
+    app.add_middleware(GZipMiddleware, **gzip_kwargs)
+    app.add_middleware(GZipAcceptEncodingGuard)
     app.add_middleware(BodySizeLimit, max_size=max_payload_size)
 
     configure_multipart_spooling(Settings.pipeline.upload_spool_memory_bytes)
@@ -597,6 +616,11 @@ def _build_server(upload_stores: list["UploadStore"]) -> BibrServer:
             ),
             allow_methods=Settings.cors.allow_methods,
             allow_headers=Settings.cors.allow_headers,
+            expose_headers=[
+                "Content-Disposition",
+                "X-Bibr-Succeeded-Count",
+                "X-Bibr-Missing-Count",
+            ],
         )
 
     # Scrub credential-shaped substrings from server logs, including SDK
