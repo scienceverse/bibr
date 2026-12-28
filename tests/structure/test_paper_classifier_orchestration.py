@@ -70,7 +70,6 @@ async def test_classify_returns_full_tuple_when_configured(monkeypatch):
 
 async def test_disabled_classifier_short_circuits(monkeypatch):
     monkeypatch.setattr(Settings.ml, "paper_classifier_model_id", None)
-    assert pc._get_paper_model() is None
     assert await pc._get_paper_model_async() is None
     assert await pc.classify_paper_async("t", "a") is None
 

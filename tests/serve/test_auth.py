@@ -1,7 +1,7 @@
 import pytest
 
 pytest.importorskip("fastapi")
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.testclient import TestClient
 
 
@@ -16,13 +16,22 @@ def _restore_api_key():
 
 def _build_app(api_key: str | None):
     from bibr.config import Settings
-    from bibr.serve.auth import require_api_key
+    from bibr.serve.auth import check_bearer
 
     Settings.auth.api_key = api_key  # mutated for test only
     app = FastAPI()
 
+    async def _bearer(authorization: str | None = Header(default=None)) -> None:
+        detail = check_bearer(authorization)
+        if detail is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=detail,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     @app.get("/protected")
-    async def protected(_=Depends(require_api_key)):
+    async def protected(_=Depends(_bearer)):
         return {"ok": True}
 
     return app

@@ -1068,19 +1068,18 @@ def test_level0_unknown_section_is_body():
 
 
 class TestSuperscriptCitationDetection:
-    """A closing brace is neither ``\\w`` nor ``$``, so the two lookbehinds
-    guarding SUPERSCRIPT_CITE_RE let a braced LaTeX base through and the
-    exponent was detected as a bib citation."""
+    """Braced LaTeX bases ($\\mathrm{cm}^{2}$) must stay intact while prose
+    citation superscripts are stripped."""
 
     def test_braced_latex_base_is_not_a_citation(self):
-        from bibr.structure.citation_linker import SUPERSCRIPT_CITE_RE
-
-        assert not SUPERSCRIPT_CITE_RE.search(r"measured $\mathrm{cm}^{2}$ in area")
+        sents = [_sent(0, r"measured $\mathrm{cm}^{2}$ in area")]
+        strip_citation_superscripts(sents, [])
+        assert sents[0].text == r"measured $\mathrm{cm}^{2}$ in area"
 
     def test_word_carried_superscript_is_still_a_citation(self):
-        from bibr.structure.citation_linker import SUPERSCRIPT_CITE_RE
-
-        assert SUPERSCRIPT_CITE_RE.search("as reported. ^{12} in trials")
+        sents = [_sent(0, "as reported. ^{12} in trials")]
+        strip_citation_superscripts(sents, [])
+        assert sents[0].text == "as reported.  in trials"
 
 
 class TestStripCitationSuperscripts:

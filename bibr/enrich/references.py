@@ -1158,36 +1158,6 @@ def _families_overlap(ref_authors: str, families: list[str]) -> bool:
     )
 
 
-def _score_candidate(
-    ref_title: str,
-    cand_title: str,
-    ref_year: int | None,
-    cand_year: int | None,
-    ref_authors: str | None,
-    cand_families: list[str],
-) -> float:
-    """Shared rapidfuzz scoring for one candidate, source-agnostic.
-
-    token_sort_ratio on lowercased titles; year >2 apart -> x0.5; title >= threshold
-    with author surnames present but no overlap -> x0.7. An organization author
-    (a ``name`` with no family) carries no surname to compare, so it is no
-    evidence against the match.
-    """
-    pre_score = fuzz.token_sort_ratio(ref_title.lower(), cand_title.lower())
-    final_score = float(pre_score)
-    if ref_year and ref_year > 0 and cand_year and abs(ref_year - cand_year) > 2:
-        final_score *= 0.5
-    cand_families = [f for f in cand_families if f]
-    if (
-        ref_authors
-        and pre_score >= _TITLE_MATCH_THRESHOLD
-        and cand_families
-        and not _families_overlap(ref_authors, cand_families)
-    ):
-        final_score *= 0.7
-    return final_score
-
-
 @dataclass(frozen=True)
 class _TitleCandidate:
     """A title-search candidate reduced to what the title matcher compares,
@@ -1329,7 +1299,7 @@ def _best_title_candidate(
             continue
         if cand.work_type in _VETOED_WORK_TYPES:
             continue
-        # Penalties in _score_candidate only scale downward (<= 1.0), so any
+        # Year/author penalties below only scale downward (<= 1.0), so any
         # candidate whose raw title similarity cannot beat both the threshold
         # and current best_score can be rejected before expensive regex vetoes.
         pre_score = float(fuzz.token_sort_ratio(ref_title_lower, cand.title.lower()))

@@ -3753,19 +3753,6 @@ class MediaHandlersMixin(PDFParserState):
         return None, None
 
     @classmethod
-    def _parse_html_table(
-        cls, html: str, *, parser: HtmlParserName = "lxml"
-    ) -> pd.DataFrame | None:
-        """Parse an HTML ``<table>`` string into a DataFrame.
-
-        Handles the ``<tr>/<td>/<th>`` markup returned by the OCR engine with
-        :func:`~bibr.structure.html_table.html_table_frame`, so every cell is
-        the text as printed.  Returns ``None`` on any parse failure.
-        """
-        df, _ = cls._parse_html_table_with_header_depth(html, parser=parser)
-        return df
-
-    @classmethod
     def _parse_markdown_table(cls, markdown: str) -> pd.DataFrame | None:
         """Parse a markdown table string into a DataFrame.
 

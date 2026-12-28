@@ -1,4 +1,4 @@
-"""Zstd and gzip compression helpers backed by PyArrow (zero extra dependencies).
+"""Zstd compression and HTTP content-encoding helpers backed by PyArrow (zero extra deps).
 
 ``pyarrow`` is a core dependency of bibr and bundles ``libzstd``, producing
 standard RFC-8878 Zstandard frames (magic ``28 b5 2f fd``) readable by ``zstd``,
@@ -7,13 +7,10 @@ DuckDB, Polars, browsers, curl, and ``httpx``/``zstandard``.
 
 from __future__ import annotations
 
-import gzip
 from functools import lru_cache
 
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
-GZIP_MAGIC = b"\x1f\x8b"
 DEFAULT_ZSTD_LEVEL = 3
-DEFAULT_GZIP_LEVEL = 3
 
 
 @lru_cache(maxsize=16)
@@ -41,23 +38,6 @@ def zstd_decompress(data: bytes | bytearray | memoryview) -> bytes:
 def is_zstd(data: bytes | bytearray | memoryview) -> bool:
     """Whether *data* starts with the RFC-8878 Zstandard magic bytes."""
     return len(data) >= 4 and bytes(data[:4]) == ZSTD_MAGIC
-
-
-def is_gzip(data: bytes | bytearray | memoryview) -> bool:
-    """Whether *data* starts with the RFC-1952 gzip magic bytes."""
-    return len(data) >= 2 and bytes(data[:2]) == GZIP_MAGIC
-
-
-def gzip_compress(
-    data: bytes | bytearray | memoryview, *, level: int = DEFAULT_GZIP_LEVEL
-) -> bytes:
-    """Compress *data* into an RFC-1952 gzip frame."""
-    return gzip.compress(data, compresslevel=level)
-
-
-def gzip_decompress(data: bytes | bytearray | memoryview) -> bytes:
-    """Decompress an RFC-1952 gzip frame."""
-    return gzip.decompress(data)
 
 
 def negotiate_encoding(accept_encoding: str | None) -> str | None:

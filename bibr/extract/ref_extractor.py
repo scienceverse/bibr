@@ -392,26 +392,6 @@ def _prepare_segment_candidates(
     return kept_segments, tuple(kept_spans), duplicate_rate, tuple(sorted(reasons))
 
 
-def _prepare_segmented_references(
-    ref_text: str, spans: list[tuple[int, int]] | tuple[tuple[int, int], ...]
-) -> tuple[list[str], tuple[tuple[int, int], ...], float, tuple[str, ...]]:
-    """Deduplicate only exact source spans.
-
-    A repeated singleton at another offset remains: exact surface equality is
-    not enough to establish duplication. The same holds for a whole repeated
-    run at distinct offsets. A replay is suppressed only when a segmentation
-    path selects the same physical source spans again (the ord227 evidence).
-    """
-    segments: list[str] = []
-    valid_spans: list[tuple[int, int]] = []
-    for start, end in spans:
-        if start < 0 or end <= start or end > len(ref_text):
-            continue
-        segments.append(ref_text[start:end])
-        valid_spans.append((start, end))
-    return _prepare_segment_candidates(ref_text, segments, tuple(valid_spans))
-
-
 def _source_character_coverage(ref_text: str, spans: tuple[tuple[int, int], ...]) -> float | None:
     if not ref_text:
         return None

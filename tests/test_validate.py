@@ -603,7 +603,7 @@ class TestDocxLyingDeclaredSize:
     def test_patched_central_directory_size_is_corrupted(self):
         import zipfile
 
-        from bibr.input.validate import _check_docx_corruption
+        from bibr.input.validate import _inspect_docx
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -627,4 +627,5 @@ class TestDocxLyingDeclaredSize:
         with zipfile.ZipFile(io.BytesIO(lying)) as zf:
             with pytest.raises(zipfile.BadZipFile):
                 zf.open("word/document.xml").read()
-        assert _check_docx_corruption(lying) is True
+        corrupted, _ = _inspect_docx(lying)
+        assert corrupted is True

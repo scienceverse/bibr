@@ -2792,13 +2792,6 @@ class JatsParser:
             self._process_container(foot, section_id, 0)
 
     @staticmethod
-    def _table_to_df(table_el) -> pd.DataFrame | None:
-        """Convert a JATS/XHTML ``<table>`` to a DataFrame; ``None`` on failure."""
-        if table_el is None:
-            return None
-        return JatsParser._tables_to_df([table_el])
-
-    @staticmethod
     def _tables_to_df(table_els: list, budget: TableBudget | None = None) -> pd.DataFrame | None:
         """Combine every ``<table>`` of a wrap into one DataFrame.
 

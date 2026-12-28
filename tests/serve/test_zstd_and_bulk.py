@@ -3,6 +3,7 @@ RemoteExecutor Zstd + bulk status polling, and serve Zstd/projection/bulk routes
 
 from __future__ import annotations
 
+import gzip
 import json
 import multiprocessing
 from unittest.mock import MagicMock
@@ -14,9 +15,6 @@ from bibr.batch.remote import RemoteExecutor, RemoteOptions
 from bibr.export.json_export import _export_paper_payload
 from bibr.serve.worker import _IPC_ZSTD_MIN_BYTES, PreEncodedJson
 from bibr.utils.compression import (
-    gzip_compress,
-    gzip_decompress,
-    is_gzip,
     is_zstd,
     negotiate_encoding,
     zstd_compress,
@@ -27,16 +25,15 @@ from tests.export.conftest import _demo_paper
 # --- compression utilities ---------------------------------------------------
 
 
-def test_zstd_and_gzip_roundtrip_and_magic_bytes():
+def test_zstd_roundtrip_and_magic_bytes():
     raw = (b'{"text": "scientific extraction payload"} ' * 100).strip()
     z = zstd_compress(raw, level=3)
-    g = gzip_compress(raw)
-    assert is_zstd(z) and not is_gzip(z)
-    assert is_gzip(g) and not is_zstd(g)
-    assert not is_zstd(raw) and not is_gzip(raw)
+    g = gzip.compress(raw)
+    assert is_zstd(z)
+    assert not is_zstd(g)
+    assert not is_zstd(raw)
     assert len(z) < len(raw) // 5
     assert zstd_decompress(z) == raw
-    assert gzip_decompress(g) == raw
 
 
 @pytest.mark.parametrize(
@@ -201,7 +198,7 @@ async def test_bz1_cache_envelope_zero_parse_worker_hit_and_filename_rewrite():
     )
 
     # 4. Legacy gzip cache entry still decodes transparently.
-    legacy_gz = gzip_compress(raw)
+    legacy_gz = gzip.compress(raw)
     hit_legacy = await api._decode_cached_response(
         "k",
         legacy_gz,

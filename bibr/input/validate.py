@@ -250,25 +250,6 @@ def _inspect_docx(file_content: bytes) -> tuple[bool, bool]:
         return True, False
 
 
-def _check_docx_corruption(file_content: bytes) -> bool:
-    """Check if a DOCX file appears corrupted.
-
-    A DOCX is a zip archive containing ``word/document.xml``. Truncated
-    archives, non-zip bytes, zips without the wordprocessing part
-    (e.g. an xlsx renamed to .docx), and archives whose declared
-    uncompressed sizes exceed sane ceilings (zip bombs) are all flagged
-    so they fail at validation rather than deep in the parse stage.
-
-    Args:
-        file_content: Raw DOCX bytes.
-
-    Returns:
-        True if the file appears corrupted.
-    """
-    corrupted, _ = _inspect_docx(file_content)
-    return corrupted
-
-
 def _xml_localname(el) -> str:
     tag = el.tag
     return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""

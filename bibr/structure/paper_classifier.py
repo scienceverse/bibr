@@ -387,11 +387,6 @@ def canonicalize_oecd_l2_any(raw: str | None) -> str:
 _paper_model_cache: ClassifierCache[PaperClassifier] = ClassifierCache("paper")
 
 
-def _get_paper_model(settings: GlobalSettings | None = None) -> PaperClassifier | None:
-    """Load the configured classifier. Async callers must use _get_paper_model_async."""
-    return _paper_model_cache.get(paper_classifier_common.load_paper_classifier, settings)
-
-
 async def _get_paper_model_async(
     settings: GlobalSettings | None = None,
 ) -> PaperClassifier | None:

@@ -246,10 +246,6 @@ def _is_layout_model(model_name: str) -> bool:
     return _resolve_model_profile(model_name).kind == "layout"
 
 
-def _is_dp_model(model_name: str) -> bool:
-    return _resolve_model_profile(model_name).dp
-
-
 def _find_prequantized_layout_ir(model_path: Path) -> Path | None:
     """Locate a pre-quantized OpenVINO hybrid INT8 IR for a layout model, if present."""
     env_ir = os.environ.get("BIBR_LAYOUT_OV_INT8_IR", "").strip()

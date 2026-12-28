@@ -22,9 +22,9 @@ def _no_gradio_analytics(monkeypatch):
 
 
 def test_status_md_includes_refs_strategy():
-    md = _build_status_md("glm-mlx", "google", "gemini-flash", refs_strategy="ner")
+    md = _build_status_md("glm-rapid-mlx", "google", "gemini-flash", refs_strategy="ner")
     assert "**Reference parsing:** the local model (`ner`)" in md
-    assert "OCR with `glm-mlx`" in md
+    assert "OCR with `glm-rapid-mlx`" in md
 
 
 def _capture_pipeline_kwargs(monkeypatch):
@@ -61,7 +61,7 @@ def test_create_local_demo_defaults_ocr_cache_on(monkeypatch, caplog, _cache_ocr
     section.model_fields_set.discard("ocr")
 
     with caplog.at_level(logging.INFO):
-        local_app.create_local_demo(ocr_backend="glm-mlx")
+        local_app.create_local_demo(ocr_backend="glm-rapid-mlx")
 
     assert section.ocr is True
     assert any("OCR disk cache" in r.message for r in caplog.records)
@@ -79,7 +79,7 @@ def test_create_local_demo_leaves_ocr_cache_off_when_deleting_files(
     section.model_fields_set.discard("ocr")
 
     with caplog.at_level(logging.INFO):
-        local_app.create_local_demo(ocr_backend="glm-mlx")
+        local_app.create_local_demo(ocr_backend="glm-rapid-mlx")
 
     assert section.ocr is False
     assert not any("OCR disk cache" in r.message for r in caplog.records)
@@ -98,7 +98,7 @@ def test_create_local_demo_respects_explicit_ocr_cache(
     section.model_fields_set.add("ocr")
 
     with caplog.at_level(logging.INFO):
-        local_app.create_local_demo(ocr_backend="glm-mlx")
+        local_app.create_local_demo(ocr_backend="glm-rapid-mlx")
 
     assert section.ocr is explicit
     assert not any("OCR disk cache" in r.message for r in caplog.records)

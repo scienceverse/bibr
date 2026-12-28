@@ -66,13 +66,13 @@ def test_should_use_openvino_cpu_guards(tmp_path, monkeypatch):
         ovr.should_use_openvino_cpu(big_fp32)
 
 
-def test_is_dp_model_keeps_sat_and_text_segmenter_off_throughput_streams():
+def test_model_profile_keeps_sat_and_text_segmenter_off_throughput_streams():
     """FP16 wtpsplit-sat and sequential reference text segmenter must stay on LATENCY."""
-    assert ovr._is_dp_model("wtpsplit-sat") is False
-    assert ovr._is_dp_model("reference text segmenter") is False
-    assert ovr._is_dp_model("layout (ONNX)") is True
-    assert ovr._is_dp_model("NER reference parser (ONNX)") is True
-    assert ovr._is_dp_model("section classifier (ONNX)") is False
+    assert ovr._resolve_model_profile("wtpsplit-sat").dp is False
+    assert ovr._resolve_model_profile("reference text segmenter").dp is False
+    assert ovr._resolve_model_profile("layout (ONNX)").dp is True
+    assert ovr._resolve_model_profile("NER reference parser (ONNX)").dp is True
+    assert ovr._resolve_model_profile("section classifier (ONNX)").dp is False
     assert ovr._resolve_model_profile("layout (ONNX)").force_f32 is True
     assert ovr._resolve_model_profile("NER reference parser (ONNX)").force_f32 is True
 

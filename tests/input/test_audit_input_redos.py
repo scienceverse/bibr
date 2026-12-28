@@ -144,7 +144,7 @@ def test_every_ref_list_in_a_body_without_back_matter_is_read():
 def _jats_table(rows: str):
     from bibr.input.jats_native import JatsParser
 
-    table = JatsParser._table_to_df(etree.fromstring(f"<table>{rows}</table>"))
+    table = JatsParser._tables_to_df([etree.fromstring(f"<table>{rows}</table>")])
     assert table is not None
     return table
 

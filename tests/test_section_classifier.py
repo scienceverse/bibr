@@ -738,11 +738,20 @@ class TestTrainedModelLoadGuard:
     def test_concurrent_first_loads_are_single_flight(self, monkeypatch):
         import concurrent.futures
 
+        from bibr.structure import section_classifier_common
+
         record = []
         sc = self._patch_loader(monkeypatch, record)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-            results = list(ex.map(lambda _: sc._get_trained_model(), range(4)))
+            results = list(
+                ex.map(
+                    lambda _: sc._model_cache.get(
+                        section_classifier_common.load_section_classifier, None
+                    ),
+                    range(4),
+                )
+            )
 
         assert len(record) == 1, f"model loaded {len(record)} times"
         assert all(r is results[0] for r in results)

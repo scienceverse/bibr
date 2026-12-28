@@ -1,11 +1,8 @@
 """Consecutive-repeat detection: cost and equivalence.
 
-``_find_consecutive_repeat`` uses a backreference + non-greedy quantifier
-pattern whose cost is superlinear in the searched length (2,048 chars ≈ 16 ms,
-32,768 ≈ 4.3 s, 50,000 ≈ 11 s). On 131,199 real OCR regions, 737 of the 943
-regions over 2,048 characters produced no repeat at all — pure waste with an
-unbounded tail. An exact O(n) n-gram precondition skips the search in that
-case without changing any result.
+``_find_consecutive_repeat`` uses dyadic-block anchor search in O(N log N) time
+instead of superlinear regex backtracking so long non-repetitive OCR regions
+stay fast while genuine repeats are still collapsed.
 """
 
 from __future__ import annotations
@@ -13,7 +10,7 @@ from __future__ import annotations
 import random
 import time
 
-from bibr.ocr.postprocess import _find_consecutive_repeat, _has_repeated_ngram
+from bibr.ocr.postprocess import _find_consecutive_repeat
 
 
 def _unrepetitive(length: int) -> str:
@@ -47,24 +44,21 @@ def test_repeat_after_a_prefix_keeps_the_prefix():
     assert result.startswith(text[:100])
 
 
-def test_ngram_gate_is_a_necessary_condition_not_a_heuristic():
-    """A unit repeated N times contains its own leading 10-gram N times."""
+def test_below_min_repeats_threshold_is_not_truncated():
     unit = "abcdefghijklmno"
 
-    assert _has_repeated_ngram(unit * 10, 10, 10)
-    assert not _has_repeated_ngram(unit * 9, 10, 10)
+    assert _find_consecutive_repeat(unit * 10, min_unit_len=10, min_repeats=10) == unit
+    assert _find_consecutive_repeat(unit * 9, min_unit_len=10, min_repeats=10) is None
 
 
-def test_non_repetitive_region_is_rejected_without_running_the_regex():
+def test_non_repetitive_region_is_rejected_quickly():
     text = _unrepetitive(50_000)
-
-    assert not _has_repeated_ngram(text, 10, 10)
 
     started = time.perf_counter()
     assert _find_consecutive_repeat(text) is None
     elapsed = time.perf_counter() - started
 
-    # The unguarded search took ~11 s at this length.
+    # The old regex search took ~11 s at this length.
     assert elapsed < 0.5, f"took {elapsed:.3f}s"
 
 

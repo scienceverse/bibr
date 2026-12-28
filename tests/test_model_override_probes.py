@@ -263,7 +263,9 @@ def test_the_shipped_classifiers_are_not_probed(tmp_path, monkeypatch):
     assert _load_paper(_copy("paper", tmp_path / "paper")) is not None
 
 
-def test_a_failed_classifier_probe_stops_the_preflight_and_the_lazy_load(tmp_path, monkeypatch):
+async def test_a_failed_classifier_probe_stops_the_preflight_and_the_lazy_load(
+    tmp_path, monkeypatch
+):
     from bibr.structure import paper_classifier, section_classifier
 
     section = _copy("section", tmp_path / "section")
@@ -282,9 +284,9 @@ def test_a_failed_classifier_probe_stops_the_preflight_and_the_lazy_load(tmp_pat
     monkeypatch.setattr(section_classifier._model_cache, "_entry", None)
     monkeypatch.setattr(paper_classifier._paper_model_cache, "_entry", None)
     with pytest.raises(ModelOverrideError, match="ML_SECTION_CLASSIFIER_MODEL_ID"):
-        section_classifier._get_trained_model(settings)
+        await section_classifier._get_trained_model_async(settings)
     with pytest.raises(ModelOverrideError, match="ML_PAPER_CLASSIFIER_MODEL_ID"):
-        paper_classifier._get_paper_model(settings)
+        await paper_classifier._get_paper_model_async(settings)
     assert section_classifier._model_cache._entry is None  # nothing cached for a failure
     assert paper_classifier._paper_model_cache._entry is None
 

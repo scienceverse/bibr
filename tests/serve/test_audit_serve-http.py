@@ -372,15 +372,24 @@ def _restore_api_key():
 def _bearer_status(settings, key, header_bytes):
     """Status for a request whose Authorization header carries exactly these
     bytes (TestClient would re-encode a non-UTF-8 header as UTF-8)."""
-    from fastapi import Depends
+    from fastapi import Depends, Header, HTTPException, status
 
-    from bibr.serve.auth import require_api_key
+    from bibr.serve.auth import check_bearer
 
     settings.auth.api_key = key
     app = FastAPI()
 
+    async def _bearer(authorization: str | None = Header(default=None)) -> None:
+        detail = check_bearer(authorization)
+        if detail is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=detail,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     @app.get("/protected")
-    async def protected(_=Depends(require_api_key)):
+    async def protected(_=Depends(_bearer)):
         return {"ok": True}
 
     scope = {
