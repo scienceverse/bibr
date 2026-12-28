@@ -148,9 +148,90 @@ jobs:
         if: always()
         run: uv cache prune --ci
 
+  release-attestation:
+    name: Verify release attestation and offline model contracts
+    needs: validate
+    runs-on: >-
+      ${{ github.event.repository.private &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+      && vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install locked uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
+
+      - name: Install release verification environment
+        run: uv sync --locked --extra all
+
+      - name: Verify Schema v13 conformance and release-gate suite
+        run: >-
+          uv run --locked pytest -q
+          tests/export/test_schema_conformance.py
+          tests/export/test_v13_boundary_conformance.py
+          tests/export/test_reader_contract.py
+          tests/test_release_gates.py
+
+      - name: Verify static pinned model contracts
+        run: uv run --locked python scripts/check_model_contracts.py
+
+      - name: Verify signed bibr-validation release attestation and offline model contracts
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          ATTESTATION_PATH: ${{ vars.RELEASE_ATTESTATION_PATH || 'ci/release-attestation.json' }}
+          RELEASE_ATTESTATION_KEY: ${{ secrets.RELEASE_ATTESTATION_KEY }}
+          REQUIRE_SIGNED_ATTESTATION: ${{ vars.REQUIRE_SIGNED_ATTESTATION || '' }}
+        run: |
+          if [[ "$EVENT_NAME" == "push" && "$REF_NAME" == refs/tags/v* ]]; then
+            args=(
+              "$ATTESTATION_PATH"
+              --expected-commit "$GITHUB_SHA"
+              --expected-version "$RELEASE_VERSION"
+              --verify-source-tree
+            )
+            if [[ -n "$RELEASE_ATTESTATION_KEY" || "$REQUIRE_SIGNED_ATTESTATION" == "true" ]]; then
+              args+=(--require-signature)
+            fi
+            uv run --locked python scripts/verify_release_attestation.py "${args[@]}"
+          elif [[ -f "$ATTESTATION_PATH" ]]; then
+            args=(
+              "$ATTESTATION_PATH"
+              --expected-commit "$GITHUB_SHA"
+              --expected-version "$RELEASE_VERSION"
+            )
+            if [[ "$RUNNER_ENVIRONMENT" != "self-hosted" ]]; then
+              args+=(--skip-model-contracts)
+            fi
+            if [[ -n "$RELEASE_ATTESTATION_KEY" || "$REQUIRE_SIGNED_ATTESTATION" == "true" ]]; then
+              args+=(--require-signature)
+            fi
+            uv run --locked python scripts/verify_release_attestation.py "${args[@]}"
+          else
+            if [[ "$RUNNER_ENVIRONMENT" == "self-hosted" ]]; then
+              uv run --locked python scripts/check_model_contracts.py --verify-manifests --offline
+            fi
+            echo "Manual rehearsal on main without ${ATTESTATION_PATH}; publishing jobs are disabled."
+          fi
+
+      - name: Prune uv cache
+        if: always()
+        run: uv cache prune --ci
+
   build-dist:
     name: Build and verify distributions once
-    needs: [validate, linux-tests, cross-platform-core]
+    needs: [validate, linux-tests, cross-platform-core, release-attestation]
     runs-on: >-
       ${{ github.event.repository.private &&
       (github.event_name != 'pull_request' ||
@@ -198,6 +279,33 @@ jobs:
         run: |
           "${RUNNER_TEMP}/bibr-release-smoke/bin/bibr" chew --sample -o "${RUNNER_TEMP}/sample.json"
           python3 scripts/ci/check_sample_export.py "${RUNNER_TEMP}/sample.json"
+
+      - name: Verify wheel digest against release attestation
+        if: >-
+          ${{ github.event_name == 'push'
+              && startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+          ATTESTATION_PATH: ${{ vars.RELEASE_ATTESTATION_PATH || 'ci/release-attestation.json' }}
+          RELEASE_ATTESTATION_KEY: ${{ secrets.RELEASE_ATTESTATION_KEY }}
+          REQUIRE_SIGNED_ATTESTATION: ${{ vars.REQUIRE_SIGNED_ATTESTATION || '' }}
+        run: |
+          wheels=(dist/*.whl)
+          if [[ ${#wheels[@]} -ne 1 ]]; then
+            echo "expected exactly one built wheel in dist/" >&2
+            exit 1
+          fi
+          args=(
+            "$ATTESTATION_PATH"
+            --expected-commit "$GITHUB_SHA"
+            --expected-version "$RELEASE_VERSION"
+            --wheel "${wheels[0]}"
+            --skip-model-contracts
+          )
+          if [[ -n "$RELEASE_ATTESTATION_KEY" || "$REQUIRE_SIGNED_ATTESTATION" == "true" ]]; then
+            args+=(--require-signature)
+          fi
+          python3 scripts/verify_release_attestation.py "${args[@]}"
 
       - name: Upload exact distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
