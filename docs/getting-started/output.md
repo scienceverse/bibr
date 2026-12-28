@@ -379,9 +379,11 @@ With `-o sample.json`, bibr writes the following files.
 A result that is not promotable, for example one with a blocking validation error, goes
 to `_quarantine/<disposition>/sample.json` beside the requested path instead (with its
 `.core.json`). The receipt stays next to the requested path and records the
-disposition, and the console says where the result went.
+disposition, and the console says where the result went. Writing a single-paper
+[`.bibr` archive](#archival-containers-bibr) with `-o sample.bibr` follows the same
+protocol using `sample.core.bibr` and `sample.bibr.receipt.json`.
 
-`bibr tables` and `bibr references` skip the side files when you point them at a folder.
+`bibr tables`, `bibr references` and `bibr pack` skip the side files when you point them at a folder.
 
 ## References and tables out of the JSON
 
@@ -438,3 +440,34 @@ sample_paper       3  2024 Reproducible placeholder documents for text-extractio
 
 See [R and Metacheck](../guides/r.md), [Batch runs](../guides/batch.md) and
 the [Python library](../guides/library.md) for working with a corpus.
+
+## Archival containers (`.bibr`)
+
+For compact long-term storage of one paper or a whole collection, write a
+`.bibr` archive instead of plain JSON.
+
+```bash
+bibr chew paper.pdf -o paper.bibr           # one paper → one .bibr archive
+bibr chew papers/ -o corpus.bibr            # 2+ papers → one multi-paper .bibr archive
+bibr pack results/ -o corpus.bibr           # pack JSON, Parquet tables or batch outputs
+```
+
+A `.bibr` file is an uncompressed ZIP container holding standard Zstandard-compressed
+columnar JSON blocks (up to 64 papers per block for cross-paper compression and fast
+random access), a compressed paper index with `export_sha256` and `content_sha256`
+digests, and content-addressed raw binary figure blobs (when `--figure-images` is used).
+
+By default (`--profile full`), decoding reconstructs the exact canonical v13 JSON export
+without losing any fields, including forward-compatible 13.x extensions. Pass
+`--profile core` to store the portable Core Paper Schema without internal extraction
+receipts, or `--compression-level 1..22` (default `19`) to trade speed for size.
+
+Every downstream command reads `.bibr` archives directly:
+
+```bash
+bibr inspect corpus.bibr                    # archive summary and paper index
+bibr inspect corpus.bibr --paper-id paper1  # one paper inside the archive
+bibr export-json corpus.bibr -o json/       # reconstruct exact v13 JSON files
+bibr tables corpus.bibr --out tables/       # convert to Parquet tables
+bibr references corpus.bibr -o refs.bib     # export bibliography
+```
