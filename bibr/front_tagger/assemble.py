@@ -6686,7 +6686,8 @@ def _assign_loose_emails(
     """Give an email printed away from the byline to the author it names.
 
     With ``rules``, of two names the address holds, one inside the other ("Berg"
-    and "Steinberg" in "omsteinberg@"), it names the longer.
+    and "Steinberg" in "omsteinberg@"), it names the longer. The second address of
+    an author who has one goes to nobody else ("Lin" in "long.chunlin@").
     """
     taken = {a.email for a in authors if a.email}
     for span in spans:
@@ -6697,7 +6698,7 @@ def _assign_loose_emails(
             continue
         local = _fold(email.split("@", 1)[0])
         if rules:
-            from bibr.extract.author_email_harvester import printed_contact
+            from bibr.extract.author_email_harvester import is_a_second_address, printed_contact
 
             # A local part may include a middle name shared with a different
             # author's surname. Prefer a unique full name printed with the address.
@@ -6720,6 +6721,16 @@ def _assign_loose_emails(
                         owner.email = email
                         taken.add(email)
                     continue
+            names = (
+                (
+                    " ".join(s.text for s in a.given),
+                    " ".join(s.text for s in a.family),
+                    bool(a.email),
+                )
+                for a in authors
+            )
+            if is_a_second_address(local, names):
+                continue
         matches = [
             a
             for a in authors

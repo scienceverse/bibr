@@ -17,7 +17,7 @@ import logging
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from functools import partial
+from functools import lru_cache, partial
 from itertools import islice, takewhile
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING
 from bibr.extract.affiliation_rules import _UNIT, _names_org
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from bibr.models import PaperAuthor
     from bibr.paper_contents import PaperContents
 
@@ -347,6 +349,52 @@ def _email_name_affinity(given: str | None, family: str | None, local_compact: s
     return any(
         len(family_compact) == 2 and local_compact.startswith(family_compact)
         for family_compact in _folds(family)
+    )
+
+
+@lru_cache(maxsize=4096)
+def _long_words(name: str | None) -> tuple[frozenset[str], ...]:
+    """The words of *name* with three letters or more, for each way to spell it in ASCII."""
+    return tuple(
+        frozenset(word for word in re.findall(r"[a-z]+", spelling) if len(word) >= 3)
+        for spelling in _letter_spellings(name)
+    )
+
+
+def _words_in_address(name: str | None, local_compact: str) -> list[str]:
+    """The words of *name*, three letters or more, that stand in an email local part."""
+    found = ([word for word in words if word in local_compact] for words in _long_words(name))
+    return max(found, key=lambda words: sum(map(len, words)))
+
+
+def _letters_spelled(given: str | None, family: str | None, local_compact: str) -> int:
+    """How many letters of an email local part an author's names spell."""
+    return sum(len(w) for name in (given, family) for w in _words_in_address(name, local_compact))
+
+
+def is_a_second_address(
+    local_compact: str, names: Iterable[tuple[str | None, str | None, bool]]
+) -> bool:
+    """Whether an address spells an author who has one already, and better than any other.
+
+    *names* holds the given name and the family name of each author and whether they have an
+    address. A word of the family name with four letters or more must be in this one: shorter
+    ones stand in addresses by chance ("lin" in "caroline"). An author without an address who
+    fits as well may own it.
+    """
+    names = list(names)
+    held = max(
+        (
+            _letters_spelled(given, family, local_compact)
+            for given, family, has_address in names
+            if has_address and any(len(w) >= 4 for w in _words_in_address(family, local_compact))
+        ),
+        default=0,
+    )
+    return held > 0 and not any(
+        _letters_spelled(given, family, local_compact) >= held
+        for given, family, has_address in names
+        if not has_address
     )
 
 
@@ -1167,6 +1215,20 @@ class AuthorEmailHarvester:
                 local = email.split("@", 1)[0].lower()
                 local_compact = re.sub(r"[^a-z0-9]", "", local)
 
+                # The second address of an author who has one: "Corresponding author:
+                # Ana Lindqvist, ana1@gmail.com, alindqvist@uni.edu". It is nobody else's,
+                # unless the initials of another author stand after it.
+                code = _INITIALS_AFTER_EMAIL_RE.match(sent.text[email_match.end() :])
+                if is_a_second_address(
+                    local_compact, ((a.given, a.family, bool(a.email)) for a in authors)
+                ) and not (
+                    code
+                    and _match_unique_by_initials(
+                        code.group(1), [a for a in authors if not a.email]
+                    )
+                ):
+                    continue
+
                 candidates: list[tuple[int, int, int, str, PaperAuthor]] = []
                 order_idx = 0
                 for family, family_authors in authors_by_family.items():
@@ -1219,7 +1281,14 @@ class AuthorEmailHarvester:
                             order_idx += 1
 
                 if candidates:
-                    candidates.sort(key=lambda c: (c[0], c[1], c[2]))
+                    candidates.sort(
+                        key=lambda c: (
+                            c[0],
+                            c[1],
+                            -_letters_spelled(c[4].given, c[4].family, local_compact),
+                            c[2],
+                        )
+                    )
                     _passing = [
                         c
                         for c in candidates
