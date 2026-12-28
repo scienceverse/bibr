@@ -2,6 +2,7 @@ import html.entities
 import re
 import unicodedata
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 # Raw PDF/native extraction and OCR can occasionally emit C0 control bytes in
 # readable text. Keep whitespace controls intact; strip the rest before text is
@@ -405,7 +406,7 @@ def strip_spurious_doi_resolver(url: str) -> str:
 _SCHEMELESS_URL_RE = re.compile(
     r"(?<![\w@/.:=~%+#&?\-\u200b\u200c\u200d\u2060\ufeff\u00ad])"
     r"((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,6}([a-z]{2,24}))"
-    r"(/[^\s<>\"'\]},;@]+)",
+    r"(/[^\s<>\"'\]},;@]*)",
     re.IGNORECASE,
 )
 
@@ -511,10 +512,15 @@ _BARE_KNOWN_HOST_RE = re.compile(
 )
 
 
+def _is_known_schemeless_host(host: str) -> bool:
+    """Whether *host* is one of ``_SCHEMELESS_KNOWN_HOSTS`` (or a subdomain)."""
+    low = host.lower()
+    return any(low == known or low.endswith("." + known) for known in _SCHEMELESS_KNOWN_HOSTS)
+
+
 def _is_linkable_host(host: str, tld: str) -> bool:
     """Whether a scheme-less *host* is read as a link (see the two lists above)."""
-    host = host.lower()
-    if any(host == known or host.endswith("." + known) for known in _SCHEMELESS_KNOWN_HOSTS):
+    if _is_known_schemeless_host(host):
         return True
     if tld.lower() not in _SCHEMELESS_TLDS:
         return False
@@ -633,10 +639,438 @@ _VIEW_ONLY_KEY_RE = re.compile(r"[?&]view_only=([0-9a-f]+)$")
 # of its repository's shape; joined with the next token it is.
 _KNOWN_DOI_SHAPES = {
     "10.5281": re.compile(r"zenodo\.\d+", re.IGNORECASE),
-    "10.6084": re.compile(r"m9\.figshare\.\d+(?:\.v\d+)?", re.IGNORECASE),
+    "10.6084": re.compile(r"m9\.figshare\.(?:c\.)?\d+(?:\.v\d+)?", re.IGNORECASE),
     "10.5061": re.compile(r"dryad\.[a-z0-9]+", re.IGNORECASE),
     "10.17605": re.compile(r"osf\.io/[a-z0-9]{5}", re.IGNORECASE),
+    "10.7910": re.compile(r"DVN/[A-Z0-9]{6,}", re.IGNORECASE),
+    "10.17632": re.compile(r"[a-z0-9]{10}(?:\.\d+)?", re.IGNORECASE),
 }
+
+# Host-aware path continuation rules for wrapped repository/registry URLs whose
+# identifiers are uppercase, all-letter, 5-6 digit, or camelCase slugs that the
+# generic case-sensitive _WRAP_PATH_TOKEN_RE intentionally rejects to avoid
+# swallowing prose like "COVID19", "Figure2", "2024", or "Results".
+_CLINICALTRIALS_PATHS = frozenset(
+    {
+        "/study/",
+        "/ct2/show/",
+        "/ct2/show/study/",
+        "/ct2/show/record/",
+        "/ct2/show/results/",
+    }
+)
+_NCT_TOKEN_RE = re.compile(r"^NCT\d{7,8}(?:[/?#][^\s]*)?$", re.IGNORECASE)
+_OSF_PREPRINT_PATH_RE = re.compile(r"^/preprints/[a-z0-9_-]+/$")
+_OSF_ID_SEG_RE = re.compile(r"^[A-Za-z0-9]{5}$")
+# Common 5-letter English prose/academic words that must NEVER be mistaken for
+# an all-letter 5-character OSF ID when prose follows "https://osf.io/ ".
+_OSF_PROSE_BLOCKLIST = frozenset(
+    {
+        "about",
+        "above",
+        "added",
+        "adult",
+        "after",
+        "again",
+        "ahead",
+        "along",
+        "alpha",
+        "among",
+        "anova",
+        "apart",
+        "aside",
+        "based",
+        "bayes",
+        "began",
+        "begin",
+        "begun",
+        "being",
+        "below",
+        "bring",
+        "broad",
+        "built",
+        "cases",
+        "cause",
+        "check",
+        "child",
+        "cited",
+        "claim",
+        "class",
+        "clean",
+        "clear",
+        "click",
+        "close",
+        "coded",
+        "codes",
+        "could",
+        "count",
+        "cover",
+        "covid",
+        "cross",
+        "curve",
+        "daily",
+        "dated",
+        "delay",
+        "delta",
+        "depth",
+        "draft",
+        "drawn",
+        "draws",
+        "drive",
+        "early",
+        "eight",
+        "email",
+        "empty",
+        "enter",
+        "entry",
+        "equal",
+        "error",
+        "event",
+        "every",
+        "exact",
+        "exist",
+        "extra",
+        "false",
+        "fewer",
+        "field",
+        "fifth",
+        "fifty",
+        "files",
+        "final",
+        "finds",
+        "first",
+        "fixed",
+        "focus",
+        "force",
+        "forms",
+        "forty",
+        "found",
+        "frame",
+        "fresh",
+        "front",
+        "fully",
+        "funds",
+        "gamma",
+        "given",
+        "gives",
+        "grant",
+        "graph",
+        "great",
+        "group",
+        "grown",
+        "guide",
+        "helps",
+        "hence",
+        "holds",
+        "hours",
+        "https",
+        "human",
+        "image",
+        "imply",
+        "index",
+        "inner",
+        "input",
+        "issue",
+        "items",
+        "joint",
+        "judge",
+        "kappa",
+        "keeps",
+        "known",
+        "label",
+        "large",
+        "later",
+        "layer",
+        "learn",
+        "least",
+        "leave",
+        "level",
+        "light",
+        "limit",
+        "lines",
+        "links",
+        "lists",
+        "local",
+        "logic",
+        "looks",
+        "lower",
+        "major",
+        "makes",
+        "match",
+        "maybe",
+        "means",
+        "meant",
+        "media",
+        "merge",
+        "might",
+        "minor",
+        "mixed",
+        "modal",
+        "model",
+        "month",
+        "moral",
+        "motor",
+        "multi",
+        "needs",
+        "never",
+        "newly",
+        "ninth",
+        "noise",
+        "north",
+        "noted",
+        "notes",
+        "novel",
+        "offer",
+        "often",
+        "older",
+        "omega",
+        "orcid",
+        "order",
+        "other",
+        "ought",
+        "outer",
+        "pages",
+        "panel",
+        "paper",
+        "parts",
+        "patch",
+        "pause",
+        "peace",
+        "phase",
+        "pilot",
+        "place",
+        "plain",
+        "plans",
+        "plots",
+        "point",
+        "power",
+        "press",
+        "price",
+        "prime",
+        "print",
+        "prior",
+        "proof",
+        "prove",
+        "query",
+        "quick",
+        "quite",
+        "quote",
+        "radio",
+        "raise",
+        "range",
+        "rapid",
+        "rated",
+        "rates",
+        "ratio",
+        "reach",
+        "react",
+        "reads",
+        "ready",
+        "refer",
+        "reply",
+        "reset",
+        "right",
+        "round",
+        "route",
+        "rules",
+        "rural",
+        "saved",
+        "scale",
+        "scene",
+        "scope",
+        "score",
+        "seems",
+        "sense",
+        "serve",
+        "seven",
+        "shall",
+        "shape",
+        "share",
+        "sheet",
+        "shift",
+        "short",
+        "shown",
+        "shows",
+        "sides",
+        "sight",
+        "sigma",
+        "since",
+        "sites",
+        "sixty",
+        "sizes",
+        "skill",
+        "sleep",
+        "slide",
+        "slope",
+        "small",
+        "sound",
+        "south",
+        "space",
+        "speak",
+        "speed",
+        "spent",
+        "split",
+        "staff",
+        "stage",
+        "stand",
+        "start",
+        "state",
+        "steps",
+        "still",
+        "stock",
+        "store",
+        "story",
+        "study",
+        "style",
+        "suite",
+        "table",
+        "taken",
+        "takes",
+        "tenth",
+        "terms",
+        "tests",
+        "their",
+        "theme",
+        "there",
+        "these",
+        "theta",
+        "think",
+        "third",
+        "those",
+        "three",
+        "title",
+        "today",
+        "tools",
+        "topic",
+        "total",
+        "trace",
+        "track",
+        "trade",
+        "train",
+        "trait",
+        "treat",
+        "trend",
+        "trial",
+        "truly",
+        "trust",
+        "truth",
+        "twice",
+        "types",
+        "under",
+        "union",
+        "units",
+        "unity",
+        "until",
+        "upper",
+        "urban",
+        "usage",
+        "users",
+        "using",
+        "usual",
+        "valid",
+        "value",
+        "video",
+        "views",
+        "visit",
+        "vital",
+        "voice",
+        "weeks",
+        "where",
+        "which",
+        "while",
+        "white",
+        "whole",
+        "whose",
+        "width",
+        "women",
+        "words",
+        "works",
+        "world",
+        "worse",
+        "worst",
+        "worth",
+        "would",
+        "write",
+        "wrong",
+        "wrote",
+        "years",
+        "yield",
+        "young",
+    }
+)
+_ZENODO_RECORD_PATHS = frozenset({"/records/", "/record/"})
+_ZENODO_ID_RE = re.compile(r"^\d{5,10}(?:[/?#][^\s]*)?$")
+_GITHUB_ORG_PATH_RE = re.compile(r"^/[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?/$")
+_GITHUB_REPO_SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
+_CAMEL_TRANSITION_RE = re.compile(r"[a-z][A-Z]")
+_ACRONYM_WORD_RE = re.compile(r"^[A-Z]{2,}[a-z]{2,}")
+_ARCHIVE_CAPTURE_PREFIX_RE = re.compile(
+    r"^https?://web\.archive\.org/web/\d{4,14}(?:[a-z]{2}_)?/$", re.IGNORECASE
+)
+
+
+def _split_host_and_path(raw: str) -> tuple[str, str]:
+    """Return lowercased host (without leading ``www.``) and path of *raw*."""
+    candidate = raw if "://" in raw else "https://" + raw
+    try:
+        parts = urlsplit(candidate)
+    except ValueError:
+        return "", ""
+    host = (parts.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    return host, parts.path or ""
+
+
+def _host_aware_path_wrap(raw: str, piece: str) -> bool:
+    """Host-specific continuation after ``/`` when *piece* matches the host's
+    expected identifier or repository-slug shape (preserving original case)."""
+    host, path = _split_host_and_path(raw)
+    if not host or not path:
+        return False
+    path_lower = path.lower()
+
+    if host == "clinicaltrials.gov":
+        return path_lower in _CLINICALTRIALS_PATHS and _NCT_TOKEN_RE.fullmatch(piece) is not None
+
+    if host == "osf.io":
+        if path_lower != "/" and not _OSF_PREPRINT_PATH_RE.fullmatch(path_lower):
+            return False
+        seg = re.split(r"[/?#]", piece, maxsplit=1)[0]
+        if not _OSF_ID_SEG_RE.fullmatch(seg):
+            return False
+        if seg.isdigit():
+            return False
+        # Reject TitleCase English words ("Where", "Study", "Table") and
+        # any 5-letter English prose word in the blocklist.
+        if seg.isalpha():
+            if seg[0].isupper() and seg[1:].islower():
+                return False
+            if seg.lower() in _OSF_PROSE_BLOCKLIST:
+                return False
+            return seg.islower() or seg.isupper()
+        # 5-char alnum mix (e.g. "4S8KV", "x7k2p"): reject TitleCase labels like "Fig2a".
+        return seg.islower() or seg.isupper()
+
+    if host == "zenodo.org":
+        return path_lower in _ZENODO_RECORD_PATHS and _ZENODO_ID_RE.fullmatch(piece) is not None
+
+    if host == "github.com":
+        if not _GITHUB_ORG_PATH_RE.fullmatch(path):
+            return False
+        seg = re.split(r"[/?#]", piece, maxsplit=1)[0]
+        if not _GITHUB_REPO_SEG_RE.fullmatch(seg):
+            return False
+        # Require strict repo-slug evidence (camelCase/PascalCase like "MyRepo",
+        # acronym+word like "RStudio"/"RNAseq", or explicit ".git") so generic
+        # prose ("Results", "COVID19", "Figure2", "2024") is never joined.
+        return bool(
+            _CAMEL_TRANSITION_RE.search(seg)
+            or _ACRONYM_WORD_RE.search(seg)
+            or seg.lower().endswith(".git")
+        )
+
+    return False
 
 
 def _wraps_known_doi(doi: str, token: str) -> bool:
@@ -709,7 +1143,17 @@ def _wrap_joins(raw: str, token: str) -> bool:
         if "/licenses/" in raw.lower() and re.fullmatch(r"\d+(?:\.\d+)+/?", piece):
             return True  # a licence version: ".../licenses/by/" / "4.0/"
         if _WRAP_PROSE_AFTER_SLASH_RE.fullmatch(piece):
-            return False  # "and/or", "n=200": the next words, not a path
+            return False  # "and/or", "n=200", "p=.03": the next words, not a path
+        # Do not glue an adjacent schemeless URL ("https://example.org/ github.com/a/b")
+        # unless *raw* is an archive capture prefix.
+        if (
+            not _ARCHIVE_CAPTURE_PREFIX_RE.fullmatch(raw)
+            and (adj := _SCHEMELESS_URL_RE.fullmatch(piece))
+            and _is_linkable_host(adj.group(1), adj.group(2))
+        ):
+            return False
+        if _host_aware_path_wrap(raw, piece):
+            return True
         return bool(_WRAP_PATH_TOKEN_RE.search(piece) or _WRAP_FILE_TOKEN_RE.fullmatch(piece))
     if last == "." and has_path and raw[-2:-1].isalnum():
         if piece[0].isupper() or _WRAP_SECTION_NUMBER_RE.fullmatch(piece):
@@ -955,14 +1399,30 @@ def _find_links(text: str, bare: bool) -> list[TextLink]:
             if not _is_linkable_host(match.group(1), match.group(2)):
                 continue
             # Straight after a URL that a line wrap cut short ("https://www.exam-
-            # ple.com/data"), this is the rest of that URL and not a second link.
-            if start and text[start - 1].isspace() and start - 1 in raw_ends:
+            # ple.com/data"), this is the rest of that URL and not a second link —
+            # unless this token starts a known repository host following a complete
+            # URL ("https://example.org/ github.com/org/MyRepo").
+            if (
+                start
+                and text[start - 1].isspace()
+                and start - 1 in raw_ends
+                and not _is_known_schemeless_host(match.group(1))
+            ):
                 continue
-            printed = clean_extracted_url(match.group(0))
-            path = printed[len(match.group(1)) :]
-            if not any(ch.isalnum() for ch in path) or overlaps(start, start + len(printed)):
+            piece, piece_end = match.group(0), match.end()
+            for _ in range(3):
+                wrapped = _wrap_rest(piece, text, piece_end)
+                if wrapped is None:
+                    break
+                piece, piece_end = wrapped
+                raw_ends.add(piece_end)
+            cleaned = clean_extracted_url(piece)
+            end = piece_end - (len(piece) - len(cleaned))
+            path = cleaned[len(match.group(1)) :]
+            if not any(ch.isalnum() for ch in path) or overlaps(start, end):
                 continue
-            links.append(TextLink(start, start + len(printed), "https://" + printed, printed))
+            printed = text[start:end]
+            links.append(TextLink(start, end, "https://" + cleaned, printed))
 
     if "." in text:
         for match in _BARE_KNOWN_HOST_RE.finditer(text):

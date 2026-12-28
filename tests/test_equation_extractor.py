@@ -743,9 +743,12 @@ class TestCompleteValues:
         ]
 
     def test_count_before_a_slash_is_kept(self):
-        # "12 of 20 cells" and "150 WT and 123 KO": the count is kept, cut at
-        # the slash, rather than dropped as a fraction
-        assert _components(_extract("It fired (C; n = 12/20 cells).")) == [("n", "", "=", "12")]
+        # Contract update (Phase 2.6): genuine part/whole sample counts with
+        # LHS n/N and 0 <= numerator <= denominator (e.g. "n = 12/20 cells",
+        # "n = 12/30") preserve their full "num/den" value, whereas two-group
+        # counts with numerator > denominator or slash-paired group labels
+        # ("n = 150/123 WT/KO") keep only the leading count "150".
+        assert _components(_extract("It fired (C; n = 12/20 cells).")) == [("n", "", "=", "12/20")]
         assert _components(_extract("It fell (p = .01; n = 150/123 WT/KO).")) == [
             ("p", "", "=", ".01"),
             ("n", "", "=", "150"),

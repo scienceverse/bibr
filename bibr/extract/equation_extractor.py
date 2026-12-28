@@ -98,35 +98,59 @@ _DELTA = r"(?:[Δ∆]\s?)?"
 # "χ 2 = 148.9", "χ 2 (4) = 2.09"
 _CHI_SQUARE = r"(?:χ|X)\s?[²2]"
 
-# Test statistics with parenthesized df: t(df), F(df1, df2), χ²(df),
-# X²(df, N=n), r(df) (APA correlation), H(df) (Kruskal-Wallis)
+# Test statistics with parenthesized/bracketed df: t(df), t[df], F(df1, df2),
+# χ²(df), X²(df, N=n), r(df) (APA correlation), H(df) (Kruskal-Wallis), plus
+# unparenthesized compact F degrees of freedom (F1,97, F 1, 97).
 _DF_STAT_NAMES = r"(?:F|t|r|H|" + _CHI_SQUARE + r")"
-_STAT_WITH_DF = re.compile(_DF_STAT_NAMES + r"\s*\(\s*[\d.,\s=Nn]+\s*\)")
+_COMPACT_F_WITH_DF = r"F\s?\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?"
+_STAT_WITH_DF = re.compile(
+    r"(?:"
+    + _DF_STAT_NAMES
+    + r"\s*(?:\(\s*[\d.,\s=Nn]+\s*\)|\[\s*[\d.,\s=Nn]+\s*\])|"
+    + _COMPACT_F_WITH_DF
+    + r")"
+)
 # χ² as OCR prints it inside $...$: "\chi^2", "\chi^{2}"
 _LATEX_CHI_SQUARE = r"(?:\\chi|X)\s*\^\s*(?:2|\{\s*2\s*\})"
+
+# Named / adjusted p-values kept under their own printed name (never silently
+# collapsed to bare "p"): pFWE, pFDR, p_adj, p adj, p-adj, p Bonferroni, etc.
+_ADJUSTED_P_NAMES = (
+    r"[pP](?:_|\s?[-‐‑–]\s?|\s)?"
+    r"(?:FWE|fwe|FDR|fdr|adj(?:usted)?|Adj|Bonf(?:erroni)?|bonf(?:erroni)?|Holm|holm"
+    r"|Mantel|mantel|corr(?:ected)?|BH|BY|uncorr(?:ected)?|exact|perm"
+    r"|one[-‐‑–\s]?sided|two[-‐‑–\s]?sided|one[-‐‑–\s]?tailed|two[-‐‑–\s]?tailed)"
+)
+
+# Confidence interval LHS spellings (used both with explicit comparators and
+# with comparator-less APA 7 bracketed intervals like "95% CI [1.1, 1.9]").
+_CI_LHS_PATTERN = r"(?:\d{1,2}(?:\.\d+)?\s*%\s*CI|95\s*%?\s*CI|CI)"
 
 # Simple named statistics (no parenthesized args)
 _STAT_SIMPLE_NAMES = (
     r"(?:"
     # Confidence intervals, with their level ("90% CI", "99.9% CI") before CI
-    r"\d{1,2}(?:\.\d+)?\s*%\s*CI|95\s*%?\s*CI|CI"
-    r"|R²|R2|adj\.\s*R²|adj\.\s*R2"  # R-squared variants
+    + _CI_LHS_PATTERN
+    + r"|R²|R2|adj\.\s*R²|adj\.\s*R2"  # R-squared variants
     # Eta and omega squared, partial or generalized, however the sub- and
-    # superscript are printed: "η²p", "ηp²", "ηₚ²", "ηG²", "ηg²", and as JATS, HTML
-    # and PDF text layers flatten them, "ηp2", "η2p", "η2 p", "η 2 p", "η p 2"
-    # and "η 2". Read piecemeal, the p of "η 2 p = .05" was a p-value.
-    r"|η(?:\s?[²2]\s?[pPₚGg]|\s?[pPₚGg]\s?[²2]|\s?[²2]|[pₚGg])?"
-    r"|ω(?:\s?[²2]\s?[pPₚGg]|\s?[pPₚGg]\s?[²2]|\s?[²2])"
+    # superscript are printed: "η²p", "ηp²", "ηₚ²", "η_p²", "ηG²", "ηg²",
+    # and as JATS, HTML and PDF text layers flatten them, "ηp2", "η2p",
+    # "η2 p", "η 2 p", "η p 2" and "η 2". Read piecemeal, the p of "η 2 p = .05"
+    # was a p-value.
+    r"|η(?:[\s_]?[²2][\s_]?[pPₚGg]|[\s_]?[pPₚGg][\s_]?[²2]|[\s_]?[²2]|[pₚGg])?"
+    r"|ω(?:[\s_]?[²2][\s_]?[pPₚGg]|[\s_]?[pPₚGg][\s_]?[²2]|[\s_]?[²2])"
     rf"|{_CHI_SQUARE}"  # chi-square printed without its df
-    r"|OR|RR|HR"  # odds/risk/hazard ratios
+    r"|aOR|aHR|aRR|IRR|OR|RR|HR"  # adjusted & unadjusted odds/risk/hazard/rate ratios
     r"|AIC|BIC|VIF"  # model fit
     r"|Mdn|SD|SE"  # descriptives (before single-letter)
+    # Named / adjusted p-values kept under their own printed name
+    rf"|{_ADJUSTED_P_NAMES}"
     # A p-value by its full name: "P-value = 2.3 × 10−5", "p value < .05"
     r"|[pP](?:\s?[-‐‑–]\s?|\s)?values?"
     # Spearman's r_s, and Cohen's d_z and d_av with the subscript flattened
     # as an HTML or PDF text layer prints it: "r s = .42", "d z = 0.30". A
     # tight "dz" is an integral's differential as often as a d_z.
-    r"|r\s?s|d\s(?:z|av)"
+    r"|r[\s_]?s|d[\s_](?:z|av)"
     r"|Cohen['\u2019]s\s+d(?:\s?(?:z|av))?"  # before its bare "d"
     r"|[MNndfzZWUkrpdgβBb]"  # single-letter stats
     r")"
@@ -234,12 +258,34 @@ _RANGE_END = r"(?:(?:[−–-]\s*|\s+[−–-]\s+|\s+–)[−–-]?" + _VALUE + 
 
 _RHS_PATTERN = (
     r"(?:"
-    r"\[[\d.,\s−–-]+\]"  # bracket range [a, b]
+    r"\[[\d.,;\s−–-]+\]"  # bracket range [a, b] or European [0,12; 0,45]
     r"|[−–-]?\s*" + _VALUE + _RANGE_END + r")"
 )
 
+# APA 7 bracketed confidence interval printed without an explicit comparator,
+# e.g. "95% CI [1.1, 1.9]" or "95% CI: [0,12; 0,45]". Require two numeric
+# endpoints so citation brackets like "CI [1]" never match; bare "CI [1, 2]"
+# (plain integer pair without a percentage level) is also vetoed in
+# _structured_component. Export uses normalized comp="=" (StatCompLiteral
+# v13.0 requires one of the 10 standard comparators) while spans.py locates
+# the exact printed slice so verbatim stays "95% CI [1.1, 1.9]".
+_CI_ENDPOINT = r"[+−–-]?\s*(?:\d+(?:[.,·⋅∙]\d+)?|\.\d+)"
+_BRACKET_CI_RHS_PATTERN = (
+    r"\[\s*" + _CI_ENDPOINT + r"\s*(?:,|;|–|−|-|\bto\b)\s*" + _CI_ENDPOINT + r"\s*\]"
+)
+_BRACKET_CI_RE = re.compile(
+    r"(?<!["
+    + _NAME_CHARS
+    + r"])"
+    + _CI_LHS_PATTERN
+    + r"(?![A-Za-z0-9_])\s*:?\s*"
+    + _BRACKET_CI_RHS_PATTERN,
+    re.UNICODE,
+)
+_BARE_INT_PAIR_BRACKET_RE = re.compile(r"^\[\s*\d+\s*,\s*\d+\s*\]$")
+
 # ---------------------------------------------------------------------------
-# Complete component pattern: lhs comp rhs
+# Complete component pattern: lhs comp rhs (or APA 7 bracketed CI)
 # ---------------------------------------------------------------------------
 
 _COMPONENT_RE = re.compile(
@@ -247,12 +293,19 @@ _COMPONENT_RE = re.compile(
     # holds no statistic b. A caret after a space is a footnote mark, as in
     # "*p < .05, ^p < .01".
     r"(?<![" + _NAME_CHARS + r"])(?<![A-Za-z0-9})]\^)"
-    r"(" + _LHS_PATTERN + r")"  # group 1: lhs
+    r"(?:"
+    r"(?P<lhs>" + _LHS_PATTERN + r")"
     r"(?![A-Za-z0-9_])"
     r"\s*"
-    r"(" + _ANY_COMP_PATTERN + r")"  # group 2: comp
+    r"(?P<comp>" + _ANY_COMP_PATTERN + r")"
     r"\s*"
-    r"(" + _RHS_PATTERN + r")",  # group 3: rhs
+    r"(?P<rhs>" + _RHS_PATTERN + r")"
+    r"|"
+    r"(?P<ci_lhs>" + _CI_LHS_PATTERN + r")"
+    r"(?![A-Za-z0-9_])"
+    r"\s*:?\s*"
+    r"(?P<ci_rhs>" + _BRACKET_CI_RHS_PATTERN + r")"
+    r")",
     re.UNICODE,
 )
 
@@ -365,8 +418,19 @@ _COEFFICIENT_RE = re.compile(
 # comma: "n = 9,7 cells" lists two sample sizes, "(n=304,3% of ACSs)" runs
 # into a percentage, and "n = 9380,37" into a citation number flattened from
 # a superscript. The comma still groups thousands: "N = 1,204", and so does a
-# space: "N = 11 360".
+# space: "N = 11 360". Genuine part/whole sample counts ("n = 12/30",
+# "N = 12/20 cells") keep their full "num/den" when LHS is n/N and 0 <= num <= den
+# (rejecting two-group ratios like "n = 150/123 WT/KO" and dates "12/20/2024").
 _COUNT_NAMES = frozenset({"n", "N", "k"})
+_PART_WHOLE_NAMES = frozenset({"n", "N"})
+_PART_WHOLE_SLASH_RE = re.compile(r"/(\d+)(?!\d|[./:]\d)")
+_SLASH_GROUP_LABEL_RE = re.compile(r"\s+[A-Za-z]{1,12}/[A-Za-z]{1,12}\b")
+# Unbraced raw LaTeX command immediately preceding a symbol (e.g. "\frac a b = 0.5",
+# "\mathbf p = 0.05"): the symbol is a LaTeX argument, not a standalone statistic.
+_UNBRACED_LATEX_PREFIX_RE = re.compile(
+    r"\\(?:[dt]?frac|mathbf|boldsymbol|mathbb|mathcal|mathfrak|bm|vec|hat|bar|tilde|sqrt)"
+    r"\s+(?:[A-Za-z0-9]+\s+)?$"
+)
 _SPACED_THOUSANDS_RE = re.compile(
     r"(?:[ \u00a0\u2009\u202f]\d{3})++"
     # Not a second value with its unit or its range: "n = 12 100 mg", "n = 12 120–140 kg".
@@ -397,6 +461,8 @@ def _misread(
     """
     if cut_power and _CUT_POWER_RE.match(text, end):
         return True
+    if _UNBRACED_LATEX_PREFIX_RE.search(text, max(0, start - 24), start):
+        return True
     if len(lhs) == 1 and lhs.isascii() and lhs.islower():
         owner = _GREEK_SUBSCRIPT_OWNER_RE if lhs == "p" else _SUBSCRIPT_OWNER_RE
         if owner.search(text, max(0, start - 4), start):
@@ -409,13 +475,27 @@ def _misread(
 
 
 def _count_value(lhs: str, rhs: str, text: str, end: int) -> str:
-    """*rhs* up to a comma after its digits when *lhs* names a count (see above).
+    """*rhs* adjusted for count conventions when *lhs* names a count (see above).
 
-    Not after a 0: "k = 0,75" is a coefficient with a decimal comma. Groups of
-    three digits that follow *rhs* in *text*, from *end* on, belong to the count.
+    Preserves genuine part/whole sample counts (``n = 12/30``, ``N = 12/20``)
+    when ``lhs`` is ``n``/``N``, ``rhs`` is a non-negative integer, ``text[end:]``
+    continues with ``/<den>`` where ``0 <= num <= den`` and ``den > 0``, and no
+    slash-paired group label (e.g. ``WT/KO``) follows. Cuts non-decimal commas
+    after non-zero counts while keeping thousands groupings and spaced thousands.
     """
     if lhs not in _COUNT_NAMES or _THOUSANDS_RE.match(rhs):
         return rhs
+    if (
+        lhs in _PART_WHOLE_NAMES
+        and rhs.isascii()
+        and rhs.isdigit()
+        and (slash := _PART_WHOLE_SLASH_RE.match(text, end)) is not None
+        and not _SLASH_GROUP_LABEL_RE.match(text, slash.end())
+    ):
+        num = int(rhs)
+        den = int(slash.group(1))
+        if 0 <= num <= den and den > 0:
+            return rhs + slash.group(0)
     if re.fullmatch(r"[1-9]\d{0,2}", rhs) and (m := _SPACED_THOUSANDS_RE.match(text, end)):
         # Three groups of three digits are a list: "n = 120 130 115 in the three arms".
         return rhs if len(rhs) == 3 and len(m.group()) > 4 else rhs + m.group()
@@ -812,7 +892,7 @@ def _fold_math_alnum(text: str) -> str:
 # sentence failing this skips bytearray allocation, paren grouping, and all
 # 4 regex passes. A display-formula sentence is never skipped: pass 3 records
 # one whole when it holds no relation, and it has no "$" around it.
-_EQ_FAST_PRESCAN_RE = re.compile(r"[$=<>~≤≥⩽⩾≈≠≪≫\\]")
+_EQ_FAST_PRESCAN_RE = re.compile(r"[$=<>~≤≥⩽⩾≈≠≪≫\\]|\bCI\b")
 
 _FIVE_FOR_EQUALS_RULE = _stand_in_for("=", _FIVE_FOR_EQUALS_RE)
 _COMMA_FOR_LESS_RULE = _stand_in_for("<", _COMMA_FOR_LESS_RE)
@@ -1184,8 +1264,11 @@ class EquationExtractor:
         results: list[PaperEquation] = []
 
         for inner, paren_start, paren_end in _iter_parenthesized_groups(text):
-            # Validate: must contain a comparison operator and a digit
-            if not _COMP_RE.search(inner) or not re.search(r"\d", inner):
+            # Validate: must contain a comparison operator (or APA 7 bracketed CI)
+            # and a digit.
+            if (not _COMP_RE.search(inner) and not _BRACKET_CI_RE.search(inner)) or not re.search(
+                r"\d", inner
+            ):
                 continue
 
             # Unwrapped APA form: "chi2(1, N = 100) = 3.84". The df parenthesis
@@ -1250,7 +1333,7 @@ class EquationExtractor:
             if component is None:
                 continue
             (start, end), lhs, df, comp, rhs = component
-            raw_lhs = m.group(1).strip()
+            raw_lhs = (m.group("lhs") or m.group("ci_lhs") or "").strip()
             if _NUMERIC_ONLY_RE.match(raw_lhs):
                 continue
             # On the LHS as printed, so "t(28)" (len > 2) is not collapsed to
@@ -1313,7 +1396,9 @@ class EquationExtractor:
             else:
                 pieces = [(content, span)]
             for piece, piece_span in pieces:
-                eq = _latex_equation(sent.text_id, piece, fmt)
+                eq = _latex_equation(
+                    sent.text_id, piece, fmt, allow_raw_latex=sent.is_display_formula
+                )
                 if eq is not None:
                     results.append((piece_span, eq))
                     _take(taken, *piece_span)
@@ -1493,13 +1578,27 @@ def _structured_component(
     text: str, m: re.Match[str], *, cut_power: bool = False
 ) -> tuple[Span, str, str, str, str] | None:
     """(span, lhs, df, comp, rhs) of a _COMPONENT_RE match, or None if misread."""
-    lhs = m.group(1).strip()
-    rhs = m.group(3).strip()
+    ci_lhs = m.group("ci_lhs")
+    if ci_lhs is not None:
+        lhs = ci_lhs.strip()
+        rhs = m.group("ci_rhs").strip()
+        # Reject plain-integer citation pairs after bare "CI", e.g. "CI [1, 2]".
+        if lhs == "CI" and _BARE_INT_PAIR_BRACKET_RE.fullmatch(rhs):
+            return None
+        return (m.start(), m.end()), lhs, "", "=", rhs
+    lhs = m.group("lhs").strip()
+    rhs = m.group("rhs").strip()
     if _misread(text, lhs, m.start(), rhs, m.end(), cut_power=cut_power):
         return None
-    rhs = _count_value(lhs, rhs, text, m.end(3))
+    rhs = _count_value(lhs, rhs, text, m.end("rhs"))
     name, df = _split_lhs_df(lhs)
-    return (m.start(), m.start(3) + len(rhs)), name, df, _normalize_comp(m.group(2).strip()), rhs
+    return (
+        (m.start(), m.start("rhs") + len(rhs)),
+        name,
+        df,
+        _normalize_comp(m.group("comp").strip()),
+        rhs,
+    )
 
 
 def _take(taken: bytearray, start: int, end: int) -> None:
@@ -1539,11 +1638,94 @@ def _inline_math(text: str) -> Iterator[re.Match[str]]:
         position = m.end()
 
 
-def _latex_equation(text_id: int, content: str, fmt: str) -> PaperEquation | None:
+# LaTeX commands permitted inside inline statistical components that enter
+# ``stat[]``: Greek letters, scientific-notation multipliers, error signs, and
+# thin spacing/percent markers. Structural and formatting commands (``\frac``,
+# ``\mathbf``, ``\sum``, ``\sqrt``, ``\left``, ``\begin``, etc.) belong to
+# mathematical typesetting and must not leak into ``stat[]``.
+_LATEX_CMD_TOKEN_RE = re.compile(r"\\(?:[A-Za-z]+|[^A-Za-z\s])")
+_ALLOWED_INLINE_STAT_LATEX_CMDS = frozenset(
+    {
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "varepsilon",
+        "zeta",
+        "eta",
+        "theta",
+        "vartheta",
+        "iota",
+        "kappa",
+        "lambda",
+        "mu",
+        "nu",
+        "xi",
+        "pi",
+        "varpi",
+        "rho",
+        "varrho",
+        "sigma",
+        "varsigma",
+        "tau",
+        "upsilon",
+        "phi",
+        "varphi",
+        "chi",
+        "psi",
+        "omega",
+        "Gamma",
+        "Delta",
+        "Theta",
+        "Lambda",
+        "Xi",
+        "Pi",
+        "Sigma",
+        "Upsilon",
+        "Phi",
+        "Psi",
+        "Omega",
+        "times",
+        "cdot",
+        "pm",
+        "mp",
+        "neg",
+        "%",
+        ",",
+        ";",
+        "!",
+        ":",
+    }
+)
+_ALLOWED_MATHRM_STAT_RE = re.compile(
+    r"\\mathrm\{\s*(?:CI|OR|HR|RR|aOR|aHR|aRR|IRR|SD|SE|Mdn|BF\d*|ICC|AIC|BIC|VIF"
+    r"|FWE|FDR|adj|p|t|F|r|d|g|n|N|k|z|Z|U|W|H)\s*\}"
+)
+
+
+def _has_disallowed_stat_latex(part: str) -> bool:
+    """Return True if *part* contains raw structural/formatting LaTeX commands."""
+    if "\\" not in part:
+        return False
+    stripped = _ALLOWED_MATHRM_STAT_RE.sub("", part)
+    for m in _LATEX_CMD_TOKEN_RE.finditer(stripped):
+        if m.group(0)[1:] not in _ALLOWED_INLINE_STAT_LATEX_CMDS:
+            return True
+    return False
+
+
+def _latex_equation(
+    text_id: int, content: str, fmt: str, *, allow_raw_latex: bool = False
+) -> PaperEquation | None:
     """The equation LaTeX *content* holds, ungrouped, or None.
 
     A display formula without a relation is recorded whole, so every display
     formula appears in the equations; inline math without one is notation.
+    When *allow_raw_latex* is False (non-display body sentences whose entries
+    export to ``stat[]``), structural/formatting LaTeX commands such as
+    ``\\frac`` or ``\\mathbf`` are rejected so raw LaTeX cannot leak into
+    ``stat[]``.
     """
     # Top-level search skips operators inside _{...} / ^{...} (\sum_{i=1})
     comp_match = _find_toplevel_comp(content)
@@ -1551,10 +1733,14 @@ def _latex_equation(text_id: int, content: str, fmt: str) -> PaperEquation | Non
         stripped = content.strip()
         if fmt != "display" or not stripped or _TRIVIAL_LATEX_RE.match(stripped):
             return None
+        if not allow_raw_latex and _has_disallowed_stat_latex(stripped):
+            return None
         return PaperEquation(text_id=text_id, grp_id=0, lhs=stripped, comp="", rhs="")
     lhs = content[: comp_match.start()].strip()
     rhs = content[comp_match.end() :].strip()
     if not (lhs and rhs):
+        return None
+    if not allow_raw_latex and (_has_disallowed_stat_latex(lhs) or _has_disallowed_stat_latex(rhs)):
         return None
     # "\chi^2(1)" -> "\chi^2", df "1", as the structured passes split
     # "t(28)"; not "y(n)" or "P''(1)", which are function values.
@@ -1647,6 +1833,12 @@ def _normalize_comp(comp: str) -> str:
 # group that could end anywhere in a run of spaces rescanned the run from
 # each place, quadratic on "t(1 … 2)" or a long LaTeX LHS.
 _LHS_DF_RE = re.compile(r"^(?P<name>.*?\S)\s*\((?P<df>[^()]*)\)\s*$")
+_LHS_BRACKET_DF_RE = re.compile(
+    r"^(?P<name>" + _DELTA + _DF_STAT_NAMES + r")\s*\[(?P<df>[^\[\]]*)\]\s*$"
+)
+_COMPACT_F_DF_RE = re.compile(
+    r"^(?P<name>" + _DELTA + r"F)\s?(?P<df>\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?)\s*$"
+)
 # The variables of a function value, "x" of "F(x)" and "x, y" of "f(x, y)"; a
 # qualifier such as "FWE-corrected" of "P (FWE-corrected)" is longer.
 _FUNCTION_ARGUMENT_RE = re.compile(r"[A-Za-zα-ω](?:\s*,\s*[A-Za-zα-ω])*")
@@ -1657,11 +1849,18 @@ _MOD_ARGUMENT_RE = re.compile(r"\bmod\b", re.IGNORECASE)
 def _split_lhs_df(lhs: str) -> tuple[str, str]:
     """Split a statistic LHS into ``(name, degrees_of_freedom)``.
 
-    ``"t(28)"`` -> ``("t", "28")``;  ``"F(2, 47)"`` -> ``("F", "2, 47")``.
-    Returns ``(lhs, "")`` when there is no parenthesized df suffix on the LHS.
+    ``"t(28)"`` -> ``("t", "28")``; ``"t[28]"`` -> ``("t", "28")``;
+    ``"F(2, 47)"`` -> ``("F", "2, 47")``; ``"F1,97"`` -> ``("F", "1,97")``.
+    Returns ``(lhs, "")`` when there is no df suffix on the LHS.
     """
     m = _LHS_DF_RE.match(lhs)
     if m and m.group("name").strip():
+        return m.group("name").strip(), m.group("df").strip()
+    m = _LHS_BRACKET_DF_RE.match(lhs)
+    if m and m.group("name").strip():
+        return m.group("name").strip(), m.group("df").strip()
+    m = _COMPACT_F_DF_RE.match(lhs)
+    if m:
         return m.group("name").strip(), m.group("df").strip()
     return lhs, ""
 
