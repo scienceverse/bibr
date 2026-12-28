@@ -66,8 +66,7 @@ if TYPE_CHECKING:
 EXTRAS = {
     "ml": "PyTorch for bibr's local models: runs them on an NVIDIA or Apple GPU and adds the torch-only reference splitter (the default ONNX models run without it)",
     "vllm": "Managed vLLM runtime for PaddleOCR-VL OCR and the local LLM on Linux/CUDA (Python 3.11.5-3.13)",
-    "local": "In-process local OCR/LLM runtime (vllm-mlx) for Apple Silicon",
-    "local-mlx": "Local OCR optimized for Apple Silicon Macs",
+    "local": "Managed vllm-mlx local LLM runtime for Apple Silicon Macs",
     "cache": "Response caching for the HTTP API (requires Redis)",
     "gpu": "GPU ONNX Runtime: runs layout, sentence splitting, reference parsing and classifiers on an NVIDIA card",
     "demo": "Interactive web demo UI",
@@ -174,18 +173,16 @@ def _available_extras() -> dict[str, str]:
         # vllm-mlx extras are Linux/macOS only and otherwise steer users into
         # marker-only installs that cannot help the Windows path.
         extras.pop("local", None)
-        extras.pop("local-mlx", None)
         extras.pop("vllm", None)
         extras["ml"] = (
             "Torch for the local models: the CRF reference segmenter and torch inference "
             "(the default ONNX models, and Windows glm-llama OCR, run without it)"
         )
     elif sys.platform == "linux":
-        # ``local`` / ``local-mlx`` resolve to nothing on Linux (their only
-        # member carries an Apple-Silicon marker), so offering them would
-        # install nothing and hide that the runtime the plan needs is ``vllm``.
+        # ``local`` resolves to nothing on Linux (its only member carries an
+        # Apple-Silicon marker), so offering it would install nothing and hide
+        # that the runtime the plan needs is ``vllm``.
         extras.pop("local", None)
-        extras.pop("local-mlx", None)
     elif sys.platform == "darwin":
         extras.pop("gpu", None)
         extras.pop("vllm", None)
@@ -193,11 +190,9 @@ def _available_extras() -> dict[str, str]:
 
         if _platform.machine() != "arm64":
             extras.pop("local", None)
-            extras.pop("local-mlx", None)
     else:
         extras.pop("gpu", None)
         extras.pop("local", None)
-        extras.pop("local-mlx", None)
         extras.pop("vllm", None)
 
     return extras

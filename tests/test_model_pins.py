@@ -74,15 +74,22 @@ def test_serve_image_bakes_the_same_revisions(monkeypatch):
 
 
 def test_serve_image_pins_the_runtime_of_its_stack():
-    """The classifier revisions carry an onnx/ bundle too. The default serve image is
-    the ONNX one: the default layout model, PP-DocLayoutV4, needs transformers 5.25,
-    which the locked vllm keeps out of the torch stack. Leaving ML_RUNTIME unset
-    would let "auto" silently move a torch image onto ONNX Runtime."""
+    """The classifier revisions carry both Torch weights and an onnx/ bundle.
+    The default serve image is the ONNX stack and fetches only onnx/* for the
+    classifiers, while the Torch stack ignores onnx/* and pins ML_RUNTIME=torch."""
     dockerfile = Path("Dockerfile.serve").read_text()
     # The default stack is the ONNX one; the runtime the image pins is the stack's.
     assert "ARG ML_STACK=onnx" in dockerfile
     assert "ENV ML_RUNTIME=${ML_STACK}" in dockerfile
     assert dockerfile.count("ignore_patterns=['onnx/*']") == 2
+    assert (
+        "snapshot_download('${PAPER_CLASSIFIER_MODEL}', revision='${PAPER_CLASSIFIER_REVISION}', allow_patterns=['onnx/*'])"
+        in dockerfile
+    )
+    assert (
+        "snapshot_download('${SECTION_CLASSIFIER_MODEL}', revision='${SECTION_CLASSIFIER_REVISION}', allow_patterns=['onnx/*'])"
+        in dockerfile
+    )
 
 
 def _dockerfile_code() -> str:
@@ -108,11 +115,13 @@ def test_serve_image_bakes_the_front_tagger_onnx_bundle_on_both_stacks():
     onnx/ files are baked, from bibr's own default id and revision so a re-pin there
     needs no edit in the image."""
     code = _dockerfile_code()
-    assert code.count("allow_patterns=['onnx/*']") == 1
+    # 2 ONNX classifier bakes (in the ML_STACK=onnx branch) + 1 shared front-tagger bake.
+    assert code.count("allow_patterns=['onnx/*']") == 3
     assert "ml.front_tagger_model_id, revision=ml.front_tagger_revision" in code
     assert "bibr-front-tagger" not in code  # no id or revision of its own to keep in step
-    # The bake sits outside the ML_STACK branches that split the classifier downloads.
-    (bake,) = [run for run in code.split("\nRUN ") if "allow_patterns=['onnx/*']" in run]
+    # The front-tagger bake sits outside the ML_STACK branches that split the classifier downloads.
+    (bake,) = [run for run in code.split("\nRUN ") if "ml.front_tagger_model_id" in run]
+    assert "allow_patterns=['onnx/*']" in bake
     assert "ML_STACK" not in bake
 
 

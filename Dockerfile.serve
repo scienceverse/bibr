@@ -13,11 +13,8 @@
 ARG WITH_GPU=true
 # Which model runtime the image carries. "onnx" (the default) ships no torch
 # at all and runs every model, layout and classifiers included, on ONNX
-# Runtime. "torch" is the full PyTorch stack, which serve can use for
-# torch.compile on layout; it cannot run the default layout model,
-# PP-DocLayoutV4, which needs transformers 5.25 while the locked vllm 0.32.0
-# holds transformers below 5.20, so build it with the PP-DocLayoutV3
-# LAYOUT_MODEL_ID / LAYOUT_MODEL_REVISION build args (docs/guides/deployment.md).
+# Runtime. "torch" installs the full PyTorch stack (e.g. for torch.compile on
+# layout or training-parity checkpoints; see docs/guides/deployment.md).
 # This is also the ML_RUNTIME the image pins.
 ARG ML_STACK=onnx
 
@@ -254,7 +251,8 @@ print('${LAYOUT_MODEL_ID} cached')"; \
 # torch.compile on layout, so it pins ML_RUNTIME rather than letting "auto"
 # pick the ONNX bundle that now also lives at these revisions. The bundles are
 # skipped in its download for the same reason (~180 MB unused). The ONNX stack
-# pins "onnx" and downloads the whole repository, bundles included.
+# pins "onnx" and fetches only `onnx/*` from both classifier repos, avoiding
+# ~1.8 GB of unused Torch checkpoint weights.
 ENV ML_RUNTIME=${ML_STACK}
 
 ARG PAPER_CLASSIFIER_MODEL=scienceverse/bibr-paper-classifier
@@ -268,9 +266,9 @@ ENV ML_PAPER_CLASSIFIER_MODEL_ID=${PAPER_CLASSIFIER_MODEL} \
 RUN if [ "$ML_STACK" = "onnx" ]; then \
       python -c "\
 from huggingface_hub import snapshot_download; \
-snapshot_download('${PAPER_CLASSIFIER_MODEL}', revision='${PAPER_CLASSIFIER_REVISION}'); \
-snapshot_download('${SECTION_CLASSIFIER_MODEL}', revision='${SECTION_CLASSIFIER_REVISION}'); \
-print('paper and section classifiers cached')"; \
+snapshot_download('${PAPER_CLASSIFIER_MODEL}', revision='${PAPER_CLASSIFIER_REVISION}', allow_patterns=['onnx/*']); \
+snapshot_download('${SECTION_CLASSIFIER_MODEL}', revision='${SECTION_CLASSIFIER_REVISION}', allow_patterns=['onnx/*']); \
+print('paper and section classifiers cached (ONNX bundles only)')"; \
     else \
       python -c "\
 import json; from pathlib import Path; \
@@ -309,19 +307,13 @@ print('default reference/front-role/statement models cached')"
 # The front-matter tagger reads the title, authors and abstract in standard mode, and
 # it has no torch form: only its onnx/ bundle loads, on either stack. The id and
 # revision are bibr's own defaults, so the image bakes what the code will ask for
-# (and a re-pin there needs no edit here). While the bundle is unpublished and
-# unpinned the build goes on without it and says so; once a revision is pinned
-# a missing bundle fails the build.
+# (and a re-pin there needs no edit here).
 RUN python -c "\
 from huggingface_hub import snapshot_download; \
 from bibr.config import GlobalSettings; \
 ml = GlobalSettings().ml; \
 snapshot_download(ml.front_tagger_model_id, revision=ml.front_tagger_revision, allow_patterns=['onnx/*']); \
-print('front-matter tagger cached')" \
-    || python -c "\
-from bibr.config import GlobalSettings; \
-assert GlobalSettings().ml.front_tagger_revision is None, 'the pinned front-matter tagger bundle is missing'; \
-print('WARNING: the front-matter tagger is not published yet, so the image does not carry it')"
+print('front-matter tagger cached')"
 
 ARG WTPSPLIT_MODEL=scienceverse/bibr-sat-6l-sm-v31
 ARG WTPSPLIT_LOCAL_BUNDLE

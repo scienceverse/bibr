@@ -208,13 +208,11 @@ openvino = [
     "openvino>=2025.0",
     "nncf>=2.14.0",
 ]
-# vllm-mlx 0.4.x is the first release line bibr has validated for both local
-# NuExtract-style LLM serving and GLM-OCR MLLM serving on Apple Silicon.
-# On CUDA the local-LLM runtime is the `vllm` extra; GPU OCR is `paddle-vllm`.
+# vllm-mlx 0.4.x serves local text LLMs on Apple Silicon (vllm-mlx OCR is
+# disabled; Apple Silicon OCR uses rapid-mlx, mlx-vlm, or llama.cpp).
+# On Linux/CUDA, local LLM and paddle-vllm OCR serving come from the `vllm` extra.
 local-mlx = ["vllm-mlx>=0.4,<0.5; sys_platform == 'darwin' and platform_machine == 'arm64'"]
-local = [
-    "vllm-mlx>=0.4,<0.5; sys_platform == 'darwin' and platform_machine == 'arm64'",
-]
+local = ["bibr[local-mlx]"]
 # MCP server (`bibr mcp`) — agent-facing extraction tools over stdio.
 # Floor matches the constraint-dependencies security floor below.
 mcp = ["mcp>=2.2.0,<3"]

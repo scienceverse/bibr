@@ -75,16 +75,16 @@ def test_vllm_mlx_routes_stderr_to_file_not_pipe(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("multimodal", "continuous_batching", "expected", "unexpected"),
+    ("continuous_batching", "expect_flag"),
     [
-        (True, False, "--mllm", "--continuous-batching"),
-        (False, True, "--continuous-batching", "--mllm"),
+        (False, False),
+        (True, True),
     ],
 )
-def test_vllm_mlx_selects_engine_and_batching_mode(
-    monkeypatch, multimodal, continuous_batching, expected, unexpected
+def test_vllm_mlx_runs_text_engine_and_honors_batching_mode(
+    monkeypatch, continuous_batching, expect_flag
 ):
-    """OCR uses mlx-vlm; the metadata LLM uses batched mlx-lm."""
+    """VllmMlxServer serves text LLMs (never passes --mllm) and toggles batching."""
     from bibr.local import ocr as mod
 
     captured = {}
@@ -102,12 +102,11 @@ def test_vllm_mlx_selects_engine_and_batching_mode(
         mod.VllmMlxServer(
             model="x",
             port=8766,
-            multimodal=multimodal,
             continuous_batching=continuous_batching,
         )
 
-    assert expected in captured["cmd"]
-    assert unexpected not in captured["cmd"]
+    assert "--mllm" not in captured["cmd"]
+    assert ("--continuous-batching" in captured["cmd"]) is expect_flag
 
 
 def test_vllm_mlx_server_rejects_stale_namespace_before_spawn(monkeypatch):
@@ -130,9 +129,10 @@ def test_vllm_mlx_server_rejects_stale_namespace_before_spawn(monkeypatch):
         mock.Mock(side_effect=AssertionError("should not spawn broken vllm-mlx")),
     )
 
-    with pytest.raises(UpstreamServiceError, match="vllm-mlx"):
+    with pytest.raises(UpstreamServiceError, match="vllm-mlx") as exc_info:
         mod.VllmMlxServer(model="x", port=8766)
 
+    assert exc_info.value.service_name == "llm"
     mod.subprocess.Popen.assert_not_called()
 
 
@@ -228,15 +228,8 @@ def test_vllm_mlx_waits_for_model_loaded_then_warms_up(monkeypatch):
     assert server.loaded
 
 
-@pytest.mark.parametrize("multimodal", [True, False])
-def test_vllm_mlx_warmup_payload_matches_engine_mode(monkeypatch, multimodal):
-    """A text-only (multimodal=False) server must warm up with a text-only
-    payload, never an image. Sending an image to a server started without
-    ``--mllm`` (no vision encoder loaded) previously hung the warmup request
-    for the full ``warmup_timeout`` (300s) instead of failing fast or
-    succeeding quickly — every ``--llm local`` run paid that tax before any
-    real inference happened.
-    """
+def test_vllm_mlx_warmup_uses_text_only_payload(monkeypatch):
+    """VllmMlxServer warms up with a text-only payload, never an image."""
     from bibr.local import ocr as mod
 
     fake_proc = mock.MagicMock()
@@ -258,14 +251,10 @@ def test_vllm_mlx_warmup_payload_matches_engine_mode(monkeypatch, multimodal):
 
     monkeypatch.setattr(mod, "request_bytes", fake_request_bytes)
 
-    mod.VllmMlxServer(model="m", port=8766, multimodal=multimodal)
+    mod.VllmMlxServer(model="m", port=8766)
 
     content = captured_payload["body"]["messages"][0]["content"]
-    if multimodal:
-        assert isinstance(content, list)
-        assert any(part.get("type") == "image_url" for part in content)
-    else:
-        assert isinstance(content, str), "text-only server must not receive an image payload"
+    assert isinstance(content, str), "text-only server must not receive an image payload"
 
 
 def test_startup_keyboard_interrupt_shuts_down_child(monkeypatch):
@@ -325,8 +314,8 @@ def test_startup_error_reports_tail_end(tmp_path):
     assert "shard   0/200" not in str(excinfo.value)
 
 
-def _vllm_mlx_launch_cmd(monkeypatch, model: str, *, multimodal: bool = False) -> list[str]:
-    """The command a vllm-mlx start runs; a text LLM's (``VllmMlxLlmServer``) by default."""
+def _vllm_mlx_launch_cmd(monkeypatch, model: str) -> list[str]:
+    """The command a vllm-mlx text-LLM start runs."""
     from bibr.local import ocr as mod
 
     captured = {}
@@ -340,7 +329,7 @@ def _vllm_mlx_launch_cmd(monkeypatch, model: str, *, multimodal: bool = False) -
 
     monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
     with pytest.raises(RuntimeError, match="exited during startup"):
-        mod.VllmMlxServer(model=model, port=8767, continuous_batching=True, multimodal=multimodal)
+        mod.VllmMlxServer(model=model, port=8767, continuous_batching=True)
     return captured["cmd"]
 
 
@@ -380,13 +369,6 @@ def test_vllm_mlx_serves_a_local_model_directory_as_text(monkeypatch, tmp_path):
     assert "--no-mllm" in cmd
     assert "--served-model-name" not in cmd
     assert "--mllm" not in cmd
-
-
-def test_vllm_mlx_multimodal_start_keeps_mllm_for_a_local_directory(monkeypatch, tmp_path):
-    cmd = _vllm_mlx_launch_cmd(monkeypatch, str(tmp_path), multimodal=True)
-
-    assert "--mllm" in cmd
-    assert "--no-mllm" not in cmd
 
 
 @pytest.mark.parametrize(

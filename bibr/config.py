@@ -1402,8 +1402,7 @@ class FigureOptions(_BibrSettings):
 
     NOT YET IMPLEMENTED. No stage reads any field in this section, so setting
     ``FIG_EXTRACT=meta`` produces no ``figure[].analysis`` — the pipeline logs
-    a warning saying so rather than failing silently. Keep this section and
-    ``RunConfig.emit_figures`` in sync when the analysis stage lands.
+    a warning saying so rather than failing silently.
     """
 
     model_config = _section("FIG_")
