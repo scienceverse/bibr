@@ -229,7 +229,7 @@ _IN_NAME = re.compile(r"[.\s\-‐‑–'’]{0,3}")
 _NAME_WORD = r"(?:[A-Z][\w’'.‐‑-]*|van|von|der|den|de|la|le|di|da|del|dos|al|el|bin|ibn|ter|ten)"
 _NAME_LIKE = re.compile(rf"{_NAME_WORD}(?:\s+{_NAME_WORD}){{0,5}}")
 # Names behind a colon or comma, up to where the text ends: ": EPM, " in ": EPM, MM and SK".
-_STRANGERS = re.compile(rf"[:,]\s*(?:{_STRANGER}(?<!\s)\s*(?:,\s*(?:and\b\s*)?|\band\b\s*|&\s*))+$")
+_STRANGERS = re.compile(rf"[:,]\s*(?>{_STRANGER}(?<!\s)\s*(?:,\s*(?:and\b\s*)?|\band\b\s*|&\s*))+$")
 # Three or four initials as a member of a list.
 _MORE_INITIALS = re.compile(r"(?:[A-Z]\.[\s-]?){3,4}|[A-Z]{3,4}(?![A-Za-z.-])")
 _LIST_BEFORE = re.compile(r"(?:^|[(),:;.&]|\band)\s*$")
