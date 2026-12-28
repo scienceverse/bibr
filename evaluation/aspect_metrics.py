@@ -1,4 +1,4 @@
-"""Gold-free aspect scorers for URLs, cross-references, integrity statements,
+"""Supervised aspect scorers for URLs, cross-references, integrity statements,
 equations/statistics, and author affiliations.
 
 Every scorer returns BOTH:
@@ -12,6 +12,7 @@ No private corpora or external dependencies beyond ``rapidfuzz`` + stdlib.
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from collections import Counter
@@ -36,7 +37,7 @@ ASPECT_FAMILY_VERSIONS: dict[str, int] = {
     "urls": 1,
     "xref": 1,
     "statements": 1,
-    "equations": 2,
+    "equations": 3,
     "affiliations": 1,
 }
 
@@ -486,27 +487,130 @@ _STAT_EFFECT_LABELS = frozenset(
 )
 
 
+_SUPERSCRIPT_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+_STAT_MINUS_TRANSLATION = str.maketrans({"\u2212": "-", "\u2013": "-", "\u2014": "-", "\u2010": "-", "\u2011": "-"})
+_SCI_MANTISSA_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:(?:[.,\u00b7]|\{,\})\d+)?|(?:[.,\u00b7]|\{,\})\d+))"
+    r"\s*(?:[×xX\u00b7\u2219*]|\\(?:times|cdot))\s*10"
+    r"(?:\s*(?:\^|\*\*)\s*\{?\(?\s*([+-]?\s*\d+)\s*\)?\}?"
+    r"|\s*([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
+    r"|\s*([+-]?\s*\d+))\s*$"
+)
+_SCI_BARE_TEN_RE = re.compile(
+    r"^\s*([+-]?)10"
+    r"(?:\s*(?:\^|\*\*)\s*\{?\(?\s*([+-]?\s*\d+)\s*\)?\}?"
+    r"|\s*([⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
+    r"|\s*([+-]\s*\d+))\s*$"
+)
+_SCI_E_RE = re.compile(
+    r"^\s*([+-]?(?:\d+(?:(?:[.,\u00b7]|\{,\})\d+)?|(?:[.,\u00b7]|\{,\})\d+))"
+    r"\s*[eE]\s*([+-]?)\s*(\d+)\s*$"
+)
+_STAT_COMP_MAP = {
+    "=": "=",
+    "==": "=",
+    "<": "<",
+    ">": ">",
+    "<=": "<=",
+    "≤": "<=",
+    "≦": "<=",
+    r"\le": "<=",
+    r"\leq": "<=",
+    ">=": ">=",
+    "≥": ">=",
+    "≧": ">=",
+    r"\ge": ">=",
+    r"\geq": ">=",
+    "!=": "!=",
+    "≠": "!=",
+    "≈": "≈",
+    "~": "≈",
+}
+
+
+def _norm_decimal_token(raw: str) -> str:
+    s = raw.strip().translate(_STAT_MINUS_TRANSLATION).replace("{,}", ".")
+    s = re.sub(r"(?<=\d)\u00b7(?=\d)", ".", s)
+    s = re.sub(r"^([+-]?)\u00b7(?=\d)", r"\1.", s)
+    if "," in s and "." not in s:
+        if re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3}){2,}", s):
+            s = s.replace(",", "")
+        elif s.count(",") == 1:
+            s = s.replace(",", ".")
+    return s
+
+
+def _parse_stat_float(v: Any) -> float | None:
+    """Parse printed statistical values including decimal commas, middle dots,
+    and scientific notation (e.g. ``2,45``, ``0·008``, ``2.3 × 10−5``, ``10⁻⁸``)."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(float(v)) else None
+    raw = str(v).strip()
+    if not raw:
+        return None
+    s = raw.translate(_STAT_MINUS_TRANSLATION)
+
+    m = _SCI_MANTISSA_RE.match(s)
+    if m:
+        mantissa_s = _norm_decimal_token(m.group(1))
+        exp_raw = m.group(2) or (m.group(3).translate(_SUPERSCRIPT_TO_ASCII) if m.group(3) else None) or m.group(4)
+        exp_s = re.sub(r"\s+", "", exp_raw or "")
+        try:
+            val = float(f"{mantissa_s}e{exp_s}")
+            return val if math.isfinite(val) else None
+        except ValueError:
+            return None
+
+    m = _SCI_BARE_TEN_RE.match(s)
+    if m:
+        sign = m.group(1) or ""
+        exp_raw = m.group(2) or (m.group(3).translate(_SUPERSCRIPT_TO_ASCII) if m.group(3) else None) or m.group(4)
+        exp_s = re.sub(r"\s+", "", exp_raw or "")
+        try:
+            val = float(f"{sign}1e{exp_s}")
+            return val if math.isfinite(val) else None
+        except ValueError:
+            return None
+
+    m = _SCI_E_RE.match(s)
+    if m:
+        mantissa_s = _norm_decimal_token(m.group(1))
+        exp_sign = m.group(2) or ""
+        exp_digits = m.group(3)
+        try:
+            val = float(f"{mantissa_s}e{exp_sign}{exp_digits}")
+            return val if math.isfinite(val) else None
+        except ValueError:
+            return None
+
+    norm = _norm_decimal_token(s)
+    try:
+        val = float(norm)
+        return val if math.isfinite(val) else None
+    except ValueError:
+        return None
+
+
 def _norm_stat_num(v: Any) -> str:
     if v is None:
         return ""
-    s = str(v).strip().replace("\u2212", "-").replace("\u2013", "-")
-    try:
-        return f"{float(s):.4g}"
-    except ValueError:
-        return s.lower()
+    parsed = _parse_stat_float(v)
+    if parsed is not None:
+        return f"{parsed:.4g}"
+    return str(v).strip().translate(_STAT_MINUS_TRANSLATION).lower()
 
 
 def _is_numeric_stat_value(v: Any) -> bool:
-    if v is None:
-        return False
-    s = str(v).strip().replace("\u2212", "-").replace("\u2013", "-")
-    if not s:
-        return False
-    try:
-        float(s)
-    except ValueError:
-        return False
-    return True
+    return _parse_stat_float(v) is not None
+
+
+def _norm_stat_comp(comp: Any) -> str:
+    if comp is None:
+        return ""
+    raw = re.sub(r"\s+", "", str(comp).strip().lower())
+    return _STAT_COMP_MAP.get(raw, raw)
 
 
 def _norm_stat_df(df: Any) -> str:
@@ -535,23 +639,33 @@ def _stat_triple_key(eq: Mapping[str, Any]) -> tuple[str, ...] | None:
     df = eq.get("df")
     if not test and stat_val is None and p_val is None:
         return None
-    return (test, _norm_stat_df(df), _norm_stat_num(stat_val), _norm_stat_num(p_val))
+    stat_comp = _norm_stat_comp(eq.get("stat_comp") or eq.get("comp"))
+    p_comp = _norm_stat_comp(eq.get("p_comp"))
+    return (
+        test,
+        _norm_stat_df(df),
+        stat_comp,
+        _norm_stat_num(stat_val),
+        p_comp,
+        _norm_stat_num(p_val),
+    )
 
 
 def _extract_stat_triples(eqs: Sequence[Mapping[str, Any]]) -> list[tuple[str, ...]]:
-    """Extract canonical stat triples from legacy combined dicts or v13 ``stat[]`` rows.
+    """Extract canonical stat tuples from legacy combined dicts or v13 ``stat[]`` rows.
 
     Schema 13 exports decomposed rows (``grp_id``, ``lhs``, ``df``, ``comp``, ``rhs``)
-    where a test statistic (e.g. ``t(28) = 2.10``) and its p-value (``p = .02``)
-    share ``(text_id, grp_id)``. Group those rows back into canonical
-    ``(test, df, statistic, p_value)`` signatures so v13 exports match both
-    each other and legacy combined gold records.
+    where one or more test statistics (e.g. ``t(28) = 2.10``) and their p-values
+    (``p = .02``) share ``(text_id, grp_id)``. Group those rows in printed order
+    into ``(test, df, stat_comp, statistic, p_comp, p_value)`` tuples so v13
+    exports preserve multi-test groups, distinguish comparators (``p < .05`` vs
+    ``p > .05``), and still align with legacy combined gold records.
     """
     triples: list[tuple[str, ...]] = []
-    grouped: dict[tuple[Any, Any], list[Mapping[str, Any]]] = {}
+    grouped: dict[tuple[Any, Any], list[tuple[int, Mapping[str, Any]]]] = {}
     ungrouped_idx = 0
 
-    for eq in eqs:
+    for idx, eq in enumerate(eqs):
         direct = _stat_triple_key(eq)
         if direct is not None:
             triples.append(direct)
@@ -566,56 +680,133 @@ def _extract_stat_triples(eqs: Sequence[Mapping[str, Any]]) -> list[tuple[str, .
         else:
             ungrouped_idx += 1
             key = ("__ungrouped__", ungrouped_idx)
-        grouped.setdefault(key, []).append(eq)
+        grouped.setdefault(key, []).append((idx, eq))
 
-    for rows in grouped.values():
-        p_rows: list[Mapping[str, Any]] = []
-        test_rows: list[tuple[int, str, Mapping[str, Any]]] = []
-        for row in rows:
+    for indexed_rows in grouped.values():
+        ordered = sorted(
+            indexed_rows,
+            key=lambda pair: (
+                pair[1].get("span_start")
+                if isinstance(pair[1].get("span_start"), int)
+                else pair[0],
+                pair[0],
+            ),
+        )
+        classified: list[tuple[str, str, Mapping[str, Any]]] = []
+        for _, row in ordered:
             raw_lhs = str(row.get("lhs") or "").strip()
             norm_lhs = _norm_stat_test_label(raw_lhs)
-            rhs = row.get("rhs")
-            if not _is_numeric_stat_value(rhs):
+            if not _is_numeric_stat_value(row.get("rhs")):
                 continue
             if norm_lhs in _STAT_P_LABELS:
-                p_rows.append(row)
+                classified.append(("p", norm_lhs, row))
                 continue
             has_df = row.get("df") is not None and bool(str(row.get("df")).strip())
-            if has_df:
-                priority = 0
-            elif norm_lhs in _STAT_TEST_LABELS:
-                priority = 1
-            elif norm_lhs not in _STAT_EFFECT_LABELS:
-                priority = 2
+            if has_df or norm_lhs in _STAT_TEST_LABELS:
+                classified.append(("test", norm_lhs, row))
+            elif norm_lhs in _STAT_EFFECT_LABELS:
+                classified.append(("effect", norm_lhs, row))
             else:
-                priority = 3
-            test_rows.append((priority, norm_lhs, row))
+                classified.append(("other", norm_lhs, row))
 
-        if test_rows:
-            test_rows.sort(key=lambda item: item[0])
-            best_priority, best_lhs, best_row = test_rows[0]
-            # Without a p-value in the same group, only treat genuine test rows
-            # (known test symbol or explicit df) as statistical triples so plain
-            # numeric equations like "a = 2" do not pollute stat F1.
-            if p_rows or best_priority <= 1:
-                p_str = _norm_stat_num(p_rows[0].get("rhs")) if p_rows else ""
+        has_primary_test = any(kind == "test" for kind, _, _ in classified)
+        if has_primary_test:
+            # Segment by primary tests in printed order so multi-test groups
+            # like "(t(28) = 2.10, p = .02; F(2, 45) = 3.45, p < .001)" keep
+            # every comparison instead of discarding tests after the first.
+            segments: list[tuple[str, Mapping[str, Any], list[Mapping[str, Any]]]] = []
+            leading_ps: list[Mapping[str, Any]] = []
+            for kind, norm_lhs, row in classified:
+                if kind == "test":
+                    segments.append((norm_lhs, row, []))
+                elif kind == "p":
+                    if segments:
+                        segments[-1][2].append(row)
+                    else:
+                        leading_ps.append(row)
+            if leading_ps and segments and not segments[0][2]:
+                segments[0][2].append(leading_ps.pop(0))
+            for p_row in leading_ps:
+                triples.append(
+                    ("", "", "", "", _norm_stat_comp(p_row.get("comp")), _norm_stat_num(p_row.get("rhs")))
+                )
+            for test_lhs, test_row, seg_ps in segments:
+                first_p = seg_ps[0] if seg_ps else None
                 triples.append(
                     (
-                        best_lhs,
-                        _norm_stat_df(best_row.get("df")),
-                        _norm_stat_num(best_row.get("rhs")),
-                        p_str,
+                        test_lhs,
+                        _norm_stat_df(test_row.get("df")),
+                        _norm_stat_comp(test_row.get("comp")),
+                        _norm_stat_num(test_row.get("rhs")),
+                        _norm_stat_comp(first_p.get("comp")) if first_p is not None else "",
+                        _norm_stat_num(first_p.get("rhs")) if first_p is not None else "",
                     )
                 )
-        elif p_rows:
-            for p_row in p_rows:
-                triples.append(("", "", "", _norm_stat_num(p_row.get("rhs"))))
+                for extra_p in seg_ps[1:]:
+                    triples.append(
+                        (
+                            "",
+                            "",
+                            "",
+                            "",
+                            _norm_stat_comp(extra_p.get("comp")),
+                            _norm_stat_num(extra_p.get("rhs")),
+                        )
+                    )
+        else:
+            # No primary test symbol or df: only emit triples when a p-value is
+            # present, so plain numeric equations like "a = 2" do not pollute stat F1.
+            p_rows = [(norm_lhs, row) for kind, norm_lhs, row in classified if kind == "p"]
+            if not p_rows:
+                continue
+            aux_rows = [
+                (0 if kind == "other" else 1, norm_lhs, row)
+                for kind, norm_lhs, row in classified
+                if kind in {"other", "effect"}
+            ]
+            if aux_rows:
+                aux_rows.sort(key=lambda item: item[0])
+                _, aux_lhs, aux_row = aux_rows[0]
+                first_p = p_rows[0][1]
+                triples.append(
+                    (
+                        aux_lhs,
+                        _norm_stat_df(aux_row.get("df")),
+                        _norm_stat_comp(aux_row.get("comp")),
+                        _norm_stat_num(aux_row.get("rhs")),
+                        _norm_stat_comp(first_p.get("comp")),
+                        _norm_stat_num(first_p.get("rhs")),
+                    )
+                )
+                for _, extra_p in p_rows[1:]:
+                    triples.append(
+                        (
+                            "",
+                            "",
+                            "",
+                            "",
+                            _norm_stat_comp(extra_p.get("comp")),
+                            _norm_stat_num(extra_p.get("rhs")),
+                        )
+                    )
+            else:
+                for _, p_row in p_rows:
+                    triples.append(
+                        (
+                            "",
+                            "",
+                            "",
+                            "",
+                            _norm_stat_comp(p_row.get("comp")),
+                            _norm_stat_num(p_row.get("rhs")),
+                        )
+                    )
 
     return triples
 
 
 def _extract_formula_text(eq: Mapping[str, Any]) -> str:
-    """Extract formula text from legacy gold keys or Schema 12/13 ``stat[]``/``eq[]`` fields."""
+    """Extract formula text from Schema v13 ``equation[]``/``stat[]`` or legacy ``eq[]`` fields."""
     for key in ("latex", "formula", "text", "verbatim"):
         val = eq.get(key)
         if val is not None and str(val).strip():
@@ -644,8 +835,14 @@ def score_equations(
     count_exact = 1.0 if n_p == n_g else 0.0
 
     # Statistical triples (simple exact multiset F1 — directly tracks Metacheck statcheck inputs).
+    # Compare comparators when both sides supply them; degrade to comparator-free
+    # 4-tuples when comparing against legacy combined gold records that omit comp.
     p_stats = _extract_stat_triples(pred_eqs)
     g_stats = _extract_stat_triples(gold_eqs)
+    both_have_comp = any(t[2] or t[4] for t in p_stats) and any(t[2] or t[4] for t in g_stats)
+    if not both_have_comp:
+        p_stats = [(t[0], t[1], t[3], t[5]) for t in p_stats]
+        g_stats = [(t[0], t[1], t[3], t[5]) for t in g_stats]
     pc, gc = Counter(p_stats), Counter(g_stats)
     stat_tp = sum((pc & gc).values())
     stat_p, stat_r, stat_f1 = _prf(stat_tp, len(p_stats), len(g_stats))

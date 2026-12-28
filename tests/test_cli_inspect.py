@@ -288,6 +288,23 @@ def test_openapi_shaped_json_exits_one(tmp_path, capsys):
     assert "bibr export" in err.lower()
 
 
+def test_ledger_record_with_only_paper_id_exits_one(tmp_path, capsys):
+    """An unversioned JSON record carrying only ``paper_id`` (such as a batch
+    ledger event) must not be misidentified as a bibr paper export."""
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    ledger = tmp_path / "event.json"
+    ledger.write_text(json.dumps({"paper_id": "p1", "status": "started"}))
+
+    code = run_inspect(str(ledger))
+
+    assert code == 1
+    err = capsys.readouterr().err
+    assert "bibr export" in err.lower()
+
+
 def test_legacy_export_without_a_root_schema_version_exits_zero(tmp_path, capsys):
     """Fixture-free, always-running regression coverage for pre-v10.3 exports
     that predate a root ``schema_version``. v11 dispatches on

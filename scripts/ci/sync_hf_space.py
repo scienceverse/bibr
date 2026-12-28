@@ -22,7 +22,6 @@ _STABLE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 # supports create_local_demo(..., defer_warmup=True) plus DEMO_WARMUP. Older
 # releases lack defer_warmup and fail on import/startup or ignore the caps.
 _MIN_STABLE_VERSION = (0, 10, 0)
-_SPEC_VERSION_CLAUSE_RE = re.compile(r"(===|==|~=|<|<=)\s*(\d+)\.(\d+)\.(\d+)")
 _SPACE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _UNSAFE_SPEC_CHARS = ('"', "\n", "\r", "$", "`")
 
@@ -73,18 +72,58 @@ class ReleaseTooOldError(RuntimeError):
 
 
 def _check_explicit_spec_version(spec: str) -> None:
-    """Reject explicit version pins older than :data:`_MIN_STABLE_VERSION`."""
+    """Reject explicit requirement specifiers that permit releases older than :data:`_MIN_STABLE_VERSION`."""
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.version import InvalidVersion, Version
+
     needed = ".".join(str(part) for part in _MIN_STABLE_VERSION)
-    for op, major, minor, patch in _SPEC_VERSION_CLAUSE_RE.findall(spec):
-        version_tuple = (int(major), int(minor), int(patch))
-        too_old = (
-            version_tuple <= _MIN_STABLE_VERSION
-            if op == "<"
-            else version_tuple < _MIN_STABLE_VERSION
+    min_ver = Version(needed)
+    try:
+        req = Requirement(spec)
+    except InvalidRequirement as exc:
+        raise ValueError(f"Invalid bibr requirement specifier: {spec!r}") from exc
+    if req.name.lower() != "bibr":
+        raise ValueError(f"Expected a bibr requirement specifier, got {spec!r}")
+    if req.url:
+        return
+    if not req.specifier:
+        raise ReleaseTooOldError(
+            f"Explicit specifier {spec!r} has no version bound; "
+            f"the Space scaffold needs {needed} or newer (defer_warmup and public-demo controls)"
         )
+
+    probes = (
+        Version("0.0.1"),
+        Version("0.9.0"),
+        Version("0.9.6"),
+        Version("0.9.99"),
+        Version(f"{needed}.dev0"),
+        Version(f"{needed}a1"),
+        Version(f"{needed}rc1"),
+    )
+    if any(req.specifier.contains(probe, prereleases=True) for probe in probes):
+        raise ReleaseTooOldError(
+            f"Explicit specifier {spec!r} permits releases older than {needed}; "
+            f"the Space scaffold needs {needed} or newer (defer_warmup and public-demo controls)"
+        )
+
+    for clause in req.specifier:
+        if clause.operator not in ("==", "===", "~=", "<", "<="):
+            continue
+        raw_ver = clause.version
+        if raw_ver.endswith(".*"):
+            raw_ver = raw_ver[:-2]
+        try:
+            ver = Version(raw_ver)
+        except InvalidVersion:
+            raise ReleaseTooOldError(
+                f"Explicit specifier {spec!r} uses non-PEP-440 version {clause.version!r}; "
+                f"the Space scaffold needs {needed} or newer (defer_warmup and public-demo controls)"
+            ) from None
+        too_old = ver <= min_ver if clause.operator == "<" else ver < min_ver
         if too_old:
             raise ReleaseTooOldError(
-                f"Explicit specifier {spec!r} targets bibr {major}.{minor}.{patch}; "
+                f"Explicit specifier {spec!r} targets bibr {clause.version}; "
                 f"the Space scaffold needs {needed} or newer (defer_warmup and public-demo controls)"
             )
 

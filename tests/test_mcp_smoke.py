@@ -90,8 +90,10 @@ async def test_mcp_smoke_fails_when_readback_tool_returns_error(
     pdf.write_bytes(b"%PDF-1.4\n")
     responses = {
         "chew_paper": _tool_result({"paper_id": "p1"}),
-        "get_metadata": _tool_result({"metadata": {"title": "T"}, "author": []}),
-        "get_references": _tool_result({"total": 0, "references": []}),
+        "get_metadata": _tool_result({"paper_id": "p1", "metadata": {"title": "T"}, "authors": []}),
+        "get_references": _tool_result(
+            {"paper_id": "p1", "total": 0, "offset": 0, "returned": 0, "references": []}
+        ),
     }
     responses[failing_tool] = _tool_result("upstream failure", is_error=True)
     _install_fake_mcp(monkeypatch, responses)
@@ -102,6 +104,39 @@ async def test_mcp_smoke_fails_when_readback_tool_returns_error(
     assert f"FAIL: {failing_tool} error" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("bad_tool", "bad_payload"),
+    [
+        ("get_metadata", {}),
+        ("get_metadata", {"error": "Store unavailable"}),
+        ("get_metadata", {"paper_id": "wrong", "metadata": {}, "authors": []}),
+        ("get_references", {}),
+        ("get_references", {"error": "Store unavailable"}),
+        ("get_references", {"paper_id": "wrong", "total": 0, "references": []}),
+    ],
+)
+async def test_mcp_smoke_rejects_malformed_or_mismatched_readback_payloads(
+    monkeypatch, tmp_path, capsys, bad_tool, bad_payload
+):
+    mod = _load_smoke_module()
+    pdf = tmp_path / "paper.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n")
+    responses = {
+        "chew_paper": _tool_result({"paper_id": "p1"}),
+        "get_metadata": _tool_result({"paper_id": "p1", "metadata": {"title": "T"}, "authors": []}),
+        "get_references": _tool_result(
+            {"paper_id": "p1", "total": 0, "offset": 0, "returned": 0, "references": []}
+        ),
+    }
+    responses[bad_tool] = _tool_result(bad_payload, is_error=False)
+    _install_fake_mcp(monkeypatch, responses)
+
+    rc = await mod.run("http://127.0.0.1:8000/mcp", "", pdf, "ref-llm", 30.0)
+
+    assert rc == 1
+    assert f"FAIL: unexpected {bad_tool} payload" in capsys.readouterr().err
+
+
 async def test_mcp_smoke_succeeds_when_all_tools_succeed(monkeypatch, tmp_path):
     mod = _load_smoke_module()
     pdf = tmp_path / "paper.pdf"
@@ -110,8 +145,18 @@ async def test_mcp_smoke_succeeds_when_all_tools_succeed(monkeypatch, tmp_path):
         monkeypatch,
         {
             "chew_paper": _tool_result({"paper_id": "p1"}),
-            "get_metadata": _tool_result({"metadata": {"title": "T", "doi": None}, "author": []}),
-            "get_references": _tool_result({"total": 1, "references": [{"title": "R"}]}),
+            "get_metadata": _tool_result(
+                {"paper_id": "p1", "metadata": {"title": "T", "doi": None}, "authors": []}
+            ),
+            "get_references": _tool_result(
+                {
+                    "paper_id": "p1",
+                    "total": 1,
+                    "offset": 0,
+                    "returned": 1,
+                    "references": [{"title": "R"}],
+                }
+            ),
         },
     )
 

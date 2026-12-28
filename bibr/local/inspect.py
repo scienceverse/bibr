@@ -1,10 +1,10 @@
-"""``bibr inspect`` — human-readable summary of a bibr JSON export.
+"""``bibr inspect`` — human-readable summary of a bibr export.
 
-Reads a single extraction-output JSON file (a v11–v13 export from
+Reads a single extraction-output export (a v11–v13 export from
 ``bibr.export.json_export.export_paper_to_json``, plus pre-v11 legacy
 exports that keep metadata under ``info``) and prints title/authors/
-DOI/paper-type, structure counts (sections/text rows/tables/figures/
-equations/stats), reference stats (bib count, in-text citation coverage,
+DOI/paper-type, structure counts (sections/sentences [text rows]/tables/
+figures/equations/stats), reference stats (bib count, in-text citation coverage,
 enrichment state), the output-validation summary, and per-model LLM token
 usage.
 
@@ -52,7 +52,6 @@ _BIBR_EXPORT_BLOCKS = (
     "section",
     "validation",
     "extraction",
-    "paper_id",
     "equation",
     "stat",
 )
@@ -62,17 +61,21 @@ def _looks_like_bibr_export(data: Any) -> bool:
     """Return True if *data* looks like a bibr JSON export (v11–v13 or legacy).
 
     A string root ``schema_version`` is only accepted alongside at least one
-    export block (or ``metadata``/``source``/``info``), so non-export versioned
-    JSON files such as bibr presets (``{"schema_version": 1, "settings": ...}``)
-    are rejected. Without ``schema_version``, fall back to bibr-specific
-    top-level blocks so pre-v11 exports and hand-built degraded fixtures still
-    work while unrelated JSON (e.g. an OpenAPI spec with ``info``) is rejected."""
+    export block (or ``metadata``/``source``/``info``/``paper_id``), so
+    non-export versioned JSON files such as bibr presets
+    (``{"schema_version": 1, "settings": ...}``) are rejected. Without
+    ``schema_version``, require an actual bibr export block so pre-v11 exports
+    and hand-built degraded fixtures still work while unrelated JSON (e.g. an
+    OpenAPI spec with ``info`` or a batch ledger record with only ``paper_id``)
+    is rejected."""
     if not isinstance(data, dict):
         return False
     if "schema_version" in data:
         if not isinstance(data["schema_version"], str):
             return False
-        return any(key in data for key in (*_BIBR_EXPORT_BLOCKS, "metadata", "source", "info"))
+        return any(
+            key in data for key in (*_BIBR_EXPORT_BLOCKS, "metadata", "source", "info", "paper_id")
+        )
     return any(key in data for key in _BIBR_EXPORT_BLOCKS)
 
 

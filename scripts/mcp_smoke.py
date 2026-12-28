@@ -87,25 +87,35 @@ async def run(url: str, token: str, chew: Path | None, refs: str | None, timeout
             print(f"FAIL: get_metadata error: {_text(meta_res)[:600]}", file=sys.stderr)
             return 1
         meta = _parse(meta_res)
-        if not isinstance(meta, dict):
+        if (
+            not isinstance(meta, dict)
+            or meta.get("paper_id") != paper_id
+            or "metadata" not in meta
+            or "authors" not in meta
+            or (meta["metadata"] is not None and not isinstance(meta["metadata"], dict))
+            or (meta["authors"] is not None and not isinstance(meta["authors"], list))
+        ):
             print(f"FAIL: unexpected get_metadata payload: {str(meta)[:400]}", file=sys.stderr)
             return 1
-        info = meta.get("metadata") or meta
+        info = meta["metadata"] or {}
         print(f"title     : {str(info.get('title'))[:100]}")
         print(f"doi       : {info.get('doi')}")
-        print(f"authors   : {len(meta.get('authors') or meta.get('author') or [])}")
+        print(f"authors   : {len(meta['authors'] or [])}")
 
         bib_res = await session.call_tool("get_references", {"paper_id": paper_id, "limit": 5})
         if bib_res.is_error:
             print(f"FAIL: get_references error: {_text(bib_res)[:600]}", file=sys.stderr)
             return 1
         bib = _parse(bib_res)
-        if not isinstance(bib, dict):
+        if (
+            not isinstance(bib, dict)
+            or bib.get("paper_id") != paper_id
+            or not isinstance(bib.get("total"), int)
+            or not isinstance(bib.get("references"), list)
+        ):
             print(f"FAIL: unexpected get_references payload: {str(bib)[:400]}", file=sys.stderr)
             return 1
-        print(
-            f"references: total={bib.get('total', '?')} first={json.dumps(bib.get('references', bib.get('items', []))[:1])[:300]}"
-        )
+        print(f"references: total={bib['total']} first={json.dumps(bib['references'][:1])[:300]}")
         return 0
 
 

@@ -375,6 +375,40 @@ def test_sync_script_waits_for_the_release_the_space_needs(monkeypatch, capsys, 
     assert [u["bibr_spec"] for u in uploads] == ["bibr[demo]==0.10.0", "bibr[demo]==0.10.0"]
 
 
+@pytest.mark.parametrize(
+    "old_spec",
+    [
+        "bibr[demo]==v0.9.6",
+        "bibr[demo]==0.9.*",
+        "bibr[demo]<0.10",
+        "bibr[demo]<=0.9.9",
+        "bibr[demo]~=0.9.0",
+        "bibr[demo]>=0.9.0",
+        "bibr[demo]==0.10.0a1",
+        "bibr[demo]",
+    ],
+)
+def test_sync_script_rejects_all_specifier_forms_allowing_pre_010(old_spec):
+    mod = _load_sync_module()
+    with pytest.raises(mod.ReleaseTooOldError, match=r"0\.10\.0 or newer"):
+        mod.resolve_bibr_spec(old_spec)
+
+
+@pytest.mark.parametrize(
+    "valid_spec",
+    [
+        "bibr[demo]==0.10.0",
+        "bibr[demo]==v0.10.0",
+        "bibr[demo]>=0.10.0",
+        "bibr[demo]>=0.10.0,<1.0",
+        "bibr[demo]~=0.10.0",
+    ],
+)
+def test_sync_script_accepts_valid_010_plus_specifiers(valid_spec):
+    mod = _load_sync_module()
+    assert mod.resolve_bibr_spec(valid_spec) == valid_spec
+
+
 @pytest.mark.parametrize("bad", ['bibr[demo]=="1"', "bibr[demo]\nevil", "bibr[demo]==$VER"])
 def test_sync_script_rejects_unsafe_specs(bad):
     mod = _load_sync_module()
