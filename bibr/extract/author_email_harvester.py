@@ -515,6 +515,13 @@ _OFFICE_ADDRESS_RE = re.compile(
     r"|permissions?|reprints?)(?:[._-]|$)",
     re.IGNORECASE,
 )
+_MAX_ROWS_BELOW_THE_SOLE_AUTHOR = 4  # department, university, town
+# What can stand with a sole author's address: "Mail: a@x.org, Phone: +49 000, ORCID 0000-...".
+_BESIDE_AN_ADDRESS_RE = re.compile(
+    r"\b(?:(?:e-?\s?)?mail|tel(?:ephone)?|phone|fax|orcid(?:\s+id)?)\b|https?://orcid\.org/"
+    r"|(?:\d{4}-){3}\d{3}[\dX]|[\W\d_]",
+    re.IGNORECASE,
+)
 _CONTACT_WORD_RE = re.compile(r"\b(?:e-?\s?mail|tel(?:ephone)?|phone|fax)\b", re.IGNORECASE)
 _CORRESPONDENCE_WORD_FOLLOW_RE = re.compile(r"correspond", re.IGNORECASE)
 _PLURAL_CORRESPONDENCE_RE = re.compile(
@@ -766,9 +773,9 @@ def _is_nothing_but(author: PaperAuthor, email: str) -> bool:
         initials = "".join(word[0] for word in given)
         if len(local) > 2 and local == initials + "".join(word[0] for word in family):
             return True
-        for g, f in product(
-            {"".join(given), given[0], initials, initials[0]}, {"".join(family), family[-1]}
-        ):
+        # "amir.kell" of Amir Kell-Moss, but not "jande" of Jan de Vries.
+        families = {"".join(family), family[-1], *(name for name in family[:1] if len(name) > 3)}
+        for g, f in product({"".join(given), given[0], initials, initials[0]}, families):
             if local in (g + f, f + g):
                 return True
     return False
@@ -1163,6 +1170,7 @@ class AuthorEmailHarvester:
             share_the_star,
             starred_contacts,
         )
+        from bibr.extract.listed_addresses import listed_addresses
         from bibr.paper_contents import CanonicalSection
 
         # Reference URLs, DOIs and addresses are no author's.
@@ -1190,9 +1198,16 @@ class AuthorEmailHarvester:
                     if (author.email or "").lower() == contact.email.lower():
                         author.email = None
                 contact.author.email = contact.email
-        self._harvest_rows(
-            authors, _expand_braced_emails(_with_drawn_envelopes(scoped, self._document))
-        )
+        self._take_over(listed_addresses(rows, authors, front), [*contacts, *behind], authors)
+        # The second address of a contact is no coauthor's, unless it spells one.
+        taken = {
+            email.lower()
+            for contact in [*contacts, *behind]
+            for email in contact.further
+            if not _names_another_author(contact.author, email, authors)
+        }
+        rows_to_match = _expand_braced_emails(_with_drawn_envelopes(scoped, self._document))
+        self._harvest_rows(authors, rows_to_match, taken)
         if contacts:
             named = [contact.author for contact in contacts]
             named += share_the_star(contacts, rows, authors, headings, front)
@@ -1201,7 +1216,18 @@ class AuthorEmailHarvester:
         for contact in behind:
             contact.author.corresponding = True
 
-    def _harvest_rows(self, authors: list[PaperAuthor], sentences: list) -> None:
+    @staticmethod
+    def _take_over(listed: list, contacts: list, authors: list[PaperAuthor]) -> None:
+        """Give each author the address a list prints for them, unless a contact block has it."""
+        decided = {(contact.email or "").lower() for contact in contacts}
+        owners = {c.email.lower(): c.author for c in listed if c.email.lower() not in decided}
+        for author in authors:
+            if owners.get((author.email or "").lower(), author) is not author:
+                author.email = None
+        for email, owner in owners.items():
+            owner.email = owner.email or email
+
+    def _harvest_rows(self, authors: list[PaperAuthor], sentences: list, taken: set[str]) -> None:
         """The rules that read row by row; :meth:`harvest` describes them."""
         # A sole author with an explicit correspondence cue is the corresponding author,
         # which also lets sole-author fallback attach opaque local-part emails.
@@ -1235,7 +1261,7 @@ class AuthorEmailHarvester:
         strict_emails = self._marker_sentence_emails(sentences)
         flag_emails = self._marker_sentence_emails(sentences, flags_only=True)
 
-        claimed_emails: set[str] = {a.email.lower() for a in authors if a.email}
+        claimed_emails: set[str] = {a.email.lower() for a in authors if a.email} | taken
         all_authors_by_family: dict[str, list[PaperAuthor]] = {}
         for author in authors:
             if author.family:
@@ -2452,16 +2478,29 @@ class AuthorEmailHarvester:
 
     @staticmethod
     def _harvest_sole_author_row(authors: list[PaperAuthor], sentences: list) -> None:
-        """The only address of the front matter, on a row of its own, is the sole author's.
+        """The only address of the front matter, in a row without other words, is the sole author's.
 
-        It has to spell the author, since the journal's or the publisher's can stand there too.
+        It has to spell the author or stand a few rows below the name, since the journal's or the
+        publisher's can be printed there too.
         """
         if len(authors) != 1 or authors[0].email:
             return
         printed = {m[1].lower() for s in sentences for m in _EMAIL_RE.finditer(s.text or "")}
-        alone = [s.text for s in sentences if _STANDALONE_EMAIL_LINE_RE.match(s.text or "")]
-        if len(printed) == 1 and alone and _spells(authors[0], alone[0].strip()):
-            authors[0].email = alone[0].strip()
+        rows = [s for s in sentences if (s.text or "").strip()]
+        beside = [_BESIDE_AN_ADDRESS_RE.sub("", _EMAIL_RE.sub(" ", row.text)) for row in rows]
+        at = next((n for n, s in enumerate(rows) if "@" in s.text and not beside[n]), None)
+        found = _EMAIL_RE.search(rows[at].text) if at is not None else None
+        if len(printed) != 1 or at is None or found is None:
+            return
+        email = found.group(1)
+        name = _fold(f"{authors[0].given} {authors[0].family}")
+        is_below_the_name = any(
+            row.section_id == rows[at].section_id and _fold(row.text).startswith(name)
+            for row in rows[max(0, at - _MAX_ROWS_BELOW_THE_SOLE_AUTHOR) : at]
+        )
+        is_office = _OFFICE_ADDRESS_RE.search(email.split("@", 1)[0])
+        if _spells(authors[0], email) or (is_below_the_name and not is_office):
+            authors[0].email = email
 
     @staticmethod
     def _attach_email(author: PaperAuthor, email: str, claimed: set[str]) -> bool:

@@ -42,6 +42,11 @@ def _rows(*texts, section_id=1, page=1, start=1):
 KELL, MOSS, ORR = ("Ada", "Kell"), ("Bo", "Moss"), ("Cleo", "Orr")
 
 
+@pytest.mark.parametrize("rows", [[], _rows("")])
+def test_a_title_page_without_text_names_nobody(rows):
+    assert printed_contacts(rows, _authors(KELL, MOSS)) == []
+
+
 @pytest.mark.parametrize(
     ("rows", "expected"),
     [
@@ -171,11 +176,13 @@ def test_what_opens_a_contact_block(text, expected):
         ("clarke.lab@x.org", "Clarke"),
         ("hansen.berg@x.org", None),
         ("tides@x.org", None),
+        # The first of two surnames, with a coauthor of the same given name.
+        ("eva.rios@x.org", "Rios-Vega"),
     ],
 )
 def test_whose_name_an_address_is(email, owner):
     names = ("Mia", "Hansen"), ("Hans Aage", "Berg"), ("Lauren", "Clarke"), ("Jo", "Laure")
-    author = whose_address(email, _authors(*names, ("Eva", "Müller")))
+    author = whose_address(email, _authors(*names, ("Eva", "Müller"), ("Eva", "Rios-Vega")))
     assert (author and author.family) == owner
 
 
@@ -536,3 +543,144 @@ def test_an_address_that_is_cut_off_is_none():
 def test_the_line_above_can_hold_the_start_of_the_address(row, email):
     contacts = printed_contacts(_rows(row), _authors(KELL, ORR))
     assert [(c.author.family, c.email) for c in contacts] == [("Orr", email)]
+
+
+def _contacts(rows, authors):
+    return [(c.author.family, c.email) for c in printed_contacts(rows, authors)]
+
+
+def test_a_label_for_several_goes_on_behind_the_details_of_the_first():
+    rows = [
+        "Corresponding authors:",
+        "Ada Kell",
+        "Email: s4@x.org",
+        "Phone: +47 000 000",
+        "Address: School of Tides",
+        "West Building",
+        "West University",
+        "Oslo, Norway",
+        "Prof Bo Moss",
+        "Email: s5@y.org",
+    ]
+    authors = _authors(KELL, MOSS)
+    assert _contacts(_rows(*rows), authors) == [("Kell", "s4@x.org"), ("Moss", "s5@y.org")]
+    # One corresponding author: whoever is named further down is none.
+    rows[0] = "Corresponding author:"
+    assert _contacts(_rows(*rows), authors) == [("Kell", "s4@x.org")]
+    # Something other than an address stands between them.
+    rows[0], rows[4] = "Corresponding authors:", "We thank all who took part in the survey."
+    assert _contacts(_rows(*rows), authors) == [("Kell", "s4@x.org")]
+
+
+def test_the_addresses_can_stand_above_what_the_star_means():
+    byline = "Ada Kell1*, Bo Moss2, Cleo Orr1*"
+    rows = _rows(byline, "tides4@x.org cleo.west@x.org", "*Corresponding authors")
+    authors = _authors(KELL, MOSS, ORR)
+    assert _contacts(rows, authors) == [("Kell", "tides4@x.org"), ("Orr", "cleo.west@x.org")]
+
+
+@pytest.mark.parametrize(
+    ("row", "expected"),
+    [
+        ("kell@x.org ORCID: 0000-0001-2345-6789 corresponding author moss@x.org", "Kell"),
+        ("kell@x.org, moss@x.org (corresponding author)", "Moss"),
+        # A label in front of the next name.
+        ("kell@x.org Corresponding author: Bo Moss moss@x.org", None),
+        ("moss@x.org Corresponding author Ada Kell", None),
+    ],
+)
+def test_the_label_can_stand_behind_its_address(row, expected):
+    contacts = _contacts(_rows("Ada Kell and Bo Moss", row), _authors(KELL, MOSS))
+    assert [family for family, _ in contacts] == ([expected] if expected else [])
+
+
+def test_a_long_run_of_digits_behind_an_address_takes_no_long_time():
+    start = time.perf_counter()
+    _contacts(_rows("Ada Kell", "kell@x.org " + "0000-0000-" * 300 + "!"), _authors(KELL, MOSS))
+    assert time.perf_counter() - start < 5
+
+
+def test_a_note_at_the_end_of_a_row_explains_the_star():
+    rows = _rows(
+        "Ada Kell1*, Bo Moss2, Cleo Orr1",
+        "A. K.: s4@x.org; B. M.: moss@x.org",
+        "C. O.: orr@x.org *Corresponding author.",
+    )
+    assert _harvested(rows, _authors(KELL, MOSS, ORR)) == [
+        ("Kell", "s4@x.org", True),
+        ("Moss", "moss@x.org", False),
+        ("Orr", "orr@x.org", False),
+    ]
+
+
+@pytest.mark.parametrize("label", ["Contact email", "Contact e-mail", "Contact author"])
+def test_a_contact_address_names_the_author_it_spells(label):
+    rows = _rows("Ada Kell, Bo Moss", f"{label}: bm6883@x.org")
+    assert _contacts(rows, _authors(KELL, MOSS)) == [("Moss", "bm6883@x.org")]
+
+
+def test_a_name_can_end_the_row_of_the_last_address():
+    rows = [
+        "Corresponding authors:",
+        "Ada Kell",
+        "Email: s4@x.org",
+        "Address: School of Tides",
+        "West University",
+        "Bay Road, Oslo 4, Norway Prof Bo Moss",
+        "Email: s5@y.org",
+    ]
+    authors = _authors(KELL, MOSS)
+    assert _contacts(_rows(*rows), authors) == [("Kell", "s4@x.org"), ("Moss", "s5@y.org")]
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "Corresponding author: Ada Kell, kell@x.org, tides7@home.org",
+        "*Correspondence: ada.kell@x.org or adakell7@home.org",
+        "* ada.kell@x.org, tides7@home.org",
+    ],
+)
+def test_the_second_address_of_a_contact_is_no_coauthors(note):
+    rows = _rows("Ada Kell1*, Bo Moss2 and Cleo Orr2", note)
+    (kell, *others) = _harvested(rows, _authors(KELL, MOSS, ORR))
+    assert kell[1] in ("kell@x.org", "ada.kell@x.org") and kell[2]
+    assert others == [("Moss", None, False), ("Orr", None, False)]
+
+
+def test_an_address_behind_the_contacts_own_can_be_a_coauthors():
+    rows = _rows("Ada Kell and Bo Moss", "Corresponding author: Ada Kell, kell@x.org; moss@y.org")
+    assert _harvested(rows, _authors(KELL, MOSS)) == [
+        ("Kell", "kell@x.org", True),
+        ("Moss", "moss@y.org", False),
+    ]
+
+
+def test_initials_behind_an_address_outrank_what_it_spells():
+    authors = _authors(KELL, MOSS)
+    rows = _rows("Ada Kell, Bo Moss", "Correspondence: ada1@x.org (A.K.); kell.lab@x.org (B.M.)")
+    assert _contacts(rows, authors) == [("Kell", "ada1@x.org"), ("Moss", "kell.lab@x.org")]
+
+
+NOTE = "Correspondence concerning this article should be addressed to"
+
+
+def test_the_sentence_of_an_author_note_names_the_contact():
+    authors = _authors(KELL, MOSS)
+    note = f"{NOTE} Ada Kell, West Institute, 3 Quay Road, Oslo. Email: s4@x.org"
+    assert _contacts(_rows("Bo Moss, Ada Kell", note), authors) == [("Kell", "s4@x.org")]
+    # Addresses of the others below it are none of its business.
+    others = "Email addresses of co-authors: Moss: bo.moss@y.org."
+    rows = _rows("Bo Moss, Ada Kell", note, others)
+    assert _harvested(rows, authors) == [
+        ("Kell", "s4@x.org", True),
+        ("Moss", "bo.moss@y.org", False),
+    ]
+
+
+def test_the_author_note_can_stand_on_the_second_page():
+    authors = _authors(KELL, MOSS)
+    title = _rows("Tides", "Ada Kell and Bo Moss")
+    note = _rows(f"{NOTE} Bo Moss, West Institute, Oslo.", "Email: s4@x.org", page=2, start=3)
+    contacts = late_contacts([*title, *note], authors, range(2))
+    assert [(c.author.family, c.email) for c in contacts] == [("Moss", "s4@x.org")]

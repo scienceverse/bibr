@@ -3119,6 +3119,10 @@ def test_a_name_with_an_address_in_the_references_is_no_contact():
         (["1 West College, Leeds, UK", "reprints@tides.example"], None),
         (["Write to ak7@mail.example for the data."], None),
         (["ak7@mail.example", "zz@other.example"], None),
+        # It spells nobody, but stands close below the name.
+        (["Independent Researcher, Tide Project", "tides7@mail.example"], "tides7@mail.example"),
+        ([*(f"Line {n} of a summary" for n in "abcd"), "tides7@mail.example"], None),
+        (["Mail: tides7@mail.example, Phone: +49 000, ORCID 0000-0001"], "tides7@mail.example"),
     ],
 )
 def test_the_only_address_on_a_row_of_its_own_is_the_sole_authors(rows, email):
