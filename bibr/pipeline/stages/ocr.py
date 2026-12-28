@@ -433,6 +433,7 @@ def _postprocess_ocr_regions(
     from bibr.ocr.half_lines import drop_half_lines
     from bibr.ocr.normalization import strip_one_balanced_formula_wrapper
     from bibr.ocr.postprocess import (
+        STARRED_ADDRESS_RE,
         clean_ocr_content,
         format_bullet_points,
         merge_formula_numbers,
@@ -484,14 +485,19 @@ def _postprocess_ocr_regions(
         # 2. Normalise bullet markers so format_bullet_points can detect
         #    existing bullet context for gap-filling. "* " is the Markdown
         #    bullet OCR emits; in the text layer it is a printed asterisk
-        #    ("* p < .05"), so only bullet glyphs are rewritten there.
+        #    ("* p < .05"), so only bullet glyphs are rewritten there. A star
+        #    before an address marks the corresponding author.
         for region in page_regions:
             if region.get("native_label") == "text":
                 content = region.get("content", "")
                 if content and (
                     content.startswith("·")
                     or content.startswith("•")
-                    or (content.startswith("* ") and not region.get("_native_text_used"))
+                    or (
+                        content.startswith("* ")
+                        and not region.get("_native_text_used")
+                        and not STARRED_ADDRESS_RE.match(content)
+                    )
                 ):
                     region["content"] = "- " + content[1:].lstrip()
                     styled = region.get("_styled")

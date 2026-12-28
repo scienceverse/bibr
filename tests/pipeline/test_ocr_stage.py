@@ -1878,6 +1878,22 @@ def test_postprocess_does_not_merge_away_pua_fallback_provenance():
     assert out[0][1]["_native_text_rejection_reason"] == "private_use"
 
 
+@pytest.mark.parametrize(
+    ("read", "expected"),
+    [
+        ("- b.moss@example.org", "* b.moss@example.org"),
+        ("* b.moss@example.org (BM)", "* b.moss@example.org (BM)"),
+        ("* The panel met twice.", "- The panel met twice."),
+        ("\u2022 b.moss@example.org", "- b.moss@example.org"),
+    ],
+)
+def test_the_star_of_a_contact_line_is_no_list_mark(read, expected):
+    from bibr.pipeline.stages.ocr import _postprocess_ocr_regions
+
+    box = {"index": 0, "native_label": "text", "label": "text", "bbox_2d": [0, 0, 100, 10]}
+    assert _postprocess_ocr_regions([[{**box, "content": read}]])[0][0]["content"] == expected
+
+
 def test_postprocess_does_not_blank_pua_reference_fallback_as_duplicate():
     from bibr.pipeline.stages.ocr import _postprocess_ocr_regions
 

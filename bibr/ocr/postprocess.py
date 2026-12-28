@@ -24,9 +24,9 @@ _NUMBERED_DOT_RE = re.compile(r"^(\d+|[A-Za-z])(\.|\)|\uff09)(.+)$")
 
 # The star of a contact line, which the OCR model writes as a Markdown bullet:
 # "- name@host". A list of addresses has more than one such line.
-_BULLET_ADDRESS_RE = re.compile(
-    r"^[ \t]*-[ \t]+(?=[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b)", re.MULTILINE
-)
+_ADDRESS = r"(?=[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b)"
+_BULLET_ADDRESS_RE = re.compile(r"^[ \t]*-[ \t]+" + _ADDRESS, re.MULTILINE)
+STARRED_ADDRESS_RE = re.compile(r"\*[ \t]+" + _ADDRESS)
 
 # A leading literal "\t" is a GLM-OCR tab artifact in prose, but in a formula
 # it is the start of \theta, \tau, \text, \tilde or \times.  Formula regions
