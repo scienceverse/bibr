@@ -2637,6 +2637,13 @@ async def post_parse(
                 from bibr.structure.annotation_links import reanchor_printed_links
 
                 reanchor_printed_links(contents.links, final_texts)
+            # Where neither the rules nor the tagger found a data statement, a sentence
+            # of the text may still say where the data are.
+            from bibr.extract.data_sentence import add_data_sentence
+
+            integrity_resolution = await asyncio.to_thread(
+                add_data_sentence, contents, integrity_resolution
+            )
             apply_integrity_resolution(contents, paper_metadata, integrity_resolution)
             # The shadow comparison (legacy copy vs bounded selection) is a
             # development signal, not a problem with the paper: keep it out of

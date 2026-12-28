@@ -16,6 +16,8 @@ from dataclasses import dataclass, replace
 from itertools import groupby
 from typing import TYPE_CHECKING, Literal
 
+from bibr.extract.data_sentence import METHOD as DATA_SENTENCE
+from bibr.extract.data_sentence import render_data_sentence
 from bibr.extract.statement_scan import (
     _ANCHORS,
     _BARE_CATEGORY_LABELS,
@@ -1903,24 +1905,25 @@ def _render_indices(
         return None
     if by_id is None:
         by_id = {sentence.text_id: sentence for sentence in contents.sentences}
+    rows_by_id = by_id
+
+    def render(candidate: IntegrityStatementCandidate) -> str:
+        if candidate.method == DATA_SENTENCE:
+            return render_data_sentence(
+                [rows_by_id[i].text for i in candidate.text_ids if i in rows_by_id]
+            )
+        if candidate.method.startswith("legacy_") or candidate.method == "statement_tagger":
+            # Rows the statement tagger chose are rendered as the compatibility
+            # copies are: whole rows, clipped at publisher furniture.
+            return _render_legacy_candidate(
+                contents, candidate, by_id=rows_by_id, section_by_id=section_by_id
+            )
+        return _render_candidate(contents, candidate, by_id=rows_by_id)
+
     parts = [
         (resolution.candidates[index], rendered)
         for index in indices
-        if (
-            rendered := (
-                # Rows the statement tagger chose are rendered as the compatibility
-                # copies are: whole rows, clipped at publisher furniture.
-                _render_legacy_candidate(
-                    contents,
-                    resolution.candidates[index],
-                    by_id=by_id,
-                    section_by_id=section_by_id,
-                )
-                if resolution.candidates[index].method.startswith("legacy_")
-                or resolution.candidates[index].method == "statement_tagger"
-                else _render_candidate(contents, resolution.candidates[index], by_id=by_id)
-            )
-        )
+        if (rendered := render(resolution.candidates[index]))
     ]
     if len(parts) > 1:
         # Joined sections keep their headings, or "Not applicable." parts
@@ -2219,7 +2222,7 @@ def apply_integrity_resolution(
         rendered = render_integrity_statement(contents, resolution, field)
         lexical = bool(
             {resolution.candidates[index].method for index in selected}
-            & {"legacy_lexical_capture", "anchored_paragraph"}
+            & {"legacy_lexical_capture", "anchored_paragraph", DATA_SENTENCE}
         )
         tagger = any(
             resolution.candidates[index].method == "statement_tagger" for index in selected
