@@ -24,6 +24,7 @@ from bibr.structure.implicit_sections import (
     _rebuild_sections_text,
     _trim_bloated_abstract,
     detect_implicit_sections,
+    introduce_below_repeated_title,
 )
 
 # ---------------------------------------------------------------------------
@@ -1588,6 +1589,135 @@ class TestBoundedPositionalAbstract:
         assert contents.sections_text[1] == f"{'A' * 1800} {'B' * 1800}"
         assert "section_id=1" in caplog.text
         assert "text_ids=(1, 2)" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# A manuscript prints its title again over the introduction
+# ---------------------------------------------------------------------------
+
+_AGAIN = "Reading and Memory in Two Small Towns After the War"
+_OLDER = "Books and Memory in Two Small Towns Before the War"
+_PROSE = [
+    "People in small towns read more than one would think from the size of their libraries.",
+    "Two of these towns lent us the lists of their readers for the years after the war.",
+    "We ask what these lists say about the memory of the readers and of the towns themselves.",
+]
+
+
+def _manuscript(*sections: tuple[str, CanonicalSection, list[str]]) -> PaperContents:
+    rows = [(number, text) for number, section in enumerate(sections, 1) for text in section[2]]
+    return _make_contents(
+        [
+            PaperSection(0, "", 0, None),
+            *(
+                PaperSection(n, header, 1, 0, kind)
+                for n, (header, kind, _) in enumerate(sections, 1)
+            ),
+        ],
+        [PaperSentence(n, text, section, n) for n, (section, text) in enumerate(rows, 1)],
+        detected_title=next(name for name, kind, _ in sections if kind == CanonicalSection.TITLE),
+    )
+
+
+_TITLE_PAGE = (_AGAIN, CanonicalSection.TITLE, ["Jane Doe"])
+_ABSTRACT = ("Abstract", CanonicalSection.ABSTRACT, _PROSE[:1])
+_OVER_TEXT = (_AGAIN, CanonicalSection.UNKNOWN, _PROSE)
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        [_TITLE_PAGE, _ABSTRACT, _OVER_TEXT],
+        [_TITLE_PAGE, _ABSTRACT, (_AGAIN.replace("Two", "the Two"), *_OVER_TEXT[1:])],
+        # An abstract without a heading has the title above it, too.
+        [_TITLE_PAGE, _OVER_TEXT, _OVER_TEXT],
+        # "Methods" or "Limitations" can be a word in a heading above the introduction.
+        [("Our Methods", CanonicalSection.METHODS, ["Jane Doe"]), (*_TITLE_PAGE[:2], _PROSE)]
+        + [_OVER_TEXT],
+        [(*_TITLE_PAGE[:2], _PROSE), ("Limitations", CanonicalSection.DISCUSSION, _PROSE[:1])]
+        + [_OVER_TEXT],
+        # A part of the introduction can have the name of the paper.
+        [_TITLE_PAGE, _ABSTRACT, _OVER_TEXT, ("Two towns", CanonicalSection.UNKNOWN, _PROSE)]
+        + [_OVER_TEXT],
+        # A line above or below the title was read as a part of it.
+        [(f"Submitted for review {_AGAIN}", *_TITLE_PAGE[1:]), _ABSTRACT, _OVER_TEXT],
+        [(f"{_AGAIN} This version was not reviewed", *_TITLE_PAGE[1:]), _ABSTRACT, _OVER_TEXT],
+        # The last line of the title was not read as one on the first page.
+        [_TITLE_PAGE, _ABSTRACT, (f"{_AGAIN} and in the Years Before It", *_OVER_TEXT[1:])],
+        [(*_TITLE_PAGE[:2], _PROSE), ("Keywords", CanonicalSection.KEYWORDS, [])]
+        + [(f"{_AGAIN} and in the Years Before It", *_OVER_TEXT[1:])],
+        # The title page is newer than the text.
+        [_TITLE_PAGE, _ABSTRACT, (_OLDER, *_OVER_TEXT[1:])],
+        # A quotation can stand over the text, and an address in it.
+        [_TITLE_PAGE, _ABSTRACT, (*_OVER_TEXT[:2], ["Books were bread.", "Mary Roe", *_PROSE])],
+        [_TITLE_PAGE, _ABSTRACT, (*_OVER_TEXT[:2], [*_PROSE, *_PROSE, "Write to a@example.org."])],
+    ],
+)
+def test_the_text_below_the_title_printed_again_is_the_introduction(sections):
+    contents = _manuscript(*sections)
+    introduce_below_repeated_title(contents)
+    found = [s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION]
+    assert [(s.section_id, s.header, s.header_is_synthetic) for s in found] == [
+        (3, "Introduction", True)
+    ]
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        [_TITLE_PAGE, _OVER_TEXT],  # this can be the abstract
+        [_ABSTRACT, (_AGAIN, CanonicalSection.TITLE, _PROSE)],
+        # The authors below the title.
+        [_TITLE_PAGE, _ABSTRACT, (_AGAIN, CanonicalSection.UNKNOWN, ["Jane Doe", "Mary Roe"])],
+        [_TITLE_PAGE, _ABSTRACT, (*_OVER_TEXT[:2], ["Write to jane@example.org.", *_PROSE])],
+        [_TITLE_PAGE, _ABSTRACT, ("Reading in Towns", CanonicalSection.UNKNOWN, _PROSE)],
+        [_TITLE_PAGE, _ABSTRACT, ("Reading and Memory", CanonicalSection.UNKNOWN, _PROSE)],
+        [("Reading and Memory", *_TITLE_PAGE[1:]), _ABSTRACT, _OVER_TEXT],
+        # A heading of the text can have the words of the title, too.
+        [_TITLE_PAGE, _ABSTRACT, ("Two towns", CanonicalSection.UNKNOWN, _PROSE)]
+        + [(_OLDER, *_OVER_TEXT[1:])],
+        [_TITLE_PAGE, _ABSTRACT, ("Reading and Memory of Four Men in Two Towns", *_OVER_TEXT[1:])],
+        [("Reading in Two Towns", *_TITLE_PAGE[1:]), _ABSTRACT]
+        + [("Reading in Towns", CanonicalSection.UNKNOWN, _PROSE)],
+        *(
+            [_TITLE_PAGE, _ABSTRACT, ("A part of the study", kind, _PROSE), _OVER_TEXT]
+            for kind in (
+                CanonicalSection.METHODS,
+                CanonicalSection.RESULTS,
+                CanonicalSection.REFERENCES,
+            )
+        ),
+        [
+            _TITLE_PAGE,
+            _ABSTRACT,
+            _OVER_TEXT,
+            ("1. Introduction", CanonicalSection.INTRODUCTION, _PROSE),
+        ],
+    ],
+)
+def test_other_text_is_not_named_the_introduction(sections):
+    contents = _manuscript(*sections)
+    headers = [section.header for section in contents.sections]
+    introduce_below_repeated_title(contents)
+    assert [section.header for section in contents.sections] == headers
+
+
+def test_the_introduction_below_the_title_is_named_before_the_records_are_told_apart():
+    """The title printed again began a second record, and the first one's authors were lost."""
+    from bibr.pipeline.stages.post_parse import _classify_sections
+
+    # The abstract can have a part on its methods.
+    parts = [(name, CanonicalSection.UNKNOWN, _PROSE[:1]) for name in ("Background", "Methods")]
+    contents = _manuscript(
+        _TITLE_PAGE, _ABSTRACT, *parts, ("Keywords", CanonicalSection.KEYWORDS, []), _OVER_TEXT
+    )
+    asyncio.run(_classify_sections(contents, None, True, None))
+    assert [(section.header, section.section_type) for section in contents.sections[1:]] == [
+        (_AGAIN, CanonicalSection.TITLE),
+        *((name, CanonicalSection.ABSTRACT) for name in ("Abstract", "Background", "Methods")),
+        ("Keywords", CanonicalSection.KEYWORDS),
+        ("Introduction", CanonicalSection.INTRODUCTION),
+    ]
 
 
 # ---------------------------------------------------------------------------

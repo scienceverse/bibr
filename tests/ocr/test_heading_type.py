@@ -197,11 +197,12 @@ def test_a_line_number_in_the_margin_is_no_part_of_the_heading():
     assert _is_centred(_pdf((line, b"Helvetica-Bold", 12, 1, 300), middle=200), TEXT)
 
 
-def test_a_short_line_of_text_gets_its_type_too():
-    """The layout can call "Experiment 1" a text; a paragraph needs no type."""
+@pytest.mark.parametrize("label", ["text", "content", "header", "footer"])
+def test_a_short_line_of_text_gets_its_type_too(label: str):
+    """The layout can call "Experiment 1" a text or a running head; a paragraph needs no type."""
     pdf = _pdf(("Experiment 1", b"Helvetica", 12, 1, 300))
     regions = [
-        {"label": "text", "bbox_2d": box, "content": ""} for box in (BOX, [100, 200, 900, 400])
+        {"label": label, "bbox_2d": box, "content": ""} for box in (BOX, [100, 200, 900, 400])
     ]
     fill_font_metadata(pdf, [regions])
     assert regions[0]["_print_style"] == (12.0, 4, True, False)
@@ -340,3 +341,104 @@ def test_other_headings_of_two_lines_stay_one(above: str, below: str, font: byte
     pdf = _pdf((above, BOLD, 12, 1, 212), (below, font, 12, 1, 196))
     (region,) = _inspect(pdf, TWO_LINES)
     assert region["bbox_2d"] == TWO_LINES
+
+
+# A box of a text, from 40 to 360 pt and from 190 to 230 pt.
+WHOLE = [100, 425, 900, 525]
+BELOW = ("There was no funding for this study.", b"Helvetica", 10, 1, 200)
+
+
+def _first_lines(
+    *texts: tuple,
+    box: list[int] = WHOLE,
+    label: str = "text",
+    turn: int = 0,
+    middle: float | None = None,
+    picture: float = 0,
+):
+    pdf = _pdf(*texts, middle=middle)
+    doc = pypdfium2.PdfDocument(_with_a_picture(pdf, picture) if picture else pdf)
+    doc[0].set_rotation(turn)
+    out = io.BytesIO()
+    doc.save(out)
+    doc.close()
+    regions = [{"label": label, "task_type": "text", "bbox_2d": box, "content": ""}]
+    (region,) = inspect_pdf(
+        out.getvalue(),
+        [regions],
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=False,
+        min_chars=3,
+        min_printable_ratio=0.85,
+    ).layout_results[0]
+    return region.get("_first_lines")
+
+
+@pytest.mark.parametrize(
+    ("font", "size", "style"),
+    [
+        (BOLD, 10, (10.0, 7, True, False)),
+        (OBLIQUE, 12, (12.0, 4, False, False)),
+        (b"Helvetica-BoldOblique", 11, (11.0, 7, False, False)),
+    ],
+)
+def test_the_first_line_of_a_text_can_be_set_like_a_heading(font: bytes, size: int, style: tuple):
+    *found, end = _first_lines(("Funding", font, size, 1, 215), BELOW)
+    assert tuple(found) == style
+    # It ends between the two lines, in thousandths of the page.
+    assert 1000 * (PAGE - 215) / PAGE < end < 1000 * (PAGE - 207) / PAGE
+
+
+def test_the_first_letter_can_stand_a_little_away_from_the_corner_of_the_box():
+    assert _first_lines(("Funding", BOLD, 10, 1, 215), BELOW, box=[70, 410, 900, 525]) is not None
+
+
+def test_a_first_line_can_be_centred():
+    texts = [
+        ("How well the pupils of the two schools remembered the texts", BOLD, 10, 1, 215),
+        ("In the first week the pupils of the two schools read the text, and in", *BELOW[1:]),
+        ("the second week they wrote down all the words that they remembered.", *BELOW[1:4], 188),
+    ]
+    assert _first_lines(*texts, box=[100, 425, 900, 560], middle=200)[3] is True
+
+
+def test_so_can_the_first_two_lines():
+    lines = [("Funding of the study", BOLD, 10, 1, 215), ("and of the schools", BOLD, 10, 1, 203)]
+    *_, end = _first_lines(*lines, (*BELOW[:4], 191), box=[100, 425, 900, 545])
+    assert 1000 * (PAGE - 203) / PAGE < end < 1000 * (PAGE - 196) / PAGE
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        [("Funding", b"Helvetica", 12, 1, 215), BELOW],  # larger letters alone
+        [("Funding", BOLD, 10, 1, 215)],  # nothing below
+        [("Funding", BOLD, 10, 1, 215), ("of the study", BOLD, 10, 1, 203)],
+        # The heading goes on as text in the same line.
+        [("Funding", BOLD, 10, 1, 215), ("." * 30 + "There was none.", b"Helvetica", 10, 1, 215)],
+        [
+            ("Funding of", BOLD, 10, 1, 215),
+            ("the study", BOLD, 10, 1, 203),
+            ("." * 30 + "There was none.", b"Helvetica", 10, 1, 203),
+        ],
+        [("There was none.", b"Helvetica", 10, 1, 215), ("Funding", BOLD, 10, 1, 203)],
+        [("Funding", BOLD, 10, 1, 215), (*BELOW[:4], 170)],  # the text has a box of its own
+    ],
+)
+def test_other_first_lines_are_not_measured(texts: list[tuple]):
+    assert _first_lines(*texts) is None
+
+
+def test_the_type_an_ocr_engine_guessed_is_none_of_a_first_line():
+    lines = [("Funding", BOLD, 10, 1, 215), BELOW]
+    assert _first_lines(*lines, picture=100) is not None
+    assert _first_lines(*lines, picture=PAGE) is None
+
+
+def test_only_the_text_of_an_upright_page_has_first_lines():
+    lines = [("Funding", BOLD, 10, 1, 205), (*BELOW[:4], 190)]
+    middle = [100, 450, 900, 550]
+    assert _first_lines(*lines, box=middle) is not None
+    assert _first_lines(*lines, box=middle, label="abstract") is None
+    assert _first_lines(*lines, box=middle, turn=180) is None

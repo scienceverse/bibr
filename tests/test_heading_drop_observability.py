@@ -15,11 +15,12 @@ import pytest
 
 
 def _region(index, label, content):
+    """The boxes of a page stand below each other."""
     return {
         "index": index,
         "label": label,
         "content": content,
-        "bbox_2d": [0, 0, 100, 100],
+        "bbox_2d": [0, 100 * index, 100, 100 * index + 50],
     }
 
 

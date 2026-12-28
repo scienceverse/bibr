@@ -110,8 +110,10 @@ def block_for_region(layer: DocumentLayer, *, page_no: int, region_index: int) -
     """The block of the region a region summary names.
 
     *page_no* is ``RegionSummary.page``: the absolute page, 1-based, unlike
-    every other page in the layer. *region_index* is ``RegionSummary.index``,
-    the region's position in the page's post-OCR region list.
+    every other page in the layer. *region_index* is the region's position in
+    the page's post-OCR region list. ``RegionSummary.index`` is the same number,
+    but not on a page where the parser took a heading out of a text or joined
+    the two parts of one (:mod:`bibr.structure.printed_headings`).
     """
     page = layer.page(page_no - 1)
     if page is None or not 0 <= region_index < len(page.blocks):

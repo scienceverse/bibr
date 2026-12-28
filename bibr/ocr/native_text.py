@@ -1957,6 +1957,8 @@ _ROMAN_NUMERAL_RE = re.compile(
 _HEADING_LABELS = frozenset({"doc_title", "paragraph_title"})
 # The parser takes a line of text for a heading where its words say so ("Study 2").
 _LINE_LABELS = frozenset({"text", "content"})
+# Now and then such a box is a line of the text, too (see bibr.structure.margin_lines).
+_MARGIN_LABELS = frozenset({"header", "footer"})
 _LINE_MAX_HEIGHT = 36.0  # PDF points: two lines
 _COLUMN_LABELS = _LINE_LABELS | {"abstract", "reference", "reference_content"}
 # In PDF points: two lines are not lower than this, and sizes closer than this are one.
@@ -2307,13 +2309,16 @@ def _sample_page_font_metadata(
     Sets ``_font_size`` / ``_font_weight`` / ``_font_bold`` / ``_is_italic`` on
     regions with a ``bbox_2d`` and at least one measurable character, and on
     headings and single lines ``_print_style``, the type they are set in and
-    whether they are centred. Operates
-    on a caller-provided (lock-held) textpage; does not open or lock anything.
+    whether they are centred. ``_first_lines`` is the same for the first lines of a
+    text that are bold or in italics, unlike the next one, with the height at which
+    they end. Operates on a caller-provided (lock-held) textpage; does not open or
+    lock anything.
     """
-    from bibr.ocr.char_styles import dominant_type, is_centred
+    from bibr.ocr.char_styles import dominant_type, first_lines, is_centred
 
     codes = page_cache.get("codes") if page_cache is not None else None
     boxes = page_cache.get("boxes") if page_cache is not None else None
+    char_styles = page_cache.get("char_styles") if page_cache is not None else None
     font_obj_cache: dict[int, tuple[int, bool]] = {}
     font_buf = ctypes.create_string_buffer(256)
     flags_c = ctypes.c_int(0)
@@ -2327,7 +2332,8 @@ def _sample_page_font_metadata(
         left, bottom, right, top = _normalized_bbox_to_pdf_points(bbox, crop_box, rotation)
         label = region.get("label")
         if not scanned and (
-            label in _HEADING_LABELS or (label in _LINE_LABELS and top - bottom <= _LINE_MAX_HEIGHT)
+            label in _HEADING_LABELS
+            or (label in _LINE_LABELS | _MARGIN_LABELS and top - bottom <= _LINE_MAX_HEIGHT)
         ):
             if boxes is None or len(boxes) != n_chars:
                 boxes = _char_boxes(textpage, n_chars)
@@ -2343,6 +2349,18 @@ def _sample_page_font_metadata(
                 # The lines of a turned page do not run from left to right.
                 centred = not rotation and is_centred(textpage, box, boxes, texts, style[0])
                 region["_print_style"] = (*style, centred)
+        if char_styles and label in _LINE_LABELS and not (scanned or rotation):
+            if boxes is None or len(boxes) != n_chars:
+                boxes = _char_boxes(textpage, n_chars)
+            first = first_lines(textpage, (left, bottom, right, top), boxes, char_styles)
+            if first is not None:
+                style, end = first
+                above, below = (left, end, right, top), (left, bottom, right, end)
+                region["_first_lines"] = (
+                    *style,
+                    is_centred(textpage, above, boxes, [below], style[0]),
+                    _pdf_points_to_normalized_bbox(below, crop_box)[1],
+                )
         med_h, weight, is_italic = _sample_font_metadata_in_bbox(
             textpage,
             n_chars,

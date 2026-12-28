@@ -449,7 +449,8 @@ class Block:
 
     Every region of a page becomes a block, in region order. ``region_index``
     is the region's position in the page's post-OCR region list, which region
-    summaries carry as ``RegionSummary.index``, and the D1 id is
+    summaries carry as ``RegionSummary.index`` unless the parser split or
+    joined regions of the page, and the D1 id is
     ``p{page}.r{region_index}``. D3 moves the ids to the layout slot before
     OCR renumbering and fills the layout provenance and lineage.
     """
