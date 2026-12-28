@@ -4,11 +4,17 @@ All names, addresses and institutions below are invented.
 """
 
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from bibr.extract.author_email_harvester import AuthorEmailHarvester
-from bibr.extract.contact_block import late_byline, late_contacts, printed_contacts
+from bibr.extract.author_email_harvester import AuthorEmailHarvester, whose_address
+from bibr.extract.contact_block import (
+    late_byline,
+    late_contacts,
+    opens_contact_block,
+    printed_contacts,
+)
 from bibr.models import PaperAuthor
 from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection, PaperSentence
 
@@ -63,6 +69,31 @@ KELL, MOSS, ORR = ("Ada", "Kell"), ("Bo", "Moss"), ("Cleo", "Orr")
             ],
             {"Kell": "a@x.org", "Moss": "b@x.org"},
         ),
+        (
+            ["Correspondence to Dr Ada Kell; blue@x.org", "Prof. Dr. Bo Moss; green@x.org"],
+            {"Kell": "blue@x.org", "Moss": "green@x.org"},
+        ),
+        # The label alone in its row, and the address below a postal address in five.
+        (
+            [
+                "Corresponding Author:",
+                "Ada Kell, PhD",
+                "Department of Tides",
+                "Harbour Institute",
+                "Oslo 0150",
+                "Norway Phone: 47 22 000000 Email: blue@x.org",
+            ],
+            {"Kell": "blue@x.org"},
+        ),
+        # Springer marks one of the names above an address.
+        (
+            [
+                "A. Kell · B. Moss (*) West Institute, Perth, Australia e-mail: blue@x.org",
+                "C. Orr East College, Oslo, Norway e-mail: orr@y.org",
+            ],
+            {"Moss": "blue@x.org"},
+        ),
+        (["A. Kell (✉) · B. Moss Hill College, Leeds e-mail: moss@x.org"], {}),
         # Names first and then their addresses, in another order.
         (
             ["Correspondence: Ada Kell; Bo Moss, Harbour Institute, Email moss@x.org; kell@x.org"],
@@ -91,6 +122,61 @@ KELL, MOSS, ORR = ("Ada", "Kell"), ("Bo", "Moss"), ("Cleo", "Orr")
 def test_the_block_says_who_and_which_address(rows, expected):
     contacts = printed_contacts(_rows(*rows), _authors(KELL, MOSS, ORR))
     assert {c.author.family: c.email for c in contacts} == expected
+
+
+@pytest.mark.parametrize(
+    ("boxes", "expected"),
+    [
+        # Each address stands in front of the next name, with the last one alone.
+        (
+            ["*Correspondence:\r\nAda Kell", "blue@x.org\r\nBo Moss", "green@x.org"],
+            {"Kell": "blue@x.org", "Moss": "green@x.org"},
+        ),
+        (["*Correspondence:\r\nAda Kell", "Received 3 May 2026", "blue@x.org"], {"Kell": None}),
+    ],
+)
+def test_a_block_goes_on_in_the_next_text_box(boxes, expected):
+    rows = [
+        row for n, box in enumerate(boxes, start=1) for row in _rows(box, section_id=n, start=n)
+    ]
+    contacts = printed_contacts(rows, _authors(KELL, MOSS, ORR))
+    assert {c.author.family: c.email for c in contacts} == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("*Correspondence: Ada Kell", True),
+        ("✉e-mail: blue@x.org; green@x.org", True),
+        ("A. Kell · B. Moss (*) West Institute, Perth e-mail: blue@x.org", True),
+        ("* P < 0.05. The data are at blue@x.org", False),
+        ("Ada Kell blue@x.org", False),
+        ("A. Kell (*) West Institute, Perth", False),
+    ],
+)
+def test_what_opens_a_contact_block(text, expected):
+    assert opens_contact_block(text) is expected
+
+
+@pytest.mark.parametrize(
+    ("email", "owner"),
+    [
+        # All of the address is one author's name, a part of it another's.
+        ("mhansen@x.org", "Hansen"),
+        ("hans.berg@x.org", "Berg"),
+        ("laurenclarke2@x.org", "Clarke"),
+        ("mueller.eva@x.org", "Müller"),
+        ("hab@x.org", "Berg"),
+        # A part of it, of one or of two.
+        ("clarke.lab@x.org", "Clarke"),
+        ("hansen.berg@x.org", None),
+        ("tides@x.org", None),
+    ],
+)
+def test_whose_name_an_address_is(email, owner):
+    names = ("Mia", "Hansen"), ("Hans Aage", "Berg"), ("Lauren", "Clarke"), ("Jo", "Laure")
+    author = whose_address(email, _authors(*names, ("Eva", "Müller")))
+    assert (author and author.family) == owner
 
 
 @pytest.mark.parametrize(
@@ -132,6 +218,10 @@ def test_no_contact_where_none_is_named(rows):
         ("Ada Kell1, *Bo Moss2, Cleo Orr1", "* blue@x.org", {}),
         ("Ada Kell1*, Bo Moss2*", "* blue@x.org", {}),
         ("Ada Kell1*, Bo Moss2", "* adamoss@x.org", {"Kell": "adamoss@x.org"}),
+        # Degrees in front of the mark, the key of the affiliation behind it.
+        ("Ada Kell, MD, PhD*, Bo Moss, MSc", "* blue@x.org", {"Kell": "blue@x.org"}),
+        ("Ada Kell, MD, Bo Moss, MSc, PhD*", "* blue@x.org", {"Moss": "blue@x.org"}),
+        ("Ada Kell,a Bo Moss b and Cleo Orr *ab", "* blue@x.org", {"Orr": "blue@x.org"}),
     ],
 )
 def test_addresses_without_a_name_go_with_the_mark_of_the_byline(byline, note, expected):
@@ -139,6 +229,12 @@ def test_addresses_without_a_name_go_with_the_mark_of_the_byline(byline, note, e
     for rows, headings in ((_rows(byline, note), []), (_rows(note), ["Methods", byline])):
         contacts = printed_contacts(rows, authors, headings)
         assert {c.author.family: c.email for c in contacts} == expected
+
+
+def test_the_mark_in_front_of_a_name_is_not_the_one_before():
+    authors = _authors(KELL, ("Bo", "de Vries"))
+    rows = _rows("Kell Ada, *de Vries Bo", "* blue@x.org")
+    assert not any(c.author is authors[0] for c in printed_contacts(rows, authors))
 
 
 def test_initials_that_fit_two_authors_name_nobody():
@@ -321,13 +417,90 @@ def test_the_only_star_and_the_only_address_belong_together(rows, email):
     assert [(c.author.family, c.email) for c in contacts] == ([("Kell", email)] if email else [])
 
 
-def test_a_heading_can_hold_the_contact():
+@pytest.mark.parametrize(
+    ("header", "has_envelope"),
+    [("Correspondence to Professor Bo Moss; green@x.org", False), ("Bo Moss green@x.org", True)],
+)
+def test_a_heading_can_hold_the_contact(header, has_envelope):
     authors = _authors(KELL, MOSS)
     scoped, paper = _paper(["Ada Kell, Bo Moss"], ["Received 4 May 2026"], later_type="unknown")
-    paper.sections[1].header = "Correspondence to Professor Bo Moss; green@x.org"
+    paper.sections[1].header = header
+    paper.region_summaries = [SimpleNamespace(content=header, envelope=has_envelope)]
     scoped.sections.append(paper.sections[1])
     AuthorEmailHarvester(scoped, document=paper).harvest(authors)
     assert [(a.email, a.corresponding) for a in authors] == [(None, False), ("green@x.org", True)]
+
+
+@pytest.mark.parametrize(
+    ("note", "contact", "expected"),
+    [
+        # Nature names the contact behind the text, and draws the envelope.
+        (
+            "1Hill College, Leeds. 2These authors contributed equally: Ada Kell, Bo J. Moss. "
+            "\r\ne-mail: c7@x.org",
+            "Cleo Orr",
+            {"Orr": "c7@x.org"},
+        ),
+        (
+            "1Hill College, Leeds. 2Ada Kell and Bo J. Moss contributed equally to \r\n"
+            "this work. email: c7@x.org",
+            "C.O.",
+            {"Orr": "c7@x.org"},
+        ),
+        (
+            "1Hill College, Leeds. e-mail: a7@x.org; b7@x.org",
+            "A.K. or B.J.M.",
+            {"Kell": "a7@x.org", "Moss": "b7@x.org"},
+        ),
+        # Two addresses for one name, or a coauthor's.
+        ("1Hill College, Leeds. e-mail: a7@x.org; b7@x.org", "C.O.", {"Orr": None}),
+        ("1Hill College, Leeds. e-mail: moss@x.org", "C.O.", {"Orr": None}),
+    ],
+)
+def test_the_contact_is_named_behind_the_text(note, contact, expected):
+    authors = _authors(KELL, ("Bo J.", "Moss"), ORR)
+    scoped, paper = _paper(
+        ["Ada Kell1,2, Bo J. Moss1,2 & Cleo Orr1", note],
+        [f"Correspondence and requests for materials should be addressed to {contact}."],
+        later_type="unknown",
+    )
+    AuthorEmailHarvester(scoped, document=paper).harvest(authors)
+    assert {a.family: a.email for a in authors if a.corresponding} == expected
+
+
+def test_the_address_tells_two_authors_with_the_same_initials_apart():
+    authors = _authors(("Jiayou", "Li"), ("Jinping", "Li"), MOSS)
+    scoped, paper = _paper(
+        ["Jiayou Li, Jinping Li, Bo Moss"],
+        ["E-mail addresses: lijiayou@x.org (J. Li), b7@x.org (B. Moss)."],
+        later_type="unknown",
+    )
+    AuthorEmailHarvester(scoped, document=paper).harvest(authors)
+    assert [a.email for a in authors] == ["lijiayou@x.org", None, "b7@x.org"]
+
+
+def test_two_addresses_of_one_of_two_authors_with_the_same_surname():
+    authors = _authors(("Carl", "Orr"), ("Cleo", "Orr"), MOSS)
+    scoped, paper = _paper(
+        [
+            "Carl Orr1, Cleo Orr1 & Bo Moss2",
+            "2Hill College, Leeds. e-mail: corr7@x.org; corr7@y.org",
+        ],
+        ["Correspondence and requests for materials should be addressed to Cleo Orr."],
+        later_type="unknown",
+    )
+    AuthorEmailHarvester(scoped, document=paper).harvest(authors)
+    assert [(a.email, a.corresponding) for a in authors] == [
+        (None, False),
+        ("corr7@x.org", True),
+        (None, False),
+    ]
+
+
+def test_an_address_that_is_cut_off_is_none():
+    authors = _authors(KELL, MOSS)
+    rows = _rows("Corresponding Author:", "Ada Kell, MD Email: ada.kell@med.uni-west.")
+    assert _harvested(rows, authors)[0] == ("Kell", None, True)
 
 
 @pytest.mark.parametrize(
@@ -335,6 +508,9 @@ def test_a_heading_can_hold_the_contact():
     [
         ("Correspondence to Dr Cleo Orr; cleo.\r\norr@x.org", "cleo.orr@x.org"),
         ("Correspondence to Dr Cleo J. Orr; CleoJane.\r\norr@x.org", "CleoJane.orr@x.org"),
+        # A space where the line ended.
+        ("Correspondence to Dr Cleo Orr; cleo. orr@x.org", "cleo.orr@x.org"),
+        ("Correspondence to Dr Cleo Orr; tel. orr@x.org", "orr@x.org"),
         # The name ends with the full stop of its sentence.
         ("Corresponding author: Cleo Orr. corr7@x.org", "corr7@x.org"),
         ("Corresponding author: Cleo Orr.\r\ncorr7@x.org", "corr7@x.org"),

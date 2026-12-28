@@ -30,6 +30,8 @@ from bibr.extract.author_email_harvester import (
     _names_another_author,
     _repair_wrapped_emails,
     _spells,
+    _strip_titles,
+    whose_address,
 )
 from bibr.models import PaperAuthor
 
@@ -46,6 +48,8 @@ CONTACT_CUE_RE = re.compile(
 # What makes the cue a label, when no address follows: not "Correspondence between A. Kell and".
 _LABEL_END_RE = re.compile(r"\s*(?:\(s\))?\s*(?:[:.\n]|to\b)", re.IGNORECASE)
 _MARK_RE = re.compile(r"[*∗⁎✉]")
+# Springer's mark behind a name: "A. Kell · B. Moss (*) West Institute, Perth e-mail: b@x.org".
+_BRACKETED_MARK_RE = re.compile(r"\s{0,3}\(\s{0,3}[*∗⁎✉]\s{0,3}\)")
 # All that can stand with the addresses behind a mark: "* E-mail: a@x.org (A.K.) and b@y.org".
 _BESIDE_ADDRESSES_RE = re.compile(
     r"\b(?:e-?\s?mails?(?:\s+address(?:es)?)?|corresponding\s+authors?|correspondence|and)\b"
@@ -56,13 +60,19 @@ _BESIDE_ADDRESSES_RE = re.compile(
 _OTHER_STAR_RE = re.compile(
     f"{_NON_CORR_STAR_NOTE_RE.pattern}|{_UNMARKED_EQUAL_NOTE_RE.pattern}", re.I | re.M
 )
-# "ada." in "Correspondence to Dr Ada Kell; ada.", before the line with "kell@x.org".
-_FIRST_LINE_RE = re.compile(r"(?:^|[\s;,:(])([^\W\d_]{2,30}[.-])[ \t]*[\r\n]\s*$")
+# "ada." in "Correspondence to Dr Ada Kell; ada.", before the line with "kell@x.org". The line
+# break can have become a space.
+_FIRST_LINE_RE = re.compile(
+    r"(?:^|[\s;,:(])(?:([^\W\d_]{2,30}[.-])[ \t]*[\r\n]\s*|([a-z]{2,30}\.)[ \t]+)$"
+)
+# The degrees between a name and its mark: "Ada Kell, MD, MA, PhD*".
+_DEGREES = r"(?:\s*,\s*(?=[A-Z][a-z./]{0,6}[A-Z])[A-Z][A-Za-z./]{1,7}(?![\w./]))*+"
 # The key of an affiliation glued to a surname: "Kella,*", "Mossb ,".
 _GLUED_KEY_RE = re.compile(r"[a-z]\s*[,*∗⁎†‡§¶]")
 _OFFICE_RE = re.compile(r"\b(?:editor\w*|office)\W*$", re.IGNORECASE)
 _INSIDE_A_NAME_RE = re.compile(r"[\s.\-\u2010-\u2015'’]*")
 _MAX_ROWS_TO_AN_ADDRESS = 3
+_MAX_ROWS_BELOW_A_LABEL = 6  # the name, department, university, street, town and country
 _MAX_ROWS_TO_A_NAME = 4  # "Ada Kell, MD", "Department of Tides", "Hill College", "Bo Moss, PhD"
 _MAX_ROWS_BELOW_NAMES = 10
 _MAX_ENTRIES = 8
@@ -121,7 +131,7 @@ def late_contacts(
     contacts: list[Contact] = []
     for at in _behind_the_opening_page(rows, front):
         text = rows[at].text or ""
-        if not opens_contact_block(text):
+        if not has_contact_label(text):
             continue
         end = at + 1
         while end < len(rows) and _EMAIL_LABEL_RE.match(rows[end].text or ""):
@@ -150,10 +160,21 @@ def _behind_the_opening_page(rows: Sequence, front: Collection[int]) -> list[int
     return [at for at, page in enumerate(pages) if page > opening]
 
 
-def opens_contact_block(text: str) -> bool:
+def has_contact_label(text: str) -> bool:
     """Whether a row starts with "Correspondence:", "Corresponding author" or the like."""
     cue = CONTACT_CUE_RE.match(text)
     return bool(cue and ("@" in text or _LABEL_END_RE.match(text, cue.end())))
+
+
+def opens_contact_block(text: str) -> bool:
+    """Whether a row has such a label, or a mark that says the same.
+
+    "✉e-mail: a@x.org" with nothing else, or "A. Kell (*)" with an address.
+    """
+    if "@" not in text or CONTACT_CUE_RE.match(text):
+        return has_contact_label(text)
+    has_mark = _MARK_RE.match(text.lstrip()) and _marked_addresses(text, "")
+    return bool(has_mark or _BRACKETED_MARK_RE.search(text))
 
 
 def late_byline(
@@ -189,7 +210,7 @@ def _named_in_block(
     """Whom the block that opens in the row names, ``in_full`` or also as "A. Kell"."""
     opening = rows[first].text or ""
     if not (cue := CONTACT_CUE_RE.match(opening)):
-        return _starred_name(opening, authors)
+        return _starred_name(opening, authors) or _with_bracketed_mark(opening, authors)
     block = rows[first + 1 : _end_of_block(rows, first, authors)]
     text = _repair_wrapped_emails("\n".join([opening[cue.end() :], *(r.text or "" for r in block)]))
     if address := _EMAIL_RE.search(text):
@@ -225,19 +246,44 @@ def _starred_name(row: str, authors: list[PaperAuthor]) -> list[Contact]:
     return []
 
 
+def _with_bracketed_mark(row: str, authors: list[PaperAuthor]) -> list[Contact]:
+    """ "A. Kell · B. Moss (*) West Institute, Perth e-mail: b@x.org" names Moss."""
+    if "@" not in row or not _BRACKETED_MARK_RE.search(row):
+        return []
+    text = _repair_wrapped_emails(row)
+    marked = [n.author for n in _names(text, authors) if _BRACKETED_MARK_RE.match(text, n.end)]
+    emails = [
+        m.group(1)
+        for m in _EMAIL_RE.finditer(text)
+        if not any(_names_another_author(author, m.group(1), authors) for author in marked)
+    ]
+    return _shared_out(marked, emails) if marked and emails else []
+
+
 def _end_of_block(rows: Sequence, first: int, authors: list[PaperAuthor]) -> int:
     """The row behind the block: behind its first address and each entry that follows it.
 
     An entry is a name and, some rows below it, an address. It can be a footnote of its own.
     """
 
-    def is_entry(at: int) -> bool:
-        text = (rows[at].text or "") if at < len(rows) else ""
-        names = _names(text, authors)
-        return bool(names) and not _WORD_RE.search(text, 0, names[0].start)
+    def text_of(at: int) -> str:
+        return (rows[at].text or "") if at < len(rows) else ""
 
-    end = _behind_address(rows, first)
+    def is_entry(at: int) -> bool:
+        names = _names(text_of(at), authors)
+        return bool(names) and not _strip_titles(_WORD_RE.findall(text_of(at), 0, names[0].start))
+
+    def has_next_name(at: int) -> bool:  # "a@x.org Bo Moss", with his address in the next row
+        return bool(_names(_EMAIL_RE.split(text_of(at))[-1], authors))
+
+    label = CONTACT_CUE_RE.match(text_of(first))
+    stands_alone = label and not _WORD_RE.search(text_of(first), label.end())
+    reach = _MAX_ROWS_BELOW_A_LABEL if stands_alone else _MAX_ROWS_TO_AN_ADDRESS
+    end = _behind_address(rows, first, reach)
     for _ in range(_MAX_ENTRIES if end else 0):
+        if has_next_name(end - 1) and _EMAIL_RE.match(text_of(end).lstrip()):
+            end += 1
+            continue
         if not is_entry(end):
             break
         # The address of one entry can be lost, with the next entry in the row below.
@@ -250,12 +296,16 @@ def _end_of_block(rows: Sequence, first: int, authors: list[PaperAuthor]) -> int
     return end or first + 1
 
 
-def _behind_address(rows: Sequence, first: int) -> int:
-    """The row behind the next address of the same section, 0 when there is none close by."""
-    for n in range(first, min(len(rows), first + 1 + _MAX_ROWS_TO_AN_ADDRESS)):
+def _behind_address(rows: Sequence, first: int, reach: int = _MAX_ROWS_TO_AN_ADDRESS) -> int:
+    """The row behind the next address, 0 when there is none close by.
+
+    The rows are in one section, or the address opens the next one, in a box of its own.
+    """
+    for n in range(first, min(len(rows), first + 1 + reach)):
         text = rows[n].text or ""
+        is_elsewhere = rows[n].section_id != rows[first].section_id
         if n > first and (
-            rows[n].section_id != rows[first].section_id or CONTACT_CUE_RE.match(text)
+            CONTACT_CUE_RE.match(text) or (is_elsewhere and not _EMAIL_RE.match(text.lstrip()))
         ):
             break
         if "@" in text:
@@ -267,10 +317,10 @@ def _spelled(text: str, authors: list[PaperAuthor]) -> list[Contact]:
     """The addresses of a block without a name, when each spells one author and no two the same."""
     contacts: list[Contact] = []
     for match in _EMAIL_RE.finditer(text):
-        owners = [author for author in authors if _spells(author, match.group(1))]
-        if len(owners) != 1 or any(owners[0] is contact.author for contact in contacts):
+        owner = whose_address(match.group(1), authors) if len(contacts) < _MAX_ENTRIES else None
+        if owner is None or any(owner is contact.author for contact in contacts):
             return []
-        contacts.append(Contact(owners[0], match.group(1)))
+        contacts.append(Contact(owner, match.group(1)))
     return contacts
 
 
@@ -330,16 +380,22 @@ def _marked(texts: Sequence[str], authors: list[PaperAuthor], mark: str) -> list
 
     Or in front of it at the start of a line: "*Ada Kell, MD".
     """
-    # "Kell1,2*", "Kell a,b,*"; the star of "Kell, *Bo Moss" is the next author's.
+    # "Kell1,2*", "Kell a,b,*", "Kell *a"; the star of "Kell, *Bo Moss" is the next author's.
     behind = re.compile(
-        rf"[^\w{mark}]*(?:\d++[^\w{mark}]*)*+(?:[a-z]\s*,\s*)*"
-        rf"(?:(?<!\s)[{mark}]|[{mark}](?![^\W\d_]))"
+        rf"{_DEGREES}[^\w{mark}]*(?:\d++[^\w{mark}]*)*+(?:[a-z]\s*,\s*)*"
+        rf"(?:(?<!\s)[{mark}]|[{mark}](?=[a-z]{{0,3}}(?![^\W\d_])))"
     )
     in_front = re.compile(rf"(?:^|[\r\n])\s*[{mark}]\s*$")
     marked: list[PaperAuthor] = []
     for text in texts:
-        for name in _names(text, authors) if any(sign in text for sign in mark) else ():
-            has_mark = behind.match(text, name.end) or in_front.search(text[: name.start])
+        names = _names(text, authors) if any(sign in text for sign in mark) else []
+        for n, name in enumerate(names):
+            own = behind.match(text, name.end)
+            if own and n + 1 < len(names):
+                left = names[n + 1].start - own.end()
+                if left < 0 or (left == 0 and text[own.end() - 2].isspace()):
+                    own = None  # "Kell, *de Vries"
+            has_mark = own or in_front.search(text[: name.start])
             if has_mark and not any(name.author is a for a in marked):
                 marked.append(name.author)
     return marked
@@ -351,7 +407,8 @@ def _names(text: str, authors: list[PaperAuthor]) -> list[_Name]:
     "J. Wang" is nobody's name when two authors fit.
     """
     opened_by, families = _known_words(tuple((a.given or "", a.family or "") for a in authors))
-    text = _EMAIL_RE.sub(lambda address: " " * len(address.group()), text)
+    if "@" in text:
+        text = _EMAIL_RE.sub(lambda address: " " * len(address.group()), text)
     words = [(_fold(m.group()), m.start(), m.end()) for m in _WORD_RE.finditer(text)]
     if not any(word in opened_by for word, *_ in words):
         return []
@@ -429,13 +486,17 @@ def _with_first_line(
 ) -> str:
     """The address with its start from the line above: "Dr Ada Kell; ada." and "kell@x.org"."""
     start = _FIRST_LINE_RE.search(before)
+    if not start:
+        return email
+    group = 1 if start.group(1) else 2
+    first = start.group(group)
     # The line above can also end with the name itself: "Ada Kell." and "kell@x.org".
-    if not start or any(name.start <= start.start(1) < name.end for name in names):
+    if any(name.start <= start.start(group) < name.end for name in names):
         return email
     words = {_fold(word) for a in authors for word in _WORD_RE.findall(f"{a.given} {a.family}")}
-    first = _fold(start.group(1))  # "SimonJan." of Simon J. Kell
-    is_name = first in words or any(first.startswith(word) for word in words if len(word) > 3)
-    return start.group(1) + email if is_name else email
+    letters = _fold(first)  # "SimonJan." of Simon J. Kell
+    is_name = letters in words or any(letters.startswith(word) for word in words if len(word) > 3)
+    return first + email if is_name else email
 
 
 def _shared_out(authors: list[PaperAuthor], emails: list[str]) -> list[Contact]:
