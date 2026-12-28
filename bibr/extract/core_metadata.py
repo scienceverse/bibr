@@ -1861,7 +1861,9 @@ def ground_title_to_printed_text(
         )
 
     candidates: tuple[FrontMatterCandidate, ...] = (
-        resolution.candidates if resolution is not None else ()
+        _selected_block_candidates(resolution)
+        if resolution is not None and resolution.selected_block_id is not None
+        else (resolution.candidates if resolution is not None else ())
     )
     haystack = _normalize_for_grounding(
         " ".join((printed_text, *(candidate.raw_text for candidate in candidates)))
@@ -2977,7 +2979,10 @@ class CoreMetadataExtractor:
         self._orcid_harvester = AuthorOrcidHarvester(contents)
         if email_harvester is not None:
             self._email_harvester = email_harvester
-        elif front_matter_resolution is None:
+        elif (
+            front_matter_resolution is None
+            or front_matter_resolution.selection_method == "tagged_title_page"
+        ):
             self._email_harvester = AuthorEmailHarvester(contents)
         else:
             selected = _selected_block_candidates(front_matter_resolution)
@@ -3076,9 +3081,11 @@ class CoreMetadataExtractor:
             )
 
             if resolution is not None:
-                full_text = render_block_context(resolution)
+                selected_record_text = render_block_context(resolution)
+                full_text = selected_record_text
             else:
-                full_text = self._format_meta_text(meta_df) if not meta_df.empty else ""
+                selected_record_text = self._format_meta_text(meta_df) if not meta_df.empty else ""
+                full_text = selected_record_text
             # What the tagger read in a Word file is checked against the pages it
             # read: a title page in a table or a text box is in none of the rows.
             # Authors printed behind the text are checked against their own rows.
@@ -3088,7 +3095,7 @@ class CoreMetadataExtractor:
             opening_text = raw_opening if isinstance(raw_opening, str) else ""
             closing_text = raw_closing if isinstance(raw_closing, str) else ""
             for text in (opening_text, closing_text):
-                if text:
+                if text and text not in full_text:
                     full_text = f"{full_text}\n{text}".strip()
 
             if not full_text:
@@ -3100,6 +3107,15 @@ class CoreMetadataExtractor:
             table_text = author_table_context(self.contents, resolution)
             if table_text:
                 full_text += "\n" + table_text
+
+            # Dedicated selected-record grounding text: keeps opening/closing
+            # text in full_text for author sanitization/recovery/XL prompts while
+            # preventing foreign opening titles from self-approving the tagger.
+            tagger_grounding_text = (
+                "\n".join(part for part in (selected_record_text, table_text) if part)
+                if resolution is not None
+                else full_text
+            )
 
             hf_lines = (
                 self.contents.detected_headers + self.contents.detected_footers
@@ -3167,6 +3183,7 @@ class CoreMetadataExtractor:
                 llm_text,
                 authors_text=authors_text,
                 classification_text=classification_text,
+                tagger_grounding_text=tagger_grounding_text,
             )
             if llm_metadata is None:
                 # ``_call_core_llm`` degraded (see its broad-except branch). The
@@ -3327,7 +3344,10 @@ class CoreMetadataExtractor:
             # correction-notice guard see the extracted one.
             model_title = strip_affiliation_markers(llm_metadata.title or "")
             title, title_issue = ground_title_to_printed_text(
-                model_title, resolution, full_text, printed_rows=self._printed_rows()
+                model_title,
+                resolution,
+                tagger_grounding_text,
+                printed_rows=self._printed_rows(),
             )
             title_transforms: list[str] = []
             title_evidence: list[str] = []
@@ -3358,9 +3378,21 @@ class CoreMetadataExtractor:
                 title_evidence.extend(mark_issue.evidence_ids)
             abstract = (llm_metadata.abstract or "").strip()
             if abstract and "title_keywords" not in tagger_parts:
-                abstract = without_copied_label(
-                    abstract, (row.text for row in self.contents.sentences if row.text)
-                )
+                if resolution is not None and resolution.selected_block_id is not None:
+                    abstract_label_rows = [
+                        row.text
+                        for row in self.contents.sentences
+                        if row.text and row.text_id in resolution.allowed_text_ids
+                    ]
+                    if not abstract_label_rows:
+                        abstract_label_rows = [
+                            cand.raw_text
+                            for cand in _selected_block_candidates(resolution)
+                            if cand.raw_text
+                        ]
+                else:
+                    abstract_label_rows = [row.text for row in self.contents.sentences if row.text]
+                abstract = without_copied_label(abstract, abstract_label_rows)
             keywords = llm_metadata.keywords
             classification_context = classification_text or full_text
 
@@ -3473,16 +3505,28 @@ class CoreMetadataExtractor:
             )
 
             if resolution is not None and not is_notice:
-                grounding_context = "\n".join(
-                    part
-                    for part in (
-                        precision_context,
-                        opening_text,
-                        closing_text,
-                        *self._printed_rows().values(),
-                    )
-                    if part
-                )
+                selected_cands = _selected_block_candidates(resolution)
+                has_unselected_front_matter = len(resolution.blocks) > 1 or len(
+                    selected_cands
+                ) < len(resolution.candidates)
+                grounding_parts: list[str] = [
+                    precision_context,
+                    table_text,
+                    *self._printed_rows().values(),
+                ]
+                # DOCX title pages in tables/text boxes carry justified opening_text
+                # only when no competing front-matter record exists.
+                if opening_text and not has_unselected_front_matter:
+                    grounding_parts.append(opening_text)
+                # Closing bylines read behind the text by front_tagger are justified
+                # only for a single-record tagger byline.
+                if (
+                    closing_text
+                    and not has_unselected_front_matter
+                    and author_decision.source == "front_tagger"
+                ):
+                    grounding_parts.append(closing_text)
+                grounding_context = "\n".join(part for part in grounding_parts if part)
                 self.validation_issues.extend(
                     assess_author_grounding(
                         final_authors,
@@ -4233,6 +4277,7 @@ class CoreMetadataExtractor:
         *,
         authors_text: str | None = None,
         classification_text: str | None = None,
+        tagger_grounding_text: str | None = None,
     ):
         """Call the core-metadata LLM.
 
@@ -4248,7 +4293,9 @@ class CoreMetadataExtractor:
                 authors_text=authors_text,
                 classification_text=classification_text,
                 include_classification=not bool(self._settings.ml.paper_classifier_model_id),
-                tagged=self._accepted_front_tagger(full_text),
+                tagged=self._accepted_front_tagger(
+                    full_text if tagger_grounding_text is None else tagger_grounding_text
+                ),
             )
         except (ProcessingError, UpstreamServiceError):
             raise
@@ -4387,14 +4434,22 @@ class CoreMetadataExtractor:
         return authors
 
     def _printed_rows(self) -> dict[int, str]:
-        """``text_id`` -> printed row text, for row-granular grounding."""
+        """``text_id`` -> printed row text, scoped to the selected record when resolved."""
         df = self.sentences_df
         if not {"text_id", "text"}.issubset(df.columns):
             return {}
+        resolution = self._front_matter_resolution
+        allowed_text_ids = (
+            resolution.allowed_text_ids
+            if resolution is not None and resolution.selected_block_id is not None
+            else None
+        )
         return {
             int(text_id): str(text)
             for text_id, text in zip(df["text_id"].values, df["text"].values, strict=True)
-            if pd.notna(text_id) and pd.notna(text)
+            if pd.notna(text_id)
+            and pd.notna(text)
+            and (allowed_text_ids is None or int(text_id) in allowed_text_ids)
         }
 
     @staticmethod

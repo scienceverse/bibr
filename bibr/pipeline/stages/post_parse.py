@@ -1051,6 +1051,145 @@ def _tagged_title_page_stands(contents: PaperContents) -> bool:
     return bool(front and front.title and (front.abstract or institution))
 
 
+def _tagged_title_page_resolution(contents: PaperContents) -> FrontMatterResolution:
+    """Build a narrowly scoped single-record resolution for a Word title page.
+
+    Replaces wiping ``front_matter_resolution`` to ``None`` when
+    :func:`_tagged_title_page_stands` holds: selects one synthetic block built
+    from the tagger's ``opening_text`` so core extraction does not abstain
+    early while ``assess_author_grounding`` and fabrication checks still run
+    against the opening text.
+    """
+    from bibr.extract.front_matter import (
+        AFFILIATION_MARKER_RE,
+        FrontMatterBlock,
+        FrontMatterCandidate,
+        FrontMatterResolution,
+    )
+
+    tagged = contents.front_tagger_result
+    existing = contents.front_matter_resolution
+    assert tagged is not None and existing is not None
+    front = tagged.title_keywords
+    title_norm = " ".join((front.title or "").casefold().split()) if front else ""
+    abstract_norm = " ".join((front.abstract or "").casefold().split()) if front else ""
+    authors = tagged.byline.authors if tagged.byline else ()
+    author_families = tuple(
+        fam for a in authors if (fam := " ".join((a.family or "").casefold().split()))
+    )
+
+    # Map normalized sentence text to matching opening sentences so allowed_text_ids
+    # stays anchored to real rows when the title page came from paragraphs rather than a table.
+    sents_by_norm: dict[str, list[Any]] = {}
+    for sent in getattr(contents, "sentences", None) or ():
+        key = " ".join((getattr(sent, "text", None) or "").casefold().split())
+        if key:
+            sents_by_norm.setdefault(key, []).append(sent)
+
+    lines = [line.strip() for line in tagged.opening_text.splitlines() if line.strip()]
+    candidates: list[FrontMatterCandidate] = []
+    title_cids: list[str] = []
+    allowed_tids: set[int] = set()
+    allowed_sids: set[int] = set()
+
+    for order, line in enumerate(lines, start=1):
+        norm = " ".join(line.casefold().split())
+        roles: set[str] = set()
+        if title_norm and (norm == title_norm or (len(norm) >= 8 and norm in title_norm)):
+            roles.add("title")
+        if abstract_norm and (norm == abstract_norm or (len(norm) >= 25 and norm in abstract_norm)):
+            roles.add("abstract")
+        if AFFILIATION_MARKER_RE.search(line):
+            roles.add("affiliation")
+        if (
+            author_families
+            and "title" not in roles
+            and "abstract" not in roles
+            and "affiliation" not in roles
+            and len(line.split()) < 25
+            and any(fam in norm for fam in author_families)
+        ):
+            roles.add("byline")
+
+        matched_sents = sents_by_norm.get(norm) or ()
+        tids = tuple(s.text_id for s in matched_sents if getattr(s, "text_id", None) is not None)
+        sid = next(
+            (s.section_id for s in matched_sents if getattr(s, "section_id", None) is not None),
+            None,
+        )
+        allowed_tids.update(tids)
+        if sid is not None:
+            allowed_sids.add(sid)
+
+        cid = f"tagged-opening-{order}"
+        if "title" in roles:
+            title_cids.append(cid)
+        candidates.append(
+            FrontMatterCandidate(
+                candidate_id=cid,
+                source_kind="paragraph",
+                reading_order=order,
+                page=None,
+                bbox=None,
+                region_label="doc_title" if "title" in roles else "text",
+                font_size=None,
+                font_bold=None,
+                section_id=sid,
+                text_ids=tids,
+                paragraph_id=None,
+                raw_text=line,
+                normalized_text=norm,
+                roles=frozenset(roles),
+            )
+        )
+
+    if not title_cids and front and front.title:
+        title_text = front.title.strip()
+        cid = "tagged-opening-0"
+        title_cids.append(cid)
+        candidates.insert(
+            0,
+            FrontMatterCandidate(
+                candidate_id=cid,
+                source_kind="paragraph",
+                reading_order=0,
+                page=None,
+                bbox=None,
+                region_label="doc_title",
+                font_size=None,
+                font_bold=None,
+                section_id=None,
+                text_ids=(),
+                paragraph_id=None,
+                raw_text=title_text,
+                normalized_text=title_norm,
+                roles=frozenset({"title"}),
+            ),
+        )
+
+    block_id = "tagged-title-page-1"
+    block = FrontMatterBlock(
+        block_id=block_id,
+        candidate_ids=tuple(c.candidate_id for c in candidates),
+        title_candidate_ids=tuple(title_cids),
+        pages=(),
+        bbox=None,
+        normalized_text=" ".join(c.normalized_text for c in candidates if c.normalized_text),
+    )
+    reason_flags = tuple(
+        dict.fromkeys((*getattr(existing, "reason_flags", ()), "tagged_title_page_fallback"))
+    )
+    return FrontMatterResolution(
+        candidates=tuple(candidates),
+        blocks=(block,),
+        selected_block_id=block_id,
+        selection_method="tagged_title_page",
+        reason_flags=reason_flags,
+        allowed_text_ids=frozenset(allowed_tids),
+        allowed_section_ids=frozenset(allowed_sids),
+    )
+
+
 def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
     """Whether *fn* accepts keyword argument *name* (explicitly or via ``**kwargs``)."""
     try:
@@ -1215,7 +1354,10 @@ async def _classify_preparsed_metadata(
     """
     if not settings.ml.paper_classifier_model_id:
         return
-    if paper_metadata.paper_type or paper_metadata.oecd_l1:
+    existing_paper_type = (paper_metadata.paper_type or "").strip()
+    existing_oecd_l1 = (paper_metadata.oecd_l1 or "").strip()
+    existing_oecd_l2 = (paper_metadata.oecd_l2 or "").strip()
+    if existing_paper_type and existing_oecd_l1:
         return
 
     from bibr.extract.core_metadata import CoreMetadataExtractor
@@ -1228,6 +1370,7 @@ async def _classify_preparsed_metadata(
     from bibr.structure import paper_classifier
     from bibr.structure.paper_classifier_common import (
         _build_input_text,
+        _clean_str,
         apply_paper_classification_gates,
         extract_paper_classification_input,
     )
@@ -1235,9 +1378,6 @@ async def _classify_preparsed_metadata(
 
     title = (paper_metadata.title or "").strip()
     abstract = (paper_metadata.abstract or "").strip()
-    if not _build_input_text(title, abstract):
-        return
-
     paper_input = extract_paper_classification_input(
         contents,
         title=title,
@@ -1248,6 +1388,15 @@ async def _classify_preparsed_metadata(
     )
 
     fn = paper_classifier.classify_paper_async
+    accepts_paper_input = _accepts_kwarg(fn, "paper_input")
+    has_title_or_abstract = bool(_build_input_text(title, abstract))
+    has_v2_context = any(
+        _clean_str(getattr(paper_input, field, ""))
+        for field in ("title", "abstract", "banner", "journal", "keywords", "headings", "excerpt")
+    )
+    if not has_title_or_abstract and not (accepts_paper_input and has_v2_context):
+        return
+
     result = None
     degraded_reason: str | None = None
     try:
@@ -1256,7 +1405,7 @@ async def _classify_preparsed_metadata(
             kwargs["classifier_resources"] = classifier_resources
         if _accepts_kwarg(fn, "settings"):
             kwargs["settings"] = settings
-        if _accepts_kwarg(fn, "paper_input"):
+        if accepts_paper_input:
             kwargs["paper_input"] = paper_input
         result = await fn(title, abstract, **kwargs)
     except (ProcessingError, ModelOverrideError):
@@ -1275,6 +1424,8 @@ async def _classify_preparsed_metadata(
         note_inference_success(settings, "ML_PAPER_CLASSIFIER_MODEL_ID", paper=file_hash)
 
     if result is None:
+        if not has_title_or_abstract and degraded_reason is None:
+            return
         contents.processing_warnings.append(
             ProcessingWarning(
                 WarningCode.PAPER_CLASSIFIER_DEGRADED,
@@ -1312,13 +1463,28 @@ async def _classify_preparsed_metadata(
         l2_min_confidence=float(settings.ml.paper_classifier_l2_min_confidence),
     )
 
+    final_paper_type = existing_paper_type or paper_type
+    final_pt_conf = (
+        paper_metadata.paper_type_confidence if existing_paper_type else paper_type_confidence
+    )
+    final_oecd_l1 = existing_oecd_l1 or oecd_l1
+    final_oecd_l2 = existing_oecd_l2 if existing_oecd_l1 else (existing_oecd_l2 or oecd_l2)
+    final_oecd_conf = paper_metadata.oecd_confidence if existing_oecd_l1 else oecd_confidence
+
     is_notice, notice_type = CoreMetadataExtractor._apply_correction_notice_guard(title)
-    notice = notice_type if is_notice else None
+    notice = notice_type if (is_notice and not existing_paper_type) else None
+    source = "native" if existing_paper_type else "classifier"
     candidates = [
         FieldCandidate(
             "paper_type",
-            "classifier",
-            Classification(paper_type, paper_type_confidence, oecd_l1, oecd_l2, oecd_confidence),
+            source,
+            Classification(
+                final_paper_type,
+                final_pt_conf,
+                final_oecd_l1,
+                final_oecd_l2,
+                final_oecd_conf,
+            ),
         )
     ]
     apply_decision(paper_metadata, decide_classification(candidates, notice=notice))
@@ -2385,7 +2551,8 @@ async def post_parse(
                 _inherit_child_section_types(contents.sections, only_ids=moved)
             detected_title = contents.detected_title
             if expected_identity is None and _tagged_title_page_stands(contents):
-                contents.front_matter_resolution, front_matter_issues = None, ()
+                contents.front_matter_resolution = _tagged_title_page_resolution(contents)
+                front_matter_issues = ()
                 # The first heading of the text is one of the body's, not the title.
                 detected_title = None
 

@@ -92,3 +92,150 @@ def test_a_long_word_is_searched_for_an_address_in_no_time():
     assert _EMAIL_RE.search(f"{'reeds.' * 50_000} ana.ruiz@mail.example.org")[0] == (
         "ana.ruiz@mail.example.org"
     )
+
+
+def test_after_disclosure_cover_routes_through_with_labelled_contact_on_article_window():
+    """Disclosure-cover article window must still run with_labelled_contact (article only)."""
+    from bibr.extract.front_role_features import FrontRegion
+    from bibr.front_tagger.runtime import tag_front_matter
+
+    from .helpers import label
+
+    title = "Longitudinal Outcomes of Sleep Consolidation in Adults"
+    abstract = (
+        "This study investigates longitudinal sleep consolidation across forty adult "
+        "participants measured over three consecutive laboratory nights."
+    )
+    cover_regions = [
+        FrontRegion(
+            page=0,
+            index=0,
+            label="text",
+            text=f"Disclosures of Potential Conflicts of Interest: {title}",
+            x0=0.1,
+            y0=0.08,
+            x1=0.9,
+            y1=0.14,
+        ),
+        # Decoy contact label on the disclosure cover itself must be ignored.
+        FrontRegion(
+            page=0,
+            index=1,
+            label="text",
+            text="Korrespondenzadresse:\nAnna Maus\ndecoy@cover.example",
+            x0=0.1,
+            y0=0.20,
+            x1=0.9,
+            y1=0.30,
+        ),
+        FrontRegion(
+            page=1,
+            index=0,
+            label="doc_title",
+            text=title,
+            x0=0.1,
+            y0=0.10,
+            x1=0.9,
+            y1=0.16,
+        ),
+        FrontRegion(
+            page=1,
+            index=1,
+            label="text",
+            text="Consulting: Example Pharma Inc.",
+            x0=0.1,
+            y0=0.20,
+            x1=0.9,
+            y1=0.25,
+        ),
+        FrontRegion(
+            page=1,
+            index=2,
+            label="text",
+            text="Research funding: Example Foundation",
+            x0=0.1,
+            y0=0.26,
+            x1=0.9,
+            y1=0.31,
+        ),
+        FrontRegion(
+            page=2,
+            index=0,
+            label="text",
+            text="Anna Maus1, Gerda Keller2",
+            x0=0.1,
+            y0=0.10,
+            x1=0.9,
+            y1=0.15,
+        ),
+        FrontRegion(
+            page=2,
+            index=1,
+            label="text",
+            text="1 Dept of Psychology, Example University",
+            x0=0.1,
+            y0=0.16,
+            x1=0.9,
+            y1=0.21,
+        ),
+        FrontRegion(
+            page=2,
+            index=2,
+            label="text",
+            text="2 Clinic of Medicine, Musterstadt",
+            x0=0.1,
+            y0=0.22,
+            x1=0.9,
+            y1=0.27,
+        ),
+        FrontRegion(
+            page=2,
+            index=3,
+            label="abstract",
+            text=f"Abstract. {abstract}",
+            x0=0.1,
+            y0=0.30,
+            x1=0.9,
+            y1=0.50,
+        ),
+        FrontRegion(
+            page=3,
+            index=0,
+            label="paragraph_title",
+            text="Korrespondenzadresse",
+            x0=0.1,
+            y0=0.60,
+            x1=0.9,
+            y1=0.64,
+        ),
+        FrontRegion(
+            page=3,
+            index=1,
+            label="text",
+            text=f"Prof. Dr. Gerda Keller\n{ADDRESS}\n{EMAIL}",
+            x0=0.1,
+            y0=0.65,
+            x1=0.9,
+            y1=0.78,
+        ),
+    ]
+
+    class _FakeDisclosureTagger:
+        def tag(self, inp):
+            tags = label(
+                inp,
+                ("TITLE", title),
+                ("GIVEN", "Anna"),
+                ("FAMILY", "Maus"),
+                ("GIVEN", "Gerda"),
+                ("FAMILY", "Keller"),
+                ("ABSTRACT", abstract),
+            )
+            return tags, [0.99] * len(tags)
+
+    result = tag_front_matter(
+        _FakeDisclosureTagger(), cover_regions, first_page_index=0, rules=True
+    )
+
+    assert result.disclosure_cover is True
+    assert _corresponding(result) == [("Gerda", "Keller", EMAIL)]

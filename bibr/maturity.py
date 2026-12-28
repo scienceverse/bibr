@@ -299,6 +299,7 @@ PUBLIC_VALIDATION_MODULE_IDS: tuple[str, ...] = tuple(
     for cap in CAPABILITY_REGISTRY
     if cap.public_surface and cap.validation_module_id is not None
 )
+CANONICAL_BIBR_MODULE_IDS: tuple[str, ...] = PUBLIC_VALIDATION_MODULE_IDS
 
 
 def validation_module_ids() -> tuple[str, ...]:

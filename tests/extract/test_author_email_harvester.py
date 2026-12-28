@@ -3251,3 +3251,74 @@ def test_second_address_with_wrapped_tld_behind_address_list_does_not_migrate_to
         ("Long", expected_long, True),
         ("Lin", None, False),
     ]
+
+
+def test_complete_short_addresses_blocks_unselected_front_record_and_references():
+    """Address completion must not read unselected front-page records or references."""
+    from types import SimpleNamespace
+
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+    from bibr.paper_contents import CanonicalSection
+
+    sections = [
+        SimpleNamespace(
+            section_id=1, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=2, header=None, section_type=CanonicalSection.TITLE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=3, header=None, section_type=CanonicalSection.FOOTNOTE, page_number=1
+        ),
+        SimpleNamespace(
+            section_id=4,
+            header="References",
+            section_type=CanonicalSection.REFERENCES,
+            page_number=2,
+        ),
+    ]
+    scoped_sents = [
+        SimpleNamespace(text="Selected Study", section_id=1, page_number=1, text_id=1),
+        SimpleNamespace(text="Alice Lee, Bob Tan", section_id=1, page_number=1, text_id=2),
+    ]
+    unselected_sents = [
+        SimpleNamespace(text="Neighbouring Article", section_id=2, page_number=1, text_id=3),
+        SimpleNamespace(text="Email: lee@west-uni.de", section_id=3, page_number=1, text_id=4),
+        SimpleNamespace(
+            text="Tan B. Contact: tan@east.org", section_id=4, page_number=2, text_id=5
+        ),
+    ]
+    authors = _authors(("Alice", "Lee"), ("Bob", "Tan"))
+    authors[0].email = "lee@west-uni"
+    authors[1].email = "tan@east"
+
+    AuthorEmailHarvester(
+        SimpleNamespace(sections=[sections[0]], sentences=scoped_sents),
+        document=SimpleNamespace(sections=sections, sentences=scoped_sents + unselected_sents),
+    ).harvest(authors)
+
+    assert [a.email for a in authors] == ["lee@west-uni", "tan@east"]
+
+
+def test_complete_short_addresses_rechecks_ownership_and_preserves_distinct_addresses():
+    """Completed addresses must pass _attach_email() and never duplicate another author's email."""
+    from bibr.extract.author_email_harvester import AuthorEmailHarvester
+
+    contents = _make_contents_with_text(
+        [
+            "Distinct Email Study",
+            "Alice Lee, Bob Lee, Omar Reyes",
+            "Correspondence: lee@west-uni.de; omar.reyes@lab.org",
+        ]
+    )
+    authors = _authors(("Alice", "Lee"), ("Bob", "Lee"), ("Omar", "Reyes"))
+    authors[0].email = "lee@west-uni"
+    authors[1].email = "lee@west-uni.de"  # already claimed by Bob Lee
+    authors[2].email = "omar.reyes@lab"
+
+    AuthorEmailHarvester(contents).harvest(authors)
+
+    # Alice must not steal/duplicate Bob's already-owned email; Omar completes cleanly.
+    assert authors[0].email == "lee@west-uni"
+    assert authors[1].email == "lee@west-uni.de"
+    assert authors[2].email == "omar.reyes@lab.org"

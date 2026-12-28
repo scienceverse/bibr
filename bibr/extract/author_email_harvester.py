@@ -1199,12 +1199,16 @@ class AuthorEmailHarvester:
                         continue
                     ex_low = existing_author.email.lower()
                     if email_low.startswith(ex_low + "."):
-                        existing_author.email = email
-                        claimed_emails.add(email_low)
-                        if email_low in flag_emails:
-                            existing_author.corresponding = True
-                        upgraded_existing = True
-                        break
+                        if _names_another_author(existing_author, email, authors):
+                            continue
+                        prev = existing_author.email
+                        existing_author.email = None
+                        if self._attach_email(existing_author, email, claimed_emails):
+                            if email_low in flag_emails:
+                                existing_author.corresponding = True
+                            upgraded_existing = True
+                            break
+                        existing_author.email = prev
                     if ex_low.startswith(email_low + "."):
                         claimed_emails.add(email_low)
                         upgraded_existing = True
@@ -2133,25 +2137,147 @@ class AuthorEmailHarvester:
             if len(owners) == 1:
                 self._attach_email(owners[0], emails[0], claimed)
 
+    def _completion_support_rows(self) -> list:
+        """Rows authorized to complete a truncated address: the selected record or
+        explicitly associated contact blocks outside the references."""
+        from bibr.paper_contents import CanonicalSection
+
+        doc_sections = getattr(self._document, "sections", None) or ()
+        doc_sentences = list(getattr(self._document, "sentences", None) or ())
+        scoped_sentences = list(getattr(self.contents, "sentences", None) or ())
+        references = {
+            s.section_id for s in doc_sections if s.section_type == CanonicalSection.REFERENCES
+        }
+        scoped_keys = {getattr(s, "text_id", id(s)) for s in scoped_sentences}
+        front = min(
+            (page for s in scoped_sentences if (page := getattr(s, "page_number", None))),
+            default=1,
+        )
+        scoped_section_ids = {
+            getattr(s, "section_id", None)
+            for s in scoped_sentences
+            if getattr(s, "section_id", None) is not None
+        }
+        # Detect a competing front-matter article on the opening page: if another
+        # TITLE section sits on page <= front outside the scoped record, unscoped
+        # page-1 footnotes/endnotes could belong to that neighbouring article.
+        title_sids = {
+            s.section_id for s in doc_sections if s.section_type == CanonicalSection.TITLE
+        }
+        has_competing_front_title = any(
+            s.section_id in title_sids
+            and s.section_id not in scoped_section_ids
+            and getattr(s, "text_id", id(s)) not in scoped_keys
+            and (getattr(s, "page_number", None) or front) <= front
+            for s in doc_sentences
+        )
+        explicit_contact_headings = {
+            s.section_id
+            for s in doc_sections
+            if s.section_id not in references
+            and (
+                bool(_CORRESPONDING_HEADING_RE.fullmatch(getattr(s, "header", "") or ""))
+                or bool(_CONTACT_LABEL_RE.fullmatch(getattr(s, "header", "") or ""))
+            )
+        }
+        contact_section_ids = {
+            s.section_id
+            for s in doc_sections
+            if s.section_id not in references
+            and (
+                s.section_type
+                in (CanonicalSection.ENDNOTE, CanonicalSection.FOOTNOTE, CanonicalSection.TITLE)
+                or s.section_id in explicit_contact_headings
+                or bool(_AUTHOR_LIST_HEADING_RE.fullmatch(getattr(s, "header", "") or ""))
+            )
+        }
+        front_note_section_ids = {
+            s.section_id
+            for s in doc_sections
+            if s.section_id not in references
+            and (
+                s.section_type in (CanonicalSection.ENDNOTE, CanonicalSection.FOOTNOTE)
+                or s.section_id in explicit_contact_headings
+            )
+        }
+
+        supported: list = []
+        seen_ids: set[int] = set()
+        for sent in scoped_sentences:
+            if sent.section_id in references:
+                continue
+            supported.append(sent)
+            seen_ids.add(id(sent))
+
+        contact_cue_sid: object = None
+        contact_cue_idx = -1
+        for i, sent in enumerate(doc_sentences):
+            if sent.section_id in references:
+                contact_cue_sid = None
+                continue
+            key = getattr(sent, "text_id", id(sent))
+            later_page = (getattr(sent, "page_number", None) or 0) > front
+            text = sent.text or ""
+            has_explicit_contact_cue = bool(
+                _CORRESPONDENCE_PHRASE_RE.search(text)
+                or _EMAIL_LABEL_RE.search(text)
+                or _CONTACT_LABEL_RE.fullmatch(text)
+                or "✉" in text
+            )
+            has_cue = has_explicit_contact_cue or bool(_STAR_AUTHOR_LINE_RE.match(text))
+            if has_cue:
+                contact_cue_sid = sent.section_id
+                contact_cue_idx = i
+            in_contact_follow = (
+                contact_cue_sid is not None
+                and sent.section_id == contact_cue_sid
+                and (i - contact_cue_idx) <= 3
+            )
+            in_associated_block = (
+                later_page
+                and (sent.section_id in contact_section_ids or has_cue or in_contact_follow)
+            ) or (
+                not later_page
+                and not has_competing_front_title
+                and sent.section_id in front_note_section_ids
+                and (has_explicit_contact_cue or sent.section_id in explicit_contact_headings)
+            )
+            if (key in scoped_keys or in_associated_block) and id(sent) not in seen_ids:
+                supported.append(sent)
+                seen_ids.add(id(sent))
+        return supported
+
     def _complete_short_addresses(self, authors: list[PaperAuthor]) -> None:
         """Give an address that stops at a line break the end that the page prints.
 
         "jdoe@west-uni" becomes "jdoe@west-uni.de" if that is the only printed address that
-        goes on from there.
+        goes on from there, supported by the selected record or an explicitly associated
+        contact block, and passing ownership checks via :meth:`_attach_email`.
         """
         if not any(author.email for author in authors):
             return
         printed = {
             m[1].lower(): m[1]
-            for s in getattr(self._document, "sentences", None) or ()
+            for s in self._completion_support_rows()
             for m in _EMAIL_RE.finditer(_repair_wrapped_emails(s.text or ""))
         }
+        claimed = {author.email.lower() for author in authors if author.email}
         for author in authors:
             email = (author.email or "").lower()
-            if email and email not in printed:
-                longer = [full for low, full in printed.items() if low.startswith(f"{email}.")]
-                if len(longer) == 1:
-                    author.email = longer[0]
+            if not email or email in printed:
+                continue
+            longer = [full for low, full in printed.items() if low.startswith(f"{email}.")]
+            if len(longer) != 1:
+                continue
+            completed = longer[0]
+            if _names_another_author(author, completed, authors):
+                continue
+            prev = author.email
+            author.email = None
+            if self._attach_email(author, completed, claimed):
+                claimed.discard(email)
+            else:
+                author.email = prev
 
     @staticmethod
     def _harvest_sole_author_row(authors: list[PaperAuthor], sentences: list) -> None:

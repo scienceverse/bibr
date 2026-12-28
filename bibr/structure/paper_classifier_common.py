@@ -344,44 +344,256 @@ def extract_paper_classification_input(
     # 1. Front-page article-type banner (from selected front-matter block,
     #    region summaries, or detected running headers).
     banner = ""
+    blocks = (
+        _seq_or_empty(front_matter_resolution, "blocks")
+        if front_matter_resolution is not None
+        else ()
+    )
+    selected_block_id = (
+        getattr(front_matter_resolution, "selected_block_id", None)
+        if front_matter_resolution is not None
+        else None
+    )
+    selected_block = (
+        next((b for b in blocks if getattr(b, "block_id", None) == selected_block_id), None)
+        if selected_block_id is not None
+        else None
+    )
+    other_blocks = (
+        [b for b in blocks if getattr(b, "block_id", None) != selected_block_id]
+        if selected_block_id is not None
+        else []
+    )
+    selected_cids = (
+        set(_seq_or_empty(selected_block, "candidate_ids")) if selected_block is not None else set()
+    )
+    other_cids = {
+        cid for b in other_blocks for cid in _seq_or_empty(b, "candidate_ids")
+    } - selected_cids
+    all_candidates = (
+        _seq_or_empty(front_matter_resolution, "candidates")
+        if front_matter_resolution is not None
+        else ()
+    )
+    selected_cands = [
+        c for c in all_candidates if getattr(c, "candidate_id", None) in selected_cids
+    ]
+    other_cands = [c for c in all_candidates if getattr(c, "candidate_id", None) in other_cids]
+
+    def _bbox_4(raw_bbox: Any) -> tuple[float, float, float, float] | None:
+        if (
+            isinstance(raw_bbox, (list, tuple))
+            and len(raw_bbox) == 4
+            and all(isinstance(v, (int, float)) for v in raw_bbox)
+        ):
+            return (float(raw_bbox[0]), float(raw_bbox[1]), float(raw_bbox[2]), float(raw_bbox[3]))
+        return None
+
+    def _boxes_overlap(
+        a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+    ) -> bool:
+        return a[0] < b[2] and a[2] > b[0] and a[1] < b[3] and a[3] > b[1]
+
+    sel_pages = [
+        int(p) for p in _seq_or_empty(selected_block, "pages") if isinstance(p, int) and p > 0
+    ]
+    if not sel_pages:
+        sel_pages = [
+            int(p)
+            for c in selected_cands
+            if isinstance((p := getattr(c, "page", None)), int) and p > 0
+        ]
+    banner_page = min(sel_pages) if sel_pages else front_page
+
+    def _block_on_page(block: Any, page: int) -> bool:
+        b_pages = [int(p) for p in _seq_or_empty(block, "pages") if isinstance(p, int) and p > 0]
+        if b_pages:
+            return page in b_pages
+        b_cids = set(_seq_or_empty(block, "candidate_ids"))
+        cand_pages = [
+            getattr(c, "page", None)
+            for c in all_candidates
+            if getattr(c, "candidate_id", None) in b_cids
+        ]
+        return not cand_pages or any(p in (None, page) for p in cand_pages)
+
+    other_blocks_on_banner_page = [b for b in other_blocks if _block_on_page(b, banner_page)]
+    has_foreign_on_banner_page = bool(other_blocks_on_banner_page)
+
+    selected_block_bbox = _bbox_4(getattr(selected_block, "bbox", None))
+    if selected_block_bbox is None and selected_cands:
+        cand_boxes = [
+            box
+            for c in selected_cands
+            if getattr(c, "page", None) in (None, banner_page)
+            and (box := _bbox_4(getattr(c, "bbox", None))) is not None
+        ]
+        if cand_boxes:
+            selected_block_bbox = (
+                min(b[0] for b in cand_boxes),
+                min(b[1] for b in cand_boxes),
+                max(b[2] for b in cand_boxes),
+                max(b[3] for b in cand_boxes),
+            )
+
+    other_bboxes_on_page: list[tuple[float, float, float, float]] = []
+    for ob in other_blocks_on_banner_page:
+        if (ob_box := _bbox_4(getattr(ob, "bbox", None))) is not None:
+            other_bboxes_on_page.append(ob_box)
+    for oc in other_cands:
+        if (
+            getattr(oc, "page", None) in (None, banner_page)
+            and (oc_box := _bbox_4(getattr(oc, "bbox", None))) is not None
+        ):
+            other_bboxes_on_page.append(oc_box)
+
     if front_matter_resolution is not None:
-        selected_block_id = getattr(front_matter_resolution, "selected_block_id", None)
-        for cand in _seq_or_empty(front_matter_resolution, "candidates"):
-            if selected_block_id is not None and getattr(cand, "block_id", None) not in (
-                None,
-                selected_block_id,
-            ):
+        sel_orders = [
+            ro
+            for c in selected_cands
+            if getattr(c, "page", None) in (None, banner_page)
+            and isinstance((ro := getattr(c, "reading_order", None)), int)
+        ]
+        other_orders_on_page = [
+            ro
+            for c in other_cands
+            if getattr(c, "page", None) in (None, banner_page)
+            and isinstance((ro := getattr(c, "reading_order", None)), int)
+        ]
+        # Prefer candidates owned by the selected block first, then unowned
+        # candidates (not claimed by any other block) so an unowned banner above
+        # the selected title is preserved while foreign blocks are excluded.
+        in_selected: list[Any] = []
+        unowned: list[Any] = []
+        for cand in all_candidates:
+            cand_id = getattr(cand, "candidate_id", None)
+            if selected_block_id is not None:
+                if cand_id in other_cids:
+                    continue
+                if getattr(cand, "block_id", None) not in (None, selected_block_id):
+                    continue
+            if getattr(cand, "page", None) not in (None, banner_page):
                 continue
-            if getattr(cand, "page", None) in (None, front_page):
-                raw = getattr(cand, "raw_text", None)
-                if isinstance(raw, str) and (b := normalize_article_banner(raw)):
-                    banner = b
-                    break
+            if selected_cids and cand_id in selected_cids:
+                in_selected.append(cand)
+            elif selected_cids:
+                # Unowned candidate: exclude if a foreign block on the same page
+                # separates it from the selected block or claims its geometry.
+                if has_foreign_on_banner_page:
+                    ro = getattr(cand, "reading_order", None)
+                    if sel_orders and other_orders_on_page and isinstance(ro, int):
+                        sel_min, sel_max = min(sel_orders), max(sel_orders)
+                        if ro < sel_min and any(ro < o < sel_min for o in other_orders_on_page):
+                            continue
+                        if ro > sel_max and any(sel_max < o <= ro for o in other_orders_on_page):
+                            continue
+                    cand_box = _bbox_4(getattr(cand, "bbox", None))
+                    if (
+                        cand_box is not None
+                        and any(_boxes_overlap(cand_box, ob) for ob in other_bboxes_on_page)
+                        and (
+                            selected_block_bbox is None
+                            or not _boxes_overlap(cand_box, selected_block_bbox)
+                        )
+                    ):
+                        continue
+                unowned.append(cand)
+            else:
+                in_selected.append(cand)
+
+        for cand in (*in_selected, *unowned):
+            raw = getattr(cand, "raw_text", None)
+            if isinstance(raw, str) and (b := normalize_article_banner(raw)):
+                banner = b
+                break
     if not banner:
         _NON_BANNER_LABELS = frozenset(
             {"reference", "reference_content", "footnote", "table", "figure", "formula"}
         )
+        raw_allowed_sids = (
+            getattr(front_matter_resolution, "allowed_section_ids", None)
+            if front_matter_resolution is not None
+            else None
+        )
+        selected_section_ids = (
+            set(raw_allowed_sids)
+            if isinstance(raw_allowed_sids, (set, frozenset, list, tuple))
+            else set()
+        )
+        other_only_section_ids = {
+            sid for c in other_cands if (sid := getattr(c, "section_id", None)) is not None
+        } - selected_section_ids
+        other_banner_texts = {
+            b.casefold()
+            for c in other_cands
+            if getattr(c, "page", None) in (None, banner_page)
+            and isinstance((raw := getattr(c, "raw_text", None)), str)
+            and (b := normalize_article_banner(raw))
+        }
         for summary in _seq_or_empty(contents, "region_summaries"):
-            if getattr(summary, "page", None) not in (None, front_page):
+            if getattr(summary, "page", None) not in (None, banner_page):
                 continue
             label = getattr(summary, "label", None)
             if isinstance(label, str) and label in _NON_BANNER_LABELS:
                 continue
-            bbox = getattr(summary, "bbox", None) or getattr(summary, "bbox_2d", None)
-            if (
-                isinstance(bbox, (list, tuple))
-                and len(bbox) == 4
-                and isinstance(bbox[1], (int, float))
-                and bbox[1] > 400
-            ):
-                # Publisher rubrics sit near the top of the front page (y1 < 400 in 0..1000).
+            summary_sid = getattr(summary, "section_id", None)
+            if summary_sid is not None and summary_sid in other_only_section_ids:
                 continue
+            raw_bbox = getattr(summary, "bbox", None) or getattr(summary, "bbox_2d", None)
+            summary_box = _bbox_4(raw_bbox)
+            if has_foreign_on_banner_page:
+                # On a shared multi-record page, require section or spatial
+                # ownership by the selected block so foreign rubrics cannot leak.
+                in_selected_section = (
+                    summary_sid is not None and summary_sid in selected_section_ids
+                )
+                spatially_owned = False
+                if summary_box is not None and selected_block_bbox is not None:
+                    horiz_overlap = (
+                        summary_box[0] < selected_block_bbox[2]
+                        and summary_box[2] > selected_block_bbox[0]
+                    )
+                    hits_foreign = any(
+                        _boxes_overlap(summary_box, ob) for ob in other_bboxes_on_page
+                    )
+                    if horiz_overlap and not hits_foreign:
+                        inside_top = (
+                            _boxes_overlap(summary_box, selected_block_bbox)
+                            and summary_box[1] <= selected_block_bbox[1] + 400
+                        )
+                        immediately_above = selected_block_bbox[1] - 120 <= summary_box[
+                            3
+                        ] <= selected_block_bbox[1] + 10 and not any(
+                            ob[0] < selected_block_bbox[2]
+                            and ob[2] > selected_block_bbox[0]
+                            and ob[1] >= summary_box[3] - 5
+                            and ob[3] <= selected_block_bbox[1] + 5
+                            for ob in other_bboxes_on_page
+                        )
+                        spatially_owned = inside_top or immediately_above
+                if not (in_selected_section or spatially_owned):
+                    continue
+            else:
+                max_y = (
+                    selected_block_bbox[1] + 400
+                    if selected_block_bbox is not None and selected_block_bbox[1] > 0
+                    else 400
+                )
+                if summary_box is not None and summary_box[1] > max_y:
+                    # Publisher rubrics sit near the top of the front page/block.
+                    continue
             # RegionSummary stores its text in `.content` (keep `.text_preview` as duck-type fallback).
             preview = getattr(summary, "content", None) or getattr(summary, "text_preview", None)
             if isinstance(preview, str) and (b := normalize_article_banner(preview)):
+                if (
+                    other_blocks
+                    and b.casefold() in other_banner_texts
+                    and not (summary_sid is not None and summary_sid in selected_section_ids)
+                ):
+                    continue
                 banner = b
                 break
-    if not banner:
+    if not banner and not other_blocks:
         for hdr in _seq_or_empty(contents, "detected_headers"):
             if isinstance(hdr, str) and (b := normalize_article_banner(hdr)):
                 banner = b

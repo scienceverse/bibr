@@ -555,7 +555,9 @@ def tag_front_matter(
                 and _normalized_words(later.title_keywords.title)
                 == _normalized_words(article[0].text)
             ):
-                return replace(later, disclosure_cover=True)
+                from bibr.front_tagger.contact_label import with_labelled_contact
+
+                return with_labelled_contact(article, replace(later, disclosure_cover=True))
 
     result = _tag_windows(tagger, regions, first_page_index, rules, min_confidence)
     if rules:

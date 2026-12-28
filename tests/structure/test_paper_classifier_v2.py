@@ -526,3 +526,300 @@ class TestV2AuditRegressions:
         # Bare IMRaD words must not register as article-type banners.
         assert normalize_article_banner("Methods") == ""
         assert normalize_article_banner("Discussion") == ""
+
+    def test_selected_block_excludes_foreign_banner_and_constrains_fallbacks(self):
+        from bibr.extract.front_matter import (
+            FrontMatterBlock,
+            FrontMatterCandidate,
+            FrontMatterResolution,
+        )
+        from bibr.paper_contents import RegionSummary
+
+        c_foreign_banner = FrontMatterCandidate(
+            candidate_id="c1",
+            source_kind="paragraph",
+            reading_order=1,
+            page=1,
+            bbox=(40.0, 40.0, 300.0, 70.0),
+            region_label="header",
+            font_size=10.0,
+            font_bold=True,
+            section_id=1,
+            text_ids=(1,),
+            paragraph_id=1,
+            raw_text="Editorial",
+            normalized_text="editorial",
+            roles=frozenset(),
+        )
+        c_foreign_title = FrontMatterCandidate(
+            candidate_id="c2",
+            source_kind="heading",
+            reading_order=2,
+            page=1,
+            bbox=(40.0, 80.0, 900.0, 130.0),
+            region_label="doc_title",
+            font_size=16.0,
+            font_bold=True,
+            section_id=1,
+            text_ids=(2,),
+            paragraph_id=2,
+            raw_text="Editors' Note on the Special Issue",
+            normalized_text="editors' note on the special issue",
+            roles=frozenset({"title"}),
+        )
+        c_selected_title = FrontMatterCandidate(
+            candidate_id="c3",
+            source_kind="heading",
+            reading_order=3,
+            page=1,
+            bbox=(40.0, 500.0, 900.0, 550.0),
+            region_label="doc_title",
+            font_size=16.0,
+            font_bold=True,
+            section_id=2,
+            text_ids=(3,),
+            paragraph_id=3,
+            raw_text="Memory Consolidation in Bilingual Adults",
+            normalized_text="memory consolidation in bilingual adults",
+            roles=frozenset({"title"}),
+        )
+        b_foreign = FrontMatterBlock(
+            block_id="block-1",
+            candidate_ids=("c1", "c2"),
+            title_candidate_ids=("c2",),
+            pages=(1,),
+            bbox=(40.0, 40.0, 900.0, 420.0),
+            normalized_text="editorial editors' note",
+        )
+        b_selected = FrontMatterBlock(
+            block_id="block-2",
+            candidate_ids=("c3",),
+            title_candidate_ids=("c3",),
+            pages=(1,),
+            bbox=(40.0, 500.0, 900.0, 920.0),
+            normalized_text="memory consolidation in bilingual adults",
+        )
+        resolution = FrontMatterResolution(
+            candidates=(c_foreign_banner, c_foreign_title, c_selected_title),
+            blocks=(b_foreign, b_selected),
+            selected_block_id="block-2",
+            selection_method="expected_identity",
+            reason_flags=(),
+            allowed_text_ids=frozenset({3}),
+            allowed_section_ids=frozenset({2}),
+        )
+        contents = SimpleNamespace(
+            detected_headers=["Editorial"],
+            region_summaries=[
+                RegionSummary(
+                    page=1,
+                    index=0,
+                    label="header",
+                    bbox=(40.0, 40.0, 300.0, 70.0),
+                    section_id=1,
+                    content="Editorial",
+                )
+            ],
+            sections=[
+                PaperSection(1, "Editorial", 1, None, CanonicalSection.TITLE, 1.0),
+                PaperSection(2, "Selected", 1, None, CanonicalSection.TITLE, 1.0),
+            ],
+            sentences=[],
+            page_sizes={1: (612.0, 792.0)},
+            tables=[],
+            figures=[],
+        )
+        inp = extract_paper_classification_input(
+            contents,  # type: ignore[arg-type]
+            title="Memory Consolidation in Bilingual Adults",
+            abstract="We tested 80 bilingual adults in a randomized study.",
+            front_matter_resolution=resolution,
+        )
+        assert inp.banner == ""
+
+        # Selected block's own spatially-owned rubric summary is still picked up.
+        contents.region_summaries.append(
+            RegionSummary(
+                page=1,
+                index=5,
+                label="header",
+                bbox=(40.0, 470.0, 320.0, 495.0),
+                section_id=None,
+                content="Original Research Article",
+            )
+        )
+        inp_owned = extract_paper_classification_input(
+            contents,  # type: ignore[arg-type]
+            title="Memory Consolidation in Bilingual Adults",
+            abstract="We tested 80 bilingual adults in a randomized study.",
+            front_matter_resolution=resolution,
+        )
+        assert inp_owned.banner == "Original Research Article"
+
+    def test_selected_block_preserves_unowned_banner_above_selected_title(self):
+        from bibr.extract.front_matter import (
+            FrontMatterBlock,
+            FrontMatterCandidate,
+            FrontMatterResolution,
+        )
+
+        unowned_banner = FrontMatterCandidate(
+            candidate_id="c0",
+            source_kind="paragraph",
+            reading_order=0,
+            page=1,
+            bbox=(40.0, 30.0, 300.0, 60.0),
+            region_label="header",
+            font_size=10.0,
+            font_bold=True,
+            section_id=None,
+            text_ids=(),
+            paragraph_id=None,
+            raw_text="Original Research Article",
+            normalized_text="original research article",
+            roles=frozenset(),
+        )
+        title_cand = FrontMatterCandidate(
+            candidate_id="c1",
+            source_kind="heading",
+            reading_order=1,
+            page=1,
+            bbox=(40.0, 80.0, 900.0, 140.0),
+            region_label="doc_title",
+            font_size=16.0,
+            font_bold=True,
+            section_id=1,
+            text_ids=(1,),
+            paragraph_id=1,
+            raw_text="Memory Consolidation in Bilingual Adults",
+            normalized_text="memory consolidation in bilingual adults",
+            roles=frozenset({"title"}),
+        )
+        block = FrontMatterBlock(
+            block_id="block-1",
+            candidate_ids=("c1",),
+            title_candidate_ids=("c1",),
+            pages=(1,),
+            bbox=(40.0, 80.0, 900.0, 500.0),
+            normalized_text="memory consolidation in bilingual adults",
+        )
+        resolution = FrontMatterResolution(
+            candidates=(unowned_banner, title_cand),
+            blocks=(block,),
+            selected_block_id="block-1",
+            selection_method="unique_block",
+            reason_flags=(),
+            allowed_text_ids=frozenset({1}),
+            allowed_section_ids=frozenset({1}),
+        )
+        contents = SimpleNamespace(
+            detected_headers=[],
+            region_summaries=[],
+            sections=[],
+            sentences=[],
+            page_sizes={1: (612.0, 792.0)},
+            tables=[],
+            figures=[],
+        )
+        inp = extract_paper_classification_input(
+            contents,  # type: ignore[arg-type]
+            title="Memory Consolidation in Bilingual Adults",
+            abstract="Abstract text.",
+            front_matter_resolution=resolution,
+        )
+        assert inp.banner == "Original Research Article"
+
+    async def test_preparsed_metadata_runs_when_only_one_field_prefilled_and_on_body_context(
+        self, monkeypatch
+    ):
+        from bibr.config import snapshot_settings
+        from bibr.models import PaperMetadata
+        from bibr.pipeline.stages.post_parse import _classify_preparsed_metadata
+
+        settings = snapshot_settings()
+        settings.ml.paper_classifier_model_id = "scienceverse/bibr-paper-classifier"
+        settings.ml.paper_classifier_l1_min_confidence = 0.0
+        settings.ml.paper_classifier_l2_min_confidence = 0.5
+
+        calls: list[PaperClassificationInput | None] = []
+
+        async def fake_classify(title, abstract, *, paper_input=None, **_kw):  # noqa: ARG001
+            calls.append(paper_input)
+            return (
+                "Social Sciences",
+                0.92,
+                "Psychology and Cognitive Sciences",
+                0.85,
+                "empirical",
+                0.90,
+            )
+
+        monkeypatch.setattr(paper_classifier, "classify_paper_async", fake_classify)
+
+        def _make_contents(*, body: str = "") -> PaperContents:
+            sents = (
+                [PaperSentence(text_id=1, text=body, section_id=1, paragraph_id=1, page_number=1)]
+                if body
+                else []
+            )
+            return PaperContents(
+                sentences=sents,
+                sections=[
+                    PaperSection(1, "Introduction", 1, None, CanonicalSection.INTRODUCTION, 1.0)
+                ],
+                tables=[],
+                links=[],
+                sections_text={},
+            )
+
+        # 1. paper_type pre-filled, oecd_l1 missing -> runs classifier, keeps paper_type, fills OECD
+        meta_pt = PaperMetadata(doi="10.1/a", title="Sleep and Memory", paper_type="review")
+        await _classify_preparsed_metadata(_make_contents(), meta_pt, "h1", settings=settings)
+        assert len(calls) == 1
+        assert meta_pt.paper_type == "review"
+        assert meta_pt.oecd_l1 == "Social Sciences"
+        assert meta_pt.oecd_l2 == "Psychology and Cognitive Sciences"
+
+        # 2. oecd_l1 pre-filled, paper_type missing -> runs classifier, keeps OECD, fills paper_type
+        meta_oecd = PaperMetadata(
+            doi="10.1/b",
+            title="Sleep and Memory",
+            oecd_l1="Natural Sciences",
+            oecd_l2="Biological Sciences",
+        )
+        await _classify_preparsed_metadata(_make_contents(), meta_oecd, "h2", settings=settings)
+        assert len(calls) == 2
+        assert meta_oecd.paper_type == "empirical"
+        assert meta_oecd.oecd_l1 == "Natural Sciences"
+        assert meta_oecd.oecd_l2 == "Biological Sciences"
+
+        # 3. Both pre-filled -> skips classifier
+        meta_both = PaperMetadata(
+            doi="10.1/c", title="Sleep", paper_type="review", oecd_l1="Natural Sciences"
+        )
+        await _classify_preparsed_metadata(_make_contents(), meta_both, "h3", settings=settings)
+        assert len(calls) == 2
+
+        # 4. Empty title+abstract with body/banner context -> classifies gracefully via v2 context
+        meta_empty_front = PaperMetadata(
+            doi="10.1/d", title="", abstract="", article_type="case-report"
+        )
+        body_contents = _make_contents(
+            body="A 42-year-old patient presented with sudden onset cognitive symptoms after travel."
+        )
+        await _classify_preparsed_metadata(body_contents, meta_empty_front, "h4", settings=settings)
+        assert len(calls) == 3
+        assert calls[-1] is not None
+        assert calls[-1].banner == "case report"
+        assert "42-year-old patient" in calls[-1].excerpt
+        assert meta_empty_front.paper_type == "empirical"
+        assert meta_empty_front.oecd_l1 == "Social Sciences"
+
+        # 5. Truly empty (no title, abstract, body, banner, headings) -> skips cleanly with no warnings
+        empty_contents = PaperContents(
+            sentences=[], sections=[], tables=[], links=[], sections_text={}
+        )
+        meta_blank = PaperMetadata(doi="10.1/e", title="", abstract="")
+        await _classify_preparsed_metadata(empty_contents, meta_blank, "h5", settings=settings)
+        assert len(calls) == 3
+        assert empty_contents.processing_warnings == []
