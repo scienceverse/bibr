@@ -149,6 +149,21 @@ def _address_starts(entry: DeferredText) -> list[int]:
     return []
 
 
+# A person of a list, with an address below in some journals: "Jane Doe orcid.org/0000-0002-...".
+_PERSON_RE = re.compile(
+    rf"(?:\A|(?<=\n))(?!ORCID)(?:(?:{_CAPITAL}[\w'’.-]*:?|[a-z]{{1,3}})[^\S\n]+){{1,6}}"
+    r"(?:https?://)?orcid\.org/\d"
+)
+
+
+def _person_starts(text: str) -> Iterator[int]:
+    """Where a line with a person's name and ORCID iD begins."""
+    for person in _PERSON_RE.finditer(text):
+        start = person.start()
+        if not _GOES_ON_RE.search(text, max(0, start - _LONGEST_NAME), start):
+            yield start
+
+
 def _cut(text: str, segments: list[str], starts: list[int]) -> list[str]:
     """*segments* of *text*, cut at *starts* too."""
     cuts = {len(text), *starts}
@@ -167,6 +182,7 @@ def end_rows_with_boxes(assembler: DocumentAssembler, segments: list[list[str]])
     entries = (entry for entry in assembler if entry.needs_segmentation)
     result = segments.copy()
     for i, (entry, parts) in enumerate(zip(entries, segments, strict=False)):
-        if starts := [*_item_starts(entry), *_address_starts(entry)]:
+        starts = [*_item_starts(entry), *_address_starts(entry), *_person_starts(entry.text)]
+        if starts:
             result[i] = _cut(entry.text, parts, starts)
     return result

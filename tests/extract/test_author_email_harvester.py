@@ -2779,6 +2779,20 @@ def test_two_addresses_in_a_footnote_mark_nobody_unless_it_is_one_starred_name(l
             ["Corresponding author: Ada Kell", "Department of Tides", "Hill College, Leeds"]
             + ["tides7@west.edu"],
         ),
+        # Each line of the postal address is a row, as in the journals of JMIR.
+        (
+            "Corresponding Author:",
+            [
+                "Ada Kell, PhD",
+                "Department of Tides",
+                "Hill College",
+                "19 Bay Street, West Riding",
+                "Leeds LS2 9JT",
+                "United Kingdom",
+                "Phone: 44 113 496 0000",
+                "Email: tides7@west.edu",
+            ],
+        ),
         # The heading holds the name. The citation below it repeats the surname.
         (
             "CORRESPONDING AUTHOR: Dr Ada Kell",
@@ -2811,11 +2825,12 @@ def test_the_name_below_a_correspondence_label_owns_the_address_after_it(header,
         # The next statement has an address of its own.
         ("", ["Corresponding author: Ada Kell", "Data requests: tides7@west.edu"]),
         ("Correspondence", ["Ada Kell, West College", "Data availability", "tides7@west.edu"]),
+        ("Correspondence", ["Ada Kell", "Hill College", "Data availability", "tides7@west.edu"]),
         ("", ["Corresponding author: Ada Kell", "Reviewed by J. Frey, Hill College, jf@x.org"]),
         # Three rows of something else stand between the label and the entry.
         ("Correspondence", [*["It is about the tides."] * 3, "Ada Kell, Hill College, t7@x.org"]),
         # The address stands too far below the label.
-        ("Correspondence", ["Ada Kell", "Hill College", "Bay Hospital, Leeds", "tides7@west.edu"]),
+        ("Correspondence", ["Ada Kell", *["Hill College, Leeds"] * 11, "tides7@west.edu"]),
     ],
 )
 def test_a_correspondence_label_without_one_name_and_one_address_attaches_nothing(header, rows):

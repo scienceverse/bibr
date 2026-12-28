@@ -652,6 +652,26 @@ def _is_contact_detail(row: str) -> bool:
     return not any(map(str.isalpha, before)) or _names_org(before) or bool(_UNIT.search(before))
 
 
+def _is_line_of_a_postal_address(row: str) -> bool:
+    """Whether a row can be a street, a town or a country ("19 Bay Street, West Leeds")."""
+    words = re.findall(r"\w+", row)
+    return len(words) <= 8 and all(len(word) <= 3 or not word[0].islower() for word in words)
+
+
+def _are_contact_details(rows: list[str]) -> bool:
+    """Whether the rows below a name, up to its address, only say where to reach it.
+
+    Street, town and country can be lines of their own below the institution.
+    """
+    institution = False
+    for row in rows:
+        if _is_contact_detail(row):
+            institution = institution or _names_org(row)
+        elif not (institution and _is_line_of_a_postal_address(row)):
+            return False
+    return True
+
+
 def _is_starred_note_of(author: PaperAuthor, note: str, authors: list[PaperAuthor]) -> bool:
     """Whether a note is a star, this author's full name and their addresses, nothing else.
 
@@ -1916,8 +1936,8 @@ class AuthorEmailHarvester:
 
         The label is a row or a heading of its own ("Correspondence", "Corresponding author:",
         "CORRESPONDING AUTHOR: Ada Kell"). The name has to stand directly behind or below it, in
-        full or as initials and surname, and the address within three rows. The address may spell
-        nobody's name if only contact details stand between them. A label without a name can
+        full or as initials and surname, and the address within twelve rows. The address may
+        spell nobody's name if only contact details stand between them. A label without a name can
         introduce several such entries. Nothing is read from or behind an entry that names two
         authors or an editor.
         """
@@ -1953,7 +1973,7 @@ class AuthorEmailHarvester:
         chosen: list[PaperAuthor] = []
         for label, below in blocks:
             entry = [label["name"]] if label["name"] else []
-            longest = len(entry) + 3
+            longest = len(entry) + 12
             for row in below:
                 entry.append(row.text or "")
                 text = _repair_wrapped_emails(" ".join(entry))
@@ -1967,7 +1987,7 @@ class AuthorEmailHarvester:
                     and len(_authors_named_in_text(text, index)) <= 1
                     and not _EDITOR_RE.search(text)
                     and _can_belong_to(named[0], emails[0], authors)
-                    and (_spells(named[0], emails[0]) or all(map(_is_contact_detail, entry[1:])))
+                    and (_spells(named[0], emails[0]) or _are_contact_details(entry[1:]))
                     and self._attach_email(named[0], emails[0], claimed)
                 ):
                     break

@@ -106,14 +106,29 @@ def test_addresses_that_share_a_box(addresses):
     ]
 
 
+def _cuts_in_one_box(text: str) -> list[str]:
+    assembler = DocumentAssembler()
+    assembler.append(text, 1, 0, needs_segmentation=True)
+    return end_rows_with_boxes(assembler, [[text]])[0]
+
+
+def test_people_with_an_orcid_id_that_share_a_box():
+    first = "Jane Doe orcid.org/0000-0002-1825-0097\r\nWest University, AU\r\n"
+    # "Norway" is the end of an address: that line doesn't begin with a name.
+    second = (
+        "John de Roe https://orcid.org/0000-0001-5109-3700\r\nEast Institute, Oslo,\r\n"
+        "Norway Ada Kell orcid.org/0000-0002-1694-233X"
+    )
+
+    assert _cuts_in_one_box(first + second) == [first, second]
+
+
 def test_a_number_on_a_line_of_its_own():
     """The number of an address is often printed raised, and the PDF gives it its own line."""
     first = "1\r\nWest University, Perth, Australia "
     second = "2\r\n3rd Medical Department, East Clinic, Oslo, Norway"
-    assembler = DocumentAssembler()
-    assembler.append(first + second, 1, 0, needs_segmentation=True)
 
-    assert end_rows_with_boxes(assembler, [[first + second]]) == [[first, second]]
+    assert _cuts_in_one_box(first + second) == [first, second]
 
 
 def test_invisible_characters_between_two_addresses():
