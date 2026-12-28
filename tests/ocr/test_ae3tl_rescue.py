@@ -879,3 +879,90 @@ class TestPhase2Ae3tlRegressionFixes:
         assert len(lines) == 1
         assert [w[0] for w in lines[0]] == ["Silence", "as", "a", "strategy"]
         assert bands[0] == pytest.approx((0.6168, 0.6274), abs=1e-4)
+
+    @pytest.mark.parametrize(
+        ("orig", "corrupted", "expect_num_loss", "expect_op_loss"),
+        [
+            ("0.12", "0.21", True, False),
+            ("1.23", "12.3", True, False),
+            ("<=.05", "<.05", False, True),
+            ("≤.05", "<.05", False, True),
+            (">=.05", ">.05", False, True),
+            ("=.05", "<.05", False, True),
+        ],
+    )
+    def test_fidelity_gate_catches_digit_swaps_decimal_shifts_and_comparator_weakening(
+        self, orig, corrupted, expect_num_loss, expect_op_loss
+    ):
+        from bibr.ocr.table_tsr import _compute_fidelity_diagnostics
+
+        rows = [(0.0, 0.45, 0.99), (0.48, 1.0, 0.99)]
+        cols = [(0.0, 0.45, 0.99), (0.45, 1.0, 0.99)]
+        w_hdr0 = ("Var", 0.05, 0.1, 0.25, 0.25)
+        w_hdr1 = ("Val", 0.55, 0.1, 0.75, 0.25)
+        w_stub = ("Row1", 0.05, 0.6, 0.25, 0.75)
+        w_val = (orig, 0.55, 0.6, 0.80, 0.75)
+        unique_cells = [(0, 0, 0, 0), (0, 0, 1, 1), (1, 1, 0, 0), (1, 1, 1, 1)]
+        assigned = [[w_hdr0], [w_hdr1], [w_stub], [w_val]]
+        cell_text = {
+            (0, 0, 0, 0): "Var",
+            (0, 0, 1, 1): "Val",
+            (1, 1, 0, 0): "Row1",
+            (1, 1, 1, 1): corrupted,
+        }
+        nums_lost, ops_lost, sups_lost, displaced = _compute_fidelity_diagnostics(
+            rows=rows,
+            cols=cols,
+            n_hdr=1,
+            table_words=[w_hdr0, w_hdr1, w_stub, w_val],
+            below_note=[],
+            unique_cells=unique_cells,
+            assigned=assigned,
+            cell_text=cell_text,
+            cell_html=cell_text,
+            grid=[["Var", "Val"], ["Row1", corrupted]],
+            markup={},
+        )
+        assert (nums_lost > 0) is expect_num_loss
+        assert (ops_lost > 0) is expect_op_loss
+        assert sups_lost == 0
+        assert displaced == 0
+
+    def test_rotation_aspect_uses_physical_crop_pixels_and_requires_vertical_words(self):
+        from bibr.ocr.table_tsr import crop_pixel_size
+
+        # Wide upright crop (1000 px wide x 200 px tall): a 40x12 px horizontal word has
+        # normalized dx=0.04 < dy=0.06, which must STILL read as horizontal in pixel space!
+        assert crop_pixel_size((0.0, 0.0, 1000.0, 200.0), (1000, 1000), turn=0) == (1000.0, 200.0)
+        assert crop_pixel_size((0.0, 0.0, 1000.0, 200.0), (1000, 1000), turn=1) == (200.0, 1000.0)
+
+        rot_only_dets = [
+            (9, 0.90, (0.02, 0.05, 0.98, 0.45)),
+            (9, 0.90, (0.02, 0.50, 0.98, 0.95)),
+            (10, 0.90, (0.02, 0.05, 0.45, 0.95)),
+            (10, 0.90, (0.50, 0.05, 0.98, 0.95)),
+            (11, 0.90, (0.02, 0.05, 0.45, 0.95)),
+        ]
+        # Normalized dy (0.06) > dx (0.04), but physical px width=40 > height=12!
+        wide_crop_words = [
+            ("Group", 0.05, 0.10, 0.09, 0.16),
+            ("Mean", 0.55, 0.10, 0.59, 0.16),
+            ("Alpha", 0.05, 0.60, 0.09, 0.66),
+            ("12.4", 0.55, 0.60, 0.59, 0.66),
+        ]
+        pred_wide = decode_table_objects(
+            _objs(rot_only_dets), wide_crop_words, crop_size=(1000.0, 200.0)
+        )
+        assert pred_wide.rotated_classes_used is False
+        assert pred_wide.rebuilt is None
+
+        # Zero qualifying words (all tokens < 3 chars) must NEVER permit rotated promotion.
+        short_words = [
+            ("A", 0.05, 0.10, 0.07, 0.30),
+            ("B", 0.55, 0.10, 0.57, 0.30),
+            ("1", 0.05, 0.60, 0.07, 0.80),
+            ("2", 0.55, 0.60, 0.57, 0.80),
+        ]
+        pred_short = decode_table_objects(_objs(rot_only_dets), short_words)
+        assert pred_short.rotated_classes_used is False
+        assert pred_short.rebuilt is None

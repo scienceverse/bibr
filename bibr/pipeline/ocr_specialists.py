@@ -355,6 +355,7 @@ def _read_table(table: _Table, objects: list[TableObject]) -> str:
     all standard table fields are populated atomically and unread flags are cleared.
     """
     from bibr.ocr.table_tsr import (
+        crop_pixel_size,
         decode_table_objects,
         normalize_words_to_crop,
         objects_in_table,
@@ -368,6 +369,7 @@ def _read_table(table: _Table, objects: list[TableObject]) -> str:
         objects_in_table(objects, box, turn),
         normalize_words_to_crop(meta["words_turned"], box, turn),
         words_html=meta.get("words_html"),
+        crop_size=crop_pixel_size(box, table.image.size, turn),
     )
     reason = reason_to_keep_text_layer(prediction, require_multi_col=table.is_rescue)
     if reason is not None or prediction.rebuilt is None:

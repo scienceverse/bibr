@@ -1182,33 +1182,34 @@ def test_cache_directory_and_entries_are_owner_only(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("bundle", [False, True])
-def test_v37_and_v40_entries_and_v2_tsr_normalizer_entries_are_misses_at_v41(
+def test_prior_format_and_tsr_normalizer_entries_are_misses_at_v42(
     enabled_cache, monkeypatch, bundle
 ):
-    """Phase 0 cache bump: v37/v40 OCR caches and ae3-tl-v2 TSR caches must miss at v41 / ae3-tl-v3."""
+    """Final audit-2 cache bump: v37/v40/v41 OCR caches and ae3-tl-v2/v3 TSR caches must miss at v42 / ae3-tl-v4."""
     from bibr.ocr import table_tsr
     from bibr.ocr.registry import TEXT_LAYER_BACKEND
 
-    assert ocr_cache._CACHE_FORMAT_VERSION == 41
-    assert table_tsr.TSR_NORMALIZER_VERSION == "ae3-tl-v3"
+    assert ocr_cache._CACHE_FORMAT_VERSION == 42
+    assert table_tsr.TSR_NORMALIZER_VERSION == "ae3-tl-v4"
 
     loader = ocr_cache.load_bundle if bundle else ocr_cache.load
     fs, cfg = _fs(), RunConfig(ocr_backend=TEXT_LAYER_BACKEND)
     identity = _identity(backend=TEXT_LAYER_BACKEND, profile=None, model="text-layer")
 
-    # Entries written under format version 37 or reserved WIP version 40 must miss under 41.
-    for old_version in (37, 40):
+    # Entries written under older format versions must miss under 42.
+    for old_version in (37, 40, 41):
         with monkeypatch.context() as m:
             m.setattr(ocr_cache, "_CACHE_FORMAT_VERSION", old_version)
             ocr_cache.store(fs, cfg, identity, _regions())
             assert loader(_fs(), cfg, identity)
         assert not loader(_fs(), cfg, identity)
 
-    # Text-layer entry with table_specialist="auto" written under ae3-tl-v2 must miss under v3.
+    # Text-layer entry with table_specialist="auto" written under ae3-tl-v2/v3 must miss under v4.
     _, settings = _settings_pair()
     settings.ocr.table_specialist = "auto"
-    with monkeypatch.context() as m:
-        m.setattr(table_tsr, "TSR_NORMALIZER_VERSION", "ae3-tl-v2")
-        ocr_cache.store(fs, cfg, identity, _regions(), settings=settings)
-        assert loader(_fs(), cfg, identity, settings=settings)
-    assert not loader(_fs(), cfg, identity, settings=settings)
+    for old_tsr in ("ae3-tl-v2", "ae3-tl-v3"):
+        with monkeypatch.context() as m:
+            m.setattr(table_tsr, "TSR_NORMALIZER_VERSION", old_tsr)
+            ocr_cache.store(fs, cfg, identity, _regions(), settings=settings)
+            assert loader(_fs(), cfg, identity, settings=settings)
+        assert not loader(_fs(), cfg, identity, settings=settings)

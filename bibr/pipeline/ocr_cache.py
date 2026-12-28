@@ -86,7 +86,9 @@ logger = logging.getLogger(__name__)
 # Version 37 reads printed lines that no text box holds (35 is that of #402, 36 of #412).
 # Versions 38..40 are reserved for concurrent WIP branches (lost-headings, words-in-pieces,
 # printed-contacts). Version 41 invalidates caches written before the audit-2 integrated build.
-_CACHE_FORMAT_VERSION = 41
+# Version 42 invalidates caches written before the final audit-2 OCR/TSR fidelity, rotation,
+# and reference-geometry fixes.
+_CACHE_FORMAT_VERSION = 42
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

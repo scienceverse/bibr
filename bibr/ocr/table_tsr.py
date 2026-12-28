@@ -49,7 +49,7 @@ TSR_DEFAULT_MODEL_ID = "scienceverse/bibr-ae3-tl"
 TSR_DEFAULT_REVISION = "14d6d8bbdc89b0d5ccf7eb832b8ccc2fbd323c4f"
 TSR_MODEL_FILE = "weights/ae3tl_pages_v3_ep1_fp32_opset17.onnx"
 # Part of the OCR cache key: raise it when the same boxes give another table.
-TSR_NORMALIZER_VERSION = "ae3-tl-v3"
+TSR_NORMALIZER_VERSION = "ae3-tl-v4"
 
 # The model takes a page as a square, whatever the page's shape.
 _INPUT_SIDE = 768
@@ -106,9 +106,9 @@ _NUMERIC_PLACEHOLDER_RE = re.compile(
 # Numeric measurement tokens (excludes letter-prefixed identifiers like ``r0c1`` or ``T1``).
 _NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z_\d])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?![\d.])")
 # Comparison and sign operators attached to a numeric token or standalone.
-_COMPARISON_OP_RE = re.compile(r"<=|>=|[<>≤≥±]")
-_SIGNED_NUM_OP_RE = re.compile(r"(?P<op><=|>=|[<>≤≥±]|(?<![A-Za-z0-9)\]])[-−])\s*(?=\d|\.\d)")
-_STANDALONE_OP_RE = re.compile(r"^(?:<=|>=|[<>≤≥±−-])$")
+_COMPARISON_OP_RE = re.compile(r"<=|>=|[<>≤≥±=]")
+_SIGNED_NUM_OP_RE = re.compile(r"(?P<op><=|>=|[<>≤≥±=]|(?<![A-Za-z0-9)\]])[-−])\s*(?=\d|\.\d)")
+_STANDALONE_OP_RE = re.compile(r"^(?:<=|>=|[<>≤≥±=−-])$")
 _SUP_TAG_RE = re.compile(r"<sup>(.*?)</sup>", re.IGNORECASE | re.DOTALL)
 _NOTE_PREFIX_RE = re.compile(
     r"^\s*(?:notes?|sources?|abbreviations?|acronyms?|legend|table|fig(?:ure)?|[*∗†‡§¶]|"
@@ -305,6 +305,19 @@ def objects_in_table(
         if area > 0.0 and shared >= 0.5 * area:
             inside.append(TableObject(obj.cls, obj.score, x0, y0, x1, y1))
     return inside
+
+
+def crop_pixel_size(
+    crop_norm_bbox: tuple[float, float, float, float],
+    page_size: tuple[int, int],
+    turn: int = 0,
+) -> tuple[float, float]:
+    """Physical ``(width_px, height_px)`` of *crop_norm_bbox* in the *turn*-rotated frame."""
+    bx0, by0, bx1, by1 = crop_norm_bbox
+    page_w, page_h = page_size
+    w_px = max(1e-3, (bx1 - bx0) * max(1, page_w) / 1000.0)
+    h_px = max(1e-3, (by1 - by0) * max(1, page_h) / 1000.0)
+    return (h_px, w_px) if turn else (w_px, h_px)
 
 
 def normalize_words_to_crop(
@@ -1164,12 +1177,17 @@ def _rotate_crop_box(
 def _select_upright_or_rotated(
     objects: Sequence[TableObject],
     words_rel: Sequence[_Word],
+    *,
+    crop_size: tuple[float, float] | None = None,
 ) -> tuple[list[TableObject], list[_Word], bool]:
     """Resolve upright (1..5) vs rotated (9..13) detections and inverse-transform if rotated.
 
     When upright detections form a grid they take precedence unless rotated row+column
     detections strictly dominate in confidence (e.g. when text-layer ``_rotation`` fell
-    back to ``turn=0`` on a sideways table).
+    back to ``turn=0`` on a sideways table). Orientation is judged in physical crop pixel
+    dimensions (*crop_size*) rather than independently normalized ``[0, 1]`` axes, and at
+    least one vertically oriented qualifying word is required before promoting rotated
+    classes.
     """
     upright: list[TableObject] = []
     rotated: list[TableObject] = []
@@ -1194,16 +1212,26 @@ def _select_upright_or_rotated(
     if rot_score <= up_score:
         return upright, list(words_rel), False
 
-    # Never rotate an upright table whose words are horizontally oriented (e.g. an
-    # upright matrix with narrow sideways column headers where AE3-TL emits upright
-    # columns plus stray rotated classes).
+    # Never rotate an upright table whose words are horizontally oriented in physical
+    # pixel dimensions (e.g. a wide crop where normalized dy > dx on horizontal text,
+    # or an upright matrix with narrow sideways headers) or when zero qualifying
+    # vertical words are present.
+    scale_x, scale_y = (
+        (max(1e-3, float(crop_size[0])), max(1e-3, float(crop_size[1])))
+        if crop_size is not None
+        else (1.0, 1.0)
+    )
     horiz_words = sum(
-        1 for text, x0, y0, x1, y1 in words_rel if len(text.strip()) >= 3 and (x1 - x0) > (y1 - y0)
+        1
+        for text, x0, y0, x1, y1 in words_rel
+        if len(text.strip()) >= 3 and (x1 - x0) * scale_x > (y1 - y0) * scale_y
     )
     vert_words = sum(
-        1 for text, x0, y0, x1, y1 in words_rel if len(text.strip()) >= 3 and (y1 - y0) > (x1 - x0)
+        1
+        for text, x0, y0, x1, y1 in words_rel
+        if len(text.strip()) >= 3 and (y1 - y0) * scale_y > (x1 - x0) * scale_x
     )
-    if horiz_words + vert_words > 0 and vert_words <= horiz_words:
+    if vert_words == 0 or vert_words <= horiz_words:
         return upright, list(words_rel), False
 
     # Infer 90° CCW (+1, header on left) vs 90° CW (-1, header on right) from rotated headers.
@@ -1235,12 +1263,23 @@ def _extract_numeric_tokens(text: str) -> list[str]:
     return [m.group(0).replace(",", "") for m in _NUMBER_TOKEN_RE.finditer(text)]
 
 
+def _normalize_operator_token(op: str) -> str:
+    """Canonicalize Unicode equivalents while keeping distinct comparators apart."""
+    if op == "≤":
+        return "<="
+    if op == "≥":
+        return ">="
+    if op == "\u2212":
+        return "-"
+    return op
+
+
 def _extract_operator_tokens(text: str) -> list[str]:
-    """Extract comparison and numeric sign operators from *text*."""
+    """Extract distinct comparison and numeric sign operators from *text*."""
     ops: list[str] = []
     # 1. Explicit comparison and plus-minus operators anywhere in text.
     for m in _COMPARISON_OP_RE.finditer(text):
-        ops.append(m.group(0))
+        ops.append(_normalize_operator_token(m.group(0)))
     # 2. Numeric minus signs directly attached to a number (excluding word hyphens).
     for m in _SIGNED_NUM_OP_RE.finditer(text):
         op = m.group("op")
@@ -1287,43 +1326,44 @@ def _compute_fidelity_diagnostics(
         for w in ws:
             word_to_rect[id(w)] = rect
 
-    # 1. Body/table numeric token retention.
+    from bibr.ocr.text_layer_tables import _repair_detached_decimals
+
+    def _expected_cell_str(ws: Sequence[_Word]) -> str:
+        if not ws:
+            return ""
+        if len(ws) == 1:
+            return ws[0][0]
+        return " ".join(
+            _repair_detached_decimals(" ".join(w[0] for w in line)) for line in _word_lines(ws)
+        )
+
+    # 1. Body/table exact normalized numeric token retention.
     # Unassigned numeric words in the table band are lost directly; for assigned cells,
-    # compare digit retention per cell so split PDF word boxes joining cleanly inside a
-    # cell (e.g. "<." + "001" -> "<.001") never trigger a false numeric-loss rejection.
+    # compare exact normalized numeric token multisets against the cell's visual lines
+    # (after detached-decimal rejoining so split "<." + "001" -> "<.001" still matches,
+    # while digit swaps "0.12" -> "0.21" or decimal shifts "1.23" -> "12.3" are caught).
     numbers_lost = sum(
         len(_extract_numeric_tokens(w[0])) for w in band_words if id(w) not in word_to_rect
     )
+    expected_cell_texts = {
+        rect: _expected_cell_str(ws) for rect, ws in zip(unique_cells, assigned, strict=True)
+    }
     for rect, ws in zip(unique_cells, assigned, strict=True):
-        ws_digits = Counter(ch for w in ws for ch in w[0] if ch.isdigit())
-        if not ws_digits:
+        if not ws and not cell_text[rect]:
             continue
-        cell_digits = Counter(ch for ch in cell_text[rect] if ch.isdigit())
-        if ws_digits - cell_digits:
-            exp_cell_nums: Counter[str] = Counter()
-            for w in ws:
-                exp_cell_nums.update(_extract_numeric_tokens(w[0]))
-            got_cell_nums = Counter(_extract_numeric_tokens(cell_text[rect]))
-            numbers_lost += max(1, sum((exp_cell_nums - got_cell_nums).values()))
+        exp_cell_nums = Counter(_extract_numeric_tokens(expected_cell_texts[rect]))
+        got_cell_nums = Counter(_extract_numeric_tokens(cell_text[rect]))
+        if exp_cell_nums != got_cell_nums:
+            missing = sum((exp_cell_nums - got_cell_nums).values())
+            extra = sum((got_cell_nums - exp_cell_nums).values())
+            numbers_lost += max(missing, extra)
 
-    # 2. Comparison and sign operator retention (including standalone operators before numbers).
+    # 2. Comparison and sign operator retention (distinct <, <=, >, >=, =, ±, numeric -).
     def _word_op_tokens(w: _Word) -> list[str]:
         stripped = w[0].strip()
         if _STANDALONE_OP_RE.fullmatch(stripped):
-            return [] if stripped in ("-", "\u2212") else [stripped]
+            return [] if stripped in ("-", "\u2212") else [_normalize_operator_token(stripped)]
         return _extract_operator_tokens(w[0])
-
-    def _op_chars(ops: Sequence[str]) -> Counter[str]:
-        # Expand "<=" / ">=" into "<" / ">" so split "<" + "=" joined inside a cell matches.
-        chars: Counter[str] = Counter()
-        for op in ops:
-            if op == "<=":
-                chars["<"] += 1
-            elif op == ">=":
-                chars[">"] += 1
-            else:
-                chars[op] += 1
-        return chars
 
     unassigned_ops_lost = sum(
         len(_word_op_tokens(w)) for w in band_words if id(w) not in word_to_rect
@@ -1331,7 +1371,6 @@ def _compute_fidelity_diagnostics(
 
     band_lines = _table_printed_lines(band_words)
     split_op_count = 0
-    cell_expected_dash: Counter[tuple[int, int, int, int]] = Counter()
     for line in band_lines:
         line_h = max(1e-4, _median([max(1e-4, w[4] - w[2]) for w in line]))
         for a, b in pairwise(line):
@@ -1352,18 +1391,17 @@ def _compute_fidelity_diagnostics(
             rect_b = word_to_rect.get(id(b))
             if rect_a is None or rect_b is None or rect_a != rect_b:
                 split_op_count += 1
-            elif is_dash:
-                cell_expected_dash[rect_a] += 1
 
     cell_ops_lost = 0
     for rect, ws in zip(unique_cells, assigned, strict=True):
-        exp_ops = _op_chars([op for w in ws for op in _word_op_tokens(w)])
-        if cell_expected_dash[rect]:
-            exp_ops["-"] += cell_expected_dash[rect]
-        if not exp_ops:
+        if not ws and not cell_text[rect]:
             continue
-        got_ops = _op_chars(_extract_operator_tokens(cell_text[rect]))
-        cell_ops_lost += sum((exp_ops - got_ops).values())
+        exp_ops = Counter(_extract_operator_tokens(expected_cell_texts[rect]))
+        got_ops = Counter(_extract_operator_tokens(cell_text[rect]))
+        if exp_ops != got_ops:
+            missing = sum((exp_ops - got_ops).values())
+            extra = sum((got_ops - exp_ops).values())
+            cell_ops_lost += max(missing, extra)
 
     operators_lost = max(unassigned_ops_lost + cell_ops_lost, split_op_count)
 
@@ -1455,6 +1493,7 @@ def decode_table_objects(
     words_rel: Sequence[_Word],
     *,
     words_html: Sequence[str | None] | None = None,
+    crop_size: tuple[float, float] | None = None,
 ) -> TablePrediction:
     """Put the words of a table into the cells that its detected *objects* form.
 
@@ -1462,7 +1501,7 @@ def decode_table_objects(
     whole width, so that they do not run into the cells.
     """
     resolved_objects, active_words, rotated_classes_used = _select_upright_or_rotated(
-        objects, words_rel
+        objects, words_rel, crop_size=crop_size
     )
     cols_raw: list[_Band] = []
     unsure_cols: list[_Band] = []
