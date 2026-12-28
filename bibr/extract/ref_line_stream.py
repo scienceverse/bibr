@@ -516,6 +516,118 @@ def _cut_at_box_edge(key: str, section_key: str) -> bool:
     return len(key) >= _MIN_REPEAT_CHARS and key[:-_EDGE_TRIM] in section_key
 
 
+def _find_layout_two_column_split(
+    items: Sequence[tuple[float, float, str]], *, min_gap: float = 10.0
+) -> float | None:
+    """Return a vertical gutter x-coordinate in layout space when *items* form 2 columns."""
+    if len(items) < 4:
+        return None
+    min_x0 = min(x0 for x0, _x1, _text in items)
+    max_x1 = max(x1 for _x0, x1, _text in items)
+    span = max_x1 - min_x0
+    if span <= 0.0:
+        return None
+    lo = min_x0 + 0.25 * span
+    hi = max_x1 - 0.25 * span
+    required_gap = max(min_gap, 0.01 * span)
+    center = (min_x0 + max_x1) / 2.0
+
+    best_score: tuple[int, float, float] | None = None
+    best_split: float | None = None
+    for left_end in sorted({x1 for _x0, x1, _text in items if x1 <= hi}):
+        right_starts = [x0 for x0, _x1, _text in items if x0 >= left_end + required_gap]
+        if not right_starts:
+            continue
+        right_start = min(right_starts)
+        x_split = (left_end + right_start) / 2.0
+        if not (lo <= x_split <= hi) or right_start < lo:
+            continue
+        left = [item for item in items if item[1] <= x_split]
+        right = [item for item in items if item[0] >= x_split]
+        if len(left) < 2 or len(right) < 2:
+            continue
+        if len(left) + len(right) < 0.5 * len(items):
+            continue
+        if not any(not item[2].strip().isdigit() for item in left) or not any(
+            not item[2].strip().isdigit() for item in right
+        ):
+            continue
+        gap = min(item[0] for item in right) - max(item[1] for item in left)
+        if gap < required_gap:
+            continue
+        score = (len(left) + len(right), gap, -abs(x_split - center))
+        if best_score is None or score > best_score:
+            best_score = score
+            best_split = x_split
+    return best_split
+
+
+def _order_two_column_indices(
+    boxes: Sequence[tuple[float, float, float, float]], texts: Sequence[str]
+) -> tuple[list[int], dict[int, int]] | None:
+    """Return ``(ordered_indices, column_by_index)`` in layout-space column-then-y order.
+
+    Layout boxes are ``(x0, top, x1, bottom)`` with ``top`` increasing downward.
+    Returns ``None`` when the boxes do not form a 2-column layout.
+    """
+    x_split = _find_layout_two_column_split(
+        [(b[0], b[2], t) for b, t in zip(boxes, texts, strict=True)]
+    )
+    if x_split is None:
+        return None
+    span = max(b[2] for b in boxes) - min(b[0] for b in boxes)
+    overhang = min(15.0, 0.03 * span)
+    spanning: list[int] = []
+    left: list[int] = []
+    right: list[int] = []
+    columns: dict[int, int] = {}
+    for idx, box in enumerate(boxes):
+        x0, _top, x1, _bottom = box
+        mid = (x0 + x1) / 2.0
+        width = x1 - x0
+        crosses = x0 < x_split < x1
+        is_spanning = crosses and (
+            (x_split - x0 > overhang and x1 - x_split > overhang)
+            or (width > 0.0 and abs(mid - x_split) <= 0.25 * width)
+        )
+        if is_spanning:
+            spanning.append(idx)
+            columns[idx] = 0
+        elif mid <= x_split:
+            left.append(idx)
+            columns[idx] = 0
+        else:
+            right.append(idx)
+            columns[idx] = 1
+
+    # Preserve original intra-box line order for lines sharing a bbox via idx tie-break.
+    spanning.sort(key=lambda i: (boxes[i][1], boxes[i][0], i))
+    if not spanning:
+        left.sort(key=lambda i: (boxes[i][1], boxes[i][0], i))
+        right.sort(key=lambda i: (boxes[i][1], boxes[i][0], i))
+        return left + right, columns
+
+    n_bands = len(spanning) + 1
+    left_bands: list[list[int]] = [[] for _ in range(n_bands)]
+    right_bands: list[list[int]] = [[] for _ in range(n_bands)]
+    for bucket, target in ((left, left_bands), (right, right_bands)):
+        for idx in bucket:
+            band = 0
+            while band < len(spanning) and boxes[idx][1] >= boxes[spanning[band]][1]:
+                band += 1
+            target[band].append(idx)
+
+    ordered: list[int] = []
+    for band in range(n_bands):
+        left_bands[band].sort(key=lambda i: (boxes[i][1], boxes[i][0], i))
+        right_bands[band].sort(key=lambda i: (boxes[i][1], boxes[i][0], i))
+        ordered.extend(left_bands[band])
+        ordered.extend(right_bands[band])
+        if band < len(spanning):
+            ordered.append(spanning[band])
+    return ordered, columns
+
+
 def build_line_stream(contents: PaperContents, ref_df: pd.DataFrame) -> LineStream | None:
     """Read the located reference section back as one stream of printed lines.
 
@@ -548,6 +660,13 @@ def build_line_stream(contents: PaperContents, ref_df: pd.DataFrame) -> LineStre
             for line in by_page.get(region.page, ()):
                 if _inside(_center(line["bbox"]), region.bbox, _REGION_BOX_TOLERANCE):
                     candidates.append(line)
+        if len(candidates) >= 4 and not any(line.get("rotation") for line in candidates):
+            ordered = _order_two_column_indices(
+                [_box(line["bbox"]) for line in candidates],
+                [str(line.get("text") or "") for line in candidates],
+            )
+            if ordered is not None:
+                candidates = [candidates[i] for i in ordered[0]]
         # Keep the lines whose text the section's rows hold: a region shared
         # with the previous section contributes only its reference lines.
         kept: list[tuple[dict[str, Any], str]] = []
@@ -650,7 +769,7 @@ _COLUMN_TOLERANCE = 60.0
 
 
 def _assign_columns(stream: LineStream, regions: list[_SectionRegion]) -> None:
-    """Number the text columns of each page by the left edges of the section's boxes."""
+    """Number the text columns of each page and sort 2-column pages in reading order."""
     edges: dict[int, list[float]] = defaultdict(list)
     for region in regions:
         if region.bbox is not None:
@@ -668,13 +787,40 @@ def _assign_columns(stream: LineStream, regions: list[_SectionRegion]) -> None:
         if bbox is not None:
             line.column = columns[(line.page, bbox[0])]
 
+    if stream.rotated or len(stream.lines) < 4:
+        return
+
+    # Sort each page that forms a 2-column layout in true column-then-y order,
+    # keeping lines on separate pages in page order and leaving 1-column pages
+    # untouched. Also assigns true per-line column numbers for lines inside
+    # multi-column aggregate boxes so indents and gaps stay column-local.
+    reordered: list[StreamLine] = []
+    for _page, group in itertools.groupby(stream.lines, key=lambda ln: ln.page):
+        page_lines = list(group)
+        if len(page_lines) < 4 or any(ln.bbox is None for ln in page_lines):
+            reordered.extend(page_lines)
+            continue
+        boxes = [ln.bbox for ln in page_lines if ln.bbox is not None]
+        result = _order_two_column_indices(boxes, [ln.text for ln in page_lines])
+        if result is None:
+            reordered.extend(page_lines)
+            continue
+        order, col_map = result
+        for idx in order:
+            ln = page_lines[idx]
+            ln.column = col_map[idx]
+            reordered.append(ln)
+    stream.lines = reordered
+
 
 # The line before an end-of-list heading closes an entry: it ends on a
 # period, a bracket, a digit or a locator, not mid-sentence ("reported in").
 # A locator is looked for once per word, from its first one: the run after
 # any of them reaches the same word end, and retrying the word from every
 # "https://" in it was quadratic.
-_CLOSES_ENTRY = re.compile(r"(?:[.)\]\d]|(?<!\S)(?>\S*?(?:https?://|10\.\d{4,9}/)(?=\S))\S++)\s*$")
+_CLOSES_ENTRY = re.compile(
+    r"(?:[.)\]\d。．]|(?<!\S)(?>\S*?(?:https?://|10\.\d{4,9}/)(?=\S))\S++)\s*$"
+)
 
 
 def _cut_end_of_list(stream: LineStream) -> None:
@@ -730,7 +876,12 @@ _MARKER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("bracket", re.compile(r"^\[\s*(\d{1,4})\s*\]")),
     ("paren", re.compile(r"^\(\s*(\d{1,4})\s*\)")),
     ("dot", re.compile(r"^(\d{1,4})\s*[.)](?=\s|[^\d\s])")),
-    ("space", re.compile(r"^(\d{1,4})\s+(?=[\"'“(\[]?[A-ZÀ-ÖØ-ÞЀ-Я])")),
+    (
+        "space",
+        re.compile(
+            r"^(\d{1,4})\s+(?=[\"'“(\[]?[A-ZÀ-ÖØ-ÞЀ-Я\uAC00-\uD7AF\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF])"
+        ),
+    ),
     ("roman", re.compile(r"^([IVXLC]{1,7}|[ivxlc]{1,7})[.)]\s+(?=\S)")),
 )
 _LABEL_MARKER = re.compile(r"^\[\s*[A-Za-z][A-Za-z.+\-]{0,10}\d{0,4}[a-z]?\s*\]")
@@ -789,11 +940,18 @@ def _list_mark(text: str) -> str | None:
 
 
 # "Same author as above": a dash run or underscores opening the line, then a
-# year, a period/comma or a capital (coauthors, the title).
+# year, a period/comma or a capital / CJK/Hangul character (coauthors, title).
 _DASH_START = re.compile(
     r"^(?:(?:[—―⸺⸻]+|_{2,})\s*[.,:]?\s*|[–-]{1,6}(?:\s*[.,:]\s*|\s+|(?=[(\[]?\d{4})))"
-    r"(?=[(\[]?\d{4}|[A-ZÀ-ÖØ-Þ]|$|and\b|&)"
+    r"(?=[(\[]?\d{4}|[A-ZÀ-ÖØ-Þ\uAC00-\uD7AF\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF]|$|and\b|&)"
 )
+# Unnumbered CJK/Hangul/Kana reference onset: caseless East Asian script
+# (including Korean Hangul \uAC00-\uD7AF, omitted by region_seg._CJK_START)
+# followed by a plausible year within the opening clause.
+_CJK_OR_HANGUL_START = re.compile(
+    r"^[々\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF].{0,60}?(?:1[6-9]|20)\d\d"
+)
+_CJK_OR_HANGUL_CHAR_RE = re.compile(r"[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]")
 # All-caps family name opening an ABNT/ISO 690 entry, then an initial or a
 # capitalised word: "SILVA, J." "BRASIL. Ministério". An all-caps journal
 # continuing an entry ("PLOS ONE, 18(12)") is followed by digits instead.
@@ -895,6 +1053,7 @@ def _line_onset(text: str) -> bool:
         or _PAREN_DATE_LEAD.match(stripped)
         or _QUOTED_TITLE_START.match(stripped)
         or _CJK_START.match(stripped)
+        or _CJK_OR_HANGUL_START.match(stripped)
     )
 
 
@@ -1671,8 +1830,9 @@ def segmentation_quality(
     for entry, is_numbered in zip(entries, numbered, strict=True):
         text = entry.strip()
         stripped = _strip_marker(text)
+        min_len = 12 if len(_CJK_OR_HANGUL_CHAR_RE.findall(text)) >= 6 else _MIN_ENTRY_CHARS
         fragment = (
-            len(text) < _MIN_ENTRY_CHARS
+            len(text) < min_len
             or bool(_LOWER_START.match(stripped) and not _is_dash_start(text))
             or (not is_numbered and not _entry_has_date_or_doi(text))
         )

@@ -2077,6 +2077,194 @@ def _is_imprint(text: str, citation: CitationCandidate) -> bool:
     )
 
 
+# Bare Unicode superscript numeric citations ("¹⁻³", "¹,²", "⁴", "¹²").
+# Negative lookbehind/lookahead excludes signed powers ("10⁻³", "s⁻¹") and
+# ionic charges ("Ca²⁺", "SO₄²⁻") directly at match time; math/unit/statistical
+# exponents ("m²", "cm³", "χ²", "R²", "ηp²") are screened by
+# ``_is_unicode_math_superscript``.
+_UNICODE_SUP_DIGITS = "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079"
+_UNICODE_SUP_TRANS = str.maketrans(_UNICODE_SUP_DIGITS + "\u207b", "0123456789-")
+_UNICODE_SUP_DASHES = _CITED_DASHES + r"\u207b"
+_UNICODE_SUP_CITE_RE = re.compile(
+    rf"(?<![{_UNICODE_SUP_DIGITS}\u207b\u207a])"
+    rf"([{_UNICODE_SUP_DIGITS}]{{1,3}}"
+    rf"(?:\s*[{_UNICODE_SUP_DASHES},;]\s*[{_UNICODE_SUP_DIGITS}]{{1,3}})*)"
+    rf"(?![{_UNICODE_SUP_DIGITS}\u207b\u207a])"
+)
+# Math operators (∆, ∑, etc.) and Unicode subscripts (₂, ₚ, etc.) beside a
+# Unicode superscript indicate notation ("∆R²", "ηₚ²", "CO₃²"), not a citation.
+_UNICODE_MATH_SYMBOL_RE = re.compile(r"[\u0370-\u03ff\u1f00-\u1fff\u2200-\u22ff\u2080-\u209f]")
+_UNICODE_SUP_ALPHA_RE = re.compile(r"[\u1d2c-\u1d6a\u2071\u207f]")
+_UNICODE_SUP_UNIT_BASES = frozenset(
+    {
+        "cm",
+        "dm",
+        "ft",
+        "km",
+        "mi",
+        "mm",
+        "ms",
+        "nm",
+        "um",
+        "\u00b5m",
+        "\u03bcm",
+        "kg",
+        "mg",
+        "ug",
+        "ng",
+        "ml",
+        "dl",
+        "mol",
+        "mmol",
+        "hz",
+        "khz",
+        "mhz",
+        "pa",
+        "kpa",
+        "mpa",
+        "db",
+        "rad",
+        "deg",
+        "sr",
+        "yd",
+        "lb",
+        "oz",
+        "ha",
+        "sec",
+        "hr",
+        "yr",
+        "px",
+        "pt",
+        "bp",
+        "kb",
+        "mb",
+        "gb",
+        "sd",
+        "se",
+        "df",
+        "chi",
+        "eta",
+        "omega",
+        "phi",
+        "rho",
+        "tau",
+        "sigma",
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+    }
+)
+
+
+def _is_unicode_math_superscript(text: str, start: int, end: int, normalized: str) -> bool:
+    """Return True when a bare Unicode superscript is math/unit/chemical notation."""
+    if start == 0:
+        return True
+    if "$" in text and len(_UNESCAPED_DOLLAR_RE.findall(text[:start])) % 2 == 1:
+        return True
+    if "\\(" in text and _in_paren_math(text, start):
+        return True
+    if end < len(text) and (
+        text[end].isalnum()
+        or _UNICODE_SUP_ALPHA_RE.match(text[end])
+        or text[end] in "+−=%*/†‡^·⋅×\u207a\u207b"
+    ):
+        return True
+    if end + 1 < len(text) and text[end] in "-‐‑" and text[end + 1].isalpha():
+        return True
+    if re.match(r"\s*[=≈≤≥<>+−×·⋅*/^]", text[end:]):
+        return True
+    if text[start - 1].isspace() and _CHEMICAL_AFTER_RE.match(text, end):
+        return True
+    before = text[max(0, start - 48) : start].rstrip()
+    if not before.strip(",;:"):
+        return True
+    if before[-1] in "-‐‑–−+}" or _UNICODE_MATH_SYMBOL_RE.search(before[-1]):
+        return True
+    if before[-1].isdigit():
+        return re.search(r"(?:[a-zA-Z]{2,}[-‐‑]?\d+|\b(?:19|20)\d{2})$", before) is None
+    if before[-1] in ".,;:)]%\"'’”":
+        operation = _PAREN_OPERATION_RE.search(before)
+        return bool(operation and any(c.isalpha() for c in operation[0]))
+    base = _superscript_base(before, len(before))
+    if not base:
+        return True
+    if len(base) == 1:
+        return not (base == "s" and before.endswith(("'s", "’s")))
+    if _UNICODE_MATH_SYMBOL_RE.search(base):
+        return True
+    if base in _UNIT_EXPONENT_BASES or (
+        normalized in ("2", "3") and base.lower() in _UNICODE_SUP_UNIT_BASES
+    ):
+        return True
+    # Subscript or math symbol directly before a short token (e.g. "∆R²", "ηp²", "H₂O²").
+    base_start = len(before) - len(base)
+    if base_start > 0 and _UNICODE_MATH_SYMBOL_RE.search(before[base_start - 1]):
+        return True
+    if (
+        normalized in ("2", "3")
+        and base.isupper()
+        and before.endswith("(" + base)
+        and text[end:].lstrip().startswith(")")
+    ):
+        initials = "".join(re.findall(r"\b[A-Z]", before[: -len(base)]))
+        if initials.endswith(base + base[-1] * (int(normalized) - 1)):
+            return True
+    return False
+
+
+# Hyphen-glued protein / chemical / compound bracket labels ("IL-[1-2]",
+# "CD-[1-3]", "α-[1,4]-glucan", "[1-3]-fold"), NOT space-separated citations
+# like "IL-6 [1-2]".
+_BRACKET_ENTITY_BEFORE_RE = re.compile(r"(?:[^\W\d_][-‐‑]|(?:\b[A-Z]{1,4}|[\u0370-\u03ff])–)$")
+_BRACKET_ENTITY_AFTER_RE = re.compile(r"[-‐‑][^\W\d_]")
+
+# Dosage / physical-measurement units immediately following a bracketed range
+# or value ("[1-3] mg/kg", "[2-5] mg/mL", "[1-4] μM"), NOT preceding citations
+# ("mg/kg [1-3]", "10 mg/kg [1-3]").
+_BRACKET_DOSAGE_UNIT_AFTER_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:[µμunpmkcd]?[gGlLmM]|I?U|m?mol|m?Eq|cells?|copies|drops?|tablets?|doses?)"
+    r"\s*/\s*(?:[µμunpmkcd]?[gGlLmM]|kg|days?|d|hrs?|h|hours?|mins?|min|s|sec|weeks?|wk|months?|m[2²]|cm[2²]|L|mL|dL|bw)\b"
+    r"|(?:mg|μg|µg|ug|ng|pg|kg|mL|ml|μL|µL|uL|dL|nL|fL|mM|μM|µM|uM|nM|pM|fM"
+    r"|cm|mm|μm|µm|nm|km|ms|μs|µs|ns|Hz|kHz|MHz|GHz|Pa|kPa|MPa|mmHg|cmH2O"
+    r"|kcal|kJ|mV|kV|mA|μA|µA|mW|kW|MW|kDa|Da|kbp|kb|bp|Gy|mGy|Sv|mSv|Bq|MBq|GBq"
+    r"|mol|mmol|μmol|µmol|umol|nmol|pmol|mEq|IU|CFU|PFU|rpm|ppm|ppb)\b"
+    r"|°\s?[CF]\b"
+    r"|%"
+    r")"
+)
+
+
+def _is_partial_oob_citation_range(
+    group_text: str,
+    nums: list[int],
+    valid_bib_ids: set[int],
+    *,
+    max_bib: int | None = None,
+) -> bool:
+    """Whether *nums* is a bounded citation range crossing *max_bib* with in-bounds targets.
+
+    A range such as ``[12-16]`` when only 14 references were extracted has
+    in-bounds targets (12..14) and tail targets (15..16) beyond *max_bib*.
+    Rejecting the whole bracket drops valid links; requiring an explicit
+    bounded range with at least half its targets in bounds keeps intervals or
+    scales like ``[1-50]`` or ``[1, 99]`` out.
+    """
+    if not nums or not valid_bib_ids:
+        return False
+    if min(nums) < 1 or len(nums) > _MAX_NUMBERS_PER_CITED_MARKER:
+        return False
+    if not _CITED_RANGE_RE.search(group_text):
+        return False
+    if max_bib is None:
+        max_bib = max(valid_bib_ids)
+    in_bounds = [n for n in nums if n in valid_bib_ids]
+    oob = [n for n in nums if n > max_bib]
+    return bool(in_bounds and oob) and len(in_bounds) >= len(oob)
+
+
 def _bracket_reasons(
     text: str,
     match: re.Match,
@@ -2089,12 +2277,20 @@ def _bracket_reasons(
     reasons: list[str] = []
     if not nums:
         reasons.append("empty_numeric_marker")
-    elif not _is_likely_citation_bracket(match.group(1), nums, valid_bib_ids, max_bib=max_bib):
+    elif not _is_likely_citation_bracket(
+        match.group(1), nums, valid_bib_ids, max_bib=max_bib
+    ) and not _is_partial_oob_citation_range(match.group(1), nums, valid_bib_ids, max_bib=max_bib):
         reasons.append(
             "unknown_bib_id"
             if any(num not in valid_bib_ids for num in nums)
             else "numeric_interval_guard"
         )
+    if _BRACKET_ENTITY_BEFORE_RE.search(
+        text[max(0, start - 8) : start]
+    ) or _BRACKET_ENTITY_AFTER_RE.match(text[end : end + 2]):
+        reasons.append("entity_label_context")
+    if _BRACKET_DOSAGE_UNIT_AFTER_RE.match(text[end : end + 24]):
+        reasons.append("measurement_interval")
     if _is_statistic_group(text, start, end, require_both=True):
         reasons.append("statistic_context")
     if _ICC_CONTEXT_BEFORE_RE.search(text[max(0, start - 16) : start]):
@@ -2106,7 +2302,7 @@ def _bracket_reasons(
     # Several numbers can be the value of something: "SE = [3, 3, 3]", "x ∈ [1, 5]".
     if len(nums) > 1 and text[max(0, start - 4) : start].rstrip().endswith(("=", "∈")):
         reasons.append("math_or_measurement_context")
-    return reasons
+    return list(dict.fromkeys(reasons))
 
 
 def _interrupted_brackets(
@@ -2225,6 +2421,14 @@ def _numeric_candidates(
                 bib_ids = tuple(num for num in nums if num in valid_bib_ids)
                 if not bib_ids and "unknown_bib_id" not in reasons:
                     reasons.append("unknown_bib_id")
+                oob_printed = tuple(num for num in nums if max_bib is not None and num > max_bib)
+                evidence: tuple[str, ...] = ("bracket_marker",)
+                if not reasons and oob_printed:
+                    evidence = (
+                        "bracket_marker",
+                        "partial_out_of_bounds",
+                        f"unresolved_printed_targets:{','.join(map(str, oob_printed))}",
+                    )
                 if (
                     reasons == ["numeric_interval_guard"]
                     and len(nums) >= 2
@@ -2234,7 +2438,7 @@ def _numeric_candidates(
                 ) or (reasons == ["list_enumeration"] and len(list_labels) > highest_cited):
                     held.append(len(candidates))
                 elif not reasons:
-                    highest_cited = max(highest_cited, *nums)
+                    highest_cited = max(highest_cited, *bib_ids)
                 candidates.append(
                     CitationCandidate(
                         text_id=sent.text_id,
@@ -2243,7 +2447,7 @@ def _numeric_candidates(
                         raw=match.group(0),
                         style="numeric",
                         bib_ids=bib_ids,
-                        evidence=("bracket_marker",),
+                        evidence=evidence,
                         confidence=1.0 if not reasons else 0.0,
                         accepted=not reasons,
                         rejection_reasons=tuple(reasons),
@@ -2276,6 +2480,47 @@ def _numeric_candidates(
                     rejection_reasons=tuple(dict.fromkeys(reasons)),
                 )
             )
+
+        if any(ch in _UNICODE_SUP_DIGITS for ch in sent_text):
+            for match in _UNICODE_SUP_CITE_RE.finditer(sent_text):
+                raw_sup = match.group(1)
+                normalized = raw_sup.translate(_UNICODE_SUP_TRANS)
+                if _is_unicode_math_superscript(sent_text, match.start(), match.end(), normalized):
+                    continue
+                nums = _expand_numeric_range(normalized)
+                if not nums or min(nums) < 1:
+                    continue
+                bib_ids = tuple(num for num in nums if num in valid_bib_ids)
+                oob_printed = tuple(num for num in nums if max_bib is not None and num > max_bib)
+                reasons = []
+                evidence = ("unicode_superscript_marker",)
+                if oob_printed:
+                    if _is_partial_oob_citation_range(
+                        normalized, nums, valid_bib_ids, max_bib=max_bib
+                    ):
+                        evidence = (
+                            "unicode_superscript_marker",
+                            "partial_out_of_bounds",
+                            f"unresolved_printed_targets:{','.join(map(str, oob_printed))}",
+                        )
+                    else:
+                        reasons.append("unknown_bib_id")
+                if not bib_ids and "unknown_bib_id" not in reasons:
+                    reasons.append("unknown_bib_id")
+                candidates.append(
+                    CitationCandidate(
+                        text_id=sent.text_id,
+                        start=match.start(),
+                        end=match.end(),
+                        raw=raw_sup,
+                        style="numeric",
+                        bib_ids=bib_ids,
+                        evidence=evidence,
+                        confidence=1.0 if not reasons else 0.0,
+                        accepted=not reasons,
+                        rejection_reasons=tuple(dict.fromkeys(reasons)),
+                    )
+                )
 
         # Retain locally rejected bracket-shaped negatives in the receipt.
         # They are deliberately excluded from LLM fallback, but silently
@@ -2348,6 +2593,9 @@ def cited_reference_numbers(receipt: CitationLinkingReceipt | None) -> set[int]:
         elif "superscript_marker" in candidate.evidence:
             match = _STRIP_CITE_SUP_RE.fullmatch(candidate.raw)
             group_text = (match.group(1) or match.group(2)) if match else None
+        elif "unicode_superscript_marker" in candidate.evidence:
+            match = _UNICODE_SUP_CITE_RE.fullmatch(candidate.raw)
+            group_text = match.group(1).translate(_UNICODE_SUP_TRANS) if match else None
         else:
             continue
         nums = _expand_numeric_range(group_text) if group_text else []
@@ -3598,7 +3846,12 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
     primary_numeric_sents = {
         c.text_id
         for c in numeric
-        if c.accepted and ("bracket_marker" in c.evidence or "superscript_marker" in c.evidence)
+        if c.accepted
+        and (
+            "bracket_marker" in c.evidence
+            or "superscript_marker" in c.evidence
+            or "unicode_superscript_marker" in c.evidence
+        )
     }
     if len(primary_numeric_sents) >= 8:
         paren_eligible = [c for c in parenthetical if c.accepted]
@@ -3672,7 +3925,7 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
     notes = [] if references_from_notes else _get_caption_and_note_sentences(sentences, sections)
     if notes:
         proven = {"reference_label"}
-        for style in ("bracket_marker", "superscript_marker"):
+        for style in ("bracket_marker", "superscript_marker", "unicode_superscript_marker"):
             rows_with = {c.text_id for c in numeric if c.accepted and style in c.evidence}
             if len(rows_with) >= _MIN_FALLBACK_STYLE_HITS:
                 proven.add(style)

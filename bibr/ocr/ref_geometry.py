@@ -41,6 +41,118 @@ class LineRecord:
     font_size: float
 
 
+def _find_two_column_split(lines: list[LineRecord], *, min_gap: float = 4.0) -> float | None:
+    """Return a vertical gutter x-coordinate when *lines* form a 2-column page.
+
+    Restricted to the central 50% of the page width so margin line numbers or
+    gutter-aligned entry numbers never look like a second text column, and
+    requires at least two non-spanning lines on each side covering at least
+    half the page's lines.
+    """
+    if len(lines) < 4:
+        return None
+    min_x0 = min(ln.x0 for ln in lines)
+    max_x1 = max(ln.x1 for ln in lines)
+    span = max_x1 - min_x0
+    if span <= 0.0:
+        return None
+    lo = min_x0 + 0.25 * span
+    hi = max_x1 - 0.25 * span
+    required_gap = max(min_gap, 0.01 * span)
+
+    best_score: tuple[int, float, float] | None = None
+    best_split: float | None = None
+    center = (min_x0 + max_x1) / 2.0
+    for left_end in sorted({ln.x1 for ln in lines if ln.x1 <= hi}):
+        right_starts = [ln.x0 for ln in lines if ln.x0 >= left_end + required_gap]
+        if not right_starts:
+            continue
+        right_start = min(right_starts)
+        x_split = (left_end + right_start) / 2.0
+        if not (lo <= x_split <= hi) or right_start < lo:
+            continue
+        left = [ln for ln in lines if ln.x1 <= x_split]
+        right = [ln for ln in lines if ln.x0 >= x_split]
+        if len(left) < 2 or len(right) < 2:
+            continue
+        if len(left) + len(right) < 0.5 * len(lines):
+            continue
+        if not any(not ln.text.strip().isdigit() for ln in left) or not any(
+            not ln.text.strip().isdigit() for ln in right
+        ):
+            continue
+        gap = min(ln.x0 for ln in right) - max(ln.x1 for ln in left)
+        if gap < required_gap:
+            continue
+        score = (len(left) + len(right), gap, -abs(x_split - center))
+        if best_score is None or score > best_score:
+            best_score = score
+            best_split = x_split
+    return best_split
+
+
+def _sort_two_column_lines(lines: list[LineRecord]) -> list[LineRecord]:
+    """Order a 2-column page in true column-then-y reading order (top to bottom).
+
+    Single-column pages (including hanging-indent lists) are returned unchanged.
+    Full-width or gutter-centered spanning lines (headers, section headings,
+    footers) divide the page into vertical bands; within each band, all
+    left-column lines precede all right-column lines, each sorted top-to-bottom
+    in PDF coordinates (descending ``y_top``).
+    """
+    x_split = _find_two_column_split(lines)
+    if x_split is None:
+        return lines
+    span = max(ln.x1 for ln in lines) - min(ln.x0 for ln in lines)
+    overhang = min(15.0, 0.03 * span)
+    spanning: list[LineRecord] = []
+    left: list[LineRecord] = []
+    right: list[LineRecord] = []
+    for ln in lines:
+        mid = (ln.x0 + ln.x1) / 2.0
+        width = ln.x1 - ln.x0
+        crosses = ln.x0 < x_split < ln.x1
+        is_spanning = crosses and (
+            (x_split - ln.x0 > overhang and ln.x1 - x_split > overhang)
+            or (width > 0.0 and abs(mid - x_split) <= 0.25 * width)
+        )
+        if is_spanning:
+            spanning.append(ln)
+        elif mid <= x_split:
+            left.append(ln)
+        else:
+            right.append(ln)
+
+    spanning.sort(key=lambda ln: (-ln.y_top, ln.x0))
+    if not spanning:
+        left.sort(key=lambda ln: (-ln.y_top, ln.x0))
+        right.sort(key=lambda ln: (-ln.y_top, ln.x0))
+        return left + right
+
+    # Group non-spanning lines into vertical bands separated by spanning lines.
+    # In PDF points y_top decreases downward, so band k holds lines above
+    # spanning[k] (ln.y_top > spanning[k].y_top).
+    n_bands = len(spanning) + 1
+    left_bands: list[list[LineRecord]] = [[] for _ in range(n_bands)]
+    right_bands: list[list[LineRecord]] = [[] for _ in range(n_bands)]
+    for bucket, target in ((left, left_bands), (right, right_bands)):
+        for ln in bucket:
+            band = 0
+            while band < len(spanning) and ln.y_top <= spanning[band].y_top:
+                band += 1
+            target[band].append(ln)
+
+    ordered: list[LineRecord] = []
+    for band in range(n_bands):
+        left_bands[band].sort(key=lambda ln: (-ln.y_top, ln.x0))
+        right_bands[band].sort(key=lambda ln: (-ln.y_top, ln.x0))
+        ordered.extend(left_bands[band])
+        ordered.extend(right_bands[band])
+        if band < len(spanning):
+            ordered.append(spanning[band])
+    return ordered
+
+
 def group_chars_into_lines(
     chars: list[tuple[str, tuple[float, float, float, float]]], page: int
 ) -> list[LineRecord]:
@@ -48,7 +160,9 @@ def group_chars_into_lines(
 
     A new line begins at each ``\\n``/``\\r``. Line bbox is the union of its
     non-whitespace char boxes; ``x0`` includes leading-space indent;
-    ``font_size`` is the median glyph height.
+    ``font_size`` is the median glyph height. Two-column pages are sorted into
+    true column-then-y reading order so interleaved columns do not corrupt
+    downstream geometry features.
     """
     lines: list[LineRecord] = []
     buf: list[str] = []
@@ -85,7 +199,7 @@ def group_chars_into_lines(
                     y_top = box[3]
                 heights.append(box[3] - box[1])
     flush()
-    return lines
+    return _sort_two_column_lines(lines)
 
 
 _ASCII_CHARS: tuple[str, ...] = tuple(chr(c) for c in range(128))
@@ -311,8 +425,10 @@ def reference_lines_from_pages(
     if header_page is None:
         return []
 
+    sorted_pages = {pi: _sort_two_column_lines(plines) for pi, plines in page_lines.items()}
+
     furniture_pages: dict[str, set[int]] = defaultdict(set)
-    for pi, plines in page_lines.items():
+    for pi, plines in sorted_pages.items():
         for line in [*plines[:_EDGE_LINES], *plines[-_EDGE_LINES:]]:
             key = _furniture_key(line)
             if key:
@@ -320,8 +436,8 @@ def reference_lines_from_pages(
     furniture = {key for key, pages in furniture_pages.items() if len(pages) >= 2}
 
     lines: list[LineRecord] = []
-    for pi in sorted(page_lines):
-        plines = page_lines[pi]
+    for pi in sorted(sorted_pages):
+        plines = sorted_pages[pi]
         start = 0
         if pi == header_page:
             cut = next(

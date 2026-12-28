@@ -573,9 +573,15 @@ def _build_ref_index(
 _YEAR_RE = re.compile(r"\b(?P<year>\d{4})(?P<suffix>[a-z])?\b")
 # A long group can contain dozens of short works. Limit a single citation
 # below after splitting on the separators, not the entire parenthesis. An
-# abbreviation in parentheses of its own is part of the group: "(see the
-# Behavioral Trials (ORBIT) model; Czajkowski, 2015)".
-_PAREN_CHUNK_RE = re.compile(r"\(((?:[^()]|\([^()\d]*+\))++)\)")
+# abbreviation or non-year qualifier in parentheses of its own is part of the
+# group: "(see the Behavioral Trials (ORBIT) model; Czajkowski, 2015)",
+# "(see Study 1 (N = 45); Smith, 2020)", "(Experiment 2; Smith, 2020)".
+# Nested parens containing a 4-digit publication year are excluded so
+# narrative citations inside parentheticals ("(as Smith (2010) and ...)")
+# continue to flow through the narrative matcher.
+_PAREN_CHUNK_RE = re.compile(
+    r"\(((?:[^()]|\((?![^()]*(?<!\d)(?:1[5-9]|20)\d{2}(?!\d))[^()]*+\))++)\)"
+)
 _YEAR_PAREN_RE = re.compile(r"\(\s*(\d{4})([a-z])?\s*\)")
 # Year at the OPEN of a paren, allowing trailing content: "(2010; Study 1)",
 # "(2010, p. 5)", "(2010a, 2010b)", "(1954/2004)". Does NOT match

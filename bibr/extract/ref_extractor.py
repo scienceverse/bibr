@@ -78,7 +78,7 @@ from bibr.extract.ref_line_stream import (
     stream_probabilities,
     typical_entry_length,
 )
-from bibr.extract.ref_locator import _ENTRY_NUMBERING_RE
+from bibr.extract.ref_locator import _ENTRY_NUMBERING_RE, _printed_entry_number
 from bibr.extract.ref_models import (
     _get_geom_segmenter,
     _get_geom_tagger,
@@ -534,16 +534,22 @@ def _clean_url_doi_token(token: str | None) -> str | None:
     return normalize_doi(unquote(cleaned))
 
 
+# Bare printed DOI ("10.1038/s41586-020-2649-2") without an explicit "doi:" or
+# "doi.org/" prefix, used as a last-resort fallback when neither the explicit
+# marker nor a /doi/ URL path matched.
+_DOI_RESCUE_BARE_RE = re.compile(r"(?<![\w/])(10\.\d{4,9}/\S+)")
+
+
 def _rescue_doi_from_segment(segment: str | None) -> str | None:
     """Recover a DOI from a clean printed token in *segment*.
 
-    Fires on a ``doi:``/doi.org marker or an explicit ``/doi/`` publisher URL
-    path, for a syntactically clean identifier (validated through
+    Fires on a ``doi:``/doi.org marker, an explicit ``/doi/`` publisher URL
+    path, or a bare ``10.xxxx/...`` identifier (validated through
     :func:`normalize_doi`), falling back to :func:`_rescue_wrapped_doi` when the
     printed DOI is broken across a line; never invents or repairs a damaged DOI
-    otherwise. Intended as a last-resort fill when the LLM returned ``doi=None``
-    despite a DOI being printed — scoped to the single reference's own text so
-    it cannot borrow a neighbour's DOI.
+    otherwise. Intended as a last-resort fill when the parser returned
+    ``doi=None`` or truncated a DOI despite a full DOI being printed — scoped
+    to the single reference's own text so it cannot borrow a neighbour's DOI.
     """
     if not segment:
         return None
@@ -556,6 +562,9 @@ def _rescue_doi_from_segment(segment: str | None) -> str | None:
         if wrapped:
             return wrapped
     m = _DOI_RESCUE_URL_PATH_RE.search(segment)
+    if m:
+        return _clean_url_doi_token(m.group(1))
+    m = _DOI_RESCUE_BARE_RE.search(segment)
     if m:
         return _clean_url_doi_token(m.group(1))
     return None
@@ -678,10 +687,20 @@ def _in_column_order(ref_df: pd.DataFrame, contents: PaperContents) -> pd.DataFr
     for _page, group in groupby(rows, key=lambda row: row[0]):
         page_rows = list(group)
         page_boxes = {position: box for _, box, position in page_rows if box}
-        if len(page_boxes) == len(page_rows) and (
-            max(box[0] for box in page_boxes.values()) < min(box[2] for box in page_boxes.values())
-        ):
-            page_rows.sort(key=lambda row: page_boxes[row[2]][1])
+        if len(page_boxes) == len(page_rows):
+            if max(box[0] for box in page_boxes.values()) < min(
+                box[2] for box in page_boxes.values()
+            ):
+                page_rows.sort(key=lambda row: page_boxes[row[2]][1])
+            else:
+                from bibr.extract.ref_line_stream import _order_two_column_indices
+
+                order = _order_two_column_indices(
+                    [page_boxes[pos] for _, _, pos in page_rows],
+                    [str(ref_df.iloc[pos]["text"]) for _, _, pos in page_rows],
+                )
+                if order is not None:
+                    page_rows = [page_rows[i] for i in order[0]]
         ordered.extend(position for _, _, position in page_rows)
     return ref_df.iloc[ordered]
 
@@ -1206,11 +1225,20 @@ def _finalize_reference_fields(fields: dict[str, Any], segment: str | None) -> d
         suffixes = set(re.findall(rf"(?<!\d){fields['year']}([a-z])(?!\w)", segment))
         if len(suffixes) == 1:
             fields["year_suffix"] = suffixes.pop()
-    fields["doi"] = (
-        _clean_url_doi_token(fields.get("doi"))
-        or _rescue_doi_from_segment(segment)
-        or _rescue_doi_from_url_field(fields.get("url"))
-    )
+    emitted_doi = _clean_url_doi_token(fields.get("doi"))
+    rescued_doi = _rescue_doi_from_segment(segment)
+    if (
+        emitted_doi
+        and rescued_doi
+        and rescued_doi.lower().startswith(emitted_doi.lower())
+        and len(rescued_doi) > len(emitted_doi)
+    ):
+        # The NER parser's 256-token window can amputate a DOI mid-token;
+        # when the segment's clean DOI strictly extends the emitted prefix,
+        # keep the complete identifier.
+        fields["doi"] = rescued_doi
+    else:
+        fields["doi"] = emitted_doi or rescued_doi or _rescue_doi_from_url_field(fields.get("url"))
     fields["last_page"] = _expand_compact_last_page(
         fields.get("first_page"), fields.get("last_page")
     )
@@ -1283,8 +1311,108 @@ def _year_led_title_reference(ref: PaperReference, citation: str) -> PaperRefere
     return PaperReference.model_validate(_finalize_reference_fields(fields, title))
 
 
+# Prefix placed in ``PaperReference.note`` for numbered references where NER
+# yielded neither title nor authors (even after ``lone_container_as_title``).
+# Preserving the slot retains numbered bibliography cardinality so downstream
+# numeric citation links never shift off-by-one.
+_UNRESOLVED_NER_SLOT_PREFIX = "[unresolved_ner_slot"
+_UNRESOLVED_NER_SLOT_RE = re.compile(r"^\[unresolved_ner_slot(?:\s+#\d+)?\]\s*")
+
+# Truncation tail-recovery helpers for >256-token references (e.g. consortium
+# author lists) parsed through OnnxRefParser / RefParser.
+_TRUNCATED_TAIL_MIN_CHARS = 600
+_TAIL_URL_OR_DOI_RE = re.compile(
+    r"https?://\S+|www\.\S+|(?:doi:\s*)?10\.\d{4,9}/\S+",
+    re.IGNORECASE,
+)
+_TAIL_ACCESS_DATE_RE = re.compile(
+    r"(?:accessed|retrieved|cited|downloaded|visited|consultado|abgerufen|acesso)"
+    r"[^.;)\]]{0,40}?(?:1[5-9]|20)\d{2}",
+    re.IGNORECASE,
+)
+_TAIL_PAREN_YEAR_RE = re.compile(
+    r"\(\s*(14[5-9]\d|1[5-9]\d{2}|20\d{2})[a-z]?(?:\s*[,;][^)]{0,24})?\s*\)"
+)
+_TAIL_VANCOUVER_YEAR_RE = re.compile(
+    r"(?<!\d)(14[5-9]\d|1[5-9]\d{2}|20\d{2})[a-z]?\s*[;:]\s*(?:[eE]?\d|Suppl\b|S\d)",
+    re.IGNORECASE,
+)
+_TAIL_DELIMITED_YEAR_RE = re.compile(
+    r"(?:^|[.,;:\s])(14[5-9]\d|1[5-9]\d{2}|20\d{2})[a-z]?(?=[.,;\s)\]]|$)"
+)
+_TAIL_MERGE_FIELDS = (
+    "title",
+    "container",
+    "year",
+    "volume",
+    "issue",
+    "first_page",
+    "last_page",
+    "doi",
+    "url",
+    "publisher",
+    "editors",
+    "edition",
+    "arxiv",
+    "pmid",
+    "series",
+    "access_date",
+    "note",
+)
+
+
+def _tail_slice_for_ner(text: str, max_seq_len: int) -> str:
+    """Return a word-aligned tail slice sized to fit inside *max_seq_len* tokens."""
+    budget = max(800, min(max_seq_len * 3, 1800))
+    if len(text) <= budget:
+        return text
+    cut = len(text) - budget
+    space = text.find(" ", cut)
+    if 0 <= space < len(text) - 20:
+        cut = space + 1
+    return text[cut:].strip()
+
+
+def _rescue_year_from_tail(segment: str | None) -> int | None:
+    """Recover a plausible 4-digit publication year from a truncated reference tail."""
+    if not segment or _is_in_press(segment):
+        return None
+    cleaned = _TAIL_ACCESS_DATE_RE.sub(" ", _TAIL_URL_OR_DOI_RE.sub(" ", segment))
+    for pattern in (_TAIL_PAREN_YEAR_RE, _TAIL_VANCOUVER_YEAR_RE):
+        matches = pattern.findall(cleaned)
+        if matches:
+            year = int(matches[-1])
+            if 1450 <= year <= 2099:
+                return year
+    matches = _TAIL_DELIMITED_YEAR_RE.findall(cleaned)
+    if matches:
+        year = int(matches[-1])
+        if 1450 <= year <= 2099:
+            return year
+    return None
+
+
+def _is_preserved_unresolved_slot(ref: PaperReference) -> bool:
+    """Whether *ref* is a degraded numbered slot preserved to prevent bib_id drift."""
+    return bool(ref.note and ref.note.startswith(_UNRESOLVED_NER_SLOT_PREFIX))
+
+
+def _unresolved_slot_raw_text(ref: PaperReference) -> str:
+    """Return the raw marker-stripped text carried by an unresolved numbered slot."""
+    if not _is_preserved_unresolved_slot(ref) or not ref.note:
+        return ""
+    return _UNRESOLVED_NER_SLOT_RE.sub("", ref.note, count=1).strip()
+
+
 def _is_stub_reference(ref: PaperReference) -> bool:
-    """A reference carrying neither a title nor authors — nothing to match on."""
+    """A reference carrying neither a title nor authors — nothing to match on.
+
+    Preserved unresolved numbered NER slots are retained so numbered
+    bibliography cardinality and downstream numeric citation links never
+    shift off-by-one.
+    """
+    if _is_preserved_unresolved_slot(ref):
+        return False
     return not (ref.title or "").strip() and not (ref.authors or "").strip()
 
 
@@ -1815,7 +1943,8 @@ def _map_rows_between_neighbours(
     openings: dict[int, str] = {}
     rivals: dict[int, list[str]] = defaultdict(list)
     for n, ref in enumerate(refs):
-        opening = _match_key(ref.authors or ref.title or "")[:_OPENING_KEY_CHARS]
+        raw_opening = ref.authors or ref.title or _unresolved_slot_raw_text(ref)
+        opening = _match_key(raw_opening)[:_OPENING_KEY_CHARS]
         if ref.text_id is None and opening:
             openings[n] = opening
             rivals[ends[n]].append(opening)
@@ -3920,6 +4049,47 @@ class ReferenceExtractor:
                 raise
             self._override_inference_ran("NER_PARSER_CKPT")
             truncated = getattr(ref_parser, "last_truncated_count", 0)
+            # When inputs exceed the NER parser's max_seq_len window (e.g. long
+            # consortium author lists), run a single bounded tail-window pass to
+            # recover trailing title/container/year/pages/DOI fields cleanly.
+            max_seq_len = getattr(ref_parser, "max_seq_len", None)
+            if isinstance(truncated, int) and truncated > 0 and isinstance(max_seq_len, int):
+                tail_targets: list[tuple[int, str]] = []
+                for idx, (parser_text, fields) in enumerate(
+                    zip(parser_inputs, parsed, strict=True)
+                ):
+                    if len(parser_text) < _TRUNCATED_TAIL_MIN_CHARS:
+                        continue
+                    if not (
+                        fields.get("title") and fields.get("year") is not None and fields.get("doi")
+                    ):
+                        tail_slice = _tail_slice_for_ner(parser_text, max_seq_len)
+                        if tail_slice and tail_slice != parser_text:
+                            tail_targets.append((idx, tail_slice))
+                if tail_targets:
+                    try:
+                        tail_parsed = ref_parser.parse_batch([t for _, t in tail_targets])
+                        for (idx, tail_slice), tail_fields in zip(
+                            tail_targets, tail_parsed, strict=True
+                        ):
+                            repair_ner_reference_fields(tail_fields, tail_slice)
+                            head_fields = parsed[idx]
+                            for key in _TAIL_MERGE_FIELDS:
+                                val = tail_fields.get(key)
+                                if not val:
+                                    continue
+                                if not head_fields.get(key):
+                                    head_fields[key] = val
+                                elif (
+                                    key == "doi"
+                                    and isinstance(val, str)
+                                    and isinstance(head_fields.get("doi"), str)
+                                    and val.lower().startswith(str(head_fields["doi"]).lower())
+                                    and len(val) > len(str(head_fields["doi"]))
+                                ):
+                                    head_fields["doi"] = val
+                    except Exception:  # noqa: BLE001 — deterministic rescue still runs below
+                        logger.debug("Tail-window NER recovery failed; using deterministic rescue")
         if isinstance(truncated, int) and truncated > 0:
             self._record_warning(
                 WarningCode.REF_PARSE_TRUNCATED,
@@ -3929,29 +4099,34 @@ class ReferenceExtractor:
         # Deterministic field-boundary repairs over the tagger's output
         # (untitled web refs, run-on titles, access-date years); see
         # bibr.extract.ref_field_repair.
-        for parser_text, fields in zip(parser_inputs, parsed, strict=True):
+        fired_by_slot: list[list[str]] = [
             repair_ner_reference_fields(fields, parser_text)
+            for parser_text, fields in zip(parser_inputs, parsed, strict=True)
+        ]
         drop_container_stops(parsed)
         aligned: list[PaperReference | None] = []
         parsed_count = 0
-        for ref_text, fields in zip(ref_strings, parsed, strict=True):
+        was_truncated = isinstance(truncated, int) and truncated > 0
+        for ref_text, parser_text, fields, fired in zip(
+            ref_strings, parser_inputs, parsed, fired_by_slot, strict=True
+        ):
             title = fields.get("title") or ""
             authors = fields.get("authors")
-            if not title and not authors:
-                aligned.append(None)
-                continue
             # Strip punctuation noise + split a combined "N(M)" before the
             # segment-anchored backfill (which needs a clean volume).
             volume, issue = _normalize_vol_issue(
                 fields.get("volume"), fields.get("issue"), ref_text
             )
+            year = fields.get("year")
+            if year is None and (was_truncated or len(parser_text) >= _TRUNCATED_TAIL_MIN_CHARS):
+                year = _rescue_year_from_tail(ref_text)
             ref_fields = self._finalize_fields(
                 {
                     "bib_id": parsed_count + 1,
                     "title": title,
                     "authors": authors,
                     "container": fields.get("container"),
-                    "year": fields.get("year"),
+                    "year": year,
                     "volume": volume,
                     "issue": issue,
                     "first_page": fields.get("first_page"),
@@ -3984,6 +4159,31 @@ class ReferenceExtractor:
                 ref_fields["bib_type"] = migrate_bib_type(
                     _infer_bibtype(None, None, ref_text or ref_fields["title"])
                 )
+            has_title = bool((ref_fields.get("title") or "").strip())
+            has_authors = bool((ref_fields.get("authors") or "").strip())
+            if not has_title and not has_authors:
+                printed_number = (
+                    None if "editorial_note" in fired else _printed_entry_number(ref_text)
+                )
+                raw_body = collapse_ws(parser_text)
+                if (
+                    printed_number is not None
+                    and printed_number > 0
+                    and raw_body
+                    and any(ch.isalnum() for ch in raw_body)
+                ):
+                    existing_note = (ref_fields.get("note") or "").strip()
+                    slot_note = f"{_UNRESOLVED_NER_SLOT_PREFIX} #{printed_number}] {raw_body}"
+                    if existing_note and existing_note not in raw_body:
+                        slot_note = f"{slot_note} ({existing_note})"
+                    ref_fields["bib_id"] = printed_number
+                    ref_fields["title"] = ""
+                    ref_fields["note"] = slot_note
+                    aligned.append(PaperReference.model_validate(ref_fields))
+                    parsed_count += 1
+                else:
+                    aligned.append(None)
+                continue
             aligned.append(PaperReference.model_validate(ref_fields))
             parsed_count += 1
         return aligned

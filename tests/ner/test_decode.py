@@ -97,6 +97,11 @@ def test_non_numeric_year_is_dropped():
     assert map_fields_to_paper_ref({"YEAR": "in press"}) == {}
 
 
+@pytest.mark.parametrize("fragment", ["23", "145", "18.11", "1234", "1449", "2100", "9999"])
+def test_short_or_implausible_year_fragments_are_dropped(fragment):
+    assert map_fields_to_paper_ref({"YEAR": fragment}) == {}
+
+
 def test_pages_map_to_first_and_last_page():
     raw = {"PAGES": "100", "PAGE_RANGE_END": "115"}
     assert map_fields_to_paper_ref(raw) == {"first_page": "100", "last_page": "115"}
