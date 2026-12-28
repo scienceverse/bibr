@@ -123,6 +123,19 @@ def test_people_with_an_orcid_id_that_share_a_box():
     assert _cuts_in_one_box(first + second) == [first, second]
 
 
+def test_a_country_code_at_the_end_of_an_address_is_no_particle():
+    """ "Stuttgart, DE" is complete; "Maria de" goes on in the next box."""
+    people = [
+        "Jane Doe orcid.org/0000-0002-1825-0097 West University, DE",
+        "John Roe orcid.org/0000-0001-5109-3700 East Institute, NL",
+    ]
+
+    assert _rows(_column(*people)) == people
+    assert _rows(_column("Interviews were done by Maria de", "Santos in May")) == [
+        "Interviews were done by Maria de Santos in May"
+    ]
+
+
 def test_a_number_on_a_line_of_its_own():
     """The number of an address is often printed raised, and the PDF gives it its own line."""
     first = "1\r\nWest University, Perth, Australia "

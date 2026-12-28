@@ -46,6 +46,8 @@ _GOES_ON_RE = re.compile(
     r"|was|were|with|de|des|di|du|et|la|le|und|van|von|y))\s*$",
     re.IGNORECASE,
 )
+# The country or state at the end of an address, "Stuttgart, DE", is no "de" that goes on.
+_PLACE_CODE_RE = re.compile(r",\s*[A-Z]{2}\s*$")
 _LONGEST_NAME = 80
 _NAMES_WITH_MARKS_RE = re.compile(r"[^\W\d_]\s?\d{1,2}(?:\s?,\s?\d{1,2})*\s*[*∗†‡]?\s*,")
 _ENDS_WITHOUT_MARK_RE = re.compile(r"[,&]\s*[^\W\d_][^\d,&]*$")
@@ -74,6 +76,14 @@ def _counts_on(letter: str, before: str, after: str) -> bool:
     return re.search(rf"(?:^|\s){chr(ord(letter) - 1)}\s*(?={_CAPITAL})", before) is not None
 
 
+def _goes_on(text: str, begin: int, start: int) -> bool:
+    """Whether the end of what is printed between *begin* and *start* calls for more."""
+    begin = max(begin, start - _LONGEST_NAME)
+    return _GOES_ON_RE.search(text, begin, start) is not None and not _PLACE_CODE_RE.search(
+        text, begin, start
+    )
+
+
 def _opens_item(text: str, begin: int, start: int) -> bool:
     """Whether the box at *start* opens an item of its own; *begin* is where the one above does."""
     if _NOTE_RE.match(text, start) or _OWN_LINE_RE.match(text, start):
@@ -82,7 +92,7 @@ def _opens_item(text: str, begin: int, start: int) -> bool:
         return True
     if letter := _LETTER_RE.match(text, start):
         return _counts_on(letter[1], text[:start], text[start:])
-    if _GOES_ON_RE.search(text, max(begin, start - _LONGEST_NAME), start):
+    if _goes_on(text, begin, start):
         return False
     if _BULLET_RE.match(text, start):
         return True
@@ -166,7 +176,7 @@ def _person_starts(text: str) -> Iterator[int]:
     """Where a line with a person's name and ORCID iD begins."""
     for person in _PERSON_RE.finditer(text):
         start = person.start()
-        if not _GOES_ON_RE.search(text, max(0, start - _LONGEST_NAME), start):
+        if not _goes_on(text, 0, start):
             yield start
 
 
