@@ -135,6 +135,13 @@ column name, and names the tables to check first.
 - The REST API reference now documents the two bulk job routes
   (`POST /papers/jobs/status` and `POST /papers/jobs/results`) alongside the upload
   timeout and worker-restart behaviour.
+- **The corresponding author is the one whom the paper names.** bibr missed them when the
+  contact line is a heading, stands in a box beside the text or behind the references, or
+  is only a star in the list of authors, and gave some addresses to another author. In a
+  test on 443 papers that bibr had not been adapted to, the right authors were marked in
+  97.1% of them instead of 95.5%, and 89.9% of the addresses were found instead of 87.4%.
+  Formats that were still missed there (of Springer, Nature, BMC, BMJ and JMIR) are read
+  now, too.
 - Authors, addresses and the contact line of a title page are rows of their own where
   each is printed in its own text box, or the addresses are numbered. Some ran together,
   and an address or the corresponding author was missing. E-mail addresses that the page
