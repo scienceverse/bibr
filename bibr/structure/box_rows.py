@@ -52,7 +52,7 @@ _LONGEST_NAME = 80
 _NAMES_WITH_MARKS_RE = re.compile(r"[^\W\d_]\s?\d{1,2}(?:\s?,\s?\d{1,2})*\s*[*∗†‡]?\s*,")
 _ENDS_WITHOUT_MARK_RE = re.compile(r"[,&]\s*[^\W\d_][^\d,&]*$")
 # "Jane Doe, John Q. Roe, Richard" + "Miles, ": two whole names, half of one, and the rest of it.
-_NAME_PART = rf"{_CAPITAL}[^\W\d_]*(?:['’.-]{_CAPITAL}?[^\W\d_]*)*"
+_NAME_PART = rf"{_CAPITAL}[^\W\d_]*(?:['’.-][^\W\d_]*)*"
 _BREAKS_IN_A_NAME_RE = re.compile(
     rf"(?:,|^)(?:\s*{_NAME_PART}(?:\s+{_NAME_PART}){{1,3}},){{2}}\s*{_NAME_PART}\s*$"
 )

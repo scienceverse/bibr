@@ -8,6 +8,7 @@ one row, and the reader of the title page loses who works where and whom to writ
 from __future__ import annotations
 
 import re
+import time
 
 import pytest
 
@@ -223,6 +224,16 @@ def test_items_of_a_list_are_rows_of_their_own():
     rows = _rows(_column("- Younger than 18", "- 18 to 24", "- Older than 24"))
 
     assert rows == ["- Younger than 18", "- 18 to 24", "- Older than 24"]
+
+
+def test_the_letters_of_a_peptide_take_no_long_time():
+    """They have the form of a name with many hyphens."""
+    peptide = "H-G-E-G-T-F-T-S-D-L-S-K-Q-M-E-E-E-A-V-R-L-F-I-E-W-L"
+
+    started = time.perf_counter()
+    _rows(_column(f"The sequence is that of exendin, {peptide}", "Trimers form at pH 4"))
+
+    assert time.perf_counter() - started < 3
 
 
 def test_the_paragraph_stays_whole():
