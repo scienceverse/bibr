@@ -65,10 +65,10 @@ column name, and names the tables to check first.
 
 ### Fixed
 
-- The reference list of a scanned paper holds no invented lines any more (`--ocr` and
-  `--xl`). When a page is scanned a little askew, the box of a reference cuts the line
-  above or below it in half. The OCR model made up the rest, so a wrong DOI stood in front
-  of the next reference, or a reference was listed twice. This concerned 27 of 90 papers
+- The reference list of a scanned paper holds fewer invented lines (`--ocr` and `--xl`).
+  When a page is scanned a little askew, the box of a reference cuts the line above or
+  below it in half. The OCR model made up the rest, so a wrong DOI stood in front of the
+  next reference, or a reference was listed twice. This concerned 27 of 90 papers
   in a test with imitated scans. The number of references is now right in 81% of them
   instead of 73%.
 - Numbers with "11" in a table stay whole. In some fonts the two ones stand far
