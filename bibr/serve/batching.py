@@ -196,7 +196,9 @@ class GpuBatcher(Generic[T, R]):
             try:
                 await collector
             except asyncio.CancelledError:
-                pass
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
             except Exception:  # noqa: BLE001
                 logger.debug("batcher %s collector raised during close", self._name, exc_info=True)
         # Keep submissions on the same queue until we can drain and detach

@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
@@ -980,14 +981,15 @@ class ResourceManager:
                 return self._formula_mfr
             if self._formula_mfr_resolved:
                 return None
-            self._formula_mfr_resolved = True
             if getattr(self._settings.ocr, "formula_specialist", "auto") == "off":
+                self._formula_mfr_resolved = True
                 return None
             from bibr.ocr.formula_mfr import (
                 MFR_DEFAULT_MODEL_ID,
                 MFR_DEFAULT_REVISION,
                 Pix2TextMfrRecognizer,
             )
+            from bibr.utils.hf_cache import hub_offline
 
             model_id = getattr(
                 self._settings.ocr, "formula_specialist_model_id", MFR_DEFAULT_MODEL_ID
@@ -996,6 +998,11 @@ class ResourceManager:
                 self._settings.ocr, "formula_specialist_revision", MFR_DEFAULT_REVISION
             )
             max_tokens = getattr(self._settings.ocr, "formula_specialist_max_tokens", 512)
+            deterministic_miss = hub_offline() or (
+                isinstance(model_id, str)
+                and (Path(model_id).is_absolute() or model_id.startswith((".", "/", "\\")))
+                and not Path(model_id).exists()
+            )
             try:
                 rec = Pix2TextMfrRecognizer(
                     model_id=model_id,
@@ -1009,10 +1016,15 @@ class ResourceManager:
                     "falling back to text-layer plain formulas",
                     exc,
                 )
+                if deterministic_miss:
+                    self._formula_mfr_resolved = True
                 return None
             if not rec.loaded:
+                if deterministic_miss:
+                    self._formula_mfr_resolved = True
                 return None
             self._formula_mfr = rec
+            self._formula_mfr_resolved = True
             return self._formula_mfr
 
     def unload_formula_mfr(self) -> None:
@@ -1037,20 +1049,26 @@ class ResourceManager:
                 return self._table_tsr
             if self._table_tsr_resolved:
                 return None
-            self._table_tsr_resolved = True
             if getattr(self._settings.ocr, "table_specialist", "auto") == "off":
+                self._table_tsr_resolved = True
                 return None
             from bibr.ocr.table_tsr import (
                 TSR_DEFAULT_MODEL_ID,
                 TSR_DEFAULT_REVISION,
                 TableRecognizer,
             )
+            from bibr.utils.hf_cache import hub_offline
 
             model_id = getattr(
                 self._settings.ocr, "table_specialist_model_id", TSR_DEFAULT_MODEL_ID
             )
             revision = getattr(
                 self._settings.ocr, "table_specialist_revision", TSR_DEFAULT_REVISION
+            )
+            deterministic_miss = hub_offline() or (
+                isinstance(model_id, str)
+                and (Path(model_id).is_absolute() or model_id.startswith((".", "/", "\\")))
+                and not Path(model_id).exists()
             )
             try:
                 rec = TableRecognizer(
@@ -1064,10 +1082,15 @@ class ResourceManager:
                     "falling back to text-layer table rebuilder",
                     exc,
                 )
+                if deterministic_miss:
+                    self._table_tsr_resolved = True
                 return None
             if not rec.loaded:
+                if deterministic_miss:
+                    self._table_tsr_resolved = True
                 return None
             self._table_tsr = rec
+            self._table_tsr_resolved = True
             return self._table_tsr
 
     def unload_table_tsr(self) -> None:

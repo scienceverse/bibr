@@ -57,6 +57,8 @@ class LlmClient(Protocol):
         ambiguous_citations: list[tuple[int, str]],
         reference_summary: list[dict],
         file_hash: str = "unknown",
+        *,
+        boundary: str | None = None,
     ) -> list: ...
     async def invoke_structured(
         self,
