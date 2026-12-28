@@ -35,6 +35,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import subprocess
@@ -144,6 +145,20 @@ def _git_head(repo: Path) -> str | None:
     return out if proc.returncode == 0 and _COMMIT_RE.fullmatch(out) else None
 
 
+def _git_tree(repo: Path) -> str | None:
+    try:
+        proc = subprocess.run(  # noqa: S603 - fixed read-only git command without shell
+            ["git", "--no-optional-locks", "-C", str(repo), "rev-parse", "HEAD^{tree}"],  # noqa: S607
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    out = proc.stdout.strip()
+    return out if proc.returncode == 0 and _COMMIT_RE.fullmatch(out) else None
+
+
 def _parse_int_const(path: Path, name: str) -> int | None:
     if not path.is_file():
         return None
@@ -234,6 +249,7 @@ def read_live_repo_pins(bibr_root: Path) -> dict[str, Any]:
     root = Path(bibr_root).resolve()
     return {
         "commit": _git_head(root),
+        "git_tree_sha": _git_tree(root),
         "version": _parse_pyproject_version(root),
         "source_sha256": compute_source_tree_sha256(root, "bibr"),
         "cache_format_version": _parse_int_const(
@@ -304,13 +320,17 @@ def _verify_integrity(
 
     sig = integrity.get("signature")
     alg = integrity.get("signature_alg")
-    if require_signature and not sig:
-        errors.append("signature required but integrity.signature is absent")
+    if require_signature:
+        if not sig:
+            errors.append("signature required but integrity.signature is absent")
+        if signing_key is None:
+            errors.append("signature required but no signing key was provided")
     if sig is not None:
         if alg != "hmac-sha256":
             errors.append(f"unsupported integrity.signature_alg {alg!r} (expected 'hmac-sha256')")
         elif signing_key is None:
-            errors.append("manifest is signed (hmac-sha256) but no signing key was provided")
+            if not require_signature:
+                errors.append("manifest is signed (hmac-sha256) but no signing key was provided")
         else:
             key_bytes = (
                 signing_key.encode("utf-8") if isinstance(signing_key, str) else bytes(signing_key)
@@ -337,14 +357,21 @@ def _verify_reader_check(
         )
 
     cand_commit = reader_blk.get("candidate_commit")
-    if cand_commit is not None and expected_commit is not None and cand_commit != expected_commit:
+    if not isinstance(cand_commit, str) or not _COMMIT_RE.fullmatch(cand_commit):
+        errors.append(
+            "reader_check.candidate_commit is required and must be a 40-char git SHA "
+            f"(got {cand_commit!r})"
+        )
+    elif expected_commit is not None and cand_commit != expected_commit:
         errors.append(
             f"reader_check.candidate_commit {cand_commit!r} != target commit {expected_commit!r}"
         )
 
     schema_ver = reader_blk.get("schema_version")
-    if schema_ver is not None and str(schema_ver) != "13.0":
-        errors.append(f"reader_check.schema_version {schema_ver!r} != '13.0'")
+    if schema_ver is None or str(schema_ver).strip() != "13.0":
+        errors.append(
+            f"reader_check.schema_version is required and must be '13.0' (got {schema_ver!r})"
+        )
 
     semantic = reader_blk.get("semantic_correctness")
     if semantic is None:
@@ -371,6 +398,19 @@ def _verify_reader_check(
     return errors
 
 
+def _is_nonneg_finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+        and float(value) >= 0.0
+    )
+
+
+def _is_nonneg_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def _verify_determinism_canary(
     canary_blk: Any,
     *,
@@ -387,11 +427,18 @@ def _verify_determinism_canary(
         )
 
     commit = canary_blk.get("commit")
-    if commit is not None and expected_commit is not None and commit != expected_commit:
+    if not isinstance(commit, str) or not _COMMIT_RE.fullmatch(commit):
+        errors.append(
+            f"determinism_canary.commit is required and must be a 40-char git SHA (got {commit!r})"
+        )
+    elif expected_commit is not None and commit != expected_commit:
         errors.append(f"determinism_canary.commit {commit!r} != target commit {expected_commit!r}")
 
-    if canary_blk.get("within_tolerance") is False:
-        errors.append("determinism_canary.within_tolerance is False")
+    if canary_blk.get("within_tolerance") is not True:
+        errors.append(
+            "determinism_canary.within_tolerance must be True "
+            f"(got {canary_blk.get('within_tolerance')!r})"
+        )
 
     tested_isas: set[str] = set()
     raw_isas = canary_blk.get("isas_tested")
@@ -422,6 +469,10 @@ def _verify_determinism_canary(
                 passing_run_isas.add(norm_isa)
             else:
                 errors.append(f"determinism_canary run for ISA {norm_isa!r} did not pass")
+    else:
+        errors.append(
+            "determinism_canary.runs is required with passing run records for both avx2 and avx512"
+        )
 
     missing_isas = sorted(REQUIRED_CANARY_ISAS - tested_isas)
     if missing_isas:
@@ -429,38 +480,35 @@ def _verify_determinism_canary(
             f"determinism_canary missing required dual-ISA coverage: {missing_isas} "
             f"(observed: {sorted(tested_isas)})"
         )
-    elif runs is not None:
+    if isinstance(runs, (Mapping, list)):
         unverified_isas = sorted(REQUIRED_CANARY_ISAS - passing_run_isas)
         if unverified_isas:
             errors.append(
                 f"determinism_canary missing passing run records for ISAs: {unverified_isas}"
             )
 
-    # Numeric drift tolerance checks when supplied.
+    # Require measured drift + explicit tolerance bounds (label-only stubs fail closed).
     diff_rate = canary_blk.get("sentence_boundary_diff_rate")
     max_rate = canary_blk.get("max_sentence_boundary_diff_rate", canary_blk.get("tolerance"))
-    if (
-        isinstance(diff_rate, (int, float))
-        and not isinstance(diff_rate, bool)
-        and isinstance(max_rate, (int, float))
-        and not isinstance(max_rate, bool)
-        and float(diff_rate) > float(max_rate)
-    ):
+    has_rate_bound = _is_nonneg_finite_number(diff_rate) and _is_nonneg_finite_number(max_rate)
+    if has_rate_bound and float(diff_rate) > float(max_rate):
         errors.append(
             f"determinism_canary sentence_boundary_diff_rate {diff_rate} exceeds tolerance {max_rate}"
         )
 
     diff_count = canary_blk.get("sentence_boundary_diffs")
     max_count = canary_blk.get("max_sentence_boundary_diffs")
-    if (
-        isinstance(diff_count, int)
-        and not isinstance(diff_count, bool)
-        and isinstance(max_count, int)
-        and not isinstance(max_count, bool)
-        and diff_count > max_count
-    ):
+    has_count_bound = _is_nonneg_int(diff_count) and _is_nonneg_int(max_count)
+    if has_count_bound and diff_count > max_count:
         errors.append(
             f"determinism_canary sentence_boundary_diffs {diff_count} exceeds limit {max_count}"
+        )
+
+    if not (has_rate_bound or has_count_bound):
+        errors.append(
+            "determinism_canary missing measured drift and tolerance bounds "
+            "(requires sentence_boundary_diff_rate + max_sentence_boundary_diff_rate/tolerance "
+            "or sentence_boundary_diffs + max_sentence_boundary_diffs)"
         )
 
     return errors
@@ -493,6 +541,7 @@ def verify_release_attestation(
     *,
     bibr_root: Path = REPO_ROOT,
     expected_commit: str | None = None,
+    expected_tree: str | None = None,
     expected_version: str | None = None,
     wheel_path: Path | None = None,
     reader_check_override: Mapping[str, Any] | None = None,
@@ -534,9 +583,10 @@ def verify_release_attestation(
 
     live = read_live_repo_pins(bibr_root)
     target_commit = expected_commit or live["commit"]
+    target_tree = expected_tree or live["git_tree_sha"]
     target_version = expected_version or live["version"]
 
-    # 2. bibr commit, cleanliness, digests, cache & TSR versions.
+    # 2. bibr commit, git tree, cleanliness, digests, cache & TSR versions.
     bibr_blk = manifest.get("bibr")
     if not isinstance(bibr_blk, Mapping):
         errors.append("missing bibr section in attestation")
@@ -546,6 +596,13 @@ def verify_release_attestation(
             errors.append(f"bibr.commit must be a 40-char git SHA (got {commit!r})")
         elif target_commit is not None and commit != target_commit:
             errors.append(f"bibr.commit {commit} != target commit {target_commit}")
+
+        att_tree = bibr_blk.get("git_tree_sha")
+        if att_tree is not None:
+            if not isinstance(att_tree, str) or not _COMMIT_RE.fullmatch(att_tree):
+                errors.append(f"bibr.git_tree_sha must be a 40-char git SHA (got {att_tree!r})")
+            elif target_tree is not None and att_tree != target_tree:
+                errors.append(f"bibr.git_tree_sha {att_tree} != target tree {target_tree}")
 
         if require_clean_git and bibr_blk.get("dirty") is not False:
             errors.append(
@@ -577,11 +634,15 @@ def verify_release_attestation(
         if wheel_path is not None:
             if not Path(wheel_path).is_file():
                 errors.append(f"wheel artifact not found: {wheel_path}")
+            elif not (isinstance(whl_sha, str) and _SHA256_RE.fullmatch(whl_sha)):
+                errors.append(
+                    "wheel verification requested (--wheel) but bibr.wheel_sha256 is missing or invalid"
+                )
             else:
                 actual_whl = sha256_file(Path(wheel_path))
-                if whl_sha is not None and whl_sha != actual_whl:
+                if whl_sha != actual_whl:
                     errors.append(
-                        f"bibr.wheel_sha256 {str(whl_sha)[:12]} != built wheel {actual_whl[:12]}"
+                        f"bibr.wheel_sha256 {whl_sha[:12]} != built wheel {actual_whl[:12]}"
                     )
 
         cache_v = bibr_blk.get("cache_format_version")
@@ -730,15 +791,14 @@ def verify_release_attestation(
             if not isinstance(sha, str) or not _COMMIT_RE.fullmatch(sha):
                 errors.append(f"engines.{eng_name}.commit must be a 40-char git SHA (got {sha!r})")
 
-    # 6. release_check verdict + reader_check semantic correctness.
+    # 6. release_check verdict (required PASS) + reader_check semantic correctness.
     rc_wrapper = manifest.get("release_check")
-    if rc_wrapper is not None:
-        if not isinstance(rc_wrapper, Mapping):
-            errors.append("release_check must be an object when present")
-        else:
-            verdict = rc_wrapper.get("verdict")
-            if verdict is not None and str(verdict).strip().lower() not in _PASSING_STATUSES:
-                errors.append(f"release_check.verdict {verdict!r} is not passing")
+    if not isinstance(rc_wrapper, Mapping):
+        errors.append("missing release_check block (requires release_check.verdict == 'PASS')")
+    else:
+        verdict = rc_wrapper.get("verdict")
+        if not isinstance(verdict, str) or verdict.strip().upper() != "PASS":
+            errors.append(f"release_check.verdict must be 'PASS' (got {verdict!r})")
 
     reader_blk: Any = reader_check_override
     if reader_blk is None:
@@ -793,6 +853,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--expected-commit",
         default=None,
         help="Expected 40-char git commit SHA (defaults to live HEAD of --bibr-root).",
+    )
+    parser.add_argument(
+        "--expected-tree",
+        default=None,
+        help="Expected 40-char git tree SHA (defaults to live HEAD^{tree} of --bibr-root).",
     )
     parser.add_argument(
         "--expected-version",
@@ -865,6 +930,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         manifest,
         bibr_root=args.bibr_root,
         expected_commit=args.expected_commit,
+        expected_tree=args.expected_tree,
         expected_version=args.expected_version,
         wheel_path=args.wheel,
         reader_check_override=reader_override,

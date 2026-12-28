@@ -63,6 +63,7 @@ def _make_valid_attestation(
         "generated_at": "2026-12-28T00:00:00Z",
         "bibr": {
             "commit": commit,
+            "git_tree_sha": live["git_tree_sha"] or ("e" * 40),
             "dirty": False,
             "version": live["version"] or "0.10.0",
             "source_sha256": live["source_sha256"] or ("1" * 64),
@@ -115,7 +116,7 @@ def _make_valid_attestation(
             "metacheck": {"commit": "d" * 40, "version": "0.6.1.34"},
         },
         "release_check": {
-            "verdict": "pass",
+            "verdict": "PASS",
             "reader_check": {
                 "status": "pass",
                 "passed": True,
@@ -343,9 +344,15 @@ def test_release_workflow_yaml_validity_and_pre_publish_gating() -> None:
     )
     assert isinstance(loaded, dict)
 
-    # Existing triggers preserved.
+    # Existing triggers preserved, plus non-circular workflow_dispatch attestation inputs.
     assert loaded["on"]["push"]["tags"] == ["v*"]
     assert "workflow_dispatch" in loaded["on"]
+    dispatch_inputs = loaded["on"]["workflow_dispatch"]["inputs"]
+    assert "attestation_path" in dispatch_inputs
+    assert "attestation_url" in dispatch_inputs
+
+    # Never default to a self-referential checked-in ci/release-attestation.json.
+    assert "ci/release-attestation.json" not in raw
 
     jobs = loaded["jobs"]
     assert "release-attestation" in jobs
@@ -355,13 +362,138 @@ def test_release_workflow_yaml_validity_and_pre_publish_gating() -> None:
     assert "scripts/check_model_contracts.py" in gate_dump
     assert "test_v13_boundary_conformance.py" in gate_dump
     assert "test_release_gates.py" in gate_dump
+    assert "gh release download" in gate_dump
+    assert "release-attestation-${{ github.sha }}" in gate_dump
+
+    # Tag release steps MUST enforce --require-signature unconditionally (no conditional bypass).
+    gate_verify_steps = [
+        s for s in gate_job["steps"] if "scripts/verify_release_attestation.py" in s.get("run", "")
+    ]
+    assert len(gate_verify_steps) == 1
+    tag_branch = gate_verify_steps[0]["run"].split("elif")[0]
+    assert "--require-signature" in tag_branch
+    assert 'if [[ -n "$RELEASE_ATTESTATION_KEY"' not in tag_branch
+
+    build_verify_steps = [
+        s
+        for s in jobs["build-dist"]["steps"]
+        if "scripts/verify_release_attestation.py" in s.get("run", "")
+    ]
+    assert len(build_verify_steps) == 1
+    assert "--require-signature" in build_verify_steps[0]["run"]
+    assert "--wheel" in build_verify_steps[0]["run"]
+    assert 'if [[ -n "$RELEASE_ATTESTATION_KEY"' not in build_verify_steps[0]["run"]
 
     # release-attestation strictly gates build-dist, which gates publish-pypi & publish-container.
     build_needs = set(jobs["build-dist"]["needs"])
     assert "release-attestation" in build_needs
     assert "build-dist" in set(jobs["publish-pypi"]["needs"])
     assert "build-dist" in set(jobs["publish-container"]["needs"])
-    assert "scripts/verify_release_attestation.py" in yaml.dump(jobs["build-dist"])
+    assert "release-attestation-${{ github.sha }}" in yaml.dump(jobs["build-dist"])
+
+
+def test_fail_closed_cli_rejects_all_six_missing_evidence_holes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every missing-evidence hole from Round 2 Astra B3 MUST exit 1 via CLI."""
+    monkeypatch.setattr(vra, "verify_offline_model_contracts", lambda _root: [])
+    monkeypatch.delenv("RELEASE_ATTESTATION_KEY", raising=False)
+
+    wheel = tmp_path / "bibr-0.10.0-py3-none-any.whl"
+    wheel.write_bytes(b"built-wheel-bytes")
+    wheel_sha = vra.sha256_file(wheel)
+
+    def _run_cli(att: dict[str, Any], *extra_args: str) -> tuple[int, str]:
+        path = tmp_path / "att.json"
+        path.write_text(json.dumps(att), encoding="utf-8")
+        rc = vra.main([str(path), "--bibr-root", str(REPO_ROOT), *extra_args])
+        captured = capsys.readouterr()
+        return rc, captured.err
+
+    # 1. Missing signature or missing signing key when --require-signature is enforced
+    unsigned = _make_valid_attestation(wheel_sha256=wheel_sha)
+    rc, err = _run_cli(unsigned, "--require-signature")
+    assert rc == 1
+    assert "signature required" in err
+
+    signed = _make_valid_attestation(signing_key="release-secret", wheel_sha256=wheel_sha)
+    rc, err = _run_cli(signed, "--require-signature")
+    assert rc == 1
+    assert "no signing key was provided" in err
+
+    monkeypatch.setenv("RELEASE_ATTESTATION_KEY", "release-secret")
+    rc_ok, _ = _run_cli(signed, "--require-signature", "--wheel", str(wheel))
+    assert rc_ok == 0
+    monkeypatch.delenv("RELEASE_ATTESTATION_KEY", raising=False)
+
+    # 2. --wheel supplied while manifest omits bibr.wheel_sha256 -> MUST FAIL (never skip!)
+    no_wheel_sha = _make_valid_attestation(wheel_sha256=None)
+    rc, err = _run_cli(no_wheel_sha, "--wheel", str(wheel))
+    assert rc == 1
+    assert "bibr.wheel_sha256 is missing or invalid" in err
+
+    # 3. Missing release_check, missing release_check.verdict, or non-PASS verdict -> MUST FAIL
+    missing_verdict = _make_valid_attestation(wheel_sha256=wheel_sha)
+    del missing_verdict["release_check"]["verdict"]
+    missing_verdict = vra.sign_attestation(missing_verdict)
+    rc, err = _run_cli(missing_verdict)
+    assert rc == 1
+    assert "release_check.verdict must be 'PASS'" in err
+
+    non_pass_verdict = _make_valid_attestation(wheel_sha256=wheel_sha)
+    non_pass_verdict["release_check"]["verdict"] = "ok"
+    non_pass_verdict = vra.sign_attestation(non_pass_verdict)
+    rc, err = _run_cli(non_pass_verdict)
+    assert rc == 1
+    assert "release_check.verdict must be 'PASS'" in err
+
+    # 4. Missing reader_check.candidate_commit or missing reader_check.schema_version -> MUST FAIL
+    no_reader_commit = _make_valid_attestation(wheel_sha256=wheel_sha)
+    del no_reader_commit["release_check"]["reader_check"]["candidate_commit"]
+    no_reader_commit = vra.sign_attestation(no_reader_commit)
+    rc, err = _run_cli(no_reader_commit)
+    assert rc == 1
+    assert "reader_check.candidate_commit is required" in err
+
+    no_reader_schema = _make_valid_attestation(wheel_sha256=wheel_sha)
+    del no_reader_schema["release_check"]["reader_check"]["schema_version"]
+    no_reader_schema = vra.sign_attestation(no_reader_schema)
+    rc, err = _run_cli(no_reader_schema)
+    assert rc == 1
+    assert "reader_check.schema_version is required" in err
+
+    # 5. Label-only dual-ISA determinism canary (no runs, no measured drift bounds) -> MUST FAIL
+    label_only_canary = _make_valid_attestation(wheel_sha256=wheel_sha)
+    live = vra.read_live_repo_pins(REPO_ROOT)
+    label_only_canary["release_check"]["determinism_canary"] = {
+        "status": "pass",
+        "passed": True,
+        "commit": live["commit"] or ("a" * 40),
+        "isas_tested": ["avx2", "avx512"],
+    }
+    label_only_canary = vra.sign_attestation(label_only_canary)
+    rc, err = _run_cli(label_only_canary)
+    assert rc == 1
+    assert "determinism_canary.runs is required" in err
+    assert "missing measured drift and tolerance bounds" in err
+    assert "determinism_canary.within_tolerance must be True" in err
+
+    # 6. Dual-ISA runs present but measured drift/tolerance bounds omitted -> MUST FAIL
+    no_drift_bounds = _make_valid_attestation(wheel_sha256=wheel_sha)
+    del no_drift_bounds["release_check"]["determinism_canary"]["sentence_boundary_diff_rate"]
+    del no_drift_bounds["release_check"]["determinism_canary"]["max_sentence_boundary_diff_rate"]
+    no_drift_bounds = vra.sign_attestation(no_drift_bounds)
+    rc, err = _run_cli(no_drift_bounds)
+    assert rc == 1
+    assert "missing measured drift and tolerance bounds" in err
+
+    # Bonus: mismatched git_tree_sha fails closed!
+    bad_tree = _make_valid_attestation(wheel_sha256=wheel_sha)
+    bad_tree["bibr"]["git_tree_sha"] = "0" * 40
+    bad_tree = vra.sign_attestation(bad_tree)
+    rc, err = _run_cli(bad_tree)
+    assert rc == 1
+    assert "bibr.git_tree_sha" in err
 
 
 def test_metacheck_contract_script_covers_extended_paper_modules(tmp_path: Path) -> None:
