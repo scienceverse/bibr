@@ -192,6 +192,12 @@ region whose OCR request failed; the page then carries an
 Remaining regions use the selected OCR runtime.
 Disabling the bypass leaves metadata, outline, and geometry inspection available.
 
+Captions come from the text layer too, on pages where it passes the checks of the
+route without OCR. An OCR model sees only what is inside a layout box, and the box
+of a caption often leaves out its label ("FIGURE 1" on a line of its own). bibr
+therefore completes these boxes with the words of the page before it reads them. The
+same step reads lists of abbreviations as text that the layout model takes for tables.
+
 A PDF does not say whether the hyphen at the end of a line belongs to the word.
 bibr reads the word as the rest of the document prints it, with a hyphen or
 without. Where the document does not tell, it asks a dictionary

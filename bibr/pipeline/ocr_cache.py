@@ -81,7 +81,9 @@ logger = logging.getLogger(__name__)
 # Version 32 keeps the type each heading is set in.
 # Version 33 also removes line numbers that are drawn one digit at a time.
 # Version 34 keeps the title of a table caption that is printed up the page.
-_CACHE_FORMAT_VERSION = 34
+# Version 42 takes the captions of a run with an OCR model from the text layer
+# (35 to 41 were taken by pull requests written at the same time).
+_CACHE_FORMAT_VERSION = 42
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.
