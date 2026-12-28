@@ -160,9 +160,15 @@ _FRONT_MATTER_SECTIONS = frozenset(
 )
 
 
+# What a template prints where the DOI will stand ("10.1073/pnas.XXXXXXXXXX").
+_PLACEHOLDER_RE = re.compile(r"x{4}|n{4}", re.IGNORECASE)
+
+
 def _canonical_doi(value: str | None) -> str | None:
     normalized = normalize_doi(value)
-    return normalized.casefold() if normalized else None
+    if not normalized or _PLACEHOLDER_RE.search(normalized):
+        return None
+    return normalized.casefold()
 
 
 def doi_sha256(value: str) -> str:
@@ -1239,8 +1245,7 @@ def collect_doi_candidates(
     ]
     counts = Counter(line.strip().casefold() for _, line in furniture)
     reference_tails = _reference_footer_lines(contents, section_map)
-    cut_texts, cut_regions = _edge_cut_sources(contents)
-    cut: set[int] = set()
+    in_margins: list[tuple[str, list[DoiCandidate]]] = []
     for source_kind, line in furniture:
         repeated = counts[line.strip().casefold()]
         reference = source_kind == "footer" and repeated == 1 and line.strip() in reference_tails
@@ -1255,6 +1260,10 @@ def collect_doi_candidates(
             text_id=None,
             repeated_count=repeated,
         )
+        in_margins.append((line, found))
+    cut_texts, cut_regions = _edge_cut_sources(contents)
+    cut: set[int] = set()
+    for line, found in _reject_cited_works(contents, in_margins):
         if _summary_key(line) in cut_texts:
             cut.update(id(candidate) for candidate in found)
         candidates.extend(found)
@@ -1306,6 +1315,56 @@ def _summary_key(text: str | None) -> str:
     compared on a shorter prefix that survives the fold.
     """
     return " ".join((text or "").split())[:150]
+
+
+# The first page of a paper can follow some pages of a repository or publisher.
+_LAST_FIRST_PAGE = 5
+# The parser takes a line for a running head that only two pages have in the same place, such as
+# an entry in the references of the paper and of its supplement.
+_FEWEST_RUNNING_HEADS = 3
+
+
+def _reject_cited_works(
+    contents, in_margins: Sequence[tuple[str, list[DoiCandidate]]]
+) -> list[tuple[str, list[DoiCandidate]]]:
+    """Reject a DOI that the margins print once or twice, behind the first pages.
+
+    A paper prints its own DOI on its first page, on all of them, or below its end. The
+    layout model also labels the first or last line of a page "header" or "footer", mostly
+    in the list of references, and the DOI in such a line is that of a cited work.
+    """
+    pages_of_line: defaultdict[str, set[int]] = defaultdict(set)
+    last_page = 0
+    for region in getattr(contents, "region_summaries", ()) or ():
+        pages_of_line[_summary_key(region.content)].add(region.page)
+        last_page = max(last_page, region.page)
+    pages: defaultdict[str, set[int]] = defaultdict(set)
+    for line, found in in_margins:
+        for candidate in found:
+            pages[candidate.normalized.casefold()] |= pages_of_line[_summary_key(line)]
+    cited = {
+        doi: max(on)
+        for doi, on in pages.items()
+        if 0 < len(on) < _FEWEST_RUNNING_HEADS and min(on) > _LAST_FIRST_PAGE
+    }
+    checked = []
+    for line, found in in_margins:
+        if not _SELF_CITATION_RE.search(line):
+            found = [
+                replace(
+                    candidate,
+                    semantic_context="reference",
+                    selection_tier=0,
+                    rejection_reason="reference_candidate",
+                )
+                if candidate.rejection_reason is None
+                and (page := cited.get(candidate.normalized.casefold()))
+                and (candidate.source_kind == "header" or page < last_page)
+                else candidate
+                for candidate in found
+            ]
+        checked.append((line, found))
+    return checked
 
 
 def _edge_cut_sources(contents) -> tuple[set[str], set[tuple[int, int]]]:

@@ -99,6 +99,11 @@ column name, and names the tables to check first.
   refuse to start without it, and warns about a `REDIS_URL` it cannot read.
 - "Created with BioRender.com" below a figure is no longer listed as a link. An
   address with a path (`BioRender.com/m3o0ecx`) still is.
+- **A paper no longer gets the DOI of a work it cites.** The layout model takes the first
+  or last line of some pages for a running head, also in the list of references, and
+  bibr read the DOI in it as the paper's own. This concerned about one in 50 manuscripts
+  from PsyArXiv. A DOI that a template prints where the real one will stand
+  ("10.1073/pnas.XXXXXXXXXX") doesn't count either.
 - **A paper's own volume and pages.** Standard mode left `metadata.volume` empty for two
   of three papers, although most print it on their pages: "BMC Psychology (2026) 14:1934",
   "J. Clin. Med. 2026, 15, 9498". bibr now reads the volume, the issue and the pages or
