@@ -1,4 +1,4 @@
-"""Gold-free table extraction evaluator over bibr Schema 12.6 ``table[]`` exports.
+"""Gold-free table extraction evaluator over bibr Schema v13 ``table[]`` exports.
 
 Always reports BOTH:
 - **Simple explanatory metrics**: table detection F1 & counts, exact row/col/
@@ -903,7 +903,7 @@ def has_multiindex_tuple_header(headers: Sequence[Any]) -> bool:
 
 
 def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Verify that a Schema 12 ``table[]`` dict's ``html`` and ``contents`` agree.
+    """Verify that a Schema v13 ``table[]`` dict's ``html`` and ``contents`` agree.
 
     Returns ``None`` when the dict lacks either HTML markup or a non-empty
     ``contents`` 2D array. Otherwise checks column count, body row count
@@ -1197,6 +1197,8 @@ def evaluate_table_exports(
         ]
         cohort_ids = [p.stem for p in gold_paths]
 
+    from bibr.local.artifacts import chew_export_of
+
     cohort_set = set(cohort_ids)
     ignored_pred_names = frozenset({"run_info.json", "validation_report.json"})
     unexpected_pred_ids = (
@@ -1205,6 +1207,7 @@ def evaluate_table_exports(
             for p in pred_dir.glob("*.json")
             if not p.name.startswith("_")
             and p.name not in ignored_pred_names
+            and chew_export_of(p) is None
             and p.stem not in cohort_set
         )
         if pred_dir.is_dir()

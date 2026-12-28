@@ -109,9 +109,14 @@ class TestTableMetrics:
         gold_dir.mkdir()
         (pred_dir / "p1.json").write_text(json.dumps({"table": [{"html": self.HTML_GOLD}]}))
         (gold_dir / "p1.json").write_text(json.dumps({"table": [{"html": self.HTML_GOLD}]}))
+        # Sidecar files emitted by `bibr chew -o DIR` must not count as unexpected predictions.
+        (pred_dir / "p1.core.json").write_text(json.dumps({"paper_id": "p1"}))
+        (pred_dir / "p1.json.receipt.json").write_text(json.dumps({"schema_version": "1"}))
+        (pred_dir / "p1.json.enrichment.json").write_text(json.dumps({"schema_version": "1"}))
         report = evaluate_table_exports(pred_dir, gold_dir)
         assert report["simple_summary"]["tables_found_f1"] == 1.0
         assert report["metrics"]["teds"]["mean"] == 1.0
+        assert report["unexpected_pred_ids"] == []
 
 
 class TestAspectMetrics:

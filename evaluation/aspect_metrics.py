@@ -391,7 +391,7 @@ def score_xrefs(
     IDs are aligned to gold ``bib`` IDs by bibliographic identity (DOI, title,
     coordinates, or author+year) so bibliography renumbering does not penalize
     correctly linked citations and swapped bibliography rows are caught.
-    When ``pred_figures`` / ``pred_tables`` are supplied (Schema 12.6+), integer
+    When ``pred_figures`` / ``pred_tables`` are supplied (Schema v13), integer
     ``target_id`` foreign keys are dereferenced through each object's ``label``
     so ``target_id`` aligns with gold label strings like ``"Figure 2"``.
     """
@@ -677,7 +677,7 @@ def _stat_triple_key(eq: Mapping[str, Any]) -> tuple[str, ...] | None:
 
 
 def _extract_formula_text(eq: Mapping[str, Any]) -> str:
-    """Extract formula text from legacy gold keys or Schema 12 ``eq[]`` fields."""
+    """Extract formula text from Schema v13 ``equation[]``/``stat[]`` or legacy ``eq[]`` fields."""
     for key in ("latex", "formula", "text", "verbatim"):
         val = eq.get(key)
         if val is not None and str(val).strip():
@@ -779,8 +779,8 @@ def _extract_author_affil_pairs(
     authors: Sequence[Mapping[str, Any]],
 ) -> set[tuple[str, str]]:
     """Extract ``(normalized_family, normalized_affil)`` pairs from either linkage direction:
-    - Schema 12.6: ``affiliations[].author_ids`` -> ``authors[].author_id``
-    - Gold schema: ``authors[].aff_ids`` (or ``affiliation_ids``) -> ``affiliations[].aff_id`` / ``affiliation_id``
+    - Schema v13: ``affiliation[].author_ids`` -> ``author[].author_id``
+    - Gold schema: ``author[].aff_ids`` (or ``affiliation_ids``) -> ``affiliation[].aff_id`` / ``affiliation_id``
     """
     by_author_id = {
         a.get("author_id"): _normalize_name(str(a.get("family") or a.get("literal") or ""))
@@ -828,7 +828,7 @@ def score_affiliations(
     pred_authors: Sequence[Mapping[str, Any]] | None = None,
     gold_authors: Sequence[Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Score Schema 12 ``affiliation[]`` rows (exact, token F1, author linkage,
+    """Score Schema v13 ``affiliation[]`` rows (exact, token F1, author linkage,
     fragmentation, bleed, country & ROR exact match)."""
     p_texts = [_norm_affil(str(a.get("text") or "")) for a in pred_affiliations]
     g_texts = [_norm_affil(str(a.get("text") or "")) for a in gold_affiliations]
@@ -856,7 +856,7 @@ def score_affiliations(
     )
     bleed_rate = round(bleed_hits / len(raw_p), 4) if raw_p else 0.0
 
-    # Country & ROR set F1 (Schema 12 exports ``ror``; retain ``ror_id`` fallback for legacy gold)
+    # Country & ROR set F1 (Schema v13 exports ``ror``; retain ``ror_id`` fallback for legacy gold)
     p_countries = {_norm_affil(str(a.get("country") or "")) for a in pred_affiliations} - {""}
     g_countries = {_norm_affil(str(a.get("country") or "")) for a in gold_affiliations} - {""}
     _, _, country_f1 = _set_prf(p_countries, g_countries)

@@ -532,8 +532,12 @@ class Ledger:
     # -- writing ---------------------------------------------------------
 
     def append(self, entry: Mapping[str, Any]) -> None:
+        from bibr.local.artifacts import escape_json_surrogates
+
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(dict(entry), ensure_ascii=False, default=str) + "\n"
+        line = (
+            escape_json_surrogates(json.dumps(dict(entry), ensure_ascii=False, default=str)) + "\n"
+        )
         if not self._tail_checked:
             # A run killed mid-append (OOM, SIGKILL, a full disk) leaves a
             # last line with no newline; appending straight after it would

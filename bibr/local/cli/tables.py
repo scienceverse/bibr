@@ -30,6 +30,7 @@ def export_files(
     (``paper.parquet`` or ``paper/``), the tables directory itself is returned
     as a source for :func:`bibr.export.tables._payloads`.
     """
+    from bibr.export.corpus import jsonl_files
     from bibr.export.tables import PAPER_TABLE, _table_source_path
 
     files: list[Path] = []
@@ -40,6 +41,34 @@ def export_files(
             if allow_tables_dir and _table_source_path(path, PAPER_TABLE) is not None:
                 files.append(path)
                 continue
+            direct_json = [
+                p
+                for p in path.rglob("*.json")
+                if not p.name.startswith(".")
+                and _QUARANTINE_DIR not in p.relative_to(path).parts[:-1]
+                and chew_export_of(p) is None
+                and p.name not in _OWN_NON_EXPORTS
+            ]
+            has_tables_subdir = (path / "tables").is_dir() and _table_source_path(
+                path / "tables", PAPER_TABLE
+            ) is not None
+            shards_subdir = path / "shards"
+            has_shards_subdir = shards_subdir.is_dir() and bool(jsonl_files(shards_subdir))
+            if not direct_json:
+                if allow_tables_dir and has_tables_subdir and has_shards_subdir:
+                    raise ValueError(
+                        f"Multiple corpora at {path}: found both tables/ and shards/. "
+                        "Pass one directory explicitly."
+                    )
+                if has_shards_subdir:
+                    files.append(shards_subdir)
+                    continue
+                if bool(jsonl_files(path)):
+                    files.append(path)
+                    continue
+                if allow_tables_dir and has_tables_subdir:
+                    files.append(path / "tables")
+                    continue
             found_in_dir: list[Path] = []
             for pattern in ("*.json", "*.jsonl.zst", "*.jsonl"):
                 found_in_dir.extend(
@@ -50,14 +79,6 @@ def export_files(
                     and chew_export_of(p) is None
                     and p.name not in _OWN_NON_EXPORT_JSONL
                 )
-            if (
-                allow_tables_dir
-                and not any(p.name not in _OWN_NON_EXPORTS for p in found_in_dir)
-                and (path / "tables").is_dir()
-                and _table_source_path(path / "tables", PAPER_TABLE) is not None
-            ):
-                files.append(path / "tables")
-                continue
             files.extend(sorted(found_in_dir))
         elif path.is_file():
             files.append(path)
@@ -125,7 +146,11 @@ def run_tables(args: Any) -> int:
     from bibr.export.tables import NoExportsError, write_tables
 
     console = Console(stderr=True)
-    files, missing = export_files(list(args.inputs or []))
+    try:
+        files, missing = export_files(list(args.inputs or []))
+    except ValueError as exc:
+        ui.error(console, escape(str(exc).splitlines()[0]))
+        return 1
     for raw in missing:
         ui.warn(console, f"not found: {escape(raw)}")
     papers, files = papers_given(files)

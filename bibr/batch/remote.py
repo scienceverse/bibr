@@ -44,6 +44,7 @@ Backpressure and failure policy (mirrors the bibr-training campaign script):
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -154,6 +155,10 @@ class RemoteAuthError(Exception):
 
 class _SubmissionDeadline(TimeoutError):
     """No new job may start. Leave the paper for resume without a verdict."""
+
+
+class _StoppedError(Exception):
+    """A stop signal (e.g. first Ctrl-C) arrived while waiting for readiness."""
 
 
 def configured_value(env_name: str) -> str | None:
@@ -324,8 +329,34 @@ class RemoteExecutor:
             raise _SubmissionDeadline("batch submission deadline reached")
         return remaining
 
+    async def _await_or_stop(self, coro: Any, stop: asyncio.Event | None) -> Any:
+        if stop is None:
+            return await coro
+        if stop.is_set():
+            coro.close()
+            raise _StoppedError("stopped before readiness")
+        task = asyncio.ensure_future(coro)
+        stop_task = asyncio.ensure_future(stop.wait())
+        try:
+            done, _ = await asyncio.wait({task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+            if stop_task in done and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+                raise _StoppedError("stopped while waiting for readiness")
+            return await task
+        finally:
+            if not stop_task.done():
+                stop_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stop_task
+
     async def wait_ready(
-        self, client: httpx.AsyncClient, *, deadline: float | None = None
+        self,
+        client: httpx.AsyncClient,
+        *,
+        deadline: float | None = None,
+        stop: asyncio.Event | None = None,
     ) -> dict[str, Any]:
         """Wait for readiness within both the elapsed timeout and submission deadline."""
         self.ready = None
@@ -340,13 +371,19 @@ class RemoteExecutor:
 
         first = True
         while True:
-            body = await self._probe_ready(client, timeout=min(30.0, remaining()))
+            if stop is not None and stop.is_set():
+                raise _StoppedError("stopped while waiting for readiness")
+            body = await self._await_or_stop(
+                self._probe_ready(client, timeout=min(30.0, remaining())), stop
+            )
+            if stop is not None and stop.is_set():
+                raise _StoppedError("stopped while waiting for readiness")
             budget = remaining()
             if body.get("status") == "ready":
                 if not first:
                     # The serve's OCR breaker also counts failed readiness
                     # probes; give it a moment before the first submit.
-                    await self._sleep(min(2.0, budget))
+                    await self._await_or_stop(self._sleep(min(2.0, budget)), stop)
                     self._submission_budget(deadline)
                 self.ready = body
                 return body
@@ -354,7 +391,9 @@ class RemoteExecutor:
                 raise RemoteAuthError(f"serve rejected the token on /ready ({body})")
             logger.warning("serve not ready (%s); waiting", json.dumps(body, default=str))
             first = False
-            await self._sleep(min(self.options.ready_interval, remaining()))
+            await self._await_or_stop(
+                self._sleep(min(self.options.ready_interval, remaining())), stop
+            )
 
     async def _probe_ready(self, client: httpx.AsyncClient, *, timeout: float) -> dict[str, Any]:
         try:
@@ -837,9 +876,11 @@ class RemoteExecutor:
         stop = stop or asyncio.Event()
         async with self.client() as client:
             try:
-                ready = await self.wait_ready(client, deadline=deadline)
+                ready = await self.wait_ready(client, deadline=deadline, stop=stop)
             except _SubmissionDeadline:
                 return "deadline"
+            except _StoppedError:
+                return "stopped"
             if on_ready is not None:
                 on_ready(ready)
             pending = list(items)

@@ -41,7 +41,11 @@ def run_references(args: Any) -> int:
         else:
             ui.error(console, "Writing to standard output needs --format.", hint=_HINT)
         return 2
-    files, missing = export_files(list(args.inputs or []), allow_tables_dir=True)
+    try:
+        files, missing = export_files(list(args.inputs or []), allow_tables_dir=True)
+    except ValueError as exc:
+        ui.error(console, escape(str(exc).splitlines()[0]))
+        return 1
     for raw in missing:
         ui.warn(console, f"not found: {escape(raw)}")
     papers, files = papers_given(files)

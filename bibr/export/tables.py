@@ -737,6 +737,17 @@ def _payloads(sources: Iterable[Any]) -> Iterator[tuple[str, Mapping[str, Any] |
             except (OSError, ValueError) as exc:
                 yield str(path), None, f"not readable as Parquet tables: {exc}"
             continue
+        if path.is_dir():
+            from bibr.export.corpus import iter_latest_jsonl_zst, jsonl_files
+
+            if jsonl_files(path):
+                try:
+                    for label, item in iter_latest_jsonl_zst(path):
+                        reason = _not_an_export(item)
+                        yield label, None if reason else item, reason
+                except (OSError, ValueError) as exc:
+                    yield str(path), None, f"not readable as JSONL: {exc}"
+                continue
         if path.name.endswith(".jsonl.zst") or path.name.endswith(".jsonl"):
             try:
                 for label, item in iter_jsonl_zst(path):
@@ -831,7 +842,7 @@ def write_tables(
         )
         for name, (_, model) in TABLES.items()
     }
-    all_tables = [paper, *row_tables.values()]
+    all_tables = [*row_tables.values(), paper]
     paths = {name: path for name, (path, _) in TABLES.items()}
     seen: dict[str, str] = {}
     skipped: list[tuple[str, str]] = []
@@ -868,12 +879,17 @@ def write_tables(
                     pending_by_table[t.name] = []
         if require_exports and not papers:
             raise NoExportsError(tuple(skipped))
+        from bibr.local.artifacts import _fsync_directory
+
         for table in all_tables:
             _flush_tables([table], pending_by_table[table.name], close=True)
+            with table.path.open("rb+") as handle:
+                os.fsync(handle.fileno())
         files = {}
         for table in all_tables:
             files[table.name] = out / table.path.name
             os.replace(table.path, files[table.name])
+        _fsync_directory(out)
         completed = True
     finally:
         if not completed:
@@ -1133,12 +1149,17 @@ class StreamingTablesWriter:
                 # reading the results shows one of another table.
                 with table.path.open("rb+") as handle:
                     os.fsync(handle.fileno())
+            from bibr.local.artifacts import _fsync_directory
+
             for table in all_tables:
                 table_dir = self.out_dir / table.name
                 table_dir.mkdir(parents=True, exist_ok=True)
                 target = table_dir / part_name
                 os.replace(table.path, target)
                 moved.append(target)
+                # Sync child directories before committing paper/ so a power
+                # cut cannot leave paper/part-N visible over an unpersisted child.
+                _fsync_directory(table_dir)
             for table in all_tables:
                 self._total_rows[table.name] += table.n_rows
             if not self.allow_duplicate_ids:

@@ -544,3 +544,33 @@ def test_a_paper_that_keeps_falling_back_waits_for_retry_failed(tmp_path):
     assert _run_ids(ledger, tmp_path) == []
     ledger.append(_fell_back())
     assert _run_ids(ledger, tmp_path) == ["p"]
+
+
+def test_ledger_and_run_info_survive_surrogateescape_filenames(tmp_path):
+    from bibr.batch.runner import write_run_info
+    from bibr.local.artifacts import atomic_write_json
+
+    bad_path = tmp_path / "M\udcfcller.pdf"
+    item = BatchItem(bad_path, "Mller", "M\udcfcller", sha256="abc123")
+    ledger = Ledger(tmp_path / "outcomes.jsonl")
+
+    started = ledger.start(item, context=CTX)
+    verdict = ledger.record(item, Outcome("ok", sha256="abc123", size=12), context=CTX)
+    assert started["path"] == str(bad_path)
+    assert verdict["stem"] == "M\udcfcller"
+
+    # File on disk is valid UTF-8 and round-trips losslessly through json.loads.
+    entries = ledger.read()
+    assert len(entries) == 1
+    assert entries[-1]["path"] == str(bad_path)
+    assert entries[-1]["stem"] == "M\udcfcller"
+
+    info_path = write_run_info(
+        tmp_path, {"inputs": [str(bad_path)], "name": "Müller"}, append_history=True
+    )
+    loaded = json.loads(info_path.read_text(encoding="utf-8"))
+    assert loaded == {"inputs": [str(bad_path)], "name": "Müller"}
+
+    compact_path = tmp_path / "compact.json"
+    atomic_write_json(compact_path, {"path": str(bad_path)})
+    assert json.loads(compact_path.read_text(encoding="utf-8")) == {"path": str(bad_path)}
