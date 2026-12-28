@@ -42,8 +42,11 @@ TABLE_METRICS_VERSION = 2
 # ---------------------------------------------------------------------------
 
 _WS_RE = re.compile(r"\s+")
+# Matches integers, grouped thousands (1,234 / 17,043,250 / 75,802.85 / 1.234,56),
+# standard decimals (0.05 / 12,4), and leading-dot decimals (.85 / -.13).
+_NUM_ATOM = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?|\.\d+)"
 _NUMERIC_CELL_RE = re.compile(
-    r"^[<>≤≥≈~±+\-−]?\s*\d+(?:[.,]\d+)?(?:\s*(?:%|×\s*10\^?[+\-−]?\d+|e[+\-]?\d+|±\s*\d+(?:[.,]\d+)?))?(?:\s*[*†‡]+)?$"
+    rf"^[<>≤≥≈~±+\-−]?\s*{_NUM_ATOM}(?:\s*(?:%|×\s*10\^?[+\-−]?\d+|[eE][+\-−]?\d+|±\s*{_NUM_ATOM}))?(?:\s*[*†‡]+)?$"
 )
 _LATEX_RESIDUE_RE = re.compile(
     r"\\(?:text(?:bf|it|rm|tt)?|mathrm|mathbf|mathit|multicolumn|multirow|hline|cline|toprule|midrule|bottomrule|pm|leq|geq|times|cdot|alpha|beta|gamma|sigma|mu)\b"

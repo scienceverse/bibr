@@ -130,10 +130,15 @@ def normalize_doi(doi: str) -> str:
     if not doi or not isinstance(doi, str):
         return ""
     cleaned = doi.strip().translate(DOI_HYPHENS)
-    lower = cleaned.lower()
-    for prefix in _DOI_URL_PREFIXES:
-        if lower.startswith(prefix):
-            cleaned = cleaned[len(prefix) :].strip()
+    while True:
+        lower = cleaned.lower()
+        stripped = False
+        for prefix in _DOI_URL_PREFIXES:
+            if lower.startswith(prefix):
+                cleaned = cleaned[len(prefix) :].strip()
+                stripped = True
+                break
+        if not stripped:
             break
     cleaned = re.sub(r"%2f", "/", cleaned, flags=re.IGNORECASE)
     cleaned = _strip_doi_trailing_junk(cleaned)
@@ -710,9 +715,46 @@ def _get_ref_author(ref: dict) -> str:
     return first if any(len(part) > 1 for part in _strip_punctuation(first).split()) else ""
 
 
+_NON_YEAR_VALUES = frozenset(
+    {
+        "n.d",
+        "n. d",
+        "nd",
+        "s.d",
+        "s. d",
+        "sd",
+        "no date",
+        "in press",
+        "forthcoming",
+        "advance online publication",
+        "unpublished",
+        "submitted",
+        "in preparation",
+        "to appear",
+    }
+)
+_YEAR_SUFFIX_RE = re.compile(r"^(\d{4})[a-z]$", re.IGNORECASE)
+
+
 def _get_ref_year(ref: dict) -> str:
-    """Extract publication year from a reference dict."""
-    return str(ref.get("year") or ref.get("publication_year") or "").strip()
+    """Extract normalized publication year from a reference dict.
+
+    Non-year placeholders (e.g. ``"n.d."``, ``"in press"``) return ``""`` to
+    align with ``bibr.schemas`` (where ``year: int | None`` is ``None`` when no
+    numeric year is printed). A single-letter disambiguation suffix on a 4-digit
+    year (e.g. ``"2018a"``) is stripped to the 4-digit year so it compares evenly
+    with integer ``year`` extractions (whose suffix is stored separately).
+    """
+    raw = str(ref.get("year") or ref.get("publication_year") or "").strip()
+    if not raw:
+        return ""
+    norm = re.sub(r"\s+", " ", raw.casefold().strip(" .()"))
+    if norm in _NON_YEAR_VALUES:
+        return ""
+    m = _YEAR_SUFFIX_RE.match(raw)
+    if m:
+        return m.group(1)
+    return raw
 
 
 _AUTHOR_STOPWORDS = {"and", "et", "al", "jr", "sr", "ed", "eds"}
