@@ -247,7 +247,7 @@ _MAX_PROCEDURAL_LABEL = 12
 # so does every later label of "Eqs. (5) and (6)" or "Equations (8)-(9)".
 _EQUATION_LABEL_BEFORE_RE = re.compile(
     r"\b(?:eqs?|eqns?|equations?|formula[es]?)\.?\s*"
-    rf"(?:\(\d{{1,3}}[a-z]?\)\s*(?:[,{RANGE_DASHES}]|,?\s*(?:and|or|to)\b)\s*)*$",
+    rf"(?:\(\d{{1,3}}[a-z]?\)\s*(?:[,{RANGE_DASHES}]|(?:,\s*)?(?:and|or|to)\b)\s*)*$",
     re.IGNORECASE,
 )
 _AGGREGATE_COUNT_CUE_RE = re.compile(

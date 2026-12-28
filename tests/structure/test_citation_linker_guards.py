@@ -1199,6 +1199,18 @@ def test_pct_paren_pair_scan_is_linear_on_long_digit_runs():
     assert elapsed < 0.05
 
 
+def test_many_equation_numbers_before_a_citation_are_read_at_once():
+    import time
+
+    from bibr.structure.citation_linker import _EQUATION_LABEL_BEFORE_RE
+
+    assert _EQUATION_LABEL_BEFORE_RE.search("as in Eqs. (1), or (2) and ")
+    started = time.process_time()
+    # The linker looks at the 160 characters before a number.
+    assert not _EQUATION_LABEL_BEFORE_RE.search(f"eq {'(1) or' * 26}!")
+    assert time.process_time() - started < 1
+
+
 # ---------------------------------------------------------------------------
 # Numbers that are no citations, and citations printed in two places
 # ---------------------------------------------------------------------------

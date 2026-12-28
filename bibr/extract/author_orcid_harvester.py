@@ -81,7 +81,7 @@ _EDITORIAL_CONTEXT_RE = re.compile(
 
 # Trailing labels right before an ORCID that belong to the label, not a name.
 _TRAILING_ORCID_LABEL_RE = re.compile(
-    r"(?:\b(?:author(?:'?s)?|orcid(?:\s+i?d)?|i?d|https?|url|link)\b|[:;,(\[\-–—/\s])+$",
+    r"(?:\b(?:author(?:'?s)?|orcid|i?d|https?|url|link)\b|[:;,(\[\-–—/\s])+$",
     re.IGNORECASE,
 )
 

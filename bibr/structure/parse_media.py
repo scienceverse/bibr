@@ -458,7 +458,7 @@ class MediaHandlersMixin(PDFParserState):
     )
     _DOI_URL_RE = re.compile(r"https?://doi\.org/[^\s]+", re.IGNORECASE)
     _TRAILING_DOI_URL_RE = re.compile(
-        r"(?:\s*https?://doi\.org/[^\s]+)+\s*$",
+        r"\s*https?://doi\.org/\S++(?:\s++https?://doi\.org/\S++)*+\s*$",
         re.IGNORECASE,
     )
 

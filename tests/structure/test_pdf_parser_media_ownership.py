@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import fields
 
 import pytest
@@ -246,6 +247,30 @@ def test_standalone_permalink_requires_adjacent_aligned_caption(left, top, keep)
     parser.create_content_sections(contents)
     assert [s.text for s in contents.sentences] == [caption]
     assert [link.url for link in contents.links] == ([doi] if keep else [])
+
+
+def test_caption_with_many_addresses_in_a_row_is_read_at_once():
+    from bibr.structure.pdf_parser import PDFParser
+
+    def seconds(repeats):
+        caption = f"Figure 1. Boats, {'https://doi.org/10.1' * repeats} and rivers."
+        parser = PDFParser(
+            [
+                [
+                    _region(0, "chart", bbox=[100, 100, 500, 400], image_b64="fig"),
+                    _region(1, "figure_title", caption, bbox=[100, 410, 500, 440]),
+                ]
+            ]
+        )
+        start = time.process_time()
+        contents = parser.parse()
+        parser.apply_segmentation(contents, [])
+        parser.create_content_sections(contents)
+        assert len(contents.figures) == 1
+        return time.process_time() - start
+
+    seconds(1)  # loads what the parser needs
+    assert seconds(40) < 1
 
 
 def test_doi_only_caption_does_not_bridge_different_explicit_figure_numbers():

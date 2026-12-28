@@ -1698,9 +1698,7 @@ _LIST_MARKER_RE = re.compile(
     r"|(?P<dashed>\d{1,3})[-–—](?:\s+(?=[^\d\s])|(?=[A-ZÀ-ÖØ-ÞА-ЯЁ])))"
 )
 _WORK_INITIALS = r"[A-Z]\.(?:[ \t]?-?[A-Z]\.)*"
-_WORK_SURNAME = (
-    r"(?:(?:de|van|von|der|den|di|da|le|la)[ \t]+)*[A-Z][^\W\d_]+(?:[-'’][A-Z]?[^\W\d_]+)*"
-)
+_WORK_SURNAME = r"(?:(?:de|van|von|der|den|di|da|le|la)[ \t]+)*[A-Z][^\W\d_]+(?:[-'’][^\W\d_]+)*"
 _WORK_AUTHOR = _WORK_INITIALS + r"[ \t]?" + _WORK_SURNAME
 _WORK_BYLINE = (
     _WORK_AUTHOR + r"(?:(?:,[ \t]+|,?[ \t]+and[ \t]+|,?[ \t]*&[ \t]*)" + _WORK_AUTHOR + r")*,[ \t]"

@@ -1193,7 +1193,7 @@ def _rule_author_final_initial(fields: dict[str, Any], text: str) -> bool:
 # apart from its letter can stand before the initials ("Kähonen, ¨ M.").
 _STRAY_ACCENT = r"[¨´`ˆ˜˘]\s*"
 _FURTHER_NAMES_RE = re.compile(
-    r"\s*((?:(?:(?:and|&)\s+)?(?:[^\W\d_][\w'’-]*\s+){0,3}[^\W\d_][\w'’-]+,"
+    r"\s*((?:(?:&\s+)?(?:and\s+)?(?!and\s)(?:[^\W\d_][\w'’-]*\s+){0,3}[^\W\d_][\w'’-]+,"
     rf"\s*(?:{_STRAY_ACCENT})?[^\W\d_a-zß-ÿ]\.(?:[\s-]*[^\W\d_a-zß-ÿ]\.){{0,3}},?\s+)+)"
     r"(?=\(?(?:19|20)\d\d[a-z]?\b)"
 )

@@ -6,6 +6,7 @@ the repair and the "leave well-formed fields alone" guards next to it.
 """
 
 import re
+import time
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -38,6 +39,7 @@ def _repair(fields: dict, text: str) -> tuple[dict, list[str]]:
             "Zwir, I., Del-Val, C., Kähonen, M., Lyytikäinen, L.-P., Van Der Rijst, R.,",
         ),
         ("Zwir, I.,", " & Cloninger, C.R. (2020). ", "Zwir, I., & Cloninger, C.R."),
+        ("Zwir, I.,", " & and Cloninger, C.R. (2020). ", "Zwir, I., & and Cloninger, C.R."),
         # What stands before the year is no list of names.
         ("Zwir, I.,", " Genes and Temperament, 2nd ed. 2020. ", "Zwir, I.,"),
         ("Zwir, I.,", " 2020. ", "Zwir, I.,"),
@@ -48,6 +50,14 @@ def test_byline_takes_the_names_up_to_the_year(byline, between, whole):
     fields, fired = _repair({"authors": byline, "title": "The genetics of temperament"}, text)
     assert fields["authors"] == whole
     assert ("author_list_cut" in fired) == (whole != byline)
+
+
+def test_many_names_without_a_year_are_read_at_once():
+    text = f"Muster, A.,{' and Muster, A.,' * 40} Boats on two lakes."
+    start = time.process_time()
+    fields, _ = _repair({"authors": "Muster, A.,", "title": "Boats on two lakes"}, text)
+    assert fields["authors"] == "Muster, A.,"
+    assert time.process_time() - start < 1
 
 
 # --- title_in_work ---------------------------------------------------------------

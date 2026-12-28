@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -177,6 +178,16 @@ def test_harvests_orcid_when_author_name_is_on_preceding_line():
         "https://orcid.org/0000-0002-1825-0097",
         "https://orcid.org/0000-0000-1234-5058",
     ]
+
+
+def test_many_labels_before_an_orcid_are_read_at_once():
+    line = f"Jane Doe {'ORCID iD ' * 24}page https://orcid.org/0000-0002-1825-0097"
+    contents = _make_contents([(CanonicalSection.UNKNOWN, "Author ORCIDs", [line])])
+    authors = [_author(1, "Jane", "Doe")]
+    start = time.process_time()
+
+    assert AuthorOrcidHarvester(contents).harvest(authors) == 1
+    assert time.process_time() - start < 1
 
 
 def test_skips_reference_sections_editorial_lines_and_invalid_checksums():

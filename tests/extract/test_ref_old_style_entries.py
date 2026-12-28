@@ -18,6 +18,7 @@ From dev-set scans (texts shortened from the real entries):
 
 from __future__ import annotations
 
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -498,6 +499,19 @@ def test_a_fragment_joins_an_open_entry():
     assert strings[0] == f"{_OPEN_ENTRY} Grav., 1 (1984), L39-L41."
     assert strings[1:] == segments[2:]
     assert (joined, added) == (1, 0)
+
+
+def test_a_fragment_of_many_hyphens_is_read_at_once():
+    segments = [
+        _OPEN_ENTRY,
+        f"Vale{'-Vale' * 24} (1984), L39-L41.",
+        _NUMBERED_SEGMENTS[2].replace("[17]", "[5]"),
+        _NUMBERED_SEGMENTS[5].replace("[19]", "[6]"),
+    ]
+    start = time.process_time()
+
+    assert _split_numbered_entry_works(segments, None)[2:] == (1, 0)
+    assert time.process_time() - start < 1
 
 
 # Entries of the same list that print several works, with one that prints one:

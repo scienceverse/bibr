@@ -78,7 +78,7 @@ _NUM_RANGE = rf"(?:\s*[{RANGE_DASHES}]\s*\d+)?"
 # ("9Table 1"). Mirrors EQUATION_XREF_RE.
 # A letter glued to a short form makes another word of it: "FIGO stage",
 # "TBLC", "FIGS".
-_LABEL_SEP = rf"\s*(?:[{RANGE_DASHES}]|,?\s*(?:&|\band\b)|,)\s*"
+_LABEL_SEP = rf"\s*(?:[{RANGE_DASHES}]|(?:,\s*)?(?:&|\band\b)|,)\s*"
 
 
 def _float_xref_re(word: str) -> re.Pattern[str]:

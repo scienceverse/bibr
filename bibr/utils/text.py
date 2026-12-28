@@ -60,7 +60,7 @@ _URL_CHAR = rf"[^\s<>\"'\],;@}}{_CJK_URL_TRAILERS}]"
 # tags like ``<sup>`` and prose semicolons never match.
 _URL_SICI_BRACKET = (
     r"<[-._;()/A-Za-z0-9]{0,40}::[-._;()/:A-Za-z0-9]{0,60}>"
-    r"(?:[0-9.]+\w*;\d-[A-Za-z0-9])?"
+    r"(?:[0-9.]+(?:[^\W0-9]\w*)?;\d-[A-Za-z0-9])?"
 )
 
 _URI_ENTITY = re.compile(r"&(?:#[0-9]{1,8}|#[xX][0-9a-fA-F]{1,8}|[a-zA-Z][a-zA-Z0-9]{1,31});")
