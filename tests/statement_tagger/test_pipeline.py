@@ -462,6 +462,103 @@ def test_body_text_on_other_matter_does_not_replace_the_statement_of_the_rules(
     assert getattr(metadata, field) == statement
 
 
+@pytest.mark.parametrize("case", ["rejected_candidate", "empty_rendered_candidate"])
+def test_rejected_or_empty_rules_candidate_does_not_block_aside_model_prediction(case):
+    """A rules candidate that is rejected or renders empty must not suppress a valid aside hit."""
+    from bibr.extract.integrity_statements import (
+        IntegrityStatementCandidate,
+        IntegrityStatementResolution,
+    )
+
+    rules_row_text = "Ethics text that was rejected." if case == "rejected_candidate" else "   "
+    contents = _paper(
+        [
+            (1, "Methods", 1, CanonicalSection.METHODS, [(REGISTERED, 1)]),
+            (2, "Ethics statement", 1, CanonicalSection.ETHICS, [(rules_row_text, 2)]),
+        ]
+    )
+    cand = IntegrityStatementCandidate(
+        field="ethics_statement",
+        method="trusted_section",
+        heading="Ethics statement",
+        section_ids=(2,),
+        text_ids=(2,),
+        paragraph_ids=(2,),
+        pages=(1,),
+        classification_source="model",
+        classification_score=0.5,
+        reason_flags=("rejected",) if case == "rejected_candidate" else ("trusted_section",),
+        accepted=case != "rejected_candidate",
+    )
+    resolution = IntegrityStatementResolution(
+        mode="active",
+        candidates=(cand,),
+        legacy_candidate_indices=(),
+        selected_candidate_indices=(("ethics_statement", (0,)),),
+        legacy_statement_snapshots=(),
+        issues=(),
+    )
+    settings = _settings()
+    merged = apply_statement_tagger(
+        contents, resolution, settings, tagger=SpanTagger("ethics", REGISTERED)
+    )
+    metadata = PaperMetadata(title="Test", doi="")
+    apply_integrity_resolution(contents, metadata, merged)
+    assert metadata.ethics_statement == REGISTERED
+
+
+@pytest.mark.parametrize("mode", ["shadow", "active"])
+@pytest.mark.parametrize("section_type", [CanonicalSection.METHODS, CanonicalSection.ENDNOTE])
+def test_transparency_and_openness_section_does_not_suppress_separate_unlabelled_data_statement(
+    mode, section_type
+):
+    """Interaction between standard-heading-types and statement-model-v3.
+
+    "Transparency and openness" maps deterministically to CanonicalSection.OPEN_DATA,
+    which creates a rules candidate in shadow/legacy mode. A separate unlabelled data
+    availability statement tagged by the statement tagger must still be recovered.
+    """
+    from bibr.structure.section_classifier import classify_header
+
+    top_type, _ = classify_header("Transparency and openness")
+    assert top_type == CanonicalSection.OPEN_DATA
+
+    top_prose = (
+        "We report how we determined our sample size, all data exclusions, "
+        "all manipulations, and all measures in the study."
+    )
+    data_stmt = (
+        "All analysis scripts and anonymized datasets are deposited at https://osf.io/abc12/."
+    )
+    contents = _paper(
+        [
+            (1, "Methods", 1, section_type, [(data_stmt, 1)]),
+            (2, "Transparency and openness", 2, top_type, [(top_prose, 2)]),
+        ]
+    )
+    resolution = resolve_integrity_statements(contents, mode=mode)
+    settings = _settings()
+    merged = apply_statement_tagger(
+        contents, resolution, settings, tagger=SpanTagger("data_availability", data_stmt)
+    )
+    metadata = PaperMetadata(title="Test", doi="")
+    apply_integrity_resolution(contents, metadata, merged)
+    assert metadata.data_availability == data_stmt
+
+    # If the tagger finds nothing, the TOP section still serves shadow/legacy rules.
+    class EmptyTagger:
+        def tag(self, texts):
+            return []
+
+    merged_empty = apply_statement_tagger(contents, resolution, settings, tagger=EmptyTagger())
+    metadata_empty = PaperMetadata(title="Test", doi="")
+    apply_integrity_resolution(contents, metadata_empty, merged_empty)
+    if mode == "shadow":
+        assert metadata_empty.data_availability == top_prose
+    else:
+        assert metadata_empty.data_availability is None
+
+
 def test_a_discussion_paragraph_is_left_out_where_the_ethics_statement_is_found():
     advice = "Doctors can use these results to plan the care of their patients."
     contents = _paper(

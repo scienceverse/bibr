@@ -291,6 +291,29 @@ def _field_statements(
     return found if found or rules_found else aside
 
 
+def _has_accepted_rules_statement(
+    contents: PaperContents,
+    resolution: IntegrityStatementResolution,
+    field: str,
+) -> bool:
+    """Whether the rules hold an accepted candidate that renders non-empty text for *field*.
+
+    A candidate index whose candidate was rejected (``accepted=False``) or renders
+    to empty text (e.g. clipped boilerplate or display-formula-only rows) must not
+    suppress a valid ``aside`` prediction from the statement tagger.
+    """
+    from bibr.extract.integrity_statements import _render_indices
+
+    accepted = tuple(
+        index
+        for index in resolution.candidate_indices(field)
+        if resolution.candidates[index].accepted
+    )
+    if not accepted:
+        return False
+    return bool(_render_indices(contents, resolution, accepted))
+
+
 def _field_candidates(
     contents: PaperContents,
     resolution: IntegrityStatementResolution,
@@ -311,7 +334,7 @@ def _field_candidates(
     for tagger_type, field in FIELD_TYPES.items():
         if field in answered:
             continue  # the rules paired the label with its answer
-        rules_found = bool(resolution.candidate_indices(field))
+        rules_found = _has_accepted_rules_statement(contents, resolution, field)
         flag = "replaces_rules" if rules_found else "rules_found_none"
         own = [statement for statement in statements if statement.type == tagger_type]
         for statement, whole in _field_statements(
@@ -367,7 +390,9 @@ def unchanged_fields(
         tagger_ids.setdefault(field, []).extend(candidate.text_ids)
     out = set()
     for field, ids in tagger_ids.items():
-        rules = resolution.candidate_indices(field)
+        rules = [
+            k for k in resolution.candidate_indices(field) if resolution.candidates[k].accepted
+        ]
         if not rules:
             continue
         rules_ids = [i for k in rules for i in resolution.candidates[k].text_ids]
