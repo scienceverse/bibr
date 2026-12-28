@@ -683,6 +683,30 @@ def test_a_list_of_orcids_below_the_byline_does_not_start_with_the_last_author()
     assert [a.orcid for a in authors] == [None, None, "0000-0002-1825-0092"]
 
 
+def test_an_orcid_behind_an_address_belongs_to_whom_the_address_names():
+    lines = {
+        "ada.vanderkell@norland.example": "0000-0002-1825-0090",
+        "bo.vanmoss@norland.example": "0000-0002-1825-0091",
+    }
+    inp = tagger_input(
+        ("doc_title", "Title words"),
+        ("text", "Ada van der Kell and Bo van Moss"),
+        ("text", " ".join(f"{address} Orcid: {orcid}" for address, orcid in lines.items())),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words"),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "van der Kell"),
+        ("GIVEN", "Bo"),
+        ("FAMILY", "van Moss"),
+        *(part for line in lines.items() for part in zip(("EMAIL", "ORCID"), line, strict=True)),
+    )
+    authors = assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+    # The first iD stands behind the last author, but Kell's address is in front of it.
+    assert [a.orcid for a in authors] == [None, "0000-0002-1825-0091"]
+
+
 def test_superscript_keys_symbol_runs_and_orcid_icons():
     inp = tagger_input(
         ("doc_title", "Title words"),

@@ -398,8 +398,12 @@ def test_a_longer_surname_is_not_a_surname_with_an_affiliation_letter():
         assert _owners(names, [_line(text, 100.0, x1=300.0)], [link]) == {}
 
 
-def _owners_in_text(names, texts, *, tables=()):
+def _owners_in_text(names, texts, *, tables=(), affiliations=(), addresses=()):
     authors = [_author(n, given, family) for n, (given, family) in enumerate(names, start=1)]
+    for author, affiliation in zip(authors, affiliations, strict=False):
+        author.affiliation = affiliation
+    for author, address in zip(authors, addresses, strict=False):
+        author.email = address
     contents = _make_contents([(CanonicalSection.ENDNOTE, "Author Information", list(texts))])
     contents.tables = [SimpleNamespace(contents=rows, tbl_html=str(rows)) for rows in tables]
     AuthorOrcidHarvester(contents).harvest(authors)
@@ -430,6 +434,44 @@ def test_two_entries_can_stand_in_one_text():
         f"MercèDeumal − Department of\nPhysics; orcid.org/{IDS[0]}"
     )
     assert _owners_in_text(names, [text]) == {"MercèDeumal": IDS[0]}
+
+
+def test_an_id_behind_a_numbered_affiliation_belongs_to_the_one_author_who_has_it():
+    """No name stands beside these iDs, and the line above the first ends with Penn's."""
+    names = [("Ada", "Kell"), ("Bo", "Moss"), ("Cy", "Orr"), ("Di", "Penn")]
+    places = ["Department of Physics, Norland University", "Reed Clinic for Children"]
+    places += ["Institute of Marine Research"] * 2
+    texts = [
+        "Ada Kell,1 Bo Moss,2 Cy Orr,3 and Di Penn3",
+        f"1 {places[0]};\nORCID: https://orcid.org/{IDS[0]}",
+        f"2 {places[1]}; ORCID:\nhttps://orcid.org/{IDS[1]}\n3 {places[2]}; ORCID: {IDS[2]}",
+    ]
+    owners = _owners_in_text(names, texts, affiliations=places)
+    assert owners == {"Kell": IDS[0], "Moss": IDS[1]}
+
+
+def test_names_and_ids_in_two_columns_go_together_in_their_order():
+    names = [("Ada", "Kell"), ("Bo", "Moss"), ("Cy", "Orr")]
+    texts = [f"Ada Kell: https://orcid.org/{IDS[0]}", "Ada Kell:", "Bo Moss:\r\nCy Orr:"]
+    texts += [f"https://orcid.org/{IDS[1]}", f"https://orcid.org/{IDS[2]}"]
+    assert _owners_in_text(names, texts) == dict(zip(["Kell", "Moss", "Orr"], IDS, strict=True))
+
+
+def test_a_column_of_more_names_than_ids_names_no_owner():
+    names = [("Ada", "Kell"), ("Bo", "Moss"), ("Cy", "Orr")]
+    texts = ["Ada Kell\nBo Moss\nCy Orr", f"https://orcid.org/{IDS[0]}\nhttps://orcid.org/{IDS[1]}"]
+    assert _owners_in_text(names, texts) == {}
+
+
+def test_the_address_in_front_of_an_id_tells_whose_it_is():
+    names = [("Ada", "van der Kell"), ("Bo", "van Moss")]
+    texts = [
+        f"Ada van der Kell1, 2 & Bo van Moss1 ada.vanderkell@norland.example Orcid: {IDS[0]}",
+        f"bo.vanmoss@norland.example Orcid: {IDS[1]}",
+    ]
+    addresses = ["ada.vanderkell@norland.example", "bo.vanmoss@norland.example"]
+    owners = _owners_in_text(names, texts, addresses=addresses)
+    assert owners == {"van der Kell": IDS[0], "van Moss": IDS[1]}
 
 
 def test_an_entry_with_several_authors_is_not_the_first_ones():

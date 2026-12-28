@@ -108,6 +108,13 @@ _MIN_LONE_NAME_LENGTH = 8
 # The next entry of a list: a name and a dash at the start of a line ("Ada Kell − Department of").
 _NEXT_ENTRY_RE = re.compile(r"\n(?=[^\W\d_][^\n−–—]{2,60} [−–—] )")
 
+# An affiliation with its key at the start of a line: "1 Department of Physics", "b. Norland".
+_KEYED_AFFILIATION_RE = re.compile(r"^\W{0,2}(?:\d{1,2}|[a-h])[.)\]]{0,2} +(?=[^\W\d_]{2})", re.M)
+_MIN_AFFILIATION_LETTERS = 12
+
+# An address right in front of an iD: "ada.kell@norland.example ORCID: ...".
+_ADDRESS_BEFORE_RE = re.compile(r"([\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)+)\W*$")
+
 # Word tokenizer for name matching inside context snippets.
 _NAME_WORD_RE = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
 
@@ -364,6 +371,15 @@ def _match_author_in_context(
     return chosen
 
 
+def _author_with_address(context: str, authors: list[PaperAuthor]) -> PaperAuthor | None:
+    """The author whose email address stands at the end of *context*."""
+    address = _ADDRESS_BEFORE_RE.search(context[-_MAX_NAME_LENGTH:])
+    if address is None:
+        return None
+    printed = address[1].casefold()
+    return next((author for author in authors if (author.email or "").casefold() == printed), None)
+
+
 def _match_author_by_initials(context: str, authors: list[PaperAuthor]) -> PaperAuthor | None:
     """Match a trailing initials token (e.g. ``MKS,`` or ``OL``) to a unique author."""
     m = _TRAILING_INITIALS_RE.search(context or "")
@@ -576,6 +592,60 @@ def _owner_of_entry(
     return owner, canonical
 
 
+def _ids_of_a_column(
+    lines: list[str], full_names: list[tuple[str, PaperAuthor]]
+) -> list[tuple[str, PaperAuthor | None]]:
+    """The iDs of a list whose names and iDs stand in two columns, read one after the other.
+
+    "Ada Kell:", "Bo Moss:", "0000-...", "0000-...": the names and the iDs go together in
+    their order, as long as there are as many of both.
+    """
+    found: list[tuple[str, PaperAuthor | None]] = []
+    names: list[PaperAuthor] = []
+    ids: list[str] = []
+    for line in [*lines, ""]:
+        match = _ORCID_ANY_RE.fullmatch(line)
+        canonical = _extract_valid_orcid(match) if match else None
+        if canonical is not None:
+            ids.append(canonical)
+            continue
+        if ids:
+            if len(names) > 1 and len(ids) > 1:
+                owners = [author for author in names if not _has_valid_orcid(author)]
+                fits = len(owners) == len(ids) and len({id(a) for a in owners}) == len(ids)
+                found += zip(ids, owners if fits else [None] * len(ids), strict=True)
+            names, ids = [], []
+        letters = _fold(line)
+        author = next((author for name, author in full_names if name == letters), None)
+        names = [*names, author] if author is not None else []
+    return found
+
+
+def _ids_of_affiliations(
+    text: str, authors: list[PaperAuthor]
+) -> list[tuple[str, PaperAuthor | None]]:
+    """The iDs behind a numbered affiliation, each with the one author it belongs to.
+
+    "1 Norland University; ORCID: ...": no name stands beside such an iD, and the line
+    above can end with anybody's. It is nobody's when several authors share the affiliation.
+    """
+    found: list[tuple[str, PaperAuthor | None]] = []
+    start = 0
+    for match in _ORCID_ANY_RE.finditer(text):
+        before, start = text[start : match.start()][-_MAX_NAME_LENGTH * 2 :], match.end()
+        canonical = _extract_valid_orcid(match)
+        keys = list(_KEYED_AFFILIATION_RE.finditer(before))
+        if canonical is None or not keys:
+            continue
+        printed = _fold(_TRAILING_ORCID_LABEL_RE.sub("", before[keys[-1].end() :]))
+        if len(printed) < _MIN_AFFILIATION_LETTERS:
+            continue
+        holders = [author for author in authors if printed in _fold(author.affiliation or "")]
+        if holders:
+            found.append((canonical, holders[0] if len(holders) == 1 else None))
+    return found
+
+
 def _deduplicate_orcid_links(
     uri_links: Sequence[dict[str, Any]],
 ) -> list[tuple[int, str, list[float]]]:
@@ -756,6 +826,13 @@ class AuthorOrcidHarvester:
                     claimed.add(found[1])
                     attached += 1
             lines = [ln.strip() for ln in joined.splitlines() if ln.strip()]
+            placed = _ids_of_affiliations(joined, authors) + _ids_of_a_column(lines, full_names)
+            for orcid, owner in placed:
+                if owner is not None and orcid not in claimed and not _has_valid_orcid(owner):
+                    owner.orcid = orcid
+                    claimed.add(orcid)
+                    attached += 1
+            not_by_name = {orcid for orcid, _ in placed}
             for line_idx, line in enumerate(lines):
                 matches = list(_ORCID_ANY_RE.finditer(line))
                 if not matches:
@@ -765,7 +842,7 @@ class AuthorOrcidHarvester:
                 prev_end = 0
                 for idx, match in enumerate(matches):
                     canonical = _extract_valid_orcid(match)
-                    if canonical is None or canonical in claimed:
+                    if canonical is None or canonical in claimed or canonical in not_by_name:
                         prev_end = match.end()
                         continue
                     left_raw = line[prev_end : match.start()]
@@ -775,7 +852,9 @@ class AuthorOrcidHarvester:
                     prev_end = match.end()
 
                     has_left_name = bool(_NAME_WORD_RE.search(left_clean))
-                    owner = _match_author_in_context(left_clean, authors, prefer_rightmost=True)
+                    owner = _author_with_address(left_clean, authors)
+                    if owner is None:
+                        owner = _match_author_in_context(left_clean, authors, prefer_rightmost=True)
                     if owner is None:
                         owner = _match_author_by_initials(left_clean, authors)
                     if owner is None and idx == 0 and not has_left_name:

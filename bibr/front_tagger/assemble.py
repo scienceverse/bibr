@@ -6597,6 +6597,10 @@ def _surname_ending(author: _Author) -> str:
     return _fold((" ".join(span.text for span in author.family).split() or [""])[-1])
 
 
+_ADDRESS_NAME_RE = re.compile(r"([\w.+-]{1,64})@")
+_MIN_SURNAME_IN_ADDRESS = 4
+
+
 def _names_somebody_else(
     inp: TaggerInput,
     tags: Sequence[str],
@@ -6619,6 +6623,15 @@ def _names_somebody_else(
     endings = {_fold(word) for word in re.split(r"[^\w'’-]+", text)}
     named = [a for ending in endings - {""} for a in by_surname.get(ending, ())]
     named = [a for a in named if _has_family_name(text, a)]
+    if not named and (addresses := _ADDRESS_NAME_RE.findall(text)):
+        # "ada.vanderkell@norland.example Orcid: ...": the address tells whose iD it is.
+        address = _fold(addresses[-1])
+        named = [
+            a
+            for ending, group in by_surname.items()
+            if len(ending) >= _MIN_SURNAME_IN_ADDRESS and ending in address
+            for a in group
+        ]
     letters = _fold(text)
 
     def place(a: _Author) -> int:
