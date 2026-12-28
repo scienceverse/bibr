@@ -119,7 +119,7 @@ display equation examples come from JATS XML. See the
 
 `role` holds what the author-contributions statement says of this author, in the words
 of the paper, and `credit_roles` the [CRediT](https://credit.niso.org/) terms among
-them. Standard mode reads the statement with local rules; XL mode asks the LLM. Both
+them. Local rules read the statement; XL mode asks the LLM where they read nothing. Both
 are empty when the paper has no statement, or when it names nobody ("All authors
 approved the manuscript").
 

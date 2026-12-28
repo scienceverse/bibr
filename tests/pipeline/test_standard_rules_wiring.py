@@ -31,13 +31,19 @@ _RULES = (
     "CITATION_RULE_TIER3",
     "FUNDING_RULES",
     "AFFILIATION_RULES",
-    "CONTRIBUTION_RULES",
 )
 
 
 def test_the_rules_are_off_in_a_default_run():
     settings = GlobalSettings()
     assert [getattr(settings, name) for name in _RULES] == [False] * len(_RULES)
+
+
+def test_the_rules_for_author_roles_are_on_in_every_run():
+    settings = GlobalSettings()
+    assert settings.CONTRIBUTION_RULES is True
+    settings.CONTRIBUTION_RULES = False
+    assert standard_settings(settings).CONTRIBUTION_RULES is True
 
 
 def test_a_standard_run_turns_the_rules_on():

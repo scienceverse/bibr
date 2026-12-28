@@ -37,6 +37,9 @@ column name, and names the tables to check first.
   study"), and fills `role` and `credit_roles`, which only XL mode did. No language
   model is involved. In 200 new papers it found 97% of the roles in the publisher's XML,
   and 98% of the roles it gave were right.
+- XL mode reads the roles with the same rules, which find more of them than its language
+  model and get fewer wrong. It asks the model only where the rules read nothing.
+  `CONTRIBUTION_RULES=false` asks the model for every paper, as before.
 - `evaluation.jats_metrics` scores p-values, test statistics, tables, headings,
   paragraphs, statements and grant numbers against the publisher's XML. New
   measures: numbers in the right row and column of a table, with and without the
