@@ -11,7 +11,7 @@
 # the EAGLE V2 draft path); plain decoding is stable. Re-enable once upstream fixes GLM-OCR + NEXTN.
 # ---------------------------------------------------------------------------
 
-FROM lmsysorg/sglang:v0.5.23@sha256:f832b5c39559c9caa900b22ad37c76fcce66470676855c42052102c537812f1f
+FROM lmsysorg/sglang:v1.0.1@sha256:a5e89fd879e37fe08dedf8f764c3a9af54a018350b5e316b73f4dea3942f1850
 
 # transformers >= 5.1 provides glm_ocr natively. Only transformers itself is
 # pinned: pip resolves its dependencies (huggingface-hub, tokenizers,
