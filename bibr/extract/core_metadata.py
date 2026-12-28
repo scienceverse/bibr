@@ -38,6 +38,7 @@ from bibr.extract.author_email_harvester import (
     has_correspondence_cue,
 )
 from bibr.extract.author_orcid_harvester import AuthorOrcidHarvester, collect_printed_orcid_lines
+from bibr.extract.copied_label import without_copied_label
 from bibr.extract.field_decisions import (
     Classification,
     FieldCandidate,
@@ -3356,6 +3357,10 @@ class CoreMetadataExtractor:
                 title_transforms.append("note_marker_dropped")
                 title_evidence.extend(mark_issue.evidence_ids)
             abstract = (llm_metadata.abstract or "").strip()
+            if abstract and "title_keywords" not in tagger_parts:
+                abstract = without_copied_label(
+                    abstract, (row.text for row in self.contents.sentences if row.text)
+                )
             keywords = llm_metadata.keywords
             classification_context = classification_text or full_text
 

@@ -37,6 +37,9 @@ column name, and names the tables to check first.
   study"), and fills `role` and `credit_roles`, which only XL mode did. No language
   model is involved. In 200 new papers it found 97% of the roles in the publisher's XML,
   and 98% of the roles it gave were right.
+- XL mode reads the roles with the same rules, which find more of them than its language
+  model and get fewer wrong. It asks the model only where the rules read nothing.
+  `CONTRIBUTION_RULES=false` asks the model for every paper, as before.
 - `evaluation.jats_metrics` scores p-values, test statistics, tables, headings,
   paragraphs, statements and grant numbers against the publisher's XML. New
   measures: numbers in the right row and column of a table, with and without the
@@ -116,6 +119,9 @@ column name, and names the tables to check first.
   sentences stood in the section of the title. In 300 papers, 98% of the sentences of
   such abstracts are in the right section now, up from 82%. A section headed "Abstract"
   that had lost its type gets it back.
+- An abstract in XL mode no longer starts with its heading. The 2B model copied
+  "Abstract", "Resumen" or "RESUMO" along with the text in 18 of 720 papers. In two
+  others it gave a line of bibr's own prompt in place of the abstract.
 - A saved web page that does not name its encoding keeps its accents. It is read as
   windows-1252, and as a Central European, Baltic or Turkish encoding only when its
   letters fit one of those clearly better. The parser's guess, used until now, was

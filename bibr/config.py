@@ -2950,9 +2950,10 @@ class GlobalSettings(_BibrSettings):
         "affiliation string with the local rules. Standard mode sets it; an XL run asks the LLM.",
     )
     CONTRIBUTION_RULES: bool = Field(
-        False,
-        description="With no LLM, read each author's roles from the author-contributions statement "
-        "with the local rules. Standard mode sets it; an XL run asks the LLM.",
+        True,
+        description="Read each author's roles from the author-contributions statement with the "
+        "local rules. An XL run asks the LLM only where they find none; when false, it asks the "
+        "LLM for every paper. Standard mode always uses the rules.",
     )
     SELF_CITATION_METADATA: bool = Field(
         True,

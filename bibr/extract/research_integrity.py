@@ -254,12 +254,14 @@ async def extract_structured_integrity(
     """Parse structured funding, author contributions, and affiliations via a
     single LLM call.
 
+    ``contribution_rules`` reads each author's roles from the author-contributions
+    statement with the local rules (:mod:`bibr.extract.contribution_rules`), in
+    every mode. The LLM is asked for the roles only where the rules find none.
+
     With no LLM (standard mode), ``funding_rules`` reads the funders and award
     numbers from the funding statement with the local rules
-    (:mod:`bibr.extract.funding_rules`), ``affiliation_rules`` the parts of
-    each affiliation (:mod:`bibr.extract.affiliation_rules`), and
-    ``contribution_rules`` each author's roles from the author-contributions
-    statement (:mod:`bibr.extract.contribution_rules`).
+    (:mod:`bibr.extract.funding_rules`) and ``affiliation_rules`` the parts of
+    each affiliation (:mod:`bibr.extract.affiliation_rules`).
 
     Skips the call when the funding statement, author-contributions statement,
     and (deduped) affiliation list are all empty. Populates
@@ -289,10 +291,8 @@ async def extract_structured_integrity(
         )
         funding_text = metadata.funding_statement if canonical_legacy else None
     contributions_text = _text_for_type(contents, text_map, CanonicalSection.AUTHOR_CONTRIBUTIONS)
-    read_roles = (
-        contribution_rules
-        and is_skipped(llm_client)
-        and _apply_contribution_rules(contents, metadata, contributions_text)
+    read_roles = contribution_rules and _apply_contribution_rules(
+        contents, metadata, contributions_text
     )
     unique_affils, affil_author_ids = collect_affiliations(metadata.authors)
     # The tagger's rows that no author carries are only the local rules' to read.
@@ -333,6 +333,12 @@ async def extract_structured_integrity(
             if not read_roles and contributions_text:
                 note_skipped(contents, "integrity_roles")
         return
+
+    if read_roles:
+        contributions_text = None
+        if not funding_text and not unique_affils:
+            _keep_unparsed(metadata, "nothing_to_parse")
+            return
 
     author_names = [(a.given, a.family) for a in metadata.authors]
     try:
@@ -400,7 +406,7 @@ async def extract_structured_integrity(
         apply_decision(metadata, decide_value("funding", funding))
     # The roles go onto the decided authors in place; the author receipt
     # records it (the one-writer scan allows this call by name).
-    if _apply_contributions(metadata.authors, result.contributions):
+    if not read_roles and _apply_contributions(metadata.authors, result.contributions):
         record_transforms(metadata, "author", "contribution_roles")
     existing_rors = {affiliation_key(a.text): a.ror for a in metadata.affiliations if a.ror}
     built_affils = _build_affiliations(
@@ -425,7 +431,7 @@ async def extract_structured_integrity(
 def _apply_contribution_rules(
     contents: PaperContents, metadata: PaperMetadata, statement: str | None
 ) -> bool:
-    """Read each author's roles from the contributions statement with the local rules (no LLM).
+    """Read each author's roles from the contributions statement with the local rules.
 
     The statement is the section of that name, or else what stands behind its label in another
     section. The roles go onto the decided authors in place, as those of the LLM do, and the
