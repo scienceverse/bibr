@@ -537,6 +537,7 @@ def test_the_label_of_a_statement_in_another_section(rows, found):
         "A" * 40_000 + "!",
         "A." * 20_000 + "x",
         "Software: " + "EPM, " * 8_000 + "x A.P.",
+        "Software: " + "E. M. , K. S. , " * 12 + "x A.P.",
         "AP " + "wrote the text and " * 2_000,
         "writing - " * 4_000,
         "Ana Pérez designed and wrote " * 1_400,
