@@ -107,6 +107,21 @@ def test_hijri_four_digit_years_are_preserved(span, year):
     assert map_fields_to_paper_ref({"YEAR": span}) == {"year": year}
 
 
+@pytest.mark.parametrize(
+    ("span", "year"),
+    [
+        ("1398/2019", 2019),
+        ("1398 (2019)", 2019),
+        ("1439/2018", 2018),
+        ("2019/1398", 2019),
+        ("1398", 1398),
+        ("1439", 1439),
+    ],
+)
+def test_gregorian_year_takes_precedence_over_hijri_when_both_present(span, year):
+    assert map_fields_to_paper_ref({"YEAR": span}) == {"year": year}
+
+
 def test_pages_map_to_first_and_last_page():
     raw = {"PAGES": "100", "PAGE_RANGE_END": "115"}
     assert map_fields_to_paper_ref(raw) == {"first_page": "100", "last_page": "115"}

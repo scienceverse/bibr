@@ -22,9 +22,11 @@ _PAGE_SPAN_RE = re.compile(
 )
 
 # A publication year printed as its own token inside a YEAR span
-# ("18.11.2011", "March 3, 2011", "2011a", or Solar/Islamic Hijri "1403").
-# Plausible range: 1300..2099.
-_YEAR_IN_SPAN_RE = re.compile(r"(?<!\d)(1[3-9]\d\d|20\d\d)(?!\d)")
+# ("18.11.2011", "March 3, 2011", "2011a", "1398/2019", or Solar/Islamic
+# Hijri "1403"). Gregorian years (1500..2099) take precedence whenever both
+# calendars appear; Solar/Lunar Hijri (1300..1499) is used only as fallback.
+_GREGORIAN_YEAR_IN_SPAN_RE = re.compile(r"(?<!\d)(1[5-9]\d\d|20\d\d)(?!\d)")
+_HIJRI_YEAR_IN_SPAN_RE = re.compile(r"(?<!\d)(1[34]\d\d)(?!\d)")
 
 # BIO field name -> PaperReference field name. Every field type in the tag
 # scheme has a target: the five that used to be dropped here (ARXIV, PMID,
@@ -139,10 +141,14 @@ def map_fields_to_paper_ref(raw: dict[str, str]) -> dict[str, str | int]:
             )
             continue
         if field == "YEAR":
-            # Require an explicit standalone 4-digit year in 1450..2099.
-            # Reject 2-3 digit fragments ("23", "145") and non-year digit
-            # concatenations ("18.11" -> 1811) instead of fabricating a year.
-            standalone = _YEAR_IN_SPAN_RE.search(value)
+            # Prefer a standalone Gregorian year (1500..2099) whenever present
+            # (e.g. "1398/2019", "1398 (2019)", "1439/2018"), falling back to a
+            # Solar/Lunar Hijri year (1300..1499) only when no Gregorian year
+            # appears. Reject 2-3 digit fragments ("23", "145") and non-year
+            # digit concatenations ("18.11" -> 1811).
+            standalone = _GREGORIAN_YEAR_IN_SPAN_RE.search(value) or _HIJRI_YEAR_IN_SPAN_RE.search(
+                value
+            )
             if standalone is not None:
                 out["year"] = int(standalone.group(1))
             continue

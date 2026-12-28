@@ -843,6 +843,31 @@ def test_merged_numbered_gap_detects_swallowed_entry_and_dash_list_rejoins_tail(
     ]
     assert _has_merged_numbered_gap(clean) is False
 
+    # Bracketed numbered list [1] ... [2] ... with merged gap inside [1].
+    bracketed_gapped = [
+        "[1] Smith A. First study on memory. Nature. 2019. [2] Jones B. Second study on attention. Science. 2020.",
+        "[3] Clark C. Third study on perception. Cell. 2021.",
+        "[4] Davis D. Fourth study on cognition. Neuron. 2022.",
+        "[5] Evans E. Fifth study on language. Brain. 2023.",
+    ]
+    assert _has_merged_numbered_gap(bracketed_gapped) is True
+
+    bracketed_newline = [
+        "[1] Smith A. First study. 2019.\n[2] Jones B. Second study. 2020.",
+        "[3] Clark C. Third study. 2021.",
+        "[4] Davis D. Fourth study. 2022.",
+        "[5] Evans E. Fifth study. 2023.",
+    ]
+    assert _has_merged_numbered_gap(bracketed_newline) is True
+
+    bracketed_clean = [
+        "[1] Smith A. First study. 2019.",
+        "[2] Jones B. Second study. 2020.",
+        "[3] Clark C. Third study. 2021.",
+        "[4] Davis D. Fourth study. 2022.",
+    ]
+    assert _has_merged_numbered_gap(bracketed_clean) is False
+
     # Repro 10.37651_aujlps.2024.151911.1311: dash-delimited numbered list with split tail.
     dash_entries = [
         "1- Birnie, Patricia. International law and environment. Oxford Press. (2020). P. 4.",

@@ -1698,3 +1698,52 @@ def test_title_year_tail_handles_glued_period_and_web_trailing_comma_year():
     assert "title_year_tail" in fired2
     assert f2["year"] == 2017
     assert f2["title"] == "Family food 2015"
+
+
+def test_title_responsibility_excludes_imprint_publisher_and_year_from_authors():
+    text = "History of Science / J. Smith. London: Routledge, 2021."
+    fields, fired = _repair({"title": text}, text)
+    assert "title_responsibility" in fired
+    assert fields["title"] == "History of Science"
+    assert fields["authors"] == "J. Smith"
+    assert fields["year"] == 2021
+
+    text_multi = "Methods in Physics / J. A. Smith, K. Brown. New York: Springer, 2020."
+    f_multi, fired_multi = _repair({"title": text_multi}, text_multi)
+    assert "title_responsibility" in fired_multi
+    assert f_multi["title"] == "Methods in Physics"
+    assert f_multi["authors"] == "J. A. Smith, K. Brown"
+    assert f_multi["year"] == 2020
+
+
+@pytest.mark.parametrize(
+    ("title", "text"),
+    [
+        (
+            "The Great Earthquake of March 11, 2011",
+            "The Great Earthquake of March 11, 2011.",
+        ),
+        (
+            "The Great Earthquake of March 11, 2011",
+            "Author A. The Great Earthquake of March 11, 2011. Available at: https://example.org/eq",
+        ),
+        (
+            "Climate Projections for Europe, 2050",
+            "Agency. Climate Projections for Europe, 2050.",
+        ),
+        (
+            "Climate Projections for Europe, 2050",
+            "Agency. Climate Projections for Europe, 2050. Available at: https://example.org/2050",
+        ),
+        (
+            "Reflections on Modern Ecology, 2019",
+            "Smith, J. Reflections on Modern Ecology, 2019.",
+        ),
+    ],
+)
+def test_title_year_tail_preserves_event_dates_future_years_and_bare_titles(title, text):
+    fields = {"title": title}
+    repaired, fired = _repair(fields, text)
+    assert "title_year_tail" not in fired
+    assert repaired["title"] == title
+    assert "year" not in repaired

@@ -2121,8 +2121,11 @@ def _has_merged_numbered_gap(segments: list[str]) -> bool:
         missing = num + 1
         body = segments[idx]
         if re.search(
-            rf"(?:\n|[.?!:/]\s+){missing}"
-            r"(?:\s*[.)]\s*|\s*[-–—]\s+|\s+(?=[\"'“(\[]?[A-ZÀ-ÖØ-ÞА-ЯЁ\uAC00-\uD7AF\u4E00-\u9FFF]))",
+            rf"(?:(?:\n|[.?!:/)\]]\s+)\[{missing}\]\s*(?=\S)"
+            rf"|\s+\[{missing}\]\s+(?=[\"'“]?[A-ZÀ-ÖØ-ÞА-ЯЁ\uAC00-\uD7AF\u4E00-\u9FFF])"
+            rf"|(?:\n|[.?!:/]\s+)\({missing}\)\s*(?=[\"'“(\[]?[A-ZÀ-ÖØ-ÞА-ЯЁ\uAC00-\uD7AF\u4E00-\u9FFF])"
+            rf"|(?:\n|[.?!:/]\s+){missing}"
+            r"(?:\s*[.)]\s*|\s*[-–—]\s+|\s+(?=[\"'“(\[]?[A-ZÀ-ÖØ-ÞА-ЯЁ\uAC00-\uD7AF\u4E00-\u9FFF])))",
             body[4:],
         ):
             return True
