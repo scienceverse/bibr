@@ -7,7 +7,11 @@ import time
 import pytest
 
 from bibr.export.normalize import credit_roles
-from bibr.extract.contribution_rules import find_statement, parse_contributions
+from bibr.extract.contribution_rules import (
+    find_statement,
+    is_contribution_heading,
+    parse_contributions,
+)
 
 _PEREZ, _LI, _DIAZ = ("Ana", "Pérez"), ("Ben M.", "Li"), ("Carla", "Díaz Mora")
 _AUTHORS = [_PEREZ, _LI, _DIAZ]
@@ -525,10 +529,83 @@ def test_sentences_do_not_follow_the_byline():
         ),
         (["Conceptualization: all authors."], "Conceptualization: all authors."),
         (["Contributors to the debate on climate change disagree."], ""),
+        (
+            [
+                "Author contributions – A.P. designed the study.",
+                "Corresponding author: a.perez@example.edu",
+            ],
+            "Author contributions – A.P. designed the study.",
+        ),
+        (
+            [
+                "†Author contributions: A.P. designed the study.",
+                "ORCID: 0000-0001-2345-6789",
+            ],
+            "†Author contributions: A.P. designed the study.",
+        ),
+        (
+            [
+                "Author roles: B.L. analyzed the data.",
+                "1 Department of Biology, Example University, London, UK",
+            ],
+            "Author roles: B.L. analyzed the data.",
+        ),
+        (
+            [
+                "Author contributions: A.P. wrote the paper.",
+                "E-mail: a.perez@example.edu",
+            ],
+            "Author contributions: A.P. wrote the paper.",
+        ),
+        (
+            [
+                "Author contributions: A.P. wrote the paper.",
+                "Acknowledgments: We thank the reviewers.",
+            ],
+            "Author contributions: A.P. wrote the paper.",
+        ),
+        (
+            [
+                "Author contributions: A.P. wrote the paper.",
+                "Ethics approval: Approved by the IRB.",
+            ],
+            "Author contributions: A.P. wrote the paper.",
+        ),
     ],
 )
 def test_the_label_of_a_statement_in_another_section(rows, found):
     assert find_statement([(row, 1) for row in rows]) == found
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("Author contributions", True),
+        ("Author Contributions:", True),
+        ("Authors' contributions", True),
+        ("Author contribution statement", True),
+        ("CRediT authorship contribution statement", True),
+        ("CRediT author statement", True),
+        ("Contributors", True),
+        ("Contributorship", True),
+        ("Author roles", True),
+        ("Contribution of authors", True),
+        ("Footnotes", False),
+        ("Footnote", False),
+        ("Author notes", False),
+        ("Author information", False),
+        ("Author statement", False),
+        ("Affiliations", False),
+        ("Correspondence", False),
+        ("Corresponding author", False),
+        ("ORCID", False),
+        ("Funding", False),
+        ("Competing interests", False),
+        ("", False),
+    ],
+)
+def test_is_contribution_heading(header, expected):
+    assert is_contribution_heading(header) is expected
 
 
 @pytest.mark.parametrize(

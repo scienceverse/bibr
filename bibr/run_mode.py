@@ -265,6 +265,10 @@ def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     standard.ml.paper_classifier_llm_escalation = False
     standard.IMPLICIT_SECTION_DETECTION = False
     standard.FRONT_TAGGER_RULES = True
+    # Standard mode has no LLM equation fallback, so deterministic glitch repair
+    # is always on here. XL keeps EQUATION_REPAIR_GLITCHES=False by default (opt-in
+    # via env/setting) so partial regex repairs cannot mark a sentence extracted and
+    # skip the LLM fallback on dropped threshold comparators (e.g. "F 16.23, p .05").
     standard.EQUATION_REPAIR_GLITCHES = True
     standard.CITATION_RULE_TIER3 = True
     standard.FUNDING_RULES = True

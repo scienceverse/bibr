@@ -32,7 +32,7 @@ from itertools import combinations
 # --- the statement's own words -------------------------------------------------------------------
 
 _LABEL = re.compile(
-    r"^\s*(?:(?:CRediT\s+)?(?:authors?['’]?s?['’]?|authorship|contributors?['’]?s?['’]?)\s+)?"
+    r"^\s*(?:[*†‡§]\s*)?(?:(?:CRediT\s+)?(?:authors?['’]?s?['’]?|authorship|contributors?['’]?s?['’]?)\s+)?"
     r"(?:contributions?|contributorship|contributors|roles?|CRediT(?=\s*:))(?:\s+(?:to\s+the\s+(?:study|paper|work|manuscript|article)|"
     r"(?:of|by)\s+(?:the\s+|each\s+|all\s+)?(?:co-?)?authors?|statement|taxonomy|roles?|details|section|\(CRediT\)))*\s*"
     r"(?:(?:included?|are|were)(?:\s+as\s+follows)?\s*:?\s+|[:.\-–—|]\s*|(?=(?-i:[A-Z(])))",
@@ -53,19 +53,49 @@ _TERM = re.compile(
     r"review\s*(?:and|&)\s*editing|writing)(?![A-Za-z])",
     re.I,
 )
+# Explicit author-contributions / CRediT label (safe in any section, including body tails).
+_EXPLICIT_RUN_IN = re.compile(
+    r"^(?:[*†‡§]\s*)?(?:"
+    r"(?:authors?['’]?s?['’]?|authorship)\s+(?:contributions?|roles?)(?:\s+statement)?"
+    r"|contributions?\s+(?:of|by)\s+(?:the\s+|each\s+|all\s+)?(?:co-?)?authors?"
+    r"|CRediT(?:\s+(?:authorship|author|contributions?|contributor|statement|roles?|taxonomy))+"
+    r")\s*(?:[:.\-–—]\s+|[:.]?$|\s(?=(?-i:[A-Z])))",
+    re.I,
+)
 # The statement behind a label in the running text, as Science journals print it in the
 # acknowledgments and BMJ journals in the footnotes; or a list of roles whose label is lost.
 _RUN_IN = re.compile(
-    r"^(?:(?:authors?['’]?s?['’]?|authorship)\s+contributions?(?:\s+statement)?|contributors?(?:hip)?(?:\s+statement)?|"
-    r"CRediT(?:\s+(?:authorship|author|contributions?|contributor|statement|roles?|taxonomy))+)\s*(?:[:.]\s+|[:.]?$|\s(?=(?-i:[A-Z])))|"
+    rf"{_EXPLICIT_RUN_IN.pattern}|"
+    r"^contributors?(?:hip)?(?:\s+statement)?\s*(?:[:.\-–—]\s+|[:.]?$|\s(?=(?-i:[A-Z])))|"
     r"^conceptuali[sz]ation\s*(?::\s|,\s*(?=(?-i:[A-Z])\.))",
     re.I,
 )
+# Section heading that explicitly names an author-contributions block (used for labelled
+# FOOTNOTE / ENDNOTE sections; never matches raw "Footnotes", "Author notes", "Affiliations", etc.).
+_CONTRIBUTION_HEADING = re.compile(
+    r"^(?:"
+    r"(?:CRediT\s+)?(?:authors?['’]?s?['’]?|authorship)\s+"
+    r"(?:contributions?|roles?)(?:\s+(?:statement|taxonomy|details|section|\(CRediT\)))*"
+    r"|contributions?\s+(?:of|by)\s+(?:the\s+|each\s+|all\s+)?(?:co-?)?authors?"
+    r"|contributors?(?:hip)?(?:\s+(?:statement|details))?"
+    r"|CRediT(?:\s+(?:authorship|author|contributions?|contributor|statement|roles?|taxonomy))*"
+    r")$",
+    re.I,
+)
 _OTHER_LABEL = re.compile(
-    r"^(?:competing|conflicts?\s+of|declarations?|disclosures?|funding(?!\s+acquisition)|financial|data(?!\s+(?:curation|collection|analys|extraction|"
-    r"acquisition|interpretation|management))|acknowledg|ethic|supplement|correspond|patient|provenance|peer\s+review|open\s+access|"
-    r"disclaimer|availability|consent|twitter|additional\s+information|submitted|accepted|published|citation|orcid|abbreviations|"
-    r"references|publisher)\b",
+    r"^(?:(?:competing|conflicts?\s+of|declarations?|disclosures?|funding(?!\s+acquisition)|financial|"
+    r"data(?!\s+(?:curation|collection|analys|extraction|acquisition|interpretation|management))|"
+    r"acknowledg(?:e?ments?)?|ethic(?:s|al)?|supplement(?:ary|al)?|correspond(?:ence|ing)?|"
+    r"patient|provenance|peer\s+review|open\s+access|disclaimer|availability|consent|twitter|"
+    r"additional\s+information|submitted|accepted|published|citation|orcid|abbreviations|"
+    r"references|publisher|e-?mail|affiliations?|(?:present|current)\s+address|"
+    r"address\s+for\s+correspondence|author\s+notes?)\b|"
+    r"received(?:\s*[:;]|\s+\d)|"
+    r"https?://orcid\.org/|"
+    r"[*†‡§]\s*(?:correspond(?:ence|ing)?|e-?mail|(?:present|current)\s+address|"
+    r"address\s+for\s+correspondence|affiliations?|orcid)\b|"
+    r"\d+[.)]?\s+(?:department|institute|school|faculty|division|center|centre|university|"
+    r"hospital|college|laboratory|clinic)\b)",
     re.I,
 )
 _LONGEST_STATEMENT = 12000
@@ -313,14 +343,37 @@ def parse_contributions(statement: str, authors: Sequence[tuple[str, str]]) -> d
     return {person: found for person, found in sorted(roles.items()) if found}
 
 
-def find_statement(rows: Sequence[tuple[str, object]]) -> str:
+def is_contribution_heading(header: str) -> bool:
+    """Whether a section heading explicitly labels an author-contributions statement."""
+    cleaned = " ".join((header or "").split()).strip(" .:-–—|")
+    return bool(cleaned and _CONTRIBUTION_HEADING.fullmatch(cleaned))
+
+
+def take_statement_sentences(sentences: Sequence[str]) -> str:
+    """Join sentences of a contribution-headed section, stopping before unrelated labels."""
+    parts: list[str] = []
+    length = 0
+    for text in sentences:
+        if not text or not text.strip():
+            continue
+        if parts and (_OTHER_LABEL.match(text) or length > _LONGEST_STATEMENT):
+            break
+        parts.append(text)
+        length += len(text)
+    return " ".join(parts)
+
+
+def find_statement(rows: Sequence[tuple[str, object]], *, explicit_only: bool = False) -> str:
     """The contributions statement printed behind a label inside another section, or ``""``.
 
     ``rows`` are the sentences of the paper in reading order, each with its section. The
-    statement goes from its label to the next label, or to the end of the section.
+    statement goes from its label to the next label, or to the end of the section. When
+    ``explicit_only`` is true, only explicit author-contribution / CRediT labels trigger
+    (excluding generic "Contributors" or bare "Conceptualization:" headers).
     """
+    pattern = _EXPLICIT_RUN_IN if explicit_only else _RUN_IN
     for i, (text, section) in enumerate(rows):
-        if not _RUN_IN.match(text):
+        if not pattern.match(text):
             continue
         parts = [text]
         length = len(text)
