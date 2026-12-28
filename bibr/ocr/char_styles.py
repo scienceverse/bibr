@@ -710,18 +710,15 @@ def styled_text_in_box(
     *others* are the text boxes of the page."""
     if not styles:
         return None
-    from bibr.ocr.native_text import _LINE_MAX_SPREAD, _lines_of_box
+    from bibr.ocr.native_text import _LINE_MAX_SPREAD, _begins_a_line, _lines_of_box
 
     # Rounding tolerance for _KEY_DIGITS = 2 is at most 0.005; pad by 0.05 so
-    # no boundary glyph rounded into/out of [left, right] x [bottom, top] can
-    # be missed. A line that the edge cuts can stand out by its own height.
+    # no boundary glyph rounded into/out of the box can be missed. A line that
+    # the edge cuts can stand out by its own height, and go on beside the box.
     # Regions with zero styled glyphs short-circuit immediately.
     pad = 0.05
-    l_pad, r_pad = left - pad, right + pad
     b_pad, t_pad = bottom - _LINE_MAX_SPREAD - pad, top + _LINE_MAX_SPREAD + pad
-    region_styled_keys = [
-        (sx, sy) for sx, sy in styles if l_pad <= sx <= r_pad and b_pad <= sy <= t_pad
-    ]
+    region_styled_keys = [(sx, sy) for sx, sy in styles if b_pad <= sy <= t_pad]
     if not region_styled_keys:
         return None
     # A PDF record can be empty (a merged accent) or contain several
@@ -749,15 +746,12 @@ def styled_text_in_box(
                 if builder:
                     pending_break = True
                 continue
-            if full_inside:
-                read = run_items
-            elif min_y < bottom or max_y > top:
-                own = _lines_of_box(run_items, (left, bottom, right, top), others)
-                read = [run_items[k] for k in own]
-            else:
-                read = [item for item in run_items if left <= item[1] <= right]
-            for ch, cx, cy, _ in read:
-                if pending_break:
+            read: Sequence[int] = range(len(run_items))
+            if not full_inside:
+                read = _lines_of_box(run_items, (left, bottom, right, top), others)
+            for k, before in zip(read, [None, *read], strict=False):
+                ch, cx, cy, _ = run_items[k]
+                if pending_break or _begins_a_line(run_items, before, k):
                     builder.add_char("\n", 0)
                     pending_break = False
                 style = (

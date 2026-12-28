@@ -81,7 +81,10 @@ logger = logging.getLogger(__name__)
 # Version 32 keeps the type each heading is set in.
 # Version 33 also removes line numbers that are drawn one digit at a time.
 # Version 34 keeps the title of a table caption that is printed up the page.
-_CACHE_FORMAT_VERSION = 34
+# Version 39 reads the ends of the lines that stand beside a text box, takes the spaces out of
+# words whose letters are set apart, starts a new line where a space outside the box ended the
+# one before, and puts combining accents on their letters.
+_CACHE_FORMAT_VERSION = 39
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

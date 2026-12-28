@@ -32,6 +32,7 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
@@ -360,6 +361,14 @@ _RAISED_LIST_MAX = 24
 _RAISED_MARK_RISE = 0.1
 # The capitals looked at on either side to tell spaced capitals from words.
 _SPACED_CAPITALS_REACH = 8
+# Spaces are taken out of the words of a line whose letters are set apart. At least this many
+# pairs of letters show that they are, and a gap inside a word is at most this many times as
+# wide as the usual one.
+_SPACED_LETTERS_MIN = 4
+_SPACED_LETTERS_SLACK = 1.7
+# Hebrew, Arabic and the scripts of South and South East Asia. Their letters overlap or have
+# signs beside them, so the gaps between them don't tell where a word ends.
+_OVERLAPPING_LETTERS_RE = re.compile("[\u0590-\u109f\u1780-\u17ff]")
 # The two gaps around a word of one letter are alike. This is the most by which they differ.
 _ONE_LETTER_WORD_RATIO = 1.1
 # Gaps outside this range (in line heights) are not neighbours on one line.
@@ -629,6 +638,49 @@ def _line_spaces(
     return line
 
 
+def _spaces_inside_words(
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]],
+    spaced: list[int],
+    generated_spaces: frozenset[int],
+) -> set[int]:
+    """The generated spaces inside words whose letters are set apart.
+
+    pdfium takes a gap for a space by its width. Where the letters of a line stand apart it
+    put spaces into the words ("AVA I L A BI L I T Y"). Such a gap is about as wide as the
+    others between the letters of the line. Gaps between digits say nothing here: they can
+    part numbers ("1 2 3 4"). *spaced* holds the glyphs before the generated spaces.
+    """
+    inside: set[int] = set()
+    end = 0
+    for k in spaced:
+        if k < end:
+            continue  # its line is done
+        start = k
+        while start > 0 and _same_line_gap(glyphs[start - 1][2], glyphs[start][2]) is not None:
+            start -= 1
+        gaps: list[float] = []
+        spaces: list[tuple[int, float]] = []
+        end = start
+        while end + 1 < len(glyphs):
+            (ra, ca, la), (rb, cb, lb) = glyphs[end], glyphs[end + 1]
+            gap = _same_line_gap(la, lb)
+            if gap is None:
+                break
+            end += 1
+            if ca.isalpha() and cb.isalpha():
+                gaps.append(gap)
+            spaces.extend((index, gap) for index in range(ra + 1, rb) if index in generated_spaces)
+        if len(gaps) < _SPACED_LETTERS_MIN or any(
+            _OVERLAPPING_LETTERS_RE.search(ch) for _, ch, _ in glyphs[start : end + 1]
+        ):
+            continue
+        usual = statistics.median_low(gaps)
+        # Between words of one letter the usual gap is as wide as a space.
+        if _WORD_GAP_FLOOR <= usual < 2 * _WORD_GAP_MIN:
+            inside.update(index for index, gap in spaces if gap <= _SPACED_LETTERS_SLACK * usual)
+    return inside
+
+
 def _in_spaced_capitals(
     glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
 ) -> bool:
@@ -732,8 +784,9 @@ def _repair_word_boundaries(
     a space when the gap is word-sized), and a missing space is inserted when
     the gap is at least ``_WORD_GAP_MIN`` of the line height and
     ``_WORD_GAP_RATIO`` times an in-word gap next to it, or parts two words of a
-    tight line (:func:`_is_tight_word_gap`, :func:`_line_spaces`). Printed whitespace
-    and printed line breaks are never touched, and no space goes into a
+    tight line (:func:`_is_tight_word_gap`, :func:`_line_spaces`). A generated space
+    inside a word whose letters are set apart is dropped (:func:`_spaces_inside_words`).
+    Printed whitespace and printed line breaks are never touched, and no space goes into a
     URL, DOI or e-mail address. *glyphs* holds the record index, char and
     loose box of every non-whitespace glyph, in order; the records in
     *blank* (accents merged into their letter) count as absent, and so does a
@@ -753,6 +806,7 @@ def _repair_word_boundaries(
     marked: set[int] = set()
     word_gap_min = _WORD_GAP_MIN
     lines: dict[int, _LineSpaces] = {}
+    spaced: list[int] = []
     for k in range(n_pairs):
         ra, ca, la = glyphs[k]
         rb, cb, lb = glyphs[k + 1]
@@ -764,6 +818,8 @@ def _repair_word_boundaries(
             if rb == ra + 2:
                 adjacent = ra + 1 in blank
                 if not adjacent and ra + 1 not in generated_breaks:
+                    if ra + 1 in generated_spaces:
+                        spaced.append(k)
                     continue
             else:
                 adjacent = bool(blank) and all(i in blank for i in between)
@@ -842,6 +898,7 @@ def _repair_word_boundaries(
             (max(la[1], lb[1]) + min(la[3], lb[3])) / 2.0,
         )
         spaces[ra] = k
+    drop |= _spaces_inside_words(glyphs, spaced, generated_spaces)
     if insert:
         # Build ``connected`` lazily only when at least one synthetic space is
         # being considered (skips ~35k bools on pages with no insertions).
@@ -945,7 +1002,8 @@ def _is_inner_whitespace(
 # letter covers), above it (below it for a cedilla or ogonek), is merged into
 # that letter and the result NFC-composed. A spacing accent between two letters,
 # such as an acute typed for an apostrophe ("don´t"), is over neither and
-# stays.
+# stays. The fonts of some publishers have combining signs for the accents, and the
+# PDF draws them after the word or the line: "Bermudez, \u0301 M." for "Bermúdez, M.".
 _SPACING_ACCENTS = {
     "\u00b4": "\u0301",  # acute
     "\u02c7": "\u030c",  # caron
@@ -963,11 +1021,18 @@ _SPACING_ACCENTS = {
     "\u00af": "\u0304",  # macron
     "\u02c9": "\u0304",  # macron
 }
-_ACCENTS_BELOW = frozenset("\u00b8\u02db")
+_SPACING_ACCENTS |= {accent: accent for accent in _SPACING_ACCENTS.values()}
+_ACCENTS_BELOW = frozenset("\u00b8\u02db\u0327\u0328")
 # TeX puts an accent over a dotless i or j.
 _DOTLESS = {"\u0131": "i", "\u0237": "j"}
 
 _ACCENT_MIN_OVERLAP = 0.5
+# How far the middle of an accent is above that of its letter, in heights of the letter. A letter
+# on the line below is two of them away or more.
+_ACCENT_MAX_RISE = 1.25
+# A combining sign stays with the letter before it, unless the middle of another one is this near
+# to its own, in widths of the wider one. Some fonts draw it beside its letter.
+_COMBINING_OFFSET = 0.3
 # Some PDFs draw the accents of a line after its words: "Losing ¨" for "Lösing". The letter
 # is then up to a line of glyphs back.
 _ACCENT_REACH = 120
@@ -976,8 +1041,13 @@ _ACCENT_REACH = 120
 _POWER_NEXT = frozenset("0123456789-\u2212\u2013+{(")
 
 
-def _distance_to_accent(accent: str, box: _Box, letter: str, letter_box: _Box | None) -> float:
-    """How far the middle of *accent* is from that of *letter*; infinite if it is not on it."""
+def _distance_to_accent(
+    accent: str, box: _Box, letter: str, letter_box: _Box | None, *, behind: bool = False
+) -> float:
+    """How far the middle of *accent* is from that of *letter*; infinite if it is not on it.
+
+    *behind*: the accent comes right after the letter.
+    """
     if letter_box is None or len(letter) != 1 or not letter.isalpha():
         return math.inf
     left, bottom, right, top = letter_box
@@ -988,14 +1058,16 @@ def _distance_to_accent(accent: str, box: _Box, letter: str, letter_box: _Box | 
     if narrower <= 0 or overlap < _ACCENT_MIN_OVERLAP * narrower:
         return math.inf
     accent_y, letter_y = (box[1] + box[3]) / 2.0, (bottom + top) / 2.0
-    # Within one letter height: not a letter on the line below.
-    if abs(accent_y - letter_y) > top - bottom:
+    if abs(accent_y - letter_y) > _ACCENT_MAX_RISE * (top - bottom):
         return math.inf
     if (accent_y < letter_y) != (accent in _ACCENTS_BELOW):
         return math.inf
     distance = abs(box[0] + box[2] - left - right) / 2.0
     if accent == "\u02c6" and distance > 0.75 * narrower:
         return math.inf  # a "^" typed after the letter: "R^2"
+    if unicodedata.combining(accent) and not behind:
+        wider = max(right - left, box[2] - box[0])
+        return distance if distance <= _COMBINING_OFFSET * wider else math.inf
     return distance
 
 
@@ -1009,7 +1081,7 @@ def _spacing_accent_targets(glyphs: Sequence[tuple[str, _Box | None]]) -> dict[i
         before = range(index - 3, index - _ACCENT_REACH, -1)
         for others in (beside, before):
             distances = {
-                other: _distance_to_accent(ch, box, *glyphs[other])
+                other: _distance_to_accent(ch, box, *glyphs[other], behind=other == index - 1)
                 for other in others
                 if 0 <= other < len(glyphs)
             }
@@ -1017,6 +1089,10 @@ def _spacing_accent_targets(glyphs: Sequence[tuple[str, _Box | None]]) -> dict[i
             if distances.get(nearest, math.inf) < math.inf:
                 targets[index] = nearest
                 break
+        else:
+            # A dotless letter is printed for the accent behind it.
+            if unicodedata.combining(ch) and index and glyphs[index - 1][0] in _DOTLESS:
+                targets[index] = index - 1
     return targets
 
 
@@ -1618,6 +1694,9 @@ _EDGE_LINE_OVERHANG = 2.0
 _LINE_MAX_SPREAD = 12.0
 # How far, in points, a character can stand to the left of the one before it on its line.
 _LINE_MAX_STEP_BACK = 5.0
+# The next letter of a line, also across a space, is no further away than this many times the
+# usual distance between two of its letters (from centre to centre).
+_NEXT_LETTER_MAX = 2.5
 
 
 def _held(line: Sequence[_CharRecord], box: _Box) -> int:
@@ -1647,25 +1726,69 @@ def _has_the_line(
     )
 
 
-def _lines_of_box(line: list[_CharRecord], box: _Box, others: Sequence[_Box]) -> list[int]:
-    """The characters that a box reads of a PDFium line which its top or bottom edge cuts.
+def _with_its_ends(
+    line: Sequence[_CharRecord], whole: range, printed: list[int], others: Sequence[_Box]
+) -> range:
+    """What a box reads of the printed line *whole* of which it holds *printed*.
 
-    A printed line belongs to the box that holds most of it (:func:`_has_the_line`) and is read
-    whole there. The strict query would lose its commas, full stops and low letters ("Therafor"
-    for "Therapy for", "F1109" for "F1,109") or its capitals ("eerences"). Of the line above the
-    box it would take only those ("g . ." of "Fig. 1.", ", , ."). Never expand across a column.
+    A box is often too narrow for the last letter, full stop or short word of a line
+    ("behaviora", "Table" for "Table 4"), or for the first letters of a name. On the left only
+    the rest of a word is read: the numbers of the lines stand there. On the right a number
+    alone is one of them, or the number of the page, if it is further away than any two words
+    in the box. What another text box holds is left there: a word with a hyphen goes on in the
+    next column.
+    """
+
+    def goes_on(k: int, after: int) -> bool:
+        return abs(line[after][1] - line[k][1]) <= near and not any(
+            _held([line[after]], other) for other in others
+        )
+
+    def is_number_beside(k: int, step: float) -> bool:
+        word = "".join(line[j][0] for j in range(k, whole.stop)).split()[0]
+        return word.isdecimal() and step > max(gaps, default=math.inf)
+
+    first, last = printed[0], printed[-1]
+    letters = [k for k in whole if line[k][0].strip()]
+    pairs = [(a, b, line[b][1] - line[a][1]) for a, b in pairwise(letters)]
+    steps = [step for a, b, step in pairs if b == a + 1]
+    near = _NEXT_LETTER_MAX * statistics.median(steps) if steps else 0.0
+    gaps = [step for _, b, step in pairs if b <= last and line[b - 1][0].isspace()]
+    for _, k, step in pairs:
+        if k > last:
+            if not goes_on(last, k) or is_number_beside(k, step):
+                break
+            last = k
+    while first - 1 in whole and line[first][0].strip() and line[first - 1][0].strip():
+        if not goes_on(first, first - 1):
+            break
+        first -= 1
+    return range(first, last + 1)
+
+
+def _lines_of_box(line: list[_CharRecord], box: _Box, others: Sequence[_Box]) -> list[int]:
+    """The characters that a box reads of a PDFium line which one of its edges cuts.
+
+    A printed line that the upper or lower edge cuts belongs to the box that holds most of it
+    (:func:`_has_the_line`) and is read whole there. The strict query would lose its commas,
+    full stops and low letters ("Therafor" for "Therapy for", "F1109" for "F1,109") or its
+    capitals ("eerences"). Of the line above the box it would take only those ("g . ." of
+    "Fig. 1.", ", , ."). Never expand across a column. The ends of a line can stand a little
+    beside the box (:func:`_with_its_ends`).
 
     PDFium ends a line with the raised mark that opens the next one ("Bulgaria 9", "Kyung Hee
     University"). It stands further left than the character before it, and is judged alone.
     """
     left, bottom, right, top = box
+    is_cut = any(not bottom <= y <= top for _, _, y, _ in line)
     own: list[int] = []
     start = 0
     for end in range(1, len(line) + 1):
         if end < len(line) and line[end][1] >= line[end - 1][1] - _LINE_MAX_STEP_BACK:
             continue
-        printed = [k for k in range(start, end) if left <= line[k][1] <= right]
+        whole = range(start, end)
         start = end
+        printed = [k for k in whole if left <= line[k][1] <= right]
         letters = [line[k] for k in printed if line[k][0].strip()]
         heights = [y for _, _, y, _ in letters]
         held = sum(bottom <= y <= top for y in heights)
@@ -1673,14 +1796,30 @@ def _lines_of_box(line: list[_CharRecord], box: _Box, others: Sequence[_Box]) ->
             continue
         low, high = min(heights), max(heights)
         if high - low <= _LINE_MAX_SPREAD:
-            if _has_the_line(letters, held, box, others):
-                own.extend(printed)
+            if not is_cut or _has_the_line(letters, held, box, others):
+                own.extend(_with_its_ends(line, whole, printed, others))
         # A line that runs up the page: the edge can cut its first or last character.
         elif low >= bottom - _EDGE_LINE_OVERHANG and high <= top + _EDGE_LINE_OVERHANG:
             own.extend(printed)
         else:
             own.extend(k for k in printed if bottom <= line[k][2] <= top)
     return own
+
+
+def _begins_a_line(line: Sequence[_CharRecord], before: int | None, k: int) -> bool:
+    """Does the character *k* of a PDFium line begin a new printed line after *before*?
+
+    PDFium doesn't always see that a new line follows the space at the end of one. The next
+    letter stands further left then, and the space can lie outside the box: the words of both
+    lines ran together, and so did some words of a line that runs up the page. A hyphen at the
+    end of a line (U+0002) already says what becomes of the two parts.
+    """
+    return (
+        before is not None
+        and line[before][0] != "\x02"
+        and line[k][1] < line[before][1]
+        and any(line[j][0].isspace() for j in range(before + 1, k))
+    )
 
 
 def _reconstruct_text_from_records(
@@ -1702,8 +1841,8 @@ def _reconstruct_text_from_records(
     ``"\\r\\n"`` (matching ``get_text_bounded``'s line separator).
 
     With *complete_lines*, as in an extraction, a line that the top or bottom edge runs
-    through is read whole or not at all: it belongs to the box that holds most of it.
-    *others* are the text boxes of the page.
+    through is read whole or not at all: it belongs to the box that holds most of it. Its ends
+    can stand a little beside the box. *others* are the text boxes of the page.
     """
     if complete_lines and not isinstance(records, _IndexedRecords):
         records = _IndexedRecords(records)
@@ -1717,7 +1856,7 @@ def _reconstruct_text_from_records(
                     parts.append("\r\n")
                 parts.append(run_text)
                 continue
-            if complete_lines and (min_y < bottom or max_y > top):
+            if complete_lines:
                 inside = _lines_of_box(run_items, (left, bottom, right, top), others)
             else:
                 inside = [
@@ -1729,7 +1868,10 @@ def _reconstruct_text_from_records(
                 continue
             if parts:
                 parts.append("\r\n")
-            parts.extend(run_items[k][0] for k in inside)
+            for k, before in zip(inside, [None, *inside], strict=False):
+                if _begins_a_line(run_items, before, k):
+                    parts.append("\r\n")
+                parts.append(run_items[k][0])
         return "".join(parts)
 
     parts = []
@@ -2459,7 +2601,7 @@ def _masthead_needs_ocr(
 
 
 # A text-layer header or footer whose box cuts a printed line: the glyph
-# after the box's last glyph on a line continues the word past the right edge
+# after the box's last glyph on a line continues the word in another text box
 # (within _EDGE_CUT_MAX_GAP of the glyph height), or a glyph line straddles the
 # bottom edge with its centres outside. The region text then ends mid-token,
 # and a DOI there is a truncated reading ("...311603" for "...31160397"); the
@@ -2518,9 +2660,11 @@ def _char_geometry(
 
 
 def _box_cuts_a_line(
-    chars: list[tuple[float, float, float, float, bool]], box: tuple[float, float, float, float]
+    chars: list[tuple[float, float, float, float, bool]], box: _Box, others: Sequence[_Box]
 ) -> bool:
-    """Whether *box* cuts a printed line at its right or bottom edge (see above)."""
+    """Whether *box* cuts a printed line at its right or bottom edge (see above).
+
+    *others* are the text boxes of the page."""
     left, bottom, right, top = box
     previous_inside = None
     for char_left, char_bottom, char_right, char_top, blank in chars:
@@ -2532,8 +2676,10 @@ def _box_cuts_a_line(
         if not inside and previous_inside is not None and centre_x > right:
             p_left, p_bottom, p_right, p_top = previous_inside
             height = p_top - p_bottom
-            if abs(centre_y - (p_bottom + p_top) / 2) <= 0.5 * height and (
-                char_left - p_right <= _EDGE_CUT_MAX_GAP * height
+            if (
+                abs(centre_y - (p_bottom + p_top) / 2) <= 0.5 * height
+                and char_left - p_right <= _EDGE_CUT_MAX_GAP * height
+                and any(_held([("", centre_x, centre_y, False)], other) for other in others)
             ):
                 return True
         if (
@@ -2768,7 +2914,7 @@ def _fill_page_regions_from_textpage(
             if chars is None:
                 chars = _char_geometry(textpage, codes=cache.get("codes"), boxes=cache.get("boxes"))
             edge_cut = _box_cuts_a_line(
-                chars, _normalized_bbox_to_pdf_points(region["bbox_2d"], crop_box, rotation)
+                chars, _normalized_bbox_to_pdf_points(bbox, crop_box, rotation), boxes
             )
         if len(native_text.strip()) < effective_min_chars:
             continue
