@@ -4194,3 +4194,39 @@ def test_active_mode_does_not_stop_inside_a_clause():
 
     assert value is not None
     assert value.rstrip(" .,") in {funding, sentence.rstrip(".")}
+
+
+_APPROVED = "The study was approved by the ethics committee of the University of Riverside."
+
+
+@pytest.mark.parametrize(
+    ("parts", "kept"),
+    [
+        ([_APPROVED] * 3, [_APPROVED]),
+        # The longer part stays, whether it stands behind or in front.
+        ([_APPROVED, f"Ethics: {_APPROVED}"], [f"Ethics: {_APPROVED}"]),
+        ([f"{_APPROVED} All agreed.", _APPROVED], [f"{_APPROVED} All agreed."]),
+        # Capitals and signs make no difference.
+        ([_APPROVED, f"* {_APPROVED.upper()[:-1]}"], [_APPROVED]),
+        ([_APPROVED, "All agreed.", _APPROVED], [_APPROVED, "All agreed."]),
+        # Not the same.
+        (["Related interests: none.", "Unrelated interests: none."],) * 2,
+        (["Ethics: Not applicable.", "Consent: Not applicable."],) * 2,
+        # Within a part nothing is taken out.
+        (["Consent to take part. All agreed. Consent to publication. All agreed."],) * 2,
+        # A text, not a statement.
+        (["All agreed."] * 51,) * 2,
+    ],
+)
+def test_a_statement_holds_each_part_once(parts, kept):
+    assert _resolver_module()._without_repeats(parts) == kept
+
+
+@pytest.mark.parametrize("mode", ["legacy", "shadow", "active"])
+def test_a_statement_printed_for_each_study_is_told_once(mode):
+    study = ("Ethics approval", CanonicalSection.ETHICS, "exact_alias", 1.0)
+    contents = _contents([(1, *study, [_APPROVED]), (2, *study, [_APPROVED])])
+
+    _resolution, metadata = _resolve_apply(contents, mode)
+
+    assert metadata.ethics_statement == f"Ethics approval: {_APPROVED}"

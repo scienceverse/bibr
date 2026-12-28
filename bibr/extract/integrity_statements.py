@@ -1893,6 +1893,29 @@ def _with_heading(candidate: IntegrityStatementCandidate, text: str) -> str:
     return f"{label}: {text}"
 
 
+_NO_WORD = re.compile(r"[\W_]+")
+# A statement has a few parts. Each is compared with all others, so a text of thousands
+# of them is left as it is.
+_MAX_COMPARED_PARTS = 50
+
+
+def _without_repeats(parts: list[str]) -> list[str]:
+    """The parts of a statement without those that stand in another part.
+
+    A paper often prints the same sentence for each of its studies, or in the author
+    note and again behind the text.
+    """
+    if len(parts) > _MAX_COMPARED_PARTS:
+        return parts
+    words = [f" {_NO_WORD.sub(' ', part.casefold()).strip()} " for part in parts]
+    return [
+        part
+        for i, part in enumerate(parts)
+        if words[i] not in words[:i]
+        and not any(words[i] in other and words[i] != other for other in words)
+    ]
+
+
 def _render_indices(
     contents: PaperContents,
     resolution: IntegrityStatementResolution,
@@ -1928,7 +1951,9 @@ def _render_indices(
     if len(parts) > 1:
         # Joined sections keep their headings, or "Not applicable." parts
         # lose their meaning.
-        return "\n\n".join(_with_heading(candidate, text) for candidate, text in parts)
+        return "\n\n".join(
+            _without_repeats([_with_heading(candidate, text) for candidate, text in parts])
+        )
     return parts[0][1] if parts else None
 
 
