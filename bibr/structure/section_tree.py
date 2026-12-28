@@ -1005,7 +1005,10 @@ def assign_hierarchy_from_top_level(
             continue
 
         if sec.section_type == CanonicalSection.TITLE and sec.classification_source == "title":
-            # The paper title keeps its place.
+            # The paper title keeps its place, and nothing after it belongs to a
+            # label above it (PLOS prints "METHODS", the kind of article, there).
+            last_body = None
+            anchor = None
             continue
 
         if number is not None:

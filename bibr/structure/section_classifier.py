@@ -268,6 +268,20 @@ def _llm_section_type_prompt_block() -> str:
 _ALIAS_EXACT_LOOKUP: dict[str, CanonicalSection] = {
     alias: section for section, aliases in CANONICAL_SECTION_ALIASES.items() for alias in aliases
 }
+# The end matter that Nature's journals, PeerJ and the American Chemical Society ("■
+# ASSOCIATED CONTENT") print under one heading: supplementary files, statements, rights.
+# Only the whole heading counts.
+_ALIAS_EXACT_LOOKUP.update(
+    dict.fromkeys(
+        (
+            "additional information",
+            "additional information and declarations",
+            "associated content",
+            "■ associated content",
+        ),
+        CanonicalSection.ENDNOTE,
+    )
+)
 # The subject of a disclosure matters. Match these labels in full so a
 # topical heading such as "Attitudes toward AI disclosure" stays eligible
 # for body classification.
@@ -297,6 +311,12 @@ _AI_STATEMENT_RE = re.compile(
 
 _AI_STATEMENT_WORD_RE = re.compile(r"statement|declaration|manuscript|writing process")
 
+# How a letter opens.
+_SALUTATION_RE = re.compile(
+    r"(?:dear (?:sirs?|madam|sir or madam|editors?(?:[- ]in[- ]chief)?)|to the editors?|sirs?)"
+    r"\s*[,:;!–—-]*"
+)
+
 
 def is_ai_statement(header_text: str) -> bool:
     """Whether a heading opens a statement on the use of AI."""
@@ -310,6 +330,11 @@ def may_be_ai_topic(header_text: str) -> bool:
         is_ai_statement(header_text)
         and _AI_STATEMENT_WORD_RE.search(normalize_text(header_text)) is None
     )
+
+
+def is_salutation(header_text: str) -> bool:
+    """Whether a heading is the salutation of a letter ("Dear Editor,")."""
+    return _SALUTATION_RE.fullmatch(normalize_text(header_text)) is not None
 
 
 # Some topics share the classifier's vocabulary with interest declarations.

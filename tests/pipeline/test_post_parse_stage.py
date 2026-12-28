@@ -1516,6 +1516,27 @@ async def test_headings_of_the_article_on_its_first_page_stay():
 
 
 @pytest.mark.asyncio
+async def test_the_text_of_a_letter_opens_at_its_salutation():
+    def letter(*more):
+        return [
+            [
+                _region("Kelp Forests in Warmer Water", 60, "doc_title"),
+                _region("Dear Editor,", 140),
+                _region(_SEEDS + _WARMING, 170, "text"),
+            ],
+            [*more, _region("References", 700), _region("1. Lee A. Kelp. 2021.", 730, "text")],
+        ]
+
+    types = {header: type_ for header, type_, _ in await _sections_after_post_parse(letter())}
+    assert types["Dear Editor,"] == "intro"
+
+    # A letter with a printed introduction opens there.
+    more = [_region("Introduction", 200), _region(_SURVEY, 230, "text")]
+    types = {header: type_ for header, type_, _ in await _sections_after_post_parse(letter(*more))}
+    assert (types["Dear Editor,"], types["Introduction"]) == ("unknown", "intro")
+
+
+@pytest.mark.asyncio
 async def test_article_type_that_names_a_method_does_not_unseat_the_abstract():
     """ "METHODS NOTE" is typed Methods; without text it starts no body, so the
     abstract under it stays the abstract."""

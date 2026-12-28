@@ -227,10 +227,16 @@ def _inherit_child_section_types(
     topic heading) an untyped child takes the methods, results or discussion
     type of the sibling printed just before it, so "Virtual reality scenario"
     after "Participants" stays methods. Children typed from their own heading text (alias hits) keep
-    their type. Runs in document order, so a grandchild sees its parent's
-    inherited type. ``only_ids`` limits the children considered.
+    their type, and a label that names no section ("Published: July 24, 2026") gets none. Runs in
+    document order, so a grandchild sees its parent's inherited type. ``only_ids`` limits the
+    children considered.
     """
-    from bibr.paper_contents import CanonicalSection
+    from bibr.paper_contents import (
+        CanonicalSection,
+        is_exact_front_matter_furniture,
+        is_section_container_heading,
+        is_section_furniture_heading,
+    )
     from bibr.structure.section_classifier import may_be_ai_topic
     from bibr.structure.section_tree import (
         IMRAD_ANCHORS,
@@ -272,6 +278,13 @@ def _inherit_child_section_types(
         if only_ids is not None and section.section_id not in only_ids:
             continue
         if section.level == 0 or section.section_type not in inheriting:
+            continue
+        header = section.header or ""
+        if (
+            is_exact_front_matter_furniture(header)
+            or is_section_furniture_heading(header)
+            or is_section_container_heading(header)
+        ):
             continue
         if section.section_type == CanonicalSection.ENDNOTE and may_be_ai_topic(section.header):
             holder = by_id.get(section.parent_section_id or 0)
@@ -855,6 +868,23 @@ def _join_empty_abstract_heading(contents: PaperContents, populated_ids: set[int
     contents.sections.remove(printed)
 
 
+def _open_letter_at_its_salutation(contents: PaperContents) -> None:
+    """Type the text under "Dear Editor," as the opening of a letter that has no other."""
+    from bibr.paper_contents import CanonicalSection
+    from bibr.structure.section_classifier import is_salutation
+
+    with_text = {sentence.section_id for sentence in contents.sentences}
+    for section in contents.sections:
+        if (
+            section.section_type in (CanonicalSection.UNKNOWN, None)
+            and section.section_id in with_text
+            and is_salutation(section.header or "")
+        ):
+            section.section_type = CanonicalSection.INTRODUCTION
+            section.classification_source, section.classification_score = "exact_alias", 1.0
+            return
+
+
 async def _normalize_section_structure(
     contents: PaperContents,
     no_llm: bool,
@@ -914,6 +944,7 @@ async def _normalize_section_structure(
         for section, source, score in opening_boxes:
             section.section_type = CanonicalSection.INTRODUCTION
             section.classification_source, section.classification_score = source, score
+        _open_letter_at_its_salutation(contents)
 
     # Keep a front-matter TITLE section ahead of any opening ABSTRACT/INTRODUCTION
     # when front-matter splitting placed them before it.

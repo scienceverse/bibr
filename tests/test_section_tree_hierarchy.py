@@ -592,6 +592,21 @@ def test_first_heading_of_a_type_is_a_part_only_when_no_part_name_exists():
     assert _tree(secs) == [(1, 1, 0), (2, 2, 1), (3, 1, 0), (4, 2, 3), (5, 1, 0), (6, 2, 5)]
 
 
+def test_nothing_after_the_title_belongs_to_a_label_above_it():
+    """PLOS prints the kind of article ("METHODS") over the title. The byline, read as a
+    heading, was a subsection of it, and the abstract after it seemed to follow the methods."""
+    secs = [
+        _parsed(1, "METHODS", CanonicalSection.METHODS, "exact_alias"),
+        _title(2),
+        _parsed(3, "Ada Lee, Ben Roth *", CanonicalSection.UNKNOWN, None),
+        _parsed(4, "Abstract", CanonicalSection.ABSTRACT, "exact_alias"),
+        _parsed(5, "Introduction", CanonicalSection.INTRODUCTION, "exact_alias"),
+        _parsed(6, "Earlier tools", CanonicalSection.UNKNOWN, None),
+    ]
+    assign_hierarchy_from_top_level(secs)
+    assert _tree(secs) == [(1, 1, 0), (2, 1, 0), (3, 1, 0), (4, 1, 0), (5, 1, 0), (6, 2, 5)]
+
+
 def test_cover_sheet_labels_sit_at_level_one_and_contain_nothing():
     """A preprint cover page: the label rows are front matter, so the
     affiliation line after them opens its own section instead of nesting."""

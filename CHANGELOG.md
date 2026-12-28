@@ -113,6 +113,10 @@ column name, and names the tables to check first.
 
 **Sections and headings**
 
+- The text of a letter below "Dear Editor," is body text (`section_type` `intro`). In many
+  letters it had no type. A list of "Author ORCIDs" is a note about the authors
+  (`endnote`), and dates ("Published: July 24, 2026") and versions ("Reviewed preprint
+  v1") never belong to the part printed above them.
 - **Headings nest as they are printed.** In a paper without section numbers bibr put
   every heading between two parts on level 2: the subsections of "Participants"
   stood beside it, and the "Method" and "Results" of each study beside "Study 1".
