@@ -588,11 +588,9 @@ def _add_unsure_columns(
         ):
             continue
         own = [_center_y([word]) for word in words if x0 <= (word[1] + word[3]) / 2.0 <= x1]
-        # One or two words without a name above them reach over from the column beside,
-        # and a stray header fragment with no body words below it is not a separate column.
-        has_header = any(y < header_bottom for y in own)
-        has_body = any(y >= header_bottom for y in own)
-        if len(own) > 2 or (has_header and (has_body or header_bottom <= 0.0)):
+        # One or two words without a name above them reach over from the column beside. A column
+        # that has a name can be empty.
+        if len(own) > 2 or any(y < header_bottom for y in own):
             found.append((x0, x1, score))
     return sorted(found)
 
@@ -1170,14 +1168,13 @@ def _count_header_rows(
     while count < in_box and not texts[count][0].strip():
         count += 1
     # Guard against a single spurious full-table header box on pure-text tables (no numeric rows
-    # below to halt ``words``) turning almost the entire table into <thead>.
-    max_hdr_cap = min(_DEFAULT_MAX_HEADER_ROWS, len(rows) // 2)
-    if (
-        len(rows) >= 4
-        and count > max_hdr_cap
-        and not any(_is_numeric_data_row(r) for r in texts[count:])
-    ):
-        count = 1 if count >= len(rows) - 1 else max(1, max_hdr_cap)
+    # below to halt ``words``) turning almost the entire table into <thead>. Three rows of names
+    # above two rows of text are a header.
+    if len(rows) >= 4 and not any(_is_numeric_data_row(r) for r in texts[count:]):
+        if count >= len(rows) - 1:
+            count = 1
+        else:
+            count = min(count, _DEFAULT_MAX_HEADER_ROWS, max(3, len(rows) // 2))
 
     # Or it ends above a row that names every column: one without a name of its own, one below
     # column numbers ("(1) (2) (3)"), a full-row panel banner, or a header that leaves a column
