@@ -1187,6 +1187,35 @@ def test_an_institution_can_go_on_below_its_line():
     assert read == list(_PEOPLE.items())
 
 
+@pytest.mark.parametrize("subject", ["Adolescent Psychiatry", "Harbour Medicine", "Tidal Ecology"])
+@pytest.mark.parametrize("before", ["Reed Clinic for Child and", "Reed Clinic Norland"])
+def test_an_address_that_goes_on_in_the_next_line_names_no_author(before, subject):
+    place = f"Weir University, Norland; {before}\n{subject}, Reed College, Norland"
+    people = {**_PEOPLE, "Kai Lund": place}
+    read = _read_people("{}, {}", "Orla Venn", "Ivo Marn", "Kai Lund", people=people)
+    assert [name for name, _ in read] == list(_PEOPLE)
+    assert read[-1] == ("Kai Lund", "Weir University, Norland")
+
+
+def test_an_untagged_address_is_read_to_the_end_of_its_box():
+    place = "Harbour Institute, Weir\nUniversity, Bank of the\nRiver, Norland"
+    people = {**_PEOPLE, "Kai Lund": place}
+    read = _read_people("{}, {}", "Orla Venn", "Ivo Marn", "Kai Lund", people=people)
+    assert read[-1] == ("Kai Lund", place.replace("\n", " "))
+    # A sentence below the list is no address.
+    people["Kai Lund"] = (
+        "Harbour Institute\nWe counted the reeds along the quiet rivers of the plain."
+    )
+    read = _read_people("{}, {}", "Orla Venn", "Ivo Marn", "Kai Lund", people=people)
+    assert read[-1] == ("Kai Lund", "Harbour Institute")
+
+
+def test_a_broken_letter_does_not_part_an_address():
+    people = {**_PEOPLE, "Kai Lund": "School of Popula;on Health, Cur;n University"}
+    read = _read_people("{}, {}", "Orla Venn", "Ivo Marn", "Kai Lund", people=people)
+    assert read[-1] == ("Kai Lund", people["Kai Lund"])
+
+
 def test_an_author_read_as_the_affiliation_above_is_read():
     rows = "\n".join(f"{name}\n({place})" for name, place in _PEOPLE.items())
     inp = tagger_input(("doc_title", _TITLE), ("text", rows))

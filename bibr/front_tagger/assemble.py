@@ -4992,6 +4992,35 @@ def _names_on_keyed_lines(inp: TaggerInput, tags: list[str], lines: list[tuple[i
 
 # So many lines of a list of authors the tagger must have read.
 _MIN_AUTHOR_LINES = 3
+# A line that ends with one of these goes on in the next: "Weir College for Child and".
+_GOES_ON_WORDS = (
+    _NAME_PARTICLES
+    | _NAME_CONNECTIVES
+    | frozenset({"of", "for", "in", "at", "to", "on", "the", "für", "des", "der", "do", "e", "i"})
+)
+# A subject is no family name: "Adolescence Psychiatry, Reed University".
+_SUBJECT_RE = re.compile(
+    r"\w*(?:olog(?:y|ies)|iatry|iatrics|nomics|istics|etics|sciences?)|medicine|nursing|education|"
+    r"research|studies|health|engineering|behaviou?r|cognition|development|psychotherapy|"
+    r"rehabilitation",
+    re.IGNORECASE,
+)
+
+
+def _opens_an_entry(inp: TaggerInput, units: list[list[int]]) -> bool:
+    """Whether the words that open a line can be an author, and no address that goes on there."""
+    first = inp.words[units[0][0]]
+    before = [w.text for w in inp.words[: units[0][0]][-1:] if w.region == first.region]
+    return not any(text.casefold() in _GOES_ON_WORDS for text in before) and not any(
+        _SUBJECT_RE.fullmatch(inp.words[unit[0]].text) for unit in units
+    )
+
+
+def _reads_as_address(inp: TaggerInput, line: range) -> bool:
+    """Whether most words of a line are names, as in the second line of an address."""
+    texts = [inp.words[i].text for i in line]
+    small = [t for t in texts if t[:1].islower() and t not in _GOES_ON_WORDS]
+    return 5 * len(small) <= len(texts) and not any("@" in t for t in texts)
 
 
 def _authors_with_their_institutions(
@@ -5013,6 +5042,9 @@ def _authors_with_their_institutions(
         units = _name_units(inp, tags, first, line_end[first])
         if not units or not _whole_name(inp, units):
             continue
+        is_read = {_field(tags[i]) for unit in units for i in unit} <= _NAME_FIELDS
+        if not is_read and not _opens_an_entry(inp, units):
+            continue
         i = units[-1][-1] + 1
         while i < n and words[i].text in _SYMBOL_MARKS:
             i += 1
@@ -5029,9 +5061,14 @@ def _authors_with_their_institutions(
     end = -1
     for pos, (units, separator) in enumerate(heads):
         stop = starts[bisect.bisect_right(starts, separator)]
-        following = heads[pos + 1][0][0][0] if pos + 1 < len(heads) else n
-        if stop < following == line_end[stop] and lines[stop][0] == lines[separator][0]:
-            stop = following  # an institution that goes on in a second line
+        following = heads[pos + 1][0][0][0] if pos + 1 < len(heads) else None
+        # The institution can go on in the lines below, up to the next author.
+        while stop < n and stop != following and lines[stop][0] == lines[separator][0]:
+            if line_end[stop] != following and not _reads_as_address(
+                inp, range(stop, line_end[stop])
+            ):
+                break
+            stop = line_end[stop]
         closing = stop - 1 if words[separator].text == "(" else stop
         text = " ".join(word.text for word in words[separator + 1 : closing])
         if not _INSTITUTION_RE.search(text) or (closing < stop and words[closing].text != ")"):
@@ -5050,14 +5087,27 @@ def _authors_with_their_institutions(
                 continue
             if not found <= _NAME_FIELDS:
                 _tag_whole_name(inp, tags, units)
-            institution = range(separator + 1, closing)
-            if {_field(tags[i]) for i in institution} <= {None, "AFFILIATION"}:
-                for i in institution:
-                    tags[i] = "I-AFFILIATION"
-                tags[separator + 1] = "B-AFFILIATION"
-                for i in (separator, closing):
-                    if i < n and i not in institution and words[i].text in (",", "(", ")"):
-                        tags[i] = "O"
+            _tag_institutions(inp, tags, range(separator + 1, closing))
+            for i in (separator, closing):
+                if i < n and words[i].text in (",", "(", ")") and _field(tags[i]) == "AFFILIATION":
+                    tags[i] = "O"
+
+
+def _tag_institutions(inp: TaggerInput, tags: list[str], span: range) -> None:
+    """Tag the words behind an author as affiliations, one from each ";" to the next."""
+    words = inp.words
+    if not {_field(tags[i]) for i in span} <= {None, "AFFILIATION"}:
+        return
+    opens = True
+    for i in span:
+        # In a broken font it can be a letter: "Cur;n University".
+        parts = words[i].text == ";" and (i + 1 == len(words) or words[i].end < words[i + 1].start)
+        if parts or (opens and words[i].text in _NAME_CONNECTIVES):
+            tags[i] = "O"
+            opens = True
+        else:
+            tags[i] = "B-AFFILIATION" if opens else "I-AFFILIATION"
+            opens = False
 
 
 def _drop_names_in_brackets(inp: TaggerInput, tags: list[str], authors: list[_Author]) -> None:
