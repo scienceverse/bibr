@@ -52,6 +52,7 @@ _NOTE_LABELS = frozenset({"vision_footnote"})
 _FIGURE_LABELS = frozenset({"image", "chart"})
 _TABLE_LABELS = frozenset({"table"})
 _FLOAT_LABELS = _FIGURE_LABELS | _TABLE_LABELS
+_KINDS: dict[FloatKind, frozenset[str]] = {"table": _TABLE_LABELS, "figure": _FIGURE_LABELS}
 
 # A fragment that opens with a float label starts a caption of its own.
 _DOI_OR_URL_ONLY_RE = re.compile(r"^\s*(?:doi:\s*|https?://)\S+\s*$", re.IGNORECASE)
@@ -130,6 +131,37 @@ def is_bare_label(text: str | None, kind: FloatKind | None = None) -> bool:
     if kind is not None:
         return _is_bare_float_label(text, kind)
     return _is_bare_float_label(text, "figure") or _is_bare_float_label(text, "table")
+
+
+def is_title_at_float(title: OcrRegionResult, regions: Iterable[OcrRegionResult]) -> bool:
+    """Does a line stand between the bare label of a table or figure and that table or figure?
+
+    Manuscripts print "Table 2", under it the title in italics and then the table. A
+    label can also stand under its figure. What comes next is not its title then.
+    """
+    box = bbox_to_tuple(title.bbox_2d)
+    if box is None:
+        return False
+    boxes = [
+        (other, bounds)
+        for other in regions
+        if other is not title and (bounds := bbox_to_tuple(other.bbox_2d)) is not None
+    ]
+    for label, above in boxes:
+        kind = next((kind for kind in _KINDS if is_bare_label(label.content, kind)), None)
+        apart = min(abs(box[0] - above[0]), abs(box[0] + box[2] - above[0] - above[2]) / 2)
+        if kind is None or not stands_directly_under(box, above) or apart > _FLOAT_SPAN_TOLERANCE:
+            continue
+        floats = [
+            bounds
+            for other, bounds in boxes
+            if (other.native_label or other.label) in _KINDS[kind]
+            and _horizontal_overlap(bounds, box) >= _FIGURE_MIN_OVERLAP
+        ]
+        return any(-8 <= item[1] - box[3] <= _FLOAT_MAX_GAP for item in floats) and not any(
+            -8 <= above[1] - item[3] <= _FLOAT_MAX_GAP for item in floats
+        )
+    return False
 
 
 def is_bare_figure_label(text: str) -> bool:

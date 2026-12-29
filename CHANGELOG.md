@@ -173,6 +173,10 @@ All results are on the [limitations page](LIMITATIONS.md).
   and a word of a name stays in its column. The header ends where every column has a name.
 - Numbers with "11", commas and decimal points stay whole ("0.311" was "0.31 1", "1,614" was
   "1 , 614", "0.855" in the last row was "0 855").
+- **Tables on landscape pages** keep their letters and digits in order. bibr took some of them for column
+  names that are printed upwards: "[<.001, .043]" was "[<.001, .04 3]", and "Separated" was "Se ated par".
+  In manuscripts from PsyArXiv, this concerned about one landscape table in six. Of 477 cells with letters
+  out of order, 42 are left.
 - A table that goes on over the page is one table, also when it is printed sideways or when only a note
   says so. A row that the end of the page leaves alone stays in its table, and notes such as "(Continued)" are
   no text. More tables have their label and title. A note below the last row gets a row of its own.
@@ -252,6 +256,7 @@ All results are on the [limitations page](LIMITATIONS.md).
 - Subsections take the type of the part they lie in. "Case report" is `method`, "Transparency and openness"
   `data_availability`, a statement on the use of AI `endnote`, the text of a letter `intro`.
 - Headings are spelled as printed when a PDF cuts them into pieces or repeats them.
+- The title of a table that stands between "Table 2" and the table is no heading.
 
 **Statements**
 
@@ -294,7 +299,9 @@ All results are on the [limitations page](LIMITATIONS.md).
 - **Chinese and Japanese.** No space at line ends or between the letters of a stretched line, citations in wide
   brackets are linked, and a sentence ends at every full stop ("。").
 - A sentence ends at a full stop with a raised citation number behind it, and no longer inside a word.
-- Pages that a PDF stores turned are read as they are shown. A page of charts is no scan.
+- Pages that a PDF stores turned are read as they are shown. A page of charts or tables is no scan: bibr
+  left such pages empty when the layout model drew a few boxes beside a table or inside a figure where the
+  PDF has no text. This had emptied 26 pages in 600 manuscripts, among them whole tables.
 
 **Word, web and publisher's XML files**
 

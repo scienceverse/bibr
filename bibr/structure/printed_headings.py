@@ -18,7 +18,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from bibr.structure.caption_continuations import is_bare_label
+from bibr.structure.caption_continuations import is_bare_label, is_title_at_float
 from bibr.structure.float_labels import opening_label
 from bibr.structure.page_labels import is_in_title, repeats_title
 from bibr.structure.section_classifier import _classify_lookup_full
@@ -37,7 +37,8 @@ LetterType = tuple[float, int, bool]
 _TITLE = "doc_title"
 _HEADING = "paragraph_title"
 _TEXT = "text"
-_FLOATS = frozenset({"table", "chart", "image", "figure_title"})
+_CAPTION = "figure_title"
+_FLOATS = frozenset({"table", "chart", "image", _CAPTION})
 # Running heads end above this height, in thousandths of the page.
 _RUNNING_HEAD_END = 100
 _REGULAR_WEIGHT = 4
@@ -263,6 +264,19 @@ def _joined(regions: Page, title: str) -> list[OcrRegionResult]:
     return boxes
 
 
+def _without_titles(regions: Page) -> list[OcrRegionResult]:
+    """The boxes of a page. The title of a table or figure is none of its headings."""
+    return [
+        replace(region, label=_CAPTION, native_label=_CAPTION)
+        if label_of(region) == _HEADING
+        and not names_section(text_of(region))
+        and not _SUBSECTION_NUMBER_RE.match(text_of(region))
+        and is_title_at_float(region, regions)
+        else region
+        for region in regions
+    ]
+
+
 def with_printed_headings(
     pages: Sequence[Page], first_page: int = 0
 ) -> list[list[OcrRegionResult]]:
@@ -292,6 +306,9 @@ def with_printed_headings(
             else:
                 changed.append(region)
         result.append(
-            [replace(region, index=i) for i, region in enumerate(_joined(changed, title))]
+            [
+                replace(region, index=i)
+                for i, region in enumerate(_without_titles(_joined(changed, title)))
+            ]
         )
     return result

@@ -252,6 +252,10 @@ def test_the_text_in_a_picture_is_not_read_there():
         ("a map of its schools. 1999:12-15.", "reference_content"),
         ("10.9999/0123456789", "reference_content"),
         ("12. https://example.org/towns", "reference_content"),
+        ("Processing, 29, 2986-2999. https://doi.org/10.9999/abc", "reference_content"),
+        ("Planning Systems, 12(3), 4-15.", "reference_content"),
+        ("Planning Systems, 26.", "reference_content"),
+        ("Schools of the town, 12 School Road", "header"),
         ("Address for letters: Jane Doe, 12 School Road", "header"),
         ("Cite this as: Doe J. Small towns. https://example.org/towns", "header"),
     ],
@@ -271,6 +275,24 @@ def test_a_reference_goes_on_at_the_top_of_the_next_page(text: str, label: str):
     parser.parse()
     regions = [region for region in parser.json_result[3] if region.content == rest["content"]]
     assert [region.label for region in regions] == [label]
+
+
+@pytest.mark.parametrize(("gap", "label"), [(50, "reference_content"), (20, "header")])
+def test_the_end_of_a_reference_stands_as_far_from_the_next_as_that_from_its_neighbour(
+    gap: int, label: str
+):
+    """In a manuscript, the entries of the list can stand far apart."""
+    rest = _header("of a town. Streets, 29, 2986-2999.")
+    entries, top = [], TOP + 15 + 50
+    for number in range(4):
+        text = f"Roe, J. ({1990 + number}). The streets of town {number}. Streets, 4, 1-9."
+        entries.append(_box("reference_content", text, top, top + 60))
+        top += 60 + gap
+    # Something else reaches to the foot of the page, as the text of the other pages does.
+    page = [rest, *entries, _box("reference_content", "Smith, J. (2002). Gardens.", top, BOTTOM)]
+    parser = PDFParser([_page(1), page, _page(3), _page(4)])
+    parser.parse()
+    assert parser.json_result[1][0].label == label
 
 
 @pytest.mark.parametrize("text", ["Figure 2", "Table 2. Schools of the town"])
