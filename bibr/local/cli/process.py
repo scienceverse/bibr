@@ -8,7 +8,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from rich.markup import escape
 
@@ -362,8 +362,11 @@ def _write_chunk_results(
     is_batch: bool,
     total_files: int,  # noqa: ARG001 — kept for symmetry with caller's accounting
     total_t0: float,
+    output_ext: str = ".json",
+    archive_writer=None,
+    archive_options: dict | None = None,
 ) -> tuple[int, int]:
-    """Write JSON output and report per-file status.
+    """Write JSON or ``.bibr`` archive output and report per-file status.
 
     Returns ``(processed, errors)`` counts for the chunk.
     """
@@ -371,6 +374,22 @@ def _write_chunk_results(
     errors = 0
 
     from bibr.local.artifacts import atomic_write_json
+
+    def _write_export_file(target: Path, payload: dict) -> None:
+        if target.suffix.lower() == ".bibr":
+            from bibr.export.archive import write_archive
+
+            opts = archive_options or {}
+            write_archive(
+                [payload],
+                target,
+                profile=opts.get("profile", "full"),
+                compression_level=opts.get("compression_level", 19),
+                drop_table_html=opts.get("drop_table_html", False),
+                validate=False,
+            )
+            return
+        atomic_write_json(target, payload, **json_kwargs)
 
     for fs in file_states:
         if fs.error:
@@ -383,6 +402,14 @@ def _write_chunk_results(
             continue
 
         processed += 1
+
+        if archive_writer is not None:
+            archive_writer.add(fs.result_json)
+            console.print(
+                f"  [green]✓ {escape(fs.path.name)}[/green] → {escape(str(archive_writer.out_path))}"
+            )
+            _print_validation_line(console, fs.result_json)
+            continue
 
         sink = fs.artifact_sink
         sink_path = sink.destination_path(fs) if sink is not None else None
@@ -405,7 +432,7 @@ def _write_chunk_results(
 
         if fs.manifest_output_path is not None:
             out_file = sink_path or fs.manifest_output_path
-            atomic_write_json(out_file, fs.result_json, **json_kwargs)
+            _write_export_file(out_file, fs.result_json)
             console.print(f"  [green]✓ {escape(fs.path.name)}[/green] → {escape(str(out_file))}")
             _print_validation_line(console, fs.result_json, out_file)
         elif output_path is None:
@@ -415,13 +442,15 @@ def _write_chunk_results(
                 console.print(f"  [green]✓[/green] Done ({total_elapsed:.1f}s)")
                 _print_validation_line(console, fs.result_json)
         elif is_batch:
-            out_file = sink_path or output_path / f"{fs.path.stem}.json"
-            atomic_write_json(out_file, fs.result_json, **json_kwargs)
+            out_file = sink_path or output_path / f"{fs.path.stem}{output_ext}"
+            _write_export_file(out_file, fs.result_json)
             console.print(f"  [green]✓ {escape(fs.path.name)}[/green] → {escape(str(out_file))}")
             _print_validation_line(console, fs.result_json, out_file)
         else:
-            out_file = sink_path or _resolve_single_output_path(output_path, fs.path)
-            atomic_write_json(out_file, fs.result_json, **json_kwargs)
+            out_file = sink_path or _resolve_single_output_path(
+                output_path, fs.path, ext=output_ext
+            )
+            _write_export_file(out_file, fs.result_json)
             total_elapsed = time.monotonic() - total_t0
             console.print(
                 f"  [green]✓[/green] Wrote {escape(str(out_file))} ({total_elapsed:.1f}s)"
@@ -447,6 +476,8 @@ class ChunkProcessor:
     json_kwargs: dict | None = None
     stage_labels: dict[str, str] | None = None
     companion_pdfs: dict[Path, Path] | None = None
+    output_ext: str = ".json"
+    archive_options: dict | None = None
 
     async def run(
         self,
@@ -490,14 +521,18 @@ class ChunkProcessor:
                 requested_output = manifest_record.output_path
             elif self.output_path is not None:
                 requested_output = (
-                    self.output_path / f"{fp.stem}.json"
+                    self.output_path / f"{fp.stem}{self.output_ext}"
                     if self.is_batch
-                    else _resolve_single_output_path(self.output_path, fp)
+                    else _resolve_single_output_path(self.output_path, fp, ext=self.output_ext)
                 )
             if requested_output is not None:
+                opts = self.archive_options or {}
                 state.artifact_sink = LocalArtifactSink(
                     requested_output,
                     json_kwargs=self.json_kwargs,
+                    archive_profile=opts.get("profile", "full"),
+                    archive_compression_level=opts.get("compression_level", 19),
+                    archive_drop_table_html=opts.get("drop_table_html", False),
                 )
                 state.artifact_sink.record(state, RunState.STARTED)
                 state.artifact_started = True
@@ -674,10 +709,50 @@ async def _run_process(args) -> None:
         )
         sys.exit(2)
 
+    # Resolve output format and archive options.
+    requested_fmt = getattr(args, "format", None)
+    raw_output = args.output
+    is_bibr_path = (
+        raw_output is not None
+        and Path(raw_output).suffix.lower() == ".bibr"
+        and not Path(raw_output).is_dir()
+    )
+    if requested_fmt == "bibr" and raw_output is None and source_mode != "manifest":
+        ui.error(
+            console,
+            "--format bibr requires -o <file.bibr|dir> (stdout is always JSON).",
+        )
+        sys.exit(2)
+    if requested_fmt == "json" and is_bibr_path:
+        ui.error(
+            console,
+            f"--format json conflicts with .bibr output path {escape(str(raw_output))}.",
+        )
+        sys.exit(2)
+    output_ext = ".bibr" if (requested_fmt == "bibr" or is_bibr_path) else ".json"
+    archive_level = getattr(args, "compression_level", None)
+    if archive_level is not None and not 1 <= int(archive_level) <= 22:
+        ui.error(console, f"--compression-level must be in 1..22, got {archive_level}")
+        sys.exit(2)
+    raw_profile = getattr(args, "profile", "full") or "full"
+    archive_profile: Literal["full", "core"] = "core" if raw_profile == "core" else "full"
+    archive_compression_level = int(archive_level) if archive_level is not None else 19
+    archive_drop_table_html = bool(getattr(args, "drop_table_html", False))
+    archive_options: dict = {
+        "profile": archive_profile,
+        "compression_level": archive_compression_level,
+        "drop_table_html": archive_drop_table_html,
+    }
+    # When multiple papers (2+ / dir) are directed to a single *.bibr file,
+    # pack all papers into one multi-paper archive with cross-paper compression.
+    bundle_archive = is_batch and source_mode != "manifest" and is_bibr_path
+
     # Batch output writes <dir>/<stem>.json (and, with -o, its sidecars) — files
     # from different directories sharing a stem would overwrite each other.
     if is_batch and source_mode != "manifest":
-        collisions = _find_stem_collisions(files, sidecars=args.output is not None)
+        collisions = _find_stem_collisions(
+            files, sidecars=(args.output is not None and not bundle_archive)
+        )
         if collisions:
             ui.error(
                 console,
@@ -881,14 +956,28 @@ async def _run_process(args) -> None:
         paper_id=args.paper_id,
         is_batch=is_batch,
         active_stages=active_stages,
-        output_path=output_path,
+        output_path=None if bundle_archive else output_path,
         json_kwargs=json_kwargs,
         # No OCR model runs on the text-layer route; the stage only reads the PDF.
         stage_labels=(
             {"ocr": "Reading the PDF text layer"} if config.ocr_backend == "text-layer" else None
         ),
         companion_pdfs=companion_pdfs or None,
+        output_ext=output_ext,
+        archive_options=archive_options,
     )
+
+    archive_writer = None
+    archive_report = None
+    if bundle_archive and output_path is not None:
+        from bibr.export.archive import ArchiveWriter
+
+        archive_writer = ArchiveWriter(
+            output_path,
+            profile=archive_profile,
+            compression_level=archive_compression_level,
+            drop_table_html=archive_drop_table_html,
+        )
 
     llm_usage: dict[str, dict[str, int]] = {}
     ocr_resources = None
@@ -921,6 +1010,9 @@ async def _run_process(args) -> None:
                 is_batch=is_batch,
                 total_files=len(files),
                 total_t0=total_t0,
+                output_ext=output_ext,
+                archive_writer=archive_writer,
+                archive_options=archive_options,
             )
             processed += ch_processed
             errors += ch_errors
@@ -940,6 +1032,15 @@ async def _run_process(args) -> None:
             import gc
 
             gc.collect()
+        if archive_writer is not None:
+            if archive_writer.papers > 0:
+                archive_report = archive_writer.close()
+            else:
+                archive_writer.abort()
+    except BaseException:
+        if archive_writer is not None and not archive_writer._closed:  # noqa: SLF001
+            archive_writer.abort()
+        raise
     finally:
         # Snapshot LLM token usage before teardown — close() clears it.
         llm_usage = pipeline.llm_usage_snapshot()
@@ -947,6 +1048,22 @@ async def _run_process(args) -> None:
         # Pipeline-lifetime teardown: release the local LLM server / OCR
         # engine exactly once after all chunks are done (or on error).
         await pipeline.aclose()
+
+    if archive_report is not None:
+        from bibr.local.cli.pack import _fmt_bytes
+
+        ratio = (
+            f"{archive_report.compression_ratio:.1f}×"
+            if archive_report.compression_ratio > 0
+            else "—"
+        )
+        ui.ok(
+            console,
+            f"{_plural(archive_report.papers, 'paper')} {ui.ARROW} {escape(str(archive_report.path))} "
+            f"({archive_report.profile} {ui.SEP} zstd-{archive_report.compression_level} {ui.SEP} "
+            f"{_fmt_bytes(archive_report.raw_json_bytes)} JSON {ui.ARROW} "
+            f"{_fmt_bytes(archive_report.archive_bytes)}, {ratio})",
+        )
 
     _print_actual_ocr_summary(console, ocr_resources)
 

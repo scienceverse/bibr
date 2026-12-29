@@ -20,16 +20,22 @@ def chew_export_of(path: Path) -> Path | None:
     """The export ``bibr chew -o`` wrote *path* beside as one of its sidecars,
     or None when *path* is not such a sidecar."""
     name = path.name
-    for suffix in (".json.receipt.json", ".json.enrichment.json"):
+    for suffix, ext in (
+        (".json.receipt.json", ".json"),
+        (".json.enrichment.json", ".json"),
+        (".bibr.receipt.json", ".bibr"),
+        (".bibr.enrichment.json", ".bibr"),
+    ):
         if name.endswith(suffix):
-            return path.with_name(name[: -len(suffix)] + ".json")
-    # x.core.json is the core of x.json and repeats its paper_id. The receipt
-    # beside x.json tells it from bibr batch's export of a paper named x.core.
-    core_suffix = ".core.json"
-    if name.endswith(core_suffix):
-        export = path.with_name(name[: -len(core_suffix)] + ".json")
-        if export.is_file() and export.with_name(export.name + ".receipt.json").is_file():
-            return export
+            return path.with_name(name[: -len(suffix)] + ext)
+    # x.core.json / x.core.bibr is the pre-enrichment checkpoint of x.json / x.bibr
+    # and repeats its paper_id. The receipt beside the export distinguishes it from
+    # a paper genuinely named x.core.
+    for core_suffix, ext in ((".core.json", ".json"), (".core.bibr", ".bibr")):
+        if name.endswith(core_suffix):
+            export = path.with_name(name[: -len(core_suffix)] + ext)
+            if export.is_file() and export.with_name(export.name + ".receipt.json").is_file():
+                return export
     return None
 
 
@@ -112,9 +118,21 @@ def atomic_write_json(path: Path, payload: object, *, fsync: bool = True, **json
 class LocalArtifactSink:
     """Artifact sink rooted at one caller-requested result filename."""
 
-    def __init__(self, destination: Path, *, json_kwargs: dict | None = None) -> None:
+    def __init__(
+        self,
+        destination: Path,
+        *,
+        json_kwargs: dict | None = None,
+        archive_profile: str = "full",
+        archive_compression_level: int = 19,
+        archive_drop_table_html: bool = False,
+    ) -> None:
         self.requested_path = Path(destination)
         self._json_kwargs = dict(json_kwargs or {})
+        self._is_archive = self.requested_path.suffix.lower() == ".bibr"
+        self._archive_profile = archive_profile
+        self._archive_compression_level = archive_compression_level
+        self._archive_drop_table_html = archive_drop_table_html
         self._attempts: list[dict] = []
         self._events: list[dict[str, str]] | None = None
 
@@ -143,17 +161,46 @@ class LocalArtifactSink:
 
     def write_core(self, fs, payload: dict) -> str:
         # The sibling core remains immutable when the public destination is
-        # later materialized with a verified enrichment sidecar.
+        # later materialized with a verified enrichment sidecar. Always written
+        # lossless (profile="full") so enrichment replay verifies against the
+        # exact pre-enrichment canonical JSON digest.
+        if self._is_archive:
+            from bibr.export.archive import write_archive
+
+            write_archive(
+                [payload],
+                self.core_path(fs),
+                profile="full",
+                compression_level=self._archive_compression_level,
+                validate=False,
+            )
+            return canonical_json_sha256(payload)
         atomic_write_json(self.core_path(fs), payload, **self._json_kwargs)
         return canonical_json_sha256(payload)
 
     def materialize(self, fs, payload: dict) -> None:
         """Atomically publish an already verified payload to its routed destination."""
+        if self._is_archive:
+            from bibr.export.archive import write_archive
 
+            write_archive(
+                [payload],
+                self.destination_path(fs),
+                profile=self._archive_profile,  # type: ignore[arg-type]
+                compression_level=self._archive_compression_level,
+                drop_table_html=self._archive_drop_table_html,
+                validate=False,
+            )
+            return
         atomic_write_json(self.destination_path(fs), payload, **self._json_kwargs)
 
     def read_core(self, fs) -> dict:
-        with self.core_path(fs).open(encoding="utf-8") as handle:
+        core = self.core_path(fs)
+        if self._is_archive or core.suffix.lower() == ".bibr":
+            from bibr.export.archive import read_archive
+
+            return read_archive(core, verify=True)
+        with core.open(encoding="utf-8") as handle:
             value = json.load(handle)
         if not isinstance(value, dict):
             raise ValueError("core checkpoint must be a JSON object")

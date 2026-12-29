@@ -97,7 +97,7 @@ class LocalOptions:
     preflight: Callable[[Sequence[Path]], str | None] | None = None
 
 
-OutputFormat = Literal["parquet", "jsonl-zst", "json"]
+OutputFormat = Literal["parquet", "jsonl-zst", "json", "bibr"]
 
 
 @dataclass
@@ -119,6 +119,9 @@ class BatchOptions:
     shard_size: int = DEFAULT_SHARD_SIZE
     tables: bool = True  # when output_format == "json", also write <out>/tables/*.parquet
     pair_pdf: bool = True  # auto-pair sibling JATS .xml + .pdf for local fusion
+    archive_profile: Literal["full", "core"] = "full"
+    compression_level: int | None = None
+    drop_table_html: bool = False
 
     def __post_init__(self) -> None:
         if self.output_format is None:
@@ -1013,6 +1016,11 @@ def _print_plan(options: BatchOptions, plan: BatchPlan, ledger: Ledger) -> None:
         console.print(f"  {options.out}/{TABLES_DIRNAME}/<table>/part-*.parquet", soft_wrap=True)
     elif options.output_format == "jsonl-zst":
         console.print(f"  {options.out}/{SHARDS_DIRNAME}/part-*.jsonl.zst", soft_wrap=True)
+    elif options.output_format == "bibr":
+        console.print(
+            f"  {options.out}/{SHARDS_DIRNAME}/part-*.bibr (profile {options.archive_profile})",
+            soft_wrap=True,
+        )
     else:
         console.print(f"  {options.out}/<paper_id>.json", soft_wrap=True)
     console.print(f"  {options.out}/{LEDGER_FILENAME}", soft_wrap=True)
@@ -1211,7 +1219,7 @@ def _execute(
         "build_sha": context_holder["context"].build_sha,
         "executor": options.executor,
         "output_format": options.output_format,
-        "tables": options.tables and options.output_format != "jsonl-zst",
+        "tables": options.tables and options.output_format not in ("jsonl-zst", "bibr"),
         "shard_size": options.shard_size,
         "options": dict(options.cli_options),
         "inputs": list(options.inputs),
@@ -1306,13 +1314,19 @@ def _execute(
 
     publisher: ShardPublisher | None = None
     if options.output_format == "parquet":
-        from bibr.export.tables import StreamingTablesWriter
+        from bibr.export.tables import DEFAULT_COMPRESSION_LEVEL, StreamingTablesWriter
 
+        pq_level = (
+            options.compression_level
+            if options.compression_level is not None
+            else DEFAULT_COMPRESSION_LEVEL
+        )
         publisher = ShardPublisher(
             StreamingTablesWriter(
                 options.out / TABLES_DIRNAME,
                 papers_per_shard=options.shard_size,
                 allow_duplicate_ids=options.force,
+                compression_level=pq_level,
             ),
             ledger,
             show_verdict,
@@ -1320,8 +1334,35 @@ def _execute(
     elif options.output_format == "jsonl-zst":
         from bibr.export.corpus import ShardedJsonlZstWriter
 
+        zst_level = options.compression_level if options.compression_level is not None else 3
         publisher = ShardPublisher(
-            ShardedJsonlZstWriter(options.out / SHARDS_DIRNAME, shard_size=options.shard_size),
+            ShardedJsonlZstWriter(
+                options.out / SHARDS_DIRNAME,
+                shard_size=options.shard_size,
+                compression_level=zst_level,
+            ),
+            ledger,
+            show_verdict,
+        )
+    elif options.output_format == "bibr":
+        from bibr.export.archive import (
+            DEFAULT_ARCHIVE_COMPRESSION_LEVEL,
+            ShardedArchiveWriter,
+        )
+
+        arch_level = (
+            options.compression_level
+            if options.compression_level is not None
+            else DEFAULT_ARCHIVE_COMPRESSION_LEVEL
+        )
+        publisher = ShardPublisher(
+            ShardedArchiveWriter(
+                options.out / SHARDS_DIRNAME,
+                shard_size=options.shard_size,
+                profile=options.archive_profile,
+                compression_level=arch_level,
+                drop_table_html=options.drop_table_html,
+            ),
             ledger,
             show_verdict,
         )
@@ -1520,6 +1561,19 @@ def _execute(
                 f"{output_report.papers} {_papers(output_report.papers)} {ui.ARROW} "
                 f"{escape(str(output_report.out_dir))}/ "
                 f"({n_shards} {'shard' if n_shards == 1 else 'shards'})",
+            )
+    elif options.output_format == "bibr":
+        from bibr.export.archive import ShardedArchiveReport
+
+        if isinstance(output_report, ShardedArchiveReport) and output_report.papers:
+            from rich.markup import escape
+
+            n_shards = len(output_report.shards)
+            ui.ok(
+                console,
+                f"{output_report.papers} {_papers(output_report.papers)} {ui.ARROW} "
+                f"{escape(str(output_report.out_dir))}/ "
+                f"({n_shards} .bibr {'shard' if n_shards == 1 else 'shards'})",
             )
     elif options.tables:
         write_batch_tables(options.out, ledger, entries, console=console)

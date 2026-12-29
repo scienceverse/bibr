@@ -33,7 +33,12 @@ shows within 2 seconds and probe traffic does not multiply requests to them.
 
 #### `POST /papers/extract`
 
-Extract metadata from a scientific paper synchronously. Returns JSON.
+Extract metadata from a scientific paper synchronously. Returns JSON by
+default; pass `?format=bibr` (or `Accept: application/vnd.bibr.archive+zip`)
+for a lossless Zstd-compressed `.bibr` archive, or `?format=parquet` (or
+`Accept: application/vnd.apache.parquet`) for nested Parquet. `?tables=`
+projects JSON/Parquet responses to selected root tables and cannot be combined
+with `?format=bibr`.
 
 **Request:** `multipart/form-data`
 
@@ -132,8 +137,23 @@ plus timestamps — no result body. A `succeeded` status includes a
 #### `GET /papers/jobs/{id}/result`
 
 Returns the extracted paper JSON once the job has `succeeded` (same shape
-as `/papers/extract`'s response). Responds `409` while the job is still
-queued/running, or the job's original error and status code if it failed.
+as `/papers/extract`'s response, including optional `?format=json|parquet|bibr`,
+`Accept` negotiation, and `?tables=` projection for JSON/Parquet). Responds
+`409` while the job is still queued/running, or the job's original error and
+status code if it failed.
+
+#### `POST /papers/jobs/results`
+
+Fetch up to 500 finished job results in a single response. Send JSON
+`{"job_ids": [...], "format": "jsonl-zst" | "jsonl" | "parquet" | "bibr"}`
+(default `"jsonl-zst"`). With `"format": "bibr"`, returns a single multi-paper
+`.bibr` archive (`application/vnd.bibr.archive+zip`, optional
+`"profile": "full" | "core"`, default `"full"`); duplicate `paper_id` values
+across jobs return `409` (use `jsonl-zst`/`parquet` or fetch duplicate jobs
+separately), and batches exceeding 128 MiB of raw JSON return `413`. Optional
+`"tables"` projects NDJSON/Parquet responses and cannot be combined with
+`"format": "bibr"`. Response headers `X-Bibr-Succeeded-Count` and
+`X-Bibr-Missing-Count` report included and missing jobs.
 
 #### `GET /papers/jobs/{id}/references`
 

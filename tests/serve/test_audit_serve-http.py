@@ -125,7 +125,8 @@ def test_extract_gzips_a_large_body_itself_off_the_event_loop(monkeypatch):
         )
         assert response.status_code == 200
         assert response.headers["content-encoding"] == "gzip"
-        assert response.headers["vary"] == "Accept-Encoding"
+        vary_tokens = {t.strip().lower() for t in response.headers["vary"].split(",")}
+        assert {"accept", "accept-encoding"}.issubset(vary_tokens)
         assert response.content == expected  # httpx decoded the gzip body
         assert threads["compress"] != threads["loop"]
     finally:

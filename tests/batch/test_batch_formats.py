@@ -209,3 +209,89 @@ def test_batch_diagnostics_flag_forwarded_to_local_and_remote(
     )
     assert _run_batch(args) == 0
     assert "include_diagnostics=true" in capsys.readouterr().out
+
+
+def test_batch_bibr_format_sharding_resume_force_and_export(
+    pdf_corpus: Path, tmp_path: Path, monkeypatch, capsys
+):
+    from bibr.export.archive import inspect_archive, iter_archive, read_archive
+    from bibr.local.cli.export_json import run_export_json
+    from bibr.local.cli.pack import run_pack
+
+    stub1 = _V13StubChewMany(title_prefix="ArchV1")
+    monkeypatch.setattr("bibr.batch.runner.open_chew_many", lambda local: stub1)
+    out = tmp_path / "out_bibr"
+    parser = _build_parser()
+
+    args = parser.parse_args(
+        [
+            "batch",
+            str(pdf_corpus),
+            "--out",
+            str(out),
+            "--no-llm",
+            "--format",
+            "bibr",
+            "--shard-size",
+            "2",
+            "--compression-level",
+            "9",
+        ]
+    )
+    assert _run_batch(args) == 0
+    shard_files = sorted(p.name for p in (out / "shards").glob("part-*.bibr"))
+    assert shard_files == ["part-00001.bibr", "part-00002.bibr"]
+    assert not (out / "tables").exists()
+    assert sorted(p["paper_id"] for p in iter_archive(out / "shards")) == ["p1", "p2", "p3"]
+    assert read_archive(out / "shards", "p1")["metadata"]["title"] == "ArchV1 p1"
+
+    # Resume with a 4th paper appends part-00003.bibr without re-running p1-p3.
+    (pdf_corpus / "p4.pdf").write_bytes(b"%PDF-1.4\np4")
+    stub2 = _V13StubChewMany(title_prefix="ArchV2")
+    monkeypatch.setattr("bibr.batch.runner.open_chew_many", lambda local: stub2)
+    assert _run_batch(args) == 0
+    assert stub2.calls == [["p4"]]
+    assert sorted(p.name for p in (out / "shards").glob("part-*.bibr")) == [
+        "part-00001.bibr",
+        "part-00002.bibr",
+        "part-00003.bibr",
+    ]
+
+    # --force overwrites p2 in part-00004.bibr -> newest shard wins!
+    stub3 = _V13StubChewMany(title_prefix="ArchV3")
+    monkeypatch.setattr("bibr.batch.runner.open_chew_many", lambda local: stub3)
+    args_force = parser.parse_args(
+        [
+            "batch",
+            str(pdf_corpus / "p2.pdf"),
+            "--out",
+            str(out),
+            "--no-llm",
+            "--format",
+            "bibr",
+            "--force",
+        ]
+    )
+    assert _run_batch(args_force) == 0
+    assert read_archive(out / "shards", "p2")["metadata"]["title"] == "ArchV3 p2"
+
+    # `bibr export-json <batch_root> --paper-id p2` resolves the latest committed version.
+    capsys.readouterr()
+    assert (
+        run_export_json(parser.parse_args(["export-json", str(out), "--paper-id", "p2", "-o", "-"]))
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["metadata"]["title"] == "ArchV3 p2"
+
+    # `bibr pack <batch_root> -o consolidated.bibr` consolidates latest versions into one archive.
+    consolidated = tmp_path / "consolidated.bibr"
+    assert (
+        run_pack(
+            parser.parse_args(["pack", str(out), "-o", str(consolidated), "--profile", "core"])
+        )
+        == 0
+    )
+    info = inspect_archive(consolidated)
+    assert info.papers == 4
+    assert info.profile == "core"
+    assert read_archive(consolidated, "p2")["metadata"]["title"] == "ArchV3 p2"

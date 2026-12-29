@@ -240,6 +240,7 @@ def _grouped_options(parser: argparse.ArgumentParser) -> list[str] | None:
 #: against the parser by tests/test_docs_ref_core.py.
 CLI_CHEAT_SHEET: tuple[tuple[str, str], ...] = (
     ("Extract one paper to a JSON file", "bibr chew paper.pdf -o paper.json"),
+    ("Extract one paper to a compressed `.bibr` archive", "bibr chew paper.pdf -o paper.bibr"),
     ("Try the sample paper that ships with bibr", "bibr chew --sample -o sample.json"),
     ("Summarize a result and its warnings", "bibr inspect paper.json"),
     ("Every paper in a folder", "bibr chew papers/ -o results/"),
@@ -260,6 +261,7 @@ CLI_CHEAT_SHEET: tuple[tuple[str, str], ...] = (
         "bibr references results/ -o refs.bib",
     ),
     ("Results to Parquet tables", "bibr tables results/ --out tables/"),
+    ("Pack exports into one compressed `.bibr` archive", "bibr pack results/ -o corpus.bibr"),
     ("Run a resumable batch (partitioned Parquet by default)", "bibr batch papers/ --out corpus/"),
     ("Export the latest JSON for each paper", "bibr export-json corpus/ -o papers-json/"),
     ("Check this machine and your configuration", "bibr doctor"),

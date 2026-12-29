@@ -283,6 +283,34 @@ JSON from an existing Parquet batch, use
 `bibr export-json batch/ -o papers-json/`. See the
 [batch output layout](batch.md#output-layout) for details.
 
+## Archival containers (`.bibr`)
+
+Save one `Result` or a multi-paper corpus into a compressed, lossless `.bibr`
+archive container with `Result.save()`, `bibr.write_archive()` and
+`bibr.ArchiveWriter`.
+
+```python
+import bibr
+
+result = bibr.chew("paper.pdf")
+result.save("paper.bibr")                        # lossless full profile (zstd-19)
+same = bibr.Result.load("paper.bibr")
+
+results = bibr.chew("papers/")
+report = bibr.write_archive(results, "corpus.bibr", profile="full")
+print(report.papers, f"{report.compression_ratio:.1f}x")
+
+paper = bibr.Result.load("corpus.bibr", paper_id="study")
+info = bibr.inspect_archive("corpus.bibr")       # fast index read without decoding papers
+for doc in bibr.iter_archive("corpus.bibr"):
+    print(doc["paper_id"], doc["metadata"]["title"])
+```
+
+Pass `profile="core"` to store the portable Core Paper Schema without internal
+extraction receipts, or `compression_level=1..22` (default `19`). `write_archive()`
+accepts `Result` objects, raw export dicts, `.json`/`.jsonl.zst`/`.bibr` paths,
+Parquet tables directories and `bibr batch` directories.
+
 ## Options
 
 `chew()` (and `Chewer`, below) accept keyword options that mirror the `bibr
