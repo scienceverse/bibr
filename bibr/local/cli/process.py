@@ -401,16 +401,23 @@ def _write_chunk_results(
             errors += 1
             continue
 
-        processed += 1
-
         if archive_writer is not None:
-            archive_writer.add(fs.result_json)
+            try:
+                archive_writer.add(fs.result_json)
+            except ValueError as exc:  # this paper cannot be stored, the others can
+                console.print(
+                    f"  [red]✗ {escape(fs.path.name)}:[/red] {escape(str(exc))}", soft_wrap=True
+                )
+                errors += 1
+                continue
+            processed += 1
             console.print(
                 f"  [green]✓ {escape(fs.path.name)}[/green] → {escape(str(archive_writer.out_path))}"
             )
             _print_validation_line(console, fs.result_json)
             continue
 
+        processed += 1
         sink = fs.artifact_sink
         sink_path = sink.destination_path(fs) if sink is not None else None
 
@@ -727,6 +734,20 @@ async def _run_process(args) -> None:
         ui.error(
             console,
             f"--format json conflicts with .bibr output path {escape(str(raw_output))}.",
+        )
+        sys.exit(2)
+    if (
+        requested_fmt == "bibr"
+        and raw_output is not None
+        and not is_batch
+        and not is_bibr_path
+        and not raw_output.endswith(("/", "\\"))
+        and not Path(raw_output).is_dir()
+    ):
+        # The file's ending decides what is written into it.
+        ui.error(
+            console,
+            f"--format bibr needs an output file that ends in .bibr, not {escape(str(raw_output))}.",
         )
         sys.exit(2)
     output_ext = ".bibr" if (requested_fmt == "bibr" or is_bibr_path) else ".json"
