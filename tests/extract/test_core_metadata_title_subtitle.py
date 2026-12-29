@@ -144,6 +144,10 @@ def test_join_follows_the_printed_punctuation(model_title, row, expected):
         _row("c2", "Journal of Classroom Gardening"),
         _row("c2", "(Continued from the previous issue)"),
         _row("c2", "Dear Editor,"),
+        # A note on the manuscript.
+        _row("c2", "This manuscript is a preprint and has not been peer-reviewed yet."),
+        _row("c2", "This paper has been accepted for publication"),
+        _row("c2", "Short running title: Seasonal color"),
         _row("c2", _BODY),
         # A parallel title in another language or script.
         _row("c2", "Cambio de color estacional en los huertos escolares"),

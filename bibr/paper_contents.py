@@ -611,6 +611,18 @@ TITLE_NAME_LABELS = frozenset(
 )
 
 
+# What a line below the title opens with when it does not go on with it: the label of its
+# short form, or a word about the manuscript ("This paper is under review").
+_WORK = r"(?:paper|manuscript|article|pre-?print|chapter|version|draft)"
+NOT_TITLE_LINE_RE = re.compile(
+    r"\W*(?:(?:(?:(?:short|running|abbreviated)\s+){1,2}(?:title|head(?:er|ing|line)?)|kolumnentitel|"
+    r"kurztitel|titre\s+court|titre\s+courant|t[ií]tulo\s+(?:corto|abreviado|resumido)|"
+    r"titolo\s+breve)\s?[:：]|manuscript\s+draft\s?-"
+    rf"|this\s+(?:{_WORK}\s+(?:is|has|was|will|may|might)|is\s+(?:an?|the)\s+(?:\S+\s+){{0,3}}?{_WORK})\b)",
+    re.IGNORECASE,
+)
+
+
 # Printed journal/proceedings mastheads. Like the furniture labels above, these
 # are needed both in the structure layer (a masthead repeated as a page banner
 # must stay demoted) and in the extract layer (it must never be selected as the
