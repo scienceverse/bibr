@@ -473,13 +473,13 @@ class _BibrSettings(BaseSettings):
 # this, a hand-set provider kept the Gemini default and the provider answered
 # 404 for a model it does not serve.
 DEFAULT_LLM_MODELS: dict[str, str] = {
-    "google": "gemini-3.5-flash-lite",
-    "openai": "gpt-5-nano",
+    "google": "gemini-helium",
+    "openai": "gpt-6-luna",
     # Haiku 5.5 is the recommended hosted extraction model
     # (docs/guides/extraction-models.md).
     "anthropic": "claude-haiku-5-5",
-    "groq": "llama-3.3-70b-versatile",
-    "ollama": "gpt-oss:20b",
+    "groq": "qwen/qwen3.8-27b",
+    "ollama": "qwen4:35b-a3b",
 }
 
 
@@ -1476,9 +1476,10 @@ class OcrVisionOptions(_BibrSettings):
         description='Vision LLM provider for OCR: "google" (default), "openai", "anthropic".',
     )
     model: str = Field(
-        "gemini-3-flash-preview",
-        description="Vision LLM model for OCR. Unset, the anthropic OCR backend uses "
-        "claude-haiku-5-5 instead of this Gemini default; set it for the openai backend.",
+        DEFAULT_LLM_MODELS["google"],
+        description="Vision LLM model for OCR. Unset, each cloud backend uses its "
+        "provider default (gemini-helium for gemini, claude-haiku-5-5 for anthropic, "
+        "gpt-6-luna for openai).",
     )
     base_url: str | None = Field(None, description="Vision LLM base URL override.")
     rate_limit_rpm: int = Field(
@@ -1518,7 +1519,7 @@ class FigureOptions(_BibrSettings):
         "google",
         description='Vision LLM provider: "google" (default), "openai", "anthropic".',
     )
-    model: str = Field("gemini-3-flash-preview", description="Vision LLM model.")
+    model: str = Field(DEFAULT_LLM_MODELS["google"], description="Vision LLM model.")
     base_url: str | None = Field(None, description="Vision LLM base URL override.")
     rate_limit_rpm: int = Field(30, description="Rate limit in requests per minute.")
     max_tokens: int = Field(8192, description="Max completion tokens per figure call.")

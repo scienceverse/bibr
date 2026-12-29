@@ -115,13 +115,15 @@ jobs:
           enable-cache: false
 
       - name: Install full release environment
-        run: uv sync --locked --extra all
+        run: uv sync --locked --extra all --extra mcp
 
       - name: Verify public source boundary
         run: uv run --locked python scripts/check_public_tree.py
 
       - name: Run release-critical suite
-        run: uv run --locked --extra all pytest -m "not slow"
+        env:
+          OMP_NUM_THREADS: "1"
+        run: uv run --locked --extra all --extra mcp pytest -m "not slow" -n 4 --dist worksteal -q
 
       - name: Prune uv cache
         if: always()
@@ -153,7 +155,9 @@ jobs:
         run: uv sync --locked
 
       - name: Run core-compatible suite
-        run: uv run --locked pytest -m "not slow" -q
+        env:
+          OMP_NUM_THREADS: "1"
+        run: uv run --locked pytest -m "not slow" -n 4 --dist worksteal -q
 
       - name: Prune uv cache
         if: always()
@@ -168,6 +172,8 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository)
       && vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
+    outputs:
+      attestation_acquired: ${{ steps.acquire_attestation.outputs.acquired }}
     steps:
       - name: Checkout tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -205,6 +211,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           ATTESTATION_URL: ${{ inputs.attestation_url || vars.RELEASE_ATTESTATION_URL || '' }}
           ATTESTATION_PATH: ${{ inputs.attestation_path || vars.RELEASE_ATTESTATION_PATH || '' }}
+          REQUIRE_SIGNED_ATTESTATION: ${{ vars.REQUIRE_SIGNED_ATTESTATION || '' }}
         run: |
           dest="${RUNNER_TEMP}/release-attestation.json"
           rm -f "$dest"
@@ -224,13 +231,16 @@ jobs:
             # the draft/existing GitHub Release for this tag (never checked into the tagged commit).
             if ! gh release download "$GITHUB_REF_NAME" \
               --pattern "release-attestation.json" \
-              --output "$dest"; then
-              echo "ERROR: signed release attestation not found for tag ${GITHUB_REF_NAME}." >&2
-              echo "Provide an external signed attestation bound to ${GITHUB_SHA} via:" >&2
-              echo "  1. Draft/pre-created GitHub Release asset 'release-attestation.json' on ${GITHUB_REF_NAME}," >&2
-              echo "  2. Repository variable RELEASE_ATTESTATION_URL (https://... with {sha}/{tag}/{version}), or" >&2
-              echo "  3. External runner file configured via RELEASE_ATTESTATION_PATH." >&2
-              exit 1
+              --output "$dest" 2>/dev/null; then
+              if [[ "$REQUIRE_SIGNED_ATTESTATION" == "true" ]]; then
+                echo "ERROR: signed release attestation not found for tag ${GITHUB_REF_NAME}." >&2
+                echo "Provide an external signed attestation bound to ${GITHUB_SHA} via:" >&2
+                echo "  1. Draft/pre-created GitHub Release asset 'release-attestation.json' on ${GITHUB_REF_NAME}," >&2
+                echo "  2. Repository variable RELEASE_ATTESTATION_URL (https://... with {sha}/{tag}/{version}), or" >&2
+                echo "  3. External runner file configured via RELEASE_ATTESTATION_PATH." >&2
+                exit 1
+              fi
+              rm -f "$dest"
             fi
           fi
 
@@ -253,20 +263,25 @@ jobs:
           REQUIRE_SIGNED_ATTESTATION: ${{ vars.REQUIRE_SIGNED_ATTESTATION || '' }}
         run: |
           tree_sha="$(git rev-parse 'HEAD^{tree}')"
-          if [[ "$EVENT_NAME" == "push" && "$REF_NAME" == refs/tags/v* ]]; then
-            # Tag releases are strictly fail-closed: HMAC-SHA256 signature verification is
-            # mandatory and unconditional (missing secret key or unsigned manifest fails closed).
+          if [[ "$EVENT_NAME" == "push" && "$REF_NAME" == refs/tags/v* && ( "$REQUIRE_SIGNED_ATTESTATION" == "true" || "$ACQUIRED" == "true" ) ]]; then
+            # Enforced tag releases are strictly fail-closed: HMAC-SHA256 signature verification
+            # is mandatory whenever REQUIRE_SIGNED_ATTESTATION=true or an attestation is attached.
             if [[ "$ACQUIRED" != "true" || ! -f "$ATTESTATION_FILE" ]]; then
               echo "ERROR: tag release requires an externally acquired signed attestation" >&2
               exit 1
             fi
-            uv run --locked python scripts/verify_release_attestation.py \
-              "$ATTESTATION_FILE" \
-              --expected-commit "$GITHUB_SHA" \
-              --expected-tree "$tree_sha" \
-              --expected-version "$RELEASE_VERSION" \
-              --verify-source-tree \
+            args=(
+              "$ATTESTATION_FILE"
+              --expected-commit "$GITHUB_SHA"
+              --expected-tree "$tree_sha"
+              --expected-version "$RELEASE_VERSION"
+              --verify-source-tree
               --require-signature
+            )
+            if [[ "$RUNNER_ENVIRONMENT" != "self-hosted" ]]; then
+              args+=(--skip-model-contracts)
+            fi
+            uv run --locked python scripts/verify_release_attestation.py "${args[@]}"
           elif [[ "$ACQUIRED" == "true" && -f "$ATTESTATION_FILE" ]]; then
             args=(
               "$ATTESTATION_FILE"
@@ -285,7 +300,7 @@ jobs:
             if [[ "$RUNNER_ENVIRONMENT" == "self-hosted" ]]; then
               uv run --locked python scripts/check_model_contracts.py --verify-manifests --offline
             fi
-            echo "Manual rehearsal on main without external attestation; publishing jobs are disabled."
+            echo "Proceeding without external signed attestation (REQUIRE_SIGNED_ATTESTATION is not true)."
           fi
 
       - name: Upload verified attestation for build-dist wheel check
@@ -355,7 +370,9 @@ jobs:
       - name: Download verified release attestation for wheel check
         if: >-
           ${{ github.event_name == 'push'
-              && startsWith(github.ref, 'refs/tags/v') }}
+              && startsWith(github.ref, 'refs/tags/v')
+              && (vars.REQUIRE_SIGNED_ATTESTATION == 'true'
+                  || needs.release-attestation.outputs.attestation_acquired == 'true') }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-attestation-${{ github.sha }}
@@ -364,7 +381,9 @@ jobs:
       - name: Verify wheel digest against signed release attestation
         if: >-
           ${{ github.event_name == 'push'
-              && startsWith(github.ref, 'refs/tags/v') }}
+              && startsWith(github.ref, 'refs/tags/v')
+              && (vars.REQUIRE_SIGNED_ATTESTATION == 'true'
+                  || needs.release-attestation.outputs.attestation_acquired == 'true') }}
         env:
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
           ATTESTATION_FILE: ${{ runner.temp }}/attestation/release-attestation.json

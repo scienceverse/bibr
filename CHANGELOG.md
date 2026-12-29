@@ -6,1103 +6,337 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-Standard mode puts fewer numbers of a table into the wrong row or under the wrong
-column name, and names the tables to check first.
+## [0.10.0] - 2026-12-29
 
-**When you upgrade**
+bibr reads papers better in every mode. The largest steps are in Standard mode, which
+needs no language model, and in scanned papers. This release compares itself with 0.9.6.
 
-- bibr downloads a new table model (124 MB) when it first reads a PDF with a table.
-  The old one is no longer used.
-- A computer without internet access needs this model first. Read a PDF with a table
-  while it is online, or copy the model there. Without it, bibr only warns and rebuilds
-  tables from the positions of the words alone, which is much worse.
-- Papers in the OCR cache are read again once.
-- With one of bibr's own language models, `--xl` and `--llm` also need the model that
-  Standard mode reads title pages with (0.3 GB). bibr downloads it if it is not there yet.
-- If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old model, remove the
-  setting. bibr cannot use that model any more: it logs a warning and rebuilds tables
-  from the positions of the words alone.
-- If `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` or
-  `GROQ_BASE_URL` in your environment names a public host with plain `http://`, bibr no
-  longer sends your key there. Use `https://`, or set `LLM_ALLOW_INSECURE_HTTP=true`.
+**In brief**
 
-### Added
+- **Tables.** A new model and many repairs put more numbers into the right row and under
+  the right name. bibr names the tables whose numbers you should check.
+- **Scans.** `--ocr` reads raised numbers, symbols and statistics as printed. Its author
+  names, affiliations and citations are now nearly as good as with `--xl`.
+- **Title pages.** More papers have the right authors, addresses, corresponding author and
+  abstract: letters, manuscripts, Word files, and papers with a title page in two languages.
+- **Citations.** More are found, each place has a row of its own, and fewer go to the wrong
+  reference.
+- **Headings** nest as they are printed, and labels of the page are no sections any more.
+- **Standard mode** also gives the roles of authors, more funders and grant numbers, and the
+  institution in an affiliation.
+- **Warnings** about authors and abstracts come only where bibr has found something wrong.
+- **Long runs** publish their results every 10 minutes, and need less time and memory on a CPU.
+- `--ocr` and `--llm` can be turned on separately. `--xl` still means both.
 
-- Standard mode names the tables whose numbers may stand in the wrong row or column.
-  The new warning `VAL_TABLE_SUSPECT` in `extraction.validation.issues` gives their
-  numbers and pages, and `evidence_ids` their `table_id` (`table:2`). `bibr chew`,
-  `bibr inspect` and the demo show it. It never holds back a result. In our tests it
-  named 15% of the tables. Nearly half of these had a mistake, and one in ten of the
-  others.
-- Standard mode gives authors their roles. It reads the author-contributions statement,
-  as a list ("Conceptualization: A.P., B.L.") or as sentences ("A.P. designed the
-  study"), and fills `role` and `credit_roles`, which only XL mode did. No language
-  model is involved. In 200 new papers it found 97% of the roles in the publisher's XML,
-  and 98% of the roles it gave were right.
-- XL mode reads the roles with the same rules, which find more of them than its language
-  model and get fewer wrong. It asks the model only where the rules read nothing.
-  `CONTRIBUTION_RULES=false` asks the model for every paper, as before.
-- `evaluation.jats_metrics` scores p-values, test statistics, tables, headings,
-  paragraphs, statements and grant numbers against the publisher's XML. New
-  measures: numbers in the right row and column of a table, with and without the
-  right row label and column name, and p-values with a power of ten that a
-  program can read.
-- `evaluation.paper_shares` gives the share of papers without any mistake for
-  each measure, and the shares with something missing, something false, or both.
-- `evaluation.evaluate` accepts each printed version of a title or a name when the
-  gold lists several (`title_alternatives`, `name_alternatives`).
-
-### Changed
-
-- With one of bibr's own language models, which `--llm local` loads unless you name
-  another, `--xl` and `--llm` read title, authors, abstract and keywords the way Standard
-  mode does. They ask the language model only for what that reading misses, or more likely
-  has wrong than right. In our 420 test papers the abstracts were better, the author lists
-  at least as good, and a run took about 20% less time. With any other model nothing
-  changes. `ML_FRONT_TAGGER_MODE=off` asks the language model for everything, as before.
-- Standard mode finds the rows and columns of tables with another model,
-  [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl) by APEX:E3. bibr loads it from
-  [our unchanged copy](https://huggingface.co/scienceverse/bibr-ae3-tl). It looks at the
-  whole page, the old one only at the cut-out table. All words and numbers still come
-  from the PDF.
-  In the [300 new papers](LIMITATIONS.md#on-300-new-papers), 13% of the tables now have
-  a number in the wrong row, or a wrong row or column name; in 0.10.0 it was 26%. We
-  also used these papers to improve the reading. In 300 other papers, the share fell
-  from 24% to 14%.
-- bibr corrects the model where the printed words show more than it found. It adds
-  missed rows and columns, divides rows that share a box, and counts all lines of a
-  header as header rows. In a list of abbreviations, each entry is a row. Raised and
-  lowered marks stay with the word they belong to.
-- A name in the first column that stands for several rows is more often one merged
-  cell. `contents` repeats it in each of these rows, where it often left the later
-  rows empty.
-- A note below the last row that belongs to the table's area gets a row of its own.
-  Before, its words ran into the cells above.
-- bibr warns about authors and abstracts only where it has found something wrong.
-  `VAL_AUTHOR_MISSING` gives the names in the byline that the list of authors lacks,
-  `VAL_AUTHOR_UNGROUNDED` the authors that the paper does not print, or that stand in
-  another place of the byline. `VAL_ABSTRACT_SUSPECT` comes when the paper does not
-  print the words of the abstract, when it stops in the middle of a sentence, when it
-  holds keywords, dates, an address or a licence, or when it is very long. On 272
-  papers we had not used before, these warnings and `VAL_AUTHOR_UNCHECKED` named 92
-  papers instead of 215, and 82 of them had such a mistake; before, it was 111. The
-  extracted data are the same.
-- `VAL_ABSTRACT_SUSPECT` has new reasons: `other_text`, `no_sentence_end` and
-  `length_gt_4000`. The reasons `cross_boundary` and `length_gt_2500` are gone.
-- In Standard mode, `FRONT_TAGGER_FLAGGED` comes when the model for the first pages
-  holds its answer for more likely wrong than right, or when bibr found a fault in it.
-  Before, it came below 90% confidence.
-- `bibr serve` does not start when `JOBS_TTL_SECONDS` is below 1. With such a value,
-  a finished job was gone before its client could fetch the result. Remove the
-  setting for the default of one hour, or set the time you want.
-- `bibr serve` answers `408` when no part of a request body arrives for 60 seconds,
-  or when an upload does not finish arriving within 10 minutes.
-  `bibr batch --serve-url` sends such a paper again. bibr 0.9.6 and older record it
-  as failed (`http_408`): update the client, or run the batch again with
-  `--retry-failed`.
-- `POST /papers/jobs/status` and `POST /papers/jobs/results` take bodies up to
-  1 MiB. The 500 ids they accept need about 18 KB.
-- With `PIPELINE_RESTART_WORKERS=true`, async jobs that still wait in the queue when
-  the worker dies stay `queued` and run on the new worker. Before, all of them
-  failed with it. The papers in work still fail with `503`, and so do the waiting
-  ones when no new worker is ready after 10 minutes.
-- `docker-compose.yml` gives `bibr serve` 40 seconds to stop, so that open requests
-  (`POST /papers/extract`) can finish. With Docker's default of 10 seconds it was
-  killed. The server does not wait for async jobs: they end when it stops, and have
-  to be sent again.
-- The mode switch and preset selector of the web demo are off while papers are read
-  on ZeroGPU. They changed the page only: the GPU worker keeps the startup
-  configuration.
-
-### Fixed
-
-- **`bibr serve` keeps taking uploads.** Clients that stopped sending or trickled
-  bytes indefinitely in the middle of an upload could block all others until they
-  hung up. After a clean-up of `/tmp` had removed the server's upload folder, every
-  upload failed until a restart; the server now makes the folder again, and refuses
-  to write, sweep, or delete inside a folder replaced by a symlink or another user.
-- **Large inputs hold up the other requests of `bibr serve` less.** Large JSON
-  bodies on the two bulk job routes are refused, and the step that looks for the
-  title and authors in very long HTML, XML, ePub and Word files is faster and runs
-  beside the other work.
-- Malformed requests get `400` instead of `500` or `503`: JSON that is nested too
-  deeply, half an emoji in a job id, a table name or an option, and a form with a
-  character set that cannot be read. Half an emoji in a file name is replaced with
-  `U+FFFD`; before, the status of that job could not be read.
-- **The web demo shows the settings it uses.** After somebody switched the mode or
-  chose a preset, other pages still showed the old settings, also after a reload. So
-  a paper could go to a cloud LLM, OCR endpoint, or Crossref while the page said
-  something else. The page is now up to date after a reload, shows endpoint URLs and
-  Crossref enrichment, and reads no paper while the page shows stale settings.
-- Choosing another file in the web demo stops the paper that is still being read.
-  Before, its result came up beside the name of the new file.
-- `save_paper` and `save_references` of the MCP server keep the old file when the new
-  one cannot be written, for example on a full disk, and leave no part of a file
-  behind that blocks the next try. A file with a second hard link, or in a folder
-  that takes no new file, is written in place as before.
-- The REST API reference now documents the two bulk job routes
-  (`POST /papers/jobs/status` and `POST /papers/jobs/results`) alongside the upload
-  timeout and worker-restart behaviour.
-- **The corresponding author is the one whom the paper names.** bibr missed them when the
-  contact line is a heading, stands in a box beside the text or behind the references, or
-  is only a star in the list of authors, and gave some addresses to another author. In a
-  test on 443 papers that bibr had not been adapted to, the right authors were marked in
-  97.1% of them instead of 95.5%, and 89.9% of the addresses were found instead of 87.4%.
-  Formats that were still missed there (of Springer, Nature, BMC, BMJ and JMIR) are read
-  now, too.
-- An address that spells no author goes to the one it is printed for: behind the name in a
-  list of all authors, behind the number of an affiliation that only one author has, or
-  behind initials ("B. M.: sepa45@x.org"). The second address of an author no longer goes to
-  a coauthor. In 299 manuscripts from PsyArXiv, 12 addresses stood with the wrong author, and
-  22 authors had none although the paper prints it.
-- Authors, addresses and the contact line of a title page are rows of their own where
-  each is printed in its own text box, or the addresses are numbered. Some ran together,
-  and an address or the corresponding author was missing. E-mail addresses that the page
-  breaks before their last part ("jdoe@west. ac.uk") are read whole.
-- The second e-mail address of an author no longer goes to another author. In
-  "Corresponding author: Ana Lindqvist, ana1@gmail.com, alindqvist@uni.edu", bibr gave the
-  second one to somebody without an address and marked them as corresponding too.
-- The reference list of a scanned paper holds fewer invented lines (`--ocr` and `--xl`).
-  When a page is scanned a little askew, the box of a reference cuts the line above or
-  below it in half. The OCR model made up the rest, so a wrong DOI stood in front of the
-  next reference, or a reference was listed twice. This concerned 27 of 90 papers
-  in a test with imitated scans. The number of references is now right in 81% of them,
-  before in 79%.
-- Numbers with "11" in a table stay whole. In some fonts the two ones stand far
-  apart, and bibr read "0.311" as "0.31 1" and "11.4" as "1 1.4". This concerned
-  about one table in 40, in journals of Dove, BMC and SpringerOpen.
-- A comma in a table stays with its number or word. In some fonts bibr read "1,614" as
-  "1 , 614" and "adults," as "adults ,". This concerned about one paper in ten, mostly
-  in its texts.
-- PDFs made with "Microsoft Print to PDF" and the font Calibri keep all their letters.
-  bibr read "attention" as "aƩenƟon" and "after" as "aŌer", up to 1,800 times in one
-  manuscript. This concerned 2 of 300 manuscripts from PsyArXiv.
-- The last row of a table keeps its decimal points and commas. When the detected
-  table ended in the middle of that row, bibr read "0.855" as "0 855" and "2,4" as
-  "24". This concerned about one paper in 200.
-- A table that goes on over the page is one table also when it is printed sideways, and
-  when only a note says so ("(Continued)"). bibr exported each part as a table of its own
-  in 18 of 787 papers.
-- A row that a page break leaves alone stays in its table. When only the column names
-  fitted on a page, the table lost them and its title, and a last row alone on the next
-  page was missing. This concerned about one manuscript in 55.
-- A table keeps its title when its label stands on a line of its own ("Table 2."), when
-  the caption is printed up the page, and when it opens the page like a page head. 28
-  tables in 23 of 787 papers get their title.
-- A page head that the layout model takes for text on one page no longer stands in the
-  middle of a sentence. This concerned most papers of JMIR's journals.
-- An abstract printed without a heading stands in a section of type `abstract`. The new
-  layout of the *Frontiers* journals prints none: `metadata.abstract` was right, but the
-  sentences stood in the section of the title. In 300 papers, 98% of the sentences of
-  such abstracts are in the right section now, up from 82%. A section headed "Abstract"
-  that had lost its type gets it back.
-- An abstract in XL mode no longer starts with its heading. The 2B model copied
-  "Abstract", "Resumen" or "RESUMO" along with the text in 18 of 720 papers. In two
-  others it gave a line of bibr's own prompt in place of the abstract.
-- **Text that a paper prints twice stays.** bibr took a line that stands on two pages for a
-  running head and left it out: the answers of a questionnaire, check boxes, prompts, or a
-  reference that the supplement lists again. This concerned one manuscript in 18. Such a line
-  is now a running head only near the edge and at the same height of two pages.
-- A saved web page that does not name its encoding keeps its accents. It is read as
-  windows-1252, and as a Central European, Baltic or Turkish encoding only when its
-  letters fit one of those clearly better. The parser's guess, used until now, was
-  wrong for 72 of 112 papers written this way. The encoding a page names is found
-  anywhere in the page, and a UTF-8 page with a few foreign bytes keeps its letters.
-- `REF_LLM_API_KEY` follows the rule for the other keys: bibr no longer sends it over
-  plain `http://` to a public host unless `LLM_ALLOW_INSECURE_HTTP=true`. A run with
-  `--refs ref-llm` stops before the first paper; a run that only reviews references
-  goes on with its local ones.
-- The same rule holds for the addresses that the libraries of OpenAI, Anthropic, Google
-  and Groq read from the environment on their own, such as `ANTHROPIC_BASE_URL`. An XL
-  run stops before the first paper and names the variable.
-- `bibr doctor` shows the reference settings a Standard run uses, and says when a
-  configured server is not used. It asks for `REDIS_PASSWORD` where the server would
-  refuse to start without it, and warns about a `REDIS_URL` it cannot read.
-- "Created with BioRender.com" below a figure is no longer listed as a link. An
-  address with a path (`BioRender.com/m3o0ecx`) still is.
-- **ORCID iDs stand with the right author.** An author could get somebody else's iD when
-  the iDs stand in a list below the authors, in front of the names or on the names
-  themselves, and when two authors share a family name. In 1,160 published papers this
-  happened to five authors, and now to none. bibr also finds iDs in a list that is set in
-  two columns, in author notes where the iD stands some lines below the name, and behind
-  names with an affiliation letter ("Berga,b"). In manuscripts, an iD behind a numbered
-  affiliation or an email address goes to the author with that affiliation or address, and
-  names and iDs set in two columns go together in their order. A list of iDs printed before
-  the references is no longer read as one of them.
-- **A paper no longer gets the DOI of a work it cites.** The layout model takes the first
-  or last line of some pages for a running head, also in the list of references, and
-  bibr read the DOI in it as the paper's own. This concerned about one in 50 manuscripts
-  from PsyArXiv. A DOI that a template prints where the real one will stand
-  ("10.1073/pnas.XXXXXXXXXX") doesn't count either.
-- **Manuscripts keep all their authors.** bibr could leave out an author in a numbered
-  list ("3. Ada Kell"), in a list with an institution behind each name ("Ada Kell,
-  Norland University") or in front of an affiliation number, and read the words in
-  brackets behind a name as one more author ("Ada Kell (Norland Nation)"). Authors in such
-  lists could have another author's affiliation or none. When a manuscript opens with its
-  own citation or with the heading "PREPRINT", bibr no longer misses its authors. When it
-  prints its title page a second time, before the supplement, the authors and their
-  addresses are in the text again. The word "correspondences" in an abstract no longer
-  makes every author a corresponding one.
-- **A web address in the reference list no longer ends it.** When the layout model took
-  such a line for a heading, the references behind it were missing.
-- **A paper's own volume and pages.** Standard mode left `metadata.volume` empty for two
-  of three papers, although most print it on their pages: "BMC Psychology (2026) 14:1934",
-  "J. Clin. Med. 2026, 15, 9498". bibr now reads the volume, the issue and the pages or
-  article number from the running heads, and the journal when it found none. A line about
-  another work ("Reprinted from ...") is left out, and a value that was found is never
-  replaced. `SELF_CITATION_METADATA=false` turns it off.
-- The citation under a heading that says only "CITATION", as Frontiers prints it, is read
-  like one after "Citation:".
-- An article number is no longer replaced by the pages of the PDF printed after it
-  ("9(1): 12, pp. 1-20" is article 12, not page 1). Pages from 1 without an issue
-  ("2026, 7, 1-16") count the PDF as well and are left out.
-
-**Sections and headings**
-
-- The text of a letter below "Dear Editor," is body text (`section_type` `intro`). In many
-  letters it had no type. A list of "Author ORCIDs" is a note about the authors
-  (`endnote`), and dates ("Published: July 24, 2026") and versions ("Reviewed preprint
-  v1") never belong to the part printed above them.
-- "Transparency and openness", which psychology journals ask for, is
-  `data_availability`. In Standard mode it could be an acknowledgment. "Case report" and
-  "Case presentation" below the abstract or introduction are `method`, as in PubMed. A
-  list of abbreviations has no type (`unknown`): it could count as discussion.
-- **Headings nest as they are printed.** In a paper without section numbers bibr put
-  every heading between two parts on level 2: the subsections of "Participants"
-  stood beside it, and the "Method" and "Results" of each study beside "Study 1".
-  bibr now reads the level from the way a heading is printed: its size, its weight,
-  italics, capitals, and whether it is centred. So the third level of a manuscript in
-  APA style is found, too. That needs a PDF with a text layer. Scans, papers that number
-  their headings, theses with chapters, and papers that print parts and subsections
-  alike are read as before.
-- **More headings are found.** The layout model can take a heading for a line of text, for
-  a running head when it stands at the edge of the page, or for the title of a second
-  article. It can also draw one box around a heading and the text below it ("Funding" over
-  "None."). What followed then counted as part of the section before. bibr now knows a
-  heading by its type: the paper prints its other headings in it, but not its text.
-- A line of the text at the top or bottom of a page is no longer left out as a running head.
-- The text of a manuscript below its title printed a second time, as APA style asks for, is
-  the section "Introduction".
-- The square that some journals print before a heading ("■ RESULTS") is no longer part of
-  it, and an answer with a box to tick ("☐ Yes") is no heading.
-- A heading and the first subsection right below it ("Methods" over "Study site") are
-  two headings where print shows it. bibr read some of them as one, "Methods Study
-  site". A heading that the layout model cut into two is one.
-- A numbered study inside a part ("3.1 Study 1" under "3 Experiments") is a subsection
-  of that part, not a part of its own.
-- A subsection of a subsection takes the `section_type` of the part it lies in, as a
-  subsection of the part did before: "Build self-efficacy" under "Results" and "Concrete
-  experience" is not typed as methods.
-- A statement on the use of AI ("Generative AI statement", "Declaration of generative AI
-  and AI-assisted technologies in the writing process") is end matter
-  (`section_type` `endnote`). Some were filed as part of the methods or the discussion.
-- The Introduction stays whole when a box or a margin column ("Highlights",
-  "Key points", "Keywords") is printed beside it. The text after the box was filed
-  under the box. An introduction without a heading gets its own section when it
-  follows a box such as "To cite this article" on the first page, or the end of an
-  abstract in a second language on the second page.
-- **Labels of the page are no longer sections.** An article type or a badge printed
-  around the title ("RESEARCH ARTICLE", "Open Access"), an author's name and the
-  line with the dates of submission ("Received: … / Accepted: …") stood in
-  `section`, mostly without text, in about half of 112 recent papers. An article type,
-  a badge or another short line in capitals over the title ("VIROLOGY") is now left
-  out, as running heads are. A name in the byline, a line with dates or an unusual
-  article type is a row in `text`; a name that signs the text, as at the end of a
-  letter, stays a heading. Affiliations printed under the names stay in the section
-  for affiliations.
-- A running head or a copyright line that the layout model takes for a heading no
-  longer cuts a section in two. A disclaimer on a cover sheet is not taken for the
-  title.
-- Headings are spelled as printed when a PDF cuts them into pieces ("DATA AVA ILAB
-  IL ITY STATEMENT") or repeats them with the number of the outline ("4Conclusions
-  4. Conclusions"). A title that breaks after a slash is joined without a space.
-- An answer in the line of its heading ("Funding None.") is the text of that
-  section. A pull quote that repeats a sentence of its page is read once.
-
-**Statements**
-
-- Statements printed below a heading "Declarations" are its subsections instead of
-  standing beside it. "Author contributions" and "Acknowledgments" printed as the
-  first words of a paragraph get their own section, headed by the label as printed.
-  So do statements in the margin column under "OPEN ACCESS" on the first page.
-  Statements that close a subsection of the discussion or an appendix stand at the
-  level of the discussion or appendix, not inside it.
-- Statements hold less text that does not belong to them. The address of the
-  corresponding author is no longer read as a funding or interest statement. A
-  "Disclosure" that says only that the funder had no role, or that the account is
-  honest, is not joined to the "Conflicts of Interest" beside it. An ethics statement
-  printed inside a methods paragraph, and a funding statement printed inside the
-  acknowledgments, come without the sentences around them. How participants were
-  informed, and what is said of the care or the death of the animals right behind the
-  approval, stays with it. A paragraph of the discussion is no longer added to the
-  ethics statement of the paper.
-- A statement no longer begins with the telephone number, the e-mail address, the
-  link or the other statement that is printed in front of it in the same paragraph.
-  bibr recognises "Declaration of Conflict of Interest", "Conflict of interest
-  disclosure" and "Disclosure of interest" as labels. A paragraph on conflicts of
-  interest is no longer given as the funding statement.
-- A passage about honesty, privacy or theory, or the caption of a figure ("Figure 1
-  Theoretical Model"), is no longer given as the ethics statement of a paper that has
-  none. This concerned 14 of 600 manuscripts from PsyArXiv. In six others such a passage
-  stood beside the statement.
-- More statements are found: "Data, code, and materials availability" after the
-  reference list, approvals by an animal care and use committee, and labels printed
-  in a column of their own ("Financial support: Conflict of interest:"). Informed
-  consent named as one topic of a list is no ethics statement.
-- Many manuscripts print no data statement but say in one sentence where their data are
-  ("All data and materials are available at https://osf.io/..."), for example in the
-  methods, the author note or the abstract. `metadata.data_availability` now gives this
-  sentence. It also counts when it offers only code or materials. What the sentence beside it
-  holds back ("The raw data cannot be shared") is part of the statement, too. Of 590
-  manuscripts from PsyArXiv, 282 had no data statement, and 77 of these have one now.
-- A statement holds each of its paragraphs once. A paper with several studies often
-  prints the same sentence for each of them ("All participants gave informed consent"),
-  and bibr repeated it. This concerned about one manuscript in 25.
-- Standard mode reads the funder and the number in "USDA-ARS center project
-  6026-10700-001-000D" and "GSK study identifier: [218585]". A number from a source
-  it does not recognise ("a fellowship (CD-5678) from ...") is no longer given to the
-  funder named in the sentence before.
-- **Funders.** Standard mode finds more of the funders that a statement names, and lists
-  fewer names that are none. "Ministry of Science, Innovation and Universities" is one
-  funder; it was read as two. Projects ("through the GRIPBOT project"), those who got the
-  money ("a grant of the Alpine Trust to Harbour University"), places and authors are no
-  longer funders. Grant numbers stand with the right funder more often. In 200 new papers
-  bibr found 89% of the funders in the publisher's XML (86% before), and gave 79% of the
-  grant numbers to the right one (75% before). It read 91 of 133 statements without a
-  mistake (65 before).
-
-**References and citations**
-
-- Reference lists keep every entry. In 112 recent papers bibr finds all 5,999
-  references of the publishers' files (11 were missing), adds one entry too many
-  instead of 14, and points every reference to its row in the text. A date of access
-  or the number of the next entry no longer sticks to a DOI or a link.
-- Standard mode puts more parts of a reference in the right field: the proceedings
-  after "In:" and the book after "(Eds.)" are the `container` and no part of the
-  title, the 14 in "5:14" is a page, and the 7 in "Front Med. (2020) 7." is the
-  volume. The full stop printed behind a title or a journal ("Nat Med.") is left
-  out, except where a list writes short forms with it ("Nat. Med.").
-- The reference list of a PDF whose pages are turned (`/Rotate`) is read as it is
-  shown.
-- More citations are linked to their reference. Citations of the forms "Zeni et al.,
-  (2020)", "Vorms and colleagues (2022)", "Perea et al.'s (2018)", "Arnheim
-  (1954/2004)" and "(Lee, 2015a; 2015b)" are read, a book without authors is found by
-  its editors, and an organisation by its whole name, also with "n.d.", or by its
-  initials. So is one by a name with a letter such as "ỳ" or "ễ" ("Nguyễn et al., 2020").
-  A citation that a page break cuts in two is linked, and a reference whose
-  number could not be read takes the one between its neighbours' numbers.
-- **More citations in the text are found, and fewer go to the wrong reference.** In 165
-  papers that nobody had looked at before, 99.0% of the citations are linked to the right
-  reference, before 97.8%. 106 of 164 papers have no mistake there, before 82.
-- Every place that cites a work is a row of its own. A sentence that cites a work twice
-  gave one row in `xref`. Now each citation has a row, with its own `start` and `end`.
-- Papers that cite with numbers in parentheses get more of their citations. Once a paper
-  has shown that it cites this way, "CRISPR-Cas9 (47)", "(PHQ-9; 58)" and "the disease
-  stage (17–19)" count too. Raised numbers with only spaces between them are read as a
-  list, and so is a list that a column or page break cuts into several pieces.
-- More citations by author and year, most of them in Standard mode: names with the
-  initials in front ("Fu, Z., J. Silver, and A. Berg"), citations in running text ("as
-  reported in Kell et al., 2012, the …"), brackets that are never closed, organisations by
-  the short form that their entry prints, and a work that the list gives one year earlier
-  or later.
-- Citations in figure and table captions and in footnotes are linked for PDF, Word
-  and web pages too: by author and year, in square brackets, as raised numbers, and
-  as "ref. 12". Numbers in parentheses are read there when the text cites only with them.
-  The figures, tables, equations, sections and supplements that a caption or a note names
-  ("Groups as in Table 1", "see Table S4") are linked as well, but not a figure or table
-  that comes from another work.
-- Fewer links to a wrong reference. Powers of ten ("[10−4, 10−1]"), values ("SE =
-  [3, 3, 3]"), list labels ("groups: [1] A, [2] B"), numbered names ("IPV1, IPV2"),
-  the numbers in a compound's name and the compound numbers of a review are no
-  citations. Nor are the digits of gene names ("ABA2", "aao1,2,3") in a paper that
-  cites in brackets. Of several works by the same first author in one year, the citation
-  goes to the one whose authors come in the order named.
-- Nor are the steps of a scale ("(1–5)"), ranges to try out ("[1, 8], [2, 8], [1, 6]"),
-  kinds of ICC ("ICC (2,1)"), degrees of freedom behind a space ("F [1, 13] = 5.2"), the
-  numbers of a list ("(1) age; (2) sex") and decimals that lost their space ("were.67").
-- In PDFs, the marks of affiliations on the first two pages, and those of the
-  corresponding author and of equal contributions, are no longer exported as
-  references from the text to a footnote. The notes themselves stay in `footnote`.
-- "FIGO stage" and "TBLC" are no references to a figure or table, and a line that only
-  names a supplementary file ("Supplementary Material 1.") refers to nothing. A raised
-  citation number behind "Table 1" is no part of the table's number.
-
-**Authors, journal, date and licence**
-
-- **The PDF of a short article can print its neighbours in the issue, too.** The first
-  page starts with the references of the article before, and the last one ends with the
-  start of the next article or with a notice of the journal: 31 of 82 recent papers in
-  *Emerging Infectious Diseases*. bibr named an author of the article before as the
-  first author, or left title, authors and abstract empty. It also took the neighbours'
-  sentences, headings, pictures and references for the paper's own. Now it leaves these
-  parts out, and the warning `NEIGHBOUR_ARTICLES_DROPPED` says so.
-- A review that prints its search strategy ("#1 AND #2 AND (sleep OR …)") in an appendix
-  keeps its title, authors and abstract. bibr took the strategy for the title of a second
-  paper and left all of them empty.
-- So does a manuscript that prints its numbered addresses as large as its title. bibr took
-  the address for the title of a second paper (3 of 200 manuscripts on PsyArXiv).
-- And so does, in Standard mode, a paper with a supplement, an extended abstract, a list of
-  words that the participants read or the reports of its reviewers in the same file.
-- Where a manuscript has its abstract on a page of its own, bibr reads it there. It could
-  take a statement, a word count or the highlights from the pages before for the abstract
-  (10 of the same 200).
-- More abstracts are complete in Standard mode. An abstract is read on past a box beside it
-  and over the end of a column or a page, and a statement for the public behind it is left
-  out. Of 520 papers whose publisher gives the abstract, 480 are right instead of 454.
-- A letter or an editorial without an abstract gets none. In 66 of 74 such papers Standard
-  mode took the opening of the text for the abstract, and the text then stood under a
-  heading "Abstract" that nobody had printed. This still happens in 11 of them.
-- More authors of manuscripts in Standard mode. A list of authors in double spacing is read
-  to its end, "Reed, A., Heron, B. C." gives two authors instead of up to four, and a title
-  page with one card for each author (name, ORCID iD or e-mail address, university) gives
-  all of them.
-- Cleaner titles of manuscripts in Standard mode. The running head, a label such as "Title:"
-  and the number of a footnote are no longer part of the title, a title printed twice is read
-  once, and a first word that was missing is there. A note as large as the title ("This
-  manuscript is under review") could leave a paper without title, authors and abstract.
-- **Letters and editorials that name their authors at the end.** Standard mode reads the
-  names below the last paragraph, with their addresses. It left such papers without
-  authors, or without addresses. In 90 letters and short papers that nobody had looked at
-  before, 304 of the 387 authors are right, before 273, and no paper got worse.
-- Cleaner titles of manuscripts in Standard mode. The running head, a label such as "Title:",
-  a short title or a note below ("Running title: ...") and the number of a footnote are no
-  longer part of the title, a title printed twice is read once, and first words or a second
-  line that were missing are there. More manuscripts have a title at all, also those without
-  a title page, and a published version cited above the title no longer takes its place. A
-  note as large as the title ("This manuscript is under review") could leave a paper without
-  title, authors and abstract.
-- More affiliations and e-mail addresses. Affiliation lists at the end of an article are
-  found in more places: in Nature's journals, where only the page footer points to them, in
-  PNAS, where the letters of the ORCID icon stood in the byline, and in BMJ journals when the
-  list's heading was read as a loose line. Such papers had no affiliation at all. Lists
-  that narrow columns break up are read as one list, a marker that cannot be read no
-  longer drops the affiliations after it, and an address printed beside, below or
-  above a name goes to that author. Affiliations are also found when a dash follows
-  their number ("2−Department"), when several stand in one line ("Departments of
-  ¹Medicine and ⁴Surgery") and when the numbers stand in front of the names ("¹Ada
-  Kell, ²Omar Moss"). In the same 112 papers 40 authors get an affiliation they lacked
-  and 15 a complete one, and 14 addresses are new; none is lost.
-- The postal address for correspondence is no affiliation of its own when it only
-  repeats a listed one with its street.
-- **Authors get their addresses in more journals.** JAMA, The Lancet and the CDC's
-  journals name the people of each address in brackets behind it ("Department of
-  Epidemiology, University of ... (Kell, Moss)"), the World Journal series in front of
-  it. bibr left most of these authors without an address. In 34 papers from these
-  journals that nobody had looked at before, 83% of the authors now have the right
-  addresses, before 14%. The names at the top of page 2 are read when a byline goes on
-  there, and a single address behind "Author affiliation:" goes to all authors. A
-  misprinted name in the list counts as the one author it comes close to.
-- Authors get the affiliation of the raised letter behind their name also when it
-  follows a post ("Medical Student") or when another author shows no letter. The
-  address in "Edited by ..." is no affiliation of the authors.
-- The corresponding author of Springer papers is taken from the envelope printed
-  beside the name.
-- **Papers that print their title page in two languages.** Most Chinese journals, and many
-  German ones, print title, authors and abstract in English as well. Standard mode could
-  not choose between the two versions and left all of these fields empty, in 23 of 101
-  papers in Chinese, German, French, Portuguese and Spanish. Now it takes the version whose
-  author list it can read whole, or, for a guideline that is signed by a society and names
-  nobody, the version whose title it has read. It also reads the names under a Chinese
-  title, and the author for correspondence from the notes of a Chinese title page and from
-  the address under "Korrespondenzadresse" at the end of a German paper.
-- In standard mode the journal ("PNAS 2026 Vol. 123") and the year ("(2027) 59:5") are
-  also read from the head or foot of the page. "Science Advances" is no longer cut to
-  "Science".
-- The "Key Points" printed after an abstract stay out of it when they go on over a page
-  break.
-- An abstract ends where its own text ends. In MDPI papers with "Highlights" it went on
-  with the keywords, the editor and the dates (11 of 45 papers). The title of a
-  translation no longer stands at its end, nor do keywords under a heading of their own.
-- What each author did stays out of the abstract when a manuscript prints it behind the
-  names ("[Writing – original draft]"). An abstract is no longer replaced by the "Plain
-  Language Summary" behind it when bibr misses its text at first.
-- An abstract is read whole when it goes on over the page or is set in two columns above
-  the text, as the CDC's journal prints it. bibr stopped at the end of the page or of
-  the first column, or read the start of the introduction with it. The same holds for a
-  manuscript with its abstract on the second page: when the page breaks off in the middle
-  of a sentence or before "Methods", bibr no longer leaves out the rest. A note above the
-  abstract ("This is a preprint of ...") and a list of highlights stay out of it.
-  the first column, or read the start of the introduction with it.
-- The last keyword of a manuscript is no longer lost. Where the keywords are the last
-  text on the title page or below the abstract, standard mode often left out the last
-  one, in 1 of 12 manuscripts with a list of keywords. bibr now completes them from the
-  printed list.
-- Authors are found where the letter of their affiliation stands right behind the name
-  ("Qianᵃ"). bibr read "Qiana", or took the whole list for an address: one manuscript
-  had 3 of its 39 authors. In 787 papers this finds 47 more authors and loses none.
-- A list of names that was taken for an address is the author line when nothing else is.
-- Authors stay apart where the page draws a line between their names instead of printing a
-  sign or a number, as Wiley's newer layout does. The text of such a page reads "Ada Berg
-  Carl Dahl", and bibr could only guess where the first name ended.
-- Author manuscripts from PubMed Central get their journal, volume, issue, pages and year
-  from the line "Published in final edited form as:" above the title, or at least the
-  journal from the foot of the page. Most of these fields were empty.
-- The licence of a PDF is found much more often: in 315 of 316 recent open-access
-  papers, before in about a third. Until now it needed a version number ("CC BY 4.0")
-  on one of the first two pages. Now a licence written out in words ("under the terms
-  of the Creative Commons Attribution License") counts too, and so does one on the last
-  pages. The version comes from the text or from the link behind it; without either,
-  `license` is "CC BY". A licence that is named for a figure, for data or in a
-  reference is not taken for the paper's.
-
-**Figures and tables**
-
-- Captions of figures in PDFs are read to their end. A caption printed in two columns
-  under its figure is one caption, and the sentences under its title, a note ("Note.",
-  "Panel A:") and the paragraphs that go through its panels ("(A) …", "(B) …") are part
-  of it. Before, the second part went to the body text or the footnotes. A label on a
-  line of its own ("FIGURE 7") stays with its caption when the layout model takes that
-  line, or both, for a note, a heading or text.
-- A figure whose label stands on a line of its own ("Figure 1") takes the text below it as
-  its caption, and the "Note." under a figure belongs to the title above it. Manuscripts
-  in APA style and author manuscripts print them so. The label was the whole caption, and
-  the rest went to the body or to the references.
-- More figures in PDFs have their caption. bibr finds it when it stands in the
-  margin, when the layout model takes it for body text or a note, and when the legend
-  is on the page before or after ("See legend on previous page"). The figures on the
-  last pages of a manuscript take their captions from the list of legends before
-  them.
-- On a page where figures and captions take turns, bibr sees whether the captions
-  stand above or below their figures, and gives each caption the figure on that side.
-- Lists of abbreviations and of additional files are text, one entry per paragraph,
-  not tables. A piece of a figure is no longer exported as a table. In the 112 papers
-  5 tables have no label, 34 before.
-- Parts of one table on several pages are joined when their columns fit. A label or a
-  title printed apart from its table is found, a line of body text beside a title is
-  no longer added to it, and a heading inside a table is not repeated in the body.
-- Notes at the break of a long table ("(Continued)", "Continued on next page") and "(See
-  figure on next page.)" stay out of the text. One article in 13 had them, and some stood
-  in the middle of a sentence.
-- A page of charts whose panels are marked with single letters is no longer taken for
-  a scan.
-- With `--ocr` and `--xl`, figures keep their labels. The OCR model sees only what is
-  inside a box of the layout model, and the box of a caption often leaves out its label,
-  such as "FIGURE 1" on a line of its own in Frontiers journals. Where the PDF has a text
-  layer, captions now come from there, as in standard mode. `Table 1` no longer comes
-  out as `Table I` in such a paper, and a picture such as a forest plot is no longer
-  exported as a table. In 103 papers in which captions had gone wrong, 480 of 489
-  figures have their label, 378 before.
-
-**Words and signs**
-
-- A word that a PDF breaks at a line end is joined or keeps its hyphen as the rest of
-  the paper prints it: "microrobots", "neuroimage", but "pro-angiogenic". A plural is
-  spelt like its singular. Before, only a dictionary decided, which knows few names and
-  technical terms. This needs the PDF's text layer. Where the paper does not print the word a second time, "-related",
-  "-induced" and similar endings usually keep their hyphen.
-- Words that a PDF sets close together get their space: whole lines of some Taylor &
-  Francis papers were one word ("tointerpretcautiously"), and Wiley's papers lost the thin
-  space before a unit ("24h", "50μm"). In 512 recent papers more than 1,100 spaces came
-  back, in 79 papers. A number whose digits stand in groups ("11 360") stays one number.
-- A sample size with a space in it is read whole: "n = 11 360" was `n = 11`. The same goes
-  for the thin space that LaTeX sets behind a comma in a formula: "N = 14, 393" was
-  `N = 14` in about one manuscript in 60. Lists of numbers keep their spaces.
-- A hyphen at a line end that waits for the next word keeps its space: "pre- and
-  post-test", not "pre-and post-test" or "mesoand micro-level".
-- Chinese and Japanese text no longer has a space at every line end ("自我 效能" for
-  "自我效能"), nor between the letters of a line that the PDF stretches to the column's width.
-  Citations in the wide brackets of Chinese journals ("［1-3］") are linked to their
-  reference: 11 of 23 Chinese papers had not a single citation linked.
-- Letters with accents are read in Elsevier papers that set them with TeX's fonts ("Müller"
-  was "M€uller"), and where a PDF draws the accents of a line after its letters
-  ("Ćurčić").
-- Signs that some publishers' fonts name wrongly or not at all are read as they are
-  printed: Greek letters, `·`, `→` and `=` in journals of the Royal Society of
-  Chemistry, brackets, `+`, `=` and `−` in some Nature journals, `±` and `−` in
-  Hindawi journals, `≥` and `©` in PDFs with Advent's fonts, Greek letters in Frontiers
-  journals ("β-blocker" was "b-blocker"), `=`, `×` and `+` in JCO Precision Oncology
-  ("N = 674" was "N 5 674"), `≥` and `≤` in MathematicalPi, the decimal point and the
-  slash in formulas set with TeX, and the Greek letters and brackets of MathTime.
-- The raised ring that TeX papers print for a degree sign ("30 ◦C") is `°`. The tick
-  and the cross that a table draws with Wingdings are `✓` and `✗`, not "ü" and "û".
-- Joined letters such as "ff" are read when a font gives another letter for them
-  ("eRects" for "effects"). Italics and bold type no longer stop at them.
-- `title_formatted` marks only letters that are printed so. In two of five papers that have
-  this field, it had italics and raised letters in the wrong places ("Th<sup>e</sup>
-  ro<i>le of the</i> …").
-- A raised citation number after a full stop ("sites.16 Country") ends its sentence. So
-  does a list of them with only a space between, as BMJ's journals print it ("activity.10 11
-  Findings").
-  Before, some of these sentences were joined to the next one, and the number could
-  start the next sentence or stand in a row of its own. A sentence no longer ends inside
-  a word ("Huatuo" / "GPT-o1") or behind the letter of a panel ("(D)").
-- In Chinese and Japanese papers a sentence also ends at the full stops ("。") that the
-  sentence model misses. In 23 Chinese papers it missed one in five, so that two or more
-  sentences stood in one row of `text`.
-- Icons and other glyphs without a meaning are dropped from titles, headings,
-  abstracts and footnotes as well, and counted in `TEXT_LAYER_PRIVATE_USE_DROPPED`.
-- The line numbers of more manuscripts stay out of the text. bibr left them in where the
-  manuscript came from Google Docs ("prediction error 61 62 63 increases"), had wide
-  margins or a long supplement without line numbers, or showed a chart or many formulas on
-  the page, and on pages with only a few lines: a title page, the page of a figure, the end
-  of a section ("202 Figure 3. ..."). The numbered rows of a table in such a manuscript keep
-  their numbers.
-- A text box no longer takes pieces of the line printed above or below it. Where the edge
-  of a box ran through that line, bibr read its commas and low letters: ", , , †Adjusted for
-  age", or "g . ." from "Fig. 1." in front of the caption. A line of the box itself is read
-  whole: a DOI at the lower edge was "htt//di/101017/s0033". In 645 recent papers this
-  changes 188, most often a note or a caption. In 13 of 420 papers such pieces also gave
-  every reference of a page the text of the whole page.
-- A printed line that two text boxes both hold is read once, in the paragraph, caption, note
-  or reference it belongs to. Where the boxes of the layout model overlap, it stood twice in
-  the text, often in the middle of a sentence: "… at the lake. Boats were counted from Boats
-  were counted from the shore." This concerned one paper in five. A paragraph or a reference
-  that two such boxes hold between them is one again, and a heading no longer opens the text
-  below it as well. When one of the boxes cut letters off the line ("terfrau, A. (2018)" for
-  "Musterfrau, A. (2018)"), the whole line stays.
-- The last letters of a line are no longer lost where its text box is a little too narrow:
-  a letter or a full stop ("a survey of pupi"), a short word ("Table" for "Table 4"), or the
-  last digit of a DOI. Nor are the first ones ("oe, J." for "Doe, J."). In 3 of 10 papers
-  this concerned a line or more.
-- Words whose letters stand far apart have no spaces in them ("LI M ITATIONS A N D FU TU R E
-  DIR EC TIONS"), and the last word of a line no longer runs together with the first one of
-  the next ("design strategiesof gels").
-- More names keep their accents. Some publishers, ACS and Frontiers for example, have
-  combining signs in their fonts and draw them after the word: "Bermudez, ́ M." is now
-  "Bermúdez, M.", and "Gutie ́ rrez" is "Gutiérrez".
-- An author line is read also when the PDF's font lacks some of the raised numbers behind
-  the names. The page then prints empty boxes for them. bibr left such a line out, and the
-  paper had no authors.
-- A printed line that no text box of the layout model holds is read, where it was missing
-  from the text before: a line at the edge of a paragraph, an abstract, a reference, a note
-  or a caption, or a heading. This was so in 14% of the manuscripts from PsyArXiv, where it
-  is mostly the DOI at the end of a reference, and in 3% of the other papers.
-- `credit_roles` names the CRediT role "Writing – review & editing" also where a paper
-  prints "review, and editing", "review, editing" or "reviewing and editing". This is for
-  all modes.
-
-**Evaluation**
-
-- `evaluation.grobid_tei` (converter 1.1): in one of GROBID's typed blocks, only
-  the sections whose heading fits get the type. "Publisher's note" no longer
-  becomes a conflict of interest statement.
-
-## [0.10.0] - 2026-12-24
-
-A release for scanned papers, tables and long runs. bibr reads scans as they
-are printed and puts more of the numbers in a table under the right column name.
-Standard mode fills in institutions and reads the title page of Word files.
-`bibr batch` publishes its results every 10 minutes while it runs. OCR and LLM can
-now be turned on separately with `--ocr` and `--llm`; `--xl` still means both.
-
-New installations work again: those of bibr 0.9.5 made since 15 December 2026
-fail on every paper, because they get `tokenizers` 1.0.0.
-
-Of 300 new papers, 98.0% passed our check of title, DOI, author names and reference
-list in standard mode (bibr 0.9.5: 94.3%). In 87.7%, the title, the DOI and all author
-names were right and no reference was missing or extra (82.0%). No main measure became
-clearly worse. All results are on the
-[limitations page](LIMITATIONS.md#on-300-new-papers).
+In the Standard-mode release check on 420 open papers (120 development papers and 300 public
+JATS papers) against 0.9.5/0.9.6 with scorer version 9, all regression gates pass with zero
+declines: corresponding-author accuracy rises from 93.8% to 98.3% (+4.5 pts), exact
+affiliations from 88.7% to 93.1% (+4.4 pts) on the 300 JATS papers and from 84.1% to 88.2%
+(+4.1 pts) on the 120 development papers, table structure TEDS rises +1.5 pts (43 wins / 20
+losses), and table p-values reaching Metacheck/pytacheck rise by 245 across the 420 papers.
+All results are on the [limitations page](LIMITATIONS.md).
 
 **When you upgrade**
 
 - Python 3.11 needs to be 3.11.5 or later.
-- The first run can take up to a minute longer, because bibr writes new
-  optimized model graphs. With an NVIDIA GPU on Linux, or on Apple Silicon,
-  `--ocr` and `--xl` also download PaddleOCR-VL 1.8.
-- Papers in the OCR cache are read again once. If you pin `CACHE_VERSION` for
-  `bibr serve`, change it.
-- The export stays at schema 13.0. Text IDs can change when you process a paper
-  again.
-- A custom LLM client needs the method `extract_research_integrity`. Enrichment
-  sidecars from older versions have to be made again before you replay them.
+- bibr downloads new models when it first needs them: for tables (124 MB), sentences, sections,
+  the kind of paper and statements, and PaddleOCR-VL 1.8 for `--ocr` and `--xl` on an NVIDIA GPU
+  with Linux or on Apple Silicon. A Word file, and `--xl` with a language model on your machine,
+  also need the model for title pages (0.3 GB). A computer without internet access needs these
+  models first: read a PDF with a table while it is online, or copy them there.
+- The first run can take up to a minute longer, because bibr writes new optimized model graphs.
+- Papers in the OCR cache are read again once. If you pin `CACHE_VERSION` for `bibr serve`,
+  change it.
+- The export stays at schema 13.0. Text IDs can change when you process a paper again. `xref`
+  has a row for every place that cites a work, not one per sentence.
+- If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old table model, remove the setting.
+  bibr cannot use that model any more: it logs a warning and rebuilds tables from the positions
+  of the words alone.
+- If `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` or `GROQ_BASE_URL` names a
+  public host with plain `http://`, bibr no longer sends your key there, and an XL run stops
+  before the first paper. The same holds for `REF_LLM_API_KEY`. Use `https://`, or set
+  `LLM_ALLOW_INSECURE_HTTP=true`.
+- The reasons `cross_boundary` and `length_gt_2500` of `VAL_ABSTRACT_SUSPECT` are gone; new ones
+  are `other_text`, `no_sentence_end` and `length_gt_4000`.
+- A custom LLM client needs the method `extract_research_integrity`. Enrichment sidecars from
+  older versions have to be made again before you replay them. Code that checks for
+  `ResponseCache` with `isinstance` should also check for `RedisResponseCache`.
+- The demo needs Gradio 6.34.0 or newer.
 
 ### Added
 
-- Choose OCR and LLM extraction independently. Use `--ocr` for scanned
-  PDFs, `--llm` for LLM extraction, or `--xl` for both. Use `--no-ocr` to
-  read the PDF text layer even when an OCR backend is configured. The
-  Python API also accepts booleans for `ocr` and `llm`.
-- Standard mode fills the `institution` and `department` of each `affiliation`
-  row, which it left empty. Local rules split the printed string. The
-  institution is the top-level organisation: a university, hospital, company or
-  agency. It stays empty where the string prints only a department or a place,
-  or runs two names together. XL mode still asks the LLM.
-- Standard mode reads the title, authors, affiliations, abstract and keywords
-  of a Word file (`.docx`) with the front-matter tagger, as it does for a PDF.
-  Before, it took the title from Word's heading styles, read no authors, and
-  marked the export with `FRONT_MATTER_NOT_READ`. The title page can be
-  ordinary paragraphs, a table, text boxes or content controls. A name or title
-  that stands only in a header, a comment, deleted or hidden text or the file's
-  properties is not used, so a blinded manuscript keeps an empty author list.
-  The first Word file now needs the tagger's model, as a PDF does: `bibr chew`
-  and `bibr batch` download it (about 0.3 GB) where it is missing, and stop with
-  a message when they cannot. Runs with an LLM, and PDFs, read as before.
-- An example export for programs that read bibr's JSON, with the values they
-  should get from it: `valid/reader_contract.json` and
-  `expected/reader_contract.json` in `tests/fixtures/schema_conformance/`.
-  The output guide now says that the first row of a table's `contents` is
-  the header, that `header_rows` counts rows of `html`, and that the
-  `text_id` of a reference can be null.
-- Official Google Colab quickstart notebook (`notebooks/colab_quickstart.ipynb`)
-  with Python 3.13 `uv` setup, automatic CUDA/CPU ONNX Runtime selection, a
-  warm local `bibr serve` daemon, single- and multi-file upload with bundled
-  JSON/BibTeX/Parquet download, and resumable Google Drive batch
-  extraction with DuckDB queries.
-- Public-hosting controls for `bibr demo`: `DEMO_PUBLIC_NOTICE` (warning banner,
-  redacted server-log filenames, and hidden local-CLI controls when mode is
-  locked), `DEMO_MAX_PAGES`, `DEMO_QUEUE_MAX_SIZE`, `--no-browser`,
-  in-place model warmup (`DEMO_WARMUP=true|background`), live per-page layout
-  progress reporting, and opt-in ZeroGPU support (`DEMO_ZEROGPU=true`).
-- Hugging Face Space scaffold (`spaces/huggingface/`) running Standard mode on
-  CPU by default with image-baked model weights (`preload_from_hub`) and
-  automated release/Space-sync workflows (`.github/workflows/hf-space.yml`,
-  `.github/workflows/release.yml`, `scripts/ci/sync_hf_space.py`).
+- **Compressed `.bibr` archival format.** `bibr batch --format bibr` (with `--profile full`
+  or `--profile core`, `--compression-level`, and `--drop-table-html`), plus CLI, codec, and
+  `bibr serve` support for deduplicated Zstd-compressed `.bibr` shards.
+- **Managed SGLang OCR backend and batch OCR optimization.** `OCR_BACKEND=paddle-sglang`
+  runs PaddleOCR-VL on SGLang alongside `paddle-vllm`, with PDF-grounded table/formula
+  verification and dedicated VRAM headroom when `--no-llm` runs on 32+ GB GPUs.
+- **Release-gate and contract verification tooling.** `scripts/verify_release_attestation.py`
+  and `scripts/check-metacheck-contract.sh` verify Schema v13 conformance across all 12 core
+  and extended Metacheck/pytacheck modules.
+- **OCR and language model separately.** `--ocr` reads scanned PDFs, `--llm` asks a language
+  model, `--xl` does both. `--no-ocr` reads the text of the PDF even when an OCR backend is
+  configured. The Python API takes booleans for `ocr` and `llm`.
+- **Tables to check.** `VAL_TABLE_SUSPECT` in `extraction.validation.issues` names the tables
+  whose numbers may stand in the wrong row or column, with their pages and, in `evidence_ids`,
+  their `table_id`. `bibr chew`, `bibr inspect` and the demo show it. It never holds back a result.
+  In our tests it named 15% of the tables; nearly half of these had a mistake, and one in ten of
+  the others.
+- **Roles of authors in Standard mode.** bibr reads the author-contributions statement, as a list
+  ("Conceptualization: A.P., B.L.") or as sentences ("A.P. designed the study"), into `role` and
+  `credit_roles`. In 200 new papers it found 97% of the roles in the publisher's XML, and 98% of the
+  roles it gave were right. XL mode uses the same rules first; `CONTRIBUTION_RULES=false` asks its
+  language model for every paper, as before.
+- **Institutions in Standard mode.** `institution` and `department` of an affiliation are filled in.
+  The institution is the university, hospital, company or agency; it stays empty where the paper
+  prints only a department or a place.
+- **Word files in Standard mode.** Title, authors, affiliations, abstract and keywords come from the
+  title page of the file, whether it is set in paragraphs, a table, text boxes or content controls.
+  Names that stand only in a header, a comment, deleted or hidden text or the file's properties are
+  not used, so a blinded manuscript keeps an empty author list.
+- **A paper's own volume, issue, pages and licence.** bibr reads them from the running heads ("J. Clin.
+  Med. 2026, 15, 9498") and the notes of the first and last pages. Standard mode left the volume
+  empty in two of three papers; the licence was found in a third of the open-access papers, now in
+  nearly all. `SELF_CITATION_METADATA=false` turns the running heads off.
+- An example export for programs that read bibr's JSON, with the values they should get from it:
+  `valid/reader_contract.json` and `expected/reader_contract.json` in
+  `tests/fixtures/schema_conformance/`.
+- A notebook for Google Colab (`notebooks/colab_quickstart.ipynb`) and a Hugging Face Space
+  (`spaces/huggingface/`) that run Standard mode.
+- Settings for a public `bibr demo`: `DEMO_PUBLIC_NOTICE`, `DEMO_MAX_PAGES`, `DEMO_QUEUE_MAX_SIZE`,
+  `DEMO_WARMUP`, `DEMO_ZEROGPU` and `--no-browser`.
+- `evaluation.jats_metrics` scores p-values, test statistics, tables, headings, paragraphs,
+  statements and grant numbers against the publisher's XML. `evaluation.paper_shares` gives the
+  share of papers without a mistake for each measure. `evaluation.evaluate` accepts several printed
+  versions of a title or a name (`title_alternatives`, `name_alternatives`).
 
 ### Changed
 
-- `bibr batch` now publishes Parquet and JSONL+Zstd results about every
-  10 minutes while papers finish, not only after 1,000 papers or at the end.
-  A run that is killed outright (out of memory, a power cut, a removed container
-  or Colab machine) then repeats the papers since the last publication, not all
-  of them, as long as the output folder survives. Slow runs leave more, smaller
-  parts.
-- A bibr process on a CPU needs 0.6 to 0.8 GB less memory. The optimized model
-  graphs in `~/.cache/bibr/ort_opt` now keep their weights in a second file,
-  which bibr maps instead of copying it. The first start after the update
-  writes these files once, which can take up to a minute longer on a slow disk,
-  and removes the ones they replace. On processors without VNNI, 2.3 GB of old
-  files stay until a later update writes new ones. You can delete the folder
-  while bibr is not running.
-- Long-lived processes give freed memory back to the system: a warm `Chewer`,
-  the demo and the MCP server after each paper, a `bibr serve` worker when no
-  request is left running, and every pipeline once when it closes, so a one-shot
-  `bibr.chew()` leaves less behind. The `bibr serve` worker, the demo and the
-  MCP server also limit glibc to two malloc arenas, as `bibr batch` does.
-  `PIPELINE_HEAP_TRIM=off` and `PIPELINE_MALLOC_ARENAS=0` turn these off.
-- When bibr writes a new optimized model graph, it removes those that nobody
-  has used for 30 days. Graphs of former models and versions stayed for good.
-- The default PaddleOCR-VL recognizer moves from 1.6 to 1.8 on vLLM and
-  Apple Silicon MLX. The default served model name is `paddle-ocr-vl-1.8`.
-- Standard mode uses ruling lines from the PDF to find the header rows and
-  column spans of a table.
-- The website now shows how sample sentences, references and table cells
-  appear in JSON. Start with the sample in the Hugging Face Space, open
-  the Colab notebook for a batch or follow the local installation guide.
-- The web demo puts the sample first, keeps the public upload notice beside
-  the file picker and enables Extract once a paper is selected.
-- Python 3.11 users now need 3.11.5 or later so all installations can use
-  Soup Sieve 4 or newer. Python 3.12 through 3.14 remain supported.
-- The optional demo now requires Gradio 6.34.0 or newer, removing its
-  dependency on orjson.
-- The byte response cache and Crossref JSON cache now share a Redis backend
-  as separate classes. Code that checks for `ResponseCache` with `isinstance`
-  should check for `RedisResponseCache` separately when it accepts both.
-- Custom clients implementing the `LlmClient` protocol need
-  `extract_research_integrity`, the method used for integrity statements.
-- Enrichment replay now checks the ordered resolver sources and lookup
-  budgets. Regenerate older enrichment sidecars before replaying them
-  with current settings.
-- JATS and DOCX display math now appears once in `equation`. Use
-  `paragraph_id` for reading order. Inline math stays in `text`, and
-  subsequent text IDs can change when reprocessing a paper.
-- DOCX footnote and endnote references now follow the sentence containing
-  the mark. Multiple sentences can cite the same note in one paragraph.
-- The checkout, installation examples, Colab validation and primary CI jobs
-  now default to Python 3.13.
-- PDFium workers now compress large page images with lossless LZ4 when
-  that reduces the bytes sent to the server. Text validation skips repeated
-  Unicode category lookups for common characters.
-- PDF inspection reuses character records and checks word spacing only
-  where a correction is possible. Pages without tables can check text
-  coverage in bulk. PDFium workers collect cyclic garbage less often.
-- In Standard serving with CUDA, PP-DocLayoutV4 resizes pages directly
-  into one GPU batch, even when page sizes differ. If GPU memory runs out,
-  smaller retries no longer pad back to the original batch size.
-- On Apple Silicon, install `bibr[metal]` to use MLX for supported Standard
-  models. Layout sampling uses a Metal kernel and ModernBERT computes local
-  attention in overlapping windows.
-- On CPU, install `bibr[openvino]` and set `BIBR_OPENVINO_LAYOUT=fp32` to
-  try OpenVINO for layout detection. ONNX Runtime remains the default.
+- **Updated default cloud models.** Built-in defaults move to the current generation:
+  `gemini-helium` for Google LLM, `--ocr gemini`, and `FIG_MODEL` (using `thinking_level`
+  on Gemini 4 / 3.7+ models); `gpt-6-luna` for OpenAI LLM and `--ocr openai` (mapping
+  legacy `minimal` reasoning effort to `none`); `claude-haiku-5-5` for Anthropic LLM and
+  `--ocr anthropic`; `qwen4:35b-a3b` for Ollama; and `qwen/qwen3.8-27b` for Groq.
+- **A language model on your machine is asked less.** `--xl` and `--llm` read title, authors,
+  abstract and keywords the way Standard mode does, and ask the language model only for what that
+  reading misses or more likely has wrong than right. In our 420 test papers the abstracts were
+  better, the author lists at least as good, and a run took about 20% less time. With a cloud model
+  nothing changes. `ML_FRONT_TAGGER_MODE=off` asks the language model for everything, as before.
+- **New models.** Sentences are divided better in English (about 60 mistakes where the old model made
+  180), headings get the right type more often, and so does the subject field of a paper.
+- **A new model for tables.** Standard mode finds rows and columns with
+  [AE3-TL](https://huggingface.co/APEXE3HQ/ae3-tl) by APEX:E3, which bibr loads from
+  [our unchanged copy](https://huggingface.co/scienceverse/bibr-ae3-tl). It looks at the whole page,
+  the old one only at the cut-out table. All words and numbers still come from the PDF. bibr
+  corrects it where the printed words show more than it found.
+- **Warnings that count.** `VAL_AUTHOR_MISSING` gives the names in the byline that the list of authors
+  lacks, `VAL_AUTHOR_UNGROUNDED` the authors that the paper does not print, or that stand in another
+  place. `VAL_ABSTRACT_SUSPECT` comes when the paper does not print the words of the abstract, when it
+  stops in the middle of a sentence, or when it holds something else. On 272 papers we had not used
+  before, these warnings and `VAL_AUTHOR_UNCHECKED` named 92 papers instead of 215; 82 of the 92 had
+  such a mistake, before 111 of the 215. `FRONT_TAGGER_FLAGGED` comes when the model for title pages
+  holds its answer for more likely wrong than right, no longer below 90% confidence.
+- **`bibr batch` publishes every 10 minutes**, not only after 1,000 papers or at the end. A run that is
+  killed repeats only the papers since then, as long as the output folder survives.
+- **Faster on a CPU, with less memory.** A process needs 0.6 to 0.8 GB less, because the
+  optimized model graphs in `~/.cache/bibr/ort_opt` are mapped instead of copied; graphs that nobody
+  has used for 30 days are removed. The layout model runs in 8 bits there
+  (`BIBR_LAYOUT_CPU_INT8=0` turns that off). The optional package `bibr-native` speeds up some steps.
+- Long-lived processes (a warm `Chewer`, the demo, the MCP server, `bibr serve`) give freed memory back
+  to the system. `PIPELINE_HEAP_TRIM=off` and `PIPELINE_MALLOC_ARENAS=0` turn this off.
+- On Apple Silicon, `bibr[metal]` uses MLX for the models of Standard mode. On a CPU, `bibr[openvino]`
+  with `BIBR_OPENVINO_LAYOUT=fp32` tries OpenVINO for the layout. ONNX Runtime stays the default.
+- PaddleOCR-VL moves from 1.6 to 1.8 on vLLM and MLX. The served model is named
+  `paddle-ocr-vl-1.8`.
+- Display formulas of JATS and Word files stand once, in `equation`; `paragraph_id` gives the reading
+  order. Notes in Word files are linked to the sentence that holds their mark.
+- Installation examples and Colab use Python 3.13.
 
-### Fixed — what bibr reads
+### Fixed: what bibr reads
 
-- **Scans are read as printed (`--ocr` and `--xl`).** The OCR model writes
-  raised numbers, symbols and most statistics as LaTeX, such as
-  `Smith\(^{1,2}\)`, `\(p < .001\)` and `$7.96^{**}$` in tables, and bibr kept
-  that in the text. Most authors of a scanned paper had no affiliation,
-  citations printed as raised numbers were not linked, and table numbers with
-  stars were no numbers. bibr now reads what the page prints and keeps which
-  characters are raised or lowered (`text[].formatted`). It also drops the
-  ORCID icon behind a name, which the model reads as "iD". In a test on 112
-  scanned papers with `--ocr`, the share of affiliations that match the
-  publisher's rose from 27% to 76%, that of author names from 93% to 99%, and
-  that of linked citations from 80% to 94%. Display formulas stay LaTeX.
-- **Surnames end where the paper prints their end (`--llm`, `--ocr` and
-  `--xl`).** The text of a PDF joins a name and the raised letters behind it, as
-  in `Marshalld,e`. The LLM sometimes kept such a letter (`Omera` for `Omer`) or
-  took the end of a name for one (`Madalis` for `Madaliso`): in one test, 7 of
-  1,737 authors. With `--llm` and `--xl`, bibr now checks these surnames against
-  the raised letters on the page. On scans, it also recognises the ORCID icon in
-  front of a raised letter, which cost a surname its last letter, and no longer
-  drops the authors of a paper in which every name carries such a letter.
-- **Formulas in PDFs are read with the right letters.** In many PDFs that Springer
-  and BioMed Central published in 2026, the font of the formulas names wrong
-  letters. bibr read `F(1, 23) = 14.98` as `𝐹𝐹𝐹𝐹𝐹 23𝐹 𝛼 𝐹4𝛼98`, and in some
-  papers single digits as letters, without a warning. It now reads what is
-  printed. In a sample of 63 papers from these publishers, this concerned 11.
-  Styled letters become plain ones: `𝑝 < .001` from Word's equation editor is
-  now `p < .001`, which a search or Metacheck finds. This holds for every mode
-  that uses the text of the PDF.
-- **Words and numbers are complete in PDFs from Hindawi, the Royal Society of
-  Chemistry and Frontiers.** Fonts of these publishers can draw "fi", "ff" or "Th"
-  as one glyph, for which the PDF names only the first letter, a private code or
-  nothing. bibr read `signifcant`, `signicant`, `dierent` and `Te`, so a search
-  for these words missed them. In a few Hindawi papers a digit was lost as well:
-  `<0.001` became `<0.00`. Of papers from 2022 to 2026, this concerned 22 of 57
-  from Hindawi, all 34 from the Royal Society of Chemistry and 6 of 46 from
-  Frontiers.
-- **Greek letters and signs from Symbol fonts are read.** Some PDFs give only the
-  code of such a letter. bibr left it out or read a Latin letter: `ηp² = .47`
-  became `p = .47`, which looks like a p-value, `ηg² = .12` became `g = .12`,
-  `50 μA` became `50 A` and `α = .025` became `a = .025`. The minus sign of
-  another font was lost in the same way, so that `r = −0.55` became `r = 0.55`.
-- The header of a table ends where every column has a name. Before, the first
-  rows of data often counted as header, or a second line of names as data. A
-  first row that leaves columns without a name belongs to the header too: a
-  title over several columns, column numbers such as "(1) (2) (3)", or the
-  caption. Of 691 tables whose header rows the publisher marks, 96% get the
-  right number instead of 80%. On the 300 new papers, `--ocr` and `--xl` rose from
-  86% to 97%; standard mode was at 96% before and stays there.
-- **The columns of a table keep their names.** In Standard mode, a caption printed
-  close above a table got mixed into the names of the columns: "Number of
-  profiles" became "a e t Number of profiles". A word of a name could also land in
-  the column beside it, as in "Mean score P" and "value" for "Mean score" and "P
-  value". Of the numbers in the tables of 112 papers used in development, 93% now
-  stand under the right name instead of 76%; on the 300 new papers, 93% instead of
-  87%. With PaddleOCR-VL (`--ocr` and `--xl` on NVIDIA GPUs and
-  Apple Silicon), a caption that the OCR model takes for the first row of a table is
-  its caption again.
-- Table cells no longer hold an invalid character (U+FFFE) where a word is divided
-  at a line end. In Standard mode, one in four papers had one. It stopped three of
-  Metacheck's p-value modules in R, on 29 of 420 papers.
-- **Lines at the edge of a text block are read whole.** Where the edge of the box
-  that the layout model draws ran through a line, bibr lost its commas, full stops
-  and low letters ("Therapy for" became "Therafor", `F1,109` became `F1109`) or its
-  capitals ("References" became "eerences"). This happened about once per paper.
-- Words in papers from Science Advances no longer get a second hyphen
-  ("SARS--CoV-2"), which also stood in surnames of their references.
-- Statistics in APA's journals keep their signs. The fonts that print `=`,
-  `<`, `−`, significance stars and Greek letters in these PDFs number their
-  glyphs, so `p < .001` was read as `p .001` and `Z = −2.10` as `Z = 2.10`,
-  without a warning. bibr now reads the PDF's own list of glyph names. In the
-  page text of 899 of these articles, p-values with their sign went from 3,232
-  to 21,324. APA's newer PDFs, where `<` was read as `,` and `χ` as `v`, are
-  repaired as well.
-- A glyph with no character mapping that sits at code 2 is treated like any
-  other: OCR reads its text, or the standard route shows it as U+FFFD and counts
-  it in `TEXT_LAYER_GLYPHS_UNMAPPED`. bibr took it for a line-end hyphen and
-  dropped it, so "Kučera" became "Kuera". Tables now mark such a glyph at codes
-  2 and 3 too. In a text block that also has a word divided at a line end, any
-  glyph with no character mapping is still left out.
-- References get the right type more often, and with it the right entry type in
-  BibTeX, RIS and CSL-JSON files. "hypothesis" and "synthesis" no longer make a
-  reference a thesis. An article with a volume and a page or article number
-  stays a journal article when its title says "conference", "workshop" or
-  "thesis". Journals called "Proceedings", such as PNAS, are no longer
-  conference papers. A chapter printed with the editors of its book is a book
-  chapter. With `--refs llm` the LLM names the type, as before.
-- The abstract keeps its first words where the front-matter model starts it in the
-  middle of a sentence ("presented an opportunity" for "COVID-19 presented an
-  opportunity"), in about 1 of 100 papers.
-- The corresponding author is marked in more layouts: a note that reads "Author
-  to whom any correspondence should be addressed", a surname of two letters, a
-  name in the block below a lone "Correspondence", one starred name with two
-  e-mail addresses, and a star in the author list that the paper explains
-  nowhere.
-- Affiliations are linked when their numbers follow a degree such as "FRCSEd",
-  and when their raised letters follow a symbol or stand together ("Ada Kell,†a",
-  "Bea Moss,cd").
-- Journal of Cognition and other Ubiquity Press journals print only the
-  corresponding author's address on page 1 and list everyone's affiliation at
-  the end. bibr gave the address on page 1 to every author. It now reads the
-  list. An author without a readable entry there gets no affiliation, except the
-  corresponding author, who keeps the address on page 1.
-- The parts of an affiliation are read for Tel Aviv University and for addresses
-  in Fairfax, Halifax and Sfax. Their names were taken for a telephone or fax
-  number.
-- The country of an address is read for about 80 more countries and territories,
-  such as Guinea and Malawi, and where it is printed as "U.S.A.", "Kingdom of
-  Saudi Arabia" or "Hong Kong SAR". `city` held all or part of it. The city of an
-  address in Colorado ("Denver, CO") no longer ends with a comma.
-- The yin-yang sign (☯) that PLOS prints for equal contribution, and the
-  sentence after it, no longer stay at the end of the last affiliation, where
-  they hid its country.
-- The text of an affiliation read from publisher XML no longer starts with
-  registry IDs (ROR, GRID, ISNI). Where the XML tags the institution, city and
-  country and prints nothing between them, bibr puts commas there.
-- Standard mode no longer takes the label "ARTICLE HISTORY" for a second author
-  list, which left a paper without title, authors and abstract. Labels in
-  capitals ("EYE OPENER") and contribution codes ("ABCD 1,2 Ada Kell") are no
-  longer read as authors, and the numbers behind a code are linked as
-  affiliations.
-- A name printed with a non-breaking hyphen ("Pak-Hin") is no longer split into
-  two authors in Standard mode.
-- Repeated institutions in interleaved bylines stay with the correct
-  authors. JATS authors without an affiliation link no longer inherit an
-  institution explicitly claimed by another contributor.
-- The conflict-of-interest statement no longer includes the publisher's note
-  "Springer Nature remains neutral with regard to jurisdictional claims" that
-  follows it in many papers. (Standard mode)
-- A caption of a figure or table keeps the line with its label when the layout
-  box cuts that line off, as in many Frontiers papers. (Standard mode)
-- Ranges of citations, figures, tables and equations are also read when the journal
-  prints a minus sign, a figure dash or a non-breaking hyphen in them: "(3−5)" links
-  references 3, 4 and 5.
-- Where two references with the year in brackets run together, each keeps its own
-  authors and its DOI. The first authors of the second reference stood at the end of
-  the first.
-- A mention such as "Figure 3" points to the right figure or table in more
-  papers where bibr missed the printed label. In a PDF, a figure without a
-  caption takes the label printed next to it. A figure or table that still has
-  no label gets the links to a number when its labelled neighbours leave no
-  other choice. Its `label` then stays empty and
-  `extraction.diagnostics.xref_tier` says `position`.
-- Award numbers go to the same funder in every run. When a statement named a
-  funder by its short name, by its full name and then by both together, the
-  numbers of the last mention went to one entry in some runs and to the other in
-  the rest.
-- Standard mode no longer reads papers differently on x86 processors without
-  VNNI instructions (AMD before Zen 4, many Intel processors before 2021).
-  ONNX Runtime clipped sums inside the INT8 text models at 16 bits there,
-  which joined sentences, changed section labels and lost years. bibr now uses
-  exact kernels on these processors, which need more CPU time. Processors with
-  and without AVX-512 can still differ in a few sentences and references.
-- On a CPU, a paper's subject field and section types no longer depend on the
-  papers `bibr batch` or `bibr serve` reads at the same time.
-- Long table cells stay whole when several XML, Word or PDF papers are read
-  at once. Some cells were cut to 50 characters in `table[].html`.
-- HTML, PDF and JATS tables keep row-spanning values in their original
-  columns when a row ends early.
-- DOCX uses chart fallback images, skips deleted pictures, keeps panel captions
-  with their picture group and preserves captions for missing or dropped images.
-  EPUB prefers the package's own attributes over
-  duplicates from extensions. OCR preserves unbalanced LaTeX text wrappers.
-- Appendix subsections attach only to preceding roots. Introduction recovery
-  respects the selected front-matter record, and corrected header links no
-  longer duplicate body URLs.
-- Reference detection handles repeated row labels and missing page numbers.
-  Front matter selection tolerates sections with unknown confidence.
-- JATS citations keep their original targets when a reference fails to
-  parse. Numeric ranges respect list boundaries and repeated labels.
-  Numbered LLM batches also reject unreliable positions during recovery.
-- JATS links to sections, display equations and supplements retain their
-  XML targets through export. A broken ID leaves the target empty.
-- Nested navigation no longer interrupts HTML or ePub parsing. Tables
-  inside figures keep their cells and captions.
-- DOCX hyperlinks in multi-sentence paragraphs keep their source sentence.
-- PDF word joins across regions preserve formatting and source boxes on
-  both sides of the break. The OCR disk cache rebuilds older entries on use.
-- Styled math symbols with combining accents could interrupt text extraction
-  for the rest of a page. The OCR cache version now excludes affected results.
-- Malformed cross-references no longer hide dangling links or count as
-  resolved bibliography entries.
-- PDF region exports accept legacy font weights such as `normal` and `bold`.
-  Unrecognized weights leave the field empty and the paper still exports.
-- PDF pairing checks the XML root, including UTF-16 JATS. A nested article
-  inside an unrelated XML document no longer hides a standalone PDF.
-- Reference verification skips incomplete matches and invalid IDs. Blank
-  locator fields from a service no longer erase parsed values.
-- Repeating reference consolidation preserves the distinction between
-  printed DOIs and DOIs supplied by a registry. A search match can fill
-  gaps without gaining permission to overwrite printed fields later.
+**Scans (`--ocr` and `--xl`)**
 
-### Fixed — running bibr
+- The OCR model writes raised numbers, symbols and most statistics as LaTeX, such as
+  `Smith\(^{1,2}\)` and `\(p < .001\)`, and bibr kept that in the text. It now reads what the page
+  prints and keeps which characters are raised or lowered (`text[].formatted`). On 112 scanned papers
+  with `--ocr`, the affiliations that match the publisher's rose from 27% to 76%, author names from 93%
+  to 99%, linked citations from 80% to 94%. Display formulas stay LaTeX.
+- Reference lists hold fewer invented lines. When a page is scanned a little askew, the box of a reference
+  cuts the next line in half, and the OCR model made up the rest: a second entry, or a wrong DOI in front
+  of the next one.
+- Surnames end where the paper prints their end: `Marshalld,e` is Marshall. This also holds for
+  `--llm` with PDFs.
 
-- New installations read papers again. `tokenizers` 1.0.0, released a day after
-  bibr 0.9.5, lacks a method that bibr needs, and every paper failed with
-  "Sentence segmenter failed to load". bibr now asks for a version before 1.0.
-  A daily check installs bibr as the README says and reads the sample paper.
-- Counting the header rows of an HTML table takes a moment instead of up to
-  hours when its markup has very many `<thead>` tags that never close.
-- A table that lists many numbers in a bracket that stays open on the line, such
-  as "31 (1, 4, 7, …", no longer holds up a run.
-- A power cut just after a Parquet part was published could leave an empty
-  file. An empty `paper` file kept `bibr batch` from resuming; an empty file of
-  another table went unnoticed until the results were read. Parts now reach the
-  disk before they get their names.
-- `bibr batch` removes the temporary `tables/.bibr-shard-*` folder that a
-  killed run left behind.
-- Batch runs now record success after shard publication. Resume restores
-  missing verdicts, retries unpublished papers, and detects changes to
-  companion PDFs. A torn UTF-8 ledger line no longer stops recovery.
-- Parquet readers take every table from the same committed paper version.
-  Batch runs reject incompatible output layouts before processing papers.
-- `bibr export-json` excludes batch logs, validates exports before writing
-  and selects the latest version of each paper from JSONL shards.
-- Python batches expose `results.by_input` to match every input path to
-  its outcome. Paired files still produce one paper. Pass `pair_pdf=False`
-  to process every path independently.
-- Machines with and without AVX-512 can share a home directory. They now keep
-  separate optimized model graphs. A graph written on the one kind gave empty
-  papers on the other.
-- On Windows without the right to make symbolic links, the sentence splitter
-  now runs the same INT8 graph as on Linux and macOS and keeps it between
-  starts. It fell back to the original model, which is slower, was prepared
-  again at every start and split a few paragraphs differently.
-- Setup reports the local server URL for both MLX backends and shuts down
-  the test server even if displaying its status fails.
-- The front-matter tagger rejects malformed ONNX output before it can assign
-  the same score to every tag. The CRF decoder rejects gaps in padding masks,
-  and the reference segmenter checks that token windows overlap.
-- Crossref fetches fresh metadata when a shared cache entry contains malformed
-  JSON or a non-object value, or when Redis setup fails.
-- Anthropic batch jobs retain all results for requests supplied by generators.
-  An invalid batch ID or malformed saved manifest now stops resumption before
-  a duplicate batch can be submitted.
-- LLM calls tolerate malformed provider usage counters, propagate cancellation
-  across concurrent requests and close HTTP pools even if limiter shutdown fails.
-- Model provenance reports explicit overrides per run, even when the selected
-  revision matches a cached default. Tree models reject malformed index arrays
-  before inference.
-- Standalone paper and section classifiers now honor changes to the model,
-  revision, device and runtime between calls, including re-enabling a model.
-- Cancelling layout, streaming OCR or paper assembly now settles outstanding
-  work and releases prefetch handles. A caller handling an unrelated exception
-  can still finish streaming OCR.
-- Per-run OCR profile overrides select the matching served model. ONNX layout
-  retains fixed-batch padding when GPU preprocessing falls back to CPU resize.
-- The server releases the original upload even if a worker updates its
-  request. A failed page resize cancels earlier pending layout submissions.
-- `bibr inspect` and the extraction summary keep reporting findings when
-  an export contains a malformed issue severity or processing note code.
-- An immediate PDF parse failure no longer leaves document and front-matter
-  coroutines unawaited.
-- Enrichment replay rejects malformed completeness values, row collections
-  and identifiers with `ArtifactReplayError` before clearing the pending flag.
-- Evaluation reports now count the OCR backend, LLM model and field states
-  recorded by current exports, with fallbacks for older results. Core
-  checkpoints and run sidecars no longer count as separate predictions.
-- CLI help and examples now distinguish reported statistics from equations
-  and show how to read partitioned batches or export per-paper JSON.
-- The help for `bibr references`, the Python API and the MCP tool no longer
-  promises notes about retractions, which bibr does not check for.
-- The limitations page now has scores for Standard mode, and the docs state
-  the disk space and memory bibr needs.
-- Malformed authoritative resolver searches now fall back to Crossref.
-  An empty result still counts as a clean miss.
-- A late worker can no longer reverse a cancelled or failed job or replace
-  a successful result. Redis also enforces retention limits when reclaiming
-  lost jobs.
-- Closing a GPU batcher settles requests already collected for the next
-  batch, including those waiting on a retry.
-- Remote batches count request time toward readiness and polling timeouts.
-  The submission deadline stops retries while accepted jobs finish.
-- Server and demo warmup use the selected run mode and reference parser.
-  Standard mode loads the front-matter tagger even when the base setting
-  is off, and disabling references skips the NER parser.
-- The optional LLM response cache distinguishes message roles, boundaries
-  and structured content. The new key skips older entries, so the first
-  run after upgrading can make fresh provider calls.
-- A failed geometry model switch can no longer return the previous model.
-  The reference parser honors runtime changes and per-run ONNX CPU options
-  even when a parser is already loaded.
-- Papers with unfinished formula or table recognition carry
-  `OCR_SPECIALIST_FAILED`. The OCR and serving caches skip these papers
-  so the next run can retry. A successful retry within the same batch
-  still allows caching.
-- Serving now uses the deployment's reference settings for both cache
-  lookup and extraction. If you pin `CACHE_VERSION`, change it on upgrade.
+**Tables**
+
+- The columns keep their names. A caption printed close above a table no longer gets mixed into them,
+  and a word of a name stays in its column. The header ends where every column has a name.
+- Numbers with "11", commas and decimal points stay whole ("0.311" was "0.31 1", "1,614" was
+  "1 , 614", "0.855" in the last row was "0 855").
+- A table that goes on over the page is one table, also when it is printed sideways or when only a note
+  says so. A row that the end of the page leaves alone stays in its table, and notes such as "(Continued)" are
+  no text. More tables have their label and title. A note below the last row gets a row of its own.
+- A name in the first column that stands for several rows is repeated in `contents` for each of them.
+- Table cells no longer hold an invalid character (U+FFFE) where a word is divided, which stopped three
+  of Metacheck's p-value modules in R.
+- Lists of abbreviations and pieces of a figure are no tables.
+
+**Figures**
+
+- Captions are read to their end, also in two columns, with their notes and panels. More figures have
+  their caption: in the margin, on the page before or after, in a list of legends at the end of a
+  manuscript, or below a label on a line of its own.
+- "Figure 3" in the text points to the right figure in more papers.
+- With `--ocr` and `--xl`, figures and tables of ordinary PDFs keep their labels. The OCR model often
+  saw a caption without its label. In 103 papers in which captions had gone wrong, 480 of 489 figures
+  have their label, 378 before. A picture such as a forest plot is no longer exported as a table.
+
+**Authors, addresses and abstract**
+
+- **The corresponding author and the right address.** bibr reads the contact line where the paper
+  prints it: as a heading, in a box beside the text, behind the references, or only as a star in the
+  list of authors. Each address goes to the name it stands beside, whatever the address spells. In 443
+  papers that bibr had not been adapted to, the right authors were marked in 97%. Lists of addresses and
+  author notes in APA style, as manuscripts have them, are read too.
+- **ORCID iDs** stand with the right author, also when they are printed in a list below the authors, in
+  front of the names, or behind an affiliation or an address. In 1,160 papers, five authors had somebody
+  else's iD, and now none has. bibr finds more of them: in lists in two columns, and behind names with an
+  affiliation letter.
+- **Affiliations in more journals.** JAMA, The Lancet and the CDC's journals name the people of each
+  address in brackets behind it. In 34 papers from these journals that nobody had looked at before, 83%
+  of the authors now have the right addresses, before 14%. Lists at the end of an article are found in
+  Nature's journals, PNAS, BMJ journals and those of Ubiquity Press. An address printed beside, below or
+  above a name goes to that author.
+- Two authors stay two where the page draws a line between their names and prints no sign, as in
+  Wiley's newer layout.
+- **Letters and editorials.** Authors named below the text are read, with their addresses: 304 of 387
+  authors in 90 papers nobody had looked at before, instead of 273. A letter without an abstract gets
+  none; Standard mode made one up in 66 of 74 papers, now in 11.
+- **Manuscripts.** Lists of authors in double spacing or with numbers, cards for each author, abstracts on
+  a page of their own or over two pages, and titles without a title page are read. A running head, a label
+  or a note under review is no longer part of the title, and words in brackets behind a name ("Ada Kell
+  (Norland Nation)") are no author. Line numbers stay out of the text, also on a title page or beside a figure. The last keyword of a list
+  is no longer lost.
+- **Title pages in two languages**, as in most Chinese and many German journals. Standard mode left title,
+  authors and abstract empty in 23 of 101 papers in five languages. It now takes the version it can read
+  whole. It also reads the title page when a supplement or the reports of reviewers stand in the same file.
+- **Short articles printed with their neighbours.** The PDF of a letter can hold the end of the article
+  before and the start of the next. bibr leaves these parts out and says so with
+  `NEIGHBOUR_ARTICLES_DROPPED`.
+- More abstracts are complete: over the end of a column or a page, past a box beside them, and up to
+  where their own text ends. Highlights, keywords and the summary in plain language stay out. The
+  sentences of an abstract without a heading (Frontiers) stand in a section of type `abstract`. In XL
+  mode, an abstract no longer starts with its heading.
+- Author manuscripts from PubMed Central get their journal, volume, pages and year from the line
+  "Published in final edited form as:".
+- A paper no longer gets the DOI of a work it cites, or one that a template prints
+  ("10.1073/pnas.XXXXXXXXXX"). One in 50 manuscripts from PsyArXiv had such a DOI.
+- The parts of an address are right more often: about 80 more countries, "U.S.A.", "Denver, CO", Tel Aviv
+  and Fairfax. Registry IDs and the sign for equal contribution are no longer part of it.
+- `title_formatted` marks only letters that are printed so.
+
+**Sections and headings**
+
+- **Headings nest as they are printed.** Without section numbers, every heading between two parts stood on
+  level 2. bibr now reads the level from size, weight, italics, capitals and position, so the third level of
+  APA style is found, too. This needs a PDF with a text layer. Scans, numbered headings, theses with
+  chapters, and papers that print all headings alike are read as before.
+- **More headings are found**, also where the layout model takes them for text or for a running head, or
+  draws one box around a heading and its text. bibr knows a heading by the type the paper prints its other
+  headings in.
+- **Labels of the page are no sections.** An article type, a badge ("Open Access") or a running head is left
+  out. An author's name or the dates of submission are rows in `text`. This concerned about half of the
+  recent papers.
+- A box or a margin column no longer cuts the Introduction in two, and an introduction without a heading
+  gets its own section.
+- Subsections take the type of the part they lie in. "Case report" is `method`, "Transparency and openness"
+  `data_availability`, a statement on the use of AI `endnote`, the text of a letter `intro`.
+- Headings are spelled as printed when a PDF cuts them into pieces or repeats them.
+
+**Statements**
+
+- Statements below a heading "Declarations" are its subsections. Labels printed as the first words of a
+  paragraph ("Acknowledgments") get their own section.
+- Statements hold less text that does not belong to them: they start at their own label, not at an address or a
+  link before it, and each paragraph stands once. More are found: after the reference list, in the margin of
+  the first page, and in labels printed in a column of their own.
+- **Where the data are.** Many manuscripts have no data statement but say it in one sentence of the text ("All
+  data and materials are available at https://osf.io/..."). `metadata.data_availability` now gives this
+  sentence. Of 590 manuscripts from PsyArXiv, 282 had no data statement, and 77 of these have one now.
+- **Funders.** In 200 new papers, Standard mode found 89% of the funders in the publisher's XML (86% before)
+  and gave 79% of the grant numbers to the right one (75%). Projects, places, authors and those who got the
+  money are no funders.
+
+**References and citations**
+
+- Reference lists keep every entry: in 112 recent papers bibr finds all 5,999 references of the publishers'
+  files. More parts are in the right field (volume, pages, book, editors), and more entries have the right
+  type, also in BibTeX, RIS and CSL-JSON files. A web address in the list no longer ends it.
+- **Citations.** In 165 papers nobody had looked at before, 99.0% are linked to the right reference, before
+  97.8%, and 106 of 164 papers have no mistake there, before 82. New are numbers in parentheses, raised
+  numbers with only spaces between them, organisations by their short form, and citations that a page break
+  cuts in two. Citations in captions and footnotes are linked, and so are the figures and tables they name.
+- Powers of ten, values, lists, scales, degrees of freedom, gene names and compound numbers are no
+  citations. The marks of affiliations and of the corresponding author no longer point to footnotes.
+
+**Words and signs**
+
+- **Letters and signs that fonts name wrongly or not at all** are read as printed: formulas of Springer and
+  BioMed Central, statistics in APA's journals (`p < .001` was `p .001`), Greek letters and minus signs from
+  Symbol fonts, "fi" and "ff" in Hindawi, Royal Society of Chemistry and Frontiers papers and in PDFs from
+  Microsoft Word, accents in papers of Elsevier, ACS and Frontiers.
+- **Lines are complete and stand once.** A line that no text box holds, or that runs through the edge of a
+  box, is read whole, with its first and last letters. A line that two boxes hold is read once; it stood
+  twice in one paper in five.
+- Words broken at a line end are joined or keep their hyphen as the rest of the paper prints them. Words set
+  close together get their space, and so does a number before its unit. Words whose letters stand far apart
+  have none in them ("LI M ITATIONS"). A number with a space in it is whole: "N = 14, 393" was `N = 14`.
+- **Chinese and Japanese.** No space at line ends or between the letters of a stretched line, citations in wide
+  brackets are linked, and a sentence ends at every full stop ("。").
+- A sentence ends at a full stop with a raised citation number behind it, and no longer inside a word.
+- Pages that a PDF stores turned are read as they are shown. A page of charts is no scan.
+
+**Word, web and publisher's XML files**
+
+- A saved web page that does not name its encoding keeps its accents. Navigation inside a page no longer
+  interrupts it.
+- Word files keep the captions of their pictures and the sentence of each link. Deleted pictures are left out.
+- JATS citations, links to sections, formulas and supplements keep their targets. Authors no longer inherit
+  an address that belongs to somebody else.
+
+### Fixed: running bibr
+
+- Every x86 processor reads a paper the same way. On processors without VNNI (AMD before Zen 4, many Intel
+  processors before 2021) sentences were joined, section types changed and years lost. A paper's subject field
+  and section types no longer depend on the papers read at the same time.
+- Tables with thousands of unclosed tags, and long lists of numbers in an open bracket, no longer hold up a run.
+- `bibr batch` survives a power cut and a torn log line, retries papers that were not published, notices
+  changes to companion files, and removes the temporary folders of a killed run. `results.by_input` matches
+  each input path to its outcome; `pair_pdf=False` processes every path on its own.
+- Parquet readers take every table from the same version of a paper. `bibr export-json` checks an export
+  before it writes it.
+- Computers with and without AVX-512 can share a home directory.
+- On Windows without the right to make symbolic links, the sentence model runs as fast as elsewhere.
+- Papers with unfinished formula or table recognition carry `OCR_SPECIALIST_FAILED` and are not cached, so the
+  next run tries again.
+- `bibr serve` uses the deployment's reference settings for the cache and for the paper. A late worker can no
+  longer change a job that was cancelled, failed or done. Uploads are released as soon as they are not needed.
+- Cancelled runs, failed pages and closed batches settle all their work. LLM calls survive malformed usage
+  counters and close their connections.
+- Crossref fetches a record again when the cached one is malformed. A reference check skips incomplete
+  matches, and a blank field from a service no longer erases a printed value.
+- `bibr doctor` shows the settings a Standard run uses, says when a configured server is not used, and asks for
+  `REDIS_PASSWORD` where the server would not start without it.
+- The help texts no longer promise notes about retractions, which bibr does not check for.
+- **Serving, upload, demo, and MCP hardening.** `bibr serve` rejects trickled or stalled
+  uploads with `408`, caps bulk job status/results payloads at 1 MiB, keeps queued async
+  jobs alive across `PIPELINE_RESTART_WORKERS=true` restarts, requires `JOBS_TTL_SECONDS>=1`,
+  and recreates missing upload directories safely. The web demo stays synchronized across
+  tabs and cancels superseded runs; MCP `save_paper` and `save_references` write atomically.
+- **Security and stability fixes.** Eliminated catastrophic regex backtracking in 7
+  extraction/structure patterns, closed storage/surrogateescape/consolidation/sidecar gaps
+  from internal audits, and tightened duplicate-box selection when two OCR boxes hold the
+  same text so figure titles stay below their labels.
 
 ## [0.9.6] - 2026-12-25
 

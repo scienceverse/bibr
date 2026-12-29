@@ -606,7 +606,7 @@ def test_ocr_vision_defaults(monkeypatch):
 
     s = GlobalSettings()
     assert s.ocr_vision.provider == "google"
-    assert s.ocr_vision.model == "gemini-3-flash-preview"
+    assert s.ocr_vision.model == "gemini-helium"
     assert s.ocr_vision.base_url is None
     assert s.ocr_vision.rate_limit_rpm == 30
     assert s.ocr_vision.max_tokens == 16384
@@ -1377,11 +1377,11 @@ class TestSecretRedaction:
 @pytest.mark.parametrize(
     ("provider", "model"),
     [
-        ("google", "gemini-3.5-flash-lite"),
+        ("google", "gemini-helium"),
         ("anthropic", "claude-haiku-5-5"),
-        ("openai", "gpt-5-nano"),
-        ("groq", "llama-3.3-70b-versatile"),
-        ("ollama", "gpt-oss:20b"),
+        ("openai", "gpt-6-luna"),
+        ("groq", "qwen/qwen3.8-27b"),
+        ("ollama", "qwen4:35b-a3b"),
     ],
 )
 def test_llm_provider_without_model_gets_its_own_default(monkeypatch, provider, model):
@@ -1404,8 +1404,8 @@ def test_llm_model_set_explicitly_is_kept(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "anthropic")
     monkeypatch.setenv("LLM_MODEL", "claude-sonnet-5-5")
     assert LlmOptions(_env_file=None).model == "claude-sonnet-5-5"
-    monkeypatch.setenv("LLM_MODEL", "gemini-3.5-flash-lite")
-    assert LlmOptions(_env_file=None).model == "gemini-3.5-flash-lite"
+    monkeypatch.setenv("LLM_MODEL", "gemini-helium")
+    assert LlmOptions(_env_file=None).model == "gemini-helium"
 
 
 def test_llm_openai_base_url_keeps_the_default_model(monkeypatch):
@@ -1415,7 +1415,7 @@ def test_llm_openai_base_url_keeps_the_default_model(monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     monkeypatch.setenv("LLM_BASE_URL", "http://gpu-host:8000/v1")
     monkeypatch.delenv("LLM_MODEL", raising=False)
-    assert LlmOptions(_env_file=None).model == "gemini-3.5-flash-lite"
+    assert LlmOptions(_env_file=None).model == "gemini-helium"
 
 
 def test_llm_provider_swap_follows_an_unset_model():
@@ -1424,7 +1424,7 @@ def test_llm_provider_swap_follows_an_unset_model():
     opts = LlmOptions(_env_file=None, provider="anthropic")
     opts.provider = "groq"
     opts.apply_provider_default_model()
-    assert opts.model == "llama-3.3-70b-versatile"
+    assert opts.model == "qwen/qwen3.8-27b"
 
 
 def test_front_tagger_names_the_published_repo_and_each_run_decides_its_mode(monkeypatch):

@@ -177,10 +177,21 @@ class _Box:
         self.keys[row] = "".join(self.rows[row].split())
         self.changed = True
 
+    @property
+    def area(self) -> float:
+        return float((self.right - self.left) * (self.bottom - self.top))
+
     def cover(self, other: _Box) -> None:
         """Take the place of *other* on the page, too."""
-        self.left, self.top = min(self.left, other.left), min(self.top, other.top)
-        self.right, self.bottom = max(self.right, other.right), max(self.bottom, other.bottom)
+        if self.keys == other.keys and not self.changed and not other.changed:
+            # Both hold the same print. The tighter box tells where it stands: the other one can
+            # reach up to "Figure 2", so that the title would no longer stand below its label.
+            place = min(self, other, key=lambda box: box.area)
+            self.left, self.top = place.left, place.top
+            self.right, self.bottom = place.right, place.bottom
+        else:
+            self.left, self.top = min(self.left, other.left), min(self.top, other.top)
+            self.right, self.bottom = max(self.right, other.right), max(self.bottom, other.bottom)
         self.region["bbox_2d"] = [self.left, self.top, self.right, self.bottom]
 
     def write(self) -> None:

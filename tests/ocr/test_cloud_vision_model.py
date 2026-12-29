@@ -26,11 +26,12 @@ def test_an_unset_model_follows_the_anthropic_backend(monkeypatch):
     assert cloud_vision_model("anthropic", settings) == DEFAULT_LLM_MODELS["anthropic"]
 
 
-def test_an_unset_model_keeps_the_gemini_default_for_the_other_backends(monkeypatch):
+def test_an_unset_model_follows_each_cloud_backend(monkeypatch):
     settings = _settings(monkeypatch)
 
-    assert cloud_vision_model("gemini", settings) == "gemini-3-flash-preview"
-    assert cloud_vision_model("openai", settings) == "gemini-3-flash-preview"
+    assert cloud_vision_model("gemini", settings) == DEFAULT_LLM_MODELS["google"]
+    assert cloud_vision_model("anthropic", settings) == DEFAULT_LLM_MODELS["anthropic"]
+    assert cloud_vision_model("openai", settings) == DEFAULT_LLM_MODELS["openai"]
 
 
 def test_a_set_model_wins_for_every_backend(monkeypatch):

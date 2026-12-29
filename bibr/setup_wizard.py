@@ -106,9 +106,13 @@ LLM_DEFAULTS: dict[str, dict[str, str]] = {
     "ollama": {"model": DEFAULT_LLM_MODELS["ollama"], "key_env": ""},
 }
 
-# Vision model per cloud OCR backend, written as OCR_VISION_MODEL. Unset, the
-# vision model is the Gemini default, which the anthropic backend cannot call.
-CLOUD_OCR_MODELS: dict[str, str] = {"anthropic": LLM_DEFAULTS["anthropic"]["model"]}
+# Vision model per cloud OCR backend, written as OCR_VISION_MODEL. Unset, each
+# cloud backend uses its provider default (gemini-helium / claude-haiku-5-5 / gpt-6-luna).
+CLOUD_OCR_MODELS: dict[str, str] = {
+    "anthropic": LLM_DEFAULTS["anthropic"]["model"],
+    "openai": LLM_DEFAULTS["openai"]["model"],
+    "gemini": LLM_DEFAULTS["google"]["model"],
+}
 
 WTPSPLIT_MODELS: dict[str, str] = {
     "scienceverse/bibr-sat-6l-sm-v31": "Scholarly multilingual SaT 6-layer, recommended (default)",

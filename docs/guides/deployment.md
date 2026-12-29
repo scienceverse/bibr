@@ -593,7 +593,7 @@ Set these in `.env` (run `bibr config example --full` or see the
 |---|---|---|
 | `PIPELINE_MODE` | Run mode: `standard` (local metadata extraction), `xl` (OCR + LLM) or `auto` | `standard` |
 | `LLM_PROVIDER` | LLM backend in XL mode: `google`, `openai`, `anthropic`, `groq` (needs the `groq` package, which the image does not hold), or `ollama` | `google` |
-| `LLM_MODEL` | Model for the selected provider. Unset, it follows `LLM_PROVIDER`: `claude-haiku-5-5` for `anthropic`, `gpt-5-nano` for `openai`, `llama-3.3-70b-versatile` for `groq`, `gpt-oss:20b` for `ollama`. Set it for an `openai` provider with `LLM_BASE_URL` | `gemini-3.5-flash-lite` |
+| `LLM_MODEL` | Model for the selected provider. Unset, it follows `LLM_PROVIDER`: `claude-haiku-5-5` for `anthropic`, `gpt-6-luna` for `openai`, `qwen/qwen3.8-27b` for `groq`, `qwen4:35b-a3b` for `ollama`. Set it for an `openai` provider with `LLM_BASE_URL` | `gemini-helium` |
 | `GOOGLE_API_KEY` | Google AI API key (`google` provider; overridden if `LLM_API_KEY` is set) | — |
 | `LLM_API_KEY` | OpenAI-compatible API key (`openai` provider); when set, takes precedence over `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, and `GROQ_API_KEY` | — |
 | `ANTHROPIC_API_KEY` | Anthropic API key (`anthropic` provider; overridden if `LLM_API_KEY` is set) | — |

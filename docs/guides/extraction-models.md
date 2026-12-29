@@ -50,7 +50,7 @@ take turns (see
 
 ### Hosted option
 
-When no local model fits, `bibr setup` recommends Claude Haiku 5.5
+When no local model fits, `bibr setup` recommends **Claude Haiku 5.5**
 (`LLM_PROVIDER=anthropic`, `LLM_MODEL=claude-haiku-5-5`). The hosted setup
 uses Claude for OCR as well (`OCR_BACKEND=anthropic`,
 `OCR_VISION_MODEL=claude-haiku-5-5`), so one Anthropic key covers both, it
@@ -59,6 +59,13 @@ page images as well as text go to Anthropic (see
 [what leaves your machine](privacy.md)). The 221/252 in the table above was
 measured with bibr's local OCR; Claude's OCR has not been scored on these
 papers yet, and the per-paper cost excludes it.
+
+Other current lightweight models suitable for hosted or OpenAI-compatible
+extraction include **GPT-6 Luna** (`gpt-6-luna`), **Gemini Helium**
+(`gemini-helium`), **Muse Ember 1.1** (`muse-ember-1.1` / `meta/muse-ember-1.1`),
+**Muse Glimmer 1.5** (`meta/muse-glimmer-1.5` / `muse-glimmer-1.5-30b`),
+**Qwen 4 A3B** (`qwen4:35b-a3b` / `qwen4-35b-a3b`), and **Mistral 5 Nano**
+(`mistral-5-nano`).
 
 ### Defaults by card
 

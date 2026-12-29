@@ -76,3 +76,15 @@ def test_call_kwargs_emits_a_legal_budget_for_the_default_model():
 def test_call_kwargs_still_disables_thinking_where_the_model_allows_it():
     kwargs = GoogleProvider(_Settings("gemini-3.1-flash-lite", 0)).call_kwargs(None)
     assert kwargs["thinking_config"] == {"thinking_budget": 0}
+
+
+def test_call_kwargs_uses_thinking_level_for_gemini_helium_and_newer_models():
+    helium_min = GoogleProvider(_Settings("gemini-helium", 0)).call_kwargs(None)
+    assert helium_min["thinking_config"] == {"thinking_level": "MINIMAL"}
+    assert helium_min["generation_config"]["temperature"] == 0.0
+
+    helium_dyn = GoogleProvider(_Settings("gemini-helium", -1)).call_kwargs(None)
+    assert "thinking_config" not in helium_dyn
+
+    flash38_low = GoogleProvider(_Settings("gemini-3.8-flash", 0)).call_kwargs(None)
+    assert flash38_low["thinking_config"] == {"thinking_level": "LOW"}
