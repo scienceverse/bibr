@@ -102,6 +102,7 @@ _PARTICLES = frozenset(
         "le",
         "ten",
         "ter",
+        "te",
         "zu",
         "des",
         "do",
@@ -117,6 +118,8 @@ _PARTICLES = frozenset(
         "op",
         "het",
         "bin",
+        "binti",
+        "bint",
         "ben",
         "ibn",
         "al",
@@ -128,7 +131,8 @@ _PARTICLES = frozenset(
     }
 )
 # More of them that are only printed with a capital ("E. Dal Roe", "J. St. Doe").
-_CAPITAL_PARTICLES = _PARTICLES - {"e", "y", "i"} | {
+# "te" stays lowercase-only so given names like "Te Chen" are not treated as particles.
+_CAPITAL_PARTICLES = _PARTICLES - {"e", "y", "i", "te"} | {
     "abu",
     "dal",
     "dalla",
@@ -255,8 +259,8 @@ _ORGANIZATION_WORDS = frozenset(
         "unit",
     }
 )
-# Those of them that are family names, too ("Service AB").
-_FAMILY_NAMES_TOO = frozenset({"bank", "board", "bureau", "force", "press", "service"})
+# Those of them that are family names, too ("Service AB", "Center MM").
+_FAMILY_NAMES_TOO = frozenset({"bank", "board", "bureau", "center", "force", "press", "service"})
 # An organization with commas in its name: single words after its first part, the
 # last with "and" ("National Academies of Sciences, Engineering, and Medicine",
 # "University of California, Berkeley").
@@ -507,8 +511,17 @@ def _given_first(segment: str) -> PrintedName | None:
         for t in given
     ):
         return None
-    if given and _mangled_organization(family[-1]):
-        return None  # "World Health Organization", but "C. Press" is a person
+    if given and (
+        _mangled_organization(family[-1])
+        or (
+            family[-1].lower() in _FAMILY_NAMES_TOO
+            and len(given) >= 2
+            and not all(_is_initial(t) for t in given)
+        )
+    ):
+        return (
+            None  # "World Health Organization", "World Health Center", but "C. Press" is a person
+        )
     if re.match(r"i+w+i", _kinds(given)):
         return None  # "A. B. Doe C. Roe": two names without a comma
     return PrintedName(family=_family(family), given=" ".join(given) or None, suffix=suffix)
@@ -879,6 +892,84 @@ def _parse_most_inverted(segments: list[_Segment]) -> list[PrintedName] | None:
     return names if sure and 2 * odd <= sure else None
 
 
+_ALL_CAPS_VOWEL_RE = re.compile(r"[AEIOUYÀÁÂÃÄÅÆÈÉÊËÌÍÎÏÒÓÔÕÖØÙÚÛÜÝĀĒĪŌŪ]")
+_THREE_CONSONANTS_RE = re.compile(r"[^AEIOUYÀÁÂÃÄÅÆÈÉÊËÌÍÎÏÒÓÔÕÖØÙÚÛÜÝĀĒĪŌŪ\W\d_]{3,}")
+
+
+def _is_all_caps_surname_token(token: str) -> bool:
+    """An all-caps token of >= 2 letters that can serve as a family name ("TIAN", "LI")."""
+    clean = _strip_dot(token)
+    return (
+        len(clean) >= 2
+        and clean.isupper()
+        and _is_name_word(clean)
+        and (bool(_ALL_CAPS_VOWEL_RE.search(clean)) or clean == "NG")
+    )
+
+
+def _is_clear_all_caps_surname(tokens: list[str], given: list[str]) -> bool:
+    """Whether an all-caps trailing span clearly marks given-first + CAPS surname
+    rather than Vancouver initials ("Yun TIAN" vs "Doe EWGM" or "Smith JA")."""
+    if any("." in t for t in given):
+        return True
+    last = _strip_dot(tokens[-1])
+    if len(tokens) >= 2:
+        return True
+    if any(ch in last for ch in f"-{_APOSTROPHES}\u2010\u2011\u2013"):
+        return True
+    if len(last) >= 5 and _ALL_CAPS_VOWEL_RE.search(last):
+        return True
+    return (
+        len(last) == 4
+        and bool(_ALL_CAPS_VOWEL_RE.search(last))
+        and not _THREE_CONSONANTS_RE.search(last)
+    )
+
+
+def _parse_all_caps_family(segments: list[str]) -> list[PrintedName] | None:
+    """'Yun TIAN, Wei LI', 'Jean-Pierre DUPONT, Marie DE LA CRUZ': given name
+    first with family names set in ALL CAPS.
+
+    Requires every non-corporate entry to follow ``Given FAMILY`` (with a
+    >=2-letter all-caps surname) and at least one entry to carry an unmistakable
+    all-caps surname so short Vancouver lists ("Smith JA, Doe BC") stay Vancouver.
+    """
+    names: list[PrintedName] = []
+    has_clear = False
+    for segment in segments:
+        if names and _is_suffix(segment) and names[-1].literal is None:
+            names[-1] = _with_suffix(names[-1], segment)
+            continue
+        if _looks_corporate(segment):
+            names.append(_organization(segment))
+            continue
+        tokens = segment.split()
+        suffix = _trailing_suffix(tokens, after_initials=False)
+        if len(tokens) < 2:
+            return None
+        split = len(tokens)
+        while split > 1 and _is_all_caps_surname_token(tokens[split - 1]):
+            split -= 1
+        if split == len(tokens):
+            return None
+        given, family = tokens[:split], tokens[split:]
+        if not given or len(given) > 3:
+            return None
+        # Given names are mixed-case words or dotted initials, never multi-letter ALL CAPS.
+        if any(
+            not (_is_name_word(t) or _is_initial(t) or _NICKNAME.fullmatch(t))
+            or (len(t) >= 2 and t.isupper() and "." not in t)
+            for t in given
+        ):
+            return None
+        if _mangled_organization(family[-1]):
+            return None
+        if _is_clear_all_caps_surname(family, given):
+            has_clear = True
+        names.append(PrintedName(family=_family(family), given=" ".join(given), suffix=suffix))
+    return names if names and has_clear else None
+
+
 def _split_commas(text: str) -> list[PrintedName] | None:
     """The names of a list without semicolons."""
     segments = _with_lost_commas(_segments(text))
@@ -889,6 +980,7 @@ def _split_commas(text: str) -> list[PrintedName] | None:
         return [PrintedName(literal=text) for text in texts]
     return (
         _parse_inverted(segments)
+        or _parse_all_caps_family(texts)
         or _parse_each(texts, _vancouver)
         or _compound_families(_parse_each(texts, _given_first) or [])
         or _parse_most(segments)

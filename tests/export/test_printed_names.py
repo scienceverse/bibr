@@ -228,6 +228,11 @@ def test_initials_without_their_last_period(printed, expected):
             [P("Service", "F. J."), P("Press", "O."), P("Bank", "S.")],
         ),
         ("Bureau R, Force G, Board R", [P("Bureau", "R"), P("Force", "G"), P("Board", "R")]),
+        ("Center MM, Jemal A, Ward E", [P("Center", "MM"), P("Jemal", "A"), P("Ward", "E")]),
+        (
+            "Smith, J., & World Health Center",
+            [P("Smith", "J."), L("World Health Center")],
+        ),
     ],
 )
 def test_organizations_are_one_literal_name(printed, expected):
@@ -266,6 +271,11 @@ def test_et_al_is_cut_off_and_reported(printed, expected):
         ("Jane Van Doe and Robert Ben Roe", [P("Van Doe", "Jane"), P("Ben Roe", "Robert")]),
         ("C. K. W. De Roe", [P("De Roe", "C. K. W.")]),
         ("Jane Bin Doe, A. Bin Roe", [P("Bin Doe", "Jane"), P("Bin Roe", "A.")]),
+        ("Rafeah Binti Wahi, Ahmad Bin Ali", [P("Binti Wahi", "Rafeah"), P("Bin Ali", "Ahmad")]),
+        (
+            "te Braak, P., van Tienoven, T. P.",
+            [P("te Braak", "P."), P("van Tienoven", "T. P.")],
+        ),
         ("VAN SMITH, J., & DOE, A.", [P("VAN SMITH", "J."), P("DOE", "A.")]),
         # a particle inside the family name
         ("J. M. Roe da Poe, A. Doe", [P("Roe da Poe", "J. M."), P("Doe", "A.")]),
@@ -301,6 +311,11 @@ def test_particles(printed, expected):
         # family names in capitals
         ("SMITH, J., & DOE, A.", [P("SMITH", "J."), P("DOE", "A.")]),
         ("LI F, KIM S Y, SMITH J", [P("LI", "F"), P("KIM", "S Y"), P("SMITH", "J")]),
+        ("Yun TIAN, Wei LI", [P("TIAN", "Yun"), P("LI", "Wei")]),
+        (
+            "Jean-Pierre DUPONT, Marie DE LA CRUZ",
+            [P("DUPONT", "Jean-Pierre"), P("DE LA CRUZ", "Marie")],
+        ),
         # a nickname
         ("Doe, W. (Sophia), & Roe, A. ‘Ben’", [P("Doe", "W. (Sophia)"), P("Roe", "A. ‘Ben’")]),
         ("W. (Sophia) Doe, A. Roe", [P("Doe", "W. (Sophia)"), P("Roe", "A.")]),
