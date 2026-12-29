@@ -21,11 +21,11 @@ _REAL_CACHED_FILE = hub_pins._cached_file
 _REAL_DOWNLOAD_FILES = hub_pins._download_files
 
 GGUF_REPO = "scienceverse/bibr-extract-qwen35-4b-GGUF"
-GGUF_REVISION = "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b"
+GGUF_REVISION = "3b0dd4b88913c8fce0081da07fcfe5be7c9a8c19"
 Q8_0 = f"{GGUF_REPO}:Q8_0"
 Q4_K_M = f"{GGUF_REPO}:Q4_K_M"
 MLX_REPO = "scienceverse/bibr-extract-qwen35-4b-mlx-8bit"
-MLX_REVISION = "f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa"
+MLX_REVISION = "6150d22927884d88ec4f18774b34acca41e29694"
 MLX_FILES = (
     "config.json",
     "generation_config.json",
@@ -152,7 +152,7 @@ def test_main_in_the_cache_does_not_count_as_the_pinned_build(real_hub_pins, mon
         hub_pins.fetch_pinned_build(Q4_K_M, cache_dir=str(tmp_path))
 
     message = str(excinfo.value)
-    assert "pinned revision 7c51c0de" in message
+    assert "pinned revision 3b0dd4b8" in message
     assert "not in the Hugging Face cache" in message
     assert (
         f"`hf download {GGUF_REPO} bibr-extract-qwen35-4b-Q4_K_M.gguf "

@@ -223,22 +223,24 @@ QWEN35_4B_SERVER_ARGS: tuple[str, ...] = (*_QWEN35_STUDENT_SERVER_ARGS, "--max-n
 QWEN35_4B_W4A16_SERVER_ARGS: tuple[str, ...] = QWEN35_4B_SERVER_ARGS
 
 #: Hub revisions.
-#: - 4B: pinned to ``front-rows-v1`` (``06651e93`` and its W4A16/GGUF/MLX
-#:   exports); the ``tranche3-v2`` 4B Dr.GRPO build (``162de02a``) was held back
-#:   after end-to-end validation found author initial-collapse and affiliation
-#:   regressions on ``jats_eval_v1``.
-#: - 2B: pinned to ``tranche3-v2`` (2026-12-11), warm-started from ``81d0442d``,
-#:   1 full cosine epoch SFT on 8,000 balanced leak-free rows, merged
-#:   tensor-for-tensor into bf16.
-#: Previous branches (``front-rows-v1``, ``pointer-v1``, ``main``) remain
-#: immutable.
-_QWEN35_4B_REVISION = "06651e932b939cbe57b8a84c74b42249d6cc6469"
-_QWEN35_4B_GGUF_REVISION = "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b"
-_QWEN35_4B_MLX_REVISION = "f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa"
-_QWEN35_2B_REVISION = "8ab4c42bea24aedfa38692ea76f2ed9369539476"
-_QWEN35_2B_GGUF_REVISION = "df04085dd457a6d3f159303a827ec99f6d4ff880"
-_QWEN35_2B_MLX_REVISION = "83bcf3cc39add77f259e545a465f73bdd24e7c89"
-_QWEN35_4B_W4A16_REVISION = "9c4d7ba23cda4f3c98f226ee70778d5fc413315a"
+#: - 4B: pinned to ``v2.4-kb-soup`` (2026-12-29, ``1c86b805`` and its
+#:   W4A16/GGUF/MLX exports), a 50/50 weight soup of two pure-SFT LoRAs
+#:   warm-started from ``6ab47a4e`` on 11,826 balanced 12-task rows including
+#:   KB+tool-calling research-integrity and diverse implicit-section upgrades;
+#:   verified on paired full-LLM ``jats_bs_v1`` (198/200, +0.000 vs
+#:   ``front-rows-v1``).
+#: - 2B: pinned to ``v2.4-kb-soup`` (2026-12-29, ``42a25e28`` and its
+#:   GGUF/MLX exports), a 50/50 weight soup of two pure-SFT LoRAs warm-started
+#:   from ``81d0442d`` on 11,656 balanced 12-task rows.
+#: Previous branches (``tranche3-v2``, ``front-rows-v1``, ``pointer-v1``,
+#: ``main``) remain immutable.
+_QWEN35_4B_REVISION = "1c86b805c97b25fa855875853147740f5fcfc3d4"
+_QWEN35_4B_GGUF_REVISION = "3b0dd4b88913c8fce0081da07fcfe5be7c9a8c19"
+_QWEN35_4B_MLX_REVISION = "6150d22927884d88ec4f18774b34acca41e29694"
+_QWEN35_2B_REVISION = "42a25e285b14c70c636dd3fc79ccda9927554908"
+_QWEN35_2B_GGUF_REVISION = "0e7ab0812f4ffa57f29993d7b3da5b39d8226d10"
+_QWEN35_2B_MLX_REVISION = "2432d349adce1f7fdb3d08c28a390342c156c763"
+_QWEN35_4B_W4A16_REVISION = "5769d8c4014fa425d313c786e40b6155efa920e6"
 #: What mlx-lm loads from the 4B and 2B MLX builds: every file of the revision
 #: but its README.md and .gitattributes.
 _QWEN35_4B_MLX_FILES: tuple[str, ...] = (
