@@ -596,11 +596,30 @@ _RUNNING_TEXT_TYPES = {
     "funding_statement": frozenset({CanonicalSection.ACKNOWLEDGMENT}),
 }
 # Where a paragraph without any word of the field was tagged by mistake.
+_CAPTION_TYPES = frozenset({CanonicalSection.TABLE, CanonicalSection.FIGURE})
 _OTHER_TEXT_TYPES = {
-    "funding_statement": _BODY_TEXT_TYPES | {CanonicalSection.COI},
-    "coi_statement": _BODY_TEXT_TYPES,
-    "ethics_statement": _BODY_TEXT_TYPES | {CanonicalSection.DISCUSSION},
+    "funding_statement": _BODY_TEXT_TYPES | _CAPTION_TYPES | {CanonicalSection.COI},
+    "coi_statement": _BODY_TEXT_TYPES | _CAPTION_TYPES,
+    "ethics_statement": _BODY_TEXT_TYPES
+    | _CAPTION_TYPES
+    | {CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS, CanonicalSection.DISCUSSION},
 }
+# Outside the methods, honesty, privacy or harm can be what the paper is about. A
+# statement there tells an approval or a consent, or that none was needed.
+_ETHICS_DECLARED = re.compile(
+    r"\b(?:approvals?|approv(?:e[sd]?|ing)(?!\s+of\b)|consent\w*|assent\w*|waive[drs]?|exempt\w*|"
+    r"(?:ethics?|ethical|review|research|institutional) (?:committees?|boards?)|irb|iacuc|helsinki|"
+    r"(?:ethics|ethical) (?:clearance|review|permission|standards?|guidelines?|principles?|"
+    r"codes?|regulations?)|codes? of (?:ethics|conduct)|(?:human|animal) (?:participants?|subjects?)|"
+    r"(?:humans?|animals?) (?:or|and|nor) (?:humans?|animals?)|anonymi[sz]ed|de-?identified)\b",
+    re.IGNORECASE,
+)
+# The same in text that isn't English ("Ethikkommission", "ética", "etik kurulu").
+_ETHICS_NOT_IN_ENGLISH = re.compile(
+    r"\b(?:bio)?[eéè]t(?:h?i[ckqs]|y[ck])|consent|einwillig|einverst|genehmig|"
+    r"伦理|倫理|윤리|同意|批准|承認|동의|승인",
+    re.IGNORECASE,
+)
 # Words a sentence that belongs to the statement may hold. The lists are wide on
 # purpose: a sentence without any of them may be left out, and a sentence too
 # many does less harm than a lost permit or interest. English only, see
@@ -659,7 +678,7 @@ _POINTS_BACK = re.compile(
 )
 _ENGLISH_TEXT = re.compile(r"\b(?:the|and)\b", re.IGNORECASE)
 # An e-mail address, or a numbered affiliation ("5 Institute of Sleep, Aarhus, Denmark").
-_ADDRESS = re.compile(r"\w@[\w-]+\.\w|^\d{1,2} [A-Z][^.:;()\d,]*(?:, [A-Z][^.:;()\d,]*)+$")
+_ADDRESS = re.compile(r"\w@[\w-]+\.\w|^\d{1,2}\.? [A-Z][^.:;()\d,]*(?:, [A-Z][^.:;()\d,]*)+\.?$")
 _WEB_ADDRESS = re.compile(r"\W*(?:https?://|www\.)\S+", re.IGNORECASE)
 # "Disclosure" heads the competing interests of many journals. Others print it
 # next to "Conflicts of Interest" for these: the account is honest, the funder
@@ -1257,14 +1276,30 @@ def is_other_statement(field: str, rows: list[PaperSentence]) -> bool:
 
 
 def is_other_text(field: str, section: PaperSection | None, rows: list[PaperSentence]) -> bool:
-    """Whether the rows are text of another section, without a word of the field."""
+    """Whether the rows are text of another section, or a caption, that states nothing.
+
+    In English text a word of the field is missing. An ethics statement outside the
+    methods has to tell more than such a word, see ``_ETHICS_DECLARED``, unless its
+    label or its heading says what it is.
+    """
+    if section is None or section.section_type not in _OTHER_TEXT_TYPES.get(field, ()):
+        return False
     text = _collapse_whitespace(" ".join(row.text for row in rows))
-    return (
-        section is not None
-        and section.section_type in _OTHER_TEXT_TYPES.get(field, ())
-        and bool(_ENGLISH_TEXT.search(text))
-        and not has_word_of(field, text)
-    )
+    is_english = bool(_ENGLISH_TEXT.search(text))
+    if field == "ethics_statement" and section.section_type != CanonicalSection.METHODS:
+        return not (
+            _ETHICS_DECLARED.search(text)
+            or (not is_english and _ETHICS_NOT_IN_ENGLISH.search(text))
+            or _STATEMENT_LABEL[field].match(text)
+            or _heads_statement(field, section)
+        )
+    return is_english and not has_word_of(field, text)
+
+
+def _heads_statement(field: str, section: PaperSection) -> bool:
+    """Whether the section's heading is one that journals print over the statement."""
+    owner, label, is_strong, _ = _heading_field(section)
+    return owner == field and (is_strong or label in _GENERIC_HEADINGS[field])
 
 
 def discloses_other_matter(

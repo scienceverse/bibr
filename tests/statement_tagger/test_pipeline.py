@@ -345,7 +345,10 @@ ADDRESS = "Jane Roe, Department of Surgery, Northbridge Hospital. E-mail: jane.r
 APPROVAL = "The study was approved by the ethics committee of Northbridge."
 
 
-@pytest.mark.parametrize("address", [ADDRESS, "5 Institute of Sleep, Aarhus, Denmark"])
+@pytest.mark.parametrize(
+    "address",
+    [ADDRESS, "5 Institute of Sleep, Aarhus, Denmark", "3. Eastern Health Trust, London, UK."],
+)
 @pytest.mark.parametrize(
     ("kind", "field"),
     [("coi", "coi_statement"), ("funding", "funding_statement"), ("ethics", "ethics_statement")],
@@ -521,30 +524,66 @@ REGISTERED = "The review follows the reporting checklist and was registered befo
     ],
 )
 @pytest.mark.parametrize("stated", [True, False])
-def test_body_text_on_other_matter_is_left_out_where_the_statement_is_found(
-    kind, field, statement, stated
-):
+@pytest.mark.parametrize(
+    "section_type", [CanonicalSection.METHODS, CanonicalSection.RESULTS, CanonicalSection.FIGURE]
+)
+def test_body_text_on_other_matter_is_no_statement(kind, field, statement, section_type, stated):
     contents = _paper(
         [
-            (1, "Methods", 1, CanonicalSection.METHODS, [(REGISTERED, 1)]),
+            (1, "The review", 1, section_type, [(REGISTERED, 1)]),
             (2, "Notes", 1, CanonicalSection.ENDNOTE, [(statement if stated else "The end.", 2)]),
         ]
     )
     _, _, metadata = _resolve(contents, SpanTagger(kind, REGISTERED, statement))
-    # Without another statement the tagger's paragraph stands, as before.
-    assert getattr(metadata, field) == (statement if stated else REGISTERED)
+    assert getattr(metadata, field) == (statement if stated else None)
 
 
-def test_a_discussion_paragraph_is_left_out_where_the_ethics_statement_is_found():
-    advice = "Doctors can use these results to plan the care of their patients."
+@pytest.mark.parametrize("stated", [True, False])
+@pytest.mark.parametrize(
+    ("section_type", "text"),
+    [
+        (CanonicalSection.ABSTRACT, "Age shapes the attitudes toward the devices."),
+        (CanonicalSection.KEYWORDS, "Flow; honesty; music performance"),
+        (CanonicalSection.INTRODUCTION, "It means being liked, approved of and included."),
+        (CanonicalSection.INTRODUCTION, "Few studies in behavioral ethics tested the effect."),
+        (CanonicalSection.RESULTS, "This met the requirements on privacy and saved time."),
+        (CanonicalSection.DISCUSSION, "Doctors can plan the care of their patients with it."),
+        (CanonicalSection.DISCUSSION, "Finally, there is an ethical dimension to the rule."),
+        (CanonicalSection.DISCUSSION, "Mereka merasa aman untuk mengejar minat pribadi."),
+        (CanonicalSection.FIGURE, "Figure 1 Theoretical Model"),
+    ],
+)
+def test_a_passage_that_declares_nothing_is_no_ethics_statement(section_type, text, stated):
     contents = _paper(
         [
-            (1, "Discussion", 1, CanonicalSection.DISCUSSION, [(advice, 1)]),
-            (2, "Notes", 1, CanonicalSection.ENDNOTE, [(APPROVAL, 2)]),
+            (1, "The device", 1, section_type, [(text, 1)]),
+            (2, "Notes", 1, CanonicalSection.ENDNOTE, [(APPROVAL if stated else "The end.", 2)]),
         ]
     )
-    _, _, metadata = _resolve(contents, SpanTagger("ethics", advice, APPROVAL))
-    assert metadata.ethics_statement == APPROVAL
+    _, _, metadata = _resolve(contents, SpanTagger("ethics", text, APPROVAL))
+    assert metadata.ethics_statement == (APPROVAL if stated else None)
+
+
+@pytest.mark.parametrize(
+    ("section_type", "heading", "text"),
+    [
+        (CanonicalSection.ABSTRACT, "Abstract", "The review board of Northbridge agreed."),
+        (CanonicalSection.INTRODUCTION, "The device", "All of the adults gave their consent."),
+        (CanonicalSection.RESULTS, "The device", "We followed the ethical guidelines of the NRC."),
+        (CanonicalSection.DISCUSSION, "Limits", "It reports no studies on humans or animals."),
+        (CanonicalSection.DISCUSSION, "Limits", "We used the anonymised records of a clinic."),
+        (CanonicalSection.DISCUSSION, "Limits", "Ethics statement: Not needed for the review."),
+        (CanonicalSection.DISCUSSION, "Ethics statement", "Not needed for the review."),
+        (CanonicalSection.DISCUSSION, "Grenzen", "Die Ethikkommission hatte keine Bedenken."),
+        # In the methods, any word of the field will do.
+        (CanonicalSection.METHODS, "Sample", "The adults could withdraw and were debriefed."),
+    ],
+)
+def test_an_ethics_statement_in_any_section_is_kept(section_type, heading, text):
+    contents = _paper([(1, heading, 1, section_type, [(text, 1)])])
+    _, _, metadata = _resolve(contents, SpanTagger("ethics", text))
+    assert metadata.ethics_statement is not None
+    assert text.endswith(metadata.ethics_statement)
 
 
 @pytest.mark.parametrize("after", [(), ("Two of them were left out.",)])
@@ -717,12 +756,6 @@ def test_the_text_next_to_an_ethics_statement_that_stands_alone_is_left_out(para
 @pytest.mark.parametrize(
     ("kind", "field", "rows"),
     [
-        # No word of the field at all.
-        (
-            "ethics",
-            "ethics_statement",
-            ["The rats were kept in pairs.", "The state office was told of the tests."],
-        ),
         # The words are English.
         (
             "ethics",

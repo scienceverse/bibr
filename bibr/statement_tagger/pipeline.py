@@ -243,9 +243,9 @@ def _field_statements(
 ) -> list[tuple[TaggedStatement, list[PaperSentence]]]:
     """The statements of a field with their rows, without those tagged by mistake.
 
-    An address or another statement without a word of the field is none. Text of
-    another section without such a word (a Methods paragraph), and a "Disclosure"
-    that tells no interest, are left out when there is another statement.
+    An address, another statement, a caption or text of another section (a Methods
+    paragraph) without a word of the field is none. A "Disclosure" that tells no
+    interest is left out when there is another statement.
     """
     from bibr.extract.integrity_statements import (
         _answer_to_other_heading,
@@ -271,12 +271,16 @@ def _field_statements(
             and _theory_without_ethics(section, rows)
         ):
             continue
-        if is_bare_address(field, rows) or is_other_statement(field, rows):
+        if (
+            is_bare_address(field, rows)
+            or is_other_statement(field, rows)
+            or is_other_text(field, section, rows)
+        ):
             continue
-        beside = is_other_text(field, section, rows) or (
-            field == "coi_statement" and discloses_other_matter(section, rows, sections.values())
+        is_beside = field == "coi_statement" and discloses_other_matter(
+            section, rows, sections.values()
         )
-        (aside if beside else found).append((statement, rows))
+        (aside if is_beside else found).append((statement, rows))
     return found or aside
 
 

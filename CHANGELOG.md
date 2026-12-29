@@ -177,6 +177,10 @@ column name, and names the tables to check first.
   bibr recognises "Declaration of Conflict of Interest", "Conflict of interest
   disclosure" and "Disclosure of interest" as labels. A paragraph on conflicts of
   interest is no longer given as the funding statement.
+- A passage about honesty, privacy or theory, or the caption of a figure ("Figure 1
+  Theoretical Model"), is no longer given as the ethics statement of a paper that has
+  none. This concerned 14 of 600 manuscripts from PsyArXiv. In six others such a passage
+  stood beside the statement.
 - More statements are found: "Data, code, and materials availability" after the
   reference list, approvals by an animal care and use committee, and labels printed
   in a column of their own ("Financial support: Conflict of interest:"). Informed
