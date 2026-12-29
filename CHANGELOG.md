@@ -77,6 +77,9 @@ column name, and names the tables to check first.
 - A table that goes on over the page is one table also when it is printed sideways, and
   when only a note says so ("(Continued)"). bibr exported each part as a table of its own
   in 18 of 787 papers.
+- A row that a page break leaves alone stays in its table. When only the column names
+  fitted on a page, the table lost them and its title, and a last row alone on the next
+  page was missing. This concerned about one manuscript in 55.
 - A table keeps its title when its label stands on a line of its own ("Table 2."), when
   the caption is printed up the page, and when it opens the page like a page head. 28
   tables in 23 of 787 papers get their title.

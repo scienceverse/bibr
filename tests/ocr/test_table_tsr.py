@@ -280,6 +280,24 @@ class TestDecoding:
         blank = pd.DataFrame(rows, columns=["", "", "", ""])
         assert [len(p) for p in _continuation_pieces(first, blank)] == [1, 1]
 
+    def test_rows_with_the_same_words_and_other_numbers_are_data(self):
+        import pandas as pd
+
+        from bibr.structure.floats_normalize import _continuation_pieces
+
+        birds = "herons egrets storks cranes geese swans ducks grebes rails coots gulls terns loons"
+        first = pd.Index([f"{birds} (n)", "2014", "all"])
+        rows = [["North", "3", "14"]]
+        for names, dropped in (
+            (["birds", "2014", "all"], True),
+            (["birds", "2014", "7"], True),
+            (["birds", "years", "all"], True),
+            (["birds", "2015", "all"], False),
+        ):
+            page = pd.DataFrame(rows, columns=[f"{birds}, {names[0]}", *names[1:]])
+            pieces = _continuation_pieces(first, page)
+            assert [len(p) for p in pieces] == ([1] if dropped else [1, 1]), names
+
 
 class TestLinesOfACell:
     @pytest.mark.parametrize(

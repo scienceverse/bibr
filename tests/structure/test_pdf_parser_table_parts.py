@@ -650,3 +650,209 @@ def test_a_third_part_can_repeat_the_names_of_the_second():
 
     assert [len(table.parts) for table in whole] == [3]
     assert [len(table.parts) for table in unnamed] == [3]
+
+
+_NAMES = ["Pond", "Herons", "Geese"]
+_ROWS = [["North", "3", "14"], ["South", "5", "5"]]
+
+
+def _html(rows: list[list[str]], names: str = "td", levels: int = 1) -> str:
+    tags = [*[names] * levels, *["td"] * len(rows)]
+    cells = ("".join(f"<{t}>{c}</{t}>" for c in row) for t, row in zip(tags, rows, strict=False))
+    return "<table>" + "".join(f"<tr>{row}</tr>" for row in cells) + "</table>"
+
+
+def _table_over_two_pages(
+    above: list[list[str]],
+    below: list[list[str]],
+    *,
+    foot: list[dict] | None = None,
+    head: list[dict] | None = None,
+    caption: str | None = "Table 2. Birds by pond",
+    text_layer: bool = False,
+    names: str = "td",
+) -> PDFParser:
+    """A table with the rows *above* at the foot of a page and those *below* on the next."""
+
+    def table(rows: list[list[str]], box: list[int]) -> dict:
+        grid = {"_text_layer_table_rows": rows, "_text_layer_table_header_rows": 0}
+        return _region(5, "table", _html(rows, names), box) | (grid if text_layer else {})
+
+    title = [_region(1, "figure_title", caption, [110, 800, 880, 820])] if caption else []
+    return PDFParser(
+        [
+            [
+                _region(0, "text", _BODY, [110, 90, 880, 780]),
+                *title,
+                table(above, [110, 830, 880, 890]),
+                *(foot or []),
+            ],
+            [
+                *(head or []),
+                table(below, [110, 90, 880, 400]),
+                _region(9, "text", _BODY, [110, 420, 880, 600]),
+            ],
+        ]
+    )
+
+
+@pytest.mark.parametrize("text_layer", [False, True])
+@pytest.mark.parametrize("caption", ["Table 2. Birds by pond", None])
+@pytest.mark.parametrize("above", [[_NAMES], [_NAMES, _ROWS[0]]], ids=["names", "last row"])
+def test_a_row_that_the_page_break_leaves_alone_belongs_to_its_table(above, caption, text_layer):
+    rows = [_NAMES, *_ROWS]
+    parser = _table_over_two_pages(
+        above, rows[len(above) :], caption=caption, text_layer=text_layer
+    )
+
+    contents = parser.parse()
+
+    (table,) = contents.tables
+    assert table.contents == rows
+    assert table.caption == caption
+    assert [part.page_number for part in table.parts] == [1, 2]
+    assert not contents.processing_warnings
+
+
+def test_the_text_of_the_row_is_that_of_the_other_rows():
+    """The text layer gives the cells of all rows, not the markup."""
+    parser = _table_over_two_pages([["Pond", "χ 2", "Geese"]], _ROWS, text_layer=True)
+    region = parser.json_result[0][2]
+    region.content = region.content.replace("χ 2", "χ<sup>2</sup>")
+
+    (table,) = parser.parse().tables
+
+    assert table.contents == [["Pond", "χ 2", "Geese"], *_ROWS]
+
+
+def test_marked_names_alone_at_the_foot_of_a_page_need_no_caption():
+    parser = _table_over_two_pages([_NAMES], _ROWS, caption=None)
+    parser.json_result[0][1].content = _html([_NAMES], "th")
+
+    (table,) = parser.parse().tables
+
+    assert table.contents == [_NAMES, *_ROWS]
+
+
+def test_two_rows_of_marked_names_are_read_as_before():
+    parser = _table_over_two_pages([_NAMES], _ROWS)
+    levels = [["Pond", "Birds", "Birds"], _NAMES]
+    parser.json_result[0][2].content = _html(levels, "th", levels=2)
+
+    (table,) = parser.parse().tables
+
+    assert table.contents == [["Pond", "Birds / Herons", "Birds / Geese"], *_ROWS]
+
+
+def test_marked_names_and_one_row_are_a_table_of_their_own():
+    parser = _table_over_two_pages(
+        [_NAMES, _ROWS[0]], [["Field", "Larks", "Owls"], _ROWS[1]], caption=None, names="th"
+    )
+
+    first, second = parser.parse().tables
+
+    assert first.contents == [_NAMES, _ROWS[0]]
+    assert second.contents == [["Field", "Larks", "Owls"], _ROWS[1]]
+
+
+def test_the_table_above_on_the_page_is_another_one():
+    parser = _table_over_two_pages([_NAMES], _ROWS, caption=None)
+    other = [["Field", "Larks", "Owls"], ["East", "7", "1"]]
+    text = _region(4, "text", _BODY, [110, 500, 880, 780])
+    page = PDFParser([[_region(3, "table", _html(other), [110, 90, 880, 300]), text]]).json_result[
+        0
+    ]
+    parser.json_result[0][:1] = page
+
+    first, second = parser.parse().tables
+
+    assert first.contents == other
+    assert second.contents == [_NAMES, *_ROWS]
+
+
+def test_a_blank_page_between_parts_a_table():
+    parser = _table_over_two_pages([_NAMES], _ROWS)
+    parser.json_result.insert(1, [])
+
+    (table,) = parser.parse().tables
+
+    assert table.contents == _ROWS
+
+
+def test_names_that_are_printed_again_on_the_next_page_are_kept_once():
+    (table,) = _table_over_two_pages([_NAMES], [_NAMES, *_ROWS]).parse().tables
+
+    assert table.caption == "Table 2. Birds by pond"
+    assert table.contents == [_NAMES, *_ROWS]
+
+
+def test_the_rows_of_a_table_without_names_can_be_worded_alike():
+    words = "herons egrets storks cranes geese swans ducks grebes rails coots gulls terns loons"
+    rows = [[words, "184"], [f"{words}, ten years", "147"], [f"{words}, last year", "22"]]
+    (table,) = _table_over_two_pages(rows[:1], rows[1:]).parse().tables
+
+    assert table.contents == rows
+
+
+def test_a_first_column_without_a_name_gets_an_empty_one():
+    (table,) = _table_over_two_pages([_NAMES[1:]], _ROWS).parse().tables
+
+    assert table.contents == [["", *_NAMES[1:]], *_ROWS]
+    assert "<tr><td></td><td>Herons</td>" in table.tbl_html
+
+
+_FOOTNOTE = _region(6, "footnote", "2 Counted at dawn.", [110, 895, 500, 905])
+_PAGE_NUMBER = _region(7, "number", "14", [480, 930, 500, 940])
+_RUNNING_HEAD = _region(8, "header", "BIRDS OF THE PONDS", [110, 40, 880, 55])
+
+
+def test_notes_and_page_heads_between_do_not_part_a_table():
+    parser = _table_over_two_pages(
+        [_NAMES], _ROWS, foot=[_FOOTNOTE, _PAGE_NUMBER], head=[_RUNNING_HEAD]
+    )
+
+    (table,) = parser.parse().tables
+
+    assert table.contents == [_NAMES, *_ROWS]
+
+
+def test_a_page_head_that_was_taken_for_text_does_not_part_a_table():
+    head = _RUNNING_HEAD | {"label": "text"}
+    parser = _table_over_two_pages([_NAMES], _ROWS, head=[head])
+    parser.json_result += PDFParser([[head], [head]]).json_result
+
+    (table,) = parser.parse().tables
+
+    assert table.contents == [_NAMES, *_ROWS]
+
+
+@pytest.mark.parametrize("text_layer", [False, True])
+@pytest.mark.parametrize(
+    ("above", "below", "between"),
+    [
+        ([_NAMES[:2]], [[*row, "1"] for row in _ROWS], {}),
+        ([["", "", "Supplement"]], _ROWS, {}),
+        ([["Supplement"]], [row[:2] for row in _ROWS], {}),
+        ([_NAMES], _ROWS, {"foot": [_FOOTNOTE | {"label": "vision_footnote"}]}),
+        ([_NAMES], _ROWS, {"head": [_region(3, "text", "At dusk:", [110, 60, 880, 80])]}),
+    ],
+    ids=["columns", "one cell", "one cell of two", "note", "text"],
+)
+def test_a_row_that_does_not_fit_the_next_table_is_dropped(above, below, between, text_layer):
+    parser = _table_over_two_pages(above, below, text_layer=text_layer, **between)
+
+    (table,) = parser.parse().tables
+
+    assert table.contents == below
+    assert [part.page_number for part in table.parts] == [2]
+
+
+def test_a_last_row_with_a_cell_missing_is_dropped():
+    """Nothing tells which of its cells is empty."""
+    (table,) = _table_over_two_pages([_NAMES, _ROWS[0]], [_ROWS[1][:2]]).parse().tables
+
+    assert table.contents == [_NAMES, _ROWS[0]]
+
+
+def test_two_single_rows_are_no_table():
+    assert not _table_over_two_pages([_NAMES], _ROWS[:1]).parse().tables

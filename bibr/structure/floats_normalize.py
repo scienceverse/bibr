@@ -503,10 +503,18 @@ def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.Dat
     # Multi-row headers on continuation pages can flatten with slightly different
     # parent-spanner repetition (e.g. 2-row vs 3-row <thead> carrying the exact
     # same header vocabulary). Treat high vocabulary overlap as a repeated header.
+    # Two rows of data can be worded alike, too. A header printed again has the same numbers.
     s_toks = _header_tokens(s_columns)
     c_toks = _header_tokens(c_df.columns)
     overlap = s_toks & c_toks
-    if len(s_toks) >= 3 and sum(1 for t in overlap if any(ch.isalpha() for ch in t)) >= 2:
+    other_numbers = any(
+        a != b and a.isdecimal() and b.isdecimal() for a, b in zip(s_keys, c_keys, strict=True)
+    )
+    if (
+        not other_numbers
+        and len(s_toks) >= 3
+        and sum(1 for t in overlap if any(ch.isalpha() for ch in t)) >= 2
+    ):
         jaccard = len(overlap) / len(s_toks | c_toks)
         if jaccard >= 0.75:
             return [body]
