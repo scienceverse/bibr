@@ -328,7 +328,8 @@ def render_env_example(full: bool = False, *, include_internal: bool = False) ->
             "# Everything is commented out: with nothing set, bibr runs in standard mode",
             "# (local models only, no LLM and no API key). Uncomment what you need,",
             "# or let `bibr setup` write this file for you.",
-            "# `bibr config example --full` lists every setting.",
+            "# `bibr config example --full` lists every public setting",
+            "# (add `--include-internal` to include internal knobs).",
             "",
         ]
         for name in _MINIMAL_EXAMPLE_KEYS:

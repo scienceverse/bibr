@@ -39,7 +39,7 @@ body:
       description: >-
         `extraction.producer` in the JSON (version and build_sha), or the output
         of `bibr --version`.
-      placeholder: "0.6.0, build 206ba9f"
+      placeholder: "e.g. 0.10.0, build <sha>"
     validations:
       required: true
 

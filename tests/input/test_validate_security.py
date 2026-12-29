@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from bibr.input.validate import _check_docx_corruption, _check_pdf_encryption, validate_input_file
+from bibr.input.validate import _check_pdf_encryption, _inspect_docx, validate_input_file
 
 
 class TestPdfEncryptionHoldsPdfiumLock:
@@ -87,7 +87,7 @@ class TestDocxZipBomb:
         )
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             assert zf.getinfo("word/document.xml").file_size == 600 * 1024 * 1024
-        assert _check_docx_corruption(raw) is True
+        assert _inspect_docx(raw)[0] is True
 
     def test_total_uncompressed_over_ceiling_is_corrupted(self):
         raw = _docx_with_forged_sizes(
@@ -103,21 +103,21 @@ class TestDocxZipBomb:
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             total = sum(info.file_size for info in zf.infolist())
         assert total > 1024 * 1024 * 1024
-        assert _check_docx_corruption(raw) is True
+        assert _inspect_docx(raw)[0] is True
 
     def test_normal_docx_under_ceilings_passes(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("[Content_Types].xml", "<Types/>")
             zf.writestr("word/document.xml", "<document/>")
-        assert _check_docx_corruption(buf.getvalue()) is False
+        assert _inspect_docx(buf.getvalue())[0] is False
 
     def test_extreme_compression_ratio_is_corrupted(self):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("[Content_Types].xml", "<Types/>")
             zf.writestr("word/document.xml", b"a" * (2 * 1024 * 1024))
-        assert _check_docx_corruption(buf.getvalue()) is True
+        assert _inspect_docx(buf.getvalue())[0] is True
 
     def test_excessive_entry_count_is_corrupted(self, monkeypatch):
         import bibr.input.validate as mod
@@ -129,7 +129,7 @@ class TestDocxZipBomb:
             zf.writestr("word/document.xml", "<document/>")
             zf.writestr("word/styles.xml", "<styles/>")
             zf.writestr("word/settings.xml", "<settings/>")
-        assert _check_docx_corruption(buf.getvalue()) is True
+        assert _inspect_docx(buf.getvalue())[0] is True
 
     @patch("bibr.input.validate.detect_mime_type", return_value="application/octet-stream")
     def test_zip_bomb_docx_is_invalid_input(self, _mock_mime):

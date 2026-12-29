@@ -250,25 +250,6 @@ def _inspect_docx(file_content: bytes) -> tuple[bool, bool]:
         return True, False
 
 
-def _check_docx_corruption(file_content: bytes) -> bool:
-    """Check if a DOCX file appears corrupted.
-
-    A DOCX is a zip archive containing ``word/document.xml``. Truncated
-    archives, non-zip bytes, zips without the wordprocessing part
-    (e.g. an xlsx renamed to .docx), and archives whose declared
-    uncompressed sizes exceed sane ceilings (zip bombs) are all flagged
-    so they fail at validation rather than deep in the parse stage.
-
-    Args:
-        file_content: Raw DOCX bytes.
-
-    Returns:
-        True if the file appears corrupted.
-    """
-    corrupted, _ = _inspect_docx(file_content)
-    return corrupted
-
-
 def _xml_localname(el) -> str:
     tag = el.tag
     return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
@@ -356,33 +337,6 @@ def is_jats_xml_head(head: bytes, *, complete: bool) -> bool:
     except (etree.LxmlError, LookupError, ValueError):
         return False
     return first is not None and _xml_localname(first[1]) == "article"
-
-
-def _check_docx_encryption(file_content: bytes) -> bool:
-    """Check if a DOCX file is password-protected.
-
-    Encrypted OOXML documents are stored as an OLE Compound File with an
-    ``EncryptedPackage`` stream rather than as a plain zip archive. Third-party
-    tools instead produce an ordinary zip whose *members* are encrypted, which
-    the CFB check cannot see — detected here from the entry's general-purpose
-    flag so such a file is reported as password-protected rather than as
-    generic corruption.
-
-    Args:
-        file_content: Raw DOCX bytes.
-
-    Returns:
-        True if the file is password-protected.
-    """
-    if file_content.startswith(_CFB_MAGIC):
-        return _cfb_has_encrypted_package(file_content)
-    import io
-
-    try:
-        with zipfile.ZipFile(io.BytesIO(file_content)) as zf:
-            return any(info.flag_bits & 0x1 for info in zf.infolist())
-    except Exception:  # noqa: BLE001 — unreadable archives are the corruption check's job
-        return False
 
 
 def _check_pdf_encryption(file_content: bytes, *, verdict: str | None = None) -> bool:

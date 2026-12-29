@@ -66,7 +66,6 @@ job's duration, nothing else.
 from __future__ import annotations
 
 import asyncio
-import gzip
 import json
 import logging
 import struct
@@ -792,17 +791,6 @@ class RedisJobStore:
                     "job %s: stored result is not valid compressed data; dropping it", job_id
                 )
         return job
-
-    async def get_result_gzip(self, job_id: str) -> bytes | None:
-        """Return gzip-encoded result bytes for *job_id* without recompression when possible."""
-        job = await self.get_with_gzip(job_id, min_bytes=0)
-        if job is None:
-            return None
-        if job.result_gzip is not None:
-            return job.result_gzip
-        if job.result_json is not None:
-            return await asyncio.to_thread(gzip.compress, job.result_json, self._compress_level)
-        return None
 
     async def discard(self, job_id: str) -> None:
         # Let go first: a record left behind is failed once its lease lapses.

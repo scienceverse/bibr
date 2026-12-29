@@ -612,6 +612,7 @@ class HtmlParser:
         self._title_styled: str | None = None
         self._caption_styles: dict[str, str] = {}
         self._metadata: PaperMetadata = PaperMetadata(doi="", title="")
+        self._has_structured_metadata: bool = False
         self._native_ref_strings: list[str] | None = None
         self._pending_url_links: list[tuple[str, str, int, int, int]] = []
         # Spans repeat a cell's text in every slot they cover: the tables of
@@ -662,7 +663,7 @@ class HtmlParser:
             raise ProcessingError(f"Failed to parse HTML: {exc}") from exc
 
         self._remove_noise(soup)
-        self._metadata = self._parse_metadata(soup)
+        self._metadata, self._has_structured_metadata = self._parse_metadata(soup)
         self._detected_title = self._metadata.title or self._first_heading_text(soup)
         if self._detected_title:
             norm_title = " ".join(self._detected_title.split()).casefold()
@@ -707,7 +708,7 @@ class HtmlParser:
             xrefs=[],
             detected_title=self._detected_title,
             title_styled=self._title_styled,
-            preparsed_metadata=self._metadata,
+            preparsed_metadata=self._metadata if self._has_structured_metadata else None,
             native_ref_strings=self._native_ref_strings,
             processing_warnings=self._table_budget.warnings(),
         )
@@ -815,8 +816,17 @@ class HtmlParser:
         # find_all takes a snapshot. Removing an ancestor also destroys the
         # attributes of every descendant still in that snapshot.
         for tag in soup.find_all(_DROP_TAGS):
-            if not tag.decomposed:
-                tag.decompose()
+            if tag.decomposed:
+                continue
+            # ASP.NET WebForms and similar frameworks wrap the entire page body
+            # in an outer <form>. Keep a form that encloses the article root or
+            # substantial structured prose instead of deleting the document.
+            if tag.name == "form" and (
+                tag.find(("article", "main", "h1", "h2")) is not None
+                or len(tag.find_all("p", limit=2)) >= 2
+            ):
+                continue
+            tag.decompose()
         for tag in soup.find_all(role=True):
             if tag.decomposed:
                 continue
@@ -825,7 +835,7 @@ class HtmlParser:
                 tag.decompose()
         soup._bibr_noise_removed = True  # type: ignore[attr-defined]
 
-    def _parse_metadata(self, soup: BeautifulSoup) -> PaperMetadata:
+    def _parse_metadata(self, soup: BeautifulSoup) -> tuple[PaperMetadata, bool]:
         meta = PaperMetadata(doi="", title="")
         lookup: dict[str, list[str]] = {}
         for tag in soup.find_all("meta"):
@@ -854,7 +864,8 @@ class HtmlParser:
             vals = values(*keys)
             return vals[0] if vals else ""
 
-        title = first("citation_title", "dc.title", "og.title") or _text(soup.find("title"))
+        structured_title = first("citation_title", "dc.title")
+        title = structured_title or first("og.title") or _text(soup.find("title"))
         meta.title = title
 
         from bibr.utils.text import normalize_doi
@@ -906,10 +917,21 @@ class HtmlParser:
                 )
 
         overrides = self.metadata_overrides
+        has_overrides = False
         for field, value in overrides.items():
             if value not in (None, "", []):
                 setattr(meta, field, value)
-        return meta
+                has_overrides = True
+
+        # Only treat HTML metadata as preparsed when bibliographic <meta> tags
+        # (citation_*/dc.* title, authors, DOI/PMID/arXiv) or explicit overrides
+        # actually supplied article metadata; meta-less HTML (or pages carrying
+        # only <title>/SEO description tags) leaves preparsed_metadata=None so
+        # CoreMetadataExtractor can recover authors, DOI, and abstract from text.
+        has_structured = bool(
+            structured_title or meta.authors or meta_doi or meta.pmid or meta.arxiv or has_overrides
+        )
+        return meta, has_structured
 
     @staticmethod
     def _first_heading_text(soup: BeautifulSoup) -> str | None:
@@ -1463,14 +1485,55 @@ def _undeclared_encoding(html_bytes: bytes) -> str:
     return other if western >= 3 + 6 * misread[other] else "cp1252"
 
 
+def _detect_utf16_encoding(html_bytes: bytes) -> tuple[str, int] | None:
+    """Detect UTF-16 HTML encoding and BOM length (0 or 2), or ``None``.
+
+    Explicitly excludes UTF-32 BOMs (``\\xff\\xfe\\x00\\x00`` shares a prefix
+    with ``BOM_UTF16_LE``) so UTF-32 inputs stay rejected. Recognizes both
+    BOM-prefixed UTF-16 (``utf-16``, ``utf-16-le``, ``utf-16-be``) and
+    BOM-less UTF-16LE/BE markup opening with ASCII tag/whitespace bytes.
+    """
+    if html_bytes.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return None
+    if html_bytes.startswith(codecs.BOM_UTF16_LE):
+        return ("utf-16-le", 2)
+    if html_bytes.startswith(codecs.BOM_UTF16_BE):
+        return ("utf-16-be", 2)
+    head = html_bytes[: min(len(html_bytes), 64)]
+    if len(head) >= 8 and b"\x00" in head:
+        evens = head[0::2]
+        odds = head[1::2]
+        if (
+            all(b == 0 for b in odds[:4])
+            and all(0x09 <= b <= 0x7E for b in evens[:4])
+            and b"<" in evens
+        ):
+            return ("utf-16-le", 0)
+        if (
+            all(b == 0 for b in evens[:4])
+            and all(0x09 <= b <= 0x7E for b in odds[:4])
+            and b"<" in odds
+        ):
+            return ("utf-16-be", 0)
+    return None
+
+
 def _to_utf8(html_bytes: bytes) -> bytes:
     """*html_bytes* in UTF-8, whatever encoding the page is written in.
 
-    Bytes that decode as UTF-8 are UTF-8 text in practice, whatever the page
-    declares: a saved page has lost the HTTP header, which goes before a
-    ``<meta charset>``. Other bytes are in the encoding the page declares, and
-    without one in the encoding its letters fit, mostly windows-1252.
+    Bytes with a UTF-16 BOM or unambiguous BOM-less UTF-16 markup are decoded
+    explicitly to UTF-8. Bytes that decode as UTF-8 are UTF-8 text in practice,
+    whatever the page declares: a saved page has lost the HTTP header, which
+    goes before a ``<meta charset>``. Other bytes are in the encoding the page
+    declares, and without one in the encoding its letters fit, mostly
+    windows-1252.
     """
+    utf16 = _detect_utf16_encoding(html_bytes)
+    if utf16 is not None:
+        enc, bom_len = utf16
+        return html_bytes[bom_len:].decode(enc, "replace").lstrip("\ufeff").encode("utf-8")
+    if html_bytes.startswith(codecs.BOM_UTF8):
+        return html_bytes[len(codecs.BOM_UTF8) :]
     try:
         html_bytes.decode("utf-8")
     except UnicodeDecodeError:
@@ -1512,12 +1575,14 @@ def _to_utf8(html_bytes: bytes) -> bytes:
 def _parse_soup(html_bytes: bytes, *, parser: HtmlParserName = "lxml") -> BeautifulSoup:
     """Parse *html_bytes* with *parser* (``"html5lib"`` or ``"lxml"``) in the encoding they are in.
 
-    Both parsers read a byte-order mark. Every other page they get in UTF-8
-    (:func:`_to_utf8`): html5lib does not guess an encoding, and libxml2 drops
-    the whole page for one byte its encoding does not define.
+    UTF-16 (with or without BOM) and non-UTF-8 pages are transcoded to UTF-8
+    via :func:`_to_utf8` so both parsers decode them reliably without losing
+    markup or choking on BOM/encoding edge cases.
     """
     chosen = validate_html_parser(parser)
-    if html_bytes.startswith(_BOMS):
+    if _detect_utf16_encoding(html_bytes) is not None:
+        return BeautifulSoup(_to_utf8(html_bytes), chosen, from_encoding="utf-8")
+    if html_bytes.startswith(codecs.BOM_UTF8):
         return BeautifulSoup(html_bytes, chosen)
     return BeautifulSoup(_to_utf8(html_bytes), chosen, from_encoding="utf-8")
 
@@ -1525,15 +1590,25 @@ def _parse_soup(html_bytes: bytes, *, parser: HtmlParserName = "lxml") -> Beauti
 def _reads_as_markup(html_bytes: bytes) -> bool:
     """Whether the start of *html_bytes* holds an HTML element tag.
 
-    The bytes are decoded by their BOM when they have one, as html5lib
-    decodes them (UTF-8, or UTF-16 as Word's "Save as Unicode" writes it),
-    and otherwise as windows-1252: every other encoding html5lib reads,
-    whatever a ``<meta charset>`` names, spells the ASCII tag names in ASCII
-    bytes. A NUL ahead of the first tag means binary data that merely
-    contains ``<p``, such as a gzipped page; the wider window would otherwise
-    let those through.
+    Decodes by BOM when present (UTF-8, UTF-16LE, UTF-16BE) as well as
+    unambiguous BOM-less UTF-16LE/BE markup while refusing UTF-32, and
+    otherwise decodes as windows-1252. A NUL ahead of the first tag means
+    binary data that merely contains ``<p``, such as a gzipped page.
     """
-    text, _ = webencodings.decode(html_bytes[:_SNIFF_BYTES], "windows-1252", errors="replace")
+    if html_bytes.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return False
+    utf16 = _detect_utf16_encoding(html_bytes)
+    if utf16 is not None:
+        enc, bom_len = utf16
+        window = html_bytes[bom_len : bom_len + _SNIFF_BYTES]
+        # Keep an even byte length so a truncated sniff window does not split a code unit.
+        if len(window) % 2:
+            window = window[:-1]
+        text = window.decode(enc, errors="replace").lstrip("\ufeff")
+    elif html_bytes.startswith(codecs.BOM_UTF8):
+        text = html_bytes[len(codecs.BOM_UTF8) : _SNIFF_BYTES].decode("utf-8", errors="replace")
+    else:
+        text, _ = webencodings.decode(html_bytes[:_SNIFF_BYTES], "windows-1252", errors="replace")
     match = _ELEMENT_RE.search(text)
     return match is not None and "\x00" not in text[: match.start()]
 

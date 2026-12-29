@@ -126,7 +126,9 @@ def test_build_bootstrap_and_extract_scripts_contain_required_guards():
         extra_env={"ML_FRONT_TAGGER_MODEL_ID": "/content/ft-v3"},
     )
     assert '"CROSSREF_ENRICH": "false"' in ext
-    assert '"OCR_MODE": "text-layer"' in ext
+    assert '"OCR_MODE"' not in ext
+    assert '"EXTRACT_MODE"' not in ext
+    assert '"--standard", "--ocr", "text-layer"' in ext
     assert "/papers/extract?" not in ext
     compile(ext, "<remote extract>", "exec")
     assert "/content/bibr-work/runs/val120" in ext
@@ -212,13 +214,23 @@ def test_validation_notebook_triage_and_scoring(tmp_path, monkeypatch):
         extraction = {"validation": {"issues": issues[stem]}} if issues[stem] else {}
         return io.BytesIO(json.dumps({"extraction": extraction}).encode())
 
+    import shutil
+
     monkeypatch.setattr(urllib.request, "urlopen", fake_open)
     baseline = tmp_path / "baseline.json"
-    baseline.touch()
-    sh = Mock()
+    baseline.write_text(json.dumps({"expected_ids_sha256": "cohort-sha"}), encoding="utf-8")
+
+    def fake_sh(cmd, *, cwd=None):
+        if "evaluation.evaluate" in cmd:
+            Path(cmd[-1]).write_text(
+                json.dumps({"expected_ids_sha256": "cohort-sha"}), encoding="utf-8"
+            )
+
+    sh = Mock(side_effect=fake_sh)
     namespace = {
         "Path": Path,
         "os": os,
+        "shutil": shutil,
         "subprocess": Mock(),
         "BIBR": "bibr",
         "PY": sys.executable,
@@ -233,6 +245,7 @@ def test_validation_notebook_triage_and_scoring(tmp_path, monkeypatch):
         "sh": sh,
         "SRC": tmp_path / "src",
         "GOLD_DIR_ON_DRIVE": tmp_path,
+        "EXPECTED_IDS_ON_DRIVE": "",
         "SCORE_DIR": tmp_path / "scores",
         "BASELINE_SCORE_JSON": baseline,
     }
@@ -243,7 +256,8 @@ def test_validation_notebook_triage_and_scoring(tmp_path, monkeypatch):
     assert namespace["abstained"] == ["blocked"]
     evaluate, compare = sh.call_args_list
     args = evaluate.args[0]
-    assert args[1:5] == ["-m", "evaluation.evaluate", "--results-dir", str(output)]
+    scored_results = (tmp_path / "scores" / "scored_results").resolve()
+    assert args[1:5] == ["-m", "evaluation.evaluate", "--results-dir", str(scored_results)]
     assert compare.args[0][1:] == [
         "-m",
         "evaluation.compare_runs",

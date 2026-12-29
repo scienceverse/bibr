@@ -595,3 +595,335 @@ def test_standard_mode_reunites_v4_heading_split_byline_block():
     assert resolution.selection_method == "tagger_record"
     assert resolution.selected_block_id == "front-matter-block-1"
     assert {1, 2, 3, 4, 5} <= resolution.allowed_text_ids
+
+
+ZH_TITLE = "城市社区老年移民孤独感的影响因素研究"
+ZH_ABSTRACT = (
+    "目的 了解城市社区老年移民的孤独感及其影响因素。方法 对三个社区的四百名老年人进行访谈。"
+)
+EN_ABSTRACT = "We interviewed the older immigrants of the city about their loneliness and families."
+
+
+def _two_languages(*english, page: int = 1) -> PaperContents:
+    # The Chinese title page, and below it the same again in English.
+    rows = [
+        _row(1, ZH_TITLE, y=60.0, label="doc_title"),
+        _row(2, "赵敏1，钱小雨2，欧阳明2，孙一凡1，李静2", y=100.0),
+        _row(3, ZH_ABSTRACT, y=140.0, label="abstract"),
+        _row(4, FIRST_TITLE, y=300.0, label="doc_title", page=page),
+    ]
+    rows += [_row(5 + k, text, y=340.0 + 40 * k, page=page) for k, text in enumerate(english)]
+    rows.append(_row(9, EN_ABSTRACT, y=600.0, label="abstract", page=page))
+    return _contents(rows)
+
+
+def _tagged_in_full(contents: PaperContents, title: str, *names: tuple[str, str]) -> PaperContents:
+    contents.front_tagger_result = SimpleNamespace(
+        title_keywords=SimpleNamespace(title=title),
+        byline=SimpleNamespace(
+            authors=[SimpleNamespace(given=given, family=family) for given, family in names]
+        ),
+    )
+    return contents
+
+
+ZH_NAMES = (("敏", "赵"), ("小雨", "钱"), ("明", "欧阳"), ("一凡", "孙"), ("静", "李"))
+EN_BYLINE = "ZHAO Min1, QIAN Xiaoyu2, OUYANG Ming2, SUN Yifan1, LI Jing2"
+
+
+def test_the_chinese_title_page_above_its_english_version():
+    contents = _two_languages(EN_BYLINE)
+    _tagged_in_full(contents, ZH_TITLE, *ZH_NAMES)
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id == "front-matter-block-1"
+    assert "tagger_byline_whole" in resolution.reason_flags
+    assert issues == ()
+
+
+def test_the_two_versions_in_a_word_file_which_has_no_pages():
+    contents = _two_languages(EN_BYLINE)
+    for sentence in contents.sentences:
+        sentence.page_number, sentence.provenance = None, []
+    _tagged_in_full(contents, ZH_TITLE, *ZH_NAMES)
+
+    resolution, _issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id == "front-matter-block-1"
+    assert "tagger_record_error" not in resolution.reason_flags
+
+
+@pytest.mark.parametrize(
+    ("english", "page", "names"),
+    [
+        # Two authors against five, or a page further on: another paper.
+        ("Mei Lin1, Jordan Smith2", 1, ZH_NAMES),
+        (EN_BYLINE, 3, ZH_NAMES),
+        # The tagger read a name that the page does not print, or half a name.
+        (EN_BYLINE, 1, (*ZH_NAMES, ("宁", "吴"))),
+        (EN_BYLINE, 1, (*ZH_NAMES[1:], ("", "赵敏"))),
+    ],
+)
+def test_another_paper_below_a_chinese_title_page(english, page, names):
+    contents = _tagged_in_full(_two_languages(english, page=page), ZH_TITLE, *names)
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id is None
+    assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
+
+
+@pytest.mark.parametrize(("page", "chosen"), [(3, True), (2, False)])
+def test_a_notice_behind_the_translated_abstract_names_nobody(page, chosen):
+    # The names of a second paper stand on the page of its title.
+    contents = _contents(
+        [
+            _row(1, DE_TITLE, y=60.0, label="doc_title"),
+            _row(2, "Mei Lin1, Jordan Smith2", y=100.0),
+            _row(3, DE_ABSTRACT, y=140.0, label="abstract"),
+            _row(4, FIRST_TITLE, y=60.0, label="doc_title", page=2),
+            _row(5, EN_ABSTRACT, y=100.0, label="abstract", page=2),
+            _row(6, "Arthur Holloway, Emil Sample", y=400.0, page=page),
+        ]
+    )
+    _tagged_in_full(contents, DE_TITLE, ("Mei", "Lin"), ("Jordan", "Smith"))
+
+    resolution, _issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert (resolution.selected_block_id == "front-matter-block-1") is chosen
+
+
+SOCIETY = "江城市老年医学会"
+
+
+@pytest.mark.parametrize("read", [ZH_TITLE, FIRST_TITLE])
+def test_a_guideline_that_names_nobody_in_two_languages(read):
+    contents = _two_languages("Society of Geriatric Medicine in River City")
+    contents.sentences[1].text = SOCIETY
+    _tagged_in_full(contents, read)
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    block = "front-matter-block-1" if read == ZH_TITLE else "front-matter-block-2"
+    assert resolution.selected_block_id == block
+    assert "tagger_names_nobody" in resolution.reason_flags
+    assert issues == ()
+
+
+@pytest.mark.parametrize("case", ["other pages", "names", "same language", "a third title"])
+def test_two_papers_that_name_nobody(case):
+    below = EN_BYLINE if case == "names" else "Society"
+    contents = _two_languages(below, page=3 if case == "other pages" else 1)
+    contents.sentences[1].text = SOCIETY
+    if case == "same language":
+        contents.sentences[3].text = "农村老年人睡眠质量的影响因素研究"
+        contents.sentences[
+            5
+        ].text = "目的 了解农村老年人的睡眠质量。方法 对三个村的二百名老年人进行访谈。"
+    if case == "a third title":
+        contents.sentences.append(_row(20, SECOND_TITLE, y=700.0, label="doc_title"))
+    _tagged_in_full(contents, ZH_TITLE)
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id is None
+    assert "tagger_record_incomplete" in resolution.reason_flags
+    assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
+
+
+DE_TITLE = "Einsamkeit unter älteren Zugewanderten in städtischen Vierteln"
+DE_ABSTRACT = (
+    "Wir befragten die älteren Zugewanderten der Stadt zu ihrer Einsamkeit und ihren Familien."
+)
+DE_PROSE = (
+    "Die Befragten lebten seit mehr als zwanzig Jahren in der Stadt, und die meisten von ihnen "
+    "gaben an, dass sie ihre Nachbarn kaum kannten und nur selten Besuch von ihren Kindern hatten."
+)
+
+
+@pytest.mark.parametrize(
+    ("heading", "chosen"),
+    [
+        # German nouns are printed in capitals, as names are.
+        ("Klinische Präsentation", True),
+        ("Arthur Holloway", False),
+    ],
+)
+def test_a_german_heading_over_running_text_is_no_byline(heading, chosen):
+    prose = chosen and DE_PROSE
+    contents = _contents(
+        [
+            _row(1, DE_TITLE, y=60.0, label="doc_title"),
+            _row(2, "Mei Lin1, Jordan Smith2", y=100.0),
+            _row(3, DE_ABSTRACT, y=140.0, label="abstract"),
+            _row(4, FIRST_TITLE, y=60.0, label="doc_title", page=2),
+            _row(5, EN_ABSTRACT, y=100.0, label="abstract", page=2),
+            _row(6, DE_PROSE, y=200.0, page=2),
+            _row(8, prose or "Institute of Ageing, Sampletown", y=320.0, section_id=1, page=2),
+        ]
+    )
+    contents.sections.append(_titled_section(1, heading, bbox=(60.0, 300.0, 460.0, 315.0), page=2))
+    _tagged_in_full(contents, DE_TITLE, ("Mei", "Lin"), ("Jordan", "Smith"))
+
+    resolution, _issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert (resolution.selected_block_id == "front-matter-block-1") is chosen
+
+
+BYLINE = "Mei Lin1, Jordan Smith2, Arthur Holloway1"
+NAMES = (("Mei", "Lin"), ("Jordan", "Smith"), ("Arthur", "Holloway"))
+REFERENCES = CanonicalSection.REFERENCES
+
+
+def _paper_with(
+    title: str,
+    *rows: str,
+    page: int = 9,
+    order: tuple[str, ...] = ("front", "body", "references", "later"),
+    abstract: str | None = None,
+    names: tuple[tuple[str, str], ...] = NAMES,
+    byline: str = BYLINE,
+) -> PaperContents:
+    """A paper of several pages. *later* prints *title* and *rows*, and perhaps an *abstract*."""
+    sections, sentences = [_root()], []
+
+    def heading(text, kind, page, **more):
+        sections.append(_section(len(sections), text, kind, page=page, top=60.0, **more))
+
+    def row(text, label="text", page=1, y=None):
+        n = len(sentences) + 1
+        y = 90.0 + 40 * n if y is None else y
+        section_id = sections[-1].section_id
+        sentences.append(_row(n, text, y=y, label=label, section_id=section_id, page=page))
+
+    for part in order:
+        if part == "front":
+            heading(FIRST_TITLE, CanonicalSection.TITLE, 1, source="title", score=1.0)
+            row(byline)
+            heading("Abstract", CanonicalSection.ABSTRACT, 1, source="exact_alias", score=1.0)
+            row("We interviewed older immigrants about loneliness.", "abstract")
+        elif part == "body":
+            heading("Introduction", CanonicalSection.INTRODUCTION, 2, source="exact_alias")
+            row("Loneliness is common in later life.", page=2)
+        elif part == "references":
+            heading("References", REFERENCES, 8, source="exact_alias")
+            row("Example, A. (2001). Lakes. Journal of Lakes, 1, 1-9.", "reference", 8)
+        else:
+            heading(title, CanonicalSection.TITLE, page, source="model", score=0.9)
+            for text in rows:
+                row(text, page=page)
+            if abstract:
+                heading("Abstract", CanonicalSection.ABSTRACT, page, source="exact_alias")
+                row(abstract, "abstract", page)
+    contents = _section_contents(sections, sentences, title=FIRST_TITLE)
+    return _tagged_in_full(contents, FIRST_TITLE, *names)
+
+
+SUPPLEMENT = "Interview Questions and Further Results on Social Technology Use"
+IN_THE_PAPER = ("front", "body", "later", "references")
+TWO_LISTS = ("front", "body", "references", "later", "references")
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        # A supplement or an extended abstract, also with a list of references of its own.
+        _paper_with(SUPPLEMENT, "Lin, Smith, & Holloway"),
+        _paper_with(SUPPLEMENT, BYLINE, order=TWO_LISTS),
+        _paper_with(SUPPLEMENT, BYLINE, abstract="We asked about technology."),
+        # A note on the title page that names one author in full, and where to write to.
+        _paper_with(
+            "Conceptualization: ML, JS Writing: ML, AH",
+            "Jordan Smith, e-mail: smith@lakes.org, address: Lake Road 1, Riverton, Lakeland",
+            page=1,
+            order=("front", "later", "body", "references"),
+        ),
+        # The reports of the reviewers, and the words that the participants read.
+        _paper_with("Current Referee Status:", "Ana B. Reader, PhD"),
+        _paper_with("Target Words: Tompel Dinken", "Big River, Old Town", order=IN_THE_PAPER),
+        # Names with other letters, and a title page on which they stand behind a subtitle.
+        _paper_with(
+            SUPPLEMENT,
+            "Øre, de Lake",
+            order=TWO_LISTS,
+            names=(("Mei", "Øre"), ("Jordan", "de Lake")),
+            byline="Mei Øre1, Jordan de Lake2",
+        ),
+        _paper_with(
+            SUPPLEMENT,
+            "Lin, Smith, & Holloway",
+            order=TWO_LISTS,
+            byline="Interviews in three cities, a study by Mei Lin1 · Jordan Smith2 · Arthur Holloway1",
+        ),
+        # The author of a thesis.
+        _paper_with(
+            SUPPLEMENT,
+            "Lin, M.",
+            order=TWO_LISTS,
+            names=NAMES[:1],
+            byline="Mei Lin, Lake University",
+        ),
+    ],
+    ids=[
+        "names of the authors",
+        "own references",
+        "own abstract",
+        "contact",
+        "reviewer",
+        "word list",
+        "other letters",
+        "names behind a subtitle",
+        "one author",
+    ],
+)
+def test_a_part_of_the_paper_is_no_second_paper(contents):
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id == "front-matter-block-1"
+    assert "tagger_byline_whole" in resolution.reason_flags
+    assert issues == ()
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        # A paper of its own, also by the same people.
+        _paper_with(SECOND_TITLE, "Ana Reader, Bo Writer", order=TWO_LISTS),
+        _paper_with(SECOND_TITLE, BYLINE, abstract="We surveyed adults.", order=TWO_LISTS),
+        # The first page of another paper behind this one.
+        _paper_with(SECOND_TITLE, "Ana Reader, Bo Writer", abstract="We surveyed adults."),
+        # One of the surnames is an author's.
+        _paper_with(SECOND_TITLE, "Ana B. Smith, PhD", order=TWO_LISTS),
+        _paper_with(SECOND_TITLE, "Mei Lin, Ana Reader", order=TWO_LISTS),
+        _paper_with(
+            SECOND_TITLE,
+            "Mei Lin (address: Lake Road 1, Riverton), Ana Reader (address: Hill Road 2, Riverton)",
+            order=TWO_LISTS,
+        ),
+        # Before the body, or where no list of references was found.
+        _paper_with(
+            SECOND_TITLE,
+            "Ana Reader, Bo Writer",
+            page=1,
+            order=("front", "later", "body", "references"),
+        ),
+        _paper_with(SECOND_TITLE, "Ana Reader, Bo Writer", order=("front", "body", "later")),
+    ],
+    ids=[
+        "two lists",
+        "two papers by the same people",
+        "first page of another",
+        "one surname",
+        "one author more",
+        "addresses",
+        "before the body",
+        "no list",
+    ],
+)
+def test_a_second_paper_keeps_abstaining(contents):
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id is None
+    assert "several_bylines" in resolution.reason_flags
+    assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]

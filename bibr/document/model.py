@@ -51,7 +51,7 @@ LAYER_VERSION = "doclayer/3"
 # moves every glyph, span and line index on the pages it touches: bump the
 # rule's version with it, and INDEX_FRAME, the key of those indexes, changes.
 WATERMARK_RULE = "watermark/1"
-LINE_NUMBER_RULE = "line_number/2"
+LINE_NUMBER_RULE = "line_number/3"
 HIDDEN_TEXT_RULE = "hidden_text/4"
 INDEX_FRAME = f"post_strip:{WATERMARK_RULE}+{LINE_NUMBER_RULE}+{HIDDEN_TEXT_RULE}"
 # The invisible-layer rule (bibr.ocr.native_text._is_invisible_text_layer_page)
@@ -449,7 +449,8 @@ class Block:
 
     Every region of a page becomes a block, in region order. ``region_index``
     is the region's position in the page's post-OCR region list, which region
-    summaries carry as ``RegionSummary.index``, and the D1 id is
+    summaries carry as ``RegionSummary.index`` unless the parser split or
+    joined regions of the page, and the D1 id is
     ``p{page}.r{region_index}``. D3 moves the ids to the layout slot before
     OCR renumbering and fills the layout provenance and lineage.
     """

@@ -15,13 +15,17 @@ import re
 import pypdfium2
 import pytest
 
+from bibr.ocr.char_styles import styled_text_in_box
 from bibr.ocr.native_text import (
     _build_page_char_records,
     _in_raised_list,
+    _IndexedRecords,
     _reconstruct_text_from_records,
     _repair_word_boundaries,
+    _spaces_inside_words,
     get_native_text_in_bbox,
 )
+from bibr.utils.inline_markup import ITALIC
 from tests.ocr.test_watermark_text import (
     _REVIEW_WATERMARK,
     _bt,
@@ -94,17 +98,19 @@ def test_generated_break_before_punctuation_on_the_same_baseline_is_joined():
     assert "perspective\r\ns" not in text
 
 
-@pytest.mark.parametrize("spacing", [0.9, 1.1, 1.45, 1.6, 3.0])
-def test_letter_spaced_heading_gets_no_extra_space(spacing):
-    """Every gap is word-sized, but no in-word gap is next to it: nothing to split."""
+@pytest.mark.parametrize("spacing", [0.9, 1.1, 1.45, 1.6])
+def test_letter_spaced_heading_is_one_word(spacing):
+    """Every gap is word-sized. pdfium makes "ABST R A C T" of the widest."""
     pdf_bytes = _pdf(_letter_spaced("ABSTRACT", 72, 700, spacing=spacing))
-    doc = pypdfium2.PdfDocument(pdf_bytes)
-    try:
-        pdfium_text = doc[0].get_textpage().get_text_range()
-    finally:
-        doc.close()
 
-    assert get_native_text_in_bbox(pdf_bytes, 0, _WHOLE_PAGE) == pdfium_text
+    assert get_native_text_in_bbox(pdf_bytes, 0, _WHOLE_PAGE) == "ABSTRACT"
+
+
+def test_letters_as_far_apart_as_words_keep_their_spaces():
+    """They can be words of one letter."""
+    pdf_bytes = _pdf(_letter_spaced("ABSTRACT", 72, 700, spacing=3.0))
+
+    assert get_native_text_in_bbox(pdf_bytes, 0, _WHOLE_PAGE) == "A B S T R A C T"
 
 
 def test_tight_glyphs_of_one_word_are_not_split():
@@ -216,15 +222,21 @@ def test_link_on_the_next_line_leaves_the_words_above_alone():
 
 
 def _repair_line(
-    text: str, gap: float = 3.0, *, space: float = 3.0, tall_bracket: bool = False
+    text: str,
+    gap: float = 3.0,
+    *,
+    space: float = 3.0,
+    tall_bracket: bool = False,
+    low_comma: bool = False,
 ) -> str:
     """Repair one 12 pt line of 6 pt wide glyphs with a printed *space* between its words.
 
-    "|" is a generated line break at a 3 pt gap and "~" a *gap* in pt with nothing in it.
-    What stands between two "^" is raised and smaller. "(" comes from a font with a taller box
-    where *tall_bracket* is set.
+    "|" is a generated line break at a 3 pt gap, "~" a *gap* in pt with nothing in it and "_"
+    one with a generated space. What stands between two "^" is raised and smaller. "(" comes
+    from a font with a taller box where *tall_bracket* is set, "," from one with a lower box
+    where *low_comma* is. "`" is an accent that was merged into the letter before it.
     """
-    records, glyphs, breaks, x = [], [], set(), 72.0
+    records, glyphs, breaks, spaces, blank, x = [], [], set(), set(), set(), 72.0
     y0, y1 = 698.0, 710.0
     for ch in text:
         if ch == " ":
@@ -234,7 +246,14 @@ def _repair_line(
         if ch == "^":
             y0, y1 = (702.0, 712.0) if y1 == 710.0 else (698.0, 710.0)
             continue
-        if ch == "~":
+        if ch == "`":
+            blank.add(len(records))
+            records.append(("", x, 704.0, False))
+            continue
+        if ch in "~_":
+            if ch == "_":
+                spaces.add(len(records))
+                records.append((" ", x + gap / 2, 704.0, False))
             x += gap
             continue
         if ch == "|":
@@ -243,10 +262,13 @@ def _repair_line(
             x += 3.0
             continue
         box = (x, 694.8, x + 6.0, 714.8) if tall_bracket and ch == "(" else (x, y0, x + 6.0, y1)
+        if low_comma and ch == ",":
+            box = (x, 699.0, x + 6.0, 706.7)
         glyphs.append((len(records), ch, box))
         records.append((ch, x + 3.0, 704.0, False))
         x += 6.0
-    return "".join(record[0] for record in _repair_word_boundaries(records, glyphs, breaks))
+    repaired = _repair_word_boundaries(records, glyphs, breaks, frozenset(blank), frozenset(spaces))
+    return "".join(record[0] for record in repaired)
 
 
 @pytest.mark.parametrize(
@@ -387,6 +409,107 @@ def test_a_number_behind_a_tall_bracket_is_not_raised():
         assert _repair_line("size=(1,~192,~224)", 1.0, tall_bracket=tall) == "size=(1, 192, 224)"
 
 
+@pytest.mark.parametrize("low_comma", [False, True])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "(N = 14,_393) took part",
+        "(N=14,_393) took part",
+        "a total of 7,_440 pupils",
+        "In group B, 2,_576 pupils",
+        "costs of $3,_194 a year",
+        "a change of −1,_758.5 points",
+        "M = 63,_477, SD = 176,_447, Min = 601",
+        "N = 10,_898,_701 records",
+        "in 1,_000,_000 draws of it",
+        "(10,_000 draws each)",
+        "B = 500, 1,_000",
+        "N = 10,_500 pupils",
+        "Zoé` and René` saw 1,_260 herons",
+    ],
+)
+def test_the_thin_space_behind_a_comma_inside_a_number_is_no_word_gap(line, low_comma):
+    """LaTeX sets a sixth of an em behind each comma of a formula, so N = 14,393 read as 14."""
+    expected = line.replace("`", "")
+    assert _repair_line(line, 2.0, low_comma=low_comma) == expected.replace("_", "")
+    assert _repair_line(line, 3.0, low_comma=low_comma) == expected.replace("_", " ")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "with F(1,_215) = 4.2",
+        "from [2.5,_100] to",
+        "for B ∈ {12,_106} we",
+        "from [−2,_651] to",
+        "in rows [12,_106] of",
+        "in 12,_1043 rows",
+        "in 26,_0297 rows",
+        "of −5, −12,_106 each",
+        "with n = 10,_30,_150 each",
+        "with n = 110,_220,_330 each",
+        "with 700,_350,_175 mg",
+        "with n = 112,_150,_221,_330 each",
+        "with n = 10,000,_100 each",
+        "with n = 10,000,_100,000 each",
+        "with n = 110,_221 and 330 each",
+        "with n = 110,_221, or 330 each",
+        "with n = 50,_100 each",
+        "On T1,_231 adults came",
+        "pages 13,_106–131 of",
+        "items 026,_029 and",
+        "at x = 0,_120 or",
+        "(M = 0,_95% CI",
+        "a gap of 2.5,_100 ms",
+        "at n = 10,_20 we",
+        "in 1987,_014 of",
+        "in {10^–1^,_10^0^,_10^1^} each",
+        "for n = 10^2^,_450 or more",
+        "for n = 5,_10^2^ or more",
+    ],
+)
+def test_the_thin_space_behind_a_comma_of_a_list_stays(line):
+    assert _repair_line(line, 2.0) == line.replace("^", "").replace("_", " ")
+
+
+@pytest.mark.parametrize("low_comma", [False, True])
+def test_a_comma_as_far_from_the_next_digits_as_the_words_ends_a_number(low_comma):
+    """A justified reference line can be as tight as a formula: "Front. Exam. 9, 743."."""
+    line = "in Front. Exam. 9,_743. Doe and Roe"
+    assert _repair_line(line, 2.0, space=2.2, low_comma=low_comma) == line.replace("_", " ")
+
+
+def test_a_thin_space_that_is_printed_or_leads_back_stays():
+    assert _repair_line("a_total_of_14, 393_pupils", space=2.0) == "a total of 14, 393 pupils"
+    assert _repair_line("a total of 14,_393 pupils", -9.0) == "a total of 14, 393 pupils"
+
+
+@pytest.mark.parametrize("missing", [None, 4, 7, 9])
+def test_a_digit_without_a_box_leaves_the_space(missing):
+    text = "of 14, 393"
+    left = [72.0 + 6.0 * i - (5.0 if i > 6 else 0.0) for i in range(len(text))]
+    records = [(ch, x, 704.0, False) for ch, x in zip(text, left, strict=True)]
+    glyphs = [
+        (i, ch, None if i == missing else (left[i], 698.0, left[i] + 5.5, 710.0))
+        for i, ch in enumerate(text)
+        if ch != " "
+    ]
+    repaired = _repair_word_boundaries(records, glyphs, set(), frozenset(), frozenset({2, 6}))
+    expected = "of 14,393" if missing is None else text
+    assert "".join(record[0] for record in repaired) == expected
+
+
+def test_two_numbers_with_thin_spaces_are_not_read_as_one():
+    line = "with n = 10,_000,_100,_000 each"
+    assert _repair_line(line, 2.0) == "with n = 10, 000, 100,000 each"
+
+
+def test_a_wide_comma_inside_a_number_gets_no_space():
+    """Some fonts set the comma with a gap of its own, and pdfium puts no space there."""
+    assert _repair_line("a total of 7,~440 pupils", 1.2) == "a total of 7,440 pupils"
+    assert _repair_line("as in rows 7,~44 of it", 1.2) == "as in rows 7, 44 of it"
+
+
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
@@ -430,3 +553,85 @@ def test_glued_word_gap_before_a_link_gets_a_space():
 def test_no_space_goes_between_two_cjk_glyphs(line, expected):
     """Japanese and Chinese set no spaces between words."""
     assert _repair_line(line) == expected
+
+
+@pytest.mark.parametrize("spacing", [1.2, 1.3])
+def test_letters_set_apart_keep_their_words(spacing):
+    """pdfium took some of these gaps for spaces: "School s of the l ittle town"."""
+    for text in ("Schools of the little town", "In 2019 we saw 4711 pupils"):
+        pdf_bytes = _pdf(_letter_spaced(text, 72, 700, spacing=spacing))
+        assert get_native_text_in_bbox(pdf_bytes, 0, _WHOLE_PAGE) == text
+
+
+def _without_false_spaces(line: str, gap: float) -> str:
+    """Set the letters of the line *gap* apart. "_" is a space that pdfium put into a gap half as
+    wide again, " " is one in a gap twice as wide, between two words, and "~" is one of the file."""
+    glyphs, spaced, generated, x, y = [], [], set(), 72.0, 698.0
+    for index, ch in enumerate(line):
+        if ch == "\n":
+            x, y = 72.0, y - 14.0
+        elif ch in "_ ":
+            generated.add(index)
+            spaced.append(len(glyphs) - 1)
+            x += gap if ch == " " else gap / 2
+        elif ch != "~":
+            glyphs.append((index, ch, (x, y, x + 6.0, y + 12.0)))
+            x += 6.0 + gap
+    inside = _spaces_inside_words(glyphs, spaced, frozenset(generated))
+    return "".join(ch for index, ch in enumerate(line) if index not in inside)
+
+
+@pytest.mark.parametrize(
+    ("line", "gap", "expected"),
+    [
+        ("DATA AVA_I_LA_BI_LITY STATE_MENT", 1.0, "DATA AVAILABILITY STATEMENT"),
+        ("in 20_19 we s_aw 4_711 of them", 1.0, "in 2019 we saw 4711 of them"),
+        ("Doe_, John_-Paul and (_Mary) Roe", 1.0, "Doe, John-Paul and (Mary) Roe"),
+        ("HER_2 of (n_=_20_) with 10._1", 1.0, "HER2 of (n=20) with 10.1"),
+        ("我们_研究了_这个_小镇的_学校", 1.0, "我们研究了这个小镇的学校"),
+        ("घर_पर बरतन_रखकर_गए?", 1.0, "घर_पर बरतन_रखकर_गए?"),
+        ("كتب_الولد_رسالة", 1.0, "كتب_الولد_رسالة"),
+        ("(הילד_כתב_מכתב", 1.0, "(הילד_כתב_מכתב"),
+        ("បង_មក_រក_ផល_ផង", 1.0, "បង_មក_រក_ផល_ផង"),
+        ("school_s", 1.0, "schools"),
+        ("to_wns", 1.0, "towns"),
+        ("to_wn", 1.0, "to_wn"),  # too few letters to tell
+        ("a to wn", 1.0, "a to wn"),  # half of the gaps are wide
+        ("ABS_TRACT", 2.4, "ABSTRACT"),
+        # The marks of a scale.
+        ("1 2 3 4 5 6 7", 1.3, "1 2 3 4 5 6 7"),
+        ("Grade 1 2 3 4 5 6 7", 1.0, "Grade 1 2 3 4 5 6 7"),
+        ("t_he\nold town", 1.0, "t_he\nold town"),  # those of another line say nothing
+        ("a_=_1 b_=_2", 1.0, "a_=_1 b_=_2"),  # the signs of a formula stand apart anyway
+        ("the schools_of the town", 0.0, "the schools_of the town"),  # not set apart
+        ("of t_he~old town", 1.0, "of the~old town"),  # the author typed this one
+        ("the sch_ools\nof the town", 1.0, "the schools\nof the town"),
+    ],
+)
+def test_only_the_spaces_inside_a_word_are_false(line, gap, expected):
+    assert _without_false_spaces(line, gap) == (expected or line)
+
+
+def test_a_mark_that_steps_back_begins_no_new_line():
+    """An accent can stand further left than its letter, or a raised number than a full stop."""
+    text = zip("na´b", (80.0, 86.0, 85.0, 96.0), strict=True)
+    records = _IndexedRecords([(ch, x, 704.0, False) for ch, x in text])
+    assert _reconstruct_text_from_records(records, 70.0, 680.0, 90.0, 710.0) == "na´"
+
+
+def test_a_new_line_begins_after_a_space_outside_the_box():
+    """pdfium read on without a line break, and the space at the end of the line is wider
+    than the box, so the last and the first word ran together."""
+    first = [("a", 80.0, 704.0, False), ("b", 86.0, 704.0, False), (" ", 101.0, 704.0, False)]
+    second = [("c", 80.0, 692.0, False), ("d", 86.0, 692.0, False)]
+    records = _IndexedRecords([*first, *second])
+    assert _reconstruct_text_from_records(records, 70.0, 680.0, 100.0, 710.0) == "ab\r\ncd"
+    styled = styled_text_in_box(records, {(80.0, 692.0): ITALIC}, 70.0, 680.0, 100.0, 710.0)
+    assert styled == "ab\n<i>c</i>d"
+    # A hyphen joins the two parts itself.
+    hyphen = [("a", 80.0, 704.0, False), ("\x02", 86.0, 704.0, False), *first[2:]]
+    records = _IndexedRecords([*hyphen, *second])
+    assert _reconstruct_text_from_records(records, 70.0, 680.0, 100.0, 710.0) == "a\x02cd"
+    # Further right on the same line the space is one of the box beside it.
+    beside = _IndexedRecords([*first, ("c", 92.0, 704.0, False)])
+    assert _reconstruct_text_from_records(beside, 70.0, 680.0, 100.0, 710.0) == "abc"

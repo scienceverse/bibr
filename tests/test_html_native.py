@@ -776,3 +776,28 @@ def test_hidden_table_is_dropped_and_mentions_resolve_to_the_visible_one():
         ("1", [["Group", "N"], ["Control", "120"]])
     ]
     assert [(x.xref_type, x.xref_id) for x in contents.xrefs] == [("table", 1)]
+
+
+@pytest.mark.parametrize("backend", ["lxml", "html5lib"])
+def test_aspnet_outer_form_wrapping_article_is_preserved(backend):
+    from bibr.input.html_native import inspect_html
+
+    html = b"""<!doctype html><html><body>
+      <form id="aspnetForm" method="post" action="article.aspx">
+        <form class="search-box"><input name="q" /><button>Search</button></form>
+        <article>
+          <h1>WebForms Article Title</h1>
+          <p>First real paragraph of the study.</p>
+          <p>Second real paragraph with results.</p>
+        </article>
+      </form>
+    </body></html>"""
+    ok, soup = inspect_html(html, parser=backend)
+    assert ok is True and soup is not None
+    parser = HtmlParser(html, parser=backend, parsed_soup=soup)
+    contents = parser.parse()
+    assert contents.detected_title == "WebForms Article Title"
+    assert parser.assembler.segmentable_texts == [
+        "First real paragraph of the study.",
+        "Second real paragraph with results.",
+    ]

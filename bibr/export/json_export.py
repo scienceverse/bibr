@@ -134,7 +134,6 @@ _OECD_L2: frozenset[OecdL2Literal] = frozenset(get_args(OecdL2Literal))
 _INPUT_FORMATS = frozenset(get_args(InputFormatLiteral))
 _EQ_COMPS = frozenset(get_args(StatCompLiteral))
 _XREF_TIERS: frozenset[XrefTierLiteral] = frozenset(get_args(XrefTierLiteral))
-_XREF_TYPES = frozenset(get_args(XrefTypeLiteral))
 _REVIEW_TYPES = frozenset(get_args(ReviewTypeLiteral))
 
 # Runtime labels spelled differently in the published vocabularies. The
@@ -1054,19 +1053,10 @@ def _merge_validation_issues(*groups: list[ValidationIssue]) -> list[ValidationI
     return [merged[key] for key in sorted(merged)]
 
 
-def _apply_output_validation(
+def _apply_output_validation_with_issues(
     payload: dict, stage_issues: list[ValidationIssue] | None = None
-) -> dict:
-    """Run the output validation gate and fold its findings into *payload*.
-
-    Adds a structured ``extraction.validation`` block (creating ``extraction``
-    for a bare payload). Gate findings are NOT
-    mirrored into ``extraction.warnings``: they carry structure (code, severity,
-    evidence) that a prose line throws away, and duplicating them made every
-    consumer reason about two shapes of the same finding.
-
-    Never raises: a gate failure degrades to a single ``VAL_INTERNAL`` issue.
-    """
+) -> tuple[dict, list[ValidationIssue]]:
+    """Run the output validation gate, fold findings into *payload*, and return merged issues."""
     from bibr.export.validation import ValidationIssue
     from bibr.export.validation import validate_export as _run_output_validation
 
@@ -1112,7 +1102,24 @@ def _apply_output_validation(
             for issue in issues
         ],
     ).model_dump(mode="json")
-    return payload
+    return payload, issues
+
+
+def _apply_output_validation(
+    payload: dict, stage_issues: list[ValidationIssue] | None = None
+) -> dict:
+    """Run the output validation gate and fold its findings into *payload*.
+
+    Adds a structured ``extraction.validation`` block (creating ``extraction``
+    for a bare payload). Gate findings are NOT
+    mirrored into ``extraction.warnings``: they carry structure (code, severity,
+    evidence) that a prose line throws away, and duplicating them made every
+    consumer reason about two shapes of the same finding.
+
+    Never raises: a gate failure degrades to a single ``VAL_INTERNAL`` issue.
+    """
+    validated, _issues = _apply_output_validation_with_issues(payload, stage_issues)
+    return validated
 
 
 def append_payload_warning(payload: dict, warning: ProcessingWarning) -> dict:
@@ -1137,11 +1144,18 @@ def append_payload_warning(payload: dict, warning: ProcessingWarning) -> dict:
     return payload
 
 
-def _field_states(paper: Paper, *, present: dict[str, bool], warnings: list) -> FieldStatesExport:
+def _field_states(
+    paper: Paper,
+    *,
+    present: dict[str, bool],
+    warnings: list,
+    issues: Sequence[ValidationIssue] | None = None,
+) -> FieldStatesExport:
     """``extraction.fields``: the state of each tracked field of *paper*.
 
     *present* says which fields have an exported value; *warnings* are the
-    export's merged warning rows.
+    export's merged warning rows; *issues* defaults to ``paper.validation_issues``
+    and receives the post-validation merged issues during finalization.
     """
     from bibr.field_states import FieldScope, build_field_states
     from bibr.pipeline.stages.identity import doi_field_source
@@ -1158,7 +1172,7 @@ def _field_states(paper: Paper, *, present: dict[str, bool], warnings: list) -> 
         present=present,
         sources=sources,
         scope=paper.field_scope or FieldScope(),
-        issues=paper.validation_issues,
+        issues=paper.validation_issues if issues is None else issues,
         warnings=[ProcessingWarning.from_dict(row) for row in warnings],
         doi_selected=selected is not None,
         rules=decisions.rules() if decisions is not None else None,
@@ -1970,22 +1984,23 @@ def _export_paper_payload(
     exported_doi = _export_doi(meta.doi if meta else None, "metadata.doi")
     from bibr.field_states import FieldScope
 
+    field_present = {
+        "title": bool(meta and meta.title),
+        "author": bool(meta and meta.authors),
+        "abstract": bool(abstract_text),
+        "keywords": bool(exported_keywords),
+        "doi": bool(exported_doi),
+        "published": bool(meta and meta.published),
+        "journal": bool(meta and meta.journal),
+        "funding_statement": bool(meta and meta.funding_statement),
+        "funding": bool(funding_data),
+        "paper_type": bool(paper_type),
+        "bib": bool(bib_data),
+    }
     if extraction_data is not None and isinstance(paper.field_scope, FieldScope):
         extraction_data["fields"] = _field_states(
             paper,
-            present={
-                "title": bool(meta and meta.title),
-                "author": bool(meta and meta.authors),
-                "abstract": bool(abstract_text),
-                "keywords": bool(exported_keywords),
-                "doi": bool(exported_doi),
-                "published": bool(meta and meta.published),
-                "journal": bool(meta and meta.journal),
-                "funding_statement": bool(meta and meta.funding_statement),
-                "funding": bool(funding_data),
-                "paper_type": bool(paper_type),
-                "bib": bool(bib_data),
-            },
+            present=field_present,
             warnings=extraction_data.get("warnings") or [],
         )
     # ROR matches are keyed by the printed string, so a string that occurs once
@@ -2298,9 +2313,22 @@ def _export_paper_payload(
 
     payload = export.model_dump(by_alias=True)
     if validate:
-        payload = _apply_output_validation(
+        payload, final_issues = _apply_output_validation_with_issues(
             payload, [*paper.validation_issues, *_suspect_tables(ids)]
         )
+        # Reconcile field states once against the final post-validation issues
+        # and warnings so findings emitted during output validation surface in
+        # extraction.fields as well as extraction.validation.
+        if isinstance(paper.field_scope, FieldScope):
+            extraction = payload.get("extraction")
+            if isinstance(extraction, dict):
+                finalized_fields = _field_states(
+                    paper,
+                    present=field_present,
+                    warnings=extraction.get("warnings") or [],
+                    issues=final_issues,
+                )
+                extraction["fields"] = finalized_fields.model_dump(by_alias=True)
     return cast(dict[str, Any], _sanitize_json_strings(payload))
 
 

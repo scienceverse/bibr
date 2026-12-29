@@ -299,7 +299,9 @@ def test_models_in_use_follow_the_run():
 
 
 def test_a_no_llm_run_asks_the_front_models_only():
-    settings = snapshot_settings()
+    from bibr.run_mode import run_settings
+
+    settings = run_settings(snapshot_settings(), mode="xl", no_llm=True)
     settings.REF_SEG_STRATEGY = "geom"
     assert models_in_use(settings, no_llm=True) == {"ML_FRONT_ROLE_MODEL_ID"}
     settings.ml.front_tagger_mode = "primary"
@@ -324,7 +326,8 @@ def test_unused_models_name_why_for_each_mode_and_strategy():
     settings.ml.front_tagger_mode = "off"
     assert unused_models(settings) == {
         "ML_FRONT_TAGGER_MODEL_ID": (
-            "ML_FRONT_TAGGER_MODE=off; a standard run, or the mode primary or only, turns it on"
+            "ML_FRONT_TAGGER_MODE is off for this run; a standard run, one of bibr's own LLMs, or "
+            "the mode first, primary or only turns it on"
         ),
         "REF_TEXT_SEG_MODEL_ID": "it is set to null",
         "ML_STATEMENT_TAGGER_MODEL_ID": "it is set to null",

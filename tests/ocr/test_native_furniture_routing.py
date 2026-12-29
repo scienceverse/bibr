@@ -137,11 +137,14 @@ def test_box_that_cuts_the_line_marks_the_region():
     cut_at = 34 + _width("https://doi.org/10.1177/117793222311603", 8.0) + 0.5
     pdf_bytes = _pdf([_doi_header_page(), _doi_header_page()])
 
-    cut = _fill(pdf_bytes, [[], [_region("header", 30, 740, cut_at, 754)]])[1][0]
-    whole = _fill(pdf_bytes, [[], [_region("header", 30, 740, 300, 754)]])[1][0]
+    header = ("header", 30, 740, cut_at, 754)
+    beside = _region("text", cut_at, 740, 300, 754)
+    cut = _fill(pdf_bytes, [[], [_region(*header), beside]])[1][0]
+    whole = _fill(pdf_bytes, [[], [_region(*header)]])[1][0]
 
     assert cut["content"].endswith("311603")
     assert cut["_native_text_edge_cut"] is True
+    # Where no other box holds the rest of the line it is read.
     assert whole["content"] == _DOI_LINE
     assert "_native_text_edge_cut" not in whole
 

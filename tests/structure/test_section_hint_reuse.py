@@ -367,6 +367,34 @@ def test_back_matter_paragraph_labelled_reference_stays_in_its_section():
     assert [t for h, t in entries if h == "References"][0].startswith("1 Smith J")
 
 
+def test_a_list_of_orcid_ids_labelled_reference_is_no_list_of_references():
+    """The digits of an iD are no year ("1623"), so its box stays below "ORCID"."""
+    parser, _ = _parse(
+        [
+            [
+                _region("paragraph_title", "Discussion", 60),
+                _region("text", "The trial shows a benefit of radiotherapy.", 100),
+                _region("paragraph_title", "ORCID", 600),
+                _region("reference_content", "Ada Kell http://orcid.org/0000-0002-1825-0097", 630),
+                _region(
+                    "reference_content",
+                    "Bo Moss http://orcid.org/0009-0003-4901-8551\r\n"
+                    "Cy Orr http://orcid.org/0000-0002-1623-\r\n1634",
+                    660,
+                ),
+                _region("paragraph_title", "References", 720),
+                _region(
+                    "reference_content", "1 Smith J, Jones A. A trial. Lancet 2020; 1: 1.", 750
+                ),
+            ]
+        ]
+    )
+    entries = _entry_headers(parser)
+    ids = " ".join(text for header, text in entries if header == "ORCID")
+    assert [name in ids for name in ("Ada Kell", "Bo Moss", "Cy Orr")] == [True] * 3
+    assert [text[:9] for header, text in entries if header == "References"] == ["1 Smith J"]
+
+
 def test_reference_region_with_entry_signals_still_opens_references():
     """A ``reference`` region that reads like entries keeps opening the References section."""
     parser, _ = _parse(_lancet_back_matter("1 Smith J, et al. An early trial. Lancet 2019; 1: 1."))
@@ -376,7 +404,7 @@ def test_reference_region_with_entry_signals_still_opens_references():
     assert not any(h == "Contributors" and t.startswith("1 Smith") for h, t in entries)
 
 
-def _intervening_prose(*, supplement=False):
+def _intervening_prose(*, supplement=False, heading="Cite this article"):
     cite = "Smith, J. (2022). Recommended citation. doi:10.1234/abc"
     paragraph = (
         "Each observer received the list in random order and recorded every response "
@@ -384,8 +412,9 @@ def _intervening_prose(*, supplement=False):
     )
     pages = [
         [
-            _region("paragraph_title", "Cite this article", 60),
+            *([_region("paragraph_title", heading, 60)] if heading else []),
             _region("reference_content", cite, 100),
+            _region("text", "A Study of Tides", 200),
         ],
         [
             _region("paragraph_title", "Appendix A" if supplement else "Introduction", 60),
@@ -413,9 +442,50 @@ def test_source_followed_by_main_article_does_not_open_the_reference_list():
     )
 
 
+def test_a_paper_that_opens_with_its_own_citation_does_not_open_with_its_references():
+    """An accepted manuscript prints "Smith, J. (2022). ..." above its title."""
+    parser, _cite = _intervening_prose(heading=None)
+    assert [text for header, text in _entry_headers(parser) if "éférences" in header] == [
+        "Jones, K. (2021). Another article."
+    ]
+    assert [s.header for s in _printed_sections(parser)] == [
+        "Introduction",
+        "Methods",
+        "Références bibliographiques",
+    ]
+
+
 def test_appendix_with_its_own_methods_does_not_displace_earlier_references():
     parser, cite = _intervening_prose(supplement=True)
     assert ("Cite this article", cite) not in _entry_headers(parser)
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://www.norland.example/doi/abs/10.1234/56",
+        "DOI: 10.1234/shelf.56",
+        "tides-of-the-shelf.html Accessed 28 August 2023",
+    ],
+)
+def test_a_web_address_labelled_heading_does_not_end_the_reference_list(link):
+    entries = [
+        "Kell, A. (2019). Dunes. Shelf Letters, 1, 1-9.",
+        "Moss, B. (2020). Tides. Shelf Letters, 2, 1-9.",
+    ]
+    parser, _ = _parse(
+        [
+            [
+                _region("paragraph_title", "References", 60),
+                _region("reference_content", entries[0], 100),
+                _region("paragraph_title", link, 130),
+                _region("text", entries[1], 160),
+            ]
+        ]
+    )
+    assert [s.header for s in _printed_sections(parser)] == ["References"]
+    text = " ".join(text for header, text in _entry_headers(parser) if header == "References")
+    assert [part in text for part in (*entries, link)] == [True] * 3
 
 
 def test_reference_region_without_a_later_printed_heading_opens_references():
@@ -515,14 +585,15 @@ def test_an_abstract_continued_on_the_next_page_stays_in_the_abstract():
     assert _section_of(parser, "every age group").header == "Abstract"
 
 
-def test_a_region_labelled_abstract_pages_later_is_body_text():
+@pytest.mark.parametrize("heading", ["Introduction", "Boats and lakes"])
+def test_a_region_labelled_abstract_pages_later_is_body_text(heading):
     parser, _ = _parse(
         [
             _abstract_page(),
             [
                 {
                     "label": "paragraph_title",
-                    "content": "Introduction",
+                    "content": heading,
                     "bbox_2d": [100, 80, 900, 110],
                 },
                 {
@@ -542,7 +613,148 @@ def test_a_region_labelled_abstract_pages_later_is_body_text():
     )
 
     assert _section_of(parser, "mere possibility").header == "Abstract"
-    assert _section_of(parser, "novel prediction").header == "Introduction"
+    assert _section_of(parser, "novel prediction").header == heading
+
+
+@pytest.mark.parametrize(
+    "headings",
+    [
+        ["Introduction"],
+        ["1. Introduction"],
+        # The title a second time, as APA style asks for.
+        ["How children learn to count boats"],
+        ["How children learn to count boats", "Introduction"],
+        ["Introduction", "Counting by eye"],
+    ],
+)
+def test_text_labelled_abstract_below_the_introduction_belongs_to_its_heading(headings):
+    title = {
+        "label": "doc_title",
+        "content": "How children learn to count boats",
+        "bbox_2d": [100, 80, 900, 130],
+    }
+    # The layout model can find the abstract where no heading is printed.
+    for abstract in (_abstract_page(), _abstract_page()[1:]):
+        parser, _ = _parse(
+            [
+                [title, *abstract],
+                [
+                    *(
+                        {
+                            "label": "paragraph_title",
+                            "content": heading,
+                            "bbox_2d": [100, 150 + 40 * row, 900, 180 + 40 * row],
+                        }
+                        for row, heading in enumerate(headings)
+                    ),
+                    {
+                        "label": "abstract",
+                        "content": "Reasoning about possibility develops slowly in childhood.",
+                        "bbox_2d": [100, 240, 900, 400],
+                    },
+                ],
+            ]
+        )
+
+        assert _section_of(parser, "mere possibility").header == "Abstract"
+        assert _section_of(parser, "develops slowly").header == headings[-1]
+
+
+_LONG_TITLE = "How the children of two small towns learn to count boats"
+
+
+@pytest.mark.parametrize(
+    ("title", "label", "heading", "section"),
+    [
+        # The authors were read as a part of the title, or its last line was not.
+        (f"{_LONG_TITLE} Jane Doe1, John Roe2", "paragraph_title", _LONG_TITLE, _LONG_TITLE),
+        (_LONG_TITLE, "paragraph_title", f"{_LONG_TITLE} and ships on lakes", None),
+        # The layout model took a heading for a title.
+        (_LONG_TITLE, "doc_title", "What teachers can do", "What teachers can do"),
+        (_LONG_TITLE, "paragraph_title", "What teachers can do", "Abstract"),
+    ],
+)
+def test_text_labelled_abstract_below_a_title_belongs_to_it(title, label, heading, section):
+    bold = (11.0, 7, True, False)
+    names = ("Methods", "Results")
+    parser, _ = _parse(
+        [
+            [
+                {"label": "doc_title", "content": title, "bbox_2d": [100, 80, 900, 130]},
+                *_abstract_page(),
+            ],
+            [
+                {
+                    "label": label,
+                    "content": heading,
+                    "bbox_2d": [100, 150, 900, 180],
+                    "_print_style": bold,
+                },
+                {
+                    "label": "abstract",
+                    "content": "Reasoning about possibility develops slowly in childhood.",
+                    "bbox_2d": [100, 240, 900, 400],
+                },
+            ],
+            [
+                region
+                for row, name in enumerate(names)
+                for region in (
+                    {
+                        "label": "paragraph_title",
+                        "content": name,
+                        "bbox_2d": [100, 150 + 200 * row, 900, 180 + 200 * row],
+                        "_print_style": bold,
+                    },
+                    {
+                        "label": "text",
+                        "content": f"The {name.lower()} stand here. They are short.",
+                        "bbox_2d": [100, 200 + 200 * row, 900, 300 + 200 * row],
+                    },
+                )
+            ],
+        ]
+    )
+
+    assert _section_of(parser, "mere possibility").header == "Abstract"
+    assert _section_of(parser, "develops slowly").header == (section or heading)
+
+
+def test_the_background_of_an_abstract_does_not_open_the_text():
+    heading, body = _abstract_page()
+    parser, _ = _parse(
+        [
+            [
+                heading,
+                {
+                    "label": "paragraph_title",
+                    "content": "Background",
+                    "bbox_2d": [100, 332, 900, 338],
+                },
+                body,
+                {
+                    "label": "paragraph_title",
+                    "content": "Conclusion",
+                    "bbox_2d": [100, 520, 900, 550],
+                },
+                {
+                    "label": "text",
+                    "content": "They learn to do so late.",
+                    "bbox_2d": [100, 560, 900, 590],
+                },
+            ],
+            [
+                {
+                    "label": "abstract",
+                    "content": "Key point: The effect held in every age group.",
+                    "bbox_2d": [100, 80, 900, 200],
+                }
+            ],
+        ]
+    )
+
+    assert _section_of(parser, "learn to do so").header == "Conclusion"
+    assert _section_of(parser, "every age group").header == "Abstract"
 
 
 async def test_printed_riassunto_owns_summary_without_synthetic_abstract():
@@ -614,7 +826,7 @@ async def test_printed_riassunto_owns_summary_without_synthetic_abstract():
 )
 def test_the_abstract_keeps_its_name_when_the_empty_heading_is_not_its_own(printed, extra):
     from bibr.paper_contents import CanonicalSection, PaperContents, PaperFigure, PaperSection
-    from bibr.pipeline.stages.post_parse import _join_empty_abstract_heading
+    from bibr.pipeline.stages.post_parse import _join_empty_heading
 
     abstract = CanonicalSection.ABSTRACT
     sections = [
@@ -633,6 +845,46 @@ def test_the_abstract_keeps_its_name_when_the_empty_heading_is_not_its_own(print
         sections.insert(1, sections.pop())
     before = [(s.section_id, s.header) for s in sections]
 
-    _join_empty_abstract_heading(contents, {2, 3})
+    _join_empty_heading(contents, {2, 3})
 
     assert [(s.section_id, s.header) for s in contents.sections] == before
+
+
+@pytest.mark.parametrize(
+    ("printed", "populated", "joined"),
+    [
+        ("1. Introduction", {2, 3}, True),
+        ("Einleitung", {2, 3}, True),
+        # Text of its own, or the heading of another part.
+        ("1. Introduction", {1, 2, 3}, False),
+        ("Theoretical background", {2, 3}, False),
+    ],
+)
+def test_a_supplied_introduction_takes_the_empty_heading_above_it(printed, populated, joined):
+    from bibr.paper_contents import (
+        CanonicalSection,
+        PaperContents,
+        PaperSection,
+        PaperURLLink,
+        RegionSummary,
+    )
+    from bibr.pipeline.stages.post_parse import _join_empty_heading
+
+    intro = CanonicalSection.INTRODUCTION
+    sections = [
+        PaperSection(1, printed, 1, 0, intro, 1.0, "exact_alias"),
+        PaperSection(2, "Introduction", 1, 0, intro, 0.9, "positional", header_is_synthetic=True),
+        PaperSection(3, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    contents = PaperContents(sentences=[], sections=sections, tables=[], links=[], sections_text={})
+    # The heading is a region of the page, and can be a link itself.
+    contents.links = [PaperURLLink("https://example.org", 1)]
+    contents.region_summaries = [RegionSummary(1, 0, "paragraph_title", None, section_id=1)]
+
+    _join_empty_heading(contents, populated)
+
+    held = [item.section_id for item in (*contents.links, *contents.region_summaries)]
+    assert held == ([2, 2] if joined else [1, 1])
+    got = [(s.section_id, s.header, s.header_is_synthetic) for s in contents.sections[:-1]]
+    supplied = (2, "Introduction", True)
+    assert got == ([(2, printed, False)] if joined else [(1, printed, False), supplied])

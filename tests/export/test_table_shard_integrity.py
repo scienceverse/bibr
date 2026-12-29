@@ -227,3 +227,73 @@ def test_flat_and_partitioned_tables_cannot_shadow_each_other(tmp_path: Path):
         read_paper_from_tables(partitioned, "a")
     with pytest.raises(ValueError, match="flat.*partitioned"):
         list(iter_papers_from_tables(partitioned))
+
+
+def test_jsonl_zst_shards_deduplicate_latest_wins_in_tables_and_references(tmp_path: Path):
+    from bibr.export.citations import write_references
+    from bibr.export.corpus import ShardedJsonlZstWriter
+    from bibr.local.cli.tables import export_files
+
+    batch_root = tmp_path / "batch"
+    shards = batch_root / "shards"
+    v1 = _paper("dup", reduced=False)
+    v1["metadata"]["title"] = "Version 1"
+    v2 = _paper("dup", reduced=True)
+    v2["metadata"]["title"] = "Version 2"
+    with ShardedJsonlZstWriter(shards, shard_size=1) as writer:
+        writer.add(v1)
+        writer.add(v2)
+
+    files, missing = export_files([str(batch_root)], allow_tables_dir=True)
+    assert missing == []
+    assert files == [shards]
+
+    out_tables = tmp_path / "flat_out"
+    report = write_tables(files, out_tables, require_exports=True)
+    assert report.papers == 1
+    rebuilt = read_paper_from_tables(out_tables, "dup")
+    assert rebuilt["metadata"]["title"] == "Version 2"
+    assert rebuilt["bib"] == []
+
+    ref_report = write_references(files, tmp_path / "refs.bib", format="bibtex")
+    assert ref_report.papers == 1
+    assert ref_report.references == 0
+
+    # Mixed legacy batch root holding both tables/ and shards/ is rejected loudly.
+    write_tables([v2], batch_root / "tables")
+    with pytest.raises(ValueError, match="Multiple corpora"):
+        export_files([str(batch_root)], allow_tables_dir=True)
+
+
+def test_flat_write_tables_commits_paper_last_and_commit_shard_fsyncs_dirs(
+    tmp_path: Path, monkeypatch
+):
+    import os
+
+    import bibr.local.artifacts as artifacts_mod
+
+    replaced: list[str] = []
+    real_replace = os.replace
+
+    def track_replace(src, dst):
+        replaced.append(Path(dst).name)
+        return real_replace(src, dst)
+
+    flat = tmp_path / "flat"
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", track_replace)
+        write_tables([_paper("a")], flat)
+    assert replaced[-1] == "paper.parquet"
+
+    synced_dirs: list[str] = []
+
+    def track_fsync_dir(path: Path) -> None:
+        synced_dirs.append(path.name)
+
+    part_dir = tmp_path / "part"
+    with monkeypatch.context() as patch:
+        patch.setattr(artifacts_mod, "_fsync_directory", track_fsync_dir)
+        with StreamingTablesWriter(part_dir, papers_per_shard=1) as writer:
+            writer.add(_paper("b"))
+    assert synced_dirs[-1] == "paper"
+    assert len(synced_dirs) == len(tables.TABLES) + 1

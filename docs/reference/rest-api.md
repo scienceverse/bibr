@@ -24,7 +24,8 @@ the paths to start from: `{"service": "bibr", "docs": "/docs", "openapi":
 
 The probes are public. With authentication enabled, an anonymous `/ready`
 response contains only `{"status": "ready"}` or `{"status": "not_ready"}`.
-A valid bearer token also exposes `checks` and the deployment `build_sha`.
+A valid bearer token also exposes `checks`, the server's resolved `mode`, and
+the deployment `build_sha`.
 `/ready` reuses its OCR, Redis and job-store results for 2 seconds, and
 concurrent probes share one round of checks, so a change in those services
 shows within 2 seconds and probe traffic does not multiply requests to them.
@@ -37,8 +38,9 @@ Extract metadata from a scientific paper synchronously. Returns JSON by
 default; pass `?format=bibr` (or `Accept: application/vnd.bibr.archive+zip`)
 for a lossless Zstd-compressed `.bibr` archive, or `?format=parquet` (or
 `Accept: application/vnd.apache.parquet`) for nested Parquet. `?tables=`
-projects JSON/Parquet responses to selected root tables and cannot be combined
-with `?format=bibr`.
+projects JSON/Parquet responses to selected root tables alongside the identity
+envelope (`paper_id`, `schema_version`, `source`) and cannot be combined with
+`?format=bibr`.
 
 **Request:** `multipart/form-data`
 
@@ -52,7 +54,9 @@ Exactly one `file` part is accepted. The eleven optional fields below must each
 appear at most once and are capped at 64 bytes; duplicate parts, a second file,
 a file part under another name or more than 27 text parts in all return `400`.
 A text field the route does not know is ignored, and up to 16 of them fit
-alongside every field below.
+alongside every field below. When no part of the body arrives for 60 seconds, or
+an upload does not finish arriving within 10 minutes, the request is answered `408`
+and the connection is closed: send it again.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -142,18 +146,35 @@ as `/papers/extract`'s response, including optional `?format=json|parquet|bibr`,
 `409` while the job is still queued/running, or the job's original error and
 status code if it failed.
 
+#### `POST /papers/jobs/status`
+
+Returns the status of up to 500 jobs in one request. The body is JSON:
+`{"job_ids": ["…", "…"]}`. The answer has the statuses by job id, as
+`GET /papers/jobs/{id}` returns them, and the ids that the store does not have:
+
+```json
+{"jobs": {"3f2a…": {"job_id": "3f2a…", "status": "succeeded", "…": "…"}}, "missing": ["9c1b…"]}
+```
+
 #### `POST /papers/jobs/results`
 
-Fetch up to 500 finished job results in a single response. Send JSON
-`{"job_ids": [...], "format": "jsonl-zst" | "jsonl" | "parquet" | "bibr"}`
-(default `"jsonl-zst"`). With `"format": "bibr"`, returns a single multi-paper
-`.bibr` archive (`application/vnd.bibr.archive+zip`, optional
-`"profile": "full" | "core"`, default `"full"`); duplicate `paper_id` values
-across jobs return `409` (use `jsonl-zst`/`parquet` or fetch duplicate jobs
-separately), and batches exceeding 128 MiB of raw JSON return `413`. Optional
-`"tables"` projects NDJSON/Parquet responses and cannot be combined with
-`"format": "bibr"`. Response headers `X-Bibr-Succeeded-Count` and
-`X-Bibr-Missing-Count` report included and missing jobs.
+Returns the results of up to 500 finished jobs in one response. The JSON body has these keys:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `job_ids` | (required) | The jobs, as a list of ids |
+| `format` | `jsonl-zst` | `jsonl-zst` or `jsonl`: one export per line, with or without Zstandard compression (`Content-Encoding: zstd`). `parquet`: one Parquet file with a row per paper. `bibr`: a single multi-paper `.bibr` archive (`application/vnd.bibr.archive+zip`; duplicate `paper_id` values return `409`, and batches exceeding 128 MiB of raw JSON return `413`) |
+| `profile` | `full` | For `format: "bibr"`, `"full"` or `"core"` |
+| `tables` | all | The export keys to keep, as a list or a comma-separated string. `paper_id`, `schema_version` and `source` are always there. Cannot be combined with `format: "bibr"` |
+
+Results come in the order of `job_ids`. A job that has not succeeded, or whose
+result is gone, is left out: the headers `X-Bibr-Succeeded-Count` and
+`X-Bibr-Missing-Count` give the numbers, and the status route says which jobs
+are missing.
+
+The body of both routes is limited to 1 MiB (`413` above it; 500 ids are about
+18 KB). Invalid JSON, more than 500 ids, an unknown `format` or an unknown table
+name return `400`.
 
 #### `GET /papers/jobs/{id}/references`
 
@@ -165,7 +186,7 @@ error). The query parameters are:
 |---|---|---|
 | `format` | `csl-json` | `csl-json`, `bibtex`, `ris` |
 | `prefer` | `printed` | `printed`, `record` |
-| `check_note` | `true` | `false` leaves out the reference-check note |
+| `check_note` | `true` | `false` leaves out both reference-check notes and `prefer=record` source notes |
 
 | `format` | `Content-Type` | File name |
 |---|---|---|
@@ -174,9 +195,11 @@ error). The query parameters are:
 | `ris` | `application/x-research-info-systems; charset=utf-8` | `{id}.ris` |
 
 The file name comes in a `Content-Disposition: attachment` header. Any other
-`format` or `prefer` answers `422`. With the default `prefer=printed` every
-value is printed in the reference; `prefer=record` lets a matched Crossref
-record fill or replace them, with a note naming the values it supplied. The values written are those of
+`format` or `prefer` answers `422`. With the default `prefer=printed`, values
+come from the stored `bib` rows (strictly printed values unless the job ran
+with `consolidate` enabled); `prefer=record` lets a matched Crossref record
+fill or replace them on export, with a note naming the values it supplied
+(omitted when `check_note=false`). The values written are those of
 [`Result.to_bibtex()`](../guides/library.md#reference-manager-files):
 
 ```bash
@@ -212,7 +235,7 @@ it only when that is fine, and deduplicate per user in a multi-user front end
 instead.
 
 Jobs are held in an in-process store and purged after `JOBS_TTL_SECONDS`
-(default `3600`); `JOBS_MAX_ACTIVE` (default `32`) caps concurrently
+(default `3600`, at least `1`); `JOBS_MAX_ACTIVE` (default `32`) caps concurrently
 active jobs, returning `429` past the cap, and `JOBS_MAX_RUNNING` (default
 `8`) caps how many run at once. Completed results are also evicted
 oldest-first beyond `JOBS_MAX_RETAINED` results (default `1024`) or
@@ -234,8 +257,9 @@ a clean shutdown. The service always pins one HTTP
 API process per instance—even with jobs disabled—because upload ownership and
 dispatch tracking are process-local. A job running when the inference worker
 dies fails with `503` and `error_code` `inference_worker_stopped`.
-`PIPELINE_RESTART_WORKERS=false` then stops the server; `true` starts a new
-worker. Neither makes jobs durable.
+`PIPELINE_RESTART_WORKERS=false` then stops the server, and the jobs still in
+the queue fail too; `true` starts a new worker, and those jobs stay `queued`
+until it is ready, for up to 10 minutes. Neither makes jobs durable.
 
 ## Authentication
 
@@ -306,12 +330,13 @@ do not count the original extraction's LLM tokens as new usage.
 
 | Status | Meaning |
 |---|---|
-| `400` | Invalid input (missing filename, malformed/bounded option, duplicate multipart part, an unexpected file part, too many text parts) |
+| `400` | Invalid input (missing filename, malformed/bounded option, duplicate multipart part, an unexpected file part, too many text parts, a JSON body that cannot be read) |
 | `401` | Missing or invalid bearer token (`AUTH_API_KEY` set) |
 | `404` | Unknown job id (expired past `JOBS_TTL_SECONDS`, evicted by the retention limits, or never existed) |
+| `408` | No part of the request body arrived for 60 seconds, or the body did not finish arriving within 10 minutes; send the request again |
 | `409` | Job result or reference list requested before the job finished, or `DELETE` on a job that is running or finished |
 | `410` | Result or reference list of a cancelled job (`error_code: job_cancelled`) |
-| `413` | Upload limit exceeded (50 MiB file / 51 MiB multipart envelope) |
+| `413` | Upload limit exceeded (50 MiB file / 51 MiB multipart envelope), or a body over 1 MiB on the two bulk job routes |
 | `422` | Extraction processing error, including an LLM response that was truncated at its token limit (`error_code: llm_truncated`) or failed validation (`llm_invalid_output`); retrying the same request fails the same way. A failure caused by an internal or library exception only names its stage and code (`Processing failed in layout (layout_failed)`); the exception text goes to the server log, not the response. When a service or model the pipeline needs was down (an OCR server that refused or dropped the connection, a layout model or LLM server that could not start), the detail also carries `"outage": true` and the message ends in `: service temporarily unavailable`: the same request may succeed later |
 | `429` | Upload admission or async-job active cap reached |
 | `500` | Unexpected internal error, or a model setting of the server that names a model that cannot be loaded or keeps raising (`error_code: model_override_failed`; the server log names the setting). No retry helps, and `bibr batch --serve-url` stops on it |

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -179,6 +180,16 @@ def test_harvests_orcid_when_author_name_is_on_preceding_line():
     ]
 
 
+def test_many_labels_before_an_orcid_are_read_at_once():
+    line = f"Jane Doe {'ORCID iD ' * 24}page https://orcid.org/0000-0002-1825-0097"
+    contents = _make_contents([(CanonicalSection.UNKNOWN, "Author ORCIDs", [line])])
+    authors = [_author(1, "Jane", "Doe")]
+    start = time.process_time()
+
+    assert AuthorOrcidHarvester(contents).harvest(authors) == 1
+    assert time.process_time() - start < 1
+
+
 def test_skips_reference_sections_editorial_lines_and_invalid_checksums():
     contents = _make_contents(
         [
@@ -299,6 +310,211 @@ def test_uri_link_matches_the_complete_nearest_name_even_if_a_space_was_lost(nam
     assert AuthorOrcidHarvester(contents).harvest(authors) == 1
     assert authors[0].orcid is None
     assert authors[1].orcid == "https://orcid.org/0000-0002-1825-0097"
+
+
+IDS = ("0000-0002-1825-0097", "0000-0000-1234-5058", "0000-0000-1234-002X")
+
+
+def _line(text, y, x0=50.0, x1=450.0):
+    return {"page": 1, "bbox": [x0, y, x1, y + 15.0], "text": text}
+
+
+def _link(orcid, y, x0, x1):
+    return {"page": 1, "bbox": [x0, y, x1, y + 15.0], "uri": f"https://orcid.org/{orcid}"}
+
+
+def _owners(names, lines, links):
+    authors = [_author(n, given, family) for n, (given, family) in enumerate(names, start=1)]
+    AuthorOrcidHarvester(_make_contents([], pdf_uri_links=links, ref_page_lines=lines)).harvest(
+        authors
+    )
+    return {a.family: a.orcid.rsplit("/", 1)[-1] for a in authors if a.orcid}
+
+
+def test_icons_can_stand_in_front_of_the_names():
+    names = [("Bo", "Reed"), ("Ada", "Vance"), ("Cy", "Mercer")]
+    lines = [
+        _line("Bo Reed,1", 100.0, x0=70.0, x1=130.0),
+        # An icon between the second and the third name.
+        _line("Ada Vance,2", 120.0, x0=70.0, x1=150.0),
+        _line("Cy Mercer,2 and others", 120.0, x0=170.0, x1=320.0),
+    ]
+    links = [_link(IDS[0], 100.0, 52.0, 66.0), _link(IDS[1], 120.0, 153.0, 167.0)]
+    assert _owners(names, lines, links) == {"Reed": IDS[0], "Mercer": IDS[1]}
+    # No icon opens a line with a name: they stand behind the names.
+    assert _owners(names, lines, links[1:]) == {"Vance": IDS[1]}
+
+
+def test_a_link_can_cover_the_name_itself():
+    names = [("Ada", "Vance"), ("Bo", "Reed"), ("Cy", "Mercer")]
+    text = "Ada Vance1, Bo Reed2, Cy Mercer1"
+    unit = 400.0 / len(text)
+    links = [
+        _link(orcid, 100.0, 50.0 + unit * text.index(name), 50.0 + unit * text.index(name) + 90.0)
+        for orcid, name in zip(IDS, ("Ada Vance", "Bo Reed", "Cy Mercer"), strict=True)
+    ]
+    owners = {"Vance": IDS[0], "Reed": IDS[1], "Mercer": IDS[2]}
+    assert _owners(names, [_line(text, 100.0)], links) == owners
+
+
+def test_the_given_name_before_belongs_to_the_other_author_with_that_surname():
+    names = [("Dora", "Vance"), ("Mei-Lin", "Vance")]
+    lines = [_line("Dora Vance1,2, Mei-Lin Vance", 100.0, x1=300.0)]
+    assert _owners(names, lines, [_link(IDS[0], 100.0, 302.0, 315.0)]) == {"Vance": IDS[0]}
+    authors = [_author(n, given, family) for n, (given, family) in enumerate(names)]
+    contents = _make_contents(
+        [], pdf_uri_links=[_link(IDS[0], 100.0, 302.0, 315.0)], ref_page_lines=lines
+    )
+    AuthorOrcidHarvester(contents).harvest(authors)
+    assert [bool(a.orcid) for a in authors] == [False, True]
+
+
+def test_the_icon_of_somebody_who_is_missing_in_the_list_is_nobodys():
+    names = [("Bo", "Reed"), ("Ada", "Vance")]
+    line = _line("Bo Reed, MD, Ada Vance, MD, PhD", 100.0, x1=300.0)
+    link = _link(IDS[0], 100.0, 302.0, 315.0)
+    assert _owners(names, [line], [link]) == {"Vance": IDS[0]}
+    line = _line("Bo Reed, MD, Ada Vance, MD and Cy kumar Mercer, MD", 100.0, x1=300.0)
+    assert _owners(names, [line], [link]) == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Bo Reed,1 Ada Vancea,b,1",
+        "Bo Reedb and Ada Vancea",
+        "BoReeda and AdaVanceb,1",
+        "Bo Reed,1 A. Vanceb",
+    ],
+)
+def test_affiliation_letters_can_be_stuck_to_a_name(text):
+    names = [("Bo", "Reed"), ("Ada", "Vance")]
+    link = _link(IDS[0], 100.0, 302.0, 315.0)
+    assert _owners(names, [_line(text, 100.0, x1=300.0)], [link]) == {"Vance": IDS[0]}
+
+
+def test_an_accent_can_be_a_character_of_its_own():
+    names = [("Gökçe Pi̇şi̇ren", "Altinçeli̇k"), ("Melda", "Di̇bek")]
+    line = _line("Gökçe Pi̇şi̇ren Altinçeli̇k1 and Melda Di̇bek1*", 100.0, x1=300.0)
+    owners = _owners(names, [line], [_link(IDS[1], 100.0, 302.0, 315.0)])
+    assert owners == {"Di̇bek": IDS[1]}
+
+
+def test_a_longer_surname_is_not_a_surname_with_an_affiliation_letter():
+    names = [("Bo", "Reed"), ("Ada", "Vance")]
+    link = _link(IDS[0], 100.0, 302.0, 315.0)
+    # Neither the given name nor the word fits.
+    for text in ("Cleo Vancea", "Ada Vancely", "Ada VanceA"):
+        assert _owners(names, [_line(text, 100.0, x1=300.0)], [link]) == {}
+
+
+def _owners_in_text(names, texts, *, tables=(), affiliations=(), addresses=()):
+    authors = [_author(n, given, family) for n, (given, family) in enumerate(names, start=1)]
+    for author, affiliation in zip(authors, affiliations, strict=False):
+        author.affiliation = affiliation
+    for author, address in zip(authors, addresses, strict=False):
+        author.email = address
+    contents = _make_contents([(CanonicalSection.ENDNOTE, "Author Information", list(texts))])
+    contents.tables = [SimpleNamespace(contents=rows, tbl_html=str(rows)) for rows in tables]
+    AuthorOrcidHarvester(contents).harvest(authors)
+    return {a.family: a.orcid.rsplit("/", 1)[-1] for a in authors if a.orcid}
+
+
+def test_an_entry_that_opens_with_a_name_is_read_as_a_whole():
+    names = [("Ada", "Vance"), ("Bo", "Reed"), ("Cy", "Mercer")]
+    texts = [
+        f"Ada Vance, MD, MPH: Resident, Physical Medicine &\nRehabilitation, Mercer Lab; "
+        f"ORCID: https://orcid.org/{IDS[0]}",
+        "Cy Mercer − Department of Sensors and\nMeasurement, University of Reed,\n"
+        f"30167 Reed; orcid.org/{IDS[1]}",
+    ]
+    assert _owners_in_text(names, texts) == {"Vance": IDS[0], "Mercer": IDS[1]}
+
+
+def test_a_line_can_break_between_the_second_name_and_its_id():
+    names = [("Ada", "Vance"), ("Bo", "Reed")]
+    text = f"Ada Vance https://orcid.org/{IDS[0]}; Bo Reed\nhttps://orcid.org/{IDS[1]}"
+    assert _owners_in_text(names, [text]) == {"Vance": IDS[0], "Reed": IDS[1]}
+
+
+def test_two_entries_can_stand_in_one_text():
+    names = [("Ada", "Vance"), ("", "MercèDeumal")]
+    text = (
+        "Ada Vance − Department of Physics,\nUniversity of Reed, Spain\n"
+        f"MercèDeumal − Department of\nPhysics; orcid.org/{IDS[0]}"
+    )
+    assert _owners_in_text(names, [text]) == {"MercèDeumal": IDS[0]}
+
+
+def test_an_id_behind_a_numbered_affiliation_belongs_to_the_one_author_who_has_it():
+    """No name stands beside these iDs, and the line above the first ends with Penn's."""
+    names = [("Ada", "Kell"), ("Bo", "Moss"), ("Cy", "Orr"), ("Di", "Penn")]
+    places = ["Department of Physics, Norland University", "Reed Clinic for Children"]
+    places += ["Institute of Marine Research"] * 2
+    texts = [
+        "Ada Kell,1 Bo Moss,2 Cy Orr,3 and Di Penn3",
+        f"1 {places[0]};\nORCID: https://orcid.org/{IDS[0]}",
+        f"2 {places[1]}; ORCID:\nhttps://orcid.org/{IDS[1]}\n3 {places[2]}; ORCID: {IDS[2]}",
+    ]
+    owners = _owners_in_text(names, texts, affiliations=places)
+    assert owners == {"Kell": IDS[0], "Moss": IDS[1]}
+
+
+def test_names_and_ids_in_two_columns_go_together_in_their_order():
+    names = [("Ada", "Kell"), ("Bo", "Moss"), ("Cy", "Orr")]
+    texts = [f"Ada Kell: https://orcid.org/{IDS[0]}", "Ada Kell:", "Bo Moss:\r\nCy Orr:"]
+    texts += [f"https://orcid.org/{IDS[1]}", f"https://orcid.org/{IDS[2]}"]
+    assert _owners_in_text(names, texts) == dict(zip(["Kell", "Moss", "Orr"], IDS, strict=True))
+
+
+def test_a_column_of_more_names_than_ids_names_no_owner():
+    names = [("Ada", "Kell"), ("Bo", "Moss"), ("Cy", "Orr")]
+    texts = ["Ada Kell\nBo Moss\nCy Orr", f"https://orcid.org/{IDS[0]}\nhttps://orcid.org/{IDS[1]}"]
+    assert _owners_in_text(names, texts) == {}
+
+
+def test_the_address_in_front_of_an_id_tells_whose_it_is():
+    names = [("Ada", "van der Kell"), ("Bo", "van Moss")]
+    texts = [
+        f"Ada van der Kell1, 2 & Bo van Moss1 ada.vanderkell@norland.example Orcid: {IDS[0]}",
+        f"bo.vanmoss@norland.example Orcid: {IDS[1]}",
+    ]
+    addresses = ["ada.vanderkell@norland.example", "bo.vanmoss@norland.example"]
+    owners = _owners_in_text(names, texts, addresses=addresses)
+    assert owners == {"van der Kell": IDS[0], "van Moss": IDS[1]}
+
+
+def test_an_entry_with_several_authors_is_not_the_first_ones():
+    names = [("Ada", "Vance"), ("Bo", "Reed"), ("Li", "Wei")]
+    texts = [f"Ada Vance and Bo Reed https://orcid.org/{IDS[0]}"]
+    assert _owners_in_text(names, texts) == {"Reed": IDS[0]}
+    # Somebody else, whose name only starts like an author's.
+    texts = [f"Li Weiming: Resident, General Hospital; https://orcid.org/{IDS[1]}"]
+    assert _owners_in_text(names, texts) == {}
+
+
+def test_a_list_of_names_and_ids_can_have_become_a_table():
+    names = [("Ada", "Vance"), ("Bo", "Reed")]
+    rows = [
+        ["Ada Vance", f"https://orcid.org/{IDS[0]}"],
+        ["Bo Reed", f"https://orcid.org/{IDS[1]}"],
+    ]
+    assert _owners_in_text(names, ["Nothing here."], tables=[rows]) == {
+        "Vance": IDS[0],
+        "Reed": IDS[1],
+    }
+
+
+def test_a_thousand_authors_with_icons_take_no_long_time():
+    names = [(f"{chr(65 + n % 26)}.", f"Name{chr(97 + n % 26)}{'xyz'[n % 3] * (n // 26)}")
+             for n in range(2000)]  # fmt: skip
+    lines, links = [], []
+    for n, (given, family) in enumerate(names):
+        lines.append(_line(f"{given} {family}", 20.0 * n, x1=300.0))
+        links.append(_link(IDS[n % 3], 20.0 * n, 302.0, 315.0))
+    start = time.perf_counter()
+    _owners(names, lines, links)
+    assert time.perf_counter() - start < 10
 
 
 def test_a_joined_name_must_not_ambiguously_identify_two_people():

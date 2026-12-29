@@ -500,3 +500,174 @@ def test_document_scan_skips_pages_that_fail_to_load():
             raise RuntimeError("page failed to load")
 
     assert native_text._line_number_columns(_BrokenDocument()) == []
+
+
+def _lines(*values: int, right: float = _NUMBER_RIGHT) -> bytes:
+    """Lines of text with *values* for their numbers, from the top of the page down."""
+    return b"".join(
+        _number(value, 700.0 - 20.0 * n, right=right)
+        + _bt(f"Text of line {value}.", _TEXT_LEFT, 700.0 - 20.0 * n)
+        for n, value in enumerate(values)
+    )
+
+
+def _removed(*pages: bytes) -> list[list[int]]:
+    """The line numbers that the strip removes from each of the *pages*."""
+    pdf = pypdfium2.PdfDocument(_pdf(pages[0], extra_pages=pages[1:]))
+    removed = []
+    for page in pdf:
+        furniture: list = []
+        _, count = strip_furniture_objects(page, furniture=furniture)
+        removed.append([int(text) for kind, _, text in furniture if kind == "line_number"])
+        assert count == len(removed[-1])
+    return removed
+
+
+_NO_NUMBERS = _bt("A page without line numbers.", _TEXT_LEFT, 700.0)
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [
+        pytest.param([(1, 3), (4, 23), (24, 43)], id="the title page"),
+        pytest.param([(1, 20), (21, 24), (25, 44)], id="the page of a figure"),
+        pytest.param([(1, 20), (21, 21), (22, 22), (23, 42)], id="figures one after another"),
+        pytest.param([(1, 20), (21, 40), (41, 43)], id="the last page"),
+        pytest.param([(1, 20), (21, 40), (41, 43), (44, 44)], id="the last two"),
+        pytest.param([(1, 1), None, (2, 3), (4, 23), (24, 43)], id="a page without any between"),
+        pytest.param([(1, 20), (1, 5), (1, 20), (1, 1)], id="counted on each page"),
+    ],
+)
+def test_the_few_line_numbers_of_a_short_page_are_removed(pages):
+    numbers = [list(range(page[0], page[1] + 1)) if page else [] for page in pages]
+
+    assert _removed(*(_lines(*page) if page else _NO_NUMBERS for page in numbers)) == numbers
+
+
+def _rows_of_a_table(first: int, last: int) -> bytes:
+    """A numbered row beside each number, where the text of the other pages begins."""
+    return b"".join(
+        _number(value, 700.0 - 14.0 * n, right=90.0, size=10.0)
+        + _bt("0.52  0.48  0.61", 120.0, 700.0 - 14.0 * n, size=10.0)
+        for n, value in enumerate(range(first, last + 1))
+    )
+
+
+def test_a_manuscript_with_a_long_supplement_without_numbers_loses_them():
+    front = [_lines(*range(first, first + 20)) for first in (1, 21, 41, 61)]
+    numbers = [list(range(first, first + 20)) for first in (1, 21, 41, 61)]
+
+    assert _removed(*front, *[_NO_NUMBERS] * 12) == numbers + [[]] * 12
+    # Behind a title page without numbers, with a page of three lines among them.
+    pages = [_NO_NUMBERS, *front, _lines(81, 82, 83), _lines(*range(84, 104))]
+    assert _removed(*pages, *[_NO_NUMBERS] * 12)[1:7] == [
+        *numbers,
+        [81, 82, 83],
+        list(range(84, 104)),
+    ]
+    # The rows of a table in the supplement keep their numbers.
+    rows = [_rows_of_a_table(first, first + 19) for first in (1, 21)]
+    assert _removed(*front, *[_NO_NUMBERS] * 10, *rows) == numbers + [[]] * 12
+
+
+@pytest.mark.parametrize(
+    ("before", "firsts"),
+    [
+        pytest.param(0, (1, 21, 41), id="only three pages"),
+        pytest.param(3, (1, 21, 41, 61, 81), id="further back"),
+        pytest.param(0, (1, 1, 1, 1, 1), id="anew on every page"),
+        pytest.param(0, (1, 21, 60, 80, 120), id="with gaps"),
+    ],
+)
+def test_numbered_rows_on_a_few_pages_of_a_long_document_stay(before, firsts):
+    rows = [_lines(*range(first, first + 20)) for first in firsts]
+
+    removed = _removed(*[_NO_NUMBERS] * before, *rows, *[_NO_NUMBERS] * 12)
+    assert removed == [[]] * (before + len(rows) + 12)
+
+
+def test_every_fifth_number_of_a_short_page_is_removed():
+    assert _removed(
+        _lines(*range(5, 55, 5)), _lines(55, 60), _lines(*range(65, 115, 5)), _lines(115)
+    ) == [list(range(5, 55, 5)), [55, 60], list(range(65, 115, 5)), [115]]
+
+
+def test_a_number_joined_to_its_line_leaves_the_others_to_go():
+    joined = _lines(21, 22) + _bt("23 Text.", 40.0, 640.0) + _number(24, 620.0)
+
+    assert _removed(_lines(*range(1, 21)), joined, _lines(*range(25, 45)))[1] == [21, 22, 24]
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        pytest.param(_lines(1, 2, 3, 4, 5), id="rows of a table"),
+        pytest.param(_lines(2020, 2021, 2022), id="years"),
+        pytest.param(_lines(21, 22, 23, right=90.0), id="further in than the line numbers"),
+        pytest.param(_lines(30), id="the number of the page"),
+    ],
+)
+def test_other_numbers_on_a_page_of_a_numbered_manuscript_stay(page):
+    assert _removed(_lines(*range(1, 21)), page, _lines(*range(21, 41)))[1] == []
+
+
+def test_the_rows_of_a_table_under_a_few_numbered_lines_stay():
+    rows = b"".join(
+        _number(n + 1, 600.0 - 14.0 * n, right=90.0, size=10.0)
+        + _bt("0.52  0.48  0.61", 120.0, 600.0 - 14.0 * n, size=10.0)
+        for n in range(12)
+    )
+
+    assert _removed(_lines(*range(1, 21)), _lines(21, 22) + rows, _lines(*range(23, 43))) == [
+        list(range(1, 21)),
+        [21, 22],
+        list(range(23, 43)),
+    ]
+
+
+def test_a_note_among_the_few_line_numbers_keeps_its_mark():
+    page = _lines(21, 22) + _number(7, 650.0) + _bt("A note.", _TEXT_LEFT, 650.0)
+
+    assert _removed(_lines(*range(1, 21)), page, _lines(*range(23, 43)))[1] == [21, 22]
+
+
+def test_numbers_that_grow_a_digit_further_in_are_removed():
+    """Set flush left, "1000" ends further in than "999": two columns by their right edge."""
+
+    def flush_left(first: int, last: int) -> bytes:
+        numbers = range(first, last + 1)
+        return b"".join(
+            _bt(str(value), 30.0, 700.0 - 20.0 * n) + _bt("Text.", 90.0, 700.0 - 20.0 * n)
+            for n, value in enumerate(numbers)
+        )
+
+    pages = [(970, 989), (990, 1009), (1010, 1029)]
+    assert _removed(*(flush_left(*page) for page in pages)) == [
+        list(range(first, last + 1)) for first, last in pages
+    ]
+    # Under the numbered lines a table can go on with other numbers.
+    pages = [(970, 989), (990, 1003), (1004, 1023)]
+    rows = _bt("1007", 30.0, 300.0) + _bt("12", 30.0, 280.0)
+    first, second, third = (flush_left(*page) for page in pages)
+    assert _removed(first, second + rows, third)[1] == list(range(990, 1004))
+
+
+def test_a_cover_page_with_wider_margins_loses_its_numbers():
+    numbers = list(range(1, 21))
+
+    further_out = _lines(*numbers, right=40.0)
+    assert _removed(further_out, *[_lines(*numbers)] * 3) == [numbers] * 4
+    further_in = _lines(*numbers, right=66.0)
+    assert _removed(further_in, *[_lines(*numbers)] * 3)[0] == []
+
+
+def test_a_paper_without_line_numbers_costs_a_look_at_four_pages(monkeypatch):
+    calls = []
+    find = native_text._find_furniture
+    monkeypatch.setattr(
+        native_text, "_find_furniture", lambda *a, **k: calls.append(1) or find(*a, **k)
+    )
+    pages = [_bt("Text of a page.", _TEXT_LEFT, 700.0) + _number(n, 40.0) for n in range(1, 41)]
+
+    assert _removed(*pages) == [[]] * 40
+    assert len(calls) == 40 + 4

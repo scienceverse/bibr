@@ -125,6 +125,12 @@ list ends it, and goes back to the section open before the references
 heading. HTML text outside any paragraph element (`<div>text</div>`, a
 `<dd>`) is read as a paragraph of its own, as a browser lays it out.
 
+**Authors behind the text in standard mode.** Many letters and editorials name their
+authors below the last paragraph, with the addresses under them. If the first pages
+print no author in front of the text, the front-matter tagger reads the title and
+these rows as one title page (`bibr/front_tagger/closing_byline.py`). The answer
+counts only when its authors are exactly the people whom the rows name.
+
 **Title page of a Word file in standard mode.** The front-matter tagger reads
 the title, authors, affiliations, abstract and keywords from the regions of a
 PDF's first pages. For a DOCX, bibr makes such regions from the paragraphs the
@@ -140,6 +146,26 @@ sure, since a Word file can also be a letter or a questionnaire. What the tagger
 found is checked against the text of those pages. A file with the title pages of
 several papers gives no front matter, as for a PDF. In a run with an LLM, the LLM
 reads the document's text instead.
+
+**Title pages in two languages in standard mode.** Most Chinese journals and many
+German ones print title, authors and abstract a second time, in English. When the
+tagger has read one version with everybody's full name, that block is the paper's
+title page (`_select_whole_byline` in `bibr/extract/front_matter.py`). A guideline
+signed by a society names nobody; there the block with the title the tagger has read
+is taken, if the only other title is its translation right below. bibr still
+gives no front matter when another block can be a second paper: one in the same
+language with a title of its own, one with other authors, or one that stands apart.
+A supplement, an appendix or a reviewer's report is none (`_is_part_of_paper`). It
+names authors of the paper and nobody else, or it starts below the first heading of the
+body, prints no abstract and has no second list of references behind it.
+Chinese or Russian names can't be compared with names in Latin letters, so a paper by
+other people that follows directly in such a pair is not noticed, unless it names less
+than half as many. The names under a Chinese title are read by rules
+(`bibr/front_tagger/chinese_names.py`), since the tagger has learned from few Chinese
+papers. Japanese names are left to the tagger.
+The author for correspondence comes from the notes of a Chinese title page
+("通信作者：…"), and in German papers from the address under "Korrespondenzadresse" at
+the end (`bibr/front_tagger/contact_label.py`).
 
 **Table structure.** HTML and ePub readers extract tables inside a
 `<figure>`. For a table wrapper, the first visible table can use the
@@ -192,10 +218,36 @@ region whose OCR request failed; the page then carries an
 Remaining regions use the selected OCR runtime.
 Disabling the bypass leaves metadata, outline, and geometry inspection available.
 
+The boxes of the layout model can leave out a printed line: the last line of a paragraph
+whose box is a little too small, or a heading between two paragraphs. Before any region is
+read, bibr looks for such lines in the PDF's own text
+(`bibr/ocr/lines_without_box.py`). It widens the box of the paragraph, note or reference
+that the line goes on, by the distance, the size of the print, the indent and the length of
+the line above. A line in larger, bold or italic print, or alone after the end of a
+paragraph, gets a heading's box. Lines in the margins of the page stay out, as running heads
+and page numbers do.
+
+Captions come from the text layer too, on pages where it passes the checks of the
+route without OCR. An OCR model sees only what is inside a layout box, and the box
+of a caption often leaves out its label ("FIGURE 1" on a line of its own). bibr
+therefore completes these boxes with the words of the page before it reads them. The
+same step reads lists of abbreviations as text that the layout model takes for tables.
+
 A PDF does not say whether the hyphen at the end of a line belongs to the word.
 bibr reads the word as the rest of the document prints it, with a hyphen or
 without. Where the document does not tell, it asks a dictionary
-(`bibr/input/consolidate_text.py`).
+(`bibr/input/consolidate_text.py`). Chinese and Japanese print no space between
+words, so bibr joins their lines without one, and closes the gaps that a PDF leaves
+between the letters of a filled line. Rows of names keep theirs. A line that opens
+something new stays apart: a name, an address, the text under a heading, or an entry
+of a list of references.
+
+The layout model can draw two text boxes that overlap, so that both hold the same
+printed line. bibr leaves the line to the box where it belongs. It goes by the print:
+the end of a sentence, a short last line, a list number, a label, bold type. Two boxes
+that hold one paragraph, heading or reference between them become one
+(`bibr/ocr/shared_lines.py`). Only boxes read from the PDF's own text are compared,
+not those read by OCR.
 
 When a hyphenated word joins two regions on a page, bibr combines their
 formatting and exports one enclosing region. It keeps both original boxes
@@ -292,8 +344,9 @@ paper's reference list.
 
 `PDFParser` converts OCR regions into `PaperContents`:
 
+- Corrects labels of the layout model by the print and the place of a line. One in the type of the paper's headings is a heading, also in one box with the text below it (`printed_headings.py`). One between the first and the last line of a page's text is no running head (`margin_lines.py`)
 - Maps region labels to content handlers via `LABEL_TREATMENT` dispatch dict
-- Runs sentence segmentation through the pipeline's wtpsplit-lite segmenter (local or served)
+- Runs sentence segmentation through the pipeline's wtpsplit-lite segmenter (local or served), and cuts behind the clear full stops of Chinese and Japanese that the model missed (`bibr/utils/wide_stops.py`)
 - Reconstructs heading hierarchy from section numbers, from the names and order of the headings and, where they carry no numbers, from the way they are printed (`heading_styles.py`); uses the PDF outline as a hint when `PIPELINE_OUTLINE_HEADINGS=true` (off by default), and handles multi-study scopes
 - Extracts tables, figures, footnotes, URL links, and inline figure/table references
 - Assigns captions and preserves ordered physical parts when figures or tables span multiple regions/pages
@@ -302,13 +355,13 @@ paper's reference list.
 
 Post-parse pipeline runs after structure parsing:
 
-- **Section classification** -- three-tier cascade maps headers to canonical IMRaD categories: alias lookup table, then a trained classifier model, then LLM fallback (`section_classifier.py`; see [Classifiers](classifiers.md))
+- **Section classification** -- three-tier cascade maps headers to canonical IMRaD categories: alias lookup table, then a trained classifier model, then LLM fallback (`section_classifier.py`; see [Classifiers](classifiers.md)). The text of a manuscript below its title printed a second time is the Introduction (`implicit_sections.py`)
 - **Study hierarchy** -- regex markers such as Study 1 and Experiment A establish separate section scopes before classification (`section_tree.py`)
 - **Metadata extraction** -- selected front-matter rows ground title, authors, abstract, and publication fields. JATS and HTML/ePub can supply preparsed metadata, avoiding the core metadata LLM call
 - **Page labels** -- once the metadata is read, headings that name no section are taken out of the list: an article type, a badge or another short line in capitals over the title is left out like a running head, and an author's name in the byline or the line with the dates of submission becomes a text row again; a name that signs the text stays a heading (`page_labels.py`)
 - **Paper classification** -- the default v2 `jhu-clsp/mmBERT-small` hierarchical multitask model (`scienceverse/bibr-paper-classifier`) predicts paper type and OECD L1/L2 domains from structured document context (title, page-1 banner, journal, keywords, structure stats, section headings, abstract, and opening excerpt); confidence gates and LLM fallback are described in [Classifiers](classifiers.md)
 - **Reference extraction** -- segmentation (default `geom`: a line tagger, then a geometry model; when neither is confident, region anchors, the LLM in XL mode, and a text segmenter follow. Unless the line tagger answered confidently, the result is then checked against a segmentation of the section's printed lines that pools the geometry model's line votes with numbering, author/year onsets, hanging indent, layout boxes and DOI links, and replaces a fallback, under-yielding or clearly weaker result) locates each reference; parsing (default `ner`, a local encoder-CRF model, with `llm` for opt-in batched LLM parsing) extracts structured fields
-- **Citation linking** -- 3-tier hybrid approach: numeric bracket/superscript citations, author-year citations, then LLM fallback (`citation_linker.py`). Captions and footnotes are read for author-year citations, and for bracketed or raised numbers when the text itself cites with them
+- **Citation linking** -- 3-tier hybrid approach: numeric bracket/superscript citations, author-year citations, then LLM fallback (`citation_linker.py`). Captions and footnotes are read for author-year citations, for bracketed or raised numbers when the text itself cites with them, and for numbers in parentheses when the text cites in no other way
 - **Equation extraction** -- regex + LLM fallback for statistical reporting decomposition (`equation_extractor.py`)
 - **IMRaD enforcement** -- deduplication of Abstract and References by classification-source trust; repeated Methods/Results/Discussion remain valid
 - **Source ownership** -- abstract spans, author grounding, and integrity-statement evidence are resolved against the selected article block. Ambiguous front matter can yield validation issues instead of metadata taken from another article in the file
@@ -335,7 +388,10 @@ Identity validation and a core checkpoint run before enrichment. The identity
 stage alone sets the paper's DOI: it chooses among the DOIs the paper prints
 (sentences, page furniture, the input's structured metadata and, for a PDF,
 the text layer of pages 1 and 2) and records every candidate in
-`extraction.identity.receipt`. A DOI only the PDF's metadata or a link target
+`extraction.identity.receipt`. A DOI in the page furniture of only one or two
+pages, all behind the fifth, counts as that of a cited work, unless it stands
+at the foot of the last page: the layout model labels lines of the reference
+list as furniture, too. A DOI only the PDF's metadata or a link target
 carries is recorded in the receipt as an agreement-only row: it takes no part
 in the selection and is never exported.
 
@@ -367,6 +423,12 @@ external lookup need not force OCR and extraction to run again. The
 integrity-statement resolver defaults to `PIPELINE_INTEGRITY_STATEMENT_MODE=shadow`:
 it exports the same statement fields as before and only logs, at `DEBUG` level, how its
 own choice compares with them.
+
+When neither these rules nor the statement tagger find a data statement,
+`bibr/extract/data_sentence.py` looks for a sentence of the text that says where data,
+code or materials are ("All data are available at https://osf.io/..."). A sentence right
+beside it that says what cannot be shared goes with it. The step never replaces a statement
+that was found.
 
 ### 5. Enrich (`bibr/enrich/references.py`)
 
@@ -447,7 +509,8 @@ with the
 [expected values](https://github.com/scienceverse/bibr/blob/main/tests/fixtures/schema_conformance/expected/reader_contract.json).
 
 Each schema has a stable `$id` under `https://bibr.org/schema/`. The older
-[v12](../schema/bibr-export-v12.schema.json),
+[v12](../schema/bibr-export-v12.schema.json)
+([v12 reader](../schema/bibr-export-v12-reader.schema.json)),
 [v11](../schema/bibr-export-v11.schema.json) and
 [v10](../schema/bibr-export-v10.schema.json) schemas remain available.
 
@@ -517,9 +580,11 @@ Pydantic model for the paper's own fields and reference list:
 - `authors` -- list of `PaperAuthor` (given, family, affiliation, email, orcid, role)
 - `references` -- list of `PaperReference` (BibTeX fields + nested `match` dict with `ExternalMatch` per service)
 
-### CanonicalSection (`bibr/paper_contents.py`)
+### Exported section types (`CanonicalSection`, `bibr/paper_contents.py`)
 
-IMRaD+ section classification enum:
+Exported `section[].section_type` values (internal `CanonicalSection` values
+`open_data` and `footnote` map to `data_availability` and `endnote`, and
+internal `figure`/`table` map to `unknown` on export):
 
 | Value | Description |
 |---|---|

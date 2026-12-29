@@ -15,6 +15,8 @@ from typing import Literal, NamedTuple
 
 import pandas as pd
 
+from bibr.ocr.table_headers import flatten_dataframe_columns
+from bibr.ocr.types import OcrRegionResult
 from bibr.paper_contents import (
     CaptionAssignment,
     CaptionAssignmentReceipt,
@@ -44,15 +46,21 @@ from bibr.structure.float_labels import (
     OTHER_FLOAT_CAPTION_RE,
     OTHER_TABLE_WORD,
     SUPPLEMENT_WORD,
+    TABLE_CAPTION_OPENER,
     caption_label,
+    is_continuation_caption,
     named_otherwise,
     normalize_label,
     opening_label,
+    reserved_numeric_id,
 )
 from bibr.structure.floats_normalize import (
     _EDITORIAL_COLOPHON_TABLE_RE,
     _continuation_pieces,
     _header_key,
+    _is_synthetic_int_columns,
+    _stack_frames,
+    demote_continuation_table_headers,
 )
 from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.html_table import HtmlParserName, html_table_frame, resolved_html_parser
@@ -106,6 +114,19 @@ def _same_names(first: Sequence[str], second: Sequence[str]) -> bool:
         a == b or (a and b and (a.startswith(b) or b.startswith(a)))
         for a, b in zip(first, second, strict=True)
     )
+
+
+def table_grid(region: OcrRegionResult) -> list[list[str]]:
+    """The rows of a table region as they were read, the marked names first."""
+    if region.text_layer_table_rows:
+        return region.text_layer_table_rows
+    frame = html_table_frame(region.content)
+    if frame is None:
+        return []
+    names = frame.columns
+    levels = 0 if isinstance(names, pd.RangeIndex) else names.nlevels
+    rows = [list(map(str, names.get_level_values(k))) for k in range(levels)]
+    return rows + frame.values.tolist()
 
 
 def declaration_box_rows(grid: list[list[str]]) -> tuple[int, list[tuple[bool, str]]]:
@@ -362,7 +383,7 @@ class MediaHandlersMixin(PDFParserState):
     # "Table S2:", "Figure A1.", "TABLE IV.", "Supplementary Table 4:".
     #
     _TABLE_CAPTION_RE = re.compile(
-        rf"^({SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*(?:[:–\-—|]|\.(?!\d)).*)$",
+        rf"^({SUPPLEMENT_WORD}?{TABLE_CAPTION_OPENER}{LABEL}\s*(?:[:–\-—|]|\.(?!\d)).*)$",
         re.IGNORECASE | re.DOTALL,
     )
     # Unpunctuated table captions printed without a separator after the number
@@ -373,8 +394,8 @@ class MediaHandlersMixin(PDFParserState):
     # "Supplementary Table S8 depicts…"), and callers additionally require a
     # table region on the same page.
     _UNPUNCTUATED_TABLE_CAPTION_RE = re.compile(
-        rf"^({SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s+"
-        r"(?:(?-i:[A-Z])|\(?\s*cont(?:inued|inuation|\.)\b).*)$",
+        rf"^({SUPPLEMENT_WORD}?{TABLE_CAPTION_OPENER}{LABEL}\s+"
+        r"(?:(?-i:[A-Z])|\(?\s*cont(?:(?:inued|inuation|['’]d|d)\b|\.)).*)$",
         re.IGNORECASE | re.DOTALL,
     )
     _FIGURE_CAPTION_RE = re.compile(
@@ -388,7 +409,7 @@ class MediaHandlersMixin(PDFParserState):
     # backends emit "Table 1 Overview" (space) or "Table 1 | Overview" (pipe).
     # Any printed label counts, so "Table S1" is routed to the tables too.
     _LOOSE_TABLE_CAPTION_RE = re.compile(
-        rf"^{SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+(?:{LABEL}|contin(?:ued|uation)\b)",
+        rf"^{SUPPLEMENT_WORD}?{TABLE_CAPTION_OPENER}(?:{LABEL}|contin(?:ued|uation)\b)",
         re.IGNORECASE,
     )
 
@@ -414,31 +435,28 @@ class MediaHandlersMixin(PDFParserState):
     # "Table 3", "Table 3.1", "Table S2", "Figure A1", "TABLE IV", and the
     # "Supplementary Table 4" spelling.
     _BARE_TABLE_LABEL_RE = re.compile(
-        rf"^(?:{SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*[.:|]?|Table\s?[.:])\s*$",
+        rf"^(?:{SUPPLEMENT_WORD}?{TABLE_CAPTION_OPENER}{LABEL}\s*[.:|]?|Table\s?[.:])\s*$",
         re.IGNORECASE,
     )
     _EXPLICIT_FIGURE_RE = re.compile(
-        rf"^(?P<supplement>{SUPPLEMENT_WORD})?(?:Figure|Fig\.?|{OTHER_FIGURE_WORD})\s+(?P<label>{LABEL})",
+        rf"^(?P<supplement>{SUPPLEMENT_WORD})?(?:(?:Figure|{OTHER_FIGURE_WORD})\s+"
+        rf"|Fig(?:\.\s*|\s+(?=\S)|\s*(?=\d)))(?P<label>{LABEL})",
         re.IGNORECASE,
     )
     _TABLE_LABEL_RE = re.compile(
-        rf"^(?P<supplement>{SUPPLEMENT_WORD})?(?:Table|{OTHER_TABLE_WORD})\s+(?P<label>{LABEL})",
+        rf"^(?P<supplement>{SUPPLEMENT_WORD})?{TABLE_CAPTION_OPENER}(?P<label>{LABEL})",
         re.IGNORECASE,
     )
     # A caption region that opens with the word "Table" is a table's even when
     # OCR garbled the label ("Table Il", "T able |"); it never captions a figure.
     _TABLE_WORD_CAPTION_RE = re.compile(
-        rf"^{SUPPLEMENT_WORD}?(?:T\s?able|{OTHER_TABLE_WORD})\b", re.IGNORECASE
+        rf"^{SUPPLEMENT_WORD}?(?:(?:T\s?able|{OTHER_TABLE_WORD})(?![A-Za-z])|(?:Tab|Tbl)\.(?![A-Za-z]))",
+        re.IGNORECASE,
     )
-    _ROMAN_LABEL_RE = re.compile(r"[IVXLCDM]+")
-    _DOTTED_NUMBER_RE = re.compile(r"(?P<major>\d+)(?:\.\d+)*")
-    # Parenthesized continuation marker, mirroring
-    # ``floats_normalize._CONTINUED_RE`` (whose merger resolves exactly the
-    # claims suppressed below — keep the two in step).
-    _CONTINUED_MARKER_RE = re.compile(r"[(\[]\s*continued\s*[)\]]", re.IGNORECASE)
     # The label over a table's next part, in brackets as a whole: "(Table 1 continued)".
     _CONTINUED_LABEL_RE = re.compile(
-        rf"\(\s*((?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*,?\s*continued)\s*\.?\)\.?", re.IGNORECASE
+        rf"\(\s*({TABLE_CAPTION_OPENER}{LABEL}\s*,?\s*cont(?:inued|['’]d|d\.?|\.)?)\s*\.?\)\.?",
+        re.IGNORECASE,
     )
     # A cell of numbers and signs only: "69", ".92*", "4 (0-6)". A year names a column.
     _NUMBER_CELL_RE = re.compile(
@@ -448,13 +466,13 @@ class MediaHandlersMixin(PDFParserState):
     # "(Continues)", "TABLE 2 | (Continued)", "Appendix 1—table 1 Continued".
     _TABLE_GOES_ON_RE = re.compile(
         r"\(?\s*(?:(?:Appendix\s+\w+\s?[\u2013\u2014-]\s?)?"
-        rf"(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*[,.:|]?\s*\(?)?\s*"
+        rf"{TABLE_CAPTION_OPENER}{LABEL}\s*[,.:|]?\s*\(?)?\s*"
         r"cont(?:inued|inues|['’]?d)?\.?(?:\s+on\s+(?:the\s+)?next\s+page)?\s*\)?\.?",
         re.IGNORECASE,
     )
     _DOI_URL_RE = re.compile(r"https?://doi\.org/[^\s]+", re.IGNORECASE)
     _TRAILING_DOI_URL_RE = re.compile(
-        r"(?:\s*https?://doi\.org/[^\s]+)+\s*$",
+        r"\s*https?://doi\.org/\S++(?:\s++https?://doi\.org/\S++)*+\s*$",
         re.IGNORECASE,
     )
 
@@ -556,6 +574,8 @@ class MediaHandlersMixin(PDFParserState):
         self._captions_after_open_text: set[str] = set()
         self._figure_source_indices: dict[int, int] = {}
         self._table_source_indices: dict[int, int] = {}
+        # Pages whose last table goes on as the first one of the next page.
+        self._tables_cut_after_page: set[int] = set()
         self._structure_validation_issues: list[ValidationIssue] = []
         self._caption_barriers: list[int] = []
         # The box of each heading in ``_caption_barriers`` (see ``_stands_beside``).
@@ -617,8 +637,13 @@ class MediaHandlersMixin(PDFParserState):
         preparsed_rows: list[list[str]] | None = None,
         preparsed_header_rows: int | None = None,
         doubtful: bool = False,
+        keep_one_row: bool = False,
     ) -> None:
-        """Parse a table (HTML or markdown) into a PaperTable."""
+        """Parse a table (HTML or markdown) into a PaperTable.
+
+        A single row without marked names is dropped unless *keep_one_row* says that a
+        page break parts it from the rest of its table.
+        """
         from bibr.ocr.table_headers import count_html_header_rows, flatten_header_levels
 
         text = content.strip()
@@ -645,7 +670,7 @@ class MediaHandlersMixin(PDFParserState):
             # a 1-row region without <th> drops rather than becoming header-only).
             source_html = text if text.lstrip().startswith(("<table", "<TABLE")) else None
             width = max((len(row) for row in preparsed_rows), default=0)
-            if len(preparsed_rows) < 2 or width == 0:
+            if (len(preparsed_rows) < 2 and not keep_one_row) or width == 0:
                 df = None
             else:
                 padded = [
@@ -1306,29 +1331,9 @@ class MediaHandlersMixin(PDFParserState):
         resolve by the whole printed label
         (``PaperTable.label``/``PaperFigure.label``) instead.
         """
-        figure_match = cls._EXPLICIT_FIGURE_RE.match(text.strip())
-        match = figure_match or cls._TABLE_LABEL_RE.match(text.strip())
-        if match is None or match.group("supplement"):
-            return None
-        label = match.group("label")
-        if "." in label:
-            return None
-        if number := cls._DOTTED_NUMBER_RE.fullmatch(label):
-            return int(number.group("major"))
-        # Only a table's roman numeral reserves an id, as before labels.
-        if figure_match is not None or not cls._ROMAN_LABEL_RE.fullmatch(label):
-            return None
-        label = label.casefold()
-        values = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
-        total = previous = 0
-        for character in reversed(label):
-            current = values[character]
-            if current < previous:
-                total -= current
-            else:
-                total += current
-                previous = current
-        return total or None
+        if (fig_id := reserved_numeric_id(text, "figure")) is not None:
+            return fig_id
+        return reserved_numeric_id(text, "table")
 
     @classmethod
     def _is_label_of(cls, left: CaptionCandidate, right: CaptionCandidate) -> bool:
@@ -1369,7 +1374,7 @@ class MediaHandlersMixin(PDFParserState):
             text = candidate_by_id[caption_id].text
             label = caption_label(text, kind)
             labels.add(normalize_label(label) if label is not None else None)
-            if cls._CONTINUED_MARKER_RE.search(text):
+            if is_continuation_caption(text, kind, allow_inline_marker=True):
                 continued = True
         return len(labels) == 1 and continued
 
@@ -1382,6 +1387,7 @@ class MediaHandlersMixin(PDFParserState):
         candidate_by_id: dict[str, CaptionCandidate],
     ) -> tuple[dict[str, str], list[str]]:
         """Reserve unique printed IDs and place unclaimed objects above them."""
+        kind: Literal["figure", "table"] = "table" if object_type == "table" else "figure"
         old_object_ids = {f"{object_type}:{getattr(item, id_attribute)}": item for item in objects}
         claims_by_printed_id: dict[int, set[str]] = {}
         claims_by_object_id: dict[str, set[int]] = {}
@@ -1392,7 +1398,7 @@ class MediaHandlersMixin(PDFParserState):
             candidate = candidate_by_id[assignment.caption_id]
             if candidate.object_type != object_type:
                 continue
-            printed_id = self._caption_explicit_label(candidate.text)
+            printed_id = reserved_numeric_id(candidate.text, kind)
             if printed_id is None:
                 continue
             claims_by_printed_id.setdefault(printed_id, set()).add(assignment.object_id)
@@ -2163,8 +2169,12 @@ class MediaHandlersMixin(PDFParserState):
             current_label = self._table_label(table.caption)
             part_df = self._with_empty_last_columns(table.df, previous.df)
             same_column_count = len(previous.df.columns) == len(part_df.columns)
-            previous_header_keys = [_header_key(item) for item in previous.df.columns]
-            current_header_keys = [_header_key(item) for item in part_df.columns]
+            previous_header_keys = [
+                _header_key(item) for item in flatten_dataframe_columns(previous.df.columns)
+            ]
+            current_header_keys = [
+                _header_key(item) for item in flatten_dataframe_columns(part_df.columns)
+            ]
             same_headers = same_column_count and current_header_keys in (
                 previous_header_keys,
                 last_header_keys.get(id(previous)),
@@ -2176,8 +2186,8 @@ class MediaHandlersMixin(PDFParserState):
                 and previous.parts[-1].page_number is not None
                 and table.parts[0].page_number == previous.parts[-1].page_number + 1
             )
-            explicit_continuation = bool(
-                table.caption and re.search(r"\bcontin(?:ued|uation)\b", table.caption, re.I)
+            explicit_continuation = is_continuation_caption(
+                table.caption, "table", allow_inline_marker=True
             )
             same_explicit_label = previous_label is not None and previous_label == current_label
             continuation_of_previous = bool(
@@ -2234,6 +2244,9 @@ class MediaHandlersMixin(PDFParserState):
                 )
             )
             page_edge_continuation = strict_page_edge or relaxed_page_edge or repeats_header
+            row_cut_off = bool(
+                adjacent_page and previous.parts[-1].page_number in self._tables_cut_after_page
+            )
             # Whatever else was read between them, a note says that the table goes on.
             announced_part = bool(
                 notes
@@ -2254,7 +2267,8 @@ class MediaHandlersMixin(PDFParserState):
             stacked = self._is_stacked_table_block(previous_bbox, current_bbox, previous, table)
             # Over a block with column names of its own, the words are its title.
             unnamed = same_headers or any(
-                self._NUMBER_CELL_RE.fullmatch(str(name)) for name in part_df.columns[1:]
+                self._NUMBER_CELL_RE.fullmatch(name)
+                for name in flatten_dataframe_columns(part_df.columns)[1:]
             )
             rows_between = [
                 item
@@ -2309,6 +2323,7 @@ class MediaHandlersMixin(PDFParserState):
                     )
                     or uncaptioned_part
                     or announced_part
+                    or row_cut_off
                 )
             ):
                 grouped.append(table)
@@ -2332,11 +2347,18 @@ class MediaHandlersMixin(PDFParserState):
             pieces = _continuation_pieces(previous.df.columns, part_df)
             if pieces is not None:
                 frames.extend(pieces)
-                strip_rows = (table.header_rows or 1) if len(pieces) == 1 else 0
+                strip_rows = (
+                    0
+                    if len(pieces) != 1 or _is_synthetic_int_columns(part_df.columns)
+                    else (table.header_rows or 1)
+                )
                 pending_html_parts[pid].append((table.tbl_html, strip_rows))
             else:
                 frames.append(table.df)
-                pending_html_parts[pid].append((table.tbl_html, 0))
+                strip_rows = (
+                    0 if _is_synthetic_int_columns(table.df.columns) else (table.header_rows or 1)
+                )
+                pending_html_parts[pid].append((table.tbl_html, strip_rows))
             self._table_source_indices[pid] = min(
                 self._table_source_indices[pid], self._table_source_indices[id(table)]
             )
@@ -2351,11 +2373,11 @@ class MediaHandlersMixin(PDFParserState):
         for table in grouped:
             frames = pending_frames.get(id(table))
             if frames is not None:
-                table.df = pd.concat(frames, ignore_index=True)
-                # Keep each printed piece's source markup (rowspans, multi-level
-                # headers) rather than re-rendering the merged frame, which is lossy
-                # (see ``_handle_table``), while stripping repeated header rows that
-                # ``_continuation_pieces`` already dropped from ``table.df``.
+                table.df = _stack_frames(frames)
+                # Preserve one HTML <table> per printed piece per Schema v13
+                # (matching ``floats_normalize.merge_table_continuations_with_remap``
+                # and ``TableExport.html``), while ``table.df`` / ``contents`` holds
+                # the deduplicated merged rows.
                 table.tbl_html = (
                     self._merge_continuation_table_html(pending_html_parts.get(id(table), []))
                     or "\n".join(part.tbl_html for part in table.parts if part.tbl_html)
@@ -2385,49 +2407,24 @@ class MediaHandlersMixin(PDFParserState):
 
     @staticmethod
     def _merge_continuation_table_html(parts: list[tuple[str, int]]) -> str:
-        """Merge multi-page table HTML pieces into one ``<table>``, dropping repeated headers."""
+        """Join multi-page table HTML pieces per Schema v13 (one ``<table>`` per printed piece).
+
+        Continuation pieces whose first row was restored as data (``strip_rows == 0``)
+        have any page-local ``<thead>`` / ``<th>`` demoted to ``<tbody>`` / ``<td>`` so
+        each piece's HTML stays consistent with the merged ``contents`` matrix.
+        """
         non_empty = [
             (html_str, strip) for html_str, strip in parts if html_str and html_str.strip()
         ]
         if not non_empty:
             return ""
-        if len(non_empty) == 1:
-            return non_empty[0][0]
-        from bs4 import BeautifulSoup
-
-        base_soup = BeautifulSoup(non_empty[0][0], "html.parser")
-        base_tbl = base_soup.find("table")
-        if base_tbl is None:
-            return "\n".join(html_str for html_str, _ in non_empty)
-        base_tbody = base_tbl.find("tbody")
-        append_target = base_tbody if base_tbody is not None else base_tbl
-
-        for part_html, strip_rows in non_empty[1:]:
-            part_soup = BeautifulSoup(part_html, "html.parser")
-            part_tbl = part_soup.find("table")
-            if part_tbl is None:
-                continue
-            remaining_strip = strip_rows
-            if remaining_strip > 0:
-                thead = part_tbl.find("thead")
-                if thead is not None:
-                    for tr in list(thead.find_all("tr")):
-                        if remaining_strip <= 0:
-                            break
-                        tr.decompose()
-                        remaining_strip -= 1
-                    if not thead.find("tr"):
-                        thead.decompose()
-                if remaining_strip > 0:
-                    for tr in list(part_tbl.find_all("tr"))[:remaining_strip]:
-                        tr.decompose()
-            for tr in list(part_tbl.find_all("tr")):
-                if strip_rows == 0:
-                    for th in tr.find_all("th"):
-                        th.name = "td"
-                tr.extract()
-                append_target.append(tr)
-        return str(base_soup)
+        rendered = [non_empty[0][0]]
+        for html_str, strip_rows in non_empty[1:]:
+            if strip_rows == 0:
+                rendered.append(demote_continuation_table_headers(html_str))
+            else:
+                rendered.append(html_str)
+        return "\n".join(rendered)
 
     @staticmethod
     def _with_empty_last_columns(df: pd.DataFrame, first: pd.DataFrame) -> pd.DataFrame:
@@ -2440,7 +2437,7 @@ class MediaHandlersMixin(PDFParserState):
         extra = first.iloc[:, len(df.columns) :]
         if (
             not len(extra.columns)
-            or any(map(_header_key, extra.columns))
+            or any(map(_header_key, flatten_dataframe_columns(extra.columns)))
             or extra.astype(str).ne("").any(axis=None)
         ):
             return df
@@ -2766,7 +2763,12 @@ class MediaHandlersMixin(PDFParserState):
                 self._EXPLICIT_FIGURE_RE.match(cand.text)
             )
             is_tbl = cand.object_type == "table" and bool(self._TABLE_LABEL_RE.match(cand.text))
-            if not (is_fig or is_tbl) or self._CONTINUED_MARKER_RE.search(cand.text):
+            cand_kind: Literal["figure", "table"] = (
+                "table" if cand.object_type == "table" else "figure"
+            )
+            if not (is_fig or is_tbl) or is_continuation_caption(
+                cand.text, cand_kind, allow_inline_marker=True
+            ):
                 continue
             printed_lbl = self._caption_printed_label(cand)
             if printed_lbl is not None and printed_lbl in owned_labels[cand.object_type]:
@@ -3751,19 +3753,6 @@ class MediaHandlersMixin(PDFParserState):
         except Exception:
             logger.debug("HTML table parse failed, falling back to markdown parser")
         return None, None
-
-    @classmethod
-    def _parse_html_table(
-        cls, html: str, *, parser: HtmlParserName = "lxml"
-    ) -> pd.DataFrame | None:
-        """Parse an HTML ``<table>`` string into a DataFrame.
-
-        Handles the ``<tr>/<td>/<th>`` markup returned by the OCR engine with
-        :func:`~bibr.structure.html_table.html_table_frame`, so every cell is
-        the text as printed.  Returns ``None`` on any parse failure.
-        """
-        df, _ = cls._parse_html_table_with_header_depth(html, parser=parser)
-        return df
 
     @classmethod
     def _parse_markdown_table(cls, markdown: str) -> pd.DataFrame | None:

@@ -721,6 +721,7 @@ def test_preload_honors_pipeline_overrides_and_keeps_going_on_failure():
 
     rm = _tagger_manager("primary")
     rm._settings.pipeline.mode = "standard"
+    rm._settings.FRONT_TAGGER_RULES = True
     rm._settings.REF_PARSE_STRATEGY = "off"
     config = RunConfig(mode="xl", ref_parse_strategy="ner")
     with (
@@ -891,3 +892,50 @@ def test_serve_http_model_overrides_preserve_inferred_profile(configured, reques
     assert candidate.model == identity.model == requested
     assert candidate.profile == identity.profile == expected
     assert rm._ocr_kwargs(candidate.backend, candidate)["profile"].name == expected
+
+
+def test_specialist_loaders_retry_after_transient_error_but_latch_offline_and_off():
+    from bibr.config import GlobalSettings
+
+    # Transient online error must NOT latch permanent None.
+    rm = ResourceManager(settings=GlobalSettings())
+    good_mfr = MagicMock(loaded=True)
+    good_tsr = MagicMock(loaded=True)
+    with (
+        patch("bibr.utils.hf_cache.hub_offline", return_value=False),
+        patch(
+            "bibr.ocr.formula_mfr.Pix2TextMfrRecognizer",
+            side_effect=[RuntimeError("transient hub error"), good_mfr],
+        ) as mfr_cls,
+        patch(
+            "bibr.ocr.table_tsr.TableRecognizer",
+            side_effect=[RuntimeError("transient hub error"), good_tsr],
+        ) as tsr_cls,
+    ):
+        assert rm.ensure_formula_mfr() is None
+        assert rm.ensure_formula_mfr() is good_mfr
+        assert rm.ensure_formula_mfr() is good_mfr
+        assert mfr_cls.call_count == 2
+
+        assert rm.ensure_table_tsr() is None
+        assert rm.ensure_table_tsr() is good_tsr
+        assert rm.ensure_table_tsr() is good_tsr
+        assert tsr_cls.call_count == 2
+
+    # Deterministic offline miss latches after one attempt.
+    rm_offline = ResourceManager(settings=GlobalSettings())
+    with (
+        patch("bibr.utils.hf_cache.hub_offline", return_value=True),
+        patch(
+            "bibr.ocr.formula_mfr.Pix2TextMfrRecognizer", return_value=MagicMock(loaded=False)
+        ) as mfr_off,
+        patch(
+            "bibr.ocr.table_tsr.TableRecognizer", return_value=MagicMock(loaded=False)
+        ) as tsr_off,
+    ):
+        assert rm_offline.ensure_formula_mfr() is None
+        assert rm_offline.ensure_formula_mfr() is None
+        assert mfr_off.call_count == 1
+        assert rm_offline.ensure_table_tsr() is None
+        assert rm_offline.ensure_table_tsr() is None
+        assert tsr_off.call_count == 1

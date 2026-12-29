@@ -14,10 +14,12 @@ RAM is then bounded by the window, independent of chunk size:
 
 - **local OCR** (GLM and generic local engines): sequential engine → window of 1,
   so at most one file's pages are ever resident.
-- **managed vLLM OCR** (``paddle-vllm``): window of 1 with a one-window
-  lookahead. The engine is another process, so while one file waits on it the
-  next file is rendered, laid out and has its text layer read. At most two
-  files' pages are resident. ``--memory aggressive`` turns the lookahead off.
+- **managed vLLM OCR** (``paddle-vllm``): multi-file window of
+  ``OCR_MANAGED_BATCH_WINDOW`` (default 8) with a one-window lookahead so
+  tables and equations across papers continuously batch together on the GPU
+  server while the next window prepares in parallel. With lazy clip-rect crop
+  rendering, resident page images are only 100 DPI (~4x smaller).
+  ``--memory aggressive`` drops back to window 1 with no lookahead.
 - **remote OCR** (glm-http / cloud vision): network-bound → window of
   ``OCR_MAX_CONCURRENT_FILES`` so cross-file HTTP concurrency is preserved
   while still capping resident pages.
@@ -168,8 +170,24 @@ class InterleavedRenderOcrStage:
     @staticmethod
     def _window_size(ctx: PipelineContext) -> int:
         """How many files' page images one window holds."""
-        if _is_remote_ocr(ctx.config):
+        cfg = ctx.config
+        if _is_remote_ocr(cfg):
             return max(1, ctx.settings.ocr.max_concurrent_files)
+        if cfg.memory_mode == "aggressive":
+            return 1
+        identity = ctx.scratch.get("ocr_runtime_identity")
+        if isinstance(identity, OcrRuntimeIdentity):
+            is_managed_concurrent = identity.backend in CONCURRENT_MANAGED_OCR_BACKENDS
+        else:
+            from bibr.ocr.registry import requests_managed_paddle_vllm
+
+            requested = cfg.ocr_backend or ctx.settings.ocr.backend
+            is_managed_concurrent = requested in CONCURRENT_MANAGED_OCR_BACKENDS or (
+                requested == "paddle"
+                and requests_managed_paddle_vllm(requested, llm_backend=cfg.llm_backend)
+            )
+        if is_managed_concurrent:
+            return max(1, int(ctx.settings.ocr.managed_batch_window))
         return 1
 
     @staticmethod

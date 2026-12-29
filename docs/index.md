@@ -39,7 +39,7 @@ with the corresponding fields in the JSON.
 
     ```json title="stat[0]" hl_lines="3"
     {
-      "text_id": 3,
+      "text_id": 4,
       "verbatim": "d = 0.82",
       "lhs": "d",
       "rhs": "0.82"
@@ -53,7 +53,7 @@ with the corresponding fields in the JSON.
 
     ```json title="bib[0]" hl_lines="4"
     {
-      "text_id": 22,
+      "text_id": 23,
       "year": 2023,
       "doi": "10.9999/jfm.2023.0145"
     }

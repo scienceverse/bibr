@@ -42,6 +42,19 @@ def keyword_list(text: str, *, section: bool = False, abstract: bool = False) ->
     return entries
 
 
+def opens_keywords(text: str) -> bool:
+    """Whether a row opens with the label of a keyword list, in the languages of ``_LABEL``."""
+    return _HEADING.match(" ".join(text.split())) is not None
+
+
+def completes(printed: Sequence[str], keywords: Sequence[str]) -> bool:
+    """Whether a printed list holds all of *keywords* and more.
+
+    A single one can be missing in a list of three or more: it is the paper's short title.
+    """
+    return set(keywords) < set(printed) or (len(keywords) == 1 and len(printed) > 2)
+
+
 def page_keywords(lines: Sequence[dict]) -> list[str]:
     """Read an unboxed list in the PDF margin or above a graphical abstract.
 

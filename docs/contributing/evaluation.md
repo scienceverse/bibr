@@ -115,10 +115,10 @@ digest and provenance counts.
 
 Metric scores are in [0, 1], with higher being better. A metric can be `null`
 when gold provides nothing to score; those entries are excluded from its mean.
-The current definitions are **`metrics_version: 8`**, recorded in every saved
+The current definitions are **`metrics_version: 9`**, recorded in every saved
 evaluation, including section-text results. Re-score predictions when
 definitions change rather than comparing means from different versions:
-scores with `metrics_version` 4, 5, 7, and 8 do not compare. Version 5 skips a
+scores with `metrics_version` 4, 5, 7, 8, and 9 do not compare. Version 5 skips a
 batch's `run_info.json`, counts the gold references of a paper with no matched
 pair carrying a field as misses in the micro-averaged reference scores, and
 tokenizes section text in every script (see below). Version 7 matches reference
@@ -128,8 +128,12 @@ across title/abstract/affiliation scorers, applies Unicode/CJK tokenization to
 `abstract_rouge_l`, closes `authors_fullname_f1` token-coverage bypasses, aligns
 DOI normalization with `bibr.utils.text`, enforces deterministic reference tie-breaking
 and 1-to-1 filename-first gold joins, hardens `--threshold` and cohort gates,
-and records simple explanatory companions alongside advanced metrics. There is
-no version 6.
+and records simple explanatory companions alongside advanced metrics. Version 9
+hardens cluster uncertainty (`n_clusters < 2` reports `insufficient_clusters`
+instead of degenerate intervals), adds full-cohort end-to-end table metrics
+(`teds_e2e` / `teds_e2e_macro`) alongside matched `teds`, fixes per-table JATS
+scoring, comparators, decimal commas, and printed-text statement exemptions, and
+tracks furniture URL retention. There is no version 6.
 
 ### Title
 

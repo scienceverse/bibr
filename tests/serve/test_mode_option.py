@@ -779,6 +779,31 @@ def test_a_standard_deployment_without_its_tagger_is_not_ready(required):
     ) == ("ok", True)
 
 
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        # bibr's own LLM is asked second, and for everything when the tagger is missing.
+        ("scienceverse/bibr-extract-qwen35-4b", ("degraded", True)),
+        ("claude-haiku-5-5", ("ok", True)),
+    ],
+)
+def test_a_deployment_that_asks_the_tagger_first_works_without_it(model, expected):
+    from types import SimpleNamespace
+
+    from bibr.serve.app import classifier_artifact_readiness
+
+    def cached_but_the_tagger(model_id, *, revision, local_files_only):  # noqa: ARG001
+        if model_id == "tagger/model":
+            raise FileNotFoundError("not cached")
+        return "/cache/model"
+
+    settings = _ml_settings(front_tagger_mode="auto")
+    settings.llm = SimpleNamespace(model=model)
+    assert (
+        classifier_artifact_readiness(settings, snapshot_download=cached_but_the_tagger) == expected
+    )
+
+
 def test_a_missing_classifier_does_not_hide_a_missing_tagger():
     from bibr.serve.app import classifier_artifact_readiness
 

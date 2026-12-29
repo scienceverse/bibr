@@ -165,6 +165,23 @@ def test_a_lookup_does_not_wait_for_a_slot_past_its_deadline(monkeypatch):
     assert calls == ["First University"]
 
 
+def test_already_expired_deadline_never_issues_http_request_even_when_capacity_open():
+    calls: list[str] = []
+    client = _client(_answering(calls), requests_per_5min=10)
+
+    async def run():
+        now = time.monotonic()
+        past = await client.lookup("Expired Past University", deadline=now - 1.0)
+        at_now = await client.lookup("Expired Now University", deadline=now)
+        return past, at_now
+
+    past, at_now = asyncio.run(run())
+    assert past == (None, "request budget spent")
+    assert at_now == (None, "request budget spent")
+    assert calls == []
+    assert len(client._limiter._timestamps) == 0
+
+
 def test_a_lookup_waits_for_the_oldest_slot_when_it_frees_before_the_deadline(monkeypatch):
     # Two slots in a 10 s window, taken 9.5 s and 1 s ago: the older one frees
     # in 0.5 s, before the 3 s deadline, so the lookup waits for it and is
@@ -635,3 +652,135 @@ def test_canonical_ror(value, expected):
     from bibr.enrich.schemas import canonical_ror
 
     assert canonical_ror(value) == expected
+
+
+def test_concurrent_async_callers_serialize_slot_claims_without_exceeding_budget(monkeypatch):
+    """Concurrent coroutines racing on a tight deadline must atomically claim
+    at most ``max_requests`` slots and fail fast for the rest rather than
+    stampeding past ``seconds_until_slot()`` into an unbounded sleep."""
+    monkeypatch.setattr("bibr.clients.ror._WINDOW_SECONDS", 10.0)
+    calls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.params["affiliation"])
+        await asyncio.sleep(0.02)
+        return httpx.Response(200, json={"items": [_item("0uni00011", chosen=True)]})
+
+    client = _client(handler, requests_per_5min=2)
+
+    async def run():
+        started = time.monotonic()
+        deadline = started + 1.0
+        results = await asyncio.gather(
+            *(client.lookup(f"Concurrent Uni {i}", deadline=deadline) for i in range(12))
+        )
+        return results, time.monotonic() - started
+
+    results, elapsed = asyncio.run(run())
+    succeeded = [r for r in results if r[0] is not None and r[1] is None]
+    budget_spent = [r for r in results if r == (None, "request budget spent")]
+    assert len(calls) == 2
+    assert len(succeeded) == 2
+    assert len(budget_spent) == 10
+    assert elapsed < 0.8
+    assert client._pending_waiters == 0
+
+
+def test_concurrent_queued_waiters_account_for_earlier_waiters(monkeypatch):
+    """When one slot frees before the deadline and the second frees after it,
+    only one concurrent waiter waits while the rest fail fast immediately."""
+    monkeypatch.setattr("bibr.clients.ror._WINDOW_SECONDS", 10.0)
+    calls: list[str] = []
+    client = _client(_answering(calls), requests_per_5min=2)
+    now = time.monotonic()
+    client._limiter._timestamps.extend([now - 9.7, now - 1.0])
+
+    async def run():
+        deadline = now + 2.0
+        started = time.monotonic()
+        tasks = [
+            asyncio.create_task(client.lookup(f"Queued Uni {i}", deadline=deadline))
+            for i in range(5)
+        ]
+        results = await asyncio.gather(*tasks)
+        return results, time.monotonic() - started
+
+    results, elapsed = asyncio.run(run())
+    succeeded = [r for r in results if r[0] is not None and r[1] is None]
+    budget_spent = [r for r in results if r == (None, "request budget spent")]
+    assert len(calls) == 1
+    assert len(succeeded) == 1
+    assert len(budget_spent) == 4
+    assert elapsed < 1.5
+    assert client._pending_waiters == 0
+
+
+def test_concurrent_threads_sharing_ror_client_enforce_budget_and_halve_429_once(monkeypatch):
+    """A singleton RorClient shared across threads running independent event
+    loops must serialize timestamp updates and 429 budget halving cleanly."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr("bibr.clients.ror._WINDOW_SECONDS", 10.0)
+    lock = threading.Lock()
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        with lock:
+            calls.append(request.url.params["affiliation"])
+        return httpx.Response(200, json={"items": [_item("0uni00011", chosen=True)]})
+
+    # Per-thread httpx clients sharing one RorClient rate window via a custom
+    # transport, simulating multi-thread usage with separate event loops.
+    settings = _settings(requests_per_5min=3)
+    shared = RorClient(settings=settings)
+    barrier = threading.Barrier(8)
+
+    def worker(idx: int):
+        async def run_one():
+            transport = httpx.MockTransport(handler)
+            async with httpx.AsyncClient(transport=transport) as loop_http:
+                loop = asyncio.get_running_loop()
+                with shared._state_lock:
+                    shared._loop_clients[loop] = loop_http
+                barrier.wait(timeout=5.0)
+                return await shared.lookup(
+                    f"Threaded University {idx}", deadline=time.monotonic() + 1.0
+                )
+
+        return asyncio.run(run_one())
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(worker, range(8)))
+
+    succeeded = [r for r in results if r[0] is not None and r[1] is None]
+    budget_spent = [r for r in results if r == (None, "request budget spent")]
+    assert len(calls) == 3
+    assert len(succeeded) == 3
+    assert len(budget_spent) == 5
+    assert shared._pending_waiters == 0
+
+    # Concurrent 429s across threads halve the budget at most once per pause.
+    shared_429 = RorClient(settings=_settings(requests_per_5min=100))
+    barrier_429 = threading.Barrier(4)
+
+    def worker_429(idx: int):
+        async def run_429():
+            def h429(request: httpx.Request) -> httpx.Response:
+                barrier_429.wait(timeout=5.0)
+                return httpx.Response(429)
+
+            transport = httpx.MockTransport(h429)
+            async with httpx.AsyncClient(transport=transport) as loop_http:
+                loop = asyncio.get_running_loop()
+                with shared_429._state_lock:
+                    shared_429._loop_clients[loop] = loop_http
+                return await shared_429.lookup(f"429 University {idx}")
+
+        return asyncio.run(run_429())
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results_429 = list(pool.map(worker_429, range(4)))
+
+    assert results_429 == [(None, "rate limited")] * 4
+    assert shared_429._limiter.max_requests == 50

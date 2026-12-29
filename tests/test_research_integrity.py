@@ -115,6 +115,67 @@ def test_llm_schema_unwraps_schema_name_envelope():
 # ── C) role mapping ─────────────────────────────────────────────────────
 
 
+def _with_statement(statement: str, *, funding: bool = True):
+    """A paper with the contributions statement, two authors, and a funding statement."""
+    spec = [(1, "Author contributions", CanonicalSection.AUTHOR_CONTRIBUTIONS, [statement])]
+    if funding:
+        spec.append((2, "Funding", CanonicalSection.FUNDING, ["Funded by the Example Board."]))
+    authors = [_author(1, "Ana", "Silva"), _author(2, "Omar", "Morn")]
+    return _contents(spec), PaperMetadata(doi="", title="T", authors=authors)
+
+
+_FROM_LLM = ResearchIntegrityLLM.model_validate(
+    {
+        "funding": [{"funder": "Example Board", "award_ids": []}],
+        "contributions": [{"author": "Ana Silva", "roles": ["Methodology"]}],
+    }
+)
+
+
+async def test_the_rules_read_the_roles_before_the_llm_is_asked():
+    contents, metadata = _with_statement("AS: Conceptualization, Software. OM: Supervision.")
+    client = AsyncMock()
+    client.extract_research_integrity = AsyncMock(return_value=_FROM_LLM)
+    await extract_structured_integrity(contents, metadata, client, "h", contribution_rules=True)
+
+    # The LLM still reads the funding, without the statement, and adds no role of its own.
+    assert client.extract_research_integrity.await_args.kwargs["contributions_text"] == ""
+    assert [f.funder for f in metadata.funding] == ["Example Board"]
+    assert [a.role for a in metadata.authors] == [
+        ["Conceptualization", "Software"],
+        ["Supervision"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("statement", "rules"),
+    [
+        # Nothing the rules can read, and a statement they can read with the setting off.
+        ("The first author was in charge of most of the work.", True),
+        ("AS: Conceptualization, Software. OM: Supervision.", False),
+    ],
+)
+async def test_the_llm_reads_the_roles_where_the_rules_do_not(statement, rules):
+    contents, metadata = _with_statement(statement)
+    client = AsyncMock()
+    client.extract_research_integrity = AsyncMock(return_value=_FROM_LLM)
+    await extract_structured_integrity(contents, metadata, client, "h", contribution_rules=rules)
+
+    asked = client.extract_research_integrity.await_args.kwargs["contributions_text"]
+    assert statement in asked
+    assert [a.role for a in metadata.authors] == [["Methodology"], []]
+
+
+async def test_the_llm_is_not_asked_when_the_rules_read_all_there_is():
+    contents, metadata = _with_statement("AS: Software. OM: Supervision.", funding=False)
+    client = AsyncMock()
+    client.extract_research_integrity = AsyncMock(return_value=_FROM_LLM)
+    await extract_structured_integrity(contents, metadata, client, "h", contribution_rules=True)
+
+    client.extract_research_integrity.assert_not_awaited()
+    assert [a.role for a in metadata.authors] == [["Software"], ["Supervision"]]
+
+
 async def _run_structured(contents, metadata, result: ResearchIntegrityLLM):
     client = AsyncMock()
     client.extract_research_integrity = AsyncMock(return_value=result)

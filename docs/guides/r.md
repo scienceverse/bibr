@@ -204,8 +204,10 @@ bibr references batch/ -o references.json
 bibr references paper.json -o references.bib
 ```
 
-Zotero imports all three formats. Values are as the paper printed them.
-See `bibr references --help` for filling gaps from Crossref matches.
+Zotero imports all three formats. Values come from the export's stored `bib`
+rows (what the paper printed unless `consolidate` already merged registry
+fields into `bib`). See `bibr references --help` for filling gaps from
+Crossref matches.
 
 ## Call a bibr server from R
 

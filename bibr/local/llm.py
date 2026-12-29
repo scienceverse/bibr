@@ -50,7 +50,6 @@ class VllmMlxLlmServer:
             model=self._model,
             port=port,
             continuous_batching=self._settings.llm.vllm_mlx_continuous_batching,
-            multimodal=False,
             extra_args=extra_args,
             settings=self._settings,
             stop_event=stop_event,

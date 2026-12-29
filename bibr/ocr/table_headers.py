@@ -14,7 +14,7 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
-from itertools import zip_longest
+from itertools import pairwise, zip_longest
 from typing import Any
 
 # A merged cell: first and last row, first and last column, and its score.
@@ -50,8 +50,176 @@ _CAPTION_ROW_RE = re.compile(r"table\s+[A-Z]?\d", re.IGNORECASE)
 _NAME_RE = re.compile(r"[^\W\d_]|^%$")  # a column's name has a letter, or it is "%"
 _MARK_RE = re.compile(r"[-‐–—−+]+")  # "—" and "++" stand for values
 _UNNAMED_LEVEL_RE = re.compile(r"^Unnamed:\s*\d+(?:_level_\d+)?$")
+_WHOLE_NUMBER_LABEL_RE = re.compile(r"^\d{1,4}$")
+_YEAR_SPAN_RE = re.compile(r"^(?:19|20)\d\d\s*-\s*(?:(?:19|20)\d\d|\d\d)$")
 _MAX_HEADER_CELL_CHARS = 45
 _DEFAULT_MAX_HEADER_ROWS = 4
+_HEADER_STUB_WORDS = frozenset(
+    {
+        "analyte",
+        "analytes",
+        "arm",
+        "arms",
+        "attribute",
+        "attributes",
+        "band",
+        "bands",
+        "biomarker",
+        "biomarkers",
+        "category",
+        "categories",
+        "channel",
+        "channels",
+        "characteristic",
+        "characteristics",
+        "class",
+        "classes",
+        "cluster",
+        "clusters",
+        "cohort",
+        "cohorts",
+        "component",
+        "components",
+        "compound",
+        "compounds",
+        "condition",
+        "conditions",
+        "construct",
+        "constructs",
+        "country",
+        "countries",
+        "covariate",
+        "covariates",
+        "criteria",
+        "criterion",
+        "dimension",
+        "dimensions",
+        "domain",
+        "domains",
+        "dose",
+        "doses",
+        "drug",
+        "drugs",
+        "effect",
+        "effects",
+        "endpoint",
+        "endpoints",
+        "estimate",
+        "estimates",
+        "factor",
+        "factors",
+        "feature",
+        "features",
+        "fit",
+        "gene",
+        "genes",
+        "group",
+        "groups",
+        "id",
+        "index",
+        "indicator",
+        "indicators",
+        "indices",
+        "item",
+        "items",
+        "label",
+        "labels",
+        "layer",
+        "layers",
+        "level",
+        "levels",
+        "measure",
+        "measures",
+        "method",
+        "methods",
+        "metric",
+        "metrics",
+        "model",
+        "models",
+        "name",
+        "names",
+        "no",
+        "outcome",
+        "outcomes",
+        "parameter",
+        "parameters",
+        "participant",
+        "participants",
+        "patient",
+        "patients",
+        "period",
+        "periods",
+        "phase",
+        "phases",
+        "phenotype",
+        "phenotypes",
+        "predictor",
+        "predictors",
+        "profile",
+        "profiles",
+        "properties",
+        "property",
+        "question",
+        "questions",
+        "region",
+        "regions",
+        "response",
+        "responses",
+        "sample",
+        "samples",
+        "scale",
+        "scales",
+        "score",
+        "scores",
+        "site",
+        "sites",
+        "source",
+        "sources",
+        "species",
+        "stage",
+        "stages",
+        "statistic",
+        "statistics",
+        "step",
+        "steps",
+        "strain",
+        "strains",
+        "studies",
+        "study",
+        "subject",
+        "subjects",
+        "subscale",
+        "subscales",
+        "target",
+        "targets",
+        "task",
+        "tasks",
+        "term",
+        "terms",
+        "test",
+        "tests",
+        "time",
+        "timepoint",
+        "timepoints",
+        "trait",
+        "traits",
+        "treatment",
+        "treatments",
+        "type",
+        "types",
+        "unit",
+        "units",
+        "var",
+        "variable",
+        "variables",
+        "wave",
+        "waves",
+        "year",
+        "years",
+    }
+)
+_STUB_TRAILING_PAREN_RE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]\s*$")
+_STUB_WORD_SPLIT_RE = re.compile(r"[\s/\-]+")
 
 
 def _is_numeric_cell(text: str) -> bool:
@@ -84,6 +252,255 @@ def _is_numeric_data_row(row: Sequence[str]) -> bool:
         return False
     num_cnt = sum(1 for c in non_empty if _is_numeric_cell(c))
     return num_cnt >= max(1, len(non_empty) * 0.4)
+
+
+def _is_year(value: int) -> bool:
+    return 1900 <= value <= 2100
+
+
+def _is_round_dose(value: int) -> bool:
+    """True for standard pharmacology/experimental dose values (1, 2, 3, 5, 10, 25, ...)."""
+    if value <= 0 or value > 9999:
+        return False
+    reduced = value
+    while reduced % 10 == 0:
+        reduced //= 10
+    return reduced in {1, 2, 3, 4, 5, 6, 8, 12, 15, 25, 75}
+
+
+def _is_lookahead_label_run(values: Sequence[int]) -> bool:
+    """Strict whole-number label check for bounded 1-row lookahead outside the header box.
+
+    Accepts only:
+    - a consecutive small-integer label sequence (``0 | 1 | 2``, ``1 | 2 | 3``, ``4 | 5 | 6``);
+    - a strictly increasing calendar year block (``1990 | 2023``, ``2018 | 2019 | 2020``);
+    - a supported dose-level progression (``0 | 1 | 3 | 10 | 30``, ``0 | 10 | 50``, ``1 | 10 | 100``).
+
+    Rejects arbitrary rising data observations such as ``[1, 2, 4]`` or ``[120, 135]``.
+    """
+    if len(values) < 2:
+        return False
+    if all(b - a == 1 for a, b in pairwise(values)) and 0 <= values[0] <= 20 and values[-1] <= 30:
+        return True
+    if all(_is_year(v) for v in values) and all(a < b for a, b in pairwise(values)):
+        return True
+    if len(values) >= 3 and all(a < b for a, b in pairwise(values)):
+        if values[0] == 0:
+            tail = values[1:]
+            return (
+                tail[-1] >= 5
+                and all(_is_round_dose(v) for v in tail)
+                and all(b >= 1.5 * a for a, b in pairwise(tail))
+            )
+        return (
+            values[-1] >= 10
+            and all(_is_round_dose(v) for v in values)
+            and all(b >= 2 * a for a, b in pairwise(values))
+        )
+    return False
+
+
+def _is_header_like_stub(text: str) -> bool:
+    """True when a col-0 stub is empty or recognizably a column-header label.
+
+    Rejects person, subject, or observation labels such as ``"Alice"``, ``"Subject 1"``,
+    ``"Group A"``, ``"Mean"``, ``"N"``, or ``"Incidence"``.
+    """
+    norm = _WS_RE.sub(" ", unicodedata.normalize("NFKC", str(text)).translate(_DASH_TRANS)).strip()
+    if not norm:
+        return True
+    if (norm.startswith("(") and norm.endswith(")")) or (
+        norm.startswith("[") and norm.endswith("]")
+    ):
+        return len(norm) <= _MAX_HEADER_CELL_CHARS
+    if any(ch.isdigit() for ch in norm):
+        return False
+    cleaned = _STUB_TRAILING_PAREN_RE.sub("", norm).strip().rstrip(":.")
+    if not cleaned:
+        return True
+    if cleaned == "#":
+        return True
+    parts = [part for part in _STUB_WORD_SPLIT_RE.split(cleaned) if part]
+    if not parts or len(parts) > 3:
+        return False
+    if any(not part.isalpha() for part in parts):
+        return False
+    if len(parts) == 1:
+        return parts[0].lower() in _HEADER_STUB_WORDS
+    # Reject instance suffixes like "Group A" or "Subject B".
+    if len(parts[-1]) == 1:
+        return False
+    if "/" in cleaned:
+        return any(part.lower() in _HEADER_STUB_WORDS for part in parts)
+    return parts[-1].lower() in _HEADER_STUB_WORDS
+
+
+def _extract_lookahead_runs(
+    row: Sequence[str],
+    geom_spanned: Sequence[bool],
+) -> list[list[tuple[int, int]]] | None:
+    """Extract validated numeric label runs from *row* covered by geometric spanners."""
+    runs: list[list[tuple[int, int]]] = [[]]
+    for idx, raw in enumerate(row):
+        if idx == 0:
+            continue
+        text = _WS_RE.sub(" ", unicodedata.normalize("NFKC", str(raw)).translate(_DASH_TRANS))
+        text = text.strip()
+        if not text:
+            continue
+        if _WHOLE_NUMBER_LABEL_RE.match(text):
+            value = int(text)
+            if runs[-1] and value <= runs[-1][-1][0]:
+                runs.append([])
+            runs[-1].append((value, idx))
+        elif _YEAR_SPAN_RE.match(text) or not _is_numeric_cell(text):
+            runs.append([])
+        else:
+            return None
+    runs = [run for run in runs if run]
+    if not runs:
+        return None
+    for run in runs:
+        if not _is_lookahead_label_run([value for value, _ in run]):
+            return None
+        if not all(col < len(geom_spanned) and geom_spanned[col] for _value, col in run):
+            return None
+    return runs
+
+
+def should_extend_header_lookahead(
+    texts: Sequence[Sequence[str]],
+    in_box: int,
+    span_rects: Sequence[Span],
+) -> bool:
+    """Strictly bounded 1-row lookahead at ``in_box`` outside AE3-TL's header box.
+
+    Returns ``True`` only when ALL of the following hold:
+    - ``in_box > 0`` and at least one body row remains after ``in_box``;
+    - no row span crosses the proposed header/body boundary ``in_box + 1``;
+    - candidate row ``texts[in_box]`` is concise and its col-0 stub is empty or
+      recognizably header-like (never a person/observation name like ``"Alice"``);
+    - a genuine geometric column spanner on row ``in_box - 1`` covers every
+      column of the candidate's constrained whole-number label sequence,
+      repeated year block, or supported dose pattern;
+    - the next aligned body row supplies independent numeric/data evidence
+      whose distribution is distinct from the label row.
+    """
+    if in_box <= 0 or in_box >= len(texts) - 1:
+        return False
+    proposed_boundary = in_box + 1
+    if any(r0 < proposed_boundary <= r1 for r0, r1, *_ in span_rects):
+        return False
+    cand = texts[in_box]
+    if len(cand) < 3 or not _is_concise_header_row(cand) or not _is_header_like_stub(cand[0]):
+        return False
+    above = in_box - 1
+    ncols = len(cand)
+    geom_spanned = [
+        any(
+            r0 <= above <= r1 and c0 >= 1 and c0 < c1 and c0 <= c <= c1
+            for r0, r1, c0, c1, _ in span_rects
+        )
+        for c in range(ncols)
+    ]
+    runs = _extract_lookahead_runs(cand, geom_spanned)
+    if not runs:
+        return False
+    # Next aligned body row (allowing at most one pure section-heading divider row).
+    next_row = texts[in_box + 1]
+    if (
+        next_row
+        and next_row[0].strip()
+        and not any(c.strip() for c in next_row[1:])
+        and in_box + 2 < len(texts)
+    ):
+        next_row = texts[in_box + 2]
+    label_cols = [col for run in runs for _val, col in run]
+    next_in_cols = [
+        next_row[col].strip() for col in label_cols if col < len(next_row) and next_row[col].strip()
+    ]
+    if len(next_in_cols) < max(1, (len(label_cols) + 1) // 2):
+        return False
+    value_hits = sum(
+        1 for cell in next_in_cols if _is_numeric_cell(cell) or bool(_MARK_RE.fullmatch(cell))
+    )
+    if value_hits < max(1, (len(next_in_cols) + 1) // 2):
+        return False
+    if not any(_is_numeric_cell(cell) for cell in next_row[1:] if cell.strip()):
+        return False
+    # Independent distribution check: either the body row contains non-bare-integer
+    # data (decimals, dashes, CIs, comparators, percentages) OR it does not itself
+    # form another bare whole-number label run under the same spanner.
+    has_non_bare_int = any(
+        not _WHOLE_NUMBER_LABEL_RE.match(
+            _WS_RE.sub(" ", unicodedata.normalize("NFKC", cell).translate(_DASH_TRANS)).strip()
+        )
+        for cell in next_in_cols
+    )
+    if has_non_bare_int:
+        return True
+    return _extract_lookahead_runs(next_row, geom_spanned) is None
+
+
+def spanned_columns(above: Sequence[str]) -> list[bool]:
+    """Per column, whether the row *above* spans it rather than labelling it.
+
+    A grid repeats a spanning cell's text in every column it covers, and a
+    row read word by word leaves the columns beside the spanner's text empty.
+    """
+    cells = [str(cell).strip() for cell in above]
+    return [
+        not text
+        or (idx > 0 and cells[idx - 1] == text)
+        or (idx + 1 < len(cells) and cells[idx + 1] == text)
+        for idx, text in enumerate(cells)
+    ]
+
+
+def is_whole_number_label_row(row: Sequence[str], spanned: Sequence[bool]) -> bool:
+    """True when *row* holds column labels that happen to be whole numbers.
+
+    Years ("1990 | 2023 | 1990 | 2023"), the running numbers of factors,
+    classes or correlation columns ("M | SD | 1 | 2 | 3") and dose levels
+    ("0 | 1 | 3 | 10 | 30") label the columns under a spanning header, and
+    count as a numeric data row. Three things together tell them from data.
+    Every number is a bare whole number of at most four digits, beside cells
+    of text. The numbers rise from left to right, starting again under a
+    later spanner: a pair is two years or two numbers in sequence, a longer
+    run only has to rise. And the row over them spans their columns
+    (*spanned*, see :func:`spanned_columns`), all but at most one in each
+    run; a first data row sits under a label in every column.
+    """
+    runs: list[list[tuple[int, bool]]] = [[]]
+    for idx, raw in enumerate(row):
+        if idx == 0:
+            continue
+        text = _WS_RE.sub(" ", unicodedata.normalize("NFKC", str(raw)).translate(_DASH_TRANS))
+        text = text.strip()
+        if not text:
+            continue
+        if _WHOLE_NUMBER_LABEL_RE.match(text):
+            value = int(text)
+            if runs[-1] and value <= runs[-1][-1][0]:
+                runs.append([])
+            runs[-1].append((value, idx < len(spanned) and bool(spanned[idx])))
+        elif _YEAR_SPAN_RE.match(text) or not _is_numeric_cell(text):
+            runs.append([])
+        else:
+            return False
+    runs = [run for run in runs if run]
+    if not runs:
+        return False
+    for run in runs:
+        values = [value for value, _ in run]
+        if sum(1 for _, under_spanner in run if not under_spanner) > 1:
+            return False
+        if len(values) == 2:
+            if values[1] - values[0] != 1 and not (_is_year(values[0]) and _is_year(values[1])):
+                return False
+        elif len(values) < 2:
+            return False
+    return True
 
 
 def has_number_column(rows: Sequence[Sequence[str]]) -> bool:
@@ -244,6 +661,7 @@ def detect_header_rows(
                 hdr < first_cell_end
                 or _count_up(row.texts_after_first)
                 or (0 not in row.texts and above.has_wide_cell and not above.is_title)
+                or is_whole_number_label_row(grid[hdr], spanned_columns(grid[hdr - 1]))
             )
         ):
             break

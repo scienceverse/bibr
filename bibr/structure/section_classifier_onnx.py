@@ -9,6 +9,7 @@ install (no torch/transformers) classifies section headers locally.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Sequence
 from functools import partial
@@ -35,6 +36,62 @@ logger = logging.getLogger(__name__)
 #: Fallback token length when the bundle manifest omits ``max_length``.
 RUNTIME_MAX_LENGTH = 256
 
+_NON_ORT_CPU_PROVIDERS = frozenset(
+    {
+        "CUDAExecutionProvider",
+        "MLXExecutionProvider",
+        "OpenVINOExecutionProvider",
+        "CoreMLExecutionProvider",
+    }
+)
+
+
+def _session_uses_cpu_dynamic_int8(
+    session: object,
+    device: str | None,
+    model_path: Path | None,
+) -> bool:
+    """True when *session* runs on ORT CPU with dynamic INT8 activation scaling.
+
+    ORT's ``DynamicQuantizeLinear`` computes a single tensor-wide quantization
+    scale across the entire ``(batch, seq, hidden)`` tensor, so batch size > 1
+    couples every heading's logits to its neighbours' lengths and content.
+    """
+    if device == "cuda":
+        return False
+    get_providers = getattr(session, "get_providers", None)
+    if callable(get_providers):
+        providers = get_providers() or ()
+        if any(p in _NON_ORT_CPU_PROVIDERS for p in providers):
+            return False
+
+    from bibr.utils.onnx_graph_opt import cpu_int8_enabled, graph_opt_enabled
+
+    if model_path is None:
+        return graph_opt_enabled() and cpu_int8_enabled()
+
+    from bibr.utils.openvino_runtime import is_ort_quantized_onnx
+
+    if is_ort_quantized_onnx(model_path):
+        return True
+    if not (graph_opt_enabled() and cpu_int8_enabled()):
+        return False
+
+    from bibr.utils.onnx_providers import _has_external_data
+
+    try:
+        if not model_path.is_file():
+            return False
+        resolved = model_path.resolve()
+        size = resolved.stat().st_size
+    except OSError:
+        return False
+    if size < 5_000_000 and os.environ.get("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "") != "1":
+        return False
+    return not (
+        _has_external_data(model_path) or (resolved != model_path and _has_external_data(resolved))
+    )
+
 
 def _softmax(x: np.ndarray, axis: int = -1) -> np.ndarray:
     shifted = x - x.max(axis=axis, keepdims=True)
@@ -46,6 +103,7 @@ class OnnxSectionClassifierModel:
     """Wraps the exported two-head section classifier for ONNX Runtime inference."""
 
     runtime = "onnx"
+    _cpu_dynamic_int8: bool | None = None
 
     def __init__(self, bundle_dir: str | Path, device: str | None = None) -> None:
         from bibr.utils.onnx_providers import create_session
@@ -84,9 +142,25 @@ class OnnxSectionClassifierModel:
             model_name="section classifier (ONNX)",
             disable_cpu_arena=True,
         )
+        self._cpu_dynamic_int8 = _session_uses_cpu_dynamic_int8(
+            self.session, self.device, self._model_path
+        )
         self._input_names = [i.name for i in self.session.get_inputs()]
         self._cpu_session = None
         self._cpu_session_lock = threading.Lock()
+
+    def _uses_cpu_dynamic_int8(self) -> bool:
+        """True when this instance executes ORT CPU dynamic INT8 graphs."""
+        if getattr(self, "device", None) == "cuda":
+            return False
+        flag = getattr(self, "_cpu_dynamic_int8", None)
+        if flag is not None:
+            return bool(flag)
+        return _session_uses_cpu_dynamic_int8(
+            getattr(self, "session", None),
+            getattr(self, "device", None),
+            getattr(self, "_model_path", None),
+        )
 
     def check_graph(self) -> None:
         """Run the graph on headings in context, in two shapes ``classify_batch`` sends.
@@ -184,10 +258,17 @@ class OnnxSectionClassifierModel:
         contexts = [_coerce_header_context(item) for item in items]
         n = len(contexts)
         on_gpu = getattr(self, "device", None) == "cuda"
-        # Smaller length-sorted micro-batches on CPU avoid padding short 2-token
-        # headings ("References") to the longest 256-token heading+body snippet
-        # and give parallel workers balanced chunks even on 10-14 heading papers.
-        batch_step = _MAX_INFERENCE_BATCH if on_gpu else min(_MAX_INFERENCE_BATCH, 4)
+        # On CPU with ORT dynamic INT8 (DynamicQuantizeLinear), activations use
+        # one tensor-wide quantization scale per batch, so batch > 1 makes each
+        # heading's logits drift with its neighbours. Running batch size 1 there
+        # guarantees exact batch- and order-independence while avoiding padding
+        # waste across CPU data-parallel workers.
+        if on_gpu:
+            batch_step = _MAX_INFERENCE_BATCH
+        elif self._uses_cpu_dynamic_int8():
+            batch_step = 1
+        else:
+            batch_step = min(_MAX_INFERENCE_BATCH, 4)
         if n <= batch_step:
             order: list[int] | None = None
             ordered = contexts

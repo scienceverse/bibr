@@ -249,3 +249,70 @@ def test_base_url_v1_suffix_is_stripped():
     """The deployment guide's own example carried ``/v1``; requests then hit ``/v1/v1``."""
     client = _StubClient(base_url="http://localhost:1/v1", model="custom/model")
     assert client._base_url == "http://localhost:1"
+
+
+class TestLocalMediaTransport:
+    async def test_paddle_client_writes_and_cleans_local_media_file(self, tmp_path):
+        from PIL import Image
+
+        from bibr.local.ocr import PaddleHttpOcrClient
+
+        media_dir = tmp_path / "shm"
+        media_dir.mkdir()
+        client = PaddleHttpOcrClient(
+            base_url="http://localhost:9999",
+            local_media_dir=media_dir,
+            image_format="png",
+        )
+        seen_urls: list[str] = []
+
+        async def fake_post(url, *, json=None, **_kw):  # noqa: ARG001
+            img_url = json["messages"][0]["content"][0]["image_url"]["url"]
+            seen_urls.append(img_url)
+            assert img_url.startswith("file://")
+            local_path = img_url.removeprefix("file://")
+            assert local_path.endswith(".png")
+            # File exists and holds valid PNG magic bytes while request is in flight.
+            with open(local_path, "rb") as fh:
+                assert fh.read(8) == b"\x89PNG\r\n\x1a\n"
+
+            class _Resp:
+                status_code = 200
+
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return {"choices": [{"message": {"content": "<fcel>A<fcel>B<nl>"}}]}
+
+            return _Resp()
+
+        client._client.post = fake_post
+        img = Image.new("RGB", (64, 48), color=(255, 255, 255))
+        assert await client.recognize(img, "Table Recognition:") == "<fcel>A<fcel>B<nl>"
+        assert len(seen_urls) == 1
+        # Temporary IPC file must be unlinked once the request finishes.
+        assert list(media_dir.iterdir()) == []
+
+    async def test_paddle_client_cleans_local_media_file_on_error(self, tmp_path, no_sleep):
+        from PIL import Image
+
+        from bibr.local.ocr import PaddleHttpOcrClient
+
+        media_dir = tmp_path / "shm"
+        media_dir.mkdir()
+        client = PaddleHttpOcrClient(
+            base_url="http://localhost:9999",
+            local_media_dir=media_dir,
+            image_format="jpeg",
+        )
+
+        async def failing_post(url, *, json=None, **_kw):  # noqa: ARG001
+            raise httpx.ConnectError("refused")
+
+        client._client.post = failing_post
+        img = Image.new("RGB", (64, 48), color=(240, 240, 240))
+        with pytest.raises(httpx.ConnectError):
+            await client.recognize(img, "OCR:")
+        # Temporary IPC file must still be unlinked on request failure.
+        assert list(media_dir.iterdir()) == []

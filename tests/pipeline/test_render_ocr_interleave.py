@@ -108,7 +108,7 @@ async def test_complete_cache_hit_skips_render_native_and_ocr(tmp_path, monkeypa
     monkeypatch.setattr(Settings.cache, "ocr", True)
     monkeypatch.setattr(Settings.cache, "ocr_dir", str(tmp_path))
     cfg = RunConfig(
-        ocr_backend="glm-mlx",
+        ocr_backend="glm-rapid-mlx",
         llm_backend="cloud",
         memory_mode="balanced",
         ref_seg_strategy="geom",
@@ -157,7 +157,7 @@ async def test_complete_cache_hit_skips_render_native_and_ocr(tmp_path, monkeypa
 async def test_local_ocr_caps_page_images_to_one_file():
     files = _mk_files(6)
     peak = [0]
-    ctx = _ctx(files, RunConfig(ocr_backend="glm-mlx", memory_mode="balanced"))
+    ctx = _ctx(files, RunConfig(ocr_backend="glm-rapid-mlx", memory_mode="balanced"))
 
     await _stage(files, peak).run(ctx)
 
@@ -419,7 +419,8 @@ _VLLM_OCR = {"ocr_backend": "paddle-vllm", "memory_mode": "balanced"}
 
 
 @pytest.mark.asyncio
-async def test_managed_vllm_ocr_prepares_the_next_file_while_ocr_runs():
+async def test_managed_vllm_ocr_prepares_the_next_file_while_ocr_runs(monkeypatch):
+    monkeypatch.setattr(Settings.ocr, "managed_batch_window", 1)
     files = _mk_files(4)
     seen: list[dict] = []
     ctx = _ctx(files, RunConfig(**_VLLM_OCR))
@@ -431,7 +432,8 @@ async def test_managed_vllm_ocr_prepares_the_next_file_while_ocr_runs():
 
 
 @pytest.mark.asyncio
-async def test_lookahead_holds_at_most_two_files_pages_and_frees_them_all():
+async def test_lookahead_holds_at_most_two_files_pages_and_frees_them_all(monkeypatch):
+    monkeypatch.setattr(Settings.ocr, "managed_batch_window", 1)
     files = _mk_files(6)
     peak = [0]
     ctx = _ctx(files, RunConfig(**_VLLM_OCR))
@@ -445,7 +447,8 @@ async def test_lookahead_holds_at_most_two_files_pages_and_frees_them_all():
 
 
 @pytest.mark.asyncio
-async def test_lookahead_keeps_file_order_and_prepares_each_file_once():
+async def test_lookahead_keeps_file_order_and_prepares_each_file_once(monkeypatch):
+    monkeypatch.setattr(Settings.ocr, "managed_batch_window", 1)
     files = _mk_files(5)
     seen: list[dict] = []
     calls: list[str] = []
@@ -456,6 +459,35 @@ async def test_lookahead_keeps_file_order_and_prepares_each_file_once():
     names = [fs.path.name for fs in files]
     assert calls == names
     assert [s["file"] for s in seen] == names
+
+
+@pytest.mark.asyncio
+async def test_managed_vllm_ocr_batches_multiple_files_per_window_by_default(monkeypatch):
+    """Default managed_batch_window (>1) groups multiple papers per OCR window
+    so continuous batching pools tables/formulas across papers, while aggressive
+    memory mode keeps window=1."""
+    monkeypatch.setattr(Settings.ocr, "managed_batch_window", 3)
+    files = _mk_files(7)
+    peak = [0]
+    window_sizes: list[int] = []
+
+    class _WindowRecordingOcr(_CountingOcr):
+        async def run(self, ctx):
+            window_sizes.append(len(ctx.file_states))
+            await super().run(ctx)
+
+    stage = InterleavedRenderOcrStage(
+        layout=_CountingLayout(files, peak),
+        native_text=_NoopNative(),
+        ocr=_WindowRecordingOcr(files, peak),
+    )
+    ctx = _ctx(files, RunConfig(**_VLLM_OCR))
+
+    await stage.run(ctx)
+
+    assert window_sizes == [3, 3, 1]
+    assert all(fs.ocr_regions is not None for fs in files)
+    assert all(fs.page_images is None for fs in files)
 
 
 @pytest.mark.parametrize(
@@ -481,9 +513,10 @@ async def test_no_lookahead_for_in_process_engines_or_aggressive_memory(config):
 
 
 @pytest.mark.asyncio
-async def test_automatic_chain_starts_the_lookahead_once_the_runtime_is_known():
+async def test_automatic_chain_starts_the_lookahead_once_the_runtime_is_known(monkeypatch):
     from bibr.ocr.profiles import resolve_ocr_runtime_identity
 
+    monkeypatch.setattr(Settings.ocr, "managed_batch_window", 1)
     files = _mk_files(4)
     seen: list[dict] = []
     # ``paddle`` is the automatic chain: which engine runs is known only after
@@ -497,7 +530,8 @@ async def test_automatic_chain_starts_the_lookahead_once_the_runtime_is_known():
 
 
 @pytest.mark.asyncio
-async def test_lookahead_layout_does_not_change_the_signal_of_the_file_in_ocr():
+async def test_lookahead_layout_does_not_change_the_signal_of_the_file_in_ocr(monkeypatch):
+    monkeypatch.setattr(Settings.ocr, "managed_batch_window", 1)
     files = _mk_files(3)
     peak = [0]
     seen: list[dict] = []
@@ -518,7 +552,8 @@ async def test_lookahead_layout_does_not_change_the_signal_of_the_file_in_ocr():
 
 
 @pytest.mark.asyncio
-async def test_lookahead_reports_no_progress_under_the_running_ocr():
+async def test_lookahead_reports_no_progress_under_the_running_ocr(monkeypatch):
+    monkeypatch.setattr(Settings.ocr, "managed_batch_window", 1)
     files = _mk_files(3)
     progress = _RecordingProgress()
     seen: list[dict] = []
@@ -541,7 +576,8 @@ async def test_lookahead_reports_no_progress_under_the_running_ocr():
 
 
 @pytest.mark.asyncio
-async def test_ocr_crash_cancels_the_lookahead_and_frees_its_pages():
+async def test_ocr_crash_cancels_the_lookahead_and_frees_its_pages(monkeypatch):
+    monkeypatch.setattr(Settings.ocr, "managed_batch_window", 1)
     files = _mk_files(3)
     peak = [0]
     cancelled: list[str] = []

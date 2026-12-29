@@ -6,14 +6,15 @@ batch job, polls to completion, and returns validated pydantic results keyed
 by a caller custom_id. Structured output is a tool whose input_schema
 is the request schema's model_json_schema() sanitized to strict-tool-legal
 form. The call is forced, except on the models that reject a forced tool
-call, which are asked for it in the system prompt. The `anthropic` SDK is imported lazily (a core dependency; the `batch` extra
-names it too).
+call, which are asked for it in the system prompt. The `anthropic` SDK is
+imported lazily (optional `anthropic` / `batch` extra).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -126,18 +127,18 @@ class AnthropicBatchAdapter:
 
     def __init__(
         self,
-        model="claude-haiku-5-5",
-        max_tokens=1024,
+        model: str | None = None,
+        max_tokens: int = 1024,
         *,
         client=None,
         settings=None,
     ):
         from bibr.config import snapshot_settings
 
-        self.model = model
+        self._settings = settings if settings is not None else snapshot_settings()
+        self.model = model if model is not None else self._settings.llm.batch_model
         self.max_tokens = max_tokens
         self._client = client  # inject a fake in tests; lazily built otherwise
-        self._settings = settings if settings is not None else snapshot_settings()
 
     def _build_request(self, req: BatchRequest) -> dict:
         # Imported here: the provider module loads Instructor.
@@ -290,10 +291,24 @@ class AnthropicBatchAdapter:
         requests: Iterable[BatchRequest],
         *,
         state_path: str | Path | None = None,
-        poll_interval: float = 60,
+        poll_interval: float | None = None,
         timeout_s: float = 86400,
         progress: Callable[[str], None] | None = None,
     ) -> dict[str, BaseModel | BatchError]:
+        # Validate polling interval before submitting any paid batch request.
+        if poll_interval is None:
+            effective_poll_interval = float(self._settings.llm.batch_poll_interval_s)
+            if not math.isfinite(effective_poll_interval) or effective_poll_interval <= 0:
+                raise ValueError(
+                    "LLM_BATCH_POLL_INTERVAL_S must be a positive finite number, "
+                    f"got {self._settings.llm.batch_poll_interval_s!r}"
+                )
+        else:
+            effective_poll_interval = float(poll_interval)
+            if not math.isfinite(effective_poll_interval) or effective_poll_interval < 0:
+                raise ValueError(
+                    f"poll_interval must be a non-negative finite number, got {poll_interval!r}"
+                )
         # Submit, manifest verification and retrieval must see the same rows,
         # including when callers stream requests from a generator.
         requests = list(requests)
@@ -333,6 +348,6 @@ class AnthropicBatchAdapter:
                 break
             if time.monotonic() > deadline:
                 raise TimeoutError(f"batch {batch_id} did not end within {timeout_s}s")
-            if poll_interval:
-                time.sleep(poll_interval)
+            if effective_poll_interval:
+                time.sleep(effective_poll_interval)
         return self.retrieve(batch_id, requests)

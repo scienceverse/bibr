@@ -4,10 +4,11 @@ A quality audit found that catastrophic output defects (placeholder tokens,
 exploded author lists, empty equations, dangling references, …) passed
 silently because the processing warnings only ever carried
 reference-segmentation events. This module runs a battery of cheap, defensive
-checks over the finished export dict (schema v12.0 shape) and returns a list
-of :class:`ValidationIssue`; the export wiring surfaces them in the structured
-top-level ``validation`` block, and there only — findings are never mirrored
-into ``extraction.warnings``.
+checks over the finished export dict (schema v13.0 shape, with fallback
+support for pre-v12 root-level ``validation``) and returns a list of
+:class:`ValidationIssue`; the export wiring surfaces them in
+``extraction.validation`` (and may inform ``extraction.fields``), never
+mirroring findings into ``extraction.warnings``.
 
 Every check is defensive: it must never raise on malformed input, degrading to
 skipping itself instead. :func:`validate_export` wraps each check so one broken
@@ -565,8 +566,9 @@ def _check_abstract_suspect(payload: dict) -> list[ValidationIssue]:
         return []
 
     abstract = _text(_as_dict(payload, "metadata").get("abstract"))
-    if not abstract:
-        return []
+    input_format = _as_dict(payload, "source").get("input_format")
+    if not abstract or input_format == "jats":
+        return []  # In JATS XML the abstract is the publisher's own.
 
     sections = [section for section in _as_list(payload, "section") if isinstance(section, dict)]
     abstract_ids = {
@@ -580,21 +582,15 @@ def _check_abstract_suspect(payload: dict) -> list[ValidationIssue]:
         if section.get("section_type") in {"references", "endnote"}
     }
     text_rows = [row for row in _as_list(payload, "text") if isinstance(row, dict)]
-    abstract_source = " ".join(
-        _text(row.get("text")) for row in text_rows if row.get("section_id") in abstract_ids
-    ).strip()
-    non_reference_prose = " ".join(
-        _text(row.get("text")) for row in text_rows if row.get("section_id") not in reference_ids
-    ).strip()
-
-    body_rows = [
-        row for row in text_rows if row.get("section_id") not in abstract_ids | reference_ids
-    ]
     reasons = abstract_suspicion_reasons(
         abstract,
-        source_text=abstract_source if abstract_ids else None,
-        outside_texts=(_text(row.get("text")) for row in body_rows),
-        non_reference_prose=non_reference_prose,
+        " ".join(
+            _text(row.get("text"))
+            for row in text_rows
+            if row.get("section_id") not in reference_ids
+        ),
+        # A Word file can print it in a table or a text box, which are no text rows.
+        is_in_paper_text=bool(abstract_ids) and input_format != "docx",
     )
     if not reasons:
         return []

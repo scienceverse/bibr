@@ -666,6 +666,47 @@ def test_orcid_and_license_normalised():
     assert got.title_keywords.license == "CC BY 4.0"
 
 
+def test_a_list_of_orcids_below_the_byline_does_not_start_with_the_last_author():
+    ids = [f"https://orcid.org/0000-0002-1825-009{n}" for n in range(3)]
+    people = ["Ada Kell", "Bo Moss", "Cleo Orr"]
+    inp = tagger_input(
+        ("doc_title", "Title words"),
+        ("text", "Ada Kell, Bo Moss and Cleo Orr"),
+        *(("text", f"{name}, {orcid}") for name, orcid in zip(people, ids, strict=True)),
+    )
+    names = [
+        span for name in people for span in zip(("GIVEN", "FAMILY"), name.split(), strict=True)
+    ]
+    tags = label(inp, ("TITLE", "Title words"), *names, *(("ORCID", orcid) for orcid in ids))
+    authors = assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+    # The others are left to the harvester, which reads the name in front of each iD.
+    assert [a.orcid for a in authors] == [None, None, "0000-0002-1825-0092"]
+
+
+def test_an_orcid_behind_an_address_belongs_to_whom_the_address_names():
+    lines = {
+        "ada.vanderkell@norland.example": "0000-0002-1825-0090",
+        "bo.vanmoss@norland.example": "0000-0002-1825-0091",
+    }
+    inp = tagger_input(
+        ("doc_title", "Title words"),
+        ("text", "Ada van der Kell and Bo van Moss"),
+        ("text", " ".join(f"{address} Orcid: {orcid}" for address, orcid in lines.items())),
+    )
+    tags = label(
+        inp,
+        ("TITLE", "Title words"),
+        ("GIVEN", "Ada"),
+        ("FAMILY", "van der Kell"),
+        ("GIVEN", "Bo"),
+        ("FAMILY", "van Moss"),
+        *(part for line in lines.items() for part in zip(("EMAIL", "ORCID"), line, strict=True)),
+    )
+    authors = assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+    # The first iD stands behind the last author, but Kell's address is in front of it.
+    assert [a.orcid for a in authors] == [None, "0000-0002-1825-0091"]
+
+
 def test_superscript_keys_symbol_runs_and_orcid_icons():
     inp = tagger_input(
         ("doc_title", "Title words"),
@@ -1320,6 +1361,26 @@ def test_a_loose_email_goes_to_the_longer_of_two_names_it_holds():
         ("EMAIL", "omsteinberg@example.org"),
     )
     assert [a.email for a in got.byline.authors] == [None, "omsteinberg@example.org"]
+
+
+def test_the_second_email_of_an_author_is_not_a_shorter_name_s():
+    inp = tagger_input(
+        ("doc_title", "Title words"),
+        ("text", "Bohai Lin, Suwlin Tang"),
+        ("text", "Univ A"),
+        ("text", "* Correspondence: tang@inst.example; tang.suwlin@example.org"),
+    )
+    got = _with_rules(
+        inp,
+        ("GIVEN", "Bohai"),
+        ("FAMILY", "Lin"),
+        ("GIVEN", "Suwlin"),
+        ("FAMILY", "Tang"),
+        ("AFFILIATION", "Univ A"),
+        ("EMAIL", "tang@inst.example"),
+        ("EMAIL", "tang.suwlin@example.org"),
+    )
+    assert [a.email for a in got.byline.authors] == [None, "tang@inst.example"]
 
 
 def _title_reasons(title_region: str, title: str) -> list[str]:

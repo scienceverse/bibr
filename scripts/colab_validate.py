@@ -335,9 +335,9 @@ def run_colab_cmd(
     cmd_timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Execute a ``colab`` CLI command with IPv4 preference and transient retry handling."""
+    if retries < 1:
+        raise ValueError(f"retries must be >= 1, got {retries}")
     cmd = build_colab_argv(args, config_path=config_path, prefer_ipv4=prefer_ipv4)
-    last_exc: Exception | None = None
-    last_proc: subprocess.CompletedProcess[str] | None = None
 
     for attempt in range(1, retries + 1):
         try:
@@ -372,7 +372,6 @@ def run_colab_cmd(
                     check=False,
                     timeout=cmd_timeout,
                 )
-            last_proc = res
             if res.returncode == 0:
                 return res
             combined = (res.stdout or "") + "\n" + (res.stderr or "")
@@ -407,16 +406,12 @@ def run_colab_cmd(
                 f"retrying in {sleep_s:.0f}s...\n"
             )
             time.sleep(sleep_s)
-        except Exception as exc:  # noqa: BLE001
-            last_exc = exc
+        except Exception:  # noqa: BLE001
             if attempt == retries:
                 raise
             time.sleep(min(retry_delay * attempt, 15.0))
 
-    if last_proc is not None:
-        return last_proc
-    assert last_exc is not None
-    raise last_exc
+    raise AssertionError("unreachable: retry loop always returns or raises on final attempt")
 
 
 def ensure_colab_session(
@@ -653,8 +648,6 @@ def build_remote_extract_script(
             "CROSSREF_ENRICH": "false",
             "ROR_ENRICH": "false",
             "BIBR_RESOLVER_ENRICH": "false",
-            "OCR_MODE": "text-layer",
-            "EXTRACT_MODE": "standard",
             **json.loads({extra_env_json!r}),
         }}
 

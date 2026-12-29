@@ -17,6 +17,7 @@ from bibr.input.consolidate_text import (
     _wrap_joins,
     clean_formula_text,
     clean_text_content,
+    joins_unspaced,
 )
 from bibr.paper_contents import (
     CanonicalSection,
@@ -241,6 +242,7 @@ class TextHandlersMixin(PDFParserState):
                     if not self._carry_over.page_spans:
                         self._carry_over.page_spans.append((0, self._carry_over.page))
                     self._carry_over.page_spans.append((len(prefix) + len(joiner), page_number))
+                self._carry_over.box_starts.append(len(prefix) + len(joiner))
                 self._carry_over.text = prefix + joiner + tail
                 self._carry_over.provenance.append(prov)
                 self._carry_over.from_ocr = self._carry_over.from_ocr or from_ocr
@@ -366,6 +368,7 @@ class TextHandlersMixin(PDFParserState):
         region_meta: dict | None = None,
         page_spans: list[tuple[int, int]] | None = None,
         from_ocr: bool = True,
+        box_starts: list[int] | None = None,
     ) -> None:
         """Store text for later batch segmentation via :meth:`apply_segmentation`."""
         self.assembler.append(
@@ -378,6 +381,7 @@ class TextHandlersMixin(PDFParserState):
             region_meta=region_meta,
             page_spans=page_spans,
             from_ocr=from_ocr,
+            box_starts=box_starts,
         )
 
     def _detect_urls(self, sent: PaperSentence) -> None:
@@ -499,6 +503,7 @@ class TextHandlersMixin(PDFParserState):
                         region_meta=self._carry_over.region_meta,
                         page_spans=self._carry_over.page_spans,
                         from_ocr=self._carry_over.from_ocr,
+                        box_starts=self._carry_over.box_starts,
                     )
                 finally:
                     self._current_section_id = saved
@@ -510,6 +515,7 @@ class TextHandlersMixin(PDFParserState):
                     region_meta=self._carry_over.region_meta,
                     page_spans=self._carry_over.page_spans,
                     from_ocr=self._carry_over.from_ocr,
+                    box_starts=self._carry_over.box_starts,
                 )
         self._carry_over.reset()
 
@@ -720,6 +726,8 @@ class TextHandlersMixin(PDFParserState):
                 return prev, ""
             if resolved == before[:-1] + after:
                 return prev[:-1], ""
+        if joins_unspaced(prev, nxt):
+            return prev, ""
         return prev_text, " "
 
     @staticmethod

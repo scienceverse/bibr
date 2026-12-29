@@ -12,10 +12,12 @@ import pytest
 from bibr.paper_contents import CaptionAssignment, CaptionCandidate
 from bibr.structure import caption_matcher
 from bibr.structure.caption_matcher import (
-    _NUMBERED_CAPTION_RE,
     CaptionTarget,
+    _caption_numeric_id,
     _on_printed_side,
     _printed_sides,
+    _resolve_by_usual_side,
+    _resolve_stacked_tables,
     _roman_value,
     _score_edge,
     _ScoredEdge,
@@ -186,8 +188,7 @@ def _reference_hungarian(weights: list[list[float]]) -> list[int]:
 def _reference_number_offsets(captions, targets):
     votes = defaultdict(list)
     for caption in captions:
-        number_match = _NUMBERED_CAPTION_RE.match(caption.text.strip())
-        caption_number = _roman_value(number_match.group("number")) if number_match else None
+        caption_number = _caption_numeric_id(caption)
         if caption_number is None:
             continue
         scored = sorted(
@@ -258,8 +259,13 @@ def _reference_assign_captions(captions, targets, *, ambiguity_margin=0.25, same
         ranked = sorted((edge.score for edge in row.values()), reverse=True)
         if len(ranked) >= 2 and ranked[0] - ranked[1] <= ambiguity_margin:
             forced_ambiguous.add(caption_index)
-            row = {}
         edges.append(row)
+
+    if forced_ambiguous:
+        _resolve_stacked_tables(ordered_captions, ordered_targets, edges, forced_ambiguous)
+        _resolve_by_usual_side(ordered_captions, edges, forced_ambiguous, ambiguity_margin)
+        for index in forced_ambiguous:
+            edges[index] = {}
 
     weights = [
         [

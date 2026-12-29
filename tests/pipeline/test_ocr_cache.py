@@ -1179,3 +1179,58 @@ def test_cache_directory_and_entries_are_owner_only(tmp_path, monkeypatch):
     assert stat.S_IMODE(entry.stat().st_mode) == 0o600
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
     assert ocr_cache.load(fs, cfg, _identity()) is not None
+
+
+@pytest.mark.parametrize("bundle", [False, True])
+def test_prior_format_and_tsr_normalizer_entries_are_misses_at_v46(
+    enabled_cache, monkeypatch, bundle
+):
+    """Post-reconciliation cache bump: v37..v45 OCR caches and ae3-tl-v2/v3 TSR caches must miss at v46 / ae3-tl-v4."""
+    from bibr.ocr import table_tsr
+    from bibr.ocr.registry import TEXT_LAYER_BACKEND
+
+    assert ocr_cache._CACHE_FORMAT_VERSION == 46
+    assert table_tsr.TSR_NORMALIZER_VERSION == "ae3-tl-v4"
+
+    loader = ocr_cache.load_bundle if bundle else ocr_cache.load
+    fs, cfg = _fs(), RunConfig(ocr_backend=TEXT_LAYER_BACKEND)
+    identity = _identity(backend=TEXT_LAYER_BACKEND, profile=None, model="text-layer")
+
+    # Entries written under older format versions must miss under 46.
+    for old_version in (37, 40, 41, 42, 43, 44, 45):
+        with monkeypatch.context() as m:
+            m.setattr(ocr_cache, "_CACHE_FORMAT_VERSION", old_version)
+            ocr_cache.store(fs, cfg, identity, _regions())
+            assert loader(_fs(), cfg, identity)
+        assert not loader(_fs(), cfg, identity)
+
+    # Text-layer entry with table_specialist="auto" written under ae3-tl-v2/v3 must miss under v4.
+    _, settings = _settings_pair()
+    settings.ocr.table_specialist = "auto"
+    for old_tsr in ("ae3-tl-v2", "ae3-tl-v3"):
+        with monkeypatch.context() as m:
+            m.setattr(table_tsr, "TSR_NORMALIZER_VERSION", old_tsr)
+            ocr_cache.store(fs, cfg, identity, _regions(), settings=settings)
+            assert loader(_fs(), cfg, identity, settings=settings)
+        assert not loader(_fs(), cfg, identity, settings=settings)
+
+
+def test_key_changes_with_image_format_font_scaled_dpi_and_lazy_crop():
+    from bibr.config import GlobalSettings
+
+    fs = _fs()
+    cfg = RunConfig(ocr_backend="paddle-vllm")
+    paddle = _identity(backend="paddle-vllm", model="paddle-ocr-vl-1.8")
+
+    base = GlobalSettings()
+    jpeg = GlobalSettings()
+    jpeg.ocr.image_format = "jpeg"
+    font_scaled = GlobalSettings()
+    font_scaled.ocr.font_scaled_table_dpi = True
+    no_lazy = GlobalSettings()
+    no_lazy.ocr.lazy_crop_render = False
+
+    k_base = ocr_cache._key(fs, cfg, paddle, base)
+    assert ocr_cache._key(fs, cfg, paddle, jpeg) != k_base
+    assert ocr_cache._key(fs, cfg, paddle, font_scaled) != k_base
+    assert ocr_cache._key(fs, cfg, paddle, no_lazy) != k_base

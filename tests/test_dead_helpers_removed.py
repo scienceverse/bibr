@@ -1,10 +1,10 @@
 """Removed dead helpers stay removed (x-static-triage-6).
 
 Each name below had no caller anywhere in bibr/, tests/, scripts/,
-evaluation/ or docs/ — only its own definition. The rest of the finding's
-candidates (BaseClient, usage_for_file, require_api_key, wait_closed_tasks,
-PaperType, the floats wrappers, FootnoteBuffer.is_empty, resolver_healthy,
-_download_snapshot copies) all have callers and are intentionally kept.
+evaluation/ or docs/ — only its own definition. Remaining live candidates
+(usage_for_file, wait_closed_tasks, PaperType, the floats wrappers,
+FootnoteBuffer.is_empty, resolver_healthy, _download_snapshot copies) still
+have callers and are intentionally kept.
 """
 
 import pytest

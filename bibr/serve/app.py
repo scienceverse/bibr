@@ -57,14 +57,12 @@ def classifier_artifact_readiness(
 ) -> tuple[str, bool]:
     """Verify configured classifier snapshots exist locally without downloading.
 
-    A standard deployment (``standard=True``) also needs the front-matter tagger, which
-    reads the title, authors and abstract there, so its bundle is checked too,
-    and first. Nothing stands in for it: without the bundle every paper comes
-    back with those fields empty, so a standard deployment that cannot find a
-    configured tagger is not ready, whatever ``ML_CLASSIFIERS_REQUIRED`` says
-    (``bibr chew`` stops for the same reason). A null
-    ``ML_FRONT_TAGGER_MODEL_ID`` is a choice to serve without the tagger and is
-    not checked.
+    The front-matter tagger's bundle is checked first. In a standard deployment
+    (``standard=True``) it alone reads the title, authors and abstract: without it every
+    paper comes back with those fields empty, so the deployment is not ready, whatever
+    ``ML_CLASSIFIERS_REQUIRED`` says (``bibr chew`` stops for the same reason). Where an LLM
+    is asked second, a missing bundle only degrades the deployment. A null
+    ``ML_FRONT_TAGGER_MODEL_ID`` is a choice to serve without the tagger and is not checked.
     """
     if snapshot_download is None:
         from huggingface_hub import snapshot_download
@@ -96,7 +94,10 @@ def classifier_artifact_readiness(
             return
         snapshot_download(model_id, revision=revision, local_files_only=True)
 
-    if standard and settings.ml.front_tagger_model_id:
+    from bibr.run_mode import front_tagger_mode
+
+    state = "ok"
+    if (standard or front_tagger_mode(settings) != "off") and settings.ml.front_tagger_model_id:
         try:
             present(
                 settings.ml.front_tagger_model_id,
@@ -104,7 +105,9 @@ def classifier_artifact_readiness(
                 onnx_only=True,
             )
         except Exception:  # noqa: BLE001 - readiness reports missing/corrupt cache
-            return ("failed_required", False)
+            if standard:
+                return ("failed_required", False)
+            state = "degraded"
     try:
         for model_id, revision in (
             (settings.ml.paper_classifier_model_id, settings.ml.paper_classifier_revision),
@@ -116,7 +119,7 @@ def classifier_artifact_readiness(
         if settings.ml.classifiers_required:
             return ("failed_required", False)
         return ("degraded", True)
-    return ("ok", True)
+    return (state, True)
 
 
 def _request_metering_line(
@@ -190,12 +193,12 @@ def _safe_cors_credentials(origins: list[str], allow_credentials: bool) -> bool:
 
 def _check_model_overrides(settings) -> None:
     """Refuse to start when a model override's local files cannot be used."""
-    from bibr.run_mode import standard_settings
+    from bibr.run_mode import run_settings
     from bibr.utils.model_overrides import check_model_overrides
 
     problems: list[str] = []
-    for effective in (settings, standard_settings(settings)):
-        found, _warnings = check_model_overrides(effective, load=False)
+    for mode in ("xl", "standard"):
+        found, _warnings = check_model_overrides(run_settings(settings, mode=mode), load=False)
         problems.extend(line for line in found if line not in problems)
     if problems:
         from bibr.exceptions import ConfigurationError
@@ -417,7 +420,11 @@ def _build_server(upload_stores: list["UploadStore"]) -> BibrServer:
     app.add_middleware(BodySizeLimit, max_size=max_payload_size)
 
     configure_multipart_spooling(Settings.pipeline.upload_spool_memory_bytes)
-    inference_tracker = InferenceDispatchTracker(dispatch=worker.dispatch, store=upload_store)
+    inference_tracker = InferenceDispatchTracker(
+        dispatch=worker.dispatch,
+        store=upload_store,
+        worker_restarting=lambda: worker.restarting,
+    )
     app.state.upload_store = upload_store
     app.state.inference_tracker = inference_tracker
     app.state.inference_worker = worker
@@ -983,9 +990,10 @@ def main():
     run_mode.add_argument(
         "--standard",
         action="store_true",
-        help="Serve in standard mode (default): local models only, no LLM call and no API key "
-        "(PIPELINE_MODE=standard). A request's mode field can still ask for xl where an LLM "
-        "is configured.",
+        help="Serve in standard mode (default): local metadata extraction with no LLM call "
+        "(PIPELINE_MODE=standard). OCR (--ocr text-layer vs configured OCR_BASE_URL / "
+        "OCR_BACKEND) and Crossref enrichment remain configured separately. A request's "
+        "mode field can still ask for xl where an LLM is configured.",
     )
     run_mode.add_argument(
         "--lite",
@@ -1018,9 +1026,10 @@ def main():
         "--ocr",
         choices=["text-layer"],
         help="text-layer: read each PDF's own text layer and contact no OCR server "
-        "(OCR_BACKEND=text-layer). Born-digital PDFs only: a scanned PDF is refused with the "
-        "code scan_needs_ocr. A standard server with none of OCR_BACKEND, OCR_MODEL, OCR_PROFILE "
-        "and OCR_BASE_URL set does this by default. An OCR server is chosen with OCR_BASE_URL.",
+        "(OCR_BACKEND=text-layer). Reads born-digital PDFs and eligible searchable scans; "
+        "image-only scans are refused with code scan_needs_ocr. A standard server with none of "
+        "OCR_BACKEND, OCR_MODEL, OCR_PROFILE and OCR_BASE_URL set does this by default. An OCR "
+        "server is chosen with OCR_BASE_URL.",
     )
 
     args = parser.parse_args()
@@ -1058,7 +1067,7 @@ def main():
         logger.info("OCR route: the OCR server at OCR_BASE_URL")
     else:
         logger.info(
-            "OCR route: text layer (no OCR server; a scanned PDF is refused). "
+            "OCR route: text layer (no OCR server; image-only scanned PDFs are refused). "
             "Set OCR_BASE_URL to send regions to an OCR server instead."
         )
     logger.info("bibr serving on %s:%d", args.host, args.port)

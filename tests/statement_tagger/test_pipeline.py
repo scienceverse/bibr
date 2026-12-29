@@ -11,10 +11,12 @@ from bibr.config import MlOptions, snapshot_settings
 from bibr.exceptions import ModelOverrideError
 from bibr.extract.field_decisions import field_decisions_of
 from bibr.extract.integrity_statements import (
+    _STATEMENT_LABEL,
     apply_integrity_resolution,
     has_word_of,
     resolve_integrity_statements,
 )
+from bibr.front_tagger.assemble import TaggedFrontMatter
 from bibr.models import PaperMetadata
 from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection, PaperSentence
 from bibr.processing_warnings import WarningCode
@@ -344,7 +346,10 @@ ADDRESS = "Jane Roe, Department of Surgery, Northbridge Hospital. E-mail: jane.r
 APPROVAL = "The study was approved by the ethics committee of Northbridge."
 
 
-@pytest.mark.parametrize("address", [ADDRESS, "5 Institute of Sleep, Aarhus, Denmark"])
+@pytest.mark.parametrize(
+    "address",
+    [ADDRESS, "5 Institute of Sleep, Aarhus, Denmark", "3. Eastern Health Trust, London, UK."],
+)
 @pytest.mark.parametrize(
     ("kind", "field"),
     [("coi", "coi_statement"), ("funding", "funding_statement"), ("ethics", "ethics_statement")],
@@ -395,6 +400,107 @@ def test_a_statement_starts_at_its_label_only_after_an_address(kind, field, firs
     assert getattr(metadata, field) == (f"{first} {labelled}" if whole else labelled)
 
 
+NO_CONFLICT = "The authors have no conflicts of interest to report."
+
+
+@pytest.mark.parametrize(
+    ("kind", "before", "statement"),
+    [
+        ("coi", ["Tel.: +47 22000000.", "E-mail: jane.roe@example.org"], [NO_CONFLICT]),
+        (
+            "coi",
+            [ADDRESS, "The data of Study 1 were part of an earlier paper."],
+            [NO_CONFLICT, "We thank the reviewers for their time."],
+        ),
+        ("coi", ["https://osf.io/abcde/"], [NO_CONFLICT]),
+        ("coi", ["jane.roe@example.org", "Jane Roe"], [NO_CONFLICT]),
+        ("funding", ["jane.roe@example.org"], ["The study was supported by grant 12."]),
+        (
+            "funding",
+            ["Correspondence concerning this article should be addressed to Jane Roe."],
+            ["This work was supported in part by the Alpine Science Board."],
+        ),
+        (
+            "coi",
+            ["Funding statement: The work was paid for by the Alpine Science Board."],
+            ["Conflict of Interest disclosure: We do not declare any."],
+        ),
+        (
+            "coi",
+            ["Tel.: +47 22000000.", "E-mail: jane.roe@example.org"],
+            ["Declaration of Conflict of Interest", "The authors declare none."],
+        ),
+        (
+            "ethics",
+            [ADDRESS, "The trial ran in two hospitals."],
+            ["The trial was approved by the review board."],
+        ),
+    ],
+)
+def test_a_statement_starts_behind_what_is_printed_in_front_of_it(kind, before, statement):
+    rows = [(text, 1) for text in [*before, *statement]]
+    contents = _paper([(1, "Author note", 1, CanonicalSection.ENDNOTE, rows)])
+    _, _, metadata = _resolve(contents, SpanTagger(kind, before[0]))
+    assert getattr(metadata, f"{kind}_statement") == " ".join(statement)
+
+
+@pytest.mark.parametrize(
+    ("kind", "rows"),
+    [
+        # nothing in front but the statement's own first sentences
+        ("coi", ["Jane Roe runs Northwind.", NO_CONFLICT]),
+        ("funding", ["Jane Roe is a fellow of the academy.", "The study had no other support."]),
+        # no English word tells where it starts
+        ("funding", [ADDRESS, "Die Arbeit wurde von der Alpenstiftung bezahlt."]),
+    ],
+)
+def test_a_statement_with_nothing_else_in_front_is_whole(kind, rows):
+    contents = _paper([(1, "Notes", 1, CanonicalSection.ENDNOTE, [(text, 1) for text in rows])])
+    blocks, by_id = content_blocks(contents), {r.text_id: r for r in contents.sentences}
+    run = TaggedStatement(kind, 0, len(blocks) - 1, 0.9)
+    assert statement_rows(f"{kind}_statement", run, blocks, by_id) == tuple(by_id)
+
+
+@pytest.mark.parametrize(
+    ("rows", "is_kept"),
+    [
+        (
+            [
+                "Conflicts of interest: All authors declare none.",
+                "Artificial intelligence: It was used neither for the analysis nor for the text.",
+            ],
+            False,
+        ),
+        (["Acknowledgements: Die Arbeit wurde von der Alpenstiftung bezahlt."], True),
+        (["Acknowledgements: JR thanks the ERC and the reviewers."], True),
+    ],
+)
+def test_another_statement_tagged_as_funding_is_none(rows, is_kept):
+    contents = _paper([(1, "Notes", 1, CanonicalSection.ENDNOTE, [(text, 1) for text in rows])])
+    _, _, metadata = _resolve(contents, SpanTagger("funding", rows[0]))
+    assert metadata.funding_statement == (" ".join(rows) if is_kept else None)
+
+
+@pytest.mark.parametrize(
+    ("text", "is_label"),
+    [
+        ("Declaration of Conflict of Interest", True),
+        ("Declaration of Conflicts of Interest: The authors declare none.", True),
+        ("Disclosure of potential conflicts of interest: None.", True),
+        ("Statement on competing interests: None.", True),
+        ("Conflict of interest disclosure: None.", True),
+        ("Disclosure of interest: The authors completed the form.", True),
+        ("Declaration of conflicting interests The authors declare none.", True),
+        ("Conflict of interest disclosures in medical journals are rare.", False),
+        ("Statements on competing interests are often missing.", False),
+        ("Disclosure of an illness at work is a risk.", False),
+        ("Declaration of Helsinki: All procedures followed it.", False),
+    ],
+)
+def test_the_labels_of_a_conflict_of_interest_statement(text, is_label):
+    assert bool(_STATEMENT_LABEL["coi_statement"].match(text)) is is_label
+
+
 def test_labels_printed_in_their_own_column_take_their_answers_not_the_whole_box():
     rows = [
         (ADDRESS, 1),
@@ -419,30 +525,192 @@ REGISTERED = "The review follows the reporting checklist and was registered befo
     ],
 )
 @pytest.mark.parametrize("stated", [True, False])
-def test_body_text_on_other_matter_is_left_out_where_the_statement_is_found(
-    kind, field, statement, stated
-):
+@pytest.mark.parametrize(
+    "section_type", [CanonicalSection.METHODS, CanonicalSection.RESULTS, CanonicalSection.FIGURE]
+)
+def test_body_text_on_other_matter_is_no_statement(kind, field, statement, section_type, stated):
     contents = _paper(
         [
-            (1, "Methods", 1, CanonicalSection.METHODS, [(REGISTERED, 1)]),
+            (1, "The review", 1, section_type, [(REGISTERED, 1)]),
             (2, "Notes", 1, CanonicalSection.ENDNOTE, [(statement if stated else "The end.", 2)]),
         ]
     )
     _, _, metadata = _resolve(contents, SpanTagger(kind, REGISTERED, statement))
-    # Without another statement the tagger's paragraph stands, as before.
-    assert getattr(metadata, field) == (statement if stated else REGISTERED)
+    assert getattr(metadata, field) == (statement if stated else None)
 
 
-def test_a_discussion_paragraph_is_left_out_where_the_ethics_statement_is_found():
-    advice = "Doctors can use these results to plan the care of their patients."
+@pytest.mark.parametrize(
+    ("kind", "field", "heading", "type_", "statement"),
+    [
+        ("coi", "coi_statement", "Competing interests", CanonicalSection.COI, "None declared."),
+        ("ethics", "ethics_statement", "Ethics statement", CanonicalSection.ETHICS, APPROVAL),
+        (
+            "funding",
+            "funding_statement",
+            "Funding",
+            CanonicalSection.FUNDING,
+            "The Alpine Science Board funded the work.",
+        ),
+    ],
+)
+def test_body_text_on_other_matter_does_not_replace_the_statement_of_the_rules(
+    kind, field, heading, type_, statement
+):
     contents = _paper(
         [
-            (1, "Discussion", 1, CanonicalSection.DISCUSSION, [(advice, 1)]),
-            (2, "Notes", 1, CanonicalSection.ENDNOTE, [(APPROVAL, 2)]),
+            (1, "Methods", 1, CanonicalSection.METHODS, [(REGISTERED, 1)]),
+            (2, heading, 1, type_, [(statement, 2)]),
         ]
     )
-    _, _, metadata = _resolve(contents, SpanTagger("ethics", advice, APPROVAL))
-    assert metadata.ethics_statement == APPROVAL
+    # The tagger tags the paragraph of the methods and misses the statement.
+    _, _, metadata = _resolve(contents, SpanTagger(kind, REGISTERED))
+    assert getattr(metadata, field) == statement
+
+
+@pytest.mark.parametrize("case", ["rejected_candidate", "empty_rendered_candidate"])
+def test_rejected_or_empty_rules_candidate_does_not_block_aside_model_prediction(case):
+    """A rules candidate that is rejected or renders empty must not suppress a valid aside hit."""
+    from bibr.extract.integrity_statements import (
+        IntegrityStatementCandidate,
+        IntegrityStatementResolution,
+    )
+
+    disclosure = "The authors report nothing to disclose."
+    rules_row_text = "COI text that was rejected." if case == "rejected_candidate" else "   "
+    contents = _paper(
+        [
+            (1, "Disclosure", 1, CanonicalSection.ENDNOTE, [(disclosure, 1)]),
+            (2, "Conflict of interest", 1, CanonicalSection.COI, [(rules_row_text, 2)]),
+        ]
+    )
+    cand = IntegrityStatementCandidate(
+        field="coi_statement",
+        method="trusted_section",
+        heading="Conflict of interest",
+        section_ids=(2,),
+        text_ids=(2,),
+        paragraph_ids=(2,),
+        pages=(1,),
+        classification_source="model",
+        classification_score=0.5,
+        reason_flags=("rejected",) if case == "rejected_candidate" else ("trusted_section",),
+        accepted=case != "rejected_candidate",
+    )
+    resolution = IntegrityStatementResolution(
+        mode="active",
+        candidates=(cand,),
+        legacy_candidate_indices=(),
+        selected_candidate_indices=(("coi_statement", (0,)),),
+        legacy_statement_snapshots=(),
+        issues=(),
+    )
+    settings = _settings()
+    merged = apply_statement_tagger(
+        contents, resolution, settings, tagger=SpanTagger("coi", disclosure)
+    )
+    metadata = PaperMetadata(title="Test", doi="")
+    apply_integrity_resolution(contents, metadata, merged)
+    assert metadata.coi_statement == disclosure
+
+
+@pytest.mark.parametrize("mode", ["shadow", "active"])
+@pytest.mark.parametrize("section_type", [CanonicalSection.METHODS, CanonicalSection.ENDNOTE])
+def test_transparency_and_openness_section_does_not_suppress_separate_unlabelled_data_statement(
+    mode, section_type
+):
+    """Interaction between standard-heading-types and statement-model-v3.
+
+    "Transparency and openness" maps deterministically to CanonicalSection.OPEN_DATA,
+    which creates a rules candidate in shadow/legacy mode. A separate unlabelled data
+    availability statement tagged by the statement tagger must still be recovered.
+    """
+    from bibr.structure.section_classifier import classify_header
+
+    top_type, _ = classify_header("Transparency and openness")
+    assert top_type == CanonicalSection.OPEN_DATA
+
+    top_prose = (
+        "We report how we determined our sample size, all data exclusions, "
+        "all manipulations, and all measures in the study."
+    )
+    data_stmt = (
+        "All analysis scripts and anonymized datasets are deposited at https://osf.io/abc12/."
+    )
+    contents = _paper(
+        [
+            (1, "Methods", 1, section_type, [(data_stmt, 1)]),
+            (2, "Transparency and openness", 2, top_type, [(top_prose, 2)]),
+        ]
+    )
+    resolution = resolve_integrity_statements(contents, mode=mode)
+    settings = _settings()
+    merged = apply_statement_tagger(
+        contents, resolution, settings, tagger=SpanTagger("data_availability", data_stmt)
+    )
+    metadata = PaperMetadata(title="Test", doi="")
+    apply_integrity_resolution(contents, metadata, merged)
+    assert metadata.data_availability == data_stmt
+
+    # If the tagger finds nothing, the TOP section still serves shadow/legacy rules.
+    class EmptyTagger:
+        def tag(self, texts):
+            return []
+
+    merged_empty = apply_statement_tagger(contents, resolution, settings, tagger=EmptyTagger())
+    metadata_empty = PaperMetadata(title="Test", doi="")
+    apply_integrity_resolution(contents, metadata_empty, merged_empty)
+    if mode == "shadow":
+        assert metadata_empty.data_availability == top_prose
+    else:
+        assert metadata_empty.data_availability is None
+
+
+@pytest.mark.parametrize("stated", [True, False])
+@pytest.mark.parametrize(
+    ("section_type", "text"),
+    [
+        (CanonicalSection.ABSTRACT, "Age shapes the attitudes toward the devices."),
+        (CanonicalSection.KEYWORDS, "Flow; honesty; music performance"),
+        (CanonicalSection.INTRODUCTION, "It means being liked, approved of and included."),
+        (CanonicalSection.INTRODUCTION, "Few studies in behavioral ethics tested the effect."),
+        (CanonicalSection.RESULTS, "This met the requirements on privacy and saved time."),
+        (CanonicalSection.DISCUSSION, "Doctors can plan the care of their patients with it."),
+        (CanonicalSection.DISCUSSION, "Finally, there is an ethical dimension to the rule."),
+        (CanonicalSection.DISCUSSION, "Mereka merasa aman untuk mengejar minat pribadi."),
+        (CanonicalSection.FIGURE, "Figure 1 Theoretical Model"),
+    ],
+)
+def test_a_passage_that_declares_nothing_is_no_ethics_statement(section_type, text, stated):
+    contents = _paper(
+        [
+            (1, "The device", 1, section_type, [(text, 1)]),
+            (2, "Notes", 1, CanonicalSection.ENDNOTE, [(APPROVAL if stated else "The end.", 2)]),
+        ]
+    )
+    _, _, metadata = _resolve(contents, SpanTagger("ethics", text, APPROVAL))
+    assert metadata.ethics_statement == (APPROVAL if stated else None)
+
+
+@pytest.mark.parametrize(
+    ("section_type", "heading", "text"),
+    [
+        (CanonicalSection.ABSTRACT, "Abstract", "The review board of Northbridge agreed."),
+        (CanonicalSection.INTRODUCTION, "The device", "All of the adults gave their consent."),
+        (CanonicalSection.RESULTS, "The device", "We followed the ethical guidelines of the NRC."),
+        (CanonicalSection.DISCUSSION, "Limits", "It reports no studies on humans or animals."),
+        (CanonicalSection.DISCUSSION, "Limits", "We used the anonymised records of a clinic."),
+        (CanonicalSection.DISCUSSION, "Limits", "Ethics statement: Not needed for the review."),
+        (CanonicalSection.DISCUSSION, "Ethics statement", "Not needed for the review."),
+        (CanonicalSection.DISCUSSION, "Grenzen", "Die Ethikkommission hatte keine Bedenken."),
+        # In the methods, any word of the field will do.
+        (CanonicalSection.METHODS, "Sample", "The adults could withdraw and were debriefed."),
+    ],
+)
+def test_an_ethics_statement_in_any_section_is_kept(section_type, heading, text):
+    contents = _paper([(1, heading, 1, section_type, [(text, 1)])])
+    _, _, metadata = _resolve(contents, SpanTagger("ethics", text))
+    assert metadata.ethics_statement is not None
+    assert text.endswith(metadata.ethics_statement)
 
 
 @pytest.mark.parametrize("after", [(), ("Two of them were left out.",)])
@@ -615,12 +883,6 @@ def test_the_text_next_to_an_ethics_statement_that_stands_alone_is_left_out(para
 @pytest.mark.parametrize(
     ("kind", "field", "rows"),
     [
-        # No word of the field at all.
-        (
-            "ethics",
-            "ethics_statement",
-            ["The rats were kept in pairs.", "The state office was told of the tests."],
-        ),
         # The words are English.
         (
             "ethics",
@@ -903,18 +1165,62 @@ def test_a_section_under_a_printed_body_heading_is_never_retyped(heading):
     assert "funded by the Council" in metadata.funding_statement
 
 
-def test_a_section_under_an_unrecognised_printed_heading_is_still_retyped():
+@pytest.mark.parametrize("letter", [True, False])
+def test_a_section_under_an_unrecognised_printed_heading_is_still_retyped(letter):
     contents = _paper(
         [
             (1, "Introduction", 1, CanonicalSection.INTRODUCTION, [("Text.", 1)]),
             (2, "Thanks", 1, CanonicalSection.UNKNOWN, [("We thank the staff.", 2)]),
         ]
     )
+    contents.front_tagger_result = TaggedFrontMatter(None, None, prints_no_abstract=letter)
     statements = KeywordTagger().tag([b.text for b in content_blocks(contents)])
     assert apply_section_statements(contents, statements, content_blocks(contents)) == [
         "acknowledgment"
     ]
     assert contents.sections[2].section_type == CanonicalSection.ACKNOWLEDGMENT
+
+
+@pytest.mark.parametrize("letter", [True, False])
+def test_a_reply_that_opens_with_thanks_keeps_its_introduction(letter):
+    contents = _paper(
+        [
+            (1, "Introduction", 1, CanonicalSection.INTRODUCTION, [("We thank A for asking.", 1)]),
+            (2, "The count", 1, CanonicalSection.RESULTS, [("The reeds were counted.", 2)]),
+        ]
+    )
+    contents.sections[1].header_is_synthetic = True
+    contents.front_tagger_result = TaggedFrontMatter(None, None, prints_no_abstract=letter)
+    statements = KeywordTagger().tag([b.text for b in content_blocks(contents)])
+    assert statements
+    done = apply_section_statements(contents, statements, content_blocks(contents))
+    assert done == ([] if letter else ["acknowledgment"])
+    assert (contents.sections[1].section_type == CanonicalSection.INTRODUCTION) is letter
+
+
+THANKS = "We thank the staff."
+
+
+@pytest.mark.parametrize(
+    ("heading", "before", "made_up", "text", "after"),
+    [
+        ("A word of thanks", "INTRODUCTION", False, THANKS, "ACKNOWLEDGMENT"),
+        ("Text", "UNKNOWN", True, THANKS, "ACKNOWLEDGMENT"),
+        ("Introduction", "INTRODUCTION", True, "A and B contributed.", "AUTHOR_CONTRIBUTIONS"),
+    ],
+)
+def test_other_statements_of_a_letter_are_still_retyped(heading, before, made_up, text, after):
+    contents = _paper(
+        [
+            (1, heading, 1, CanonicalSection[before], [(text, 1)]),
+            (2, "The count", 1, CanonicalSection.RESULTS, [("The reeds were counted.", 2)]),
+        ]
+    )
+    contents.sections[1].header_is_synthetic = made_up
+    contents.front_tagger_result = TaggedFrontMatter(None, None, prints_no_abstract=True)
+    statements = KeywordTagger().tag([b.text for b in content_blocks(contents)])
+    assert apply_section_statements(contents, statements, content_blocks(contents))
+    assert contents.sections[1].section_type == CanonicalSection[after]
 
 
 def test_a_paper_that_has_the_section_keeps_it_untouched():

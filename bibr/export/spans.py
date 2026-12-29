@@ -64,8 +64,13 @@ _COMPARATORS = {
 
 
 # A value printed on past a parsed rhs: its digits or decimals continue, or a
-# range does ("n = 5" is not the start of "n = 5–6")
-_VALUE_CONTINUES = r"(?!\d|\.\d|[−–-]\d)"
+# range does ("n = 5" is not the start of "n = 5–6", "p = 6·10" is not "p = 6·10-²0").
+# When the parsed rhs itself ends with a Unicode superscript digit ("6×10⁻¹"),
+# another superscript digit also continues it ("6×10⁻¹²"), whereas after an ASCII
+# exponent ("7.3x10−6") a superscript digit can be a trailing citation ("7.3x10−6¹,²").
+_VALUE_CONTINUES = r"(?!\d|\.\d|[−–‐‑-]\s*[\d⁰¹²³⁴⁵⁶⁷⁸⁹])"
+_SUP_VALUE_CONTINUES = r"(?!\d|\.\d|[⁰¹²³⁴⁵⁶⁷⁸⁹]|[−–‐‑-]\s*[\d⁰¹²³⁴⁵⁶⁷⁸⁹])"
+_UNICODE_SUP_DIGITS = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹")
 
 
 @functools.lru_cache(maxsize=512)
@@ -77,7 +82,8 @@ def equation_pattern(
     The rhs's tokens may be printed closer together than parsed: late
     clean-up prints the "10 − 6" of "9.62 × 10 − 6" as "10 −6". With
     *fused_lhs*, so may the lhs's, but not all as far apart as parsed: late
-    clean-up prints the "η p 2" that the extractor read from MathML as "ηp2".
+    clean-up prints the "η p 2" that the extractor read from MathML as "ηp2",
+    and turns inline "$η_p²$" into "ηp²".
     """
     lhs_tokens = lhs.split()
     rhs_tokens = rhs.split()
@@ -85,16 +91,37 @@ def equation_pattern(
         return None
     lhs_p = r"\s+".join(re.escape(token) for token in lhs_tokens)
     if fused_lhs:
-        lhs_p = rf"(?!{lhs_p})" + r"\s*".join(re.escape(token) for token in lhs_tokens)
+        # Collapse spaces or inline-math underscores that late clean-up removed
+        # ("η p 2" -> "ηp2", "$η_p²$" -> "ηp²", "$p_FWE$" -> "pFWE").
+        fused_tokens = [piece for token in lhs_tokens for piece in token.split("_") if piece]
+        if not fused_tokens:
+            return None
+        lhs_p = rf"(?!{lhs_p})" + r"\s*".join(re.escape(token) for token in fused_tokens)
     rhs_p = r"\s*".join(re.escape(token) for token in rhs_tokens)
-    comp_p = _COMPARATORS.get(comp.strip(), re.escape(comp.strip()))
+    comp_stripped = comp.strip()
+    if (
+        comp_stripped == "="
+        and not df
+        and rhs.lstrip().startswith("[")
+        and lhs.rstrip().endswith("CI")
+    ):
+        # APA 7 bracketed CIs ("95% CI [1.1, 1.9]", "95% CI: [1.1, 1.9]") carry
+        # normalized comp="=" in StatExport while omitting "=" in print.
+        comp_p = r"(?:=|:)?"
+    else:
+        comp_p = _COMPARATORS.get(comp_stripped, re.escape(comp_stripped))
     df_p = ""
     if df:
         df_inner = _whitespace_flexible(df)
         if df_inner is None:
             return None
-        df_p = rf"\s*[(\[]\s*{df_inner.pattern}\s*[)\]]"
-    return re.compile(rf"{lhs_p}{df_p}\s*{comp_p}\s*{rhs_p}{_VALUE_CONTINUES}")
+        if lhs.strip() in {"F", "ΔF", "∆F"} and "," in df:
+            # Support both "F(1, 97)" and unparenthesized compact "F1,97" / "F 1, 97".
+            df_p = rf"(?:\s*[(\[]\s*{df_inner.pattern}\s*[)\]]|\s*{df_inner.pattern})"
+        else:
+            df_p = rf"\s*[(\[]\s*{df_inner.pattern}\s*[)\]]"
+    tail = _SUP_VALUE_CONTINUES if rhs_tokens[-1][-1] in _UNICODE_SUP_DIGITS else _VALUE_CONTINUES
+    return re.compile(rf"{lhs_p}{df_p}\s*{comp_p}\s*{rhs_p}{tail}")
 
 
 def _read_text(text: str) -> tuple[str, list[int] | None]:
@@ -317,12 +344,12 @@ def equation_span(locator: SpanLocator, eq, *, text_id: int | None = None) -> Sp
     def fused():
         return equation_pattern(eq.lhs, eq.df, eq.comp, eq.rhs, fused_lhs=True)
 
-    spaced = len(eq.lhs.split()) > 1
+    collapsible = len(eq.lhs.split()) > 1 or "_" in eq.lhs
     span = locator.locate(tid, key, as_parsed)
-    if span is None and spaced:
+    if span is None and collapsible:
         span = locator.locate(tid, key + "\x1ffused", fused)
     if span is None and getattr(eq, "repaired", False):
         span = locator.locate_repaired(tid, key, as_parsed)
-        if span is None and spaced:
+        if span is None and collapsible:
             span = locator.locate_repaired(tid, key + "\x1ffused", fused)
     return span

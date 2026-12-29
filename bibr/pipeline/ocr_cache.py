@@ -81,7 +81,23 @@ logger = logging.getLogger(__name__)
 # Version 32 keeps the type each heading is set in.
 # Version 33 also removes line numbers that are drawn one digit at a time.
 # Version 34 keeps the title of a table caption that is printed up the page.
-_CACHE_FORMAT_VERSION = 34
+# Version 35 reads the ligatures of Calibri in files of Microsoft's PDF printer.
+# Version 36 reads a printed line once where two text boxes overlap (35 is that of #402).
+# Version 37 reads printed lines that no text box holds (35 is that of #402, 36 of #412).
+# Versions 38..40 are reserved for concurrent WIP branches (lost-headings, words-in-pieces,
+# printed-contacts). Version 41 invalidates caches written before the audit-2 integrated build.
+# Version 42 invalidates caches written before the final audit-2 OCR/TSR fidelity, rotation,
+# and reference-geometry fixes.
+# Version 43 invalidates caches written before the scientific-notation text-layer fixes
+# (zero-ink U+00AD soft hyphens, raised U+2010/U+2011 exponent dashes, and generated spaces
+# inside raised negative exponents).
+# Version 44 invalidates caches written before encoding geometry-verified raised signed
+# powers of ten as Unicode superscripts in native plain text (e.g. "10⁻⁶").
+# Version 45 invalidates caches written before restricting SUP-tag stripping to 10-exponents
+# and routing all native regions with U+00AD through inked soft-hyphen preservation.
+# Version 46 reconciles words-in-pieces (#419), captions-from-text-layer (#420), and
+# post-audit-2 OCR/text-layer PRs into dev.
+_CACHE_FORMAT_VERSION = 46
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.
@@ -315,6 +331,33 @@ def _key(
         from bibr.scan.consensus import identity as consensus_identity
 
         parts.append(f"ocr_consensus={consensus_identity(effective)}")
+    # Non-default OCR image/crop knobs affect the pixels sent to the model or
+    # the layout render resolution; append only when active/non-default so
+    # untouched backends keep stable keys.
+    if identity.backend != TEXT_LAYER_BACKEND:
+        from bibr.ocr.crop_render import LAZY_CROP_BACKENDS
+
+        image_fmt = getattr(effective.ocr, "image_format", "png")
+        if image_fmt != "png":
+            parts.append(f"ocr_image_format={image_fmt}")
+        if getattr(effective.ocr, "font_scaled_table_dpi", False) is True:
+            parts.append("ocr_font_scaled_table_dpi=1")
+        if getattr(effective.ocr, "project_pdf_text_on_tables", False) is True:
+            parts.append("ocr_project_pdf_text_on_tables=1")
+        if getattr(effective.ocr, "ground_formulas", False) is True:
+            parts.append("ocr_ground_formulas=1")
+        tl_dpi = layout.text_layer_dpi
+        if (
+            getattr(effective.ocr, "lazy_crop_render", False) is True
+            and effective.ocr.native_text_enabled is True
+            and not include_figures
+            and not effective.ocr.consensus_backend
+            and isinstance(tl_dpi, int)
+            and not isinstance(tl_dpi, bool)
+            and 0 < tl_dpi < layout.dpi
+            and (identity.backend in LAZY_CROP_BACKENDS or bool(cfg.ocr_url))
+        ):
+            parts.append(f"lazy_crop_layout_dpi={tl_dpi}")
     raw = "\x1f".join(parts)
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 

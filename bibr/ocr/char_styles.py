@@ -26,7 +26,7 @@ import math
 import re
 from _ctypes import CFuncPtr
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import pairwise
 from typing import NamedTuple
 
@@ -139,6 +139,7 @@ def dominant_type(
     box: tuple[float, float, float, float],
     boxes: list[tuple[float, float, float, float] | None],
     *,
+    among: Sequence[int] | None = None,
     cache: dict[int, tuple[float, int, bool]] | None = None,
 ) -> tuple[float, int, bool] | None:
     """The type most letters in *box* are set in: size, weight and whether it is upright.
@@ -146,12 +147,12 @@ def dominant_type(
     *box* is left, bottom, right, top in PDF points, *boxes* the tight box of
     every char of the page. The size is the one on the page, the font size times
     the scale of the text matrix: many producers set every font at 1 pt and
-    scale it. For the weight see :func:`font_weight`. *cache* keeps the types of
-    the page's text objects between calls. None where the box holds no letter.
-    Never raises.
+    scale it. For the weight see :func:`font_weight`. *among* are the numbers of the
+    chars to look at, if not all. *cache* keeps the types of the page's text objects
+    between calls. None where the box holds no letter. Never raises.
     """
     try:
-        return _dominant_type(textpage, box, boxes, {} if cache is None else cache)
+        return _dominant_type(textpage, box, boxes, {} if cache is None else cache, among)
     except Exception:  # noqa: BLE001 - the type only refines the level of a heading
         logger.debug("Could not read the type of a text box", exc_info=True)
         return None
@@ -198,6 +199,7 @@ def _dominant_type(
     box: tuple[float, float, float, float],
     boxes: list[tuple[float, float, float, float] | None],
     cache: dict[int, tuple[float, int, bool]],
+    among: Sequence[int] | None = None,
 ) -> tuple[float, int, bool] | None:
     import pypdfium2 as pdfium
 
@@ -206,7 +208,8 @@ def _dominant_type(
     left, bottom, right, top = box
     char_type = _type_reader(textpage, cache)
     letters: Counter[tuple[float, int, bool]] = Counter()
-    for index, glyph in enumerate(boxes):
+    for index in range(len(boxes)) if among is None else among:
+        glyph = boxes[index]
         if (
             glyph is None
             or not bottom <= (glyph[1] + glyph[3]) / 2 <= top
@@ -304,6 +307,61 @@ def heading_lines(
     except Exception:  # noqa: BLE001 - see dominant_type
         logger.debug("Could not read the lines of a heading", exc_info=True)
         return []
+
+
+# How far pdfium looks for the first letter of a text around the corner of its box, in points.
+# Half of it lies on each side.
+_FIRST_LETTER_REACH = 32.0
+
+
+def first_lines(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    char_styles: Mapping[tuple[float, float], int],
+) -> tuple[tuple[float, int, bool], float] | None:
+    """The type of the first lines of a text, where they are bold or in italics and the next
+    one is not, and the height at which they end.
+
+    A short text can lie in one box with its heading ("Funding" and below it "None"). *box*
+    and *boxes* as in :func:`dominant_type`, *char_styles* from :func:`page_char_styles`.
+    None where the first line holds letters of another face, as one with a run-in heading
+    does. For a page that is not turned. Never raises.
+    """
+    import pypdfium2 as pdfium
+
+    raw, handle = pdfium.raw, textpage.raw
+    left, bottom, right, top = box
+    reach = _FIRST_LETTER_REACH
+    try:
+        start = raw.FPDFText_GetCharIndexAtPos(handle, left, top, reach, reach)
+        if start < 0 or (glyph := boxes[start]) is None:
+            return None
+
+        def face(glyph: tuple[float, float, float, float]) -> int:
+            middle = _key((glyph[0] + glyph[2]) / 2, (glyph[1] + glyph[3]) / 2)
+            return char_styles.get(middle, 0) & (BOLD | ITALIC)
+
+        if not (first := face(glyph)):
+            return None
+        style = _type_reader(textpage, {})(start)
+        height, end = (glyph[1] + glyph[3]) / 2, glyph[1]
+        for index, glyph in enumerate(boxes[start:], start):
+            code = raw.FPDFText_GetUnicode(handle, index)
+            if glyph is None or code > 0x10FFFF or not chr(code).isalnum():
+                continue
+            middle = (glyph[1] + glyph[3]) / 2
+            if not (bottom <= middle <= top and left <= (glyph[0] + glyph[2]) / 2 <= right):
+                break
+            is_below = height - middle > 0.5 * style[0]
+            if face(glyph) != first:
+                return (style, (end + glyph[3]) / 2) if is_below else None
+            if is_below:
+                height = middle
+            end = min(end, glyph[1])
+    except Exception:  # noqa: BLE001 - see dominant_type
+        logger.debug("Could not read the first lines of a text", exc_info=True)
+    return None
 
 
 # A line in the middle of a column leaves the same gap on both sides, up to this
@@ -695,6 +753,37 @@ def _script_style(glyphs, index: int, origin, angle_of=None) -> int:
     return 0
 
 
+_SUP_TEN_EXPONENT_RE = re.compile(r"(?<!\d)10([⁺⁻][⁰¹²³⁴⁵⁶⁷⁸⁹]+)")
+
+
+def _sup_ten_strip_positions(chars: Sequence[str]) -> frozenset[int]:
+    """Return character indices inside complete ``10[⁺⁻][⁰¹²³⁴⁵⁶⁷⁸⁹]+`` exponent runs.
+
+    Only complete scientific exponents have redundant ``<sup>`` stripped; bare
+    signs (``10⁺``, ``10⁻n``) and raised Unicode byline/title marks (``Ann Lee¹``)
+    retain their ``<sup>`` tag.
+    """
+    if not chars:
+        return frozenset()
+    text = "".join(chars)
+    if "⁺" not in text and "⁻" not in text:
+        return frozenset()
+    if len(text) == len(chars):
+        positions: set[int] = set()
+        for match in _SUP_TEN_EXPONENT_RE.finditer(text):
+            positions.update(range(match.start(1), match.end(1)))
+        return frozenset(positions)
+    # Multi-codepoint records (rare): map string offsets back to item indices.
+    idx_of: list[int] = []
+    for item_idx, ch in enumerate(chars):
+        idx_of.extend([item_idx] * len(ch))
+    positions = set()
+    for match in _SUP_TEN_EXPONENT_RE.finditer(text):
+        for off in range(match.start(1), match.end(1)):
+            positions.add(idx_of[off])
+    return frozenset(positions)
+
+
 def styled_text_in_box(
     records: Iterable[tuple[str, float, float, bool]],
     styles: dict[tuple[float, float], int],
@@ -710,18 +799,15 @@ def styled_text_in_box(
     *others* are the text boxes of the page."""
     if not styles:
         return None
-    from bibr.ocr.native_text import _LINE_MAX_SPREAD, _lines_of_box
+    from bibr.ocr.native_text import _LINE_MAX_SPREAD, _begins_a_line, _lines_of_box
 
     # Rounding tolerance for _KEY_DIGITS = 2 is at most 0.005; pad by 0.05 so
-    # no boundary glyph rounded into/out of [left, right] x [bottom, top] can
-    # be missed. A line that the edge cuts can stand out by its own height.
+    # no boundary glyph rounded into/out of the box can be missed. A line that
+    # the edge cuts can stand out by its own height, and go on beside the box.
     # Regions with zero styled glyphs short-circuit immediately.
     pad = 0.05
-    l_pad, r_pad = left - pad, right + pad
     b_pad, t_pad = bottom - _LINE_MAX_SPREAD - pad, top + _LINE_MAX_SPREAD + pad
-    region_styled_keys = [
-        (sx, sy) for sx, sy in styles if l_pad <= sx <= r_pad and b_pad <= sy <= t_pad
-    ]
+    region_styled_keys = [(sx, sy) for sx, sy in styles if b_pad <= sy <= t_pad]
     if not region_styled_keys:
         return None
     # A PDF record can be empty (a merged accent) or contain several
@@ -749,15 +835,13 @@ def styled_text_in_box(
                 if builder:
                     pending_break = True
                 continue
-            if full_inside:
-                read = run_items
-            elif min_y < bottom or max_y > top:
-                own = _lines_of_box(run_items, (left, bottom, right, top), others)
-                read = [run_items[k] for k in own]
-            else:
-                read = [item for item in run_items if left <= item[1] <= right]
-            for ch, cx, cy, _ in read:
-                if pending_break:
+            read: Sequence[int] = range(len(run_items))
+            if not full_inside:
+                read = _lines_of_box(run_items, (left, bottom, right, top), others)
+            strip_sup_at = _sup_ten_strip_positions([run_items[k][0] for k in read])
+            for item_idx, (k, before) in enumerate(zip(read, [None, *read], strict=False)):
+                ch, cx, cy, _ = run_items[k]
+                if pending_break or _begins_a_line(run_items, before, k):
                     builder.add_char("\n", 0)
                     pending_break = False
                 style = (
@@ -765,18 +849,22 @@ def styled_text_in_box(
                     if (run_has_style and not ch.isspace())
                     else 0
                 )
+                if item_idx in strip_sup_at and (style & SUP):
+                    style &= ~SUP
                 if style:
                     any_style = True
                 builder.add(ch, style)
             if builder:
                 pending_break = True
     else:
-        for ch, cx, cy, is_newline in records:
-            if is_newline:
-                if builder:
-                    pending_break = True
-                continue
-            if left <= cx <= right and bottom <= cy <= top:
+        line_buf: list[tuple[str, float, float]] = []
+
+        def _flush_line() -> None:
+            nonlocal pending_break, any_style
+            if not line_buf:
+                return
+            strip_sup_at = _sup_ten_strip_positions([item[0] for item in line_buf])
+            for item_idx, (ch, cx, cy) in enumerate(line_buf):
                 if pending_break:
                     builder.add_char("\n", 0)
                     pending_break = False
@@ -785,9 +873,22 @@ def styled_text_in_box(
                     if not ch.isspace()
                     else 0
                 )
+                if item_idx in strip_sup_at and (style & SUP):
+                    style &= ~SUP
                 if style:
                     any_style = True
                 builder.add(ch, style)
+            line_buf.clear()
+
+        for ch, cx, cy, is_newline in records:
+            if is_newline:
+                _flush_line()
+                if builder:
+                    pending_break = True
+                continue
+            if left <= cx <= right and bottom <= cy <= top:
+                line_buf.append((ch, cx, cy))
+        _flush_line()
     if not any_style:
         return None
     return builder.markup()

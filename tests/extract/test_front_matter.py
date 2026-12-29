@@ -494,6 +494,78 @@ def test_probation_row_never_roots_a_record():
 
 
 @pytest.mark.parametrize(
+    ("heading", "records"),
+    [
+        ("Maria Weber", 1),
+        # No name of the byline: the title of a second paper stays one.
+        ("Working Memory", 2),
+        ("Maria Santos", 2),
+    ],
+)
+def test_the_name_of_a_contact_starts_no_second_record(heading, records):
+    """The contacts' names stand beside the abstract as headings; an LLM called one a title."""
+    module = _front_matter_module()
+    contents = _contents(
+        [
+            _paragraph(
+                1,
+                "JOHN MILLER MARIA WEBER ANNA LEE",
+                paragraph_id=1,
+                section_id=1,
+                bbox=(300.0, 150.0, 900.0, 170.0),
+            ),
+            _paragraph(
+                2,
+                "We tested how long people keep the order of tones in working memory.",
+                paragraph_id=2,
+                section_id=2,
+                bbox=(300.0, 230.0, 900.0, 400.0),
+            ),
+            _paragraph(
+                3,
+                "Department of Psychology, Example University",
+                paragraph_id=3,
+                section_id=3,
+                bbox=(80.0, 450.0, 280.0, 480.0),
+            ),
+            _paragraph(
+                4,
+                "Miller, J., Weber, M., & Lee, A. (2026). Order and Tone. https://doi.org/10.1234/x.1",
+                paragraph_id=4,
+                section_id=3,
+                bbox=(80.0, 500.0, 280.0, 560.0),
+            ),
+        ],
+        sections=[
+            _section(0, "Root"),
+            _section(
+                1,
+                "How People Remember the Order of Tones",
+                section_type=CanonicalSection.TITLE,
+                bbox=(300.0, 100.0, 900.0, 140.0),
+            ),
+            _section(
+                2,
+                "ABSTRACT",
+                section_type=CanonicalSection.ABSTRACT,
+                bbox=(300.0, 200.0, 900.0, 220.0),
+            ),
+            _section(
+                3,
+                heading,
+                section_type=CanonicalSection.TITLE,
+                bbox=(80.0, 420.0, 280.0, 440.0),
+            ),
+        ],
+    )
+
+    resolution, issues = module.resolve_front_matter(contents, target_required=True)
+
+    assert len(resolution.blocks) == records
+    assert bool(issues) == (records > 1)
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "Mahdieh Khorsandifard1 · Kian Jafari1 · Arash Sheikhaleh1",
@@ -3387,3 +3459,72 @@ def test_same_column_affiliation_lines_keep_vertical_order_when_region_order_inv
     resolution, _ = module.resolve_front_matter(contents)
     author_context = render_author_context(resolution, full_text=render_block_context(resolution))
     assert author_context.splitlines() == [byline, *printed]
+
+
+def test_contextual_byline_scan_does_not_copy_the_rows_behind_each_step():
+    """A book-length file has tens of thousands of rows; copying the rest of them at
+    every step took minutes."""
+    module = _front_matter_module()
+
+    class Rows(tuple):
+        def __getitem__(self, key):
+            assert not isinstance(key, slice), "copied the rest of the rows"
+            return super().__getitem__(key)
+
+    def row(index: int, text: str):
+        return module.FrontMatterCandidate(
+            candidate_id=f"row-{index}",
+            source_kind="paragraph",
+            reading_order=index,
+            page=1,
+            bbox=None,
+            region_label="text",
+            font_size=None,
+            font_bold=None,
+            section_id=0,
+            text_ids=(index,),
+            paragraph_id=index,
+            raw_text=text,
+            normalized_text=text.casefold(),
+            roles=frozenset(),
+        )
+
+    texts = ["A title", "Ada Vole; Boris Capybarov;", "Cora Lynx; Dan Otter", "One plain line"]
+    rows = Rows(row(index, text) for index, text in enumerate(texts))
+    assert module._separator_run(rows, 1) == (rows[1], rows[2])
+    assert module._separator_run(rows, 2) == (rows[2],)
+    assert module._separator_run(rows, 3) == ()
+    assert module._separator_run(rows, 4) == ()
+
+
+async def test_post_parse_resolves_front_matter_off_the_event_loop(monkeypatch):
+    """On a very long text this step is seconds of plain Python, and bibr serve runs
+    every paper on one event loop."""
+    import threading
+
+    from bibr.pipeline.stages import post_parse as post_parse_module
+
+    ran_on: list[int] = []
+
+    async def nothing(*_args, **_kwargs):
+        return None
+
+    def attach(*_args, **_kwargs):
+        ran_on.append(threading.get_ident())
+        return ()
+
+    async def extract(*_args, **_kwargs):
+        return PaperMetadata(doi="", title="")
+
+    monkeypatch.setattr(post_parse_module, "_classify_sections", nothing)
+    monkeypatch.setattr(post_parse_module, "_attach_front_matter_resolution", attach)
+    monkeypatch.setattr(post_parse_module, "_normalize_section_structure", nothing)
+    monkeypatch.setattr(post_parse_module, "_extract_metadata_and_equations", extract)
+    monkeypatch.setattr(
+        post_parse_module, "_finalize_abstract_and_keywords", lambda *_args, **_kwargs: None
+    )
+
+    await post_parse_module.post_parse(_contents([]), "source.pdf", "source-hash", no_llm=True)
+
+    assert len(ran_on) == 1
+    assert ran_on[0] != threading.get_ident()

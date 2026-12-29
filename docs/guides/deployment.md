@@ -85,7 +85,10 @@ text parts in all. A duplicate field, a second file, more text parts or any
 option value over 64 bytes is rejected with `400` before descriptor creation.
 Starlette retains at most 1 MiB of the one file in API memory by default before
 its multipart spool rolls to disk, then bibr streams it into an owner-only
-temporary directory. The default limits are separate:
+directory inside the temporary directory. When a clean-up removes it from under a
+running server, the next upload makes it again (and refuses a folder replaced by
+a symlink or another user); the temporary directory itself must stay. The default
+limits are separate:
 
 | Variable | Default | Applies to |
 |---|---:|---|
@@ -116,11 +119,13 @@ load before it takes connections; a worker whose setup fails stops the start.
 When the worker dies, every request in flight on it is answered at once with a
 `503` whose detail has the code `inference_worker_stopped` (so `bibr batch
 --serve-url` resubmits it, a bounded number of times, as it does a job whose
-replica died), `/health` answers `503`, and new requests get a `503` until a
-worker is ready again. With
+replica died), `/health` answers `503`, and new extract requests get a `503`
+until a worker is ready again. With
 `PIPELINE_RESTART_WORKERS=false` (the default) the server then stops with exit
 status 1, for an external supervisor to restart; with `true` a new worker is
-started in place. Neither replays a lost request: uploads and dispatch are
+started in place. New async jobs, and those that no worker had taken yet, then
+stay `queued` until it is ready; after 10 minutes without one they fail with a
+`503` too. Neither replays a lost request: uploads and dispatch are
 process-local. Redis-backed job status/results can survive an instance restart,
 but do not replay a lost upload.
 
@@ -147,9 +152,9 @@ Scale concurrency with these settings:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PIPELINE_MAX_ACTIVE_UPLOADS` | `8` | Fail-fast API-server admission cap applied before multipart parsing; excess uploads receive `429`. Also covers the MCP chew tools: a large `/mcp` body holds a slot while it is received, and the tool holds one during extraction. |
+| `PIPELINE_MAX_ACTIVE_UPLOADS` | `8` | Fail-fast API-server admission cap applied before multipart parsing; excess uploads receive `429`. An upload that sends nothing for 60 seconds, or does not finish within 10 minutes, is answered `408` and gives its place back. Also covers the MCP chew tools: a large `/mcp` body holds a slot while it is received, and the tool holds one during extraction. |
 | `PIPELINE_MAX_INFLIGHT_REQUESTS` | `8` | Max requests running the pipeline concurrently per worker (`0` = unlimited). Bounds peak host RAM (page images) under an upload flood. |
-| `PIPELINE_RESTART_WORKERS` | `false` | On worker death, stop the server for a supervisor to restart (`false`) or start a new worker in place (`true`). The requests in flight on the dead worker get a `503` either way. |
+| `PIPELINE_RESTART_WORKERS` | `false` | On worker death, stop the server for a supervisor to restart (`false`) or start a new worker in place (`true`). The requests in flight on the dead worker get a `503` either way; with `true`, async jobs still in the queue wait for the new worker. |
 | `PIPELINE_MAX_PAGES` | `200` | Hard per-file processing cap for compact many-page PDF protection. |
 | `LAYOUT_MAX_RENDER_PIXELS` | `25000000` | Pixel budget for one rasterized PDF page. A page over it (or over `LAYOUT_MAX_RENDER_DIMENSION` on a side) at the configured DPI renders at the largest DPI that fits, down to 24, with a `PAGE_DPI_REDUCED` warning; a page that does not fit even at 24 DPI is rejected before rasterization. |
 | `LAYOUT_MAX_RENDER_DIMENSION` | `10000` | Largest rasterized width or height for one PDF page, handled like `LAYOUT_MAX_RENDER_PIXELS`. |
@@ -380,6 +385,10 @@ failed_required`, whatever `ML_CLASSIFIERS_REQUIRED` says: the server would
 otherwise return every paper with those three fields empty. Setting
 `ML_FRONT_TAGGER_MODEL_ID` to null serves without the tagger on purpose.
 
+An XL server with one of bibr's own models asks the tagger first, and the LLM for what the
+tagger misses (`ML_FRONT_TAGGER_MODE`). Without the tagger's model it asks the LLM for
+everything; `/ready` stays `200` and says `classifiers: degraded`.
+
 **An OCR server.** Every other server sends the PDF regions that need
 recognition to the external OCR service at `OCR_BASE_URL` (default
 `http://localhost:8080`; Compose overrides it with its private `bibr-ocr`
@@ -538,8 +547,9 @@ below). Compose always gives `bibr-serve` an `OCR_BASE_URL` (its private
 where `bibr-ocr` cannot run, choose one of two routes:
 
 - **No OCR server (CPU only).** Read each PDF from its own text layer, as
-  `bibr serve --ocr text-layer` does. Born-digital PDFs only; a scanned PDF is
-  answered with `422` and `error_code: scan_needs_ocr`. In `.env`:
+  `bibr serve --ocr text-layer` does. Born-digital PDFs and eligible searchable
+  scans work; an image-only scan is answered with `422` and
+  `error_code: scan_needs_ocr`. In `.env`:
 
     ```bash
     OCR_BACKEND=text-layer     # takes precedence over OCR_BASE_URL: no OCR server is contacted
@@ -559,10 +569,10 @@ The image builds on the ONNX stack by default: no PyTorch and no `ml` extra, eve
 model, layout included, runs on ONNX Runtime, and the image pins `ML_RUNTIME=onnx`.
 `--build-arg ML_STACK=torch` builds the PyTorch stack, which can use torch.compile on
 layout, and pins `ML_RUNTIME=torch`. It runs the default layout model,
-PP-DocLayoutV4, too. To run PP-DocLayoutV3 instead, pass
+PP-DocLayoutV4, too. On the Torch stack, to run PP-DocLayoutV3 instead, pass
 `--build-arg LAYOUT_MODEL_ID=PaddlePaddle/PP-DocLayoutV3_safetensors
 --build-arg LAYOUT_MODEL_REVISION=97d101e6db2642e162a1d05392d1b0231c91033e`. Either stack bakes the front-matter
-tagger's `onnx/` bundle, which standard mode reads titles, authors and abstracts with.
+tagger's `onnx/` bundle, which reads titles, authors and abstracts.
 
 The image holds most of the models. It does not hold the table and formula models,
 which a new container downloads when it first needs them, or the optimised copies
@@ -584,10 +594,10 @@ Set these in `.env` (run `bibr config example --full` or see the
 | `PIPELINE_MODE` | Run mode: `standard` (local metadata extraction), `xl` (OCR + LLM) or `auto` | `standard` |
 | `LLM_PROVIDER` | LLM backend in XL mode: `google`, `openai`, `anthropic`, `groq` (needs the `groq` package, which the image does not hold), or `ollama` | `google` |
 | `LLM_MODEL` | Model for the selected provider. Unset, it follows `LLM_PROVIDER`: `claude-haiku-5-5` for `anthropic`, `gpt-5-nano` for `openai`, `llama-3.3-70b-versatile` for `groq`, `gpt-oss:20b` for `ollama`. Set it for an `openai` provider with `LLM_BASE_URL` | `gemini-3.5-flash-lite` |
-| `GOOGLE_API_KEY` | Google AI API key (`google` provider) | — |
-| `LLM_API_KEY` | OpenAI-compatible API key (`openai` provider) | — |
-| `ANTHROPIC_API_KEY` | Anthropic API key (`anthropic` provider) | — |
-| `GROQ_API_KEY` | Groq API key (`groq` provider) | — |
+| `GOOGLE_API_KEY` | Google AI API key (`google` provider; overridden if `LLM_API_KEY` is set) | — |
+| `LLM_API_KEY` | OpenAI-compatible API key (`openai` provider); when set, takes precedence over `GOOGLE_API_KEY`, `ANTHROPIC_API_KEY`, and `GROQ_API_KEY` | — |
+| `ANTHROPIC_API_KEY` | Anthropic API key (`anthropic` provider; overridden if `LLM_API_KEY` is set) | — |
+| `GROQ_API_KEY` | Groq API key (`groq` provider; overridden if `LLM_API_KEY` is set) | — |
 | `OCR_BACKEND` | Which family of server sits at `OCR_BASE_URL`: `paddle-http` (Paddle alias + profile defaults) or `glm-http` (GLM defaults); or `text-layer` for no OCR server at all. `bibr serve` otherwise proxies over HTTP; the local `paddle-*`/`glm-*` runtimes are `bibr chew` only | `paddle` (GLM defaults for `bibr serve`; set `paddle-http` for a Paddle endpoint) |
 | `OCR_BASE_URL` | External OCR server root URL, without a `/v1` suffix | `http://localhost:8080` (Compose: private `bibr-ocr`) |
 | `OCR_MODEL` | Served model name | `glm-ocr`; `paddle-ocr-vl-1.8` under `OCR_BACKEND=paddle-http` |
@@ -728,12 +738,16 @@ string prints it, and every comparison is recorded in
 
 ### Optional external resolver (`BIBR_RESOLVER_URL`)
 
-bibr can query the optional bibr-resolver service before falling back to
-Crossref, to speed up reference resolution and reduce Crossref load. It's
-off by default — leaving `BIBR_RESOLVER_URL` unset keeps bibr's enrichment
-behavior unchanged. bibr-resolver is not publicly released yet, so leave
-`BIBR_RESOLVER_URL` unset unless you run one. It is only queried when Crossref
-enrichment is on (`--crossref` or `CROSSREF_ENRICH=true`).
+bibr can query the optional bibr-resolver service for reference matching and
+fall back to Crossref when unmatched. In the default non-authoritative mode
+(`BIBR_RESOLVER_AUTHORITATIVE=false`), resolver searches and Crossref bulk DOI
+lookups are prefetched concurrently so Crossref requests can still occur even
+when the resolver finds a match; set `BIBR_RESOLVER_AUTHORITATIVE=true` to
+treat a clean resolver miss as final. It's off by default — leaving
+`BIBR_RESOLVER_URL` unset keeps bibr's enrichment behavior unchanged.
+bibr-resolver is not publicly released yet, so leave `BIBR_RESOLVER_URL` unset
+unless you run one. It is only queried when Crossref enrichment is on
+(`--crossref` or `CROSSREF_ENRICH=true`).
 
 | Env var | Default | Meaning |
 |---|---|---|

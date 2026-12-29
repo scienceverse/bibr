@@ -30,8 +30,9 @@ import threading
 import unicodedata
 import weakref
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
@@ -232,6 +233,36 @@ _INNER_WHITESPACE_OVERSHOOT = 0.25
 _INNER_WHITESPACE_MAX_GAP = 0.25
 # Latin ligature presentation forms (ff, fi, fl, ffi, ffl, long st, st).
 _LIGATURE_CHARS = frozenset("\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06")
+# "Microsoft Print to PDF" writes no table of the characters. pdfium then returns a ligature
+# as the number of its glyph in the font, and in Calibri "ti" is 415: "funcƟon".
+_CALIBRI_LIGATURES = {"Ɵ": "ti", "Ō": "ft", "Ʃ": "tt", "ƫ": "tti", "Ư": "ff"}
+# One of them inside a word, and no theta or sum in a formula: "dƟd", "sinƟcosφ", "nƩxy".
+_LIGATURE_IN_WORD_RE = re.compile(
+    r"[a-z][ŌƫƯ][a-z]|(?<!sin)(?<!cos)(?<!tan)(?<=[a-z][a-zƟŌƩƫƯ])[ƟƩ][a-z]"
+)
+# Token boundary for math-token exclusion during Calibri ligature repair.
+_CALIBRI_TOKEN_RE = re.compile(r"[^\s,;:.()\[\]{}<>=+\-*/^|\\\"'“”‘’′!?~`]+")
+# Whole math / variable tokens containing theta-like "Ɵ" or sigma-like "Ʃ" that
+# stay untouched even when another token on the same page has real Calibri ligatures.
+_CALIBRI_MATH_TOKEN_RE = re.compile(
+    r"^(?:"
+    r"\d*(?:(?:(?:arc)?(?:sin|cos|tan|sec|csc|cot)h?|log|ln|exp|[dΔ∂])[²³\d]*[ƟƩ\u0370-\u03ff]\d*)+d?"
+    r"|\d*[A-Za-z\u0370-\u03ffΔ∂][ƟƩ]\d*"
+    r"|[\u0370-\u03ffΔ∂][ƟƩ][A-Za-z\u0370-\u03ff\d]*"
+    r"|Ʃ[A-Za-zƟƩ\u0370-\u03ff\d]*"
+    r"|[bcdfgjklmnpqrstvwxyzBCDFGJKLMNPQRSTVWXYZ]Ʃ[A-Za-zƟƩ\u0370-\u03ff\d]*"
+    r"|Ɵ(?:[ijkxyz]|\d+)"
+    r")$"
+)
+_FONT_SUBSET_PREFIX_RE = re.compile(r"^[A-Z]{6}\+")
+_FONT_STYLE_SUFFIX_RE = re.compile(
+    r"(?:[-,](?:bold|italic|oblique|regular|roman|medium|light|semibold|demibold|black|"
+    r"condensed|narrow|book|heavy|thin|mt|ps|std|pro|it|bd|bi|rg|lt))+$",
+    re.IGNORECASE,
+)
+_FONT_CAMEL_STYLE_RE = re.compile(
+    r"(?:bolditalic|boldoblique|bold|italic|oblique|regular|roman|mt|ps)+$"
+)
 # pdfium returns a glyph its font leaves unmapped as the raw char code, so a
 # font that draws a symbol at a low code puts a C0 control char in the text.
 # Cambridge's fonts (Psychological Medicine) draw the minus sign at code 1 or
@@ -354,12 +385,29 @@ _WORD_SPACE_SHARE_WIDE_LETTER = 0.75
 # than one in the second number has them all: a wide gap that is left is inside a word.
 _GLYPHS_PER_SPACE_MAX = 15
 _GLYPHS_PER_SPACE_FULL = 8
+# A number with one or two commas between its groups of digits ("14,393", "10,898,701").
+_GROUPED_NUMBER_RE = re.compile(r"(?<![\w.])[1-9]\d{0,2}(,\s?)\d{3}(?:\1\d{3})?(?!\d|\1\d{3})")
+# LaTeX sets a thin space, a sixth of an em, behind each comma of a formula: 0.33 of the width of
+# a digit. The spaces of the line have to be clearly wider: in some papers they are thin, too.
+_SPACE_IN_NUMBER_MAX = 0.36
+_SPACE_IN_NUMBER_SHARE = 0.75
+# In a list the commas have the same thin space: "F(1, 215)", "n = 50, 100 and 150".
+_LIST_BEFORE_RE = re.compile(r"(?:[\[({]|\d,)\s?[-–−]?\Z")
+_LIST_BEHIND_RE = re.compile(r"\s*(?:[-–—−]|,?\s*(?:(?:and|or)\s)?)\s*\d")
 # The most glyphs looked at to find where a list of raised marks begins.
 _RAISED_LIST_MAX = 24
 # The middle of a raised mark is at least this part of the line height above that of the line.
 _RAISED_MARK_RISE = 0.1
 # The capitals looked at on either side to tell spaced capitals from words.
 _SPACED_CAPITALS_REACH = 8
+# Spaces are taken out of the words of a line whose letters are set apart. At least this many
+# pairs of letters show that they are, and a gap inside a word is at most this many times as
+# wide as the usual one.
+_SPACED_LETTERS_MIN = 4
+_SPACED_LETTERS_SLACK = 1.7
+# Hebrew, Arabic and the scripts of South and South East Asia. Their letters overlap or have
+# signs beside them, so the gaps between them don't tell where a word ends.
+_OVERLAPPING_LETTERS_RE = re.compile("[\u0590-\u109f\u1780-\u17ff]")
 # The two gaps around a word of one letter are alike. This is the most by which they differ.
 _ONE_LETTER_WORD_RATIO = 1.1
 # Gaps outside this range (in line heights) are not neighbours on one line.
@@ -513,6 +561,77 @@ def _rising_script(a: _Box, b: _Box) -> bool:
     )
 
 
+_EXPONENT_SIGNS = frozenset("+-\u2010\u2011\u2013\u2212")
+_SUPERSCRIPT_SIGN_MAP: dict[str, str] = {
+    "+": "\u207a",
+    "-": "\u207b",
+    "\u2010": "\u207b",
+    "\u2011": "\u207b",
+    "\u2013": "\u207b",
+    "\u2212": "\u207b",
+}
+_SUPERSCRIPT_DIGIT_TABLE = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+_UNICODE_SUPERSCRIPT_DIGITS = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def _is_exponent_digit(ch: str) -> bool:
+    return (ch.isascii() and ch.isdigit()) or ch in _UNICODE_SUPERSCRIPT_DIGITS
+
+
+def _is_raised_exponent_sign(
+    base: _Box | None, sign: _Box | None, digit: _Box | None, digit_ch: str = "0"
+) -> bool:
+    """True when *sign* and *digit* sit on a smaller raised baseline right after *base* ('0' of '10')."""
+    if base is None or sign is None or digit is None:
+        return False
+    ha = base[3] - base[1]
+    hb = sign[3] - sign[1]
+    if ha <= 0 or hb <= 0 or not (0.35 * ha <= hb <= 0.90 * ha):
+        return False
+    if not (
+        sign[1] > base[1] + _SAME_LINE_TOLERANCE * ha
+        and min(base[3], sign[3]) > max(base[1], sign[1])
+    ):
+        return False
+    if not (-0.25 <= (sign[0] - base[2]) / ha <= 0.30):
+        return False
+    if digit_ch in _UNICODE_SUPERSCRIPT_DIGITS:
+        dx = (digit[0] - sign[2]) / ha
+        return -0.25 <= dx <= 0.50 and min(base[3], digit[3]) > max(base[1], digit[1])
+    gap = _same_line_gap(sign, digit)
+    return gap is not None and gap <= 0.50
+
+
+def _continues_raised_exponent(
+    base: _Box | None,
+    sign: _Box | None,
+    prev: _Box | None,
+    cur: _Box | None,
+    prev_ch: str,
+    cur_ch: str,
+) -> bool:
+    """True when *cur* continues the raised exponent digit run started at *sign*."""
+    if base is None or sign is None or prev is None or cur is None:
+        return False
+    ha = base[3] - base[1]
+    hb = sign[3] - sign[1]
+    hc = cur[3] - cur[1]
+    if ha <= 0 or hb <= 0 or hc <= 0:
+        return False
+    if cur_ch in _UNICODE_SUPERSCRIPT_DIGITS:
+        # Never jump from a raised ASCII exponent digit into a trailing Unicode
+        # superscript citation mark ("10−5 ¹,²").
+        if prev_ch.isascii() and prev_ch.isdigit():
+            return False
+        dx = (cur[0] - prev[2]) / ha
+        return -0.25 <= dx <= 0.50 and min(base[3], cur[3]) > max(base[1], cur[1])
+    h = max(hb, hc)
+    tolerance = _SAME_LINE_TOLERANCE * h
+    if not (abs(sign[1] - cur[1]) <= tolerance and abs(sign[3] - cur[3]) <= tolerance):
+        return False
+    return -0.25 <= (cur[0] - prev[2]) / h <= 0.50
+
+
 def _is_tight_word_gap(
     gap: float,
     before: str,
@@ -629,6 +748,49 @@ def _line_spaces(
     return line
 
 
+def _spaces_inside_words(
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]],
+    spaced: list[int],
+    generated_spaces: frozenset[int],
+) -> set[int]:
+    """The generated spaces inside words whose letters are set apart.
+
+    pdfium takes a gap for a space by its width. Where the letters of a line stand apart it
+    put spaces into the words ("AVA I L A BI L I T Y"). Such a gap is about as wide as the
+    others between the letters of the line. Gaps between digits say nothing here: they can
+    part numbers ("1 2 3 4"). *spaced* holds the glyphs before the generated spaces.
+    """
+    inside: set[int] = set()
+    end = 0
+    for k in spaced:
+        if k < end:
+            continue  # its line is done
+        start = k
+        while start > 0 and _same_line_gap(glyphs[start - 1][2], glyphs[start][2]) is not None:
+            start -= 1
+        gaps: list[float] = []
+        spaces: list[tuple[int, float]] = []
+        end = start
+        while end + 1 < len(glyphs):
+            (ra, ca, la), (rb, cb, lb) = glyphs[end], glyphs[end + 1]
+            gap = _same_line_gap(la, lb)
+            if gap is None:
+                break
+            end += 1
+            if ca.isalpha() and cb.isalpha():
+                gaps.append(gap)
+            spaces.extend((index, gap) for index in range(ra + 1, rb) if index in generated_spaces)
+        if len(gaps) < _SPACED_LETTERS_MIN or any(
+            _OVERLAPPING_LETTERS_RE.search(ch) for _, ch, _ in glyphs[start : end + 1]
+        ):
+            continue
+        usual = statistics.median_low(gaps)
+        # Between words of one letter the usual gap is as wide as a space.
+        if _WORD_GAP_FLOOR <= usual < 2 * _WORD_GAP_MIN:
+            inside.update(index for index, gap in spaces if gap <= _SPACED_LETTERS_SLACK * usual)
+    return inside
+
+
 def _in_spaced_capitals(
     glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
 ) -> bool:
@@ -684,6 +846,47 @@ def _groups_a_number(
     return after == 3 and (before == 3 or (before < 3 and before > 0 and opening not in (" ", ".")))
 
 
+def _commas_in_numbers(text: str) -> set[int]:
+    """The places of the commas in *text* that stand inside a number, by what is around them.
+
+    "N = 14, 393" is one number, "n = 50, 100, 150" are three. A group of digits that begins
+    with a zero ("1, 000") is no number of its own.
+    """
+    found: set[int] = set()
+    for match in _GROUPED_NUMBER_RE.finditer(text) if "," in text else ():
+        groups = [int(group) for group in re.findall(r"\d+", match[0])]
+        round_numbers = all(group % 5 == 0 for group in groups) and groups[-1] <= 10 * groups[0]
+        if re.search(r",\s?0", match[0]) or not (
+            round_numbers
+            or _LIST_BEFORE_RE.search(text, match.start() - 4, match.start())
+            or _LIST_BEHIND_RE.match(text, match.end(), match.end() + 12)
+        ):
+            found.update(i for i in range(match.start(), match.end()) if text[i] == ",")
+    return found
+
+
+def _is_thin_space(
+    records: list[tuple[str, float, float, bool]],
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]],
+    k: int,
+    lines: dict[int, _LineSpaces],
+) -> bool:
+    """Whether the gap behind the comma *k* of a number is far smaller than the line's spaces."""
+    boxes = [box for _, _, box in glyphs[k - 1 : k + 4] if box is not None]
+    if len(boxes) < 5:
+        return False
+    before, comma, *digits = boxes
+    # A digit off the line is an exponent: "10⁻¹, 10⁰, 10¹" reads "10–1, 100, 101".
+    if any(_same_line_gap(a, b) is None for a, b in pairwise([before, *digits])):
+        return False
+    gap = digits[0][0] - comma[2]
+    if not 0 <= gap <= _SPACE_IN_NUMBER_MAX * max(box[2] - box[0] for box in digits):
+        return False
+    usual = _line_spaces(records, glyphs, k + 1, lines).usual
+    height = digits[0][3] - digits[0][1]
+    return usual is None or gap < _SPACE_IN_NUMBER_SHARE * usual * height
+
+
 def _in_raised_list(
     glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
 ) -> bool:
@@ -721,6 +924,8 @@ def _repair_word_boundaries(
     blank: frozenset[int] = frozenset(),
     generated_spaces: frozenset[int] = frozenset(),
     meta: list[tuple[int, int]] | None = None,
+    *,
+    exponent_pairs: frozenset[tuple[int, int]] = frozenset(),
 ) -> list[tuple[str, float, float, bool]]:
     """Fix pdfium's whitespace between consecutive glyphs of one line.
 
@@ -732,8 +937,10 @@ def _repair_word_boundaries(
     a space when the gap is word-sized), and a missing space is inserted when
     the gap is at least ``_WORD_GAP_MIN`` of the line height and
     ``_WORD_GAP_RATIO`` times an in-word gap next to it, or parts two words of a
-    tight line (:func:`_is_tight_word_gap`, :func:`_line_spaces`). Printed whitespace
-    and printed line breaks are never touched, and no space goes into a
+    tight line (:func:`_is_tight_word_gap`, :func:`_line_spaces`). A generated space
+    inside a word whose letters are set apart (:func:`_spaces_inside_words`) or inside
+    a number (:func:`_commas_in_numbers`) is dropped. Printed whitespace and printed
+    line breaks are never touched, and no space goes into a
     URL, DOI or e-mail address. *glyphs* holds the record index, char and
     loose box of every non-whitespace glyph, in order; the records in
     *blank* (accents merged into their letter) count as absent, and so does a
@@ -753,17 +960,39 @@ def _repair_word_boundaries(
     marked: set[int] = set()
     word_gap_min = _WORD_GAP_MIN
     lines: dict[int, _LineSpaces] = {}
+    spaced: list[int] = []
+    # One character for each record: an accent merged into its letter leaves an empty one.
+    in_numbers = _commas_in_numbers("".join(record[0][:1] or "\0" for record in records))
     for k in range(n_pairs):
         ra, ca, la = glyphs[k]
         rb, cb, lb = glyphs[k + 1]
         if la is None or lb is None:
             continue
         adjacent = rb == ra + 1
+        if exponent_pairs and (ra, rb) in exponent_pairs:
+            if not adjacent:
+                between = range(ra + 1, rb)
+                if all(
+                    i in generated_spaces or i in generated_breaks or i in blank for i in between
+                ):
+                    drop.update(
+                        i for i in between if i in generated_spaces or i in generated_breaks
+                    )
+            continue
+        if (
+            ra in in_numbers
+            and all(i in generated_spaces for i in range(ra + 1, rb))
+            and _is_thin_space(records, glyphs, k, lines)
+        ):
+            drop.update(range(ra + 1, rb))
+            continue
         if not adjacent:
             between = range(ra + 1, rb)
             if rb == ra + 2:
                 adjacent = ra + 1 in blank
                 if not adjacent and ra + 1 not in generated_breaks:
+                    if ra + 1 in generated_spaces:
+                        spaced.append(k)
                     continue
             else:
                 adjacent = bool(blank) and all(i in blank for i in between)
@@ -842,6 +1071,7 @@ def _repair_word_boundaries(
             (max(la[1], lb[1]) + min(la[3], lb[3])) / 2.0,
         )
         spaces[ra] = k
+    drop |= _spaces_inside_words(glyphs, spaced, generated_spaces)
     if insert:
         # Build ``connected`` lazily only when at least one synthetic space is
         # being considered (skips ~35k bools on pages with no insertions).
@@ -945,7 +1175,8 @@ def _is_inner_whitespace(
 # letter covers), above it (below it for a cedilla or ogonek), is merged into
 # that letter and the result NFC-composed. A spacing accent between two letters,
 # such as an acute typed for an apostrophe ("don´t"), is over neither and
-# stays.
+# stays. The fonts of some publishers have combining signs for the accents, and the
+# PDF draws them after the word or the line: "Bermudez, \u0301 M." for "Bermúdez, M.".
 _SPACING_ACCENTS = {
     "\u00b4": "\u0301",  # acute
     "\u02c7": "\u030c",  # caron
@@ -963,11 +1194,18 @@ _SPACING_ACCENTS = {
     "\u00af": "\u0304",  # macron
     "\u02c9": "\u0304",  # macron
 }
-_ACCENTS_BELOW = frozenset("\u00b8\u02db")
+_SPACING_ACCENTS |= {accent: accent for accent in _SPACING_ACCENTS.values()}
+_ACCENTS_BELOW = frozenset("\u00b8\u02db\u0327\u0328")
 # TeX puts an accent over a dotless i or j.
 _DOTLESS = {"\u0131": "i", "\u0237": "j"}
 
 _ACCENT_MIN_OVERLAP = 0.5
+# How far the middle of an accent is above that of its letter, in heights of the letter. A letter
+# on the line below is two of them away or more.
+_ACCENT_MAX_RISE = 1.25
+# A combining sign stays with the letter before it, unless the middle of another one is this near
+# to its own, in widths of the wider one. Some fonts draw it beside its letter.
+_COMBINING_OFFSET = 0.3
 # Some PDFs draw the accents of a line after its words: "Losing ¨" for "Lösing". The letter
 # is then up to a line of glyphs back.
 _ACCENT_REACH = 120
@@ -976,8 +1214,13 @@ _ACCENT_REACH = 120
 _POWER_NEXT = frozenset("0123456789-\u2212\u2013+{(")
 
 
-def _distance_to_accent(accent: str, box: _Box, letter: str, letter_box: _Box | None) -> float:
-    """How far the middle of *accent* is from that of *letter*; infinite if it is not on it."""
+def _distance_to_accent(
+    accent: str, box: _Box, letter: str, letter_box: _Box | None, *, behind: bool = False
+) -> float:
+    """How far the middle of *accent* is from that of *letter*; infinite if it is not on it.
+
+    *behind*: the accent comes right after the letter.
+    """
     if letter_box is None or len(letter) != 1 or not letter.isalpha():
         return math.inf
     left, bottom, right, top = letter_box
@@ -988,14 +1231,16 @@ def _distance_to_accent(accent: str, box: _Box, letter: str, letter_box: _Box | 
     if narrower <= 0 or overlap < _ACCENT_MIN_OVERLAP * narrower:
         return math.inf
     accent_y, letter_y = (box[1] + box[3]) / 2.0, (bottom + top) / 2.0
-    # Within one letter height: not a letter on the line below.
-    if abs(accent_y - letter_y) > top - bottom:
+    if abs(accent_y - letter_y) > _ACCENT_MAX_RISE * (top - bottom):
         return math.inf
     if (accent_y < letter_y) != (accent in _ACCENTS_BELOW):
         return math.inf
     distance = abs(box[0] + box[2] - left - right) / 2.0
     if accent == "\u02c6" and distance > 0.75 * narrower:
         return math.inf  # a "^" typed after the letter: "R^2"
+    if unicodedata.combining(accent) and not behind:
+        wider = max(right - left, box[2] - box[0])
+        return distance if distance <= _COMBINING_OFFSET * wider else math.inf
     return distance
 
 
@@ -1009,7 +1254,7 @@ def _spacing_accent_targets(glyphs: Sequence[tuple[str, _Box | None]]) -> dict[i
         before = range(index - 3, index - _ACCENT_REACH, -1)
         for others in (beside, before):
             distances = {
-                other: _distance_to_accent(ch, box, *glyphs[other])
+                other: _distance_to_accent(ch, box, *glyphs[other], behind=other == index - 1)
                 for other in others
                 if 0 <= other < len(glyphs)
             }
@@ -1017,6 +1262,10 @@ def _spacing_accent_targets(glyphs: Sequence[tuple[str, _Box | None]]) -> dict[i
             if distances.get(nearest, math.inf) < math.inf:
                 targets[index] = nearest
                 break
+        else:
+            # A dotless letter is printed for the accent behind it.
+            if unicodedata.combining(ch) and index and glyphs[index - 1][0] in _DOTLESS:
+                targets[index] = index - 1
     return targets
 
 
@@ -1028,6 +1277,8 @@ def _with_accent(letter: str, accent: str) -> str:
 
 def compose_spacing_accents(
     chars: list[tuple[str, _Box]],
+    *,
+    src: list[int] | None = None,
 ) -> list[tuple[str, _Box]]:
     """Merge spacing accents into the letters they are set on, for ``(char, box)`` lists."""
     positions = [index for index, (ch, _box) in enumerate(chars) if not ch.isspace()]
@@ -1039,11 +1290,143 @@ def compose_spacing_accents(
         at = positions[letter]
         composed[at] = _with_accent(composed.get(at, chars[at][0]), chars[positions[accent]][0])
     dropped = {positions[accent] for accent in targets}
+    if src is not None and len(src) == len(chars):
+        src[:] = [src[index] for index in range(len(chars)) if index not in dropped]
     return [
         (composed.get(index, ch), box)
         for index, (ch, box) in enumerate(chars)
         if index not in dropped
     ]
+
+
+def _is_calibri_math_token(token: str) -> bool:
+    """True when *token* is a math/variable expression whose ``Ɵ``/``Ʃ`` is not a ligature."""
+    if "Ɵ" not in token and "Ʃ" not in token:
+        return False
+    return bool(_CALIBRI_MATH_TOKEN_RE.match(token))
+
+
+def _calibri_font_family(font_name: str) -> str:
+    """Normalize a PDF font name to its family key for Calibri ligature scoping."""
+    if not font_name:
+        return ""
+    name = _FONT_SUBSET_PREFIX_RE.sub("", font_name).strip()
+    name = _FONT_STYLE_SUFFIX_RE.sub("", name).strip("-, ")
+    lowered = _FONT_CAMEL_STYLE_RE.sub("", name.lower())
+    return lowered or name.lower()
+
+
+def _font_lookup_for_indices(textpage, src: Sequence[int]) -> Callable[[int], str]:
+    """Lazy per-char font name lookup mapped from output index to PDFium char index."""
+    cache: dict[int, str] = {}
+
+    def lookup(index: int) -> str:
+        if not (0 <= index < len(src)):
+            return ""
+        pdf_idx = src[index]
+        if pdf_idx < 0:
+            return ""
+        name = cache.get(pdf_idx)
+        if name is None:
+            try:
+                name, _flags = _char_font_info(textpage, pdf_idx)
+            except Exception:  # noqa: BLE001 - best-effort font scoping
+                name = ""
+            cache[pdf_idx] = name
+        return name
+
+    return lookup
+
+
+def with_calibri_ligatures(
+    chars: list[Any],
+    *,
+    font_of: Callable[[int], str] | Sequence[str] | None = None,
+) -> list[Any]:
+    """A page's ``(char, ...)`` tuples, with the letters of Calibri's ligatures.
+
+    A page of such a file has them inside words. Elsewhere "Ɵ" is a theta ("cosƟ", "dƟ").
+    Beside small letters, none of the letters that stand for them is then real ("aƩenƟon",
+    "AŌer"). Only the one for "ti" can open a word ("Ɵme"): "Ōe" is a name.
+
+    Page-level enabling preserves short/edge ligature words such as ``leŌ``, ``Ɵme`` and
+    ``sƟll``, while whole math/variable tokens (``cosƟ``, ``dƟ``, ``sinƟ``, ``ΔƟ``, ``∂Ɵ``,
+    ``xƟ``, ``sƩ``, ``nƩxy``, etc.) and distinct non-ligature font runs (when *font_of*
+    is available) stay untouched.
+    """
+    found = [n for n, char in enumerate(chars) if char[0] in _CALIBRI_LIGATURES]
+    if not found:
+        return chars
+    parts = [char[0] for char in chars]
+    text = "".join(parts)
+    if not _LIGATURE_IN_WORD_RE.search(text):
+        return chars
+
+    offsets: list[int] = []
+    pos = 0
+    for part in parts:
+        offsets.append(pos)
+        pos += len(part)
+
+    # Map each candidate index to its enclosing non-punctuation token in linear time.
+    token_of: dict[int, str] = {}
+    found_idx = 0
+    n_found = len(found)
+    for match in _CALIBRI_TOKEN_RE.finditer(text):
+        m_start, m_end = match.span()
+        while found_idx < n_found and offsets[found[found_idx]] < m_start:
+            found_idx += 1
+        if found_idx >= n_found:
+            break
+        tok = match.group(0)
+        while found_idx < n_found and offsets[found[found_idx]] < m_end:
+            token_of[found[found_idx]] = tok
+            found_idx += 1
+
+    evidence = [
+        n
+        for n in found
+        if (cand_tok := token_of.get(n, ""))
+        and not _is_calibri_math_token(cand_tok)
+        and _LIGATURE_IN_WORD_RE.search(cand_tok)
+    ]
+    if not evidence:
+        return chars
+
+    font_lookup: Callable[[int], str] | None
+    if callable(font_of):
+        font_lookup = font_of
+    elif font_of is not None:
+        seq = font_of
+        font_lookup = lambda idx: seq[idx] if 0 <= idx < len(seq) else ""  # noqa: E731
+    else:
+        font_lookup = None
+
+    ligature_families: set[str] = set()
+    if font_lookup is not None:
+        for n in evidence:
+            fam = _calibri_font_family(font_lookup(n))
+            if fam:
+                ligature_families.add(fam)
+
+    for n in found:
+        if _is_calibri_math_token(token_of.get(n, "")):
+            continue
+        if ligature_families and font_lookup is not None:
+            fam = _calibri_font_family(font_lookup(n))
+            if fam and fam not in ligature_families:
+                continue
+        ch, *rest = chars[n]
+        # Latin letters only: "βƩ" is a sum, and "ΔƟi"/"∂Ɵx" do not open a word.
+        raw_before = chars[n - 1][0] if n else ""
+        before = raw_before if raw_before <= "ÿ" else ""
+        behind = chars[n + 1][0] if n + 1 < len(chars) else ""
+        opens_word = not raw_before or (not raw_before.isalpha() and raw_before not in "Δ∂")
+        if before.islower() or (
+            behind.islower() and ((ch == "Ɵ" and opens_word) or before.isupper())
+        ):
+            chars[n] = (_CALIBRI_LIGATURES[ch], *rest)
+    return chars
 
 
 _CharRecord = tuple[str, float, float, bool]
@@ -1192,6 +1575,26 @@ def _build_page_char_records(
             has_legacy_math_font=has_legacy_math_font,
             prefetched=prefetched,
         )
+    if any(rec[0] in _CALIBRI_LIGATURES for rec in records):
+        import pypdfium2 as pdfium
+
+        font_of: Callable[[int], str] | None = None
+        if isinstance(textpage, pdfium.PdfTextPage):
+            src = trace.record_src if (trace is not None and trace.complete) else None
+            if src is None:
+                local_trace = PageCharTrace()
+                _page_char_records(
+                    textpage,
+                    local_trace,
+                    spaces_at_glyph_end=spaces_misplaced,
+                    has_legacy_math_font=has_legacy_math_font,
+                    prefetched=prefetched,
+                )
+                if local_trace.complete and len(local_trace.record_src) == len(records):
+                    src = local_trace.record_src
+            if src is not None:
+                font_of = _font_lookup_for_indices(textpage, src)
+        records = with_calibri_ligatures(records, font_of=font_of)
     return _IndexedRecords(records)
 
 
@@ -1423,6 +1826,13 @@ def _page_char_records(
             i += 2
             continue
 
+        # An invisible soft hyphen (zero-area tight box) carries no ink on the page;
+        # Springer Nature's WarnockPro/MyriadPro emits one after U+2009/U+00A0
+        # ("P=2.45×\u2009\xad10−6"), which consolidate_text otherwise turns into "-".
+        if ch == "\u00ad" and not unmapped_minus and (ct <= cb or cr <= cl):
+            i += consumed
+            continue
+
         generated_space = (
             code_unit == 32
             and (generated[i] if bulk is not None else is_generated_fn(raw_handle, i)) == 1
@@ -1527,6 +1937,89 @@ def _page_char_records(
             at = glyphs[k][0]
             if glyphs[k][1] == "\u02c6" and k not in accents and glyphs[k + 1][1] in _POWER_NEXT:
                 records[at] = ("^", *records[at][1:])
+    exponent_pairs: set[tuple[int, int]] = set()
+    for k in range(2, len(glyphs) - 1):
+        if (
+            glyphs[k][1] in _EXPONENT_SIGNS
+            and glyphs[k - 2][1] == "1"
+            and glyphs[k - 1][1] == "0"
+            and glyphs[k - 1][0] == glyphs[k - 2][0] + 1
+            and not (
+                k >= 3
+                and glyphs[k - 3][1].isdigit()
+                and (
+                    glyphs[k - 2][0] == glyphs[k - 3][0] + 1
+                    or (
+                        all(
+                            j in generated_breaks
+                            for j in range(glyphs[k - 3][0] + 1, glyphs[k - 2][0])
+                        )
+                        and glyphs[k - 3][2] is not None
+                        and glyphs[k - 2][2] is not None
+                        and (gap_prev := _same_line_gap(glyphs[k - 3][2], glyphs[k - 2][2]))
+                        is not None
+                        and gap_prev < _WORD_GAP_MIN
+                    )
+                )
+            )
+            and _is_exponent_digit(glyphs[k + 1][1])
+            and all(
+                j in generated_breaks or j in generated_spaces
+                for j in range(glyphs[k - 1][0] + 1, glyphs[k][0])
+            )
+            and all(
+                j in generated_breaks or j in generated_spaces
+                for j in range(glyphs[k][0] + 1, glyphs[k + 1][0])
+            )
+            and _is_raised_exponent_sign(
+                glyphs[k - 1][2], glyphs[k][2], glyphs[k + 1][2], glyphs[k + 1][1]
+            )
+        ):
+            end_m = k + 2
+            while (
+                end_m < len(glyphs)
+                and _is_exponent_digit(glyphs[end_m][1])
+                and all(
+                    j in generated_breaks
+                    or (
+                        j in generated_spaces
+                        and glyphs[end_m][1].isascii()
+                        and glyphs[end_m][1].isdigit()
+                    )
+                    for j in range(glyphs[end_m - 1][0] + 1, glyphs[end_m][0])
+                )
+                and _continues_raised_exponent(
+                    glyphs[k - 1][2],
+                    glyphs[k][2],
+                    glyphs[end_m - 1][2],
+                    glyphs[end_m][2],
+                    glyphs[end_m - 1][1],
+                    glyphs[end_m][1],
+                )
+            ):
+                end_m += 1
+            # Keep the rewrite atomic across contiguous exponent digits and preserve
+            # adjacent Unicode citation boundaries: if an immediately adjacent ASCII
+            # or Unicode superscript digit failed to absorb (e.g. missing loose box on
+            # "10−20" or trailing citation "10−5¹,²"), leave the exponent as ASCII.
+            if (
+                end_m < len(glyphs)
+                and _is_exponent_digit(glyphs[end_m][1])
+                and glyphs[end_m][0] == glyphs[end_m - 1][0] + 1
+            ):
+                continue
+            sign_at = glyphs[k][0]
+            sup_sign = _SUPERSCRIPT_SIGN_MAP[glyphs[k][1]]
+            records[sign_at] = (sup_sign, *records[sign_at][1:])
+            glyphs[k] = (sign_at, sup_sign, glyphs[k][2])
+            for idx in range(k + 1, end_m):
+                dig_at = glyphs[idx][0]
+                sup_dig = glyphs[idx][1].translate(_SUPERSCRIPT_DIGIT_TABLE)
+                records[dig_at] = (sup_dig, *records[dig_at][1:])
+                glyphs[idx] = (dig_at, sup_dig, glyphs[idx][2])
+            for j in range(k - 1, end_m - 1):
+                exponent_pairs.add((glyphs[j][0], glyphs[j + 1][0]))
+    frozen_exponent_pairs = frozenset(exponent_pairs)
     if not accents:
         repaired = _repair_word_boundaries(
             records,
@@ -1534,6 +2027,7 @@ def _page_char_records(
             generated_breaks,
             generated_spaces=frozenset(generated_spaces),
             meta=meta,
+            exponent_pairs=frozen_exponent_pairs,
         )
         if trace is not None and meta is not None:
             _finish_trace(trace, meta)
@@ -1548,7 +2042,13 @@ def _page_char_records(
     kept = [glyph for index, glyph in enumerate(glyphs) if index not in accents]
     blank = frozenset(glyphs[accent][0] for accent in accents)
     repaired = _repair_word_boundaries(
-        records, kept, generated_breaks, blank, frozenset(generated_spaces), meta=meta
+        records,
+        kept,
+        generated_breaks,
+        blank,
+        frozenset(generated_spaces),
+        meta=meta,
+        exponent_pairs=frozen_exponent_pairs,
     )
     if trace is None or meta is None:
         return [record for record in repaired if record[0]], misplaced
@@ -1603,6 +2103,14 @@ def _resolve_region_hyphens(
         end = text.rstrip()
         if end.endswith("\x02") and end[-2:-1].isalpha():
             text = end[:-1] + "-"
+    if "\u00ad" in text:
+        # Native PDF text already dropped zero-ink U+00AD in _page_char_records.
+        # Strip break marks beside printed hyphens ("SARS-\xadCoV-2"), then turn
+        # any remaining inked soft hyphen into a literal "-" so geometry-free OCR
+        # soft-hyphen rules cannot drop a genuine printed minus sign.
+        text = re.sub(r"(?<=[-\u2010\u2011])\u00ad+|\u00ad+(?=[-\u2010\u2011])", "", text).replace(
+            "\u00ad", "-"
+        )
     return fix_ocr_artifacts(
         text,
         reference=label in _REFERENCE_LABELS,
@@ -1618,6 +2126,9 @@ _EDGE_LINE_OVERHANG = 2.0
 _LINE_MAX_SPREAD = 12.0
 # How far, in points, a character can stand to the left of the one before it on its line.
 _LINE_MAX_STEP_BACK = 5.0
+# The next letter of a line, also across a space, is no further away than this many times the
+# usual distance between two of its letters (from centre to centre).
+_NEXT_LETTER_MAX = 2.5
 
 
 def _held(line: Sequence[_CharRecord], box: _Box) -> int:
@@ -1647,25 +2158,71 @@ def _has_the_line(
     )
 
 
-def _lines_of_box(line: list[_CharRecord], box: _Box, others: Sequence[_Box]) -> list[int]:
-    """The characters that a box reads of a PDFium line which its top or bottom edge cuts.
+def _with_its_ends(
+    line: Sequence[_CharRecord], whole: range, printed: list[int], others: Sequence[_Box]
+) -> range:
+    """What a box reads of the printed line *whole* of which it holds *printed*.
 
-    A printed line belongs to the box that holds most of it (:func:`_has_the_line`) and is read
-    whole there. The strict query would lose its commas, full stops and low letters ("Therafor"
-    for "Therapy for", "F1109" for "F1,109") or its capitals ("eerences"). Of the line above the
-    box it would take only those ("g . ." of "Fig. 1.", ", , ."). Never expand across a column.
+    A box is often too narrow for the last letter, full stop or short word of a line
+    ("behaviora", "Table" for "Table 4"), or for the first letters of a name. On the left only
+    the rest of a word is read: the numbers of the lines stand there. On the right a number
+    alone is one of them, or the number of the page, if it is further away than any two words
+    in the box. What another text box holds is left there: a word with a hyphen goes on in the
+    next column. A word that another box holds as well is read to its end in both.
+    """
+
+    def goes_on(k: int, after: int) -> bool:
+        in_word = abs(after - k) == 1 and line[k][0].strip()
+        return abs(line[after][1] - line[k][1]) <= near and not any(
+            _held([line[after]], other) and not (in_word and _held([line[k]], other))
+            for other in others
+        )
+
+    def is_number_beside(k: int, step: float) -> bool:
+        word = "".join(line[j][0] for j in range(k, whole.stop)).split()[0]
+        return word.isdecimal() and step > max(gaps, default=math.inf)
+
+    first, last = printed[0], printed[-1]
+    letters = [k for k in whole if line[k][0].strip()]
+    pairs = [(a, b, line[b][1] - line[a][1]) for a, b in pairwise(letters)]
+    steps = [step for a, b, step in pairs if b == a + 1]
+    near = _NEXT_LETTER_MAX * statistics.median(steps) if steps else 0.0
+    gaps = [step for _, b, step in pairs if b <= last and line[b - 1][0].isspace()]
+    for _, k, step in pairs:
+        if k > last:
+            if not goes_on(last, k) or is_number_beside(k, step):
+                break
+            last = k
+    while first - 1 in whole and line[first][0].strip() and line[first - 1][0].strip():
+        if not goes_on(first, first - 1):
+            break
+        first -= 1
+    return range(first, last + 1)
+
+
+def _lines_of_box(line: list[_CharRecord], box: _Box, others: Sequence[_Box]) -> list[int]:
+    """The characters that a box reads of a PDFium line which one of its edges cuts.
+
+    A printed line that the upper or lower edge cuts belongs to the box that holds most of it
+    (:func:`_has_the_line`) and is read whole there. The strict query would lose its commas,
+    full stops and low letters ("Therafor" for "Therapy for", "F1109" for "F1,109") or its
+    capitals ("eerences"). Of the line above the box it would take only those ("g . ." of
+    "Fig. 1.", ", , ."). Never expand across a column. The ends of a line can stand a little
+    beside the box (:func:`_with_its_ends`).
 
     PDFium ends a line with the raised mark that opens the next one ("Bulgaria 9", "Kyung Hee
     University"). It stands further left than the character before it, and is judged alone.
     """
     left, bottom, right, top = box
+    is_cut = any(not bottom <= y <= top for _, _, y, _ in line)
     own: list[int] = []
     start = 0
     for end in range(1, len(line) + 1):
         if end < len(line) and line[end][1] >= line[end - 1][1] - _LINE_MAX_STEP_BACK:
             continue
-        printed = [k for k in range(start, end) if left <= line[k][1] <= right]
+        whole = range(start, end)
         start = end
+        printed = [k for k in whole if left <= line[k][1] <= right]
         letters = [line[k] for k in printed if line[k][0].strip()]
         heights = [y for _, _, y, _ in letters]
         held = sum(bottom <= y <= top for y in heights)
@@ -1673,14 +2230,30 @@ def _lines_of_box(line: list[_CharRecord], box: _Box, others: Sequence[_Box]) ->
             continue
         low, high = min(heights), max(heights)
         if high - low <= _LINE_MAX_SPREAD:
-            if _has_the_line(letters, held, box, others):
-                own.extend(printed)
+            if not is_cut or _has_the_line(letters, held, box, others):
+                own.extend(_with_its_ends(line, whole, printed, others))
         # A line that runs up the page: the edge can cut its first or last character.
         elif low >= bottom - _EDGE_LINE_OVERHANG and high <= top + _EDGE_LINE_OVERHANG:
             own.extend(printed)
         else:
             own.extend(k for k in printed if bottom <= line[k][2] <= top)
     return own
+
+
+def _begins_a_line(line: Sequence[_CharRecord], before: int | None, k: int) -> bool:
+    """Does the character *k* of a PDFium line begin a new printed line after *before*?
+
+    PDFium doesn't always see that a new line follows the space at the end of one. The next
+    letter stands further left then, and the space can lie outside the box: the words of both
+    lines ran together, and so did some words of a line that runs up the page. A hyphen at the
+    end of a line (U+0002) already says what becomes of the two parts.
+    """
+    return (
+        before is not None
+        and line[before][0] != "\x02"
+        and line[k][1] < line[before][1]
+        and any(line[j][0].isspace() for j in range(before + 1, k))
+    )
 
 
 def _reconstruct_text_from_records(
@@ -1702,8 +2275,8 @@ def _reconstruct_text_from_records(
     ``"\\r\\n"`` (matching ``get_text_bounded``'s line separator).
 
     With *complete_lines*, as in an extraction, a line that the top or bottom edge runs
-    through is read whole or not at all: it belongs to the box that holds most of it.
-    *others* are the text boxes of the page.
+    through is read whole or not at all: it belongs to the box that holds most of it. Its ends
+    can stand a little beside the box. *others* are the text boxes of the page.
     """
     if complete_lines and not isinstance(records, _IndexedRecords):
         records = _IndexedRecords(records)
@@ -1717,7 +2290,7 @@ def _reconstruct_text_from_records(
                     parts.append("\r\n")
                 parts.append(run_text)
                 continue
-            if complete_lines and (min_y < bottom or max_y > top):
+            if complete_lines:
                 inside = _lines_of_box(run_items, (left, bottom, right, top), others)
             else:
                 inside = [
@@ -1729,7 +2302,10 @@ def _reconstruct_text_from_records(
                 continue
             if parts:
                 parts.append("\r\n")
-            parts.extend(run_items[k][0] for k in inside)
+            for k, before in zip(inside, [None, *inside], strict=False):
+                if _begins_a_line(run_items, before, k):
+                    parts.append("\r\n")
+                parts.append(run_items[k][0])
         return "".join(parts)
 
     parts = []
@@ -1848,8 +2424,9 @@ def get_native_text_in_bbox(
 
 # Labels in LABEL_TREATMENT that receive text treatment but are intentionally
 # excluded from DEFAULT_ELIGIBLE_LABELS:
-#   - figure_title / table_title / chart_title: captions are often adjacent to
-#     figures/tables with fuzzy bbox boundaries — OCR is safer.
+#   - figure_title / table_title / chart_title: the layout model often cuts the
+#     label off a caption. bibr.ocr.text_layer completes these boxes first and
+#     reads them itself (``apply_captions`` for a run with an OCR model).
 #   - formula_number: short inline text (typically 1-3 chars) that is better
 #     handled by OCR than by the min_chars threshold. Eligible only when
 #     OCR_NATIVE_TEXT_FORMULA_NUMBER is on (see FORMULA_NUMBER_LABELS), with
@@ -1957,6 +2534,8 @@ _ROMAN_NUMERAL_RE = re.compile(
 _HEADING_LABELS = frozenset({"doc_title", "paragraph_title"})
 # The parser takes a line of text for a heading where its words say so ("Study 2").
 _LINE_LABELS = frozenset({"text", "content"})
+# Now and then such a box is a line of the text, too (see bibr.structure.margin_lines).
+_MARGIN_LABELS = frozenset({"header", "footer"})
 _LINE_MAX_HEIGHT = 36.0  # PDF points: two lines
 _COLUMN_LABELS = _LINE_LABELS | {"abstract", "reference", "reference_content"}
 # In PDF points: two lines are not lower than this, and sizes closer than this are one.
@@ -2307,13 +2886,16 @@ def _sample_page_font_metadata(
     Sets ``_font_size`` / ``_font_weight`` / ``_font_bold`` / ``_is_italic`` on
     regions with a ``bbox_2d`` and at least one measurable character, and on
     headings and single lines ``_print_style``, the type they are set in and
-    whether they are centred. Operates
-    on a caller-provided (lock-held) textpage; does not open or lock anything.
+    whether they are centred. ``_first_lines`` is the same for the first lines of a
+    text that are bold or in italics, unlike the next one, with the height at which
+    they end. Operates on a caller-provided (lock-held) textpage; does not open or
+    lock anything.
     """
-    from bibr.ocr.char_styles import dominant_type, is_centred
+    from bibr.ocr.char_styles import dominant_type, first_lines, is_centred
 
     codes = page_cache.get("codes") if page_cache is not None else None
     boxes = page_cache.get("boxes") if page_cache is not None else None
+    char_styles = page_cache.get("char_styles") if page_cache is not None else None
     font_obj_cache: dict[int, tuple[int, bool]] = {}
     font_buf = ctypes.create_string_buffer(256)
     flags_c = ctypes.c_int(0)
@@ -2327,7 +2909,8 @@ def _sample_page_font_metadata(
         left, bottom, right, top = _normalized_bbox_to_pdf_points(bbox, crop_box, rotation)
         label = region.get("label")
         if not scanned and (
-            label in _HEADING_LABELS or (label in _LINE_LABELS and top - bottom <= _LINE_MAX_HEIGHT)
+            label in _HEADING_LABELS
+            or (label in _LINE_LABELS | _MARGIN_LABELS and top - bottom <= _LINE_MAX_HEIGHT)
         ):
             if boxes is None or len(boxes) != n_chars:
                 boxes = _char_boxes(textpage, n_chars)
@@ -2343,6 +2926,18 @@ def _sample_page_font_metadata(
                 # The lines of a turned page do not run from left to right.
                 centred = not rotation and is_centred(textpage, box, boxes, texts, style[0])
                 region["_print_style"] = (*style, centred)
+        if char_styles and label in _LINE_LABELS and not (scanned or rotation):
+            if boxes is None or len(boxes) != n_chars:
+                boxes = _char_boxes(textpage, n_chars)
+            first = first_lines(textpage, (left, bottom, right, top), boxes, char_styles)
+            if first is not None:
+                style, end = first
+                above, below = (left, end, right, top), (left, bottom, right, end)
+                region["_first_lines"] = (
+                    *style,
+                    is_centred(textpage, above, boxes, [below], style[0]),
+                    _pdf_points_to_normalized_bbox(below, crop_box)[1],
+                )
         med_h, weight, is_italic = _sample_font_metadata_in_bbox(
             textpage,
             n_chars,
@@ -2459,7 +3054,7 @@ def _masthead_needs_ocr(
 
 
 # A text-layer header or footer whose box cuts a printed line: the glyph
-# after the box's last glyph on a line continues the word past the right edge
+# after the box's last glyph on a line continues the word in another text box
 # (within _EDGE_CUT_MAX_GAP of the glyph height), or a glyph line straddles the
 # bottom edge with its centres outside. The region text then ends mid-token,
 # and a DOI there is a truncated reading ("...311603" for "...31160397"); the
@@ -2518,9 +3113,11 @@ def _char_geometry(
 
 
 def _box_cuts_a_line(
-    chars: list[tuple[float, float, float, float, bool]], box: tuple[float, float, float, float]
+    chars: list[tuple[float, float, float, float, bool]], box: _Box, others: Sequence[_Box]
 ) -> bool:
-    """Whether *box* cuts a printed line at its right or bottom edge (see above)."""
+    """Whether *box* cuts a printed line at its right or bottom edge (see above).
+
+    *others* are the text boxes of the page."""
     left, bottom, right, top = box
     previous_inside = None
     for char_left, char_bottom, char_right, char_top, blank in chars:
@@ -2532,8 +3129,10 @@ def _box_cuts_a_line(
         if not inside and previous_inside is not None and centre_x > right:
             p_left, p_bottom, p_right, p_top = previous_inside
             height = p_top - p_bottom
-            if abs(centre_y - (p_bottom + p_top) / 2) <= 0.5 * height and (
-                char_left - p_right <= _EDGE_CUT_MAX_GAP * height
+            if (
+                abs(centre_y - (p_bottom + p_top) / 2) <= 0.5 * height
+                and char_left - p_right <= _EDGE_CUT_MAX_GAP * height
+                and any(_held([("", centre_x, centre_y, False)], other) for other in others)
             ):
                 return True
         if (
@@ -2733,7 +3332,7 @@ def _fill_page_regions_from_textpage(
         )
         if not native_text:
             continue
-        if "\x02" in native_text:
+        if "\x02" in native_text or "\u00ad" in native_text:
             native_text = _resolve_region_hyphens(
                 native_text, label, records, links, document_words
             )
@@ -2768,7 +3367,7 @@ def _fill_page_regions_from_textpage(
             if chars is None:
                 chars = _char_geometry(textpage, codes=cache.get("codes"), boxes=cache.get("boxes"))
             edge_cut = _box_cuts_a_line(
-                chars, _normalized_bbox_to_pdf_points(region["bbox_2d"], crop_box, rotation)
+                chars, _normalized_bbox_to_pdf_points(bbox, crop_box, rotation), boxes
             )
         if len(native_text.strip()) < effective_min_chars:
             continue
@@ -3357,7 +3956,10 @@ def _text_object_text(pdfium_c, obj, textpage) -> str:
 #   labels; text further out makes them a table column ("ID-" before "99").
 # - the document has such a column on at least _LINE_NUMBER_MIN_PAGES pages
 #   and on _LINE_NUMBER_MIN_PAGE_SHARE of its pages with text. A manuscript
-#   numbers nearly every page; a numbered table or list covers a few.
+#   numbers nearly every page; a numbered table or list covers a few. A long
+#   supplement can be without them: then the numbers of _LINE_NUMBER_MIN_RUN pages
+#   in a row count on, from one of the first _LINE_NUMBER_FRONT_PAGES. The rows of
+#   a table that goes on over so many pages are further back.
 # - a column further in than _LINE_NUMBER_NEAR_MARGIN has the margin for itself.
 #   LaTeX's wide margins have line numbers there, but a table on a page with
 #   margins of an inch has its first column there too, and so does the text
@@ -3367,6 +3969,12 @@ def _text_object_text(pdfium_c, obj, textpage) -> str:
 #   _LINE_NUMBER_SAME_EDGE_PT. The rows of a table on some pages of a numbered
 #   manuscript stand elsewhere. Where the pages agree, one with formulas may have
 #   more text between its lines (_LINE_NUMBER_MIN_CLEAN_PAIRS_NUMBERED).
+# A page with fewer than _LINE_NUMBER_MIN_COUNT numbers (a title page, the end of a section,
+# the page of a figure) has no column. In a numbered document the other pages tell which
+# numbers count its lines: they stand as far from the page's edge, and they go on from the
+# page before or lead up to the one behind (_short_pages). Where a manuscript starts again on
+# every page, they begin with the first number there. Up to _LINE_NUMBER_MAX_MISSING can be
+# missing between two of them, joined to the text of their line perhaps.
 # Pages read by OCR keep their numbers.
 _LINE_NUMBER_MARGIN = 0.21
 _LINE_NUMBER_NEAR_MARGIN = 0.13
@@ -3374,6 +3982,8 @@ _LINE_NUMBER_MAX_SHARED = 0.1
 _LINE_NUMBER_MIN_COUNT = 8
 _LINE_NUMBER_MIN_PAGES = 2
 _LINE_NUMBER_MIN_PAGE_SHARE = 0.4
+_LINE_NUMBER_MIN_RUN = 4
+_LINE_NUMBER_FRONT_PAGES = 3
 _LINE_NUMBER_ALIGN_PT = 4.0
 _LINE_NUMBER_SAME_EDGE_PT = 8.0
 _LINE_NUMBER_MIN_SAME_SHARE = 0.25
@@ -3389,6 +3999,12 @@ _LINE_NUMBER_MIN_GAP_HEIGHTS = 0.6
 _LINE_NUMBER_MAX_DIGIT_GAP_HEIGHTS = 0.5
 _LINE_NUMBER_MAX_TOUCHING = 0.2
 _LINE_NUMBER_MAX_OUTER = 0.2
+_LINE_NUMBER_MAX_MISSING = 2
+# No page has as many lines.
+_LINE_NUMBER_MAX_COUNT = 200
+# Where in a document a look at a page tells whether it is numbered at all, beside the last
+# of the front pages.
+_LINE_NUMBER_SAMPLE = (0.25, 0.5, 0.75)
 _LINE_NUMBER_RE = re.compile(r"\d{1,4}")
 
 
@@ -5063,13 +5679,18 @@ def _number_side(box: _Box, page_left: float, page_right: float) -> str:
 _LINE_NUMBER_COLUMNS: weakref.WeakKeyDictionary[object, list[dict[str, float]]] = (
     weakref.WeakKeyDictionary()
 )
+# The same by the index of the page, each with its numbers by side, from the top down.
+_LINE_NUMBER_PAGES: weakref.WeakKeyDictionary[
+    object, dict[int, tuple[dict[str, float], dict[str, list[int]]]]
+] = weakref.WeakKeyDictionary()
 
 
 def _line_number_columns(pdf) -> list[dict[str, float]]:
     """Where the pages of *pdf* have their line numbers, as :func:`_column_edges` gives it.
 
     Nothing unless at least _LINE_NUMBER_MIN_PAGES pages and
-    _LINE_NUMBER_MIN_PAGE_SHARE of the pages with text are numbered. Pages are
+    _LINE_NUMBER_MIN_PAGE_SHARE of the pages with text are numbered, or the
+    numbers count on over the front pages (_front_run). Pages are
     loaded fresh, so the check sees them unstripped; a page that fails to load
     or scan is skipped.
     """
@@ -5077,6 +5698,7 @@ def _line_number_columns(pdf) -> list[dict[str, float]]:
     if columns is not None:
         return columns
     columns = []
+    pages: dict[int, tuple[dict[str, float], dict[str, list[int]]]] = {}
     far_in: list[tuple[dict[str, float], str]] = []
     shared = 0
     with_text = 0
@@ -5088,12 +5710,14 @@ def _line_number_columns(pdf) -> list[dict[str, float]]:
             continue
         try:
             boxes: dict[int, _Box | None] = {}
+            details: list = []
             _watermarks, _texts, line_numbers, n_text = _find_furniture(
-                page, watermark_text=False, text_boxes_out=boxes
+                page, watermark_text=False, details=details, text_boxes_out=boxes
             )
             if line_numbers:
                 edges = _column_edges(line_numbers, boxes, page)
                 columns.append(edges)
+                pages[index] = (edges, _column_values(details, page))
                 page_left, _, page_right, _ = _page_crop_box(page)
                 for side, reach in edges.items():
                     if reach > _LINE_NUMBER_NEAR_MARGIN * (page_right - page_left):
@@ -5110,19 +5734,52 @@ def _line_number_columns(pdf) -> list[dict[str, float]]:
             del edges[side]
         columns = [edges for edges in columns if edges]
     if len(columns) < max(_LINE_NUMBER_MIN_PAGES, _LINE_NUMBER_MIN_PAGE_SHARE * with_text):
-        columns = []
+        columns = _front_run(pages)
     _LINE_NUMBER_COLUMNS[pdf] = columns
+    _LINE_NUMBER_PAGES[pdf] = pages if columns else {}
     return columns
 
 
-def _with_the_document(entries: list, boxes: dict[int, _Box | None], page) -> list:
-    """The line numbers of *entries* that stand where other pages of the document have theirs."""
-    pdf = getattr(page, "pdf", None)
-    columns = _line_number_columns(pdf) if entries and pdf is not None else []
+def _front_run(
+    pages: Mapping[int, tuple[dict[str, float], dict[str, list[int]]]],
+) -> list[dict[str, float]]:
+    """The columns of the front pages whose numbers count on from page to page, if enough do."""
+    first = min(pages, default=_LINE_NUMBER_FRONT_PAGES)
+    if first >= _LINE_NUMBER_FRONT_PAGES:
+        return []
+    for side in pages[first][0]:
+        run: list[dict[str, float]] = []
+        last = None
+        index = first
+        while index in pages and side in pages[index][0]:
+            edges, by_side = pages[index]
+            values = by_side[side]
+            if last is not None and not 0 < values[0] - last <= max(_LINE_NUMBER_STEPS):
+                break
+            run.append(edges)
+            last = values[-1]
+            index += 1
+        if len(run) >= _LINE_NUMBER_MIN_RUN:
+            return run
+    return []
+
+
+def _column_values(details: list, page) -> dict[str, list[int]]:
+    """The line numbers in *details* (see _find_furniture) by side, from the top down."""
+    page_left, _, page_right, _ = _page_crop_box(page)
+    numbers = [(box, text) for kind, _entry, box, text in details if kind == "line_number"]
+    values: dict[str, list[int]] = {"left": [], "right": []}
+    for box, text in sorted(numbers, key=lambda number: -(number[0][1] + number[0][3])):
+        values[_number_side(box, page_left, page_right)].append(int(text))
+    return values
+
+
+def _shared_sides(edges: Mapping[str, float], columns: list[dict[str, float]]) -> set[str]:
+    """The sides on which a page with these *edges* has its numbers where the *columns* are."""
     enough = max(_LINE_NUMBER_MIN_PAGES, _LINE_NUMBER_MIN_SAME_SHARE * len(columns))
-    sides = {
+    return {
         side
-        for side, edge in _column_edges(entries, boxes, page).items()
+        for side, edge in edges.items()
         if sum(
             abs(other[side] - edge) <= _LINE_NUMBER_SAME_EDGE_PT
             for other in columns
@@ -5130,6 +5787,13 @@ def _with_the_document(entries: list, boxes: dict[int, _Box | None], page) -> li
         )
         >= enough
     }
+
+
+def _with_the_document(entries: list, boxes: dict[int, _Box | None], page) -> list:
+    """The line numbers of *entries* that stand where other pages of the document have theirs."""
+    pdf = getattr(page, "pdf", None)
+    columns = _line_number_columns(pdf) if entries and pdf is not None else []
+    sides = _shared_sides(_column_edges(entries, boxes, page), columns)
     page_left, _, page_right, _ = _page_crop_box(page)
     return [
         entry
@@ -5137,6 +5801,257 @@ def _with_the_document(entries: list, boxes: dict[int, _Box | None], page) -> li
         if (box := boxes[id(entry)]) is not None
         and _number_side(box, page_left, page_right) in sides
     ]
+
+
+class _MarginNumber(NamedTuple):
+    value: int
+    box: _Box
+    entries: list  # its text objects: one, or one for each digit
+    text: str
+
+
+class _ShortPages(NamedTuple):
+    """The pages of a numbered document whose line numbers are too few for a column."""
+
+    step: int
+    places: dict[str, list[float]]  # how far the document's numbers reach in, by side, in order
+    counts: dict[int, set[int]]  # the first number of each such page, and how many it has
+
+
+_NO_SHORT_PAGES = _ShortPages(1, {}, {})
+_LINE_NUMBER_SHORT_PAGES: weakref.WeakKeyDictionary[object, _ShortPages] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _short_pages(pdf) -> _ShortPages:
+    """The pages of *pdf* whose few numbers go on with those of the pages around them.
+
+    A document without line numbers costs a look at three of its pages. Callers hold
+    ``pdfium_lock``.
+    """
+    short = _LINE_NUMBER_SHORT_PAGES.get(pdf)
+    if short is None:
+        columns = _line_number_columns(pdf) if _looks_numbered(pdf) else []
+        short = _read_short_pages(pdf, columns) if columns else _NO_SHORT_PAGES
+        _LINE_NUMBER_SHORT_PAGES[pdf] = short
+    return short
+
+
+def _looks_numbered(pdf) -> bool:
+    if (columns := _LINE_NUMBER_COLUMNS.get(pdf)) is not None:
+        return bool(columns)
+    looks = {int(share * len(pdf)) for share in _LINE_NUMBER_SAMPLE}
+    looks.add(min(_LINE_NUMBER_FRONT_PAGES, len(pdf)) - 1)
+    for index in sorted(looks):
+        try:
+            page = pdf[index]
+            try:
+                if _find_furniture(page, watermark_text=False)[2]:
+                    return True
+            finally:
+                page.close()
+        except Exception:  # noqa: BLE001 - a broken page says nothing
+            logger.debug("Line-number look at page %d failed", index, exc_info=True)
+    return False
+
+
+def _read_short_pages(pdf, columns: list[dict[str, float]]) -> _ShortPages:
+    pages = _LINE_NUMBER_PAGES[pdf]
+    places: dict[str, list[float]] = {"left": [], "right": []}
+    read: dict[int, list[int]] = {}  # the line numbers of each page, from the top down
+    for index, (edges, by_side) in pages.items():
+        shared = sorted(_shared_sides(edges, columns))
+        for side in shared:
+            bisect.insort(places[side], edges[side])
+        if numbers := [value for side in shared for value in by_side[side]]:
+            read[index] = numbers
+    # A cover page can have wider margins, and its numbers stand further out than the others.
+    for side, reach in pages[0][0].items() if 0 in pages else ():
+        if places[side] and reach < places[side][0]:
+            places[side].insert(0, reach)
+    others: dict[int, list[int]] = {}  # the numbers at their places on the other pages
+    for index in range(len(pdf)):
+        if index in read:
+            continue
+        try:
+            page = pdf[index]
+            try:
+                has_column, numbers = _numbers_at(places, page)
+            finally:
+                page.close()
+        except Exception:  # noqa: BLE001 - a broken page has none
+            logger.debug("Line-number scan failed on page %d", index, exc_info=True)
+            continue
+        if numbers:
+            (read if has_column else others)[index] = numbers
+    if not read:
+        return _NO_SHORT_PAGES
+    steps = Counter(lower - upper for values in read.values() for upper, lower in pairwise(values))
+    step = next((step for step, _ in steps.most_common() if step in _LINE_NUMBER_STEPS), 1)
+    counted = _counted_pages(read, others, step, pages.keys())
+    counts: dict[int, set[int]] = {}
+    for index in others.keys() & counted.keys():
+        counts.setdefault(counted[index][0], set()).add(len(counted[index]))
+    return _ShortPages(step, places, counts)
+
+
+def _counted_pages(
+    read: dict[int, list[int]], others: dict[int, list[int]], step: int, columns: Collection[int]
+) -> dict[int, list[int]]:
+    """*read*, the line numbers of the pages with a column, and those among the *others*.
+
+    The numbers of the *others* count lines where they go on from the page before or lead
+    up to the page behind. Before the first page of *read*, and where the pages of *read*
+    begin with the first number, they do so too. *columns* are the pages with a column,
+    also where it stands elsewhere than in the document.
+    """
+    counted = dict(read)
+    order = sorted(read.keys() | others.keys())
+    for way in (1, -1):
+        following: int | None = None
+        for index in order[::way]:
+            if index not in counted and following is not None:
+                numbers = others[index][::way]
+                if at := _counting_on(numbers, following, way * step):
+                    counted[index] = [numbers[n] for n in at][::way]
+            if index in counted:
+                following = counted[index][-1 if way > 0 else 0] + way * step
+    restarts = 2 * sum(numbers[0] in (1, step) for numbers in read.values()) > len(read)
+    begin = min(read)
+    for index, numbers in others.items():
+        if index in counted or not (restarts or index < begin):
+            continue
+        at = max((_counting_on(numbers, first, step) for first in (1, step)), key=len)
+        # Enough of them for a column, but none was found: the entries of a list.
+        is_list = len(at) >= _LINE_NUMBER_MIN_COUNT and index not in columns
+        if len(at) > (0 if restarts else 1) and not is_list:
+            counted[index] = [numbers[n] for n in at]
+    return counted
+
+
+def _numbers_at(places: dict[str, list[float]], page) -> tuple[bool, list[int]]:
+    """Whether *page* has a column of line numbers, and the numbers at their *places* on it."""
+    boxes: dict[int, _Box | None] = {}
+    entries: list = []
+    found = _find_furniture(
+        page,
+        watermark_text=False,
+        walk=entries,
+        text_boxes_out=boxes,
+        min_clean_pairs=_LINE_NUMBER_MIN_CLEAN_PAIRS_NUMBERED,
+    )[2]
+    column = {id(entry) for entry in _with_the_document(found, boxes, page)}
+    numbers = _margin_numbers(page, entries, boxes, places)
+    if column:
+        numbers = [number for number in numbers if id(number.entries[0]) in column]
+    return bool(column and numbers), [number.value for number in numbers]
+
+
+def _counting_on(values: Sequence[int], first: int, step: int) -> list[int]:
+    """Where the numbers that count on from *first* stand in *values*, a few left out perhaps."""
+    found: list[int] = []
+    for n, value in enumerate(values):
+        ahead = value - (values[found[-1]] if found else first)
+        most = 1 + _LINE_NUMBER_MAX_MISSING
+        if (ahead % step == 0 and 0 < ahead // step <= most) if found else ahead == 0:
+            found.append(n)
+    return found
+
+
+def _margin_numbers(
+    page, entries: list, boxes: dict[int, _Box | None], places: dict[str, list[float]]
+) -> list[_MarginNumber]:
+    """The numbers of *page* at the *places* of the document's line numbers, from the top down."""
+    import pypdfium2.raw as pdfium_c
+
+    page_left, _, page_right, _ = _page_crop_box(page)
+    found = [
+        (entry, box)
+        for entry in entries
+        if (box := boxes.get(id(entry))) is not None
+        and _line_number_candidate(box, page_left, page_right)
+    ]
+    if not found or _page_rotation(page) != 0:
+        return []
+    digits = []
+    textpage = page.get_textpage()
+    try:
+        for index, (entry, box) in enumerate(found):
+            text = _text_object_text(pdfium_c, entry[1], textpage).strip()
+            if _LINE_NUMBER_RE.fullmatch(text):
+                digits.append((index, box, text))
+    finally:
+        textpage.close()
+    numbers = [
+        _MarginNumber(int(text), box, [found[index][0] for index in parts], text)
+        for parts, box, text in _joined_digits(digits)
+        if _is_at_a_place(box, page_left, page_right, places)
+    ]
+    if len(numbers) > _LINE_NUMBER_MAX_COUNT:
+        return []
+    return sorted(numbers, key=lambda number: -(number.box[1] + number.box[3]))
+
+
+def _is_at_a_place(
+    box: _Box, page_left: float, page_right: float, places: dict[str, list[float]]
+) -> bool:
+    side = _number_side(box, page_left, page_right)
+    reach = box[2] - page_left if side == "left" else page_right - box[0]
+    known = places.get(side, [])
+    n = bisect.bisect_left(known, reach - _LINE_NUMBER_SAME_EDGE_PT)
+    return n < len(known) and known[n] <= reach + _LINE_NUMBER_SAME_EDGE_PT
+
+
+def _numbers_beside(
+    column: list, page, entries: list, boxes: dict[int, _Box | None], details: list | None
+) -> list:
+    """The line numbers of *page* that are not in the *column* found there.
+
+    They are all of them where a page has too few for a column (see _short_pages). Beside a
+    column they go on from it: set flush left, the numbers from 1000 on reach further in.
+    """
+    pdf = getattr(page, "pdf", None)
+    taken = {id(entry) for entry in column}
+    page_left, _, page_right, _ = _page_crop_box(page)
+    free = [
+        box
+        for entry in entries
+        if id(entry) not in taken
+        and (box := boxes.get(id(entry))) is not None
+        and _line_number_candidate(box, page_left, page_right)
+    ]
+    short = _short_pages(pdf) if pdf is not None and free else _NO_SHORT_PAGES
+    if not (short.counts if not column else short.places):
+        return []
+    if column and not any(_is_at_a_place(box, page_left, page_right, short.places) for box in free):
+        return []
+    numbers = _margin_numbers(page, entries, boxes, short.places)
+    values = [number.value for number in numbers]
+    step = short.step
+    at = [n for n, number in enumerate(numbers) if id(number.entries[0]) in taken]
+    found: list[int] = []
+    if at:
+        above = _counting_on(values[: at[0]][::-1], values[at[0]] - step, -step)
+        below = _counting_on(values[at[-1] + 1 :], values[at[-1]] + step, step)
+        found = [at[0] - 1 - n for n in reversed(above)] + [at[-1] + 1 + n for n in below]
+    elif not column:
+        for first in sorted(short.counts.keys() & set(values)):
+            counted = _counting_on(values, first, step)
+            if len(counted) in short.counts[first] and len(counted) > len(found):
+                found = counted
+    left = [numbers[n] for n in found]
+    # A column that stands elsewhere on the page than in the document is in the details already.
+    known = {id(entry) for _kind, entry, _box, _text in details or ()}
+    _extend_details(
+        details,
+        lambda: [
+            ("line_number", number.entries[0], number.box, number.text)
+            for number in left
+            if id(number.entries[0]) not in known
+        ],
+    )
+    return [entry for number in left for entry in number.entries]
 
 
 def strip_furniture_objects(
@@ -5186,6 +6101,7 @@ def strip_furniture_objects(
         min_clean_pairs=_LINE_NUMBER_MIN_CLEAN_PAIRS_NUMBERED,
     )
     line_numbers = _with_the_document(line_numbers, text_boxes, page)
+    line_numbers += _numbers_beside(line_numbers, page, found, text_boxes, details)
     entries = watermarks + line_numbers
     taken = {id(entry) for entry in entries}
     try:

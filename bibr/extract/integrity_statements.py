@@ -16,6 +16,8 @@ from dataclasses import dataclass, replace
 from itertools import groupby
 from typing import TYPE_CHECKING, Literal
 
+from bibr.extract.data_sentence import METHOD as DATA_SENTENCE
+from bibr.extract.data_sentence import render_data_sentence
 from bibr.extract.statement_scan import (
     _ANCHORS,
     _BARE_CATEGORY_LABELS,
@@ -36,6 +38,7 @@ from bibr.extract.statement_scan import (
     lexical_fallback_warning,
 )
 from bibr.paper_contents import CanonicalSection
+from bibr.structure.float_labels import opening_label
 from bibr.utils.text import normalize_text
 from bibr.validation import IssueSeverity, ValidationIssue
 
@@ -301,8 +304,11 @@ _STATEMENT_LABEL_WORDS: dict[str, str] = {
         r"grant information|grant support"
     ),
     "coi_statement": (
-        r"conflicts? of interests?|competing (?:financial )?interests?|"
-        r"conflicting interests?|declarations? of (?:conflicting |competing )?interests?|"
+        r"(?:(?:declarations?|disclosures?|statements?) (?:of|on|regarding) "
+        r"(?:(?:any|potential|possible) )?)?"
+        r"(?:conflicts? of interests?|competing (?:financial )?interests?|"
+        r"conflicting interests?)(?: (?:disclosures?|declarations?))?|"
+        r"(?:declarations?|disclosures?) of interests?|"
         r"(?:financial )?disclosures?|duality of interests?"
     ),
     "ethics_statement": (
@@ -593,11 +599,30 @@ _RUNNING_TEXT_TYPES = {
     "funding_statement": frozenset({CanonicalSection.ACKNOWLEDGMENT}),
 }
 # Where a paragraph without any word of the field was tagged by mistake.
+_CAPTION_TYPES = frozenset({CanonicalSection.TABLE, CanonicalSection.FIGURE})
 _OTHER_TEXT_TYPES = {
-    "funding_statement": _BODY_TEXT_TYPES | {CanonicalSection.COI},
-    "coi_statement": _BODY_TEXT_TYPES,
-    "ethics_statement": _BODY_TEXT_TYPES | {CanonicalSection.DISCUSSION},
+    "funding_statement": _BODY_TEXT_TYPES | _CAPTION_TYPES | {CanonicalSection.COI},
+    "coi_statement": _BODY_TEXT_TYPES | _CAPTION_TYPES,
+    "ethics_statement": _BODY_TEXT_TYPES
+    | _CAPTION_TYPES
+    | {CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS, CanonicalSection.DISCUSSION},
 }
+# Outside the methods, honesty, privacy or harm can be what the paper is about. A
+# statement there tells an approval or a consent, or that none was needed.
+_ETHICS_DECLARED = re.compile(
+    r"\b(?:approvals?|approv(?:e[sd]?|ing)(?!\s+of\b)|consent\w*|assent\w*|waive[drs]?|exempt\w*|"
+    r"(?:ethics?|ethical|review|research|institutional) (?:committees?|boards?)|irb|iacuc|helsinki|"
+    r"(?:ethics|ethical) (?:clearance|review|permission|standards?|guidelines?|principles?|"
+    r"codes?|regulations?)|codes? of (?:ethics|conduct)|(?:human|animal) (?:participants?|subjects?)|"
+    r"(?:humans?|animals?) (?:or|and|nor) (?:humans?|animals?)|anonymi[sz]ed|de-?identified)\b",
+    re.IGNORECASE,
+)
+# The same in text that isn't English ("Ethikkommission", "ética", "etik kurulu").
+_ETHICS_NOT_IN_ENGLISH = re.compile(
+    r"\b(?:bio)?[eéè]t(?:h?i[ckqs]|y[ck])|consent|einwillig|einverst|genehmig|"
+    r"伦理|倫理|윤리|同意|批准|承認|동의|승인",
+    re.IGNORECASE,
+)
 # Words a sentence that belongs to the statement may hold. The lists are wide on
 # purpose: a sentence without any of them may be left out, and a sentence too
 # many does less harm than a lost permit or interest. English only, see
@@ -656,7 +681,8 @@ _POINTS_BACK = re.compile(
 )
 _ENGLISH_TEXT = re.compile(r"\b(?:the|and)\b", re.IGNORECASE)
 # An e-mail address, or a numbered affiliation ("5 Institute of Sleep, Aarhus, Denmark").
-_ADDRESS = re.compile(r"\w@[\w-]+\.\w|^\d{1,2} [A-Z][^.:;()\d,]*(?:, [A-Z][^.:;()\d,]*)+$")
+_ADDRESS = re.compile(r"\w@[\w-]+\.\w|^\d{1,2}\.? [A-Z][^.:;()\d,]*(?:, [A-Z][^.:;()\d,]*)+\.?$")
+_WEB_ADDRESS = re.compile(r"\W*(?:https?://|www\.)\S+", re.IGNORECASE)
 # "Disclosure" heads the competing interests of many journals. Others print it
 # next to "Conflicts of Interest" for these: the account is honest, the funder
 # had no role, there is a preprint. A sentence that says more may tell an
@@ -1218,15 +1244,65 @@ def is_bare_address(field: str, rows: list[PaperSentence]) -> bool:
     return any(map(_ADDRESS.search, texts)) and not any(has_word_of(field, t) for t in texts)
 
 
-def is_other_text(field: str, section: PaperSection | None, rows: list[PaperSentence]) -> bool:
-    """Whether the rows are text of another section, without a word of the field."""
-    text = _collapse_whitespace(" ".join(row.text for row in rows))
-    return (
-        section is not None
-        and section.section_type in _OTHER_TEXT_TYPES.get(field, ())
-        and bool(_ENGLISH_TEXT.search(text))
-        and not has_word_of(field, text)
+def first_row_of_statement(field: str, rows: list[PaperSentence]) -> int:
+    """Where the statement starts in a paragraph that opens with something else.
+
+    Title pages and author notes print the address of the corresponding author, a
+    link or another statement in the paragraph of a declaration. The statement
+    then starts at its label or, without one, at the first row with a word of the
+    field. Any other paragraph is the statement from its first row on.
+    """
+    texts = [_collapse_whitespace(row.text) for row in rows]
+    own = _STATEMENT_LABEL[field]
+    label = next((k for k, text in enumerate(texts) if own.match(text)), None)
+    word = next((k for k, text in enumerate(texts) if has_word_of(field, text)), 0)
+    first = word if label is None else label
+    before = texts[:first]
+    is_apart = (
+        any(_opens_other_end_matter(field, text) for text in before)
+        or is_bare_address(field, rows[:first])
+        or all(map(_WEB_ADDRESS.fullmatch, before))
     )
+    return first if is_apart else 0
+
+
+def is_other_statement(field: str, rows: list[PaperSentence]) -> bool:
+    """Whether the rows open with the label of other end matter and hold no word of the field."""
+    texts = [_collapse_whitespace(row.text) for row in rows]
+    whole = " ".join(texts)
+    return (
+        _opens_other_end_matter(field, texts[0])
+        and bool(_ENGLISH_TEXT.search(whole))
+        and not has_word_of(field, whole)
+        and not (field == "funding_statement" and _FUNDER_LIKE.search(whole))
+    )
+
+
+def is_other_text(field: str, section: PaperSection | None, rows: list[PaperSentence]) -> bool:
+    """Whether the rows are text of another section, or a caption, that states nothing.
+
+    In English text a word of the field is missing. An ethics statement outside the
+    methods has to tell more than such a word, see ``_ETHICS_DECLARED``, unless its
+    label or its heading says what it is.
+    """
+    if section is None or section.section_type not in _OTHER_TEXT_TYPES.get(field, ()):
+        return False
+    text = _collapse_whitespace(" ".join(row.text for row in rows))
+    is_english = bool(_ENGLISH_TEXT.search(text))
+    if field == "ethics_statement" and section.section_type != CanonicalSection.METHODS:
+        return not (
+            _ETHICS_DECLARED.search(text)
+            or (not is_english and _ETHICS_NOT_IN_ENGLISH.search(text))
+            or _STATEMENT_LABEL[field].match(text)
+            or _heads_statement(field, section)
+        )
+    return is_english and not has_word_of(field, text)
+
+
+def _heads_statement(field: str, section: PaperSection) -> bool:
+    """Whether the section's heading is one that journals print over the statement."""
+    owner, label, is_strong, _ = _heading_field(section)
+    return owner == field and (is_strong or label in _GENERIC_HEADINGS[field])
 
 
 def discloses_other_matter(
@@ -1891,6 +1967,43 @@ def _with_heading(candidate: IntegrityStatementCandidate, text: str) -> str:
     return f"{label}: {text}"
 
 
+_NO_WORD = re.compile(r"[\W_]+")
+# A statement has a few parts. Each is compared with all others, so a text of thousands
+# of them is left as it is.
+_MAX_COMPARED_PARTS = 50
+
+
+def _without_repeats(parts: list[str]) -> list[str]:
+    """The parts of a statement without those that stand in another part.
+
+    A paper often prints the same sentence for each of its studies, or in the author
+    note and again behind the text. A caption that took in the statement printed
+    below its figure gives way to the statement.
+    """
+    if len(parts) > _MAX_COMPARED_PARTS:
+        return parts
+    words = [f" {_NO_WORD.sub(' ', part.casefold()).strip()} " for part in parts]
+    captions = {
+        text
+        for text, part in zip(words, parts, strict=True)
+        if opening_label(part, "figure") or opening_label(part, "table")
+    }
+    left_out = {
+        caption
+        for caption in captions
+        if any(text in caption for text in words if text not in captions)
+    }
+    return [
+        part
+        for i, part in enumerate(parts)
+        if words[i] not in words[:i]
+        and words[i] not in left_out
+        and not any(
+            words[i] in other and words[i] != other for other in words if other not in left_out
+        )
+    ]
+
+
 def _render_indices(
     contents: PaperContents,
     resolution: IntegrityStatementResolution,
@@ -1903,29 +2016,32 @@ def _render_indices(
         return None
     if by_id is None:
         by_id = {sentence.text_id: sentence for sentence in contents.sentences}
+    rows_by_id = by_id
+
+    def render(candidate: IntegrityStatementCandidate) -> str:
+        if candidate.method == DATA_SENTENCE:
+            return render_data_sentence(
+                [rows_by_id[i].text for i in candidate.text_ids if i in rows_by_id]
+            )
+        if candidate.method.startswith("legacy_") or candidate.method == "statement_tagger":
+            # Rows the statement tagger chose are rendered as the compatibility
+            # copies are: whole rows, clipped at publisher furniture.
+            return _render_legacy_candidate(
+                contents, candidate, by_id=rows_by_id, section_by_id=section_by_id
+            )
+        return _render_candidate(contents, candidate, by_id=rows_by_id)
+
     parts = [
         (resolution.candidates[index], rendered)
         for index in indices
-        if (
-            rendered := (
-                # Rows the statement tagger chose are rendered as the compatibility
-                # copies are: whole rows, clipped at publisher furniture.
-                _render_legacy_candidate(
-                    contents,
-                    resolution.candidates[index],
-                    by_id=by_id,
-                    section_by_id=section_by_id,
-                )
-                if resolution.candidates[index].method.startswith("legacy_")
-                or resolution.candidates[index].method == "statement_tagger"
-                else _render_candidate(contents, resolution.candidates[index], by_id=by_id)
-            )
-        )
+        if (rendered := render(resolution.candidates[index]))
     ]
     if len(parts) > 1:
         # Joined sections keep their headings, or "Not applicable." parts
         # lose their meaning.
-        return "\n\n".join(_with_heading(candidate, text) for candidate, text in parts)
+        return "\n\n".join(
+            _without_repeats([_with_heading(candidate, text) for candidate, text in parts])
+        )
     return parts[0][1] if parts else None
 
 
@@ -2219,7 +2335,7 @@ def apply_integrity_resolution(
         rendered = render_integrity_statement(contents, resolution, field)
         lexical = bool(
             {resolution.candidates[index].method for index in selected}
-            & {"legacy_lexical_capture", "anchored_paragraph"}
+            & {"legacy_lexical_capture", "anchored_paragraph", DATA_SENTENCE}
         )
         tagger = any(
             resolution.candidates[index].method == "statement_tagger" for index in selected

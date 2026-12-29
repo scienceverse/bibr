@@ -47,6 +47,7 @@ together with the parser-input text the spans were cut from.
 
 from __future__ import annotations
 
+import datetime
 import logging
 import re
 from collections.abc import Callable
@@ -163,6 +164,22 @@ _MONTH_END_RE = re.compile(
     rf"\b(?:(?:{_ALL_MONTHS}|spring|summer|autumn|fall|winter)\.?|(?:{_MULTILINGUAL_PERIOD_ABBR_MONTHS})\.)(?:\s+(?:de|del|do|da|du|of))?$",
     re.IGNORECASE,
 )
+# An inline calendar date ("March 11", "11 March", "June 16") at the end of a
+# title head before ", YYYY": the year belongs to the event date inside the
+# title ("The Great Earthquake of March 11, 2011"), never as a trailing
+# bibliographic publication year.
+_MONTH_DAY_END_RE = re.compile(
+    rf"(?:\b(?:(?:{_ALL_MONTHS})\.?|(?:{_MULTILINGUAL_PERIOD_ABBR_MONTHS})\.)\s+\d{{1,2}}(?:st|nd|rd|th)?"
+    rf"|\b\d{{1,2}}(?:st|nd|rd|th)?\s+(?:(?:de|del|do|da|du|of)\s+)?(?:(?:{_ALL_MONTHS})\.?|(?:{_MULTILINGUAL_PERIOD_ABBR_MONTHS})\.))$",
+    re.IGNORECASE,
+)
+
+
+def _max_plausible_pub_year() -> int:
+    """Upper bound on plausible publication years (rejects far-future title years like 2050)."""
+    return datetime.date.today().year + 2
+
+
 # Page or paragraph token prefix ("P.1965", "p. 1965", "pp. 1965", "para. 1965", "§ 1965"):
 # a four-digit number immediately after these is a locator, never a publication year.
 # Keep single/double-letter tokens with whitespace strictly lowercase so author initials
@@ -200,7 +217,10 @@ def _dated_years(text: str, shielded: list[tuple[int, int]]) -> set[int]:
         before = text[:pos].rstrip()
         if before and before[-1] not in "([,.;:" and not _MONTH_END_RE.search(before):
             continue
-        years.add(int(match.group(1)))
+        yr = int(match.group(1))
+        if yr > _max_plausible_pub_year():
+            continue
+        years.add(yr)
     if years:
         return years
     # No year in a date position: fall back to full numeric dates, which also
@@ -213,7 +233,10 @@ def _dated_years(text: str, shielded: list[tuple[int, int]]) -> set[int]:
             continue
         if _HISTORY_LABEL_RE.search(text[: match.start()].rstrip()):
             continue
-        years.add(int(match.group(2)))
+        yr = int(match.group(2))
+        if yr > _max_plausible_pub_year():
+            continue
+        years.add(yr)
     return years
 
 
@@ -290,7 +313,10 @@ def _clean_cut(text: str) -> str:
 
 def _web_only(tail: str) -> bool:
     """True when ``tail`` carries nothing but URLs, web phrases and dates."""
-    rest = _URL_RE.sub(" ", tail)
+    # Strip URL-encoded quoted query values wrapped across spaces BEFORE _URL_RE
+    # so _URL_RE does not consume the opening "%22" and orphan the middle words.
+    rest = re.sub(r"\S*%22[^%]{1,120}%22\S*", " ", tail, flags=re.IGNORECASE)
+    rest = _URL_RE.sub(" ", rest)
     # URL residue a line break split off ("…/courses/f all2007/sb5002/…").
     rest = re.sub(r"\S*(?:[/=&_#~%]|\.(?:html?|php|aspx?|pdf|jsp)\b)\S*", " ", rest)
     rest = _WEB_PHRASE_RE.sub(" ", rest)
@@ -370,11 +396,21 @@ def _rule_web_lead_title(fields: dict[str, Any], text: str) -> bool:
     # the title is missing for some other reason.
     if re.search(r"[.!?]\s+[A-ZÀ-ÖØ-ÞА-ЯЁ]", lead) or len(lead.split()) > 20:
         return False
+    # When the tagger truncated a web page title mid-token right before an ellipsis
+    # ("Electrical imp... in Publications - Dimensions"), a stray container tag on
+    # the remainder of that web title should be absorbed rather than blocking repair.
+    truncated_at_ellipsis = bool(not authors and title and text[pos:].startswith("..."))
     for name in _OTHER_SPAN_FIELDS:
+        if truncated_at_ellipsis and name == "container":
+            continue
         value = fields.get(name)
         if isinstance(value, str) and _has_word(value, 3) and value.strip(" ,.;:") in lead:
             return False
     fields["title"] = lead
+    if truncated_at_ellipsis:
+        cont = fields.get("container")
+        if isinstance(cont, str) and cont.strip(" ,.;:") in lead:
+            fields["container"] = None
     return True
 
 
@@ -678,12 +714,72 @@ _INITIALS_NAME_RE = re.compile(
 )
 
 
+# ISBD / GOST editorial statement of responsibility after " / "
+# (" / за заг. ред.", " / под ред.", " / отв. ред.", " / edited by").
+_RESPONSIBILITY_INTRO_RE = re.compile(
+    r"^(?:за\s+(?:заг\.?\s*)?(?:ред|заг)|під\s+ред|под\s+(?:общ\.?\s*)?ред|отв\.?\s*ред"
+    r"|ред\.?\s*кол|ed(?:s|ited)?\.?\s+by|hrsg\.?\s+von|sous\s+la\s+dir)\b",
+    re.IGNORECASE,
+)
+
+
+_ISBD_NON_SURNAME_ABBRS = frozenset(
+    {"St", "Jr", "Sr", "Dr", "Mr", "Ms", "Ch", "Ph", "Th", "Yu", "Ya"}
+)
+_ISBD_IMPRINT_START_RE = re.compile(
+    r"(?:[^\W\d_][^.,;:]{0,40}\s*:\s*\S"
+    r"|(?:1[5-9]|20)\d{2}\b"
+    r"|\d+\s*(?:p|pp|с|стр|s)\b"
+    r"|[^\W\d_][^.\n]{0,40},\s*(?:1[5-9]|20)\d{2}\b)"
+)
+_ISBD_ET_AL_END_RE = re.compile(r"\b(?:et\s+al|та\s+ін|и\s+др|u\.\s*a)$", re.IGNORECASE)
+
+
+def _extract_responsibility_authors(rest: str) -> str | None:
+    """Extract only the author clause from an ISBD/GOST statement of responsibility.
+
+    Stops before ISBD area boundaries (``;``, ``/``, ``. —``, ``. Location: Publisher, YYYY``,
+    or a full stop terminating a surname / ``et al.``) so publication imprints and years never
+    leak into ``authors``.
+    """
+    r_strip = rest.lstrip()
+    if r_strip.startswith("[") and "]" in r_strip:
+        cand = r_strip[1 : r_strip.find("]")]
+    elif r_strip.startswith("(") and ")" in r_strip:
+        cand = r_strip[1 : r_strip.find(")")]
+    else:
+        cand = re.split(r"\s*[;/]\s*|\.\s*[-–—]\s+", r_strip, maxsplit=1)[0]
+        for m in re.finditer(r"\.\s+", cand):
+            before = cand[: m.start()]
+            after = cand[m.end() :]
+            tok_m = re.search(r"[^\W\d_]+$", before)
+            tok = tok_m.group(0) if tok_m else ""
+            is_initial = len(tok) == 1 or tok in _ISBD_NON_SURNAME_ABBRS
+            if (
+                _ISBD_IMPRINT_START_RE.match(after) is not None
+                or _ISBD_ET_AL_END_RE.search(before) is not None
+                or (len(tok) >= 2 and not is_initial)
+            ):
+                cand = before
+                break
+        if ":" in cand:
+            cand = cand.split(":", 1)[0]
+    cand = cand.strip(" ,.;:[]()")
+    if not cand or re.search(r"(?<!\d)(?:1[5-9]|20)\d{2}(?!\d)", cand):
+        return None
+    if _has_word(cand, 3) and _RESPONSIBILITY_INTRO_RE.match(cand) is None:
+        return cand
+    return None
+
+
 def _rule_title_responsibility(fields: dict[str, Any], _text: str) -> bool:
     """Cut an ISBD / GOST statement of responsibility (" / A. A. Yuldashev").
 
-    Library-catalogue styles print Title / Author names; the tagger keeps the
-    names (and whatever follows) in the title. Fires on a spaced slash followed
-    by initials-and-surname, or by one of the reference's own author surnames.
+    Library-catalogue styles print Title / Author names (optionally bracketed:
+    " / [Ю.П. Битяк, ...]") or editorial responsibility (" / за заг. ред. ...");
+    the tagger keeps those names (and whatever follows) in the title. Fires on
+    a spaced slash followed by initials-and-surname, an editorial-responsibility
+    introducer, or one of the reference's own author surnames.
     """
     title = fields.get("title")
     if not isinstance(title, str) or " / " not in title:
@@ -693,7 +789,11 @@ def _rule_title_responsibility(fields: dict[str, Any], _text: str) -> bool:
     rest = title[idx + 3 :]
     if len(head.split()) < 2:
         return False
-    signal = _INITIALS_NAME_RE.match(rest) is not None
+    rest_unbracketed = rest.lstrip("[(")
+    signal = (
+        _INITIALS_NAME_RE.match(rest_unbracketed) is not None
+        or _RESPONSIBILITY_INTRO_RE.match(rest_unbracketed) is not None
+    )
     if not signal:
         authors = fields.get("authors")
         if isinstance(authors, str):
@@ -707,11 +807,60 @@ def _rule_title_responsibility(fields: dict[str, Any], _text: str) -> bool:
     if not signal:
         return False
     fields["title"] = head
+    # In ISBD/GOST 4+ author entries ("Title / [A. B. Surname, ...] ; ed. ..."),
+    # the responsibility clause carries the work's authors when none were tagged.
+    if (
+        not (fields.get("authors") or "").strip()
+        and _RESPONSIBILITY_INTRO_RE.match(rest_unbracketed) is None
+        and _INITIALS_NAME_RE.match(rest_unbracketed) is not None
+    ):
+        cand = _extract_responsibility_authors(rest)
+        if cand is not None:
+            fields["authors"] = cand
+    return True
+
+
+_CASE_DOCKET_RE = re.compile(r"\d+/\d+")
+
+
+def _rule_case_docket_author_prefix(fields: dict[str, Any], text: str) -> bool:
+    """Merge a legal case/docket prefix mis-tagged as ``authors`` back into a lowercase title.
+
+    Legal decisions like ``Справа 755/9215/15-ц (провадження № 14-382цс19): постанова ...``
+    carry a numeric docket number with a slash before a colon and a lowercase
+    subtitle; the tagger occasionally places the docket token in ``authors`` and
+    starts ``title`` after the colon.
+    """
+    authors = fields.get("authors")
+    title = fields.get("title")
+    if not isinstance(authors, str) or not isinstance(title, str):
+        return False
+    authors_s = authors.strip()
+    title_s = title.strip()
+    if not authors_s or not title_s or not title_s[0].islower():
+        return False
+    if _CASE_DOCKET_RE.search(authors_s) is None:
+        return False
+    a_at = text.find(authors_s)
+    if a_at < 0 or _LETTER_RE.search(text[:a_at]):
+        return False
+    t_at = text.find(title_s, a_at + len(authors_s))
+    if t_at < 0 or t_at - (a_at + len(authors_s)) > 80:
+        return False
+    if ":" not in text[a_at + len(authors_s) : t_at]:
+        return False
+    fields["title"] = text[a_at : t_at + len(title_s)].strip()
+    fields["authors"] = None
     return True
 
 
 _YEAR_NOTES_TAIL_RE = re.compile(
-    r"^(?P<head>.{8,}?)[,.]\s+(?P<year>(?:19|20)\d{2})[a-z]?\.\s+(?P<rest>\S.*)$", re.DOTALL
+    r"^(?P<head>.{8,}?)[,.]\s+(?P<year>(?:19|20)\d{2})[a-z]?\.(?:\s+|(?=[A-ZÀ-ÖØ-ÞА-ЯЁ]))(?P<rest>\S.*)$",
+    re.DOTALL,
+)
+_TITLE_END_COMMA_YEAR_RE = re.compile(
+    r"^(?P<head>.{8,}?),\s+(?P<year>(?:19|20)\d{2})[a-z]?\.?\s*$",
+    re.DOTALL,
 )
 
 
@@ -719,7 +868,9 @@ def _rule_title_year_tail(fields: dict[str, Any], text: str) -> bool:
     """ "Title, 2024. <notes>" when no year was tagged: the year ends the title.
 
     The tagger found no year, and the title carries ", YYYY." / ". YYYY."
-    followed by more text (product notes, "488 f. Tese ..."): the year is the
+    followed by more text (product notes, "488 f. Tese ...", or a glued
+    "2009.Institute"), OR ends with ", YYYY" directly before a web phrase / URL
+    when no other publication year appears outside the title: the year is the
     reference's own and everything from it on is not title text. When a
     capitalised phrase follows the year and the reference prints a different
     year as a date outside the title ("… Niigata Earthquake of June 16, 1964.
@@ -733,19 +884,45 @@ def _rule_title_year_tail(fields: dict[str, Any], text: str) -> bool:
     if not isinstance(title, str):
         return False
     match = _YEAR_NOTES_TAIL_RE.match(title)
-    if match is None:
-        return False
-    head = _clean_cut(match.group("head"))
-    if len(head.split()) < 2 or not _has_word(match.group("rest"), 2):
-        return False
-    year = int(match.group("year"))
-    if match.group("rest")[:1].isupper():
-        # Volume, pages or thesis notes after the year ("17, 386", "264f.",
-        # "no 57") keep it the reference's even when a later year prints: a
-        # segment holding two works shows the second work's year there.
-        outside = _dated_years(text, _year_shields(fields, text))
-        if outside and year not in outside:
+    if match is not None:
+        head = _clean_cut(match.group("head"))
+        if len(head.split()) < 2 or not _has_word(match.group("rest"), 2):
             return False
+        if _MONTH_DAY_END_RE.search(head):
+            return False
+        year = int(match.group("year"))
+        if year > _max_plausible_pub_year():
+            return False
+        if match.group("rest")[:1].isupper():
+            # Volume, pages or thesis notes after the year ("17, 386", "264f.",
+            # "no 57") keep it the reference's even when a later year prints: a
+            # segment holding two works shows the second work's year there.
+            outside = _dated_years(text, _year_shields(fields, text))
+            if outside and year not in outside:
+                return False
+        fields["title"] = head
+        fields["year"] = year
+        return True
+    if _IMPRINT_TAIL_RE.match(title) is not None:
+        return False
+    end_match = _TITLE_END_COMMA_YEAR_RE.match(title)
+    if end_match is None:
+        return False
+    head = _clean_cut(end_match.group("head"))
+    if len(head.split()) < 2 or _MONTH_DAY_END_RE.search(head):
+        return False
+    year = int(end_match.group("year"))
+    if year > _max_plausible_pub_year():
+        return False
+    outside = _dated_years(text, _year_shields(fields, text))
+    if outside:
+        return False
+    span = _title_span(fields, text)
+    if span is None:
+        return False
+    after = text[span[1] :].lstrip(" .;")
+    if not after or not (_URL_RE.search(after) or _WEB_PHRASE_RE.search(after)):
+        return False
     fields["title"] = head
     fields["year"] = year
     return True
@@ -775,11 +952,14 @@ def _rule_title_imprint_tail(fields: dict[str, Any], text: str) -> bool:
     match = _IMPRINT_TAIL_RE.match(title.strip())
     if match is None or len(match.group("imprint").split()) > 6:
         return False
+    year = int(match.group("year"))
+    if year > _max_plausible_pub_year():
+        return False
     head = _clean_cut(match.group("head"))
     if len(head.split()) < 3:
         return False
     fields["title"] = head
-    fields["year"] = int(match.group("year"))
+    fields["year"] = year
     return True
 
 
@@ -1013,7 +1193,7 @@ def _rule_author_final_initial(fields: dict[str, Any], text: str) -> bool:
 # apart from its letter can stand before the initials ("Kähonen, ¨ M.").
 _STRAY_ACCENT = r"[¨´`ˆ˜˘]\s*"
 _FURTHER_NAMES_RE = re.compile(
-    r"\s*((?:(?:(?:and|&)\s+)?(?:[^\W\d_][\w'’-]*\s+){0,3}[^\W\d_][\w'’-]+,"
+    r"\s*((?:(?:&\s+)?(?:and\s+)?(?!and\s)(?:[^\W\d_][\w'’-]*\s+){0,3}[^\W\d_][\w'’-]+,"
     rf"\s*(?:{_STRAY_ACCENT})?[^\W\d_a-zß-ÿ]\.(?:[\s-]*[^\W\d_a-zß-ÿ]\.){{0,3}},?\s+)+)"
     r"(?=\(?(?:19|20)\d\d[a-z]?\b)"
 )
@@ -1703,6 +1883,7 @@ _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("title_closing_quote", _rule_title_closing_quote),
     ("title_quoted_after_byline", _rule_title_quoted_after_byline),
     ("web_lead_title", _rule_web_lead_title),
+    ("case_docket_author_prefix", _rule_case_docket_author_prefix),
     ("author_dash_title", _rule_author_dash_title),
     ("dash_byline", _rule_dash_byline),
     ("title_url_tail", _rule_title_url_tail),

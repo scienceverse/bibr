@@ -107,11 +107,13 @@ services:
       # Compose is a network deployment: force fail-closed production checks.
       - ENVIRONMENT=production
       - AUTH_API_KEY=${AUTH_API_KEY:-}
-      # Optional bibr-resolver (OpenAlex + Crossref/DataCite) enrichment tier,
-      # tried before Crossref. Unset = disabled → bare Crossref. Passed through
-      # from the deploy host's environment (or the interpolation .env) so the
-      # resolver can be enabled without editing this file. Use a host the
-      # container can resolve and reach.
+      # Optional bibr-resolver (OpenAlex + Crossref/DataCite) enrichment tier.
+      # Unset = disabled → bare Crossref. With BIBR_RESOLVER_AUTHORITATIVE=false
+      # (default), Crossref DOI lookups prefetch concurrently alongside resolver
+      # searches; set true so a clean resolver miss skips Crossref fallback.
+      # Passed through from the deploy host's environment (or the interpolation
+      # .env) so the resolver can be enabled without editing this file. Use a
+      # host the container can resolve and reach.
       - BIBR_RESOLVER_URL=${BIBR_RESOLVER_URL:-}
       - BIBR_RESOLVER_ENRICH=${BIBR_RESOLVER_ENRICH:-true}
       - BIBR_RESOLVER_AUTHORITATIVE=${BIBR_RESOLVER_AUTHORITATIVE:-false}
@@ -128,6 +130,9 @@ services:
     profiles:
       - serve
     restart: unless-stopped
+    # On stop, bibr serve lets open requests finish for up to 30 s and then stops
+    # its worker. Docker's default of 10 s would kill it before that.
+    stop_grace_period: 40s
 
 
 volumes:

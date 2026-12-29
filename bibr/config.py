@@ -515,8 +515,9 @@ class LlmOptions(_BibrSettings):
     )
     api_key: str | None = Field(
         None,
-        description="Generic API key, used by the openai provider and OpenAI-compatible endpoints. "
-        "Google/Anthropic/Groq use their provider-specific keys.",
+        description="Generic API key for the openai provider and OpenAI-compatible endpoints. "
+        "When set, it also takes precedence over GOOGLE_API_KEY, ANTHROPIC_API_KEY, and "
+        "GROQ_API_KEY; clear LLM_API_KEY when switching to a provider-specific key.",
     )
     base_url: str | None = Field(
         None, description="Base URL override for custom OpenAI-compatible endpoints."
@@ -861,6 +862,7 @@ class LlmOptions(_BibrSettings):
     )
     batch_poll_interval_s: int = Field(
         60,
+        ge=1,
         description="Poll interval in seconds for the offline batch LLM layer's job status checks.",
     )
 
@@ -980,18 +982,21 @@ class OcrOptions(_BibrSettings):
     request_timeout: int = Field(90, description="OCR request timeout in seconds.")
     backend: str = Field(
         "paddle",
-        description='OCR server backend: "paddle" (default), "paddle-vllm" (GPU/vLLM), '
+        description='OCR server backend: "paddle" (default automatic local selector: chooses '
+        'PaddleOCR-VL or GLM-OCR for the current hardware/runtime), "paddle-vllm" (GPU/vLLM), '
+        '"paddle-sglang" (GPU/SGLang), '
         '"paddle-rapid-mlx" (Apple Silicon/Rapid-MLX), "paddle-mlx-vlm" '
         '(Apple Silicon/MLX-VLM), or "paddle-http" (external Paddle server); '
         '"glm-mlx" (disabled — use glm-rapid-mlx), '
         '"glm-rapid-mlx" (Apple Silicon/Rapid-MLX), "glm-llama" (Windows default; llama.cpp), '
         'or "glm-http" (external GLM server) — plus the cloud vision-LLM providers "gemini", '
         '"openai", and "anthropic", and "text-layer", which runs no OCR model and reads '
-        "born-digital PDFs from their embedded text layer (a scanned PDF is refused: it needs "
-        "a real OCR route). A standard run (the default, no LLM call) with none of OCR_BACKEND, "
-        "OCR_MODEL or OCR_PROFILE set, and no --ocr or --ocr-url, uses the text-layer backend, "
-        "whatever GPU the machine has. A standard bibr serve does the same when OCR_BASE_URL is "
-        "not set either.",
+        "born-digital PDFs from their embedded text layer (image-only scans are refused as "
+        "scan_needs_ocr, while eligible searchable scans with an embedded OCR text layer can be "
+        "recovered automatically; see OCR_TEXT_LAYER_READ_OCR_LAYER). A standard run (the default, "
+        "no LLM call) with none of OCR_BACKEND, OCR_MODEL or OCR_PROFILE set, and no --ocr or "
+        "--ocr-url, uses the text-layer backend, whatever GPU the machine has. A standard bibr "
+        "serve does the same when OCR_BASE_URL is not set either.",
     )
     fallback_to_text_layer: Literal["off", "auto"] = Field(
         "off",
@@ -1028,11 +1033,109 @@ class OcrOptions(_BibrSettings):
         "paddle-ocr-vl-1.8", description="Served model name expected from Paddle OCR HTTP servers."
     )
     paddle_vllm_port: int = Field(8774, description="Port for the managed Paddle vLLM OCR server.")
+    paddle_vllm_max_num_seqs: int = Field(
+        64,
+        ge=1,
+        description="Maximum concurrent sequences configured on the managed Paddle vLLM OCR "
+        "server (--max-num-seqs). 64 reaches 13.56 crops/s (+73% vs 12) on RTX 5090 while "
+        "fitting inside the default 5 GiB managed share across 16-80 GB GPUs; dedicated "
+        "--no-llm runs on 32+ GB cards can raise to 96 alongside a higher "
+        "--gpu-memory-utilization (14.20 crops/s, +81%).",
+    )
+    paddle_vllm_prefill_interval: int | None = Field(
+        None,
+        ge=1,
+        description="Optional --prefill-schedule-interval passed to the managed Paddle vLLM OCR "
+        "server (e.g., 4 or 8 accumulates image crops into larger packed ViT batches in batch runs).",
+    )
     paddle_vllm_startup_timeout: int = Field(
         900, description="Startup timeout in seconds for the managed Paddle vLLM OCR server."
     )
     paddle_vllm_extra_args: str = Field(
         "", description="Extra CLI args appended to the managed Paddle vLLM OCR server command."
+    )
+    paddle_sglang_port: int = Field(
+        8776, description="Port for the managed Paddle SGLang OCR server."
+    )
+    paddle_sglang_max_running_requests: int = Field(
+        64,
+        ge=1,
+        description="Maximum concurrent running requests configured on the managed Paddle "
+        "SGLang OCR server (--max-running-requests).",
+    )
+    paddle_sglang_enable_mixed_chunk: bool = Field(
+        False,
+        description="Pass --enable-mixed-chunk to the managed Paddle SGLang OCR server. "
+        "Off by default: RTX 5090 benchmarks show mixed_chunk=False reaches 14.02 crops/s (BF16) "
+        "and 15.32 crops/s (FP16+fp16_accum), whereas mixed_chunk=True regresses FP16 prefill.",
+    )
+    paddle_sglang_dtype: Literal["bfloat16", "float16"] = Field(
+        "bfloat16",
+        description='Weights/compute dtype passed to managed Paddle SGLang ("bfloat16" default, '
+        'or "float16" paired with OCR_PADDLE_SGLANG_ALLOW_FP16_ACCUMULATION=true on Blackwell '
+        "sm_120 for 15.32 crops/s with 100% numeric & formula parity).",
+    )
+    paddle_sglang_allow_fp16_accumulation: bool = Field(
+        False,
+        description="Enable torch.backends.cuda.matmul.allow_fp16_accumulation=True in managed "
+        "SGLang worker processes (doubles dense FP16 tensor-core roofline on consumer Blackwell "
+        "RTX 5090 sm_120; use with OCR_PADDLE_SGLANG_DTYPE=float16).",
+    )
+    paddle_sglang_startup_timeout: int = Field(
+        900,
+        ge=30,
+        description="Startup timeout in seconds for the managed Paddle SGLang OCR server.",
+    )
+    paddle_sglang_extra_args: str = Field(
+        "", description="Extra CLI args appended to the managed Paddle SGLang OCR server command."
+    )
+    managed_batch_window: int = Field(
+        8,
+        ge=1,
+        description="Number of PDF files pooled into a single cross-paper OCR window for "
+        "continuous-batching managed OCR servers (paddle-vllm, paddle-sglang) in balanced/keep_all "
+        "memory modes. Pooling regions across papers prevents single-paper table stragglers from "
+        "starving the GPU. Aggressive memory mode always keeps window size 1.",
+    )
+    lazy_crop_render: bool = Field(
+        True,
+        description="Render pages at LAYOUT_TEXT_LAYER_DPI (default 100 DPI) for layout detection "
+        "and lazily render only OCR-needed regions at high DPI via PDFium clip-rect cropping. "
+        "Eliminates 4x full-page rasterization overhead on born-digital prose pages while "
+        "keeping full resolution on tables, formulas, and scanned pages.",
+    )
+    font_scaled_table_dpi: bool = Field(
+        False,
+        description="Scale lazy table crop DPI from each table's native median glyph height "
+        "(targeting ~15 px glyph height, clamped to [120, LAYOUT_DPI]) to cut vision-encoder "
+        "FLOPs on ordinary 8-10 pt tables. Experimental; benchmark before enabling by default.",
+    )
+    project_pdf_text_on_tables: bool = Field(
+        False,
+        description="Project exact PDF text-layer words onto PaddleOCR-VL OTSL table grids "
+        "on born-digital pages so the VLM provides structure (rows, columns, spans, headers) "
+        "while exact digits and text come from the PDF text layer (anti-hallucination). "
+        "Automatically falls back to raw VLM output on scans, broken fonts, or low agreement.",
+    )
+    ground_formulas: bool = Field(
+        False,
+        description="Verify VLM formula LaTeX for unbalanced braces/environments and repetition "
+        "loops, and conservatively repair unambiguous 1-digit numeric typos against clean "
+        "PDF text-layer constants inside the formula box.",
+    )
+    image_format: Literal["jpeg", "png"] = Field(
+        "png",
+        description='Image encoding format sent to HTTP OCR servers: "png" (default, fast '
+        'compress_level=1) or "jpeg". RTX 5090 parity testing showed JPEG-75 causes 7.5% table '
+        "OTSL skeleton drift and 1.7% numeric drift vs lossless PNG, while PNG over /dev/shm IPC "
+        "is equally fast on born-digital tables and formulas.",
+    )
+    local_media_transport: Literal["auto", "off"] = Field(
+        "auto",
+        description='How crops are sent to a managed local vLLM OCR server: "auto" (default on '
+        "Linux when /dev/shm is writable: write crops to a private 0700 /dev/shm directory "
+        "passed via --allowed-local-media-path and send file:// URIs to skip base64/JSON "
+        'bloat) or "off" (always inline base64 data URLs).',
     )
     paddle_mlx_model: str = Field(
         "mlx-community/PaddleOCR-VL-1.8-8bit",
@@ -1238,7 +1341,7 @@ class OcrOptions(_BibrSettings):
     local_gpus: int = Field(
         1,
         description="Number of GPUs dedicated to the local OCR server (tensor parallelism). Also "
-        "sets ocr.max_concurrent_regions = 16 x this value.",
+        "sets ocr.max_concurrent_regions = 64 x this value.",
         # OCR_SGLANG_GPUS kept as an alias: the setting predates the removal of
         # the bundled SGLang backend and is not SGLang-specific.
         validation_alias=AliasChoices("OCR_LOCAL_GPUS", "OCR_SGLANG_GPUS"),
@@ -1247,15 +1350,14 @@ class OcrOptions(_BibrSettings):
         4, ge=1, description="Max concurrent files being OCR'd simultaneously."
     )
     max_concurrent_regions: int = Field(
-        16,
+        64,
         ge=1,
         description="Max concurrent OCR region requests server-wide "
-        "(default 16 x OCR_LOCAL_GPUS; keep <= 16 per server instance to avoid detokenizer "
-        "stalls). Binds every OCR path, and is the cap used on its own when files run one at "
-        "a time against a managed batching server (paddle-vllm).",
+        "(default 64 x OCR_LOCAL_GPUS on continuous-batching GPUs, 1 on Apple Silicon MLX). "
+        "Binds every OCR path and determines how deeply cross-paper batching feeds the engine.",
     )
     concurrent_regions_per_file: int = Field(
-        6,
+        16,
         ge=1,
         description="Max concurrent OCR region requests per file (prevents one file starving "
         "others when files overlap). Never exceeds OCR_MAX_CONCURRENT_REGIONS.",
@@ -1401,8 +1503,7 @@ class FigureOptions(_BibrSettings):
 
     NOT YET IMPLEMENTED. No stage reads any field in this section, so setting
     ``FIG_EXTRACT=meta`` produces no ``figure[].analysis`` — the pipeline logs
-    a warning saying so rather than failing silently. Keep this section and
-    ``RunConfig.emit_figures`` in sync when the analysis stage lands.
+    a warning saying so rather than failing silently.
     """
 
     model_config = _section("FIG_")
@@ -1774,20 +1875,23 @@ class ResolverOptions(_BibrSettings):
     timeout: float = Field(
         30.0,
         gt=0,
-        description="Per-request timeout in seconds for resolver calls (/search, /works, /health).",
+        description="Per-request timeout in seconds for resolver /search and /works calls "
+        "(/health probes cap this at 10 s and do not retry timeouts).",
     )
     # A busy resolver answers 503; bibr used to take that as a failed search.
     retries: int = Field(
         3,
         ge=0,
-        description="Times a resolver call is tried again after a busy answer (429/502/503/504), "
-        "a timeout (once at most) or a dropped connection. 0 disables retries.",
+        description="Retries for busy answers (429/502/503/504) and dropped connections; "
+        "search timeouts retry at most once and /health probes do not retry timeouts. "
+        "0 disables retries.",
     )
     retry_backoff: float = Field(
         1.0,
         ge=0,
         description="First wait in seconds before retrying a resolver call; it doubles on each "
-        "retry (with jitter, capped at 30 s) and is never shorter than the resolver's Retry-After.",
+        "retry (with jitter) and honors a longer Retry-After from the resolver, with every wait "
+        "capped at 30 s.",
     )
     # Each paper builds its own resolver client, so the per-paper limits below
     # multiply by the papers in flight: 12 papers x 8 searches flooded a
@@ -1990,7 +2094,8 @@ class AuthOptions(_BibrSettings):
 
     api_key: str | None = Field(
         None,
-        description="When set, bibr serve enforces bearer-token auth on every request. "
+        description="When set, bibr serve enforces bearer-token auth on all endpoints except "
+        "the public /health and /ready probes (anonymous /ready returns status only). "
         "Required in production (ENVIRONMENT=production refuses to start without it).",
     )
 
@@ -2286,21 +2391,22 @@ class MlOptions(_BibrSettings):
     )
     # Front-matter tagger (bibr/front_tagger/): an encoder + CRF that labels the
     # printed title, names, affiliations and abstract on the first two pages, so
-    # the title/keywords and authors LLM calls run only when it is unsure.
-    # Off by default until it is measured against the LLM on the dev sets;
-    # standard mode (PIPELINE_MODE) sets 'only' for the run.
-    front_tagger_mode: Literal["off", "primary", "only"] = Field(
-        "off",
-        description="'primary' takes title, abstract, keywords and authors from the front-matter "
-        "tagger when it is confident and asks the LLM otherwise; 'only' takes the tagger's "
-        "answer whatever its confidence and never asks the LLM for them (what standard mode sets); "
-        "'off' always asks the LLM.",
+    # the title/keywords and authors LLM calls run only when it misses something.
+    # bibr.run_mode.run_settings decides 'auto' for each run; standard mode sets 'only'.
+    front_tagger_mode: Literal["auto", "off", "first", "primary", "only"] = Field(
+        "auto",
+        description="Who reads title, abstract, keywords and authors when a run has an LLM. "
+        "'first': the front-matter tagger, and the LLM where that misses a part or is more likely "
+        "wrong than right. 'primary': the tagger where it is confident "
+        "(ML_FRONT_TAGGER_MIN_CONFIDENCE), else the LLM. 'off': always the LLM. 'auto': 'first' "
+        "when the LLM is one of bibr's own models (what `--llm local` loads by default), 'off' "
+        "with any other. 'only': the tagger alone, whatever its confidence, as standard mode does.",
     )
     front_tagger_model_id: str | None = Field(
         "scienceverse/bibr-front-tagger",
         description="HF Hub repo id or local directory of the front-matter tagger's ONNX bundle "
-        "(an onnx/ directory with bibr_onnx.json). Only read when ML_FRONT_TAGGER_MODE is "
-        "'primary' or 'only'; null leaves the tagger off.",
+        "(an onnx/ directory with bibr_onnx.json). Not read when ML_FRONT_TAGGER_MODE is 'off'; "
+        "null leaves the tagger off.",
     )
     front_tagger_revision: str | None = Field(
         "3af857ad9ba4821f5e7033389a7b565d2a1d9107",
@@ -2333,7 +2439,8 @@ class MlOptions(_BibrSettings):
         ge=0.0,
         le=1.0,
         description="Lowest tag posterior on the title and author names (and mean on the "
-        "abstract) at which the tagger's answer replaces the LLM calls.",
+        "abstract) at which the tagger's answer replaces the LLM calls with "
+        "ML_FRONT_TAGGER_MODE=primary.",
     )
     classifiers_required: bool = Field(
         False,
@@ -2464,10 +2571,15 @@ class PipelineOptions(_BibrSettings):
     timeout: int = Field(300, description="Pipeline timeout in seconds.")
     mode: Literal["standard", "xl", "auto"] = Field(
         "standard",
-        description='Run mode: "standard" (default) runs local models only with no LLM call '
-        '(the front-matter tagger reads the title, authors and abstract), "xl" adds the '
-        'configured LLM and OCR backend, and "auto" runs xl when an LLM is configured and '
-        "standard otherwise. The --standard and --xl flags override it for one run.",
+        description='Run mode: "standard" (default) uses local models for metadata extraction '
+        "with no LLM call (the front-matter tagger reads the title, authors and abstract), "
+        '"xl" enables the configured LLM and OCR backend, and "auto" runs xl when an LLM is '
+        "configured and standard otherwise. OCR and Crossref enrichment are configured "
+        "separately: `bibr chew --standard` resets a saved OCR backend to text-layer unless "
+        "an explicit OCR option is passed, `bibr.chew(..., mode='standard')` and `bibr mcp "
+        "--standard` keep an explicitly configured OCR backend unless overridden (`ocr=False` "
+        "or `--no-ocr`), and `bibr serve --standard` routes to text-layer or the HTTP OCR "
+        "endpoint at `OCR_BASE_URL` unless overridden with `--ocr text-layer`.",
     )
     bibr_sha: str | None = Field(
         None,
@@ -2522,6 +2634,7 @@ class PipelineOptions(_BibrSettings):
         False,
         description="Start a new inference worker when it dies, instead of stopping bibr serve. "
         "Either way the requests in flight on the dead worker are answered with a 503 at once; "
+        "with true, async jobs still in the queue wait for the new worker; "
         "the default (false) stops the server so a supervisor restarts it.",
     )
     upload_spool_memory_bytes: int = Field(
@@ -2709,7 +2822,10 @@ class JobsOptions(_BibrSettings):
         description="Identifier of this bibr serve replica, recorded on each job it "
         "executes and reported as `replica` in job status. Defaults to `<hostname>:<pid>`.",
     )
-    ttl_seconds: int = Field(3600, description="TTL in seconds for completed job records.")
+    ttl_seconds: int = Field(
+        3600,
+        description="TTL in seconds for completed job records. bibr serve needs at least 1.",
+    )
     max_active: int = Field(32, description="Max admitted queued plus running jobs.")
     max_running: int = Field(
         8,
@@ -2924,13 +3040,16 @@ class GlobalSettings(_BibrSettings):
         False,
         description="Read the front matter with the local rules that put right what the tagger "
         "alone leaves wrong: author names and keywords it cut short, abstracts it split, "
-        "affiliations it left untagged, and the title's language. Standard mode sets it; an XL "
-        "run leaves those readings to the LLM.",
+        "affiliations it left untagged, and the title's language. A run that asks the tagger "
+        "sets it; where the LLM reads the front matter, those readings are left to it.",
     )
     EQUATION_REPAIR_GLITCHES: bool = Field(
         False,
-        description="Read statistic text through the equation rules and leave out a value whose "
-        "power of ten was not read, as a run with no LLM fallback needs. Standard mode sets it.",
+        description="Read statistic text through the deterministic glitch-repair rules and leave "
+        "out a value whose power of ten was not read. Standard mode sets it. Stays false by "
+        "default in XL so partial regex repairs do not starve the LLM equation fallback on "
+        "sentences with dropped threshold comparators (opt-in via EQUATION_REPAIR_GLITCHES=true "
+        "for bounded deterministic repair in XL).",
     )
     CITATION_RULE_TIER3: bool = Field(
         False,
@@ -2948,6 +3067,14 @@ class GlobalSettings(_BibrSettings):
         False,
         description="With no LLM, read the institution, department, city and country of each "
         "affiliation string with the local rules. Standard mode sets it; an XL run asks the LLM.",
+    )
+    CONTRIBUTION_RULES: bool = Field(
+        True,
+        description="Read each author's roles from the author-contributions statement with the "
+        "local rules. An XL run skips the LLM contribution prompt when all authors are already "
+        "covered and falls back to the LLM only for unresolved human authors (preserving local, "
+        "native JATS, and organization roles); when false, it asks the LLM for every paper. "
+        "Standard mode always uses the rules.",
     )
     SELF_CITATION_METADATA: bool = Field(
         True,
@@ -2977,9 +3104,11 @@ class GlobalSettings(_BibrSettings):
     # REF_SEG_STRATEGY=llm (CLI `--ref-seg llm`) to force the LLM segmenter.
     REF_SEG_STRATEGY: Literal["llm", "crf", "geom", "region"] | None = Field(
         "geom",
-        description='Reference-segmentation strategy: "geom" (default; local geometry GBM, cascades '
-        'region anchors -> LLM -> CRF), "region" (zero-cost layout-region anchors as primary tier), '
-        '"llm" (force the LLM segmenter), or "crf" (ModernBERT+CRF segmenter).',
+        description='Reference-segmentation strategy: "geom" (default; local line tagger and '
+        "geometry GBM, cascading through layout-region anchors, optional LLM, and the ONNX text "
+        'tagger / legacy CRF), "region" (zero-cost layout-region anchors as primary tier), '
+        '"llm" (force the LLM segmenter), or "crf" (ONNX text reference tagger by default; falls '
+        "back to the torch ModernBERT+CRF segmenter when REF_TEXT_SEG_MODEL_ID is null).",
     )
     REF_PARSE_STRATEGY: Literal["llm", "ner", "llm-chunked", "ref-llm", "off"] | None = Field(
         "ner",
@@ -3194,16 +3323,15 @@ class GlobalSettings(_BibrSettings):
         "Hub repo id; unset reads main. Ignored for a local directory.",
     )
     # Parser default is v8: mmBERT-small + feature-gated CRF on 1.60M leak-free BIO
-    # refs, published as one ONNX file (onnx/model.onnx), so it loads with ONNX Runtime
-    # only. A torch run (ML_RUNTIME=torch) needs a torch checkpoint here, such as the
-    # earlier v5.1 default scienceverse/bibr-parser-v5-1-ultrabert (0.8.0 pins its
-    # revision). The torch parser path
-    # (RefParser → FeatureGatedEncoderCRF, add_special_tokens=False) requires a
-    # v4-format checkpoint; the legacy v1 parser is no longer loadable here.
+    # refs, published as an ONNX bundle (onnx/model.onnx), so it runs through ONNX
+    # Runtime by default (including under ML_RUNTIME=torch when no torch weights are
+    # bundled). To load PyTorch weights instead, point this at a torch v4-format
+    # checkpoint such as scienceverse/bibr-parser-v5-1-ultrabert; legacy v1 parser
+    # checkpoints are no longer loadable here.
     NER_PARSER_CKPT: str = Field(
         "scienceverse/bibr-parser-v8-mmbert-small",
-        description="Local path or HF Hub repo id for the NER reference-parser checkpoint "
-        "(optionally suffixed :filename.pt). Requires a v4-format checkpoint.",
+        description="Local path or HF Hub repo id for the NER reference-parser bundle/checkpoint "
+        "(ONNX bundle or torch v4-format checkpoint, optionally suffixed :filename.pt).",
     )
     # Pin each checkpoint to an immutable commit SHA. This makes loads
     # reproducible and lets ``hf_hub_download`` serve the cached snapshot with no
@@ -3376,7 +3504,7 @@ class GlobalSettings(_BibrSettings):
         )
 
         if "max_concurrent_regions" not in self.ocr.model_fields_set:
-            self.ocr.max_concurrent_regions = 1 if pin_local_mlx else 16 * self.ocr.local_gpus
+            self.ocr.max_concurrent_regions = 1 if pin_local_mlx else 64 * self.ocr.local_gpus
         if pin_local_mlx and "concurrent_regions_per_file" not in self.ocr.model_fields_set:
             self.ocr.concurrent_regions_per_file = 1
         return self

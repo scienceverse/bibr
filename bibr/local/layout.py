@@ -1,9 +1,9 @@
 """Standalone layout detector for local pipeline.
 
-Local-pipeline variant of the shared PP-DocLayoutV3 core
-(:class:`bibr.layout_base.BaseLayoutDetector`): supports explicit
-``unload()`` for sequential GPU model loading across pipeline phases and
-runs inference in the default thread executor.
+Local-pipeline variant of the shared PP-DocLayout core (default PP-DocLayoutV4;
+:class:`bibr.layout_base.BaseLayoutDetector`): supports explicit ``unload()``
+for sequential GPU model loading across pipeline phases and runs inference in
+the default thread executor.
 """
 
 import gc
@@ -22,7 +22,7 @@ __all__ = ["LayoutDetector", "LABEL_TASK_MAPPING", "_LABEL_TO_TASK"]
 
 @register
 class LayoutDetector(BaseLayoutDetector):
-    """Standalone PP-DocLayoutV3 layout detector.
+    """Standalone PP-DocLayout layout detector (default PP-DocLayoutV4).
 
     Local-pipeline variant: supports explicit ``unload()`` for VRAM
     recovery and auto-detects device (cuda → mps → cpu).

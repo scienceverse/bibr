@@ -45,21 +45,15 @@ def smart_resize(
     return h_bar, w_bar
 
 
-def load_image_to_base64(
+def load_image_to_bytes(
     image_source,
     t_patch_size: int,
     max_pixels: int,
     image_format: str,
     patch_expand_factor: int = 1,
     min_pixels: int = 112 * 112,
-) -> str:
-    """Load an image from various sources and convert to base64.
-
-    Applies ``smart_resize`` to ensure dimensions are multiples of the
-    vision-transformer patch grid so GLM-OCR produces accurate output.
-
-    Supported inputs: PIL.Image, bytes, file path, data URL, base64 blob.
-    """
+) -> bytes:
+    """Load and smart-resize an image, returning raw encoded bytes (JPEG/PNG)."""
     import os
 
     def _try_decode_base64_to_image_bytes(s: str) -> bytes | None:
@@ -124,10 +118,37 @@ def load_image_to_base64(
 
     buffered = io.BytesIO()
     try:
-        image.save(buffered, format=image_format)
-        return base64.b64encode(buffered.getbuffer()).decode("ascii")
+        save_kwargs = {"compress_level": 1} if image_format.upper() == "PNG" else {}
+        image.save(buffered, format=image_format, **save_kwargs)
+        return buffered.getvalue()
     finally:
         buffered.close()
+
+
+def load_image_to_base64(
+    image_source,
+    t_patch_size: int,
+    max_pixels: int,
+    image_format: str,
+    patch_expand_factor: int = 1,
+    min_pixels: int = 112 * 112,
+) -> str:
+    """Load an image from various sources and convert to base64.
+
+    Applies ``smart_resize`` to ensure dimensions are multiples of the
+    vision-transformer patch grid so vision OCR models produce accurate output.
+
+    Supported inputs: PIL.Image, bytes, file path, data URL, base64 blob.
+    """
+    raw = load_image_to_bytes(
+        image_source,
+        t_patch_size=t_patch_size,
+        max_pixels=max_pixels,
+        image_format=image_format,
+        patch_expand_factor=patch_expand_factor,
+        min_pixels=min_pixels,
+    )
+    return base64.b64encode(raw).decode("ascii")
 
 
 def crop_image_region(

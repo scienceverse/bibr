@@ -112,6 +112,9 @@ jobs:
       - name: Check public source boundary
         run: python scripts/check_public_tree.py
 
+      - name: Verify pinned model contracts
+        run: uv run --locked python scripts/check_model_contracts.py
+
       - name: Check formatting
         run: uv run --locked ruff format --check .
 
@@ -437,7 +440,16 @@ jobs:
           tests/test_export_validation.py tests/test_evaluation.py
           tests/test_evaluate_new_fields.py tests/test_eval_audit_s2.py
           tests/test_feature_maturity_gate.py
+          tests/test_model_contracts.py
+          tests/export/test_schema_conformance.py
+          tests/export/test_v13_boundary_conformance.py
+          tests/export/test_reader_contract.py
+          tests/test_release_gates.py
           tests/evaluation/
+
+      - name: Verify offline shipped model manifests and smoke predictions
+        if: runner.environment == 'self-hosted'
+        run: uv run --locked python scripts/check_model_contracts.py --verify-manifests --offline
 
       - name: Prune uv cache
         if: always()

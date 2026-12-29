@@ -1,9 +1,10 @@
-"""``bibr inspect`` — human-readable summary of a bibr JSON export.
+"""``bibr inspect`` — human-readable summary of a bibr export.
 
-Reads a single extraction-output JSON file (a v11 or v12 export from
-``bibr.export.json_export.export_paper_to_json``) and prints title/authors/
-DOI/paper-type, structure counts (sections/sentences/tables/figures/
-equations), reference stats (bib count, in-text citation coverage,
+Reads a single extraction-output export (a v11–v13 export from
+``bibr.export.json_export.export_paper_to_json``, plus pre-v11 legacy
+exports that keep metadata under ``info``) and prints title/authors/
+DOI/paper-type, structure counts (sections/sentences [text rows]/tables/
+figures/equations/stats), reference stats (bib count, in-text citation coverage,
 enrichment state), the output-validation summary, and per-model LLM token
 usage.
 
@@ -43,37 +44,39 @@ from bibr.local.cli.process import (
 )
 from bibr.validation import payload_validation
 
+_BIBR_EXPORT_BLOCKS = (
+    "author",
+    "bib",
+    "xref",
+    "text",
+    "section",
+    "validation",
+    "extraction",
+    "equation",
+    "stat",
+)
+
 
 def _looks_like_bibr_export(data: Any) -> bool:
-    """A root ``schema_version`` is the v11 dispatch signal, so accept it
-    outright. Otherwise fall back to a top-level block that only a bibr export
-    would ever have (``author``, ``bib``, ``xref``, ``text``, ``section``,
-    ``validation``, ``extraction`` — ``PaperExport`` in bibr/export/models.py),
-    which keeps pre-v11 exports and the hand-built degraded fixture accepted
-    while still rejecting unrelated JSON such as an OpenAPI spec.
+    """Return True if *data* looks like a bibr JSON export (v11–v13 or legacy).
 
-    ``metadata`` and ``source`` are deliberately NOT in that list even though
-    v11 emits both: they are two of the most generic keys in JSON (a Jupyter
-    notebook has a top-level ``metadata``), so accepting them would make this
-    gate wave through foreign files and print an all-dashes report instead of
-    the promised exit-1. Every real v11 export carries ``schema_version``
-    anyway, so they add no reach."""
+    A string root ``schema_version`` is only accepted alongside at least one
+    export block (or ``metadata``/``source``/``info``/``paper_id``), so
+    non-export versioned JSON files such as bibr presets
+    (``{"schema_version": 1, "settings": ...}``) are rejected. Without
+    ``schema_version``, require an actual bibr export block so pre-v11 exports
+    and hand-built degraded fixtures still work while unrelated JSON (e.g. an
+    OpenAPI spec with ``info`` or a batch ledger record with only ``paper_id``)
+    is rejected."""
     if not isinstance(data, dict):
         return False
     if "schema_version" in data:
-        return True
-    return any(
-        key in data
-        for key in (
-            "author",
-            "bib",
-            "xref",
-            "text",
-            "section",
-            "validation",
-            "extraction",
+        if not isinstance(data["schema_version"], str):
+            return False
+        return any(
+            key in data for key in (*_BIBR_EXPORT_BLOCKS, "metadata", "source", "info", "paper_id")
         )
-    )
+    return any(key in data for key in _BIBR_EXPORT_BLOCKS)
 
 
 def _scalar(block: dict, key: str) -> str:
@@ -258,7 +261,8 @@ def _print_report(console, data: dict, source: str) -> None:
 
     metadata = data.get("metadata")
     if not isinstance(metadata, dict):
-        metadata = {}
+        legacy_info = data.get("info")
+        metadata = legacy_info if isinstance(legacy_info, dict) else {}
 
     console.print(f"[bold]bibr inspect[/bold] — {escape(source)}\n")
 

@@ -72,6 +72,69 @@ class TestSharedTableHeadersAndFlattening:
         ]
         assert detect_header_rows(grid_3, h_rule_after_row=[False, False, True, False]) == 3
 
+    def test_whole_numbers_under_a_spanner_are_column_labels(self):
+        """10.1016_j.mmr.2026.100085, 10.3389_fendo.2026.1955445, 10.34865_mb744074d9_2or."""
+        years = [
+            ["Indicator", "Number (million)", "Number (million)", "ASR", "ASR", "ASR"],
+            ["", "1990", "2023", "1990", "2023", "EAPC, 1990–2023"],
+            ["Incidence", "6.20", "9.38", "495.05", "605.58", "0.75 (0.59–0.91)"],
+            ["Prevalence", "125.68", "288.65", "11,806.18", "15,052.83", "0.89 (0.72–1.06)"],
+        ]
+        classes = [
+            [
+                "",
+                "Number of classes",
+                "Number of classes",
+                "Number of classes",
+                "Number of classes",
+            ],
+            ["Fit statistic", "1", "2", "3", "4"],
+            ["AIC", "699571.59", "612251.24", "593408.57", "587015.91"],
+        ]
+        doses = [
+            ["", "Konzentration", "Konzentration", "Konzentration", "Konzentration"],
+            ["", "0", "1", "3", "10"],
+            ["Lunge", "0,2", "1,4", "3,9", "12,1"],
+        ]
+        mixed = [
+            ["", "Study 1", "Study 1", "Study 2", "Study 2", "", "", ""],
+            ["", "M", "SD", "M", "SD", "1", "2", "3"],
+            ["1 AI attitude", "5.58", "1.57", "7.41", "1.82", "", "−.07", "−.07"],
+        ]
+        assert detect_header_rows(years, [(0, 0, 1, 2, 1.0), (0, 0, 3, 5, 1.0)]) == 2
+        assert detect_header_rows(classes, [(0, 0, 1, 4, 1.0)]) == 2
+        assert detect_header_rows(doses, [(0, 0, 1, 4, 1.0)]) == 2
+        assert detect_header_rows(mixed, [(0, 0, 1, 2, 1.0), (0, 0, 3, 4, 1.0)]) == 2
+
+    def test_a_first_data_row_of_whole_numbers_stays_in_the_body(self):
+        """10.1007_s11150-026-09856-y, 10.1021_acs.inorgchem.6c04386: every column has its label."""
+        labelled = [
+            ["Year (20xx)", "00", "01", "02", "03"],
+            ["Production", "257", "298", "312", "354"],
+            ["GDP, mining", "160", "183", "213", "220"],
+        ]
+        assert detect_header_rows(labelled) == 1
+        entries = [
+            ["entry", "CuI complex", "NMI load (mol %)", "reaction time", "conversion (%)"],
+            ["1", "[Cubipy]", "10", "25", "100"],
+            ["2", "[CuL2]", "10", "60", "51"],
+        ]
+        assert detect_header_rows(entries) == 1
+        # Counts under a spanner over two unlabelled columns: neither years nor in sequence.
+        counts = [
+            ["", "Group A", "Group A", "Group B", "Group B"],
+            ["N", "120", "135", "110", "140"],
+            ["Age", "45.2", "12.1", "44.9", "11.8"],
+        ]
+        assert detect_header_rows(counts, [(0, 0, 1, 2, 1.0), (0, 0, 3, 4, 1.0)]) == 1
+        # Measurements under a spanner.
+        measured = [
+            ["", "NSCLC", "NSCLC", "SCLC", "SCLC"],
+            ["Age", "72,0", "±10,0", "67,5", "±8,8"],
+            ["Size", "31,2", "±4,0", "29,5", "±3,8"],
+        ]
+        assert detect_header_rows(measured, [(0, 0, 1, 2, 1.0), (0, 0, 3, 4, 1.0)]) == 1
+
     def test_detect_header_rows_stops_at_confidence_interval_data_row(self):
         # Scientific tables with mean [CI_low, CI_high] or mean (SD) data cells
         # under repeated "[95%CI]" sub-headers must stop at header_rows=3, not eat row 3.

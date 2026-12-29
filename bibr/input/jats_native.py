@@ -111,6 +111,56 @@ _JATS_PUB_TYPE: dict[str, str] = {
 
 _ROR_ID_RE = re.compile(r"^(?:https?://ror\.org/)?(0[a-z0-9]{6}[0-9]{2})/?$", re.IGNORECASE)
 _REVIEW_ROUND_RE = re.compile(r"(?:\bround\s*|\br)([1-9][0-9]*)\b", re.IGNORECASE)
+_JATS_IN_PRESS_RE = re.compile(
+    r"\b(?:in\s+press|forthcoming|advance\s+online|epub\s+ahead\s+of\s+print"
+    r"|ahead\s+of\s+print|to\s+appear)\b",
+    re.IGNORECASE,
+)
+_MONTH_NAME_TO_NUM: dict[str, int] = {
+    "jan": 1,
+    "january": 1,
+    "feb": 2,
+    "february": 2,
+    "mar": 3,
+    "march": 3,
+    "apr": 4,
+    "april": 4,
+    "may": 5,
+    "jun": 6,
+    "june": 6,
+    "jul": 7,
+    "july": 7,
+    "aug": 8,
+    "august": 8,
+    "sep": 9,
+    "sept": 9,
+    "september": 9,
+    "oct": 10,
+    "october": 10,
+    "nov": 11,
+    "november": 11,
+    "dec": 12,
+    "december": 12,
+}
+
+
+def _parse_month_num(raw: str) -> int | None:
+    cleaned = raw.strip().rstrip(".").lower()
+    if not cleaned:
+        return None
+    if cleaned.isdigit():
+        val = int(cleaned)
+        return val if 1 <= val <= 12 else None
+    return _MONTH_NAME_TO_NUM.get(cleaned)
+
+
+def _parse_day_num(raw: str) -> int | None:
+    cleaned = raw.strip()
+    if cleaned.isdigit():
+        val = int(cleaned)
+        return val if 1 <= val <= 31 else None
+    return None
+
 
 # JATS <sub-article article-type="..."> / <response response-type="..."> → Schema 12.6 review_type.
 _REVIEW_TYPE_MAP: dict[str, str] = {
@@ -2792,13 +2842,6 @@ class JatsParser:
             self._process_container(foot, section_id, 0)
 
     @staticmethod
-    def _table_to_df(table_el) -> pd.DataFrame | None:
-        """Convert a JATS/XHTML ``<table>`` to a DataFrame; ``None`` on failure."""
-        if table_el is None:
-            return None
-        return JatsParser._tables_to_df([table_el])
-
-    @staticmethod
     def _tables_to_df(table_els: list, budget: TableBudget | None = None) -> pd.DataFrame | None:
         """Combine every ``<table>`` of a wrap into one DataFrame.
 
@@ -2875,6 +2918,7 @@ class JatsParser:
                         cname = (_attr(child, "colname") or "").strip()
                         raw_num = (_attr(child, "colnum") or "").strip()
                         cnum = int(raw_num) if raw_num.isdigit() and int(raw_num) > 0 else seq
+                        seq = cnum
                         if cname:
                             cmap[cname] = cnum
                     colspec_maps[owner] = cmap
@@ -2884,46 +2928,72 @@ class JatsParser:
             max_width = max_table_width(
                 len(all_trs), sum(map(len, row_cells)), max(map(len, row_cells), default=0)
             )
+            if cals_mode and colspec_maps:
+                max_colspec = max(
+                    (max(cmap.values(), default=0) for cmap in colspec_maps.values()),
+                    default=0,
+                )
+                if max_colspec > max_width:
+                    max_width = min(max_colspec, _MAX_COLSPAN)
             # The rowspans still open below each table's rows so far.
             spans: dict[object, TableSpans] = defaultdict(lambda: TableSpans(max_width))
             cut_tags = ("table", "tgroup", "row") if cals_mode else ("table", "tr")
 
-            def _cals_spans(cell, owner) -> tuple[int, int]:
+            def _cals_spans(cell, owner) -> tuple[int, int, int | None]:
                 raw_more = (_attr(cell, "morerows") or "").strip()
                 rowspan = _span(str(int(raw_more) + 1), _MAX_ROWSPAN) if raw_more.isdigit() else 1
                 namest = (_attr(cell, "namest") or "").strip()
                 nameend = (_attr(cell, "nameend") or "").strip()
+                colname = (_attr(cell, "colname") or "").strip()
+                cmap = colspec_maps.get(owner, {})
                 colspan = 1
-                if namest and nameend:
-                    cmap = colspec_maps.get(owner, {})
-                    s_col, e_col = cmap.get(namest), cmap.get(nameend)
-                    if s_col is not None and e_col is not None and e_col >= s_col:
-                        colspan = _span(str(e_col - s_col + 1), _MAX_COLSPAN)
-                return rowspan, colspan
+                start_col: int | None = None
+                if namest:
+                    s_col = cmap.get(namest)
+                    if s_col is not None and s_col >= 1:
+                        start_col = s_col - 1
+                        e_col = cmap.get(nameend) if nameend else None
+                        if e_col is not None and e_col >= s_col:
+                            colspan = _span(str(e_col - s_col + 1), _MAX_COLSPAN)
+                elif colname:
+                    c_col = cmap.get(colname)
+                    if c_col is not None and c_col >= 1:
+                        start_col = c_col - 1
+                return rowspan, colspan, start_col
 
             def cells(tr, row_els) -> list[str] | None:
                 owner = owners[tr]
 
-                def read_cell(c) -> tuple[str, int, int]:
+                def read_cell(c) -> tuple[str, int, int, int | None]:
                     # Nested tables and rows are read separately. Stop at
                     # their boundaries to avoid walking their text twice.
                     text = collapse_ws(_Walker(None, cut=cut_tags).run(c)).strip()
                     if cals_mode:
-                        rowspan, colspan = _cals_spans(c, owner)
+                        rowspan, colspan, start_col = _cals_spans(c, owner)
                     else:
                         rowspan = _span(c.get("rowspan"), _MAX_ROWSPAN)
                         colspan = _span(c.get("colspan"), _MAX_COLSPAN)
-                    return text, rowspan, colspan
+                        start_col = None
+                    return text, rowspan, colspan, start_col
 
                 return spans[owner].expand_row(row_els, read_cell)
 
             row_tag = "row" if cals_mode else "tr"
             thead = _first_desc(tables[0], "thead")
-            header_tr = None
+            header_trs: list = []
             if thead is not None:
-                header_tr = next((tr for tr in thead.iter() if _ln(tr) == row_tag), None)
-            if header_tr is None:
-                header_tr = all_trs[0]
+                first_owner = owners.get(all_trs[0])
+                header_trs = [
+                    tr
+                    for tr in thead.iter()
+                    if _ln(tr) == row_tag and owners.get(tr) is first_owner
+                ]
+            if not header_trs:
+                header_trs = [all_trs[0]]
+            # Guard against pathological XMLs placing the entire table inside <thead>.
+            if len(header_trs) > 6 or (len(header_trs) == len(all_trs) and len(header_trs) > 4):
+                header_trs = [header_trs[0]]
+
             # The table is measured as to_html renders it, row by row.
             size = budget.size()
             grid: dict = {}
@@ -2936,29 +3006,55 @@ class JatsParser:
                     refuse("text passes the table size limits")
                     return None
                 grid[tr] = row
-            header = grid[header_tr]
-            # Later tables repeat the header print; a repeated header row adds
-            # no tokens beyond the header itself, so drop exact repeats while
-            # keeping any differing header as a data row.
-            data: list[list[str]] = [
-                row
-                for tr, row in grid.items()
-                if tr is not header_tr and not (header and row == header)
-            ]
-            width = max([len(header), *[len(r) for r in data]], default=0)
+
+            header_tr_set = set(header_trs)
+            raw_headers = [grid[tr] for tr in header_trs]
+            first_owner = owners.get(header_trs[0])
+            if len(raw_headers) == 1:
+                header = raw_headers[0]
+                # Later tables repeat the header print; a repeated header row adds
+                # no tokens beyond the header itself, so drop exact repeats while
+                # keeping any differing header as a data row.
+                data: list[list[str]] = [
+                    row
+                    for tr, row in grid.items()
+                    if tr not in header_tr_set and not (header and row == header)
+                ]
+                header_rows_list = [header]
+            else:
+                non_empty_headers = [r for r in raw_headers if any(r)] or [raw_headers[0]]
+                header_row_tuples = {tuple(r) for r in non_empty_headers}
+                data = [
+                    row
+                    for tr, row in grid.items()
+                    if tr not in header_tr_set
+                    and not (owners.get(tr) is not first_owner and tuple(row) in header_row_tuples)
+                ]
+                header_rows_list = non_empty_headers
+
+            width = max(
+                [*[len(h) for h in header_rows_list], *[len(r) for r in data]],
+                default=0,
+            )
             if width == 0:
                 return None
             # One wide row padding many short ones, as HTML tables are bounded.
-            rows = len(data) + 1
-            if width > max_table_width(rows, len(header) + sum(map(len, data)), width):
+            rows = len(data) + len(header_rows_list)
+            total_cells = sum(map(len, header_rows_list)) + sum(map(len, data))
+            if width > max_table_width(rows, total_cells, width):
                 refuse("pads its rows far past its cells")
                 return None
             if not budget.charge(size, rows * width):
                 refuse("cells pass the document's table cell limit")
                 return None
-            header = header + [""] * (width - len(header))
+            padded_headers = [h + [""] * (width - len(h)) for h in header_rows_list]
             data = [r + [""] * (width - len(r)) for r in data]
-            return pd.DataFrame(data, columns=header)
+            columns: pd.Index | list[str]
+            if len(padded_headers) == 1:
+                columns = padded_headers[0]
+            else:
+                columns = pd.MultiIndex.from_arrays(padded_headers)
+            return pd.DataFrame(data, columns=columns)
         except Exception:  # noqa: BLE001 — any malformed table degrades to skip
             return None
 
@@ -3250,15 +3346,61 @@ class JatsParser:
         authors = self._person_names(ec, "author")
         editors = self._person_names(ec, "editor")
 
-        year_text = _text(_first_desc(ec, "year"))
+        year_el = _first_desc(ec, "year")
+        year_text = _text(year_el)
         year: int | None = None
+        year_suffix: str | None = None
         if year_text:
-            digits = "".join(c for c in year_text if c.isdigit())
-            if len(digits) >= 4:
-                try:
-                    year = int(digits[:4])
-                except ValueError:
-                    year = None
+            m_year = re.search(r"(?<!\d)((?:1[5-9]|20)\d{2})\s*([a-zA-Z])(?![a-zA-Z])", year_text)
+            if m_year:
+                year = int(m_year.group(1))
+                year_suffix = m_year.group(2).lower()
+            else:
+                digits = "".join(c for c in year_text if c.isdigit())
+                if len(digits) >= 4:
+                    try:
+                        year = int(digits[:4])
+                    except ValueError:
+                        year = None
+
+        date: str | None = None
+        if year_el is not None:
+            iso_year = (_attr(year_el, "iso-8601-date") or "").strip()
+            if len(iso_year) > 4 and re.match(r"^\d{4}-\d{2}(?:-\d{2})?$", iso_year):
+                date = iso_year
+        if date is None:
+            date_el = _first_desc(ec, "date")
+            if date_el is not None:
+                iso_date_attr = (_attr(date_el, "iso-8601-date") or "").strip()
+                if re.match(r"^\d{4}-\d{2}(?:-\d{2})?$", iso_date_attr):
+                    date = iso_date_attr
+                    if year is None:
+                        year = int(iso_date_attr[:4])
+        if date is None and year is not None:
+            month_el = next(
+                (
+                    el
+                    for el in ec.iter()
+                    if _ln(el) == "month"
+                    and not any(_ln(a) == "date-in-citation" for a in el.iterancestors())
+                ),
+                None,
+            )
+            day_el = next(
+                (
+                    el
+                    for el in ec.iter()
+                    if _ln(el) == "day"
+                    and not any(_ln(a) == "date-in-citation" for a in el.iterancestors())
+                ),
+                None,
+            )
+            mm = _parse_month_num(_text(month_el)) if month_el is not None else None
+            dd = _parse_day_num(_text(day_el)) if day_el is not None else None
+            if mm is not None and dd is not None:
+                date = f"{year:04d}-{mm:02d}-{dd:02d}"
+            elif mm is not None:
+                date = f"{year:04d}-{mm:02d}"
 
         title = (
             _text(_first_desc(ec, "article-title"))
@@ -3269,12 +3411,28 @@ class JatsParser:
 
         from bibr.utils.text import normalize_doi
 
-        doi = None
+        doi: str | None = None
+        pmid: str | None = None
+        arxiv: str | None = None
         for pid in ec.iter():
-            if _ln(pid) == "pub-id" and (_attr(pid, "pub-id-type") or "").strip().lower() == "doi":
-                raw_doi = _text(pid) or None
-                doi = normalize_doi(raw_doi) or raw_doi
-                break
+            if _ln(pid) != "pub-id":
+                continue
+            pid_type = (_attr(pid, "pub-id-type") or "").strip().lower()
+            raw_val = _text(pid) or None
+            if not raw_val:
+                continue
+            if pid_type == "doi" and doi is None:
+                doi = normalize_doi(raw_val) or raw_val
+            elif pid_type == "pmid" and pmid is None:
+                pmid = raw_val
+            elif arxiv is None and (
+                pid_type == "arxiv" or re.match(r"^arxiv\s*:", raw_val, re.IGNORECASE)
+            ):
+                arxiv = raw_val
+
+        eloc_text = _text(_first_desc(ec, "elocation-id"))
+        if arxiv is None and eloc_text and re.match(r"^arxiv\s*:", eloc_text, re.IGNORECASE):
+            arxiv = eloc_text
 
         url = None
         ext = _first_desc(ec, "ext-link")
@@ -3287,6 +3445,45 @@ class JatsParser:
                 raw_href = _attr(uri, "href") or _text(uri) or ""
                 url = _normalize_ext_href(uri, raw_href)
 
+        edition = _text(_first_desc(ec, "edition")) or None
+        version = _text(_first_desc(ec, "version")) or None
+        series = _text(_first_desc(ec, "series")) or None
+
+        access_date: str | None = None
+        date_in_cits = [el for el in ec.iter() if _ln(el) == "date-in-citation"]
+        if date_in_cits:
+            preferred = next(
+                (
+                    el
+                    for el in date_in_cits
+                    if any(
+                        tok in (_attr(el, "content-type") or "").lower()
+                        for tok in ("access", "cit", "retriev")
+                    )
+                ),
+                date_in_cits[0],
+            )
+            access_date = (
+                _text(preferred) or (_attr(preferred, "iso-8601-date") or "").strip() or None
+            )
+
+        note_parts = [
+            txt for el in ec.iter() if _ln(el) in ("comment", "annotation") and (txt := _text(el))
+        ]
+        note = "; ".join(note_parts) or None
+
+        in_press_haystack = " ".join(
+            part
+            for part in (
+                year_text,
+                note or "",
+                access_date or "",
+                _text(_first_desc(ec, "season")),
+            )
+            if part
+        )
+        is_in_press = bool(_JATS_IN_PRESS_RE.search(in_press_haystack))
+
         pub_type = _attr(ec, "publication-type")
         bib_type: str | None = None
         if pub_type:
@@ -3296,12 +3493,11 @@ class JatsParser:
         return PaperReference(
             bib_id=pos,
             title=title or "",
-            first_page=_text(_first_desc(ec, "fpage"))
-            or _text(_first_desc(ec, "elocation-id"))
-            or None,
+            first_page=_text(_first_desc(ec, "fpage")) or eloc_text or None,
             volume=_text(_first_desc(ec, "volume")) or None,
             authors=authors or None,
             year=year,
+            year_suffix=year_suffix,
             container=container,
             doi=doi,
             bib_type=bib_type,
@@ -3310,6 +3506,15 @@ class JatsParser:
             editors=editors or None,
             publisher=_text(_first_desc(ec, "publisher-name")) or None,
             url=url,
+            date=date,
+            edition=edition,
+            version=version,
+            is_in_press=is_in_press,
+            arxiv=arxiv,
+            pmid=pmid,
+            series=series,
+            access_date=access_date,
+            note=note,
         )
 
     @staticmethod

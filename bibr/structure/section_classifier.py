@@ -34,17 +34,22 @@ from bibr.structure.section_classifier_common import (
     HeaderContext as HeaderContext,
 )
 from bibr.structure.section_classifier_common import (
+    HeadingForm,
     SectionPrediction,
     _position_bucket,
+    clean_raw_heading,
+    model_heading_form,
+    resolve_heading_form,
 )
 from bibr.utils.locks import inference_lock_for
 from bibr.utils.model_overrides import note_inference_failure, note_inference_success
 from bibr.utils.text import normalize_text
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from bibr.clients.llm_protocol import LlmClient
+    from bibr.paper_contents import PaperSection
     from bibr.pipeline.classifier_resources import ClassifierResources
     from bibr.structure.section_classifier_common import SectionClassifier
 
@@ -107,11 +112,6 @@ def _normalize_header_echo(header: str | None) -> str:
 
 
 _model_cache: ClassifierCache[SectionClassifier] = ClassifierCache("section")
-
-
-def _get_trained_model(settings: GlobalSettings | None = None) -> SectionClassifier | None:
-    """Load the configured classifier. Async callers must use _get_trained_model_async."""
-    return _model_cache.get(section_classifier_common.load_section_classifier, settings)
 
 
 async def _get_trained_model_async(
@@ -203,12 +203,62 @@ def _collapsed_below_threshold(canonical: CanonicalSection, is_top_level: bool |
 
     :func:`_classify_trained_batch` sets ``is_top_level`` to ``None`` only
     for that case; the model's genuine ``unknown`` class predictions carry a
-    real ``is_top_level`` bool (confidently unknown). The two need different
-    handling — collapses lost information the LLM can recover, while a
-    confident unknown is itself a prediction — but escalation currently
-    covers both (see below), so this only labels them for now.
+    real ``is_top_level`` bool (confidently unknown).
     """
     return canonical == CanonicalSection.UNKNOWN and is_top_level is None
+
+
+def _is_confident_unknown(
+    canonical: CanonicalSection,
+    score: float,
+    is_top_level: bool | None,
+) -> bool:
+    """True when the trained model actively predicted ``unknown`` at trusted confidence.
+
+    Trusted ``unknown`` predictions (``score >= TRUSTED_TYPE_CONFIDENCE`` with a
+    real ``is_top_level`` bool) are neither blindly escalated to the LLM nor
+    overwritten by an untrusted ``alias_prior`` (``0.6``).
+    """
+    return (
+        canonical == CanonicalSection.UNKNOWN
+        and is_top_level is not None
+        and score >= TRUSTED_TYPE_CONFIDENCE
+    )
+
+
+def _llm_body_snippet_key(body: str) -> str:
+    """Body snippet text as rendered into :func:`_classify_llm_batch`."""
+    return body[:500].replace("\n", " ").strip() if body else ""
+
+
+def _active_heading_form(
+    model: object | None,
+    *,
+    classifier_resources: ClassifierResources | None,
+    settings: GlobalSettings,
+) -> HeadingForm:
+    """Resolve whether the active trained classifier expects raw or normalized headings."""
+    model_id = settings.ml.section_classifier_model_id
+    revision = settings.ml.section_classifier_revision
+    if classifier_resources is not None:
+        if getattr(classifier_resources, "heading_form", None) is not None:
+            return model_heading_form(
+                classifier_resources,
+                model_id=model_id,
+                revision=revision,
+            )
+        managed = getattr(classifier_resources, "_section", None)
+        if managed is not None:
+            managed_model = getattr(managed, "model", None)
+            managed_id = getattr(managed, "model_id", None) or model_id
+            managed_rev = getattr(managed, "revision", None) or revision
+            return model_heading_form(
+                managed_model,
+                model_id=managed_id,
+                revision=managed_rev,
+            )
+        return resolve_heading_form(model_id=model_id, revision=revision)
+    return model_heading_form(model, model_id=model_id, revision=revision)
 
 
 # Single source of truth for the section types the LLM classifier may return,
@@ -268,6 +318,27 @@ def _llm_section_type_prompt_block() -> str:
 _ALIAS_EXACT_LOOKUP: dict[str, CanonicalSection] = {
     alias: section for section, aliases in CANONICAL_SECTION_ALIASES.items() for alias in aliases
 }
+# Names that count only as the whole heading.
+_WHOLE_HEADINGS: dict[str, CanonicalSection] = {
+    # The end matter that Nature's journals, PeerJ and the American Chemical Society print
+    # under one heading: supplementary files, statements, rights.
+    "additional information": CanonicalSection.ENDNOTE,
+    "additional information and declarations": CanonicalSection.ENDNOTE,
+    "associated content": CanonicalSection.ENDNOTE,
+    # The American Psychological Association asks for this part of the methods. It says
+    # where the data, materials and code are. "Transparency" alone heads end notes.
+    "transparency and openness": CanonicalSection.OPEN_DATA,
+    "transparency and openness statement": CanonicalSection.OPEN_DATA,
+    "transparency and openness statements": CanonicalSection.OPEN_DATA,
+    "openness and transparency": CanonicalSection.OPEN_DATA,
+    "openness and transparency statement": CanonicalSection.OPEN_DATA,
+    "study area": CanonicalSection.METHODS,
+    "study areas": CanonicalSection.METHODS,
+    "study site": CanonicalSection.METHODS,
+    "study sites": CanonicalSection.METHODS,
+}
+# What stays of a number or a bullet, and a colon: "2 | Study Area", "3) Case report:", "■ NOTES".
+_NUMBER_REST = " |)■:"
 # The subject of a disclosure matters. Match these labels in full so a
 # topical heading such as "Attitudes toward AI disclosure" stays eligible
 # for body classification.
@@ -297,6 +368,20 @@ _AI_STATEMENT_RE = re.compile(
 
 _AI_STATEMENT_WORD_RE = re.compile(r"statement|declaration|manuscript|writing process")
 
+# The main part of a case report.
+_CASE_REPORT_RE = re.compile(
+    r"(?:clinical )?case (?:report|presentation|description)s?"
+    r"|(?:report|presentation|description) of (?:the |a )?(?:clinical )?cases?"
+    r"|caso cl[ií]nico|cas clinique|fallbericht|(?:relato|reporte) del? caso|relato do caso"
+    r"|(?:presentaci[oó]n|descripci[oó]n) del caso|pr[eé]sentation du cas"
+)
+
+# How a letter opens.
+_SALUTATION_RE = re.compile(
+    r"(?:dear (?:sirs?|madam|sir or madam|editors?(?:[- ]in[- ]chief)?)|to the editors?|sirs?)"
+    r"\s*[,:;!–—-]*"
+)
+
 
 def is_ai_statement(header_text: str) -> bool:
     """Whether a heading opens a statement on the use of AI."""
@@ -310,6 +395,31 @@ def may_be_ai_topic(header_text: str) -> bool:
         is_ai_statement(header_text)
         and _AI_STATEMENT_WORD_RE.search(normalize_text(header_text)) is None
     )
+
+
+def type_case_reports(sections: Iterable[PaperSection]) -> None:
+    """Type "Case report" below the abstract or introduction as methods, as PubMed does.
+
+    Above a title "CASE REPORT" is the kind of article.
+    """
+    opening = (CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS, CanonicalSection.INTRODUCTION)
+    text_began = False
+    for section in sections:
+        header = normalize_text(section.header or "").strip(_NUMBER_REST)
+        if (
+            text_began
+            and section.level > 0
+            and section.section_type != CanonicalSection.ABSTRACT
+            and _CASE_REPORT_RE.fullmatch(header)
+        ):
+            section.section_type = CanonicalSection.METHODS
+            section.classification_source, section.classification_score = "exact_alias", 1.0
+        text_began = text_began or section.section_type in opening
+
+
+def is_salutation(header_text: str) -> bool:
+    """Whether a heading is the salutation of a letter ("Dear Editor,")."""
+    return _SALUTATION_RE.fullmatch(normalize_text(header_text)) is not None
 
 
 # Some topics share the classifier's vocabulary with interest declarations.
@@ -409,7 +519,7 @@ def _classify_lookup_full(header_text: str) -> tuple[CanonicalSection, float, bo
     header = header_text.lower()  # defensive: never trust the caller to normalize
 
     # Direct Lookup (O(1) via precomputed reverse dict)
-    exact = _ALIAS_EXACT_LOOKUP.get(header)
+    exact = _ALIAS_EXACT_LOOKUP.get(header) or _WHOLE_HEADINGS.get(header.strip(_NUMBER_REST))
     if exact is not None:
         return exact, 1.0, True
     if _AI_STATEMENT_RE.fullmatch(header):
@@ -726,21 +836,35 @@ async def classify_headers_batch_async(
     llm_tier = not is_skipped(llm_client)
     n = len(header_texts)
     results: list[tuple[CanonicalSection, float, bool | None, str | None] | None] = [None] * n
+    # Maintain three distinct heading representations per section:
+    # 1. Original printed heading (header_texts[i]): provenance, display,
+    #    author-metadata, date/version furniture, and disclosure-topic checks.
+    # 2. Whitespace-cleaned raw heading (cleaned_raw_headers[i]): preserves
+    #    case, digits, and periods while stripping control characters and
+    #    collapsing tracked single letters ("A B S T R A C T" -> "ABSTRACT").
+    #    Fed to raw-heading models (v7) and LLM prompts.
+    # 3. Normalized heading (clean_text): lowercased with digits/periods
+    #    stripped for exact/substring alias lookup, alias_priors, and
+    #    normalized-model bundles (v5/v6).
+    cleaned_raw_headers = [clean_raw_heading(text) for text in header_texts]
     unknown_indices: list[int] = []
-    unknown_texts: list[str] = []
+    unknown_clean_texts: list[str] = []
+    unknown_raw_texts: list[str] = []
     unknown_bodies: list[str] = []
     unknown_scopes: list[str | None] = []
-    # Raw (un-normalized) neighbor headers and relative position, one per
-    # unknown — only consumed by the trained-model path's composite dedup key.
+    # Whitespace-cleaned raw neighbor headers and relative position, one per
+    # unknown — consumed by the trained-model path and its composite dedup key.
     unknown_prev: list[str] = []
     unknown_next: list[str] = []
     unknown_relpos: list[float] = []
     # Untrusted alias hits (generic alias inside a longer header): fallback
-    # prior per normalized header text, applied only when model+LLM say UNKNOWN.
+    # prior per normalized header text, applied only when model+LLM leave a
+    # non-confident UNKNOWN.
     alias_priors: dict[str, CanonicalSection] = {}
 
     for i, text in enumerate(header_texts):
         clean_text = normalize_text(text)
+        raw_text = cleaned_raw_headers[i]
         if is_author_metadata_heading(text):
             # A block of author metadata ("Correspondence to", "Author details",
             # "ORCID iDs") is a note about the authors: not body text and not an
@@ -775,20 +899,22 @@ async def classify_headers_batch_async(
                 if section != CanonicalSection.UNKNOWN:
                     alias_priors[clean_text] = section
                 unknown_indices.append(i)
-                unknown_texts.append(clean_text)
+                unknown_clean_texts.append(clean_text)
+                unknown_raw_texts.append(raw_text or clean_text)
                 unknown_bodies.append(
                     body_snippets[i] if body_snippets and i < len(body_snippets) else ""
                 )
                 unknown_scopes.append(
                     scope_context[i] if scope_context and i < len(scope_context) else None
                 )
-                unknown_prev.append(header_texts[i - 1] if i > 0 else "")
-                unknown_next.append(header_texts[i + 1] if i < n - 1 else "")
+                unknown_prev.append(cleaned_raw_headers[i - 1] if i > 0 else "")
+                unknown_next.append(cleaned_raw_headers[i + 1] if i < n - 1 else "")
                 unknown_relpos.append(i / max(n - 1, 1))
             else:
                 results[i] = (CanonicalSection.UNKNOWN, 0.0, None, None)
 
-    if unknown_texts:
+    if unknown_indices:
+        model: SectionClassifier | None = None
         trained_available = classifier_resources is not None
         if not trained_available:
             model = (
@@ -800,25 +926,43 @@ async def classify_headers_batch_async(
             if not trained_available and effective.ml.section_classifier_model_id:
                 _note_section_classifier_degraded(degradation_warnings, llm_tier=llm_tier)
         if trained_available:
-            # Composite dedup key: header text alone collapses two headers
-            # with the same wording but different document context (e.g. two
-            # "Participants" sections in different studies) onto one
-            # prediction. Folding in prev/next heading + position bucket
-            # keeps such pairs distinct for the trained model.
-            keys = [
-                f"{t}\x1f{p}\x1f{nx}\x1f{_position_bucket(rp)}"
-                for t, p, nx, rp in zip(
-                    unknown_texts, unknown_prev, unknown_next, unknown_relpos, strict=True
+            if (
+                classifier_resources is not None
+                and not getattr(classifier_resources, "started", True)
+                and callable(getattr(classifier_resources, "start", None))
+            ):
+                await classifier_resources.start()
+            heading_form = _active_heading_form(
+                model,
+                classifier_resources=classifier_resources,
+                settings=effective,
+            )
+            unknown_model_headings = (
+                unknown_raw_texts if heading_form == "raw" else unknown_clean_texts
+            )
+            # Composite dedup key matching every field consumed by
+            # _build_input_text (heading, prev/next heading, position bucket,
+            # and the 1,500-char body slice) so identically worded headings with
+            # distinct bodies or contexts never collapse onto one prediction.
+            trained_keys = [
+                (h, p, nx, _position_bucket(rp), body[:1500])
+                for h, p, nx, rp, body in zip(
+                    unknown_model_headings,
+                    unknown_prev,
+                    unknown_next,
+                    unknown_relpos,
+                    unknown_bodies,
+                    strict=True,
                 )
             ]
-            first_idx_for_key: dict[str, int] = {}
-            for local_idx, key in enumerate(keys):
+            first_idx_for_key: dict[tuple[str, str, str, str, str], int] = {}
+            for local_idx, key in enumerate(trained_keys):
                 first_idx_for_key.setdefault(key, local_idx)
             unique_keys = list(first_idx_for_key.keys())
 
             items = [
                 HeaderContext(
-                    heading=unknown_texts[li],
+                    heading=unknown_model_headings[li],
                     body=unknown_bodies[li],
                     relative_position=unknown_relpos[li],
                     prev_heading=unknown_prev[li],
@@ -864,46 +1008,68 @@ async def classify_headers_batch_async(
                 if effective.ml.section_classifier_model_id:
                     _note_section_classifier_degraded(degradation_warnings, llm_tier=llm_tier)
                 trained_results = [(CanonicalSection.UNKNOWN, 0.0, None)] * len(unique_keys)
-            unique_map: dict[str, tuple[CanonicalSection, float, bool | None, str | None]] = {
+            trained_by_key: dict[
+                tuple[str, str, str, str, str],
+                tuple[CanonicalSection, float, bool | None, str | None],
+            ] = {
                 key: (
                     *trained_results[j],
                     "model" if trained_results[j][0] != CanonicalSection.UNKNOWN else None,
                 )
                 for j, key in enumerate(unique_keys)
             }
-            # Low-confidence predictions collapsed to UNKNOWN by
-            # _classify_trained_batch, alongside the model's own confident
-            # 'unknown' class predictions (see _collapsed_below_threshold).
-            # Discarding the collapsed ones loses information the LLM tier
-            # can recover (rare classes like ethics are exactly where the
-            # trained model is weakest), so the misses are escalated — and
-            # the confident unknowns escalate with them for now: narrowing
-            # escalation to collapses-only needs a val-set measurement
-            # showing it does not lose section types, which this change
-            # does not attempt.
+            per_unknown: list[tuple[CanonicalSection, float, bool | None, str | None]] = [
+                trained_by_key[key] for key in trained_keys
+            ]
+
+            # Escalate uncertain UNKNOWN predictions (below-threshold collapses
+            # or low-confidence unknown) to the LLM tier, while keeping trusted
+            # high-confidence 'unknown' predictions intact.
             if effective.ml.section_classifier_llm_escalation and llm_tier:
-                esc_keys = [k for k in unique_keys if unique_map[k][0] == CanonicalSection.UNKNOWN]
+                esc_indices = [
+                    li
+                    for li, (canon, score, is_top, _src) in enumerate(per_unknown)
+                    if canon == CanonicalSection.UNKNOWN
+                    and not _is_confident_unknown(canon, score, is_top)
+                ]
                 n_collapsed = sum(
                     1
-                    for k in esc_keys
-                    if _collapsed_below_threshold(unique_map[k][0], unique_map[k][2])
+                    for li in esc_indices
+                    if _collapsed_below_threshold(per_unknown[li][0], per_unknown[li][2])
+                )
+                n_confident_unknown = sum(
+                    1
+                    for canon, score, is_top, _src in per_unknown
+                    if _is_confident_unknown(canon, score, is_top)
                 )
                 logger.debug(
-                    "Section LLM escalation: %d collapsed below threshold, %d confidently unknown",
+                    "Section LLM escalation: %d escalating (%d collapsed below threshold), "
+                    "%d confident unknown kept",
+                    len(esc_indices),
                     n_collapsed,
-                    len(esc_keys) - n_collapsed,
+                    n_confident_unknown,
                 )
-                if esc_keys:
-                    # Dedupe by plain header text within the LLM sub-call —
-                    # the LLM prompt has no use for position/neighbor context,
-                    # so distinct keys sharing text would otherwise bloat it.
-                    esc_text_for_key = {k: unknown_texts[first_idx_for_key[k]] for k in esc_keys}
-                    first_idx_for_text: dict[str, int] = {}
-                    for k in esc_keys:
-                        first_idx_for_text.setdefault(esc_text_for_key[k], first_idx_for_key[k])
-                    esc_texts = list(first_idx_for_text.keys())
-                    esc_bodies = [unknown_bodies[first_idx_for_text[t]] for t in esc_texts]
-                    esc_scopes = [unknown_scopes[first_idx_for_text[t]] for t in esc_texts]
+                if esc_indices:
+                    # Dedupe on the full LLM-visible context (raw heading,
+                    # rendered body snippet, and study scope) so identically
+                    # worded headings with different bodies/scopes stay distinct.
+                    esc_key_for_li = {
+                        li: (
+                            unknown_raw_texts[li],
+                            _llm_body_snippet_key(unknown_bodies[li]),
+                            unknown_scopes[li],
+                        )
+                        for li in esc_indices
+                    }
+                    first_li_for_esc_key: dict[tuple[str, str, str | None], int] = {}
+                    for li in esc_indices:
+                        first_li_for_esc_key.setdefault(esc_key_for_li[li], li)
+                    unique_esc_keys = list(first_li_for_esc_key.keys())
+                    esc_texts = [
+                        unknown_raw_texts[first_li_for_esc_key[k]] for k in unique_esc_keys
+                    ]
+                    esc_bodies = [unknown_bodies[first_li_for_esc_key[k]] for k in unique_esc_keys]
+                    esc_scopes = [unknown_scopes[first_li_for_esc_key[k]] for k in unique_esc_keys]
                     scope_kwargs: dict = {"scope_context": esc_scopes} if any(esc_scopes) else {}
                     llm_kwargs = {
                         "body_snippets": esc_bodies if any(esc_bodies) else None,
@@ -915,43 +1081,47 @@ async def classify_headers_batch_async(
                     if degradation_warnings is not None:
                         llm_kwargs["degradation_warnings"] = degradation_warnings
                     llm_results = await _classify_llm_batch(esc_texts, **llm_kwargs)
-                    text_result_map = dict(zip(esc_texts, llm_results, strict=True))
-                    for k in esc_keys:
-                        canon, score = text_result_map[esc_text_for_key[k]]
+                    esc_result_map = dict(zip(unique_esc_keys, llm_results, strict=True))
+                    for li in esc_indices:
+                        canon, score = esc_result_map[esc_key_for_li[li]]
                         if canon != CanonicalSection.UNKNOWN:
-                            # Deferred with the escalation narrowing below:
-                            # keeping the model's is_top_level here would move
-                            # exported levels/parents for LLM-typed headings,
-                            # which needs a val-set hierarchy measurement
-                            # first. The LLM tier predicts no hierarchy.
-                            unique_map[k] = (canon, score, None, "llm")
+                            # Preserve the model's hierarchy prediction (including
+                            # explicit False) when the LLM replaces only the type.
+                            existing_is_top = per_unknown[li][2]
+                            per_unknown[li] = (canon, score, existing_is_top, "llm")
 
-            # Last-resort fallback: model and LLM both said UNKNOWN, but the
-            # header did contain a known alias — better a weak alias signal
-            # than UNKNOWN (folded into the previous section downstream).
-            for k in unique_keys:
-                text = unknown_texts[first_idx_for_key[k]]
-                prior = alias_priors.get(text)
-                if prior is not None and unique_map[k][0] == CanonicalSection.UNKNOWN:
-                    unique_map[k] = (prior, _ALIAS_PRIOR_SCORE, None, "alias_prior")
+            # Last-resort fallback: model and LLM left a non-confident UNKNOWN,
+            # and the normalized header contained an untrusted alias. Confident
+            # 'unknown' verdicts are never overwritten by the 0.6 prior.
+            for li in range(len(unknown_indices)):
+                canon, score, existing_is_top, _src = per_unknown[li]
+                if canon != CanonicalSection.UNKNOWN or _is_confident_unknown(
+                    canon, score, existing_is_top
+                ):
+                    continue
+                prior = alias_priors.get(unknown_clean_texts[li])
+                if prior is not None:
+                    per_unknown[li] = (prior, _ALIAS_PRIOR_SCORE, existing_is_top, "alias_prior")
 
-            for idx, key in zip(unknown_indices, keys, strict=True):
-                results[idx] = unique_map[key]
+            for idx, pred in zip(unknown_indices, per_unknown, strict=True):
+                results[idx] = pred
         else:
-            # Alias-context-free path (no trained model configured): dedupe
-            # purely on header text, as before — the LLM path has no signal
-            # that depends on document position.
-            unique_texts = list(dict.fromkeys(unknown_texts))
-            unique_body_map: dict[str, str] = {}
-            unique_scope_map: dict[str, str | None] = {}
-            for text, body, scope in zip(
-                unknown_texts, unknown_bodies, unknown_scopes, strict=True
-            ):
-                if text not in unique_body_map:
-                    unique_body_map[text] = body
-                    unique_scope_map[text] = scope
-            unique_bodies = [unique_body_map[t] for t in unique_texts]
-            unique_scopes = [unique_scope_map[t] for t in unique_texts]
+            # Model-unavailable LLM path: preserve distinct body snippet and
+            # study scope per heading so repeated headers in different contexts
+            # do not collapse onto the first occurrence.
+            llm_keys = [
+                (raw_t, _llm_body_snippet_key(body), scope)
+                for raw_t, body, scope in zip(
+                    unknown_raw_texts, unknown_bodies, unknown_scopes, strict=True
+                )
+            ]
+            first_li_for_llm_key: dict[tuple[str, str, str | None], int] = {}
+            for li, llm_key in enumerate(llm_keys):
+                first_li_for_llm_key.setdefault(llm_key, li)
+            unique_llm_keys = list(first_li_for_llm_key.keys())
+            unique_texts = [unknown_raw_texts[first_li_for_llm_key[k]] for k in unique_llm_keys]
+            unique_bodies = [unknown_bodies[first_li_for_llm_key[k]] for k in unique_llm_keys]
+            unique_scopes = [unknown_scopes[first_li_for_llm_key[k]] for k in unique_llm_keys]
 
             # scope_context is only passed when at least one header carries a
             # study-marker label — the no-marker call stays identical to the
@@ -973,21 +1143,19 @@ async def classify_headers_batch_async(
                 # A configured model that did not answer was recorded above.
                 if not effective.ml.section_classifier_model_id:
                     _note_once(degradation_warnings, SECTION_CLASSIFIER_DEGRADED_STANDARD_WARNING)
-                llm_results_unique = [(CanonicalSection.UNKNOWN, 0.0)] * len(unique_texts)
-            unique_map_by_text = {
-                text: (canon, score, None, "llm" if canon != CanonicalSection.UNKNOWN else None)
-                for text, (canon, score) in zip(unique_texts, llm_results_unique, strict=True)
+                llm_results_unique = [(CanonicalSection.UNKNOWN, 0.0)] * len(unique_llm_keys)
+            unique_map_by_key = {
+                llm_key: (canon, score, None, "llm" if canon != CanonicalSection.UNKNOWN else None)
+                for llm_key, (canon, score) in zip(unique_llm_keys, llm_results_unique, strict=True)
             }
 
-            for text, prior in alias_priors.items():
-                if (
-                    text in unique_map_by_text
-                    and unique_map_by_text[text][0] == CanonicalSection.UNKNOWN
-                ):
-                    unique_map_by_text[text] = (prior, _ALIAS_PRIOR_SCORE, None, "alias_prior")
-
-            for idx, text in zip(unknown_indices, unknown_texts, strict=True):
-                results[idx] = unique_map_by_text[text]
+            for li, (idx, llm_key) in enumerate(zip(unknown_indices, llm_keys, strict=True)):
+                pred = unique_map_by_key[llm_key]
+                if pred[0] == CanonicalSection.UNKNOWN:
+                    prior = alias_priors.get(unknown_clean_texts[li])
+                    if prior is not None:
+                        pred = (prior, _ALIAS_PRIOR_SCORE, None, "alias_prior")
+                results[idx] = pred
 
     for i, result in enumerate(results):
         if result is not None and result[0] == CanonicalSection.COI:

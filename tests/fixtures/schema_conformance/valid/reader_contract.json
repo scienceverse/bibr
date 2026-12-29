@@ -489,7 +489,7 @@
       "label": "3",
       "section_id": 4,
       "text_id": 11,
-      "html": "<table><thead><tr><th>Block</th><th>Difference</th><th>t</th><th>p</th></tr></thead><tbody><tr><td>1</td><td>1.9</td><td>2.37</td><td>.021</td></tr><tr><td>2</td><td>1.6</td><td>2.02</td><td>.048</td></tr><tr><td>3</td><td>1.1</td><td>1.50</td><td>.139</td></tr><tr><td>4</td><td>0.8</td><td>1.14</td><td>.259</td></tr></tbody></table>",
+      "html": "<table><thead><tr><th>Block</th><th>Difference</th><th>t</th><th>p</th></tr></thead><tbody><tr><td>1</td><td>1.9</td><td>2.37</td><td>.021</td></tr><tr><td>2</td><td>1.6</td><td>2.02</td><td>.048</td></tr></tbody></table>\n<table><thead><tr><th>Block</th><th>Difference</th><th>t</th><th>p</th></tr></thead><tbody><tr><td>3</td><td>1.1</td><td>1.50</td><td>.139</td></tr><tr><td>4</td><td>0.8</td><td>1.14</td><td>.259</td></tr></tbody></table>",
       "contents": [
         [
           "Block",

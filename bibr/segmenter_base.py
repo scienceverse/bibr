@@ -21,15 +21,17 @@ from typing import Any
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.utils.ml_runtime import is_hub_repo_id
+from bibr.utils.wide_stops import cut_behind_wide_stops
 
 logger = logging.getLogger(__name__)
 _FALLBACK_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 # Sentence-ending punctuation that can trigger a split inside a single line.
 # Used by _is_trivial_single_sentence to skip SaT on short single-clause lines
 # that contain zero internal punctuation (100% parity verified on real papers).
-_TRIVIAL_INTERNAL_PUNCT_RE = re.compile(r"[.!?。！？…;\n\r]")
+# "．" counts behind hiragana only: elsewhere it stands in numbers and labels ("図１．方法").
+_TRIVIAL_INTERNAL_PUNCT_RE = re.compile(r"[.!?。！？｡…;\n\r]|(?<=[\u3041-\u3096])．")
 _TRIVIAL_TRAILING_CLOSERS = " \t\u00a0)]}'\"”’»"
-_TRIVIAL_TRAILING_END = ".!?。！？"
+_TRIVIAL_TRAILING_END = ".!?。！？．｡"
 _TRIVIAL_MAX_CHARS = 300
 
 
@@ -1117,16 +1119,19 @@ class BaseSentenceSegmenter:
     def _collect_split_result(self, batch: list[str], *, model=None) -> list[list[str]]:
         """Call model.split() and normalize the result to list[list[str]].
 
-        ``model`` defaults to the loaded SaT (the CPU copy after a GPU OOM).
+        ``model`` defaults to the loaded SaT (the CPU copy after a GPU OOM). It misses
+        sentence ends of Chinese and Japanese, so its sentences are cut once more behind
+        the clear full stops of these scripts.
         """
         assert self.model is not None  # noqa: S101 — segment_batch ensures load
         batch = [_coerce_split_text(text) for text in batch]
         try:
-            return self._collect_model_split_result(batch, model=model)
+            split = self._collect_model_split_result(batch, model=model)
         except TypeError as exc:
             if not _is_tokenizer_textencode_error(exc):
                 raise
-            return self._collect_split_result_with_tokenizer_fallback(batch, exc, model=model)
+            split = self._collect_split_result_with_tokenizer_fallback(batch, exc, model=model)
+        return [cut_behind_wide_stops(sentences) for sentences in split]
 
     def _collect_model_split_result(self, batch: list[str], *, model=None) -> list[list[str]]:
         """Call wtpsplit and normalize its generator/list return shape."""

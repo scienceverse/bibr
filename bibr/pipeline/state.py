@@ -69,6 +69,10 @@ class FileState:
     caller_bytes: bytes | None = None
     page_images: "list[PILImage | None] | None" = None
     page_indices: list[int] | None = None
+    # DPI at which ``page_images`` were rasterized by LayoutStage. When lower
+    # than ``settings.layout.dpi`` (lazy clip-rect OCR mode), OcrStage renders
+    # only the regions that actually need OCR at full/font-scaled DPI from pdf_bytes.
+    layout_render_dpi: int | None = None
     layout_results: list[list[dict[str, Any]]] | None = None
     pdf_inspection: "PdfInspection | None" = None
     # Typed Region IR: OcrStage emits OcrRegionResult objects (wire-format
@@ -232,8 +236,3 @@ class FileState:
         self.doc_layer = None
         self.contents = None
         self.paper = None
-
-
-def _alive(file_states: list[FileState]) -> list[FileState]:
-    """Return file states that have not errored."""
-    return [fs for fs in file_states if fs.error is None]

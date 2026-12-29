@@ -181,7 +181,10 @@ async def test_layout_stage_warns_for_each_reduced_page():
     resources = MagicMock()
     resources.layout = MagicMock(detect_batch=AsyncMock(return_value=[[], []]))
     ctx = PipelineContext(
-        file_states=[fs], progress=NullProgress(), resources=resources, config=RunConfig()
+        file_states=[fs],
+        progress=NullProgress(),
+        resources=resources,
+        config=RunConfig(ocr_backend="glm-llama"),
     )
 
     with patch("bibr.pipeline.stages.layout._iter_pdf_pages", side_effect=fake_render):

@@ -11,8 +11,9 @@ import logging
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import replace
+from functools import lru_cache
 from itertools import accumulate, pairwise
 
 from bibr.exceptions import ProcessingError
@@ -26,7 +27,7 @@ from bibr.paper_contents import (
 )
 from bibr.structure import native_citations
 from bibr.structure.implicit_sections import title_prose_ids
-from bibr.structure.xref_utils import RANGE_DASH_RE, RANGE_DASHES, expand_int_range
+from bibr.structure.xref_utils import RANGE_DASHES, expand_int_range
 from bibr.utils.inline_markup import SUB, SUP, StyleAligner
 from bibr.utils.text import collapse_ws, find_text_links
 
@@ -144,6 +145,10 @@ def _llm_pick_fits_candidate(candidate: CitationCandidate, reference: PaperRefer
     return bool(cited & listed) and str(reference.year) in _YEAR_TOKEN_RE.findall(candidate.raw)
 
 
+# Some journals set the range of a citation with a long dash: "[4—8]".
+_CITED_DASHES = RANGE_DASHES + r"\u2014\u2015"
+_CITED_RANGE_RE = re.compile(f"[{_CITED_DASHES}]")
+
 # Bracketed content that LOOKS like a citation but isn't.  Used as a Tier 3
 # pre-filter so we don't ask the LLM (and risk it inventing matches) for:
 #   [.59, .72]  [-.12, .04]  [0.000, 0.114]  — confidence intervals
@@ -154,7 +159,7 @@ def _llm_pick_fits_candidate(candidate: CitationCandidate, reference: PaperRefer
 # back and forth between neighbouring runs (quadratic in its length).
 _NON_CITATION_BRACKET_RE = re.compile(
     r"^\s*+(?:"
-    rf"[-+]?\s*+\.?\d+(?:\.\d+)?\s*+[,;{RANGE_DASHES}]\s*+[-+]?\s*+\.?\d+(?:\.\d+)?"  # CI / range
+    rf"[-+]?\s*+\.?\d+(?:\.\d+)?\s*+[,;{_CITED_DASHES}]\s*+[-+]?\s*+\.?\d+(?:\.\d+)?"  # CI / range
     r"|"
     r"item\s+\d+"  # [Item 5]
     r"|"
@@ -183,8 +188,8 @@ def _looks_like_non_citation_bracket(content: str) -> bool:
 
 # Tier 1a: Numeric bracket citations [1], [3-5], [1,4,7]
 NUMERIC_CITE_RE = re.compile(
-    rf"\[(\d+(?:\s*[{RANGE_DASHES}]\s*\d+)?"
-    rf"(?:\s*[,;]\s*\d+(?:\s*[{RANGE_DASHES}]\s*\d+)?)*)\]"
+    rf"\[\s*(\d+(?:\s*[{_CITED_DASHES}]\s*\d+)?"
+    rf"(?:\s*[,;]\s*\d+(?:\s*[{_CITED_DASHES}]\s*\d+)?)*)\s*\]"
 )
 
 # Any bracketed span, up to the first "]".
@@ -211,7 +216,7 @@ def _bracket_spans(text: str) -> Iterator[re.Match[str]]:
 # brace is neither \w nor $, so it used to emit a false bib xref and have the
 # unit stripped from the sentence, leaving "Each plot measured cm in area."
 SUPERSCRIPT_CITE_RE = re.compile(
-    rf"(?<!\w)(?<!\$)(?<!\}})\^\{{(\d+(?:\s*[{RANGE_DASHES},;]\s*\d+)*)\}}"
+    rf"(?<!\w)(?<!\$)(?<!\}})\^\{{(\d+(?:\s*[{_CITED_DASHES},;]\s*\d+)*)\}}"
 )
 
 # Tier 1c: Bare parenthetical-numeric citations (3), (7, 8), (6-8).
@@ -219,7 +224,7 @@ SUPERSCRIPT_CITE_RE = re.compile(
 # every paper with printed reference numbers, alongside the bracket and
 # superscript markers (mixed styles are real), so each candidate must clear
 # its own local guards and the recurring-style gate.
-PAREN_NUMERIC_CITE_RE = re.compile(rf"\((\d{{1,3}}(?:\s*[,{RANGE_DASHES}]\s*\d{{1,3}})*)\)")
+PAREN_NUMERIC_CITE_RE = re.compile(rf"\(\s*(\d{{1,3}}(?:\s*[,{_CITED_DASHES}]\s*\d{{1,3}})*)\s*\)")
 
 _PROCEDURAL_LABEL_WORDS = (
     "step",
@@ -235,11 +240,14 @@ _PROCEDURAL_LABEL_BEFORE_RE = re.compile(
     rf"(?:^|\b)(?:{'|'.join(_PROCEDURAL_LABEL_WORDS)})\s*$",
     re.IGNORECASE,
 )
+# A questionnaire has an item 37; a study has no step, phase or stage 37.
+_NUMBERED_FAR_BEFORE_RE = re.compile(r"\b(?:item|column)\s*$", re.IGNORECASE)
+_MAX_PROCEDURAL_LABEL = 12
 # "Eq. (3)", "Eqs (4)", "Equation (5)" name an equation, never a reference, and
 # so does every later label of "Eqs. (5) and (6)" or "Equations (8)-(9)".
 _EQUATION_LABEL_BEFORE_RE = re.compile(
     r"\b(?:eqs?|eqns?|equations?|formula[es]?)\.?\s*"
-    rf"(?:\(\d{{1,3}}[a-z]?\)\s*(?:[,{RANGE_DASHES}]|,?\s*(?:and|or|to)\b)\s*)*$",
+    rf"(?:\(\d{{1,3}}[a-z]?\)\s*(?:[,{RANGE_DASHES}]|(?:,\s*)?(?:and|or|to)\b)\s*)*$",
     re.IGNORECASE,
 )
 _AGGREGATE_COUNT_CUE_RE = re.compile(
@@ -268,13 +276,14 @@ _AGE_GROUP_RE = re.compile(
     r"(?:adults?|adolescents?|girls|boys|children|men|women)\s*$",
     re.IGNORECASE,
 )
-_AGE_BAND_RE = re.compile(rf"\(\d{{1,3}}(?:\s*[{RANGE_DASHES}]\s*\d{{1,3}}|\+)\)")
+_AGE_BAND_RE = re.compile(rf"\(\d{{1,3}}(?:\s*[{_CITED_DASHES}]\s*\d{{1,3}}|\+)\)")
 _INTERVAL_UNIT_RE = re.compile(
     r"\s*(?:years?|months?|weeks?|days?|hours?|minutes?|seconds?|yrs?|mins?|points?)\b",
     re.IGNORECASE,
 )
-_MEASURE_BEFORE_RE = re.compile(r"(?:^|[\s\[(])\d+(?:[.,]\d+)?\s*$")
-_MEASURE_GROUP_RE = re.compile(rf"\d{{1,3}}\s*[{RANGE_DASHES}]\s*\d{{1,3}}")
+_MEASURE_BEFORE_RE = re.compile(r"(?:^|[\s\[(])(\d+(?:[.,]\d+)?)\s*$")
+_MEASURE_GROUP_RE = re.compile(rf"(\d{{1,3}})\s*[{_CITED_DASHES}]\s*(\d{{1,3}})")
+_MEASURE_PAIR_RE = re.compile(r"\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)")
 _COUNT_BEFORE_RE = re.compile(
     r"(?:\b(?:Factor|Sample|(?i:age of|rang(?:ed|ing) from))|\d%\)?[,]?\s+(?:and|or)|∈)\s*$"
 )
@@ -282,19 +291,87 @@ _COUNT_AFTER_RE = re.compile(r"(?:[-‑](?:item|point)|\s+(?:items|years|iterati
 _SHORT_NAME_RE = re.compile(rf"\b([A-Z][A-Za-z\d]{{1,5}})\s*[{RANGE_DASHES}]?\s*$")
 
 
+# Two groups are compared: "39 [27–50] versus 23 [18–29]; p = 0.008".
+_COMPARISON_RE = re.compile(r"\b(?:vs\b|versus\b|p\s*[=<>])", re.IGNORECASE)
+# The steps of a scale: "a 5-point Likert scale (1–5)", "obstruction grade (1–4)".
+# "Several scales (1–4)" and "treatment options (1–5)" are followed by citations.
+_SCALE_BEFORE_RE = re.compile(
+    r"\b(?:scale|score|scoring|grade|grading|ratings?|rated|numbered)\s*$", re.IGNORECASE
+)
+_RATING_RE = re.compile(r"\b(?:rat(?:e|ed|es|ing|ings)|scor(?:ed|ing)|Likert)\b", re.IGNORECASE)
+_SCALE_STEPS_RE = re.compile(rf"1\s*[{_CITED_DASHES}]\s*\d{{1,2}}")
+_SCALE_STEPS_IN_BRACKETS_RE = re.compile(rf"[(\[]{_SCALE_STEPS_RE.pattern}[)\]]")
+# A row of brackets with two numbers each: "[1, 8], [2, 8], [1, 6] and [2, 6]".
+_BRACKET_PAIRS_RE = re.compile(
+    r"\[\d{1,3}\s*,\s*\d{1,3}\](?:(?:\s*[,;/]\s*|\s+)(?:(?:and|or)\s+)?\[\d{1,3}\s*,\s*\d{1,3}\]){2,}"
+)
+# "ICC (2,1)" is a kind of intraclass correlation; "ICC (12)" can be a citation.
+_ICC_KIND_RE = re.compile(r"[1-3]\s*,\s*\d+")
+
+
+@lru_cache(maxsize=4)
+def _rates_several_things(text: str) -> bool:
+    """Whether the sentence reads "rating intentionality (1–6), anger (1–5), and blame (1–5)"."""
+    return len(_SCALE_STEPS_IN_BRACKETS_RE.findall(text)) > 1 and bool(_RATING_RE.search(text))
+
+
+def _numbers_a_scale(text: str, match: re.Match) -> bool:
+    """Whether "(1–5)" gives the steps of a scale.
+
+    To be asked once reference 1 has been cited: the first citation of a paper
+    can read "test scores (1–3)" too.
+    """
+    return _SCALE_STEPS_RE.fullmatch(match.group(1)) is not None and (
+        _SCALE_BEFORE_RE.search(text, max(0, match.start() - 16), match.start()) is not None
+        or _rates_several_things(text)
+    )
+
+
+def _value_range_starts(text: str) -> set[int]:
+    """Where the brackets of "peak widths of [1, 8], [2, 8] and [1, 6]" start.
+
+    Three or more brackets in a row that share numbers give ranges to try out. Two
+    can cite one survey for two methods: "GANs [3, 7] and [5, 7]".
+    """
+    starts: set[int] = set()
+    for row in _BRACKET_PAIRS_RE.finditer(text):
+        ends = re.findall(r"\d+", row.group())
+        if len(set(ends)) < len(ends):
+            starts.update(row.start() + m.start() for m in re.finditer(r"\[", row.group()))
+    return starts
+
+
+# "type 2 (1, 3) diabetes", "wave 3 [1–4]": a number that names something has no range.
+_LABELLED_NUMBER_RE = re.compile(
+    r"\b(?:arm|category|class|cluster|cohort|experiment|grade|group|model|part|phase|stage|step"
+    r"|study|tier|type|version|wave)\s+\d+\s*$",
+    re.IGNORECASE,
+)
+
+
 def _is_measurement_interval(text: str, match: re.Match) -> bool:
     """A time/age interval or median (IQR), e.g. '14 (4–31)' or 'aged [15–20]'."""
-    if not _MEASURE_GROUP_RE.fullmatch(match.group(1)):
-        return False
+    group = _MEASURE_GROUP_RE.fullmatch(match.group(1))
     before = text[max(0, match.start() - 160) : match.start()]
+    value = None if _LABELLED_NUMBER_RE.search(before) else _MEASURE_BEFORE_RE.search(before)
+    if not group:
+        # "a median of 19 (18, 21)"
+        pair = _MEASURE_PAIR_RE.fullmatch(match.group(0)) if value else None
+        return bool(
+            value and pair and int(pair[1]) <= float(value[1].replace(",", ".")) <= int(pair[2])
+        )
     return bool(
         _INTERVAL_LABEL_RE.search(before)
         or _INTERVAL_UNIT_RE.match(text, match.end())
         or (
-            _MEASURE_BEFORE_RE.search(before)
+            value
             and (
                 match[0][0] == "("
                 or re.search(r"\b(?:IQR|median|range)\b|±", before, re.I)
+                or (
+                    int(group[1]) <= float(value[1].replace(",", ".")) <= int(group[2])
+                    and _COMPARISON_RE.search(text, max(0, match.start() - 80), match.end() + 80)
+                )
                 or (
                     re.search(r"\(\s*\d+(?:[.,]\d+)?\s*$", before)
                     and text[match.end() :].lstrip().startswith(")")
@@ -455,6 +532,12 @@ _FLATTENED_LOCATOR_CARRIERS = frozenset(
 )
 
 
+_WORDS_THAT_END_NO_SENTENCE = frozenset(
+    {"a", "an", "and", "are", "between", "by", "from", "is", "of", "or", "than", "the"}
+    | {"vs", "was", "were"}
+)
+
+
 def _citation_lexical_tokens(value: str | None) -> set[str]:
     """Build accent-insensitive tokens for local carrier-to-reference proof."""
 
@@ -600,7 +683,7 @@ NARRATIVE_AUTHOR_YEAR_RE = re.compile(
 # ---------------------------------------------------------------------------
 
 
-_NUMBER_RANGE_RE = re.compile(rf"(\d+)\s*[{RANGE_DASHES}]\s*(\d+)")
+_NUMBER_RANGE_RE = re.compile(rf"(\d+)\s*[{_CITED_DASHES}]\s*(\d+)")
 
 
 def _expand_numeric_range(text: str) -> list[int]:
@@ -680,16 +763,33 @@ def _is_likely_citation_bracket(
     # expand to [3, 4, 5] regardless of spread.
     return not (
         len(nums) == 2
-        and not RANGE_DASH_RE.search(group_text)
+        and not _CITED_RANGE_RE.search(group_text)
         and abs(nums[0] - nums[1]) >= _CI_SPREAD_THRESHOLD
     )
 
 
 _AFFILIATION_RUN_RE = re.compile(r"\b[A-Z][^\W\d_]+,?\d{1,3}(?=[,\s]|$)")
+_NUMBERED_NAME_RE = re.compile(r"\b[A-Z][^\W\d_]+,?\s?\d{1,2}(?=[,\s*]|$)")
+_BETWEEN_NAMES = frozenset({"and", "und", "y", "e", "et"})
+
+
+def _names_only(text: str) -> bool:
+    """Whether a row holds nothing but names and the numbers behind them."""
+    from bibr.structure.citation_matcher import _NAME_PARTICLES
+
+    words = re.findall(r"[^\W\d_]+", text)
+    return (
+        len(words) >= 4
+        and not re.search(r"[\[(]", text)
+        and bool(_NUMBERED_NAME_RE.search(text))
+        and all(w[0].isupper() or w in _BETWEEN_NAMES or w in _NAME_PARTICLES for w in words)
+    )
 
 
 def _likely_byline(sent: PaperSentence, *, unclassified: bool) -> bool:
     """Names with raised affiliation numbers, even after a cover page."""
+    if _names_only(sent.text):
+        return True
     if "<sup>" not in (sent.styled_source or ""):
         return False
     front = unclassified and sent.page_number in (1, None)
@@ -785,7 +885,10 @@ def _is_statistic_group(text: str, start: int, end: int, *, require_both: bool =
     footnoted row, "1100 K[1]") or before a threshold ("statistic [51, 52]
     >= 0.70").
     """
-    symbol = _STATISTIC_SYMBOL_BEFORE_RE.search(text[max(0, start - 8) : start]) is not None
+    before = text[max(0, start - 8) : start]
+    if require_both:
+        before = before.rstrip()  # "F [1, 13] = 5.2"
+    symbol = _STATISTIC_SYMBOL_BEFORE_RE.search(before) is not None
     comparison = _COMPARISON_AFTER_RE.match(text, end) is not None
     return symbol and comparison if require_both else symbol or comparison
 
@@ -828,7 +931,7 @@ def _is_non_citation_digit_run(text: str, digits: str, end: int) -> bool:
         return True
     # 4+ digit run (ids/measurements) — the pattern caps each number at 3
     # digits, so this is defensive.
-    if any(len(p) >= 4 for p in re.split(f"[,{RANGE_DASHES}]", digits)):
+    if any(len(p) >= 4 for p in re.split(f"[,{_CITED_DASHES}]", digits)):
         return True
     if any(1900 <= n <= 2035 for n in _expand_numeric_range(digits)):
         return True
@@ -1071,8 +1174,8 @@ _UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)\$")
 _MATH_BASE_LETTER_RE = re.compile(r"[\u0370-\u03ff\u1f00-\u1fff]")
 
 _STRIP_CITE_SUP_RE = re.compile(
-    rf"\$\s+\^\{{(\d+(?:\s*[{RANGE_DASHES},;]\s*\d+)*)\}}\s+\$"
-    rf"|(?<![\d$])\^\{{(\d+(?:\s*[{RANGE_DASHES},;]\s*\d+)*)\}}"
+    rf"\$\s+\^\{{(\d+(?:\s*[{_CITED_DASHES},;]\s*\d+)*)\}}\s+\$"
+    rf"|(?<![\d$])\^\{{(\d+(?:\s*[{_CITED_DASHES},;]\s*\d+)*)\}}"
 )
 
 # Length units take an exponent ("25 cm^{2}", "3 g cm $ ^{3} $", "km^{2}") and
@@ -1477,6 +1580,45 @@ def _print_span(
 # ---------------------------------------------------------------------------
 
 
+class _Mentions:
+    """The markers of one sentence that cite the same work."""
+
+    def __init__(self) -> None:
+        self.by_name = False
+        self.spans: list[tuple[int, int]] | None = []
+
+    def add(self, xref: PaperXref, text: str) -> bool:
+        """Take *xref* as one more mention, unless it repeats one in another form.
+
+        "Smith (2020) [1]" gives a work by name and by number, and a source can
+        tag the name and the year of "Smith (2020)" apart. Both are one mention.
+        """
+        if self.spans is None:
+            return False
+        if xref.start is None or xref.end is None:
+            # Without a place nothing tells a second mention from the first.
+            first = not self.spans
+            self.spans = None
+            return first
+        by_name = xref.tier in ("author-year", "llm") or (
+            xref.tier == "native" and any(char.isalpha() for char in xref.contents)
+        )
+        if not self.spans:
+            self.by_name = by_name
+        elif by_name != self.by_name:
+            return False
+        span = (xref.start, xref.end)
+        index = bisect_left(self.spans, span)
+        for before, after in (
+            (self.spans[index - 1] if index else None, span),
+            (span, self.spans[index] if index < len(self.spans) else None),
+        ):
+            if before and after and not re.search(r"\w", text[before[1] : after[0]]):
+                return False
+        self.spans.insert(index, span)
+        return True
+
+
 # ---------------------------------------------------------------------------
 # Receipt-bearing citation linker
 # ---------------------------------------------------------------------------
@@ -1525,8 +1667,16 @@ def _reference_piece_matches(piece: str, reference: PaperReference) -> bool:
     return bool(_matching_pieces(reference, [(piece.casefold(), _reference_key(piece))]))
 
 
+# Entries in a row of a shared list whose own number is not legible.
+_MAX_UNNUMBERED_ENTRIES = 3
+
+
 def _numbered_pieces(source: str) -> list[str]:
-    """Split a shared row at consecutive, consistently delimited markers."""
+    """Split a shared row at consecutive, consistently delimited markers.
+
+    A few numbers can be missing ("22. …", "25. …", "26. …") where the count
+    goes on behind them. Their entries stay in the piece in front.
+    """
     markers = _INLINE_REFERENCE_MARKER_RE.finditer(source)
     # A damaged opening may precede the first legible marker.
     first = next((m for m in markers if not m.start() or source[m.start() - 1].isspace()), None)
@@ -1536,15 +1686,36 @@ def _numbered_pieces(source: str) -> list[str]:
     number = int(label.strip("[()]."))
     if not number:
         return []
-    starts = [first.start()]
+    opening = label.partition(str(number))[0]
+    places: dict[int, list[int]] = {}
     for match in markers:
-        wanted = label.replace(str(number), str(number + len(starts)))
-        if match.group().endswith(wanted):
+        digits = match.group().strip("[()].")
+        for k in range(len(digits)) if not opening else (0,):
             # A DOI and the next marker often run together. Do not treat
             # an ordinary year or page ending in these digits as a label.
-            i = match.end() - len(wanted)
-            if source[i - 1].isspace() or _GLUED_DOI_RE.search(source[max(0, i - 100) : i]):
-                starts.append(i)
+            i = match.start() + k
+            if (
+                digits[k] != "0"
+                and match.group()[k:] == label.replace(str(number), digits[k:])
+                and (source[i - 1].isspace() or _GLUED_DOI_RE.search(source[max(0, i - 100) : i]))
+            ):
+                places.setdefault(int(digits[k:]), []).append(i)
+
+    def next_place(wanted: int, after: int) -> int | None:
+        found = places.get(wanted, [])
+        k = bisect_right(found, after)
+        return found[k] if k < len(found) else None
+
+    starts = [first.start()]
+    while True:
+        for step in range(1, _MAX_UNNUMBERED_ENTRIES + 2):
+            place = next_place(number + step, starts[-1])
+            if place is not None and (step == 1 or next_place(number + step + 1, place)):
+                break
+        else:
+            break
+        number += step
+        starts.append(place)
     starts.append(len(source))
     return [source[a:b].strip() for a, b in zip(starts, starts[1:], strict=False)]
 
@@ -1775,7 +1946,7 @@ _INTERVAL_CONTEXT_BEFORE_RE = re.compile(
 # described in ref. 12"). Its number need not be raised or parenthesized.
 _LABELLED_REFERENCE_RE = re.compile(
     r"\b(refs?\.|references?)\s+#?([1-9]\d{0,2}"
-    rf"(?:(?:\s*[,;{RANGE_DASHES}]\s*|\s+and\s+)[1-9]\d{{0,2}})*)"
+    rf"(?:(?:\s*[,;{_CITED_DASHES}]\s*|\s+and\s+)[1-9]\d{{0,2}})*)"
     # Do not backtrack to the first number of an identifier ("Ref. 4-2022", "Ref. 3-A").
     r"(?![\w/]|\.\d|\s*[-‐‑–−/]\s*\w)",
     re.I,
@@ -1906,6 +2077,194 @@ def _is_imprint(text: str, citation: CitationCandidate) -> bool:
     )
 
 
+# Bare Unicode superscript numeric citations ("¹⁻³", "¹,²", "⁴", "¹²").
+# Negative lookbehind/lookahead excludes signed powers ("10⁻³", "s⁻¹") and
+# ionic charges ("Ca²⁺", "SO₄²⁻") directly at match time; math/unit/statistical
+# exponents ("m²", "cm³", "χ²", "R²", "ηp²") are screened by
+# ``_is_unicode_math_superscript``.
+_UNICODE_SUP_DIGITS = "\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079"
+_UNICODE_SUP_TRANS = str.maketrans(_UNICODE_SUP_DIGITS + "\u207b", "0123456789-")
+_UNICODE_SUP_DASHES = _CITED_DASHES + r"\u207b"
+_UNICODE_SUP_CITE_RE = re.compile(
+    rf"(?<![{_UNICODE_SUP_DIGITS}\u207b\u207a])"
+    rf"([{_UNICODE_SUP_DIGITS}]{{1,3}}"
+    rf"(?:\s*[{_UNICODE_SUP_DASHES},;]\s*[{_UNICODE_SUP_DIGITS}]{{1,3}})*)"
+    rf"(?![{_UNICODE_SUP_DIGITS}\u207b\u207a])"
+)
+# Math operators (∆, ∑, etc.) and Unicode subscripts (₂, ₚ, etc.) beside a
+# Unicode superscript indicate notation ("∆R²", "ηₚ²", "CO₃²"), not a citation.
+_UNICODE_MATH_SYMBOL_RE = re.compile(r"[\u0370-\u03ff\u1f00-\u1fff\u2200-\u22ff\u2080-\u209f]")
+_UNICODE_SUP_ALPHA_RE = re.compile(r"[\u1d2c-\u1d6a\u2071\u207f]")
+_UNICODE_SUP_UNIT_BASES = frozenset(
+    {
+        "cm",
+        "dm",
+        "ft",
+        "km",
+        "mi",
+        "mm",
+        "ms",
+        "nm",
+        "um",
+        "\u00b5m",
+        "\u03bcm",
+        "kg",
+        "mg",
+        "ug",
+        "ng",
+        "ml",
+        "dl",
+        "mol",
+        "mmol",
+        "hz",
+        "khz",
+        "mhz",
+        "pa",
+        "kpa",
+        "mpa",
+        "db",
+        "rad",
+        "deg",
+        "sr",
+        "yd",
+        "lb",
+        "oz",
+        "ha",
+        "sec",
+        "hr",
+        "yr",
+        "px",
+        "pt",
+        "bp",
+        "kb",
+        "mb",
+        "gb",
+        "sd",
+        "se",
+        "df",
+        "chi",
+        "eta",
+        "omega",
+        "phi",
+        "rho",
+        "tau",
+        "sigma",
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+    }
+)
+
+
+def _is_unicode_math_superscript(text: str, start: int, end: int, normalized: str) -> bool:
+    """Return True when a bare Unicode superscript is math/unit/chemical notation."""
+    if start == 0:
+        return True
+    if "$" in text and len(_UNESCAPED_DOLLAR_RE.findall(text[:start])) % 2 == 1:
+        return True
+    if "\\(" in text and _in_paren_math(text, start):
+        return True
+    if end < len(text) and (
+        text[end].isalnum()
+        or _UNICODE_SUP_ALPHA_RE.match(text[end])
+        or text[end] in "+−=%*/†‡^·⋅×\u207a\u207b"
+    ):
+        return True
+    if end + 1 < len(text) and text[end] in "-‐‑" and text[end + 1].isalpha():
+        return True
+    if re.match(r"\s*[=≈≤≥<>+−×·⋅*/^]", text[end:]):
+        return True
+    if text[start - 1].isspace() and _CHEMICAL_AFTER_RE.match(text, end):
+        return True
+    before = text[max(0, start - 48) : start].rstrip()
+    if not before.strip(",;:"):
+        return True
+    if before[-1] in "-‐‑–−+}" or _UNICODE_MATH_SYMBOL_RE.search(before[-1]):
+        return True
+    if before[-1].isdigit():
+        return re.search(r"(?:[a-zA-Z]{2,}[-‐‑]?\d+|\b(?:19|20)\d{2})$", before) is None
+    if before[-1] in ".,;:)]%\"'’”":
+        operation = _PAREN_OPERATION_RE.search(before)
+        return bool(operation and any(c.isalpha() for c in operation[0]))
+    base = _superscript_base(before, len(before))
+    if not base:
+        return True
+    if len(base) == 1:
+        return not (base == "s" and before.endswith(("'s", "’s")))
+    if _UNICODE_MATH_SYMBOL_RE.search(base):
+        return True
+    if base in _UNIT_EXPONENT_BASES or (
+        normalized in ("2", "3") and base.lower() in _UNICODE_SUP_UNIT_BASES
+    ):
+        return True
+    # Subscript or math symbol directly before a short token (e.g. "∆R²", "ηp²", "H₂O²").
+    base_start = len(before) - len(base)
+    if base_start > 0 and _UNICODE_MATH_SYMBOL_RE.search(before[base_start - 1]):
+        return True
+    if (
+        normalized in ("2", "3")
+        and base.isupper()
+        and before.endswith("(" + base)
+        and text[end:].lstrip().startswith(")")
+    ):
+        initials = "".join(re.findall(r"\b[A-Z]", before[: -len(base)]))
+        if initials.endswith(base + base[-1] * (int(normalized) - 1)):
+            return True
+    return False
+
+
+# Hyphen-glued protein / chemical / compound bracket labels ("IL-[1-2]",
+# "CD-[1-3]", "α-[1,4]-glucan", "[1-3]-fold"), NOT space-separated citations
+# like "IL-6 [1-2]".
+_BRACKET_ENTITY_BEFORE_RE = re.compile(r"(?:[^\W\d_][-‐‑]|(?:\b[A-Z]{1,4}|[\u0370-\u03ff])–)$")
+_BRACKET_ENTITY_AFTER_RE = re.compile(r"[-‐‑][^\W\d_]")
+
+# Dosage / physical-measurement units immediately following a bracketed range
+# or value ("[1-3] mg/kg", "[2-5] mg/mL", "[1-4] μM"), NOT preceding citations
+# ("mg/kg [1-3]", "10 mg/kg [1-3]").
+_BRACKET_DOSAGE_UNIT_AFTER_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:[µμunpmkcd]?[gGlLmM]|I?U|m?mol|m?Eq|cells?|copies|drops?|tablets?|doses?)"
+    r"\s*/\s*(?:[µμunpmkcd]?[gGlLmM]|kg|days?|d|hrs?|h|hours?|mins?|min|s|sec|weeks?|wk|months?|m[2²]|cm[2²]|L|mL|dL|bw)\b"
+    r"|(?:mg|μg|µg|ug|ng|pg|kg|mL|ml|μL|µL|uL|dL|nL|fL|mM|μM|µM|uM|nM|pM|fM"
+    r"|cm|mm|μm|µm|nm|km|ms|μs|µs|ns|Hz|kHz|MHz|GHz|Pa|kPa|MPa|mmHg|cmH2O"
+    r"|kcal|kJ|mV|kV|mA|μA|µA|mW|kW|MW|kDa|Da|kbp|kb|bp|Gy|mGy|Sv|mSv|Bq|MBq|GBq"
+    r"|mol|mmol|μmol|µmol|umol|nmol|pmol|mEq|IU|CFU|PFU|rpm|ppm|ppb)\b"
+    r"|°\s?[CF]\b"
+    r"|%"
+    r")"
+)
+
+
+def _is_partial_oob_citation_range(
+    group_text: str,
+    nums: list[int],
+    valid_bib_ids: set[int],
+    *,
+    max_bib: int | None = None,
+) -> bool:
+    """Whether *nums* is a bounded citation range crossing *max_bib* with in-bounds targets.
+
+    A range such as ``[12-16]`` when only 14 references were extracted has
+    in-bounds targets (12..14) and tail targets (15..16) beyond *max_bib*.
+    Rejecting the whole bracket drops valid links; requiring an explicit
+    bounded range with at least half its targets in bounds keeps intervals or
+    scales like ``[1-50]`` or ``[1, 99]`` out.
+    """
+    if not nums or not valid_bib_ids:
+        return False
+    if min(nums) < 1 or len(nums) > _MAX_NUMBERS_PER_CITED_MARKER:
+        return False
+    if not _CITED_RANGE_RE.search(group_text):
+        return False
+    if max_bib is None:
+        max_bib = max(valid_bib_ids)
+    in_bounds = [n for n in nums if n in valid_bib_ids]
+    oob = [n for n in nums if n > max_bib]
+    return bool(in_bounds and oob) and len(in_bounds) >= len(oob)
+
+
 def _bracket_reasons(
     text: str,
     match: re.Match,
@@ -1918,12 +2277,20 @@ def _bracket_reasons(
     reasons: list[str] = []
     if not nums:
         reasons.append("empty_numeric_marker")
-    elif not _is_likely_citation_bracket(match.group(1), nums, valid_bib_ids, max_bib=max_bib):
+    elif not _is_likely_citation_bracket(
+        match.group(1), nums, valid_bib_ids, max_bib=max_bib
+    ) and not _is_partial_oob_citation_range(match.group(1), nums, valid_bib_ids, max_bib=max_bib):
         reasons.append(
             "unknown_bib_id"
             if any(num not in valid_bib_ids for num in nums)
             else "numeric_interval_guard"
         )
+    if _BRACKET_ENTITY_BEFORE_RE.search(
+        text[max(0, start - 8) : start]
+    ) or _BRACKET_ENTITY_AFTER_RE.match(text[end : end + 2]):
+        reasons.append("entity_label_context")
+    if _BRACKET_DOSAGE_UNIT_AFTER_RE.match(text[end : end + 24]):
+        reasons.append("measurement_interval")
     if _is_statistic_group(text, start, end, require_both=True):
         reasons.append("statistic_context")
     if _ICC_CONTEXT_BEFORE_RE.search(text[max(0, start - 16) : start]):
@@ -1935,7 +2302,7 @@ def _bracket_reasons(
     # Several numbers can be the value of something: "SE = [3, 3, 3]", "x ∈ [1, 5]".
     if len(nums) > 1 and text[max(0, start - 4) : start].rstrip().endswith(("=", "∈")):
         reasons.append("math_or_measurement_context")
-    return reasons
+    return list(dict.fromkeys(reasons))
 
 
 def _interrupted_brackets(
@@ -1945,10 +2312,12 @@ def _interrupted_brackets(
 
     Each row links the numbers it prints; what a range adds goes to the second.
     """
+    from bibr.structure.citation_matcher import neighbours_in_section
+
     out: list[CitationCandidate] = []
-    for left, right in pairwise(sentences):
+    for left, right in neighbours_in_section(sentences):
         start, end = left.text.rfind("["), right.text.find("]") + 1
-        if start < 0 or not end or left.section_id != right.section_id:
+        if start < 0 or not end:
             continue
         head, tail = left.text[start:].rstrip(), right.text[:end]
         joined = f"{left.text.rstrip()} {right.text}"
@@ -2029,10 +2398,13 @@ def _numeric_candidates(
         if has_bracket:
             styles = styles_by_id.get(sent.text_id)
             list_labels = _list_label_starts(sent_text)
+            value_ranges = _value_range_starts(sent_text)
             for match in NUMERIC_CITE_RE.finditer(sent_text):
                 handled_bracket_spans.add((match.start(), match.end()))
                 nums = _expand_numeric_range(match.group(1))
                 reasons = _bracket_reasons(sent_text, match, nums, valid_bib_ids, max_bib)
+                if match.start() in value_ranges:
+                    reasons.append("value_ranges")
                 if match.start() in list_labels:
                     reasons.append("list_enumeration")
                 # Raised digits beside digits on the line are exponents, but not
@@ -2049,6 +2421,14 @@ def _numeric_candidates(
                 bib_ids = tuple(num for num in nums if num in valid_bib_ids)
                 if not bib_ids and "unknown_bib_id" not in reasons:
                     reasons.append("unknown_bib_id")
+                oob_printed = tuple(num for num in nums if max_bib is not None and num > max_bib)
+                evidence: tuple[str, ...] = ("bracket_marker",)
+                if not reasons and oob_printed:
+                    evidence = (
+                        "bracket_marker",
+                        "partial_out_of_bounds",
+                        f"unresolved_printed_targets:{','.join(map(str, oob_printed))}",
+                    )
                 if (
                     reasons == ["numeric_interval_guard"]
                     and len(nums) >= 2
@@ -2058,7 +2438,7 @@ def _numeric_candidates(
                 ) or (reasons == ["list_enumeration"] and len(list_labels) > highest_cited):
                     held.append(len(candidates))
                 elif not reasons:
-                    highest_cited = max(highest_cited, *nums)
+                    highest_cited = max(highest_cited, *bib_ids)
                 candidates.append(
                     CitationCandidate(
                         text_id=sent.text_id,
@@ -2067,7 +2447,7 @@ def _numeric_candidates(
                         raw=match.group(0),
                         style="numeric",
                         bib_ids=bib_ids,
-                        evidence=("bracket_marker",),
+                        evidence=evidence,
                         confidence=1.0 if not reasons else 0.0,
                         accepted=not reasons,
                         rejection_reasons=tuple(reasons),
@@ -2100,6 +2480,47 @@ def _numeric_candidates(
                     rejection_reasons=tuple(dict.fromkeys(reasons)),
                 )
             )
+
+        if any(ch in _UNICODE_SUP_DIGITS for ch in sent_text):
+            for match in _UNICODE_SUP_CITE_RE.finditer(sent_text):
+                raw_sup = match.group(1)
+                normalized = raw_sup.translate(_UNICODE_SUP_TRANS)
+                if _is_unicode_math_superscript(sent_text, match.start(), match.end(), normalized):
+                    continue
+                nums = _expand_numeric_range(normalized)
+                if not nums or min(nums) < 1:
+                    continue
+                bib_ids = tuple(num for num in nums if num in valid_bib_ids)
+                oob_printed = tuple(num for num in nums if max_bib is not None and num > max_bib)
+                reasons = []
+                evidence = ("unicode_superscript_marker",)
+                if oob_printed:
+                    if _is_partial_oob_citation_range(
+                        normalized, nums, valid_bib_ids, max_bib=max_bib
+                    ):
+                        evidence = (
+                            "unicode_superscript_marker",
+                            "partial_out_of_bounds",
+                            f"unresolved_printed_targets:{','.join(map(str, oob_printed))}",
+                        )
+                    else:
+                        reasons.append("unknown_bib_id")
+                if not bib_ids and "unknown_bib_id" not in reasons:
+                    reasons.append("unknown_bib_id")
+                candidates.append(
+                    CitationCandidate(
+                        text_id=sent.text_id,
+                        start=match.start(),
+                        end=match.end(),
+                        raw=raw_sup,
+                        style="numeric",
+                        bib_ids=bib_ids,
+                        evidence=evidence,
+                        confidence=1.0 if not reasons else 0.0,
+                        accepted=not reasons,
+                        rejection_reasons=tuple(dict.fromkeys(reasons)),
+                    )
+                )
 
         # Retain locally rejected bracket-shaped negatives in the receipt.
         # They are deliberately excluded from LLM fallback, but silently
@@ -2172,6 +2593,9 @@ def cited_reference_numbers(receipt: CitationLinkingReceipt | None) -> set[int]:
         elif "superscript_marker" in candidate.evidence:
             match = _STRIP_CITE_SUP_RE.fullmatch(candidate.raw)
             group_text = (match.group(1) or match.group(2)) if match else None
+        elif "unicode_superscript_marker" in candidate.evidence:
+            match = _UNICODE_SUP_CITE_RE.fullmatch(candidate.raw)
+            group_text = match.group(1).translate(_UNICODE_SUP_TRANS) if match else None
         else:
             continue
         nums = _expand_numeric_range(group_text) if group_text else []
@@ -2215,6 +2639,10 @@ _ADJACENT_NUMERIC_LABEL_REVERSED_RE = re.compile(
 )
 
 
+# "never (1), former (2), or current smoker (3)"
+_MAX_CODED_WORDS = 3
+
+
 def _is_small_contiguous_sequence(sentence_matches: list[re.Match]) -> bool:
     """Return whether a sentence's parentheses number a short list: (1) ... (2) ..."""
     sentence_numbers = [_expand_numeric_range(candidate.group(1)) for candidate in sentence_matches]
@@ -2224,14 +2652,91 @@ def _is_small_contiguous_sequence(sentence_matches: list[re.Match]) -> bool:
         and len(flat_sequence) == len(sentence_matches)
         and flat_sequence == list(range(flat_sequence[0], flat_sequence[0] + len(flat_sequence)))
         and flat_sequence[0] <= 3
+        # "grew until 2019 (3), and most now meet the criteria (4)." cites; the numbers
+        # of "yes (1), no (2)" are codes.
+        and (
+            any(
+                re.match(r"\s*[^\s.,;:)]", m.string[m.end() : m.end() + 9])
+                for m in sentence_matches
+            )
+            or all(
+                len(re.findall(r"\w+", first.string[first.end() : second.start()]))
+                <= _MAX_CODED_WORDS
+                for first, second in pairwise(sentence_matches)
+            )
+        )
     )
+
+
+# "(50; Appendix 2)" and "(PHQ-9; 58)": a citation that shares its bracket with words.
+_BRACKET_RE = re.compile(r"\(([^()]{3,800})\)")
+_CITED_NUMBERS_RE = re.compile(rf"\s*(\d{{1,3}}(?:\s*[,{_CITED_DASHES}]\s*\d{{1,3}})*)\s*")
+# Not "(45; male)", "(30; minutes)", "(mg/kg; 10)" or "(SD; 12)".
+_POINTER_AFTER_RE = re.compile(
+    r"\s*(?:https?:|www\.|see\b|reviewed\b|(?:Appendix|Box|Fig|Figure|Figures|Online|Suppl\w*|Table|Tables)\b)"
+)
+_SHORT_FORM_OR_LINK_RE = re.compile(r"[A-Z][\w\-]*[A-Z]|https?:|www\.")
+_LINK_OPENINGS = frozenset({"http:", "https:", "www."})
+_STATISTIC_WORD_RE = re.compile(r"\s*(?:SD|SEM?|IQR|CI|df|OR|RR|HR|[NnPp])\b")
+_FREE_NUMBER_AT_END_RE = re.compile(r"(?:^|[^\w\-\u2010\u2011])[\d.,]*\d%?\s*$")
+
+
+def _stands_for(short_form: str, words: str) -> bool:
+    """Whether *words* spell *short_form* out: "the Patient Health Questionnaire-9 (PHQ-9; 58)".
+
+    Its first letter opens one of the words, and another one a later word. Not so
+    in "above the usual cut-off (BMI; 25)".
+    """
+    letters = re.sub(r"[\W\d_]", "", short_form).casefold()
+    openings = "".join(re.findall(r"\b[^\W\d_]", words)).casefold()
+    _, found, behind = openings.partition(letters[0])
+    return bool(found) and any(letter in behind for letter in letters[1:])
+
+
+def _citations_beside_words(text: str) -> Iterator[re.Match]:
+    """The numbers of "(50; Appendix 2)" and "(PHQ-9; 58)", for a paper that cites as "(50)"."""
+    for bracket in _BRACKET_RE.finditer(text):
+        start, end = bracket.span(1)
+        first, last = text.find(";", start, end), text.rfind(";", start, end)
+        if first < 0:
+            continue
+        ahead = _CITED_NUMBERS_RE.fullmatch(text, start, first)
+        if ahead:
+            if _POINTER_AFTER_RE.match(text, first + 1, end):
+                yield ahead
+            continue
+        behind = _CITED_NUMBERS_RE.fullmatch(text, last + 1, end)
+        words = text[start:last]
+        named = _SHORT_FORM_OR_LINK_RE.search(words)
+        if (
+            behind
+            and named
+            and (
+                named.group() in _LINK_OPENINGS
+                or _stands_for(named.group(), text[max(0, start - 120) : start + named.start()])
+            )
+            and not _STATISTIC_WORD_RE.match(words, words.rfind(";") + 1)
+            and not _FREE_NUMBER_AT_END_RE.search(words)
+        ):
+            yield behind
+
+
+# "were: (1) stroke (2019) (9); (2) age ≥ 18": an item starts behind a colon or a semicolon.
+_ITEM_BEFORE_RE = re.compile(r"[:;]\s*(?:(?:and|or)\s+)?$")
+_ITEM_AFTER_RE = re.compile(r"\s+(?!(?:and|or|to)\b)[^\W\d_]")
+
+
+def _opens_an_item(text: str, match: re.Match) -> bool:
+    """Whether "(2)" numbers an item of a list that other parentheses interrupt."""
+    before = text[max(0, match.start() - 8) : match.start()]
+    return bool(_ITEM_BEFORE_RE.search(before) and _ITEM_AFTER_RE.match(text, match.end()))
 
 
 def _parenthetical_local_reasons(
     text: str,
     match: re.Match,
     reversed_text: str,
-    is_small_contiguous_sequence: bool,
+    numbers_an_item: bool,
 ) -> tuple[str, ...]:
     """Reject locally evidenced list, count, label, equation and statistic parentheses.
 
@@ -2254,8 +2759,14 @@ def _parenthetical_local_reasons(
 
     if (
         not before_end
-        or _PROCEDURAL_LABEL_BEFORE_RE.search(text, label_from, start)
-        or is_small_contiguous_sequence
+        or (
+            _PROCEDURAL_LABEL_BEFORE_RE.search(text, label_from, start)
+            and (
+                int(re.split(r"\D", match.group(1))[0]) <= _MAX_PROCEDURAL_LABEL
+                or _NUMBERED_FAR_BEFORE_RE.search(text, label_from, start)
+            )
+        )
+        or numbers_an_item
     ):
         reasons.append("list_enumeration")
 
@@ -2280,12 +2791,16 @@ def _parenthetical_local_reasons(
         reasons.append("equation_tag")
     if _is_measurement_interval(text, match):
         reasons.append("measurement_interval")
+        if _INTERVAL_UNIT_RE.match(text, end):
+            reasons.append("unit_after")
     if _COUNT_BEFORE_RE.search(window) or _COUNT_AFTER_RE.match(text, end):
         reasons.append("parenthetical_count")
     if "ranging from (" in window.lower() and window.rstrip().endswith(" to"):
         reasons.append("parenthetical_count")
     if _is_scale_endpoint_parenthetical(text, start, end):
         reasons.append("parenthetical_count")
+    if _ICC_CONTEXT_BEFORE_RE.search(window) and _ICC_KIND_RE.fullmatch(match.group(1)):
+        reasons.append("statistic_context")
     if (
         re.fullmatch(r"\d{1,3}", match.group(1))
         and "%" in window[-16:]
@@ -2307,6 +2822,124 @@ def _parenthetical_local_reasons(
     return tuple(reasons)
 
 
+# In running text the number of an equation follows a word such as these
+# ("Plugging (3) into (1)", "we minimise (4)") or a formula. "Was obtained (4)" is none.
+_EQUATION_NUMBER_BEFORE_RE = re.compile(
+    r"(?:\b(?:in|into|from|by|of|using|with|via|to|on|and|or|between|than|that|see|get|have"
+    r"|(?:(?:min|max|opt)imi[sz]|solv|giv|deriv|prov|evaluat|comput|integrat|substitut|combin|rewrit)"
+    r"(?:es?|ing)|(?:obtain|yield|insert|recover|consider)(?:s|ing)?|(?:satisf|impl|simplif|appl)"
+    r"(?:y|ies|ying))|=[^=.]{0,60})\s*$",
+    re.IGNORECASE,
+)
+# The equation of another work ("the CKD-EPI equation (26)") or a formula for infants
+# ("an amino acid formula (26)"). Not "into equation (5)", "Solving equation (7)".
+_NAMED_EQUATION_BEFORE_RE = re.compile(
+    r"(?:(?:[\w\-][A-Z][\w\-]*|\w\s+[A-Z][\w\-]+)(?:['\u2019]s)?\s+(?:equations?|formulas?|formulae)"
+    r"|\b(?!(?:above|and|by|following|from|in|into|of|or|see|that|the|these|this|to|using|via|with)\b)"
+    r"[a-z][\w\-]*\s+(?:formulas?|formulae))\s*$"
+)
+_ET_AL_BEFORE_RE = re.compile(r"\bet\s+al\.?\s*$", re.IGNORECASE)
+_CLAUSE_ENDS_RE = re.compile(r"\s*(?:[.,;:)]|$)")
+
+
+def _cites_a_shared_number(text: str, match: re.Match) -> bool:
+    """Whether "(3)" cites reference 3 in a paper that also numbers an equation 3.
+
+    Only for a paper that is known to cite in this form. A group such as "(3, 7)"
+    or "(3–5)" names no equation. A single number has to end its clause or to
+    follow "et al.", as a citation does.
+    """
+    start, end = match.span()
+    before = text[max(0, start - 80) : start]
+    if not match.group(1).isdigit():
+        return not before.rstrip().endswith("=")
+    return bool(_ET_AL_BEFORE_RE.search(before)) or (
+        _CLAUSE_ENDS_RE.match(text, end) is not None
+        and _EQUATION_NUMBER_BEFORE_RE.search(before) is None
+    )
+
+
+def _cites_an_equation(text: str, match: re.Match, equation_count: int) -> bool:
+    """Whether "equation (26)" cites reference 26, in a paper that is known to cite in this form.
+
+    The number must be higher than the paper has equations, and end its clause.
+    """
+    start, end = match.span()
+    return (
+        match.group(1).isdigit()
+        and int(match.group(1)) > equation_count
+        and _NAMED_EQUATION_BEFORE_RE.search(text, max(0, start - 60), start) is not None
+        and _CLAUSE_ENDS_RE.match(text, end) is not None
+    )
+
+
+def _stands_alone(sent: PaperSentence, match: re.Match, before: PaperSentence | None) -> bool:
+    """Whether the row is nothing but the marker of the sentence in front of it ("(30).").
+
+    A page break can part the two paragraphs. The number of an equation has no
+    full stop behind it.
+    """
+    return (
+        before is not None
+        and before.section_id == sent.section_id
+        and (before.paragraph_id == sent.paragraph_id or sent.text.rstrip().endswith("."))
+        and not before.is_display_formula
+        and before.text.rstrip()[-1:].isalpha()
+        and not re.search(r"\w", sent.text[: match.start()] + sent.text[match.end() :])
+    )
+
+
+# What a look at one sentence can object to a number in parentheses.
+_LOCAL_DOUBTS = frozenset(
+    {
+        "adjacent_numeric_label",
+        "equation_tag",
+        "list_enumeration",
+        "measurement_interval",
+        "parenthetical_count",
+        "scale_steps",
+        "statistic_context",
+    }
+)
+
+
+def _next_in_the_numbering(
+    candidates: list[CitationCandidate], references: Collection[int], equations: Collection[int]
+) -> set[int]:
+    """The refused markers that cite exactly what the paper would otherwise skip.
+
+    References are numbered in the order of their first citation. Where the
+    accepted markers go from 24 to 29, "(25)", "(26)", "(27)" and "(28)" between
+    them are citations, also in "76.6% (25) and 86% (26) to 40% (27) and 59.7% (28)".
+    Not so the numbers of the paper's *equations*: "the bound (5) holds".
+    """
+    found: set[int] = set()
+    highest = 0
+    waiting: list[int] = []
+
+    def close(until: int) -> None:
+        reached, closing = highest, []
+        for index in waiting:
+            new = [number for number in candidates[index].bib_ids if number > reached]
+            if new and new == list(range(reached + 1, new[-1] + 1)) and new[-1] < until:
+                closing.append(index)
+                reached = new[-1]
+        if highest and reached == until - 1:
+            found.update(closing)
+
+    for index, candidate in enumerate(candidates):
+        if candidate.rejection_reasons:
+            if _LOCAL_DOUBTS.issuperset(candidate.rejection_reasons) and not (
+                set(equations) & set(candidate.bib_ids)
+            ):
+                waiting.append(index)
+        elif candidate.bib_ids and max(candidate.bib_ids) > highest:
+            close(min(number for number in candidate.bib_ids if number > highest))
+            highest, waiting = max(candidate.bib_ids), []
+    close(max(references, default=0) + 1)
+    return found
+
+
 def _parenthetical_candidates(
     body_sents,
     valid_bib_ids: set[int],
@@ -2321,18 +2954,46 @@ def _parenthetical_candidates(
         for m in _PCT_PAREN_PAIR_RE.finditer(sent.text)
     )
     candidates: list[CitationCandidate] = []
-    for sent in body_sents:
+    # Refused for a single reason that does not hold in a paper known to cite this way.
+    likely: set[int] = set()
+    equation_count = sum(bool(sent.is_display_formula) for sent in body_sents)
+    first_cited = False
+    for sent, previous in zip(body_sents, [None, *body_sents], strict=False):
+        for match in _citations_beside_words(sent.text):
+            nums = _expand_numeric_range(match.group(1))
+            known = bool(nums) and all(num in valid_bib_ids for num in nums)
+            if known:
+                likely.add(len(candidates))
+            candidates.append(
+                CitationCandidate(
+                    text_id=sent.text_id,
+                    start=match.start(1),
+                    end=match.end(1),
+                    raw=match.group(1),
+                    style="paren-numeric",
+                    bib_ids=tuple(num for num in nums if num in valid_bib_ids),
+                    evidence=("parenthetical_marker",),
+                    confidence=0.75,
+                    accepted=False,
+                    rejection_reasons=("words_in_brackets",)
+                    if known
+                    else ("words_in_brackets", "unknown_bib_id"),
+                )
+            )
         sentence_matches = list(PAREN_NUMERIC_CITE_RE.finditer(sent.text))
         if not sentence_matches:
             continue
         # Once per sentence: both are linear in it.
-        is_small_contiguous_sequence = _is_small_contiguous_sequence(sentence_matches)
+        numbers_items = _is_small_contiguous_sequence(sentence_matches)
         reversed_text = sent.text[::-1]
         for match in sentence_matches:
             nums = _expand_numeric_range(match.group(1))
             reasons = list(
                 _parenthetical_local_reasons(
-                    sent.text, match, reversed_text, is_small_contiguous_sequence
+                    sent.text,
+                    match,
+                    reversed_text,
+                    numbers_items or _opens_an_item(sent.text, match),
                 )
             )
             if _is_spelled_cardinal_repeat(sent.text, match.start(), nums):
@@ -2348,12 +3009,32 @@ def _parenthetical_candidates(
                 reasons.append("empty_numeric_marker")
             if any(num >= 1900 for num in nums):
                 reasons.append("year")
-            if any(num in equation_tags for num in nums):
-                reasons.append("equation_tag")
             if _has_numeric_context(sent.text, match.start(), match.end()):
                 reasons.append("math_or_measurement_context")
             if any(num not in valid_bib_ids for num in nums):
                 reasons.append("unknown_bib_id")
+            if first_cited and _numbers_a_scale(sent.text, match):
+                reasons.append("scale_steps")
+            first_cited = first_cited or (not reasons and 1 in nums)
+            shared = any(num in equation_tags for num in nums)
+            if not sent.is_display_formula and (
+                (shared and not reasons and _cites_a_shared_number(sent.text, match))
+                or (
+                    not shared
+                    and reasons == ["equation_tag"]
+                    and _cites_an_equation(sent.text, match, equation_count)
+                )
+                or (
+                    not shared
+                    and reasons == ["list_enumeration"]
+                    and _stands_alone(sent, match, previous)
+                )
+                # "CRISPR-Cas9 (47)": in such a paper the number is no part of the label.
+                or (not shared and reasons == ["adjacent_numeric_label"])
+            ):
+                likely.add(len(candidates))
+            if shared:
+                reasons.append("equation_tag")
             candidates.append(
                 CitationCandidate(
                     text_id=sent.text_id,
@@ -2401,6 +3082,20 @@ def _parenthetical_candidates(
         f"recurring_sentences:{len({c.text_id for c in candidates if not c.rejection_reasons})}",
         f"printed_reference_prefixes:{len(printed_numeric_ids)}",
     )
+    if not style_reasons:
+        candidates = [
+            replace(c, rejection_reasons=(), evidence=(*c.evidence, "proven_style"))
+            if index in likely
+            else c
+            for index, c in enumerate(candidates)
+        ]
+        next_cited = _next_in_the_numbering(candidates, valid_bib_ids, equation_tags)
+        candidates = [
+            replace(c, rejection_reasons=(), evidence=(*c.evidence, "next_in_the_numbering"))
+            if index in next_cited
+            else c
+            for index, c in enumerate(candidates)
+        ]
     resolved = [
         replace(
             candidate,
@@ -2417,8 +3112,47 @@ def _parenthetical_candidates(
 
 
 _SPACE_SEP_SUP_TAIL_RE = re.compile(
-    rf"((?:\s+\d{{1,3}}(?:[{_FLATTENED_DASHES}]\d{{1,3}})?)+)(?=\s*$|[.,;:)\]])"
+    rf"((?:\s+\d{{1,3}}(?:[{_FLATTENED_DASHES}]\d{{1,3}})?)+)(?=\s*$|[,;:)\]]|\.(?!\d)|(\s+[a-z]))"
 )
+
+
+# "groups¹² 20 30 animals each", "surgery⁷ 8 24 48 and 72 hours"
+_COUNTED_AFTER_RE = re.compile(
+    r"\s+(?:(?:and|or|to|vs\.?|versus)\s+\d|(?:seconds?|minutes?|min|hours?|hrs?|days?|weeks?|months?|years?"
+    r"|participants?|patients?|individuals?|subjects?|samples?|cases?|children|adults?|animals?|mice"
+    r"|rats?|women|men|girls?|boys?|controls?|eyes?|items?|points?|times?|studies|trials?|per\s?cent"
+    r"|percent|cells?|folds?|[hdgl]|[µμumnp]?s|[µμumnpk]g|[µμucmnk]?m|[µμumnpk]l|[µμumnp]?mol|i?u|k?da"
+    r"|k?bp?|k?hz|[mk]?v|[mk]?pa|mmhg|k?cal|k?j|rpm|ppm|ppb)\b)",
+    re.IGNORECASE,
+)
+
+
+def _rising_tail(
+    text: str, end: int, last: int, valid_ids: set[int], *, within_clause: bool = False
+) -> tuple[int, list[int]]:
+    """Read on in a list of citations set with spaces ("3 5–7 12") that got as far as ``last``.
+
+    The numbers must be references, rise, and run up to the end of the clause.
+    ``within_clause`` lets the sentence go on behind two or more numbers that do
+    not count anything. Returns where the list ends and the numbers added:
+    ``(end, [])`` for none.
+    """
+    tail = _SPACE_SEP_SUP_TAIL_RE.match(text, end)
+    if not tail:
+        return end, []
+    tokens = tail.group(1).split()
+    if tail.group(2) and (
+        not within_clause or len(tokens) < 2 or _COUNTED_AFTER_RE.match(text, tail.end(1))
+    ):
+        return end, []
+    numbers: list[int] = []
+    for token in tokens:
+        expanded = _expand_numeric_range(token)
+        if not expanded or expanded[0] <= last or not valid_ids.issuperset(expanded):
+            return end, []
+        numbers.extend(expanded)
+        last = expanded[-1]
+    return tail.end(1), numbers
 
 
 def _extend_space_separated_superscript(
@@ -2428,21 +3162,8 @@ def _extend_space_separated_superscript(
     citation numbers (e.g. ``WHO.1 2`` or ``outcomes.3 5-7``) at sentence/clause end."""
     if not word or word[-1] not in ".,;:" or not nums:
         return digits, end, nums
-    tail_match = _SPACE_SEP_SUP_TAIL_RE.match(text, end)
-    if tail_match is None:
-        return digits, end, nums
-    extra_nums: list[int] = []
-    prev = nums[-1]
-    for token in tail_match.group(1).split():
-        expanded = _expand_numeric_range(token)
-        if not expanded or expanded[0] <= prev or any(n not in valid_bib_ids for n in expanded):
-            return digits, end, nums
-        extra_nums.extend(expanded)
-        prev = expanded[-1]
-    if not extra_nums:
-        return digits, end, nums
-    new_end = tail_match.end(1)
-    return text[end - len(digits) : new_end], new_end, nums + extra_nums
+    new_end, more = _rising_tail(text, end, nums[-1], valid_bib_ids)
+    return text[end - len(digits) : new_end], new_end, nums + more
 
 
 def _flattened_candidates(
@@ -2528,6 +3249,11 @@ def _flattened_candidates(
                 reasons.append("entity_label_context")
             if carrier.casefold() in _FLATTENED_LOCATOR_CARRIERS:
                 reasons.append("locator_abbreviation")
+            # "The loadings were.67": a decimal whose space was lost.
+            if digits.startswith("0") or (
+                word.endswith(".") and carrier.casefold() in _WORDS_THAT_END_NO_SENTENCE
+            ):
+                reasons.append("decimal_fraction")
             grounding_required = not high_specificity and requires_grounding
             grounded = bool(
                 grounding_required
@@ -2778,6 +3504,34 @@ def _raised_after_sentence(previous: PaperSentence, sent: PaperSentence, end: in
     )
 
 
+def _with_spaced_lists_read_on(
+    candidates: list[CitationCandidate], texts: dict[int, str], valid_ids: set[int]
+) -> list[CitationCandidate]:
+    """Finish the lists set with spaces whose raised print was only seen at their start.
+
+    A long list such as "17 23 24 29 31 36" can lose its style after the first
+    numbers. For a paper that prints its lists this way.
+    """
+    out: list[CitationCandidate] = []
+    for candidate in candidates:
+        before = out[-1] if out else None
+        if before and before.text_id == candidate.text_id and candidate.start < before.end:
+            continue  # the end of the list that was just read
+        text = texts[candidate.text_id]
+        end, more = _rising_tail(
+            text, candidate.end, max(candidate.bib_ids), valid_ids, within_clause=True
+        )
+        if more:
+            candidate = replace(
+                candidate,
+                end=end,
+                raw=text[candidate.start : end],
+                bib_ids=(*candidate.bib_ids, *more),
+            )
+        out.append(candidate)
+    return out
+
+
 def _raised_candidates(
     body_sents: list[PaperSentence],
     valid_ids: set[int],
@@ -2840,6 +3594,12 @@ def _raised_candidates(
                 previous -= 1
             if previous >= 0 and styles[previous] & SUP and text[previous].isalpha():
                 continue
+            # The end of a raised word ("CreERT2") of which some letters lost their style.
+            letter = start - 1
+            while letter >= 0 and text[letter].isalpha() and not styles[letter] & SUP:
+                letter -= 1
+            if letter >= 0 and text[letter].isalpha():
+                continue
             # A stacked exponent and index can be flattened in either
             # order ("I² ₈₀₀"). A subscript cannot start a new word.
             following = end
@@ -2877,6 +3637,11 @@ def _raised_candidates(
                         rejection_reasons=(),
                     )
                 )
+    texts = {sent.text_id: sent.text for sent in body_sents}
+    spaced = {c.text_id for c in candidates if len(c.bib_ids) > 1 and re.search(r"\d\s+\d", c.raw)}
+    if len(spaced) >= _MIN_FALLBACK_STYLE_HITS:
+        candidates = _with_spaced_lists_read_on(candidates, texts, valid_ids)
+        secondary = _with_spaced_lists_read_on(secondary, texts, valid_ids)
     if dimensional:
         powers = {key for key, ids in dimensional.items() if len(ids) >= _MIN_FALLBACK_STYLE_HITS}
         candidates = [c for c in candidates if symbols.get((c.text_id, c.start)) not in powers]
@@ -2918,6 +3683,33 @@ def _digits_belong_to_names(
         and glued <= cited
         and len(cited) > max(len(valid_citation_numbers) / 2, 2 * len(glued))
     )
+
+
+def _without_numbered_names(
+    flattened: list[CitationCandidate], texts: dict[int, str]
+) -> list[CitationCandidate]:
+    """Refuse a number that belongs to a name ("lme4", "hg38", "the OCI-AML3 cells").
+
+    For a paper whose raised citations are seen: there the print tells a citation
+    from the number of a name, which stands on the line. Some citations lose
+    their raised print. A list ("differs9,10") and a number behind a stop
+    ("cells.19") are such ones.
+    """
+
+    def _is_name(c: CitationCandidate) -> bool:
+        return c.accepted and c.raw.isdecimal() and texts[c.text_id][c.start - 1].isalpha()
+
+    return [
+        replace(
+            c,
+            accepted=False,
+            confidence=0.0,
+            rejection_reasons=(*c.rejection_reasons, "numbered_name"),
+        )
+        if _is_name(c)
+        else c
+        for c in flattened
+    ]
 
 
 def _dedupe_candidates(candidates: list[CitationCandidate]) -> list[CitationCandidate]:
@@ -3025,11 +3817,15 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
         occupied: dict[int, set[int]] = {}
         for marker in raised:
             occupied.setdefault(marker.text_id, set()).update(range(marker.start, marker.end))
-        flattened = [
-            c
-            for c in flattened
-            if c.text_id not in occupied or occupied[c.text_id].isdisjoint(range(c.start, c.end))
-        ]
+        flattened = _without_numbered_names(
+            [
+                c
+                for c in flattened
+                if c.text_id not in occupied
+                or occupied[c.text_id].isdisjoint(range(c.start, c.end))
+            ],
+            {sent.text_id: sent.text for sent in body_sents},
+        )
     if _digits_belong_to_names(
         parenthetical + [c for c in numeric if "bracket_marker" in c.evidence],
         flattened,
@@ -3050,7 +3846,12 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
     primary_numeric_sents = {
         c.text_id
         for c in numeric
-        if c.accepted and ("bracket_marker" in c.evidence or "superscript_marker" in c.evidence)
+        if c.accepted
+        and (
+            "bracket_marker" in c.evidence
+            or "superscript_marker" in c.evidence
+            or "unicode_superscript_marker" in c.evidence
+        )
     }
     if len(primary_numeric_sents) >= 8:
         paren_eligible = [c for c in parenthetical if c.accepted]
@@ -3065,6 +3866,16 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
             )
         ]
         single_counts = [c for c in out_of_range if re.fullmatch(r"\(\d{1,3}\)", c.raw)]
+        # Who cites the list in "[3]" grades strokes in "(5–15)": those numbers are
+        # cited in brackets elsewhere, while "(12, 13)" can add works of its own.
+        bracketed = {
+            number
+            for c in numeric
+            if c.accepted and "bracket_marker" in c.evidence
+            for number in c.bib_ids
+        }
+        parenthesised = {number for c in paren_eligible for number in c.bib_ids}
+        nothing_new = 5 * len(parenthesised & bracketed) >= 4 * len(parenthesised)
         if (
             paren_eligible
             and (
@@ -3072,6 +3883,7 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
                     len(c.bib_ids) == 1 and re.fullmatch(r"\(\d{1,3}\)", c.raw)
                     for c in paren_eligible
                 )
+                or nothing_new
                 # Groups that run past the list number something else, such as
                 # the compounds of a review: "glycosides (9–12)", "(34–77)". A
                 # single "(45)" can be a head count and says nothing of groups.
@@ -3091,7 +3903,7 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
                     ]
                 )
             }
-            if single_counts or not cued_ids:
+            if single_counts or nothing_new or not cued_ids:
                 parenthetical = [
                     replace(
                         c,
@@ -3107,13 +3919,13 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
                     parenthetical_score = 0.0
 
     # Captions and notes cite as the body does. They are read for what the body
-    # proves and prove nothing themselves: bare parentheses and digits glued to
-    # a word mean too many other things there. Notes that are the reference
-    # list cite nothing.
+    # proves and prove nothing themselves: digits glued to a word mean too many
+    # other things there, and so do bare parentheses, unless the body cites in
+    # them alone. Notes that are the reference list cite nothing.
     notes = [] if references_from_notes else _get_caption_and_note_sentences(sentences, sections)
     if notes:
         proven = {"reference_label"}
-        for style in ("bracket_marker", "superscript_marker"):
+        for style in ("bracket_marker", "superscript_marker", "unicode_superscript_marker"):
             rows_with = {c.text_id for c in numeric if c.accepted and style in c.evidence}
             if len(rows_with) >= _MIN_FALLBACK_STYLE_HITS:
                 proven.add(style)
@@ -3131,6 +3943,16 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
                 False,
             )
         note_texts = {sent.text_id: sent.text for sent in notes}
+        rows_with = {c.text_id for c in parenthetical if c.accepted}
+        if len(rows_with) >= _MIN_FALLBACK_STYLE_HITS and len(proven) == 1 and not raised:
+            in_parentheses, _score = _parenthetical_candidates(
+                [*body_sents, *notes],
+                valid_citation_numbers,
+                equation_tags,
+                printed_numeric_ids,
+                references_by_number,
+            )
+            in_notes += [c for c in in_parentheses if c.accepted and c.text_id in note_texts]
         labels = {
             sent.text_id: _list_label_starts(sent.text, caption=True)
             for sent in notes
@@ -3148,7 +3970,7 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
             ):
                 numeric.append(c)
 
-    from bibr.structure.citation_matcher import match_with_candidates
+    from bibr.structure.citation_matcher import match_running_citations, match_with_candidates
 
     _tier2, _tier2_ambiguous, author_year = match_with_candidates(
         body_sents, references, rules=rules
@@ -3158,6 +3980,8 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
         author_year.extend(
             c for c in in_notes if c.accepted and not _is_imprint(note_texts[c.text_id], c)
         )
+    if rules and len({c.text_id for c in author_year if c.accepted}) >= _MIN_FALLBACK_STYLE_HITS:
+        author_year.extend(match_running_citations([*body_sents, *notes], references))
     # Detect ranges and ground superscripts in printed-number space, then keep
     # both the receipt and emitted links in internal-ID space. Author-year and
     # LLM matches already use internal IDs and must not be remapped.
@@ -3224,20 +4048,21 @@ async def detect_bib_xrefs_with_receipt(
 
     valid_bib_ids = {reference.bib_id for reference in references}
     all_xrefs: list[PaperXref] = []
-    # A sentence links to a work once. A caption or note is one row of several
-    # sentences, so the place of the sentence in the row counts there.
-    seen: set[tuple[int, int, int]] = set()
+    # A sentence can cite a work more than once, and each marker is a mention
+    # of its own. A caption or note is one row of several sentences, so the
+    # place of the sentence in the row counts there.
+    mentions: dict[tuple[int, int, int], _Mentions] = {}
     sentence_ends = {
         sent.text_id: [end.start() for end in _SENTENCE_BOUNDARY_RE.finditer(sent.text)]
         for sent in _get_caption_and_note_sentences(sentences, sections)
     }
+    texts_by_id = {sent.text_id: sent.text for sent in sentences}
 
     def _add_xrefs(xrefs: list[PaperXref]) -> None:
         for xref in xrefs:
             place = bisect_right(sentence_ends.get(xref.text_id, ()), xref.start or 0)
-            key = (xref.text_id, xref.xref_id, place)
-            if key not in seen:
-                seen.add(key)
+            known = mentions.setdefault((xref.text_id, xref.xref_id, place), _Mentions())
+            if known.add(xref, texts_by_id.get(xref.text_id, "")):
                 all_xrefs.append(xref)
 
     # Seed from authoritative native bibliography xrefs (e.g. JATS <xref
@@ -3315,7 +4140,7 @@ async def detect_bib_xrefs_with_receipt(
                 candidate.accepted
                 and candidate.style in ("numeric", "paren-numeric")
                 and len(hits) >= 2
-                and RANGE_DASH_RE.search(candidate.raw)
+                and _CITED_RANGE_RE.search(candidate.raw)
             ):
                 if range_targets is None:
                     range_targets = native_citations.range_targets(

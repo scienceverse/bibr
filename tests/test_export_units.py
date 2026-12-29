@@ -2151,7 +2151,7 @@ class TestValidationGateWiring:
 
         source = "Grounded source abstract."
         body = "Body sentence outside the selected block."
-        abstract = "Invented abstract. " + ("A" * 2500) + " " + body
+        abstract = "Invented abstract. " + "A" * 4000 + " Keywords: sleep"
         sections = [
             PaperSection(0, "Root", 0, None),
             PaperSection(1, "Introduction", 1, 0, CanonicalSection.INTRODUCTION),
@@ -2216,7 +2216,7 @@ class TestValidationGateWiring:
         ]
         assert len(suspect) == 1
         assert suspect[0]["message"] == (
-            "abstract suspicion: ungrounded, cross_boundary, length_gt_2500, "
+            "abstract suspicion: ungrounded, other_text, no_sentence_end, length_gt_4000, "
             "non_reference_share_gt_20pct"
         )
         assert suspect[0]["origin_stage"] == "extract"

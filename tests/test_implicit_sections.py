@@ -1,11 +1,13 @@
 """Tests for implicit section boundary detection."""
 
 import asyncio
+from dataclasses import replace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from bibr.clients.prompts import prompt_text
+from bibr.front_tagger.assemble import TaggedFrontMatter
 from bibr.paper_contents import (
     CanonicalSection,
     PaperContents,
@@ -24,6 +26,7 @@ from bibr.structure.implicit_sections import (
     _rebuild_sections_text,
     _trim_bloated_abstract,
     detect_implicit_sections,
+    introduce_below_repeated_title,
 )
 
 # ---------------------------------------------------------------------------
@@ -1591,6 +1594,135 @@ class TestBoundedPositionalAbstract:
 
 
 # ---------------------------------------------------------------------------
+# A manuscript prints its title again over the introduction
+# ---------------------------------------------------------------------------
+
+_AGAIN = "Reading and Memory in Two Small Towns After the War"
+_OLDER = "Books and Memory in Two Small Towns Before the War"
+_PROSE = [
+    "People in small towns read more than one would think from the size of their libraries.",
+    "Two of these towns lent us the lists of their readers for the years after the war.",
+    "We ask what these lists say about the memory of the readers and of the towns themselves.",
+]
+
+
+def _manuscript(*sections: tuple[str, CanonicalSection, list[str]]) -> PaperContents:
+    rows = [(number, text) for number, section in enumerate(sections, 1) for text in section[2]]
+    return _make_contents(
+        [
+            PaperSection(0, "", 0, None),
+            *(
+                PaperSection(n, header, 1, 0, kind)
+                for n, (header, kind, _) in enumerate(sections, 1)
+            ),
+        ],
+        [PaperSentence(n, text, section, n) for n, (section, text) in enumerate(rows, 1)],
+        detected_title=next(name for name, kind, _ in sections if kind == CanonicalSection.TITLE),
+    )
+
+
+_TITLE_PAGE = (_AGAIN, CanonicalSection.TITLE, ["Jane Doe"])
+_ABSTRACT = ("Abstract", CanonicalSection.ABSTRACT, _PROSE[:1])
+_OVER_TEXT = (_AGAIN, CanonicalSection.UNKNOWN, _PROSE)
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        [_TITLE_PAGE, _ABSTRACT, _OVER_TEXT],
+        [_TITLE_PAGE, _ABSTRACT, (_AGAIN.replace("Two", "the Two"), *_OVER_TEXT[1:])],
+        # An abstract without a heading has the title above it, too.
+        [_TITLE_PAGE, _OVER_TEXT, _OVER_TEXT],
+        # "Methods" or "Limitations" can be a word in a heading above the introduction.
+        [("Our Methods", CanonicalSection.METHODS, ["Jane Doe"]), (*_TITLE_PAGE[:2], _PROSE)]
+        + [_OVER_TEXT],
+        [(*_TITLE_PAGE[:2], _PROSE), ("Limitations", CanonicalSection.DISCUSSION, _PROSE[:1])]
+        + [_OVER_TEXT],
+        # A part of the introduction can have the name of the paper.
+        [_TITLE_PAGE, _ABSTRACT, _OVER_TEXT, ("Two towns", CanonicalSection.UNKNOWN, _PROSE)]
+        + [_OVER_TEXT],
+        # A line above or below the title was read as a part of it.
+        [(f"Submitted for review {_AGAIN}", *_TITLE_PAGE[1:]), _ABSTRACT, _OVER_TEXT],
+        [(f"{_AGAIN} This version was not reviewed", *_TITLE_PAGE[1:]), _ABSTRACT, _OVER_TEXT],
+        # The last line of the title was not read as one on the first page.
+        [_TITLE_PAGE, _ABSTRACT, (f"{_AGAIN} and in the Years Before It", *_OVER_TEXT[1:])],
+        [(*_TITLE_PAGE[:2], _PROSE), ("Keywords", CanonicalSection.KEYWORDS, [])]
+        + [(f"{_AGAIN} and in the Years Before It", *_OVER_TEXT[1:])],
+        # The title page is newer than the text.
+        [_TITLE_PAGE, _ABSTRACT, (_OLDER, *_OVER_TEXT[1:])],
+        # A quotation can stand over the text, and an address in it.
+        [_TITLE_PAGE, _ABSTRACT, (*_OVER_TEXT[:2], ["Books were bread.", "Mary Roe", *_PROSE])],
+        [_TITLE_PAGE, _ABSTRACT, (*_OVER_TEXT[:2], [*_PROSE, *_PROSE, "Write to a@example.org."])],
+    ],
+)
+def test_the_text_below_the_title_printed_again_is_the_introduction(sections):
+    contents = _manuscript(*sections)
+    introduce_below_repeated_title(contents)
+    found = [s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION]
+    assert [(s.section_id, s.header, s.header_is_synthetic) for s in found] == [
+        (3, "Introduction", True)
+    ]
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [
+        [_TITLE_PAGE, _OVER_TEXT],  # this can be the abstract
+        [_ABSTRACT, (_AGAIN, CanonicalSection.TITLE, _PROSE)],
+        # The authors below the title.
+        [_TITLE_PAGE, _ABSTRACT, (_AGAIN, CanonicalSection.UNKNOWN, ["Jane Doe", "Mary Roe"])],
+        [_TITLE_PAGE, _ABSTRACT, (*_OVER_TEXT[:2], ["Write to jane@example.org.", *_PROSE])],
+        [_TITLE_PAGE, _ABSTRACT, ("Reading in Towns", CanonicalSection.UNKNOWN, _PROSE)],
+        [_TITLE_PAGE, _ABSTRACT, ("Reading and Memory", CanonicalSection.UNKNOWN, _PROSE)],
+        [("Reading and Memory", *_TITLE_PAGE[1:]), _ABSTRACT, _OVER_TEXT],
+        # A heading of the text can have the words of the title, too.
+        [_TITLE_PAGE, _ABSTRACT, ("Two towns", CanonicalSection.UNKNOWN, _PROSE)]
+        + [(_OLDER, *_OVER_TEXT[1:])],
+        [_TITLE_PAGE, _ABSTRACT, ("Reading and Memory of Four Men in Two Towns", *_OVER_TEXT[1:])],
+        [("Reading in Two Towns", *_TITLE_PAGE[1:]), _ABSTRACT]
+        + [("Reading in Towns", CanonicalSection.UNKNOWN, _PROSE)],
+        *(
+            [_TITLE_PAGE, _ABSTRACT, ("A part of the study", kind, _PROSE), _OVER_TEXT]
+            for kind in (
+                CanonicalSection.METHODS,
+                CanonicalSection.RESULTS,
+                CanonicalSection.REFERENCES,
+            )
+        ),
+        [
+            _TITLE_PAGE,
+            _ABSTRACT,
+            _OVER_TEXT,
+            ("1. Introduction", CanonicalSection.INTRODUCTION, _PROSE),
+        ],
+    ],
+)
+def test_other_text_is_not_named_the_introduction(sections):
+    contents = _manuscript(*sections)
+    headers = [section.header for section in contents.sections]
+    introduce_below_repeated_title(contents)
+    assert [section.header for section in contents.sections] == headers
+
+
+def test_the_introduction_below_the_title_is_named_before_the_records_are_told_apart():
+    """The title printed again began a second record, and the first one's authors were lost."""
+    from bibr.pipeline.stages.post_parse import _classify_sections
+
+    # The abstract can have a part on its methods.
+    parts = [(name, CanonicalSection.UNKNOWN, _PROSE[:1]) for name in ("Background", "Methods")]
+    contents = _manuscript(
+        _TITLE_PAGE, _ABSTRACT, *parts, ("Keywords", CanonicalSection.KEYWORDS, []), _OVER_TEXT
+    )
+    asyncio.run(_classify_sections(contents, None, True, None))
+    assert [(section.header, section.section_type) for section in contents.sections[1:]] == [
+        (_AGAIN, CanonicalSection.TITLE),
+        *((name, CanonicalSection.ABSTRACT) for name in ("Abstract", "Background", "Methods")),
+        ("Keywords", CanonicalSection.KEYWORDS),
+        ("Introduction", CanonicalSection.INTRODUCTION),
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Implicit sections leave the list in document order for the sanity pass
 # ---------------------------------------------------------------------------
 
@@ -2003,6 +2135,41 @@ def test_abstract_ends_at_its_closing_words_not_at_words_it_shares():
     tail = _split_abstract_tail_for_intro(sentences, " ".join(abstract))
 
     assert [sent.text_id for sent in tail] == [5, 6, 7, 8]
+
+
+def test_chinese_introduction_without_a_heading_behind_the_keywords():
+    from bibr.structure.implicit_sections import _apply_positional_intro_fallback
+
+    keywords = [
+        "幽门螺杆菌；胃癌；危险因素；队列研究",
+        "基金项目：国家自然科学基金资助项目（82073643）；北京市自然科学基金资助项目（7212010）。",
+        "[作者简介] 李四（1995－），女，江苏苏州人，博士研究生，研究方向为消化系统肿瘤的流行病学。",
+    ]
+    opening = [
+        "胃癌是全球常见的恶性肿瘤之一，我国每年新发病例约占全球的四成以上，疾病负担十分沉重，防治形势严峻。",
+        "幽门螺杆菌感染是胃癌最重要的危险因素，多数非贲门部位的胃癌与其感染有关，根除治疗可以降低发病的风险。",
+        "然而，部分患者在成功根除幽门螺杆菌之后仍会发生胃癌，其原因尚不清楚，相关的危险因素也很少得到研究。",
+        "既往研究多为单中心的回顾性分析，样本量较小，随访时间也较短，因此各项研究之间的结论并不完全一致。",
+        "此外，这些研究大多没有考虑萎缩性胃炎和肠上皮化生的程度，而两者都被认为与胃癌的发生有密切的关系。",
+        "本研究对根除治疗成功的患者进行长期随访，分析胃癌发生的危险因素，为制订随访和筛查的策略提供依据。",
+    ]
+    rows = [*keywords, *opening, "选取某院收治的患者为研究对象。"]
+    contents = _make_contents(
+        [
+            PaperSection(1, "根除后胃癌的危险因素", 1, 0, CanonicalSection.TITLE, 1.0, "t"),
+            PaperSection(2, "关键词", 1, 0, CanonicalSection.KEYWORDS, 1.0, "exact_alias"),
+            PaperSection(3, "1 资料与方法", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+        ],
+        [
+            PaperSentence(i, text, 3 if i == len(rows) else 2, i, page_number=1)
+            for i, text in enumerate(rows, start=1)
+        ],
+    )
+
+    _apply_positional_intro_fallback(contents)
+
+    intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
+    assert [s.text for s in contents.sentences if s.section_id == intro.section_id] == opening
 
 
 def test_positional_intro_fallback_reads_every_abstract_section():
@@ -3625,3 +3792,129 @@ def test_implicit_intro_stops_at_untyped_printed_heading_section():
     intro = next(s for s in contents.sections if s.section_type == CanonicalSection.INTRODUCTION)
     assert [s.section_id for s in sentences[:4]] == [intro.section_id, intro.section_id, 2, 2]
     assert "Paziente di anni 52" in contents.sections_text.get(2, "")
+
+
+# ---------------------------------------------------------------------------
+# A letter whose opening the layout calls an abstract
+# ---------------------------------------------------------------------------
+
+LETTER = [_prose(n, "the reeds") for n in range(4)]
+
+
+def _letter(
+    *,
+    printed: str | None = None,
+    above: str | None = None,
+    page: int = 1,
+    reader_found_none: bool = True,
+    record: set[int] | None = None,
+) -> PaperContents:
+    """A letter under the layout's "Abstract", with ``printed`` as a heading of its own.
+
+    ``above``: an empty printed heading right above it. ``page``: where the letter starts.
+    ``record``: the sections of the paper on a page that also prints another one.
+    """
+    sections = [
+        PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title"),
+        PaperSection(2, "Abstract", 1, 0, CanonicalSection.ABSTRACT, 0.9, "exact_alias"),
+        PaperSection(3, "Funding", 1, 0, CanonicalSection.FUNDING, 1.0, "exact_alias"),
+    ]
+    sections[1].header_is_synthetic = printed != "Abstract"
+    rows = [PaperSentence(n + 1, text, 2, n + 1, page_number=page) for n, text in enumerate(LETTER)]
+    if above:
+        sections.insert(1, PaperSection(5, above, 1, 0))
+    if page > 1:
+        rows.insert(0, PaperSentence(9, "Cover sheet of the River Trust.", 1, 9, page_number=1))
+    if printed == "Introduction":
+        intro = CanonicalSection.INTRODUCTION
+        sections.insert(2, PaperSection(4, printed, 1, 0, intro, 1.0, "exact_alias"))
+        rows.append(PaperSentence(5, "Reeds grow along the rivers.", 4, 5, page_number=2))
+    rows.append(PaperSentence(6, "The author has nothing to report.", 3, 6, page_number=2))
+    contents = _make_contents(sections, rows)
+    contents.front_tagger_result = TaggedFrontMatter(
+        None, None, prints_no_abstract=reader_found_none
+    )
+    if record is not None:
+        from bibr.extract.front_matter import FrontMatterResolution
+
+        contents.front_matter_resolution = FrontMatterResolution(
+            candidates=(),
+            blocks=(),
+            selected_block_id="paper",
+            selection_method="byline",
+            reason_flags=(),
+            allowed_text_ids=frozenset(row.text_id for row in rows if row.section_id in record),
+            allowed_section_ids=frozenset(record),
+        )
+    return contents
+
+
+@pytest.mark.parametrize(
+    ("case", "kept"),
+    [
+        ({}, False),
+        ({"record": {1, 2}}, False),
+        ({"reader_found_none": False}, True),
+        # The paper prints the heading, or an introduction after the text.
+        ({"printed": "Abstract"}, True),
+        ({"printed": "Introduction"}, True),
+        # The abstract of the other paper on the page, or the text of this one's introduction.
+        ({"record": {1, 3}}, True),
+        ({"record": {1, 3}, "above": "1 Introduction"}, False),
+        # The heading of an abstract the reader missed, or a page it does not read.
+        ({"above": "Sammendrag"}, True),
+        ({"above": "To the Editor"}, False),
+        ({"page": 5}, True),
+        ({"page": 4}, False),
+    ],
+)
+def test_the_layouts_abstract_over_a_letter_is_its_introduction(case, kept):
+    contents = _letter(**case)
+    with patch(
+        "bibr.structure.implicit_sections._detect_via_llm", new_callable=AsyncMock
+    ) as mock_detect:
+        asyncio.run(detect_implicit_sections(contents))
+    mock_detect.assert_not_called()
+    section = next(section for section in contents.sections if section.section_id == 2)
+    want = CanonicalSection.ABSTRACT if kept else CanonicalSection.INTRODUCTION
+    assert (section.section_type, section.header) == (
+        want,
+        want.value.capitalize() if kept else "Introduction",
+    )
+    assert [sent.section_id for sent in contents.sentences].count(2) == 4
+
+
+@pytest.mark.parametrize(
+    ("heading", "record", "kept"),
+    [
+        ("To the Editor:", None, False),
+        ("To the Editor:", {1, 2, 5}, False),
+        ("To the Editor:", {1, 2}, True),
+        ("English Summary", None, True),
+    ],
+)
+def test_only_a_printed_heading_makes_another_section_of_a_letter_its_abstract(
+    heading, record, kept
+):
+    contents = _letter(above=heading, record=record)
+    other = next(section for section in contents.sections if section.section_id == 5)
+    summary = contents.sections[-1]
+    summary.header = "Kurzfassung"
+    other.section_type = summary.section_type = CanonicalSection.ABSTRACT
+    asyncio.run(detect_implicit_sections(contents))
+    assert (other.section_type == CanonicalSection.ABSTRACT) is kept
+    assert contents.sections[2].section_type == CanonicalSection.INTRODUCTION
+    assert summary.section_type == CanonicalSection.ABSTRACT
+
+
+def test_no_abstract_is_made_of_a_letter():
+    title = PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
+    methods = PaperSection(2, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias")
+    rows = [PaperSentence(n + 1, text, 1, n + 1, page_number=1) for n, text in enumerate(LETTER)]
+    rows.append(PaperSentence(5, "We counted the reeds.", 2, 5, page_number=2))
+    for found_none in (False, True):
+        contents = _make_contents([replace(title), replace(methods)], [replace(r) for r in rows])
+        contents.front_tagger_result = TaggedFrontMatter(None, None, prints_no_abstract=found_none)
+        _apply_positional_abstract_fallback(contents)
+        types = {section.section_type for section in contents.sections}
+        assert (CanonicalSection.ABSTRACT in types) is not found_none

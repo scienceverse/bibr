@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from bibr.clients.skipped import is_skipped, note_skipped
 from bibr.exceptions import ProcessingError
-from bibr.models import Affiliation, FundingEntry
+from bibr.models import ORGANIZATION_ROLE, Affiliation, FundingEntry
 from bibr.paper_contents import CanonicalSection
 
 if TYPE_CHECKING:
@@ -48,6 +48,84 @@ def _build_section_text_map(contents: PaperContents) -> dict[int, str]:
             continue
         grouped.setdefault(sent.section_id, []).append(sent.text)
     return {sid: " ".join(parts).strip() for sid, parts in grouped.items()}
+
+
+# Sections where run-in contribution labels ("Contributors:", "Conceptualization:",
+# "Author contributions:", etc.) may safely be extracted as structured-integrity input.
+# Body sections (Introduction, Methods, Results, Discussion, References) are excluded from
+# generic run-in labels so prose like "Conceptualization: ..." never triggers an LLM call,
+# though explicit "Author contributions:" / "CRediT ..." labels remain recoverable there.
+_CONTRIBUTION_FALLBACK_SECTIONS = frozenset(
+    {
+        None,
+        CanonicalSection.FOOTNOTE,
+        CanonicalSection.ENDNOTE,
+        CanonicalSection.ACKNOWLEDGMENT,
+        CanonicalSection.FUNDING,
+        CanonicalSection.COI,
+        CanonicalSection.ETHICS,
+        CanonicalSection.OPEN_DATA,
+        CanonicalSection.APPENDIX,
+        CanonicalSection.UNKNOWN,
+    }
+)
+_LABELLED_NOTE_SECTIONS = frozenset({CanonicalSection.FOOTNOTE, CanonicalSection.ENDNOTE})
+
+
+def _find_labelled_contributions(contents: PaperContents) -> str | None:
+    """Extract a strictly labelled contributions statement when no
+    ``AUTHOR_CONTRIBUTIONS`` section exists.
+
+    Checks, in order:
+    1. ``FOOTNOTE`` / ``ENDNOTE`` sections whose heading explicitly labels author
+       contributions (e.g. ``"Author contributions"``, ``"CRediT authorship
+       contribution statement"``), stopping before unrelated labels.
+    2. Run-in labelled statements inside footnote/back-matter sections via
+       :func:`bibr.extract.contribution_rules.find_statement`.
+    3. Explicit ``Author contributions:`` / ``CRediT ...`` run-in labels anywhere in
+       non-formula sentences (e.g. trailing declarations attached to Discussion).
+
+    Never concatenates unlabelled affiliation, ORCID, or correspondence footnotes.
+    """
+    from bibr.extract.contribution_rules import (
+        find_statement,
+        is_contribution_heading,
+        take_statement_sentences,
+    )
+
+    sentences_by_section: dict[int, list[str]] = {}
+    for sent in contents.sentences:
+        if sent.is_display_formula:
+            continue
+        sentences_by_section.setdefault(sent.section_id, []).append(sent.text)
+
+    headed_parts: list[str] = []
+    for section in contents.sections:
+        if section.section_type in _LABELLED_NOTE_SECTIONS and is_contribution_heading(
+            section.header
+        ):
+            snippet = take_statement_sentences(sentences_by_section.get(section.section_id, ()))
+            if snippet:
+                headed_parts.append(snippet)
+    if headed_parts:
+        return "\n\n".join(headed_parts)
+
+    section_types = {section.section_id: section.section_type for section in contents.sections}
+    fallback_rows = [
+        (sent.text, sent.section_id)
+        for sent in contents.sentences
+        if not sent.is_display_formula
+        and section_types.get(sent.section_id) in _CONTRIBUTION_FALLBACK_SECTIONS
+    ]
+    found = find_statement(fallback_rows)
+    if found:
+        return found
+
+    all_rows = [
+        (sent.text, sent.section_id) for sent in contents.sentences if not sent.is_display_formula
+    ]
+    explicit = find_statement(all_rows, explicit_only=True)
+    return explicit or None
 
 
 def _text_for_type(
@@ -155,7 +233,10 @@ def _match_author(token: str, authors: list[PaperAuthor]) -> PaperAuthor | None:
 
 
 def _apply_contributions(
-    authors: list[PaperAuthor], contributions: list[AuthorContributionLLM]
+    authors: list[PaperAuthor],
+    contributions: list[AuthorContributionLLM],
+    *,
+    protected_positions: Collection[int] = (),
 ) -> bool:
     """Map contribution roles onto ``authors[*].role`` (verbatim). Unmatched or
     ambiguous entries are dropped; authors with no match keep ``role=[]``.
@@ -163,8 +244,14 @@ def _apply_contributions(
     ("Conceptualization: J.W.; Writing: J.W.") yield one entry per role for
     the same author, and a later entry must not overwrite an earlier one.
 
+    Authors whose byline index is in ``protected_positions`` (already covered by
+    local rules or native JATS roles) or who carry ``ORGANIZATION_ROLE`` are left
+    untouched.
+
     Returns whether any role was added, so the caller can note it on the
     author receipt."""
+    protected = set(protected_positions)
+    position_of = {id(author): idx for idx, author in enumerate(authors)}
     added = False
     for entry in contributions:
         roles = [r.strip() for r in entry.roles if r and r.strip()]
@@ -173,6 +260,8 @@ def _apply_contributions(
         author = _match_author(entry.author, authors)
         if author is None:
             logger.debug("Dropping unmatched contribution entry for %r", entry.author)
+            continue
+        if position_of[id(author)] in protected or ORGANIZATION_ROLE in author.role:
             continue
         before = len(author.role)
         author.role.extend(r for r in roles if r not in author.role)
@@ -249,15 +338,25 @@ async def extract_structured_integrity(
     integrity_resolution: IntegrityStatementResolution | None = None,
     funding_rules: bool = False,
     affiliation_rules: bool = False,
+    contribution_rules: bool = False,
 ) -> None:
     """Parse structured funding, author contributions, and affiliations via a
     single LLM call.
 
+    ``contribution_rules`` reads each author's roles from the author-contributions
+    statement with the local rules (:mod:`bibr.extract.contribution_rules`), in
+    every mode. In XL mode, the LLM skips contributions when all authors are
+    already covered (local rules, native JATS roles, or organization markers);
+    on partial coverage, XL runs a bounded fallback and merges LLM roles only
+    into unresolved human authors while preserving local, native JATS, and
+    organization roles. Labelled contribution statements in ``FOOTNOTE`` or
+    other back-matter sections are used when no ``AUTHOR_CONTRIBUTIONS``
+    section is present.
+
     With no LLM (standard mode), ``funding_rules`` reads the funders and award
     numbers from the funding statement with the local rules
-    (:mod:`bibr.extract.funding_rules`), and ``affiliation_rules`` the parts of
-    each affiliation (:mod:`bibr.extract.affiliation_rules`); the roles stay
-    unparsed.
+    (:mod:`bibr.extract.funding_rules`) and ``affiliation_rules`` the parts of
+    each affiliation (:mod:`bibr.extract.affiliation_rules`).
 
     Skips the call when the funding statement, author-contributions statement,
     and (deduped) affiliation list are all empty. Populates
@@ -287,6 +386,11 @@ async def extract_structured_integrity(
         )
         funding_text = metadata.funding_statement if canonical_legacy else None
     contributions_text = _text_for_type(contents, text_map, CanonicalSection.AUTHOR_CONTRIBUTIONS)
+    if not contributions_text:
+        contributions_text = _find_labelled_contributions(contents)
+    read_roles = contribution_rules and _apply_contribution_rules(
+        contents, metadata, contributions_text
+    )
     unique_affils, affil_author_ids = collect_affiliations(metadata.authors)
     # The tagger's rows that no author carries are only the local rules' to read.
     tagged_rows = affiliation_rules and is_skipped(llm_client) and bool(metadata.affiliations)
@@ -314,7 +418,7 @@ async def extract_structured_integrity(
                 if read
             },
         )
-        if not (read_funders or read_affiliations):
+        if not (read_funders or read_affiliations or read_roles):
             note_skipped(contents, "integrity")
         else:
             # Record what standard mode left to XL.
@@ -323,7 +427,24 @@ async def extract_structured_integrity(
                 note_skipped(contents, "integrity_funders")
             if not read_affiliations and (unique_affils or metadata.affiliations):
                 note_skipped(contents, "integrity_affiliations")
+            if not read_roles and contributions_text:
+                note_skipped(contents, "integrity_roles")
         return
+
+    # Snapshot authors who already hold local-rule, native JATS, or organization
+    # roles before any LLM call. Skip the LLM contribution prompt only when every
+    # author in the byline is already covered; on partial local coverage, keep
+    # contributions_text as a bounded fallback strictly for unresolved human
+    # authors.
+    protected_positions = {idx for idx, author in enumerate(metadata.authors) if author.role}
+    all_authors_covered = bool(metadata.authors) and len(protected_positions) == len(
+        metadata.authors
+    )
+    if all_authors_covered:
+        contributions_text = None
+        if not funding_text and not unique_affils:
+            _keep_unparsed(metadata, "nothing_to_parse")
+            return
 
     author_names = [(a.given, a.family) for a in metadata.authors]
     try:
@@ -391,7 +512,16 @@ async def extract_structured_integrity(
         apply_decision(metadata, decide_value("funding", funding))
     # The roles go onto the decided authors in place; the author receipt
     # records it (the one-writer scan allows this call by name).
-    if _apply_contributions(metadata.authors, result.contributions):
+    if (
+        contributions_text
+        and not all_authors_covered
+        and _apply_contributions(
+            metadata.authors,
+            result.contributions,
+            protected_positions=protected_positions,
+        )
+        and not read_roles
+    ):
         record_transforms(metadata, "author", "contribution_roles")
     existing_rors = {affiliation_key(a.text): a.ror for a in metadata.affiliations if a.ror}
     built_affils = _build_affiliations(
@@ -411,6 +541,49 @@ async def extract_structured_integrity(
                 ),
             ),
         )
+
+
+def _apply_contribution_rules(
+    contents: PaperContents, metadata: PaperMetadata, statement: str | None
+) -> bool:
+    """Read each author's roles from the contributions statement with the local rules.
+
+    The statement is the section of that name, or else what stands behind its label in another
+    section. The roles go onto the decided authors in place, as those of the LLM do, and the
+    author receipt records it. An input that declares roles (JATS) keeps them. Returns whether
+    any role was added.
+    """
+    from bibr.extract.contribution_rules import find_statement, parse_contributions
+    from bibr.extract.field_decisions import record_transforms
+
+    authors = metadata.authors
+    if not authors or any(role != ORGANIZATION_ROLE for a in authors for role in a.role):
+        return False
+    # A group's name is not looked for: "" matches nothing in the statement.
+    names = [
+        ("", "") if ORGANIZATION_ROLE in a.role else (a.given or "", a.family or "")
+        for a in authors
+    ]
+    roles = parse_contributions(statement or "", names)
+    if not roles:
+        rows = [(s.text, s.section_id) for s in contents.sentences if not s.is_display_formula]
+        roles = parse_contributions(find_statement(rows), names)
+    if not _add_roles(metadata.authors, roles):
+        return False
+    record_transforms(metadata, "author", "contribution_roles")
+    return True
+
+
+def _add_roles(authors: list[PaperAuthor], roles: dict[int, list[str]]) -> bool:
+    """Add ``roles``, by place in the byline, to the authors; a group keeps only its own.
+
+    Returns whether any role was added."""
+    added = False
+    for position, read in roles.items():
+        if ORGANIZATION_ROLE not in authors[position].role:
+            authors[position].role.extend(read)
+            added = True
+    return added
 
 
 def _apply_funding_rules(metadata: PaperMetadata, funding_text: str) -> None:

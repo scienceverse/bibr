@@ -33,6 +33,7 @@ def export_files(
     :func:`bibr.export.tables._payloads`.
     """
     from bibr.export.archive import archive_files
+    from bibr.export.corpus import jsonl_files
     from bibr.export.tables import PAPER_TABLE, _table_source_path
 
     files: list[Path] = []
@@ -43,6 +44,43 @@ def export_files(
             if allow_tables_dir and _table_source_path(path, PAPER_TABLE) is not None:
                 files.append(path)
                 continue
+            direct_json = [
+                p
+                for p in path.rglob("*.json")
+                if not p.name.startswith(".")
+                and _QUARANTINE_DIR not in p.relative_to(path).parts[:-1]
+                and chew_export_of(p) is None
+                and p.name not in _OWN_NON_EXPORTS
+            ]
+            has_tables_subdir = (path / "tables").is_dir() and _table_source_path(
+                path / "tables", PAPER_TABLE
+            ) is not None
+            shards_subdir = path / "shards"
+            has_jsonl_shards = shards_subdir.is_dir() and any(
+                p.name not in _OWN_NON_EXPORT_JSONL for p in jsonl_files(shards_subdir)
+            )
+            has_archive_shards = shards_subdir.is_dir() and bool(archive_files(shards_subdir))
+            has_shards_subdir = has_jsonl_shards or has_archive_shards
+            has_direct_jsonl = any(p.name not in _OWN_NON_EXPORT_JSONL for p in jsonl_files(path))
+            has_direct_archive = bool(archive_files(path))
+            if not direct_json:
+                if allow_tables_dir and has_tables_subdir and has_shards_subdir:
+                    raise ValueError(
+                        f"Multiple corpora at {path}: found both tables/ and shards/. "
+                        "Pass one directory explicitly."
+                    )
+                if has_shards_subdir:
+                    files.append(shards_subdir)
+                    continue
+                if has_direct_jsonl:
+                    files.append(path)
+                    continue
+                if allow_tables_dir and has_tables_subdir:
+                    files.append(path / "tables")
+                    continue
+                if has_direct_archive:
+                    files.append(path)
+                    continue
             found_in_dir: list[Path] = []
             for pattern in ("*.json", "*.jsonl.zst", "*.jsonl"):
                 found_in_dir.extend(
@@ -53,22 +91,6 @@ def export_files(
                     and chew_export_of(p) is None
                     and p.name not in _OWN_NON_EXPORT_JSONL
                 )
-            has_real_json = any(p.name not in _OWN_NON_EXPORTS for p in found_in_dir)
-            if (
-                allow_tables_dir
-                and not has_real_json
-                and (path / "tables").is_dir()
-                and _table_source_path(path / "tables", PAPER_TABLE) is not None
-            ):
-                files.append(path / "tables")
-                continue
-            if not has_real_json:
-                if archive_files(path):
-                    files.append(path)
-                    continue
-                if (path / "shards").is_dir() and archive_files(path / "shards"):
-                    files.append(path / "shards")
-                    continue
             files.extend(sorted(found_in_dir))
         elif path.is_file():
             files.append(path)
@@ -136,7 +158,11 @@ def run_tables(args: Any) -> int:
     from bibr.export.tables import DEFAULT_COMPRESSION_LEVEL, NoExportsError, write_tables
 
     console = Console(stderr=True)
-    files, missing = export_files(list(args.inputs or []))
+    try:
+        files, missing = export_files(list(args.inputs or []))
+    except ValueError as exc:
+        ui.error(console, escape(str(exc).splitlines()[0]))
+        return 1
     for raw in missing:
         ui.warn(console, f"not found: {escape(raw)}")
     papers, files = papers_given(files)

@@ -22,6 +22,12 @@ _NUMBERED_PAREN_RE = re.compile(r"^(\(|\uff08)(\d+|[A-Za-z])(\)|\uff09)(.+)$")
 # "1.text" or "1)text" or "A)text" → "1. text" etc.
 _NUMBERED_DOT_RE = re.compile(r"^(\d+|[A-Za-z])(\.|\)|\uff09)(.+)$")
 
+# The star of a contact line, which the OCR model writes as a Markdown bullet:
+# "- name@host". A list of addresses has more than one such line.
+_ADDRESS = r"(?=[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b)"
+_BULLET_ADDRESS_RE = re.compile(r"^[ \t]*-[ \t]+" + _ADDRESS, re.MULTILINE)
+STARRED_ADDRESS_RE = re.compile(r"\*[ \t]+" + _ADDRESS)
+
 # A leading literal "\t" is a GLM-OCR tab artifact in prose, but in a formula
 # it is the start of \theta, \tau, \text, \tilde or \times.  Formula regions
 # strip a leading one only when no command name follows.  A trailing one
@@ -32,6 +38,15 @@ _DOT_RUN_RE = re.compile(r"\.{3,}")
 _MIDDOT_RUN_RE = re.compile(r"\u00b7{3,}")
 _UNDERSCORE_RUN_RE = re.compile(r"_{3,}")
 _ESC_UNDERSCORE_RUN_RE = re.compile(r"(?:\\_){3,}")
+# Repeat filter length thresholds: full filtering at >= 2,048 chars and guarded
+# catastrophic-loop filtering down to 256 chars (catching shorter VLM decode
+# loops without touching legitimate repetitive tables or citations).
+_LONG_REPEAT_MIN_CHARS = 2048
+_SHORT_REPEAT_MIN_CHARS = 256
+_SHORT_REPEAT_MIN_REMOVED_CHARS = 120
+_SHORT_REPEAT_MIN_REMOVED_SHARE = 0.40
+_HTML_TABLE_MARKUP_RE = re.compile(r"<(?:table|tr|td|th)\b", re.IGNORECASE)
+_PIPE_TABLE_LINE_RE = re.compile(r"^\s*\|.*\|\s*$")
 
 
 def _strip_trailing_tabs(s: str) -> str:
@@ -248,16 +263,36 @@ def _find_consecutive_repeat(
     return s[:best_start] + unit + s[end:]
 
 
+def _is_tabular_markup(text: str) -> bool:
+    """True when *text* looks like HTML or pipe-delimited table markup."""
+    if _HTML_TABLE_MARKUP_RE.search(text):
+        return True
+    pipe_lines = sum(1 for line in text.splitlines() if _PIPE_TABLE_LINE_RE.match(line))
+    return pipe_lines >= 3
+
+
+def _is_substantive_repeat_unit(unit: str) -> bool:
+    """True when a repeated unit carries real textual/symbolic diversity, not padding."""
+    alnums = [ch.casefold() for ch in unit if ch.isalnum()]
+    return len(alnums) >= 3 and len(set(alnums)) >= 2
+
+
 def _clean_repeated_content(
     content: str,
     min_len: int = 10,
     min_repeats: int = 10,
     line_threshold: int = 10,
+    *,
+    conservative: bool = False,
 ) -> str:
     """Remove repeated content (both consecutive and line-level).
 
     Catches hallucinated output where the OCR model repeats a phrase or line
     dozens of times.
+
+    When *conservative* is True (used below 2,048 chars), additional guards
+    ensure legitimate repetitive tables, numeric matrices, and short citations
+    are never truncated while catastrophic OCR decode loops are still collapsed.
 
     Return contract: when a repeat is detected and content is trimmed, the
     result is whitespace-stripped so both detection paths emit a consistent
@@ -270,18 +305,48 @@ def _clean_repeated_content(
     if not stripped:
         return content
 
-    # 1. Consecutive repeat detection
-    if len(stripped) > min_len * min_repeats:
+    # 1. Consecutive repeat detection (O(n) n-gram precondition first).
+    if len(stripped) >= min_len * min_repeats and _has_repeated_ngram(
+        stripped, min_len, min_repeats
+    ):
         result = _find_consecutive_repeat(stripped, min_unit_len=min_len, min_repeats=min_repeats)
         if result is not None:
-            return result.strip()
+            if not conservative:
+                return result.strip()
+            removed = len(stripped) - len(result)
+            # Recover the collapsed unit from the diff between stripped and result.
+            prefix_len = 0
+            limit = min(len(stripped), len(result))
+            while prefix_len < limit and stripped[prefix_len] == result[prefix_len]:
+                prefix_len += 1
+            suffix_len = 0
+            rem_orig = len(stripped) - prefix_len
+            rem_res = len(result) - prefix_len
+            while (
+                suffix_len < rem_res
+                and suffix_len < rem_orig
+                and stripped[len(stripped) - 1 - suffix_len] == result[len(result) - 1 - suffix_len]
+            ):
+                suffix_len += 1
+            removed_span = stripped[prefix_len : len(stripped) - suffix_len]
+            if (
+                removed >= _SHORT_REPEAT_MIN_REMOVED_CHARS
+                or removed / max(1, len(stripped)) >= _SHORT_REPEAT_MIN_REMOVED_SHARE
+            ) and _is_substantive_repeat_unit(removed_span):
+                return result.strip()
 
     # 2. Line-level repeat detection
     lines = [line.strip() for line in content.split("\n") if line.strip()]
     total_lines = len(lines)
     if total_lines >= line_threshold and lines:
         common, count = Counter(lines).most_common(1)[0]
-        if count >= line_threshold and (count / total_lines) >= 0.8:
+        if (
+            count >= line_threshold
+            and (count / total_lines) >= 0.8
+            and (
+                not conservative or (len(common) >= min_len and _is_substantive_repeat_unit(common))
+            )
+        ):
             for i, line in enumerate(lines):
                 if line == common:
                     consecutive = sum(
@@ -306,8 +371,10 @@ def clean_ocr_content(content: str, *, formula: bool = False) -> str:
 
     * Strip leading/trailing literal ``\t`` sequences.
     * Collapse runs of repeated punctuation (``....`` → ``...``).
-    * Remove hallucinated repeated content for long strings (>2048 chars).
+    * Remove hallucinated repeated content (full mode >=2,048 chars; guarded
+      catastrophic-loop mode for 256..2,047 chars skipping tabular markup).
     * Normalise numbered-list items (``(1)text`` → ``(1) text``).
+    * Put back the star of a contact line (``- name@host`` → ``* name@host``).
 
     Only OCR output needs this: text taken from the PDF text layer carries
     none of these artifacts. ``formula=True`` marks LaTeX from a formula
@@ -336,13 +403,17 @@ def clean_ocr_content(content: str, *, formula: bool = False) -> str:
         if r"\_\_\_" in result:
             result = _ESC_UNDERSCORE_RUN_RE.sub(r"\_\_\_", result)
 
-    # 3. Remove hallucinated repeated content (long strings only)
-    if len(result) >= 2048:
+    # 3. Remove hallucinated repeated content
+    if len(result) >= _LONG_REPEAT_MIN_CHARS:
         result = _clean_repeated_content(result)
+    elif len(result) >= _SHORT_REPEAT_MIN_CHARS and not _is_tabular_markup(result):
+        result = _clean_repeated_content(result, conservative=True)
 
     # 4. Normalise numbered-list formatting
     if formula:
         return result.strip()
+    if "@" in result and len(_BULLET_ADDRESS_RE.findall(result)) == 1:
+        result = _BULLET_ADDRESS_RE.sub("* ", result)
     #    Full-width parentheses become ASCII whether or not a space goes in.
     m = _NUMBERED_PAREN_RE.match(result)
     if m:
@@ -617,5 +688,7 @@ def format_bullet_points(
             and abs(current_left - next_left) <= left_align_threshold
         ):
             current_block["content"] = "- " + current_content
+            if styled := current_block.get("_styled"):
+                current_block["_styled"] = "- " + styled
 
     return json_page_results

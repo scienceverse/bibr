@@ -227,10 +227,16 @@ def _inherit_child_section_types(
     topic heading) an untyped child takes the methods, results or discussion
     type of the sibling printed just before it, so "Virtual reality scenario"
     after "Participants" stays methods. Children typed from their own heading text (alias hits) keep
-    their type. Runs in document order, so a grandchild sees its parent's
-    inherited type. ``only_ids`` limits the children considered.
+    their type, and a label that names no section ("Published: July 24, 2026") gets none. Runs in
+    document order, so a grandchild sees its parent's inherited type. ``only_ids`` limits the
+    children considered.
     """
-    from bibr.paper_contents import CanonicalSection
+    from bibr.paper_contents import (
+        CanonicalSection,
+        is_exact_front_matter_furniture,
+        is_section_container_heading,
+        is_section_furniture_heading,
+    )
     from bibr.structure.section_classifier import may_be_ai_topic
     from bibr.structure.section_tree import (
         IMRAD_ANCHORS,
@@ -272,6 +278,13 @@ def _inherit_child_section_types(
         if only_ids is not None and section.section_id not in only_ids:
             continue
         if section.level == 0 or section.section_type not in inheriting:
+            continue
+        header = section.header or ""
+        if (
+            is_exact_front_matter_furniture(header)
+            or is_section_furniture_heading(header)
+            or is_section_container_heading(header)
+        ):
             continue
         if section.section_type == CanonicalSection.ENDNOTE and may_be_ai_topic(section.header):
             holder = by_id.get(section.parent_section_id or 0)
@@ -677,9 +690,11 @@ async def _classify_sections(
     Returns the headings for :func:`nest_below_introduction`."""
     from bibr.paper_contents import CanonicalSection
     from bibr.structure.heading_styles import nest_by_print
+    from bibr.structure.implicit_sections import introduce_below_repeated_title
     from bibr.structure.section_classifier import (
         classify_headers_batch,
         classify_headers_batch_async,
+        type_case_reports,
     )
     from bibr.structure.section_tree import (
         assign_hierarchy_from_top_level,
@@ -788,6 +803,9 @@ async def _classify_sections(
             section.section_type = CanonicalSection.ABSTRACT
             section.classification_source = "parent_context"
             section.classification_score = max(float(section.classification_score or 0.0), 0.8)
+    type_case_reports(contents.sections)
+
+    introduce_below_repeated_title(contents)
 
     # Scope closing needs the final section types: General Discussion and
     # back matter revert themselves and all followers to scope 0.
@@ -815,44 +833,76 @@ async def _classify_sections(
     return lower
 
 
-def _join_empty_abstract_heading(contents: PaperContents, populated_ids: set[int]) -> None:
-    """Name the abstract by the heading in another language printed above it.
+def _join_empty_heading(contents: PaperContents, populated_ids: set[int]) -> None:
+    """Name a section the parser opened by the printed heading that stands empty above it.
 
     The parser opens an "Abstract" of its own for a region the layout model
     labels abstract, unless the heading above it reads "Abstract" or "Summary".
     Under "RIASSUNTO" the printed heading then stands empty beside it. With a
-    third abstract heading in the paper it is open whose text that is.
+    third abstract heading in the paper it is open whose text that is. In a paper
+    that prints no abstract, the region can stand under "1. Introduction".
     """
     from bibr.paper_contents import CanonicalSection, is_foreign_abstract_heading
+    from bibr.structure.implicit_sections import _names_introduction
 
     abstracts = [
-        section
+        section.section_id
         for section in contents.sections
         if section.level > 0 and section.section_type == CanonicalSection.ABSTRACT
     ]
-    if len(abstracts) != 2:
-        return
-    printed, added = abstracts
     held_ids = (
         populated_ids
         | {figure._body_section_id for figure in contents.figures}
         | {table._body_section_id for table in contents.tables}
         | {section.parent_section_id for section in contents.sections}
     )
-    if (
-        contents.sections.index(added) != contents.sections.index(printed) + 1
-        or not is_foreign_abstract_heading(printed.header or "")
-        or printed.section_id in held_ids
-        or not added.header_is_synthetic
-        or added.section_id not in populated_ids
-    ):
-        return
-    added.header = printed.header
-    added.header_is_synthetic = False
-    added.classification_source = printed.classification_source
-    added.classification_score = printed.classification_score
-    added.provenance = printed.provenance
-    contents.sections.remove(printed)
+    for printed, added in zip(contents.sections, contents.sections[1:], strict=False):
+        if (
+            printed.section_id in held_ids
+            or printed.header_is_synthetic
+            or not added.header_is_synthetic
+            or added.section_id not in populated_ids
+        ):
+            continue
+        header = printed.header or ""
+        if added.section_type == CanonicalSection.INTRODUCTION:
+            its_own = _names_introduction(header)
+        else:
+            its_own = is_foreign_abstract_heading(header) and abstracts == [
+                printed.section_id,
+                added.section_id,
+            ]
+        if its_own:
+            added.header = printed.header
+            added.header_is_synthetic = False
+            added.classification_source = printed.classification_source
+            added.classification_score = printed.classification_score
+            added.provenance = printed.provenance
+            for region in contents.region_summaries:
+                if region.section_id == printed.section_id:
+                    region.section_id = added.section_id
+            for link in contents.links:
+                if link.section_id == printed.section_id:
+                    link.section_id = added.section_id
+            contents.sections.remove(printed)
+            return
+
+
+def _open_letter_at_its_salutation(contents: PaperContents) -> None:
+    """Type the text under "Dear Editor," as the opening of a letter that has no other."""
+    from bibr.paper_contents import CanonicalSection
+    from bibr.structure.section_classifier import is_salutation
+
+    with_text = {sentence.section_id for sentence in contents.sentences}
+    for section in contents.sections:
+        if (
+            section.section_type in (CanonicalSection.UNKNOWN, None)
+            and section.section_id in with_text
+            and is_salutation(section.header or "")
+        ):
+            section.section_type = CanonicalSection.INTRODUCTION
+            section.classification_source, section.classification_score = "exact_alias", 1.0
+            return
 
 
 async def _normalize_section_structure(
@@ -914,6 +964,7 @@ async def _normalize_section_structure(
         for section, source, score in opening_boxes:
             section.section_type = CanonicalSection.INTRODUCTION
             section.classification_source, section.classification_score = source, score
+        _open_letter_at_its_salutation(contents)
 
     # Keep a front-matter TITLE section ahead of any opening ABSTRACT/INTRODUCTION
     # when front-matter splitting placed them before it.
@@ -940,7 +991,7 @@ async def _normalize_section_structure(
             contents.sections.insert(first_open_idx, title_sec)
 
     populated_ids = {s.section_id for s in contents.sentences if s.section_id is not None}
-    _join_empty_abstract_heading(contents, populated_ids)
+    _join_empty_heading(contents, populated_ids)
     enforce_imrad_order(contents.sections, populated_ids)
     enforce_section_sanity(contents.sections, populated_ids)
 
@@ -1001,6 +1052,145 @@ def _tagged_title_page_stands(contents: PaperContents) -> bool:
     front, authors = tagged.title_keywords, tagged.byline.authors if tagged.byline else ()
     institution = tagged.unattached_affiliations or any(author.affiliation for author in authors)
     return bool(front and front.title and (front.abstract or institution))
+
+
+def _tagged_title_page_resolution(contents: PaperContents) -> FrontMatterResolution:
+    """Build a narrowly scoped single-record resolution for a Word title page.
+
+    Replaces wiping ``front_matter_resolution`` to ``None`` when
+    :func:`_tagged_title_page_stands` holds: selects one synthetic block built
+    from the tagger's ``opening_text`` so core extraction does not abstain
+    early while ``assess_author_grounding`` and fabrication checks still run
+    against the opening text.
+    """
+    from bibr.extract.front_matter import (
+        AFFILIATION_MARKER_RE,
+        FrontMatterBlock,
+        FrontMatterCandidate,
+        FrontMatterResolution,
+    )
+
+    tagged = contents.front_tagger_result
+    existing = contents.front_matter_resolution
+    assert tagged is not None and existing is not None
+    front = tagged.title_keywords
+    title_norm = " ".join((front.title or "").casefold().split()) if front else ""
+    abstract_norm = " ".join((front.abstract or "").casefold().split()) if front else ""
+    authors = tagged.byline.authors if tagged.byline else ()
+    author_families = tuple(
+        fam for a in authors if (fam := " ".join((a.family or "").casefold().split()))
+    )
+
+    # Map normalized sentence text to matching opening sentences so allowed_text_ids
+    # stays anchored to real rows when the title page came from paragraphs rather than a table.
+    sents_by_norm: dict[str, list[Any]] = {}
+    for sent in getattr(contents, "sentences", None) or ():
+        key = " ".join((getattr(sent, "text", None) or "").casefold().split())
+        if key:
+            sents_by_norm.setdefault(key, []).append(sent)
+
+    lines = [line.strip() for line in tagged.opening_text.splitlines() if line.strip()]
+    candidates: list[FrontMatterCandidate] = []
+    title_cids: list[str] = []
+    allowed_tids: set[int] = set()
+    allowed_sids: set[int] = set()
+
+    for order, line in enumerate(lines, start=1):
+        norm = " ".join(line.casefold().split())
+        roles: set[str] = set()
+        if title_norm and (norm == title_norm or (len(norm) >= 8 and norm in title_norm)):
+            roles.add("title")
+        if abstract_norm and (norm == abstract_norm or (len(norm) >= 25 and norm in abstract_norm)):
+            roles.add("abstract")
+        if AFFILIATION_MARKER_RE.search(line):
+            roles.add("affiliation")
+        if (
+            author_families
+            and "title" not in roles
+            and "abstract" not in roles
+            and "affiliation" not in roles
+            and len(line.split()) < 25
+            and any(fam in norm for fam in author_families)
+        ):
+            roles.add("byline")
+
+        matched_sents = sents_by_norm.get(norm) or ()
+        tids = tuple(s.text_id for s in matched_sents if getattr(s, "text_id", None) is not None)
+        sid = next(
+            (s.section_id for s in matched_sents if getattr(s, "section_id", None) is not None),
+            None,
+        )
+        allowed_tids.update(tids)
+        if sid is not None:
+            allowed_sids.add(sid)
+
+        cid = f"tagged-opening-{order}"
+        if "title" in roles:
+            title_cids.append(cid)
+        candidates.append(
+            FrontMatterCandidate(
+                candidate_id=cid,
+                source_kind="paragraph",
+                reading_order=order,
+                page=None,
+                bbox=None,
+                region_label="doc_title" if "title" in roles else "text",
+                font_size=None,
+                font_bold=None,
+                section_id=sid,
+                text_ids=tids,
+                paragraph_id=None,
+                raw_text=line,
+                normalized_text=norm,
+                roles=frozenset(roles),
+            )
+        )
+
+    if not title_cids and front and front.title:
+        title_text = front.title.strip()
+        cid = "tagged-opening-0"
+        title_cids.append(cid)
+        candidates.insert(
+            0,
+            FrontMatterCandidate(
+                candidate_id=cid,
+                source_kind="paragraph",
+                reading_order=0,
+                page=None,
+                bbox=None,
+                region_label="doc_title",
+                font_size=None,
+                font_bold=None,
+                section_id=None,
+                text_ids=(),
+                paragraph_id=None,
+                raw_text=title_text,
+                normalized_text=title_norm,
+                roles=frozenset({"title"}),
+            ),
+        )
+
+    block_id = "tagged-title-page-1"
+    block = FrontMatterBlock(
+        block_id=block_id,
+        candidate_ids=tuple(c.candidate_id for c in candidates),
+        title_candidate_ids=tuple(title_cids),
+        pages=(),
+        bbox=None,
+        normalized_text=" ".join(c.normalized_text for c in candidates if c.normalized_text),
+    )
+    reason_flags = tuple(
+        dict.fromkeys((*getattr(existing, "reason_flags", ()), "tagged_title_page_fallback"))
+    )
+    return FrontMatterResolution(
+        candidates=tuple(candidates),
+        blocks=(block,),
+        selected_block_id=block_id,
+        selection_method="tagged_title_page",
+        reason_flags=reason_flags,
+        allowed_text_ids=frozenset(allowed_tids),
+        allowed_section_ids=frozenset(allowed_sids),
+    )
 
 
 def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
@@ -1167,7 +1357,10 @@ async def _classify_preparsed_metadata(
     """
     if not settings.ml.paper_classifier_model_id:
         return
-    if paper_metadata.paper_type or paper_metadata.oecd_l1:
+    existing_paper_type = (paper_metadata.paper_type or "").strip()
+    existing_oecd_l1 = (paper_metadata.oecd_l1 or "").strip()
+    existing_oecd_l2 = (paper_metadata.oecd_l2 or "").strip()
+    if existing_paper_type and existing_oecd_l1:
         return
 
     from bibr.extract.core_metadata import CoreMetadataExtractor
@@ -1180,6 +1373,7 @@ async def _classify_preparsed_metadata(
     from bibr.structure import paper_classifier
     from bibr.structure.paper_classifier_common import (
         _build_input_text,
+        _clean_str,
         apply_paper_classification_gates,
         extract_paper_classification_input,
     )
@@ -1187,9 +1381,6 @@ async def _classify_preparsed_metadata(
 
     title = (paper_metadata.title or "").strip()
     abstract = (paper_metadata.abstract or "").strip()
-    if not _build_input_text(title, abstract):
-        return
-
     paper_input = extract_paper_classification_input(
         contents,
         title=title,
@@ -1200,6 +1391,15 @@ async def _classify_preparsed_metadata(
     )
 
     fn = paper_classifier.classify_paper_async
+    accepts_paper_input = _accepts_kwarg(fn, "paper_input")
+    has_title_or_abstract = bool(_build_input_text(title, abstract))
+    has_v2_context = any(
+        _clean_str(getattr(paper_input, field, ""))
+        for field in ("title", "abstract", "banner", "journal", "keywords", "headings", "excerpt")
+    )
+    if not has_title_or_abstract and not (accepts_paper_input and has_v2_context):
+        return
+
     result = None
     degraded_reason: str | None = None
     try:
@@ -1208,7 +1408,7 @@ async def _classify_preparsed_metadata(
             kwargs["classifier_resources"] = classifier_resources
         if _accepts_kwarg(fn, "settings"):
             kwargs["settings"] = settings
-        if _accepts_kwarg(fn, "paper_input"):
+        if accepts_paper_input:
             kwargs["paper_input"] = paper_input
         result = await fn(title, abstract, **kwargs)
     except (ProcessingError, ModelOverrideError):
@@ -1227,6 +1427,8 @@ async def _classify_preparsed_metadata(
         note_inference_success(settings, "ML_PAPER_CLASSIFIER_MODEL_ID", paper=file_hash)
 
     if result is None:
+        if not has_title_or_abstract and degraded_reason is None:
+            return
         contents.processing_warnings.append(
             ProcessingWarning(
                 WarningCode.PAPER_CLASSIFIER_DEGRADED,
@@ -1264,13 +1466,28 @@ async def _classify_preparsed_metadata(
         l2_min_confidence=float(settings.ml.paper_classifier_l2_min_confidence),
     )
 
+    final_paper_type = existing_paper_type or paper_type
+    final_pt_conf = (
+        paper_metadata.paper_type_confidence if existing_paper_type else paper_type_confidence
+    )
+    final_oecd_l1 = existing_oecd_l1 or oecd_l1
+    final_oecd_l2 = existing_oecd_l2 if existing_oecd_l1 else (existing_oecd_l2 or oecd_l2)
+    final_oecd_conf = paper_metadata.oecd_confidence if existing_oecd_l1 else oecd_confidence
+
     is_notice, notice_type = CoreMetadataExtractor._apply_correction_notice_guard(title)
-    notice = notice_type if is_notice else None
+    notice = notice_type if (is_notice and not existing_paper_type) else None
+    source = "native" if existing_paper_type else "classifier"
     candidates = [
         FieldCandidate(
             "paper_type",
-            "classifier",
-            Classification(paper_type, paper_type_confidence, oecd_l1, oecd_l2, oecd_confidence),
+            source,
+            Classification(
+                final_paper_type,
+                final_pt_conf,
+                final_oecd_l1,
+                final_oecd_l2,
+                final_oecd_conf,
+            ),
         )
     ]
     apply_decision(paper_metadata, decide_classification(candidates, notice=notice))
@@ -1726,84 +1943,6 @@ def _body_text_excluding_references(contents: PaperContents) -> str:
     return " ".join(s.text for s in contents.sentences if s.section_id not in ref_section_ids)
 
 
-def _abstract_suspicion_reasons(
-    contents,
-    abstract_text,
-    selection,
-    *,
-    incumbent_source: str | None = None,
-    resolution=None,
-    completed_from: str | None = None,
-) -> tuple[str, ...]:
-    from bibr.paper_contents import CanonicalSection
-    from bibr.structure.implicit_sections import _first_processed_page, _selected_body_anchor
-    from bibr.validation import abstract_suspicion_reasons
-
-    section_types = {section.section_id: section.section_type for section in contents.sections}
-    reference_ids = {
-        section_id
-        for section_id, section_type in section_types.items()
-        if section_type in {CanonicalSection.REFERENCES, CanonicalSection.ENDNOTE}
-    }
-    selected_ids = frozenset(selection.text_ids)
-    source_text = selection.text
-    prose_sentences = [
-        sentence
-        for sentence in contents.sentences
-        if sentence.section_id not in reference_ids and not sentence.is_display_formula
-    ]
-    # When the abstract came verbatim from the front-matter tagger on a paper with
-    # an unheaded abstract (so select_abstract_span returned empty), ground against
-    # the selected block's pre-body front matter instead of an empty string. Body
-    # spillover and oversized (>2500 / >20%) abstracts are still caught.
-    if not source_text and incumbent_source == "front_tagger" and resolution is not None:
-        allowed_ids = frozenset(getattr(resolution, "allowed_text_ids", ()))
-        if allowed_ids:
-            body_anchor = _selected_body_anchor(contents, allowed_ids)
-            front_page = _first_processed_page(contents)
-            fm_sents = [
-                sentence
-                for sentence in prose_sentences
-                if sentence.text_id in allowed_ids
-                and (
-                    (body_anchor is not None and sentence.text_id < body_anchor)
-                    or (
-                        body_anchor is None
-                        and (
-                            front_page is None
-                            or sentence.page_number in {front_page, front_page + 1}
-                        )
-                    )
-                )
-            ]
-            if fm_sents:
-                selected_ids = frozenset(sentence.text_id for sentence in fm_sents)
-                source_text = " ".join(
-                    sentence.text.strip() for sentence in fm_sents if sentence.text.strip()
-                )
-    if source_text and completed_from:
-        # A selected block may contain other metadata around the abstract.
-        # Require the entire original reading there, then independently check
-        # the printed edges against that source span.
-        from bibr.structure.abstract_lines import complete_abstract
-
-        selected = " ".join(source_text.split())
-        original = " ".join(completed_from.split())
-        start = selected.find(original)
-        if start >= 0:
-            source_text = complete_abstract(
-                selected[start : start + len(original)], contents.ref_page_lines
-            )
-    return abstract_suspicion_reasons(
-        abstract_text,
-        source_text=source_text,
-        outside_texts=(
-            sentence.text for sentence in prose_sentences if sentence.text_id not in selected_ids
-        ),
-        non_reference_prose=" ".join(sentence.text for sentence in prose_sentences),
-    )
-
-
 def _finalize_abstract_and_keywords(
     contents,
     paper_metadata,
@@ -1843,7 +1982,7 @@ def _finalize_abstract_and_keywords(
     )
     from bibr.paper_contents import CanonicalSection
     from bibr.structure.implicit_sections import select_abstract_span
-    from bibr.structure.keyword_lists import keyword_list, page_keywords
+    from bibr.structure.keyword_lists import completes, keyword_list, page_keywords
 
     source = "native" if native else None
     abstract_incumbent = incumbent_candidate(paper_metadata, "abstract", source=source)
@@ -1870,7 +2009,6 @@ def _finalize_abstract_and_keywords(
     # The layout can clip a paragraph even when the PDF text is intact.
     # Printed lines have no record ownership on multi-article pages.
     lines = getattr(contents, "ref_page_lines", None)
-    completed_from = None
     if (
         not native
         and extracted_abstract
@@ -1886,7 +2024,6 @@ def _finalize_abstract_and_keywords(
 
         completed = complete_abstract(extracted_abstract, lines)
         if completed != extracted_abstract:
-            completed_from = extracted_abstract
             abstract_incumbent = replace(
                 abstract_incumbent,
                 value=completed,
@@ -1949,6 +2086,7 @@ def _finalize_abstract_and_keywords(
         abstract_text = fallback.value
 
     section_keywords = None
+    extracted = keywords_incumbent.value
     kw_section_ids = {
         s.section_id for s in contents.sections if s.section_type == CanonicalSection.KEYWORDS
     }
@@ -1960,14 +2098,10 @@ def _finalize_abstract_and_keywords(
             candidates = keyword_list(kw_sentences[0], section=True)
             if candidates:
                 section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
-    elif (
-        not native
-        and not keywords_incumbent.value
-        and not keywords_incumbent.veto
-        and not doc_info_keywords
-    ):
+    elif not native and not keywords_incumbent.veto:
         # A printed list may share its block with the abstract or follow the
         # references. Do not treat a search strategy in the methods as metadata.
+        # It can also complete the extracted keywords.
         types = {s.section_id: s.section_type for s in contents.sections}
         for sent in contents.sentences:
             kind = types.get(sent.section_id)
@@ -1979,7 +2113,7 @@ def _finalize_abstract_and_keywords(
             ):
                 continue
             candidates = keyword_list(sent.text, abstract=kind == CanonicalSection.ABSTRACT)
-            if candidates:
+            if candidates and (not extracted or completes(candidates, extracted)):
                 section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
                 break
         # A sidebar can be missing from the layout entirely. The existing
@@ -1999,17 +2133,29 @@ def _finalize_abstract_and_keywords(
                 section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
 
     if abstract_text and selection is not None and validation_issue_sink is not None:
-        reasons = _abstract_suspicion_reasons(
-            contents,
+        from bibr.validation import (
+            IssueSeverity,
+            ValidationIssue,
+            abstract_suspicion_reasons,
+        )
+
+        reference_ids = {
+            section.section_id
+            for section in contents.sections
+            if section.section_type in {CanonicalSection.REFERENCES, CanonicalSection.ENDNOTE}
+        }
+        # A Word file can print its abstract in a table or a text box, outside the sentences.
+        opening_text = getattr(contents.front_tagger_result, "opening_text", "")
+        reasons = abstract_suspicion_reasons(
             abstract_text,
-            selection,
-            incumbent_source=abstract_incumbent.source if extracted_abstract else None,
-            resolution=resolution,
-            completed_from=completed_from,
+            " ".join(
+                sentence.text
+                for sentence in contents.sentences
+                if sentence.section_id not in reference_ids and not sentence.is_display_formula
+            ),
+            opening_text=opening_text,
         )
         if reasons:
-            from bibr.validation import IssueSeverity, ValidationIssue
-
             validation_issue_sink.append(
                 ValidationIssue(
                     code="VAL_ABSTRACT_SUSPECT",
@@ -2387,7 +2533,9 @@ async def post_parse(
                 classifier_resources=classifier_resources,
                 settings=effective_settings,
             )
-            front_matter_issues = _attach_front_matter_resolution(
+            # Off the event loop: on a book-length text this is seconds of plain Python.
+            front_matter_issues = await asyncio.to_thread(
+                _attach_front_matter_resolution,
                 contents,
                 expected_identity,
                 metadata_llm_active=not no_llm,
@@ -2405,7 +2553,8 @@ async def post_parse(
                 _inherit_child_section_types(contents.sections, only_ids=moved)
             detected_title = contents.detected_title
             if expected_identity is None and _tagged_title_page_stands(contents):
-                contents.front_matter_resolution, front_matter_issues = None, ()
+                contents.front_matter_resolution = _tagged_title_page_resolution(contents)
+                front_matter_issues = ()
                 # The first heading of the text is one of the body's, not the title.
                 detected_title = None
 
@@ -2601,6 +2750,12 @@ async def post_parse(
                 doc_info_keywords=doc_info.get("keywords"),
                 abstained=metadata_abstained,
             )
+            # An abstract printed without a heading stands in the title's section
+            # until its text is known.
+            if not native_metadata:
+                from bibr.structure.abstract_section import section_abstract_rows
+
+                section_abstract_rows(contents, paper_metadata.abstract)
 
             # Superscript cleanup runs last: it needs the ``^{N}`` markers
             # preserved through citation detection above, and must follow
@@ -2637,6 +2792,13 @@ async def post_parse(
                 from bibr.structure.annotation_links import reanchor_printed_links
 
                 reanchor_printed_links(contents.links, final_texts)
+            # Where neither the rules nor the tagger found a data statement, a sentence
+            # of the text may still say where the data are.
+            from bibr.extract.data_sentence import add_data_sentence
+
+            integrity_resolution = await asyncio.to_thread(
+                add_data_sentence, contents, integrity_resolution
+            )
             apply_integrity_resolution(contents, paper_metadata, integrity_resolution)
             # The shadow comparison (legacy copy vs bounded selection) is a
             # development signal, not a problem with the paper: keep it out of
@@ -2655,6 +2817,7 @@ async def post_parse(
                     integrity_resolution=integrity_resolution,
                     funding_rules=effective_settings.FUNDING_RULES,
                     affiliation_rules=effective_settings.AFFILIATION_RULES,
+                    contribution_rules=effective_settings.CONTRIBUTION_RULES,
                 )
             # Kick off ROR lookups for funders (and any affiliations added by
             # front-matter rules) so they overlap IdentityValidationStage and

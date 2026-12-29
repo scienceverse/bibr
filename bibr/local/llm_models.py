@@ -399,8 +399,7 @@ REGISTRY: tuple[LocalLLMModel, ...] = (
     ),
     LocalLLMModel(
         key="bibr-extract-2b",
-        label="bibr extract 2B (low memory) — Qwen3.5-2B fine-tuned on bibr's tasks, "
-        "6.3 points behind Qwen3.8-27B",
+        label="bibr extract 2B (low memory) — Qwen3.5-2B fine-tuned on bibr's tasks",
         variants=(
             LocalLLMVariant(
                 hf_id="scienceverse/bibr-extract-qwen35-2b",

@@ -389,34 +389,37 @@ def test_abstract_suspect_when_ungrounded_against_abstract_section():
     assert "ungrounded" in issue.message
 
 
-def test_abstract_suspect_when_value_crosses_into_body_section():
+@pytest.mark.parametrize(
+    ("section_type", "input_format", "fires"),
+    [
+        ("abstract", "pdf", True),
+        ("abstract", "jats", False),
+        ("abstract", "docx", False),
+        ("introduction", "pdf", False),
+    ],
+)
+def test_abstract_is_looked_up_only_where_the_text_has_it(section_type, input_format, fires):
+    """JATS XML gives the publisher's abstract, and its text rows are the body alone. A Word file,
+    or a paper without an abstract section, can print it in a part that is no text row."""
     p = _base()
-    p["section"].append(
-        {
-            "section_id": 2,
-            "header": "Abstract",
-            "section_type": "abstract",
-            "parent_section_id": None,
-        }
-    )
-    p["text"] = [
-        {"text_id": 1, "section_id": 2, "text": "Grounded source abstract."},
-        {"text_id": 2, "section_id": 1, "text": "Body sentence outside the abstract."},
-    ]
-    p["metadata"]["abstract"] = "Grounded source abstract. Body sentence outside the abstract."
+    p["source"] = {"input_format": input_format}
+    p["section"][0]["section_type"] = section_type
+    p["text"] = [{"text_id": 1, "section_id": 1, "text": "We asked 40 people. " * 20}]
+    p["metadata"]["abstract"] = "The lakes froze in winter."
 
-    issue = next(i for i in validate_export(p) if i.code == "VAL_ABSTRACT_SUSPECT")
-    assert "cross_boundary" in issue.message
+    assert ("VAL_ABSTRACT_SUSPECT" in _codes(validate_export(p))) is fires
 
 
 @pytest.mark.parametrize(
     ("abstract", "body", "reason"),
     [
-        ("A" * 2501, "Body " * 4000, "length_gt_2500"),
-        ("A" * 250, "Body " * 100, "non_reference_share_gt_20pct"),
+        ("A" * 4000 + ".", "Body " * 5000, "length_gt_4000"),
+        ("A" * 250 + ".", "Body " * 100, "non_reference_share_gt_20pct"),
+        ("We asked 40 people and", "Body " * 100, "no_sentence_end"),
+        ("We asked 40 people. Keywords: sleep.", "Body " * 100, "other_text"),
     ],
 )
-def test_abstract_length_and_share_are_nonblocking_warnings(abstract, body, reason):
+def test_abstract_suspicions_are_nonblocking_warnings(abstract, body, reason):
     p = _base()
     p["metadata"]["abstract"] = abstract
     p["text"] = [{"text_id": 1, "section_id": 1, "text": body}]
@@ -424,7 +427,7 @@ def test_abstract_length_and_share_are_nonblocking_warnings(abstract, body, reas
     issue = next(i for i in validate_export(p) if i.code == "VAL_ABSTRACT_SUSPECT")
 
     assert issue.blocking is False
-    assert reason in issue.message
+    assert issue.message == f"abstract suspicion: {reason}"
     assert p["metadata"]["abstract"] == abstract
 
 
@@ -438,25 +441,25 @@ def test_abstract_thresholds_are_strict_and_references_are_excluded():
             "parent_section_id": None,
         }
     )
-    p["metadata"]["abstract"] = "A" * 20
+    p["metadata"]["abstract"] = "A" * 19 + "."
     p["text"] = [
         {"text_id": 1, "section_id": 1, "text": "B" * 100},
         {"text_id": 2, "section_id": 2, "text": "R" * 1000},
     ]
     assert "VAL_ABSTRACT_SUSPECT" not in _codes(validate_export(p))
 
-    p["metadata"]["abstract"] = "A" * 21
+    p["metadata"]["abstract"] = "A" * 20 + "."
     issues = [issue for issue in validate_export(p) if issue.code == "VAL_ABSTRACT_SUSPECT"]
     assert len(issues) == 1
     assert "non_reference_share_gt_20pct" in issues[0].message
 
-    p["metadata"]["abstract"] = "A" * 2500
-    p["text"][0]["text"] = "B" * 20000
+    p["metadata"]["abstract"] = "A" * 3999 + "."
+    p["text"][0]["text"] = "B" * 25000
     assert "VAL_ABSTRACT_SUSPECT" not in _codes(validate_export(p))
 
-    p["metadata"]["abstract"] = "A" * 2501
+    p["metadata"]["abstract"] = "A" * 4000 + "."
     issue = next(i for i in validate_export(p) if i.code == "VAL_ABSTRACT_SUSPECT")
-    assert "length_gt_2500" in issue.message
+    assert "length_gt_4000" in issue.message
 
 
 def test_abstract_share_zero_denominator_does_not_warn_or_mutate():
@@ -482,7 +485,7 @@ def test_abstract_suspect_emits_once_with_bounded_source_ids():
         {"text_id": index, "section_id": 2, "text": f"Source sentence {index}."}
         for index in range(1, 31)
     ]
-    p["metadata"]["abstract"] = "A" * 2501
+    p["metadata"]["abstract"] = "A" * 4001
 
     issues = [issue for issue in validate_export(p) if issue.code == "VAL_ABSTRACT_SUSPECT"]
 
@@ -492,7 +495,7 @@ def test_abstract_suspect_emits_once_with_bounded_source_ids():
 
 def test_abstract_suspect_is_replay_fallback_when_payload_already_has_issue():
     p = _base()
-    p["metadata"]["abstract"] = "A" * 2501
+    p["metadata"]["abstract"] = "A" * 4001
     # Stored exports up to 11.x kept the gate block at the root `validation`
     # (extraction.validation is null there), so the dedup guard reads it.
     p["validation"] = {
@@ -504,7 +507,7 @@ def test_abstract_suspect_is_replay_fallback_when_payload_already_has_issue():
             {
                 "code": "VAL_ABSTRACT_SUSPECT",
                 "severity": "warning",
-                "message": "abstract suspicion: length_gt_2500",
+                "message": "abstract suspicion: length_gt_4000",
                 "origin_stage": "extract",
                 "evidence_ids": ["text:1"],
                 "count": 1,
@@ -519,7 +522,7 @@ def test_abstract_suspect_is_replay_fallback_when_payload_already_has_issue():
 def test_abstract_suspect_dedup_reads_extraction_validation():
     """Guard: the schema-12 block location suppresses a re-emit too."""
     p = _base()
-    p["metadata"]["abstract"] = "A" * 2501
+    p["metadata"]["abstract"] = "A" * 4001
     p["extraction"] = {
         "validation": {
             "errors": 0,
@@ -530,7 +533,7 @@ def test_abstract_suspect_dedup_reads_extraction_validation():
                 {
                     "code": "VAL_ABSTRACT_SUSPECT",
                     "severity": "warning",
-                    "message": "abstract suspicion: length_gt_2500",
+                    "message": "abstract suspicion: length_gt_4000",
                     "origin_stage": "extract",
                     "evidence_ids": ["text:1"],
                     "count": 1,

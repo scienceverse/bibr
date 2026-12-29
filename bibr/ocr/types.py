@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 
 if TYPE_CHECKING:
     from bibr.ocr.text_layer_tables import RulingLine
@@ -36,6 +36,7 @@ class InspectionOptions(TypedDict):
     min_printable_ratio: float
     eligible_labels: frozenset[str]
     reject_invisible_text_layer: bool
+    include_ocr_grounding: NotRequired[bool]
 
 
 class PageTextCache(TypedDict, total=False):
@@ -79,6 +80,9 @@ class OcrRegionResult:
     # and whether it is centred, None where it fills its lines (dominant_type and
     # is_centred in bibr.ocr.char_styles). It gives the heading's level.
     print_style: tuple[float, int, bool, bool | None] | None = None
+    # The same of the first lines of a text that are bold or in italics, unlike the next one,
+    # and last where they end in ``bbox_2d``. They can be its heading.
+    first_lines: tuple[float, int, bool, bool | None, float] | None = None
     page_w: float | None = None
     page_h: float | None = None
     # Containment-correct region bbox in PDF points (bottom-left origin, y-up),
@@ -187,6 +191,7 @@ class OcrRegionResult:
             font_bold=layout.get("_font_bold"),
             is_italic=layout.get("_is_italic"),
             print_style=layout.get("_print_style"),
+            first_lines=layout.get("_first_lines"),
             page_w=layout.get("_page_w"),
             page_h=layout.get("_page_h"),
             bbox_pdf_pts=layout.get("_bbox_pdf_pts"),
@@ -227,6 +232,7 @@ class OcrRegionResult:
             font_bold=d.get("_font_bold"),
             is_italic=d.get("_is_italic"),
             print_style=tuple(d["_print_style"]) if d.get("_print_style") else None,
+            first_lines=tuple(d["_first_lines"]) if d.get("_first_lines") else None,
             page_w=d.get("_page_w"),
             page_h=d.get("_page_h"),
             bbox_pdf_pts=d.get("_bbox_pdf_pts"),
@@ -269,6 +275,8 @@ class OcrRegionResult:
             out["_is_italic"] = self.is_italic
         if self.print_style is not None:
             out["_print_style"] = list(self.print_style)
+        if self.first_lines is not None:
+            out["_first_lines"] = list(self.first_lines)
         if self.page_w is not None:
             out["_page_w"] = self.page_w
         if self.page_h is not None:

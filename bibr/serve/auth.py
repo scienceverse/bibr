@@ -15,7 +15,7 @@ import logging
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
-from fastapi import Header, HTTPException, status
+from fastapi import status
 
 from bibr.config import Settings
 
@@ -178,13 +178,3 @@ def check_keyless_request(method: str, headers: Mapping[str, str]) -> tuple[int,
     if (headers.get("sec-fetch-site") or "").lower() == "cross-site":
         return status.HTTP_403_FORBIDDEN, cross_site
     return None
-
-
-async def require_api_key(authorization: str | None = Header(default=None)) -> None:
-    detail = check_bearer(authorization)
-    if detail is not None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=detail,
-            headers={"WWW-Authenticate": "Bearer"},
-        )

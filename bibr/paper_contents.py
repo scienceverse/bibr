@@ -611,6 +611,18 @@ TITLE_NAME_LABELS = frozenset(
 )
 
 
+# What a line below the title opens with when it does not go on with it: the label of its
+# short form, or a word about the manuscript ("This paper is under review").
+_WORK = r"(?:paper|manuscript|article|pre-?print|chapter|version|draft)"
+NOT_TITLE_LINE_RE = re.compile(
+    r"\W*(?:(?:(?:(?:short|running|abbreviated)\s+){1,2}(?:title|head(?:er|ing|line)?)|kolumnentitel|"
+    r"kurztitel|titre\s+court|titre\s+courant|t[ií]tulo\s+(?:corto|abreviado|resumido)|"
+    r"titolo\s+breve)\s?[:：]|manuscript\s+draft\s?-"
+    rf"|this\s+(?:{_WORK}\s+(?:is|has|was|will|may|might)|is\s+(?:an?|the)\s+(?:\S+\s+){{0,3}}?{_WORK})\b)",
+    re.IGNORECASE,
+)
+
+
 # Printed journal/proceedings mastheads. Like the furniture labels above, these
 # are needed both in the structure layer (a masthead repeated as a page banner
 # must stay demoted) and in the extract layer (it must never be selected as the
@@ -636,11 +648,17 @@ def is_exact_front_matter_furniture(text: str) -> bool:
 # Headings that group other sections without being a section type of their
 # own: the BMC/Springer "Declarations" block, and the fixed box headings of
 # Lancet ("Research in context"), AHA ("Clinical Perspective") and BMJ ("What
-# this study adds") papers. The classifier types them UNKNOWN without asking
-# the model or the LLM, which read them as Acknowledgments or as IMRaD parts,
-# and the hierarchy keeps them top level without letting them parent the body.
+# this study adds") papers. A list of abbreviations is no part of the paper
+# either. The classifier types them UNKNOWN without asking the model or the LLM,
+# which read them as Acknowledgments or as IMRaD parts, and the hierarchy keeps
+# them top level without letting them parent the body.
 SECTION_CONTAINER_HEADINGS = frozenset(
     {
+        "abbreviations",
+        "abbreviations used",
+        "abbreviations and acronyms",
+        "list of abbreviations",
+        "paper context",
         "declarations",
         "statements and declarations",
         "research in context",
@@ -660,13 +678,18 @@ SECTION_CONTAINER_HEADINGS = frozenset(
 
 # Manuscript and preprint cover-sheet labels printed as headings ("Word count",
 # "Running title: ...", "Posted Date: September 29th, 2026", "Manuscript
-# Number: ...", "Disclaimer: The manuscript ...", "RESPONSIBLE EDITOR Ada Lee"). They
-# name no section: the classifier types them UNKNOWN instead of letting the model or the
-# LLM guess a title or an abstract.
+# Number: ...", "Disclaimer: The manuscript ...", "RESPONSIBLE EDITOR Ada Lee"), the
+# dates of an article ("Published: July 24, 2026") and eLife's list of its versions
+# ("Reviewed preprint v1"). They name no section: the classifier types them UNKNOWN
+# instead of letting the model or the LLM guess a title or an abstract.
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _SECTION_FURNITURE_RE = re.compile(
     r"^(?:word counts?|running (?:title|head)|short title|posted date|"
     r"manuscript (?:number|no|id)|author(?:s|\(s\))?|corresponding authors?|disclaimer)\s*(?::.*)?$"
     r"|^responsible editor\b"
+    r"|^(?:received|revised|submitted|accepted|published)(?: online| on| for publication)?\s*:?\s*"
+    rf"(?:{_MONTH}\s+\d|\d{{1,4}}[\s./‐–-]+(?:\d|{_MONTH}))"
+    r"|^reviewed preprint(?: v\d+)?$|^version of record\s*:?$"
 )
 
 # Author-metadata labels printed as headings: where to write to an author, who
@@ -686,7 +709,7 @@ _AUTHOR_METADATA_HEADING_RE = re.compile(
     r"|authors? and affiliations?|affiliations?"
     r"|about the authors?(?: ?\(s\))?|information about the authors?(?: ?\(s\))?"
     r"|notes on (?:the )?contributors?|biographical notes?"
-    r"|orcid(?: ids?)?(?: of the authors?)?"
+    r"|(?:authors?['’]?s?['’]? )?orcid(?:s| ids?)?(?: of the authors?)?"
     r"|(?:информация|сведения) об автор(?:е|ах)|об автор(?:е|ах)"
     r"|(?:endere[cç]o para |direcci[oó]n (?:de|para) |autora? (?:de|para) )?correspond[eê]ncia"
     r"|korrespondenzadresse|korrespondierende[rn]? autor(?:in)?"
@@ -816,8 +839,9 @@ class PaperSection:
     # "alias_prior", "model", "llm", "parent_context", "title", "implicit",
     # "positional", "appendix_repair", "imrad_dedup" (type reset because a
     # higher-trust duplicate kept it), "statement_tagger" (the opt-in
-    # statement tagger), or "run_in_label" (an end-matter paragraph that opens
-    # with a printed statement label). None when unclassified. Exported, with
+    # statement tagger), "run_in_label" (an end-matter paragraph that opens
+    # with a printed statement label), or "abstract_text" (the section that holds
+    # the words of the decided abstract). None when unclassified. Exported, with
     # the score, as ``extraction.diagnostics.section_classification``.
     classification_source: str | None = None
     # Optional signal from the trained section classifier — True/False when the

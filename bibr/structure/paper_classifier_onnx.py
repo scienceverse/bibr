@@ -8,6 +8,7 @@ maps, input length and paper_type temperature come from the bundle manifest.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Sequence
 from functools import partial
@@ -28,6 +29,62 @@ from bibr.utils.ml_runtime import ONNX_MODEL, read_onnx_manifest
 from bibr.utils.onnx_tokenizer import encode_batch, load_tokenizer, require_added_token
 
 logger = logging.getLogger(__name__)
+
+_NON_ORT_CPU_PROVIDERS = frozenset(
+    {
+        "CUDAExecutionProvider",
+        "MLXExecutionProvider",
+        "OpenVINOExecutionProvider",
+        "CoreMLExecutionProvider",
+    }
+)
+
+
+def _session_uses_cpu_dynamic_int8(
+    session: object,
+    device: str | None,
+    model_path: Path | None,
+) -> bool:
+    """True when *session* runs on ORT CPU with dynamic INT8 activation scaling.
+
+    ORT's ``DynamicQuantizeLinear`` computes a single tensor-wide quantization
+    scale across the entire ``(batch, seq, hidden)`` tensor, so batch size > 1
+    couples every paper's logits to its neighbours' lengths and content.
+    """
+    if device == "cuda":
+        return False
+    get_providers = getattr(session, "get_providers", None)
+    if callable(get_providers):
+        providers = get_providers() or ()
+        if any(p in _NON_ORT_CPU_PROVIDERS for p in providers):
+            return False
+
+    from bibr.utils.onnx_graph_opt import cpu_int8_enabled, graph_opt_enabled
+
+    if model_path is None:
+        return graph_opt_enabled() and cpu_int8_enabled()
+
+    from bibr.utils.openvino_runtime import is_ort_quantized_onnx
+
+    if is_ort_quantized_onnx(model_path):
+        return True
+    if not (graph_opt_enabled() and cpu_int8_enabled()):
+        return False
+
+    from bibr.utils.onnx_providers import _has_external_data
+
+    try:
+        if not model_path.is_file():
+            return False
+        resolved = model_path.resolve()
+        size = resolved.stat().st_size
+    except OSError:
+        return False
+    if size < 5_000_000 and os.environ.get("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "") != "1":
+        return False
+    return not (
+        _has_external_data(model_path) or (resolved != model_path and _has_external_data(resolved))
+    )
 
 
 def _item_sort_len(item: PaperClassifierItem) -> int:
@@ -55,6 +112,7 @@ class OnnxPaperClassifierModel:
     oecd_l1_temperature: float = 1.0
     oecd_l2_temperature: float = 1.0
     paper_type_temperature: float = 1.0
+    _cpu_dynamic_int8: bool | None = None
 
     def __init__(self, bundle_dir: str | Path, device: str | None = None) -> None:
         from bibr.utils.onnx_providers import create_session
@@ -82,9 +140,25 @@ class OnnxPaperClassifierModel:
             device=device,
             model_name="paper classifier (ONNX)",
         )
+        self._cpu_dynamic_int8 = _session_uses_cpu_dynamic_int8(
+            self.session, self.device, self._model_path
+        )
         self._input_names = [i.name for i in self.session.get_inputs()]
         self._cpu_session = None
         self._cpu_session_lock = threading.Lock()
+
+    def _uses_cpu_dynamic_int8(self) -> bool:
+        """True when this instance executes ORT CPU dynamic INT8 graphs."""
+        if getattr(self, "device", None) == "cuda":
+            return False
+        flag = getattr(self, "_cpu_dynamic_int8", None)
+        if flag is not None:
+            return bool(flag)
+        return _session_uses_cpu_dynamic_int8(
+            getattr(self, "session", None),
+            getattr(self, "device", None),
+            getattr(self, "_model_path", None),
+        )
 
     def check_graph(self) -> None:
         """Run the graph on titles and abstracts, in two shapes ``classify_batch`` sends.
@@ -206,11 +280,25 @@ class OnnxPaperClassifierModel:
         from contextlib import nullcontext
 
         from bibr.utils.gpu_oom import split_on_gpu_oom
-        from bibr.utils.onnx_providers import defer_arena_shrink
+        from bibr.utils.onnx_providers import (
+            cpu_data_parallel_workers,
+            defer_arena_shrink,
+            run_cpu_dp_bounded,
+        )
 
         n = len(items)
         on_gpu = getattr(self, "device", "cpu") == "cuda"
-        step = _MAX_INFERENCE_BATCH if on_gpu else min(_MAX_INFERENCE_BATCH, 8)
+        # On CPU with ORT dynamic INT8 (DynamicQuantizeLinear), activations use
+        # one tensor-wide quantization scale per batch, so batch > 1 makes each
+        # paper's logits and labels drift with its neighbours. Run batch size 1
+        # with bounded LPT data parallelism on CPU INT8 for exact invariance and
+        # zero padding overhead.
+        if on_gpu:
+            step = _MAX_INFERENCE_BATCH
+        elif self._uses_cpu_dynamic_int8():
+            step = 1
+        else:
+            step = min(_MAX_INFERENCE_BATCH, 8)
         if n <= step:
             order: list[int] | None = None
             ordered = items
@@ -219,6 +307,33 @@ class OnnxPaperClassifierModel:
             ordered = [items[i] for i in order]
         chunks = [ordered[start : start + step] for start in range(0, n, step)]
         results: list[PaperClassificationPrediction] = []
+        ov_requests = getattr(self.session, "_optimal_requests", None)
+        if not on_gpu and ov_requests != 1 and len(chunks) > 1:
+            has_shrink = callable(getattr(self.session, "defer_shrink", None))
+            parallel_chunks = list(reversed(chunks[1:])) if has_shrink else list(reversed(chunks))
+            workers = min(len(parallel_chunks), cpu_data_parallel_workers(cap=6))
+            if workers > 1:
+
+                def _run_cpu_chunk(
+                    part: list[PaperClassifierItem],
+                ) -> list[PaperClassificationPrediction]:
+                    if has_shrink:
+                        with defer_arena_shrink(self.session):
+                            return self._forward_chunk(part)
+                    return self._forward_chunk(part)
+
+                lpt_outputs = run_cpu_dp_bounded(parallel_chunks, _run_cpu_chunk, workers=workers)
+                if has_shrink:
+                    results.extend(self._forward_chunk(chunks[0]))
+                for part_out in reversed(lpt_outputs):
+                    results.extend(part_out)
+                if order is None:
+                    return results
+                ordered_out: list[PaperClassificationPrediction] = [results[0]] * n
+                for pos, pred in zip(order, results, strict=True):
+                    ordered_out[pos] = pred
+                return ordered_out
+
         for idx, chunk in enumerate(chunks):
             is_last = idx == len(chunks) - 1
             shrink_ctx = nullcontext() if is_last else defer_arena_shrink(self.session)

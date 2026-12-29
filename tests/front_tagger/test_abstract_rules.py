@@ -105,6 +105,38 @@ def test_a_full_stop_between_two_runs_is_read():
     assert _abstract(inp, tags) == f"{BODY}. {SECOND}?"
 
 
+@pytest.mark.parametrize(
+    ("behind", "read"),
+    [
+        *((f"{marks} Reed survey 4", marks) for marks in (").", "”.", "%.", "+).")),
+        ("])", "])"),
+        ("’ Reed survey 4", "’"),
+        # What opens the next text is no closing mark.
+        (" ‘Reed survey’ 4", ""),
+    ],
+)
+def test_the_marks_that_close_the_last_word_are_read(behind, read):
+    inp = tagger_input(TITLE, ("abstract", f"{BODY}{behind}"))
+    tags = _titled(inp, ("ABSTRACT", BODY))
+    assert _abstract(inp, tags) == f"{BODY}{read}"
+
+
+@pytest.mark.parametrize(
+    "left_out,read", [(". Slow", True), (", pro-", True), (" (see the notes of the survey", False)]
+)
+def test_the_last_words_of_a_box_are_read_when_the_abstract_goes_on(left_out, read):
+    inp = tagger_input(TITLE, ("abstract", f"{BODY}{left_out}"), ("abstract", f"{SECOND}."))
+    tags = _titled(inp, ("ABSTRACT", BODY), ("ABSTRACT", SECOND))
+    assert _abstract(inp, tags) == f"{BODY}{left_out if read else ''} {SECOND}."
+
+
+def test_the_last_words_of_a_box_are_not_read_when_they_are_something_else():
+    notice = " © 2020 Vale"
+    inp = tagger_input(TITLE, ("abstract", f"{BODY}.{notice}"), ("abstract", f"{SECOND}."))
+    spans = [("ABSTRACT", f"{BODY}."), ("LICENSE", notice.strip()), ("ABSTRACT", f"{SECOND}.")]
+    assert _abstract(inp, _titled(inp, *spans)) == f"{BODY}. {SECOND}."
+
+
 def test_a_mark_in_the_next_region_or_tagged_otherwise_is_not_read():
     inp = tagger_input(TITLE, ("abstract", BODY), ("text", ". Reed survey 4"))
     tags = _titled(inp, ("ABSTRACT", BODY))
@@ -267,8 +299,8 @@ def test_a_heading_word_the_rules_added_splits_runs_only_with_the_rules(heading)
 # --- the head of the region the tagger cut off
 
 
-def _cut_head(layout="abstract", start_confidence=0.3, before=None, *, cut="We "):
-    rows = [TITLE, *([("abstract", f"{before}.")] if before else []), (layout, f"Purpose {BODY}.")]
+def _cut_head(layout="abstract", start_confidence=0.3, before=None, *, cut="We ", head="Purpose"):
+    rows = [TITLE, *([("abstract", f"{before}.")] if before else []), (layout, f"{head} {BODY}.")]
     inp = tagger_input(*rows)
     spans = [("ABSTRACT", f"{before}.")] if before else []
     tags = _titled(inp, *spans, ("ABSTRACT", BODY[len(cut) :]))
@@ -289,7 +321,7 @@ def test_an_untagged_head_of_an_abstract_region_is_read():
 def test_a_head_is_not_read_outside_an_abstract_region_or_after_a_sure_start(
     layout, start_confidence
 ):
-    inp, tags, conf = _cut_head(layout, start_confidence, cut="")
+    inp, tags, conf = _cut_head(layout, start_confidence, cut="", head="Survey")
     assert _abstract(inp, tags, conf) == f"{BODY}."
 
 
@@ -300,6 +332,37 @@ def test_the_first_words_of_an_abstract_that_opens_mid_sentence_are_read(layout)
     tags = _titled(inp, ("ABSTRACT", printed[printed.index("are") :]))
     assert _abstract(inp, tags) == printed
     assert _abstract(inp, tags, rules=False) == printed[printed.index("are") :]
+
+
+@pytest.mark.parametrize(
+    ("head", "start"),
+    [("Reed bunting (", "RB) is a bird of the banks"), ("IMPORTANCE ", "Reeds grow")],
+)
+def test_the_first_words_that_a_bracket_or_a_label_ties_to_the_abstract_are_read(head, start):
+    printed = f"{head}{start} along the rivers. {BODY}."
+    inp = tagger_input(TITLE, ("text", printed))
+    assert _abstract(inp, _titled(inp, ("ABSTRACT", printed[len(head) :]))) == printed
+
+
+@pytest.mark.parametrize("gap", ["water", "ran"])
+def test_a_word_left_out_near_the_end_of_a_box_is_read_once(gap):
+    inp = tagger_input(TITLE, ("abstract", BODY), ("abstract", SECOND))
+    tags = _titled(inp, ("ABSTRACT", BODY), ("ABSTRACT", SECOND))
+    tags[max(i for i, w in enumerate(inp.words) if (w.region, w.text) == (1, gap))] = "O"
+    assert _abstract(inp, tags) == f"{BODY} {SECOND}"
+
+
+def test_the_bracket_that_opens_the_next_box_of_an_abstract_is_read():
+    rest = "nine in all) and found that they grew."
+    inp = tagger_input(TITLE, ("abstract", BODY), ("abstract", f"({rest}"))
+    tags = _titled(inp, ("ABSTRACT", BODY), ("ABSTRACT", rest))
+    assert _abstract(inp, tags) == f"{BODY} ({rest}"
+
+
+def test_a_note_in_front_of_the_abstract_in_its_box_is_not_read():
+    note = "Correspondence to Nora Vale (Reed Institute, York. Published by the River Trust. "
+    inp = tagger_input(TITLE, ("paragraph_title", "Abstract"), ("abstract", f"{note}{BODY}."))
+    assert _abstract(inp, _titled(inp, ("ABSTRACT", f"{BODY}."))) == f"{BODY}."
 
 
 @pytest.mark.parametrize("head", ["Reed survey 4. ", "Reeds of the plain " * 4, "eLife "])
@@ -374,7 +437,7 @@ def test_keywords_can_stand_between_the_heading_and_the_abstract(last):
         ("paragraph_title", "1. Introduction"),
     )
     tags = _titled(inp, ("ABSTRACT", HIGHLIGHTS), *([("ABSTRACT", last)] if last else []))
-    assert _abstract(inp, tags) == (last or HIGHLIGHTS)
+    assert _abstract(inp, tags) == last
 
 
 def test_an_abstract_after_skipped_highlights_goes_on_past_a_line_of_the_sidebar():
@@ -724,7 +787,7 @@ def test_a_bulleted_abstract_needs_a_matching_bullet_and_a_body_boundary(case):
 
 def _two_pages(last: str, *after: tuple[str, str]):
     rows = regions(TITLE, ("text", "Opening words of the paper"), page=0)
-    rows += regions(("abstract", last), *after, page=1)
+    rows += regions(("paragraph_title", "Abstract"), ("abstract", last), *after, page=1)
     return build_tagger_input(rows)
 
 
@@ -749,6 +812,8 @@ def test_an_untagged_mark_at_the_page_break_does_not_end_the_abstract(mark):
         f"Background: {BODY}. Methods: {BODY}.",
         f"OBJECTIVE: {BODY}. DESIGN, SETTING, AND PARTICIPANTS: {BODY}.",
         f"Purpose: {BODY}. Methods: {BODY}. Results: {BODY}.",
+        f"Introduction {BODY}.",
+        f"Background {BODY}. Methods {BODY}.",
     ],
 )
 def test_an_abstract_in_parts_without_its_last_one_goes_on(parts):
@@ -766,6 +831,8 @@ def test_an_abstract_in_parts_without_its_last_one_goes_on(parts):
         f"Methods: {BODY}. Findings: {BODY}. Interpretation: {BODY}. Funding: None.",
         f"Aims: {BODY}. Results: {BODY}. Clinical implications: {BODY}.",
         f"{BODY}. The methods are these: {BODY}.",
+        f"Background {BODY}. Methods {BODY}. Conclusions {BODY}.",
+        f"{BODY}. Results like these are rare.",
     ],
 )
 def test_an_abstract_with_its_last_part_is_whole(parts):

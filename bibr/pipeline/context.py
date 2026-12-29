@@ -120,14 +120,14 @@ class RunConfig:
     def effective_settings(self, settings: GlobalSettings) -> GlobalSettings:
         """Apply the run's mode before selecting models or resolving request defaults.
 
-        A structure-only run skips the standard overlay, including its front tagger.
+        A structure-only run skips the standard overlay and the front tagger.
         The base settings can be shared by standard and XL requests on one worker.
         """
-        if self.mode != "standard" or self.no_llm:
-            return settings
-        from bibr.run_mode import standard_settings
+        from bibr.run_mode import run_settings
 
-        return standard_settings(settings)
+        return run_settings(
+            settings, mode=self.mode, llm_backend=self.llm_backend, no_llm=self.no_llm
+        )
 
     def reference_strategies(self, settings: GlobalSettings) -> tuple[str, str]:
         """Resolve this run's overrides against its mode-specific settings."""
@@ -159,30 +159,14 @@ class RunConfig:
     def figure_extract_tier(self, settings: GlobalSettings) -> FigureExtractTier:
         """Resolve the per-run figure-analysis tier.
 
-        NOTE: no figure-analysis stage consumes this yet — see
-        :meth:`emit_figures`. Anything other than ``"off"`` is accepted and
-        then does nothing, so warn rather than let it pass silently.
+        NOTE: no figure-analysis stage consumes this yet. Anything other than
+        ``"off"`` is accepted and then does nothing, so warn rather than let it
+        pass silently.
         """
         tier = self.figure_extract if self.figure_extract is not None else settings.fig.extract
         if tier != "off":
             _warn_figure_tier_inert(tier)
         return tier
-
-    def emit_figures(self, settings: GlobalSettings) -> bool:
-        """Whether OCR must retain figure crops for output or analysis.
-
-        Currently unused. It exists for the figure-analysis tier described in
-        :class:`~bibr.config.FigureOptions`, whose stage is not built: the two
-        sites that decide crop retention (``OcrStage`` and the OCR cache key)
-        deliberately keep asking ``include_figures``/``FIGURE_IMAGES`` alone,
-        because retaining crops for a consumer that does not exist would cost
-        memory and cache-key churn for nothing. Wire this in together with the
-        stage that reads the crops, not before.
-        """
-        emit_images = self.include_figures
-        if emit_images is None:
-            emit_images = settings.FIGURE_IMAGES
-        return emit_images or self.figure_extract_tier(settings) != "off"
 
 
 @dataclass

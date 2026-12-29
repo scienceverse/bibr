@@ -310,3 +310,64 @@ def test_normalize_blank_paddle_table_is_empty():
 
     assert normalized.content == ""
     assert normalized.warnings == ()
+
+
+def test_decode_otsl_preserves_raw_html_table_without_escaping():
+    raw = (
+        '<table><thead><tr><th colspan="2">Group</th></tr></thead>'
+        "<tbody><tr><td>A &amp; B</td><td>1.2<sup>a</sup></td></tr></tbody></table>"
+    )
+    assert check_otsl_completeness(raw).complete is True
+    result = decode_otsl(raw)
+    assert result.warnings == ()
+    assert result.html == raw
+    assert "&lt;table&gt;" not in result.html
+
+
+def test_decode_otsl_sanitizes_fenced_raw_html_table_and_handles_unclosed_html():
+    fenced = '```html\n<table onclick="evil()"><tr><td>A<script>x()</script></td><td>1</td></tr></table>\n```'
+    res = decode_otsl(fenced)
+    assert res.warnings == ()
+    assert res.html == "<table><tr><td>A</td><td>1</td></tr></table>"
+
+    truncated = "<table><tr><td>A</td><td>1</td>"
+    comp = check_otsl_completeness(truncated)
+    assert not comp.complete
+    assert "unclosed_html_table" in comp.reasons
+    res_trunc = decode_otsl(truncated)
+    assert res_trunc.warnings and res_trunc.warnings[0].code == WarningCode.OCR_TABLE_MALFORMED
+    assert res_trunc.html == "<table><tr><td>A</td><td>1</td></tr></table>"
+
+
+def test_decode_otsl_isolates_single_malformed_span_keeping_valid_spans_and_headers():
+    # Row 0 has a valid colspan="2" spanner, row 1 is a valid header row,
+    # row 2-3 has a valid rowspan="2" on "Cohort", and row 4 has ONE stray <lcel> in col 0!
+    raw = (
+        "<ecel><fcel>Treatment<lcel><nl>"
+        "<fcel>Group<fcel>Mean<fcel>SD<nl>"
+        "<fcel>Cohort<fcel>12.4<fcel>1.1<nl>"
+        "<ucel><fcel>15.2<fcel>1.4<nl>"
+        "<lcel><fcel>18.0<fcel>2.0<nl>"
+    )
+    assert not check_otsl_completeness(raw).complete
+    result = decode_otsl(raw)
+    assert result.warnings and result.warnings[0].code == WarningCode.OCR_TABLE_MALFORMED
+    assert '<th colspan="2">Treatment</th>' in result.html
+    assert "<thead>" in result.html
+    assert '<td rowspan="2">Cohort</td>' in result.html
+    assert "<td></td><td>18.0</td><td>2.0</td>" in result.html
+
+
+def test_decode_otsl_isolates_non_rectangular_body_span_preserving_valid_header_span():
+    raw = (
+        "<ecel><fcel>Results<lcel><nl>"
+        "<fcel>Item<fcel>Mean<fcel>SD<nl>"
+        "<fcel>A<lcel><ecel><nl>"
+        "<ucel><fcel>1.2<fcel>0.3<nl>"
+    )
+    result = decode_otsl(raw)
+    assert result.warnings and result.warnings[0].code == WarningCode.OCR_TABLE_MALFORMED
+    assert '<th colspan="2">Results</th>' in result.html
+    assert "<thead>" in result.html
+    assert "<td>A</td><td></td><td></td>" in result.html
+    assert "<td></td><td>1.2</td><td>0.3</td>" in result.html

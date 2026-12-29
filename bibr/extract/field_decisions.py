@@ -515,7 +515,12 @@ def decide_keywords(
     section: FieldCandidate | None,
     abstained: bool,
 ) -> FieldDecision:
-    """Keywords: the extracted list, else the PDF doc-info, else the Keywords section."""
+    """Keywords: the extracted list, else the PDF doc-info, else the Keywords section.
+
+    The tagger's list gives way to the printed one that completes it.
+    """
+    from bibr.structure.keyword_lists import completes
+
     producer = incumbent.source if incumbent is not None else None
     empty_value = incumbent.value if incumbent is not None and incumbent.veto is None else []
     if abstained:
@@ -526,6 +531,16 @@ def decide_keywords(
             considered.append(Verdict(incumbent, False, incumbent.veto))
         elif not incumbent.value:
             considered.append(Verdict(incumbent, False, "empty"))
+        elif (
+            incumbent.source == "front_tagger"
+            and section is not None
+            and completes(section.value, incumbent.value)
+        ):
+            considered.append(Verdict(incumbent, False, "only a part of the printed list"))
+            considered.append(Verdict(section, True, "the whole printed list"))
+            return FieldDecision(
+                "keywords", section.value, section, "printed_list_completion", tuple(considered)
+            )
         else:
             considered.append(Verdict(incumbent, True, "extracted"))
             return FieldDecision(

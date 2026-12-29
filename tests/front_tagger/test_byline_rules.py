@@ -1088,6 +1088,181 @@ def test_a_name_with_a_non_breaking_hyphen_is_one_name():
     assert _names(inp, tags) == [("Orla", "Venn\u2011Dray"), ("Bo\u2011Ake", "Marn")]
 
 
+# Names the tagger left out of a numbered list, or in front of a key.
+
+
+@pytest.mark.parametrize("read_as", ["Reed Tide Institute", "Tea Roth Reed Tide Institute"])
+def test_a_name_left_out_of_a_numbered_list_of_authors_is_read(read_as):
+    # Left without a label, or read as the first line of the affiliation below it.
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "1. Orla Venn\nNorland Tide Office"),
+        ("text", "2. Ivo Marn*\nHarbour Survey Bureau"),
+        ("text", "3. Tea Roth\nReed Tide Institute"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("AFFILIATION", "Norland Tide Office"),
+        ("GIVEN", "Ivo"),
+        ("FAMILY", "Marn"),
+        ("AUTHOR_MARK", "*"),
+        ("AFFILIATION", "Harbour Survey Bureau"),
+        ("AFFILIATION", read_as),
+    )
+    authors = assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+    assert [a.family for a in authors] == ["Venn", "Marn", "Roth"]
+    assert authors[-1].affiliation == "Reed Tide Institute"
+
+
+def test_a_raised_number_opens_no_item_of_a_list_of_authors():
+    # "²".isdigit() holds, but int("²") fails.
+    inp = tagger_input(("doc_title", _TITLE), ("text", "1. Orla Venn"), ("text", "². Tea Roth"))
+    tags = label(inp, ("TITLE", _TITLE), ("GIVEN", "Orla"), ("FAMILY", "Venn"))
+    assert _names(inp, tags) == [("Orla", "Venn")]
+
+
+def test_one_author_in_a_numbered_list_does_not_make_the_others_authors():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "1. Orla Venn"),
+        ("text", "2. Tide Tables"),
+        ("text", "3. Shelf Maps"),
+    )
+    tags = label(inp, ("TITLE", _TITLE), ("GIVEN", "Orla"), ("FAMILY", "Venn"))
+    assert _names(inp, tags) == [("Orla", "Venn")]
+
+
+@pytest.mark.parametrize(("key", "read"), [("2", True), ("*", False)])
+def test_a_name_alone_in_front_of_an_authors_key_is_read(key, read):
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", f"Orla Venn1\n1Norland Tide Office\nTea Roth{key}\n2Harbour Survey Bureau"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("AUTHOR_MARK", "1"),
+        ("AFF_MARK", "1"),
+        ("AFFILIATION", "Norland Tide Office"),
+        ("AUTHOR_MARK", key),
+        ("AFF_MARK", "2"),
+        ("AFFILIATION", "Harbour Survey Bureau"),
+    )
+    # Only a key that an affiliation has too shows that an author stands before it.
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth")][: 1 + read]
+
+
+# One author per line, the institution behind the name.
+
+_PEOPLE = {
+    "Orla Venn": "Norland University",
+    "Ivo Marn": "Department of Tides, Harbour Institute",
+    "Tea Roth": "Reed College",
+    "Kai Lund": "Weir University",
+}
+
+
+def _read_people(form: str, *read: str, people=_PEOPLE) -> list[tuple[str, str]]:
+    rows = "\n".join(form.format(name, place) for name, place in people.items())
+    inp = tagger_input(("doc_title", _TITLE), ("text", rows))
+    names = [pair for name in read for pair in zip(("GIVEN", "FAMILY"), name.split(), strict=True)]
+    tags = label(inp, ("TITLE", _TITLE), *names)
+    authors = assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+    return [(f"{a.given} {a.family}", a.affiliation) for a in authors]
+
+
+@pytest.mark.parametrize("form", ["{}, {}", "{} ({})", "{}†\n, {}", "{}*\n({})"])
+def test_a_list_with_an_author_and_an_institution_per_line_is_read_whole(form):
+    assert _read_people(form, "Orla Venn", "Ivo Marn", "Kai Lund") == list(_PEOPLE.items())
+
+
+def test_an_institution_can_go_on_below_its_line():
+    people = {**_PEOPLE, "Ivo Marn": "Department of Tides,\nHarbour Institute"}
+    read = _read_people("{}, {}", "Orla Venn", "Ivo Marn", "Kai Lund", people=people)
+    assert read == list(_PEOPLE.items())
+
+
+@pytest.mark.parametrize("subject", ["Adolescent Psychiatry", "Harbour Medicine", "Tidal Ecology"])
+@pytest.mark.parametrize("before", ["Reed Clinic for Child and", "Reed Clinic Norland"])
+def test_an_address_that_goes_on_in_the_next_line_names_no_author(before, subject):
+    place = f"Weir University, Norland; {before}\n{subject}, Reed College, Norland"
+    people = {**_PEOPLE, "Kai Lund": place}
+    read = _read_people("{}, {}", "Orla Venn", "Ivo Marn", "Kai Lund", people=people)
+    assert [name for name, _ in read] == list(_PEOPLE)
+    assert read[-1] == ("Kai Lund", "Weir University, Norland")
+
+
+def test_an_untagged_address_is_read_to_the_end_of_its_box():
+    place = "Harbour Institute, Weir\nUniversity, Bank of the\nRiver, Norland"
+    people = {**_PEOPLE, "Kai Lund": place}
+    read = _read_people("{}, {}", "Orla Venn", "Ivo Marn", "Kai Lund", people=people)
+    assert read[-1] == ("Kai Lund", place.replace("\n", " "))
+    # A sentence below the list is no address.
+    people["Kai Lund"] = (
+        "Harbour Institute\nWe counted the reeds along the quiet rivers of the plain."
+    )
+    read = _read_people("{}, {}", "Orla Venn", "Ivo Marn", "Kai Lund", people=people)
+    assert read[-1] == ("Kai Lund", "Harbour Institute")
+
+
+def test_a_broken_letter_does_not_part_an_address():
+    people = {**_PEOPLE, "Kai Lund": "School of Popula;on Health, Cur;n University"}
+    read = _read_people("{}, {}", "Orla Venn", "Ivo Marn", "Kai Lund", people=people)
+    assert read[-1] == ("Kai Lund", people["Kai Lund"])
+
+
+def test_an_author_read_as_the_affiliation_above_is_read():
+    rows = "\n".join(f"{name}\n({place})" for name, place in _PEOPLE.items())
+    inp = tagger_input(("doc_title", _TITLE), ("text", rows))
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("GIVEN", "Ivo"),
+        ("FAMILY", "Marn"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+        ("AFFILIATION", "Reed College) Kai Lund (Weir University"),
+    )
+    authors = assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+    assert [(f"{a.given} {a.family}", a.affiliation) for a in authors] == list(_PEOPLE.items())
+
+
+def test_two_authors_in_a_list_of_people_do_not_make_the_others_authors():
+    # "Reviewed by: Tea Roth, Reed College": the lines of a journal's reviewers look the same.
+    assert [name for name, _ in _read_people("{}, {}", "Orla Venn", "Ivo Marn")] == [
+        "Orla Venn",
+        "Ivo Marn",
+    ]
+
+
+def test_words_in_brackets_behind_a_name_are_no_author():
+    inp = tagger_input(
+        ("doc_title", _TITLE),
+        ("text", "Orla Venn (Tide Nation),1 Ivo Marn (Harbour Nation),1 and Tea Roth1"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("GIVEN", "Tide"),
+        ("FAMILY", "Nation"),
+        ("GIVEN", "Ivo"),
+        ("FAMILY", "Marn"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+    )
+    # The tagger read the first pair of brackets as an author and the second as nothing.
+    assert _names(inp, tags) == [("Orla", "Venn"), ("Ivo", "Marn"), ("Tea", "Roth")]
+
+
 # A byline stacked one name per region, with a label between or below the names.
 
 

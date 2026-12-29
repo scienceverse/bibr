@@ -368,6 +368,26 @@ def test_untagged_prose_between_addresses_does_not_confirm_a_key():
     assert not any(a.affiliation for a in got.byline.authors)
 
 
+@pytest.mark.parametrize(
+    "byline",
+    [
+        ["Lena Silva (Tide Nation),2 and Omar Morn (Harbour Nation)1"],
+        # The brackets end in the next text box.
+        ["Lena Silva (Tide Nation),2 and Omar Morn (Harbour", "Nation),1"],
+        ["Lena Silva (ORCID) 2, Omar Morn (ORCID) 1"],
+        # The brackets hold the key itself.
+        ["Lena Silva (2), Omar Morn (1)"],
+    ],
+)
+def test_a_key_behind_words_in_brackets_is_the_authors(byline):
+    rows = [*byline[1:], "1 West University", "2 East University"]
+    got = _read(byline[0], *(("text", row) for row in rows))
+    assert [(a.family, a.affiliation) for a in got.byline.authors] == [
+        ("Silva", "East University"),
+        ("Morn", "West University"),
+    ]
+
+
 def test_credentials_without_keys_and_free_prose_do_not_assign_affiliations():
     got = _read(
         "Lena Silva, MSc, Omar Morn, Professor at a college",

@@ -317,24 +317,25 @@ class TestJoinOrderAndGatesV8:
         gold_dir = tmp_path / "gold"
         pred_dir.mkdir()
         gold_dir.mkdir()
-        (pred_dir / "p1.json").write_text(
-            json.dumps(
-                {
-                    "schema_version": "12.6",
-                    "extraction": {
-                        "producer": {"name": "bibr", "version": "0.9.0", "commit": "abc123"},
-                        "settings": {"mode": "standard", "ocr_backend": "text-layer"},
-                    },
-                    "validation": {"issues": [{"code": "VAL_TEST", "blocking": False}]},
-                }
+        for pid in ("p1", "p2"):
+            (pred_dir / f"{pid}.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": "12.6",
+                        "extraction": {
+                            "producer": {"name": "bibr", "version": "0.9.0", "commit": "abc123"},
+                            "settings": {"mode": "standard", "ocr_backend": "text-layer"},
+                        },
+                        "validation": {"issues": [{"code": "VAL_TEST", "blocking": False}]},
+                    }
+                )
             )
-        )
-        (gold_dir / "p1.json").write_text(json.dumps({"paper_id": "p1"}))
+            (gold_dir / f"{pid}.json").write_text(json.dumps({"paper_id": pid}))
         df = pd.DataFrame(
             [
                 {
-                    "doi": "10.1/a",
-                    "file_name": "p1.pdf",
+                    "doi": f"10.1/{pid}",
+                    "file_name": f"{pid}.pdf",
                     "abstained": False,
                     "title_soft": 1.0,
                     "title_exact_norm": 1.0,
@@ -344,6 +345,7 @@ class TestJoinOrderAndGatesV8:
                     "ref_matching_f1": 1.0,
                     "ref_count_exact": 1.0,
                 }
+                for pid in ("p1", "p2")
             ]
         )
         out = tmp_path / "eval.json"
@@ -352,14 +354,14 @@ class TestJoinOrderAndGatesV8:
             out,
             predictions_dir=pred_dir,
             gold_dirs=[gold_dir],
-            expected_ids=["p1"],
+            expected_ids=["p1", "p2"],
         )
         payload = json.loads(out.read_text())
         assert payload["gold_tree_sha256"] and len(payload["gold_tree_sha256"]) == 64
         assert payload["expected_ids_sha256"] and len(payload["expected_ids_sha256"]) == 64
         assert payload["prediction_provenance"]["mixed_run"] is False
         assert payload["prediction_provenance"]["val_warning_rate"] == 1.0
-        assert payload["simple_summary"]["papers_passed"] == {"k": 1, "n": 1, "rate": 1.0}
+        assert payload["simple_summary"]["papers_passed"] == {"k": 2, "n": 2, "rate": 1.0}
         assert payload["metrics"]["title_soft"]["ci_95"] is not None
         assert payload["pass_rate_ci_95"] is not None
 

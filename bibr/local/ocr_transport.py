@@ -17,13 +17,17 @@ genuinely differ between concrete OCR clients:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import os
+import uuid
+from pathlib import Path
 from typing import ClassVar
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.exceptions import UpstreamServiceError
 from bibr.ocr.backend import OcrText
-from bibr.ocr.image_utils import encode_region_for_ocr
+from bibr.ocr.image_utils import encode_region_bytes_for_ocr, encode_region_for_ocr
 from bibr.ocr.profiles import GLM_SERVED_MODEL_ALIAS, OcrProfile, resolve_ocr_profile
 
 logger = logging.getLogger(__name__)
@@ -59,6 +63,8 @@ class BaseHttpOcrClient:
         profile: OcrProfile | None = None,
         settings: GlobalSettings | None = None,
         api_key: str | None = None,
+        local_media_dir: Path | str | None = None,
+        image_format: str | None = None,
         **_kw: object,
     ):
         import httpx
@@ -105,6 +111,13 @@ class BaseHttpOcrClient:
                 keepalive_expiry=30.0,
             ),
         )
+        self._local_media_dir = Path(local_media_dir) if local_media_dir else None
+        raw_fmt = str(
+            image_format
+            if image_format is not None
+            else getattr(self._settings.ocr, "image_format", "png") or "png"
+        ).upper()
+        self._image_format = "PNG" if raw_fmt == "PNG" else "JPEG"
         self._loaded = True
         logger.info("%s ready (url=%s)", type(self).__name__, self._base_url)
 
@@ -178,6 +191,19 @@ class BaseHttpOcrClient:
             ),
         )
 
+    def _write_local_media(self, image) -> Path:
+        """Encode crop bytes to a private local media file (e.g. /dev/shm) for file:// IPC."""
+        assert self._local_media_dir is not None
+        raw = encode_region_bytes_for_ocr(image, self._profile.image, fmt=self._image_format)
+        ext = "png" if self._image_format == "PNG" else "jpg"
+        path = self._local_media_dir / f"crop-{uuid.uuid4().hex}.{ext}"
+        path.write_bytes(raw)
+        return path
+
+    def _image_url_from_b64(self, image_b64: str) -> str:
+        mime = "image/png" if self._image_format == "PNG" else "image/jpeg"
+        return f"data:{mime};base64,{image_b64}"
+
     async def recognize(self, image, prompt: str) -> str:
         """OCR a single cropped region image via HTTP.
 
@@ -188,9 +214,18 @@ class BaseHttpOcrClient:
         Returns:
             Recognized text content.
         """
+        if self._local_media_dir is not None and self._local_media_dir.is_dir():
+            media_path = await asyncio.to_thread(self._write_local_media, image)
+            try:
+                return await self._send_request_url(media_path.as_uri(), prompt)
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(media_path)
         # Synchronous Pillow work on the caller's event loop; threaded so it
         # is not head-of-line blocking under serve's single async worker.
-        image_b64 = await asyncio.to_thread(encode_region_for_ocr, image, self._profile.image)
+        image_b64 = await asyncio.to_thread(
+            encode_region_for_ocr, image, self._profile.image, fmt=self._image_format
+        )
         return await self._send_request(image_b64, prompt)
 
     def _build_payload(self, image_b64: str, prompt: str) -> dict:
@@ -200,14 +235,24 @@ class BaseHttpOcrClient:
             profile=self._profile,
             image_b64=image_b64,
             prompt=prompt,
+            image_format=self._image_format,
         )
 
     @staticmethod
     def build_request_payload(
-        *, model: str, profile: OcrProfile, image_b64: str, prompt: str
+        *,
+        model: str,
+        profile: OcrProfile,
+        image_b64: str = "",
+        prompt: str,
+        image_url: str | None = None,
+        image_format: str = "JPEG",
     ) -> dict:
         """Build the shared OpenAI-compatible OCR request shape."""
         request = profile.request
+        if image_url is None:
+            mime = "image/png" if image_format.upper() == "PNG" else "image/jpeg"
+            image_url = f"data:{mime};base64,{image_b64}"
         payload = {
             "model": model,
             "messages": [
@@ -216,7 +261,7 @@ class BaseHttpOcrClient:
                     "content": [
                         {
                             "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"},
+                            "image_url": {"url": image_url},
                         },
                         {"type": "text", "text": prompt},
                     ],
@@ -238,10 +283,27 @@ class BaseHttpOcrClient:
     async def _send_request(
         self, image_b64: str, prompt: str, *, max_tokens: int | None = None
     ) -> str:
-        """Send OCR request with retry logic."""
+        """Send OCR request with base64 image payload and retry logic."""
+        payload = self._build_payload(image_b64, prompt)
+        return await self._post_payload(payload, max_tokens=max_tokens)
+
+    async def _send_request_url(
+        self, image_url: str, prompt: str, *, max_tokens: int | None = None
+    ) -> str:
+        """Send OCR request with an explicit image_url (e.g. file:///dev/shm/...)."""
+        payload = self.build_request_payload(
+            model=self._model,
+            profile=self._profile,
+            prompt=prompt,
+            image_url=image_url,
+            image_format=self._image_format,
+        )
+        return await self._post_payload(payload, max_tokens=max_tokens)
+
+    async def _post_payload(self, payload: dict, *, max_tokens: int | None = None) -> str:
+        """Send OCR chat-completion payload with retry logic."""
         import httpx
 
-        payload = self._build_payload(image_b64, prompt)
         if max_tokens is not None:
             # Table-recovery retry: re-run the same region under a higher
             # output budget instead of the profile's table cap.

@@ -5,6 +5,10 @@ returns titles, authors, affiliations, abstracts, funding and similar fields as
 JSON. It does not parse references (see the
 [fine-tuned reference model](reference-model.md)) or run OCR.
 
+bibr's own models are asked only for what the front-matter tagger misses on the front page
+([`ML_FRONT_TAGGER_MODE`](configuration.md)). The scores on this page were measured before
+that, with the LLM reading every front page.
+
 `bibr setup` first offers standard mode, which needs no LLM. If you decline, it
 picks a model for you, based on what your machine can run:
 

@@ -174,11 +174,12 @@ See [Docker deployment](../guides/deployment.md#docker-deployment).
    is never marked Latest; it publishes no container image, because the container
    channel publishes only `X.Y.Z`.
 4. Watch the tag-triggered Release workflow to completion. PyPI receives the
-   verified distributions and GitHub Release assets are attached after each
-   enabled delivery channel succeeds. If GHCR is enabled, the release container
-   must also pass its digest scan before its version tags are promoted. A failed
-   enabled channel blocks finalization; only deliberately disabled channels may
-   be skipped.
+   verified distributions and GitHub Release assets are attached after PyPI and
+   (when enabled) container publication succeed. If GHCR is enabled, the
+   release container must also pass its digest scan before its version tags are
+   promoted. A failed enabled PyPI or container channel blocks GitHub release
+   finalization; Hugging Face Space synchronization runs independently after
+   PyPI publication.
 5. Verify the live PyPI description and install that exact version from PyPI in
    a fresh environment.
 6. If Zenodo integration is enabled, verify that the GitHub release was archived

@@ -372,16 +372,15 @@ def _restore_api_key():
 
 def _bearer_status(settings, key, header_bytes):
     """Status for a request whose Authorization header carries exactly these
-    bytes (TestClient would re-encode a non-UTF-8 header as UTF-8)."""
-    from fastapi import Depends
-
-    from bibr.serve.auth import require_api_key
+    bytes (TestClient would re-encode a non-UTF-8 header as UTF-8), dispatched
+    through the real ``AuthGateMiddleware`` built by ``build_server()``."""
+    from bibr.serve.app import build_server
 
     settings.auth.api_key = key
-    app = FastAPI()
+    server = build_server()
 
-    @app.get("/protected")
-    async def protected(_=Depends(require_api_key)):
+    @server.app.get("/protected")
+    async def protected():
         return {"ok": True}
 
     scope = {
@@ -406,7 +405,11 @@ def _bearer_status(settings, key, header_bytes):
     async def send(message):
         messages.append(message)
 
-    asyncio.run(app(scope, receive, send))
+    try:
+        asyncio.run(server.app(scope, receive, send))
+    finally:
+        asyncio.run(server.app.state.inference_tracker.close())
+        asyncio.run(server.app.state.upload_store.close())
     body = b"".join(m.get("body", b"") for m in messages[1:])
     return messages[0]["status"], json.loads(body)
 

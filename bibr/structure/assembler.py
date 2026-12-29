@@ -184,6 +184,9 @@ class DeferredText:
     # paragraph was joined across a page break; a single-page entry leaves it
     # empty and is described entirely by :attr:`page_number`.
     page_spans: list[tuple[int, int]] = field(default_factory=list)
+    # Where the text of each further region begins in :attr:`text`, ascending.
+    # Empty for a paragraph that is one region.
+    box_starts: list[int] = field(default_factory=list)
     # False only when no OCR output contributed to :attr:`text`; copied onto
     # every sentence split from it (``PaperSentence.from_ocr``).
     from_ocr: bool = True
@@ -246,6 +249,7 @@ class DocumentAssembler:
         inline_math: tuple[str, ...] = (),
         styled: str | None = None,
         formula_label: str | None = None,
+        box_starts: list[int] | None = None,
     ) -> int:
         """Append a deferred entry and return its index in the buffer."""
         return self.insert(
@@ -262,6 +266,7 @@ class DocumentAssembler:
             inline_math=inline_math,
             styled=styled,
             formula_label=formula_label,
+            box_starts=box_starts,
         )
 
     def insert(
@@ -280,6 +285,7 @@ class DocumentAssembler:
         inline_math: tuple[str, ...] = (),
         styled: str | None = None,
         formula_label: str | None = None,
+        box_starts: list[int] | None = None,
     ) -> int:
         """Insert a deferred entry at *position* and return its index.
 
@@ -295,6 +301,8 @@ class DocumentAssembler:
             page_spans = [
                 (len(normalize_unicode(text[:offset])), page) for offset, page in page_spans
             ]
+        if box_starts and normalized != text:
+            box_starts = [len(normalize_unicode(text[:start])) for start in box_starts]
         position = max(0, min(position, len(self.entries)))
         self.entries.insert(
             position,
@@ -307,6 +315,7 @@ class DocumentAssembler:
                 provenance=list(provenance) if provenance else [],
                 region_meta=region_meta,
                 page_spans=list(page_spans) if page_spans else [],
+                box_starts=list(box_starts) if box_starts else [],
                 from_ocr=from_ocr,
                 inline_math=tuple(normalize_unicode(span) for span in inline_math),
                 styled=normalize_unicode(styled) if styled else None,

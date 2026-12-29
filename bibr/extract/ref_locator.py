@@ -69,14 +69,14 @@ def _is_reference_heading(header: str) -> bool:
 
 
 # Recognize parenthesized, dash-delimited, whitespace-separated, and period-delimited reference
-# numbers, including non-Latin author text.
+# numbers, including non-Latin and CJK/Hangul author text.
 _ENTRY_NUMBERING_RE = re.compile(
     r"^\s*(?:"
     r"\[\d{1,3}\]\s*"
     r"|\(\d{1,3}\)\s*"
     r"|\d{1,3}\s*[-–—]\s+"
     r"|\d{1,3}[.)](?:\s+|(?=[^\d\s]))"
-    r"|\d{1,3}\s+(?=[A-ZÀ-ÖØ-ÞЀ-ЯҊ-Ҿ])"
+    r"|\d{1,3}\s+(?=[A-ZÀ-ÖØ-ÞЀ-ЯҊ-Ҿ\uAC00-\uD7AF\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF])"
     r")"
 )
 
@@ -128,22 +128,49 @@ _AUTHOR_BYLINE_ONSET_RE = re.compile(
 _ORCID_BARE_INLINE_RE = re.compile(r"\b\d{4}-\d{4}-\d{4}-\d{3}[\dX]\b")
 
 
+def _is_cjk_char(ch: str) -> bool:
+    """Whether *ch* is a caseless CJK ideograph, Hangul syllable, or Japanese kana."""
+    code = ord(ch)
+    return (
+        0xAC00 <= code <= 0xD7AF
+        or 0x4E00 <= code <= 0x9FFF
+        or 0x3400 <= code <= 0x4DBF
+        or 0x3040 <= code <= 0x30FF
+        or ch == "々"
+    )
+
+
+def _is_entry_start_char(ch: str) -> bool:
+    """Whether *ch* can open a reference entry (uppercase letter or caseless CJK/Hangul)."""
+    return bool(ch) and (ch.isupper() or _is_cjk_char(ch))
+
+
+# Unnumbered CJK/Hangul/Kana reference onset: caseless East Asian script
+# followed by a plausible publication year within the opening clause.
+_CJK_ENTRY_ONSET_RE = re.compile(
+    r"^\s*[\"'“「『]?"
+    r"[々\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]"
+    r".{0,80}?(?:1[6-9]|20)\d{2}"
+)
+
+
 def _looks_like_complete_entry_start(text: str) -> bool:
     s = _ENTRY_NUMBERING_RE.sub("", text.lstrip(), count=1).lstrip("*∗†‡•▪◦ ")
-    return bool(s) and s[0].isupper() and bool(YEARISH_RE.search(text))
+    return bool(s) and _is_entry_start_char(s[0]) and bool(YEARISH_RE.search(text))
 
 
 def _opens_first_numbered_entry(text: str) -> bool:
     """Whether *text* opens entry 1 of a numbered list: "1. Schyver Grace. A History …".
 
-    The number must be 1 and the entry must go on in a capital or a quote, so a
-    continuation such as "(1), 35-43." is not taken for an entry start.
+    The number must be 1 and the entry must go on in a capital, CJK/Hangul
+    character, or a quote, so a continuation such as "(1), 35-43." is not
+    taken for an entry start.
     """
     match = _ENTRY_NUMBERING_RE.match(text)
     if match is None or _printed_entry_number(text) != 1:
         return False
     rest = text[match.end() :].lstrip(" .)\t\r\n")
-    return bool(rest) and (rest[0].isupper() or rest[0] in "\"'“‘«")
+    return bool(rest) and (_is_entry_start_char(rest[0]) or rest[0] in "\"'“‘«「『")
 
 
 # A row that opens on a year: "1974:", "(1974)". A hanging-indent author-year
@@ -164,6 +191,7 @@ def _looks_like_terminal_reference_start(text: str) -> bool:
     return bool(
         (_AUTHOR_BYLINE_ONSET_RE.match(text) and YEARISH_RE.search(text))
         or _looks_like_author_date_start(text)
+        or _CJK_ENTRY_ONSET_RE.match(text)
     )
 
 
@@ -173,7 +201,7 @@ _REFERENCE_REGION_LABELS = frozenset({"reference", "reference_content"})
 # How a finished reference entry ends: a full stop, a page, year or identifier
 # digit, or a closing bracket ("… Food Control 4;189-201.", "… [cited 2024].").
 # An entry that breaks off mid-title ("… used by the Codex") does not.
-_FINISHED_ENTRY_END_RE = re.compile(r"[.\d)\]]\s*$")
+_FINISHED_ENTRY_END_RE = re.compile(r"[.\d)\]。．]\s*$")
 
 # The heading of a part appended after the article with a list of its own: an
 # appendix or supplement, or a reference list named as the supplement's.
@@ -1039,7 +1067,8 @@ class RefLocator:
                 self.contents.reference_boundary_reason_flags = flags
             if "terminal_boundary_trimmed" not in flags:
                 flags.append("terminal_boundary_trimmed")
-            return ref_df.iloc[:position].copy()
+            ref_df = ref_df.iloc[:position].copy()
+            break
         return self._trim_after_complete_numbered_list(self._trim_appended_numbered_list(ref_df))
 
     def _appended_part_follows(self, ref_df: pd.DataFrame) -> bool:
@@ -1168,7 +1197,7 @@ class RefLocator:
         if sorted(number for _, number in numbered) != list(range(1, len(numbered) + 1)):
             return ref_df
         last = max(position for position, _ in numbered)
-        if len(texts) - last - 1 < 2 or not texts[last + 1].lstrip()[:1].isupper():
+        if len(texts) - last - 1 < 2 or not _is_entry_start_char(texts[last + 1].lstrip()[:1]):
             return ref_df
         if not _FINISHED_ENTRY_END_RE.search(texts[last]):
             return ref_df

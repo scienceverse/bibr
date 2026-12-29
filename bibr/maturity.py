@@ -65,6 +65,7 @@ SETTING_MATURITY: dict[str, FeatureMaturity] = {
     "CITATION_RULE_TIER3": FeatureMaturity.INTERNAL,
     "FUNDING_RULES": FeatureMaturity.INTERNAL,
     "AFFILIATION_RULES": FeatureMaturity.INTERNAL,
+    "CONTRIBUTION_RULES": FeatureMaturity.INTERNAL,
     # Training-data capture & multi-recognizer consensus/escalation (internal)
     "REF_TRAINING_DATA_DIR": FeatureMaturity.INTERNAL,
     "OCR_CONSENSUS_BACKEND": FeatureMaturity.INTERNAL,
@@ -81,7 +82,6 @@ SETTING_MATURITY: dict[str, FeatureMaturity] = {
     # Opt-in experimental features (visible with explicit [Experimental] tag)
     "LLM_MERGED_CORE_METADATA": FeatureMaturity.EXPERIMENTAL,
     "LLM_POINTER_OUTPUTS": FeatureMaturity.EXPERIMENTAL,
-    "ML_FRONT_TAGGER_MODE": FeatureMaturity.EXPERIMENTAL,
     "OCR_NATIVE_TEXT_FORMULA_NUMBER": FeatureMaturity.EXPERIMENTAL,
     "MCP_ENABLED": FeatureMaturity.EXPERIMENTAL,
     "FIGURE_IMAGES": FeatureMaturity.EXPERIMENTAL,
@@ -298,6 +298,7 @@ PUBLIC_VALIDATION_MODULE_IDS: tuple[str, ...] = tuple(
     for cap in CAPABILITY_REGISTRY
     if cap.public_surface and cap.validation_module_id is not None
 )
+CANONICAL_BIBR_MODULE_IDS: tuple[str, ...] = PUBLIC_VALIDATION_MODULE_IDS
 
 
 def validation_module_ids() -> tuple[str, ...]:

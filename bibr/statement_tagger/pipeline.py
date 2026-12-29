@@ -208,30 +208,20 @@ def statement_rows(
 ) -> tuple[int, ...]:
     """The row ids of one tagged statement of a statement field.
 
-    The rows of its paragraph blocks, from the first row that opens the field's
-    own label when a row before it opens another statement's label (a
-    paragraph "Funding: ... Conflicts of interest: ...") or the rows before it
-    are the address of the corresponding author, up to the next row that opens
-    other end matter.
+    The rows of its paragraph blocks, without another statement, an address or a
+    link printed in front of it (a paragraph "Funding: ... Conflicts of interest:
+    ..."), up to the next row that opens other end matter.
     """
     from bibr.extract.integrity_statements import (
-        _STATEMENT_LABEL,
         _opens_other_end_matter,
-        is_bare_address,
+        first_row_of_statement,
     )
 
     ids = [i for block in blocks[statement.start : statement.end + 1] for i in block.text_ids]
     texts = [" ".join(rows_by_id[i].text.split()) for i in ids]
-    own = _STATEMENT_LABEL[field]
     # There may be a byline or address before the first declaration. If we
     # stop at that other label we return the byline instead of this statement.
-    label = next((k for k, text in enumerate(texts) if own.match(text)), 0)
-    start = (
-        label
-        if any(_opens_other_end_matter(field, t) for t in texts[:label])
-        or is_bare_address(field, [rows_by_id[i] for i in ids[:label]])
-        else 0
-    )
+    start = first_row_of_statement(field, [rows_by_id[i] for i in ids])
     end = len(texts)
     for k in range(start + 1, len(texts)):
         if _opens_other_end_matter(field, texts[k]):
@@ -250,18 +240,21 @@ def _field_statements(
     blocks: Sequence[ContentBlock],
     rows_by_id: dict[int, PaperSentence],
     sections: dict[int, PaperSection],
+    *,
+    rules_found: bool,
 ) -> list[tuple[TaggedStatement, list[PaperSentence]]]:
     """The statements of a field with their rows, without those tagged by mistake.
 
-    An address without a word of the field is none. Text of another section
-    without such a word (a Methods paragraph), and a "Disclosure" that tells no
-    interest, are left out when there is another statement.
+    An address, another statement, a caption or text of another section (a Methods
+    paragraph) without a word of the field is none. A "Disclosure" that tells no
+    interest is left out when there is another statement, the rules' included.
     """
     from bibr.extract.integrity_statements import (
         _answer_to_other_heading,
         _theory_without_ethics,
         discloses_other_matter,
         is_bare_address,
+        is_other_statement,
         is_other_text,
     )
 
@@ -280,13 +273,40 @@ def _field_statements(
             and _theory_without_ethics(section, rows)
         ):
             continue
-        if is_bare_address(field, rows):
+        if (
+            is_bare_address(field, rows)
+            or is_other_statement(field, rows)
+            or is_other_text(field, section, rows)
+        ):
             continue
-        beside = is_other_text(field, section, rows) or (
-            field == "coi_statement" and discloses_other_matter(section, rows, sections.values())
+        is_beside = field == "coi_statement" and discloses_other_matter(
+            section, rows, sections.values()
         )
-        (aside if beside else found).append((statement, rows))
-    return found or aside
+        (aside if is_beside else found).append((statement, rows))
+    return found if found or rules_found else aside
+
+
+def _has_accepted_rules_statement(
+    contents: PaperContents,
+    resolution: IntegrityStatementResolution,
+    field: str,
+) -> bool:
+    """Whether the rules hold an accepted candidate that renders non-empty text for *field*.
+
+    A candidate index whose candidate was rejected (``accepted=False``) or renders
+    to empty text (e.g. clipped boilerplate or display-formula-only rows) must not
+    suppress a valid ``aside`` prediction from the statement tagger.
+    """
+    from bibr.extract.integrity_statements import _render_indices
+
+    accepted = tuple(
+        index
+        for index in resolution.candidate_indices(field)
+        if resolution.candidates[index].accepted
+    )
+    if not accepted:
+        return False
+    return bool(_render_indices(contents, resolution, accepted))
 
 
 def _field_candidates(
@@ -309,9 +329,12 @@ def _field_candidates(
     for tagger_type, field in FIELD_TYPES.items():
         if field in answered:
             continue  # the rules paired the label with its answer
-        flag = "replaces_rules" if resolution.candidate_indices(field) else "rules_found_none"
+        rules_found = _has_accepted_rules_statement(contents, resolution, field)
+        flag = "replaces_rules" if rules_found else "rules_found_none"
         own = [statement for statement in statements if statement.type == tagger_type]
-        for statement, whole in _field_statements(field, own, blocks, rows_by_id, sections):
+        for statement, whole in _field_statements(
+            field, own, blocks, rows_by_id, sections, rules_found=rules_found
+        ):
             rows = rows_of_statement(field, whole, sections)
             # A heading is the statement's own only when its heading block is in the run.
             first = next(
@@ -362,7 +385,9 @@ def unchanged_fields(
         tagger_ids.setdefault(field, []).extend(candidate.text_ids)
     out = set()
     for field, ids in tagger_ids.items():
-        rules = resolution.candidate_indices(field)
+        rules = [
+            k for k in resolution.candidate_indices(field) if resolution.candidates[k].accepted
+        ]
         if not rules:
             continue
         rules_ids = [i for k in rules for i in resolution.candidates[k].text_ids]
@@ -407,7 +432,11 @@ def apply_section_statements(
     heading says what the section is. Its rows still give the statement
     fields their values. Returns the section types set.
     """
-    from bibr.structure.implicit_sections import _insert_after_source, _rebuild_sections_text
+    from bibr.structure.implicit_sections import (
+        _insert_after_source,
+        _prints_no_abstract,
+        _rebuild_sections_text,
+    )
     from bibr.structure.section_classifier import classify_header
     from bibr.structure.statement_sections import statement_label, statement_place
 
@@ -442,8 +471,16 @@ def apply_section_statements(
                 continue
             own = [row.text_id for row in rows_of.get(section_id, []) if row.text.strip()]
             if set(own) <= set(members) and source.level > 0:
+                # A reply to a letter opens with thanks for it, and no heading stands over them.
+                opens_a_reply = (
+                    section_type == CanonicalSection.ACKNOWLEDGMENT
+                    and source.section_type == CanonicalSection.INTRODUCTION
+                    and source.header_is_synthetic
+                    and _prints_no_abstract(contents)
+                )
                 if (
                     author_metadata
+                    or opens_a_reply
                     or _printed_heading_type(source, classify_header) in _BODY_HEADING_TYPES
                 ):
                     continue

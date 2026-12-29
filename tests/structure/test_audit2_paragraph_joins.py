@@ -1,5 +1,7 @@
 """Paragraph joins across region breaks, and footnote markers."""
 
+import time
+
 import pytest
 
 from bibr.structure.footnote_buffer import printed_marker
@@ -99,3 +101,14 @@ def test_a_page_span_after_a_mended_wrap_starts_at_the_second_page_text():
 )
 def test_printed_marker_reads_glued_numbers_and_the_asterisk_operator(text, expected):
     assert printed_marker(text) == expected
+
+
+def test_paragraph_that_ends_in_a_long_web_address_is_read_at_once():
+    def seconds(repeats):
+        address = f"http://<::>1;1-{'a<::>11;1-' * repeats}"
+        start = time.process_time()
+        assert len(_across_page_break(f'See {address}"', "Lakes and rivers.")) >= 2
+        return time.process_time() - start
+
+    seconds(1)  # loads what the parser needs
+    assert seconds(40) < 1

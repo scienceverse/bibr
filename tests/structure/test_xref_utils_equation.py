@@ -2,8 +2,10 @@
 
 Cover LaTeX command substrings, display formulas, URL substrings, decimal equation numbers, and enclosing punctuation."""
 
+import time
+
 from bibr.paper_contents import PaperSentence
-from bibr.structure.xref_utils import detect_xrefs
+from bibr.structure.xref_utils import detect_xrefs, tagged_equation_labels
 
 
 def _sent(text: str, *, formula: bool = False) -> list[PaperSentence]:
@@ -203,3 +205,10 @@ class TestEquationXrefBareFormsPreserved:
         xrefs = _eq_xrefs(_sent("See EQ 5 for the system."))
         assert len(xrefs) == 1
         assert xrefs[0].xref_id == 5
+
+
+def test_many_tagged_equation_numbers_are_read_at_once():
+    assert tagged_equation_labels("(1), & (2) and (3)") == ["1", "2", "3"]
+    start = time.process_time()
+    assert tagged_equation_labels(f"(1){' & (1)' * 40}!") == []
+    assert time.process_time() - start < 1

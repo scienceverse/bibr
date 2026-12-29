@@ -875,3 +875,115 @@ async def test_zerogpu_opt_in_wires_the_gradio_handler(monkeypatch, tmp_path, ca
     assert "uploaded .pdf file" in caplog.text
     assert "boom on upload.pdf" in caplog.text
     assert "Private_Draft.pdf" in _card(updates)
+
+
+async def test_zerogpu_does_not_show_a_paper_that_is_no_longer_chosen(monkeypatch, tmp_path):
+    """A GPU worker runs to its end, so its result has to be checked against the page."""
+    monkeypatch.setenv("DEMO_ZEROGPU", "true")
+    _fake_spaces(monkeypatch)
+
+    class _Pipeline:
+        ocr_backend = "text-layer"
+        mode = "standard"
+        llm_backend = None
+
+        def __init__(self, **_kwargs):
+            pass
+
+        async def process_file(self, path, progress=None):
+            raise ProcessingError("no text", error_code="scan_needs_ocr", failed_stage="ocr")
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
+    demo = local_app.create_local_demo(mode="standard")
+    render = next(
+        f.fn for f in demo.fns.values() if getattr(f.fn, "__name__", "") == "_render_zerogpu_result"
+    )
+    first, second = tmp_path / "first.pdf", tmp_path / "second.pdf"
+    for paper in (first, second):
+        paper.write_bytes(b"%PDF-1.4 stand-in")
+    payload = await asyncio.to_thread(local_app._extract_paper_for_zerogpu, str(first), {})
+
+    assert "This PDF is a scan" in _card(await render(str(first), payload))
+    assert await render(str(second), payload) == gr.skip()
+    assert await render(None, payload) == gr.skip()
+
+
+async def test_zerogpu_does_not_offer_a_mode_switch_that_its_worker_ignores(monkeypatch):
+    """The GPU worker runs in the mode of the start: a page switched to Standard would
+    still send papers to the LLM."""
+    from bibr.config import GlobalSettings
+
+    monkeypatch.setenv("DEMO_ZEROGPU", "true")
+    _fake_spaces(monkeypatch)
+    settings = GlobalSettings()
+    settings.GOOGLE_API_KEY = "test-key"
+    monkeypatch.setattr("bibr.config.Settings", settings)
+
+    class _Pipeline:
+        ocr_backend = "text-layer"
+        llm_backend = "cloud"
+
+        def __init__(self, *, mode=None, **_kwargs):
+            self.mode = mode or "standard"
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
+    demo = local_app.create_local_demo(mode="xl")
+    radio = next(b for b in demo.blocks.values() if isinstance(b, gr.Radio))
+    config = next(
+        b.value for b in demo.blocks.values() if isinstance(b, gr.State) and b.value is not None
+    )
+    assert config["mode"] == "xl"
+    assert radio.value == "xl"
+    assert radio.interactive is False
+    assert "GPU" in radio.info
+    for load in [f for f in demo.fns.values() if (demo._id, "load") in f.targets]:
+        assert (await load.fn())[radio].interactive is False
+
+
+async def test_zerogpu_disables_preset_dropdown(monkeypatch, tmp_path):
+    """The GPU worker uses its startup config, so preset switching must be disabled on ZeroGPU."""
+    from bibr.config import GlobalSettings
+    from bibr.presets import PresetManager
+
+    monkeypatch.setenv("DEMO_ZEROGPU", "true")
+    _fake_spaces(monkeypatch)
+    settings = GlobalSettings()
+    settings.GOOGLE_API_KEY = "test-key"
+    original_provider = settings.llm.provider
+    monkeypatch.setattr("bibr.config.Settings", settings)
+
+    manager = PresetManager(tmp_path / "presets")
+    manager.save("groq", {"LLM_BACKEND": "cloud", "LLM_PROVIDER": "groq"})
+    monkeypatch.setenv("BIBR_PRESETS_DIR", str(tmp_path / "presets"))
+    monkeypatch.setattr("bibr.presets.effective_env_file", lambda: None)
+
+    class _Pipeline:
+        ocr_backend = "text-layer"
+        llm_backend = "cloud"
+
+        def __init__(self, *, mode=None, **_kwargs):
+            self.mode = mode or "standard"
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
+    demo = local_app.create_local_demo(mode="standard", presets_enabled=True)
+    dropdown = next(b for b in demo.blocks.values() if isinstance(b, gr.Dropdown))
+    assert dropdown.interactive is False
+    assert "ZeroGPU" in (dropdown.info or "")
+    for load in [f for f in demo.fns.values() if (demo._id, "load") in f.targets]:
+        assert (await load.fn())[dropdown]["interactive"] is False
+
+    # Even a direct handler call must not mutate Settings or swap the pipeline under ZeroGPU.
+    switch = next(
+        f.fn for f in demo.fns.values() if getattr(f.fn, "__name__", "") == "_switch_preset"
+    )
+    await switch("groq")
+    assert settings.llm.provider == original_provider

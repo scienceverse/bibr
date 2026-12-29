@@ -40,6 +40,7 @@ _OCR_HTTP_DEFAULT_SERVED_NAME = {
 # either have no local weights (HTTP/vision) or are handled separately.
 _OCR_LOCAL_WEIGHT_FIELD = {
     "paddle-vllm": "paddle_model",
+    "paddle-sglang": "paddle_model",
     "paddle-rapid-mlx": "paddle_rapid_mlx_model",
     "paddle-mlx-vlm": "paddle_mlx_model",
     "glm-rapid-mlx": "rapid_mlx_model",
@@ -427,7 +428,8 @@ def _dry_run_model_specs(
     needs_ocr: bool,
 ) -> list[tuple[str, str]]:
     """``(label, repo_id)`` for every model this run's resolved config implies."""
-    from bibr.config import Settings
+    from bibr.config import Settings, snapshot_settings
+    from bibr.run_mode import run_settings
     from bibr.utils.ml_runtime import torch_available
 
     specs: list[tuple[str, str]] = []
@@ -453,17 +455,22 @@ def _dry_run_model_specs(
         ):
             if model_id:
                 specs.append((label, _hub_or_local(model_id)))
-    # Standard mode answers title, authors and abstract from the front-matter tagger.
-    if config.mode == "standard" and not config.no_llm and ml.front_tagger_model_id:
+    # Title, authors and abstract: from the front-matter tagger alone in standard mode, and
+    # from it first where the LLM runs on this machine.
+    run_ml = run_settings(
+        snapshot_settings(Settings),
+        mode=config.mode,
+        llm_backend=getattr(config, "llm_backend", "cloud"),
+        no_llm=config.no_llm,
+    ).ml
+    if run_ml.front_tagger_mode != "off" and ml.front_tagger_model_id:
         specs.append(("front-matter tagger", _hub_or_local(ml.front_tagger_model_id)))
-    # The opt-in statement tagger runs in every mode except --no-llm.
+    # The statement tagger is enabled by default and runs in every mode except --no-llm.
     if not config.no_llm and ml.statement_tagger_model_id:
         specs.append(("statement tagger", _hub_or_local(ml.statement_tagger_model_id)))
 
-    # Reference seg/parse models only load under LLM-enabled PDF/OCR runs —
-    # --no-llm skips reference extraction entirely for OCR'd input (see
-    # post_parse.py ``_extract_metadata_and_equations``), and --refs off
-    # skips it for every input type.
+    # Reference seg/parse models run in both standard and XL modes whenever
+    # --no-llm is not set and --refs is not off.
     if not config.no_llm and parse_strategy != "off":
         if seg_strategy == "geom":
             specs.append(("ref segmenter (geom)", Settings.REF_GEOM_SEG_MODEL_ID))
@@ -849,14 +856,16 @@ def _dry_run_blockers(config, files: list, missing_count: int) -> list[str]:
         if ocr_reason is not None:
             blockers.append(ocr_reason)
     from bibr.config import Settings, snapshot_settings
+    from bibr.run_mode import run_settings
     from bibr.utils.model_overrides import check_model_overrides
 
     try:
-        ov_settings = snapshot_settings(Settings)
-        if getattr(config, "mode", "xl") == "standard" and not getattr(config, "no_llm", False):
-            from bibr.run_mode import standard_settings
-
-            ov_settings = standard_settings(ov_settings)
+        ov_settings = run_settings(
+            snapshot_settings(Settings),
+            mode=getattr(config, "mode", "xl"),
+            llm_backend=getattr(config, "llm_backend", "cloud"),
+            no_llm=getattr(config, "no_llm", False) is True,
+        )
         if getattr(config, "refs", None):
             ov_settings.REF_PARSE_STRATEGY = config.refs
         if getattr(config, "ref_seg", None):

@@ -255,7 +255,7 @@ def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     and implicit-section detection, the reference segmenter and parser fallbacks,
     and the merged core-metadata call are off. The local rules that stand in for what
     an LLM would put right (front matter, statistic text, citation linking, funders,
-    affiliation places) are on.
+    affiliation places, author roles) are on.
     A setting-level reference strategy that names the LLM becomes the local one.
     ``settings`` itself is not changed.
     """
@@ -265,10 +265,15 @@ def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     standard.ml.paper_classifier_llm_escalation = False
     standard.IMPLICIT_SECTION_DETECTION = False
     standard.FRONT_TAGGER_RULES = True
+    # Standard mode has no LLM equation fallback, so deterministic glitch repair
+    # is always on here. XL keeps EQUATION_REPAIR_GLITCHES=False by default (opt-in
+    # via env/setting) so partial regex repairs cannot mark a sentence extracted and
+    # skip the LLM fallback on dropped threshold comparators (e.g. "F 16.23, p .05").
     standard.EQUATION_REPAIR_GLITCHES = True
     standard.CITATION_RULE_TIER3 = True
     standard.FUNDING_RULES = True
     standard.AFFILIATION_RULES = True
+    standard.CONTRIBUTION_RULES = True
     standard.REF_SEG_LLM_FALLBACK = False
     standard.REF_NER_LLM_FALLBACK = False
     standard.llm.merged_core_metadata = False
@@ -279,6 +284,56 @@ def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
         _log_local_strategy("REF_PARSE_STRATEGY", standard.REF_PARSE_STRATEGY, "ner")
         standard.REF_PARSE_STRATEGY = "ner"
     return standard
+
+
+def front_tagger_mode(
+    settings: GlobalSettings, *, llm_backend: str = "cloud", no_llm: bool = False
+) -> str:
+    """``ML_FRONT_TAGGER_MODE`` of a run that is not standard, with ``auto`` decided.
+
+    The tagger and bibr's own small LLMs were measured against each other: the tagger reads the
+    title page better and faster, and no worse where it is in doubt, so it goes first and the LLM
+    fills the gaps. Other LLMs are asked for everything.
+    """
+    mode = getattr(settings.ml, "front_tagger_mode", "off")
+    if mode != "auto":
+        return mode
+    return "first" if not no_llm and _asks_bibrs_own_llm(settings, llm_backend) else "off"
+
+
+def _asks_bibrs_own_llm(settings: GlobalSettings, llm_backend: str) -> bool:
+    names = {
+        "cloud": ["model"],
+        "llmster": ["llmster_model"],
+        "rapid-mlx": ["local_model", "rapid_mlx_model"],
+    }.get(llm_backend)
+    llm = getattr(settings, "llm", None)
+    for name in names or ["local_model"]:
+        if model := getattr(llm, name, None):
+            return "bibr-extract" in model.lower()
+    return names is None  # the other managed servers load one of bibr's own by default
+
+
+def run_settings(
+    settings: GlobalSettings, *, mode: str, llm_backend: str = "cloud", no_llm: bool = False
+) -> GlobalSettings:
+    """The settings of one run. ``settings`` itself is not changed.
+
+    A standard run takes :func:`standard_settings`. Any other gets its front-matter tagger's
+    mode decided (:func:`front_tagger_mode`), with the local rules on where the tagger is asked.
+    """
+    if mode == "standard" and not no_llm:
+        return standard_settings(settings)
+    tagger = front_tagger_mode(settings, llm_backend=llm_backend, no_llm=no_llm)
+    rules = settings.FRONT_TAGGER_RULES or tagger != "off"
+    if (tagger, rules) == (settings.ml.front_tagger_mode, settings.FRONT_TAGGER_RULES):
+        return settings
+    # The rest stays shared: the server of a local LLM writes its model and limits into
+    # settings.llm and settings.pipeline when it starts, which is after this.
+    run = settings.model_copy()
+    run.ml = settings.ml.model_copy(update={"front_tagger_mode": tagger})
+    run.FRONT_TAGGER_RULES = rules
+    return run
 
 
 @functools.cache

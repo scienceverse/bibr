@@ -1584,24 +1584,43 @@ def _full_h_rule_between_rows(
     return any(r.length >= 0.85 * full_ref_w and a_y_mid < r.y0 < b_y_mid for r in h_rules)
 
 
-def build_table_structure(
+@dataclass(frozen=True)
+class PreparedTableWords:
+    """Provisional table words and frame geometry extracted before grid reconstruction."""
+
+    words: list[_Word]
+    words_turned: list[tuple[str, float, float, float, float]]
+    words_html: list[str | None] | None
+    turn: int
+    height: float
+    width: float
+    failure_reason: str | None = None
+
+
+def prepare_table_words(
     chars: Sequence[Glyph],
     aspect: float | None = None,
     *,
-    rules: Sequence[RulingLine] | None = None,
-    tsr_meta: dict[str, Any] | None = None,
     script_styles: Mapping[tuple[float, float], int] | None = None,
-) -> RebuiltTable | None:
-    """Rebuild HTML (with explicit ``<thead>``/``<tbody>``), 2D cell grid, and header count."""
-    chars = _drop_leader_rules(chars, aspect)
-    visible = [g for g in chars if g[0] and not g[0].isspace() and g[3] > g[1] and g[4] > g[2]]
+) -> PreparedTableWords:
+    """Extract normalized words, script markup, and rotation before structural grid building."""
+    cleaned = _drop_leader_rules(chars, aspect)
+    visible = [g for g in cleaned if g[0] and not g[0].isspace() and g[3] > g[1] and g[4] > g[2]]
     if not visible:
-        return None
+        return PreparedTableWords(
+            words=[],
+            words_turned=[],
+            words_html=None,
+            turn=0,
+            height=1.0,
+            width=1.0,
+            failure_reason="no_visible_glyphs",
+        )
     turn = _rotation(visible)
     script_by_box: dict[tuple[float, float, float, float], int] | None = None
     if script_styles:
         mapped: dict[tuple[float, float, float, float], int] = {}
-        for g in chars:
+        for g in cleaned:
             if not g[0] or g[0].isspace() or g[3] <= g[1] or g[4] <= g[2]:
                 continue
             st = script_styles.get((round((g[1] + g[3]) * 0.5, 2), round((g[2] + g[4]) * 0.5, 2)))
@@ -1612,16 +1631,10 @@ def build_table_structure(
                 )
         if mapped:
             script_by_box = mapped
-    if turn:
-        chars = [_turn(g, turn) for g in chars]
-        visible = [_turn(g, turn) for g in visible]
-    active_rules: list[RulingLine] = []
-    if rules:
-        active_rules = [_turn_rule(r, turn) for r in rules] if turn else list(rules)
-    h_rules = [r for r in active_rules if r.orientation == "h"]
-    v_rules = [r for r in active_rules if r.orientation == "v"]
+    turned_chars = [_turn(g, turn) for g in cleaned] if turn else list(cleaned)
+    turned_visible = [_turn(g, turn) for g in visible] if turn else visible
 
-    height = _median([g[4] - g[2] for g in visible]) or 1.0
+    height = _median([g[4] - g[2] for g in turned_visible]) or 1.0
     # Layout space is 0..1000 on both axes, so on an upright page an x unit is
     # shorter than a y unit. Gaps along a line are measured against the glyph
     # height in x units; the gap constants were set on A4 pages.
@@ -1633,10 +1646,68 @@ def build_table_structure(
     if turn:
         width = height / (eff_aspect * _A4_ASPECT)
     else:
-        chars = _collapse_vertical_header_runs(chars, height, width)
+        turned_chars = _collapse_vertical_header_runs(turned_chars, height, width)
 
-    lines = _lines(_words(chars, height, width, script_by_box=script_by_box), height)
+    words = _words(turned_chars, height, width, script_by_box=script_by_box)
+    if not words:
+        return PreparedTableWords(
+            words=[],
+            words_turned=[],
+            words_html=None,
+            turn=turn,
+            height=height,
+            width=width,
+            failure_reason="no_words_or_lines",
+        )
+    words_turned = [(w.text, w.x0, w.y0, w.x1, w.y1) for w in words]
+    words_html = (
+        [w.html_text for w in words] if any(w.html_text is not None for w in words) else None
+    )
+    return PreparedTableWords(
+        words=words,
+        words_turned=words_turned,
+        words_html=words_html,
+        turn=turn,
+        height=height,
+        width=width,
+        failure_reason=None,
+    )
+
+
+def build_table_structure(
+    chars: Sequence[Glyph],
+    aspect: float | None = None,
+    *,
+    rules: Sequence[RulingLine] | None = None,
+    tsr_meta: dict[str, Any] | None = None,
+    script_styles: Mapping[tuple[float, float], int] | None = None,
+) -> RebuiltTable | None:
+    """Rebuild HTML (with explicit ``<thead>``/``<tbody>``), 2D cell grid, and header count."""
+    prepared = prepare_table_words(chars, aspect=aspect, script_styles=script_styles)
+    if prepared.failure_reason is not None:
+        if tsr_meta is not None:
+            tsr_meta["failure_reason"] = prepared.failure_reason
+        return None
+    turn = prepared.turn
+    height = prepared.height
+    width = prepared.width
+    if tsr_meta is not None:
+        # Populate provisional words/rotation BEFORE structural reconstruction so
+        # downstream AE3-TL rescue still has usable geometry if building fails.
+        tsr_meta["words_turned"] = prepared.words_turned
+        if prepared.words_html is not None:
+            tsr_meta["words_html"] = prepared.words_html
+        tsr_meta["turn"] = turn
+    active_rules: list[RulingLine] = []
+    if rules:
+        active_rules = [_turn_rule(r, turn) for r in rules] if turn else list(rules)
+    h_rules = [r for r in active_rules if r.orientation == "h"]
+    v_rules = [r for r in active_rules if r.orientation == "v"]
+
+    lines = _lines(prepared.words, height)
     if not lines:
+        if tsr_meta is not None:
+            tsr_meta["failure_reason"] = "no_words_or_lines"
         return None
     ws_bounds = _column_bounds(lines, width)
     bounds, v_rule_backed = _merge_vertical_rule_bounds(

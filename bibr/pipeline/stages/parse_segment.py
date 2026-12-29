@@ -187,8 +187,7 @@ async def _tag_front_matter(
         tagger = await asyncio.to_thread(ensure, settings)
         if tagger is None:
             return None
-        # The run decides: a standard run reads the front matter with the local rules,
-        # an XL run leaves those readings to the LLM.
+        # The run decides (bibr.run_mode.run_settings): the local rules go with the tagger.
         rules = bool(getattr(settings, "FRONT_TAGGER_RULES", False))
         min_confidence = getattr(getattr(settings, "ml", None), "front_tagger_min_confidence", None)
         from bibr.extract.front_role import build_front_regions
@@ -459,15 +458,22 @@ class ParseSegmentStage:
                             )
                         else:
                             # The role classifier and the source text keep the
-                            # original page. Restore verified spaces only in the
+                            # original page. Restore verified spaces, and the
+                            # line drawn between two names, only in the
                             # tagger's byline so its tokens can carry names.
                             byline_regions = front_regions
-                            if repairs := native_info.get("_author_spaces"):
+                            repairs = native_info.get("_author_spaces") or []
+                            gap_rows = native_info.get("_gap_rows") or []
+                            if repairs or gap_rows:
+                                from bibr.input.name_gaps import set_names_apart
                                 from bibr.input.pdf_metadata import restore_author_spaces
 
                                 byline_regions = [
                                     replace(
-                                        region, text=restore_author_spaces(region.text, repairs)
+                                        region,
+                                        text=set_names_apart(
+                                            restore_author_spaces(region.text, repairs), gap_rows
+                                        ),
                                     )
                                     if region.page == first_page
                                     else region

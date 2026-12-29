@@ -6,6 +6,7 @@ the repair and the "leave well-formed fields alone" guards next to it.
 """
 
 import re
+import time
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -38,6 +39,7 @@ def _repair(fields: dict, text: str) -> tuple[dict, list[str]]:
             "Zwir, I., Del-Val, C., Kähonen, M., Lyytikäinen, L.-P., Van Der Rijst, R.,",
         ),
         ("Zwir, I.,", " & Cloninger, C.R. (2020). ", "Zwir, I., & Cloninger, C.R."),
+        ("Zwir, I.,", " & and Cloninger, C.R. (2020). ", "Zwir, I., & and Cloninger, C.R."),
         # What stands before the year is no list of names.
         ("Zwir, I.,", " Genes and Temperament, 2nd ed. 2020. ", "Zwir, I.,"),
         ("Zwir, I.,", " 2020. ", "Zwir, I.,"),
@@ -48,6 +50,14 @@ def test_byline_takes_the_names_up_to_the_year(byline, between, whole):
     fields, fired = _repair({"authors": byline, "title": "The genetics of temperament"}, text)
     assert fields["authors"] == whole
     assert ("author_list_cut" in fired) == (whole != byline)
+
+
+def test_many_names_without_a_year_are_read_at_once():
+    text = f"Muster, A.,{' and Muster, A.,' * 40} Boats on two lakes."
+    start = time.process_time()
+    fields, _ = _repair({"authors": "Muster, A.,", "title": "Boats on two lakes"}, text)
+    assert fields["authors"] == "Muster, A.,"
+    assert time.process_time() - start < 1
 
 
 # --- title_in_work ---------------------------------------------------------------
@@ -1586,3 +1596,164 @@ async def test_springer_chapter_doi_keeps_the_part_behind_a_space():
         (reference,) = await extractor.extract(pd.DataFrame({"text": [entry], "page_number": [9]}))
 
     assert reference.doi == "10.1007/978-3-642-28362-8_14"
+
+
+def test_web_lead_title_recovers_ellipsis_truncated_title_with_stray_container():
+    # Repro 10.2478_joeb-2022-0001 bib[2]: INT8 batch=1 cut title at "Electrical imp",
+    # tagged the remainder as container, and the URL contains a wrapped %22...%22 query.
+    text = (
+        '2. Timeline - Overview for "Electrical imp... in Publications - Dimensions. '
+        "Available at: https://app.dimensions.ai/analytics/publication/overview/timeline"
+        "?search_mode=content&search_text=%22Electrical impedance tomography%22 "
+        "&search_type=kws. (Accessed: 11th March 2022)"
+    )
+    fields = {
+        "title": 'Timeline - Overview for "Electrical imp',
+        "container": "Publications - Dimensions",
+    }
+    repaired, fired = _repair(fields, text)
+    assert "web_lead_title" in fired
+    assert repaired["title"] == (
+        'Timeline - Overview for "Electrical imp... in Publications - Dimensions'
+    )
+    assert repaired["container"] is None
+
+
+def test_title_responsibility_cuts_bracketed_authors_and_editorial_intros():
+    # Repro 10.32847_ln.2020.10-2.09 bib[4], bib[10], bib[18].
+    f1, fired1 = _repair(
+        {
+            "title": (
+                "Адміністративне право : [підручник] / "
+                "[Ю.П. Битяк, В.М. Гаращук, В.В. Зуй та ін.] ; за заг"
+            ),
+            "year": 2010,
+        },
+        "Адміністративне право : [підручник] / [Ю.П. Битяк, В.М. Гаращук, В.В. Зуй та ін.] ; "
+        "за заг. ред. Ю.П. Битяка. Х. : Право, 2010. 624 с.",
+    )
+    assert "title_responsibility" in fired1
+    assert f1["title"] == "Адміністративне право : [підручник]"
+    assert f1["authors"] == "Ю.П. Битяк, В.М. Гаращук, В.В. Зуй та ін"
+
+    f2, fired2 = _repair(
+        {
+            "title": "Адміністративна реформа для людини: науково-практичний нарис / за заг",
+            "year": 2001,
+        },
+        "Адміністративна реформа для людини: науково-практичний нарис / за заг. ред. І. Б. Коліушка. 2001.",
+    )
+    assert "title_responsibility" in fired2
+    assert f2["title"] == "Адміністративна реформа для людини: науково-практичний нарис"
+    assert not f2.get("authors")
+
+
+def test_case_docket_author_prefix_merges_back_into_lowercase_title():
+    # Repro 10.32847_ln.2020.10-2.09 bib[22]: court docket number mis-tagged as author.
+    text = (
+        "22. Справа 755/9215/15-ц (провадження № 14-382цс19): "
+        "постанова Великої Палати Верховного Суду від 19 лютого 2020 року. "
+        "URL.: https://reyestr.court.gov.ua/Review/87951334"
+    )
+    fields = {
+        "authors": "Справа 755/9215/15-ц",
+        "title": "постанова Великої Палати Верховного Суду від 19 лютого 2020 року",
+        "url": "https://reyestr.court.gov.ua/Review/87951334",
+    }
+    repaired, fired = _repair(fields, text)
+    assert "case_docket_author_prefix" in fired
+    assert repaired["authors"] is None
+    assert repaired["title"] == (
+        "Справа 755/9215/15-ц (провадження № 14-382цс19): "
+        "постанова Великої Палати Верховного Суду від 19 лютого 2020 року"
+    )
+
+    # Guard: normal author + uppercase title must never trigger.
+    safe = {"authors": "Smith, J.", "title": "On court dockets"}
+    _, safe_fired = _repair(safe, "Smith, J.: On court dockets. 2020.")
+    assert "case_docket_author_prefix" not in safe_fired
+
+
+def test_title_year_tail_handles_glued_period_and_web_trailing_comma_year():
+    # Repro 10.1136_bmjnph-2021-000323 bib[19] and bib[27].
+    t1 = (
+        "Leicester A, Oldfield Z. An Analysis of Consumer Panel Data, IFS Working Paper "
+        "W09/09. 2009.Institute for Fiscal Studies. Available: https://ifs.org.uk/wps/wp0909.pdf"
+    )
+    f1, fired1 = _repair(
+        {
+            "authors": "Leicester A, Oldfield Z",
+            "title": (
+                "An Analysis of Consumer Panel Data, IFS Working Paper W09/09. "
+                "2009.Institute for Fiscal Studies"
+            ),
+        },
+        t1,
+    )
+    assert "title_year_tail" in fired1
+    assert f1["year"] == 2009
+    assert f1["title"] == "An Analysis of Consumer Panel Data, IFS Working Paper W09/09"
+
+    t2 = (
+        "Department for Environment, Food and Rural Affairs. Family food 2015, 2017. "
+        "Available: https://assets.publishing.service.gov.uk/familyfood-2015.pdf [Accessed 21 Feb 2022]."
+    )
+    f2, fired2 = _repair(
+        {
+            "authors": "Department for Environment, Food and Rural Affairs",
+            "title": "Family food 2015, 2017",
+        },
+        t2,
+    )
+    assert "title_year_tail" in fired2
+    assert f2["year"] == 2017
+    assert f2["title"] == "Family food 2015"
+
+
+def test_title_responsibility_excludes_imprint_publisher_and_year_from_authors():
+    text = "History of Science / J. Smith. London: Routledge, 2021."
+    fields, fired = _repair({"title": text}, text)
+    assert "title_responsibility" in fired
+    assert fields["title"] == "History of Science"
+    assert fields["authors"] == "J. Smith"
+    assert fields["year"] == 2021
+
+    text_multi = "Methods in Physics / J. A. Smith, K. Brown. New York: Springer, 2020."
+    f_multi, fired_multi = _repair({"title": text_multi}, text_multi)
+    assert "title_responsibility" in fired_multi
+    assert f_multi["title"] == "Methods in Physics"
+    assert f_multi["authors"] == "J. A. Smith, K. Brown"
+    assert f_multi["year"] == 2020
+
+
+@pytest.mark.parametrize(
+    ("title", "text"),
+    [
+        (
+            "The Great Earthquake of March 11, 2011",
+            "The Great Earthquake of March 11, 2011.",
+        ),
+        (
+            "The Great Earthquake of March 11, 2011",
+            "Author A. The Great Earthquake of March 11, 2011. Available at: https://example.org/eq",
+        ),
+        (
+            "Climate Projections for Europe, 2050",
+            "Agency. Climate Projections for Europe, 2050.",
+        ),
+        (
+            "Climate Projections for Europe, 2050",
+            "Agency. Climate Projections for Europe, 2050. Available at: https://example.org/2050",
+        ),
+        (
+            "Reflections on Modern Ecology, 2019",
+            "Smith, J. Reflections on Modern Ecology, 2019.",
+        ),
+    ],
+)
+def test_title_year_tail_preserves_event_dates_future_years_and_bare_titles(title, text):
+    fields = {"title": title}
+    repaired, fired = _repair(fields, text)
+    assert "title_year_tail" not in fired
+    assert repaired["title"] == title
+    assert "year" not in repaired

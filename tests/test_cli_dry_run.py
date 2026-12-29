@@ -909,6 +909,14 @@ def test_dry_run_xl_names_the_llm_and_does_not_list_the_tagger(
     assert "front-matter tagger" not in out
 
 
+def test_dry_run_with_a_local_llm_lists_the_tagger_that_is_asked_first(
+    fresh_machine, tmp_path, capsys
+):
+    out = _plan(["--ocr", "glm-llama", "--llm", "llama-cpp"], tmp_path, capsys)
+
+    assert "front-matter tagger: scienceverse/bibr-front-tagger — will download" in out
+
+
 def test_dry_run_xl_without_a_key_still_blocks_on_the_missing_key(fresh_machine, tmp_path, capsys):
     out = _plan(["--ocr", "glm-llama", "--xl"], tmp_path, capsys)
 

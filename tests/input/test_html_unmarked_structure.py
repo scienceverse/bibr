@@ -340,7 +340,8 @@ class TestEncoding:
 
         _, soup = inspect_html(html.encode(encoding), parser=parser)
 
-        assert soup.p.get_text() == text
+        # On Windows, lxml leaves the control character out of the text.
+        assert soup.p.get_text().replace("\x1b", "") == text.replace("\x1b", "")
 
     @pytest.mark.parametrize("parser", ["lxml", "html5lib"])
     @pytest.mark.parametrize(

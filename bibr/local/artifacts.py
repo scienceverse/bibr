@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 
@@ -14,6 +15,16 @@ from bibr.pipeline.artifacts import (
     RunState,
     canonical_json_sha256,
 )
+
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def escape_json_surrogates(text: str) -> str:
+    """Escape lone UTF-16 surrogates (e.g. Linux ``surrogateescape`` filenames)
+    inside serialized JSON text so it is always valid UTF-8 and round-trips
+    losslessly through :func:`json.loads`.
+    """
+    return _LONE_SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", text)
 
 
 def chew_export_of(path: Path) -> Path | None:
@@ -79,7 +90,12 @@ def atomic_write_json(path: Path, payload: object, *, fsync: bool = True, **json
 
         # Encode before creating the temp file so non-serializable / NaN payloads
         # never leave an open descriptor or orphan temp file (especially on Windows).
-        encoded = dumps_bytes(payload)
+        try:
+            encoded = dumps_bytes(payload)
+        except (UnicodeEncodeError, TypeError) as exc:
+            if isinstance(exc, TypeError) and "surrogate" not in str(exc).lower():
+                raise
+            encoded = None
     # A short random name: one derived from the destination's would exceed
     # NAME_MAX (255 bytes) for long, legal destination names. Created with the
     # process umask applied, as any file the user writes is: ``mkstemp`` makes
@@ -99,9 +115,10 @@ def atomic_write_json(path: Path, payload: object, *, fsync: bool = True, **json
                     os.fsync(handle.fileno())
         else:
             options = {"ensure_ascii": False, "allow_nan": False, **json_kwargs}
+            serialized = escape_json_surrogates(json.dumps(payload, **options))
             fd_owned = False
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle, **options)
+                handle.write(serialized)
                 handle.flush()
                 if fsync:
                     os.fsync(handle.fileno())

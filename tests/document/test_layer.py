@@ -336,6 +336,36 @@ def test_block_text_and_boxes_reproduce_the_native_fill(name):
         assert filled > 0
 
 
+def test_a_line_that_two_boxes_cut_is_in_one_block():
+    # Which boxes cut a line depends on the fonts of the machine, so every line is cut here.
+    pdf_bytes = _FIXTURES["ref_geometry_hanging_indent_sample.pdf"]
+    page = _inspect(pdf_bytes, layer=True).document.page(0)
+    _left, bottom, _right, top = page.crop_box
+    breaks = np.flatnonzero(page.cols.rec_newline)
+    lines = [line for line in np.split(page.cols.rec_cy, breaks) if len(line) > 10]
+    assert len(lines) > 5
+
+    for heights in lines:
+        edge = 1000.0 * (top - float(np.median(heights))) / (top - bottom)
+        layout = [
+            [
+                {"label": "text", "bbox_2d": box, "content": ""}
+                for box in ([0.0, 0.0, 1000.0, edge], [0.0, edge, 1000.0, 1000.0])
+            ]
+            for _ in range(_pdfs.page_count(pdf_bytes))
+        ]
+        inspection = _inspect(pdf_bytes, layer=True, layout=layout)
+        layer = inspection.document
+        attach_blocks(layer, _regions(inspection.layout_results))
+        upper, lower = inspection.layout_results[0]
+        printed = [views.line_text(page, line) for line in range(len(page.cols.line_span))]
+        read = f"{upper['content']}\r\n{lower['content']}".split("\r\n")
+
+        assert sorted(line for line in read if line) == sorted(printed)
+        assert views.block_text(layer, "p0.r0") == upper["content"]
+        assert views.block_text(layer, "p0.r1") == lower["content"]
+
+
 def test_every_region_gets_a_block_at_its_position():
     _inspection, layer = _synthetic_layer()
     page = layer.page(0)
@@ -549,7 +579,7 @@ def test_layer_is_deterministic_and_round_trips(name):
     assert serialize.canonical_bytes(restored) == text
     assert first.version == LAYER_VERSION
     assert (
-        first.index_frame == INDEX_FRAME == ("post_strip:watermark/1+line_number/2+hidden_text/4")
+        first.index_frame == INDEX_FRAME == ("post_strip:watermark/1+line_number/3+hidden_text/4")
     )
     for page in first.pages:
         if page.cols is None:
@@ -821,7 +851,7 @@ def test_removed_line_numbers_get_page_scoped_ids():
     assert all(page.furniture for page in layer.pages)
     for page in layer.pages:
         assert {item.kind for item in page.furniture} == {"line_number"}
-        assert {item.decided.version for item in page.furniture} == {"line_number/2"}
+        assert {item.decided.version for item in page.furniture} == {"line_number/3"}
         assert [item.furniture_id for item in page.furniture] == [
             ids.furniture(page.index, n) for n in range(len(page.furniture))
         ]

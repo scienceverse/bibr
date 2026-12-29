@@ -178,7 +178,9 @@ def test_a_later_fragment_does_not_replace_the_first():
 
 def _cut_paper(*, next_page: bool = True):
     rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"), ("text", "Opening words"))
-    rows += _front(("abstract", CUT), ("footer", "Reed Review 4"), page=1)
+    rows += _front(
+        ("paragraph_title", "Summary"), ("abstract", CUT), ("footer", "Reed Review 4"), page=1
+    )
     if next_page:
         rows += _front(("abstract", REST), ("text", "The next section of the paper"), page=2)
     return rows
@@ -199,7 +201,7 @@ def test_an_abstract_cut_by_the_end_of_its_window_is_read_on():
 
 def test_a_label_in_front_of_the_abstract_read_on_does_not_hide_it():
     rows = _cut_paper()
-    rows[3] = replace(rows[3], text=f"Background {CUT}")
+    rows[4] = replace(rows[4], text=f"Background {CUT}")
     tagger = _cut_tagger([("ABSTRACT", f"Background {CUT}", 1.0), ("ABSTRACT", REST, 1.0)])
     got = tag_front_matter(tagger, rows, rules=True)
     assert got.title_keywords.abstract == f"Background {CUT} {REST}"
@@ -244,6 +246,105 @@ def test_a_cut_abstract_is_not_tagged_again_when_the_next_page_holds_no_text(lab
     assert tagger.windows == [0]
 
 
+# --- an abstract on the last page of its window that is read in part
+
+WHOLE = "We counted the reeds along the quiet rivers of the plain over nine summers."
+# The sentence the page breaks off in; the tagger leaves it out where it sees no more of it.
+BEGUN = "The reeds grew taller where the water ran slowly and"
+ENDED = "the banks were soft, and they thinned where it ran fast."
+
+
+def _last_page_paper(
+    behind: tuple[str, str] | None = None, *, page: int = 1, tail: str = "", ended: str = ENDED
+):
+    """The abstract, ``tail`` in its box and the box ``behind`` it, before a page break."""
+    rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"))
+    rows += _front(("text", "Contact: Ana Ruiz, River Board"), page=page)
+    rows += _front(("abstract", f"{WHOLE} {tail}"), *([behind] if behind else []), page=page)
+    rows += _front(("footer", "Reed Review 4"), page=page)
+    rows += _front(("text", ended), ("text", "The next section of the paper"), page=page + 1)
+    return rows
+
+
+def _last_page_tagger(*later: str):
+    head = [("TITLE", TITLE, 1.0), ("GIVEN", "Ana", 1.0), ("FAMILY", "Ruiz", 1.0)]
+    return _WindowTagger(
+        {0: [*head, ("ABSTRACT", WHOLE, 1.0)], 1: [("ABSTRACT", text, 1.0) for text in later]}
+    )
+
+
+@pytest.mark.parametrize("own_box", [False, True], ids=["same-box", "own-box"])
+def test_an_abstract_with_text_left_out_behind_it_is_read_on(own_box):
+    paper = _last_page_paper(("text", BEGUN)) if own_box else _last_page_paper(tail=BEGUN)
+    tagger = _last_page_tagger(WHOLE, BEGUN, ENDED)
+    got = tag_front_matter(tagger, paper, rules=True)
+    assert got.title_keywords.abstract == f"{WHOLE} {BEGUN} {ENDED}"
+    assert got.title_keywords.title == TITLE
+    assert tagger.windows == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ("behind", "tail"),
+    [
+        (None, ""),
+        (None, "Keywords: reeds, rivers"),
+        (("text", "Key words: reeds, rivers"), ""),
+        (("text", "Palabras clave: juncos, ríos"), ""),
+        (("text", "Słowa kluczowe: trzciny, rzeki"), ""),
+        (("paragraph_title", "Significance Statement"), ""),
+    ],
+    ids=[
+        "nothing",
+        "keywords-in-the-box",
+        "keywords",
+        "palabras-clave",
+        "słowa-kluczowe",
+        "heading",
+    ],
+)
+def test_an_abstract_with_nothing_left_out_behind_it_is_not_read_again(behind, tail):
+    tagger = _last_page_tagger(WHOLE, ENDED)
+    got = tag_front_matter(tagger, _last_page_paper(behind, tail=tail), rules=True)
+    assert got.title_keywords.abstract == WHOLE
+    assert tagger.windows == [0]
+
+
+def test_an_abstract_read_again_is_kept_when_the_longer_one_closes_no_sentence():
+    # A running head or the keywords, taken with it from the pages that follow.
+    tagger = _last_page_tagger(WHOLE, "RIVERS AND REEDS")
+    paper = _last_page_paper(("text", "RIVERS AND REEDS"), ended="Reeds line many rivers.")
+    got = tag_front_matter(tagger, paper, rules=True)
+    assert got.title_keywords.abstract == WHOLE
+    assert tagger.windows == [0, 1]
+
+
+def test_an_abstract_before_the_last_page_of_its_window_is_not_read_again():
+    tagger = _last_page_tagger(WHOLE, BEGUN, ENDED)
+    got = tag_front_matter(tagger, _last_page_paper(page=0, tail=BEGUN), rules=True)
+    assert got.title_keywords.abstract == WHOLE
+    assert tagger.windows == [0]
+
+
+def test_an_abstract_that_started_a_page_earlier_is_not_read_again():
+    # The window from its last page would not hold its first words.
+    rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"), ("abstract", CUT))
+    rows += _front(("abstract", REST), ("text", BEGUN), page=1)
+    rows += _front(("text", "The next section of the paper"), page=2)
+    tagger = _WindowTagger(
+        {0: [("TITLE", TITLE, 1.0), ("ABSTRACT", CUT, 1.0), ("ABSTRACT", REST, 1.0)]}
+    )
+    got = tag_front_matter(tagger, rows, rules=True)
+    assert got.title_keywords.abstract == f"{CUT} {REST}"
+    assert tagger.windows == [0]
+
+
+def test_an_abstract_read_in_part_stays_without_the_rules():
+    tagger = _last_page_tagger(WHOLE, BEGUN, ENDED)
+    got = tag_front_matter(tagger, _last_page_paper(tail=BEGUN), rules=False)
+    assert got.title_keywords.abstract == WHOLE
+    assert tagger.windows == [0]
+
+
 # --- an abstract with a page of its own
 
 STATEMENT = (
@@ -254,9 +355,10 @@ STATEMENT = (
 
 def _manuscript(*, heading: str = "Abstract", page: int = 2, first: tuple[str, str] | None = None):
     """A title page, notes on the pages after it, and the abstract on a page of its own."""
-    rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"), *([first] if first else []))
+    head = [("doc_title", TITLE), ("text", "Ana Ruiz"), *([first] if first else [])]
+    rows = _front(*head, ("text", STATEMENT))
     for n in range(1, page):
-        rows += _front(("text", STATEMENT if n == 1 else f"Highlights, part {n}"), page=n)
+        rows += _front(("text", f"Highlights, part {n}"), page=n)
     rows += _front(
         ("header", "REEDS"),
         ("number", "3"),
@@ -287,11 +389,108 @@ def test_a_statement_before_the_abstracts_own_page_is_not_the_abstract(heading):
     assert got.title_keywords.abstract == STATEMENT
 
 
+# Six long paragraphs, as a page of a paper's text has them.
+TEXT = [("text", f"Part {n}. {STATEMENT} {STATEMENT}") for n in range(6)]
+
+
+def _late_abstract(*rows, before=TEXT, after=(), tagger=None, rules=True):
+    """What is read of a text on page 3 that the tagger takes for an abstract."""
+    paper = _front(("doc_title", TITLE), ("text", "Ana Ruiz"))
+    paper += _front(*before, page=1)
+    paper += _front(*(rows or [("text", LONG)]), ("text", "Keywords: reeds, rivers"), page=2)
+    paper += _front(*after, page=3)
+    tagger = tagger or _manuscript_tagger(first=None)
+    return tag_front_matter(tagger, paper, rules=rules).title_keywords.abstract
+
+
+def test_an_abstract_without_a_heading_does_not_come_behind_the_text():
+    tagger = _manuscript_tagger(first=None)
+    assert _late_abstract(tagger=tagger) is None
+    assert 2 not in tagger.windows
+    assert _late_abstract(before=[("abstract", text) for _, text in TEXT]) is None
+    assert _late_abstract(rules=False) == LONG
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        [],
+        TEXT[:3],
+        # Notes of the title page.
+        [("footnote", text) for _, text in TEXT],
+        # Lines, not paragraphs.
+        [("text", "Ana Ruiz, River Institute, Hollin, 12 Reed Lane")] * 60,
+    ],
+)
+def test_an_abstract_without_a_heading_can_come_behind_notes(before):
+    assert _late_abstract(before=before, after=TEXT) == LONG
+
+
+def test_long_lists_of_names_and_addresses_are_not_the_text():
+    names = "Ana Ruiz, Ivo Holt, " * 10
+    address = "River Institute, 12 Reed Lane, Hollin, " * 10
+    rows = [("text", names), ("text", address)] * 8
+    tagger = _WindowTagger(
+        {
+            0: [
+                ("TITLE", TITLE, 1.0),
+                *[
+                    *[("GIVEN", "Ivo", 1.0), ("FAMILY", "Holt", 1.0)] * 10,
+                    *[("AFFILIATION", "River Institute", 1.0)] * 10,
+                ]
+                * 8,
+            ],
+            2: [("ABSTRACT", LONG, 1.0)],
+        }
+    )
+    assert _late_abstract(before=rows, tagger=tagger) == LONG
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        *("Abstract", "A B S T R A C T", "Öz", "Tóm tắt"),
+        *(TITLE.upper(), f"{TITLE}1", f"{TITLE}: a count over nine summers", "Quiet rivers of the"),
+        # With the number of its line.
+        *("12 Abstract", "Öz\n12"),
+    ],
+)
+def test_a_heading_or_the_title_starts_the_paper_anew(above):
+    assert _late_abstract(("text", above), ("text", LONG)) == LONG
+    assert _late_abstract(("header", TITLE), ("text", LONG)) is None
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        "Quiet",
+        "Herons of the plain",
+        "Rivers of the plain",
+        f"Vale N, Holt I (2020) {TITLE}. Reeds 4",
+    ],
+)
+def test_words_of_the_title_or_a_reference_are_not_the_title(above):
+    assert _late_abstract(("text", above), ("text", LONG)) is None
+
+
+def test_the_text_below_an_abstract_does_not_hide_it():
+    abstract = f"Background: {LONG}"
+    rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"))
+    rows += _front(("text", abstract), *TEXT, page=1)
+    tagger = _WindowTagger({0: [("TITLE", TITLE, 1.0)], 1: [("ABSTRACT", abstract, 1.0)]})
+    assert tag_front_matter(tagger, rows, rules=True).title_keywords.abstract == abstract
+
+
+def test_a_heading_in_front_of_the_text_starts_the_paper_anew():
+    assert _late_abstract(("text", f"Öz: {LONG}")) == LONG
+
+
 def test_an_abstract_far_behind_the_title_page_is_found_by_its_heading():
     tagger = _manuscript_tagger(page=4, first=None)
     got = tag_front_matter(tagger, _manuscript(page=4), rules=True)
     assert got.title_keywords.abstract == LONG
     assert "no_abstract" not in got.problems
+    assert not got.prints_no_abstract
     assert tagger.windows == [0, 4]
 
 
@@ -342,17 +541,20 @@ def test_the_end_of_a_word_count_above_a_statement_is_no_heading():
 
 def test_an_abstract_is_still_read_on_when_the_page_of_its_own_yields_none():
     rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"))
-    rows += _front(("text", CUT), page=1) + _front(("text", REST), page=2)
+    first = f"Background: {CUT}"
+    rows += _front(("text", first), page=1) + _front(("text", REST), page=2)
     rows += _front(("paragraph_title", "Abstract"), ("text", "Nothing more to say."), page=3)
-    tagger = _cut_tagger([("ABSTRACT", CUT, 1.0), ("ABSTRACT", REST, 1.0)])
+    head = [("TITLE", TITLE, 1.0), ("GIVEN", "Ana", 1.0), ("FAMILY", "Ruiz", 1.0)]
+    part = ("ABSTRACT", first, 1.0)
+    tagger = _WindowTagger({0: [*head, part], 1: [part, ("ABSTRACT", REST, 1.0)]})
     got = tag_front_matter(tagger, rows, rules=True)
     assert tagger.windows == [0, 3, 1]
-    assert got.title_keywords.abstract == f"{CUT} {REST}"
+    assert got.title_keywords.abstract == f"{first} {REST}"
 
 
 def test_a_heading_further_down_a_page_does_not_move_the_abstract():
     rows = _manuscript()
-    rows[3] = replace(rows[3], label="text", text="A paragraph of the introduction")
+    rows[4] = replace(rows[4], label="text", text="A paragraph of the introduction")
     tagger = _manuscript_tagger()
     got = tag_front_matter(tagger, rows, rules=True)
     assert got.title_keywords.abstract == STATEMENT
@@ -403,7 +605,7 @@ def test_a_later_title_printed_elsewhere_on_the_shared_page_is_not_taken():
     heading = f"Comment on {TITLE} by A. Ruiz"
     rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"), ("text", "Cover note"))
     rows += _front(("paragraph_title", heading), ("text", "Funding and thanks"), page=1)
-    rows += _front(("abstract", LONG), page=2)
+    rows += _front(("paragraph_title", "Summary"), ("abstract", LONG), page=2)
     tagger = _WindowTagger(
         {
             0: [("TITLE", TITLE, 1.0), ("GIVEN", "Ana", 1.0), ("FAMILY", "Ruiz", 1.0)],

@@ -11,43 +11,42 @@ from dataclasses import dataclass
 import numpy as np
 
 from bibr.paper_contents import CaptionAssignment, CaptionCandidate
-from bibr.structure.float_labels import OTHER_FIGURE_WORD, OTHER_TABLE_WORD, caption_label
-
-_ROMAN_BODY = (
-    r"(?:m{1,3}(?:cm|cd|d?c{0,3})(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
-    r"|(?:cm|cd|d?c{1,3}|d)(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})"
-    r"|(?:xc|xl|l?x{1,3}|l)(?:ix|iv|v?i{0,3})"
-    r"|(?:ix|iv|v?i{1,3}|v))"
+from bibr.structure.float_labels import (
+    FIGURE_WORD,
+    LABEL,
+    OTHER_FIGURE_WORD,
+    OTHER_TABLE_WORD,
+    SUPPLEMENT_WORD,
+    TABLE_WORD,
+    FloatKind,
+    caption_label,
+    reserved_numeric_id,
+    roman_value,
 )
-
-_VALID_ROMAN_RE = re.compile(rf"^{_ROMAN_BODY}$", re.IGNORECASE)
 
 Box = tuple[float, float, float, float]
 
 _NUMBERED_CAPTION_RE = re.compile(
-    rf"^(?:fig(?:ure)?\.?|table|{OTHER_FIGURE_WORD}|{OTHER_TABLE_WORD})\s+"
-    rf"(?P<number>[A-Za-z]\d+|\d+|{_ROMAN_BODY})(?![A-Za-z0-9])",
+    rf"^(?:{SUPPLEMENT_WORD})?(?:{FIGURE_WORD}|{TABLE_WORD}|{OTHER_FIGURE_WORD}|{OTHER_TABLE_WORD})"
+    rf"\s*(?P<number>{LABEL})(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
 
 def _roman_value(value: str) -> int | None:
-    if value.isdigit():
-        return int(value)
-    if not _VALID_ROMAN_RE.match(value):
-        return None
-    values = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
-    total = previous = 0
-    for character in reversed(value.casefold()):
-        current = values.get(character)
-        if current is None:
-            return None
-        if current < previous:
-            total -= current
-        else:
-            total += current
-            previous = current
-    return total or None
+    return roman_value(value)
+
+
+def _caption_kind(object_type: str) -> FloatKind:
+    return "table" if object_type == "table" else "figure"
+
+
+def _caption_printed_label(caption: CaptionCandidate) -> str | None:
+    return caption_label(caption.text, _caption_kind(caption.object_type))
+
+
+def _caption_numeric_id(caption: CaptionCandidate) -> int | None:
+    return reserved_numeric_id(caption.text, _caption_kind(caption.object_type), allow_roman=True)
 
 
 @dataclass(frozen=True)
@@ -216,7 +215,7 @@ def _score_edge(
     page_delta = target.page_number - caption.page_number
     if abs(page_delta) > 1:
         return None
-    number_match = _NUMBERED_CAPTION_RE.match(caption.text.strip())
+    printed_label = _caption_printed_label(caption)
     overlap = _horizontal_overlap(caption.bbox, target.bbox)
     caption_width = caption.bbox[2] - caption.bbox[0]
     caption_height = caption.bbox[3] - caption.bbox[1]
@@ -245,7 +244,7 @@ def _score_edge(
         not rotated_side_caption
         and page_delta == 0
         and overlap < 0.2
-        and number_match is not None
+        and printed_label is not None
         and caption_width <= 420
         and caption_height >= 12
         and rotated_overlap >= 0.5
@@ -326,7 +325,7 @@ def _score_edge(
         direction,
         f"intervening_object:{intervening}",
     )
-    if number_match:
+    if printed_label is not None:
         # A numbered caption is stronger ownership evidence than a nearby
         # unnumbered internal heading. Physical object IDs can include
         # unrelated decorative media, so number mismatch remains a modest
@@ -334,15 +333,25 @@ def _score_edge(
         score += 1.5
         reasons += ("explicit_number",)
         target_suffix = target.object_id.rsplit(":", 1)[-1]
-        caption_number = _roman_value(number_match.group("number"))
+        caption_number = _caption_numeric_id(caption)
         target_number = _roman_value(target_suffix)
         if number_offset is not None and caption_number is not None and target_number is not None:
-            if caption_number == target_number + number_offset:
-                score += 2.5
-                reasons += ("explicit_number_match",)
-            else:
+            if caption_number != target_number + number_offset:
                 score -= 1.0
                 reasons += ("explicit_number_mismatch",)
+            elif intervening and target.object_type == "table":
+                # A table's caption is printed against it, so one that would
+                # have to pass over another table to reach this one is not
+                # this table's because the provisional id says so: ids follow
+                # reading order and count every block of a table set in
+                # several, while printed numbers follow neither on a page
+                # whose columns are read before the table under them. Figures
+                # keep the bonus: a caption under a stack of panels belongs
+                # to the whole stack, whichever panel it lands on.
+                reasons += ("explicit_number_match_past_table",)
+            else:
+                score += 2.5
+                reasons += ("explicit_number_match",)
     return _ScoredEdge(round(score, 6), reasons)
 
 
@@ -498,8 +507,7 @@ def _number_offsets(
     votes: dict[tuple[int | None, str], list[tuple[int, str]]] = defaultdict(list)
     same_page = _targets_near_pages(captions, targets, adjacent=False)
     for caption in captions:
-        number_match = _NUMBERED_CAPTION_RE.match(caption.text.strip())
-        caption_number = _roman_value(number_match.group("number")) if number_match else None
+        caption_number = _caption_numeric_id(caption)
         if caption_number is None:
             continue
         _indices, page_targets = same_page.get(caption.page_number, ((), ()))
@@ -617,7 +625,7 @@ def _resolve_by_usual_side(
     """
     sides: dict[str, Counter[str]] = defaultdict(Counter)
     for i, caption in enumerate(captions):
-        if i in ambiguous or not edges[i] or not _NUMBERED_CAPTION_RE.match(caption.text.strip()):
+        if i in ambiguous or not edges[i] or _caption_printed_label(caption) is None:
             continue
         best = max(edges[i].values(), key=lambda edge: edge.score)
         sides[caption.object_type].update(side for side in _CAPTION_SIDES if side in best.reasons)
@@ -625,7 +633,7 @@ def _resolve_by_usual_side(
         votes = sides[captions[i].object_type]
         if len(votes) != 1 or votes.total() < 2:
             continue
-        if not _NUMBERED_CAPTION_RE.match(captions[i].text.strip()):
+        if _caption_printed_label(captions[i]) is None:
             continue
         usual = {j: edge for j, edge in edges[i].items() if next(iter(votes)) in edge.reasons}
         ranked = sorted((edge.score for edge in usual.values()), reverse=True)
@@ -647,7 +655,7 @@ def _printed_sides(
         if (
             caption.object_type == "figure"
             and caption.bbox is not None
-            and _NUMBERED_CAPTION_RE.match(caption.text.strip())
+            and _caption_printed_label(caption) is not None
         ):
             numbered[caption.page_number][i] = caption.bbox
     return {

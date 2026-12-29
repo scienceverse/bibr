@@ -7,6 +7,7 @@ import errno
 import gzip
 import hashlib
 import hmac
+import logging
 import os
 import re
 import stat
@@ -15,7 +16,7 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,11 +25,26 @@ from starlette.datastructures import UploadFile
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from bibr.serve.admission import UploadAdmission
+from bibr.serve.admission import UploadAdmission, route_path
+from bibr.utils.text import strip_lone_surrogates
+
+logger = logging.getLogger(__name__)
 
 PUBLIC_EXTRACT_PATH = "/papers/extract"
 _CHUNK_SIZE = 1024 * 1024
 _STALE_SWEEP_MAX_INTERVAL_SECONDS = 30.0
+#: How long a request body may pause before the request is answered 408. An
+#: upload holds one of the PIPELINE_MAX_ACTIVE_UPLOADS places while it arrives,
+#: so clients that stopped sending would otherwise block every other upload.
+BODY_STALL_SECONDS = 60.0
+#: Maximum total time a request body may take to arrive, even when bytes keep
+#: trickling in below ``BODY_STALL_SECONDS`` per chunk. Prevents a slow-drip
+#: client from holding an upload admission slot indefinitely.
+BODY_TOTAL_TIMEOUT_SECONDS = 600.0
+#: The bulk job routes parse their body on the event loop. Their 500 job ids
+#: are 18 KB, so these bodies get a limit of their own below the upload limit.
+_BULK_JOB_PATHS = frozenset({"/papers/jobs/status", "/papers/jobs/results"})
+_BULK_JOB_BODY_MAX_BYTES = 1024 * 1024
 #: The gzip level for responses: level 3 is ~2.5x faster than level 6 on JSON
 #: text (and ~6x faster than Starlette's default 9) with virtually identical
 #: compressed size.
@@ -259,6 +275,7 @@ class UploadStore:
         )
 
     async def persist(self, upload: UploadFile) -> StoredUpload:
+        await asyncio.to_thread(self._ensure_root)
         interval = min(_STALE_SWEEP_MAX_INTERVAL_SECONDS, max(0.0, float(self.stale_after_seconds)))
         now_mono = time.monotonic()
         if interval <= 0.0 or (now_mono - self._last_sweep_mono) >= interval:
@@ -305,17 +322,126 @@ class UploadStore:
     async def close(self) -> None:
         await asyncio.to_thread(self.close_sync)
 
+    @staticmethod
+    def _is_owned_dir(info: os.stat_result) -> bool:
+        is_ours = not hasattr(os, "geteuid") or info.st_uid == os.geteuid()
+        return stat.S_ISDIR(info.st_mode) and is_ours
+
+    def _owned_root_info(self, *, action: str) -> os.stat_result | None:
+        """Return ``lstat`` info when ``self.root`` is our directory, else ``None``."""
+        try:
+            info = self.root.lstat()
+        except FileNotFoundError:
+            return None
+        if not self._is_owned_dir(info):
+            logger.warning(
+                "Refusing to %s upload folder %s: it was replaced by something else",
+                action,
+                self.root,
+            )
+            return None
+        return info
+
+    @contextmanager
+    def _open_owned_root(self, *, action: str):
+        """Yield ``(ok, dir_fd, info)`` after verifying ``self.root`` is our real directory.
+
+        Uses ``O_DIRECTORY | O_NOFOLLOW`` + ``fstat`` on POSIX so a symlink or
+        directory swap cannot trick sweep/close/cleanup into unlinking outside
+        ``self.root``.
+        """
+        info = self._owned_root_info(action=action)
+        if info is None:
+            yield False, None, None
+            return
+        if (
+            hasattr(os, "O_DIRECTORY")
+            and hasattr(os, "O_NOFOLLOW")
+            and os.listdir in os.supports_fd
+            and os.stat in os.supports_dir_fd
+            and os.unlink in os.supports_dir_fd
+        ):
+            try:
+                dir_fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                yield False, None, None
+                return
+            except OSError:
+                logger.warning(
+                    "Refusing to %s upload folder %s: it was replaced by something else",
+                    action,
+                    self.root,
+                )
+                yield False, None, None
+                return
+            try:
+                fd_info = os.fstat(dir_fd)
+                if not (self._is_owned_dir(fd_info) and os.path.samestat(info, fd_info)):
+                    logger.warning(
+                        "Refusing to %s upload folder %s: it was replaced by something else",
+                        action,
+                        self.root,
+                    )
+                    yield False, None, None
+                    return
+                yield True, dir_fd, fd_info
+            finally:
+                os.close(dir_fd)
+        else:
+            yield True, None, info
+
+    def _ensure_root(self) -> None:
+        """Make the folder again when a clean-up of the temporary directory removed it.
+
+        Its name is known by then, so a folder that somebody else put in its place
+        is refused: uploads can be confidential.
+        """
+        with self._lease_lock:
+            if self._closed:
+                raise RuntimeError("upload store is closed")
+            try:
+                self.root.mkdir(mode=0o700)
+            except FileExistsError:
+                info = self.root.lstat()
+                if not self._is_owned_dir(info):
+                    raise RuntimeError(
+                        f"the upload folder {self.root} was replaced by something else"
+                    ) from None
+                return
+            logger.warning("The upload folder %s was removed; made it again", self.root)
+
     def sweep_stale(self, now: float | None = None) -> None:
         current_time = time.time() if now is None else now
-        for entry in self.root.iterdir():
-            try:
-                if self._is_leased(entry.name):
-                    continue
-                age = current_time - entry.stat(follow_symlinks=False).st_mtime
-                if age > self.stale_after_seconds:
-                    _remove_owned_entry(entry)
-            except FileNotFoundError:
-                continue
+        with self._open_owned_root(action="sweep") as (ok, dir_fd, _root_info):
+            if not ok:
+                return
+            if dir_fd is not None:
+                for name in os.listdir(dir_fd):
+                    try:
+                        if self._is_leased(name):
+                            continue
+                        age = (
+                            current_time
+                            - os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mtime
+                        )
+                        if age > self.stale_after_seconds:
+                            _remove_owned_entry_at(dir_fd, name)
+                    except FileNotFoundError:
+                        continue
+            else:
+                try:
+                    entries = tuple(self.root.iterdir())
+                except FileNotFoundError:
+                    return
+                for entry in entries:
+                    try:
+                        if self._is_leased(entry.name):
+                            continue
+                        age = current_time - entry.stat(follow_symlinks=False).st_mtime
+                        if age > self.stale_after_seconds:
+                            _remove_owned_entry(entry)
+                    except FileNotFoundError:
+                        continue
 
     def _lease(self, upload_id: str) -> None:
         with self._lease_lock:
@@ -332,7 +458,13 @@ class UploadStore:
         if canonical_id is None:
             return
         try:
-            _remove_owned_entry(self.root / canonical_id)
+            with self._open_owned_root(action="clean") as (ok, dir_fd, _root_info):
+                if not ok:
+                    return
+                if dir_fd is not None:
+                    _remove_owned_entry_at(dir_fd, canonical_id)
+                else:
+                    _remove_owned_entry(self.root / canonical_id)
         finally:
             with self._lease_lock:
                 self._leased_uploads.discard(canonical_id)
@@ -347,18 +479,36 @@ class UploadStore:
         self._close_owned_root()
 
     def _close_owned_root(self) -> None:
+        with self._open_owned_root(action="close") as (ok, dir_fd, root_info):
+            if not ok:
+                return
+            if dir_fd is not None:
+                for name in os.listdir(dir_fd):
+                    try:
+                        mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+                        _remove_owned_entry_at(dir_fd, name)
+            else:
+                try:
+                    entries = tuple(self.root.iterdir())
+                except FileNotFoundError:
+                    return
+                for entry in entries:
+                    try:
+                        mode = entry.lstat().st_mode
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+                        _remove_owned_entry(entry)
+        cur_info = self._owned_root_info(action="remove")
+        if cur_info is None or root_info is None or not os.path.samestat(root_info, cur_info):
+            return
         try:
-            entries = tuple(self.root.iterdir())
+            self.root.rmdir()
         except FileNotFoundError:
             return
-        for entry in entries:
-            try:
-                mode = entry.lstat().st_mode
-            except FileNotFoundError:
-                continue
-            if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
-                _remove_owned_entry(entry)
-        self.root.rmdir()
 
 
 def _is_storage_quota_error(exc: OSError) -> bool:
@@ -369,8 +519,12 @@ def _is_storage_quota_error(exc: OSError) -> bool:
 
 
 def bounded_upload_filename(filename: object) -> str:
-    """Return the only caller filename representation allowed into descriptors."""
-    bounded = str(filename or "")[:255]
+    """Return the only caller filename representation allowed into descriptors.
+
+    A lone surrogate (half an emoji) has no UTF-8 form, so no JSON answer and no
+    Redis record could carry the name; it is replaced with U+FFFD.
+    """
+    bounded = strip_lone_surrogates(str(filename or "")[:255])
     if not bounded:
         raise EmptyUploadError("empty filename")
     return bounded
@@ -381,7 +535,7 @@ def _validate_upload_options(values: Mapping[str, str]) -> dict[str, str]:
     # part to None. Preserve that public behavior under explicit parsing.
     bounded = {name: value for name, value in values.items() if value != ""}
     for name, raw_value in bounded.items():
-        if len(raw_value.encode("utf-8")) > FORM_OPTION_MAX_BYTES:
+        if len(raw_value.encode("utf-8", "surrogatepass")) > FORM_OPTION_MAX_BYTES:
             raise InvalidUploadOptionError(f"{name} exceeds the {FORM_OPTION_MAX_BYTES}-byte limit")
 
     def _optional_int(name: str) -> int | None:
@@ -500,7 +654,8 @@ async def parse_multipart_request(request: Request):
         try:
             try:
                 form = await parser.parse()
-            except (MultiPartException, MultipartParseError):
+            except (MultiPartException, MultipartParseError, UnicodeError):
+                # UnicodeError: the client's charset cannot decode a field.
                 raise InvalidMultipartError("Invalid multipart body") from None
 
             upload: UploadFile | None = None
@@ -573,12 +728,24 @@ class BodySizeLimit:
 
     Counted as the body arrives, so a body sent without a ``Content-Length``
     (chunked) is capped too. The 413 is raised from the route's body read and
-    rendered by FastAPI as ``{"detail": "Payload too large"}``.
+    rendered by FastAPI as ``{"detail": "Payload too large"}``. A body that stops
+    arriving for ``BODY_STALL_SECONDS``, or does not finish arriving within
+    ``BODY_TOTAL_TIMEOUT_SECONDS``, is answered 408 the same way, and the
+    connection is closed.
     """
 
-    def __init__(self, app, *, max_size: int | None = None) -> None:
+    def __init__(
+        self,
+        app,
+        *,
+        max_size: int | None = None,
+        stall_seconds: float | None = None,
+        total_timeout_seconds: float | None = None,
+    ) -> None:
         self.app = app
         self.max_size = max_size
+        self.stall_seconds = stall_seconds
+        self.total_timeout_seconds = total_timeout_seconds
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http" or self.max_size is None:
@@ -587,6 +754,8 @@ class BodySizeLimit:
         from fastapi import HTTPException
 
         max_size = self.max_size
+        if route_path(scope) in _BULK_JOB_PATHS:
+            max_size = min(max_size, _BULK_JOB_BODY_MAX_BYTES)
         # Fast-reject declared oversized requests before FastAPI/Starlette
         # begins spooling bytes to disk; streaming checks below still enforce
         # the cap on chunked or lying Content-Length bodies.
@@ -612,13 +781,56 @@ class BodySizeLimit:
                     return
                 break
         total = 0
+        complete = False
+        stall_seconds = BODY_STALL_SECONDS if self.stall_seconds is None else self.stall_seconds
+        total_timeout_seconds = (
+            BODY_TOTAL_TIMEOUT_SECONDS
+            if self.total_timeout_seconds is None
+            else self.total_timeout_seconds
+        )
+        deadline: float | None = None
 
         async def limited_receive():
-            nonlocal total
-            message = await receive()
+            nonlocal total, complete, deadline
+            if complete:  # e.g. a route that waits for the client to hang up
+                return await receive()
+            now = time.monotonic()
+            if deadline is None:
+                deadline = now + total_timeout_seconds
+            remaining = deadline - now
+            if remaining <= 0:
+                raise HTTPException(
+                    408,
+                    f"Request body did not finish arriving within {total_timeout_seconds:g} seconds",
+                    headers={"Connection": "close"},
+                )
+            wait_limit = min(stall_seconds, remaining)
+            try:
+                async with asyncio.timeout(wait_limit):
+                    message = await receive()
+            except TimeoutError:
+                if time.monotonic() >= deadline:
+                    detail = (
+                        "Request body did not finish arriving within "
+                        f"{total_timeout_seconds:g} seconds"
+                    )
+                else:
+                    detail = f"No part of the request body arrived for {stall_seconds:g} seconds"
+                raise HTTPException(
+                    408,
+                    detail,
+                    headers={"Connection": "close"},
+                ) from None
+            complete = not message.get("more_body", False)
             total += len(message.get("body", b""))
             if total > max_size:
                 raise HTTPException(413, "Payload too large")
+            if not complete and time.monotonic() >= deadline:
+                raise HTTPException(
+                    408,
+                    f"Request body did not finish arriving within {total_timeout_seconds:g} seconds",
+                    headers={"Connection": "close"},
+                )
             return message
 
         await self.app(scope, limited_receive, send)
@@ -627,12 +839,24 @@ class BodySizeLimit:
 class InferenceDispatchTracker:
     """Own inference tasks and their persisted uploads across waiter cancellation."""
 
-    def __init__(self, *, dispatch: DispatchCallable, store: UploadStore) -> None:
+    def __init__(
+        self,
+        *,
+        dispatch: DispatchCallable,
+        store: UploadStore,
+        worker_restarting: Callable[[], bool] | None = None,
+    ) -> None:
         self._dispatch = dispatch
         self._store = store
+        self._worker_restarting = worker_restarting
         self._tasks: set[asyncio.Task[Any]] = set()
         self._owned_uploads: dict[asyncio.Task[Any], str | None] = {}
         self._closed = False
+
+    @property
+    def restarting(self) -> bool:
+        """The worker died and its replacement is not ready yet: what can wait should."""
+        return self._worker_restarting is not None and self._worker_restarting()
 
     @property
     def outstanding(self) -> int:
@@ -734,7 +958,7 @@ def parse_tables_param(raw: str | None) -> list[str] | None:
     unknown = [name for name in requested if name not in _PROJECTABLE_ROOT_KEYS]
     if unknown:
         raise InvalidUploadOptionError(
-            "unknown table(s) in tables parameter: " + ", ".join(unknown[:5])
+            "unknown table(s) in tables parameter: " + strip_lone_surrogates(", ".join(unknown[:5]))
         )
     return list(dict.fromkeys(requested))
 
@@ -1095,6 +1319,23 @@ def _remove_owned_entry(path: Path) -> None:
         if not path.is_dir() or path.is_symlink():
             raise
         path.rmdir()
+
+
+def _remove_owned_entry_at(dir_fd: int, name: str) -> None:
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return
+    except IsADirectoryError:
+        os.rmdir(name, dir_fd=dir_fd)
+    except PermissionError:
+        try:
+            mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            return
+        if not stat.S_ISDIR(mode):
+            raise
+        os.rmdir(name, dir_fd=dir_fd)
 
 
 def consume_upload_descriptor(

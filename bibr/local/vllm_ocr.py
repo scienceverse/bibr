@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -56,6 +57,7 @@ class VllmOcrServer:
         settings: GlobalSettings | None = None,
         *,
         stop_event: threading.Event | None = None,
+        dedicated_gpu: bool = False,
     ) -> None:
         self._stop_event = stop_event
         self._settings = settings if settings is not None else snapshot_settings()
@@ -65,6 +67,7 @@ class VllmOcrServer:
         self._process: subprocess.Popen | None = None
         self._stderr_fh = None
         self._stderr_log: Path | None = None
+        self._local_media_dir: Path | None = None
         self._sleep_mode = False
         self._sleeping = False
         self._reused = guard_managed_server_port(
@@ -92,6 +95,8 @@ class VllmOcrServer:
                 "server, or choose a cloud vision backend (--ocr gemini|openai|anthropic).",
             )
 
+        extra_args = shlex.split(self._settings.ocr.paddle_vllm_extra_args or "")
+        max_num_seqs = int(getattr(self._settings.ocr, "paddle_vllm_max_num_seqs", 64) or 64)
         cmd = self._resolve_launch_cmd(self._model)
         cmd.extend(
             [
@@ -107,11 +112,11 @@ class VllmOcrServer:
                 # vLLM will not start unless the whole share is free, and
                 # bibr's own ONNX sessions stay on the GPU between chunks.
                 "--gpu-memory-utilization",
-                str(paddle_vllm_gpu_memory_utilization()),
+                str(paddle_vllm_gpu_memory_utilization(dedicated_gpu=dedicated_gpu)),
                 "--max-model-len",
                 "16384",
                 "--max-num-seqs",
-                "12",
+                str(max_num_seqs),
                 "--max-num-batched-tokens",
                 "16384",
                 "--no-enable-prefix-caching",
@@ -119,7 +124,34 @@ class VllmOcrServer:
                 "0",
             ]
         )
-        extra_args = shlex.split(self._settings.ocr.paddle_vllm_extra_args or "")
+        prefill_interval = getattr(self._settings.ocr, "paddle_vllm_prefill_interval", None)
+        if (
+            isinstance(prefill_interval, int)
+            and prefill_interval >= 1
+            and not any(
+                a == "--prefill-schedule-interval" or a.startswith("--prefill-schedule-interval=")
+                for a in extra_args
+            )
+        ):
+            cmd.extend(["--prefill-schedule-interval", str(prefill_interval)])
+        local_transport = getattr(self._settings.ocr, "local_media_transport", "auto")
+        shm_root = Path("/dev/shm")  # noqa: S108 — mkdtemp below creates a private 0700 dir
+        if (
+            local_transport == "auto"
+            and not any(
+                a == "--allowed-local-media-path" or a.startswith("--allowed-local-media-path=")
+                for a in extra_args
+            )
+            and shm_root.is_dir()
+            and os.access(shm_root, os.W_OK | os.X_OK)
+        ):
+            try:
+                # mkdtemp creates the directory atomically with mode 0700.
+                media_dir = Path(tempfile.mkdtemp(prefix="bibr-ocr-", dir=str(shm_root)))
+                self._local_media_dir = media_dir
+                cmd.extend(["--allowed-local-media-path", str(media_dir)])
+            except OSError:
+                self._local_media_dir = None
         self._sleep_mode = vllm_sleep_mode_enabled()
         if self._sleep_mode and "--enable-sleep-mode" not in extra_args:
             cmd.append("--enable-sleep-mode")
@@ -189,6 +221,10 @@ class VllmOcrServer:
     @property
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self._port}"
+
+    @property
+    def local_media_dir(self) -> Path | None:
+        return self._local_media_dir
 
     @property
     def loaded(self) -> bool:
@@ -322,11 +358,18 @@ class VllmOcrServer:
                 pass
             self._stderr_fh = None
 
+    def _cleanup_local_media_dir(self) -> None:
+        media_dir = getattr(self, "_local_media_dir", None)
+        if media_dir is not None:
+            self._local_media_dir = None
+            shutil.rmtree(media_dir, ignore_errors=True)
+
     def shutdown(self) -> None:
         """Terminate the owned process group and close its log handle."""
         self._sleeping = False
         if self._process is None:
             self._close_stderr_fh()
+            self._cleanup_local_media_dir()
             return
         process, self._process = self._process, None
         if self.api_key:
@@ -346,6 +389,7 @@ class VllmOcrServer:
                 process.wait(timeout=5)
         finally:
             self._close_stderr_fh()
+            self._cleanup_local_media_dir()
         logger.info("PaddleOCR-VL vLLM server shut down")
 
 
@@ -362,10 +406,16 @@ class PaddleVllmOcrClient:
         profile=None,
         settings: GlobalSettings | None = None,
         stop_event: threading.Event | None = None,
+        dedicated_gpu: bool = False,
         **_kw: object,
     ) -> None:
         effective = settings if settings is not None else snapshot_settings()
-        self._server = VllmOcrServer(model=model_path, settings=effective, stop_event=stop_event)
+        self._server = VllmOcrServer(
+            model=model_path,
+            settings=effective,
+            stop_event=stop_event,
+            dedicated_gpu=dedicated_gpu,
+        )
         try:
             self._http_client = PaddleHttpOcrClient(
                 base_url=self._server.base_url,
@@ -373,6 +423,7 @@ class PaddleVllmOcrClient:
                 profile=profile,
                 settings=effective,
                 api_key=self._server.api_key,
+                local_media_dir=self._server.local_media_dir,
             )
         except BaseException:
             self._server.shutdown()

@@ -113,11 +113,11 @@ class TestAbstractFinalize:
         assert meta.abstract == (f"{text} shallow lakes." if completed else text)
         decision = meta._field_decisions.get("abstract")
         assert ("printed_abstract_completed" in decision.selected.transforms) == completed
+        warnings = [issue.message for issue in issues if issue.code == "VAL_ABSTRACT_SUSPECT"]
         if completed:
-            warning = next(issue for issue in issues if issue.code == "VAL_ABSTRACT_SUSPECT")
-            assert ("ungrounded" in warning.message) == (not matches)
-            assert ("cross_boundary" in warning.message) == (not matches)
-            assert "non_reference_share_gt_20pct" in warning.message
+            assert "no_sentence_end" not in warnings[0]
+        elif blocks:
+            assert "no_sentence_end" in warnings[0]
 
     def test_llm_abstract_kept_and_stripped(self):
         meta = PaperMetadata(doi="10.1/x", title="T", abstract="  The clean LLM abstract. ")
@@ -254,6 +254,60 @@ class TestKeywordFinalize:
         _finalize_abstract_and_keywords(self._kw_contents("memory, aging"), meta)
         assert meta.keywords == ["from-llm"]
 
+    def _tagged(self, keywords, source="front_tagger"):
+        from bibr.extract.field_decisions import FieldCandidate
+
+        meta = PaperMetadata(doi="", title="T")
+        meta._field_decisions.propose(FieldCandidate("keywords", source, keywords))
+        return meta
+
+    @pytest.mark.parametrize(
+        ("printed", "tagged", "expected"),
+        [
+            ("reeds, water speed, herons", ["reeds", "water speed"], "reeds|water speed|herons"),
+            ("reeds; soft banks; herons.", ["reeds"], "reeds|soft banks|herons"),
+            ("reeds, soft banks, herons", ["soft banks", "herons"], "reeds|soft banks|herons"),
+            # The short title.
+            ("reeds, herons, soft banks", ["Quiet rivers"], "reeds|herons|soft banks"),
+            ("reeds, herons", ["Quiet rivers"], "Quiet rivers"),
+            # Other words, or no more of them.
+            ("reeds, herons, soft banks", ["reeds", "tall herons"], "reeds|tall herons"),
+            ("reeds, herons", ["herons", "reeds"], "herons|reeds"),
+        ],
+    )
+    @pytest.mark.parametrize("in_abstract", [True, False])
+    def test_a_printed_list_completes_the_tagged_keywords(
+        self, printed, tagged, expected, in_abstract
+    ):
+        """The tagger often leaves out the last keyword at the end of its input."""
+        contents = (
+            _abstract_contents(["Summary.", f"Keywords: {printed}"])
+            if in_abstract
+            else self._kw_contents(printed)
+        )
+        meta = self._tagged(tagged)
+        _finalize_abstract_and_keywords(contents, meta)
+        assert meta.keywords == expected.split("|")
+        # A language model's own choice of keywords stays.
+        meta = self._tagged(tagged, source="llm")
+        _finalize_abstract_and_keywords(contents, meta)
+        assert meta.keywords == tagged
+
+    def test_the_list_that_holds_the_tagged_keywords_completes_them(self):
+        from bibr.extract.field_decisions import FieldCandidate
+
+        contents = _abstract_contents(
+            ["Palabras clave: juncos; garzas; orillas.", "Keywords: reeds; herons; banks."]
+        )
+        meta = self._tagged(["reeds", "herons"])
+        doc_info = FieldCandidate("keywords", "doc_info", ["birds"])
+        _finalize_abstract_and_keywords(contents, meta, doc_info_keywords=doc_info)
+        assert meta.keywords == ["reeds", "herons", "banks"]
+        # With no tagged keywords the file's own list comes first.
+        meta = self._tagged([])
+        _finalize_abstract_and_keywords(contents, meta, doc_info_keywords=doc_info)
+        assert meta.keywords == ["birds"]
+
     def test_sidebar_omitted_from_layout_uses_aligned_pdf_lines(self):
         contents = _abstract_contents(["Summary."])
         contents.ref_page_lines = [
@@ -264,9 +318,9 @@ class TestKeywordFinalize:
                 strict=True,
             )
         ]
-        meta = PaperMetadata(doi="", title="T")
-        _finalize_abstract_and_keywords(contents, meta)
-        assert meta.keywords == ["Heart rate", "Exercise", "Adults"]
+        for meta in (PaperMetadata(doi="", title="T"), self._tagged(["Heart rate", "Exercise"])):
+            _finalize_abstract_and_keywords(contents, meta)
+            assert meta.keywords == ["Heart rate", "Exercise", "Adults"]
         native = PaperMetadata(doi="", title="T")
         _finalize_abstract_and_keywords(contents, native, native=True)
         assert native.keywords == []
@@ -537,7 +591,7 @@ class TestSelectedAbstractFinalize:
         assert issue.blocking is False
         assert "ungrounded" in issue.message
 
-    def test_cross_boundary_llm_abstract_is_preserved_and_warned(self):
+    def test_one_warning_names_all_reasons(self):
         contents = self._bounded_contents()
         explicit = _candidate(
             "abstract-1",
@@ -547,34 +601,7 @@ class TestSelectedAbstractFinalize:
             roles={"abstract"},
         )
         resolution = _selected_resolution(explicit, allowed_text_ids={1, 2})
-        combined = "Selected abstract sentence one. Body sentence outside the selected block."
-        meta = PaperMetadata(doi="10.1/x", title="T", abstract=combined)
-        issues = []
-
-        _finalize_abstract_and_keywords(
-            contents,
-            meta,
-            resolution=resolution,
-            validation_issue_sink=issues,
-        )
-
-        assert meta.abstract == combined
-        issue = next(issue for issue in issues if issue.code == "VAL_ABSTRACT_SUSPECT")
-        assert "cross_boundary" in issue.message
-
-    def test_source_warning_canonically_combines_all_four_reasons_once(self):
-        contents = self._bounded_contents()
-        explicit = _candidate(
-            "abstract-1",
-            1,
-            (2,),
-            "Selected abstract sentence one.",
-            roles={"abstract"},
-        )
-        resolution = _selected_resolution(explicit, allowed_text_ids={1, 2})
-        abstract = (
-            "Invented abstract text. " + ("A" * 2500) + " Body sentence outside the selected block."
-        )
+        abstract = "Invented abstract text. " + "A" * 4000 + " Keywords: sleep"
         meta = PaperMetadata(doi="10.1/x", title="T", abstract=abstract)
         issues = []
 
@@ -588,7 +615,7 @@ class TestSelectedAbstractFinalize:
         suspect = [issue for issue in issues if issue.code == "VAL_ABSTRACT_SUSPECT"]
         assert len(suspect) == 1
         assert suspect[0].message == (
-            "abstract suspicion: ungrounded, cross_boundary, length_gt_2500, "
+            "abstract suspicion: ungrounded, other_text, no_sentence_end, length_gt_4000, "
             "non_reference_share_gt_20pct"
         )
         assert suspect[0].count == 1

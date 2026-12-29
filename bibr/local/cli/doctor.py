@@ -201,6 +201,22 @@ def _check_ocr_backend(
             hint="Requires managed startup and model smoke before it can be declared ready.",
         )
         return
+    if backend == "paddle-sglang":
+        from bibr.local.cli.run_config import _ocr_candidate_unavailable_reason
+
+        blocker = _ocr_candidate_unavailable_reason(backend)
+        if blocker is not None:
+            fail(
+                f"OCR backend: {backend} — cannot start here: {blocker}",
+                hint="Install SGLang, set OCR_BACKEND=paddle-vllm, or use an external/cloud OCR backend.",
+            )
+            return
+        warn(
+            f"OCR backend: {backend} — SGLang runtime found ({Settings.ocr.paddle_model}); "
+            "Paddle OCR capability unverified",
+            hint="Requires managed startup before it can be declared ready.",
+        )
+        return
     if backend == "paddle-mlx-vlm":
         from bibr.ocr.registry import resolve_backend_candidates
 

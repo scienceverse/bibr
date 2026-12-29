@@ -145,6 +145,27 @@ def _pack_bitmap(bitmap) -> _PagePixels:
     return _PagePixels(w, h, bytes(pixels), False)
 
 
+def _pack_pil_image(img: Image.Image) -> _PagePixels:
+    """Encode an RGB PIL Image into ``_PagePixels`` (LZ4-compressed when worthwhile)."""
+    rgb = img if img.mode == "RGB" else img.convert("RGB")
+    w, h = rgb.size
+    pixels = rgb.tobytes()
+    if len(pixels) >= 64 * 1024 and (codec := _page_codec()) is not None:
+        packed = codec.compress(pixels, asbytes=True)
+        if len(packed) < len(pixels):
+            return _PagePixels(w, h, packed, True)
+    return _PagePixels(w, h, pixels, False)
+
+
+def _unpack_one_pixel_block(block: _PagePixels) -> Image.Image:
+    width, height, data, compressed = block
+    if compressed:
+        codec = _page_codec()
+        assert codec is not None
+        data = codec.decompress(data, width * height * 3)
+    return Image.frombytes("RGB", (width, height), data)
+
+
 def _unpack_pages(raw_pages: list[tuple[int, _PagePixels]]) -> list[tuple[int, Image.Image]]:
     codec = _page_codec()
     pages: list[tuple[int, Image.Image]] = []
@@ -158,6 +179,36 @@ def _unpack_pages(raw_pages: list[tuple[int, _PagePixels]]) -> list[tuple[int, I
             data = codec.decompress(data, width * height * 3)
         pages.append((index, Image.frombytes("RGB", (width, height), data)))
     return pages
+
+
+def _worker_render_crops(
+    pdf_bytes: bytes,
+    requests: list[Any],
+    max_render_pixels: int,
+    max_render_dimension: int,
+    min_dpi: int,
+) -> dict[tuple[int, int], _PagePixels]:
+    """Render high-DPI region crops inside a PDFium worker and return LZ4 RGB blocks."""
+    from bibr.ocr.crop_render import render_page_crops_from_pdf
+
+    return render_page_crops_from_pdf(
+        pdf_bytes,
+        requests,
+        max_render_pixels=max_render_pixels,
+        max_render_dimension=max_render_dimension,
+        min_dpi=min_dpi,
+        _map_bitmap=_pack_bitmap,
+    )
+
+
+def _unpack_crops(
+    raw_crops: dict[tuple[int, int], _PagePixels],
+) -> dict[tuple[int, int], Image.Image]:
+    out: dict[tuple[int, int], Image.Image] = {}
+    for key in list(raw_crops.keys()):
+        block = raw_crops.pop(key)
+        out[key] = _unpack_one_pixel_block(block)
+    return out
 
 
 def _worker_render_pages(
@@ -191,7 +242,7 @@ def _worker_inspect_pdf(
     pdf_bytes: bytes,
     layout_results: list[list[dict[str, Any]]],
     inspect_kwargs: InspectionOptions,
-    text_layer_cfg: tuple[list[int] | None, float, bool] | None,
+    text_layer_cfg: tuple[list[int] | None, float, bool, bool] | None,
 ) -> tuple[Any, Any]:
     """Run ``inspect_pdf`` (and optional ``TextLayerStream``) inside a PDFium helper worker."""
     from bibr.ocr.pdf_inspection import inspect_pdf
@@ -200,11 +251,12 @@ def _worker_inspect_pdf(
     if text_layer_cfg is not None:
         from bibr.ocr.text_layer import TextLayerStream
 
-        page_indices, min_printable_ratio, read_ocr_layer = text_layer_cfg
+        page_indices, min_printable_ratio, read_ocr_layer, captions_only = text_layer_cfg
         stream = TextLayerStream(
             page_indices,
             min_printable_ratio=min_printable_ratio,
             read_ocr_layer=read_ocr_layer,
+            captions_only=captions_only,
         )
 
     inspection = inspect_pdf(pdf_bytes, layout_results, text_layer=stream, **inspect_kwargs)
@@ -248,12 +300,46 @@ async def render_pdf_pages_in_pool(
     return pages, reduced
 
 
+async def render_pdf_crops_in_pool(
+    pdf_bytes: bytes,
+    requests: list[Any],
+    *,
+    max_render_pixels: int,
+    max_render_dimension: int,
+    min_dpi: int,
+) -> dict[tuple[int, int], Image.Image] | None:
+    """Render region crops via the PDFium helper pool, or ``None`` if pool unavailable."""
+    if not requests:
+        return {}
+    pool = _get_pool()
+    if pool is None:
+        return None
+    loop = asyncio.get_running_loop()
+    try:
+        raw_crops = await loop.run_in_executor(
+            pool,
+            _worker_render_crops,
+            pdf_bytes,
+            list(requests),
+            max_render_pixels,
+            max_render_dimension,
+            min_dpi,
+        )
+    except concurrent.futures.process.BrokenProcessPool:
+        logger.warning(
+            "PDFium worker pool broke during crop render; falling back to in-process PDFium"
+        )
+        shutdown_pdfium_pool()
+        return None
+    return await asyncio.to_thread(_unpack_crops, raw_crops)
+
+
 async def inspect_pdf_in_pool(
     pdf_bytes: bytes,
     layout_results: list[list[dict[str, Any]]],
     *,
     inspect_kwargs: InspectionOptions,
-    text_layer_cfg: tuple[list[int] | None, float, bool] | None = None,
+    text_layer_cfg: tuple[list[int] | None, float, bool, bool] | None = None,
 ) -> tuple[Any, Any] | None:
     """Run ``inspect_pdf`` (+ optional text-layer read) in the PDFium pool, or ``None`` if inactive."""
     pool = _get_pool()

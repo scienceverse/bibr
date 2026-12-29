@@ -794,3 +794,34 @@ async def test_owned_resolver_client_takes_the_retry_and_cap_settings(monkeypatc
         "retry_backoff": 0.5,
         "max_concurrency": 3,
     }
+
+
+async def test_raw_string_resolver_pass_records_http_and_malformed_failures():
+    """HTTP errors and malformed payloads in the raw-string resolver pass must
+    surface as terminal lookup failures rather than silent empty-list misses."""
+    import httpx
+
+    from bibr.clients.resolver import ResolverClient
+    from bibr.enrich.references import ResolutionStats, _enrich_raw_strings
+
+    async def bad_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(200, json={"candidates": None})
+
+    ref = _make_ref(doi=None, title="", authors="", year=2021)
+    raw_strings = {
+        ref.bib_id: "Smith, J. (2021). A Comprehensive Empirical Analysis of Methods. Science, 10(2), 1-15."
+    }
+    settings = _fallback_settings(url="http://resolver.invalid", enrich=True)
+    stats = ResolutionStats()
+    async with httpx.AsyncClient(
+        base_url="http://resolver.invalid", transport=httpx.MockTransport(bad_handler)
+    ) as client:
+        resolver = ResolverClient("http://resolver.invalid", client=client, retries=0)
+        await _enrich_raw_strings([ref], resolver, stats, raw_strings, settings=settings)
+
+    assert stats.raw_attempts == 1
+    assert ref.bib_id in stats.failed_bib_ids
+    assert stats.failure_details
+    assert ref.bib_id in stats.lookup_outcomes

@@ -53,6 +53,63 @@ def test_short_declaration_answers_are_body_text_even_when_repeated_at_page_edge
     ]
 
 
+def _rows_around_a_table_break(note: str, label: str) -> tuple[PDFParser, list[str]]:
+    """The text of two pages whose table goes on over the page, with *note* between its parts."""
+    table = "<table><tr><td>Reeds</td><td>12</td></tr></table>"
+    parser = PDFParser(
+        [
+            [
+                _heading("paragraph_title", "Results", y=100),
+                _text("The width of the bank helps to determine which", y=140),
+                {"label": "table", "content": table, "bbox_2d": [50, 300, 500, 850]},
+                {"label": label, "content": note, "bbox_2d": [420, 856, 500, 870]},
+            ],
+            [
+                {"label": "table", "content": table, "bbox_2d": [50, 100, 500, 400]},
+                _text("birds nest there. Herons came first.", y=450),
+            ],
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [[t] for t in parser.assembler.segmentable_texts])
+    return parser, [s.text for s in contents.sentences]
+
+
+@pytest.mark.parametrize("label", ["text", "vision_footnote", "footnote", "paragraph_title"])
+@pytest.mark.parametrize(
+    "note",
+    [
+        "(Continues)",
+        "(Continued )",
+        "Continued...",
+        "(table continues)",
+        "[Continued on next page]",
+        "(continued from the previous page)",
+        "(Continued to the next page)",
+        "(Continued on following page)",
+        "(continua)",
+        "(See figure on next page.)",
+    ],
+)
+def test_a_note_that_a_table_goes_on_is_no_text_of_the_paper(note, label):
+    """It cut the sentence that runs around the table in two."""
+    parser, rows = _rows_around_a_table_break(note, label)
+    assert rows == [
+        "The width of the bank helps to determine which birds nest there. Herons came first."
+    ]
+    assert parser.detected_headers == [note]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["The survey continues.", "Continued flooding is likely.", "See figure on the left."],
+)
+def test_a_sentence_about_something_that_goes_on_stays(text):
+    parser, rows = _rows_around_a_table_break(text, "text")
+    assert any(row.endswith(text) for row in rows)
+    assert not parser.detected_headers
+
+
 def test_front_declarations_do_not_join_to_publication_dates_or_keywords():
     rows = [
         "Received: 2 June 2024 | Accepted: 3 June 2025",
@@ -417,28 +474,102 @@ def test_repeated_mid_column_body_sentence_survives_full_parse():
     assert repeated not in parser.detected_headers
 
 
-def test_repeated_legend_rows_printed_together_stay_demoted():
-    """A block of repeated rows (a chart legend reprinted with each float) is
-    float furniture, not body text, wherever it sits on the page."""
+def test_questions_and_answers_printed_in_two_places_are_text():
+    """Rows that repeat together were taken for a chart legend printed with each figure."""
+    rows = ["Did you see a heron today?", "Yes, from the bank", "No"]
     pages = [
-        [
-            _text("Quadro 4 lists the green-area laws.", y=300),
-            _text("com interface", y=541),
-            _text("□ sem interface", y=562),
-            _text("Na composição das áreas verdes, os impactos são frequentes.", y=600),
-        ],
-        [
-            _text("Quadro 5 lists the morphology laws.", y=300),
-            _text("com interface", y=428),
-            _text("□ sem interface", y=449),
-            _text("Aos aspectos morfológicos, Lamas (2014) associa a forma.", y=500),
-        ],
+        [_text("The survey for spring.", y=300), *_rows_at(rows, 541)],
+        [_text("The survey for autumn.", y=300), *_rows_at(rows, 428)],
     ]
     parser = PDFParser(json_result=pages)
     parser.parse()
 
-    assert {(0, 1), (0, 2), (1, 1), (1, 2)} <= parser._running_header_regions
-    assert not any("com interface" in t[0] for t in parser._deferred_texts)
+    assert not parser._running_header_regions
+    text = " ".join(t[0] for t in parser._deferred_texts)
+    assert [text.count(row) for row in rows] == [2, 2, 2]
+
+
+def _rows_at(rows: list[str], y: int) -> list[dict]:
+    return [_text(row, y=y + 60 * i) for i, row in enumerate(rows)]
+
+
+@pytest.mark.parametrize(
+    ("tops", "is_running_head"),
+    [
+        # The same height of two pages. A third place in the margin goes with them.
+        ([40, 40], True),
+        ([40, 45], True),
+        ([40, 70, 40], True),
+        ([870, 870], True),
+        # At the top or bottom of a page by chance.
+        ([40, 500], False),
+        ([40, 870], False),
+        ([870, 40], False),
+        ([40, 46], False),
+        ([500, 500], False),
+        ([40, 500, 500], False),
+    ],
+)
+def test_a_running_head_stands_at_the_same_height_of_two_pages(tops, is_running_head):
+    row = "The authors have nothing to report."
+    pages = [[_text(row, y=y), _text(f"Text of page {y}.", y=300)] for y in tops]
+    parser = PDFParser(json_result=pages)
+    parser._mark_running_headers()
+
+    places = {(page, 0) for page in range(len(tops))} if is_running_head else set()
+    assert parser._running_header_regions == places
+
+
+def test_two_places_on_one_page_are_no_running_head():
+    row = "No, for this reason:"
+    pages = [[_text(row, y=40), _text(row, y=42)], [_text(row, y=300)]]
+    parser = PDFParser(json_result=pages)
+    parser._mark_running_headers()
+
+    assert not parser._running_header_regions
+
+
+def test_repeated_rows_without_a_box_are_running_heads():
+    pages = [[{"label": "text", "content": "River Studies, preprint"}] for _ in range(2)]
+    parser = PDFParser(json_result=pages)
+    parser._mark_running_headers()
+
+    assert parser._running_header_regions == {(0, 0), (1, 0)}
+
+
+@pytest.mark.parametrize("label", ["doc_title", "paragraph_title", "text"])
+def test_a_title_page_printed_again_keeps_its_rows_on_the_first_page(label):
+    """A manuscript can print its title page again before the supplement. The byline
+    and the addresses count as repeated rows then, and were missing on both pages."""
+    title = "Listening and Reading in Early School Years"
+    byline = "Ana Lindqvist a,*, Bo Okafor b"
+    address = "a Department of Psychology, University of Riverton"
+    rows = [_text(byline, y=250), _text(address, y=320)]
+    question = "How often do you read?"
+    pages = [
+        [_heading("doc_title", title, y=120), *rows, _text("Word count: 10472", y=530)],
+        [_text("Children learn to read in several steps.", y=300), _text(question, y=400)],
+        [_heading(label, title, y=120), *rows, _text(question, y=480)],
+    ]
+    parser = PDFParser(json_result=pages)
+    parser.parse()
+
+    assert {(0, 1), (0, 2), (1, 1), (2, 3)}.isdisjoint(parser._running_header_regions)
+    assert {(2, 1), (2, 2)} <= parser._running_header_regions
+    text = " ".join(t[0] for t in parser._deferred_texts)
+    assert (text.count(byline), text.count(address)) == (1, 1)
+
+
+def test_a_row_of_the_first_page_stays_below_another_title():
+    row = "Please read this page first."
+    pages = [
+        [_heading("doc_title", "Reading in School", y=120), _text(row, y=400)],
+        [_heading("doc_title", "The Questionnaire", y=300), _text(row, y=500)],
+    ]
+    parser = PDFParser(json_result=pages)
+    parser._mark_running_headers()
+
+    assert {(0, 1), (1, 1)}.isdisjoint(parser._running_header_regions)
 
 
 def _sidebar_pages(sidebar_heading: str) -> list[list[dict]]:
@@ -967,3 +1098,159 @@ def test_pull_quote_in_paragraph_title_is_not_duplicated_in_body_text():
 
     occurrences = sum(pull_quote in sentence.text for sentence in contents.sentences)
     assert occurrences == 1
+
+
+BOLD = (11.0, 7, True, False)  # points, weight, upright, centred
+
+
+def _named_page(number: int, *boxes: tuple[str, int, tuple]) -> list[dict]:
+    """A page of text with these headings: words, height on the page, type."""
+    text = f"Page {number} of the text says what was done with the data."
+    page = [
+        _text(text, y=600),
+        {**_text(f"Page {number}.", y=800), "_print_style": (10.0, 4, True)},
+    ]
+    headings = [
+        {**_heading("paragraph_title", words, y=y), "_print_style": style}
+        for words, y, style in boxes
+    ]
+    return sorted([*page, *headings], key=lambda region: region["bbox_2d"][1])
+
+
+def _names(*pages: list[dict]) -> list[str]:
+    contents = PDFParser(list(pages)).parse()
+    return [section.header for section in contents.sections if section.level > 0]
+
+
+def test_the_name_of_a_part_at_the_top_of_two_pages_is_no_running_head():
+    """The parts of a second and third study have the names of the first one's."""
+    name = "Coding of the answers"
+    pages = [
+        page
+        for n, y in enumerate((60, 60, 300))
+        for page in (
+            _named_page(2 * n + 1, (f"Study {n + 1}", 200, BOLD)),
+            _named_page(2 * n + 2, (name, y, BOLD)),
+        )
+    ]
+    pages[3][1]["content"] = "Write to jane@example.org for the data."
+    assert _names(*pages) == ["Study 1", name, "Study 2", name, "Study 3", name]
+
+
+@pytest.mark.parametrize(
+    ("style", "heights"),
+    [
+        ((8.0, 4, True, False), (60, 60)),  # not in the type of the headings
+        (BOLD, (60, 60, 60)),  # at the same place of three pages
+    ],
+)
+def test_a_running_head_boxed_as_a_heading_is_told_by_its_print_and_place(style, heights):
+    pages = [
+        _named_page(n, (f"Part {n}", 300, BOLD), ("Coding of answers", y, style))
+        for n, y in enumerate(heights, start=2)
+    ]
+    first = _named_page(1, ("Part 1", 300, BOLD))
+    assert "Coding of answers" not in _names(first, *pages)
+
+
+def _text_page(number: int, top: int, bottom: int) -> list[dict]:
+    """A page of text with a heading, and the heights at which its first and last box begin."""
+    return [
+        _text(f"Page {number} begins with this sentence.", y=top),
+        {**_heading("paragraph_title", f"Part {number}", y=300), "_print_style": BOLD},
+        _text(f"And page {number} ends with that one.", y=bottom),
+    ]
+
+
+@pytest.mark.parametrize("name", ["References", "Coding of answers"])
+@pytest.mark.parametrize(
+    ("top", "bottom", "heights", "stays"),
+    [
+        (60, 800, (60, 60), True),
+        (66, 800, (60, 60), True),  # a box isn't drawn more exactly than that
+        (100, 800, (60, 60), False),  # above the text of the other pages
+        (60, 854, (880, 880), True),
+        (60, 800, (880, 880), False),  # below it
+        (60, 800, (60, 60, 60), False),  # at the same place of three pages
+    ],
+)
+def test_a_heading_between_the_lines_can_have_a_type_of_its_own(name, top, bottom, heights, stays):
+    """A supplement prints a second list of references, with a heading set like text."""
+    pages = [_text_page(n, top, bottom) for n in range(1, 5)]
+    pages += [_named_page(n, (name, y, (10.0, 4, True))) for n, y in enumerate(heights, start=5)]
+    assert _names(*pages) == ["Part 1", "Part 2", "Part 3", "Part 4", *[name] * 2 * stays]
+
+
+def test_a_repeated_heading_without_a_place_is_a_running_head():
+    pages = [_text_page(n, 60, 800) for n in range(1, 5)]
+    for page in pages[1:3]:
+        page.insert(0, {**_heading("paragraph_title", "Coding of answers"), "bbox_2d": None})
+    assert _names(*pages) == ["Part 1", "Part 2", "Part 3", "Part 4"]
+
+
+def test_the_name_of_a_box_at_the_top_of_a_page_needs_the_type_of_a_heading():
+    """The layout model calls it a title. The text after the box would count as part of it."""
+    cover = [{**_heading("doc_title", "A study of made-up data", y=100), "_print_style": BOLD}]
+    pages = [_text_page(n, 60, 800) for n in range(2, 6)]
+    box = _named_page(6, ("What this study adds", 60, (10.0, 4, True)))
+    box[0]["label"] = "doc_title"
+    names = _names([*cover, _text("Jane Doe")], *pages, box)
+    assert names == ["A study of made-up data", "Part 2", "Part 3", "Part 4", "Part 5"]
+
+
+def test_running_heads_boxed_as_headings_are_no_lines_of_the_text():
+    """Left and right pages have a head each, so no page has the same one as the next."""
+    heads = ["Doe and Roe", "Answers in made-up data"] * 2
+    pages = [_text_page(n, 100, 800) for n in range(1, 6)]
+    for page, words in zip(pages[1:], heads, strict=True):
+        page.insert(0, {**_heading("paragraph_title", words, y=60), "_print_style": (8.0, 4, True)})
+    assert _names(*pages) == [f"Part {n}" for n in range(1, 6)]
+
+
+@pytest.mark.parametrize("label", ["doc_title", "paragraph_title"])
+@pytest.mark.parametrize(
+    ("below", "stays"), [("The text begins here.", True), ("jane@example.org", False)]
+)
+def test_a_title_printed_again_over_the_text_stays_a_heading(label: str, below: str, stays: bool):
+    title = "A study of made-up data"
+    cover = [{**_heading("doc_title", title, y=100), "_print_style": BOLD}, _text("Jane Doe")]
+    again = _named_page(3, (title, 60, BOLD))
+    again[0]["label"] = label
+    again.insert(1, _text(below, y=100))
+    pages = [
+        _named_page(2, ("Abstract", 60, BOLD)),
+        again,
+        _named_page(4, ("Method", 300, BOLD)),
+        _named_page(5, ("Results", 300, BOLD)),
+    ]
+    names = [title, "Abstract", *[title] * stays, "Method", "Results"]
+    assert _names(cover, *pages) == names
+
+
+@pytest.mark.parametrize(
+    ("styles", "below", "stays"),
+    [
+        ([BOLD], "These answers say more about made-up data.", True),
+        # One heading in two boxes, the second one in the type of the text.
+        ([BOLD, (10.0, 4, True)], "These answers say more about made-up data.", True),
+        ([(10.0, 4, True), BOLD], "These answers say more about made-up data.", True),
+        # The title in another language, larger than the headings.
+        ([(16.0, 7, True, True)], "Nous avons posé des questions.", False),
+        ([BOLD], "Summary: We asked about made-up data.", False),
+    ],
+)
+def test_text_that_the_layout_model_takes_for_an_abstract_keeps_its_heading(styles, below, stays):
+    page = _named_page(4)
+    page[:0] = [
+        {**_heading("doc_title", f"What part {n} means", y=200 + 40 * n), "_print_style": style}
+        for n, style in enumerate(styles)
+    ]
+    page.insert(len(styles), {**_text(below, y=300), "label": "abstract"})
+    names = _names(
+        [_heading("doc_title", "A study of made-up data", y=100), _text("Jane Doe")],
+        _named_page(2, ("Abstract", 60, BOLD), ("Method", 300, BOLD)),
+        _named_page(3, ("Results", 300, BOLD)),
+        page,
+    )
+    wanted = [f"What part {n} means" for n in range(len(styles))] if stays else []
+    assert names == ["A study of made-up data", "Abstract", "Method", "Results", *wanted]

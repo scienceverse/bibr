@@ -466,6 +466,7 @@ async def test_integrity_runs_after_linking_and_final_text_cleaning(monkeypatch)
         integrity_resolution,
         funding_rules,
         affiliation_rules,
+        contribution_rules,
     ):
         assert order == ["linking"]
         assert integrity_resolution is not None
@@ -690,6 +691,30 @@ async def test_default_shadow_renders_statement_from_final_text_through_post_par
 
     assert paper.metadata.funding_statement == "This work was supported by NSF grant 123 ."
     assert paper.contents.sentences[0].text == paper.metadata.funding_statement
+
+
+@pytest.mark.asyncio
+async def test_a_sentence_of_the_text_fills_the_missing_data_statement():
+    text = "All data$^{1}$ and materials can be found on OSF."
+    contents = PaperContents(
+        sentences=[PaperSentence(1, text, section_id=1, paragraph_id=1, page_number=1)],
+        sections=[
+            PaperSection(section_id=0, header="Root", level=0, parent_section_id=None),
+            PaperSection(section_id=1, header="Methods", level=1, parent_section_id=0),
+        ],
+        tables=[],
+        links=[],
+        sections_text={},
+        detected_title="T",
+    )
+
+    paper = await post_parse(
+        contents=contents, file_name="tides.pdf", file_hash="tides", no_llm=True
+    )
+
+    final = paper.contents.sentences[0].text
+    assert "$" not in final
+    assert paper.metadata.data_availability == final
 
 
 @pytest.mark.asyncio
@@ -1513,6 +1538,64 @@ async def test_headings_of_the_article_on_its_first_page_stay():
         "Case 1",
         "Discussion",
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_text_of_a_letter_opens_at_its_salutation():
+    def letter(*more):
+        return [
+            [
+                _region("Kelp Forests in Warmer Water", 60, "doc_title"),
+                _region("Dear Editor,", 140),
+                _region(_SEEDS + _WARMING, 170, "text"),
+            ],
+            [*more, _region("References", 700), _region("1. Lee A. Kelp. 2021.", 730, "text")],
+        ]
+
+    types = {header: type_ for header, type_, _ in await _sections_after_post_parse(letter())}
+    assert types["Dear Editor,"] == "intro"
+
+    # A letter with a printed introduction opens there.
+    more = [_region("Introduction", 200), _region(_SURVEY, 230, "text")]
+    types = {header: type_ for header, type_, _ in await _sections_after_post_parse(letter(*more))}
+    assert (types["Dear Editor,"], types["Introduction"]) == ("unknown", "intro")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "heading", ["2 | Case Report", "Case presentation", "Presentación del caso"]
+)
+async def test_the_main_part_of_a_case_report_is_its_methods(heading):
+    """PubMed files "Case report" so. Above the title it is the kind of article."""
+    sections = await _sections_after_post_parse(
+        [
+            [
+                _region("CASE REPORT", 30),
+                _region("Kelp Forests in Warmer Water", 60, "doc_title"),
+                _region("ABSTRACT", 300),
+                _region(_SEEDS + _WARMING, 330, "text"),
+            ],
+            [_region("Introduction", 100), _region(_WARMING, 130, "text")],
+            [_region(heading, 200), _region(_SURVEY, 230, "text")],
+        ]
+    )
+
+    types = {header: type_ for header, type_, _ in sections}
+    assert types[heading] == "method"
+    assert types.get("CASE REPORT") != "method"
+
+
+@pytest.mark.asyncio
+async def test_a_list_of_abbreviations_is_no_discussion():
+    sections = await _sections_after_post_parse(
+        [
+            [_region("Kelp Forests in Warmer Water", 60, "doc_title")],
+            [_region("Conclusions", 100), _region(_WARMING, 130, "text")],
+            [_region("Abbreviations", 200), _region("SST: Sea surface temperature", 230, "text")],
+        ]
+    )
+
+    assert {header: type_ for header, type_, _ in sections}["Abbreviations"] == "unknown"
 
 
 @pytest.mark.asyncio

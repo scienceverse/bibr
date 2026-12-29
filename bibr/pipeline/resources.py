@@ -17,6 +17,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
@@ -110,6 +111,7 @@ class ResourceManager:
         managed_vllm_fraction: float = 0.0,
         managed_gpu_fraction: float | None = None,
         managed_llm_share_fixed: bool | None = None,
+        dedicated_ocr_gpu: bool = False,
         llm_backend: str | None = None,
         settings: GlobalSettings | None = None,
         layout=None,
@@ -152,6 +154,7 @@ class ResourceManager:
         self.ocr_sem_global = ocr_sem_global
         self.ocr_breaker = ocr_breaker
         self._managed_vllm_fraction = managed_vllm_fraction
+        self._dedicated_ocr_gpu = dedicated_ocr_gpu
         # Whether the managed vLLM LLM server starts at exactly that share
         # (the user chose it) or sizes it from the VRAM free at each start,
         # with it as the cap (see ``bibr.local.vllm_share``). None reads the
@@ -533,6 +536,7 @@ class ResourceManager:
             "glm-http",
             "paddle-http",
             "paddle-vllm",
+            "paddle-sglang",
             "paddle-rapid-mlx",
             "paddle-mlx-vlm",
             "serve-http",
@@ -548,12 +552,14 @@ class ResourceManager:
                 max_tokens=self._settings.ocr.generation_max_tokens,
                 temperature=self._settings.ocr.generation_temperature,
             )
-            if backend_name == "paddle-vllm":
-                # vLLM loads the configured Hugging Face model from model_path,
-                # but its OpenAI endpoint must be addressed by the served alias.
+            if backend_name in ("paddle-vllm", "paddle-sglang"):
+                # Managed Paddle GPU servers load the configured HF model from
+                # model_path, while their OpenAI endpoint is addressed by the served alias.
                 kwargs["model"] = self._settings.ocr.paddle_served_model
                 if candidate is not None and self._requested_ocr_model is None:
                     kwargs["model_path"] = self._settings.ocr.paddle_model
+                if self._dedicated_ocr_gpu:
+                    kwargs["dedicated_gpu"] = True
         if self._requested_ocr_backend == "serve-http":
             kwargs.update(
                 {
@@ -585,6 +591,11 @@ class ResourceManager:
                 from bibr.ocr.registry import register
 
                 register(_vllm_ocr.PaddleVllmOcrClient)
+            elif backend_name == "paddle-sglang":
+                from bibr.local import sglang_ocr as _sglang_ocr  # noqa: F401 — triggers @register
+                from bibr.ocr.registry import register
+
+                register(_sglang_ocr.PaddleSglangOcrClient)
             elif backend_name == "paddle-mlx-vlm":
                 importlib.import_module("bibr.local.mlx_vlm_ocr")
 
@@ -619,6 +630,11 @@ class ResourceManager:
                 from bibr.ocr.registry import register
 
                 register(_vllm_ocr.PaddleVllmOcrClient)
+            elif backend_name == "paddle-sglang":
+                from bibr.local import sglang_ocr as _sglang_ocr  # noqa: F401 — triggers @register
+                from bibr.ocr.registry import register
+
+                register(_sglang_ocr.PaddleSglangOcrClient)
             elif backend_name == "paddle-mlx-vlm":
                 importlib.import_module("bibr.local.mlx_vlm_ocr")
         from bibr.ocr.registry import create
@@ -678,6 +694,11 @@ class ResourceManager:
                 from bibr.ocr.registry import register
 
                 register(vllm_ocr.PaddleVllmOcrClient)
+            elif backend_name == "paddle-sglang":
+                from bibr.local import sglang_ocr  # noqa: F401 — triggers @register
+                from bibr.ocr.registry import register
+
+                register(sglang_ocr.PaddleSglangOcrClient)
             elif backend_name == "paddle-mlx-vlm":
                 importlib.import_module("bibr.local.mlx_vlm_ocr")
         logger.info("Pre-loading OCR engine in background (%s)...", primary.backend)
@@ -733,6 +754,7 @@ class ResourceManager:
         """Safe, actionable startup diagnostics without exception disclosure."""
         remedies = {
             "paddle-vllm": "install vLLM and verify the Paddle model is available",
+            "paddle-sglang": "install SGLang and verify the Paddle model is available",
             "paddle-rapid-mlx": "install rapid-mlx and make its executable available",
             "paddle-mlx-vlm": "install MLX-VLM dependencies and the Paddle model",
             "glm-rapid-mlx": "install rapid-mlx and verify the GLM model is available",
@@ -980,14 +1002,15 @@ class ResourceManager:
                 return self._formula_mfr
             if self._formula_mfr_resolved:
                 return None
-            self._formula_mfr_resolved = True
             if getattr(self._settings.ocr, "formula_specialist", "auto") == "off":
+                self._formula_mfr_resolved = True
                 return None
             from bibr.ocr.formula_mfr import (
                 MFR_DEFAULT_MODEL_ID,
                 MFR_DEFAULT_REVISION,
                 Pix2TextMfrRecognizer,
             )
+            from bibr.utils.hf_cache import hub_offline
 
             model_id = getattr(
                 self._settings.ocr, "formula_specialist_model_id", MFR_DEFAULT_MODEL_ID
@@ -996,6 +1019,11 @@ class ResourceManager:
                 self._settings.ocr, "formula_specialist_revision", MFR_DEFAULT_REVISION
             )
             max_tokens = getattr(self._settings.ocr, "formula_specialist_max_tokens", 512)
+            deterministic_miss = hub_offline() or (
+                isinstance(model_id, str)
+                and (Path(model_id).is_absolute() or model_id.startswith((".", "/", "\\")))
+                and not Path(model_id).exists()
+            )
             try:
                 rec = Pix2TextMfrRecognizer(
                     model_id=model_id,
@@ -1009,10 +1037,15 @@ class ResourceManager:
                     "falling back to text-layer plain formulas",
                     exc,
                 )
+                if deterministic_miss:
+                    self._formula_mfr_resolved = True
                 return None
             if not rec.loaded:
+                if deterministic_miss:
+                    self._formula_mfr_resolved = True
                 return None
             self._formula_mfr = rec
+            self._formula_mfr_resolved = True
             return self._formula_mfr
 
     def unload_formula_mfr(self) -> None:
@@ -1037,20 +1070,26 @@ class ResourceManager:
                 return self._table_tsr
             if self._table_tsr_resolved:
                 return None
-            self._table_tsr_resolved = True
             if getattr(self._settings.ocr, "table_specialist", "auto") == "off":
+                self._table_tsr_resolved = True
                 return None
             from bibr.ocr.table_tsr import (
                 TSR_DEFAULT_MODEL_ID,
                 TSR_DEFAULT_REVISION,
                 TableRecognizer,
             )
+            from bibr.utils.hf_cache import hub_offline
 
             model_id = getattr(
                 self._settings.ocr, "table_specialist_model_id", TSR_DEFAULT_MODEL_ID
             )
             revision = getattr(
                 self._settings.ocr, "table_specialist_revision", TSR_DEFAULT_REVISION
+            )
+            deterministic_miss = hub_offline() or (
+                isinstance(model_id, str)
+                and (Path(model_id).is_absolute() or model_id.startswith((".", "/", "\\")))
+                and not Path(model_id).exists()
             )
             try:
                 rec = TableRecognizer(
@@ -1064,10 +1103,15 @@ class ResourceManager:
                     "falling back to text-layer table rebuilder",
                     exc,
                 )
+                if deterministic_miss:
+                    self._table_tsr_resolved = True
                 return None
             if not rec.loaded:
+                if deterministic_miss:
+                    self._table_tsr_resolved = True
                 return None
             self._table_tsr = rec
+            self._table_tsr_resolved = True
             return self._table_tsr
 
     def unload_table_tsr(self) -> None:

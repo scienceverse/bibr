@@ -73,6 +73,38 @@ def _text(content: bytes) -> str:
     return get_native_text_in_bbox(_pdf(content), 0, _WHOLE_PAGE)
 
 
+def _pdf_with_accents(content: bytes, signs: list[str], *, bottom: int = 600) -> bytes:
+    """A page with a font F2 whose letters A, B, ... draw an accent and mean *signs* (hex)."""
+    glyph = b"333 0 60 %d 280 %d d1\n60 %d 220 180 re f\n" % (bottom, bottom + 180, bottom)
+    names = b" ".join(b"/accent%d" % n for n in range(len(signs)))
+    procs = b" ".join(b"/accent%d 6 0 R" % n for n in range(len(signs)))
+    codes = b"".join(b"<%02x> <%s>\n" % (65 + n, sign.encode()) for n, sign in enumerate(signs))
+    cmap = (
+        b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+        b"%d beginbfchar\n%sendbfchar\nendcmap" % (len(signs), codes)
+    )
+    font = (
+        b"<< /Type /Font /Subtype /Type3 /BaseFont /ABCDEF+CustomSerif "
+        b"/FontBBox [0 0 333 1000] /FontMatrix [0.001 0 0 0.001 0 0] "
+        b"/CharProcs << %s >> /Encoding << /Type /Encoding /Differences [65 %s] >> "
+        b"/FirstChar 65 /LastChar %d /Widths [%s] /ToUnicode 8 0 R >>"
+        % (procs, names, 64 + len(signs), b" ".join([b"333"] * len(signs)))
+    )
+    return serialize_pdf(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 7 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            font,
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(glyph), glyph),
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(cmap), cmap),
+        ]
+    )
+
+
 def test_caron_and_acute_before_their_letters():
     parts = _plain("Br") + [("c", "ˇ"), ("i", None), ("c", "´")]
 
@@ -162,6 +194,90 @@ def test_an_accent_finds_its_letter_a_line_of_glyphs_back():
     assert _spacing_accent_targets(glyphs) == {13: 1, 14: 8}
 
 
+def _drawn_late(words: list[tuple[str, dict[int, str]]], *, size: float = 12.0) -> bytes:
+    """Draw *words*, each followed by its accents: the letters of font F2 by their place."""
+    code, narrow = _DOTLESS_I
+
+    def width(text: str) -> float:
+        plain = text.replace(code, "")
+        return _width(plain, size) + (len(text) - len(plain)) * narrow / 1000.0 * size
+
+    x, out = 72.0, b""
+    for word, signs in words:
+        out += _bt(word, x, 700.0, size=size)
+        for place, sign in signs.items():
+            at = x + width(word[:place]) + (width(word[place]) - 0.34 * size) / 2.0
+            out += b"BT /F2 %d Tf 1 0 0 1 %.2f 700 Tm (%s) Tj ET\n" % (size, at, sign.encode())
+        x += width(word)
+    return out
+
+
+@pytest.mark.parametrize(
+    ("words", "expected"),
+    [
+        # "Moreno, \u0301 A." and "Dagovic \u030c ,\u0301 S."
+        (
+            [("Moreno,", {3: "A"}), (" A. and ", {}), ("Dasovic,", {2: "B", 6: "A"}), (" S.", {})],
+            "Moréno, A. and Dašović, S.",
+        ),
+        # The accents of two words behind the second one.
+        (
+            [("del R\xf5o A, Guten", {5: "A", 14: "A"}), ("berg A. Rivers", {})],
+            "del Río A, Guténberg A. Rivers",
+        ),
+    ],
+)
+def test_combining_accents_that_are_drawn_after_the_word(words, expected):
+    """Some publishers' fonts have combining signs, a little higher than the letters' own accents."""
+    pdf = _pdf_with_accents(_drawn_late(words), ["0301", "030c"], bottom=750)
+
+    assert get_native_text_in_bbox(pdf, 0, _WHOLE_PAGE).split() == expected.split()
+
+
+def test_a_combining_cedilla_is_below_its_letter():
+    # "Keskinates,\u0327"
+    glyphs = [
+        ("e", (0.0, 0.0, 4.0, 5.0)),
+        ("s", (5.0, 0.0, 9.0, 5.0)),
+        (",", (10.0, -1.0, 11.0, 1.0)),
+    ]
+
+    assert _spacing_accent_targets([*glyphs, ("\u0327", (6.0, -2.0, 8.0, -0.3))]) == {3: 1}
+    assert _spacing_accent_targets([*glyphs, ("\u0327", (6.0, 5.5, 8.0, 7.2))]) == {}
+
+
+@pytest.mark.parametrize(
+    ("glyphs", "targets"),
+    [
+        # A font draws the sign beside its letter, almost over the next one.
+        ([("o", (0.0, 5.5)), ("\u0308", (4.4, 7.4)), ("l", (6.7, 7.6))], {}),
+        ([("o", (0.0, 5.5)), ("\u0308", (3.4, 6.4)), ("l", (6.0, 6.9))], {1: 0}),
+        # Letters without their dot are printed for an accent, and this one is almost over the "t".
+        ([("t", (0.0, 2.0)), ("ı", (2.7, 3.0)), ("\u0301", (0.9, 2.5)), ("n", (4.0, 7.0))], {2: 1}),
+        # In Turkish it is a letter like others, and the sign can be an apostrophe.
+        ([("ı", (0.0, 1.0)), ("\u00b4", (1.6, 3.0)), ("n", (3.6, 7.0))], {}),
+        ([("\u0301", (9.0, 11.0)), ("n", (3.6, 7.0)), ("ı", (0.0, 1.0))], {}),
+        # It goes to another letter only if it is over its middle, more or less.
+        ([("S", (0.0, 6.0)), (")", (6.5, 8.0)), ("\u0304", (3.0, 6.0))], {2: 0}),
+        ([("ı", (2.7, 3.0)), ("o", (4.0, 9.0)), ("\u0301", (2.3, 3.9))], {2: 0}),
+        # An accent that is no combining sign needs to be over most of its letter only.
+        ([("\u00b4", (0.5, 2.5)), ("e", (1.0, 6.0))], {0: 1}),
+    ],
+)
+def test_a_combining_sign_stays_with_the_letter_before_it(glyphs, targets):
+    boxes = [
+        (
+            char,
+            (left, 6.0, right, 7.5)
+            if char in "\u0301\u0304\u0308\u00b4"
+            else (left, 0.0, right, 5.5),
+        )
+        for char, (left, right) in glyphs
+    ]
+
+    assert _spacing_accent_targets(boxes) == targets
+
+
 def test_accent_at_a_line_end_does_not_land_on_the_next_line():
     """A trailing accent over the first letter of the line below stays put."""
     line = _name(_plain("Peoples"), y=700.0)
@@ -215,31 +331,7 @@ def test_mismapped_tounicode_stx_accent_does_not_become_a_hyphen():
     x += e_width
     content += _bt(" dans le texte de cette etude sur la memoire.", x, y, size=size)
 
-    accent_glyph = b"333 0 60 600 280 780 d1\n60 600 220 180 re f\n"
-    cmap = (
-        b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
-        b"1 beginbfchar\n<41> <0002>\nendbfchar\nendcmap"
-    )
-    font_stx = (
-        b"<< /Type /Font /Subtype /Type3 /BaseFont /ABCDEF+CustomSerif "
-        b"/FontBBox [0 0 333 800] /FontMatrix [0.001 0 0 0.001 0 0] "
-        b"/CharProcs << /acute_x 6 0 R >> "
-        b"/Encoding << /Type /Encoding /Differences [65 /acute_x] >> "
-        b"/FirstChar 65 /LastChar 65 /Widths [333] /ToUnicode 8 0 R >>"
-    )
-    pdf_bytes = serialize_pdf(
-        [
-            b"<< /Type /Catalog /Pages 2 0 R >>",
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
-            b"/Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 7 0 R >>",
-            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-            font_stx,
-            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(accent_glyph), accent_glyph),
-            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
-            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(cmap), cmap),
-        ]
-    )
+    pdf_bytes = _pdf_with_accents(content, ["0002"])
 
     doc = pypdfium2.PdfDocument(pdf_bytes)
     try:

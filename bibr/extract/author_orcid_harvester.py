@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from collections.abc import Sequence
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from bibr.extract.author_email_harvester import (
@@ -81,7 +83,7 @@ _EDITORIAL_CONTEXT_RE = re.compile(
 
 # Trailing labels right before an ORCID that belong to the label, not a name.
 _TRAILING_ORCID_LABEL_RE = re.compile(
-    r"(?:\b(?:author(?:'?s)?|orcid(?:\s+i?d)?|i?d|https?|url|link)\b|[:;,(\[\-–—/\s])+$",
+    r"(?:\b(?:author(?:'?s)?|orcid|i?d|https?|url|link)\b|[:;,(\[\-–—/\s])+$",
     re.IGNORECASE,
 )
 
@@ -90,12 +92,38 @@ _TRAILING_INITIALS_RE = re.compile(
     r"(?:^|[\s;,(\[])([A-Z](?:\.?[ \t]?[A-Z]){1,4}\.?)\s*[,;:\-–—]?\s*$"
 )
 
+# What ends one name of a list and starts the next: "Ada Moss1,2, Bea Moss and Cy Moss".
+_NAME_SEPARATOR_RE = re.compile(r"[,;&·•\d]|\band\b|\bund\b|\bet\b", re.IGNORECASE)
+
+# A separator and at least two words: a name, not ", MD, PhD".
+_NEXT_NAME_RE = re.compile(
+    r"(?:[,;&]|\band\b)\s*(?!and\b)[^\W\d_][\w.'’-]*\s+(?!and\b)[^\W\d_]{2}", re.IGNORECASE
+)
+
+# The word a name ends in goes on: "Li Wei" is not "Li Weiming".
+_WORD_GOES_ON_RE = re.compile(r"[^\W\d_]{2}")
+_MAX_NAME_LENGTH = 200
+_MIN_LONE_NAME_LENGTH = 8
+
+# The next entry of a list: a name and a dash at the start of a line ("Ada Kell − Department of").
+_NEXT_ENTRY_RE = re.compile(r"\n(?=[^\W\d_][^\n−–—]{2,60} [−–—] )")
+
+# An affiliation with its key at the start of a line: "1 Department of Physics", "b. Norland".
+_KEYED_AFFILIATION_RE = re.compile(r"^\W{0,2}(?:\d{1,2}|[a-h])[.)\]]{0,2} +(?=[^\W\d_]{2})", re.M)
+_MIN_AFFILIATION_LETTERS = 12
+
+# An address right in front of an iD: "ada.kell@norland.example ORCID: ...".
+_ADDRESS_BEFORE_RE = re.compile(r"([\w.+-]{1,64}@[\w-]+(?:\.[\w-]+)+)\W*$")
+
 # Word tokenizer for name matching inside context snippets.
 _NAME_WORD_RE = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
 
 # Horizontal gap (in 0..1000 layout units) across which a separate column's text
 # (e.g. a left sidebar's "Accepted: ..." line) is not part of the link's line.
 _MAX_COL_GAP_LAYOUT = 90.0
+
+# A link wider than this (in 0..1000 layout units) covers the name itself, not only an icon.
+_MIN_NAME_LINK_WIDTH = 40.0
 
 # Maximum vertical center delta (in 0..1000 layout units) for merging split
 # link rects that belong to the same ORCID icon on one line.
@@ -127,6 +155,11 @@ def _extract_valid_orcid(match: re.Match[str]) -> str | None:
     return canonical
 
 
+def _without_accents(text: str) -> str:
+    letters = unicodedata.normalize("NFKD", text)
+    return "".join(char for char in letters if not unicodedata.combining(char))
+
+
 def _author_family_tokens(family: str | None) -> tuple[str, ...]:
     """Folded word tokens of a surname (handles multi-word, hyphenated, and non-Latin surnames)."""
     folded = _fold_letters(family)
@@ -142,10 +175,10 @@ def _author_given_tokens(given: str | None) -> tuple[str, ...]:
     return tuple(tok for tok in re.split(r"[\W_]+", folded) if tok)
 
 
-def _author_initial_keys(author: PaperAuthor) -> set[str]:
-    """All plausible full-name initialisms for *author* (e.g. Milla Karoliina Salonen -> MKS, MS)."""
-    given_inits = _initials(_given_tokens(author.given))
-    fam_tokens = _author_family_tokens(author.family)
+def _initial_keys(given: str, family: str) -> set[str]:
+    """All plausible full-name initialisms (e.g. Milla Karoliina Salonen -> MKS, MS)."""
+    given_inits = _initials(_given_tokens(given))
+    fam_tokens = _author_family_tokens(family)
     if not given_inits or not fam_tokens:
         return set()
     fam_inits = [t[0] for t in fam_tokens]
@@ -158,6 +191,38 @@ def _author_initial_keys(author: PaperAuthor) -> set[str]:
     return {k.upper() for k in keys if len(k) >= 2}
 
 
+def _names_of(authors: list[PaperAuthor]) -> tuple[tuple[str, str], ...]:
+    return tuple((author.given or "", author.family or "") for author in authors)
+
+
+@lru_cache(maxsize=4)
+def _places_by_family(
+    names: tuple[tuple[str, str], ...],
+) -> dict[str, list[tuple[tuple[str, ...], list[int]]]]:
+    """The family names by their first word, each with the places of its authors in *names*.
+
+    Built once for a paper: a physics collaboration has thousands of authors and icons.
+    """
+    places: dict[tuple[str, ...], list[int]] = {}
+    for place, (_given, family) in enumerate(names):
+        tokens = _author_family_tokens(family)
+        if sum(map(len, tokens)) >= 2:
+            places.setdefault(tokens, []).append(place)
+    by_first_word: dict[str, list[tuple[tuple[str, ...], list[int]]]] = {}
+    for tokens, group in places.items():
+        by_first_word.setdefault(tokens[0], []).append((tokens, group))
+    return by_first_word
+
+
+@lru_cache(maxsize=4)
+def _places_by_initials(names: tuple[tuple[str, str], ...]) -> dict[str, list[int]]:
+    places: dict[str, list[int]] = {}
+    for place, (given, family) in enumerate(names):
+        for key in _initial_keys(given, family):
+            places.setdefault(key, []).append(place)
+    return places
+
+
 def _disambiguate_by_given(
     candidates: list[PaperAuthor],
     prefix_text: str,
@@ -165,12 +230,23 @@ def _disambiguate_by_given(
     """Pick the best author among same-surname candidates using tokens before the surname."""
     if len(candidates) == 1:
         return candidates[0]
-    if not prefix_text.strip():
-        return None
-    # Inspect the last few tokens directly before the surname.
-    raw_words = _NAME_WORD_RE.findall(prefix_text)[-5:]
+    scored = _scores_by_given(candidates, prefix_text)
+    if scored and scored[0][0] > 0 and scored[0][0] > scored[1][0]:
+        return scored[0][1]
+    return None
+
+
+def _scores_by_given(
+    candidates: list[PaperAuthor],
+    prefix_text: str,
+) -> list[tuple[int, PaperAuthor]]:
+    """How well the words before a surname fit each candidate's given name, the best first."""
+    # Inspect the last few tokens directly before the surname, not those of the name before it:
+    # "Ada Moss1, Bea-Lou Moss".
+    own_part = _NAME_SEPARATOR_RE.split(prefix_text)[-1]
+    raw_words = _NAME_WORD_RE.findall(own_part.replace("-", " "))[-5:]
     if not raw_words:
-        return None
+        return []
     folded_words = [_fold(w) for w in raw_words if _fold(w)]
     prefix_inits = _initials(raw_words)
 
@@ -191,9 +267,12 @@ def _disambiguate_by_given(
                 score += 1
         scored.append((score, author))
     scored.sort(key=lambda item: -item[0])
-    if scored[0][0] > 0 and (len(scored) == 1 or scored[0][0] > scored[1][0]):
-        return scored[0][1]
-    return None
+    return scored
+
+
+def _ends_in_a_mark(text: str, end: int) -> bool:
+    """Whether the word that ends at *end* can end in an affiliation letter: "Kella,b", "Mossb"."""
+    return "a" <= text[end - 1] <= "z" and not text[end : end + 1].isalnum()
 
 
 def _match_author_in_context(
@@ -210,7 +289,8 @@ def _match_author_in_context(
     given name immediately preceding the matched surname; unresolved ties return
     ``None``.
     """
-    cleaned = _ORCID_BADGE_RE.sub("", context or "")
+    # An accent can be a character of its own, which would end the word: "Altinçeli̇k".
+    cleaned = _without_accents(_ORCID_BADGE_RE.sub("", context or ""))
     if not cleaned.strip():
         return None
 
@@ -222,13 +302,17 @@ def _match_author_in_context(
     # badge can still read "AnneSmith", even after a byline space repair.
     # Match the entire nearest name, preserving case and punctuation. Without
     # this check, a surname further left can take this badge and shift the rest.
-    if prefer_rightmost and any(c.isupper() for c in word_matches[-1][0][1:]):
-        tail = re.split(r"[,;&]", cleaned[: word_matches[-1].end()])[-1]
-        joined = "".join(tail.split())
+    last_name = next((m for m in reversed(word_matches) if len(m[0]) > 1), word_matches[-1])
+    if prefer_rightmost and any(c.isupper() for c in last_name[0][1:]):
+        tail = re.split(r"[,;&]", cleaned[: last_name.end()])[-1]
+        joined = {"".join(tail.split()), last_name[0]}
+        if _ends_in_a_mark(cleaned, last_name.end()):
+            joined |= {name[:-1] for name in joined}
         matches = [
             author
             for author in authors
-            if author.family and "".join(((author.given or "") + author.family).split()) == joined
+            if author.family
+            and _without_accents("".join(((author.given or "") + author.family).split())) in joined
         ]
         if matches:
             return matches[0] if len(matches) == 1 else None
@@ -247,22 +331,26 @@ def _match_author_in_context(
     if not tokens:
         return None
 
-    # Group authors by their folded family token tuple.
-    by_fam: dict[tuple[str, ...], list[PaperAuthor]] = {}
-    for author in authors:
-        ft = _author_family_tokens(author.family)
-        if ft and sum(len(t) for t in ft) >= 2:
-            by_fam.setdefault(ft, []).append(author)
-
+    families = _places_by_family(_names_of(authors))
     hits: list[tuple[int, int, int, tuple[str, ...], list[PaperAuthor]]] = []
-    n_tok = len(tokens)
-    for fam_toks, group in by_fam.items():
-        k = len(fam_toks)
-        for i in range(n_tok - k + 1):
-            if all(tokens[i + j][0] == fam_toks[j] for j in range(k)):
-                char_start = tokens[i][1]
-                char_end = tokens[i + k - 1][2]
-                hits.append((char_start, char_end, k, fam_toks, group))
+    for i, (word, char_start, _end) in enumerate(tokens):
+        for fam_toks, places in families.get(word) or families.get(word[:-1]) or ():
+            k = len(fam_toks)
+            printed = tuple(token[0] for token in tokens[i : i + k])
+            if len(printed) < k:
+                continue
+            char_end = tokens[i + k - 1][2]
+            group = [authors[n] for n in places]
+            if printed != fam_toks:
+                # An affiliation letter stuck to the name: "Ada Kella,b". The given name must fit.
+                if (*printed[:-1], printed[-1][:-1]) != fam_toks:
+                    continue
+                if not _ends_in_a_mark(cleaned, char_end):
+                    continue
+                scored = _scores_by_given(group, cleaned[:char_start])
+                if not scored or scored[0][0] <= 0:
+                    continue
+            hits.append((char_start, char_end, k, fam_toks, group))
 
     if not hits:
         return None
@@ -283,6 +371,15 @@ def _match_author_in_context(
     return chosen
 
 
+def _author_with_address(context: str, authors: list[PaperAuthor]) -> PaperAuthor | None:
+    """The author whose email address stands at the end of *context*."""
+    address = _ADDRESS_BEFORE_RE.search(context[-_MAX_NAME_LENGTH:])
+    if address is None:
+        return None
+    printed = address[1].casefold()
+    return next((author for author in authors if (author.email or "").casefold() == printed), None)
+
+
 def _match_author_by_initials(context: str, authors: list[PaperAuthor]) -> PaperAuthor | None:
     """Match a trailing initials token (e.g. ``MKS,`` or ``OL``) to a unique author."""
     m = _TRAILING_INITIALS_RE.search(context or "")
@@ -291,8 +388,8 @@ def _match_author_by_initials(context: str, authors: list[PaperAuthor]) -> Paper
     code = re.sub(r"[^A-Z]", "", m.group(1))
     if len(code) < 2:
         return None
-    matches = [a for a in authors if code in _author_initial_keys(a)]
-    return matches[0] if len(matches) == 1 else None
+    places = _places_by_initials(_names_of(authors)).get(code, ())
+    return authors[places[0]] if len(places) == 1 else None
 
 
 def _left_and_right_text_from_lines(
@@ -382,6 +479,171 @@ def _left_and_right_text_from_lines(
         anchor_rx = x1
 
     return " ".join(kept_left).strip(), " ".join(kept_right).strip(), False
+
+
+def _author_under_link(
+    link_bbox: list[float],
+    page_lines: list[dict[str, Any]],
+    full_names: list[tuple[str, PaperAuthor]],
+) -> PaperAuthor | None:
+    """The one author whose printed name a wide link covers ("Bo Moss" with an icon behind it)."""
+    lx0, ly0, lx1, ly1 = link_bbox
+    if lx1 - lx0 < _MIN_NAME_LINK_WIDTH:
+        return None
+    lym = (ly0 + ly1) / 2.0
+    for ln in page_lines:
+        bbox = ln.get("bbox")
+        text = str(ln.get("text") or "")
+        if not text or not bbox or len(bbox) < 4 or not bbox[1] <= lym <= bbox[3]:
+            continue
+        x0, x1 = bbox[0], bbox[2]
+        if x1 <= lx0 or x0 >= lx1 or _EDITORIAL_CONTEXT_RE.search(text):
+            continue
+        # The place of a letter is an estimate: finish the words at both ends.
+        width = max(x1 - x0, 1.0)
+        start, end = (round(max(0.0, min(1.0, (x - x0) / width)) * len(text)) for x in (lx0, lx1))
+        while start > 0 and text[start - 1].isalpha():
+            start -= 1
+        while end < len(text) and text[end].isalpha():
+            end += 1
+        letters = _fold(text[start:end])
+        named = {id(author): author for name, author in full_names if name in letters}
+        if len(named) == 1:
+            return next(iter(named.values()))
+    return None
+
+
+def _names_somebody_behind(text: str, author: PaperAuthor) -> bool:
+    """Whether another name stands behind the author's: "Ada Kell1 and Raghu kumar Moss, MD".
+
+    That person is missing in the list of authors, so an icon behind them is nobody's.
+    """
+    family = _author_family_tokens(author.family)
+    if not family:
+        return False
+    # With or without an affiliation letter stuck to it.
+    ends = [
+        m.end()
+        for m in _NAME_WORD_RE.finditer(text)
+        if family[-1] in (_fold(m[0]), _fold(m[0])[:-1])
+    ]
+    return bool(ends and _NEXT_NAME_RE.search(text, ends[-1]))
+
+
+def _full_names(authors: list[PaperAuthor]) -> list[tuple[str, PaperAuthor]]:
+    """Each author's name as printed, given name first and family name first."""
+    names: list[tuple[str, PaperAuthor]] = []
+    for author in authors:
+        given, family = _fold(author.given or ""), _fold(author.family or "")
+        if given and family:
+            names += [(given + family, author), (family + given, author)]
+        elif len(given + family) >= _MIN_LONE_NAME_LENGTH:
+            # A name read as one word: "AdaKell".
+            names.append((given + family, author))
+    return names
+
+
+def _starts_with_name(text: str, name: str) -> bool:
+    """Whether *text* starts with the folded *name*, and the last word ends there.
+
+    One more letter is an affiliation mark: "Ada Kella,b".
+    """
+    rest = name
+    for place, char in enumerate(text):
+        letters = _fold(char)
+        if not rest.startswith(letters):
+            return False
+        rest = rest[len(letters) :]
+        if not rest:
+            return not _WORD_GOES_ON_RE.match(text, place + 1)
+    return False
+
+
+def _opening_author(text: str, full_names: list[tuple[str, PaperAuthor]]) -> PaperAuthor | None:
+    """The author whose full name *text* starts with, the longest that fits."""
+    text = text[:_MAX_NAME_LENGTH].lstrip()
+    letters = _fold(text)
+    fits = [
+        (len(name), author)
+        for name, author in full_names
+        if letters.startswith(name) and _starts_with_name(text, name)
+    ]
+    return max(fits, key=lambda fit: fit[0])[1] if fits else None
+
+
+def _owner_of_entry(
+    entry: str, full_names: list[tuple[str, PaperAuthor]]
+) -> tuple[PaperAuthor, str] | None:
+    """Author and iD of an entry like "Ada Kell, MD: Resident, Ryan Hospital; ORCID: ...".
+
+    It is read as a whole: the name can stand some lines above the iD, with an
+    affiliation between them that holds a coauthor's surname.
+    """
+    ids = list(_ORCID_ANY_RE.finditer(entry))
+    if len(ids) != 1 or _EDITORIAL_CONTEXT_RE.search(entry):
+        return None
+    canonical = _extract_valid_orcid(ids[0])
+    owner = _opening_author(entry, full_names)
+    if canonical is None or owner is None:
+        return None
+    letters = _fold(entry[: ids[0].start()])
+    if any(name in letters for name, author in full_names if author is not owner):
+        return None
+    return owner, canonical
+
+
+def _ids_of_a_column(
+    lines: list[str], full_names: list[tuple[str, PaperAuthor]]
+) -> list[tuple[str, PaperAuthor | None]]:
+    """The iDs of a list whose names and iDs stand in two columns, read one after the other.
+
+    "Ada Kell:", "Bo Moss:", "0000-...", "0000-...": the names and the iDs go together in
+    their order, as long as there are as many of both.
+    """
+    found: list[tuple[str, PaperAuthor | None]] = []
+    names: list[PaperAuthor] = []
+    ids: list[str] = []
+    for line in [*lines, ""]:
+        match = _ORCID_ANY_RE.fullmatch(line)
+        canonical = _extract_valid_orcid(match) if match else None
+        if canonical is not None:
+            ids.append(canonical)
+            continue
+        if ids:
+            if len(names) > 1 and len(ids) > 1:
+                owners = [author for author in names if not _has_valid_orcid(author)]
+                fits = len(owners) == len(ids) and len({id(a) for a in owners}) == len(ids)
+                found += zip(ids, owners if fits else [None] * len(ids), strict=True)
+            names, ids = [], []
+        letters = _fold(line)
+        author = next((author for name, author in full_names if name == letters), None)
+        names = [*names, author] if author is not None else []
+    return found
+
+
+def _ids_of_affiliations(
+    text: str, authors: list[PaperAuthor]
+) -> list[tuple[str, PaperAuthor | None]]:
+    """The iDs behind a numbered affiliation, each with the one author it belongs to.
+
+    "1 Norland University; ORCID: ...": no name stands beside such an iD, and the line
+    above can end with anybody's. It is nobody's when several authors share the affiliation.
+    """
+    found: list[tuple[str, PaperAuthor | None]] = []
+    start = 0
+    for match in _ORCID_ANY_RE.finditer(text):
+        before, start = text[start : match.start()][-_MAX_NAME_LENGTH * 2 :], match.end()
+        canonical = _extract_valid_orcid(match)
+        keys = list(_KEYED_AFFILIATION_RE.finditer(before))
+        if canonical is None or not keys:
+            continue
+        printed = _fold(_TRAILING_ORCID_LABEL_RE.sub("", before[keys[-1].end() :]))
+        if len(printed) < _MIN_AFFILIATION_LETTERS:
+            continue
+        holders = [author for author in authors if printed in _fold(author.affiliation or "")]
+        if holders:
+            found.append((canonical, holders[0] if len(holders) == 1 else None))
+    return found
 
 
 def _deduplicate_orcid_links(
@@ -540,12 +802,37 @@ class AuthorOrcidHarvester:
             if txt:
                 by_section.setdefault(sent.section_id, []).append(txt)
 
+        # A list of names and iDs that is set in two columns is read as a table.
+        raw_tables = getattr(self.contents, "tables", None)
+        tables = raw_tables if isinstance(raw_tables, (list, tuple)) else ()
+        blocks = [*by_section.values()]
+        blocks += [
+            [" ".join(row) for row in table.contents]
+            for table in tables
+            if _ORCID_ANY_RE.search(table.tbl_html or "")
+        ]
+
         attached = 0
-        for sec_texts in by_section.values():
+        full_names = _full_names(authors)
+        for sec_texts in blocks:
             joined = _rejoin_wrapped_orcids("\n".join(sec_texts))
             if not _ORCID_ANY_RE.search(joined):
                 continue
+            entries = [_NEXT_ENTRY_RE.split(_rejoin_wrapped_orcids(text)) for text in sec_texts]
+            for entry in (entry for parts in entries for entry in parts):
+                found = _owner_of_entry(entry, full_names)
+                if found and found[1] not in claimed and not _has_valid_orcid(found[0]):
+                    found[0].orcid = found[1]
+                    claimed.add(found[1])
+                    attached += 1
             lines = [ln.strip() for ln in joined.splitlines() if ln.strip()]
+            placed = _ids_of_affiliations(joined, authors) + _ids_of_a_column(lines, full_names)
+            for orcid, owner in placed:
+                if owner is not None and orcid not in claimed and not _has_valid_orcid(owner):
+                    owner.orcid = orcid
+                    claimed.add(orcid)
+                    attached += 1
+            not_by_name = {orcid for orcid, _ in placed}
             for line_idx, line in enumerate(lines):
                 matches = list(_ORCID_ANY_RE.finditer(line))
                 if not matches:
@@ -555,7 +842,7 @@ class AuthorOrcidHarvester:
                 prev_end = 0
                 for idx, match in enumerate(matches):
                     canonical = _extract_valid_orcid(match)
-                    if canonical is None or canonical in claimed:
+                    if canonical is None or canonical in claimed or canonical in not_by_name:
                         prev_end = match.end()
                         continue
                     left_raw = line[prev_end : match.start()]
@@ -565,17 +852,20 @@ class AuthorOrcidHarvester:
                     prev_end = match.end()
 
                     has_left_name = bool(_NAME_WORD_RE.search(left_clean))
-                    owner = _match_author_in_context(left_clean, authors, prefer_rightmost=True)
+                    owner = _author_with_address(left_clean, authors)
+                    if owner is None:
+                        owner = _match_author_in_context(left_clean, authors, prefer_rightmost=True)
                     if owner is None:
                         owner = _match_author_by_initials(left_clean, authors)
                     if owner is None and idx == 0 and not has_left_name:
                         # Author name printed on the 1-2 lines directly above a bare ORCID line.
-                        prev_ctx = " ".join(
+                        above = " ".join(
                             lines[j]
                             for j in range(max(0, line_idx - 2), line_idx)
-                            if not _ORCID_ANY_RE.search(lines[j])
-                            and not _EDITORIAL_CONTEXT_RE.search(lines[j])
+                            if not _EDITORIAL_CONTEXT_RE.search(lines[j])
                         )
+                        # What stands behind the iD before this one: "0000-...; Bo Reed".
+                        prev_ctx = _ORCID_ANY_RE.split(above)[-1]
                         if prev_ctx:
                             owner = _match_author_in_context(
                                 prev_ctx, authors, prefer_rightmost=True
@@ -621,19 +911,35 @@ class AuthorOrcidHarvester:
             if isinstance(p, int):
                 lines_by_page.setdefault(p, []).append(ln)
 
-        attached = 0
+        found: list[tuple[int, str, list[float], str, str]] = []
         for page, canonical, bbox in deduped:
-            if canonical in claimed:
-                continue
             p_lines = lines_by_page.get(page)
             if not p_lines:
                 continue
             left_text, right_text, is_editorial = _left_and_right_text_from_lines(bbox, p_lines)
-            if is_editorial:
+            if not is_editorial:
+                left_clean = _TRAILING_ORCID_LABEL_RE.sub("", left_text).strip()
+                found.append((page, canonical, bbox, left_clean, right_text))
+        full_names = _full_names(authors)
+        # Pages whose icons stand in front of the names: one opens a line, with a name behind it.
+        icons_in_front = {
+            page
+            for page, _canonical, _bbox, left_clean, right_text in found
+            if not _NAME_WORD_RE.search(left_clean) and _opening_author(right_text, full_names)
+        }
+
+        attached = 0
+        for page, canonical, bbox, left_clean, right_text in found:
+            if canonical in claimed:
                 continue
-            left_clean = _TRAILING_ORCID_LABEL_RE.sub("", left_text).strip()
             has_left_name = bool(_NAME_WORD_RE.search(left_clean))
-            owner = _match_author_in_context(left_clean, authors, prefer_rightmost=True)
+            owner = _author_under_link(bbox, lines_by_page[page], full_names)
+            if owner is None and page in icons_in_front:
+                owner = _opening_author(right_text, full_names)
+            if owner is None:
+                owner = _match_author_in_context(left_clean, authors, prefer_rightmost=True)
+                if owner is not None and _names_somebody_behind(left_clean, owner):
+                    continue
             if owner is None:
                 owner = _match_author_by_initials(left_clean, authors)
             if right_text and (

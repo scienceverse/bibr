@@ -106,6 +106,7 @@ CANCELLED_HTTP_STATUS = 410
 _RESULT_GZIP_MIN_BYTES = 1000
 # Maximum job_ids accepted per bulk status/results request.
 BULK_JOBS_MAX_IDS = 500
+_BAD_JOB_IDS_DETAIL = "job_ids must be non-empty strings of valid Unicode text"
 # A job id fit for a download's file name (ids are uuid hex).
 _SAFE_FILE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -572,11 +573,19 @@ def build_job_store(settings) -> JobStore:
 
     ``JOBS_STORE=redis`` needs a URL (``JOBS_REDIS_URL``, else ``REDIS_URL``) and
     the optional ``redis`` dependency; both are checked here, before any model
-    loads, and reported as :class:`bibr.exceptions.ConfigurationError`.
+    loads, and reported as :class:`bibr.exceptions.ConfigurationError`. So is
+    ``JOBS_TTL_SECONDS``: only the server uses it, and as a check of the settings it
+    would stop every other bibr command too.
     """
     from bibr.exceptions import ConfigurationError
 
     jobs = settings.jobs
+    if jobs.ttl_seconds < 1:
+        raise ConfigurationError(
+            f"JOBS_TTL_SECONDS is {jobs.ttl_seconds}, so a finished job would be gone before its "
+            "client could fetch the result. Set it to at least 1, or remove it for the default "
+            "of one hour."
+        )
     replica_id = jobs.replica_id or default_replica_id()
     if jobs.store == "memory":
         return MemoryJobStore(replica_id=replica_id)
@@ -665,6 +674,9 @@ class JobPayload:
 #: Bounds how long shutdown spends recording the jobs it abandons; a store that has not
 #: answered by then leaves them to its own cleanup (the Redis store's owner leases).
 _SHUTDOWN_RECORD_SECONDS = 5.0
+
+#: How often the queue looks whether the worker that replaces a dead one is ready.
+_RESTART_POLL_SECONDS = 0.25
 
 
 class JobDispatcher:
@@ -769,9 +781,15 @@ class JobDispatcher:
         await self._idle.wait()
 
     async def _next_job(self) -> tuple[str, JobPayload]:
-        while not self._waiting:
-            self._job_added.clear()
-            await self._job_added.wait()
+        while True:
+            while not self._waiting:
+                self._job_added.clear()
+                await self._job_added.wait()
+            if not getattr(self._tracker, "restarting", False):
+                break
+            # Without a worker every job would fail at once. Until the new one is
+            # ready the jobs stay queued, where they can still be cancelled.
+            await asyncio.sleep(_RESTART_POLL_SECONDS)
         job_id = next(iter(self._waiting))
         return job_id, self._waiting.pop(job_id)
 
@@ -934,6 +952,20 @@ async def _run_job(
                 http_status=500,
                 error={"detail": "internal job error"},
             )
+
+
+def _is_id_text(value: object) -> bool:
+    """A non-empty string with a UTF-8 form.
+
+    JSON can spell half a surrogate pair; neither an answer nor Redis can carry it.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def register_job_routes(
@@ -1099,7 +1131,7 @@ def register_job_routes(
         """Fetch status for up to 500 jobs in a single request (one Redis pipeline)."""
         try:
             body = await request.json()
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: nested too deeply
             return JSONResponse({"detail": "Invalid JSON body"}, status_code=400)
         if not isinstance(body, dict) or not isinstance(body.get("job_ids"), list):
             return JSONResponse({"detail": "Body must be {'job_ids': [...]}"}, status_code=400)
@@ -1109,8 +1141,8 @@ def register_job_routes(
                 {"detail": f"At most {BULK_JOBS_MAX_IDS} job_ids per request"},
                 status_code=400,
             )
-        if not all(isinstance(jid, str) and jid for jid in raw_ids):
-            return JSONResponse({"detail": "job_ids must be non-empty strings"}, status_code=400)
+        if not all(_is_id_text(jid) for jid in raw_ids):
+            return JSONResponse({"detail": _BAD_JOB_IDS_DETAIL}, status_code=400)
         unique_ids = list(dict.fromkeys(raw_ids))
         if not unique_ids:
             return JSONResponse({"jobs": {}, "missing": []})
@@ -1139,7 +1171,7 @@ def register_job_routes(
 
         try:
             body = await request.json()
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: nested too deeply
             return JSONResponse({"detail": "Invalid JSON body"}, status_code=400)
         if not isinstance(body, dict) or not isinstance(body.get("job_ids"), list):
             return JSONResponse({"detail": "Body must be {'job_ids': [...]}"}, status_code=400)
@@ -1149,8 +1181,8 @@ def register_job_routes(
                 {"detail": f"At most {BULK_JOBS_MAX_IDS} job_ids per request"},
                 status_code=400,
             )
-        if not all(isinstance(jid, str) and jid for jid in raw_ids):
-            return JSONResponse({"detail": "job_ids must be non-empty strings"}, status_code=400)
+        if not all(_is_id_text(jid) for jid in raw_ids):
+            return JSONResponse({"detail": _BAD_JOB_IDS_DETAIL}, status_code=400)
         fmt = str(body.get("format") or "jsonl-zst").strip().lower()
         if fmt not in ("jsonl-zst", "jsonl", "parquet", "bibr"):
             return JSONResponse(

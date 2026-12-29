@@ -70,13 +70,13 @@ def test_bzip2_member_is_refused_before_it_is_read():
 
 def test_bzip2_docx_is_corrupted_and_not_sniffed():
     from bibr.input.sniff import ZIP_MIME, detect_mime_type
-    from bibr.input.validate import _check_docx_corruption
+    from bibr.input.validate import _inspect_docx
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_BZIP2) as zf:
         zf.writestr("[Content_Types].xml", "<Types/>")
         zf.writestr("word/document.xml", "<document/>")
-    assert _check_docx_corruption(buf.getvalue()) is True
+    assert _inspect_docx(buf.getvalue())[0] is True
     assert detect_mime_type(buf.getvalue()) == ZIP_MIME
 
 

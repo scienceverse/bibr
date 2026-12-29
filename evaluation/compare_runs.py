@@ -257,6 +257,13 @@ def compare_eval_artifacts(
     }
 
 
+def _fmt_ci(ci_lo: float | None, ci_hi: float | None) -> str:
+    """Format a 95% confidence interval, guarding ``None`` bounds on ``n < 2`` slices."""
+    if ci_lo is None or ci_hi is None:
+        return "—"
+    return f"[{ci_lo:+.4f}, {ci_hi:+.4f}]"
+
+
 def evaluate_regression_gate(
     diff: Mapping[str, Any],
     *,
@@ -295,7 +302,7 @@ def evaluate_regression_gate(
         if delta < -tolerance and (significant or (ci_hi is not None and ci_hi < -tolerance)):
             failures.append(
                 f"{col} regressed: {block['mean_a']:.4f} -> {block['mean_b']:.4f} "
-                f"(delta={delta:+.4f}, 95% CI [{block['ci_lo']:+.4f}, {block['ci_hi']:+.4f}], "
+                f"(delta={delta:+.4f}, 95% CI {_fmt_ci(block.get('ci_lo'), ci_hi)}, "
                 f"wins={block['improved']}, losses={block['regressed']})"
             )
 
@@ -312,7 +319,7 @@ def evaluate_regression_gate(
                     failures.append(
                         f"slice {dim}={val} (n={sdata['n']}) {col} regressed: "
                         f"{block['mean_a']:.4f} -> {block['mean_b']:.4f} "
-                        f"(delta={delta:+.4f}, 95% CI [{block['ci_lo']:+.4f}, {block['ci_hi']:+.4f}])"
+                        f"(delta={delta:+.4f}, 95% CI {_fmt_ci(block.get('ci_lo'), block.get('ci_hi'))})"
                     )
 
     return failures
@@ -347,7 +354,7 @@ def render_markdown_report(diff: Mapping[str, Any], failures: list[str] | None =
             sig = f"{sig} (p={b['mcnemar_p']:.3f})"
         return (
             f"| `{name}` | {b['mean_a']:.4f} | {b['mean_b']:.4f} | {b['delta']:+.4f} "
-            f"| [{b['ci_lo']:+.4f}, {b['ci_hi']:+.4f}] "
+            f"| {_fmt_ci(b.get('ci_lo'), b.get('ci_hi'))} "
             f"| +{b['improved']} / -{b['regressed']} / ={b['unchanged']} | {sig} |"
         )
 

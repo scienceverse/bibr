@@ -22,21 +22,18 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
-from itertools import pairwise
 
 from bibr.models import PaperReference
 from bibr.paper_contents import CitationCandidate, PaperSentence, PaperXref
-from bibr.utils.text import IN_PRESS_LABEL, collapse_ws
+from bibr.utils.text import IN_PRESS_LABEL, collapse_ws, normalize_doi
 
 # ---------------------------------------------------------------------------
 # Author family extraction
 # ---------------------------------------------------------------------------
 
-# Capitalized name token — allows hyphens, apostrophes, Latin extended.
-_FAMILY_CORE = r"[A-Z][a-zA-ZÀ-ɏḀ-ỿ'\-]+"
 _HYPHENATED_INITIALS_RE = re.compile(r"[A-Z]\.?(?:[-\u2010\u2011][A-Z]\.?)+")
 
 
@@ -101,6 +98,10 @@ def _is_caps_name_end(tokens: list[str]) -> bool:
     return letters > (_MAX_INITIALS_AFTER_CAPS_FAMILY if after_caps else _MAX_TRAILING_INITIALS)
 
 
+# "Z. Fu", "J.-P. de Ruiter": how some lists print every name but the first.
+_INITIALS_FIRST_RE = re.compile(r"(?:[^\W\d_]\.[\s\-\u2010\u2011]*)+(?=[^\W\d_]{2})")
+# "Harrell FE Jr", "Owens AP 3rd".
+_GENERATION_RE = re.compile(r"\s+(?:[JS]r|[2-9](?:nd|rd|th)|I{2,3}|IV)\.?$")
 # "Lohmann J Butz MV": initials after a name end it, so what follows them is
 # the next author, whose comma was lost.
 _LOST_COMMA_RE = re.compile(r"((?<=[a-zß-ɏḀ-ỿ]) [A-Z]{1,3})\s+(?=[A-ZÀ-Þ][a-zß-ɏḀ-ỿ'’\-]+ )")
@@ -114,7 +115,9 @@ def extract_families(authors_str: str | None, *, rules: bool = False) -> list[st
     ("Fei-Fei"), continuation dots ". . ." and "and"/"&" connectors.
 
     With *rules* (a run with no LLM, see ``match_with_candidates``) a surname
-    printed in capitals is read as one (``_is_initials``, ``_is_caps_family``).
+    printed in capitals is read as one (``_is_initials``, ``_is_caps_family``),
+    and a list of "Family Initials" may hold a few parts of another form: a
+    study group, an "et al." before the last name.
     """
     if not authors_str:
         return []
@@ -142,8 +145,13 @@ def extract_families(authors_str: str | None, *, rules: bool = False) -> list[st
         name for part in vancouver_parts for name in _LOST_COMMA_RE.sub(r"\1,", part).split(",")
     ]
     vancouver_families: list[str] = []
+    others = 0
     for part in vancouver_parts:
         part = re.sub(r"^(?:and|&)\s+", "", part, flags=re.IGNORECASE)
+        if rules:
+            if _ET_AL_RE.fullmatch(part.rstrip(".")):
+                continue
+            part = _GENERATION_RE.sub("", part)
         tokens = part.rstrip(".").split()
         suffix_start = len(tokens)
         # The last word of "Family Initials" is the initials, as long as it
@@ -160,14 +168,17 @@ def extract_families(authors_str: str | None, *, rules: bool = False) -> list[st
                 break
             suffix_start -= 1
         if suffix_start == len(tokens) or suffix_start == 0:
-            vancouver_families = []
-            break
+            if not rules or not vancouver_families:
+                vancouver_families = []
+                break
+            others += 1
+            suffix_start = len(tokens)
         family = " ".join(tokens[:suffix_start]).strip()
         if not family:
             vancouver_families = []
             break
         vancouver_families.append(family)
-    if vancouver_families:
+    if vancouver_families and 2 * others <= len(vancouver_families):
         return vancouver_families
 
     families: list[str] = []
@@ -175,6 +186,10 @@ def extract_families(authors_str: str | None, *, rules: bool = False) -> list[st
     while i < len(parts):
         cur = parts[i]
         following = parts[i + 1] if i + 1 < len(parts) else None
+        if rules and (in_front := _INITIALS_FIRST_RE.match(cur)):
+            families.append(cur[in_front.end() :])
+            i += 1
+            continue
         if _is_initials(cur, caps_surnames=rules) and not (
             rules and _is_caps_family(cur, following, last=i + 2 == len(parts))
         ):
@@ -278,10 +293,10 @@ def _family_key(family: str, *, rules: bool = False) -> str:
 
     Strips trailing possessive ``’s`` / ``’s`` / ``‘s``
     ("Perruchet’s" -> "perruchet", "Andersson’s" -> "andersson"),
-    trailing lone apostrophes, trailing punctuation, and lowercases. With
-    *rules*, also leading marker characters ("*Berg", "†Berg").
+    trailing lone apostrophes, trailing punctuation, a "Jr" or "III", and
+    lowercases. With *rules*, also leading marker characters ("*Berg", "†Berg").
     """
-    s = family.strip()
+    s = _GENERATION_RE.sub("", family.strip())
     if rules:
         s = _LEADING_NON_WORD_RE.sub("", s)
     s = s.rstrip(",.").lower().translate(_APOS_FOLD)
@@ -346,17 +361,104 @@ class _RefIdx:
     # The words of the whole author string, or of the title that stands in its
     # place (``_whole_name_words``)
     whole_name: tuple[str, ...] = ()
+    entry: PaperReference | None = None
 
 
 _NON_WORD_RE = re.compile(r"[\W_]+")
 # What tells two entries with the same authors, year and title apart: the
 # issues of a series, the parts of a work, the editions of a book
-_WORK_FIELDS = ("volume", "issue", "first_page", "last_page", "doi", "edition", "version")
+_WORK_FIELDS = ("volume", "issue", "first_page", "last_page", "edition", "version")
+# How much of two titles must agree for one work printed in other words ("vs.", "versus")
+_SAME_TITLE_RATIO = 0.9
+# Minimum folded alphanumeric length for an informative title (blocks empty / trivial
+# placeholders from getting a spurious SequenceMatcher ratio of 1.0).
+_MIN_TITLE_ALNUM = 4
+_CONTAINER_GLOSS_RE = re.compile(r"\([^)]*\)")
+_CONTAINER_STOPWORDS = frozenset({"of", "the", "and", "in", "for", "on"})
 
 
 def _folded_alnum(text: str | None) -> str:
     """The letters and digits of ``text``, lowercased and without diacritics."""
     return _NON_WORD_RE.sub("", _fold(text))
+
+
+def _canonical_doi(doi: str | None) -> str:
+    """Normalized bare DOI (lowercased, preserving suffix punctuation), or ``""``."""
+    cleaned = normalize_doi(doi)
+    return cleaned.lower() if cleaned else ""
+
+
+def _doi_key_for_conflict(doi: str | None) -> str:
+    """DOI representation for conflict detection (preserves punctuation even on raw strings)."""
+    if not doi or not doi.strip():
+        return ""
+    return _canonical_doi(doi) or re.sub(r"\s+", "", doi).lower()
+
+
+def _container_tokens(text: str | None) -> list[str]:
+    """Folded significant tokens of a journal/book container."""
+    folded = _fold(text).replace("&amp;", " and ").replace("&", " and ")
+    return [t for t in re.split(r"[^\w]+", folded) if t and t not in _CONTAINER_STOPWORDS]
+
+
+def _token_abbreviates(short: str, long: str) -> bool:
+    """Whether *short* can be an ISO 4 truncation or contraction of *long*."""
+    if short == long:
+        return True
+    if not short or not long or len(short) > len(long):
+        return False
+    if short.isdigit() or long.isdigit() or (len(short) == 1 and len(long) == 1):
+        return False
+    if long.startswith(short):
+        return True
+    if len(short) < 3 or short[0] != long[0]:
+        return False
+    rest = iter(long)
+    return all(ch in rest for ch in short)
+
+
+def _container_token_lists_match(ta: list[str], tb: list[str]) -> bool:
+    """Whether two non-empty container token lists represent the same venue."""
+    if ta == tb:
+        return True
+    short, long = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
+    if len(short) == 1 and len(long) > 1 and short[0] == "".join(t[0] for t in long):
+        return True
+    if len(ta) != len(tb):
+        return False
+    return all(
+        _token_abbreviates(x, y) or _token_abbreviates(y, x) for x, y in zip(ta, tb, strict=True)
+    )
+
+
+def _containers_compatible(a: str | None, b: str | None) -> bool:
+    """Whether two containers are compatible (same journal, abbreviation, or one omitted)."""
+    variants_a = [
+        tokens
+        for raw in (
+            a or "",
+            _CONTAINER_GLOSS_RE.sub(" ", a or ""),
+            (a or "").partition(":")[0],
+        )
+        if (tokens := _container_tokens(raw))
+    ]
+    variants_b = [
+        tokens
+        for raw in (
+            b or "",
+            _CONTAINER_GLOSS_RE.sub(" ", b or ""),
+            (b or "").partition(":")[0],
+        )
+        if (tokens := _container_tokens(raw))
+    ]
+    if not variants_a or not variants_b:
+        return True
+    return any(_container_token_lists_match(ta, tb) for ta in variants_a for tb in variants_b)
+
+
+def _is_informative_title(folded_title: str) -> bool:
+    """Whether a folded alphanumeric title carries enough signal to identify a work."""
+    return len(folded_title) >= _MIN_TITLE_ALNUM and any(ch.isalpha() for ch in folded_title)
 
 
 def _is_same_work(a: PaperReference, b: PaperReference) -> bool:
@@ -368,7 +470,40 @@ def _is_same_work(a: PaperReference, b: PaperReference) -> bool:
         )
         if printed_a and printed_b and printed_a != printed_b:
             return False
-    return True
+    doi_a, doi_b = _doi_key_for_conflict(a.doi), _doi_key_for_conflict(b.doi)
+    if doi_a and doi_b and doi_a != doi_b:
+        return False
+    canon_a = _canonical_doi(a.doi)
+    same_doi = bool(canon_a) and canon_a == _canonical_doi(b.doi)
+    return same_doi or _containers_compatible(a.container, b.container)
+
+
+def _is_listed_again(a: PaperReference, b: PaperReference) -> bool:
+    """Whether two entries of one first author and year print one work in other words.
+
+    "Flexibility vs. efficiency?" and "Flexibility versus efficiency?" are one work when both
+    print the same normalized DOI, or the same volume and first page in compatible containers,
+    and nothing that differs.
+    """
+
+    def same(field: str) -> bool:
+        printed = _folded_alnum(getattr(a, field, None))
+        return bool(printed) and printed == _folded_alnum(getattr(b, field, None))
+
+    doi_a = _canonical_doi(a.doi)
+    same_doi = bool(doi_a) and doi_a == _canonical_doi(b.doi)
+    same_locator = (
+        same("volume") and same("first_page") and _containers_compatible(a.container, b.container)
+    )
+    if not (same_doi or same_locator) or not _is_same_work(a, b):
+        return False
+    first, second = _folded_alnum(a.title), _folded_alnum(b.title)
+    if not (_is_informative_title(first) and _is_informative_title(second)):
+        return False
+    return (
+        re.findall(r"\d+", first) == re.findall(r"\d+", second)
+        and SequenceMatcher(None, first, second, autojunk=False).ratio() >= _SAME_TITLE_RATIO
+    )
 
 
 def _build_ref_index(
@@ -408,9 +543,14 @@ def _build_ref_index(
             families=families,
             is_in_press=is_in_press,
             family_key_sets=tuple(frozenset(_family_keys_for(f, rules=rules)) for f in families),
-            duplicate_key=(authors, year, title) if rules and authors and title else None,
+            duplicate_key=(
+                (authors, year, title)
+                if rules and authors and _is_informative_title(title)
+                else None
+            ),
             authors=names,
             whole_name=whole_name,
+            entry=r,
         )
         refs.append(idx)
         if idx.duplicate_key is not None:
@@ -431,9 +571,15 @@ def _build_ref_index(
 _YEAR_RE = re.compile(r"\b(?P<year>\d{4})(?P<suffix>[a-z])?\b")
 # A long group can contain dozens of short works. Limit a single citation
 # below after splitting on the separators, not the entire parenthesis. An
-# abbreviation in parentheses of its own is part of the group: "(see the
-# Behavioral Trials (ORBIT) model; Czajkowski, 2015)".
-_PAREN_CHUNK_RE = re.compile(r"\(((?:[^()]|\([^()\d]*+\))++)\)")
+# abbreviation or non-year qualifier in parentheses of its own is part of the
+# group: "(see the Behavioral Trials (ORBIT) model; Czajkowski, 2015)",
+# "(see Study 1 (N = 45); Smith, 2020)", "(Experiment 2; Smith, 2020)".
+# Nested parens containing a 4-digit publication year are excluded so
+# narrative citations inside parentheticals ("(as Smith (2010) and ...)")
+# continue to flow through the narrative matcher.
+_PAREN_CHUNK_RE = re.compile(
+    r"\(((?:[^()]|\((?![^()]*(?<!\d)(?:1[5-9]|20)\d{2}(?!\d))[^()]*+\))++)\)"
+)
 _YEAR_PAREN_RE = re.compile(r"\(\s*(\d{4})([a-z])?\s*\)")
 # Year at the OPEN of a paren, allowing trailing content: "(2010; Study 1)",
 # "(2010, p. 5)", "(2010a, 2010b)", "(1954/2004)". Does NOT match
@@ -495,8 +641,11 @@ _AND_OTHERS_PAT = (
     r"|и\s+др"
     r")(?!\w)"
 )
+# "Zhang K. et al. (2025)", where another Zhang published in the same year.
+_INITIALS_PAT = r"(?:,?\s+(?:" + _UPPER_LATIN_CLS + r"\.[\s\-]?){1,3}(?=,?\s*et\s+al))?"
 _NARRATIVE_NAMES_PAT = (
     _FAMILY_PHRASE_PAT
+    + _INITIALS_PAT
     + "(?:"
     + "(?:[,]\\s+"
     + _FAMILY_PHRASE_PAT
@@ -522,13 +671,16 @@ _SEPARATED_POSSESSIVE_PREFIX_RE = re.compile(
 )
 
 
+# What shows that a common word is an author's name: "First et al.", "First & Gibbon".
+_AFTER_NAME_RE = re.compile(r"[\s,]*(?:et[\s.,]*al\b|(?:&|and\b)\s*" + _UPPER_LATIN_CLS + ")")
+
+
 def _extract_families_from_span(span: str) -> list[str]:
     """Pull family-name tokens out of a candidate span (before year)."""
     span = _YEAR_RE.split(span, maxsplit=1)[0]
-    raw = _FAMILY_MULTI_RE.findall(span)
     out: list[str] = []
-    for t in raw:
-        t = t.strip().rstrip(",.")
+    for match in _FAMILY_MULTI_RE.finditer(span):
+        t = match.group().strip().rstrip(",.")
         if not t:
             continue
         words = t.split()
@@ -541,7 +693,10 @@ def _extract_families_from_span(span: str) -> list[str]:
             for word in words
             if word[:1].isupper() or re.match(r"^[dDlL][" + _APOS + r"][A-Z]", word)
         ]
-        if not family_words or all(word in _STOP_WORDS for word in family_words):
+        if not family_words or (
+            all(word in _STOP_WORDS for word in family_words)
+            and not _AFTER_NAME_RE.match(span, match.end())
+        ):
             continue
         out.append(" ".join(words))
     return out
@@ -564,6 +719,8 @@ class _Candidate:
     bare: bool = True
     # The words of a listed whole name (``_RefIdx.whole_name``) the names end in
     whole_name: tuple[str, ...] = ()
+    # The initials printed before the names of a citation in running text ("X. Zhang et al.")
+    initials: str = ""
 
 
 # "et al." as the papers print it. A citation with this after its family cites
@@ -614,7 +771,7 @@ def _suffixes(text: str, end: int, suffix: str | None) -> list[str | None]:
     return suffixes
 
 
-_WORK_SEPARATOR_RE = re.compile(r"(?:,\s*|[,\s](?:and|&|see(?: also)?|in)\s+)\Z")
+_WORK_SEPARATOR_RE = re.compile(r"(?:[,:]\s*|[,\s](?:and|&|see(?: also)?|in)\s+)\Z")
 
 
 def _parenthetical_parts(chunk: str) -> list[str]:
@@ -836,6 +993,7 @@ def _find_candidates(
             else lookback_start + pm.start()
         )
         span_end = close + 1 if close != -1 else ym.end()
+        initials = _INITIALS_BEFORE_RE.search(text[max(0, prefix_start - 12) : prefix_start])
         # The years of these names end where another work is named: "Smith
         # (2008, as cited in Jones, 2024)".
         paren_body = ""
@@ -863,6 +1021,7 @@ def _find_candidates(
                         surface_kind=surface_kind,
                         bare=surface_kind == "standard" and _is_bare(prefix),
                         whole_name=_listed_whole_name(search_region, whole_names),
+                        initials=initials.group().strip() if initials else "",
                     )
                 )
 
@@ -921,51 +1080,99 @@ def _find_candidates(
     return out
 
 
+def neighbours_in_section(
+    sentences: Iterable[PaperSentence],
+) -> Iterator[tuple[PaperSentence, PaperSentence]]:
+    """Each sentence with the one before it in its section.
+
+    Rows of other sections can stand in between: the keywords and dates at the
+    foot of a title page interrupt its last sentence.
+    """
+    last: dict[int | None, PaperSentence] = {}
+    for sent in sentences:
+        if (before := last.get(sent.section_id)) is not None:
+            yield before, sent
+        last[sent.section_id] = sent
+
+
+# The rows a citation group can run over: two page breaks and a figure between them.
+_MAX_GROUP_ROWS = 4
+# Two works or more up to the full stop, in a bracket that the paper never closes.
+_UNCLOSED_GROUP_RE = re.compile(
+    r"\((?:[^;]*(?<!\d)(?:1[5-9]|20)\d{2}[a-z]?\s*;)+[^;]*(?<!\d)(?:1[5-9]|20)\d{2}[a-z]?\s*\.\s*"
+)
+
+
 def _interrupted_groups(
     sentences: list[PaperSentence], *, rules: bool, whole_names: Collection[tuple[str, ...]] = ()
 ) -> dict[int, list[_Candidate]]:
     """Find complete works in citation groups interrupted by a paragraph break.
 
     PDF column and page boundaries can leave "(Lee, 2020;" on one row and
-    "Shah, 2021)" on the next. Match the group together, then restore each
-    span to its own sentence. A work cut by the boundary belongs to the
-    sentence that prints its year; with years on both sides it is left out.
+    "Shah, 2021)" on the next of the section. Match the group together, then
+    restore each span to its own sentence. A work cut by the boundary belongs
+    to the sentence that prints its year; with years on both sides it is left
+    out.
     """
     fragments: dict[int, list[_Candidate]] = defaultdict(list)
-    for left, right in pairwise(sentences):
-        if not left.text or not right.text or left.section_id != right.section_id:
+    # The rows of the group left open in each section, from where to where it runs.
+    unclosed: dict[int | None, list[tuple[PaperSentence, int, int]]] = {}
+    for sent in sentences:
+        if not sent.text:
             continue
-        start = left.text.rfind("(")
-        if start < 0 or ")" in left.text[start:]:
-            continue
-        end = right.text.find(")")
-        if end < 0 or "(" in right.text[:end]:
-            continue
-        head, tail = left.text[start:], right.text[: end + 1]
-        if ";" not in head and ";" not in tail:
-            continue
-        if not (_EXTRA_YEAR_RE.search(head) and _EXTRA_YEAR_RE.search(tail)):
-            continue
-        boundary = len(head) + 1
-        group = head + " " + tail
-        for cand in _find_candidates(group, left.text_id, rules=rules, whole_names=whole_names):
-            if cand.end <= len(head):
-                sent, offset = left, start
-            elif not _EXTRA_YEAR_RE.search(head, cand.start):
-                sent, offset = right, -boundary
+        if rows := unclosed.pop(sent.section_id, None):
+            close = sent.text.find(")")
+            if "(" not in sent.text[: close if close >= 0 else None]:
+                rows.append((sent, 0, close + 1 if close >= 0 else len(sent.text)))
+                if close >= 0:
+                    _read_group(rows, fragments, rules=rules, whole_names=whole_names)
+                elif len(rows) < _MAX_GROUP_ROWS:
+                    unclosed[sent.section_id] = rows
+                    continue
+        start = sent.text.rfind("(")
+        if start >= 0 and ")" not in sent.text[start:]:
+            rows = [(sent, start, len(sent.text))]
+            if rules and _UNCLOSED_GROUP_RE.fullmatch(sent.text, start):
+                _read_group(rows, fragments, rules=rules, whole_names=whole_names, close=")")
             else:
-                continue
-            begin = max(cand.start + offset, 0)
+                unclosed[sent.section_id] = rows
+    return fragments
+
+
+def _read_group(
+    rows: list[tuple[PaperSentence, int, int]],
+    fragments: dict[int, list[_Candidate]],
+    *,
+    rules: bool,
+    whole_names: Collection[tuple[str, ...]],
+    close: str = "",
+) -> None:
+    """Add the works of one group to the *fragments* of the rows that print them.
+
+    *close* is the bracket that the rows do not print.
+    """
+    group = " ".join(sent.text[start:end] for sent, start, end in rows) + close
+    if not _EXTRA_YEAR_RE.search(group):
+        return
+    for cand in _find_candidates(group, rows[0][0].text_id, rules=rules, whole_names=whole_names):
+        at = 0
+        printed = []
+        for sent, start, end in rows:
+            first, last = max(cand.start, at), min(cand.end, at + end - start)
+            if first < last and _EXTRA_YEAR_RE.search(group, first, last):
+                printed.append((sent, first - at + start, last - at + start))
+            at += end - start + 1
+        if len(printed) == 1:
+            sent, first, last = printed[0]
             fragments[sent.text_id].append(
                 replace(
                     cand,
                     text_id=sent.text_id,
-                    start=begin,
-                    end=cand.end + offset,
-                    raw=sent.text[begin : cand.end + offset],
+                    start=first,
+                    end=last,
+                    raw=sent.text[first:last],
                 )
             )
-    return fragments
 
 
 # ---------------------------------------------------------------------------
@@ -1192,6 +1399,10 @@ def _tie_key(ref: _RefIdx, cand: _Candidate, reading: _Reading) -> tuple[bool, i
     return count_ok, order_ok, any_author
 
 
+_PLAIN_INITIALS_RE = re.compile("[A-Z]{1,3}")
+_INITIALS_BEFORE_RE = re.compile(r"(?<!\w)(?:[A-Z]\.[\s\-]?){1,3}$")
+
+
 def _match_first_initials(tied: list[_RefIdx], cand: _Candidate) -> _RefIdx | None:
     """Disambiguate "Park J. et al." or "J. Park et al." by printed initials.
 
@@ -1203,20 +1414,28 @@ def _match_first_initials(tied: list[_RefIdx], cand: _Candidate) -> _RefIdx | No
     family = cand.families[0]
     name = _ET_AL_RE.split(cand.raw, maxsplit=1)[0].strip(" (,")
     before, found, after = name.partition(family)
-    initials = after.strip(" ,") or before.strip()
+    initials = after.strip(" ,") or before.strip() or cand.initials
     if not found or not _is_dotted_initials(initials):
         return None
     cited = _folded_alnum(initials)
     matches = []
     for ref in tied:
-        if not ref.authors or not ref.authors.startswith(family + ","):
+        if not ref.authors or not ref.authors.startswith((family + ",", family + " ")):
             return None
         printed = ref.authors[len(family) + 1 :].partition(",")[0].strip()
-        if not _is_dotted_initials(printed):
+        if not _is_dotted_initials(printed) and not _PLAIN_INITIALS_RE.fullmatch(printed):
             return None
         if _folded_alnum(printed).startswith(cited):
             matches.append(ref)
     return matches[0] if len(matches) == 1 else None
+
+
+def _opens_with(ref: _RefIdx, families: Sequence[str]) -> bool:
+    """Whether the first authors of *ref* are *families*, in this order."""
+    return len(families) <= len(ref.family_key_sets) and all(
+        _overlap_prefix(_whole_name_keys(family), keys)
+        for family, keys in zip(families, ref.family_key_sets, strict=False)
+    )
 
 
 def _break_tie(tied: list[_RefIdx], cand: _Candidate, reading: _Reading) -> _RefIdx | None:
@@ -1227,7 +1446,7 @@ def _break_tie(tied: list[_RefIdx], cand: _Candidate, reading: _Reading) -> _Ref
     both end in "Education"). Otherwise the best-ranked reference wins if it
     fits the author count and strictly out-ranks every other on ``_tie_key``;
     two references that fit equally stay tied (a bare "et al." does not tell a
-    three-author reference from a six-author one).
+    three-author reference from a six-author one), unless they are one work.
     """
     if cand.families:
         first_cited = _whole_name_keys(cand.families[0])
@@ -1239,13 +1458,29 @@ def _break_tie(tied: list[_RefIdx], cand: _Candidate, reading: _Reading) -> _Ref
         if len(first) == 1:
             return first[0]
         tied = first or tied
+        # "Brand, Müller, et al." names the second author because another work of the
+        # year opens with Brand too; its fourth author can also be a Müller.
+        in_order = [ref for ref in tied if _opens_with(ref, cand.families)]
+        if len(in_order) == 1:
+            return in_order[0]
         if identified := _match_first_initials(tied, cand):
             return identified
     ranked = sorted(
         ((_tie_key(ref, cand, reading), ref) for ref in tied), key=lambda p: p[0], reverse=True
     )
     best_key, best = ranked[0]
-    if best_key[0] and best_key > ranked[1][0]:
+    if not best_key[0]:
+        return None
+    top = [ref for key, ref in ranked if key == best_key]
+    if len(top) == 1:
+        return best
+    # The first of those that fit equally well, when every pair among them is
+    # one work listed again (pairwise check prevents nontransitive chains where
+    # entry 0 omits a field on which entries 1 and 2 disagree).
+    entries = [ref.entry for ref in top if ref.entry is not None]
+    if len(entries) == len(top) and all(
+        _is_listed_again(a, b) for i, a in enumerate(entries) for b in entries[i + 1 :]
+    ):
         return best
     return None
 
@@ -1324,6 +1559,21 @@ def _year_pool(
     return pool
 
 
+def _lettered_refs(
+    cand: _Candidate,
+    by_year: dict[tuple[int | None, str | None], list[_RefIdx]],
+) -> list[_RefIdx]:
+    """The references of a candidate's year that carry a letter it does not print."""
+    if cand.year is None or cand.year_suffix:
+        return []
+    return [
+        ref
+        for (year, suffix), refs in by_year.items()
+        if year == cand.year and suffix
+        for ref in refs
+    ]
+
+
 def _listed_compact_names(
     by_year: dict[tuple[int | None, str | None], list[_RefIdx]],
 ) -> frozenset[str]:
@@ -1369,6 +1619,20 @@ _READING_EVIDENCE = {
 _READING_CONFIDENCE = {"exact": 0.95, "tie_break": 0.9, "prefix": 0.8, "fuzzy": 0.7}
 
 
+def _match_letters(pool: list[_RefIdx], cand: _Candidate) -> _RefIdx | None:
+    """The one work whose first author is spelt by all the letters in front of the year.
+
+    An accent set apart splits a name ("Villé ger et al.", for Villéger), and
+    a name can go on in lower case ("Al saleh et al.").
+    """
+    names = _ET_AL_RE if cand.has_et_al else _YEAR_RE
+    letters = _folded_alnum(names.split(cand.raw, maxsplit=1)[0])
+    if len(letters) < _FUZZY_MIN_LEN:
+        return None
+    spelt = [ref for ref in pool if ref.families and _folded_alnum(ref.families[0]) == letters]
+    return spelt[0] if len(spelt) == 1 else None
+
+
 def _match_reading(
     cand: _Candidate,
     by_year: dict[tuple[int | None, str | None], list[_RefIdx]],
@@ -1382,14 +1646,24 @@ def _match_reading(
     named = [ref for ref in pool if cand.whole_name and ref.whole_name == cand.whole_name]
     if len(named) == 1:
         return named[0], [], "exact"
-    if not pool:
-        return None, [], None
 
-    ref, tied, by_tie_break = _match_pool(pool, cand, _EXACT, break_ties=rules)
-    if ref is not None:
-        return ref, [], "tie_break" if by_tie_break else "exact"
-    if tied or not rules:
-        return None, tied, None
+    pools = [pool]
+    if rules:
+        # Some papers print the letters of "2020a" and "2020b" only in the list.
+        pools.append(_lettered_refs(cand, by_year))
+        if cand.year_suffix:
+            # An entry with the letter comes before one that prints none.
+            pools.insert(0, by_year.get((cand.year, cand.year_suffix), []))
+    for refs in pools:
+        ref, tied, by_tie_break = _match_pool(refs, cand, _EXACT, break_ties=rules)
+        if ref is not None:
+            return ref, [], "tie_break" if by_tie_break else "exact"
+        if tied:
+            return None, tied, None
+    if not rules:
+        return None, [], None
+    if ref := _match_letters(pool, cand):
+        return ref, [], "exact"
     for reading in _LOOSE_READINGS:
         ref, tied, _by_tie_break = _match_pool(pool, cand, reading)
         if ref is not None:
@@ -1487,6 +1761,7 @@ def match_with_candidates(
 
     whole_names = {ref.whole_name for ref in refs if len(ref.whole_name) > 1 or ref.authors}
     interrupted = _interrupted_groups(body_sents, rules=rules, whole_names=whole_names)
+    unmatched: list[tuple[int, _Candidate]] = []
     for sent in body_sents:
         if not sent.text:
             continue
@@ -1558,6 +1833,7 @@ def match_with_candidates(
                     )
                 )
             else:
+                unmatched.append((len(candidates), cand))
                 candidates.append(
                     CitationCandidate(
                         text_id=cand.text_id,
@@ -1572,7 +1848,128 @@ def match_with_candidates(
                         rejection_reasons=("no_reference_match",),
                     )
                 )
+    if rules:
+        cited = {bib_id for found in candidates if found.accepted for bib_id in found.bib_ids}
+        for at, cand in unmatched:
+            if ref := _match_next_year(cand, refs, cited):
+                candidates[at] = replace(
+                    candidates[at],
+                    bib_ids=(ref.bib_id,),
+                    evidence=("family_match", "year_off_by_one"),
+                    confidence=0.6,
+                    accepted=True,
+                    rejection_reasons=(),
+                )
+                xrefs.append(
+                    PaperXref(
+                        xref_id=ref.bib_id,
+                        xref_type="bib",
+                        contents=collapse_ws(cand.raw),
+                        text_id=cand.text_id,
+                        tier="author-year",
+                    )
+                )
     return xrefs, ambiguous, candidates
+
+
+def _match_next_year(cand: _Candidate, refs: list[_RefIdx], cited: set[int]) -> _RefIdx | None:
+    """The one work of the authors cited that is listed under the year before or after.
+
+    A preprint is cited by its own year and listed by the journal's, or a year
+    is mistyped. Only for a work of several authors that is never cited by the
+    year in the list.
+    """
+    named = len(cand.families)
+    if cand.year is None or not (cand.has_et_al or named > 1):
+        return None
+    near = [
+        ref
+        for ref in refs
+        if ref.bib_id not in cited
+        and ref.year in (cand.year - 1, cand.year + 1)
+        and (len(ref.families) > named if cand.has_et_al else len(ref.families) == named)
+        and _opens_with(ref, cand.families)
+    ]
+    return near[0] if len(near) == 1 else None
+
+
+# "collected in May, 2020": a date, though a reference by May of that year is in the list.
+_IN_A_MONTH_RE = re.compile(
+    r"\b(?:in|on|since|until|till|from|during|of|to|through|by|and|between|early|mid|late|before"
+    r"|after|beg[aiu]n(?:ning|s)?|start(?:ed|ing|s)?|end(?:ed|ing|s)?|\d{1,2})"
+    r"[\s\-]+(?:January|February|March|April|May|June|July|August|September|October|November"
+    r"|December)$",
+    re.IGNORECASE,
+)
+# The year of a citation that is part of its sentence: "as Eccles, 1985, showed".
+_RUNNING_YEAR_RE = re.compile(r"(,?)\s+(1[5-9]\d{2}|20\d{2})([a-z])?(?![\w\-\u2010-\u2015/]|\.\d)")
+
+
+def match_running_citations(
+    sentences: Iterable[PaperSentence], references: list[PaperReference]
+) -> list[CitationCandidate]:
+    """Link the works that a sentence names outside parentheses.
+
+    eLife prints "as reported in Schurger et al., 2012, the potential ...". A
+    name beside a year can mean other things there, so a citation counts only
+    when the exact reading places all its names in one reference.
+    """
+    _refs, by_year, in_press_refs = _build_ref_index(references, rules=True)
+    out: list[CitationCandidate] = []
+    for sent in sentences:
+        text = sent.text or ""
+        seen, still_open = 0, [0, 0]
+        for year in _RUNNING_YEAR_RE.finditer(text):
+            for kind, (left, right) in enumerate((("(", ")"), ("[", "]"))):
+                still_open[kind] += text.count(left, seen, year.start()) - text.count(
+                    right, seen, year.start()
+                )
+            seen = year.start()
+            if max(still_open) > 0:
+                continue
+            names = _NARRATIVE_PREFIX_RE.search(text, max(0, year.start() - 120), year.start())
+            if names is None:
+                continue
+            families = _extract_families_from_span(names.group())
+            et_al = _has_et_al(names.group(), rules=True)
+            # "Reading 1985" is a place or a test as well.
+            if not families or not (year[1] or et_al or len(families) > 1):
+                continue
+            if _IN_A_MONTH_RE.search(text, max(0, year.start() - 30), year.start()):
+                continue
+            cand = _Candidate(
+                text_id=sent.text_id,
+                start=names.start(),
+                end=year.end(),
+                raw=text[names.start() : year.end()],
+                year=int(year[2]),
+                year_suffix=year[3],
+                families=families,
+                has_et_al=et_al,
+                bare=_is_bare(names.group()),
+            )
+            ref, _tied, reading = _match_reading(cand, by_year, in_press_refs, rules=True)
+            if (
+                ref is None
+                or reading not in ("exact", "tie_break")
+                or _score_ref(ref, cand)[0] < len(families)
+            ):
+                continue
+            out.append(
+                CitationCandidate(
+                    text_id=cand.text_id,
+                    start=cand.start,
+                    end=cand.end,
+                    raw=cand.raw,
+                    style="author-year",
+                    bib_ids=(ref.bib_id,),
+                    evidence=(*_READING_EVIDENCE[reading], "running_text"),
+                    confidence=_READING_CONFIDENCE[reading],
+                    accepted=True,
+                    rejection_reasons=(),
+                )
+            )
+    return out
 
 
 def match_with_ambiguous(
@@ -1695,6 +2092,38 @@ _ORGANISATION_WORDS = frozenset(
         "united",
         "university",
         "world",
+        # French, Spanish, Portuguese, Italian and German, as folded.
+        "agence",
+        "agencia",
+        "autorite",
+        "bundesamt",
+        "bundesministerium",
+        "centro",
+        "comite",
+        "conseil",
+        "consejo",
+        "conselho",
+        "gesellschaft",
+        "institut",
+        "instituto",
+        "istituto",
+        "kommission",
+        "ministere",
+        "ministerio",
+        "ministero",
+        "organizacao",
+        "organizacion",
+        "sociedad",
+        "sociedade",
+        "societa",
+        "societe",
+        "stiftung",
+        "universidad",
+        "universidade",
+        "universitat",
+        "universite",
+        "verband",
+        "zentrum",
     }
 )
 _ORGANISATION_CONNECTORS = frozenset({"of", "the", "for"})  # "and" joins people too
@@ -1717,30 +2146,55 @@ def _is_initials_of(cited: str, name: str) -> bool:
     capitals = sum(1 for char in letters if char.isupper())
     if not 2 <= len(letters) <= 8 or capitals < 2 or capitals * 2 < len(letters):
         return False
-    words = re.findall(r"[^\W\d_]+", _fold(name))
+    folded = _fold(name)
+    words = re.findall(r"[^\W\d_]+", folded)
+    # "Co-operation" gives one letter to "OECD".
+    joined = re.findall(r"[^\W\d_]+(?:[-‐‑][^\W\d_]+)*", folded)
     return (
         len(words) > 1
         and _reads_as_organisation(words)
         and _fold("".join(letters))
         in {
-            "".join(word[0] for word in words),
-            "".join(word[0] for word in words if word not in _ORG_INITIALS_SKIP),
+            "".join(word[0] for word in read if not skipped or word not in _ORG_INITIALS_SKIP)
+            for read in (words, joined)
+            for skipped in (False, True)
         }
     )
+
+
+# The short form an entry prints behind its organisation's name: "Nursing & Midwifery
+# Council (NMC)". "(Eds.)" and "(2nd ed.)" have no two capitals.
+_SHORT_FORM_RE = re.compile(
+    r"\w\s*[(\[]((?=[^()\[\]]*[A-Z][^()\[\]]*[A-Z])[^()\[\]]{2,20})[)\]][\s.,;]*$"
+)
+
+
+def _is_short_form_of(cited: str, name: str) -> bool:
+    """Whether the entry itself says that *cited* stands for its organisation."""
+    printed = _SHORT_FORM_RE.search(name)
+    return printed is not None and _folded_alnum(printed.group(1)) == _folded_alnum(cited)
 
 
 def _match_by_initials(pool: list[_RefIdx], cand: _Candidate) -> _RefIdx | None:
     """An organisation cited by its initials ("BCS"): the one reference of the
     year whose first author spells them out ("Bureau of Coastal Survey"), or
     whose whole author string does, for a name that itself has an "and" or a
-    comma. Two organisations ("WHO & UNHCR") each need their own initials.
+    comma, or that prints them behind the name. Two organisations ("WHO &
+    UNHCR") each need their own initials.
     """
+    cited = [_POSSESSIVE_RE.sub("", family) for family in cand.families]
     hits = []
     for ref in pool:
-        named = ref.families[:1] if len(cand.families) == 1 else ref.families
-        if (
-            len(named) == len(cand.families) and all(map(_is_initials_of, cand.families, named))
-        ) or (len(cand.families) == 1 and _is_initials_of(cand.families[0], ref.authors or "")):
+        if len(cited) > 1:
+            fits = len(ref.families) == len(cited) and all(
+                map(_is_initials_of, cited, ref.families)
+            )
+        else:
+            fits = any(
+                _is_initials_of(cited[0], name) or _is_short_form_of(cited[0], name)
+                for name in (*ref.families[:1], ref.authors or "")
+            )
+        if fits:
             hits.append(ref)
     return hits[0] if len(hits) == 1 else None
 

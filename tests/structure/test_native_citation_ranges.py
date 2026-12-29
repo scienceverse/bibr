@@ -37,16 +37,16 @@ def _article(citations, lists):
 
 
 @pytest.mark.parametrize(
-    "citations",
+    ("citations", "cited"),
     [
-        f"[{_xref('Study1', 1)}, {_xref('Study2', 2)}]",
-        f"[{_xref('Study1 Study2', '1, 2')}]",
-        f"[{_xref('Study1', 1)}–{_xref('Study2', 2)}]",
-        f"[{_xref('Study1', 1)}, {_xref('Study2', 2)}] and [{_xref('Study1', 1)}]",
+        (f"[{_xref('Study1', 1)}, {_xref('Study2', 2)}]", [1, 2]),
+        (f"[{_xref('Study1 Study2', '1, 2')}]", [1, 2]),
+        (f"[{_xref('Study1', 1)}–{_xref('Study2', 2)}]", [1, 2]),
+        (f"[{_xref('Study1', 1)}, {_xref('Study2', 2)}] and [{_xref('Study1', 1)}]", [1, 2, 1]),
     ],
 )
 @pytest.mark.parametrize("labels", [[1, 2], [None, None]])
-async def test_second_list_does_not_cite_the_first_list(citations, labels):
+async def test_second_list_does_not_cite_the_first_list(citations, cited, labels):
     contents = _article(citations, _ref_list("Background", labels) + _ref_list("Study", labels))
     settings = snapshot_settings()
     settings.EQUATION_EXTRACTION = False
@@ -56,8 +56,7 @@ async def test_second_list_does_not_cite_the_first_list(citations, labels):
     titles = {r.bib_id: r.title for r in paper.metadata.references}
     bib = [x for x in paper.contents.xrefs if x.xref_type == "bib"]
     assert [(titles[x.xref_id], x.tier) for x in bib] == [
-        ("Study paper 1", "native"),
-        ("Study paper 2", "native"),
+        (f"Study paper {number}", "native") for number in cited
     ]
     receipt = paper.contents.citation_receipt
     assert receipt.unique_linked_bib_fraction == 0.5

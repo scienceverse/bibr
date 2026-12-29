@@ -850,6 +850,43 @@ class TestExtractComparable:
         result = extract_comparable(paper)
         assert result["abstract"] == ""
 
+    def test_extract_real_paper_parity_with_json_export(self):
+        from bibr.input.file import InputFile
+        from bibr.models import PaperMetadata
+        from bibr.paper import Paper
+        from bibr.paper_contents import PaperContents
+        from bibr.validation import ValidationIssue
+        from evaluation.evaluate import extract_comparable, extract_comparable_from_json
+
+        paper = Paper(
+            input_file=InputFile(path="paper.pdf", file_hash="abc123"),
+            metadata=PaperMetadata(
+                title="Real Paper Title",
+                doi="10.1234/real.1",
+            ),
+            contents=PaperContents(
+                sentences=[], sections=[], tables=[], links=[], sections_text={}
+            ),
+            validation_issues=[
+                ValidationIssue(
+                    code="VAL_METADATA_MULTI_ITEM",
+                    severity="error",
+                    message="Multiple items detected on first page",
+                    blocking=True,
+                )
+            ],
+        )
+
+        from_obj = extract_comparable(paper)
+        from_json = extract_comparable_from_json(paper.export_to_json())
+
+        assert from_obj["file_name"] == "paper.pdf"
+        assert from_obj["abstained"] is True
+        assert from_obj["file_name"] == from_json["file_name"]
+        assert from_obj["abstained"] == from_json["abstained"]
+        assert from_obj["title"] == from_json["title"]
+        assert from_obj["doi"] == from_json["doi"]
+
 
 class TestScorePaper:
     def test_score_paper_perfect(self):
@@ -1559,7 +1596,7 @@ class TestArtifactProvenance:
         """
         from evaluation.evaluate import METRICS_VERSION
 
-        assert METRICS_VERSION == 8
+        assert METRICS_VERSION == 9
 
     def test_section_artifact_records_the_metrics_version(self, tmp_path):
         import json as _json

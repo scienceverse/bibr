@@ -129,3 +129,73 @@ def test_decode_loop_longer_than_the_search_window_is_collapsed():
     assert clean_ocr_content(loop + "Closing words.") == (
         "Intro paragraph. The results were robust. Closing words."
     )
+
+
+def test_shorter_catastrophic_decode_loop_below_2048_chars_is_collapsed():
+    # PaddleOCR-VL 1024-token text loops often land between 300 and 1,800 chars.
+    unit = "The treatment effect was significant. "
+    loop = "Opening sentence. " + unit * 20
+    assert 256 <= len(loop) < 2048
+    assert clean_ocr_content(loop) == "Opening sentence. The treatment effect was significant"
+
+    # Line-level decode loop below 2,048 chars.
+    line_loop = "\n".join(["Observed difference was statistically significant."] * 14)
+    assert 256 <= len(line_loop) < 2048
+    assert clean_ocr_content(line_loop) == "Observed difference was statistically significant."
+
+    # Formula decode loop below 2,048 chars.
+    formula_loop = r"\alpha_i + \beta_i + " * 25
+    assert 256 <= len(formula_loop) < 2048
+    assert clean_ocr_content(formula_loop, formula=True) == r"\alpha_i + \beta_i +"
+
+
+def test_short_repeat_filter_never_eats_legitimate_tables_or_citations():
+    # Legitimate repetitive HTML table with identical numeric / empty cells (<2048 chars).
+    html_table = (
+        "<table><thead><tr><th>Var</th><th>M</th><th>SD</th></tr></thead><tbody>"
+        + "<tr><td>Item</td><td>0.00</td><td>0.00</td></tr>" * 15
+        + "</tbody></table>"
+    )
+    assert 256 <= len(html_table) < 2048
+    assert clean_ocr_content(html_table) == html_table
+
+    # Legitimate repetitive markdown/pipe table.
+    md_table = "\n".join(
+        ["| Var | Val | p |", "| --- | --- | --- |"] + ["| Item | 0.00 | 0.05 |"] * 12
+    )
+    assert 256 <= len(md_table) < 2048
+    assert clean_ocr_content(md_table) == md_table
+
+    # Legitimate repetitive bibliography citations from the same author/journal.
+    citations = "\n".join(
+        f"Smith, J. A. ({2010 + i}). Study {i} on clinical outcomes. Journal of Medicine, {10 + i}, 1-12."
+        for i in range(12)
+    )
+    assert 256 <= len(citations) < 2048
+    assert clean_ocr_content(citations) == citations
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("- b.moss@example.org", "* b.moss@example.org"),
+        (
+            "1 Harbour Institute, Oslo, Norway\n\n- b.moss@example.org (BM)",
+            "1 Harbour Institute, Oslo, Norway\n\n* b.moss@example.org (BM)",
+        ),
+    ],
+)
+def test_the_star_of_a_contact_line_is_put_back(raw, expected):
+    assert clean_ocr_content(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- a.kell@example.org\n- b.moss@example.org",
+        "- The panel wrote to b.moss@example.org.",
+        "Contact: a-kell@example.org",
+    ],
+)
+def test_the_marks_of_a_list_stay(text):
+    assert clean_ocr_content(text) == text

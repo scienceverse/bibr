@@ -1,4 +1,4 @@
-"""Tests for local pipeline chunked processing (FileState, _alive, _auto_batch_size)."""
+"""Tests for local pipeline chunked processing (FileState, PipelineContext.alive, _auto_batch_size)."""
 
 import concurrent.futures
 import os
@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from bibr.local.pipeline import LocalPipeline, _auto_batch_size
-from bibr.pipeline.state import FileState, _alive
+from bibr.pipeline.context import PipelineContext, RunConfig
+from bibr.pipeline.progress import NullProgress
+from bibr.pipeline.state import FileState
 
 # --- FileState cleanup ---
 
@@ -96,7 +98,16 @@ class TestFileStateFreeAll:
         assert fs.error == "something failed"
 
 
-# --- _alive helper ---
+# --- PipelineContext.alive helper ---
+
+
+def _ctx_alive(file_states: list[FileState]) -> list[FileState]:
+    return PipelineContext(
+        file_states=file_states,
+        progress=NullProgress(),
+        resources=MagicMock(),
+        config=RunConfig(),
+    ).alive()
 
 
 class TestAlive:
@@ -106,7 +117,7 @@ class TestAlive:
         fs2.error = "failed"
         fs3 = FileState(path=Path("c.pdf"))
 
-        result = _alive([fs1, fs2, fs3])
+        result = _ctx_alive([fs1, fs2, fs3])
 
         assert result == [fs1, fs3]
 
@@ -114,7 +125,7 @@ class TestAlive:
         fs1 = FileState(path=Path("a.pdf"))
         fs2 = FileState(path=Path("b.pdf"))
 
-        result = _alive([fs1, fs2])
+        result = _ctx_alive([fs1, fs2])
 
         assert result == [fs1, fs2]
 
@@ -124,12 +135,12 @@ class TestAlive:
         fs2 = FileState(path=Path("b.pdf"))
         fs2.error = "err2"
 
-        result = _alive([fs1, fs2])
+        result = _ctx_alive([fs1, fs2])
 
         assert result == []
 
     def test_empty_list(self):
-        assert _alive([]) == []
+        assert _ctx_alive([]) == []
 
 
 # --- _auto_batch_size ---
@@ -636,7 +647,7 @@ class TestLocalPipelineMode:
         pipe = LocalPipeline(no_llm=True, mode="standard", settings=keyless_settings)
         assert pipe.mode == "xl"
         assert pipe._config.mode == "xl"
-        assert pipe._settings_for(pipe._config) is pipe.settings
+        assert pipe._settings_for(pipe._config).ml.front_tagger_mode == "off"
 
     def test_default_and_auto_with_no_llm_configured_are_standard(self, keyless_settings):
         for requested in (None, "auto"):
@@ -677,12 +688,14 @@ class TestLocalPipelineMode:
         with pytest.raises(InputValidationError, match="Unknown run mode"):
             LocalPipeline(mode="turbo", settings=keyless_settings)
 
-    def test_a_standard_run_turns_the_front_tagger_on_and_an_xl_run_leaves_it(self, keyed_settings):
+    def test_the_mode_and_the_backend_decide_about_the_front_tagger(self, keyed_settings):
         standard = LocalPipeline(mode="standard", settings=keyed_settings)
-        xl = LocalPipeline(mode="xl", settings=keyed_settings)
+        cloud = LocalPipeline(mode="xl", settings=keyed_settings)
+        local = LocalPipeline(mode="xl", llm_backend="vllm", settings=keyed_settings)
         assert standard._settings_for(standard._config).ml.front_tagger_mode == "only"
-        assert xl._settings_for(xl._config) is xl.settings
-        assert xl.settings.ml.front_tagger_mode == keyed_settings.ml.front_tagger_mode
+        assert cloud._settings_for(cloud._config).ml.front_tagger_mode == "off"
+        assert local._settings_for(local._config).ml.front_tagger_mode == "first"
+        assert cloud.settings.ml.front_tagger_mode == keyed_settings.ml.front_tagger_mode
 
     def test_the_standard_overlay_leaves_the_pipelines_own_settings_alone(self, keyless_settings):
         pipe = LocalPipeline(mode="standard", settings=keyless_settings)

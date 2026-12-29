@@ -60,6 +60,8 @@ _OTHER_OBJECTS = {
     ("input/docx_front.py", "read.model_copy"),
     # The same answer without what a run with the tagger alone does not export.
     ("extract/core_metadata.py", "title_keywords.model_copy"),
+    # The same answer's authors, held against the names in the byline.
+    ("extract/core_metadata.py", "byline.authors"),
     # PaperMetadata's own copy, which drops the receipts of the fields an
     # update rewrites.
     ("models.py", "super().model_copy"),
@@ -119,6 +121,9 @@ _READERS = {
 _ITERATORS = {"enumerate", "iter", "list", "reversed", "sorted", "tuple", "zip"}
 # Other functions a decided list may be handed to, by module.
 _HANDED_TO = {
+    # Compare the tagger's answer with the names in print, and count its addresses.
+    ("front_tagger/runtime.py", "names_all"),
+    ("front_tagger/runtime.py", "addressed"),
     # Read the authors' affiliation strings.
     ("enrich/organizations.py", "collect_affiliations"),
     ("export/json_export.py", "collect_affiliations"),
@@ -126,6 +131,7 @@ _HANDED_TO = {
     # Adds contribution roles to the decided authors in place; the author
     # receipt lists the "contribution_roles" transform (record_transforms).
     ("extract/research_integrity.py", "_apply_contributions"),
+    ("extract/research_integrity.py", "_add_roles"),  # the same, from the local rules
     # Read the model's pointer answer, before it becomes a verbatim response:
     # its keywords and the entries of its affiliation list.
     ("clients/pointer_outputs.py", "_runs_past"),

@@ -267,3 +267,34 @@ async def test_poll_timeout_interrupts_a_stalled_transport(tmp_path):
     _, [(_, outcome)] = await asyncio.wait_for(_run(executor, _items(tmp_path, "one")), timeout=2.0)
     assert outcome.error_code == "poll_timeout"
     assert serve.requests[-1] == ("DELETE", "/papers/jobs/job1")
+
+
+async def test_first_ctrl_c_stops_wait_ready_immediately(tmp_path):
+    probe_started = asyncio.Event()
+
+    async def never_ready(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/ready":
+            probe_started.set()
+            return httpx.Response(503, json={"status": "warming"})
+        return httpx.Response(500)
+
+    stop = asyncio.Event()
+    executor = RemoteExecutor(
+        RemoteOptions(serve_url="http://serve", ready_timeout=900.0, ready_interval=60.0),
+        transport=httpx.MockTransport(never_ready),
+    )
+
+    async def trigger_stop() -> None:
+        await probe_started.wait()
+        await asyncio.sleep(0.01)
+        stop.set()
+
+    stopper = asyncio.create_task(trigger_stop())
+    try:
+        reason = await asyncio.wait_for(
+            executor.run(_items(tmp_path, "one"), on_outcome=lambda *_: None, stop=stop),
+            timeout=2.0,
+        )
+    finally:
+        await stopper
+    assert reason == "stopped"

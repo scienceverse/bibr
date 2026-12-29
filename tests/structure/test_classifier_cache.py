@@ -13,18 +13,22 @@ from bibr.structure import paper_classifier, section_classifier
 def classifier(request, monkeypatch):
     if request.param == "paper":
         cache = paper_classifier._paper_model_cache
-        get = paper_classifier._get_paper_model
         get_async = paper_classifier._get_paper_model_async
+        load_fn = lambda s=None: cache.get(  # noqa: E731
+            paper_classifier.paper_classifier_common.load_paper_classifier, s
+        )
     else:
         cache = section_classifier._model_cache
-        get = section_classifier._get_trained_model
         get_async = section_classifier._get_trained_model_async
+        load_fn = lambda s=None: cache.get(  # noqa: E731
+            section_classifier.section_classifier_common.load_section_classifier, s
+        )
     monkeypatch.setattr(cache, "_entry", None)
     loader = Mock(side_effect=lambda _model_id, **_kwargs: object())
     monkeypatch.setattr(
         f"bibr.structure.{request.param}_classifier_common.load_{request.param}_classifier", loader
     )
-    return request.param, get, get_async, loader
+    return request.param, load_fn, get_async, loader
 
 
 async def test_disabled_classifier_does_not_mask_the_next_run(classifier):

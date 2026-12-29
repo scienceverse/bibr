@@ -51,7 +51,6 @@ def test_llm_server_uses_serial_engine_by_default(monkeypatch):
         model="org/text-model",
         port=8767,
         continuous_batching=False,
-        multimodal=False,
         extra_args=[],
         settings=wrapped._settings,
         stop_event=None,
@@ -109,7 +108,7 @@ def test_mlx_llm_server_uses_llm_role_settings(monkeypatch):
 
     assert calls[0]["model"] == "scienceverse/bibr-extract-qwen35-4b-mlx-8bit"
     assert calls[0]["port"] == 8767
-    assert calls[0]["multimodal"] is False
+    assert "multimodal" not in calls[0]
 
 
 def test_configure_llm_client_raises_default_timeout(monkeypatch):

@@ -1,4 +1,4 @@
-"""Gold-free table extraction evaluator over bibr Schema 12.6 ``table[]`` exports.
+"""Gold-free table extraction evaluator over bibr Schema v13 ``table[]`` exports.
 
 Always reports BOTH:
 - **Simple explanatory metrics**: table detection F1 & counts, exact row/col/
@@ -31,19 +31,21 @@ from typing import Any
 from rapidfuzz.distance import Levenshtein
 
 from evaluation.stats import summarize_metric
-from evaluation.validation_metrics import _greedy_match_pairs
 
 # Independent per-family scorer version so table-scorer adjustments do not
 # invalidate metadata compare_runs comparisons.
-TABLE_METRICS_VERSION = 2
+TABLE_METRICS_VERSION = 5
 
 # ---------------------------------------------------------------------------
 # Normalization & numeric / LaTeX residue detection
 # ---------------------------------------------------------------------------
 
 _WS_RE = re.compile(r"\s+")
+# Matches integers, grouped thousands (1,234 / 17,043,250 / 75,802.85 / 1.234,56),
+# standard decimals (0.05 / 12,4), and leading-dot decimals (.85 / -.13).
+_NUM_ATOM = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?|\.\d+)"
 _NUMERIC_CELL_RE = re.compile(
-    r"^[<>≤≥≈~±+\-−]?\s*\d+(?:[.,]\d+)?(?:\s*(?:%|×\s*10\^?[+\-−]?\d+|e[+\-]?\d+|±\s*\d+(?:[.,]\d+)?))?(?:\s*[*†‡]+)?$"
+    rf"^[<>≤≥≈~±+\-−]?\s*{_NUM_ATOM}(?:\s*(?:%|×\s*10\^?[+\-−]?\d+|[eE][+\-−]?\d+|±\s*{_NUM_ATOM}))?(?:\s*[*†‡]+)?$"
 )
 _LATEX_RESIDUE_RE = re.compile(
     r"\\(?:text(?:bf|it|rm|tt)?|mathrm|mathbf|mathit|multicolumn|multirow|hline|cline|toprule|midrule|bottomrule|pm|leq|geq|times|cdot|alpha|beta|gamma|sigma|mu)\b"
@@ -284,38 +286,94 @@ def _rows_to_parsed_table(
     )
 
 
-def parse_table(table: str | Mapping[str, Any]) -> ParsedTable:
-    """Parse an HTML string or Schema 12.6 ``table[]`` dict into a ``ParsedTable``."""
-    if isinstance(table, str):
-        parser = _HtmlTableParser()
-        parser.feed(table)
-        parser.close()
-        return _rows_to_parsed_table(parser.rows)
+def _parse_html_rows(
+    html: str,
+) -> list[tuple[bool, list[tuple[str, int, int, str]]]]:
+    """Parse HTML markup into logical rows, merging Schema v13 multi-``<table>`` continuations.
 
-    caption = str(table.get("caption") or "")
-    header_rows_val = table.get("header_rows")
-    header_override = int(header_rows_val) if isinstance(header_rows_val, int) else None
-
-    html = table.get("html")
-    if isinstance(html, str) and "<tr" in html.lower():
+    When *html* contains multiple ``<table>...</table>`` fragments (one per printed
+    page), fragment 0 contributes its header and body rows, and each subsequent
+    fragment strips genuine leading ``<thead>`` / all-``<th>`` header rows before
+    appending its remaining rows as body rows. Headerless continuation pieces
+    (no ``<thead>`` / ``<th>`` header rows) preserve all of their rows intact so a
+    legitimate repeated first data row is never discarded.
+    """
+    fragments = _TABLE_FRAGMENT_RE.findall(html)
+    if len(fragments) < 2:
         parser = _HtmlTableParser()
         parser.feed(html)
         parser.close()
+        return parser.rows
+
+    piece_rows: list[list[tuple[bool, list[tuple[str, int, int, str]]]]] = []
+    for frag in fragments:
+        parser = _HtmlTableParser()
+        parser.feed(frag)
+        parser.close()
         if parser.rows:
+            piece_rows.append(parser.rows)
+    if not piece_rows:
+        return []
+    if len(piece_rows) == 1:
+        return piece_rows[0]
+
+    first_rows = piece_rows[0]
+    merged: list[tuple[bool, list[tuple[str, int, int, str]]]] = list(first_rows)
+    for frag_rows in piece_rows[1:]:
+        frag_hdr = 0
+        for is_hdr, _ in frag_rows:
+            if is_hdr:
+                frag_hdr += 1
+            else:
+                break
+        body_rows = frag_rows[frag_hdr:] if frag_hdr > 0 else frag_rows
+        for _is_hdr, cells in body_rows:
+            merged.append(
+                (
+                    False,
+                    [
+                        ("td" if tag == "th" else tag, rspan, cspan, raw)
+                        for tag, rspan, cspan, raw in cells
+                    ],
+                )
+            )
+    return merged
+
+
+def parse_table(table: str | Mapping[str, Any]) -> ParsedTable:
+    """Parse an HTML string or Schema 13 ``table[]`` dict into a ``ParsedTable``."""
+    if isinstance(table, str):
+        return _rows_to_parsed_table(_parse_html_rows(table))
+
+    caption = str(table.get("caption") or "")
+    header_rows_val = table.get("header_rows")
+    header_override = (
+        int(header_rows_val)
+        if isinstance(header_rows_val, int) and not isinstance(header_rows_val, bool)
+        else None
+    )
+
+    html = table.get("html")
+    if isinstance(html, str) and "<tr" in html.lower():
+        parsed_rows = _parse_html_rows(html)
+        if parsed_rows:
             return _rows_to_parsed_table(
-                parser.rows, header_rows_override=header_override, caption=caption
+                parsed_rows, header_rows_override=header_override, caption=caption
             )
 
     contents = table.get("contents") or []
     rows: list[tuple[bool, list[tuple[str, int, int, str]]]] = []
-    hdr_n = header_override if header_override is not None else 0
+    # Per Schema v13 TableExport, ``contents`` flattens multi-row HTML headers
+    # into a single header row ``contents[0]``; only an explicit ``header_rows == 0``
+    # denotes an unheaded contents grid.
+    hdr_n = 0 if header_override == 0 else (1 if contents else 0)
     for r_idx, row in enumerate(contents):
         if not isinstance(row, Sequence) or isinstance(row, str):
             continue
         is_hdr = r_idx < hdr_n
         tag = "th" if is_hdr else "td"
         rows.append((is_hdr, [(tag, 1, 1, "" if c is None else str(c)) for c in row]))
-    return _rows_to_parsed_table(rows, header_rows_override=header_override, caption=caption)
+    return _rows_to_parsed_table(rows, header_rows_override=hdr_n, caption=caption)
 
 
 # ---------------------------------------------------------------------------
@@ -645,27 +703,201 @@ def score_table_pair(
     }
 
 
+# Keep numeric tokens atomic (do not split "0.12" into "0" and "12").
+_ATOMIC_TOKEN_RE = re.compile(r"[+-]?\d+(?:[.,]\d+)*(?:%|e[+-]?\d+)?|[^\W\d_]+", re.IGNORECASE)
+_PLACEHOLDER_TOKENS = frozenset({"-", "na", "n/a", "ns", "nd"})
+# Preserve hierarchical labels ("3.1" != "3.2") as well as alphanumeric/Roman labels.
+_CAPTION_TABLE_NUM_RE = re.compile(
+    r"\b(?:supplementary\s+|appendix\s+)?(?:table|tab|tabelle|tabla|tableau)\.?\s*"
+    r"([A-Z]?\d+(?:\.\d+)*[A-Z]?|[IVX]+)\b",
+    re.IGNORECASE,
+)
+_CAPTION_PREFIX_RE = re.compile(
+    r"^\s*(?:supplementary\s+|appendix\s+)?(?:table|tab|tabelle|tabla|tableau)\.?\s*"
+    r"(?:[A-Z]?\d+(?:\.\d+)*[A-Z]?|[IVX]+)?\s*(?:[:.\-—–]\s*)?",
+    re.IGNORECASE,
+)
+
+
+def _caption_table_number(caption: str) -> str | None:
+    if not caption:
+        return None
+    m = _CAPTION_TABLE_NUM_RE.search(caption)
+    return m.group(1).upper() if m else None
+
+
+def _caption_body(caption: str) -> str:
+    """Strip bare table-label prefix ("Table 1.") so generic labels alone never drive matching."""
+    if not caption:
+        return ""
+    return _CAPTION_PREFIX_RE.sub("", caption).strip().casefold()
+
+
+def _atomic_cell_tokens(cells: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    for cell in cells:
+        for tok in _ATOMIC_TOKEN_RE.findall(cell):
+            if tok not in _PLACEHOLDER_TOKENS:
+                out.append(tok)
+    return out
+
+
 def _table_match_affinity(pred: ParsedTable, gold: ParsedTable) -> float:
-    """Fast affinity in [0, 1] for bipartite table matching within one paper."""
-    _, _, cell_f1 = _multiset_prf(
-        [c.casefold() for c in pred.non_empty_cells],
-        [c.casefold() for c in gold.non_empty_cells],
+    """Fast affinity in [0, 1] for bipartite table matching within one paper.
+
+    Forbids shape-only matching when content overlap is absent or negligible, keeps numeric
+    tokens atomic (preventing false matches on shared leading zeros in decimals), preserves
+    hierarchical table numbers ("3.1" != "3.2"), and excludes bare generic labels ("Table 1")
+    from standalone caption matching.
+    """
+    pred_cells = [c.casefold() for c in pred.non_empty_cells]
+    gold_cells = [c.casefold() for c in gold.non_empty_cells]
+    _, _, cell_f1 = _multiset_prf(pred_cells, gold_cells)
+
+    pred_tokens = _atomic_cell_tokens(pred_cells)
+    gold_tokens = _atomic_cell_tokens(gold_cells)
+    _, _, token_f1 = _multiset_prf(pred_tokens, gold_tokens)
+    content_sim = max(cell_f1 or 0.0, 0.8 * (token_f1 or 0.0))
+
+    pred_body = _caption_body(pred.caption)
+    gold_body = _caption_body(gold.caption)
+    substantive_bodies = (
+        len(pred_body) >= 12
+        and len(gold_body) >= 12
+        and len(pred_body.split()) >= 2
+        and len(gold_body.split()) >= 2
     )
     cap_sim = (
-        Levenshtein.normalized_similarity(pred.caption.casefold(), gold.caption.casefold())
-        if pred.caption and gold.caption
-        else None
+        Levenshtein.normalized_similarity(pred_body, gold_body) if pred_body and gold_body else None
     )
+    pred_num = _caption_table_number(pred.caption)
+    gold_num = _caption_table_number(gold.caption)
+    conflicting_caption_num = bool(pred_num and gold_num and pred_num != gold_num)
+
     shape_sim = 0.0
     if max(pred.n_rows, gold.n_rows) > 0 and max(pred.n_cols, gold.n_cols) > 0:
         r_ratio = min(pred.n_rows, gold.n_rows) / max(pred.n_rows, gold.n_rows)
         c_ratio = min(pred.n_cols, gold.n_cols) / max(pred.n_cols, gold.n_cols)
         shape_sim = 0.5 * (r_ratio + c_ratio)
 
-    score = 0.7 * (cell_f1 or 0.0) + 0.3 * shape_sim
+    # Without meaningful content support, only a strong non-conflicting substantive caption body
+    # (never a bare "Table 1" label) may align tables.
+    if content_sim < 0.05:
+        if (
+            substantive_bodies
+            and cap_sim is not None
+            and cap_sim >= 0.75
+            and not conflicting_caption_num
+        ):
+            return 0.5 * cap_sim
+        return 0.0
+
+    # Scale shape contribution by content support so tiny accidental overlap + shape cannot clear
+    # the matching threshold on its own.
+    content_support = min(1.0, content_sim / 0.25)
+    # Conflicting explicit table numbers MUST penalize (never renormalize weights above a matching
+    # label, which would swap twin tables such as "Table 2" vs "Table 3").
+    if conflicting_caption_num:
+        return 0.5 * (0.65 * content_sim + 0.15 * shape_sim * content_support)
+    if pred_num and gold_num and pred_num == gold_num:
+        if cap_sim is not None:
+            return (
+                0.60 * content_sim
+                + 0.15 * content_support
+                + 0.15 * cap_sim * content_support
+                + 0.10 * shape_sim * content_support
+            )
+        return 0.70 * content_sim + 0.15 * content_support + 0.15 * shape_sim * content_support
     if cap_sim is not None:
-        score = 0.6 * (cell_f1 or 0.0) + 0.25 * cap_sim + 0.15 * shape_sim
-    return score
+        return (
+            0.65 * content_sim
+            + 0.20 * cap_sim * content_support
+            + 0.15 * shape_sim * content_support
+        )
+    return 0.85 * content_sim + 0.15 * shape_sim * content_support
+
+
+def _max_weight_bipartite_match(
+    n_gold: int,
+    n_pred: int,
+    scored_pairs: Sequence[tuple[float, int, int]],
+) -> list[tuple[int, int]]:
+    """Exact maximum-weight partial one-to-one bipartite matching (Kuhn-Munkres / Hungarian).
+
+    Every gold table may either match one admissible predicted table (weight > 0) or stay
+    unmatched (weight = 0). Ties break deterministically toward smaller indices.
+    """
+    if n_gold == 0 or n_pred == 0 or not scored_pairs:
+        return []
+    weights: dict[tuple[int, int], float] = {}
+    for w, gi, pi in scored_pairs:
+        if w > weights.get((gi, pi), 0.0):
+            weights[(gi, pi)] = w
+
+    # Columns 0..n_pred-1 are real predictions; columns n_pred..n_pred+n_gold-1 are unmatched slots.
+    n_cols = n_pred + n_gold
+    big = 1e9
+    cost: list[list[float]] = []
+    for gi in range(n_gold):
+        row = [big] * n_cols
+        for pi in range(n_pred):
+            edge_w = weights.get((gi, pi))
+            if edge_w is not None:
+                row[pi] = -edge_w + (gi * 1e-12 + pi * 1e-15)
+        for dj in range(n_gold):
+            row[n_pred + dj] = 0.0
+        cost.append(row)
+
+    u = [0.0] * (n_gold + 1)
+    v = [0.0] * (n_cols + 1)
+    p = [0] * (n_cols + 1)
+    way = [0] * (n_cols + 1)
+
+    for i in range(1, n_gold + 1):
+        p[0] = i
+        j0 = 0
+        minv = [float("inf")] * (n_cols + 1)
+        used = [False] * (n_cols + 1)
+        while True:
+            used[j0] = True
+            i0 = p[j0]
+            delta = float("inf")
+            j1 = 0
+            row_i0 = cost[i0 - 1]
+            for j in range(1, n_cols + 1):
+                if not used[j]:
+                    cur = row_i0[j - 1] - u[i0] - v[j]
+                    if cur < minv[j]:
+                        minv[j] = cur
+                        way[j] = j0
+                    if minv[j] < delta:
+                        delta = minv[j]
+                        j1 = j
+            for j in range(n_cols + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minv[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while True:
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+
+    matched: list[tuple[int, int]] = []
+    for j in range(1, n_pred + 1):
+        if p[j] > 0:
+            gi = p[j] - 1
+            pi = j - 1
+            if (gi, pi) in weights:
+                matched.append((gi, pi))
+    matched.sort()
+    return matched
 
 
 def has_multiindex_tuple_header(headers: Sequence[Any]) -> bool:
@@ -674,7 +906,7 @@ def has_multiindex_tuple_header(headers: Sequence[Any]) -> bool:
 
 
 def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Verify that a Schema 12 ``table[]`` dict's ``html`` and ``contents`` agree.
+    """Verify that a Schema v13 ``table[]`` dict's ``html`` and ``contents`` agree.
 
     Returns ``None`` when the dict lacks either HTML markup or a non-empty
     ``contents`` 2D array. Otherwise checks column count, body row count
@@ -710,21 +942,34 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
         return None
 
     first = pieces[0]
-    html_cols = first.n_cols
-    first_hdr_n = first.header_rows if first.header_rows > 0 else 1
-    first_hdr_sig = tuple(c.text.casefold() for c in first.grid[0]) if first.n_rows > 0 else ()
+    html_cols = max(p.n_cols for p in pieces)
+    explicit_hdr = table.get("header_rows")
+    if first.header_rows > 0:
+        first_hdr_n = first.header_rows
+        contents_hdr_n = 1
+    elif isinstance(explicit_hdr, int) and not isinstance(explicit_hdr, bool) and explicit_hdr == 0:
+        first_hdr_n = 0
+        contents_hdr_n = 0
+    else:
+        first_hdr_n = 1
+        contents_hdr_n = 1
 
-    html_body_rows_list: list[tuple[GridCell, ...]] = list(first.grid[first_hdr_n:])
+    def _pad_html_row(row: tuple[GridCell, ...], width: int) -> tuple[GridCell, ...]:
+        if len(row) >= width:
+            return row
+        r_idx = row[0].row_start if row else 0
+        return row + tuple(GridCell(r_idx, c, 1, 1, "", False) for c in range(len(row), width))
+
+    html_body_rows_list: list[tuple[GridCell, ...]] = [
+        _pad_html_row(row, html_cols) for row in first.grid[first_hdr_n:]
+    ]
     for piece in pieces[1:]:
-        if piece.header_rows > 0:
-            html_body_rows_list.extend(piece.grid[piece.header_rows :])
-        elif piece.n_rows > 0 and tuple(c.text.casefold() for c in piece.grid[0]) == first_hdr_sig:
-            html_body_rows_list.extend(piece.grid[1:])
-        else:
-            html_body_rows_list.extend(piece.grid)
+        piece_body = piece.grid[piece.header_rows :] if piece.header_rows > 0 else piece.grid
+        html_body_rows_list.extend(_pad_html_row(row, html_cols) for row in piece_body)
 
+    contents_body_rows_list = contents_rows[contents_hdr_n:]
     html_body_rows = len(html_body_rows_list)
-    contents_body_rows = max(0, len(contents_rows) - 1)
+    contents_body_rows = len(contents_body_rows_list)
     contents_cols = len(contents_rows[0])
 
     cols_match = all(len(r) == html_cols for r in contents_rows)
@@ -735,7 +980,7 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
     ]
     contents_body_cells = [
         norm.casefold()
-        for row in contents_rows[1:]
+        for row in contents_body_rows_list
         for cell in row
         if (norm := normalize_cell_text(cell))
     ]
@@ -744,8 +989,28 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
     else:
         _, _, body_cell_f1 = _multiset_prf(contents_body_cells, html_body_cells)
 
-    explicit_hdr = table.get("header_rows")
-    if isinstance(explicit_hdr, int):
+    # Row-positional cell equality catches row/column swaps (e.g. ".05" <-> ".02"
+    # swapped across rows) that a flat cell multiset F1 misses.
+    positional_total = 0
+    positional_matches = 0
+    if cols_match and body_rows_match:
+        for html_row, cont_row in zip(html_body_rows_list, contents_body_rows_list, strict=True):
+            for h_cell, c_raw in zip(html_row, cont_row, strict=True):
+                h_norm = h_cell.text.casefold()
+                c_norm = normalize_cell_text(c_raw).casefold()
+                if h_norm or c_norm:
+                    positional_total += 1
+                    if h_norm == c_norm:
+                        positional_matches += 1
+        body_cell_pos_acc: float | None = (
+            1.0 if positional_total == 0 else positional_matches / positional_total
+        )
+        positional_exact = positional_matches == positional_total
+    else:
+        body_cell_pos_acc = 0.0 if (html_body_cells or contents_body_cells) else 1.0
+        positional_exact = positional_total == 0 and not (html_body_cells or contents_body_cells)
+
+    if isinstance(explicit_hdr, int) and not isinstance(explicit_hdr, bool):
         if first.header_rows > 0:
             header_rows_match = explicit_hdr == first.header_rows
         else:
@@ -760,6 +1025,7 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
         and header_rows_match
         and not tuple_hdr
         and (body_cell_f1 is None or body_cell_f1 >= 0.99)
+        and positional_exact
     )
     return {
         "consistent": 1.0 if consistent else 0.0,
@@ -767,6 +1033,9 @@ def check_html_contents_consistency(table: Mapping[str, Any]) -> dict[str, Any] 
         "body_rows_match": 1.0 if body_rows_match else 0.0,
         "header_rows_match": 1.0 if header_rows_match else 0.0,
         "body_cell_f1": round(body_cell_f1, 4) if body_cell_f1 is not None else None,
+        "body_cell_positional_acc": (
+            round(body_cell_pos_acc, 4) if body_cell_pos_acc is not None else None
+        ),
         "has_multiindex_tuple_header": 1.0 if tuple_hdr else 0.0,
         "html_cols": html_cols,
         "contents_cols": contents_cols,
@@ -813,7 +1082,17 @@ def score_paper_tables(
             "n_html_contents_checked": 0,
             "html_contents_consistency_rate": None,
             "multiindex_tuple_header_rate": None,
+            "html_contents_checks": [],
             "matched_pairs": [],
+            "teds": None,
+            "teds_e2e": None,
+            "teds_matched": None,
+            "teds_struct": None,
+            "teds_struct_matched": None,
+            "grits_top": None,
+            "grits_top_matched": None,
+            "grits_con": None,
+            "grits_con_matched": None,
         }
 
     scored_pairs: list[tuple[float, int, int]] = []
@@ -822,7 +1101,7 @@ def score_paper_tables(
             aff = _table_match_affinity(pt, gt)
             if aff >= min_match_affinity:
                 scored_pairs.append((aff, gi, pi))
-    matched = _greedy_match_pairs(scored_pairs)
+    matched = _max_weight_bipartite_match(n_gold, n_pred, scored_pairs)
     tp = len(matched)
     det_p = tp / n_pred if n_pred else 0.0
     det_r = tp / n_gold if n_gold else 0.0
@@ -838,11 +1117,15 @@ def score_paper_tables(
         )
         pair_scores.append(row)
 
-    def _mean(key: str) -> float | None:
+    def _matched_mean(key: str) -> float | None:
         vals = [float(p[key]) for p in pair_scores if p.get(key) is not None]
         if not vals:
-            return 0.0 if n_gold > 0 and tp == 0 else None
+            return None
         return sum(vals) / len(vals)
+
+    def _e2e_f1_score(key: str) -> float:
+        total = sum(float(p[key]) for p in pair_scores if p.get(key) is not None)
+        return (2.0 * total) / (n_gold + n_pred)
 
     out: dict[str, Any] = {
         "n_pred_tables": n_pred,
@@ -865,12 +1148,18 @@ def score_paper_tables(
         "cell_text_f1",
         "numeric_cell_f1",
         "latex_residue_rate",
-        "teds",
-        "teds_struct",
-        "grits_top",
-        "grits_con",
     ):
-        out[key] = _mean(key)
+        val = _matched_mean(key)
+        out[key] = 0.0 if (val is None and n_gold > 0 and tp == 0) else val
+
+    # Report BOTH conditional matched-only metrics (kept as ``teds``/``grits_*`` for compatibility
+    # with downstream compare_release.py matched-mean checks) AND explicit end-to-end F1-weighted
+    # metrics (``*_e2e`` = 2 * sum(score) / (|G| + |P|)).
+    for key in ("teds", "teds_struct", "grits_top", "grits_con"):
+        matched_val = _matched_mean(key)
+        out[f"{key}_matched"] = matched_val
+        out[key] = 0.0 if (matched_val is None and n_gold > 0 and tp == 0) else matched_val
+        out[f"{key}_e2e"] = _e2e_f1_score(key)
     return out
 
 
@@ -879,19 +1168,63 @@ def evaluate_table_exports(
     gold_dir: Path,
     *,
     ids: set[str] | None = None,
+    planned_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate table extraction across a directory of bibr JSON exports vs gold JSONs."""
+    """Evaluate table extraction across the full planned cohort of gold JSONs.
+
+    When ``planned_ids`` is supplied, evaluation starts from that explicit manifest:
+    missing gold files raise ``FileNotFoundError`` instead of silently disappearing,
+    missing or invalid prediction files are scored as empty exports, and unexpected
+    prediction files are recorded in ``unexpected_pred_ids``.
+
+    Reports unambiguous corpus-micro end-to-end metrics (``teds_e2e_corpus`` /
+    ``teds_e2e = 2 * S / (G + P)``), paper-averaged macro end-to-end metrics
+    (``teds_e2e_macro``), and conditional matched-only metrics (``teds_conditional`` /
+    ``teds_matched = S / M``).
+    """
     per_paper: list[dict[str, Any]] = []
     pair_rows: list[tuple[str, dict[str, Any]]] = []
     consistency_rows: list[tuple[str, dict[str, Any]]] = []
     missing_pred: list[str] = []
+    invalid_pred: list[str] = []
 
-    for gold_path in sorted(gold_dir.glob("*.json")):
-        if gold_path.name.startswith("_"):
-            continue
+    if planned_ids is not None:
+        cohort_ids = sorted(set(planned_ids))
+        if ids is not None:
+            cohort_ids = [pid for pid in cohort_ids if pid in ids]
+        missing_gold = [pid for pid in cohort_ids if not (gold_dir / f"{pid}.json").is_file()]
+        if missing_gold:
+            raise FileNotFoundError(
+                f"Missing gold table file(s) for planned_ids in {gold_dir}: {missing_gold}"
+            )
+        gold_paths = [gold_dir / f"{pid}.json" for pid in cohort_ids]
+    else:
+        gold_paths = [
+            p
+            for p in sorted(gold_dir.glob("*.json"))
+            if not p.name.startswith("_") and (ids is None or p.stem in ids)
+        ]
+        cohort_ids = [p.stem for p in gold_paths]
+
+    from bibr.local.artifacts import chew_export_of
+
+    cohort_set = set(cohort_ids)
+    ignored_pred_names = frozenset({"run_info.json", "validation_report.json"})
+    unexpected_pred_ids = (
+        sorted(
+            p.stem
+            for p in pred_dir.glob("*.json")
+            if not p.name.startswith("_")
+            and p.name not in ignored_pred_names
+            and chew_export_of(p) is None
+            and p.stem not in cohort_set
+        )
+        if pred_dir.is_dir()
+        else []
+    )
+
+    for gold_path in gold_paths:
         pid = gold_path.stem
-        if ids is not None and pid not in ids:
-            continue
         gold_doc = json.loads(gold_path.read_text(encoding="utf-8"))
         raw_gold = gold_doc.get("table") if "table" in gold_doc else (gold_doc.get("tables") or [])
         gold_tables = [
@@ -900,13 +1233,30 @@ def evaluate_table_exports(
             if not (isinstance(t, Mapping) and t.get("exclusion") is not None)
         ]
         pred_path = pred_dir / gold_path.name
-        if not pred_path.is_file():
+        is_missing = not pred_path.is_file()
+        is_invalid = False
+        if is_missing:
             missing_pred.append(pid)
-            continue
-        pred_doc = json.loads(pred_path.read_text(encoding="utf-8"))
-        pred_tables = pred_doc.get("table") or []
+            pred_tables: list[Any] = []
+        else:
+            try:
+                pred_doc = json.loads(pred_path.read_text(encoding="utf-8"))
+                if not isinstance(pred_doc, Mapping):
+                    raise ValueError("prediction JSON root must be an object")
+                raw_pred = pred_doc.get("table") or []
+                if not isinstance(raw_pred, list):
+                    raise ValueError("prediction 'table' field must be a list")
+                pred_tables = raw_pred
+            except (OSError, ValueError, TypeError):
+                is_missing = True
+                is_invalid = True
+                missing_pred.append(pid)
+                invalid_pred.append(pid)
+                pred_tables = []
         res = score_paper_tables(pred_tables, gold_tables)
-        per_paper.append({"paper_id": pid, **res})
+        per_paper.append(
+            {"paper_id": pid, "missing_pred": is_missing, "invalid_pred": is_invalid, **res}
+        )
         for pair in res["matched_pairs"]:
             pair_rows.append((pid, pair))
         for chk in res.get("html_contents_checks") or []:
@@ -915,18 +1265,24 @@ def evaluate_table_exports(
     total_pred = sum(r["n_pred_tables"] for r in per_paper)
     total_gold = sum(r["n_gold_tables"] for r in per_paper)
     total_matched = sum(r["n_matched_tables"] for r in per_paper)
-    micro_p = total_matched / total_pred if total_pred else None
-    micro_r = total_matched / total_gold if total_gold else None
-    micro_f1 = (
-        0.0
-        if micro_p is not None and micro_r is not None and (micro_p + micro_r) == 0
-        else (
-            2.0 * micro_p * micro_r / (micro_p + micro_r)
-            if micro_p is not None and micro_r is not None
-            else None
-        )
-    )
+    if total_gold == 0 and total_pred == 0:
+        micro_p = micro_r = micro_f1 = None
+    else:
+        micro_p = total_matched / total_pred if total_pred else 0.0
+        micro_r = total_matched / total_gold if total_gold else None
+        if total_gold == 0 or total_pred == 0 or (micro_p + (micro_r or 0.0)) == 0.0:
+            micro_f1 = 0.0
+        else:
+            micro_f1 = 2.0 * micro_p * (micro_r or 0.0) / (micro_p + (micro_r or 0.0))
 
+    binary_pair_keys = frozenset(
+        {
+            "exact_row_count_acc",
+            "exact_col_count_acc",
+            "exact_shape_acc",
+            "header_rows_exact_acc",
+        }
+    )
     metric_summaries: dict[str, Any] = {}
     for key in (
         "exact_row_count_acc",
@@ -936,37 +1292,120 @@ def evaluate_table_exports(
         "cell_text_f1",
         "numeric_cell_f1",
         "latex_residue_rate",
-        "teds",
-        "teds_struct",
-        "grits_top",
-        "grits_con",
     ):
         vals = [pair[key] for _pid, pair in pair_rows if pair.get(key) is not None]
         cids = [pid for pid, pair in pair_rows if pair.get(key) is not None]
-        metric_summaries[key] = summarize_metric(vals, cluster_ids=cids)
+        metric_summaries[key] = summarize_metric(
+            vals, cluster_ids=cids, binary=(key in binary_pair_keys)
+        )
+
+    # Conditional matched-only structural metrics (kept as ``metrics["teds"]`` / ``grits_*`` for
+    # compatibility with compare_release.py's matched-mean invariant) alongside explicit
+    # paper-averaged macro end-to-end metrics (``*_e2e_macro``).
+    for key in ("teds", "teds_struct", "grits_top", "grits_con"):
+        m_vals = [float(pair[key]) for _pid, pair in pair_rows if pair.get(key) is not None]
+        m_cids = [pid for pid, pair in pair_rows if pair.get(key) is not None]
+        matched_summary = summarize_metric(m_vals, cluster_ids=m_cids, binary=False)
+        metric_summaries[key] = matched_summary
+        metric_summaries[f"{key}_matched"] = matched_summary
+
+        e2e_key = f"{key}_e2e"
+        e2e_vals = [float(r[e2e_key]) for r in per_paper if r.get(e2e_key) is not None]
+        e2e_cids = [str(r["paper_id"]) for r in per_paper if r.get(e2e_key) is not None]
+        metric_summaries[f"{key}_e2e_macro"] = summarize_metric(
+            e2e_vals, cluster_ids=e2e_cids, binary=False
+        )
 
     metric_summaries["html_contents_consistency_rate"] = summarize_metric(
         [chk["consistent"] for _pid, chk in consistency_rows],
         cluster_ids=[pid for pid, _chk in consistency_rows],
+        binary=True,
     )
     metric_summaries["multiindex_tuple_header_rate"] = summarize_metric(
         [chk["has_multiindex_tuple_header"] for _pid, chk in consistency_rows],
         cluster_ids=[pid for pid, _chk in consistency_rows],
+        binary=True,
     )
+
+    # Corpus micro end-to-end F1-TEDS/GriTS: 2 * sum(metric over matched pairs) / (|G| + |P|).
+    denom = total_gold + total_pred
+
+    def _corpus_e2e(metric_key: str) -> float | None:
+        if denom <= 0:
+            return None
+        total: float = sum(
+            (
+                float(pair[metric_key])
+                for _pid, pair in pair_rows
+                if pair.get(metric_key) is not None
+            ),
+            0.0,
+        )
+        return float(round(2.0 * total / denom, 4))
+
+    def _corpus_cond(metric_key: str) -> float | None:
+        vals = [
+            float(pair[metric_key]) for _pid, pair in pair_rows if pair.get(metric_key) is not None
+        ]
+        return round(sum(vals) / len(vals), 4) if vals else None
+
+    teds_e2e_corpus = _corpus_e2e("teds")
+    teds_conditional = _corpus_cond("teds")
+    teds_struct_e2e_corpus = _corpus_e2e("teds_struct")
+    grits_top_e2e_corpus = _corpus_e2e("grits_top")
+    grits_con_e2e_corpus = _corpus_e2e("grits_con")
+    empty_gold_papers = [r for r in per_paper if r["n_gold_tables"] == 0]
+    empty_gold_correct = sum(1 for r in empty_gold_papers if r["n_pred_tables"] == 0)
+    papers_planned = len(per_paper)
 
     return {
         "metric_family": "tables",
         "table_metrics_version": TABLE_METRICS_VERSION,
-        "papers_scored": len(per_paper),
+        "papers_planned": papers_planned,
+        "papers_scored": papers_planned,
+        "papers_present": papers_planned - len(missing_pred),
         "papers_missing": len(missing_pred),
+        "missing_rate": round(len(missing_pred) / papers_planned, 4) if papers_planned else None,
         "missing_ids": missing_pred,
+        "invalid_pred_ids": invalid_pred,
+        "unexpected_pred_ids": unexpected_pred_ids,
+        "corpus_metrics": {
+            "tables_found_f1": round(micro_f1, 4) if micro_f1 is not None else None,
+            "teds_conditional": teds_conditional,
+            "teds_e2e": teds_e2e_corpus,
+            "teds_e2e_corpus": teds_e2e_corpus,
+            "teds_e2e_macro": metric_summaries["teds_e2e_macro"]["mean"],
+            "teds_struct_e2e": teds_struct_e2e_corpus,
+            "grits_top_e2e": grits_top_e2e_corpus,
+            "grits_con_e2e": grits_con_e2e_corpus,
+        },
         "simple_summary": {
+            "papers_planned": papers_planned,
+            "papers_missing": len(missing_pred),
             "gold_tables": total_gold,
             "pred_tables": total_pred,
             "matched_tables": total_matched,
             "tables_found_precision": round(micro_p, 4) if micro_p is not None else None,
             "tables_found_recall": round(micro_r, 4) if micro_r is not None else None,
             "tables_found_f1": round(micro_f1, 4) if micro_f1 is not None else None,
+            "teds": teds_conditional,
+            "teds_conditional": teds_conditional,
+            "teds_matched": metric_summaries["teds_matched"]["mean"],
+            "teds_e2e": teds_e2e_corpus,
+            "teds_e2e_corpus": teds_e2e_corpus,
+            "teds_e2e_macro": metric_summaries["teds_e2e_macro"]["mean"],
+            "teds_struct": metric_summaries["teds_struct"]["mean"],
+            "teds_struct_e2e": teds_struct_e2e_corpus,
+            "teds_struct_e2e_macro": metric_summaries["teds_struct_e2e_macro"]["mean"],
+            "teds_struct_matched": metric_summaries["teds_struct_matched"]["mean"],
+            "grits_top": metric_summaries["grits_top"]["mean"],
+            "grits_top_e2e": grits_top_e2e_corpus,
+            "grits_top_e2e_macro": metric_summaries["grits_top_e2e_macro"]["mean"],
+            "grits_top_matched": metric_summaries["grits_top_matched"]["mean"],
+            "grits_con": metric_summaries["grits_con"]["mean"],
+            "grits_con_e2e": grits_con_e2e_corpus,
+            "grits_con_e2e_macro": metric_summaries["grits_con_e2e_macro"]["mean"],
+            "grits_con_matched": metric_summaries["grits_con_matched"]["mean"],
             "exact_shape_acc": metric_summaries["exact_shape_acc"]["mean"],
             "numeric_cell_f1": metric_summaries["numeric_cell_f1"]["mean"],
             "latex_residue_rate": metric_summaries["latex_residue_rate"]["mean"],
@@ -977,6 +1416,8 @@ def evaluate_table_exports(
             "multiindex_tuple_header_rate": metric_summaries["multiindex_tuple_header_rate"][
                 "mean"
             ],
+            "empty_table_papers_total": len(empty_gold_papers),
+            "empty_table_papers_correct": empty_gold_correct,
         },
         "metrics": metric_summaries,
         "per_paper": per_paper,

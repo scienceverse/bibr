@@ -224,14 +224,39 @@ def jsonl_files(directory: Path) -> list[Path]:
     )
 
 
+_BATCH_LOG_JSONL = frozenset({"outcomes.jsonl", "runs.jsonl"})
+
+
 def iter_jsonl_zst(path_or_dir: str | Path) -> Iterator[tuple[str, dict[str, Any]]]:
     """Yield ``(label, payload)`` from a ``.jsonl.zst`` / ``.jsonl`` file or shard directory."""
     target = Path(path_or_dir)
     if target.is_dir():
         for file_path in jsonl_files(target):
+            if file_path.name in _BATCH_LOG_JSONL:
+                continue
             yield from _iter_jsonl_file(file_path)
         return
     yield from _iter_jsonl_file(target)
+
+
+def iter_latest_jsonl_zst(path_or_dir: str | Path) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Yield ``(label, payload)`` in numeric shard order, keeping the latest row per ``paper_id``.
+
+    Non-export rows lacking a non-empty string ``paper_id`` are passed through
+    so downstream readers can skip or diagnose them normally. Matches the
+    latest-version-wins policy of :func:`iter_papers_from_tables` and
+    ``bibr export-json``.
+    """
+    latest: dict[str, tuple[str, dict[str, Any]]] = {}
+    passthrough: list[tuple[str, dict[str, Any]]] = []
+    for label, payload in iter_jsonl_zst(path_or_dir):
+        pid = payload.get("paper_id")
+        if isinstance(pid, str) and pid:
+            latest[pid] = (label, payload)
+        else:
+            passthrough.append((label, payload))
+    yield from passthrough
+    yield from latest.values()
 
 
 # ── Single-file nested Parquet (one row per paper) ──────────────────────

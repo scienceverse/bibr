@@ -59,7 +59,7 @@ bibr inspect sample.json
 The sample should have two authors (Ada Vole and Boris Capybarov), one table
 and ten references. The [full summary](output.md#the-summary) also shows
 12 reported statistics. To check the first one, open `sample.json` and find
-`d = 0.82` in the `stat` table. Its `text_id` points to sentence 3 in `text`,
+`d = 0.82` in the `stat` table. Its `text_id` points to sentence 4 in `text`,
 in the abstract on page 1. [Follow the links in Python](output.md#following-the-links).
 
 Always compare important fields with the original. A clean validation report

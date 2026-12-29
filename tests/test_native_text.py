@@ -1177,17 +1177,149 @@ def test_extraction_reads_a_line_on_the_edge_of_a_region_whole(printed, outside,
     assert strict and not set(outside) & set(strict)
 
 
+def _cut_at_a_side(line: str):
+    """The letters of *line*, six points apart, and where its "|" stands: at the side of a box.
+
+    "~" is a wide space, as before the number of a page, and "+" one a little wider than
+    between two words. An accent stands on the letter before it and has no text of its own.
+    """
+    records: list[tuple[str, float, float, bool]] = []
+    x = side = 0.0
+    for ch in line:
+        if ch == "|":
+            side = x + 3.0
+            continue
+        x += {"~": 16.0, "+": 7.0, "\u0301": 0.0}.get(ch, 6.0)
+        records.append(({"~": " ", "+": " ", "\u0301": ""}.get(ch, ch), x, 12.0, False))
+    return records, side
+
+
 @pytest.mark.parametrize(
-    "text,low,right",
+    ("line", "read"),
     [
-        ("https://example.org", ".org", 13),  # column edge
-        ("In another line.", ".", 9),
+        ("a survey of pupi|ls", "a survey of pupils"),
+        ("https://doi.org/10.1000/12345|6", "https://doi.org/10.1000/123456"),
+        ("the end of the line|.", "the end of the line."),
+        ("Table |4", "Table 4"),
+        ("Table| 4", "Table 4"),
+        ("the end of the lin|e~12", "the end of the line"),
+        ("the end of the line|~12", "the end of the line"),
+        ("the end of the line|~Next", "the end of the line"),
+        ("A|~C", "A"),  # the letters of two pictures
+        # The number of the line stands further away than the words from each other.
+        ("the end of the line|+12", "the end of the line"),
+        ("the end of the lin|e+12", "the end of the line"),
+        ("the end of the line|+12+Next", "the end of the line"),
+        ("the end of the line| 12", "the end of the line 12"),
+        ("the end of+the line|+12", "the end of the line 12"),
+        ("the end of the line|+12.", "the end of the line 12."),
+        ("the end of the line|+or", "the end of the line or"),
+        ("the end of the year 201|2", "the end of the year 2012"),
+        ("Table|+4", "Table 4"),
+        ("Ta\u0301bla|+4", "Tabla 4"),
     ],
 )
-def test_line_completion_does_not_widen_a_region(text, low, right):
-    records = [(ch, i, 9 if ch in low else 12, False) for i, ch in enumerate(text)]
-    strict = _reconstruct_text_from_records(records, 0, 10, right, 20)
-    assert _reconstruct_text_from_records(records, 0, 10, right, 20, complete_lines=True) == strict
+def test_a_line_goes_on_beyond_the_right_side_of_a_region(line, read):
+    records, side = _cut_at_a_side(line)
+    box, beside = (0, 0, side, 20), (side, 0, 999, 20)
+    strict = line[: line.index("|")].replace("+", " ").replace("\u0301", "")
+    assert _reconstruct_text_from_records(records, *box) == strict
+    assert _reconstruct_text_from_records(records, *box, complete_lines=True) == read
+    # A word with a hyphen goes on in the next column.
+    columns = [box, beside]
+    assert (
+        _reconstruct_text_from_records(records, *box, complete_lines=True, others=columns) == strict
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "read"),
+    [
+        ("Do|e, J., & Roe, R.", "Doe, J., & Roe, R."),
+        ("12 |the first word", "the first word"),  # the number of the line
+        ("12| the first word", " the first word"),
+        ("12 th|e first word", "the first word"),
+    ],
+)
+def test_a_region_too_narrow_on_the_left_gets_the_rest_of_a_word(line, read):
+    records, side = _cut_at_a_side(line)
+    box, beside = (side, 0, 999, 20), (0, 0, side, 20)
+    strict = line[line.index("|") + 1 :]
+    assert _reconstruct_text_from_records(records, *box, complete_lines=True) == read
+    columns = [box, beside]
+    assert (
+        _reconstruct_text_from_records(records, *box, complete_lines=True, others=columns) == strict
+    )
+
+
+def test_a_line_ends_where_the_next_region_begins():
+    records, side = _cut_at_a_side("the end of the line|. Next")
+    box, beside = (0, 0, side, 20), (side + 9, 0, 999, 20)
+    text = _reconstruct_text_from_records(records, *box, complete_lines=True, others=[box, beside])
+    assert text == "the end of the line."
+
+
+def test_a_line_that_two_regions_hold_is_read_whole_in_both():
+    """The box of a reference list is narrower than that of one of its entries."""
+    records, side = _cut_at_a_side("a survey of pupi|ls")
+    reference_list, entry = (0, 0, side, 90), (0, 0, side + 20, 20)
+    for box in (reference_list, entry):
+        text = _reconstruct_text_from_records(
+            records, *box, complete_lines=True, others=[reference_list, entry]
+        )
+        assert text == "a survey of pupils"
+
+
+def test_the_next_word_is_left_to_the_region_that_holds_the_whole_line():
+    """The letter of a panel has a box of its own."""
+    records, side = _cut_at_a_side("(B)| Herons by pond")
+    panel, line = (0, 0, side, 20), (0, 0, 999, 20)
+    text = _reconstruct_text_from_records(
+        records, *panel, complete_lines=True, others=[panel, line]
+    )
+    assert text == "(B)"
+
+
+def test_the_gap_between_two_columns_is_no_usual_distance():
+    records, _side = _cut_at_a_side("the streets|")
+    x = records[-1][1] + 200.0
+    records += [(ch, x + 6.0 * k, 12.0, False) for k, ch in enumerate("ok")]
+    records.append(("2", x + 28.0, 12.0, False))
+    text = _reconstruct_text_from_records(records, 0, 0, x + 3.0, 20, complete_lines=True)
+    assert text == "the streetsok"
+
+
+def test_a_line_inside_two_regions_is_read_in_both():
+    records, side = _cut_at_a_side("Figure |3.")
+    box, below = (0, 5, side, 40), (0, -60, 999, 15)
+
+    def read(records):
+        return [
+            _reconstruct_text_from_records(records, *b, complete_lines=True, others=[box, below])
+            for b in (box, below)
+        ]
+
+    assert read(records) == ["Figure ", "Figure 3."]
+    # The edge of one region cuts the next line, which PDFium counts as part of this one.
+    records += [(ch, 6.0 * k, 4.0, False) for k, ch in enumerate("Two")]
+    assert read(records) == ["", "Figure 3.Two"]
+
+
+@pytest.mark.parametrize("letters", [2, 30])
+def test_a_region_does_not_read_the_next_line_of_turned_text(letters):
+    """In a table printed sideways the next line stands to the right."""
+    records = [
+        (ch, x, 5.0 * i, False) for ch, x in (("a", 10.0), ("b", 20.0)) for i in range(letters)
+    ]
+    text = _reconstruct_text_from_records(records, 5, -5, 15, 200, complete_lines=True)
+    assert text == "a" * letters
+
+
+def test_a_line_that_runs_through_a_corner_of_a_region_is_read_whole():
+    line = "https://example.org"
+    records = [(ch, 6.0 * i, 9.0 if ch in ".org" else 12.0, False) for i, ch in enumerate(line)]
+    assert _reconstruct_text_from_records(records, 0, 10, 80, 20) == "https://example"[:14]
+    assert _reconstruct_text_from_records(records, 0, 10, 80, 20, complete_lines=True) == line
 
 
 def _two_lines(first, second, inside, *, edge=20.0, step=2.0):
@@ -1296,6 +1428,12 @@ def test_the_styled_text_of_a_region_has_the_characters_of_its_content():
         assert content == _reconstruct_text_from_records(
             records, *box, complete_lines=True, others=[box, above]
         )
+    # A raised number to the right of the box, and a line that ends beyond it.
+    records, side = _cut_at_a_side("Ann Lee, Bo Ro|2")
+    records = _IndexedRecords(records)
+    assert styled_text_in_box(records, {(records[-1][1], 12.0): SUP}, 0, 0, side, 20) == (
+        "Ann Lee, Bo Ro<sup>2</sup>"
+    )
 
 
 @pytest.mark.parametrize("height", [19.0, 20.0], ids=["in the box", "on the edge of two boxes"])
@@ -1635,3 +1773,192 @@ def test_rotated_figure_title_strip_uses_native_text():
 
     assert regions[0].get("_native_text_used") is True
     assert "Figure 1." in regions[0]["content"]
+
+
+def test_zero_ink_soft_hyphen_dropped_while_printed_soft_hyphen_kept(monkeypatch):
+    """Mode A + Blocker 1/2: zero-ink U+00AD is dropped, raised 10−6 -> 10⁻⁶, inked U+00AD preserved."""
+    from bibr.ocr.native_text import _resolve_region_hyphens
+    from evaluation.jats_text import p_values
+
+    # Recorded from 10.1186/s44342-026-00097-0 p.8: "×\u2009\xad10−6"
+    sci_chars = [
+        ("P", (315.0, 458.9, 320.0, 465.3), (314.5, 456.0, 320.5, 466.5)),
+        ("=", (320.5, 460.5, 325.5, 463.5), (320.5, 456.0, 325.5, 466.5)),
+        ("2", (326.0, 458.9, 330.0, 465.3), (325.8, 456.0, 330.2, 466.5)),
+        (".", (330.3, 458.9, 332.0, 460.0), (330.2, 456.0, 332.2, 466.5)),
+        ("4", (332.3, 458.9, 336.0, 465.3), (332.2, 456.0, 336.2, 466.5)),
+        ("5", (336.3, 458.9, 339.0, 465.3), (336.2, 456.0, 339.2, 466.5)),
+        ("\u00d7", (339.3, 458.7, 344.7, 464.1), (339.2, 456.0, 345.0, 466.5)),
+        ("\u2009", (345.3, 458.9, 346.0, 458.9), (345.0, 456.0, 346.0, 466.5)),
+        ("\u00ad", (346.0, 458.9, 346.6, 458.9), (346.0, 456.0, 346.6, 466.5)),  # zero height
+        ("1", (347.5, 458.9, 350.9, 465.3), (347.0, 456.0, 351.2, 466.5)),
+        ("0", (352.0, 458.8, 356.4, 465.3), (351.5, 456.0, 356.8, 466.5)),
+        ("\u2212", (357.2, 464.3, 361.0, 464.8), (357.0, 461.5, 361.2, 468.0)),
+        ("6", (361.8, 462.7, 364.8, 467.4), (361.4, 461.5, 365.0, 468.0)),
+    ]
+    got = _line_text(monkeypatch, sci_chars, 310.0, 450.0, 370.0, 475.0)
+    assert got == "P=2.45\u00d7\u200910\u207b\u2076"
+    assert "\u00ad" not in got
+    resolved = _resolve_region_hyphens(got, "text")
+    _, powers = p_values(resolved)
+    assert powers == {("=", 2.45e-6, True): 1}
+
+    # Zero-height U+00AD after NBSP before a word ("of\xa0\xadBrdU").
+    word_chars = [
+        ("o", (100.0, 458.9, 105.0, 464.0), (100.0, 456.0, 105.0, 466.5)),
+        ("f", (105.2, 458.9, 108.5, 465.5), (105.0, 456.0, 108.5, 466.5)),
+        ("\u00a0", (108.5, 458.9, 111.0, 458.9), (108.5, 456.0, 111.0, 466.5)),
+        ("\u00ad", (111.0, 458.9, 111.6, 458.9), (111.0, 456.0, 111.6, 466.5)),  # zero height
+        ("B", (111.8, 458.9, 117.0, 465.3), (111.6, 456.0, 117.2, 466.5)),
+        ("r", (117.2, 458.9, 120.5, 464.0), (117.2, 456.0, 120.8, 466.5)),
+    ]
+    assert _line_text(monkeypatch, word_chars, 95.0, 450.0, 130.0, 475.0) == "of\u00a0Br"
+
+    # Negative control: inked U+00AD (height = 0.58 pt) mid-word or minus stays literal "-".
+    inked_chars = [
+        ("t", (100.0, 458.9, 103.5, 465.0), (100.0, 456.0, 103.5, 466.5)),
+        ("\u00ad", (103.8, 461.1, 106.5, 461.68), (103.6, 456.0, 106.7, 466.5)),
+        ("s", (106.8, 458.9, 110.5, 464.0), (106.7, 456.0, 110.8, 466.5)),
+    ]
+    assert _line_text(monkeypatch, inked_chars, 95.0, 450.0, 120.0, 475.0) == "t\u00ads"
+    assert _resolve_region_hyphens("y = 2 \u00d7 \u00ad10.5 and z = \u00adx", "text") == (
+        "y = 2 \u00d7 -10.5 and z = -x"
+    )
+    assert _resolve_region_hyphens("SARS-\u00adCoV-2", "text") == "SARS-CoV-2"
+
+
+def test_raised_non_breaking_hyphen_in_exponent_rewrites_to_superscript_not_inline_range(
+    monkeypatch,
+):
+    """Mode B + Nit 1: raised 10‑4 / 10‐12 -> 10⁻⁴ / 10⁻¹² (no synthetic space); baseline (10‑12) stays."""
+    # Raised U+2011 after "10" and before raised "4" (10.3892/or.2026.9232 geometry).
+    exp_chars = [
+        ("1", (100.0, 188.3, 105.0, 198.0), (99.5, 185.0, 105.5, 198.6)),
+        ("0", (105.5, 188.3, 110.5, 198.0), (105.5, 185.0, 111.0, 198.6)),
+        ("\u2011", (111.2, 194.0, 114.2, 195.0), (111.1, 191.2, 114.4, 199.4)),
+        ("4", (114.5, 192.5, 118.0, 198.5), (114.4, 191.2, 118.2, 199.4)),
+    ]
+    assert _line_text(monkeypatch, exp_chars, 95.0, 180.0, 125.0, 205.0) == "10\u207b\u2074"
+
+    # Multi-digit raised U+2010 with wider gap between sign and "12" must NOT get a synthetic space.
+    exp12_chars = [
+        ("1", (100.0, 188.3, 105.0, 198.0), (99.5, 185.0, 105.5, 198.6)),
+        ("0", (105.5, 188.3, 110.5, 198.0), (105.5, 185.0, 111.0, 198.6)),
+        ("\u2010", (111.2, 194.0, 114.2, 195.0), (111.1, 191.2, 114.4, 199.4)),
+        ("1", (116.2, 192.5, 119.5, 198.5), (116.0, 191.2, 119.8, 199.4)),
+        ("2", (119.8, 192.5, 123.0, 198.5), (119.8, 191.2, 123.3, 199.4)),
+    ]
+    assert _line_text(monkeypatch, exp12_chars, 95.0, 180.0, 130.0, 205.0) == "10\u207b\u00b9\u00b2"
+
+    # Negative control: same-baseline range "(10‑12)" stays U+2011.
+    range_chars = [
+        ("(", (100.0, 129.0, 104.0, 141.0), (99.5, 127.2, 104.5, 144.1)),
+        ("1", (104.5, 130.0, 110.0, 140.0), (104.5, 127.2, 110.2, 144.1)),
+        ("0", (110.5, 130.0, 116.0, 140.0), (110.2, 127.2, 116.2, 144.1)),
+        ("\u2011", (116.5, 133.5, 120.5, 135.0), (116.2, 127.2, 120.8, 144.1)),
+        ("1", (121.0, 130.0, 126.5, 140.0), (120.8, 127.2, 126.8, 144.1)),
+        ("2", (127.0, 130.0, 132.5, 140.0), (126.8, 127.2, 132.8, 144.1)),
+        (")", (133.0, 129.0, 137.0, 141.0), (132.8, 127.2, 137.5, 144.1)),
+    ]
+    assert _line_text(monkeypatch, range_chars, 95.0, 120.0, 145.0, 150.0) == "(10\u201112)"
+
+
+def test_generated_space_inside_raised_negative_exponent_dropped_but_printed_or_baseline_kept(
+    monkeypatch,
+):
+    """Mode C: PDFium generated space in raised 10− 3 is dropped -> 10⁻³; printed/baseline spaces stay."""
+    # Real 10.1002/nap2.70402 loose-box geometry where (117.8 - 116.7)/9.0 = 0.1222 > 0.12.
+    raised_chars = [
+        ("1", (106.5, 290.8, 111.0, 297.2), (106.2, 289.2, 111.3, 298.2)),
+        ("0", (111.5, 290.8, 116.4, 297.2), (111.3, 289.2, 116.7, 298.2)),
+        ("\u2212", (118.0, 296.0, 121.7, 296.8), (117.8, 293.9, 121.9, 299.5)),
+        (" ", (121.9, 293.9, 123.3, 299.5), (121.9, 293.9, 123.3, 299.5)),
+        ("3", (123.5, 294.8, 126.2, 299.2), (123.3, 293.5, 126.4, 299.8)),
+    ]
+    monkeypatch.setattr(
+        pypdfium2.raw, "FPDFText_GetUnicode", lambda _raw, index: ord(raised_chars[index][0])
+    )
+    # Generated space (index 3) is dropped and exponent becomes Unicode superscript.
+    monkeypatch.setattr(
+        pypdfium2.raw, "FPDFText_IsGenerated", lambda _raw, index: 1 if index == 3 else 0
+    )
+    gen_records = _build_page_char_records(_BoxTextPage(raised_chars))
+    assert (
+        _reconstruct_text_from_records(gen_records, 100.0, 285.0, 135.0, 305.0) == "10\u207b\u00b3"
+    )
+
+    # Negative control 1: printed space (gen=0) is kept.
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_IsGenerated", lambda _raw, _index: 0)
+    printed_records = _build_page_char_records(_BoxTextPage(raised_chars))
+    assert (
+        _reconstruct_text_from_records(printed_records, 100.0, 285.0, 135.0, 305.0) == "10\u2212 3"
+    )
+
+    # Negative control 2: baseline subtraction "10 − 3" keeps its generated space.
+    baseline_chars = [
+        ("1", (106.5, 290.8, 111.0, 297.2), (106.2, 289.2, 111.3, 298.2)),
+        ("0", (111.5, 290.8, 116.4, 297.2), (111.3, 289.2, 116.7, 298.2)),
+        ("\u2212", (118.0, 293.0, 121.7, 293.8), (117.8, 289.2, 121.9, 298.2)),
+        (" ", (121.9, 289.2, 123.3, 298.2), (121.9, 289.2, 123.3, 298.2)),
+        ("3", (123.5, 290.8, 126.2, 297.2), (123.3, 289.2, 126.4, 298.2)),
+    ]
+    monkeypatch.setattr(
+        pypdfium2.raw, "FPDFText_GetUnicode", lambda _raw, index: ord(baseline_chars[index][0])
+    )
+    monkeypatch.setattr(
+        pypdfium2.raw, "FPDFText_IsGenerated", lambda _raw, index: 1 if index == 3 else 0
+    )
+    base_records = _build_page_char_records(_BoxTextPage(baseline_chars))
+    assert _reconstruct_text_from_records(base_records, 100.0, 285.0, 135.0, 305.0) == "10 \u2212 3"
+
+
+def test_ocr_to_export_to_jats_p_power_end_to_end(monkeypatch):
+    """End-to-end OCR -> PaperContents -> export_paper_to_json -> JATS p_power scorer check."""
+    from bibr.export.json_export import export_paper_to_json
+    from bibr.extract.equation_extractor import EquationExtractor
+    from bibr.input.file import InputFile, InputFormat
+    from bibr.input.xml_entities import parse_xml
+    from bibr.ocr.native_text import _resolve_region_hyphens
+    from bibr.paper import Paper
+    from bibr.paper_contents import PaperContents, PaperSection, PaperSentence
+    from evaluation.jats_metrics import read_key, read_prediction, score
+
+    sci_chars = [
+        ("P", (315.0, 458.9, 320.0, 465.3), (314.5, 456.0, 320.5, 466.5)),
+        ("=", (320.5, 460.5, 325.5, 463.5), (320.5, 456.0, 325.5, 466.5)),
+        ("2", (326.0, 458.9, 330.0, 465.3), (325.8, 456.0, 330.2, 466.5)),
+        (".", (330.3, 458.9, 332.0, 460.0), (330.2, 456.0, 332.2, 466.5)),
+        ("4", (332.3, 458.9, 336.0, 465.3), (332.2, 456.0, 336.2, 466.5)),
+        ("5", (336.3, 458.9, 339.0, 465.3), (336.2, 456.0, 339.2, 466.5)),
+        ("\u00d7", (339.3, 458.7, 344.7, 464.1), (339.2, 456.0, 345.0, 466.5)),
+        ("\u2009", (345.3, 458.9, 346.0, 458.9), (345.0, 456.0, 346.0, 466.5)),
+        ("\u00ad", (346.0, 458.9, 346.6, 458.9), (346.0, 456.0, 346.6, 466.5)),
+        ("1", (347.5, 458.9, 350.9, 465.3), (347.0, 456.0, 351.2, 466.5)),
+        ("0", (352.0, 458.8, 356.4, 465.3), (351.5, 456.0, 356.8, 466.5)),
+        ("\u2212", (357.2, 464.3, 361.0, 464.8), (357.0, 461.5, 361.2, 468.0)),
+        ("6", (361.8, 462.7, 364.8, 467.4), (361.4, 461.5, 365.0, 468.0)),
+    ]
+    cleaned = _resolve_region_hyphens(
+        _line_text(monkeypatch, sci_chars, 310.0, 450.0, 370.0, 475.0), "text"
+    )
+    sec = PaperSection(section_id=1, header="Results", level=1, parent_section_id=None)
+    sent = PaperSentence(text_id=1, text=cleaned, section_id=1, paragraph_id=1, from_ocr=False)
+    contents = PaperContents(
+        sentences=[sent], sections=[sec], tables=[], links=[], sections_text={1: cleaned}
+    )
+    contents.equations = EquationExtractor().extract_from_sentences(
+        contents.sentences, contents.sections, repair_glitches=True
+    )
+    contents.finalize_text()
+    out = export_paper_to_json(
+        Paper(
+            InputFile("paper.pdf", input_format=InputFormat(".pdf", "", "pdf")), contents=contents
+        )
+    )
+    xml = (
+        b"<article><front><article-meta/></front>"
+        b"<body><p>P=2.45\xc3\x9710<sup>\xe2\x88\x926</sup></p></body><back/></article>"
+    )
+    asked = read_key(parse_xml(xml), "")
+    assert score(asked, read_prediction(out, None, asked))["p_power"] == [1, 1, 1, 1]
+    assert out["stat"][0]["rhs"] == "2.45\u00d7 10\u207b\u2076"
