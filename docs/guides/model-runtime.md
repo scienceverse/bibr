@@ -203,7 +203,7 @@ the cache starts with no request to the Hub, so offline runs work once it has
 been downloaded. Offline without it, the start stops with the `hf download`
 command that fetches it. Another commit of the same repository in the cache,
 such as its `main`, does not count: `bibr chew --dry-run` says
-`will download revision 7c51c0de` until the pinned one is there.
+`will download revision 3b0dd4b8` until the pinned one is there.
 
 The builds of the 4B's previous revision (bf16 `9199424d`) are on each
 repository's `pointer-v1` branch, and those of the one before it (`6ab47a4e`)
@@ -314,7 +314,7 @@ What was measured, with vLLM 0.32.0 at 64 sequences:
   and 9.50 GiB (W4A16).
 - Speculative decoding has not been measured on 24 GB cards in the swap plan,
   on the 2B student, or with the domain-adapted DFlash drafter against the
-  pinned `front-rows-v1` 4B builds (`06651e93` / `9c4d7ba2`) on full
+  pinned `v2.4-kb-soup` 4B builds (`1c86b805` / `5769d8c4`) on full
   `bibr-jats-eval` scoring and RTX 3090 cold-start floor probes.
 
 ## bibr's ONNX models

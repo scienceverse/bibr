@@ -127,19 +127,19 @@ def test_budget_floors_and_tiers():
     }
 
 
-#: The 4B ``front-rows-v1`` builds and 2B ``tranche3-v2`` builds.
-_FRONT_ROWS_V1_4B_REVISIONS = {
-    "scienceverse/bibr-extract-qwen35-4b": "06651e932b939cbe57b8a84c74b42249d6cc6469",
-    "scienceverse/bibr-extract-qwen35-4b-W4A16": "9c4d7ba23cda4f3c98f226ee70778d5fc413315a",
-    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0": "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b",
-    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q4_K_M": "7c51c0dea14a64a17ed0731cd673aca39e0b8d5b",
-    "scienceverse/bibr-extract-qwen35-4b-mlx-8bit": "f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa",
+#: The 4B and 2B ``v2.4-kb-soup`` builds.
+_V24_SOUP_4B_REVISIONS = {
+    "scienceverse/bibr-extract-qwen35-4b": "1c86b805c97b25fa855875853147740f5fcfc3d4",
+    "scienceverse/bibr-extract-qwen35-4b-W4A16": "5769d8c4014fa425d313c786e40b6155efa920e6",
+    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q8_0": "3b0dd4b88913c8fce0081da07fcfe5be7c9a8c19",
+    "scienceverse/bibr-extract-qwen35-4b-GGUF:Q4_K_M": "3b0dd4b88913c8fce0081da07fcfe5be7c9a8c19",
+    "scienceverse/bibr-extract-qwen35-4b-mlx-8bit": "6150d22927884d88ec4f18774b34acca41e29694",
 }
-_TRANCHE3_V2_2B_REVISIONS = {
-    "scienceverse/bibr-extract-qwen35-2b": "8ab4c42bea24aedfa38692ea76f2ed9369539476",
-    "scienceverse/bibr-extract-qwen35-2b-GGUF:Q8_0": "df04085dd457a6d3f159303a827ec99f6d4ff880",
-    "scienceverse/bibr-extract-qwen35-2b-GGUF:Q4_K_M": "df04085dd457a6d3f159303a827ec99f6d4ff880",
-    "scienceverse/bibr-extract-qwen35-2b-mlx-8bit": "83bcf3cc39add77f259e545a465f73bdd24e7c89",
+_V24_SOUP_2B_REVISIONS = {
+    "scienceverse/bibr-extract-qwen35-2b": "42a25e285b14c70c636dd3fc79ccda9927554908",
+    "scienceverse/bibr-extract-qwen35-2b-GGUF:Q8_0": "0e7ab0812f4ffa57f29993d7b3da5b39d8226d10",
+    "scienceverse/bibr-extract-qwen35-2b-GGUF:Q4_K_M": "0e7ab0812f4ffa57f29993d7b3da5b39d8226d10",
+    "scienceverse/bibr-extract-qwen35-2b-mlx-8bit": "2432d349adce1f7fdb3d08c28a390342c156c763",
 }
 
 
@@ -148,10 +148,10 @@ def test_every_4b_and_2b_build_is_pinned_to_its_verified_commit():
 
     assert {
         v.hf_id: variant_revision(v) for v in get_model("bibr-extract-4b").variants
-    } == _FRONT_ROWS_V1_4B_REVISIONS
+    } == _V24_SOUP_4B_REVISIONS
     assert {
         v.hf_id: variant_revision(v) for v in get_model("bibr-extract-2b").variants
-    } == _TRANCHE3_V2_2B_REVISIONS
+    } == _V24_SOUP_2B_REVISIONS
 
 
 def test_runtimes_without_a_revision_option_name_the_files_bibr_downloads():
@@ -242,7 +242,7 @@ def test_w4a16_build_is_listed_at_its_published_revision():
     assert (variant.platform, variant.quant, variant.runtime) == ("cuda", "w4a16", "vllm")
     assert variant.approx_download_gb == 3.8
     args = registry_server_args(variant.hf_id)
-    assert args[:2] == ("--revision", "9c4d7ba23cda4f3c98f226ee70778d5fc413315a")
+    assert args[:2] == ("--revision", "5769d8c4014fa425d313c786e40b6155efa920e6")
     assert args[-2:] == ("--max-num-seqs", "64")
 
 
