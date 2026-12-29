@@ -38,7 +38,11 @@ from bibr.extract.front_matter import (
     _looks_like_separator_name_list,
 )
 from bibr.input.consolidate_text import strip_affiliation_markers
-from bibr.paper_contents import FRONT_MATTER_MASTHEAD_RE, is_exact_front_matter_furniture
+from bibr.paper_contents import (
+    FRONT_MATTER_MASTHEAD_RE,
+    NOT_TITLE_LINE_RE,
+    is_exact_front_matter_furniture,
+)
 from bibr.utils.metadata import is_exact_generic_article_label
 from bibr.validation import IssueSeverity, ValidationIssue
 
@@ -406,6 +410,7 @@ def _is_subtitle_row(
         _CONTACT_RE.search(text)
         or _NAME_SEPARATOR_RE.search(text)
         or _LABEL_PREFIX_RE.match(text)
+        or NOT_TITLE_LINE_RE.match(text)
         or _is_date_or_citation(text)
         or _is_label_row(text)
         or _looks_like_keyword_list(text)

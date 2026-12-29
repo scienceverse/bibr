@@ -72,6 +72,52 @@ def test_of_two_headers_neither_is_known_to_be_the_running_head():
     assert _boxes(("header", TITLE), ("header", "Reeds along Quiet Rivers")).startswith(TITLE)
 
 
+def _unlabelled_head(head, other=None, *, kind="text", title=TITLE, apart=0.1):
+    """A running head the layout model has no label for, and what page 2 has at its height."""
+    rows = regions((kind, head), ("doc_title", title), page=0)
+    rows += regions(("paragraph_title", other or "Abstract"), ("text", "Reeds grow."), page=1)
+    rows = [
+        replace(row, y0=y0, y1=y0 + 0.02)
+        for row, y0 in zip(rows, (0.04, 0.06 + apart, 0.04, 0.2), strict=True)
+    ]
+    inp = build_tagger_input(rows)
+    return _title(inp, label(inp, ("TITLE", head), ("TITLE", title)))
+
+
+@pytest.mark.parametrize(
+    ("head", "case"),
+    [
+        # It shortens the title and comes back.
+        ("Reeds along Rivers", {"other": "Reeds along Rivers 2", "apart": 0.02}),
+        # In capitals and well above the title, it comes back or shares half of its words.
+        ("COUNTING PLANTS", {"other": "COUNTING PLANTS"}),
+        ("REEDS AND HERONS ALONG WATER", {"kind": "doc_title"}),
+        # The layout model takes only the title for one.
+        ("Reeds and Herons along Water.", {}),
+    ],
+)
+def test_a_running_head_is_known_without_its_label(head, case):
+    assert _unlabelled_head(head, **case) == TITLE
+
+
+@pytest.mark.parametrize(
+    ("head", "case"),
+    [
+        ("Counting Plants", {"other": "Counting Plants"}),
+        ("Reeds along Rivers:", {"other": "Reeds along Rivers:"}),
+        ("COUNTING PLANTS", {}),
+        ("COUNTING PLANTS", {"other": "COUNTING PLANTS", "title": TITLE.upper()}),
+        ("COUNTING PLANTS", {"other": "COUNTING PLANTS", "apart": 0.02}),  # the first line
+        ("REEDS AND HERONS ALONG WATER", {"apart": 0.02}),
+        ("Reeds and Herons along Water", {"apart": 0.02}),
+        ("Reeds and Herons along Water", {"kind": "doc_title"}),
+        ("Reeds in the Plain", {}),
+    ],
+)
+def test_a_first_line_without_a_label_stays(head, case):
+    assert _unlabelled_head(head, **case) == f"{head} {case.get('title', TITLE)}"
+
+
 def test_a_running_head_over_two_lines_is_dropped():
     head = "Running head: REEDS ALONG THE\nWIDE WATERS"
     tagged = ["REEDS ALONG THE WIDE WATERS", TITLE]
@@ -123,6 +169,42 @@ def test_a_first_line_in_capitals_can_be_the_title(box):
     rows += regions(("header", box.splitlines()[0]), ("text", "Reeds grow tall."), page=1)
     inp = build_tagger_input(rows)
     assert _title(inp, label(inp, ("TITLE", title))) == title
+
+
+# --- what is printed below the title
+
+
+@pytest.mark.parametrize(
+    "below",
+    [
+        "Short Title: Reeds along Rivers",
+        "Running title: Reeds along Rivers",
+        "Short running head: REEDS",
+        "Kurztitel: Schilf an Flüssen",
+        "Título corto: Los juncos",
+        "This paper is under review. The published version may differ",
+        "This is a preprint of a chapter in Reeds of the Plain",
+        "This is the first draft of the manuscript",
+        "--Manuscript Draft--",
+    ],
+)
+def test_a_line_below_that_is_no_title_is_dropped(below):
+    assert _boxes(("doc_title", f"{TITLE}\n{below}")) == TITLE
+    assert _boxes(("doc_title", TITLE), ("text", below)) == TITLE
+
+
+@pytest.mark.parametrize(
+    "below",
+    [
+        "Short Title Lists of the Plain",
+        "This Is How They Grow",
+        "This Paper River: A Study of Nine Summers",
+        "Running Waters: A Study of Nine Summers",
+        "Manuscript Drafts of Nine Summers",
+    ],
+)
+def test_a_line_below_that_goes_on_with_the_title_stays(below):
+    assert _boxes(("doc_title", f"{TITLE}\n{below}")) == f"{TITLE} {below}"
 
 
 # --- a label in front of the title
@@ -195,7 +277,172 @@ def test_a_line_boxed_twice_is_read_once():
     assert _boxed_twice("Rivers", page=1) == f"{TITLE} Rivers"
 
 
-# --- the first words of the title
+def _first_line_boxed_twice(second, *, down=0.0):
+    rows = regions(("doc_title", "Quiet Rivers (QR8):"), ("text", second), ("text", "Nora Vale"))
+    rows[1] = replace(rows[1], y0=rows[0].y0 + 0.01 + down)
+    inp = build_tagger_input(rows)
+    return _title(inp, label(inp, ("TITLE", "Quiet Rivers (QR8):"), ("TITLE", second)))
+
+
+def test_a_first_line_boxed_twice_is_read_once():
+    whole = f"Quiet Rivers (QR8): {SUBTITLE}"
+    assert _first_line_boxed_twice(whole) == whole
+    assert _first_line_boxed_twice(whole, down=0.3) == f"Quiet Rivers (QR8): {whole}"
+    assert _first_line_boxed_twice(SUBTITLE) == whole
+
+
+# --- a title in a citation above
+
+
+CITED = "Vale, N. (2024). Reeds and Herons through Nine Summers. Reed Review, 12."
+
+
+def _cited(
+    kind="text", own="doc_title", above=CITED, title="Reeds and Herons through Nine Summers"
+):
+    inp = tagger_input((kind, above), (own, TITLE), ("text", "Nora Vale"))
+    tags = label(inp, ("TITLE", title), ("JOURNAL", "Reed Review"), ("TITLE", TITLE))
+    return _title(inp, tags)
+
+
+def test_the_title_in_its_own_box_goes_before_one_that_is_cited():
+    assert _cited() == TITLE
+
+
+def test_a_missed_title_goes_before_one_that_is_cited():
+    cited = "Reeds and Herons through Nine Summers"
+
+    def read(kind, own):
+        inp = tagger_input(("text", CITED), (kind, own), ("text", "Nora Vale"))
+        names = [("GIVEN", "Nora"), ("FAMILY", "Vale")]
+        return _title(inp, label(inp, ("FURNITURE", "Vale, N."), ("TITLE", cited), *names))
+
+    # With the words of the cited one, or in a title box.
+    assert read("text", cited.upper()) == cited.upper()
+    assert read("doc_title", TITLE) == TITLE
+    assert read("text", "A Note on the Field") == cited
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"kind": "doc_title"},
+        {"own": "text"},
+        {"above": "Reeds and Herons through Nine Summers. Reed Review, 12 (2024)."},
+        {"above": "Article title: Reeds and Herons through Nine Summers. Reed Review, 2024."},
+        {"above": "Field notes. Reeds and Herons through Nine Summers. Reed Review, 12."},
+    ],
+)
+def test_the_title_printed_first_stays_when_it_is_not_cited(case):
+    assert _cited(**case) == "Reeds and Herons through Nine Summers"
+
+
+def test_a_subtitle_is_no_version_in_another_language():
+    # "Do No" is Portuguese as well.
+    rows = ("doc_title", "Watch and Do No Harm:"), ("doc_title", "The reeds along quiet rivers")
+    assert _boxes(*rows) == "Watch and Do No Harm: The reeds along quiet rivers"
+
+
+# --- a title the tagger missed
+
+
+def _missed(*rows, names="Nora Vale", other=(), conf=0.8, places=None, sizes=None):
+    """The title when nothing but the authors (and ``other``) is tagged."""
+    boxes = regions(*rows, ("text", names))
+    for n, (y0, y1) in (places or {}).items():
+        boxes[n] = replace(boxes[n], y0=y0, y1=y1)
+    for n, size in (sizes or {}).items():
+        boxes[n] = replace(boxes[n], font_size=size)
+    inp = build_tagger_input(boxes)
+    given, family = names.split()
+    tags = label(inp, *other, ("GIVEN", given), ("FAMILY", family))
+    return assemble(inp, tags, [conf] * len(tags), rules=True)
+
+
+def _title_of(*rows, **kwargs):
+    return _missed(*rows, **kwargs).title_keywords.title
+
+
+def test_a_title_the_tagger_missed_is_read_above_the_authors():
+    got = _missed(("header", "Reeds"), ("doc_title", TITLE))
+    assert got.title_keywords.title == TITLE
+    assert got.confidence["title"] == pytest.approx(0.2)
+    assert "no_title" in got.problems  # another reader is asked for it all the same
+
+
+def test_a_missed_title_goes_on_in_the_boxes_below_its_first_line():
+    first, last = "Growth of the Reeds along the", "Quiet Rivers"
+    assert _title_of(("doc_title", first), ("text", last)) == f"{first} {last}"
+    label_above = ("text", "Written by:")
+    assert _title_of(("doc_title", first), ("text", last), label_above) == f"{first} {last}"
+    # Neither what stands above its first line ...
+    assert _title_of(("text", "Reed Review 12"), ("doc_title", TITLE)) == TITLE
+    assert _title_of(("text", "Reed Review 12"), ("text", TITLE)) == TITLE
+    # ... nor a title box further up or in other letters.
+    places = {0: (0.05, 0.08), 1: (0.4, 0.43)}
+    assert _title_of(("doc_title", "Reed Review"), ("doc_title", TITLE), places=places) == TITLE
+    sizes = {0: 8.0, 1: 14.0}
+    assert _title_of(("doc_title", "Reed Review"), ("doc_title", TITLE), sizes=sizes) == TITLE
+
+
+def test_the_subtitle_of_a_running_head_is_the_title():
+    got = _title_of(("header", "REEDS"), ("doc_title", TITLE), other=[("SUBTITLE", TITLE)])
+    assert got == TITLE
+
+
+def test_the_authors_are_those_whose_names_begin_a_box():
+    inp = tagger_input(("doc_title", TITLE), ("text", "By Dr. Nora Vale"))
+    assert _title(inp, label(inp, ("GIVEN", "Nora"), ("FAMILY", "Vale"))) == TITLE
+    sheet = ("text", "Number: 12 Sent in on the first of May by Vale")
+    assert _title_of(sheet, ("doc_title", TITLE), other=[("FAMILY", "Vale")]) == TITLE
+
+
+@pytest.mark.parametrize(
+    ("rows", "other"),
+    [
+        ([("header", TITLE)], []),
+        ([("reference_content", f"Vale, N. {TITLE}.")], []),
+        ([("text", TITLE)], [("AFFILIATION", TITLE)]),
+        ([("text", TITLE), ("text", "The reeds of the plain, says Vale")], [("FAMILY", "Vale")]),
+        ([("doc_title", "Original Research Article")], []),
+        ([("doc_title", "Reed Review")], []),
+        ([("text", "Reeds grow tall in the plain. " * 10)], []),
+        ([], []),
+    ],
+)
+def test_what_is_no_title_above_the_authors_is_not_read_as_one(rows, other):
+    assert not _title_of(*rows, other=other)
+
+
+def _without_title_page(heading, *, kind="paragraph_title", first="Abstract", names=False):
+    rows = regions(
+        ("header", "REEDS 1"), ("paragraph_title", first), ("abstract", "Reeds."), page=0
+    )
+    text = "Reeds grow tall in the plain, said Vale"
+    rows += regions(("header", "REEDS 2"), (kind, heading), ("text", text), page=1)
+    inp = build_tagger_input(rows)
+    return _title(inp, label(inp, ("ABSTRACT", "Reeds."), *([("FAMILY", "Vale")] if names else [])))
+
+
+def test_a_manuscript_without_a_title_page_has_its_title_over_the_text():
+    assert _without_title_page(TITLE) == TITLE
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"heading": "Background and Theory of Reeds"[:21]},
+        {"heading": "1. The Growth of Reeds along Rivers"},
+        {"heading": TITLE, "kind": "text"},
+        {"heading": TITLE, "first": "Growth"},
+        {"heading": TITLE, "names": True},
+    ],
+)
+def test_another_heading_over_the_text_is_no_title(case):
+    assert not _without_title_page(**case)
+
+
+# --- the first and last words of the title
 
 
 def _cut(box, tagged, sure=0.7, kind="doc_title"):
@@ -246,6 +493,29 @@ def test_first_words_the_tagger_was_unsure_of_belong_to_the_title(box, tagged):
 )
 def test_a_label_over_the_title_in_its_box_is_not_taken_in(above, sure):
     assert _cut(f"{above} {TITLE}", TITLE, sure)[0] == TITLE
+
+
+def test_a_first_word_the_tagger_was_unsure_of_brings_the_others():
+    inp = tagger_input(("doc_title", f"Counting Reeds {TITLE}"))
+    tags = label(inp, ("FURNITURE", "Counting Reeds"), ("TITLE", TITLE))
+    sure = [0.95, 0.85] + [1.0] * (len(tags) - 2)
+    assert _title(inp, tags, sure) == f"Counting Reeds {TITLE}"
+
+
+@pytest.mark.parametrize(
+    ("box", "whole"),
+    [
+        (f"{TITLE} (QR8)\nNora Vale", f"{TITLE} (QR8)"),
+        (f"{TITLE} “QR8”\nNora Vale", f"{TITLE} “QR8”"),
+        (f"{TITLE})\nNora Vale", TITLE),
+    ],
+)
+def test_the_bracket_that_ends_the_title_belongs_to_it(box, whole):
+    inp = tagger_input(("text", box))
+    tagged = whole.rstrip(")”")
+    assert (
+        _title(inp, label(inp, ("TITLE", tagged), ("GIVEN", "Nora"), ("FAMILY", "Vale"))) == whole
+    )
 
 
 def test_a_line_break_in_a_narrow_box_says_nothing():

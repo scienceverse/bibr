@@ -652,6 +652,8 @@ def _second_version_start(inp: TaggerInput, group: list[Span]) -> int | None:
     for n in starts:
         before = inp.text[inp.words[words[0]].start : inp.words[words[n - 1]].end]
         after = inp.text[inp.words[words[n]].start : inp.words[words[-1]].end]
+        if before.endswith((":", "：")):  # its subtitle follows
+            continue
         for read in (_title_script, language_from_title):
             first, other = read(before), read(after)
             if first and other and first != other:
@@ -753,25 +755,29 @@ def _title(
 ) -> tuple[str | None, float, list[str]]:
     heading = _ABSTRACT_HEADING_RE if rules else _BASE_ABSTRACT_HEADING_RE
     groups = _clusters(spans, tags, inp, "TITLE", heading=heading)
+    tagged, at = groups, 0  # the version printed first
+    if rules:
+        from bibr.front_tagger.title_print import as_printed, own_title  # it imports this module
+
+        groups, at = own_title(inp, tags, conf, spans, groups)
     if not groups:
         return None, 0.0, ["no_title"]
-    group = groups[0]  # the version printed first
+    group = groups[at]
+    missed = [] if group in tagged else ["no_title"]
     second = _second_version_start(inp, group) if rules else None
     if second is not None:
         group = _cut_spans(group, inp, second)
     if rules:
-        from bibr.front_tagger.title_print import as_printed  # it imports this module
-
         group = as_printed(inp, tags, conf, _trim_title_head(group, tags, inp))
     title = _joined(group)
     first_word, last_word = group[0].words[0], group[-1].words[-1]
-    problems = _title_text_problems(inp, tags, first_word, last_word)
+    problems = missed + _title_text_problems(inp, tags, first_word, last_word)
     # The words around the title decide where it starts and stops: a running
     # head the model was unsure about counts against the title.
     edge = [i for i in (first_word - 1, last_word + 1) if 0 <= i < len(inp.words)]
     confidence = min([span.confidence for span in group] + [conf[i] for i in edge])
     # A subtitle after the next version of the title is that version's.
-    next_title = groups[1][0].words[0] if len(groups) > 1 else len(inp.words)
+    next_title = groups[at + 1][0].words[0] if len(groups) > at + 1 else len(inp.words)
     if second is not None:
         next_title = second
     subtitle = next(
