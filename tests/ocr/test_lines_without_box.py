@@ -866,3 +866,12 @@ def test_short_unboxed_digit_below_plain_text_stays_out():
     ]
     read = _read(rows)
     assert read == [("text", "Regular sentence without any link or identifier.")]
+
+
+def test_short_unboxed_digit_below_inline_link_with_trailing_prose_stays_out():
+    rows = [
+        ("text", "See https://example.org/protocol for details.", {"x": 100, "to": 350}),
+        ("", "12", {"x": 200, "to": 212, "step": 12.5}),
+    ]
+    read = _read(rows)
+    assert read == [("text", "See https://example.org/protocol for details.")]

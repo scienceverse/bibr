@@ -1400,7 +1400,8 @@ def _is_orcid_only_non_reference(ref: PaperReference) -> bool:
 
     Some journals print a block of author ORCID links right before the reference list
     (e.g. ``Bariki Mchome http://orcid.org/0000-0002-...``); those are author identifiers,
-    not cited works.
+    not cited works. Entries that carry a genuine work title or publisher are kept even
+    when undated and accompanied by an ORCID link.
     """
     if (
         ref.year is not None
@@ -1410,11 +1411,23 @@ def _is_orcid_only_non_reference(ref: PaperReference) -> bool:
         or ref.volume
         or ref.first_page
         or ref.arxiv
+        or ref.publisher
     ):
         return False
     combined = " ".join(part for part in (ref.url, ref.title, ref.authors) if part)
     urls = [m.rstrip(".,;)]") for m in _ANY_ENTRY_URL_RE.findall(combined)]
-    return bool(urls) and all(_ORCID_ENTRY_URL_RE.fullmatch(u) for u in urls)
+    if not urls or not all(_ORCID_ENTRY_URL_RE.fullmatch(u) for u in urls):
+        return False
+    raw_title = _ANY_ENTRY_URL_RE.sub(" ", ref.title or "")
+    title_words = [
+        word
+        for word in re.findall(r"[a-z0-9]+", raw_title.lower())
+        if word not in {"orcid", "id", "ids"}
+    ]
+    if not title_words:
+        return True
+    author_words = set(re.findall(r"[a-z0-9]+", (ref.authors or "").lower()))
+    return bool(author_words) and set(title_words).issubset(author_words)
 
 
 def _is_stub_reference(ref: PaperReference) -> bool:

@@ -323,10 +323,18 @@ def test_orcid_only_yearless_entry_is_dropped_as_stub_reference():
     )
     assert _is_stub_reference(orcid_entry)
 
-    # A real reference that happens to carry a year or non-ORCID URL is kept.
+    # A real reference that happens to carry a year, non-ORCID URL, publisher, or genuine title is kept.
     dated_orcid = orcid_entry.model_copy(update={"year": 2024})
     assert not _is_stub_reference(dated_orcid)
     other_url = orcid_entry.model_copy(
         update={"title": "Registry note", "url": "https://example.org/note"}
     )
     assert not _is_stub_reference(other_url)
+    titled_orcid = orcid_entry.model_copy(update={"title": "Longitudinal survey design handbook"})
+    assert not _is_stub_reference(titled_orcid)
+    published_orcid = orcid_entry.model_copy(update={"publisher": "Academic Press"})
+    assert not _is_stub_reference(published_orcid)
+    repeated_name_orcid = orcid_entry.model_copy(
+        update={"title": "Bariki Mchome ORCID http://orcid.org/0000-0002-1234-5678"}
+    )
+    assert _is_stub_reference(repeated_name_orcid)

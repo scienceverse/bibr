@@ -3123,7 +3123,12 @@ def _tidy_name_spans(inp: TaggerInput, tags: list[str], spans: list[Span]) -> No
             w0 = words[k0].text
             if not (len(w0) == 1 and w0.isalpha() and w0.isupper()):
                 break
-            init_end = 2 if len(fam_words) >= 3 and words[fam_words[1]].text == "." else 1
+            has_period = len(fam_words) >= 3 and words[fam_words[1]].text == "."
+            init_end = 2 if has_period else 1
+            # Without a period, O / D / E can be surname prefixes whose apostrophe
+            # was dropped ("Sean O Brien", "Maria D Angelo", "João E Silva").
+            if not has_period and w0 in ("O", "D", "E"):
+                break
             k_next = fam_words[init_end]
             w_next = words[k_next].text
             gap_text = inp.text[words[fam_words[init_end - 1]].end : words[k_next].start]
