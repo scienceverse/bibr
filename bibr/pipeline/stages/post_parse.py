@@ -2192,6 +2192,7 @@ async def _link_citations(
     llm_client,
     *,
     rule_tier3: bool = False,
+    emit_unmatched_citations: bool = False,
     validation_issue_sink: list[ValidationIssue] | None = None,
     warning_sink: list[ProcessingWarning] | None = None,
 ) -> None:
@@ -2219,6 +2220,7 @@ async def _link_citations(
         references_from_notes=_references_from_notes(contents),
         rule_tier3=rule_tier3,
         existing_bib_xrefs=native_bib,
+        emit_unmatched_citations=emit_unmatched_citations,
     )
     contents.xrefs.extend(bib_xrefs)
     contents.citation_receipt = receipt_sink[0] if receipt_sink else None
@@ -2253,7 +2255,7 @@ async def _link_citations(
     if validation_issue_sink is not None:
         issue = xref_low_coverage_issue(
             {reference.bib_id for reference in paper_metadata.references},
-            {xref.xref_id for xref in bib_xrefs if xref.xref_type == "bib"},
+            {xref.xref_id for xref in bib_xrefs if xref.xref_type == "bib" and xref.xref_id},
             bib_count=len(paper_metadata.references),
             origin_stage="post_parse",
         )
@@ -2488,6 +2490,10 @@ async def post_parse(
             }
             if _accepts_kwarg(_link_citations, "warning_sink"):
                 cite_kwargs["warning_sink"] = cite_warnings
+            if getattr(
+                effective_settings, "EXPORT_UNMATCHED_CITATIONS", False
+            ) is True and _accepts_kwarg(_link_citations, "emit_unmatched_citations"):
+                cite_kwargs["emit_unmatched_citations"] = True
             cite_task = asyncio.create_task(
                 _link_citations(
                     contents,

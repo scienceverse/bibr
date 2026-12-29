@@ -3058,6 +3058,12 @@ class GlobalSettings(_BibrSettings):
         "matcher's rules (family prefixes, a close spelling, et al. forms) where an LLM "
         "would be asked. Standard mode sets it; an XL run asks the LLM.",
     )
+    EXPORT_UNMATCHED_CITATIONS: bool = Field(
+        False,
+        description="Emit high-confidence author-year in-text citations that have no matching "
+        "entry in a complete reference list as bib xref rows with target_id=null. Disabled by "
+        "default so reference-consistency consumers opt in explicitly.",
+    )
     FUNDING_RULES: bool = Field(
         False,
         description="With no LLM, read the funders and award numbers from the funding statement "

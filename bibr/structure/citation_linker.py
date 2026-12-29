@@ -11,7 +11,7 @@ import logging
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from functools import lru_cache
 from itertools import accumulate, pairwise
@@ -191,6 +191,57 @@ NUMERIC_CITE_RE = re.compile(
     rf"\[\s*(\d+(?:\s*[{_CITED_DASHES}]\s*\d+)?"
     rf"(?:\s*[,;]\s*\d+(?:\s*[{_CITED_DASHES}]\s*\d+)?)*)\s*\]"
 )
+
+# Tier 1a-loc: Numeric bracket citations carrying page/section locators:
+# "[25, p. 295]", "[25, pp. 10-12]", "[25, с. 254]", "[25, стр. 254]", "[25, S. 12]",
+# "[11, p. 295; 12, pp. 10–14]", "[see 25, p. 295]".
+# Abbreviated locators require a period (or "§") followed by a positive integer so
+# p-values ("[1, p = 0.05]", "[1, p < 0.01]") and decimals never match.
+_LOCATOR_DESIGNATOR = r"(?:pp?\.|pages?|с\.|стр\.|S\.|s\.|ch(?:ap)?\.|sec\.|§)"
+_LOCATOR_NUM = r"[1-9]\d{0,4}(?:\.\d{1,3})?"
+_LOCATOR_VALUE = (
+    rf"{_LOCATOR_NUM}(?:\s*[{_CITED_DASHES}]\s*{_LOCATOR_NUM})?"
+    rf"(?:\s*,\s*{_LOCATOR_NUM}(?:\s*[{_CITED_DASHES}]\s*{_LOCATOR_NUM})?)*"
+)
+_HAS_LOCATOR_RE = re.compile(
+    rf"[,:]\s*{_LOCATOR_DESIGNATOR}\s*[1-9]",
+    re.IGNORECASE,
+)
+_NUMERIC_LOCATOR_ITEM_RE = re.compile(
+    rf"^(?:(?:see(?:\s+also)?|cf\.|e\.g\.,?|i\.e\.,?|also|ср\.|см\.)\s+)?"
+    rf"(?P<nums>[1-9]\d{{0,2}}(?:\s*[{_CITED_DASHES}]\s*[1-9]\d{{0,2}})?"
+    rf"(?:\s*,\s*[1-9]\d{{0,2}}(?:\s*[{_CITED_DASHES}]\s*[1-9]\d{{0,2}})?)*)"
+    rf"(?:\s*[,:]\s*{_LOCATOR_DESIGNATOR}\s*{_LOCATOR_VALUE})?$",
+    re.IGNORECASE,
+)
+
+
+def _parse_bracket_with_locator(inner: str) -> tuple[list[int], str] | None:
+    """Parse reference numbers from a bracket citation with page/section locators.
+
+    Returns ``(nums, normalized_nums_text)`` when *inner* contains at least one
+    explicit page/section locator (e.g. ``25, p. 295`` or ``25, с. 254``) and every
+    semicolon-separated item is a valid numeric citation item, else ``None``.
+    """
+    if not _HAS_LOCATOR_RE.search(inner):
+        return None
+    parts = [part.strip() for part in inner.split(";") if part.strip()]
+    if not parts:
+        return None
+    nums: list[int] = []
+    num_chunks: list[str] = []
+    for part in parts:
+        m = _NUMERIC_LOCATOR_ITEM_RE.fullmatch(part)
+        if m is None:
+            return None
+        chunk = m.group("nums")
+        expanded = _expand_numeric_range(chunk)
+        if not expanded:
+            return None
+        nums.extend(expanded)
+        num_chunks.append(chunk)
+    return list(dict.fromkeys(nums)), ", ".join(num_chunks)
+
 
 # Any bracketed span, up to the first "]".
 _BRACKET_SPAN_RE = re.compile(r"\[([^\]]+)\]")
@@ -2529,6 +2580,49 @@ def _numeric_candidates(
             for match in _bracket_spans(sent_text):
                 if (match.start(), match.end()) in handled_bracket_spans:
                     continue
+                locator_parsed = _parse_bracket_with_locator(match.group(1))
+                if locator_parsed is not None:
+                    handled_bracket_spans.add((match.start(), match.end()))
+                    nums, nums_text = locator_parsed
+                    reasons = []
+                    if not _is_likely_citation_bracket(
+                        nums_text, nums, valid_bib_ids, max_bib=max_bib
+                    ) and not _is_partial_oob_citation_range(
+                        nums_text, nums, valid_bib_ids, max_bib=max_bib
+                    ):
+                        reasons.append(
+                            "unknown_bib_id"
+                            if any(num not in valid_bib_ids for num in nums)
+                            else "numeric_interval_guard"
+                        )
+                    if _BRACKET_ENTITY_BEFORE_RE.search(
+                        sent_text[max(0, match.start() - 8) : match.start()]
+                    ) or _BRACKET_ENTITY_AFTER_RE.match(sent_text[match.end() : match.end() + 2]):
+                        reasons.append("entity_label_context")
+                    if _is_statistic_group(
+                        sent_text, match.start(), match.end(), require_both=True
+                    ):
+                        reasons.append("statistic_context")
+                    bib_ids = tuple(num for num in nums if num in valid_bib_ids)
+                    if not bib_ids and "unknown_bib_id" not in reasons:
+                        reasons.append("unknown_bib_id")
+                    if not reasons:
+                        highest_cited = max(highest_cited, *bib_ids)
+                    candidates.append(
+                        CitationCandidate(
+                            text_id=sent.text_id,
+                            start=match.start(),
+                            end=match.end(),
+                            raw=match.group(0),
+                            style="numeric",
+                            bib_ids=bib_ids,
+                            evidence=("bracket_marker", "bracket_locator"),
+                            confidence=1.0 if not reasons else 0.0,
+                            accepted=not reasons,
+                            rejection_reasons=tuple(dict.fromkeys(reasons)),
+                        )
+                    )
+                    continue
                 if not _looks_like_non_citation_bracket(match.group(1)):
                     continue
                 candidates.append(
@@ -2588,8 +2682,12 @@ def cited_reference_numbers(receipt: CitationLinkingReceipt | None) -> set[int]:
         }:
             continue
         if "bracket_marker" in candidate.evidence:
-            match = NUMERIC_CITE_RE.fullmatch(candidate.raw)
-            group_text = match.group(1) if match else None
+            if "bracket_locator" in candidate.evidence:
+                parsed = _parse_bracket_with_locator(candidate.raw.strip("[]"))
+                group_text = parsed[1] if parsed else None
+            else:
+                match = NUMERIC_CITE_RE.fullmatch(candidate.raw)
+                group_text = match.group(1) if match else None
         elif "superscript_marker" in candidate.evidence:
             match = _STRIP_CITE_SUP_RE.fullmatch(candidate.raw)
             group_text = (match.group(1) or match.group(2)) if match else None
@@ -4003,6 +4101,227 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
     )
 
 
+# High-precision guards for opt-in unmatched author-year citations (target_id=null).
+_UNMATCHED_MIN_REFS = 5
+_UNMATCHED_MIN_ACCEPTED_AY = 3
+_UNMATCHED_MIN_LINKED_SHARE = 0.65
+_UNMATCHED_TITLE_SURNAME_RE = re.compile(r"^[A-ZÀ-Þ][^\W\d_A-Z]")
+# Restrict unmatched target_id=null emission to unmistakable citation forms
+# (parenthetical "Author, 2020" or narrative "Author et al. (2020)" / "A & B (2020)")
+# so single-noun narrative spans ("Germany (2019)", "Python (2020)", "Brexit (2016)",
+# "London Olympics (2012)") never produce false missing-reference alerts.
+_UNMATCHED_CITATION_FORM_RE = re.compile(
+    r",\s*(?:18|19|20)\d{2}[a-z]?\b|"
+    r"\bet\s+al\.?\s*[\[(]?\s*(?:18|19|20)\d{2}|"
+    r"(?:&|\band\b)\s+[A-ZÀ-Þ][^\W\d_A-Z]+[^()\[\]]{0,20}\(\s*(?:18|19|20)\d{2}"
+)
+_UNMATCHED_FORBIDDEN_SURFACE_RE = re.compile(
+    r"[=<>≤≥%±§#]|https?://|\bdoi\b|\b(?:SD|SE|CI|df|OR|HR|RR|IQR|ANOVA|MANOVA)\b|"
+    r"\b[pnN]\s*[=<>≤≥]|\d{4}\.\d",
+)
+_UNMATCHED_NON_AUTHOR_WORDS = frozenset(
+    {
+        "act",
+        "after",
+        "amendment",
+        "appendix",
+        "april",
+        "around",
+        "august",
+        "autumn",
+        "award",
+        "battery",
+        "before",
+        "between",
+        "by",
+        "census",
+        "chapter",
+        "charter",
+        "circa",
+        "code",
+        "cohort",
+        "constitution",
+        "convention",
+        "copyright",
+        "database",
+        "dataset",
+        "december",
+        "declaration",
+        "directive",
+        "during",
+        "edition",
+        "experiment",
+        "fall",
+        "february",
+        "fig",
+        "figure",
+        "for",
+        "framework",
+        "from",
+        "grant",
+        "group",
+        "guide",
+        "guidelines",
+        "in",
+        "index",
+        "inventory",
+        "january",
+        "july",
+        "june",
+        "law",
+        "manual",
+        "march",
+        "may",
+        "model",
+        "november",
+        "october",
+        "panel",
+        "phase",
+        "plan",
+        "policy",
+        "program",
+        "programme",
+        "project",
+        "protocol",
+        "published",
+        "questionnaire",
+        "received",
+        "regulation",
+        "release",
+        "report",
+        "resolution",
+        "retrieved",
+        "revised",
+        "sample",
+        "scale",
+        "section",
+        "september",
+        "series",
+        "since",
+        "spring",
+        "standards",
+        "strategy",
+        "study",
+        "submitted",
+        "summer",
+        "supplement",
+        "survey",
+        "table",
+        "task",
+        "test",
+        "the",
+        "treaty",
+        "trial",
+        "until",
+        "updated",
+        "version",
+        "wave",
+        "winter",
+    }
+)
+
+
+def _unmatched_author_year_xrefs(
+    candidates: Sequence[CitationCandidate],
+    references: Sequence[PaperReference],
+    native_spans_by_text: Mapping[int, Sequence[tuple[int, int, int]]],
+) -> list[PaperXref]:
+    """Build ``target_id=null`` (``xref_id=0``) bib xrefs for high-precision unmatched citations.
+
+    Emits ONLY author-year candidates whose sole rejection reason is
+    ``no_reference_match`` in a paper with a complete bibliography (majority of
+    author-year citations linked), a plausible Title-Cased author surname, a valid
+    publication year, and no yearless reference carrying that surname.
+    """
+    if len(references) < _UNMATCHED_MIN_REFS:
+        return []
+    ay_candidates = [c for c in candidates if c.style == "author-year"]
+    accepted_ay = [c for c in ay_candidates if c.accepted]
+    if len(accepted_ay) < _UNMATCHED_MIN_ACCEPTED_AY:
+        return []
+
+    from bibr.structure.citation_matcher import (
+        _extract_families_from_span,
+        _family_keys_for,
+        extract_families,
+    )
+
+    yearless_family_keys: set[str] = set()
+    for ref in references:
+        if ref.year is None and not ref.is_in_press:
+            for family in extract_families(ref.authors):
+                yearless_family_keys.update(_family_keys_for(family))
+
+    accepted_spans_by_text: dict[int, list[tuple[int, int]]] = {}
+    for cand in candidates:
+        if cand.accepted:
+            accepted_spans_by_text.setdefault(cand.text_id, []).append((cand.start, cand.end))
+
+    ambiguous_count = sum(
+        1
+        for c in ay_candidates
+        if not c.accepted and "ambiguous_same_surname_year" in c.rejection_reasons
+    )
+    emitted: list[PaperXref] = []
+    seen_spans: set[tuple[int, int, int]] = set()
+    for cand in ay_candidates:
+        if cand.accepted or cand.rejection_reasons != ("no_reference_match",):
+            continue
+        span_key = (cand.text_id, cand.start, cand.end)
+        if span_key in seen_spans:
+            continue
+        if any(
+            s < cand.end and cand.start < e for s, e in accepted_spans_by_text.get(cand.text_id, ())
+        ):
+            continue
+        if any(
+            s < cand.end and cand.start < e
+            for s, e, _ in native_spans_by_text.get(cand.text_id, ())
+        ):
+            continue
+        raw = _normalize_citation_text(cand.raw)
+        if _UNMATCHED_FORBIDDEN_SURFACE_RE.search(raw):
+            continue
+        if not _UNMATCHED_CITATION_FORM_RE.search(raw):
+            continue
+        years = [int(y) for y in _YEAR_TOKEN_RE.findall(raw)]
+        if not years or not all(1800 <= y <= 2035 for y in years):
+            continue
+        families = _extract_families_from_span(raw)
+        if not families:
+            continue
+        # Narrative spans can absorb a leading discourse word ("However, Missingone (2021)");
+        # inspect the family right before the year (the last extracted family).
+        target_family = families[-1].strip()
+        if not target_family or len(target_family) < 2:
+            continue
+        # Require a Title-Cased author surname (blocks all-caps acronyms like PISA/OECD/TIMSS).
+        parts = [p for p in re.split(r"[\s\-']+", target_family) if p]
+        if not parts or not any(_UNMATCHED_TITLE_SURNAME_RE.match(p) for p in parts):
+            continue
+        if any(p.lower() in _UNMATCHED_NON_AUTHOR_WORDS for p in parts):
+            continue
+        cand_keys = {key for family in families for key in _family_keys_for(family)}
+        if cand_keys & yearless_family_keys:
+            continue
+        seen_spans.add(span_key)
+        emitted.append(
+            PaperXref(
+                xref_id=0,
+                xref_type="bib",
+                contents=raw,
+                text_id=cand.text_id,
+                tier="author-year",
+                start=cand.start,
+                end=cand.end,
+            )
+        )
+    denom = len(accepted_ay) + len(emitted) + ambiguous_count
+    if denom == 0 or len(accepted_ay) / denom < _UNMATCHED_MIN_LINKED_SHARE:
+        return []
+    return emitted
+
+
 async def detect_bib_xrefs_with_receipt(
     sentences,
     sections,
@@ -4013,6 +4332,7 @@ async def detect_bib_xrefs_with_receipt(
     references_from_notes: bool = False,
     rule_tier3: bool = False,
     existing_bib_xrefs: list[PaperXref] | None = None,
+    emit_unmatched_citations: bool = False,
 ) -> tuple[list[PaperXref], CitationLinkingReceipt]:
     """Detect bib xrefs and return the full evidence/rejection receipt.
 
@@ -4435,6 +4755,9 @@ async def detect_bib_xrefs_with_receipt(
 
             candidates = _dedupe_candidates(candidates)
 
+    if emit_unmatched_citations:
+        all_xrefs.extend(_unmatched_author_year_xrefs(candidates, references, native_spans_by_text))
+
     if native_candidates:
         candidates = native_candidates + candidates
     accepted_count = sum(1 for candidate in candidates if candidate.accepted)
@@ -4480,6 +4803,7 @@ async def detect_bib_xrefs(
     references_from_notes: bool = False,
     rule_tier3: bool = False,
     existing_bib_xrefs: list[PaperXref] | None = None,
+    emit_unmatched_citations: bool = False,
 ) -> list[PaperXref]:
     """Compatibility wrapper preserving the public list-return contract."""
 
@@ -4492,6 +4816,7 @@ async def detect_bib_xrefs(
         references_from_notes=references_from_notes,
         rule_tier3=rule_tier3,
         existing_bib_xrefs=existing_bib_xrefs,
+        emit_unmatched_citations=emit_unmatched_citations,
     )
     if receipt_sink is not None:
         receipt_sink.append(receipt)
