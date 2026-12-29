@@ -53,6 +53,63 @@ def test_short_declaration_answers_are_body_text_even_when_repeated_at_page_edge
     ]
 
 
+def _rows_around_a_table_break(note: str, label: str) -> tuple[PDFParser, list[str]]:
+    """The text of two pages whose table goes on over the page, with *note* between its parts."""
+    table = "<table><tr><td>Reeds</td><td>12</td></tr></table>"
+    parser = PDFParser(
+        [
+            [
+                _heading("paragraph_title", "Results", y=100),
+                _text("The width of the bank helps to determine which", y=140),
+                {"label": "table", "content": table, "bbox_2d": [50, 300, 500, 850]},
+                {"label": label, "content": note, "bbox_2d": [420, 856, 500, 870]},
+            ],
+            [
+                {"label": "table", "content": table, "bbox_2d": [50, 100, 500, 400]},
+                _text("birds nest there. Herons came first.", y=450),
+            ],
+        ]
+    )
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [[t] for t in parser.assembler.segmentable_texts])
+    return parser, [s.text for s in contents.sentences]
+
+
+@pytest.mark.parametrize("label", ["text", "vision_footnote", "footnote", "paragraph_title"])
+@pytest.mark.parametrize(
+    "note",
+    [
+        "(Continues)",
+        "(Continued )",
+        "Continued...",
+        "(table continues)",
+        "[Continued on next page]",
+        "(continued from the previous page)",
+        "(Continued to the next page)",
+        "(Continued on following page)",
+        "(continua)",
+        "(See figure on next page.)",
+    ],
+)
+def test_a_note_that_a_table_goes_on_is_no_text_of_the_paper(note, label):
+    """It cut the sentence that runs around the table in two."""
+    parser, rows = _rows_around_a_table_break(note, label)
+    assert rows == [
+        "The width of the bank helps to determine which birds nest there. Herons came first."
+    ]
+    assert parser.detected_headers == [note]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["The survey continues.", "Continued flooding is likely.", "See figure on the left."],
+)
+def test_a_sentence_about_something_that_goes_on_stays(text):
+    parser, rows = _rows_around_a_table_break(text, "text")
+    assert any(row.endswith(text) for row in rows)
+    assert not parser.detected_headers
+
+
 def test_front_declarations_do_not_join_to_publication_dates_or_keywords():
     rows = [
         "Received: 2 June 2024 | Accepted: 3 June 2025",

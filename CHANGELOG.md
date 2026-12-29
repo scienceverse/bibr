@@ -543,6 +543,9 @@ column name, and names the tables to check first.
 - Parts of one table on several pages are joined when their columns fit. A label or a
   title printed apart from its table is found, a line of body text beside a title is
   no longer added to it, and a heading inside a table is not repeated in the body.
+- Notes at the break of a long table ("(Continued)", "Continued on next page") and "(See
+  figure on next page.)" stay out of the text. One article in 13 had them, and some stood
+  in the middle of a sentence.
 - A page of charts whose panels are marked with single letters is no longer taken for
   a scan.
 - With `--ocr` and `--xl`, figures keep their labels. The OCR model sees only what is
