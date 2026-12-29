@@ -4247,9 +4247,9 @@ def _unmatched_author_year_xrefs(
     )
 
     yearless_family_keys: set[str] = set()
-    for ref in references:
-        if ref.year is None and not ref.is_in_press:
-            for family in extract_families(ref.authors):
+    for reference in references:
+        if reference.year is None and not reference.is_in_press:
+            for family in extract_families(reference.authors):
                 yearless_family_keys.update(_family_keys_for(family))
 
     accepted_spans_by_text: dict[int, list[tuple[int, int]]] = {}
