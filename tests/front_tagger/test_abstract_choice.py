@@ -682,6 +682,31 @@ def test_a_note_is_no_abstract(note):
     assert _read(("text", note), tagged=(note,)) is None
 
 
+@pytest.mark.parametrize(
+    "above",
+    [
+        ["This is a preprint of a chapter on the reeds of the plain."],
+        ["Word count: 4260", "This manuscript is under review."],
+        ["Highlights", "- Reeds grow where the water runs slowly.", "• Herons nest in them."],
+    ],
+    ids=["note", "two-notes", "highlights"],
+)
+def test_a_note_above_the_abstract_does_not_hide_it(above):
+    boxes = [("text", text) for text in above]
+    assert _read(*boxes, ("text", BODY), tagged=(*above, BODY)) == BODY
+    # Also when the abstract has the next page to itself.
+    rows = _page(*HEAD, *boxes) + _page(("text", BODY), page=1)
+    spans = [("ABSTRACT", text) for text in (*above, BODY)]
+    assert _abstract(rows, ("TITLE", TITLE), *BYLINE, *spans) == BODY
+
+
+def test_a_text_behind_a_statement_of_the_title_page_is_no_abstract():
+    above = "Funding: The River Board paid for the count of the reeds."
+    behind = "Consent statement: Everyone who counted the reeds for us agreed to be named here."
+    rows = [("text", above), ("text", behind)]
+    assert _read(*rows, tagged=(above, behind)) is None
+
+
 @pytest.mark.parametrize("opening", ["This manuscript describes", "This preprint is about"])
 def test_an_abstract_can_speak_of_the_manuscript(opening):
     text = f"{opening} the reeds of the plain. {BODY}"

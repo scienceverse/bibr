@@ -580,7 +580,7 @@ def _tag_windows(
         [region for region in regions if first_page_index <= region.page < own_page],
     )
     if "no_abstract" not in result.problems and not short and not misplaced:
-        return _continue_abstract(tagger, regions, result) if rules else result
+        return _continue_abstract(tagger, regions, result, inp) if rules else result
     starts = [first_page_index + offset for offset in ABSTRACT_WINDOW_STARTS]
     if own_page is not None:
         starts = [own_page, *(() if misplaced else (s for s in starts if s != own_page))]
@@ -629,8 +629,8 @@ def _tag_windows(
             abstract_runs_on=later.abstract_runs_on,
             prints_no_abstract=False,
         )
-        return _continue_abstract(tagger, regions, result) if rules else result
-    return _continue_abstract(tagger, regions, result) if misplaced else result
+        return _continue_abstract(tagger, regions, result, later_inp) if rules else result
+    return _continue_abstract(tagger, regions, result, inp) if misplaced else result
 
 
 def _abstract_page(regions: Sequence[FrontRegion], first_page_index: int) -> int | None:
@@ -769,28 +769,71 @@ def _extended_title(
 # in front of them ("Background").
 _CONTINUED_LEAD_WORDS = 8
 _CONTINUED_LEAD_SLACK = 4
+_CLOSES_SENTENCE_RE = re.compile(r"[.?!。．][^\w\s]*$")
+
+
+def _page_read_in_part(inp: TaggerInput, abstract: list[str]) -> int | None:
+    """The last page of the window ``inp``, if text behind the abstract was left out there.
+
+    The words of the whole ``abstract`` stand on that page, and what is printed
+    behind them opens neither a heading nor the keywords.
+    """
+    from bibr.front_tagger.assemble import (
+        _FURNITURE_LABELS,
+        _KEYWORD_HEADING_RE,
+        _KEYWORDS_LINE_RE,
+    )
+
+    page = max(region.page for region in inp.regions)
+    words: list[str] = []
+    headings: set[int] = set()  # where a heading starts in ``words``
+    for region in inp.regions:
+        if region.page == page and region.label not in _FURNITURE_LABELS:
+            if region.label in ("paragraph_title", "doc_title"):
+                headings.add(len(words))
+            words += _normalized_words(region.text)
+    last = abstract[-_CONTINUED_LEAD_WORDS:]
+    ends = (n + len(last) for n in range(len(words)) if words[n : n + len(last)] == last)
+    end = next(ends, len(words))
+    if end == len(words) or end in headings:
+        return None
+    for label in (words[end], " ".join(words[end : end + 2])):
+        if _KEYWORD_HEADING_RE.match(label) or _KEYWORDS_LINE_RE.match(label):
+            return None
+    return page if _holds_run(words, abstract[:_CONTINUED_LEAD_WORDS]) else None
 
 
 def _continue_abstract(
-    tagger: OnnxFrontTagger, regions: Sequence[FrontRegion], result: TaggedFrontMatter
+    tagger: OnnxFrontTagger,
+    regions: Sequence[FrontRegion],
+    result: TaggedFrontMatter,
+    inp: TaggerInput,
 ) -> TaggedFrontMatter:
-    """``result`` with an abstract cut by the end of its window read on from its page.
+    """``result`` with an abstract at the end of its window ``inp`` read on from its page.
 
     The window that starts on the page the abstract runs off holds the rest
     of it; that window's abstract replaces the cut one when it is longer and
     opens with the cut one's first words. The next page must have text
     regions, or the window would read the same text again: a page holding
     only a figure or a table is left out of the tagger's input.
+
+    An abstract can be cut without a sign of it: the tagger leaves out a sentence
+    the page breaks off in, and at times the parts in front of it. Where text it
+    left out follows the abstract (:func:`_page_read_in_part`), the abstract is read
+    again the same way, and replaced by a longer one that closes a sentence.
     """
     from bibr.extract.front_role_features import NON_TEXT_LABELS
     from bibr.front_tagger.assemble import assemble
     from bibr.front_tagger.contract import build_tagger_input
 
-    page = result.abstract_runs_on
-    if page is None or result.title_keywords is None or not result.title_keywords.abstract:
+    if result.title_keywords is None or not result.title_keywords.abstract:
         return result
-    cut = result.title_keywords.abstract
-    if not any(
+    old = _normalized_words(result.title_keywords.abstract)
+    page = result.abstract_runs_on
+    is_cut = page is not None
+    if page is None:
+        page = _page_read_in_part(inp, old)
+    if page is None or not any(
         region.page == page + 1
         and (region.label or "") not in NON_TEXT_LABELS
         and (region.text or "").strip()
@@ -807,10 +850,12 @@ def _continue_abstract(
             exc_info=True,
         )
         return result
-    longer = later.title_keywords.abstract if later.title_keywords else None
-    old, new = _normalized_words(cut), _normalized_words(longer)
+    longer = (later.title_keywords.abstract if later.title_keywords else None) or ""
+    new = _normalized_words(longer)
     lead = old[:_CONTINUED_LEAD_WORDS]
     if len(new) <= len(old) or not _holds_run(new, lead, within=_CONTINUED_LEAD_SLACK + 1):
+        return result
+    if not is_cut and not _CLOSES_SENTENCE_RE.search(longer):
         return result
     problems = [p for p in result.problems if p != "short_abstract"]
     problems += [p for p in later.problems if p == "short_abstract"]

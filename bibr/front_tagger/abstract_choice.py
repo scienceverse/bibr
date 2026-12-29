@@ -91,20 +91,25 @@ _ABOUT_RE = re.compile(
 )
 # The middle of a sentence, and no name such as "mRNA" or "p53".
 _SMALL_START_RE = re.compile(r"[a-z]{2,}(?![\w-]*[A-Z\d])")
-# Notes of a title page and of the end of a paper.
-_NOTE_RE = re.compile(
-    r"\W*(?:word\s+counts?\b|this\s+is\s+an?\s+(?:\w+\s+)?(?:pre-?print|manuscript|draft)\b|"
+# Notes of a title page, which can stand right above the abstract, and of the end of a paper.
+_TITLE_PAGE_NOTE = (
+    r"(?:word\s+counts?\b|this\s+is\s+an?\s+(?:\w+\s+)?(?:pre-?print|manuscript|draft)\b|"
     r"this\s+(?:pre-?print|manuscript|draft)\s+(?:is|has|was)\s+(?:\w+\s+){0,4}?"
     r"(?:pre-?print|draft|under\s+review|submitted|accepted|peer[- ]review)|"
     r"dies\s+ist\s+eine?\s+(?:\w+\s+)?(?:pre-?print|manuskript|entwurf)|"
     r"(?:ceci\s+est|est[ea]\s+(?:es|é))\s+u(?:ne?|na|ma?)\s+(?:\w+\s+)?(?:pre-?print|manus[ck]rit)|"
-    r"(?:research\s+)?highlights\b|(?:acknowledge?ments?|funding|disclosures?|"
+    r"(?:research\s+)?highlights\b)"
+)
+_TITLE_PAGE_NOTE_RE = re.compile(rf"\W*{_TITLE_PAGE_NOTE}", re.IGNORECASE)
+_NOTE_RE = re.compile(
+    rf"\W*(?:{_TITLE_PAGE_NOTE}|(?:acknowledge?ments?|funding|disclosures?|"
     r"conceptuali[sz]ation|correspondence|(?:conflicts?|declarations?)\s+of\s+(?:competing\s+)?interests?|"
     r"competing\s+interests?|data(?:\s+and\s+\w+)?\s+availability(?:\s+statement)?|"
     r"authors?[’']?\s+(?:contributions?|notes?)|ethics?)\s*[:.–—]|"
     r"ethic\w*(?:\s+[\w,]+){1,5}\s*:)",
     re.IGNORECASE,
 )
+_LIST_ITEM_RE = re.compile(r"\s*[-–•▪●*]\s")
 # The statement every notice about continuing education opens with.
 _NOTICE_RE = re.compile(r"\W*in\s+support\s+of\s+improving\s+patient\s+care\b", re.IGNORECASE)
 
@@ -114,14 +119,16 @@ def in_order(inp: TaggerInput, tags: Sequence[str], runs: list[list[int]]) -> li
 
     The run under the heading "Abstract" comes before others without a heading. A run inside a
     running head and a summary box come last. The notice about continuing education, which can
-    fill the first page, is taken off the run it opens. When the tagger left stray words all
-    over a long list of authors, the longest runs are looked at.
+    fill the first page, is taken off the run it opens, and so is a note of the title page. When
+    the tagger left stray words all over a long list of authors, the longest runs are looked at.
     """
     if len(runs) > _MAX_RUNS:
         longest = sorted(range(len(runs)), key=lambda n: len(runs[n]))[-_MAX_RUNS:]
         runs = [runs[n] for n in sorted(longest)]
     runs = [
-        run for run in (_without_notice(inp, _before_text(inp, tags, run)) for run in runs) if run
+        _without_note(inp, run)
+        for run in (_without_notice(inp, _before_text(inp, tags, run)) for run in runs)
+        if run
     ]
     headed = next((n for n, run in enumerate(runs) if has_heading(inp, run)), None)
     if headed and _goes_first(inp, runs[headed], runs[:headed]):
@@ -465,6 +472,26 @@ def _without_notice(inp: TaggerInput, words: list[int]) -> list[int]:
         return words
     page = _region(inp, words).page
     return [i for i in words if inp.regions[inp.words[i].region].page > page]
+
+
+def _without_note(inp: TaggerInput, words: list[int]) -> list[int]:
+    """``words`` from the first box behind a note of the title page and a list of highlights.
+
+    A run of nothing but notes stays as it is, and is told to be no abstract later.
+    """
+    boxes = list(dict.fromkeys(inp.words[i].region for i in words))
+    if not _TITLE_PAGE_NOTE_RE.match(inp.regions[boxes[0]].text):
+        return words
+    start = next(
+        (
+            k
+            for k in boxes
+            if not _TITLE_PAGE_NOTE_RE.match(inp.regions[k].text)
+            and not _LIST_ITEM_RE.match(inp.regions[k].text)
+        ),
+        boxes[0],
+    )
+    return [i for i in words if inp.words[i].region >= start]
 
 
 def _fields(inp: TaggerInput, tags: Sequence[str]) -> dict[int, set[str]]:

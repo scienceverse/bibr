@@ -1450,17 +1450,19 @@ def _continued_column(inp: TaggerInput, tags, words: list[int]) -> list[int]:
     return words
 
 
-# An abstract with labelled parts ("Methods: ...") ends with one of the second kind.
+# An abstract with labelled parts ("Methods: ...", or "Methods We ..." where the label
+# is a line of its own) ends with one of the second kind.
+_PART_LABEL_END = r"\b(?:[^.:]{0,40}:|\s+(?-i:[A-Z]))"
 _ABSTRACT_PART_RE = re.compile(
     r"(?:^|[.?!]\s+)(?:background|context|introduction|importance|rationale|objectives?|aims?|"
     r"purpose|goals?|(?:study\s+)?design|setting|patients|participants|(?:materials?\s+and\s+)?methods?|"
-    r"results?|findings?)\b[^.:]{0,40}:",
+    r"results?|findings?)" + _PART_LABEL_END,
     re.IGNORECASE,
 )
 _ABSTRACT_LAST_PART_RE = re.compile(
     r"(?:^|[.?!]\s+)(?:(?:\w+\s+)?(?:conclusions?|interpretations?|discussion|summary|significance|"
     r"relevance|implications?|impact|meaning|contributions?)|funding|(?:trial\s+)?registration|"
-    r"level\s+of\s+evidence|key\s?words?)\b[^.:]{0,40}:",
+    r"level\s+of\s+evidence|key\s?words?)" + _PART_LABEL_END,
     re.IGNORECASE,
 )
 

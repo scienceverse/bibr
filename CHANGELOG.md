@@ -290,7 +290,10 @@ column name, and names the tables to check first.
   Language Summary" behind it when bibr misses its text at first.
 - An abstract is read whole when it goes on over the page or is set in two columns above
   the text, as the CDC's journal prints it. bibr stopped at the end of the page or of
-  the first column, or read the start of the introduction with it.
+  the first column, or read the start of the introduction with it. The same holds for a
+  manuscript with its abstract on the second page: when the page breaks off in the middle
+  of a sentence or before "Methods", bibr no longer leaves out the rest. A note above the
+  abstract ("This is a preprint of ...") and a list of highlights stay out of it.
 - Authors are found where the letter of their affiliation stands right behind the name
   ("Qianᵃ"). bibr read "Qiana", or took the whole list for an address: one manuscript
   had 3 of its 39 authors. In 787 papers this finds 47 more authors and loses none.
