@@ -1185,12 +1185,12 @@ def test_cache_directory_and_entries_are_owner_only(tmp_path, monkeypatch):
 def test_prior_format_and_tsr_normalizer_entries_are_misses_at_v47(
     enabled_cache, monkeypatch, bundle
 ):
-    """Post-reconciliation cache bump: v37..v46 OCR caches and ae3-tl-v2/v3 TSR caches must miss at v47 / ae3-tl-v4."""
+    """Post-reconciliation cache bump: v37..v46 OCR caches and ae3-tl-v2..v4 TSR caches must miss at v47 / ae3-tl-v5."""
     from bibr.ocr import table_tsr
     from bibr.ocr.registry import TEXT_LAYER_BACKEND
 
     assert ocr_cache._CACHE_FORMAT_VERSION == 47
-    assert table_tsr.TSR_NORMALIZER_VERSION == "ae3-tl-v4"
+    assert table_tsr.TSR_NORMALIZER_VERSION == "ae3-tl-v5"
 
     loader = ocr_cache.load_bundle if bundle else ocr_cache.load
     fs, cfg = _fs(), RunConfig(ocr_backend=TEXT_LAYER_BACKEND)
@@ -1204,10 +1204,10 @@ def test_prior_format_and_tsr_normalizer_entries_are_misses_at_v47(
             assert loader(_fs(), cfg, identity)
         assert not loader(_fs(), cfg, identity)
 
-    # Text-layer entry with table_specialist="auto" written under ae3-tl-v2/v3 must miss under v4.
+    # Text-layer entry with table_specialist="auto" written under ae3-tl-v2..v4 must miss under v5.
     _, settings = _settings_pair()
     settings.ocr.table_specialist = "auto"
-    for old_tsr in ("ae3-tl-v2", "ae3-tl-v3"):
+    for old_tsr in ("ae3-tl-v2", "ae3-tl-v3", "ae3-tl-v4"):
         with monkeypatch.context() as m:
             m.setattr(table_tsr, "TSR_NORMALIZER_VERSION", old_tsr)
             ocr_cache.store(fs, cfg, identity, _regions(), settings=settings)

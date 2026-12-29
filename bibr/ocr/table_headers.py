@@ -29,10 +29,11 @@ _NUM_PAT = (
 # long list whose bracket does not close on the line is not tried in all of them.
 _PAREN_NUM_INNER = rf"{_NUM_PAT}(?:\s*(?:,|;|–|-|to|±|/)\s*{_NUM_PAT})*+"
 _NUMERIC_CELL_RE = re.compile(
-    rf"^(?:[pP]\s*[<>≤≥=]\s*)?{_NUM_PAT}"
+    rf"^(?:[pP]\s*[<>≤≥=]\s*|[↑↓]\s*)?{_NUM_PAT}"
+    rf"(?:\s*+[*∗†‡§]++)?+"
     rf"(?:\s*(?:±\s*{_NUM_PAT}|[-/]\s*{_NUM_PAT}|:\s*{_NUM_PAT}"
     rf"|\(\s*{_PAREN_NUM_INNER}\s*\)|\[\s*{_PAREN_NUM_INNER}\s*\]))*+"
-    rf"(?:\s*(?:[*†‡§]+|[a-d]))?$"
+    rf"(?:\s*+(?:[*∗†‡§]++|[a-d]))?$"
 )
 _DASH_TRANS = str.maketrans(
     {
