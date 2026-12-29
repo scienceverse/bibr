@@ -172,6 +172,11 @@ column name, and names the tables to check first.
   informed, and what is said of the care or the death of the animals right behind the
   approval, stays with it. A paragraph of the discussion is no longer added to the
   ethics statement of the paper.
+- A statement no longer begins with the telephone number, the e-mail address, the
+  link or the other statement that is printed in front of it in the same paragraph.
+  bibr recognises "Declaration of Conflict of Interest", "Conflict of interest
+  disclosure" and "Disclosure of interest" as labels. A paragraph on conflicts of
+  interest is no longer given as the funding statement.
 - More statements are found: "Data, code, and materials availability" after the
   reference list, approvals by an animal care and use committee, and labels printed
   in a column of their own ("Financial support: Conflict of interest:"). Informed

@@ -301,8 +301,11 @@ _STATEMENT_LABEL_WORDS: dict[str, str] = {
         r"grant information|grant support"
     ),
     "coi_statement": (
-        r"conflicts? of interests?|competing (?:financial )?interests?|"
-        r"conflicting interests?|declarations? of (?:conflicting |competing )?interests?|"
+        r"(?:(?:declarations?|disclosures?|statements?) (?:of|on|regarding) "
+        r"(?:(?:any|potential|possible) )?)?"
+        r"(?:conflicts? of interests?|competing (?:financial )?interests?|"
+        r"conflicting interests?)(?: (?:disclosures?|declarations?))?|"
+        r"(?:declarations?|disclosures?) of interests?|"
         r"(?:financial )?disclosures?|duality of interests?"
     ),
     "ethics_statement": (
@@ -657,6 +660,7 @@ _POINTS_BACK = re.compile(
 _ENGLISH_TEXT = re.compile(r"\b(?:the|and)\b", re.IGNORECASE)
 # An e-mail address, or a numbered affiliation ("5 Institute of Sleep, Aarhus, Denmark").
 _ADDRESS = re.compile(r"\w@[\w-]+\.\w|^\d{1,2} [A-Z][^.:;()\d,]*(?:, [A-Z][^.:;()\d,]*)+$")
+_WEB_ADDRESS = re.compile(r"\W*(?:https?://|www\.)\S+", re.IGNORECASE)
 # "Disclosure" heads the competing interests of many journals. Others print it
 # next to "Conflicts of Interest" for these: the account is honest, the funder
 # had no role, there is a preprint. A sentence that says more may tell an
@@ -1216,6 +1220,40 @@ def is_bare_address(field: str, rows: list[PaperSentence]) -> bool:
     """Whether the rows hold an address and no word of the field."""
     texts = [_collapse_whitespace(row.text) for row in rows]
     return any(map(_ADDRESS.search, texts)) and not any(has_word_of(field, t) for t in texts)
+
+
+def first_row_of_statement(field: str, rows: list[PaperSentence]) -> int:
+    """Where the statement starts in a paragraph that opens with something else.
+
+    Title pages and author notes print the address of the corresponding author, a
+    link or another statement in the paragraph of a declaration. The statement
+    then starts at its label or, without one, at the first row with a word of the
+    field. Any other paragraph is the statement from its first row on.
+    """
+    texts = [_collapse_whitespace(row.text) for row in rows]
+    own = _STATEMENT_LABEL[field]
+    label = next((k for k, text in enumerate(texts) if own.match(text)), None)
+    word = next((k for k, text in enumerate(texts) if has_word_of(field, text)), 0)
+    first = word if label is None else label
+    before = texts[:first]
+    is_apart = (
+        any(_opens_other_end_matter(field, text) for text in before)
+        or is_bare_address(field, rows[:first])
+        or all(map(_WEB_ADDRESS.fullmatch, before))
+    )
+    return first if is_apart else 0
+
+
+def is_other_statement(field: str, rows: list[PaperSentence]) -> bool:
+    """Whether the rows open with the label of other end matter and hold no word of the field."""
+    texts = [_collapse_whitespace(row.text) for row in rows]
+    whole = " ".join(texts)
+    return (
+        _opens_other_end_matter(field, texts[0])
+        and bool(_ENGLISH_TEXT.search(whole))
+        and not has_word_of(field, whole)
+        and not (field == "funding_statement" and _FUNDER_LIKE.search(whole))
+    )
 
 
 def is_other_text(field: str, section: PaperSection | None, rows: list[PaperSentence]) -> bool:
