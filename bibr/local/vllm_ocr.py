@@ -57,6 +57,7 @@ class VllmOcrServer:
         settings: GlobalSettings | None = None,
         *,
         stop_event: threading.Event | None = None,
+        dedicated_gpu: bool = False,
     ) -> None:
         self._stop_event = stop_event
         self._settings = settings if settings is not None else snapshot_settings()
@@ -111,7 +112,7 @@ class VllmOcrServer:
                 # vLLM will not start unless the whole share is free, and
                 # bibr's own ONNX sessions stay on the GPU between chunks.
                 "--gpu-memory-utilization",
-                str(paddle_vllm_gpu_memory_utilization()),
+                str(paddle_vllm_gpu_memory_utilization(dedicated_gpu=dedicated_gpu)),
                 "--max-model-len",
                 "16384",
                 "--max-num-seqs",
@@ -405,10 +406,16 @@ class PaddleVllmOcrClient:
         profile=None,
         settings: GlobalSettings | None = None,
         stop_event: threading.Event | None = None,
+        dedicated_gpu: bool = False,
         **_kw: object,
     ) -> None:
         effective = settings if settings is not None else snapshot_settings()
-        self._server = VllmOcrServer(model=model_path, settings=effective, stop_event=stop_event)
+        self._server = VllmOcrServer(
+            model=model_path,
+            settings=effective,
+            stop_event=stop_event,
+            dedicated_gpu=dedicated_gpu,
+        )
         try:
             self._http_client = PaddleHttpOcrClient(
                 base_url=self._server.base_url,

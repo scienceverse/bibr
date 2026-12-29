@@ -67,6 +67,7 @@ class SglangOcrServer:
         settings: GlobalSettings | None = None,
         *,
         stop_event: threading.Event | None = None,
+        dedicated_gpu: bool = False,
     ) -> None:
         self._stop_event = stop_event
         self._settings = settings if settings is not None else snapshot_settings()
@@ -118,7 +119,7 @@ class SglangOcrServer:
                 "--dtype",
                 dtype,
                 "--mem-fraction-static",
-                str(paddle_vllm_gpu_memory_utilization()),
+                str(paddle_vllm_gpu_memory_utilization(dedicated_gpu=dedicated_gpu)),
                 "--context-length",
                 "16384",
                 "--max-running-requests",
@@ -337,10 +338,16 @@ class PaddleSglangOcrClient:
         profile=None,
         settings: GlobalSettings | None = None,
         stop_event: threading.Event | None = None,
+        dedicated_gpu: bool = False,
         **_kw: object,
     ) -> None:
         effective = settings if settings is not None else snapshot_settings()
-        self._server = SglangOcrServer(model=model_path, settings=effective, stop_event=stop_event)
+        self._server = SglangOcrServer(
+            model=model_path,
+            settings=effective,
+            stop_event=stop_event,
+            dedicated_gpu=dedicated_gpu,
+        )
         try:
             self._http_client = PaddleHttpOcrClient(
                 base_url=self._server.base_url,

@@ -352,6 +352,8 @@ def _managed_gpu_fraction(
     llm_backend: str,
     ocr_backend: str,
     settings: GlobalSettings,
+    *,
+    dedicated_ocr_gpu: bool = False,
 ) -> float:
     """Share of total VRAM the classifiers must leave to the managed vLLM servers.
 
@@ -377,13 +379,82 @@ def _managed_gpu_fraction(
     llm_share = settings.llm.local_mem_fraction if llm_backend in ("local", "vllm") else 0.0
     # The automatic ``paddle`` chain lists paddle-vllm only on hardware that
     # can run it, so a small GPU keeps its room for the classifiers.
-    starts_paddle_vllm = requests_managed_paddle_vllm(ocr_backend, llm_backend=llm_backend)
-    ocr_share = paddle_vllm_gpu_memory_utilization() if starts_paddle_vllm else 0.0
+    starts_paddle_gpu = ocr_backend == "paddle-sglang" or requests_managed_paddle_vllm(
+        ocr_backend, llm_backend=llm_backend
+    )
+    ocr_share = (
+        paddle_vllm_gpu_memory_utilization(dedicated_gpu=dedicated_ocr_gpu)
+        if starts_paddle_gpu
+        else 0.0
+    )
     if not (llm_share and ocr_share):
         return llm_share + ocr_share
     if managed_vllm_shares_fit(llm_share, ocr_share):
         return llm_share + ocr_share
     return min(1.0, max(llm_share, ocr_share) + managed_vllm_onnx_reserve_share())
+
+
+def _plan_dedicated_no_llm_ocr(
+    *,
+    no_llm: bool,
+    ocr_backend: str,
+    ocr_url: str | None,
+    memory_mode: str,
+    llm_backend: str,
+    settings: GlobalSettings,
+) -> bool:
+    """Grant extra VRAM headroom and seq=96 for dedicated ``--no-llm`` OCR on 32+ GB GPUs.
+
+    When ``--no-llm`` runs with a managed Paddle GPU server (``paddle`` /
+    ``paddle-vllm`` / ``paddle-sglang``) on a 32+ GB GPU, no local LLM server
+    competes for VRAM. Granting 6.5 GiB (0.21 on RTX 5090) avoids the tight
+    KV-cache startup margin under vLLM 0.35 / CUDA 13.5 and lets default
+    concurrency scale safely from 64 to 96 without touching any colocated LLM
+    VRAM invariants. Explicit user settings are always preserved.
+    """
+    if not no_llm or ocr_url or memory_mode == "aggressive":
+        return False
+    from bibr.ocr import registry
+
+    if not registry.paddle_ocr_dedicated_gpu_eligible():
+        return False
+    if ocr_backend != "paddle-sglang" and not registry.requests_managed_paddle_vllm(
+        ocr_backend, llm_backend=llm_backend
+    ):
+        return False
+
+    target_seqs = registry.PADDLE_VLLM_DEDICATED_MAX_NUM_SEQS
+    ocr_cfg = settings.ocr
+    fields_set = ocr_cfg.model_fields_set
+    if "paddle_vllm_max_num_seqs" not in fields_set and ocr_cfg.paddle_vllm_max_num_seqs == 64:
+        ocr_cfg.paddle_vllm_max_num_seqs = target_seqs
+    if (
+        "paddle_sglang_max_running_requests" not in fields_set
+        and ocr_cfg.paddle_sglang_max_running_requests == 64
+    ):
+        ocr_cfg.paddle_sglang_max_running_requests = target_seqs
+    default_concurrent = 64 * ocr_cfg.local_gpus
+    user_set_conc: frozenset[str] = getattr(ocr_cfg, "user_set_concurrency", frozenset())
+    if (
+        "max_concurrent_regions" not in user_set_conc
+        and ocr_cfg.max_concurrent_regions == default_concurrent
+    ):
+        ocr_cfg.max_concurrent_regions = target_seqs * ocr_cfg.local_gpus
+
+    vram_gb = registry._managed_gpu_vram_gb() or 0.0
+    share = registry.paddle_vllm_gpu_memory_utilization(dedicated_gpu=True)
+    effective_seqs = (
+        ocr_cfg.paddle_sglang_max_running_requests
+        if ocr_backend == "paddle-sglang"
+        else ocr_cfg.paddle_vllm_max_num_seqs
+    )
+    logger.info(
+        "Dedicated no-LLM OCR on %.0f GiB GPU: granting %.2f VRAM share and concurrency=%d",
+        vram_gb,
+        share,
+        effective_seqs,
+    )
+    return True
 
 
 def _resident_llm_cap(
@@ -622,6 +693,14 @@ class LocalPipeline(Pipeline):
             # On the snapshot, so the classifiers' claim, the server start and
             # the per-chunk OCR teardown rule all see the same share.
             settings_snapshot.llm.local_mem_fraction = resident_cap
+        dedicated_ocr_gpu = _plan_dedicated_no_llm_ocr(
+            no_llm=no_llm,
+            ocr_backend=ocr_backend,
+            ocr_url=ocr_url,
+            memory_mode=memory_mode,
+            llm_backend=llm_backend,
+            settings=settings_snapshot,
+        )
         resources = ResourceManager(
             memory_mode=memory_mode,
             ocr_backend=ocr_backend,
@@ -634,8 +713,14 @@ class LocalPipeline(Pipeline):
                 if llm_backend in ("local", "vllm")
                 else 0.0
             ),
-            managed_gpu_fraction=_managed_gpu_fraction(llm_backend, ocr_backend, settings_snapshot),
+            managed_gpu_fraction=_managed_gpu_fraction(
+                llm_backend,
+                ocr_backend,
+                settings_snapshot,
+                dedicated_ocr_gpu=dedicated_ocr_gpu,
+            ),
             managed_llm_share_fixed=llm_share_fixed,
+            dedicated_ocr_gpu=dedicated_ocr_gpu,
             llm_backend=llm_backend,
             settings=settings_snapshot,
         )

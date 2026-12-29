@@ -93,6 +93,28 @@ def test_sglang_fp16_accumulation_hook_and_dtype(monkeypatch):
     assert not media_dir.exists()
 
 
+def test_sglang_dedicated_gpu_grants_larger_share_on_32gb():
+    from bibr.local import sglang_ocr
+
+    with (
+        patch("bibr.ocr.registry._cuda_vram_gb", return_value=31.84),
+        patch("bibr.ocr.registry._managed_gpu_vram_gb", return_value=31.84),
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.object(sglang_ocr, "guard_managed_server_port", return_value=False),
+        patch.object(sglang_ocr.subprocess, "Popen") as popen,
+        patch.object(sglang_ocr.SglangOcrServer, "_wait_until_ready"),
+    ):
+        popen.return_value = MagicMock()
+        sglang_ocr.SglangOcrServer(
+            model="PaddlePaddle/PaddleOCR-VL-1.8",
+            port=9126,
+            dedicated_gpu=True,
+        )
+
+    cmd = popen.call_args.args[0]
+    assert cmd[cmd.index("--mem-fraction-static") + 1] == "0.21"
+
+
 def test_sglang_cli_fallback_when_module_absent():
     _server, popen = _mk_server(
         sglang_installed=False, cli_present=True, model="PaddlePaddle/PaddleOCR-VL-1.8"

@@ -88,6 +88,28 @@ def test_launch_share_is_sized_from_the_card(monkeypatch):
     assert cmd[cmd.index("--gpu-memory-utilization") + 1] == "0.16"
 
 
+def test_launch_share_grants_dedicated_headroom_when_requested():
+    """Dedicated --no-llm OCR on a 32 GB card gets 0.21 (6.5 GiB) for seq=96 KV headroom."""
+    from bibr.local import vllm_ocr
+
+    with (
+        patch("bibr.ocr.registry._managed_gpu_vram_gb", return_value=31.84),
+        patch("importlib.util.find_spec", return_value=object()),
+        patch.object(vllm_ocr, "guard_managed_server_port", return_value=False),
+        patch.object(vllm_ocr.subprocess, "Popen") as popen,
+        patch.object(vllm_ocr.VllmOcrServer, "_wait_until_ready"),
+    ):
+        popen.return_value = MagicMock()
+        vllm_ocr.VllmOcrServer(
+            model="PaddlePaddle/PaddleOCR-VL-1.8",
+            port=9123,
+            dedicated_gpu=True,
+        )
+
+    cmd = popen.call_args.args[0]
+    assert cmd[cmd.index("--gpu-memory-utilization") + 1] == "0.21"
+
+
 def test_readiness_requires_the_exact_served_alias(monkeypatch):
     from bibr.local import vllm_ocr
 

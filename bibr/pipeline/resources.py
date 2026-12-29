@@ -110,6 +110,7 @@ class ResourceManager:
         managed_vllm_fraction: float = 0.0,
         managed_gpu_fraction: float | None = None,
         managed_llm_share_fixed: bool | None = None,
+        dedicated_ocr_gpu: bool = False,
         llm_backend: str | None = None,
         settings: GlobalSettings | None = None,
         layout=None,
@@ -152,6 +153,7 @@ class ResourceManager:
         self.ocr_sem_global = ocr_sem_global
         self.ocr_breaker = ocr_breaker
         self._managed_vllm_fraction = managed_vllm_fraction
+        self._dedicated_ocr_gpu = dedicated_ocr_gpu
         # Whether the managed vLLM LLM server starts at exactly that share
         # (the user chose it) or sizes it from the VRAM free at each start,
         # with it as the cap (see ``bibr.local.vllm_share``). None reads the
@@ -555,6 +557,8 @@ class ResourceManager:
                 kwargs["model"] = self._settings.ocr.paddle_served_model
                 if candidate is not None and self._requested_ocr_model is None:
                     kwargs["model_path"] = self._settings.ocr.paddle_model
+                if self._dedicated_ocr_gpu:
+                    kwargs["dedicated_gpu"] = True
         if self._requested_ocr_backend == "serve-http":
             kwargs.update(
                 {
