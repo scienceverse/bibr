@@ -184,6 +184,15 @@ _LEGEND_ELSEWHERE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
+# All that a row at the break of a long table says: "(Continues)", "Continued on next page".
+# At the end of a text whose figure stands on another page: "(See figure on next page.)".
+_OTHER_PAGE = r"\s+(?:the\s+)?(?:next|following|previous)\s+page"
+_CONTINUATION_NOTE_RE = re.compile(
+    rf"[(\[]?\s*(?:(?:table\s+)?continu(?:es|ed|a)(?:\s+(?:on|from|to){_OTHER_PAGE})?"
+    rf"|see\s+figure\s+on{_OTHER_PAGE})[\s.]*[)\]]?",
+    re.IGNORECASE,
+)
+
 # Max normalized length of a body region treated as a candidate running
 # header. Furniture (banners, footers, watermarks) is short; a real paragraph
 # that happens to repeat across pages is longer and must be preserved.
@@ -982,6 +991,9 @@ class PDFParser(HeadingHandlersMixin):
                 self._clean_region_content[(page_idx, region_idx)] = clean_content
                 content = clean_content.strip()
                 if not content:
+                    continue
+                if _CONTINUATION_NOTE_RE.fullmatch(content):
+                    self._running_header_regions.add((page_idx, region_idx))
                     continue
                 if effective not in (
                     "doc_title",
