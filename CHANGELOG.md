@@ -495,6 +495,11 @@ column name, and names the tables to check first.
   manuscript with its abstract on the second page: when the page breaks off in the middle
   of a sentence or before "Methods", bibr no longer leaves out the rest. A note above the
   abstract ("This is a preprint of ...") and a list of highlights stay out of it.
+  the first column, or read the start of the introduction with it.
+- The last keyword of a manuscript is no longer lost. Where the keywords are the last
+  text on the title page or below the abstract, standard mode often left out the last
+  one, in 1 of 12 manuscripts with a list of keywords. bibr now completes them from the
+  printed list.
 - Authors are found where the letter of their affiliation stands right behind the name
   ("Qianᵃ"). bibr read "Qiana", or took the whole list for an address: one manuscript
   had 3 of its 39 authors. In 787 papers this finds 47 more authors and loses none.

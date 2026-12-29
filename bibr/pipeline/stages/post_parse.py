@@ -1982,7 +1982,7 @@ def _finalize_abstract_and_keywords(
     )
     from bibr.paper_contents import CanonicalSection
     from bibr.structure.implicit_sections import select_abstract_span
-    from bibr.structure.keyword_lists import keyword_list, page_keywords
+    from bibr.structure.keyword_lists import completes, keyword_list, page_keywords
 
     source = "native" if native else None
     abstract_incumbent = incumbent_candidate(paper_metadata, "abstract", source=source)
@@ -2086,6 +2086,7 @@ def _finalize_abstract_and_keywords(
         abstract_text = fallback.value
 
     section_keywords = None
+    extracted = keywords_incumbent.value
     kw_section_ids = {
         s.section_id for s in contents.sections if s.section_type == CanonicalSection.KEYWORDS
     }
@@ -2097,14 +2098,10 @@ def _finalize_abstract_and_keywords(
             candidates = keyword_list(kw_sentences[0], section=True)
             if candidates:
                 section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
-    elif (
-        not native
-        and not keywords_incumbent.value
-        and not keywords_incumbent.veto
-        and not doc_info_keywords
-    ):
+    elif not native and not keywords_incumbent.veto:
         # A printed list may share its block with the abstract or follow the
         # references. Do not treat a search strategy in the methods as metadata.
+        # It can also complete the extracted keywords.
         types = {s.section_id: s.section_type for s in contents.sections}
         for sent in contents.sentences:
             kind = types.get(sent.section_id)
@@ -2116,7 +2113,7 @@ def _finalize_abstract_and_keywords(
             ):
                 continue
             candidates = keyword_list(sent.text, abstract=kind == CanonicalSection.ABSTRACT)
-            if candidates:
+            if candidates and (not extracted or completes(candidates, extracted)):
                 section_keywords = FieldCandidate("keywords", "keywords_section", candidates)
                 break
         # A sidebar can be missing from the layout entirely. The existing
