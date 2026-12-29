@@ -316,6 +316,19 @@ def test_particles(printed, expected):
             "Jean-Pierre DUPONT, Marie DE LA CRUZ",
             [P("DUPONT", "Jean-Pierre"), P("DE LA CRUZ", "Marie")],
         ),
+        (
+            "R. A. FISHER, W. A. MACKENZIE",
+            [P("FISHER", "R. A."), P("MACKENZIE", "W. A.")],
+        ),
+        ("Prohorov A. O.", [P("Prohorov", "A. O.")]),
+        ("Hancock A-M", [P("Hancock", "A-M")]),
+        (
+            "Mai AS, Lee ARYB, Tay RYK",
+            [P("Mai", "AS"), P("Lee", "ARYB"), P("Tay", "RYK")],
+        ),
+        ("St. John AB, Smith JA", [P("St. John", "AB"), P("Smith", "JA")]),
+        ("Coven JA. Gupta IY", [P("Coven", "JA."), P("Gupta", "IY")]),
+        ("EE.UU. USC", [L("EE.UU. USC")]),
         # a nickname
         ("Doe, W. (Sophia), & Roe, A. ‘Ben’", [P("Doe", "W. (Sophia)"), P("Roe", "A. ‘Ben’")]),
         ("W. (Sophia) Doe, A. Roe", [P("Doe", "W. (Sophia)"), P("Roe", "A.")]),

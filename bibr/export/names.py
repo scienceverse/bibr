@@ -892,27 +892,36 @@ def _parse_most_inverted(segments: list[_Segment]) -> list[PrintedName] | None:
     return names if sure and 2 * odd <= sure else None
 
 
+_ALL_CAPS_TRUE_VOWEL_RE = re.compile(r"[AEIOUÀÁÂÃÄÅÆÈÉÊËÌÍÎÏÒÓÔÕÖØÙÚÛÜĀĒĪŌŪ]")
 _ALL_CAPS_VOWEL_RE = re.compile(r"[AEIOUYÀÁÂÃÄÅÆÈÉÊËÌÍÎÏÒÓÔÕÖØÙÚÛÜÝĀĒĪŌŪ]")
 _THREE_CONSONANTS_RE = re.compile(r"[^AEIOUYÀÁÂÃÄÅÆÈÉÊËÌÍÎÏÒÓÔÕÖØÙÚÛÜÝĀĒĪŌŪ\W\d_]{3,}")
+_ALL_CAPS_PART_SPLIT_RE = re.compile(rf"[-{_APOSTROPHES}\u2010\u2011\u2013]")
 
 
-def _is_all_caps_surname_token(token: str) -> bool:
-    """An all-caps token of >= 2 letters that can serve as a family name ("TIAN", "LI")."""
-    clean = _strip_dot(token)
-    return (
-        len(clean) >= 2
-        and clean.isupper()
-        and _is_name_word(clean)
-        and (bool(_ALL_CAPS_VOWEL_RE.search(clean)) or clean == "NG")
-    )
+def _is_all_caps_surname_token(word: str) -> bool:
+    """An all-caps token of >= 2 letters that can serve as a family name ("TIAN", "LI").
+
+    Never accepts dotted initials ("A.", "O.") or hyphenated single-letter initials ("A-M").
+    """
+    if "." in word or _HYPHENATED_RUN.fullmatch(word):
+        return False
+    if len(word) < 2 or not word.isupper() or not _is_name_word(word):
+        return False
+    parts = [p for p in _ALL_CAPS_PART_SPLIT_RE.split(word) if p]
+    if len(parts) > 1 and any(len(p) < 2 for p in parts):
+        return False
+    return bool(_ALL_CAPS_TRUE_VOWEL_RE.search(word)) or word == "NG"
+
+
+_SINGLE_DOTTED_INITIAL_RE = re.compile(rf"(?:[^\W\d_a-z]\.[{_DASHES}]?)+")
 
 
 def _is_clear_all_caps_surname(tokens: list[str], given: list[str]) -> bool:
     """Whether an all-caps trailing span clearly marks given-first + CAPS surname
-    rather than Vancouver initials ("Yun TIAN" vs "Doe EWGM" or "Smith JA")."""
-    if any("." in t for t in given):
+    rather than Vancouver initials ("Yun TIAN" vs "Doe EWGM", "Lee ARYB", "St. John AB")."""
+    if all(_SINGLE_DOTTED_INITIAL_RE.fullmatch(t) for t in given) and len(tokens[-1]) >= 4:
         return True
-    last = _strip_dot(tokens[-1])
+    last = tokens[-1]
     if len(tokens) >= 2:
         return True
     if any(ch in last for ch in f"-{_APOSTROPHES}\u2010\u2011\u2013"):
@@ -921,7 +930,7 @@ def _is_clear_all_caps_surname(tokens: list[str], given: list[str]) -> bool:
         return True
     return (
         len(last) == 4
-        and bool(_ALL_CAPS_VOWEL_RE.search(last))
+        and len(_ALL_CAPS_TRUE_VOWEL_RE.findall(last)) >= 2
         and not _THREE_CONSONANTS_RE.search(last)
     )
 
@@ -955,12 +964,13 @@ def _parse_all_caps_family(segments: list[str]) -> list[PrintedName] | None:
         given, family = tokens[:split], tokens[split:]
         if not given or len(given) > 3:
             return None
-        # Given names are mixed-case words or dotted initials, never multi-letter ALL CAPS.
+        # Given names are mixed-case words or dotted initials, never multi-letter ALL CAPS
+        # or interleaved "Word Initial Word" ("Coven JA. Gupta IY").
         if any(
             not (_is_name_word(t) or _is_initial(t) or _NICKNAME.fullmatch(t))
             or (len(t) >= 2 and t.isupper() and "." not in t)
             for t in given
-        ):
+        ) or re.match(r"w+i+w", _kinds(given)):
             return None
         if _mangled_organization(family[-1]):
             return None
