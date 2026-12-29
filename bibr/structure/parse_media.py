@@ -3397,15 +3397,23 @@ class MediaHandlersMixin(PDFParserState):
             )
 
         def is_listed(pair: PageBreakCaption) -> bool:
-            """Is it one of several captions that stand together without a figure?"""
+            """Is it one of several captions that stand together without a figure?
+
+            The layout model takes the lines of such a list for text, too, and then they are
+            not among the captions.
+            """
             source = self._source_of_region.get(pair.neighbour) if pair.neighbour else None
-            return source is not None and any(
-                finalized[index].object_id is None
-                for (other, _kind), index in index_of.items()
-                if other == source
+            return source is not None and (
+                source not in captions
+                or any(
+                    finalized[index].object_id is None
+                    for (other, _kind), index in index_of.items()
+                    if other == source
+                )
             )
 
         lost = changed = False
+        captions = {candidate_by_id[item.caption_id].source_index for item in finalized}
         waiting = [pair for pair in self._page_break_captions if not is_listed(pair)]
         while waiting:
             changed = False
@@ -3413,8 +3421,9 @@ class MediaHandlersMixin(PDFParserState):
                 index = index_of.get((self._source_of_region.get(pair.caption, -1), pair.kind))
                 object_id = at_page_break(pair)
                 side = sides[pair.kind] if pair.comes_first else -sides[pair.kind]
-                # A table stands under its caption unless the paper shows something else.
-                unusual = pair.kind == "table" and not pair.comes_first
+                # A table stands under its caption unless the paper shows something else, and
+                # so does a figure that is printed right below one.
+                unusual = pair.contested or (pair.kind == "table" and not pair.comes_first)
                 if (
                     index is None
                     or object_id is None
