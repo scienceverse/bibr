@@ -540,7 +540,9 @@ column name, and names the tables to check first.
   Francis papers were one word ("tointerpretcautiously"), and Wiley's papers lost the thin
   space before a unit ("24h", "50μm"). In 512 recent papers more than 1,100 spaces came
   back, in 79 papers. A number whose digits stand in groups ("11 360") stays one number.
-- A sample size with a space in it is read whole: "n = 11 360" was `n = 11`.
+- A sample size with a space in it is read whole: "n = 11 360" was `n = 11`. The same goes
+  for the thin space that LaTeX sets behind a comma in a formula: "N = 14, 393" was
+  `N = 14` in about one manuscript in 60. Lists of numbers keep their spaces.
 - A hyphen at a line end that waits for the next word keeps its space: "pre- and
   post-test", not "pre-and post-test" or "mesoand micro-level".
 - Chinese and Japanese text no longer has a space at every line end ("自我 效能" for
