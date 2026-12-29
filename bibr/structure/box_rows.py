@@ -33,8 +33,9 @@ _BULLET_RE = re.compile(rf"[-–•∙●▪■►‣]\s*(?=[(“\"]?(?:\d|{_CAP
 _OWN_LINE_RE = re.compile(
     r"(?:Received|Revised|Accepted|Published|Submitted|Key ?[Ww]ords?|Correspond(?:ence|ing)|E-?mail)\b"
     r"|(?:received|revised|accepted|published|submitted|keywords?|correspondence|e-?mail)\s?:"
-    r"|https?://|(?:www|orcid)\.\w|[\w.+-]+@\w"
 )
+# A link or an address does too, unless the line above asks for it: "The data are at".
+_LINK_RE = re.compile(r"https?://|(?:www|orcid)\.\w|[\w.+-]+@\w")
 # A contact line, which some journals print in the margin beside the addresses.
 _CONTACT_RE = re.compile(
     rf"(?:{_NOTE_RE.pattern}\s*)?"
@@ -94,7 +95,7 @@ def _opens_item(text: str, begin: int, start: int) -> bool:
         return _counts_on(letter[1], text[:start], text[start:])
     if _goes_on(text, begin, start):
         return False
-    if _BULLET_RE.match(text, start):
+    if _BULLET_RE.match(text, start) or _LINK_RE.match(text, start):
         return True
     if not _CAPITAL_RE.match(text, start):
         return False

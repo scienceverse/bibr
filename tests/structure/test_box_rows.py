@@ -181,6 +181,10 @@ def test_a_contact_line_in_the_margin_beside_the_addresses():
         ("Participants read each of the words", "aloud and then wrote them down"),
         ("Participants came from the clinics of", "Perth and Oslo"),
         ("We thank Jane Doe, John Roe,", "Ada Kell and the students"),
+        # A link or an address that the sentence asks for.
+        ("All data and materials are available at", "https://osf.io/ab1cd."),
+        ("The scripts can be downloaded from", "www.west.edu/scripts"),
+        ("Please write to Jane Doe,", "jane.doe@west.edu, or John Roe, john.roe@east.edu"),
         # A name goes on in the next box.
         ("Jane Doe 1,2, John Roe 3, Ada", "Kell 1, Max Webb 2"),
         ("Interviews: Jane Doe, John Roe, Max Webb, Ada", "Kell, Lea Orth and Tim Moss"),
@@ -190,6 +194,17 @@ def test_a_contact_line_in_the_margin_beside_the_addresses():
 )
 def test_text_that_goes_on_in_the_next_box_stays_one_row(boxes):
     assert _rows(_column(*boxes)) == [" ".join(boxes)]
+
+
+def test_links_and_addresses_below_a_name_or_a_place_are_rows_of_their_own():
+    boxes = (
+        "Jane Doe",
+        "https://orcid.org/0000-0002-1825-0097",
+        "Department of Psychology, West University, Perth, Australia",
+        "jane.doe@west.edu",
+    )
+
+    assert _rows(_column(*boxes)) == list(boxes)
 
 
 def test_a_sentence_that_goes_on_in_the_next_column_stays_one_row():
