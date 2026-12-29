@@ -427,8 +427,13 @@ own choice compares with them.
 When neither these rules nor the statement tagger find a data statement,
 `bibr/extract/data_sentence.py` looks for a sentence of the text that says where data,
 code or materials are ("All data are available at https://osf.io/..."). A sentence right
-beside it that says what cannot be shared goes with it. The step never replaces a statement
-that was found.
+beside it that says what cannot be shared goes with it. `bibr/extract/plain_statements.py`
+does the same for a missing statement on ethics, funding or interests: "The study was
+approved by the University of ...", "We received funding from ...", "The authors have nothing
+to declare." Of several sentences the one that says most counts, for ethics an approval
+before rules that were followed, and these before a consent. In the introduction, methods,
+results and discussion only the funding of the study itself counts, and no interests are
+looked for. Neither step ever replaces a statement that was found.
 
 ### 5. Enrich (`bibr/enrich/references.py`)
 

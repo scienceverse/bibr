@@ -72,7 +72,7 @@ _APPROVAL_TOLD = re.compile(
     r"secured|sought|waived)\b|"
     rf"\b(?:did|do|does)\s+not\s+(?:need|require)\s+(?:\w+\s+){{0,3}}{_APPROVAL}\b|"
     # "exempt from the evaluation of its ethics"
-    r"\b(?:approved|cleared|exempt(?:ed|ion)?|reviewed)\s+(?:\w+\s+){{0,3}}(?:by|from)\b[^.;]{0,80}?"
+    r"\b(?:approved|cleared|exempt(?:ed|ion)?|reviewed)\s+(?:\w+\s+){0,3}(?:by|from)\b[^.;]{0,80}?"
     r"\bethic(?:s|al)\b|"
     r"\bapproved\s+(?:the\s+)?ethics\b|"
     # "The study was approved by the University of ...", but not by its authors
