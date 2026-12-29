@@ -32,6 +32,7 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
@@ -354,6 +355,15 @@ _WORD_SPACE_SHARE_WIDE_LETTER = 0.75
 # than one in the second number has them all: a wide gap that is left is inside a word.
 _GLYPHS_PER_SPACE_MAX = 15
 _GLYPHS_PER_SPACE_FULL = 8
+# A number with one or two commas between its groups of digits ("14,393", "10,898,701").
+_GROUPED_NUMBER_RE = re.compile(r"(?<![\w.])[1-9]\d{0,2}(,\s?)\d{3}(?:\1\d{3})?(?!\d|\1\d{3})")
+# LaTeX sets a thin space, a sixth of an em, behind each comma of a formula: 0.33 of the width of
+# a digit. The spaces of the line have to be clearly wider: in some papers they are thin, too.
+_SPACE_IN_NUMBER_MAX = 0.36
+_SPACE_IN_NUMBER_SHARE = 0.75
+# In a list the commas have the same thin space: "F(1, 215)", "n = 50, 100 and 150".
+_LIST_BEFORE_RE = re.compile(r"(?:[\[({]|\d,)\s?[-–−]?\Z")
+_LIST_BEHIND_RE = re.compile(r"\s*(?:[-–—−]|,?\s*(?:(?:and|or)\s)?)\s*\d")
 # The most glyphs looked at to find where a list of raised marks begins.
 _RAISED_LIST_MAX = 24
 # The middle of a raised mark is at least this part of the line height above that of the line.
@@ -684,6 +694,47 @@ def _groups_a_number(
     return after == 3 and (before == 3 or (before < 3 and before > 0 and opening not in (" ", ".")))
 
 
+def _commas_in_numbers(text: str) -> set[int]:
+    """The places of the commas in *text* that stand inside a number, by what is around them.
+
+    "N = 14, 393" is one number, "n = 50, 100, 150" are three. A group of digits that begins
+    with a zero ("1, 000") is no number of its own.
+    """
+    found: set[int] = set()
+    for match in _GROUPED_NUMBER_RE.finditer(text) if "," in text else ():
+        groups = [int(group) for group in re.findall(r"\d+", match[0])]
+        round_numbers = all(group % 5 == 0 for group in groups) and groups[-1] <= 10 * groups[0]
+        if re.search(r",\s?0", match[0]) or not (
+            round_numbers
+            or _LIST_BEFORE_RE.search(text, match.start() - 4, match.start())
+            or _LIST_BEHIND_RE.match(text, match.end(), match.end() + 12)
+        ):
+            found.update(i for i in range(match.start(), match.end()) if text[i] == ",")
+    return found
+
+
+def _is_thin_space(
+    records: list[tuple[str, float, float, bool]],
+    glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]],
+    k: int,
+    lines: dict[int, _LineSpaces],
+) -> bool:
+    """Whether the gap behind the comma *k* of a number is far smaller than the line's spaces."""
+    boxes = [box for _, _, box in glyphs[k - 1 : k + 4] if box is not None]
+    if len(boxes) < 5:
+        return False
+    before, comma, *digits = boxes
+    # A digit off the line is an exponent: "10⁻¹, 10⁰, 10¹" reads "10–1, 100, 101".
+    if any(_same_line_gap(a, b) is None for a, b in pairwise([before, *digits])):
+        return False
+    gap = digits[0][0] - comma[2]
+    if not 0 <= gap <= _SPACE_IN_NUMBER_MAX * max(box[2] - box[0] for box in digits):
+        return False
+    usual = _line_spaces(records, glyphs, k + 1, lines).usual
+    height = digits[0][3] - digits[0][1]
+    return usual is None or gap < _SPACE_IN_NUMBER_SHARE * usual * height
+
+
 def _in_raised_list(
     glyphs: list[tuple[int, str, tuple[float, float, float, float] | None]], k: int
 ) -> bool:
@@ -732,7 +783,8 @@ def _repair_word_boundaries(
     a space when the gap is word-sized), and a missing space is inserted when
     the gap is at least ``_WORD_GAP_MIN`` of the line height and
     ``_WORD_GAP_RATIO`` times an in-word gap next to it, or parts two words of a
-    tight line (:func:`_is_tight_word_gap`, :func:`_line_spaces`). Printed whitespace
+    tight line (:func:`_is_tight_word_gap`, :func:`_line_spaces`). A generated space
+    inside a number is dropped (:func:`_commas_in_numbers`). Printed whitespace
     and printed line breaks are never touched, and no space goes into a
     URL, DOI or e-mail address. *glyphs* holds the record index, char and
     loose box of every non-whitespace glyph, in order; the records in
@@ -753,12 +805,21 @@ def _repair_word_boundaries(
     marked: set[int] = set()
     word_gap_min = _WORD_GAP_MIN
     lines: dict[int, _LineSpaces] = {}
+    # One character for each record: an accent merged into its letter leaves an empty one.
+    in_numbers = _commas_in_numbers("".join(record[0][:1] or "\0" for record in records))
     for k in range(n_pairs):
         ra, ca, la = glyphs[k]
         rb, cb, lb = glyphs[k + 1]
         if la is None or lb is None:
             continue
         adjacent = rb == ra + 1
+        if (
+            ra in in_numbers
+            and all(i in generated_spaces for i in range(ra + 1, rb))
+            and _is_thin_space(records, glyphs, k, lines)
+        ):
+            drop.update(range(ra + 1, rb))
+            continue
         if not adjacent:
             between = range(ra + 1, rb)
             if rb == ra + 2:
