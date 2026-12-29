@@ -227,7 +227,8 @@ def _expand_braced_emails(sentences: list) -> list:
 # (8 authors all listing name@google.com in the byline) would have every
 # author flagged as corresponding.
 _CORRESPONDING_MARKER_RE = re.compile(
-    r"\bcorrespond"  # corresponding, correspondence
+    # corresponding, correspondence; "Letters have several correspondences" is no contact
+    r"\bcorrespond(?!s\b|ed\b|ingly\b|ences\b(?!\s*[:*]|\s+(?:to|concerning|should)\b))"
     r"|✉"  # envelope glyph
     # Taylor & Francis page-1 correspondence footer: "CONTACT Jane Doe jane@uni.edu ..."
     # Kept strictly uppercase and line-anchored so prose ("contact us") never fires.

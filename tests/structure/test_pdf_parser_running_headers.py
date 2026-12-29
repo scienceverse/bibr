@@ -441,6 +441,30 @@ def test_repeated_legend_rows_printed_together_stay_demoted():
     assert not any("com interface" in t[0] for t in parser._deferred_texts)
 
 
+def test_a_title_page_printed_again_keeps_its_rows_on_the_first_page():
+    """A manuscript can print its title page again before the supplement. The byline
+    and the addresses count as repeated rows then, and were missing on both pages."""
+    byline = "Ana Lindqvist a,*, Bo Okafor b"
+    address = "a Department of Psychology, University of Riverton"
+    title_page = [
+        _heading("doc_title", "Listening and Reading in Early School Years", y=120),
+        _text(byline, y=250),
+        _text(address, y=320),
+    ]
+    pages = [
+        [*title_page, _text("Word count: 10472", y=530)],
+        [_text("Children learn to read in several steps.", y=300)],
+        [*title_page, _text("Supplemental Information", y=480)],
+    ]
+    parser = PDFParser(json_result=pages)
+    parser.parse()
+
+    assert {(0, 1), (0, 2)}.isdisjoint(parser._running_header_regions)
+    assert {(2, 1), (2, 2)} <= parser._running_header_regions
+    text = " ".join(t[0] for t in parser._deferred_texts)
+    assert (text.count(byline), text.count(address)) == (1, 1)
+
+
 def _sidebar_pages(sidebar_heading: str) -> list[list[dict]]:
     """A magazine article: a boxed sidebar headed by a mid-page ``doc_title`` on page 3."""
     return [

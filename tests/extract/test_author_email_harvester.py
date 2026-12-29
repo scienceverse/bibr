@@ -1783,6 +1783,42 @@ def test_single_corresponding_star_distinguishes_named_email_directory(separator
 
 
 @pytest.mark.parametrize(
+    "sentence",
+    [
+        "English vowels have complex letter-sound correspondences.",
+        "Each letter corresponds to one sound.",
+        "The scores corresponded to those of the parents.",
+    ],
+)
+def test_the_abstract_adds_no_correspondence_cue(sentence):
+    authors = _trio()
+    _harvest_all(
+        [
+            (
+                "title",
+                [
+                    "Alice Lee a*, Hui-Kai Tan b and Omar Reyes c",
+                    "* Corresponding author: Alice Lee, Department of Law, West University.",
+                    "E-mail addresses: opaque@west.org (A. Lee), desk@east.org (H.-K. Tan), "
+                    "oreyes@north.org (O. Reyes).",
+                ],
+            ),
+            ("abstract", [sentence]),
+        ],
+        authors,
+    )
+    assert [a.email for a in authors] == ["opaque@west.org", "desk@east.org", "oreyes@north.org"]
+    assert _flags(authors) == [True, False, False]
+
+
+@pytest.mark.parametrize("label", ["Correspondences:", "Correspondences should be sent to"])
+def test_a_plural_label_is_a_correspondence_cue(label):
+    from bibr.extract.author_email_harvester import has_correspondence_cue
+
+    assert has_correspondence_cue(f"{label} tan@east.org")
+
+
+@pytest.mark.parametrize(
     "heading",
     ["* Corresponding authors.", "* Corresponding author. ** Corresponding author."],
 )

@@ -159,6 +159,21 @@ def test_policy_threshold_is_honoured():
     assert "byline" in byline.roles
 
 
+def test_the_model_cannot_make_a_one_word_label_a_byline():
+    def roles(heading):
+        contents = _contents(
+            [_sentence(1, heading, paragraph_id=1, bbox=BYLINE_BBOX, label="paragraph_title")],
+            [_summary(0, "paragraph_title", BYLINE_BBOX)],
+            predictions=_page({0: _scores(byline=0.97)}),
+        )
+        candidates = collect_front_matter_candidates(contents)
+        return next(c for c in candidates if c.raw_text == heading).roles
+
+    assert "byline" not in roles("PREPRINT")
+    # A name in Chinese is one word too.
+    assert "byline" in roles("王小明")
+
+
 def test_model_title_seeds_a_non_latin_title():
     title = "Влияние температуры на рост микроводорослей"
     sentences = [

@@ -1133,17 +1133,31 @@ class PDFParser(HeadingHandlersMixin):
                 region_idx + 1,
             ) in repeated_body
 
+        # A manuscript can print its title page again, before the supplement. The byline
+        # and the addresses stay on the first page then.
+        titled_pages = {
+            page
+            for first_page, _, title in doc_title_occurrences
+            if first_page == self._first_page_index
+            for page, _ in (*seen[title], *seen_body.get(title, ()))
+        }
         for occurrences in seen_body.values():
-            if len({pi for pi, _ in occurrences}) >= 2:
+            pages = {pi for pi, _ in occurrences}
+            if len(pages) >= 2:
                 # Repetition alone is not evidence (see the heading path
                 # above): papers legitimately repeat a short body row
                 # mid-column ("where", "(TIF)"). Require the geometry of
                 # actual page furniture, or a block of repeated rows; a
                 # missing bbox still falls back to demotion.
+                is_on_title_page = len(pages & titled_pages) >= 2
                 demoted = [
                     occ
                     for occ in occurrences
-                    if self._is_in_margin_band(*occ) or in_repeated_block(*occ)
+                    if self._is_in_margin_band(*occ)
+                    or (
+                        in_repeated_block(*occ)
+                        and not (is_on_title_page and occ[0] == self._first_page_index)
+                    )
                 ]
                 if not demoted:
                     continue

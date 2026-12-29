@@ -207,6 +207,17 @@ column name, and names the tables to check first.
   bibr read the DOI in it as the paper's own. This concerned about one in 50 manuscripts
   from PsyArXiv. A DOI that a template prints where the real one will stand
   ("10.1073/pnas.XXXXXXXXXX") doesn't count either.
+- **Manuscripts keep all their authors.** bibr could leave out an author in a numbered
+  list ("3. Ada Kell"), in a list with an institution behind each name ("Ada Kell,
+  Norland University") or in front of an affiliation number, and read the words in
+  brackets behind a name as one more author ("Ada Kell (Norland Nation)"). Authors in such
+  lists could have another author's affiliation or none. When a manuscript opens with its
+  own citation or with the heading "PREPRINT", bibr no longer misses its authors. When it
+  prints its title page a second time, before the supplement, the authors and their
+  addresses are in the text again. The word "correspondences" in an abstract no longer
+  makes every author a corresponding one.
+- **A web address in the reference list no longer ends it.** When the layout model took
+  such a line for a heading, the references behind it were missing.
 - **A paper's own volume and pages.** Standard mode left `metadata.volume` empty for two
   of three papers, although most print it on their pages: "BMC Psychology (2026) 14:1934",
   "J. Clin. Med. 2026, 15, 9498". bibr now reads the volume, the issue and the pages or
