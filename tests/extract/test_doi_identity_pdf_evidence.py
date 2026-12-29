@@ -172,6 +172,93 @@ def test_hanging_reference_tail_at_page_break_can_be_mislabelled_a_footer(
         assert selection.selected.normalized == expected
 
 
+_CITED = "of the town. https://doi.org/10.1234/cited"
+
+
+def _in_margin(line: str, *pages: int, label: str = "header", last: int = 30) -> PaperContents:
+    """A paper of *last* pages with this line in the margin of some *pages*."""
+    regions = [RegionSummary(page, 1, label, None, content=line) for page in pages]
+    regions += [RegionSummary(page, 2, "text", None) for page in range(1, last + 1)]
+    lines = [line] * len(pages)
+    return _contents(
+        _TITLE_ONLY,
+        headers=[] if label == "footer" else lines,
+        footers=lines if label == "footer" else [],
+        regions=regions,
+    )
+
+
+@pytest.mark.parametrize("line", [_CITED, "https://doi.org/10.1234/cited", "doi: 10.1234/cited"])
+@pytest.mark.parametrize(
+    ("pages", "label"),
+    [
+        ([6], "header"),
+        ([29], "footer"),
+        ([30], "header"),
+        ([20, 28], "text"),  # in the references of the paper and of its supplement
+    ],
+)
+def test_a_doi_in_the_margin_of_one_or_two_late_pages_is_that_of_a_cited_work(line, pages, label):
+    """The layout model can take the first or last line of a page of references for a margin."""
+    candidates, selection = _select(_in_margin(line, *pages, label=label))
+    assert selection.selected is None
+    assert {c.rejection_reason for c in candidates} == {"reference_candidate"}
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        _in_margin(_CITED, 5),  # behind some pages of a repository
+        _in_margin(_CITED, 6, 8, 10),
+        _in_margin(_CITED, 30, label="footer"),  # below the end of the paper
+        _in_margin(_CITED, 12, 30, label="footer"),
+        _in_margin(f"How to cite this article: Doe, J. Schools {_CITED}", 29, label="footer"),
+    ],
+)
+def test_a_doi_in_the_margin_can_be_that_of_the_paper(contents):
+    _, selection = _select(contents)
+    assert selection.selected.normalized == "10.1234/cited"
+
+
+def test_a_running_head_can_be_labelled_text_on_the_first_page():
+    contents = _in_margin(_CITED, 1, 9)
+    contents.region_summaries[0].label = "text"
+    assert _select(contents)[1].selected.normalized == "10.1234/cited"
+
+
+def test_a_doi_in_the_margin_of_a_file_without_pages_can_be_that_of_the_paper():
+    contents = _in_margin(_CITED, 9)
+    contents.region_summaries = []
+    assert _select(contents)[1].selected.normalized == "10.1234/cited"
+
+
+@pytest.mark.parametrize(
+    ("first", "others"),
+    [
+        (_CITED, {1: "https://doi.org/10.1234/own"}),  # a cited work, and the paper
+        # The number of the page stands behind the DOI.
+        ("https://doi.org/10.1234/own 6", {n: f"https://doi.org/10.1234/own {n}" for n in (8, 9)}),
+    ],
+)
+def test_the_doi_of_the_paper_is_found_among_the_lines_in_the_margins(first, others):
+    contents = _in_margin(first, 6)
+    for page, line in others.items():
+        contents.detected_headers.append(line)
+        contents.region_summaries.append(RegionSummary(page, 1, "header", None, content=line))
+    assert _select(contents)[1].selected.normalized == "10.1234/own"
+
+
+@pytest.mark.parametrize("doi", ["10.1073/pnas.XXXXXXXXXX", "10.1145/nnnnnnn.nnnnnnn"])
+def test_the_placeholder_of_a_template_is_no_doi(doi):
+    candidates, selection = _select(_in_margin(f"www.example.org/doi/{doi}", 1, 2, 4, 6))
+    assert not candidates and selection.selected is None
+
+
+def test_a_figure_in_the_margin_stays_a_component():
+    candidates, _ = _select(_in_margin("https://doi.org/10.1234/example.g001", 9))
+    assert [c.rejection_reason for c in candidates] == ["component_candidate"]
+
+
 @pytest.mark.parametrize(
     ("heading", "label", "doi", "region", "selected"),
     [

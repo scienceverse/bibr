@@ -384,7 +384,10 @@ Identity validation and a core checkpoint run before enrichment. The identity
 stage alone sets the paper's DOI: it chooses among the DOIs the paper prints
 (sentences, page furniture, the input's structured metadata and, for a PDF,
 the text layer of pages 1 and 2) and records every candidate in
-`extraction.identity.receipt`. A DOI only the PDF's metadata or a link target
+`extraction.identity.receipt`. A DOI in the page furniture of only one or two
+pages, all behind the fifth, counts as that of a cited work, unless it stands
+at the foot of the last page: the layout model labels lines of the reference
+list as furniture, too. A DOI only the PDF's metadata or a link target
 carries is recorded in the receipt as an agreement-only row: it takes no part
 in the selection and is never exported.
 

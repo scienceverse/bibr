@@ -202,6 +202,11 @@ column name, and names the tables to check first.
   affiliation or an email address goes to the author with that affiliation or address, and
   names and iDs set in two columns go together in their order. A list of iDs printed before
   the references is no longer read as one of them.
+- **A paper no longer gets the DOI of a work it cites.** The layout model takes the first
+  or last line of some pages for a running head, also in the list of references, and
+  bibr read the DOI in it as the paper's own. This concerned about one in 50 manuscripts
+  from PsyArXiv. A DOI that a template prints where the real one will stand
+  ("10.1073/pnas.XXXXXXXXXX") doesn't count either.
 - **A paper's own volume and pages.** Standard mode left `metadata.volume` empty for two
   of three papers, although most print it on their pages: "BMC Psychology (2026) 14:1934",
   "J. Clin. Med. 2026, 15, 9498". bibr now reads the volume, the issue and the pages or
