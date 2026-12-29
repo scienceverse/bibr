@@ -543,14 +543,15 @@ def test_an_abstract_continued_on_the_next_page_stays_in_the_abstract():
     assert _section_of(parser, "every age group").header == "Abstract"
 
 
-def test_a_region_labelled_abstract_pages_later_is_body_text():
+@pytest.mark.parametrize("heading", ["Introduction", "Boats and lakes"])
+def test_a_region_labelled_abstract_pages_later_is_body_text(heading):
     parser, _ = _parse(
         [
             _abstract_page(),
             [
                 {
                     "label": "paragraph_title",
-                    "content": "Introduction",
+                    "content": heading,
                     "bbox_2d": [100, 80, 900, 110],
                 },
                 {
@@ -570,7 +571,148 @@ def test_a_region_labelled_abstract_pages_later_is_body_text():
     )
 
     assert _section_of(parser, "mere possibility").header == "Abstract"
-    assert _section_of(parser, "novel prediction").header == "Introduction"
+    assert _section_of(parser, "novel prediction").header == heading
+
+
+@pytest.mark.parametrize(
+    "headings",
+    [
+        ["Introduction"],
+        ["1. Introduction"],
+        # The title a second time, as APA style asks for.
+        ["How children learn to count boats"],
+        ["How children learn to count boats", "Introduction"],
+        ["Introduction", "Counting by eye"],
+    ],
+)
+def test_text_labelled_abstract_below_the_introduction_belongs_to_its_heading(headings):
+    title = {
+        "label": "doc_title",
+        "content": "How children learn to count boats",
+        "bbox_2d": [100, 80, 900, 130],
+    }
+    # The layout model can find the abstract where no heading is printed.
+    for abstract in (_abstract_page(), _abstract_page()[1:]):
+        parser, _ = _parse(
+            [
+                [title, *abstract],
+                [
+                    *(
+                        {
+                            "label": "paragraph_title",
+                            "content": heading,
+                            "bbox_2d": [100, 150 + 40 * row, 900, 180 + 40 * row],
+                        }
+                        for row, heading in enumerate(headings)
+                    ),
+                    {
+                        "label": "abstract",
+                        "content": "Reasoning about possibility develops slowly in childhood.",
+                        "bbox_2d": [100, 240, 900, 400],
+                    },
+                ],
+            ]
+        )
+
+        assert _section_of(parser, "mere possibility").header == "Abstract"
+        assert _section_of(parser, "develops slowly").header == headings[-1]
+
+
+_LONG_TITLE = "How the children of two small towns learn to count boats"
+
+
+@pytest.mark.parametrize(
+    ("title", "label", "heading", "section"),
+    [
+        # The authors were read as a part of the title, or its last line was not.
+        (f"{_LONG_TITLE} Jane Doe1, John Roe2", "paragraph_title", _LONG_TITLE, _LONG_TITLE),
+        (_LONG_TITLE, "paragraph_title", f"{_LONG_TITLE} and ships on lakes", None),
+        # The layout model took a heading for a title.
+        (_LONG_TITLE, "doc_title", "What teachers can do", "What teachers can do"),
+        (_LONG_TITLE, "paragraph_title", "What teachers can do", "Abstract"),
+    ],
+)
+def test_text_labelled_abstract_below_a_title_belongs_to_it(title, label, heading, section):
+    bold = (11.0, 7, True, False)
+    names = ("Methods", "Results")
+    parser, _ = _parse(
+        [
+            [
+                {"label": "doc_title", "content": title, "bbox_2d": [100, 80, 900, 130]},
+                *_abstract_page(),
+            ],
+            [
+                {
+                    "label": label,
+                    "content": heading,
+                    "bbox_2d": [100, 150, 900, 180],
+                    "_print_style": bold,
+                },
+                {
+                    "label": "abstract",
+                    "content": "Reasoning about possibility develops slowly in childhood.",
+                    "bbox_2d": [100, 240, 900, 400],
+                },
+            ],
+            [
+                region
+                for row, name in enumerate(names)
+                for region in (
+                    {
+                        "label": "paragraph_title",
+                        "content": name,
+                        "bbox_2d": [100, 150 + 200 * row, 900, 180 + 200 * row],
+                        "_print_style": bold,
+                    },
+                    {
+                        "label": "text",
+                        "content": f"The {name.lower()} stand here. They are short.",
+                        "bbox_2d": [100, 200 + 200 * row, 900, 300 + 200 * row],
+                    },
+                )
+            ],
+        ]
+    )
+
+    assert _section_of(parser, "mere possibility").header == "Abstract"
+    assert _section_of(parser, "develops slowly").header == (section or heading)
+
+
+def test_the_background_of_an_abstract_does_not_open_the_text():
+    heading, body = _abstract_page()
+    parser, _ = _parse(
+        [
+            [
+                heading,
+                {
+                    "label": "paragraph_title",
+                    "content": "Background",
+                    "bbox_2d": [100, 332, 900, 338],
+                },
+                body,
+                {
+                    "label": "paragraph_title",
+                    "content": "Conclusion",
+                    "bbox_2d": [100, 520, 900, 550],
+                },
+                {
+                    "label": "text",
+                    "content": "They learn to do so late.",
+                    "bbox_2d": [100, 560, 900, 590],
+                },
+            ],
+            [
+                {
+                    "label": "abstract",
+                    "content": "Key point: The effect held in every age group.",
+                    "bbox_2d": [100, 80, 900, 200],
+                }
+            ],
+        ]
+    )
+
+    assert _section_of(parser, "learn to do so").header == "Conclusion"
+    assert _section_of(parser, "every age group").header == "Abstract"
 
 
 async def test_printed_riassunto_owns_summary_without_synthetic_abstract():

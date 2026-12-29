@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Any
 
 from bibr.paper_contents import (
@@ -54,8 +55,14 @@ _ARTICLE_TYPE_RE = re.compile(
 # A label over the title is short ("APPLIED SCIENCES AND ENGINEERING"). A longer line
 # can be the title in another language.
 _MAX_LABEL_WORDS = 6
-# The sections that can stand before a title that is printed a second time.
+# The sections that can stand between the title and the text.
 _FRONT_TYPES = (CanonicalSection.TITLE, CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS)
+# A title that is printed again can differ by a word.
+_SAME_TITLE = 0.9
+# So many words of a title in a row stand in no other one.
+_LONG_TITLE_WORDS = 8
+# A heading that shares this much with the title can be the title of an older version.
+_LIKE_TITLE = 0.65
 
 
 def _words(text: str) -> list[str]:
@@ -65,6 +72,46 @@ def _words(text: str) -> list[str]:
 
 def _key(text: str | None) -> list[str]:
     return [word.casefold() for word in _words(text or "")]
+
+
+def repeats_title(header: str, *titles: str | None) -> bool:
+    """Whether a heading prints one of these titles of the paper again."""
+    words = _key(header)
+    return any(
+        SequenceMatcher(None, words, title, autojunk=False).ratio() >= _SAME_TITLE
+        for title in map(_key, titles)
+        if title
+    )
+
+
+def is_in_title(text: str, title: str | None) -> bool:
+    """Whether a title holds this text of many words."""
+    words, whole = _key(text), _key(title)
+    return len(words) >= _LONG_TITLE_WORDS and any(
+        whole[i : i + len(words)] == words for i in range(len(whole) - len(words) + 1)
+    )
+
+
+def is_like_title(header: str, title: str | None) -> bool:
+    """Whether a heading of many words shares most of them with the title.
+
+    A heading of the text can do that, too, so the place has to tell them apart.
+    """
+    words = _key(header)
+    shared = SequenceMatcher(None, words, _key(title), autojunk=False).ratio()
+    return len(words) >= _LONG_TITLE_WORDS and shared >= _LIKE_TITLE
+
+
+def is_title_again(header: str, title: str | None) -> bool:
+    """Whether a heading is the title once more, also where one of the two has more words.
+
+    The layout model can take the authors for a part of the title, or miss its last line.
+    """
+    return (
+        repeats_title(header, title)
+        or is_in_title(header, title)
+        or is_in_title(title or "", header)
+    )
 
 
 def _names_only(header: str, authors: list[list[str]]) -> bool:
@@ -320,7 +367,11 @@ def unsection_page_labels(
     Returns the headings. Input without pages has the headings its file declares
     and is left alone.
     """
-    from bibr.structure.implicit_sections import _names_introduction, _rebuild_sections_text
+    from bibr.structure.implicit_sections import (
+        _BODY_TYPES,
+        _names_introduction,
+        _rebuild_sections_text,
+    )
 
     sections = contents.sections
     # A cover sheet can hold headings only, so the rows alone do not tell.
@@ -392,8 +443,8 @@ def unsection_page_labels(
     in_body = False
     for section in [s for s in sections if s.level > 0 and s is not title]:
         if rows_of.get(section.section_id):
-            in_body = in_body or section.section_type not in _FRONT_TYPES
-        elif title and title_key and _key(section.header) == title_key and not in_body:
+            in_body = in_body or section.section_type in _BODY_TYPES
+        elif title and not in_body and repeats_title(section.header, paper_title, title.header):
             # The title once more, over the text on a later page.
             _dissolve(contents, section, title.section_id)
             done.append(section.header)

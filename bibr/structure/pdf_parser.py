@@ -31,6 +31,7 @@ import itertools
 import logging
 import re
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -468,6 +469,8 @@ class PDFParser(HeadingHandlersMixin):
             )
         )
 
+        self._take_lines_from_margins()
+        self._take_headings_from_text()
         self._order_panel_headings()
         self._order_table_labels()
         # Identify running headers across pages so they do not break section
@@ -909,6 +912,36 @@ class PDFParser(HeadingHandlersMixin):
         _, y1, _, y2 = bbox
         return y2 <= _RUNNING_HEADER_TOP_Y or y1 >= _RUNNING_HEADER_BOTTOM_Y
 
+    def _is_heading_of_text(
+        self,
+        place: tuple[int, int],
+        repeats: Sequence[tuple[int, int]],
+        *,
+        by_height: bool = False,
+    ) -> bool:
+        """True if a heading (page, index) that can be a running head is none.
+
+        It is set in the type of other headings or, with *by_height*, stands between the
+        first and last line of the text. ``repeats`` are the headings with the same text: a
+        running head stands at the same place of three pages.
+        """
+        page_idx, region_idx = place
+        region = self.json_result[page_idx][region_idx]
+        return (
+            self._is_printed_as_heading(region.print_style)
+            or (by_height and self._is_between_lines(region))
+        ) and len({other[0] for other in repeats if self._same_place(place, other)}) < 3
+
+    def _is_between_lines(self, region: OcrRegionResult) -> bool:
+        """True if a box is no higher or lower than the text of most pages."""
+        from bibr.structure.margin_lines import limits_of_text
+
+        if self._text_limits is None:
+            self._text_limits = limits_of_text(self.json_result)
+        top, bottom = self._text_limits
+        box = bbox_to_tuple(region.bbox_2d)
+        return box is not None and top <= box[1] and box[3] <= bottom
+
     def _same_place(self, one: tuple[int, int], other: tuple[int, int]) -> bool:
         """True if two regions (page, index) start at the same point of their pages."""
         a, b = (bbox_to_tuple(self.json_result[page][i].bbox_2d) for page, i in (one, other))
@@ -926,7 +959,10 @@ class PDFParser(HeadingHandlersMixin):
 
         1. **Multi-page repeats** — a normalized heading content string
            appearing on ≥2 pages is a running header. Real section
-           headers (Methods, References, Discussion) appear exactly once.
+           headers (Methods, References, Discussion) appear exactly once,
+           or once per study: one that is set in the type of the headings
+           or stands between the lines of the text stays (see
+           :meth:`_is_heading_of_text`).
 
         2. **Extra ``doc_title`` regions** — academic papers have exactly
            one ``doc_title`` (the paper title, on page 1). A ``doc_title`` on
@@ -1012,6 +1048,7 @@ class PDFParser(HeadingHandlersMixin):
                 if effective == "doc_title":
                     doc_title_occurrences.append((page_idx, region_idx, normalized))
 
+        titles = {text for _, _, text in doc_title_occurrences}
         for normalized, occurrences in seen.items():
             # A known section name stays a heading wherever it is printed.
             lines = margin_lines.get(normalized)
@@ -1038,8 +1075,17 @@ class PDFParser(HeadingHandlersMixin):
                 # legitimately repeat ``Method``/``Results``/``Participants``
                 # per study, and demoting those deletes the heading and folds
                 # its body into the preceding section. Require the geometry of
-                # actual page furniture.
-                demoted = [occ for occ in demoted if self._is_in_margin_band(*occ)]
+                # actual page furniture, a place above or below the text, and another
+                # print than that of the headings.
+                demoted = [
+                    occ
+                    for occ in demoted
+                    if self._is_in_margin_band(*occ)
+                    and (
+                        not self._is_heading_of_text(occ, occurrences, by_height=True)
+                        or (normalized in titles and self._heads_own_record(*occ))
+                    )
+                ]
                 if not demoted:
                     continue
                 self._running_header_regions.update(demoted)
@@ -1143,6 +1189,30 @@ class PDFParser(HeadingHandlersMixin):
                 "Demoted %d heading regions detected as running headers",
                 len(self._running_header_regions),
             )
+
+    def _take_headings_from_text(self) -> None:
+        """Give the headings that the layout model took for text a box of their own."""
+        from bibr.structure.printed_headings import with_printed_headings
+
+        self.json_result = with_printed_headings(self.json_result, self._first_page_index)
+
+    def _take_lines_from_margins(self) -> None:
+        """Label the lines of the text that the layout model put in the margins.
+
+        Their box is empty where that of another text holds them, too.
+        """
+        from bibr.structure.margin_lines import lines_in_margins
+
+        lines = list(lines_in_margins(self.json_result, self._first_page_index))
+        for page_idx, region_idx, label in lines:
+            page = list(self.json_result[page_idx])
+            line = page[region_idx]
+            page[region_idx] = (
+                replace(line, label=label, native_label=label)
+                if label
+                else replace(line, content="")
+            )
+            self.json_result[page_idx] = page
 
     def _repeated_margin_texts(self) -> frozenset[str]:
         """Normalised header/footer texts printed on two or more pages."""
@@ -1269,8 +1339,14 @@ class PDFParser(HeadingHandlersMixin):
         a later page that is none of these is a sidebar or box heading ("When
         No Default Is Your Best Option") and stays a heading; demoting it
         dropped the heading and merged the sidebar into the section around it.
+        So does one in the type of the paper's headings: a manuscript prints its
+        title again over the introduction.
         """
-        if self._is_in_margin_band(page_idx, region_idx) or self._is_copyright_notice(text):
+        if self._is_copyright_notice(text):
+            return True
+        if self._is_heading_of_text((page_idx, region_idx), seen.get(text, ())):
+            return False
+        if self._is_in_margin_band(page_idx, region_idx):
             return True
         if len({pi for pi, _ in seen.get(text, ())}) >= 2:
             return True
@@ -1294,22 +1370,33 @@ class PDFParser(HeadingHandlersMixin):
         title section, and front matter then cannot choose between the two
         records, so it stays demoted as before. The rows read are the body
         rows after it on its page, up to the next ``doc_title``. The
-        ``doc_title`` rows directly after it continue the same title (a title
-        split across regions), so the scan reads past them.
+        ``doc_title`` rows directly before and after it are parts of the same
+        title (a title split across regions).
+
+        The layout model often takes the text of a manuscript for an abstract.
+        So that label alone says nothing below a heading that is set in the
+        type of the paper's other headings.
         """
-        in_title = True
-        for row_idx in range(region_idx + 1, len(self.json_result[page_idx])):
-            region = self.json_result[page_idx][row_idx]
-            label = region.native_label if region.native_label in LABEL_TREATMENT else region.label
+        page = self.json_result[page_idx]
+        labels = [
+            region.native_label if region.native_label in LABEL_TREATMENT else region.label
+            for region in page
+        ]
+        first, end = region_idx, region_idx + 1
+        while first and labels[first - 1] == "doc_title":
+            first -= 1
+        while end < len(page) and labels[end] == "doc_title":
+            end += 1
+        in_type = any(self._is_printed_as_heading(part.print_style) for part in page[first:end])
+        for row_idx in range(end, len(page)):
+            label = labels[row_idx]
             if label == "doc_title":
-                if in_title:
-                    continue
                 return False
-            in_title = False
-            if label == "abstract":
+            if label == "abstract" and not in_type:
                 return True
             if (page_idx, row_idx) in self._running_header_regions or (
-                label != "paragraph_title" and LABEL_TREATMENT.get(label) != "content"
+                label not in ("abstract", "paragraph_title")
+                and LABEL_TREATMENT.get(label) != "content"
             ):
                 continue
             row = self._clean_region_content.get((page_idx, row_idx), "")
@@ -2199,8 +2286,9 @@ class PDFParser(HeadingHandlersMixin):
                 "region_type": native_label or label or None,
                 # This region's RegionSummary key, exported as the ``page`` and
                 # ``index`` of its ``extraction.regions`` row. ``index`` is the
-                # region's position on the page after OCR post-processing
-                # renumbered it, which can differ from the layout detector's slot.
+                # region's position on the page after OCR post-processing and
+                # with_printed_headings renumbered it, which can differ from
+                # the layout detector's slot.
                 "region_page": region_summary.page,
                 "region_index": region_summary.index,
                 "list_entry": region.list_entry,

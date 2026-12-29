@@ -26,11 +26,12 @@ from bibr.paper_contents import CaptionCandidate
 from bibr.structure.caption_matcher import Box, box_gap, box_union
 from bibr.structure.float_labels import (
     OTHER_FLOAT_CAPTION_RE,
+    FloatKind,
     caption_label,
-    is_bare_label,
     is_continuation_caption,
     opening_label,
 )
+from bibr.structure.float_labels import is_bare_label as _is_bare_float_label
 from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.text_repair import bbox_to_tuple
 
@@ -122,6 +123,13 @@ def stands_directly_under(below: Box, above: Box) -> bool:
         _BELOW_MIN_GAP <= below[1] - above[3] <= _BELOW_MAX_GAP
         and _horizontal_overlap(above, below) >= _BELOW_MIN_OVERLAP
     )
+
+
+def is_bare_label(text: str | None, kind: FloatKind | None = None) -> bool:
+    """Whether a text is no more than the label of a figure or table ("Table 3")."""
+    if kind is not None:
+        return _is_bare_float_label(text, kind)
+    return _is_bare_float_label(text, "figure") or _is_bare_float_label(text, "table")
 
 
 def is_bare_figure_label(text: str) -> bool:

@@ -2029,6 +2029,60 @@ def _demote_synthetic_non_imrad_abstract(contents: PaperContents) -> bool:
     return True
 
 
+# No introduction comes after them. A "Statement of Limitations" can stand before it.
+_AFTER_INTRODUCTION = frozenset(
+    {CanonicalSection.METHODS, CanonicalSection.RESULTS, CanonicalSection.REFERENCES}
+)
+
+
+def _opens_with_prose(rows: list[PaperSentence]) -> bool:
+    """Is there a sentence of prose in the first rows, and no address of an author?"""
+    opening = rows[: _MIN_INTRO_TAIL_SENTS + 1]
+    return any(_is_intro_prose_sentence(sent.text) for sent in opening) and not any(
+        _NOTE_CONTACT_RE.search(sent.text) for sent in opening
+    )
+
+
+def introduce_below_repeated_title(contents: PaperContents) -> None:
+    """Name the text that stands below the title a second time.
+
+    A manuscript in APA style prints its title there instead of "Introduction". An
+    abstract without a heading can have the title above it, too, so the last one counts.
+    Directly below the abstract the title can still have the words of an older version.
+    """
+    from bibr.structure.page_labels import is_like_title, is_title_again
+
+    rows_of: dict[int, list[PaperSentence]] = {}
+    for sent in contents.sentences:
+        rows_of.setdefault(sent.section_id, []).append(sent)
+    introduction: PaperSection | None = None
+    has_title = has_abstract = is_below_abstract = False
+    for section in contents.sections:
+        rows = rows_of.get(section.section_id, [])
+        was_below_abstract = is_below_abstract
+        is_below_abstract = section.section_type == CanonicalSection.ABSTRACT
+        if is_title_again(section.header, contents.detected_title) or (
+            was_below_abstract and is_like_title(section.header, contents.detected_title)
+        ):
+            if has_title and has_abstract and _opens_with_prose(rows):
+                introduction = section
+            has_title, has_abstract = True, has_abstract or _is_running_prose(rows)
+        elif section.section_type == CanonicalSection.ABSTRACT:
+            has_abstract = True
+        elif _names_introduction(section.header):
+            return
+        elif introduction is not None or (
+            has_abstract and section.section_type in _AFTER_INTRODUCTION
+        ):
+            break
+    if introduction is None:
+        return
+    introduction.header, introduction.header_is_synthetic = "Introduction", True
+    introduction.section_type = CanonicalSection.INTRODUCTION
+    introduction.classification_score = 0.9
+    introduction.classification_source = "positional"
+
+
 def _apply_positional_intro_fallback(contents: PaperContents) -> None:
     """Deterministic fallback: split a headingless Introduction off the tail of ABSTRACT,
     KEYWORDS, unheaded front-matter prose or a box when no opening Introduction exists."""

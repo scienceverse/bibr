@@ -26,7 +26,7 @@ import math
 import re
 from _ctypes import CFuncPtr
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import pairwise
 from typing import NamedTuple
 
@@ -307,6 +307,61 @@ def heading_lines(
     except Exception:  # noqa: BLE001 - see dominant_type
         logger.debug("Could not read the lines of a heading", exc_info=True)
         return []
+
+
+# How far pdfium looks for the first letter of a text around the corner of its box, in points.
+# Half of it lies on each side.
+_FIRST_LETTER_REACH = 32.0
+
+
+def first_lines(
+    textpage,
+    box: tuple[float, float, float, float],
+    boxes: list[tuple[float, float, float, float] | None],
+    char_styles: Mapping[tuple[float, float], int],
+) -> tuple[tuple[float, int, bool], float] | None:
+    """The type of the first lines of a text, where they are bold or in italics and the next
+    one is not, and the height at which they end.
+
+    A short text can lie in one box with its heading ("Funding" and below it "None"). *box*
+    and *boxes* as in :func:`dominant_type`, *char_styles* from :func:`page_char_styles`.
+    None where the first line holds letters of another face, as one with a run-in heading
+    does. For a page that is not turned. Never raises.
+    """
+    import pypdfium2 as pdfium
+
+    raw, handle = pdfium.raw, textpage.raw
+    left, bottom, right, top = box
+    reach = _FIRST_LETTER_REACH
+    try:
+        start = raw.FPDFText_GetCharIndexAtPos(handle, left, top, reach, reach)
+        if start < 0 or (glyph := boxes[start]) is None:
+            return None
+
+        def face(glyph: tuple[float, float, float, float]) -> int:
+            middle = _key((glyph[0] + glyph[2]) / 2, (glyph[1] + glyph[3]) / 2)
+            return char_styles.get(middle, 0) & (BOLD | ITALIC)
+
+        if not (first := face(glyph)):
+            return None
+        style = _type_reader(textpage, {})(start)
+        height, end = (glyph[1] + glyph[3]) / 2, glyph[1]
+        for index, glyph in enumerate(boxes[start:], start):
+            code = raw.FPDFText_GetUnicode(handle, index)
+            if glyph is None or code > 0x10FFFF or not chr(code).isalnum():
+                continue
+            middle = (glyph[1] + glyph[3]) / 2
+            if not (bottom <= middle <= top and left <= (glyph[0] + glyph[2]) / 2 <= right):
+                break
+            is_below = height - middle > 0.5 * style[0]
+            if face(glyph) != first:
+                return (style, (end + glyph[3]) / 2) if is_below else None
+            if is_below:
+                height = middle
+            end = min(end, glyph[1])
+    except Exception:  # noqa: BLE001 - see dominant_type
+        logger.debug("Could not read the first lines of a text", exc_info=True)
+    return None
 
 
 # A line in the middle of a column leaves the same gap on both sides, up to this

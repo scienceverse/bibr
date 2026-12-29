@@ -237,9 +237,19 @@ column name, and names the tables to check first.
   APA style is found, too. That needs a PDF with a text layer. Scans, papers that number
   their headings, theses with chapters, and papers that print parts and subsections
   alike are read as before.
+- **More headings are found.** The layout model can take a heading for a line of text, for
+  a running head when it stands at the edge of the page, or for the title of a second
+  article. It can also draw one box around a heading and the text below it ("Funding" over
+  "None."). What followed then counted as part of the section before. bibr now knows a
+  heading by its type: the paper prints its other headings in it, but not its text.
+- A line of the text at the top or bottom of a page is no longer left out as a running head.
+- The text of a manuscript below its title printed a second time, as APA style asks for, is
+  the section "Introduction".
+- The square that some journals print before a heading ("■ RESULTS") is no longer part of
+  it, and an answer with a box to tick ("☐ Yes") is no heading.
 - A heading and the first subsection right below it ("Methods" over "Study site") are
   two headings where print shows it. bibr read some of them as one, "Methods Study
-  site".
+  site". A heading that the layout model cut into two is one.
 - A numbered study inside a part ("3.1 Study 1" under "3 Experiments") is a subsection
   of that part, not a part of its own.
 - A subsection of a subsection takes the `section_type` of the part it lies in, as a

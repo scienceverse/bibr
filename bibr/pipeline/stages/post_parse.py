@@ -690,6 +690,7 @@ async def _classify_sections(
     Returns the headings for :func:`nest_below_introduction`."""
     from bibr.paper_contents import CanonicalSection
     from bibr.structure.heading_styles import nest_by_print
+    from bibr.structure.implicit_sections import introduce_below_repeated_title
     from bibr.structure.section_classifier import (
         classify_headers_batch,
         classify_headers_batch_async,
@@ -803,6 +804,8 @@ async def _classify_sections(
             section.classification_source = "parent_context"
             section.classification_score = max(float(section.classification_score or 0.0), 0.8)
     type_case_reports(contents.sections)
+
+    introduce_below_repeated_title(contents)
 
     # Scope closing needs the final section types: General Discussion and
     # back matter revert themselves and all followers to scope 0.

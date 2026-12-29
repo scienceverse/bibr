@@ -13,7 +13,7 @@ from bibr.paper_contents import (
     PaperURLLink,
     Provenance,
 )
-from bibr.structure.page_labels import unsection_page_labels
+from bibr.structure.page_labels import is_title_again, unsection_page_labels
 
 TITLE = "Memory for Faces in Old Age"
 AUTHORS = [("Léna", "Nadarević"), ("Daria", "Ford")]
@@ -418,15 +418,41 @@ def test_heading_with_a_year_over_a_subheading_stays(header):
     assert unsection_page_labels(contents, TITLE, AUTHORS) == []
 
 
-def test_title_printed_again_over_the_text_opens_no_section():
+@pytest.mark.parametrize("again", [TITLE.upper(), "Memory for the Faces in Old Age"])
+@pytest.mark.parametrize(
+    ("printed", "extracted"), [(TITLE, "Another title"), ("Another title", TITLE)]
+)
+def test_title_printed_again_over_the_text_opens_no_section(again, printed, extracted):
     contents = _paper(
-        (TITLE, T, ["Lena Nadarević"]),
+        (printed, T, ["Lena Nadarević"]),
+        ("Author Note", CanonicalSection.ENDNOTE, [PROSE]),
         ("Abstract", A, [PROSE]),
-        (TITLE.upper(), U, [], 2),
+        (again, U, [], 2),
         ("Introduction", INTRO, [PROSE], 2),
     )
 
-    assert unsection_page_labels(contents, TITLE, AUTHORS) == [TITLE.upper()]
+    assert unsection_page_labels(contents, extracted, AUTHORS) == [again]
+
+
+LONG = "How the Children of Two Small Towns Learn to Count Boats"
+
+
+@pytest.mark.parametrize(
+    ("header", "title", "again"),
+    [
+        # The authors were read as a part of the title, or its last line was not.
+        (LONG, f"{LONG} Jane Doe1, John Roe2", True),
+        (f"{LONG} and Other Things That Float on Lakes", LONG, True),
+        # Eight words in a row are enough.
+        ("HOW THE CHILDREN OF TWO SMALL TOWNS: LEARN", LONG, True),
+        ("How the Children of Two Small Towns", LONG, False),
+        ("The Children of the Two Towns Learn to Count Boats", f"{LONG} Jane Doe1", False),
+        (LONG, None, False),
+        ("", LONG, False),
+    ],
+)
+def test_title_again_can_have_more_words_or_fewer(header, title, again):
+    assert is_title_again(header, title) is again
 
 
 def test_heading_without_letters_is_not_the_title_again():

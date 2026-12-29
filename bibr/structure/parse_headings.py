@@ -13,7 +13,10 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from bibr.input.pdf_outline import OutlineItem
+    from bibr.structure.printed_headings import LetterType
 
 from bibr.input.consolidate_text import strip_affiliation_markers
 from bibr.ocr.ref_patterns import alnum_key
@@ -45,6 +48,9 @@ _BULLET_ROW_RE = re.compile(r"^[-•*‣·]\s")
 _BOLD_HEADING_MAX_WORDS = 6
 # A candidate with more words that ends like a sentence is prose.
 _HEADING_MAX_SENTENCE_WORDS = 12
+_PRINTED_HEADING_MAX_WORDS = 25  # in the type of the headings
+# "1) How old are you?" in a list of questions
+_LIST_ITEM_RE = re.compile(r"\d{1,2}\)")
 # "Research question 2: ...", "H1a. ..."
 _NUMBERED_STATEMENT_RE = re.compile(r"(?:[^\W\d_]+\s+){0,2}[^\W\d_]*\s?\d+[a-z]?\s*[:.)]")
 
@@ -235,6 +241,10 @@ def _is_hint_alias(header: str, hint_key: str, aliases: frozenset[str]) -> bool:
 # "Breiman [2001]:" or "Smith (1999)." — a capitalised surname immediately
 # followed by a bracketed/parenthesised 4-digit year and a colon/period.
 _REF_LEADIN_RE = re.compile(r"^[A-Z][\w'’\-]+\s*(?:\[\d{4}\]|\(\d{4}\))\s*[:.]")
+# The square that a journal prints before each heading: "■ RESULTS".
+_HEADING_SQUARE_RE = re.compile(r"^■\s*(?=\w)")
+# The number of a heading: "3.1.4 | ", "2.5 ".
+_HEADING_NUMBER_RE = re.compile(r"\d{1,2}(?:\.\d{1,2})*\.?(?:\s*\|\s*|\s+)(?=[^\W\d_])")
 
 # A captured first doc_title that reads as a journal masthead ("INTERNATIONAL
 # JOURNAL OF ...", a URL, an ISSN) is not the start of a split title, so the
@@ -404,6 +414,12 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         # pages — those are running headers misclassified as ``doc_title`` /
         # ``paragraph_title`` and must not produce sections.
         self._running_header_regions: set[tuple[int, int]] = set()
+        # The headings that the layout model labelled "doc_title".
+        self._doc_title_ids: set[int] = set()
+        # The types the headings are set in, read when the first one needs them.
+        self._heading_types: frozenset[LetterType] | None = None
+        # The heights between which the text stands, read when a heading is repeated.
+        self._text_limits: tuple[float, float] | None = None
         self._reference_heading_positions: list[int] | None = None
         self._early_reference_limit = -1
 
@@ -440,6 +456,7 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         # overprinted repeats caught inside the heading box (see text_repair).
         text = strip_heading_watermark_text(text)
         text = repair_heading_artifacts(text)
+        text = _HEADING_SQUARE_RE.sub("", text)
         if not text:
             return
 
@@ -460,7 +477,7 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
                 self._flush_carry_over()
                 return
 
-        disposition = self._classify_heading_disposition(label, text)
+        disposition = self._classify_heading_disposition(label, text, print_style)
         if disposition == HeadingDisposition.DROP_PUBLISHER_NOISE:
             logger.info("Dropping heading %r as publisher noise (page %d)", text, page_number)
             return
@@ -644,6 +661,8 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         )
         self.sections.append(section)
         self._current_section_id = self._section_counter
+        if label == "doc_title":
+            self._doc_title_ids.add(section.section_id)
         if captured_title:
             self._title_section_id = section.section_id
             self._title_bbox = bbox_to_tuple(bbox)
@@ -667,7 +686,9 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         last_word = title.rsplit(None, 1)[-1].casefold() if title else ""
         return not (title.endswith("-") or last_word in _TITLE_FUNCTION_WORDS | {"and"})
 
-    def _classify_heading_disposition(self, label: str, text: str) -> HeadingDisposition:
+    def _classify_heading_disposition(
+        self, label: str, text: str, print_style: "Sequence | None" = None
+    ) -> HeadingDisposition:
         """Classify a heading region exactly once into its terminal treatment."""
         if self._is_publisher_noise(text):
             return HeadingDisposition.DROP_PUBLISHER_NOISE
@@ -683,7 +704,7 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             return HeadingDisposition.TABLE_CAPTION
         if _LOOSE_FIGURE_CAPTION_RE.match(text):
             return HeadingDisposition.FIGURE_CAPTION
-        if self._is_implausible_heading(text):
+        if self._is_implausible_heading(text, print_style):
             return HeadingDisposition.BODY_TEXT
         return HeadingDisposition.SECTION_HEADING
 
@@ -708,13 +729,22 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             if (region.native_label or region.label) in ("text", "content")
         )
 
-    def _is_implausible_heading(self, text: str) -> bool:
+    def _is_printed_as_heading(self, print_style: "Sequence | None") -> bool:
+        """Is it set in a type that other headings have, but not the text?"""
+        from bibr.structure.printed_headings import letter_type, types_of_headings
+
+        if self._heading_types is None:
+            self._heading_types = types_of_headings(self.json_result)
+        return letter_type(print_style) in self._heading_types
+
+    def _is_implausible_heading(self, text: str, print_style: "Sequence | None" = None) -> bool:
         """Return True when a ``paragraph_title`` candidate should be demoted to
         content instead of opening a section.
 
         Conservative — each clause targets a distinct, verified false-positive
         class. The caller routes every rejection to ``_handle_content`` so the
-        text is never dropped.
+        text is never dropped. A candidate in the type of the other headings
+        (*print_style*) may end like a sentence.
         """
         stripped = text.strip()
         if not stripped:
@@ -733,10 +763,12 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             return True
 
         # (c) Alphabetic-char ratio < 0.4 — kills numeric OCR garbage
-        # ("111115555557799991111") while real headers stay well above.
-        non_space = sum(1 for c in stripped if not c.isspace())
+        # ("111115555557799991111") while real headers stay well above, short ones
+        # ("3.1.4 | EEG") without their number.
+        name = _HEADING_NUMBER_RE.sub("", stripped, count=1)
+        non_space = sum(1 for c in name if not c.isspace())
         if non_space:
-            alpha = sum(1 for c in stripped if c.isalpha())
+            alpha = sum(1 for c in name if c.isalpha())
             if alpha / non_space < 0.4:
                 return True
 
@@ -756,16 +788,19 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             from bibr.structure.section_classifier import _classify_lookup
 
             section, _score = _classify_lookup(normalize_text(stripped))
-            if section == CanonicalSection.UNKNOWN:
+            if section == CanonicalSection.UNKNOWN and not self._is_printed_as_heading(print_style):
                 return True
 
         # (e) A copyright line ("© The Author(s) 2026"), which would take the
-        # rows printed after it out of their section.
-        if stripped.startswith("©"):
+        # rows printed after it out of their section; an answer with a box to tick.
+        if stripped.startswith(("©", "☐", "☑", "☒", "❏")):
             return True
 
         # (f) Long sentence-like candidate: >12 words ending in sentence
-        # punctuation is prose, not a heading.
+        # punctuation is prose, not a heading. In the type of the headings it can
+        # have more words, and a question any number, but not as an item of a list.
+        if self._is_printed_as_heading(print_style) and not _LIST_ITEM_RE.match(stripped):
+            return len(words) > _PRINTED_HEADING_MAX_WORDS and stripped[-1] in ".!"
         return len(words) > _HEADING_MAX_SENTENCE_WORDS and stripped[-1] in ".!?"
 
     def _handle_section_hint(
@@ -855,12 +890,17 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             return
         if hint_name and hint_name in self._created_hint_sections:
             last_page = self._hint_section_last_page.get(hint_name.lower())
-            if hint_name == "Abstract" and last_page is not None and page_number > last_page + 1:
-                # An abstract continues onto the next page at most. A region
-                # labelled abstract further on is body text the layout model
-                # mislabelled (PP-DocLayoutV4 did so on page 3 of a paper with
-                # its abstract on page 1), and filing it under the abstract
-                # appended a body paragraph to it.
+            if (
+                hint_name == "Abstract"
+                and last_page is not None
+                and (page_number > last_page + 1 or self._has_opened_text(last_page))
+            ):
+                # An abstract continues onto the next page at most, and not
+                # below the heading of the introduction. A region labelled
+                # abstract further on is body text the layout model mislabelled
+                # (PP-DocLayoutV4 did so on page 3 of a paper with its abstract
+                # on page 1), and filing it under the abstract appended a body
+                # paragraph to it.
                 text = content.strip()
                 if text:
                     self._handle_content(
@@ -1042,6 +1082,27 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             if prose >= 2 and not has_refs:
                 prose_pages.append(page_start)
         return -1
+
+    def _has_opened_text(self, abstract_page: int) -> bool:
+        """Whether a heading on a page behind the abstract opens the text of the paper.
+
+        It reads "Introduction", or it is the title a second time, as in a manuscript.
+        The layout model labels this one and a title over the text of a box "doc_title".
+        The "Background" of an abstract stands on the page of the abstract.
+        """
+        from bibr.structure.implicit_sections import _names_introduction
+        from bibr.structure.page_labels import is_title_again
+
+        return any(
+            section.provenance
+            and section.provenance[0].page_no > abstract_page
+            and (
+                section.section_id in self._doc_title_ids
+                or _names_introduction(section.header)
+                or is_title_again(section.header, self._detected_title)
+            )
+            for section in self.sections
+        )
 
     def _reference_region_is_section_text(self, content: str) -> bool:
         """Whether a ``reference`` region is prose of the printed section it follows.

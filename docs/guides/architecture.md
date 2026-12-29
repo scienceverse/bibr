@@ -344,6 +344,7 @@ paper's reference list.
 
 `PDFParser` converts OCR regions into `PaperContents`:
 
+- Corrects labels of the layout model by the print and the place of a line. One in the type of the paper's headings is a heading, also in one box with the text below it (`printed_headings.py`). One between the first and the last line of a page's text is no running head (`margin_lines.py`)
 - Maps region labels to content handlers via `LABEL_TREATMENT` dispatch dict
 - Runs sentence segmentation through the pipeline's wtpsplit-lite segmenter (local or served), and cuts behind the clear full stops of Chinese and Japanese that the model missed (`bibr/utils/wide_stops.py`)
 - Reconstructs heading hierarchy from section numbers, from the names and order of the headings and, where they carry no numbers, from the way they are printed (`heading_styles.py`); uses the PDF outline as a hint when `PIPELINE_OUTLINE_HEADINGS=true` (off by default), and handles multi-study scopes
@@ -354,7 +355,7 @@ paper's reference list.
 
 Post-parse pipeline runs after structure parsing:
 
-- **Section classification** -- three-tier cascade maps headers to canonical IMRaD categories: alias lookup table, then a trained classifier model, then LLM fallback (`section_classifier.py`; see [Classifiers](classifiers.md))
+- **Section classification** -- three-tier cascade maps headers to canonical IMRaD categories: alias lookup table, then a trained classifier model, then LLM fallback (`section_classifier.py`; see [Classifiers](classifiers.md)). The text of a manuscript below its title printed a second time is the Introduction (`implicit_sections.py`)
 - **Study hierarchy** -- regex markers such as Study 1 and Experiment A establish separate section scopes before classification (`section_tree.py`)
 - **Metadata extraction** -- selected front-matter rows ground title, authors, abstract, and publication fields. JATS and HTML/ePub can supply preparsed metadata, avoiding the core metadata LLM call
 - **Page labels** -- once the metadata is read, headings that name no section are taken out of the list: an article type, a badge or another short line in capitals over the title is left out like a running head, and an author's name in the byline or the line with the dates of submission becomes a text row again; a name that signs the text stays a heading (`page_labels.py`)
