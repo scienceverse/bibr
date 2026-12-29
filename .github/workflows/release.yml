@@ -115,13 +115,15 @@ jobs:
           enable-cache: false
 
       - name: Install full release environment
-        run: uv sync --locked --extra all
+        run: uv sync --locked --extra all --extra mcp
 
       - name: Verify public source boundary
         run: uv run --locked python scripts/check_public_tree.py
 
       - name: Run release-critical suite
-        run: uv run --locked --extra all pytest -m "not slow"
+        env:
+          OMP_NUM_THREADS: "1"
+        run: uv run --locked --extra all --extra mcp pytest -m "not slow" -n 4 --dist worksteal -q
 
       - name: Prune uv cache
         if: always()
@@ -153,7 +155,9 @@ jobs:
         run: uv sync --locked
 
       - name: Run core-compatible suite
-        run: uv run --locked pytest -m "not slow" -q
+        env:
+          OMP_NUM_THREADS: "1"
+        run: uv run --locked pytest -m "not slow" -n 4 --dist worksteal -q
 
       - name: Prune uv cache
         if: always()
