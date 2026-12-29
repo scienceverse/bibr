@@ -140,8 +140,48 @@ def test_projection_wrapped_multiline_header_does_not_bleed_into_left_column():
     assert res.accepted is True
     assert res.projected_anchors is not None
     assert res.projected_anchors[(0, 0)] == "Baseline predictor"
-    assert res.projected_anchors[(0, 1)] == "C#1\n(moderate)"
-    assert res.projected_anchors[(0, 2)] == "C#2\n(severe)"
+    assert res.projected_anchors[(0, 1)] == "C#1 (moderate)"
+    assert res.projected_anchors[(0, 2)] == "C#2 (severe)"
+
+
+def test_projection_surgical_numeric_repair_never_bleeds_wrapped_prose():
+    """v4 surgical grounding fixes digit/decimal slips without bleeding wrapped labels."""
+    raw_otsl = (
+        "<fcel>Characteristic<fcel>Group A<fcel>p-value<nl>"
+        "<fcel>Education, n (%)<fcel>10.96 ± 3.74 a<fcel>002<nl>"
+        "<fcel>No qualification<fcel>-0.048<fcel>0.05<nl>"
+    )
+    pdf_words = [
+        ("Characteristic", 40.0, 50.0, 200.0, 75.0),
+        ("Group", 420.0, 50.0, 490.0, 75.0),
+        ("A", 500.0, 50.0, 520.0, 75.0),
+        ("p-value", 720.0, 50.0, 810.0, 75.0),
+        # Row 1: col 0 wraps "(%)" onto line 1b; col 1 has 3.79 (VLM misread 3.74);
+        # col 2 has ".002" (VLM dropped leading dot -> "002").
+        ("Education,", 40.0, 120.0, 160.0, 145.0),
+        ("n", 170.0, 120.0, 185.0, 145.0),
+        ("10.96", 420.0, 120.0, 480.0, 145.0),
+        ("±", 488.0, 120.0, 500.0, 145.0),
+        ("3.79a", 508.0, 120.0, 565.0, 145.0),
+        (".002", 720.0, 120.0, 770.0, 145.0),
+        ("(%)", 40.0, 152.0, 85.0, 177.0),
+        # Row 2: PDF drops vector minus sign on 0.043 while VLM misread -0.048 -> repair to -0.043!
+        ("No", 40.0, 210.0, 75.0, 235.0),
+        ("qualification", 85.0, 210.0, 220.0, 235.0),
+        ("0.043", 420.0, 210.0, 480.0, 235.0),
+        ("0.05", 720.0, 210.0, 770.0, 235.0),
+    ]
+    res = project_otsl_with_pdf_words(raw_otsl, pdf_words)
+    assert res.accepted is True
+    assert res.projected_anchors is not None
+    # Wrapped prose never bleeds across columns:
+    assert res.projected_anchors[(1, 0)] == "Education, n (%)"
+    assert res.projected_anchors[(2, 0)] == "No qualification"
+    # Surgical numeric repairs preserve surrounding spacing/footnotes and vector minus sign:
+    assert res.projected_anchors[(1, 1)] == "10.96 ± 3.79 a"
+    assert res.projected_anchors[(1, 2)] == ".002"
+    assert res.projected_anchors[(2, 1)] == "-0.043"
+    assert res.numeric_fixes == 3
 
 
 def test_projection_refuses_garbled_pdf_layer_or_mismatched_table():

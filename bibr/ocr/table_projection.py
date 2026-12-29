@@ -1,11 +1,12 @@
 """Anti-hallucination OTSL-to-PDF-text-layer table projector.
 
 Uses a VLM's OTSL output (e.g. PaddleOCR-VL-1.8) for **table structure**
-(rows, columns, ``rowspan``, ``colspan``, header hierarchy) while projecting
-exact **PDF text-layer words** onto that grid so the VLM cannot hallucinate
-digits, alter p-values, or silently corrupt scientific identifiers.
+(rows, columns, ``rowspan``, ``colspan``, header hierarchy) and layout-clean
+prose/header text, while aligning **PDF text-layer words** geometrically onto
+the grid to **surgically verify and repair numeric tokens** (digits, decimal
+points, minus signs) without corrupting wrapped prose, headers, or rowspans.
 
-Algorithm (Two-Pass Monotone DP + Body-Only Soft Anchors + Glyph Conservation):
+Algorithm (Two-Pass Monotone DP + Body-Only Soft Anchors + Surgical Numeric Grounding):
 1. Parse complete rectangular OTSL topology via :func:`bibr.ocr.otsl.parse_otsl_grid`.
 2. Cluster upright PDF words into visual lines (y-bands), sorted top-to-bottom
    and left-to-right.
@@ -18,13 +19,14 @@ Algorithm (Two-Pass Monotone DP + Body-Only Soft Anchors + Glyph Conservation):
 5. **Pass 2 (Per-Line Monotone Cell DP):** For each visual PDF line mapped to
    an OTSL row, monotonically assign every word left-to-right onto that row's
    active cell anchors using text similarity + column X-anchor proximity.
-   Running Cell DP independently per visual line preserves wrapped multi-line
-   cells without cross-line monotonicity inversions.
-6. **Asymmetric Font/Vector Guard & Verification Gate:** Fall back to the VLM
-   text only on cells whose PDF text has PUA/replacement corruption or misses a
-   vector math operator (``±``, ``≤``, ``≥``, ``×``, ``−``) while matching
-   surrounding digits. Reject the projection cleanly (``accepted=False``) when
-   glyph conservation, geometric monotonicity, or text agreement fail.
+6. **Surgical Verified Numeric-Token Grounding & Gate:** Verify table-level
+   glyph conservation, alignment agreement, and horizontal column monotonicity.
+   For each cell independently, keep clean VLM text untouched on prose/header
+   cells and matching numeric cells; surgically splice PDF text-layer numeric
+   tokens in-place ONLY when numeric token count and non-numeric cell template
+   lock unambiguously, the PDF font layer is clean, and the difference is a
+   plausible OCR digit/decimal/sign slip — always preserving vector-drawn minus
+   signs and math operators (``±``, ``≤``, ``≥``, ``×``, ``−``).
 """
 
 from __future__ import annotations
@@ -43,6 +45,14 @@ PdfWord = tuple[str, float, float, float, float]
 _ALNUM_RE = re.compile(r"[a-z0-9]+")
 _NUM_RE = re.compile(r"[-+−–—]?\d+(?:[.,]\d+)?")
 _UNSIGNED_NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
+_NUMERIC_SPAN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])("
+    r"[+\-−–—]?(?:\d{1,3}(?:,\d{3})+\.\d+|\d+\.\d+|\.\d+)"
+    r"(?=[a-z]{1,2}(?![A-Za-z0-9_])|[^A-Za-z0-9_]|$)"
+    r"|[+\-−–—]?(?:\d{1,3}(?:,\d{3})+|\d+)(?![A-Za-z0-9_])"
+    r")"
+)
+_TMPL_SPACE_AROUND_RE = re.compile(r"\s*([±≤≥×÷=<>()\[\]%,/])\s*")
 _MATH_SYMBOL_RE = re.compile(r"[±≤≥×÷−–—αβγδεζηθικλμνξπρστυφχψωΔΣΠΩ∞≈≠√∂]")
 _MIN_KEPT_WORD_SHARE = 0.95
 _MIN_TEXT_AGREEMENT = 0.72
@@ -465,50 +475,171 @@ def _norm_signed_nums(text: str) -> list[str]:
     return _NUM_RE.findall(norm)
 
 
+def _levenshtein_bounded(a: str, b: str, max_dist: int = 2) -> int:
+    """Exact Levenshtein distance capped at ``max_dist + 1`` for short tokens."""
+    if a == b:
+        return 0
+    la, lb = len(a), len(b)
+    if abs(la - lb) > max_dist:
+        return max_dist + 1
+    prev = list(range(lb + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i] + [0] * lb
+        row_min = i
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            val = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            curr[j] = val
+            if val < row_min:
+                row_min = val
+        if row_min > max_dist:
+            return max_dist + 1
+        prev = curr
+    return prev[lb]
+
+
+def _split_num_sign(tok: str) -> tuple[bool, bool, str]:
+    """Return ``(is_neg, is_pos, unsigned_body)`` for a numeric token."""
+    if tok.startswith(("-", "−", "–", "—")):
+        return True, False, tok[1:]
+    if tok.startswith("+"):
+        return False, True, tok[1:]
+    return False, False, tok
+
+
+def _canonical_unsigned(unsigned: str) -> str:
+    """Canonical unsigned number for equality comparison (strip commas, pad leading dot)."""
+    u = unsigned.replace(",", "")
+    if u.startswith("."):
+        return "0" + u
+    return u
+
+
+def _normalize_cell_template(text: str) -> str:
+    """Replace numeric spans with '#' and normalize spacing/punctuation."""
+    nfkc = unicodedata.normalize("NFKC", text or "").lower()
+    nfkc = nfkc.replace("−", "-").replace("–", "-").replace("—", "-")
+    tmpl = _NUMERIC_SPAN_RE.sub("#", nfkc)
+    tmpl = re.sub(r"\s+", " ", tmpl).strip()
+    tmpl = _TMPL_SPACE_AROUND_RE.sub(r"\1", tmpl)
+    return tmpl
+
+
+def _templates_compatible(vlm_text: str, pdf_text: str) -> bool:
+    """True when non-numeric structure around numbers matches closely enough to repair."""
+    vt = _normalize_cell_template(vlm_text)
+    pt = _normalize_cell_template(pdf_text)
+    if vt == pt:
+        return True
+    va = _norm_key(vt.replace("#", ""))
+    pa = _norm_key(pt.replace("#", ""))
+    if not va and not pa:
+        v_brackets = "".join(ch for ch in vt if ch in "()[]%")
+        p_brackets = "".join(ch for ch in pt if ch in "()[]%")
+        return v_brackets == p_brackets
+    return _char_bigram_f1(va, pa) >= 0.85
+
+
 def _reconcile_cell_text(pdf_text: str, vlm_text: str) -> tuple[str, bool, bool]:
-    """Choose cell text under strict anti-hallucination & broken-font rules.
+    """Surgically verify and repair numeric tokens in *vlm_text* using *pdf_text*.
+
+    Follows a strict "first, do no harm" contract verified on publisher JATS
+    ground truth:
+    - Prose, header, and wrapped multi-line text cells stay on clean *vlm_text*
+      so 1D line/column DP boundaries never cause cross-cell word bleed.
+    - Numeric cells whose digits already match *pdf_text* keep *vlm_text*
+      verbatim (preserving vector-drawn minus signs, ``±`` operators, spacing,
+      and footnote markers).
+    - A cell is repaired in-place ONLY when *pdf_text* is font-clean, both
+      sides have the exact same count of numeric tokens, the surrounding
+      non-numeric cell template locks unambiguously, and each modified token is
+      a plausible OCR digit, decimal-point, or dropped-minus-sign slip.
 
     Returns ``(chosen_text, was_numeric_fix, used_vlm_fallback)``.
     """
     pdf_clean = pdf_text.strip()
     vlm_clean = vlm_text.strip()
 
-    if not pdf_clean:
-        # Never fabricate digits when PDF text layer is empty, EXCEPT if VLM
-        # only saw a pure math symbol (e.g. vector "-" or "±" or checkmark).
-        if vlm_clean and not _ALNUM_RE.search(vlm_clean) and _MATH_SYMBOL_RE.search(vlm_clean):
-            return vlm_clean, False, True
+    if not vlm_clean:
         return "", False, False
 
-    # Broken/PUA font glyph in PDF text layer -> trust VLM if VLM is clean.
-    if _has_broken_pdf_glyphs(pdf_clean) and vlm_clean and not _has_broken_pdf_glyphs(vlm_clean):
+    if not pdf_clean:
+        if not _ALNUM_RE.search(vlm_clean) and _MATH_SYMBOL_RE.search(vlm_clean):
+            return vlm_clean, False, True
+        return vlm_clean, False, False
+
+    # Broken/PUA font glyph in PDF text layer -> trust VLM directly.
+    if _has_broken_pdf_glyphs(pdf_clean) and not _has_broken_pdf_glyphs(vlm_clean):
         return vlm_clean, False, True
 
-    # Missing vector math operator OR missing vector minus sign (e.g. PDF has
-    # "1.012" or "12.4 0.3" while VLM read "-1.012" or "12.4 ± 0.3" with
-    # IDENTICAL unsigned digits and alnum key): preserve VLM's sign/operator so
-    # projection never strips real minus signs or ± operators drawn as paths.
-    if vlm_clean and _norm_key(pdf_clean) == _norm_key(vlm_clean):
-        pdf_signed = _norm_signed_nums(pdf_clean)
-        vlm_signed = _norm_signed_nums(vlm_clean)
-        vlm_has_extra_minus = (
-            bool(vlm_signed)
-            and _UNSIGNED_NUM_RE.findall(pdf_clean) == _UNSIGNED_NUM_RE.findall(vlm_clean)
-            and any(
-                v.startswith("-") and not p.startswith("-")
-                for p, v in zip(pdf_signed, vlm_signed, strict=True)
-            )
-        )
-        vlm_has_extra_math = bool(
-            _MATH_SYMBOL_RE.search(vlm_clean)
-            and not _MATH_SYMBOL_RE.search(pdf_clean)
-            and pdf_signed == vlm_signed
-        )
-        if vlm_has_extra_minus or vlm_has_extra_math:
-            return vlm_clean, False, True
+    vlm_spans = list(_NUMERIC_SPAN_RE.finditer(vlm_clean))
+    pdf_spans = list(_NUMERIC_SPAN_RE.finditer(pdf_clean))
+    if not vlm_spans:
+        return vlm_clean, False, False
 
-    numeric_fix = bool(vlm_clean and _norm_signed_nums(pdf_clean) != _norm_signed_nums(vlm_clean))
-    return pdf_clean, numeric_fix, False
+    # Detect vector-drawn minus signs or math operators omitted by the PDF text layer.
+    vlm_signed = _norm_signed_nums(vlm_clean)
+    pdf_signed = _norm_signed_nums(pdf_clean)
+    vlm_unsigned_all = _UNSIGNED_NUM_RE.findall(vlm_clean)
+    pdf_unsigned_all = _UNSIGNED_NUM_RE.findall(pdf_clean)
+    vlm_has_extra_minus = (
+        bool(vlm_signed)
+        and vlm_unsigned_all == pdf_unsigned_all
+        and any(
+            v.startswith("-") and not p.startswith("-")
+            for p, v in zip(pdf_signed, vlm_signed, strict=True)
+        )
+    )
+    vlm_has_extra_math = bool(
+        _MATH_SYMBOL_RE.search(vlm_clean)
+        and not _MATH_SYMBOL_RE.search(pdf_clean)
+        and pdf_signed == vlm_signed
+    )
+    if vlm_has_extra_minus or vlm_has_extra_math:
+        return vlm_clean, False, True
+
+    # Surgical lock: exact same count of numeric tokens and compatible template.
+    if len(vlm_spans) != len(pdf_spans):
+        return vlm_clean, False, False
+    if not _templates_compatible(vlm_clean, pdf_clean):
+        return vlm_clean, False, False
+
+    replacements: list[tuple[int, int, str]] = []
+    for vm, pm in zip(vlm_spans, pdf_spans, strict=True):
+        v_raw = vm.group(1)
+        p_raw = pm.group(1)
+        v_neg, _v_pos, v_u_raw = _split_num_sign(v_raw)
+        p_neg, _p_pos, p_u_raw = _split_num_sign(p_raw)
+        v_eq = _canonical_unsigned(v_u_raw)
+        p_eq = _canonical_unsigned(p_u_raw)
+
+        if v_eq == p_eq:
+            if v_neg and not p_neg:
+                continue
+            if p_neg and not v_neg and v_eq not in ("0", "0.0", "0.00", "0.000"):
+                replacements.append((vm.start(1), vm.end(1), "-" + v_u_raw))
+            continue
+
+        # Unsigned magnitudes differ: accept ONLY a plausible OCR slip / decimal drop.
+        v_cmp = v_u_raw.replace(",", "")
+        p_cmp = p_u_raw.replace(",", "")
+        max_d = 1 if min(len(v_cmp), len(p_cmp)) <= 2 else 2
+        if abs(len(v_cmp) - len(p_cmp)) > 1:
+            continue
+        if _levenshtein_bounded(v_cmp, p_cmp, max_d) > max_d:
+            continue
+
+        # Preserve VLM's vector-drawn minus sign if PDF omitted it.
+        repaired = ("-" + p_u_raw) if (v_neg or p_neg) else p_raw
+        replacements.append((vm.start(1), vm.end(1), repaired))
+
+    if not replacements:
+        return vlm_clean, False, False
+
+    out = vlm_clean
+    for start, end, rep in reversed(replacements):
+        out = out[:start] + rep + out[end:]
+    return out, True, False
 
 
 def project_otsl_with_pdf_words(
@@ -608,11 +739,13 @@ def project_otsl_with_pdf_words(
 
         weight = max(1, len(_norm_key(vlm_text)), len(_norm_key(pdf_cell_str)))
         if (vlm_text or "").strip() or pdf_cell_str.strip():
-            cell_sim = _token_similarity(chosen, vlm_text)
-            sim_weighted += cell_sim * weight
+            # Always evaluate table-level agreement on the raw geometric PDF->VLM
+            # alignment so misaligned or unrelated PDF text layers are rejected.
+            align_sim = _token_similarity(pdf_cell_str, vlm_text)
+            sim_weighted += align_sim * weight
             sim_weight += weight
             nonempty_cells += 1
-            if cell_sim < 0.60 and not is_num_fix:
+            if align_sim < 0.60 and not is_num_fix and not is_fallback:
                 low_agreement_cells += 1
 
     text_agreement = (sim_weighted / sim_weight) if sim_weight > 0 else 1.0
