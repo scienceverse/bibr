@@ -135,6 +135,7 @@ def test_the_gaps_between_words_stay(printed):
         "山田 太郎(2010)心理学入門 東京大学出版会\n佐藤 花子(2012)発達心理学 有斐閣",
         "東京大学出版会\n佐藤花子(2012)発達心理学 有斐閣\n鈴木一郎(2015)認知の科学",
         "文部科学省(2010)生徒指導提要\nベネッセ教育総合研究所(2012)学習基本調査",
+        "・山田太郎(2010)心理学入門\n・ジョン・スミス(2012)発達心理学",
         "张三. 心理健康研究. 心理学报。\n李四. 自我效能研究. 教育研究。",
         # A new item, and a word of another script.
         "北京大学第三医院骨科\n2. 清华大学附属医院",
@@ -169,6 +170,13 @@ def test_a_long_row_takes_no_long_time(row, end):
     started = time.monotonic()
     fix_ocr_artifacts(printed)
     # A quadratic pattern took more than ten seconds.
+    assert time.monotonic() - started < 4
+
+
+def test_words_with_dots_between_them_take_no_long_time():
+    printed = "\n".join(["・".join(["教育", "心理", "社会", "文化"] * 9)] * 3)
+    started = time.monotonic()
+    fix_ocr_artifacts(printed)
     assert time.monotonic() - started < 4
 
 
