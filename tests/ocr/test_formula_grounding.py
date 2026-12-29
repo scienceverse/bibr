@@ -30,6 +30,14 @@ def test_does_not_corrupt_latex_when_constant_counts_differ_or_diff_gt_one_digit
     assert res.numeric_drift_after == 1
 
 
+def test_the_same_numbers_in_another_order_are_no_misreading():
+    fraction = r"p = \frac{0.05}{0.06}"
+
+    res = verify_and_ground_formula(fraction, "p = 0.06 0.05")
+
+    assert (res.latex, res.repairs, res.verified) == (fraction, (), True)
+
+
 def test_detects_unbalanced_braces_envs_and_repetition_loops():
     bad_brace = r"\frac{a + b}{c"
     res_b = verify_and_ground_formula(bad_brace)
