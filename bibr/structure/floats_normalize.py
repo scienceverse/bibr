@@ -586,8 +586,15 @@ def _shares_header_vocabulary(
 
     Multi-row headers on continuation pages can flatten with slightly different
     parent-spanner repetition (e.g. 2-row vs 3-row <thead> carrying the exact
-    same header vocabulary). High vocabulary overlap is a repeated header.
+    same header vocabulary). High vocabulary overlap is a repeated header, unless
+    corresponding cells carry different decimal numbers (two data rows worded alike).
     """
+    s_keys = [_header_key(str(c)) for c in s_columns]
+    c_keys = [_header_key(str(c)) for c in c_columns]
+    if len(s_keys) == len(c_keys) and any(
+        a != b and a.isdecimal() and b.isdecimal() for a, b in zip(s_keys, c_keys, strict=True)
+    ):
+        return False
     s_toks = _header_tokens(s_columns)
     c_toks = _header_tokens(c_columns)
     overlap = s_toks & c_toks

@@ -16,6 +16,7 @@ from typing import Literal, NamedTuple
 import pandas as pd
 
 from bibr.ocr.table_headers import flatten_dataframe_columns
+from bibr.ocr.types import OcrRegionResult
 from bibr.paper_contents import (
     CaptionAssignment,
     CaptionAssignmentReceipt,
@@ -113,6 +114,19 @@ def _same_names(first: Sequence[str], second: Sequence[str]) -> bool:
         a == b or (a and b and (a.startswith(b) or b.startswith(a)))
         for a, b in zip(first, second, strict=True)
     )
+
+
+def table_grid(region: OcrRegionResult) -> list[list[str]]:
+    """The rows of a table region as they were read, the marked names first."""
+    if region.text_layer_table_rows:
+        return region.text_layer_table_rows
+    frame = html_table_frame(region.content)
+    if frame is None:
+        return []
+    names = frame.columns
+    levels = 0 if isinstance(names, pd.RangeIndex) else names.nlevels
+    rows = [list(map(str, names.get_level_values(k))) for k in range(levels)]
+    return rows + frame.values.tolist()
 
 
 def declaration_box_rows(grid: list[list[str]]) -> tuple[int, list[tuple[bool, str]]]:
@@ -560,6 +574,8 @@ class MediaHandlersMixin(PDFParserState):
         self._captions_after_open_text: set[str] = set()
         self._figure_source_indices: dict[int, int] = {}
         self._table_source_indices: dict[int, int] = {}
+        # Pages whose last table goes on as the first one of the next page.
+        self._tables_cut_after_page: set[int] = set()
         self._structure_validation_issues: list[ValidationIssue] = []
         self._caption_barriers: list[int] = []
         # The box of each heading in ``_caption_barriers`` (see ``_stands_beside``).
@@ -621,8 +637,13 @@ class MediaHandlersMixin(PDFParserState):
         preparsed_rows: list[list[str]] | None = None,
         preparsed_header_rows: int | None = None,
         doubtful: bool = False,
+        keep_one_row: bool = False,
     ) -> None:
-        """Parse a table (HTML or markdown) into a PaperTable."""
+        """Parse a table (HTML or markdown) into a PaperTable.
+
+        A single row without marked names is dropped unless *keep_one_row* says that a
+        page break parts it from the rest of its table.
+        """
         from bibr.ocr.table_headers import count_html_header_rows, flatten_header_levels
 
         text = content.strip()
@@ -649,7 +670,7 @@ class MediaHandlersMixin(PDFParserState):
             # a 1-row region without <th> drops rather than becoming header-only).
             source_html = text if text.lstrip().startswith(("<table", "<TABLE")) else None
             width = max((len(row) for row in preparsed_rows), default=0)
-            if len(preparsed_rows) < 2 or width == 0:
+            if (len(preparsed_rows) < 2 and not keep_one_row) or width == 0:
                 df = None
             else:
                 padded = [
@@ -2223,6 +2244,9 @@ class MediaHandlersMixin(PDFParserState):
                 )
             )
             page_edge_continuation = strict_page_edge or relaxed_page_edge or repeats_header
+            row_cut_off = bool(
+                adjacent_page and previous.parts[-1].page_number in self._tables_cut_after_page
+            )
             # Whatever else was read between them, a note says that the table goes on.
             announced_part = bool(
                 notes
@@ -2299,6 +2323,7 @@ class MediaHandlersMixin(PDFParserState):
                     )
                     or uncaptioned_part
                     or announced_part
+                    or row_cut_off
                 )
             ):
                 grouped.append(table)

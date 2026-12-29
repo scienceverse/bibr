@@ -92,6 +92,7 @@ from bibr.structure.parse_headings import (
 )
 from bibr.structure.parse_media import (
     declaration_box_rows,
+    table_grid,
     table_html_without_last_rows,
     table_note_rows,
 )
@@ -386,6 +387,8 @@ class PDFParser(HeadingHandlersMixin):
         # already covers is shadowed (see ``_mark_reference_envelopes``).
         self._shadowed_reference_regions: set[tuple[int, int]] = set()
         self._reference_entries: set[tuple[int, int]] = set()
+        # The only row of a table on its page, by region (see ``_mark_rows_at_page_breaks``).
+        self._rows_at_page_breaks: dict[tuple[int, int], list[str]] = {}
         # Body and note regions that are the caption of a figure next to them
         # (see ``_mark_unmarked_figure_captions``).
         self._unmarked_figure_captions: set[tuple[int, int]] = set()
@@ -489,6 +492,7 @@ class PDFParser(HeadingHandlersMixin):
         self._mark_running_headers()
         self._mark_unmarked_figure_captions()
         self._mark_caption_continuations()
+        self._mark_rows_at_page_breaks()
 
         for page_idx, page_regions in enumerate(self.json_result):
             page_number = page_idx + 1  # 1-based
@@ -1540,6 +1544,51 @@ class PDFParser(HeadingHandlersMixin):
                 order[at:at] = [label, *titles]
             self.json_result[page_idx] = [page[i] for i in order]
 
+    def _mark_rows_at_page_breaks(self) -> None:
+        """Find single rows that a page break parts from the rest of their table.
+
+        A single row without marked names counts as a label box and is dropped. At the
+        foot of a page it holds the names of the table on top of the next page, which lost
+        them and its caption. On top of a page it is the last row of the table before.
+        """
+
+        def outermost(page_idx: int, order: range) -> int | None:
+            page = self.json_result[page_idx]
+            for i in order:
+                label = page[i].native_label or page[i].label
+                if (
+                    LABEL_TREATMENT.get(label) not in ("structural", "abandon")
+                    and label != "footnote"
+                    and (page_idx, i) not in self._running_header_regions
+                ):
+                    return i if label == "table" else None
+            return None
+
+        for page_idx, (page, following) in enumerate(itertools.pairwise(self.json_result)):
+            last = outermost(page_idx, range(len(page))[::-1])
+            first = outermost(page_idx + 1, range(len(following)))
+            if last is None or first is None:
+                continue
+            above, below = table_grid(page[last]), table_grid(following[first])
+            if (len(above) == 1) == (len(below) == 1):
+                continue
+            if len(above) == 1:
+                row, rest, place = above[0], below, (page_idx, last)
+            else:
+                row, rest, place = below[0], above, (page_idx + 1, first)
+            if sum(bool(cell.strip()) for cell in row) < 2:
+                continue
+            columns = max(map(len, rest), default=0)
+            if rest is below and len(row) == columns - 1:
+                # The first column has no name, and its empty cell leaves no trace on the page.
+                row = ["", *row]
+                self._clean_region_content[place] = re.sub(
+                    r"<tr\b[^>]*>", r"\g<0><td></td>", self._clean_region_content[place], count=1
+                )
+            if len(row) == columns:
+                self._rows_at_page_breaks[place] = row
+                self._tables_cut_after_page.add(page_idx + 1)
+
     def _mark_reference_envelopes(self) -> None:
         """Shadow whichever of an aggregate reference box and its entries is redundant.
 
@@ -2465,13 +2514,15 @@ class PDFParser(HeadingHandlersMixin):
                 table_html, table_rows, table_notes = self._split_table_notes(
                     region, content, regions
                 )
+                row = self._rows_at_page_breaks.get(key)
                 self._handle_table(
                     table_html,
                     page_number,
                     bbox,
-                    preparsed_rows=table_rows,
+                    preparsed_rows=table_rows if row is None else [row],
                     preparsed_header_rows=region.text_layer_table_header_rows,
                     doubtful=bool(region.text_layer_table_doubtful),
+                    keep_one_row=row is not None,
                 )
                 # A note the table's box took in follows the table as any note
                 # under a table does.
