@@ -1441,23 +1441,23 @@ class OcrStage:
     def _check_text_layer_success(fs, threshold: float) -> None:
         """Fail a file read from its text layer whose text regions are mostly empty.
 
-        The share counts the running-text regions (``bibr.scan.page_kind``'s
-        text labels); formulas and tables drawn as paths do not make a file a
-        scan. Below ``OCR_MIN_SUCCESS_RATE`` the file is a scanned PDF (or one
-        with a broken text layer), which needs an OCR route. Reading it again
-        gives the same empty regions, so the failure is not retryable: a resumed
-        batch skips it until the user picks an OCR route.
+        The share counts the running-text regions and the tables that were read
+        (``bibr.scan.page_kind.counts_as_text``); formulas and tables drawn as
+        paths do not make a file a scan. Below ``OCR_MIN_SUCCESS_RATE`` the file is a
+        scanned PDF (or one with a broken text layer), which needs an OCR route.
+        Reading it again gives the same empty regions, so the failure is not
+        retryable: a resumed batch skips it until the user picks an OCR route.
         """
         from bibr.ocr.registry import SCAN_NEEDS_OCR_ROUTES
         from bibr.ocr.text_layer import has_unread_ocr_layer, page_verdict_summary
-        from bibr.scan.page_kind import _TEXT_LABELS
+        from bibr.scan.page_kind import counts_as_text
 
         needed = 0
         filled = 0
         for page in fs.ocr_regions:
             for region in page:
                 label = region.native_label or region.label or "text"
-                if label not in _TEXT_LABELS:
+                if not counts_as_text(label, region.content):
                     continue
                 needed += 1
                 if region.content.strip():

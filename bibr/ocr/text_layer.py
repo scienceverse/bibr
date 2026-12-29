@@ -177,10 +177,14 @@ _FORMULA_MIN_CHARS = 1
 # this share of its font size are figure text (axis labels, legends).
 _CAPTION_SMALL_FONT_RATIO = 0.92
 _CAPTION_START_RE = re.compile(
-    r"^\s*(?:(?i:supplementary|extended\s+data|supporting)\s+)?"
+    r"^\s*(?:(?i:supplement(?:ary|al)|extended\s+data|supporting)\s+)?"
     r"(?i:fig(?:ure)?s?|tab(?:le)?s?|scheme|chart|plate|exhibit|abb(?:ildung)?|tabelle|"
     r"tableau|tabla|tabela|graph)\.?\s*[\dA-Z]"
 )
+
+# A paragraph of this many characters is part of the paper. The longest notes that a
+# library or publisher stamps on a page have some 250.
+_LONGER_THAN_A_STAMP = 300
 
 #: Page verdict reasons. ``no_text_layer``, ``invisible_ocr_layer`` and
 #: ``low_coverage`` describe a scanned page; the others a broken text layer.
@@ -255,9 +259,10 @@ class _PageText:
     links: Any = field(default=None, repr=False, compare=False)
     # The words of all pages read, set before the first region is.
     document_words: Mapping[str, int] | None = field(default=None, repr=False, compare=False)
-    # Detached image extents in PDF points, from the existing page object walk.
-    image_boxes: list[tuple[float, float, float, float]] = field(
-        default_factory=list, repr=False, compare=False
+    # Detached image extents in PDF points, from the existing page object walk. None where
+    # the page was not walked.
+    image_boxes: list[tuple[float, float, float, float]] | None = field(
+        default=None, repr=False, compare=False
     )
     # The boxes of the text regions in PDF points, set before the first region is read.
     text_boxes: Sequence[tuple[float, float, float, float]] = field(
@@ -412,7 +417,6 @@ def _load_page(
     read_ocr_layer: bool = False,
     defer_lines: bool = False,
     include_ruling_lines: bool = True,
-    include_image_boxes: bool = False,
 ) -> _PageText:
     """Read one page's text layer under the (caller-held) PDFium lock.
 
@@ -450,7 +454,7 @@ def _load_page(
                 include_ruling_lines=include_ruling_lines,
                 links=page_links,
             )
-            if include_image_boxes and result.char_count and not result.invisible:
+            if result.char_count and not result.invisible:
                 # The standalone reader does not have the inspection cache.
                 from bibr.ocr.native_text import _page_image_boxes
 
@@ -1284,13 +1288,17 @@ def _fill_region(
     return "filled"
 
 
-def _captioned_raster(page: _PageText, prose: list[dict[str, Any]], covered: list[bool]) -> bool:
-    """Are all the missing text boxes inside the artwork of a captioned figure?
+def _only_artwork_is_missing(
+    page: _PageText, prose: list[dict[str, Any]], covered: list[bool]
+) -> bool:
+    """Are all the missing text boxes inside the artwork of a page with a caption or a paragraph?
 
-    The layout detector can give each panel, axis or legend of a single
-    bitmap its own text box. A printed caption outside the image anchors
-    the page. A stamp over a scan or one missing paragraph outside the
-    artwork must still fail the coverage gate.
+    The layout detector can give each panel, axis or legend of a figure its own text
+    box. The letters in a bitmap have no text layer, and neither have those that a
+    drawing holds as outlines. A page without any image is no scan, whatever is missing
+    there. A printed caption, or a paragraph longer than a stamp, anchors the page. The
+    white margin of an image can reach below its caption. A stamp over a scan or one
+    missing paragraph outside the artwork must still fail the coverage gate.
     """
     from bibr.ocr.native_text import (
         _coverage_qualifies,
@@ -1300,24 +1308,50 @@ def _captioned_raster(page: _PageText, prose: list[dict[str, Any]], covered: lis
 
     if (
         page.ocr_layer
-        or not page.image_boxes
+        or page.image_boxes is None
         or _coverage_qualifies(_image_coverage_from_boxes(page.image_boxes, page.crop_box))
     ):
         return False
     images = [
         _pdf_points_to_normalized_bbox(b, page.crop_box, page.rotation) for b in page.image_boxes
     ]
-    caption = False
+    anchored = False
     for region, hit in zip(prose, covered, strict=True):
+        if hit:
+            text = region.get("content") or ""
+            anchored |= bool(_CAPTION_START_RE.match(text)) or len(text) >= _LONGER_THAN_A_STAMP
+            continue
         x0, y0, x1, y1 = region["bbox_2d"][:4]
         x, y = (x0 + x1) / 2, (y0 + y1) / 2
-        if any(left <= x <= right and top <= y <= bottom for left, top, right, bottom in images):
-            continue
-        if not hit:
+        if images and not any(
+            left <= x <= right and top <= y <= bottom for left, top, right, bottom in images
+        ):
             return False
-        if _CAPTION_START_RE.match(region.get("content") or ""):
-            caption = True
-    return caption
+    return anchored
+
+
+def _is_mostly_a_table(
+    regions: list[dict[str, Any]],
+    outcomes: dict[int, str],
+    prose: list[dict[str, Any]],
+    covered: list[bool],
+) -> bool:
+    """Do the tables that were read fill more of the page than the text boxes without a letter?
+
+    A table that fills a page often leaves a single box of text beside it, and that one
+    can be empty: a line number, or a box that the layout model put on the margin. A
+    scanned page has no table that could be read.
+    """
+    from bibr.ocr.text_layer_quality import _area
+
+    read = sum(
+        _area(region["bbox_2d"][:4])
+        for region in regions
+        if _region_task(region) == "table" and outcomes.get(id(region)) == "filled"
+    )
+    return read > sum(
+        _area(region["bbox_2d"][:4]) for region, hit in zip(prose, covered, strict=True) if not hit
+    )
 
 
 def _judge(
@@ -1369,7 +1403,10 @@ def _judge(
         lexical=lexical,
         region_coverage=region_coverage,
     )
-    if verdict.reason == "low_coverage" and _captioned_raster(page, prose, covered):
+    if verdict.reason == "low_coverage" and (
+        _is_mostly_a_table(regions, outcomes, prose, covered)
+        or _only_artwork_is_missing(page, prose, covered)
+    ):
         # Keep the original coverage diagnostics. The lexical and corruption
         # checks still apply and each empty box is reported as unread.
         quality = judge_page(
@@ -1482,10 +1519,6 @@ def read_text_layer(
                     read_ocr_layer=read_ocr_layer,
                     defer_lines=True,
                     include_ruling_lines=has_tables,
-                    include_image_boxes=any(
-                        r.get("label") in {"image", "chart", "figure_title", "vision_footnote"}
-                        for r in layouts[slot]
-                    ),
                 )
             page.document_words = document_words
             page._materialize(need_chars=has_tables)
@@ -2498,12 +2531,12 @@ _SCAN_REASONS = frozenset({"invisible_ocr_layer", "no_text_layer", "low_coverage
 
 
 def _text_region_share(layout_results: list[list[dict[str, Any]]]) -> float | None:
-    """Share of the running-text regions that hold text, or None when there are none.
+    """Share of the regions that count as text and hold some, or None when there are none.
 
     The share ``OcrStage._check_text_layer_success`` refuses a file under, on
     the layout regions before they become OCR regions.
     """
-    from bibr.scan.page_kind import _TEXT_LABELS
+    from bibr.scan.page_kind import counts_as_text
 
     needed = filled = 0
     for page in layout_results:
@@ -2511,7 +2544,7 @@ def _text_region_share(layout_results: list[list[dict[str, Any]]]) -> float | No
             # The OCR stage emits no region for an abandoned one.
             if region.get("task_type") == "abandon":
                 continue
-            if str(region.get("label") or "text") not in _TEXT_LABELS:
+            if not counts_as_text(str(region.get("label") or "text"), region.get("content")):
                 continue
             needed += 1
             filled += bool(str(region.get("content") or "").strip())

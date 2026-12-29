@@ -66,6 +66,16 @@ _TEXT_LABELS = frozenset(
 )
 
 
+def counts_as_text(label: str, content: str | None) -> bool:
+    """Whether a region counts in the share of a file's text that could be read.
+
+    A table counts only where it was read. One that is drawn as an image or as paths does
+    not make a file a scan, and a scan has no table with text. So a file of tables with
+    a few empty boxes beside them is none.
+    """
+    return label in _TEXT_LABELS or (label == "table" and bool((content or "").strip()))
+
+
 def classify_page(
     inspection: PdfPageInspection | None, layout_regions: Iterable[dict[str, Any]] | None
 ) -> PageKind | None:

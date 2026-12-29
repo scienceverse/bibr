@@ -1302,21 +1302,23 @@ def test_a_page_of_lettered_charts_is_no_scan():
 
 
 @pytest.mark.parametrize(
-    "caption,extra_uncovered,full_page,keep",
+    "caption,extra_uncovered,bitmap,keep",
     [
-        ("Figure 2. Survey responses by country.", False, False, True),
-        ("Downloaded on Tuesday.", False, False, False),
-        ("Fig. 1. Study design.", True, False, False),
-        ("Figure 2. Survey responses by country.", False, True, False),
+        ("Figure 2. Survey responses by country.", False, (460, 360, 60, 300), True),
+        ("Supplemental Figure 2. Survey responses.", False, (460, 360, 60, 300), True),
+        # The caption stands on the white margin of the bitmap.
+        ("Figure 2. Survey responses by country.", False, (460, 460, 60, 200), True),
+        ("Downloaded on Tuesday.", False, (460, 360, 60, 300), False),
+        ("Fig. 1. Study design.", True, (460, 360, 60, 300), False),
+        ("Figure 2. Survey responses by country.", False, (PAGE_W, PAGE_H), False),
     ],
 )
 def test_missing_panel_labels_inside_a_bitmap_do_not_erase_its_printed_caption(
-    caption, extra_uncovered, full_page, keep
+    caption, extra_uncovered, bitmap, keep
 ):
     from tests.document._pdfs import image
 
-    bitmap = image(PAGE_W, PAGE_H) if full_page else image(460, 360, 60, 300)
-    pdf = build_pdf([PageSpec(bitmap + text(caption, 72, 270))])
+    pdf = build_pdf([PageSpec(image(*bitmap) + text(caption, 72, 270))])
     regions = [
         _region("figure_title", _box(80, 310, 280, 400)),
         _region("figure_title", _box(80, 420, 280, 520)),
@@ -1329,6 +1331,73 @@ def test_missing_panel_labels_inside_a_bitmap_do_not_erase_its_printed_caption(
     assert read.pages[0].reason == (None if keep else "low_coverage")
     assert read.layout_results[0][3]["content"] == (caption if keep else "")
     assert all(not r["content"] for r in read.layout_results[0][:3])
+
+
+@pytest.mark.parametrize(
+    ("line", "reason"), [("Fig. 1 Flow diagram", None), ("Downloaded on Tuesday.", "low_coverage")]
+)
+def test_a_drawing_with_its_letters_as_outlines_is_no_scan(line, reason):
+    """Its boxes hold no text and stand over no image, and not all of them inside the drawing."""
+    labels = [
+        _region("figure_title", _box(80, 330 + 100 * k, 280, 400 + 100 * k)) for k in range(3)
+    ]
+    layout = [[*labels, _region("figure_title", _box(60, 265, 530, 290))]]
+
+    read = read_text_layer(build_pdf([PageSpec(text(line, 72, 270))]), layout)
+
+    assert read.pages[0].reason == reason
+    assert read.layout_results[0][3]["content"] == ("" if reason else line)
+
+
+@pytest.mark.parametrize(("lines", "reason"), [(6, None), (2, "low_coverage")])
+def test_a_paragraph_beside_a_picture_of_text_is_kept(lines, reason):
+    """The text of a screenshot is lost, but not what the paper says about it."""
+    from tests.document._pdfs import image
+
+    prose = _PROSE[:lines]
+    pdf = build_pdf([PageSpec(image(460, 360, 60, 200) + _lines(prose))])
+    pictured = [_region("text", _box(70, 210 + 110 * k, 510, 310 + 110 * k)) for k in range(3)]
+
+    read = read_text_layer(pdf, [[_region("text", _paragraph_box(lines)), *pictured]])
+
+    assert read.pages[0].reason == reason
+    assert bool(read.layout_results[0][0]["content"]) is not bool(reason)
+    assert all(not region["content"] for region in read.layout_results[0][1:])
+
+
+@pytest.mark.parametrize(
+    "stray",
+    [_box(20, 700, 32, 712), _box(0, 700, PAGE_W, PAGE_H)],
+    ids=["a line number", "the margin"],
+)
+def test_an_empty_box_beside_a_table_makes_its_page_no_scan(stray):
+    rows = [_TABLE_ROWS[0], *_TABLE_ROWS[1:] * 15]
+    content = b"".join(
+        text(cell, 100 + 150 * col, 660 - 15 * row)
+        for row, cells in enumerate(rows)
+        for col, cell in enumerate(cells)
+    )
+    layout = [
+        [_region("text", stray), _region("table", _box(60, 200, 560, 680), task="table")],
+        [_region("text", _box(60, 100, 560, 700))],
+    ]
+
+    read = read_text_layer(build_pdf([PageSpec(content), PageSpec(text("12", 300, 40))]), layout)
+
+    (empty, table), _ = read.layout_results
+    assert [page.reason for page in read.pages] == [None, "low_coverage"]
+    assert _cells(table["content"]) == [list(row) for row in rows]
+    assert (empty["content"], empty["_text_layer_kind"]) == ("", "unread")
+
+
+def test_a_table_counts_as_text_only_where_it_was_read():
+    from bibr.ocr.text_layer import _text_region_share
+
+    text_box, table = {"label": "text", "content": ""}, {"label": "table", "content": ""}
+    assert _text_region_share([[table]]) is None
+    assert _text_region_share([[text_box, table]]) == 0
+    read = {**table, "content": "<table><tr><td>1</td></tr></table>"}
+    assert _text_region_share([[text_box, table, read]]) == 0.5
 
 
 def test_cid_codes_in_most_regions_are_a_corrupt_text_layer():
