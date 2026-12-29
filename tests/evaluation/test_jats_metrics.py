@@ -323,6 +323,69 @@ def test_a_repeated_header_further_down_does_not_make_the_header_longer():
     assert given.numbers.plain == Counter([1.0, 2.0])
 
 
+def test_headerless_continuation_table_matches_one_piece_across_all_jats_table_metrics():
+    body = """<table-wrap><label>Table 1</label><table>
+      <thead><tr><th>Var</th><th>p</th></tr></thead>
+      <tbody><tr><td>A</td><td>0.01</td></tr><tr><td>B</td><td>0.02</td></tr></tbody>
+      </table></table-wrap>"""
+    asked = key(body=body)
+
+    one_piece_html = (
+        "<table><thead><tr><th>Var</th><th>p</th></tr></thead>"
+        "<tbody><tr><td>A</td><td>0.01</td></tr><tr><td>B</td><td>0.02</td></tr></tbody></table>"
+    )
+    two_piece_headerless_html = (
+        "<table><thead><tr><th>Var</th><th>p</th></tr></thead>"
+        "<tbody><tr><td>A</td><td>0.01</td></tr></tbody></table>\n"
+        "<table><tbody><tr><td>B</td><td>0.02</td></tr></tbody></table>"
+    )
+    two_piece_repeated_hdr_html = (
+        "<table><thead><tr><th>Var</th><th>p</th></tr></thead>"
+        "<tbody><tr><td>A</td><td>0.01</td></tr></tbody></table>\n"
+        "<table><thead><tr><th>Var</th><th>p</th></tr></thead>"
+        "<tbody><tr><td>B</td><td>0.02</td></tr></tbody></table>"
+    )
+
+    sc_one = scores(
+        asked, export(table=[{"label": "Table 1", "header_rows": 1, "html": one_piece_html}])
+    )
+    sc_hl_joined = scores(
+        asked,
+        export(table=[{"label": "Table 1", "header_rows": 1, "html": two_piece_headerless_html}]),
+    )
+    sc_rep_joined = scores(
+        asked,
+        export(table=[{"label": "Table 1", "header_rows": 1, "html": two_piece_repeated_hdr_html}]),
+    )
+    # Also test two separate table[] export entries (piece 1 headed, piece 2 headerless)
+    sc_two_entries = scores(
+        asked,
+        export(
+            table=[
+                {
+                    "label": "Table 1",
+                    "header_rows": 1,
+                    "html": "<table><thead><tr><th>Var</th><th>p</th></tr></thead>"
+                    "<tbody><tr><td>A</td><td>0.01</td></tr></tbody></table>",
+                },
+                {
+                    "label": "Table 1",
+                    "header_rows": 0,
+                    "html": "<table><tbody><tr><td>B</td><td>0.02</td></tr></tbody></table>",
+                },
+            ]
+        ),
+    )
+
+    for variant in (sc_one, sc_hl_joined, sc_rep_joined, sc_two_entries):
+        assert variant["tab_num"] == [2, 2, 2, 2]
+        assert variant["tab_val"] == [2, 2, 2, 2]
+        assert variant["tab_p"] == [2, 2, 2, 2]
+        assert variant["tab_head"] == [1, 1, 1, 1]
+        assert variant["cell_place"] == [2, 2, 2, 2]
+        assert variant["cell_named"] == [2, 2, 2, 2]
+
+
 def test_command_line(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(jats_metrics, "pdf_text", lambda _path: "")
     for paper in ("a", "b"):

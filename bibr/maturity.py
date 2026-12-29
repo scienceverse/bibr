@@ -65,6 +65,7 @@ SETTING_MATURITY: dict[str, FeatureMaturity] = {
     "CITATION_RULE_TIER3": FeatureMaturity.INTERNAL,
     "FUNDING_RULES": FeatureMaturity.INTERNAL,
     "AFFILIATION_RULES": FeatureMaturity.INTERNAL,
+    "CONTRIBUTION_RULES": FeatureMaturity.INTERNAL,
     # Training-data capture & multi-recognizer consensus/escalation (internal)
     "REF_TRAINING_DATA_DIR": FeatureMaturity.INTERNAL,
     "OCR_CONSENSUS_BACKEND": FeatureMaturity.INTERNAL,
@@ -298,6 +299,7 @@ PUBLIC_VALIDATION_MODULE_IDS: tuple[str, ...] = tuple(
     for cap in CAPABILITY_REGISTRY
     if cap.public_surface and cap.validation_module_id is not None
 )
+CANONICAL_BIBR_MODULE_IDS: tuple[str, ...] = PUBLIC_VALIDATION_MODULE_IDS
 
 
 def validation_module_ids() -> tuple[str, ...]:

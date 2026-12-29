@@ -79,6 +79,7 @@ _QUALIFYING_CODES: Mapping[str, frozenset[str]] = {
     "AUTHORS_TRUNCATED": frozenset({"author"}),
     "AUTHORS_PARTIAL": frozenset({"author"}),
     "VAL_AUTHOR_RECOVERY_DEGRADED": frozenset({"author"}),
+    "VAL_AUTHOR_UNGROUNDED": frozenset({"author"}),
     "REF_SECTION_NOT_FOUND": frozenset({"bib"}),
     "REF_SECTION_INFERRED": frozenset({"bib"}),
     "REF_FOOTNOTE_CITATIONS": frozenset({"bib"}),

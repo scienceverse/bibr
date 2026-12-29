@@ -706,6 +706,21 @@ def test_an_untyped_child_takes_any_imrad_parents_type():
     ]
 
 
+def test_a_label_that_names_no_section_takes_no_type_from_the_part_above_it():
+    secs = [
+        _typed(1, "Methods", CanonicalSection.METHODS, "exact_alias", score=1.0),
+        _typed(2, "Published: July 24, 2026", CanonicalSection.UNKNOWN, None, 1, 2, score=0.0),
+        _typed(3, "Reviewed preprint v2", CanonicalSection.UNKNOWN, None, 1, 2, score=0.0),
+        _typed(4, "OPEN ACCESS", CanonicalSection.UNKNOWN, None, 1, 2, score=0.0),
+        _typed(5, "Declarations", CanonicalSection.UNKNOWN, None, 1, 2, score=0.0),
+        _typed(6, "Further notes", CanonicalSection.UNKNOWN, None, 1, 2, score=0.0),
+    ]
+    _inherit_child_section_types(secs)
+    assert [s.section_type for s in secs[1:]] == [CanonicalSection.UNKNOWN] * 4 + [
+        CanonicalSection.METHODS
+    ]
+
+
 def test_an_untyped_child_of_an_untyped_scope_follows_the_sibling_before_it():
     """Under "Study 1" (untyped), the model left some method subsections
     untyped; each takes the IMRaD type of the sibling printed just before it.

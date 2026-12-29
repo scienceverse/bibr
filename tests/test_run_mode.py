@@ -541,3 +541,15 @@ def test_an_llm_only_option_with_an_explicit_xl_runs_xl(monkeypatch):
 def test_standard_skips_names_what_xl_adds():
     assert "LLM" in STANDARD_SKIPS
     assert "sections" in STANDARD_SKIPS
+
+
+def test_equation_repair_glitches_is_standard_on_and_xl_opt_in(monkeypatch):
+    monkeypatch.delenv("EQUATION_REPAIR_GLITCHES", raising=False)
+    xl = GlobalSettings()
+    assert xl.EQUATION_REPAIR_GLITCHES is False
+    assert standard_settings(xl).EQUATION_REPAIR_GLITCHES is True
+
+    monkeypatch.setenv("EQUATION_REPAIR_GLITCHES", "true")
+    xl_opt_in = GlobalSettings()
+    assert xl_opt_in.EQUATION_REPAIR_GLITCHES is True
+    assert standard_settings(xl_opt_in).EQUATION_REPAIR_GLITCHES is True

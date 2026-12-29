@@ -196,6 +196,7 @@ _CELL_MARKUP_CHARS = 16
 _MAX_DOCUMENT_TABLE_BYTES = 64 * 1024 * 1024
 _W_VAL = f"{{{_NS['w']}}}val"
 _GRID_BEFORE = f"{{{_NS['w']}}}trPr/{{{_NS['w']}}}gridBefore"
+_TBL_HEADER = f"{{{_NS['w']}}}trPr/{{{_NS['w']}}}tblHeader"
 _GRID_SPAN = f"{{{_NS['w']}}}tcPr/{{{_NS['w']}}}gridSpan"
 _V_MERGE = f"{{{_NS['w']}}}tcPr/{{{_NS['w']}}}vMerge"
 
@@ -370,30 +371,54 @@ def _decimal(el, default: int) -> int:
         return default
 
 
-def _table_rows(tbl: CT_Tbl) -> list[list[tuple[CT_Tc, int]]]:
-    """Each ``w:tr`` of a table as ``(w:tc, columns)`` pairs: the cell whose
-    text fills that many grid columns of the row.
+def _is_tbl_header(tr) -> bool:
+    """Whether ``w:tr`` carries an active ``<w:tblHeader/>`` row property."""
+    el = tr.find(_TBL_HEADER)
+    if el is None:
+        return False
+    val = el.get(_W_VAL)
+    return val is None or val.lower() in _ON
 
-    Mirrors python-docx's ``row.cells`` (a cell repeated across its gridSpan, a
-    vMerge continuation showing the cell its column continues) without its
-    costs: that resolved each continuation by recursing up the column, so tall
-    merged columns took quadratic time and then raised RecursionError. Here a
-    row resolves against the one above it. A continuation with no cell above
-    at its offset reads as a cell of its own, where python-docx raised.
+
+def _table_header_row_count(tbl: CT_Tbl) -> int:
+    """Count leading consecutive ``<w:tblHeader/>`` rows in *tbl*."""
+    count = 0
+    for tr in tbl.tr_lst:
+        if not _is_tbl_header(tr):
+            break
+        count += 1
+    return count
+
+
+def _table_rows(tbl: CT_Tbl) -> list[list[tuple[CT_Tc | None, int]]]:
+    """Each ``w:tr`` of a table as ``(w:tc | None, columns)`` pairs: the cell
+    whose text fills that many grid columns of the row (``None`` represents
+    leading blank grid columns declared by ``<w:gridBefore>``).
+
+    Mirrors horizontal ``gridSpan`` and vertical ``vMerge`` continuations in
+    linear time without recursion, inserting leading empty cells for
+    ``<w:gridBefore>`` so cells remain aligned to their true grid columns and
+    recording every spanned grid column for ``vMerge`` continuation lookup.
     """
-    rows: list[list[tuple[CT_Tc, int]]] = []
+    rows: list[list[tuple[CT_Tc | None, int]]] = []
     above: dict[int, tuple[CT_Tc, int]] = {}
     for tr in tbl.tr_lst:
-        row: list[tuple[CT_Tc, int]] = []
+        row: list[tuple[CT_Tc | None, int]] = []
         here: dict[int, tuple[CT_Tc, int]] = {}
-        offset = _decimal(tr.find(_GRID_BEFORE), 0)
+        grid_before = min(max(_decimal(tr.find(_GRID_BEFORE), 0), 0), _MAX_GRID_SPAN)
+        if grid_before:
+            row.append((None, grid_before))
+        offset = grid_before
         for tc in tr.tc_lst:
             span = min(max(_decimal(tc.find(_GRID_SPAN), 1), 1), _MAX_GRID_SPAN)
-            cell = (tc, span)
             v_merge = tc.find(_V_MERGE)
             if v_merge is not None and v_merge.get(_W_VAL, "continue") == "continue":
-                cell = above.get(offset, cell)
-            here[offset] = cell
+                prev = above.get(offset)
+                cell: tuple[CT_Tc, int] = (prev[0], span) if prev is not None else (tc, span)
+            else:
+                cell = (tc, span)
+            for col in range(offset, offset + span):
+                here[col] = cell
             row.append(cell)
             offset += span
         rows.append(row)
@@ -1032,6 +1057,10 @@ class DocxParser:
         # its own has no offset and follows the preceding entry.
         self._note_marks: dict[int, list[tuple[int, int | None]]] = {}
         self._note_refs: list[tuple[int, int]] = []  # (queue index, source text_id)
+        # Notes referenced inside paired/styled figure or table captions; linked
+        # directly to the caption sentence's text_id in create_content_sections.
+        self._figure_caption_notes: dict[int, list[int]] = {}
+        self._table_caption_notes: dict[int, list[int]] = {}
         # Hyperlink captures awaiting text_id resolution at segmentation time.
         # Each entry: (url, link_text, section_id, deferred_text_index, offset)
         self._pending_url_links: list[tuple[str, str, int, int, int]] = []
@@ -1162,6 +1191,11 @@ class DocxParser:
         # caption, but their text must remain in the document body.
         orphaned = {cap for i, cap in figure_captions.items() if not pictures[i].images}
         caption_paragraphs.difference_update(orphaned)
+        paragraph_positions = {
+            block.paragraph._p: idx
+            for idx, block in enumerate(blocks)
+            if isinstance(block, _ParagraphBlock)
+        }
         for index, block in enumerate(blocks):
             if isinstance(block, _ParagraphBlock):
                 if block.paragraph._p not in caption_paragraphs:
@@ -1175,8 +1209,8 @@ class DocxParser:
                     )
             elif isinstance(block, _TableBlock):
                 self._adjacent_to_picture = False
-                cells = table_cells[index]
-                if cells is None:
+                table_data = table_cells[index]
+                if table_data is None:
                     self._unfilled_caption_figures.clear()
                     continue
                 # Word can place a table between a picture and its explicitly
@@ -1184,10 +1218,25 @@ class DocxParser:
                 self._end_generated_list()
                 caption_p = table_captions.get(index)
                 caption = None
+                caption_note_indices: list[int] = []
+                caption_after_table = (
+                    caption_p is not None and paragraph_positions.get(caption_p, -1) > index
+                )
                 if caption_p is not None:
                     caption = _paragraph_text(caption_p).strip()
                     self._remember_paragraph_style(caption, caption_p)
-                self._handle_table(cells, caption=caption)
+                    if not caption_after_table:
+                        caption_note_indices = self._queue_notes_in_element(caption_p)
+                cell_rows, header_row_count = table_data
+                tbl_id = self._table_counter
+                self._handle_table(cell_rows, caption=caption, header_row_count=header_row_count)
+                # Preserve footnotes/endnotes in document order (caption above ->
+                # table cells; table cells -> caption below).
+                self._queue_notes_in_element(block.table._tbl)
+                if caption_p is not None and caption_after_table:
+                    caption_note_indices = self._queue_notes_in_element(caption_p)
+                if caption and caption_note_indices:
+                    self._table_caption_notes.setdefault(tbl_id, []).extend(caption_note_indices)
             else:
                 self._unfilled_caption_figures.clear()
                 self._handle_math_para(block.element)
@@ -1430,9 +1479,10 @@ class DocxParser:
 
             if fig.caption:
                 self._paragraph_counter += 1
+                caption_text_id = self._sentence_counter
                 contents.sentences.append(
                     PaperSentence(
-                        text_id=self._sentence_counter,
+                        text_id=caption_text_id,
                         text=fig.caption,
                         section_id=self._section_counter,
                         paragraph_id=self._paragraph_counter,
@@ -1442,6 +1492,10 @@ class DocxParser:
                     )
                 )
                 self._sentence_counter += 1
+                for note_idx in self._figure_caption_notes.get(fig.figure_id, ()):
+                    key = (note_idx, caption_text_id)
+                    if key not in self._note_refs:
+                        self._note_refs.append(key)
 
         # --- Table sections ---
         for tbl in self.tables:
@@ -1460,9 +1514,10 @@ class DocxParser:
 
             if tbl.caption:
                 self._paragraph_counter += 1
+                caption_text_id = self._sentence_counter
                 contents.sentences.append(
                     PaperSentence(
-                        text_id=self._sentence_counter,
+                        text_id=caption_text_id,
                         text=tbl.caption,
                         section_id=self._section_counter,
                         paragraph_id=self._paragraph_counter,
@@ -1472,6 +1527,10 @@ class DocxParser:
                     )
                 )
                 self._sentence_counter += 1
+                for note_idx in self._table_caption_notes.get(tbl.table_id, ()):
+                    key = (note_idx, caption_text_id)
+                    if key not in self._note_refs:
+                        self._note_refs.append(key)
 
         # --- Footnote / endnote sections + xrefs ---
         # Word numbers footnotes and endnotes independently, so the *printed*
@@ -1675,10 +1734,8 @@ class DocxParser:
     # Block handlers
     # ------------------------------------------------------------------
 
-    def _record_note_mark(
-        self, kind: str, note_id: str, deferred_idx: int, offset: int | None
-    ) -> None:
-        """Queue the note text on first use and keep each mark's position."""
+    def _queue_note(self, kind: str, note_id: str) -> int | None:
+        """Queue the note text on first use and return its index, or ``None`` if empty."""
         index = self._note_index.get((kind, note_id))
         if index is None:
             if kind == "footnote":
@@ -1687,9 +1744,42 @@ class DocxParser:
                 source, styles = self._endnotes_map, self._endnote_styles_map
             text = source.get(note_id, "").strip()
             if not text:
-                return
+                return None
             index = self._note_index[kind, note_id] = len(self._pending_footnotes)
             self._pending_footnotes.append((text, kind, styles.get(note_id)))
+        return index
+
+    def _queue_notes_in_element(self, root_el) -> list[int]:
+        """Queue any live footnote/endnote references inside a heading, caption, or table."""
+        w = _NS["w"]
+        fn_tag = f"{{{w}}}footnoteReference"
+        en_tag = f"{{{w}}}endnoteReference"
+        del_tags = {f"{{{w}}}del", f"{{{w}}}moveFrom"}
+        queued: list[int] = []
+        seen: set[int] = set()
+        for el in root_el.iter():
+            tag = el.tag
+            if tag != fn_tag and tag != en_tag:
+                continue
+            if any(anc.tag in del_tags for anc in el.iterancestors()):
+                continue
+            note_id = el.get(f"{{{w}}}id")
+            if note_id is None:
+                continue
+            kind = "footnote" if tag == fn_tag else "endnote"
+            idx = self._queue_note(kind, note_id)
+            if idx is not None and idx not in seen:
+                seen.add(idx)
+                queued.append(idx)
+        return queued
+
+    def _record_note_mark(
+        self, kind: str, note_id: str, deferred_idx: int, offset: int | None
+    ) -> None:
+        """Queue the note text on first use and keep each mark's position."""
+        index = self._queue_note(kind, note_id)
+        if index is None:
+            return
         self._note_marks.setdefault(deferred_idx, []).append((index, offset))
 
     def _handle_paragraph(
@@ -1730,6 +1820,7 @@ class DocxParser:
         if level is not None:
             if plain:
                 self._handle_heading(plain, level, style_name)
+            self._queue_notes_in_element(paragraph._p)
             return
 
         if bibliography and plain:
@@ -1757,6 +1848,9 @@ class DocxParser:
             fig.caption = plain
             self._remember_paragraph_style(plain, paragraph._p)
             fig.label = caption_label(plain, "figure")
+            note_indices = self._queue_notes_in_element(paragraph._p)
+            if note_indices:
+                self._figure_caption_notes.setdefault(fig.figure_id, []).extend(note_indices)
             return
 
         # Walk the paragraph XML in document order to interleave:
@@ -1997,6 +2091,11 @@ class DocxParser:
             )
             if paired_caption_text:
                 self._remember_paragraph_style(paired_caption_text, paired_figure_caption_p)
+            paired_caption_notes = (
+                self._queue_notes_in_element(paired_figure_caption_p)
+                if paired_caption_text and paired_figure_caption_p is not None
+                else []
+            )
             for img_pos, image_part in enumerate(images):
                 image_b64 = self._figure_image(image_part)
                 cap_for_fig = paired_caption_text if img_pos == 0 and paired_caption_text else None
@@ -2016,6 +2115,10 @@ class DocxParser:
                     ],
                 )
                 self.figures.append(fig)
+                if cap_for_fig is not None and paired_caption_notes:
+                    self._figure_caption_notes.setdefault(fig.figure_id, []).extend(
+                        paired_caption_notes
+                    )
                 if cap_for_fig is None:
                     self._unfilled_caption_figures.append(fig)
                 self._figure_counter += 1
@@ -2131,9 +2234,10 @@ class DocxParser:
         )
         return self.assembler.entries[index]
 
-    def _table_cells_of(self, table: Table) -> list[list[str]] | None:
-        """A table's cell texts, one list per row padded to the widest row, or
-        ``None`` when the table has no cells or is over the size limits."""
+    def _table_cells_of(self, table: Table) -> tuple[list[list[str]], int] | None:
+        """A table's cell texts (one list per row padded to the widest row) and
+        its leading ``<w:tblHeader/>`` row count, or ``None`` when the table
+        has no cells or is over the size limits."""
         rows = _table_rows(table._tbl)
         width = max((sum(columns for _, columns in row) for row in rows), default=0)
         if not width:
@@ -2151,6 +2255,9 @@ class DocxParser:
         char_width = 1
         for row in rows:
             for tc, columns in row:
+                if tc is None:
+                    chars += _CELL_MARKUP_CHARS * columns
+                    continue
                 cost = costs.get(tc)
                 if cost is None:
                     text = texts[tc] = "\n".join(_cell_paragraph_text(p) for p in tc.p_lst).strip()
@@ -2169,17 +2276,40 @@ class DocxParser:
         for row in rows:
             cells: list[str] = []
             for tc, columns in row:
-                cells.extend([texts[tc]] * columns)
+                cells.extend(["" if tc is None else texts[tc]] * columns)
             # Pad ragged rows so DataFrame construction is uniform
             cells.extend([""] * (width - len(cells)))
             cell_rows.append(cells)
-        return cell_rows
+        return cell_rows, _table_header_row_count(table._tbl)
 
-    def _handle_table(self, cell_rows: list[list[str]], *, caption: str | None = None) -> None:
-        header_row = cell_rows[0]
-        data_rows = cell_rows[1:] if len(cell_rows) > 1 else []
-        df = pd.DataFrame(data_rows, columns=header_row)
+    def _handle_table(
+        self,
+        cell_rows: list[list[str]],
+        *,
+        caption: str | None = None,
+        header_row_count: int = 0,
+    ) -> None:
+        from bibr.ocr.table_headers import count_html_header_rows
+
+        use_multi = (
+            header_row_count >= 2
+            and header_row_count <= 6
+            and not (header_row_count == len(cell_rows) and header_row_count > 4)
+        )
+        columns: pd.Index | list[str]
+        if use_multi:
+            hdr_rows = [r for r in cell_rows[:header_row_count] if any(r)]
+            data_rows = cell_rows[header_row_count:]
+            if len(hdr_rows) >= 2:
+                columns = pd.MultiIndex.from_arrays(hdr_rows)
+            else:
+                columns = hdr_rows[0] if hdr_rows else cell_rows[0]
+        else:
+            columns = cell_rows[0]
+            data_rows = cell_rows[1:] if len(cell_rows) > 1 else []
+        df = pd.DataFrame(data_rows, columns=columns)
         html = frame_html(df)
+        header_rows = count_html_header_rows(html, df) if len(df.columns) > 0 else None
         self.tables.append(
             PaperTable(
                 table_id=self._table_counter,
@@ -2197,6 +2327,7 @@ class DocxParser:
                     )
                 ],
                 label=caption_label(caption, "table"),
+                header_rows=header_rows,
             )
         )
         self._table_counter += 1

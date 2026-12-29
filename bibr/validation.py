@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+import unicodedata
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
@@ -13,9 +14,24 @@ if TYPE_CHECKING:
 _MAX_DIAGNOSTIC_LENGTH = 256
 ABSTRACT_SUSPICION_REASON_ORDER = (
     "ungrounded",
-    "cross_boundary",
-    "length_gt_2500",
+    "other_text",
+    "no_sentence_end",
+    "length_gt_4000",
     "non_reference_share_gt_20pct",
+)
+# An abstract is looked up in the paper by its letters, in pieces of this length: spaces,
+# hyphens and the order of the rows can differ. So much of it must be found.
+_PIECE_LETTERS = 40
+_MIN_PRINTED_SHARE = 0.8
+# What a first page prints around an abstract: keywords, notes, dates, addresses, a licence.
+# "Contact: name@university.edu" can close an abstract.
+_OTHER_TEXT_RE = re.compile(
+    r"\b(?:key[ -]?words?|index\s+terms|palabras?\s+clave|palavras?[- ]chave|mots[- ]cl[ée]s|"
+    r"schl[üu]sselw[öo]rter)\s*[:：—–-]"
+    r"|\bsupplementary\s+material\b|\bacademic\s+editor\b|\bcorrespondence\s*:"
+    r"|\bdistribution,?\s+and\s+reproduction\b|\breceived:?\s+\d{1,2}\s+\w+\s+\d{4}\b"
+    r"|(?:^|[\s(])(?<!contact:\s)[\w.+-]+@\w[\w-]*\.\w",
+    re.IGNORECASE,
 )
 
 
@@ -37,38 +53,57 @@ class ValidationIssue:
     blocking: bool = False
 
 
-def _normalize_validation_text(value: str) -> str:
-    return " ".join(value.casefold().split())
-
-
 def abstract_suspicion_reasons(
     abstract_text: str,
+    paper_text: str,
     *,
-    source_text: str | None,
-    outside_texts: Iterable[str] = (),
-    non_reference_prose: str = "",
+    opening_text: str = "",
+    is_in_paper_text: bool = True,
 ) -> tuple[str, ...]:
-    """Return canonical, strictly-thresholded abstract suspicion reasons."""
+    """Why the abstract may be wrong: not the paper's words, or cut short, or with other text.
 
-    abstract = abstract_text.strip()
-    normalized_abstract = _normalize_validation_text(abstract)
-    reasons: set[str] = set()
-    if source_text is not None:
-        normalized_source = _normalize_validation_text(source_text)
-        if not normalized_source or normalized_abstract not in normalized_source:
-            reasons.add("ungrounded")
-            if any(
-                len(normalized_outside) >= 16 and normalized_outside in normalized_abstract
-                for outside_text in outside_texts
-                if (normalized_outside := _normalize_validation_text(outside_text))
-            ):
-                reasons.add("cross_boundary")
-    if len(abstract) > 2500:
-        reasons.add("length_gt_2500")
-    prose = non_reference_prose.strip()
-    if prose and len(abstract) / len(prose) > 0.2:
-        reasons.add("non_reference_share_gt_20pct")
-    return tuple(reason for reason in ABSTRACT_SUSPICION_REASON_ORDER if reason in reasons)
+    ``paper_text`` is what the paper prints except its references. With ``is_in_paper_text``
+    the abstract is looked up there and in ``opening_text``, what the first pages print.
+    """
+    abstract, paper = abstract_text.strip(), paper_text.strip()
+    if not abstract:
+        return ()
+    reasons = {
+        "ungrounded": is_in_paper_text
+        and bool(paper)
+        and _printed_share(abstract, f"{paper} {opening_text}") < _MIN_PRINTED_SHARE,
+        "other_text": _OTHER_TEXT_RE.search(abstract) is not None,
+        "no_sentence_end": _stops_inside_a_sentence(abstract),
+        "length_gt_4000": len(abstract) > 4000,
+        "non_reference_share_gt_20pct": bool(paper) and len(abstract) / len(paper) > 0.2,
+    }
+    return tuple(reason for reason in ABSTRACT_SUSPICION_REASON_ORDER if reasons[reason])
+
+
+def _printed_share(abstract: str, paper: str) -> float:
+    letters, printed = _letters(abstract), _letters(paper)
+    pieces = [
+        letters[start : start + _PIECE_LETTERS]
+        for start in range(0, max(1, len(letters) - _PIECE_LETTERS + 1), _PIECE_LETTERS)
+    ]
+    return sum(piece in printed for piece in pieces) / len(pieces)
+
+
+def _letters(text: str) -> str:
+    return "".join(
+        char for char in unicodedata.normalize("NFKD", text).casefold() if char.isalnum()
+    )
+
+
+def _stops_inside_a_sentence(text: str) -> bool:
+    """Whether the text ends in a bare word. A number or an address needs no full stop.
+
+    Scripts without capital letters are left out: Thai has no full stop.
+    """
+    last = text.split()[-1]
+    return not re.search(r"[./@]", last[:-1]) and (
+        last[-1].upper() != last[-1].lower() or last[-1] in ",;:(-–"
+    )
 
 
 def _bounded_exception_diagnostic(exc: BaseException) -> str:

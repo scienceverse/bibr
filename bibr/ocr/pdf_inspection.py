@@ -20,6 +20,7 @@ from bibr.input.consolidate_text import count_printed_words
 from bibr.input.pdf_metadata import harvest_docinfo, read_docinfo
 from bibr.input.pdf_outline import OutlineItem, _walk_pdfium_outline
 from bibr.ocr.envelope_icons import mark_envelopes
+from bibr.ocr.lines_without_box import take_up_lines
 from bibr.ocr.native_text import (
     DEFAULT_ELIGIBLE_LABELS,
     _attach_bbox_pdf_pts,
@@ -292,28 +293,37 @@ def inspect_pdf(
                                     component_errors[f"invisible_text_layer:{page_index}"] = (
                                         _error_text(exc)
                                     )
+                            # Prime raw char geometry (``codes`` / ``boxes``) before
+                            # ``_part_stacked_headings`` and ``take_up_lines`` so unboxed-line
+                            # recovery runs on every page (including page >= 3 when
+                            # ``include_doc_layer=False``, ``text_layer=None``, and
+                            # ``include_ref_geometry=False``). Style and region-dependent
+                            # preparation stays in ``_prepare_page_fill_cache`` afterwards
+                            # because those two passes mutate ``regions``.
                             if (
-                                records is None
-                                and fill_native_text
+                                fill_native_text
                                 and not invisible_text_layer
                                 and (
-                                    text_layer is not None
-                                    or include_ref_geometry
-                                    or collect_doi_page
+                                    records is None
+                                    or "codes" not in page_cache
+                                    or "boxes" not in page_cache
                                 )
                             ):
                                 raw_out: PageTextCache = {}
                                 try:
-                                    records = _build_page_char_records(
+                                    built = _build_page_char_records(
                                         textpage,
                                         raw_out=raw_out,
                                         has_legacy_math_font=page_cache.get("has_legacy_math_font"),
                                     )
+                                    if records is None:
+                                        records = built
                                     if "codes" in raw_out:
-                                        page_cache["codes"] = raw_out["codes"]
-                                        page_cache["boxes"] = raw_out["boxes"]
+                                        page_cache.setdefault("codes", raw_out["codes"])
+                                        page_cache.setdefault("boxes", raw_out["boxes"])
                                 except Exception:  # noqa: BLE001
-                                    records = None
+                                    if records is None:
+                                        records = None
                             if fill_native_text and not invisible_text_layer:
                                 try:
                                     if not rotation:
@@ -323,6 +333,13 @@ def inspect_pdf(
                                 except Exception as exc:  # noqa: BLE001
                                     component_errors[f"font_metadata:{page_index}"] = _error_text(
                                         exc
+                                    )
+                                try:
+                                    if not rotation:
+                                        take_up_lines(textpage, crop_box, regions, page_cache)
+                                except Exception as exc:  # noqa: BLE001
+                                    component_errors[f"lines_without_box:{page_index}"] = (
+                                        _error_text(exc)
                                     )
                                 try:
                                     records = _prepare_page_fill_cache(

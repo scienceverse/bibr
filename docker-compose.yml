@@ -128,6 +128,9 @@ services:
     profiles:
       - serve
     restart: unless-stopped
+    # On stop, bibr serve lets open requests finish for up to 30 s and then stops
+    # its worker. Docker's default of 10 s would kill it before that.
+    stop_grace_period: 40s
 
 
 volumes:

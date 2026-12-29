@@ -127,7 +127,7 @@ def test_repeated_replace_only_trusts_the_printed_doi_per_reference(first_mode):
                 "volume": "13",
                 "year": 2020,
             },
-            {"bib_id": 2, "service": "crossref", "doi": "10.1234/printed"},
+            {"bib_id": 2, "service": "crossref", "score": 1.0, "doi": "10.1234/printed"},
         ],
     )
     assert consolidate_bibs(data, first_mode) == 1
@@ -143,7 +143,7 @@ def test_repeated_replace_only_trusts_the_printed_doi_per_reference(first_mode):
 def test_normalizing_a_printed_doi_alone_keeps_it_printed_on_replay():
     data = _data(
         bib=[{"bib_id": 1, "doi": "https://doi.org/10.1037/ABC.123", "volume": "1"}],
-        bib_match=[{"bib_id": 1, "service": "crossref", "doi": "10.1037/abc.123"}],
+        bib_match=[{"bib_id": 1, "service": "crossref", "score": 1.0, "doi": "10.1037/abc.123"}],
     )
     assert consolidate_bibs(data, "replace") == 1
     assert data["bib"][0]["doi"] == "10.1037/abc.123"
@@ -157,7 +157,15 @@ def test_normalizing_a_printed_doi_alone_keeps_it_printed_on_replay():
 def test_replace_matches_the_printed_doi_case_and_prefix_insensitively():
     data = _data(
         bib=[{"bib_id": 1, "doi": "https://doi.org/10.1037/ABC.123", "volume": "1"}],
-        bib_match=[{"bib_id": 1, "service": "crossref", "doi": "10.1037/abc.123", "volume": "2"}],
+        bib_match=[
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1037/abc.123",
+                "volume": "2",
+            }
+        ],
     )
     consolidate_bibs(data, mode="replace")
     row = data["bib"][0]
@@ -172,7 +180,13 @@ def test_replace_overwrites_from_the_match_carrying_the_printed_doi():
         bib=[{"bib_id": 1, "doi": "10.1/printed", "volume": "12"}],
         bib_match=[
             {"bib_id": 1, "service": "crossref", "doi": "10.1/other", "volume": "99"},
-            {"bib_id": 1, "service": "someday-openalex", "doi": "10.1/printed", "volume": "13"},
+            {
+                "bib_id": 1,
+                "service": "someday-openalex",
+                "score": 1.0,
+                "doi": "10.1/printed",
+                "volume": "13",
+            },
         ],
     )
     consolidate_bibs(data, mode="replace")
@@ -282,7 +296,9 @@ def test_replace_year_reconciles_orphaned_year_suffix():
         bib=[
             {"bib_id": 1, "year": 2005, "year_suffix": "a", "is_in_press": False, "doi": "10.1/x"}
         ],
-        bib_match=[{"bib_id": 1, "service": "crossref", "year": 2007, "doi": "10.1/x"}],
+        bib_match=[
+            {"bib_id": 1, "service": "crossref", "score": 1.0, "year": 2007, "doi": "10.1/x"}
+        ],
     )
     consolidate_bibs(data, mode="replace")
     row = data["bib"][0]
@@ -464,7 +480,9 @@ def test_a_taken_year_carries_published_date_with_it():
     # instead of keeping a printed date the year now contradicts.
     data = _data(
         bib=[{"bib_id": 1, "doi": "10.1234/x", "year": 2006, "published_date": "2006"}],
-        bib_match=[{"bib_id": 1, "service": "crossref", "doi": "10.1234/x", "year": 2007}],
+        bib_match=[
+            {"bib_id": 1, "service": "crossref", "score": 1.0, "doi": "10.1234/x", "year": 2007}
+        ],
     )
     consolidate_bibs(data, mode="replace")
     row = data["bib"][0]
@@ -523,3 +541,291 @@ def test_a_catch_all_type_still_fills_a_missing_one():
     )
     assert consolidate_bibs(data, mode="fill") == 1
     assert data["bib"][0]["bib_type"] == "other"
+
+
+def test_replace_blocks_wrong_paper_doi_match_from_overwriting_printed_fields():
+    """Even when bib_match carries the exact same DOI and score=1.0, a match
+    whose title/author points to a different paper must NOT overwrite printed
+    fields in mode='replace'."""
+    data = _data(
+        bib=[
+            {
+                "bib_id": 1,
+                "doi": "10.1000/typo",
+                "title": "Neural Correlates of Spatial Working Memory",
+                "authors": "Smith, J., & Doe, A.",
+                "year": 2020,
+                "container": "Journal of Neuroscience",
+                "volume": "40",
+                "first_page": "100",
+            }
+        ],
+        bib_match=[
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1000/typo",
+                "title": "Macroeconomic Effects of Carbon Pricing in Europe",
+                "author": [{"given": "Maria", "family": "Jones"}],
+                "year": 2020,
+                "container": "American Economic Review",
+                "volume": "110",
+                "first_page": "500",
+            }
+        ],
+    )
+    assert consolidate_bibs(data, mode="replace") == 0
+    row = data["bib"][0]
+    assert row["title"] == "Neural Correlates of Spatial Working Memory"
+    assert row["container"] == "Journal of Neuroscience"
+    assert row["volume"] == "40"
+    assert row["first_page"] == "100"
+    assert _taken(data) == {}
+
+
+def test_replace_blocks_unverified_low_score_and_lookup_vetoed_doi_matches():
+    """Unverified (low-score or lookup-flagged) and vetoed DOI matches must
+    not destructively overwrite printed fields in mode='replace'."""
+    data = {
+        "bib": [
+            {
+                "bib_id": 1,
+                "doi": "10.1000/unverified",
+                "title": "Printed Bare Title",
+                "volume": "12",
+            },
+            {
+                "bib_id": 2,
+                "doi": "10.1000/vetoed",
+                "title": "Printed Vetoed Title",
+                "volume": "14",
+                "issue": None,
+            },
+            {
+                "bib_id": 3,
+                "doi": "10.1000/lowscore",
+                "title": "Printed Low Score Title",
+                "volume": "16",
+            },
+        ],
+        "bib_match": [
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1000/unverified",
+                "title": "Printed Bare Title",
+                "volume": "99",
+            },
+            {
+                "bib_id": 2,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1000/vetoed",
+                "title": "Printed Vetoed Title",
+                "volume": "88",
+                "issue": "7",
+            },
+            {
+                "bib_id": 3,
+                "service": "crossref",
+                "score": 0.5,
+                "doi": "10.1000/lowscore",
+                "title": "Printed Low Score Title",
+                "volume": "77",
+            },
+        ],
+        "extraction": {
+            "warnings": [],
+            "diagnostics": {},
+            "enrichment": {
+                "complete": True,
+                "refs_enriched": 3,
+                "refs_total": 3,
+                "lookups": [
+                    {"bib_id": 1, "outcome": "doi_unverified"},
+                    {"bib_id": 2, "outcome": "doi_rejected", "record_doi": "10.1000/vetoed"},
+                    {"bib_id": 3, "outcome": "doi_hit"},
+                ],
+            },
+        },
+    }
+    assert consolidate_bibs(data, mode="replace") == 0
+    assert data["bib"][0]["volume"] == "12"
+    assert data["bib"][1]["volume"] == "14"
+    assert data["bib"][1]["issue"] is None  # vetoed DOI record cannot even fill gaps
+    assert data["bib"][2]["volume"] == "16"
+    assert _taken(data) == {}
+
+
+def test_replace_blocks_erratum_and_edition_collision_same_doi():
+    data = _data(
+        bib=[
+            {
+                "bib_id": 1,
+                "doi": "10.1000/erratum",
+                "title": "Defaults and donation decisions in the transplant setting",
+                "volume": "10",
+            },
+            {
+                "bib_id": 2,
+                "doi": "10.1000/edition",
+                "title": "Statistical Methods for Psychology",
+                "edition": "2nd ed.",
+                "volume": "1",
+            },
+        ],
+        bib_match=[
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1000/erratum",
+                "title": "Erratum: Defaults and donation decisions in the transplant setting",
+                "volume": "11",
+            },
+            {
+                "bib_id": 2,
+                "service": "crossref",
+                "score": 1.0,
+                "doi": "10.1000/edition",
+                "title": "Statistical Methods for Psychology (5th Edition)",
+                "volume": "5",
+            },
+        ],
+    )
+    assert consolidate_bibs(data, mode="replace") == 0
+    assert data["bib"][0]["volume"] == "10"
+    assert data["bib"][1]["volume"] == "1"
+
+
+def test_replace_blocks_scoreless_same_doi_match_without_identity_corroboration():
+    """A schema-valid same-DOI match with score=None (or omitted) and no
+    corroborating title/author fields must NOT overwrite printed volume, page,
+    or year in mode='replace' (while still filling empty gaps)."""
+    data = _data(
+        bib=[
+            {
+                "bib_id": 1,
+                "doi": "10.1000/bare",
+                "title": "Printed Cognitive Study",
+                "authors": "Smith, J.",
+                "volume": "12",
+                "first_page": "100",
+                "last_page": "115",
+                "year": 2020,
+                "issue": None,
+            },
+            {
+                "bib_id": 2,
+                "doi": "10.1000/omitted-score",
+                "volume": "8",
+                "first_page": "42",
+                "year": 2019,
+            },
+        ],
+        bib_match=[
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": None,
+                "doi": "10.1000/bare",
+                "volume": "99",
+                "first_page": "999",
+                "last_page": "1005",
+                "year": 2021,
+                "issue": "4",
+            },
+            {
+                "bib_id": 2,
+                "service": "crossref",
+                "doi": "10.1000/omitted-score",
+                "volume": "77",
+                "first_page": "777",
+                "year": 2020,
+            },
+        ],
+    )
+    assert consolidate_bibs(data, mode="replace") == 1
+    row1, row2 = data["bib"]
+    # Printed fields preserved despite matching DOI
+    assert row1["volume"] == "12"
+    assert row1["first_page"] == "100"
+    assert row1["last_page"] == "115"
+    assert row1["year"] == 2020
+    # Empty gap can still be filled
+    assert row1["issue"] == "4"
+    assert row2["volume"] == "8"
+    assert row2["first_page"] == "42"
+    assert row2["year"] == 2019
+    assert _taken(data) == {1: ["issue"]}
+
+
+def test_replace_allows_scoreless_same_doi_match_when_author_or_title_corroborates():
+    data = _data(
+        bib=[
+            {
+                "bib_id": 1,
+                "doi": "10.1000/auth-ok",
+                "authors": "Smith, J., & Doe, A.",
+                "volume": "12",
+                "year": 2020,
+            }
+        ],
+        bib_match=[
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": None,
+                "doi": "10.1000/auth-ok",
+                "author": [{"given": "John", "family": "Smith"}],
+                "volume": "13",
+                "year": 2020,
+            }
+        ],
+    )
+    assert consolidate_bibs(data, mode="replace") == 1
+    assert data["bib"][0]["volume"] == "13"
+    assert _taken(data) == {1: ["volume"]}
+
+
+def test_replace_blocks_scoreless_doi_title_laundering_across_passes():
+    """A scoreless same-DOI match that filled a missing title/author on pass 1
+    must not treat those consolidated fields as printed corroboration on pass 2."""
+    data = _data(
+        bib=[
+            {
+                "bib_id": 1,
+                "doi": "10.1000/bare-launder",
+                "title": None,
+                "authors": None,
+                "volume": "12",
+                "year": 2020,
+            }
+        ],
+        bib_match=[
+            {
+                "bib_id": 1,
+                "service": "crossref",
+                "score": None,
+                "doi": "10.1000/bare-launder",
+                "title": "Unverified Registry Title",
+                "author": [{"given": "Alex", "family": "Taylor"}],
+                "volume": "99",
+                "year": 2024,
+            }
+        ],
+    )
+    # Pass 1 fills the missing title but preserves printed volume & year.
+    assert consolidate_bibs(data, mode="fill") == 1
+    assert data["bib"][0]["title"] == "Unverified Registry Title"
+    assert data["bib"][0]["volume"] == "12"
+    assert data["bib"][0]["year"] == 2020
+
+    # Pass 2 (mode="replace") sees the filled title in the consolidation receipt
+    # and must still block destructive overwrite of printed volume & year.
+    assert consolidate_bibs(data, mode="replace") == 0
+    assert data["bib"][0]["volume"] == "12"
+    assert data["bib"][0]["year"] == 2020
+    assert _taken(data) == {1: ["title"]}

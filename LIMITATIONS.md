@@ -368,7 +368,7 @@ Less is known about performance on:
   pages (numbers in the
   [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Check the authors
   and affiliations, above all where degrees follow the names. A manuscript that prints
-  no abstract often gets its introduction as the abstract. Text that Word hides
+  no abstract can get its introduction as the abstract. Text that Word hides
   stays in the `text` rows, so a blinded file can still contain a hidden name.
 
 If you use bibr in a new domain, treat the first batch as a validation run:
@@ -419,12 +419,15 @@ Check the plan with `bibr chew paper.pdf --dry-run`.
 With `--regions` (`include_regions=true` in the API),
 `extraction.regions[].read_as` records how bibr read each region.
 
-- A line can stand in the text twice. This happens where the boxes that the layout
-  model draws around two text blocks overlap, in about one of five papers (counted on
-  532 older ones), and mostly to a single line.
+- A line can stand in the text twice, in 3 of 246 new papers (December 2026). This
+  happens where the boxes of the layout model overlap and hold two kinds of text, such
+  as a note and a caption, or where one box is drawn around a whole list of references.
 - A passage can be missing from the text, without a warning. In 2 of the
   [300 new papers](#on-300-new-papers), one or more paragraphs of results were lost or
   stood inside a table.
+- A printed line can be missing where no box of the layout model holds it. bibr takes such
+  a line up if it goes on a text next to it or is a heading. Other lines stay out, for
+  example those in the margins of the page.
 - Some fonts name the wrong character, and bibr does not warn about it. A minus or ±
   can come out as `�`, so `r = −0.87` becomes `r = �0.87` (14 of the new papers,
   most of it in one). In one paper every `=` became `5`, so `N = 674` reads
@@ -507,9 +510,10 @@ Known caveats:
   footnote-heavy styles, unusual author-year punctuation, and OCR-damaged
   citation text can still be missed or linked incorrectly. A range of numbers in
   square brackets can be taken for citations, and so can a digit in the name of a gene
-  or cell line (ABA2, OCI-AML3). Raised numbers with only spaces between them are often
-  missed. In 161 of 298 [new papers](#on-300-new-papers), at least one citation was
-  missing or wrong.
+  or cell line (ABA2, OCI-AML3). In 161 of 298 [new papers](#on-300-new-papers), at
+  least one citation was missing or wrong.
+- Standard mode doesn't link a citation that fits two entries equally well, for example
+  "Smith, 2020" where the list has 2020a and 2020b by the same authors.
 - bibr leaves out a citation that it cannot link to an entry of the reference list. A
   work that is cited but missing from the list therefore never shows up in `xref`, and
   a check for such gaps, as in Metacheck, finds nothing.
@@ -585,8 +589,8 @@ Pay extra attention to:
 - Surnames in the reference list that begin with a particle. "Van Doan" can become the
   surname "Doan", with "Van" in the given name (`bib_author`). We saw this in 21 of the
   300 new papers.
-- The abstract. Where a paper prints none, a paragraph of the text can be taken for it.
-  In two papers of one journal, a note on supplementary material was.
+- The abstract. Where a paper prints none, as a letter or an editorial, a paragraph of the
+  text can be taken for it: in 11 of 74 such papers in Standard mode.
 - Author affiliations. They may be missed, merged, attached to the wrong author,
   or copied only partially when the source has dense, footnote-style, or
   publisher-specific affiliation blocks. We are actively looking into improving
@@ -594,12 +598,24 @@ Pay extra attention to:
   department, city and country with rules. They can take a research institute for
   the institution when they do not recognise the organisation above it, and they
   leave the institution empty when names run together.
+- Author roles (`role` and `credit_roles`). Rules read them from the
+  author-contributions statement. In 200 new papers they found 97% of the roles in the
+  publisher's XML, and 98% of the roles they gave were right (45 of these papers had
+  roles in their XML). An author gets no role when their initials fit two authors of the
+  paper, or when the statement prints letter codes instead of words. XL mode asks its
+  language model where the rules read nothing.
 - Crossref enrichment and consolidation. Enrichment is opt-in (off unless
   `CROSSREF_ENRICH=true`, `--crossref`, or the API's `crossref=true` turns it
   on), and when it runs the external metadata can be missing, rate-limited,
   stale, or matched to the wrong record.
 - OECD/domain and paper-type classification outside familiar evaluation
   domains.
+- Funders in Standard mode (`funding`). Rules read them from the funding statement. In
+  200 new papers they found 89% of the funders in the publisher's XML, and 79% of the
+  grant numbers stood with the right funder (84 of these papers had funders in their
+  XML). Two language models compared 133 of the statements with the result; 91 had no
+  mistake. The most frequent mistakes were a programme or a project listed as a funder,
+  and a funder listed twice under two names. We have repaired some of them since.
 - Funding, conflicts of interest, author contribution roles, ethics statements,
   and other research-integrity fields, which are newer than the core
   bibliography metrics.

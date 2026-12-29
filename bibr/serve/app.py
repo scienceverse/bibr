@@ -417,7 +417,11 @@ def _build_server(upload_stores: list["UploadStore"]) -> BibrServer:
     app.add_middleware(BodySizeLimit, max_size=max_payload_size)
 
     configure_multipart_spooling(Settings.pipeline.upload_spool_memory_bytes)
-    inference_tracker = InferenceDispatchTracker(dispatch=worker.dispatch, store=upload_store)
+    inference_tracker = InferenceDispatchTracker(
+        dispatch=worker.dispatch,
+        store=upload_store,
+        worker_restarting=lambda: worker.restarting,
+    )
     app.state.upload_store = upload_store
     app.state.inference_tracker = inference_tracker
     app.state.inference_worker = worker

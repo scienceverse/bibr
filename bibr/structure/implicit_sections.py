@@ -864,7 +864,7 @@ def _apply_positional_abstract_fallback(contents: PaperContents) -> None:
     if resolution is not None and resolution.selected_block_id is None:
         return
     has_abstract = CanonicalSection.ABSTRACT in _owned_section_types(contents, resolution)
-    if has_abstract or not contents.detected_title:
+    if has_abstract or not contents.detected_title or _prints_no_abstract(contents):
         return
 
     allowed_section_ids = (
@@ -951,7 +951,10 @@ _INTRO_META_LINE_RE = re.compile(
     r"available\s+online\b|online\s+(?:publication|first|appendix|supplementary|issn|only)\b|"
     r"doi\s*:|https?://|©|copyright\b|correspond(?:ing|ence)|\*?\s*e-?mail|"
     r"abbreviations?\s*:|jel\s+classification|article\s+history\s*:|funding\s*:|"
-    r"open\s+access|creative\s+commons|e-?issn\b|p-?issn\b|issn\b|udc\b|удк\b)",
+    r"open\s+access|creative\s+commons|e-?issn\b|p-?issn\b|issn\b|udc\b|удк\b|"
+    # Chinese and Japanese title pages: "[基金项目] …", "收稿日期：…".
+    r"[\[［【]?\s?(?:关键词|關鍵詞|中图分类号|文献标[识志]码|文章编号|收稿日期|修回日期|录用日期|"
+    r"基金项目|作者简介|第一作者|通[信讯]作者|引用(?:格式|本文)|キーワード|連絡先|責任著者))",
     re.IGNORECASE,
 )
 _FRONT_BYLINE_AFFIL_RE = re.compile(
@@ -1110,7 +1113,7 @@ _EDGE_TOLERANCE = 6
 _NOTE_CONTACT_RE = re.compile(
     r"@|\b(?:e-?mail|telephone|tel|phone|fax)\b\s*[:.]|\+\d[\d\s().-]{6,}", re.IGNORECASE
 )
-_SENTENCE_CLOSERS = ".?!\"'”’)]"
+_SENTENCE_CLOSERS = ".?!。\"'”’)]"
 # Citation numbers set behind the full stop ("symptoms.26–28"), not a decimal.
 _CITED_SENTENCE_END_RE = re.compile(r"[^\W\d_)\]”’%][)\]”’%]?[.?!]\d[\d,–-]*$")
 
@@ -1496,7 +1499,7 @@ def _is_intro_prose_sentence(text: str) -> bool:
     stripped = text.strip()
     if len(stripped) < 40 or _INTRO_META_LINE_RE.match(stripped):
         return False
-    return stripped[-1] in ".?!\"'”’)]" or len(stripped) >= 90
+    return stripped[-1] in _SENTENCE_CLOSERS or len(stripped) >= 90
 
 
 _ABSTRACT_CLOSING_WORDS = 6
@@ -1844,6 +1847,86 @@ def _end_or_body_anchor(contents: PaperContents, min_text_id: int | None = None)
         and (min_text_id is None or sent.text_id > min_text_id)
     ]
     return min(anchors) if anchors else None
+
+
+def _prints_no_abstract(contents: PaperContents) -> bool:
+    """Whether a standard run read the first pages and found no abstract on them."""
+    tagged = getattr(contents, "front_tagger_result", None)
+    return getattr(tagged, "prints_no_abstract", False) is True
+
+
+def _may_be_printed_abstract(contents: PaperContents, section: PaperSection) -> bool:
+    """Whether the layout's Abstract can be one the front-matter tagger did not find.
+
+    A heading that names an abstract stands right above it, or it starts on a page behind
+    those the tagger reads.
+    """
+    from bibr.front_tagger.abstract_choice import names_abstract
+    from bibr.front_tagger.contract import MAX_PAGES
+    from bibr.front_tagger.runtime import ABSTRACT_WINDOW_STARTS
+
+    above = contents.sections[: contents.sections.index(section)][-1:]
+    if any(names_abstract(other.header or "") for other in above):
+        return True
+    first = _first_processed_page(contents)
+    pages = [
+        sent.page_number
+        for sent in contents.sentences
+        if sent.section_id == section.section_id and sent.page_number is not None
+    ]
+    if first is None or not pages:
+        return False
+    return min(pages) >= first + max(ABSTRACT_WINDOW_STARTS) + MAX_PAGES
+
+
+def _demote_unprinted_abstract(contents: PaperContents) -> bool:
+    """Retype the layout's Abstract in a paper that prints none.
+
+    The layout model calls the opening of a letter or an editorial an abstract, and all
+    of its text then stood under that heading, while the paper's abstract was empty.
+    """
+    from bibr.front_tagger.abstract_choice import names_abstract
+    from bibr.structure.section_classifier import classify_header
+
+    resolution = getattr(contents, "front_matter_resolution", None)
+    if not _prints_no_abstract(contents) or _has_opening_introduction(contents):
+        return False
+    allowed = None if resolution is None else frozenset(resolution.allowed_section_ids)
+    own = [
+        section
+        for section in contents.sections
+        if section.section_type == CanonicalSection.ABSTRACT
+        and (
+            allowed is None
+            or section.section_id in allowed
+            or _fills_the_introduction(contents, section)
+        )
+    ]
+    section = next((section for section in own if section.header_is_synthetic), None)
+    if section is None or _may_be_printed_abstract(contents, section):
+        return False
+    section.section_type = CanonicalSection.INTRODUCTION
+    section.header = "Introduction"
+    section.classification_source = "positional"
+    _rebuild_sections_text(contents, {section.section_id})
+    # What else reads like an abstract is none either ("To the Editor"), unless the paper
+    # prints it as one ("English Summary").
+    for other in own:
+        header = other.header or ""
+        if (
+            other is not section
+            and not names_abstract(header)
+            and classify_header(header)[0] != CanonicalSection.ABSTRACT
+        ):
+            other.section_type = CanonicalSection.UNKNOWN
+            other.classification_source, other.classification_score = None, 0.0
+    return True
+
+
+def _fills_the_introduction(contents: PaperContents, section: PaperSection) -> bool:
+    """Whether the printed heading "Introduction" stands right above it."""
+    above = contents.sections[: contents.sections.index(section)][-1:]
+    return any(_OPENING_HEADING_RE.match(other.header or "") for other in above)
 
 
 def _demote_synthetic_non_imrad_abstract(contents: PaperContents) -> bool:
@@ -2357,6 +2440,7 @@ async def detect_implicit_sections(
     # Oversized spans stay intact; source evidence is logged for review and the
     # export validator emits the report-only length/share warning.
     _trim_bloated_abstract(contents)
+    _demote_unprinted_abstract(contents)
     _demote_synthetic_non_imrad_abstract(contents)
 
     if resolution is not None and resolution.selected_block_id is None:

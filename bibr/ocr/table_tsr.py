@@ -20,7 +20,8 @@ import html as html_lib
 import logging
 import os
 import re
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -28,7 +29,15 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
-from bibr.ocr.table_headers import _COLUMN_NUMBER_RE, _is_numeric_cell, _is_numeric_data_row
+from bibr.ocr.table_headers import (
+    _COLUMN_NUMBER_RE,
+    Span,
+    _is_numeric_cell,
+    _is_numeric_data_row,
+    is_whole_number_label_row,
+    should_extend_header_lookahead,
+    spanned_columns,
+)
 from bibr.ocr.text_layer_tables import RebuiltTable, _cell_text, _median
 
 if TYPE_CHECKING:
@@ -40,7 +49,7 @@ TSR_DEFAULT_MODEL_ID = "scienceverse/bibr-ae3-tl"
 TSR_DEFAULT_REVISION = "14d6d8bbdc89b0d5ccf7eb832b8ccc2fbd323c4f"
 TSR_MODEL_FILE = "weights/ae3tl_pages_v3_ep1_fp32_opset17.onnx"
 # Part of the OCR cache key: raise it when the same boxes give another table.
-TSR_NORMALIZER_VERSION = "ae3-tl-v2"
+TSR_NORMALIZER_VERSION = "ae3-tl-v4"
 
 # The model takes a page as a square, whatever the page's shape.
 _INPUT_SIDE = 768
@@ -59,13 +68,21 @@ def _table_cuda_batch_size() -> int:
     return _DEFAULT_CUDA_BATCH_SIZE
 
 
-# Its classes for upright tables. The others are 0 (the whole table), 6 and 7 (caption
-# and footer) and 8 to 15 (the same eight for turned tables; bibr turns the page instead).
+# Its classes for upright tables (0..7) and rotated tables (8..15, +8 offset,
+# PubTables-v2 90° CCW orientation). Classes 0/8 are the whole table, 6/14 and 7/15
+# are caption and footer; bibr consumes structure classes 1..5 (upright) and 9..13
+# (rotated fallback when text-layer rotation fell back to turn=0).
 _CLS_COLUMN = 1
 _CLS_ROW = 2
 _CLS_COLUMN_HEADER = 3
 _CLS_PROJECTED_ROW_HEADER = 4
 _CLS_SPANNING_CELL = 5
+_ROTATED_CLASS_OFFSET = 8
+_CLS_ROTATED_COLUMN = _CLS_COLUMN + _ROTATED_CLASS_OFFSET
+_CLS_ROTATED_ROW = _CLS_ROW + _ROTATED_CLASS_OFFSET
+_CLS_ROTATED_COLUMN_HEADER = _CLS_COLUMN_HEADER + _ROTATED_CLASS_OFFSET
+_CLS_ROTATED_PROJECTED_ROW_HEADER = _CLS_PROJECTED_ROW_HEADER + _ROTATED_CLASS_OFFSET
+_CLS_ROTATED_SPANNING_CELL = _CLS_SPANNING_CELL + _ROTATED_CLASS_OFFSET
 _N_CLASSES = 16
 
 _SCORE_THRESHOLD = 0.50
@@ -73,11 +90,35 @@ _SCORE_THRESHOLD = 0.50
 _UNSURE_COLUMN_SCORE = 0.10
 _SPAN_SCORE_THRESHOLD = 0.55
 _NMS_1D_IOU = 0.45
+# An empty row box reaching this share of its height into a supported neighbor row is laid over it.
+_EMPTY_ROW_OVERLAP = 0.20
 _LETTER_RE = re.compile(r"[^\W\d_]")
 _BROKEN_WORD_RE = re.compile(r"[^\W\d_]-$")
 _DECIMAL_RE = re.compile(r"\d+(\.\d+)?")
 # "95% CI" is a name, although it has a number.
 _INTERVAL_RE = re.compile(r"\b9\d(\.\d)?\s?%?\s?-?C\.?I\b")
+# Standard missing-value / reference placeholders in numeric columns that must not
+# falsely flag ``word_among_numbers`` in ``_is_doubtful``.
+_NUMERIC_PLACEHOLDER_RE = re.compile(
+    r"^(?:[-‐‑‒–—−~·•.…/]+|(?:n/?a|n\.a\.|n/?d|n\.d\.|n/?r|n\.r\.|n\.s\.|ns|ref\.?|reference))$",
+    re.IGNORECASE,
+)
+# Numeric measurement tokens (excludes letter-prefixed identifiers like ``r0c1`` or ``T1``).
+_NUMBER_TOKEN_RE = re.compile(r"(?<![A-Za-z_\d])(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?![\d.])")
+# Comparison and sign operators attached to a numeric token or standalone.
+_COMPARISON_OP_RE = re.compile(r"<=|>=|[<>≤≥±=]")
+_SIGNED_NUM_OP_RE = re.compile(r"(?P<op><=|>=|[<>≤≥±=]|(?<![A-Za-z0-9)\]])[-−])\s*(?=\d|\.\d)")
+_STANDALONE_OP_RE = re.compile(r"^(?:<=|>=|[<>≤≥±=−-])$")
+_SUP_TAG_RE = re.compile(r"<sup>(.*?)</sup>", re.IGNORECASE | re.DOTALL)
+_NOTE_PREFIX_RE = re.compile(
+    r"^\s*(?:notes?|sources?|abbreviations?|acronyms?|legend|table|fig(?:ure)?|[*∗†‡§¶]|"
+    r"[a-z]\s+[A-Za-z]|[a-z][.)]\s|\d+[.)]\s)",
+    re.IGNORECASE,
+)
+# Short superscript tokens that may sit in the upper vertical band of a printed line.
+_SUPERSCRIPT_TOKEN_RE = re.compile(
+    r"^(?:[*∗†‡§¶]+|[a-zA-Z](?:[,;\-–][a-zA-Z])*|[+\-−]?\d{1,2}(?:[,;\-–]\d{1,2})*|[a-zA-Z]\d|\d[a-zA-Z])$"
+)
 # When more rows than this hold two lines of values, the table can put two values into a cell.
 _MAX_JOINED_ROW_SHARE = 1 / 3
 # Texts in a gap between the columns in this share of the lines are a column of their own.
@@ -124,6 +165,24 @@ class TablePrediction:
     """The share of the words, by their letters, that stands in a cell."""
     doubtful: bool = False
     """Whether some values may well stand in the wrong row or column."""
+    n_cols: int = 0
+    """Number of decoded columns."""
+    non_empty_rows: int = 0
+    """Number of decoded table rows containing at least one non-empty cell."""
+    n_row_boxes: int = 0
+    """Post-NMS row boxes before unsupported overlapping-row suppression."""
+    n_lines_rejoined: int = 0
+    """Overlapping row boxes whose partial-line words were rejoined into their line's row."""
+    numbers_lost: int = 0
+    """Multiplicity count of table numeric tokens missing from emitted table cells."""
+    operators_lost: int = 0
+    """Count of comparison/sign operators lost or split away from their numeric value."""
+    superscripts_lost: int = 0
+    """Count of superscript-marked table words dropped or stripped of superscript markup."""
+    numbers_displaced: int = 0
+    """Count of numeric body words displaced into notes or split across disjoint rows."""
+    rotated_classes_used: bool = False
+    """Whether rotated AE3-TL classes (9..13) were inverse-transformed to decode this table."""
 
 
 def resolve_table_model_file(
@@ -246,6 +305,19 @@ def objects_in_table(
         if area > 0.0 and shared >= 0.5 * area:
             inside.append(TableObject(obj.cls, obj.score, x0, y0, x1, y1))
     return inside
+
+
+def crop_pixel_size(
+    crop_norm_bbox: tuple[float, float, float, float],
+    page_size: tuple[int, int],
+    turn: int = 0,
+) -> tuple[float, float]:
+    """Physical ``(width_px, height_px)`` of *crop_norm_bbox* in the *turn*-rotated frame."""
+    bx0, by0, bx1, by1 = crop_norm_bbox
+    page_w, page_h = page_size
+    w_px = max(1e-3, (bx1 - bx0) * max(1, page_w) / 1000.0)
+    h_px = max(1e-3, (by1 - by0) * max(1, page_h) / 1000.0)
+    return (h_px, w_px) if turn else (w_px, h_px)
 
 
 def normalize_words_to_crop(
@@ -767,14 +839,234 @@ def _join_broken_rows(
     return [row for row, _ in joined]
 
 
+def _table_printed_lines_with_bands(
+    words: Sequence[_Word],
+) -> tuple[list[list[_Word]], list[tuple[float, float]]]:
+    """Cluster table words into printed lines and base-line ``(top, bottom)`` bands.
+
+    Unlike :func:`_word_lines` (which uses a single global max height and would treat
+    normal body words as "small" whenever a table has one tall header), this checks
+    each candidate small-token line strictly against the **local median height** of
+    its adjacent normal-height line and only attaches genuinely small superscript
+    tokens sitting strictly within that line's upper vertical band and beside one of
+    its words.
+
+    Each returned vertical band is computed strictly from the line's **base
+    (non-absorbed) words** so absorbed superscripts never skew row boundaries and
+    ordinary x-height words (e.g. ``"as"``, ``"a"``) beside taller ascender/descender
+    words (e.g. ``"strategy"``) are never discarded from their own line's median.
+    """
+    if not words:
+        return [], []
+    raw_lines = _lines_by_center(words)
+
+    def _line_geom(line: Sequence[_Word]) -> tuple[float, float, float, float]:
+        top = _median([w[2] for w in line])
+        bot = _median([w[4] for w in line])
+        h = max(1e-4, _median([max(1e-4, w[4] - w[2]) for w in line]))
+        return top, bot, (top + bot) / 2.0, h
+
+    geoms = [_line_geom(line) for line in raw_lines]
+    if len(raw_lines) < 2:
+        return (
+            [sorted(line, key=lambda w: w[1]) for line in raw_lines],
+            [(g[0], g[1]) for g in geoms],
+        )
+
+    def _is_superscript_token(text: str) -> bool:
+        stripped = text.strip()
+        if not stripped or len(stripped) > 6:
+            return False
+        if (
+            "." in stripped
+            or "(" in stripped
+            or ")" in stripped
+            or "[" in stripped
+            or "]" in stripped
+        ):
+            return False
+        return bool(_SUPERSCRIPT_TOKEN_RE.match(stripped))
+
+    def _fits_upper_band(small_line: Sequence[_Word], target: Sequence[_Word]) -> float | None:
+        t_top, t_bot, t_mid, t_h = _line_geom(target)
+        # Target must have at least one token taller than the small tokens.
+        dists: list[float] = []
+        for w in small_line:
+            w_h = max(1e-4, w[4] - w[2])
+            if w_h > _MARK_HEIGHT * t_h or not _is_superscript_token(w[0]):
+                return None
+            w_yc = (w[2] + w[4]) / 2.0
+            # Strictly within the upper vertical band of the target line (at or just above top).
+            if not (t_top - 0.55 * t_h <= w_yc <= t_mid and w[4] >= t_top - 0.25 * t_h):
+                return None
+            if _above_or_below(w, target, t_mid, t_h):
+                return None
+            # Must sit horizontally next to a word on the target line, not floating far away.
+            x_gap = min(max(0.0, w[1] - tw[3], tw[1] - w[3]) for tw in target)
+            if x_gap > max(2.0 * t_h, 0.06):
+                return None
+            dists.append(abs(w_yc - t_top))
+        return sum(dists) / len(dists)
+
+    absorbed: dict[int, int] = {}
+    for i, line in enumerate(raw_lines):
+        if not all(_is_superscript_token(w[0]) for w in line):
+            continue
+        best_target: int | None = None
+        best_dist: float | None = None
+        # Check immediate vertical neighbors (or up to 2 lines away if two marks sat together).
+        for j in range(len(raw_lines)):
+            if j == i or j in absorbed:
+                continue
+            # Target line must be vertically at or below the superscript (not above it).
+            if geoms[j][2] < geoms[i][2]:
+                continue
+            # Quick vertical pruning before detailed check.
+            if geoms[j][0] - geoms[i][1] > 0.35 * geoms[j][3]:
+                continue
+            dist = _fits_upper_band(line, raw_lines[j])
+            if dist is not None and (best_dist is None or dist < best_dist):
+                best_dist = dist
+                best_target = j
+        if best_target is not None:
+            # Ensure it is not strictly closer to a line above than to the target below.
+            above_gap = min(
+                (
+                    abs(geoms[i][2] - geoms[k][1])
+                    for k in range(len(raw_lines))
+                    if k != i
+                    and k != best_target
+                    and k not in absorbed
+                    and geoms[k][2] < geoms[i][2]
+                ),
+                default=float("inf"),
+            )
+            if best_dist is not None and best_dist <= above_gap:
+                absorbed[i] = best_target
+
+    if not absorbed:
+        return (
+            [sorted(line, key=lambda w: w[1]) for line in raw_lines],
+            [(g[0], g[1]) for g in geoms],
+        )
+
+    merged: list[tuple[float, list[_Word], tuple[float, float]]] = []
+    for i, line in enumerate(raw_lines):
+        if i in absorbed:
+            continue
+        combined = list(line)
+        for src, dst in absorbed.items():
+            if dst == i:
+                combined.extend(raw_lines[src])
+        merged.append(
+            (geoms[i][2], sorted(combined, key=lambda w: w[1]), (geoms[i][0], geoms[i][1]))
+        )
+    merged.sort(key=lambda item: item[0])
+    return [line for _, line, _ in merged], [band for _, _, band in merged]
+
+
+def _table_printed_lines(words: Sequence[_Word]) -> list[list[_Word]]:
+    """Cluster table words into printed lines while safely attaching raised superscripts."""
+    lines, _ = _table_printed_lines_with_bands(words)
+    return lines
+
+
+def _words_by_row(
+    words: Sequence[_Word],
+    rows: Sequence[_Band],
+    cols: Sequence[_Band],
+) -> list[list[_Word]]:
+    """Assign table words overlapping the row span into per-row lists."""
+    if not rows or not cols or not words:
+        return [[] for _ in rows]
+    span_top, span_bot = rows[0][0], rows[-1][1]
+    in_span = [w for w in words if w[4] > span_top and w[2] < span_bot]
+    if not in_span:
+        return [[] for _ in rows]
+    ncols = len(cols)
+    boxes = [(col[0], row[0], col[1], row[1]) for row in rows for col in cols]
+    assigned = assign_words_to_boxes(in_span, boxes)
+    row_words: list[list[_Word]] = [[] for _ in rows]
+    for idx, cell_words in enumerate(assigned):
+        row_words[idx // ncols].extend(cell_words)
+    return row_words
+
+
+def _suppress_overlapping_rows(
+    words: Sequence[_Word],
+    rows: Sequence[_Band],
+    cols: Sequence[_Band],
+) -> tuple[list[_Band], int]:
+    """Post-NMS suppression of unsupported row boxes laid over adjacent rows (commit 435d8dc0).
+
+    A row box that holds the majority of words of no printed line is dropped when:
+    - it is empty and reaches at least ``_EMPTY_ROW_OVERLAP`` (20%) of its height into
+      a supported row above or below it (empty boxes standing clear of text stay); or
+    - it holds partial-line words whose owner row holds no other printed line (that
+      owner row expands vertically to absorb the words). When the owner row holds
+      another line too, the boxes are offset from the lines rather than doubled, so
+      the box stays to protect group labels.
+    """
+    if len(rows) < 2 or not words or not cols:
+        return list(rows), 0
+    row_words = _words_by_row(words, rows, cols)
+    row_of = {id(word): r for r, in_row in enumerate(row_words) for word in in_row}
+    if not row_of:
+        return list(rows), 0
+
+    line_row: dict[int, int] = {}
+    lines_of: Counter[int] = Counter()
+    for line in _table_printed_lines(words):
+        counts = Counter(row_of[id(word)] for word in line if id(word) in row_of)
+        if counts:
+            # Majority owner row; break ties toward the upper row.
+            owner = min(counts, key=lambda r: (-counts[r], r))
+            lines_of[owner] += 1
+            for word in line:
+                line_row[id(word)] = owner
+
+    if not lines_of:
+        return list(rows), 0
+
+    extent = {r: [rows[r][0], rows[r][1]] for r in lines_of}
+    made: list[int] = []
+    rejoined = 0
+    for r, (top, bottom, _) in enumerate(rows):
+        if r in lines_of:
+            made.append(r)
+        elif row_words[r]:
+            owners = {line_row[id(word)] for word in row_words[r] if id(word) in line_row}
+            if not owners or any(lines_of[owner] > 1 for owner in owners):
+                made.append(r)
+                continue
+            rejoined += 1
+            for word in row_words[r]:
+                owner = line_row[id(word)]
+                reach = extent[owner]
+                reach[0] = min(reach[0], word[2])
+                reach[1] = max(reach[1], word[4])
+        else:
+            overlap = _EMPTY_ROW_OVERLAP * max(0.0, bottom - top)
+            above = max((rows[o][1] for o in lines_of if o < r), default=top)
+            below = min((rows[o][0] for o in lines_of if o > r), default=bottom)
+            if above - top < overlap and bottom - below < overlap:
+                made.append(r)
+
+    if not made or len(made) == len(rows):
+        return list(rows), 0
+    suppressed = [
+        (extent[r][0], extent[r][1], rows[r][2]) if r in extent else rows[r] for r in made
+    ]
+    return suppressed, rejoined
+
+
 def _rows_of_lines(
     rows: list[_Band], words: Sequence[_Word], cols: Sequence[_Band], header: tuple[float, float]
 ) -> tuple[list[_Band], list[_Word]]:
     """The model's rows, corrected with the lines that are printed, and the words of a note below them."""
     if not words:
         return rows, []
-    lines = _lines_by_center(words)
-    bands = [(_median([w[2] for w in line]), _median([w[4] for w in line])) for line in lines]
+    lines, bands = _table_printed_lines_with_bands(words)
     cells = [_line_cells(line, cols) for line in lines]
     has_header = header[1] > 0.0
     if not has_header and (entries := _entries_of_a_list(bands, cells, len(cols))):
@@ -790,6 +1082,8 @@ def _count_header_rows(
     rows: Sequence[_Band],
     header_boxes: Sequence[tuple[float, float]],
     texts: Sequence[Sequence[str]],
+    spanned_above: Callable[[int], list[bool]] | None = None,
+    span_rects: Sequence[Span] = (),
 ) -> int:
     """The number of header rows: those in the model's header box, corrected with their text."""
     if len(rows) < 2:
@@ -800,8 +1094,13 @@ def _count_header_rows(
             break
         in_box += 1
     # The box can reach into the data. Below its last row of words it can hold numbers that belong
-    # to the header, such as the years of a study, but these have no name.
-    words = [n for n in range(1, in_box) if not _is_numeric_data_row(texts[n])]
+    # to the header, such as the years of a study, or whole-number column labels under a spanner.
+    words = [
+        n
+        for n in range(1, in_box)
+        if not _is_numeric_data_row(texts[n])
+        or (spanned_above is not None and is_whole_number_label_row(texts[n], spanned_above(n - 1)))
+    ]
     count = 1 + max(words, default=0)
     while count < in_box and not texts[count][0].strip():
         count += 1
@@ -821,7 +1120,24 @@ def _count_header_rows(
         ):
             break
         count += 1
+
+    # Strictly bounded 1-row lookahead at ``in_box`` for whole-number column label rows
+    # (``1 | 2 | 3``, repeated years, supported dose levels) beneath a genuine geometric
+    # spanner when the header box stopped right above them.
+    if (
+        in_box > 0
+        and count == in_box
+        and span_rects
+        and should_extend_header_lookahead(texts, in_box, span_rects)
+    ):
+        count = in_box + 1
     return count
+
+
+def _is_numeric_placeholder(text: str) -> bool:
+    """Whether *text* is a standard missing-value or reference placeholder in a numeric column."""
+    stripped = text.strip()
+    return bool(stripped and _NUMERIC_PLACEHOLDER_RE.fullmatch(stripped))
 
 
 def _is_doubtful(
@@ -830,11 +1146,13 @@ def _is_doubtful(
     """Whether the table shows at least two signs of a hard one.
 
     One sign alone is common in tables that were read right. The rows and columns that bibr
-    added have a low score, so they count as unsure ones.
+    added have a low score, so they count as unsure ones. Standard missing-value placeholders
+    (``"-"``, ``"—"``, ``"NA"``, ``"N/A"``, ``"Ref"``) in numeric columns are ignored rather
+    than flagged as words among numbers.
     """
     word_among_numbers = False
     for column in list(zip(*body, strict=True))[1:]:
-        filled = [cell for cell in column if cell]
+        filled = [cell for cell in column if cell and not _is_numeric_placeholder(cell)]
         numbers = sum(_is_numeric_cell(cell) for cell in filled)
         word_among_numbers |= len(filled) / 2 <= numbers < len(filled)
     signs = (
@@ -847,24 +1165,351 @@ def _is_doubtful(
     return sum(signs) >= 2
 
 
+def _rotate_crop_box(
+    x0: float, y0: float, x1: float, y1: float, turn: int
+) -> tuple[float, float, float, float]:
+    """Inverse-rotate a ``[0, 1]`` crop-space box into upright coordinates."""
+    if turn > 0:
+        return (1.0 - y1, x0, 1.0 - y0, x1)
+    return (y0, 1.0 - x1, y1, 1.0 - x0)
+
+
+def _select_upright_or_rotated(
+    objects: Sequence[TableObject],
+    words_rel: Sequence[_Word],
+    *,
+    crop_size: tuple[float, float] | None = None,
+) -> tuple[list[TableObject], list[_Word], bool]:
+    """Resolve upright (1..5) vs rotated (9..13) detections and inverse-transform if rotated.
+
+    When upright detections form a grid they take precedence unless rotated row+column
+    detections strictly dominate in confidence (e.g. when text-layer ``_rotation`` fell
+    back to ``turn=0`` on a sideways table). Orientation is judged in physical crop pixel
+    dimensions (*crop_size*) rather than independently normalized ``[0, 1]`` axes, and at
+    least one vertically oriented qualifying word is required before promoting rotated
+    classes.
+    """
+    upright: list[TableObject] = []
+    rotated: list[TableObject] = []
+    for obj in objects:
+        if _CLS_COLUMN <= obj.cls <= _CLS_SPANNING_CELL:
+            upright.append(obj)
+        elif _CLS_ROTATED_COLUMN <= obj.cls <= _CLS_ROTATED_SPANNING_CELL:
+            rotated.append(obj)
+
+    if not rotated:
+        return upright, list(words_rel), False
+
+    up_cols = [o for o in upright if o.cls == _CLS_COLUMN and o.score >= _SCORE_THRESHOLD]
+    up_rows = [o for o in upright if o.cls == _CLS_ROW and o.score >= _SCORE_THRESHOLD]
+    rot_cols = [o for o in rotated if o.cls == _CLS_ROTATED_COLUMN and o.score >= _SCORE_THRESHOLD]
+    rot_rows = [o for o in rotated if o.cls == _CLS_ROTATED_ROW and o.score >= _SCORE_THRESHOLD]
+    if not (rot_cols and rot_rows):
+        return upright, list(words_rel), False
+
+    rot_score = sum(o.score for o in (*rot_cols, *rot_rows))
+    up_score = sum(o.score for o in (*up_cols, *up_rows))
+    if rot_score <= up_score:
+        return upright, list(words_rel), False
+
+    # Never rotate an upright table whose words are horizontally oriented in physical
+    # pixel dimensions (e.g. a wide crop where normalized dy > dx on horizontal text,
+    # or an upright matrix with narrow sideways headers) or when zero qualifying
+    # vertical words are present.
+    scale_x, scale_y = (
+        (max(1e-3, float(crop_size[0])), max(1e-3, float(crop_size[1])))
+        if crop_size is not None
+        else (1.0, 1.0)
+    )
+    horiz_words = sum(
+        1
+        for text, x0, y0, x1, y1 in words_rel
+        if len(text.strip()) >= 3 and (x1 - x0) * scale_x > (y1 - y0) * scale_y
+    )
+    vert_words = sum(
+        1
+        for text, x0, y0, x1, y1 in words_rel
+        if len(text.strip()) >= 3 and (y1 - y0) * scale_y > (x1 - x0) * scale_x
+    )
+    if vert_words == 0 or vert_words <= horiz_words:
+        return upright, list(words_rel), False
+
+    # Infer 90° CCW (+1, header on left) vs 90° CW (-1, header on right) from rotated headers.
+    rot_hdrs = [
+        o for o in rotated if o.cls == _CLS_ROTATED_COLUMN_HEADER and o.score >= _SCORE_THRESHOLD
+    ]
+    rot_turn = 1
+    if rot_hdrs:
+        mean_cx = sum((o.x0 + o.x1) * 0.5 for o in rot_hdrs) / len(rot_hdrs)
+        if mean_cx > 0.5:
+            rot_turn = -1
+
+    turned_objects = [
+        TableObject(
+            o.cls - _ROTATED_CLASS_OFFSET,
+            o.score,
+            *_rotate_crop_box(o.x0, o.y0, o.x1, o.y1, rot_turn),
+        )
+        for o in rotated
+    ]
+    turned_words = [
+        (text, *_rotate_crop_box(x0, y0, x1, y1, rot_turn)) for text, x0, y0, x1, y1 in words_rel
+    ]
+    return turned_objects, turned_words, True
+
+
+def _extract_numeric_tokens(text: str) -> list[str]:
+    """Extract normalized numeric tokens from *text*, ignoring letter-prefixed IDs."""
+    return [m.group(0).replace(",", "") for m in _NUMBER_TOKEN_RE.finditer(text)]
+
+
+def _normalize_operator_token(op: str) -> str:
+    """Canonicalize Unicode equivalents while keeping distinct comparators apart."""
+    if op == "≤":
+        return "<="
+    if op == "≥":
+        return ">="
+    if op == "\u2212":
+        return "-"
+    return op
+
+
+def _extract_operator_tokens(text: str) -> list[str]:
+    """Extract distinct comparison and numeric sign operators from *text*."""
+    ops: list[str] = []
+    # 1. Explicit comparison and plus-minus operators anywhere in text.
+    for m in _COMPARISON_OP_RE.finditer(text):
+        ops.append(_normalize_operator_token(m.group(0)))
+    # 2. Numeric minus signs directly attached to a number (excluding word hyphens).
+    for m in _SIGNED_NUM_OP_RE.finditer(text):
+        op = m.group("op")
+        if op in ("-", "\u2212"):
+            ops.append("-")
+    return ops
+
+
+def _extract_sup_texts(markup: str | None) -> list[str]:
+    if not markup:
+        return []
+    return [
+        html_lib.unescape(m.group(1)).strip()
+        for m in _SUP_TAG_RE.finditer(markup)
+        if m.group(1).strip()
+    ]
+
+
+def _compute_fidelity_diagnostics(
+    *,
+    rows: Sequence[_Band],
+    cols: Sequence[_Band],
+    n_hdr: int,
+    table_words: Sequence[_Word],
+    below_note: Sequence[_Word],
+    unique_cells: Sequence[tuple[int, int, int, int]],
+    assigned: Sequence[Sequence[_Word]],
+    cell_text: dict[tuple[int, int, int, int], str],
+    cell_html: dict[tuple[int, int, int, int], str],
+    grid: Sequence[Sequence[str]],
+    markup: dict[int, str | None],
+) -> tuple[int, int, int, int]:
+    """Compute ``(numbers_lost, operators_lost, superscripts_lost, numbers_displaced)``."""
+    if not rows or not table_words:
+        return 0, 0, 0, 0
+
+    band_tol = 0.015
+    band_top = rows[0][0] - band_tol
+    band_bot = rows[-1][1] + band_tol
+    band_words = [w for w in table_words if band_top <= (w[2] + w[4]) * 0.5 <= band_bot]
+
+    word_to_rect: dict[int, tuple[int, int, int, int]] = {}
+    for rect, ws in zip(unique_cells, assigned, strict=True):
+        for w in ws:
+            word_to_rect[id(w)] = rect
+
+    from bibr.ocr.text_layer_tables import _repair_detached_decimals
+
+    def _expected_cell_str(ws: Sequence[_Word]) -> str:
+        if not ws:
+            return ""
+        if len(ws) == 1:
+            return ws[0][0]
+        return " ".join(
+            _repair_detached_decimals(" ".join(w[0] for w in line)) for line in _word_lines(ws)
+        )
+
+    # 1. Body/table exact normalized numeric token retention.
+    # Unassigned numeric words in the table band are lost directly; for assigned cells,
+    # compare exact normalized numeric token multisets against the cell's visual lines
+    # (after detached-decimal rejoining so split "<." + "001" -> "<.001" still matches,
+    # while digit swaps "0.12" -> "0.21" or decimal shifts "1.23" -> "12.3" are caught).
+    numbers_lost = sum(
+        len(_extract_numeric_tokens(w[0])) for w in band_words if id(w) not in word_to_rect
+    )
+    expected_cell_texts = {
+        rect: _expected_cell_str(ws) for rect, ws in zip(unique_cells, assigned, strict=True)
+    }
+    for rect, ws in zip(unique_cells, assigned, strict=True):
+        if not ws and not cell_text[rect]:
+            continue
+        exp_cell_nums = Counter(_extract_numeric_tokens(expected_cell_texts[rect]))
+        got_cell_nums = Counter(_extract_numeric_tokens(cell_text[rect]))
+        if exp_cell_nums != got_cell_nums:
+            missing = sum((exp_cell_nums - got_cell_nums).values())
+            extra = sum((got_cell_nums - exp_cell_nums).values())
+            numbers_lost += max(missing, extra)
+
+    # 2. Comparison and sign operator retention (distinct <, <=, >, >=, =, ±, numeric -).
+    def _word_op_tokens(w: _Word) -> list[str]:
+        stripped = w[0].strip()
+        if _STANDALONE_OP_RE.fullmatch(stripped):
+            return [] if stripped in ("-", "\u2212") else [_normalize_operator_token(stripped)]
+        return _extract_operator_tokens(w[0])
+
+    unassigned_ops_lost = sum(
+        len(_word_op_tokens(w)) for w in band_words if id(w) not in word_to_rect
+    )
+
+    band_lines = _table_printed_lines(band_words)
+    split_op_count = 0
+    for line in band_lines:
+        line_h = max(1e-4, _median([max(1e-4, w[4] - w[2]) for w in line]))
+        for a, b in pairwise(line):
+            op_text = a[0].strip()
+            if not _STANDALONE_OP_RE.fullmatch(op_text):
+                continue
+            if not _NUMBER_TOKEN_RE.match(b[0].strip()):
+                continue
+            gap = b[1] - a[3]
+            is_dash = op_text in ("-", "\u2212")
+            # A standalone "-" in its own column next to a number in the next column is
+            # a missing-value placeholder; only treat it as a minus sign when tightly
+            # adjacent to the following numeric token.
+            max_gap = 0.8 * line_h if is_dash else max(1.5 * line_h, 0.04)
+            if gap > max_gap:
+                continue
+            rect_a = word_to_rect.get(id(a))
+            rect_b = word_to_rect.get(id(b))
+            if rect_a is None or rect_b is None or rect_a != rect_b:
+                split_op_count += 1
+
+    cell_ops_lost = 0
+    for rect, ws in zip(unique_cells, assigned, strict=True):
+        if not ws and not cell_text[rect]:
+            continue
+        exp_ops = Counter(_extract_operator_tokens(expected_cell_texts[rect]))
+        got_ops = Counter(_extract_operator_tokens(cell_text[rect]))
+        if exp_ops != got_ops:
+            missing = sum((exp_ops - got_ops).values())
+            extra = sum((got_ops - exp_ops).values())
+            cell_ops_lost += max(missing, extra)
+
+    operators_lost = max(unassigned_ops_lost + cell_ops_lost, split_op_count)
+
+    # 3. Superscript markup preservation.
+    superscripts_lost = 0
+    if markup:
+        expected_sups_by_rect: dict[tuple[int, int, int, int], Counter[str]] = {}
+        for w in band_words:
+            sups = _extract_sup_texts(markup.get(id(w)))
+            if not sups:
+                continue
+            sup_rect = word_to_rect.get(id(w))
+            if sup_rect is None:
+                superscripts_lost += len(sups)
+            else:
+                expected_sups_by_rect.setdefault(sup_rect, Counter()).update(sups)
+        for rect, exp_sups in expected_sups_by_rect.items():
+            got_sups = Counter(_extract_sup_texts(cell_html[rect]))
+            superscripts_lost += sum((exp_sups - got_sups).values())
+
+    # 4. Unexplained displacement of body numbers into notes or wrong rows.
+    numbers_displaced = 0
+    # 4a. Numeric words inside the table band that went unassigned (appended to note).
+    for w in band_words:
+        if id(w) not in word_to_rect and _extract_numeric_tokens(w[0]):
+            numbers_displaced += 1
+
+    # 4b. Displaced body numeric rows sitting below rows[-1][1] inside below_note.
+    if below_note and len(cols) >= 2:
+        body_rows = grid[n_hdr : len(rows)]
+        numeric_cols = {
+            c
+            for c in range(1, len(cols))
+            if sum(_is_numeric_cell(row[c]) for row in body_rows if c < len(row) and row[c])
+            >= max(1, len(body_rows) // 3)
+        }
+        for line in _table_printed_lines(below_note):
+            line_text = " ".join(w[0] for w in line).strip()
+            if not line_text or _NOTE_PREFIX_RE.match(line_text):
+                continue
+            line_cells = _line_cells(line, cols)
+            non_num_words = sum(
+                1 for w in line if not _extract_numeric_tokens(w[0]) and _LETTER_RE.search(w[0])
+            )
+            num_cols_hit = [c for c, txt in line_cells.items() if c > 0 and _is_numeric_cell(txt)]
+            if len(num_cols_hit) >= 2 or (
+                num_cols_hit
+                and any(c in numeric_cols for c in num_cols_hit)
+                and 0 in line_cells
+                and non_num_words < 6
+            ):
+                numbers_displaced += len(num_cols_hit)
+
+    # 4c. Same printed body line split across disjoint rows (without a shared rowspan).
+    # Flag only when either (i) the body numeric cells on the line are themselves split
+    # across disjoint rows, or (ii) a col-0 stub on the line landed in a disjoint row and
+    # left the numeric row(s) orphaned without any col-0 text of their own (avoiding false
+    # rejects on vertically-centered multi-row group labels straddling two intact data rows).
+    body_top = rows[n_hdr][0] if n_hdr < len(rows) else rows[0][0]
+    for line in band_lines:
+        if _center_y(line) < body_top:
+            continue
+        assigned_line = [(w, word_to_rect[id(w)]) for w in line if id(w) in word_to_rect]
+        if len(assigned_line) < 2:
+            continue
+        num_rects = [
+            rect for w, rect in assigned_line if rect[2] > 0 and _extract_numeric_tokens(w[0])
+        ]
+        if not num_rects:
+            continue
+        num_lo = max(r[0] for r in num_rects)
+        num_hi = min(r[1] for r in num_rects)
+        if num_lo > num_hi:
+            numbers_displaced += 1
+            continue
+        stub_rects = [rect for _, rect in assigned_line if rect[2] == 0]
+        if stub_rects:
+            all_rects = [*stub_rects, *num_rects]
+            if max(r[0] for r in all_rects) > min(r[1] for r in all_rects) and all(
+                not grid[r][0].strip() for r in range(num_lo, min(num_hi + 1, len(grid)))
+            ):
+                numbers_displaced += 1
+
+    return numbers_lost, operators_lost, superscripts_lost, numbers_displaced
+
+
 def decode_table_objects(
     objects: Sequence[TableObject],
     words_rel: Sequence[_Word],
     *,
     words_html: Sequence[str | None] | None = None,
+    crop_size: tuple[float, float] | None = None,
 ) -> TablePrediction:
     """Put the words of a table into the cells that its detected *objects* form.
 
     Words below the last row or far from all cells are a note. They become a last row over the
     whole width, so that they do not run into the cells.
     """
+    resolved_objects, active_words, rotated_classes_used = _select_upright_or_rotated(
+        objects, words_rel, crop_size=crop_size
+    )
     cols_raw: list[_Band] = []
     unsure_cols: list[_Band] = []
     rows_raw: list[_Band] = []
     col_hdrs: list[tuple[float, float, float, float, float]] = []
     proj_hdrs: list[tuple[float, float, float, float, float]] = []
     spans: list[tuple[float, float, float, float, float]] = []
-    for cls, sc, x0, y0, x1, y1 in objects:
+    for cls, sc, x0, y0, x1, y1 in resolved_objects:
         if sc < _SCORE_THRESHOLD:
             if cls == _CLS_COLUMN:
                 unsure_cols.append((x0, x1, sc))
@@ -883,18 +1528,21 @@ def decode_table_objects(
     cols = _nms_1d(cols_raw, _NMS_1D_IOU)
     rows = _nms_1d(rows_raw, _NMS_1D_IOU)
     if not rows or not cols:
-        return TablePrediction(rebuilt=None)
+        return TablePrediction(rebuilt=None, rotated_classes_used=rotated_classes_used)
 
     header_top = min((h[1] for h in col_hdrs), default=0.0)
     header_bottom = max((h[3] for h in col_hdrs), default=0.0)
-    cols = _add_unsure_columns(cols, unsure_cols, words_rel, header_bottom)
-    cols = _add_missed_columns(cols, words_rel, header_bottom)
-    rows, note = _rows_of_lines(rows, words_rel, cols, (header_top, header_bottom))
+    cols = _add_unsure_columns(cols, unsure_cols, active_words, header_bottom)
+    cols = _add_missed_columns(cols, active_words, header_bottom)
+    n_row_boxes = len(rows)
+    rows, n_lines_rejoined = _suppress_overlapping_rows(active_words, rows, cols)
+    rows, below_note = _rows_of_lines(rows, active_words, cols, (header_top, header_bottom))
+    note = list(below_note)
     in_note = {id(w) for w in note}
-    table_words = [w for w in words_rel if id(w) not in in_note]
+    table_words = [w for w in active_words if id(w) not in in_note]
     markup: dict[int, str | None] = {}
-    if words_html is not None and len(words_html) == len(words_rel):
-        markup = {id(w): h for w, h in zip(words_rel, words_html, strict=True)}
+    if words_html is not None and len(words_html) == len(active_words):
+        markup = {id(w): h for w, h in zip(active_words, words_html, strict=True)}
 
     nrows, ncols = len(rows), len(cols)
     raw_boxes = [
@@ -907,8 +1555,6 @@ def decode_table_objects(
         r, c = divmod(idx, ncols)
         row_words[r].extend(ws)
         row_cell_texts[r][c] = join_cell_words(ws)
-
-    n_hdr = _count_header_rows(rows, [(y0, y1) for _, y0, _, y1, _ in col_hdrs], row_cell_texts)
 
     # Merged cells (class 5).
     span_rects: list[tuple[int, int, int, int, float]] = []
@@ -925,6 +1571,23 @@ def decode_table_objects(
         ]
         if rs and cs and (len(rs) > 1 or len(cs) > 1):
             span_rects.append((min(rs), max(rs), min(cs), max(cs), sc_))
+
+    def _spanned_in_row(r_idx: int) -> list[bool]:
+        """Columns of row *r_idx* under a spanning cell, or left without a word of their own."""
+        spanned = spanned_columns(row_cell_texts[r_idx])
+        for r0, r1, c0, c1, _score in span_rects:
+            if r0 <= r_idx <= r1 and c0 < c1:
+                for ci in range(c0, c1 + 1):
+                    spanned[ci] = True
+        return spanned
+
+    n_hdr = _count_header_rows(
+        rows,
+        [(y0, y1) for _, y0, _, y1, _ in col_hdrs],
+        row_cell_texts,
+        _spanned_in_row,
+        span_rects=span_rects,
+    )
 
     # Projected row headers (class 4): only emit full-row colspan when text crosses past col 0
     # and trailing columns contain no numeric data cells.
@@ -1008,8 +1671,8 @@ def decode_table_objects(
     ]
     assigned = assign_words_to_boxes(table_words, cell_boxes)
     in_cells = {id(w) for ws in (*assigned, note) for w in ws}
-    kept = sum(len(w[0]) for w in words_rel if id(w) in in_cells)
-    note += [w for w in words_rel if id(w) not in in_cells]
+    kept = sum(len(w[0]) for w in active_words if id(w) in in_cells)
+    note += [w for w in active_words if id(w) not in in_cells]
 
     def _with_markup(text: str, words: list[_Word]) -> str:
         return join_cell_words_html(text, words, [markup.get(id(w)) for w in words])
@@ -1023,6 +1686,23 @@ def decode_table_objects(
     grid: list[list[str]] = [
         [cell_text[owner.get((r, c), (r, r, c, c))] for c in range(ncols)] for r in range(nrows)
     ]
+
+    numbers_lost, operators_lost, superscripts_lost, numbers_displaced = (
+        _compute_fidelity_diagnostics(
+            rows=rows,
+            cols=cols,
+            n_hdr=n_hdr,
+            table_words=table_words,
+            below_note=below_note,
+            unique_cells=unique_cells,
+            assigned=assigned,
+            cell_text=cell_text,
+            cell_html=cell_html,
+            grid=grid,
+            markup=markup,
+        )
+    )
+    non_empty_rows = sum(any(cell.strip() for cell in row) for row in grid[:nrows])
 
     def _emit_rows(r_range: range, tag: str) -> str:
         parts: list[str] = []
@@ -1067,21 +1747,52 @@ def decode_table_objects(
     return TablePrediction(
         rebuilt=RebuiltTable(html_str, grid, n_hdr),
         n_rows=nrows,
-        kept=round(kept / max(1, sum(len(w[0]) for w in words_rel)), 4),
+        kept=round(kept / max(1, sum(len(w[0]) for w in active_words)), 4),
         doubtful=doubtful,
+        n_cols=ncols,
+        non_empty_rows=non_empty_rows,
+        n_row_boxes=n_row_boxes,
+        n_lines_rejoined=n_lines_rejoined,
+        numbers_lost=numbers_lost,
+        operators_lost=operators_lost,
+        superscripts_lost=superscripts_lost,
+        numbers_displaced=numbers_displaced,
+        rotated_classes_used=rotated_classes_used,
     )
 
 
-def reason_to_keep_text_layer(prediction: TablePrediction) -> str | None:
-    """Why the table that the text layer gives on its own is the safer one, or ``None``.
+def reason_to_keep_text_layer(
+    prediction: TablePrediction, *, require_multi_col: bool = False
+) -> str | None:
+    """Why the predicted table must be refused (keeping the text-layer baseline or unread), or ``None``.
 
-    The predicted table is the better one in general. It is refused only when it has no
-    rows and columns or when many of the words did not find a cell.
+    Enforces supported row/column structure, >=80% character retention, preservation of
+    table numeric tokens with multiplicity, comparison/sign operators, superscripts,
+    and absence of unexplained displacement of body numbers into notes or wrong rows.
     """
     if prediction.rebuilt is None or prediction.n_rows < 2:
         return "no_grid"
+    n_cols = prediction.n_cols or (
+        len(prediction.rebuilt.grid[0]) if prediction.rebuilt.grid else 0
+    )
+    min_cols = 2 if require_multi_col else 1
+    if n_cols < min_cols:
+        return "no_grid"
+    non_empty_rows = prediction.non_empty_rows or sum(
+        any(cell.strip() for cell in row) for row in prediction.rebuilt.grid[: prediction.n_rows]
+    )
+    if non_empty_rows < 2:
+        return "no_grid"
     if prediction.kept < _MIN_KEPT_SHARE:
         return "words_lost"
+    if prediction.operators_lost > 0:
+        return "operators_lost"
+    if prediction.numbers_lost > 0:
+        return "numbers_lost"
+    if prediction.numbers_displaced > 0:
+        return "numbers_displaced"
+    if prediction.superscripts_lost > 0:
+        return "superscripts_lost"
     return None
 
 
@@ -1090,14 +1801,19 @@ def _page_objects_at(
 ) -> list[TableObject]:
     """What the model found on page *batch_idx* of a batch.
 
-    One box can stand for two things, a row and a group's heading.
+    Extracts upright structure classes (1..5) and rotated structure classes (9..13)
+    so sideways tables remain decodable even if text-layer rotation fell back to ``turn=0``.
+    One box can stand for two things, e.g. a row and a projected row header.
     """
-    scores = 1.0 / (
-        1.0 + np.exp(-logits[batch_idx, :, : _CLS_SPANNING_CELL + 1].astype(np.float64))
-    )
+    page_logits = logits[batch_idx]
+    n_cls = page_logits.shape[1]
+    scores = 1.0 / (1.0 + np.exp(-page_logits.astype(np.float64)))
+    least = np.full(n_cls, 2.0)  # ignore non-structure classes (0, 6, 7, 8, 14, 15)
+    for cls in range(_CLS_COLUMN, min(_CLS_SPANNING_CELL + 1, n_cls)):
+        least[cls] = _UNSURE_COLUMN_SCORE if cls == _CLS_COLUMN else _SCORE_THRESHOLD
+    for cls in range(_CLS_ROTATED_COLUMN, min(_CLS_ROTATED_SPANNING_CELL + 1, n_cls)):
+        least[cls] = _UNSURE_COLUMN_SCORE if cls == _CLS_ROTATED_COLUMN else _SCORE_THRESHOLD
     found: list[TableObject] = []
-    least = np.full(scores.shape[1], _SCORE_THRESHOLD)
-    least[_CLS_COLUMN] = _UNSURE_COLUMN_SCORE
     for query, cls in np.argwhere(scores >= least).tolist():
         cx, cy, w, h = boxes[batch_idx, query].tolist()
         box = (cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0)

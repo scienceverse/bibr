@@ -51,7 +51,6 @@ _DATE_LABEL_RE = re.compile(
     r"(?:received|revised|submitted|accepted|published(?: online)?)\s*:", re.IGNORECASE
 )
 _DIGIT_AT_CAPITAL_RE = re.compile(r"\d[A-Z]|[A-Z]\d")
-_ABBREVIATIONS_RE = re.compile(r"(?:list of )?abbreviations(?: used)?\s*[:.]?$", re.IGNORECASE)
 _FRONT_TYPES = frozenset(
     {CanonicalSection.TITLE, CanonicalSection.ABSTRACT, CanonicalSection.KEYWORDS}
 )
@@ -329,7 +328,6 @@ def _stands_outside(sec: PaperSection, stack: list[_Open]) -> bool:
         or is_section_furniture_heading(sec.header)
         or is_exact_front_matter_furniture(sec.header)
         or _DATE_LABEL_RE.match(sec.header) is not None
-        or _ABBREVIATIONS_RE.match(sec.header) is not None
     )
     return (statement or box) and not any(
         CanonicalSection.METHODS in (open_.part, open_.section.section_type) for open_ in stack

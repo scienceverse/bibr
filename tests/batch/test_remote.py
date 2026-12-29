@@ -269,6 +269,20 @@ async def test_503_on_submit_is_retried_with_backoff(tmp_path):
     assert executor.gate.size == 2  # shrank to 1 on the 503, grew back on success
 
 
+async def test_an_upload_the_serve_gave_up_waiting_for_is_sent_again(tmp_path):
+    """A 408 says that the body stopped arriving: the line failed, not the paper."""
+    serve = FakeServe(submit_script=[408])
+    executor, sleeper = _executor(serve, retries=3)
+    (item,) = _items(tmp_path, "good")
+
+    _, [(_, outcome)] = await _run(executor, [item])
+
+    assert outcome.ok
+    assert outcome.extra["retries"] == 1
+    assert sleeper.calls[0] == 5.0
+    assert len(serve.submits) == 2
+
+
 async def test_transient_failures_exhaust_retries_and_record_the_last_code(tmp_path):
     serve = FakeServe(submit_script=[503, 503])
     executor, _ = _executor(serve, retries=1)

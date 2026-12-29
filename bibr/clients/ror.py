@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
@@ -42,6 +43,10 @@ import httpx
 from bibr.enrich.schemas import canonical_ror
 from bibr.models import OrganizationMatch
 from bibr.utils.rate_limiter import AsyncLocalRateLimiter
+
+# Keep a direct reference to the real monotonic clock so sliding-window slot
+# math matches AsyncLocalRateLimiter even when tests monkeypatch ``ror.time``.
+_WINDOW_MONOTONIC = time.monotonic
 
 if TYPE_CHECKING:
     from bibr.config import GlobalSettings
@@ -102,10 +107,17 @@ class RorClient:
         self._blocked_until = 0.0
         self._block_reason = _RATE_LIMITED
         self._last_429: float | None = None
+        # Serializes cache, block/budget state, loop-client registry, and
+        # atomic rate-limit slot checks across concurrent coroutines and
+        # threads. Never held across an ``await``.
+        self._state_lock = threading.Lock()
+        self._pending_waiters = 0
 
     async def aclose(self) -> None:
         """Close this loop's HTTP client; other running loops keep theirs."""
-        client = self._loop_clients.pop(asyncio.get_running_loop(), None)
+        loop = asyncio.get_running_loop()
+        with self._state_lock:
+            client = self._loop_clients.pop(loop, None)
         if client is not None:
             await client.aclose()
 
@@ -114,50 +126,141 @@ class RorClient:
             assert self._client is not None
             return self._client
         loop = asyncio.get_running_loop()
-        client = self._loop_clients.get(loop)
-        if client is None:
-            # A closed loop's pool cannot be closed any more, only dropped.
-            for other in list(self._loop_clients):
-                if other.is_closed():
-                    self._loop_clients.pop(other, None)
-            client = self._loop_clients[loop] = httpx.AsyncClient(
-                headers=self._headers,
-                timeout=httpx.Timeout(self._timeout),
-                http2=True,
-                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
-            )
+        with self._state_lock:
+            client = self._loop_clients.get(loop)
+            if client is None:
+                # A closed loop's pool cannot be closed any more, only dropped.
+                for other in list(self._loop_clients):
+                    if other.is_closed():
+                        self._loop_clients.pop(other, None)
+                client = self._loop_clients[loop] = httpx.AsyncClient(
+                    headers=self._headers,
+                    timeout=httpx.Timeout(self._timeout),
+                    http2=True,
+                    limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+                )
         return client
+
+    def _cache_get(self, key: str) -> tuple[bool, OrganizationMatch | None]:
+        with self._state_lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return True, self._cache[key]
+        return False, None
 
     def _remember(self, key: str, value: OrganizationMatch | None) -> None:
         if self._cache_size <= 0:
             return
-        self._cache[key] = value
-        self._cache.move_to_end(key)
-        while len(self._cache) > self._cache_size:
-            self._cache.popitem(last=False)
+        with self._state_lock:
+            self._cache[key] = value
+            self._cache.move_to_end(key)
+            while len(self._cache) > self._cache_size:
+                self._cache.popitem(last=False)
 
     @property
     def blocked(self) -> bool:
         """True while backing off after a 429 or a 403."""
-        return time.monotonic() < self._blocked_until
+        with self._state_lock:
+            return time.monotonic() < self._blocked_until
+
+    def _lower_budget_locked(self) -> None:
+        floor = min(_MIN_BUDGET_AFTER_429, self._budget)
+        with self._limiter._window_lock:
+            self._limiter.max_requests = max(floor, self._limiter.max_requests // 2)
 
     def _lower_budget(self) -> None:
-        floor = min(_MIN_BUDGET_AFTER_429, self._budget)
-        self._limiter.max_requests = max(floor, self._limiter.max_requests // 2)
+        with self._state_lock:
+            self._lower_budget_locked()
 
-    def _recover_budget(self) -> None:
-        """Double a lowered budget back after an hour without a 429."""
-        if self._last_429 is None or self._limiter.max_requests >= self._budget:
+    def _recover_budget_locked(self, now: float) -> None:
+        """Double a lowered budget back after an hour without a 429.
+        Call with ``self._state_lock`` held."""
+        if self._last_429 is None:
             return
-        now = time.monotonic()
-        if now - self._last_429 < _RECOVERY_QUIET_SECONDS:
-            return
-        self._limiter.max_requests = min(self._budget, self._limiter.max_requests * 2)
+        with self._limiter._window_lock:
+            if self._limiter.max_requests >= self._budget:
+                return
+            if now - self._last_429 < _RECOVERY_QUIET_SECONDS:
+                return
+            self._limiter.max_requests = min(self._budget, self._limiter.max_requests * 2)
+            new_limit = self._limiter.max_requests
         self._last_429 = now  # one doubling per quiet hour
         logger.info(
             "No ROR 429 for an hour; ROR budget back up to %d requests per 5 minutes",
-            self._limiter.max_requests,
+            new_limit,
         )
+
+    def _recover_budget(self) -> None:
+        """Double a lowered budget back after an hour without a 429."""
+        with self._state_lock:
+            self._recover_budget_locked(time.monotonic())
+
+    def _try_acquire_slot(self, deadline: float | None) -> tuple[bool, float, str | None]:
+        """Atomically check block state, recover budget, and either claim a
+        rate-limit timestamp slot or compute wait time / fast-fail reason.
+
+        Lock order is always ``self._state_lock`` -> ``self._limiter._window_lock``
+        and never spans an ``await``.
+        """
+        with self._state_lock:
+            now_client = time.monotonic()
+            if now_client < self._blocked_until:
+                return False, 0.0, self._block_reason
+            self._recover_budget_locked(now_client)
+            if deadline is not None and now_client >= deadline:
+                return False, 0.0, "request budget spent"
+            with self._limiter._window_lock:
+                now_win = _WINDOW_MONOTONIC()
+                window = self._limiter.window_seconds
+                cutoff = now_win - window
+                timestamps = self._limiter._timestamps
+                while timestamps and timestamps[0] <= cutoff:
+                    timestamps.popleft()
+                max_req = self._limiter.max_requests
+                if max_req <= 0:
+                    return False, 0.0, "request budget spent"
+                if len(timestamps) < max_req:
+                    timestamps.append(now_win)
+                    return True, 0.0, None
+                # Account for waiters already sleeping for earlier slots so
+                # concurrent callers past *deadline* fail fast rather than
+                # stampeding into the wait queue.
+                rank = self._pending_waiters
+                excess = len(timestamps) - max_req + rank
+                if excess < len(timestamps):
+                    wait = max(0.0, timestamps[excess] + window - now_win)
+                else:
+                    overflow = excess - len(timestamps)
+                    cycles = (overflow // max_req) + 1
+                    base_idx = len(timestamps) - max_req + (overflow % max_req)
+                    wait = max(
+                        window,
+                        timestamps[base_idx] + window * (cycles + 1) - now_win,
+                    )
+            if deadline is not None and now_client + wait >= deadline:
+                return False, 0.0, "request budget spent"
+            self._pending_waiters += 1
+            return False, wait, None
+
+    async def _acquire_slot(self, deadline: float | None) -> str | None:
+        """Acquire one rate-limit slot before *deadline*, or return a failure reason."""
+        while True:
+            acquired, wait, failure = self._try_acquire_slot(deadline)
+            if acquired:
+                return None
+            if failure is not None:
+                return failure
+            try:
+                sleep_s = max(wait, 0.001)
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0.0:
+                        return "request budget spent"
+                    sleep_s = min(sleep_s, remaining)
+                await asyncio.sleep(sleep_s)
+            finally:
+                with self._state_lock:
+                    self._pending_waiters = max(0, self._pending_waiters - 1)
 
     async def match(self, text: str) -> OrganizationMatch | None:
         """ROR's chosen organization for *text*, or ``None``."""
@@ -193,17 +296,12 @@ class RorClient:
         if not _MIN_CHARS <= len(text) <= _MAX_CHARS:
             return None, None
         key = _cache_key(text)
-        if key in self._cache:
-            self._cache.move_to_end(key)
-            return self._cache[key], None
-        if self.blocked:
-            return None, self._block_reason
-        self._recover_budget()
-        if deadline is not None and (
-            time.monotonic() + self._limiter.seconds_until_slot() >= deadline
-        ):
-            return None, "request budget spent"
-        await self._limiter.acquire()
+        found, cached = self._cache_get(key)
+        if found:
+            return cached, None
+        slot_failure = await self._acquire_slot(deadline)
+        if slot_failure is not None:
+            return None, slot_failure
         try:
             response = await self._http().get(
                 f"{self._base_url}/organizations",
@@ -221,33 +319,42 @@ class RorClient:
             # matching for the life of the process.
             delay = float(retry_after) if retry_after.isdecimal() else _WINDOW_SECONDS
             delay = min(delay, _WINDOW_SECONDS)
-            now = time.monotonic()
-            self._last_429 = now
-            # Lookups already in flight when ROR starts refusing answer 429
-            # too: only the first 429 of a pause lowers the budget and warns.
-            if now >= self._blocked_until:
-                self._lower_budget()
-                self._block_reason = _RATE_LIMITED
+            new_ceiling: int | None = None
+            with self._state_lock:
+                now = time.monotonic()
+                self._last_429 = now
+                # Lookups already in flight when ROR starts refusing answer 429
+                # too: only the first 429 of a pause lowers the budget and warns.
+                if now >= self._blocked_until:
+                    self._lower_budget_locked()
+                    self._block_reason = _RATE_LIMITED
+                    new_ceiling = self._limiter.max_requests
+                self._blocked_until = max(self._blocked_until, now + delay)
+            if new_ceiling is not None:
                 logger.warning(
                     "ROR rate limit reached; skipping ROR lookups for %.0fs, then at most %d "
                     "requests per 5 minutes",
                     delay,
-                    self._limiter.max_requests,
+                    new_ceiling,
                 )
-            self._blocked_until = max(self._blocked_until, now + delay)
             return None, _RATE_LIMITED
         if response.status_code == 403:
             # ROR answers 403 only for addresses it has blocked (bad queries
             # get 400), and its gateway answers 403 for a wrong ROR_URL path:
             # every later request would fail too, so pause without halving.
-            if not (self.blocked and self._block_reason == _BLOCKED):
+            should_warn = False
+            with self._state_lock:
+                now = time.monotonic()
+                if not (now < self._blocked_until and self._block_reason == _BLOCKED):
+                    should_warn = True
+                self._block_reason = _BLOCKED
+                self._blocked_until = max(self._blocked_until, now + _WINDOW_SECONDS)
+            if should_warn:
                 logger.warning(
                     "ROR refused this address (HTTP 403): %r; skipping ROR lookups for %.0fs",
                     response.text[:200],
                     _WINDOW_SECONDS,
                 )
-            self._block_reason = _BLOCKED
-            self._blocked_until = max(self._blocked_until, time.monotonic() + _WINDOW_SECONDS)
             return None, _BLOCKED
         if response.status_code != 200:
             logger.debug("ROR returned HTTP %d for %r", response.status_code, text[:80])
@@ -328,6 +435,7 @@ def _funder_doi(org: dict) -> str | None:
 
 
 _clients: dict[tuple, RorClient] = {}
+_clients_lock = threading.Lock()
 
 
 def get_client(settings: GlobalSettings) -> RorClient:
@@ -335,7 +443,8 @@ def get_client(settings: GlobalSettings) -> RorClient:
     window span the whole process rather than one paper."""
     ror = settings.ror
     key = (ror.url, ror.client_id, ror.requests_per_5min, ror.request_timeout, ror.cache_size)
-    client = _clients.get(key)
-    if client is None:
-        client = _clients[key] = RorClient(settings=settings)
-    return client
+    with _clients_lock:
+        client = _clients.get(key)
+        if client is None:
+            client = _clients[key] = RorClient(settings=settings)
+        return client

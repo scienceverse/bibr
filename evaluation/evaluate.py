@@ -85,10 +85,19 @@ logger = logging.getLogger(__name__)
 #     F1; filename-first 1-to-1 gold join; unsectioned text in layout_recall and
 #     appendix in BODY_SECTION_TYPES; simple explanatory summary companions and
 #     full gold/prediction provenance.
+# v9: Phase 0 evaluator and uncertainty hardening: cluster_bootstrap_ci returns
+#     None / insufficient_clusters whenever n_clusters < 2 (both continuous and
+#     binary); table_metrics v3 adds full-cohort missing_pred accounting,
+#     atomic-token/non-shape-only table matching, and explicit end-to-end
+#     teds_e2e/teds_e2e_macro alongside matched teds; jats_metrics v2 scopes
+#     picture/unheaded exclusions per table/grid, preserves comparators and
+#     table-owned powers, parses European decimal commas without string-wide
+#     locale bleed, and scores statement/body precision with XML-printed
+#     exemptions; aspect_metrics scores furniture URL drops.
 # Reading schema 11 and 12 exports changed no definition. There is no v6 here:
 # the 0.5.0 changelog's metrics_version=6 was a counter shared with scorers that
 # are not in this repository, and the number is skipped to keep the two apart.
-METRICS_VERSION = 8
+METRICS_VERSION = 9
 
 # Suffix for the shadow columns holding a metric's value *before* an abstention
 # suppressed it (see _apply_abstentions). Never emitted in ``per_paper`` — they

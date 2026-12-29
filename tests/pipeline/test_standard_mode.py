@@ -1073,6 +1073,123 @@ async def test_the_funding_rules_need_a_statement():
     assert contents.llm_skipped == {"integrity": 1}
 
 
+def _paper_with(*parts):
+    """A paper with two authors, from (section type, header, sentences)."""
+    from bibr.paper_contents import PaperSection, PaperSentence
+
+    sentences, sections = [], []
+    for number, (section_type, header, texts) in enumerate(parts, 1):
+        sections.append(
+            PaperSection(
+                section_id=number,
+                header=header,
+                level=1,
+                parent_section_id=None,
+                section_type=section_type,
+            )
+        )
+        for text in texts:
+            row = len(sentences) + 1
+            sentences.append(
+                PaperSentence(text_id=row, text=text, section_id=number, paragraph_id=row)
+            )
+    contents = PaperContents(
+        sentences=sentences, sections=sections, tables=[], links=[], sections_text={}
+    )
+    authors = [
+        PaperAuthor(author_id=1, given="Ana", family="Silva", affiliation=""),
+        PaperAuthor(author_id=2, given="Omar", family="Morn", affiliation=""),
+    ]
+    return contents, PaperMetadata(doi="", title="T", authors=authors)
+
+
+async def _read_roles(contents, metadata, **rules):
+    from bibr.extract.research_integrity import extract_structured_integrity
+
+    await extract_structured_integrity(
+        contents, metadata, SkippedLlmClient(), "h", **(rules or {"contribution_rules": True})
+    )
+    return [author.role for author in metadata.authors]
+
+
+async def test_the_contribution_rules_give_each_author_their_roles():
+    from bibr.extract.field_decisions import FieldCandidate, apply_decision, decide_authors
+    from bibr.paper_contents import CanonicalSection
+
+    statement = ["AS: Conceptualization, Software.", "OM: Supervision."]
+    contents, metadata = _paper_with(
+        (CanonicalSection.AUTHOR_CONTRIBUTIONS, "Author contributions", statement)
+    )
+    authors = metadata.authors
+    apply_decision(metadata, decide_authors([FieldCandidate("author", "front_tagger", authors)]))
+
+    assert await _read_roles(contents, metadata) == [
+        ["Conceptualization", "Software"],
+        ["Supervision"],
+    ]
+
+    # In place, on the decided authors, and noted on their receipt.
+    receipt = metadata._field_decisions.get("author")
+    assert receipt.value is authors
+    assert receipt.selected.transforms == ("contribution_roles",)
+    assert metadata._field_decisions.superseded == []
+    assert contents.llm_skipped == {"integrity_parts": 1}
+    assert contents.processing_warnings == []
+
+
+async def test_the_contribution_rules_find_a_statement_inside_another_section():
+    from bibr.paper_contents import CanonicalSection
+
+    contents, metadata = _paper_with(
+        (
+            CanonicalSection.ACKNOWLEDGMENT,
+            "Acknowledgments",
+            [
+                "We thank the participants.",
+                "Author contributions: A.S. and O.M. designed the study.",
+                "Competing interests: O.M. has designed a commercial test.",
+            ],
+        )
+    )
+
+    assert await _read_roles(contents, metadata) == [["designed the study"], ["designed the study"]]
+
+
+async def test_the_contribution_rules_leave_declared_roles_and_groups_alone():
+    from bibr.models import ORGANIZATION_ROLE
+    from bibr.paper_contents import CanonicalSection
+
+    statement = ["All authors: Validation.", "AS: Software."]
+    contents, metadata = _paper_with(
+        (CanonicalSection.AUTHOR_CONTRIBUTIONS, "Author contributions", statement)
+    )
+    # A consortium in the byline: its mark stays the only entry.
+    metadata.authors[1].role = [ORGANIZATION_ROLE]
+    assert await _read_roles(contents, metadata) == [
+        ["Validation", "Software"],
+        [ORGANIZATION_ROLE],
+    ]
+
+    # An input that declares the roles (JATS) keeps them.
+    contents, metadata = _paper_with(
+        (CanonicalSection.AUTHOR_CONTRIBUTIONS, "Author contributions", statement)
+    )
+    metadata.authors[0].role = ["Methodology"]
+    assert await _read_roles(contents, metadata) == [["Methodology"], []]
+
+
+async def test_the_roles_stay_empty_without_the_contribution_rules():
+    from bibr.paper_contents import CanonicalSection
+
+    contents, metadata = _paper_with(
+        (CanonicalSection.AUTHOR_CONTRIBUTIONS, "Author contributions", ["AS: Software."]),
+        (CanonicalSection.FUNDING, "Funding", ["Funded by the Example Foundation."]),
+    )
+
+    assert await _read_roles(contents, metadata, funding_rules=True) == [[], []]
+    assert contents.llm_skipped == {"integrity_parts": 1, "integrity_roles": 1}
+
+
 async def test_nothing_to_parse_is_not_counted_as_skipped():
     from bibr.extract.research_integrity import extract_structured_integrity
 
@@ -1796,6 +1913,59 @@ async def test_a_standard_run_names_no_author_a_blinded_word_file_does_not_print
     assert result["metadata"]["title"] == _TITLE
     assert result["author"] == []
     assert "AUTHORS_EMPTY" in _export_codes(result)
+
+
+_LETTER_TEXT = (
+    "Dear Editor, we read the study of toddlers with interest. Its authors asked how long a "
+    "child looks at a picture and what the child remembers of it later. We repeated the task in "
+    "a second nursery with other pictures and with fewer children. The children looked longer at "
+    "pictures of animals than at pictures of tools, as the study had found. They remembered "
+    "fewer of them, which the study had not found. A longer pause before the test may explain "
+    "this. We would welcome a study that varies the pause and that tests the same children twice."
+)
+_LETTER = (
+    ("doc_title", 18, _TITLE),
+    ("text", 10, _LETTER_TEXT),
+    # The names stand in no part of the paper that bibr takes for its title page.
+    ("paragraph_title", 14, "Funding"),
+    ("text", 10, "This work was supported by the Example Foundation (grant 123)."),
+    ("text", 10, "Ana Ruiz, Zoe Lin"),
+    ("text", 10, _INSTITUTION),
+    ("text", 10, "E-mail address: ruiz@example.org (A. Ruiz)."),
+    ("paragraph_title", 14, "References"),
+    ("reference", 10, _REFERENCES[0]),
+    ("reference", 10, _REFERENCES[1]),
+)
+
+
+class _LetterTagger:
+    """Marks the names and the address only where the letter's text is not in front of them."""
+
+    def tag(self, inp):
+        from tests.front_tagger.helpers import label
+
+        spans = [("TITLE", _TITLE)] if _TITLE in inp.text else []
+        if "Dear Editor" not in inp.text and "Ana Ruiz" in inp.text:
+            spans += [("GIVEN", "Ana"), ("FAMILY", "Ruiz"), ("GIVEN", "Zoe"), ("FAMILY", "Lin")]
+            spans += [("AFFILIATION", _INSTITUTION)]
+        tags = label(inp, *spans)
+        return tags, [1.0] * len(tags)
+
+
+async def test_a_standard_run_reads_the_authors_a_letter_prints_behind_its_text(
+    tmp_path, monkeypatch
+):
+    result = await standard_page_run(tmp_path, monkeypatch, tagger=_LetterTagger(), page=_LETTER)
+
+    assert result["metadata"]["title"] == _TITLE
+    assert [(a["given"], a["family"]) for a in result["author"]] == [
+        ("Ana", "Ruiz"),
+        ("Zoe", "Lin"),
+    ]
+    assert [a["text"] for a in result["affiliation"]] == [_INSTITUTION]
+    codes = _export_codes(result)
+    assert "AUTHORS_FABRICATED" not in codes
+    assert "AUTHORS_EMPTY" not in codes
 
 
 async def test_a_standard_run_whose_tagger_failed_on_a_word_file_says_so(tmp_path, monkeypatch):

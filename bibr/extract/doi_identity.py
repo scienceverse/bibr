@@ -132,16 +132,17 @@ _SELF_MARKERS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 _REPOSITORY_NAME_RE = re.compile(
-    r"\b(?:osf|zenodo|dryad|mendeley(?:\s+data)?|figshare)\b",
+    r"\b(?:osf|zenodo|dryad|mendeley(?:\s+data)?|figshare|dataverse)\b",
     re.IGNORECASE,
 )
 _FUNDER_REGISTRY_PREFIX = "10.13039/"
 # Registrants that mint DOIs only for deposited data, code and materials:
-# Zenodo, OSF projects and registrations, Figshare and Dryad. The OSF-hosted
-# preprint servers (PsyArXiv ``10.31234/osf.io/...``, SocArXiv ``10.31235``, OSF
+# Zenodo, OSF projects and registrations, Figshare, Dryad, Mendeley Data
+# (``10.17632/``), and Dataverse (``10.7910/DVN/``). The OSF-hosted preprint
+# servers (PsyArXiv ``10.31234/osf.io/...``, SocArXiv ``10.31235``, OSF
 # Preprints ``10.31219``, ...) are articles and use registrants of their own.
 _DATA_REGISTRANT_RE = re.compile(
-    r"10\.(?:5281/zenodo\.|17605/osf\.io/|6084/m9\.figshare\.|5061/dryad\.)",
+    r"10\.(?:5281/zenodo\.|17605/osf\.io/|6084/m9\.figshare\.|5061/dryad\.|17632/|7910/dvn/)",
     re.IGNORECASE,
 )
 _REPOSITORY_CONTEXT_RE = re.compile(

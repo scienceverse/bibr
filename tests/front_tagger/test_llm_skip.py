@@ -5,6 +5,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from bibr.clients.llm import LLMClient
 from bibr.extract.core_metadata import CoreMetadataExtractor
 from bibr.front_tagger.assemble import TaggedFrontMatter
@@ -153,8 +155,18 @@ async def test_a_flagged_answer_is_taken_whole_and_reported():
     assert "low_confidence_title" in message and "low_confidence_authors" in message
 
 
-async def test_a_confident_answer_raises_no_flag():
-    ext = _only(_tagged(conf=0.9))
+@pytest.mark.parametrize(
+    ("conf", "problems"),
+    [
+        (0.9, []),
+        # Below the bar at which a language model is asked, and still right as a rule.
+        (0.6, []),
+        # The state of the field tells that there is no abstract.
+        (0.9, ["no_abstract"]),
+    ],
+)
+async def test_an_answer_the_tagger_does_not_doubt_raises_no_flag(conf, problems):
+    ext = _only(_tagged(conf=conf, problems=problems))
     await _core_call(ext)
     assert _codes(ext) == []
 

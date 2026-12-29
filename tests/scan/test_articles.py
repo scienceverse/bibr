@@ -608,3 +608,87 @@ def test_scanned_pages_are_left_to_the_step_for_scans(scanned):
 def test_a_digital_file_without_text_is_unchanged():
     assert not split_digital_pages([]).changed
     assert not split_digital_pages(_digital([_r("image")], [])).changed
+
+
+def test_previous_article_section_heading_mislabeled_doc_title_does_not_drop_real_article():
+    pages = _pages(
+        [
+            _r("header", "J. Physiol. 1962"),
+            _r("doc_title", "Concluding Remarks"),
+            _r("text", "...and so the previous study ends."),
+            _r("paragraph_title", "References"),
+            _r("reference", "Old, A. (1950). J. Physiol. 3, 1-10."),
+            _r("doc_title", "The Action Potential of the Squid Axon"),
+            _r("text", "Our own introduction."),
+        ],
+        [
+            _r("text", "Methods and results."),
+            _r("paragraph_title", "References"),
+            _r("reference", "Jones, B. (1955)."),
+        ],
+    )
+    split = split_articles(pages, {0: SCAN, 1: SCAN})
+    assert _contents(split.pages) == [
+        ["J. Physiol. 1962", "The Action Potential of the Squid Axon", "Our own introduction."],
+        ["Methods and results.", "References", "Jones, B. (1955)."],
+    ]
+    assert {d.reason for d in split.dropped} == {"previous_article"}
+    assert split.title_page == 0
+    assert split.next_article_at is None
+
+
+def test_arbitrary_previous_article_page0_doc_title_does_not_drop_real_article():
+    # Even a non-section subheading of the previous article mislabeled doc_title on page 0
+    # must be treated as previous_article tail, NOT drop the real paper as next_article!
+    pages = _pages(
+        [
+            _r("doc_title", "Binding Kinetics Under Thermal Stress"),
+            _r("text", "...thermal stress reduced affinity."),
+            _r("paragraph_title", "References"),
+            _r("reference", "Old, A. (1950). Prev Ref."),
+            _r("doc_title", "The Action Potential of the Squid Axon"),
+            _r("text", "Our own introduction."),
+        ],
+        [_r("text", "Methods and results.")],
+        [
+            _r("paragraph_title", "References"),
+            _r("reference", "Jones, B. (1955). Our Ref."),
+            _r("doc_title", "Another Unrelated Next Article"),
+            _r("text", "Next article body."),
+        ],
+    )
+    split = split_articles(pages, {0: SCAN, 1: SCAN, 2: SCAN})
+    assert _contents(split.pages) == [
+        ["The Action Potential of the Squid Axon", "Our own introduction."],
+        ["Methods and results."],
+        ["References", "Jones, B. (1955). Our Ref."],
+    ]
+    assert {d.reason for d in split.dropped} == {"previous_article", "next_article"}
+    assert split.title_page == 0
+    assert split.next_article_at == (2, 2)
+
+
+def test_previous_article_page0_tail_spilling_into_page1_real_title_is_preserved():
+    pages = _pages(
+        [
+            _r("text", "...end of the previous article."),
+            _r("doc_title", "Binding Kinetics Under Thermal Stress"),
+            _r("reference", "Old, A. (1950). Prev Ref."),
+        ],
+        [
+            _r("doc_title", "The Action Potential of the Squid Axon"),
+            _r("text", "Our own introduction."),
+        ],
+        [
+            _r("text", "Our results."),
+            _r("reference", "Jones, B. (1955). Our Ref."),
+        ],
+    )
+    split = split_articles(pages, {0: SCAN, 1: SCAN, 2: SCAN})
+    assert _contents(split.pages) == [
+        [],
+        ["The Action Potential of the Squid Axon", "Our own introduction."],
+        ["Our results.", "Jones, B. (1955). Our Ref."],
+    ]
+    assert {d.reason for d in split.dropped} == {"previous_article"}
+    assert split.title_page == 1

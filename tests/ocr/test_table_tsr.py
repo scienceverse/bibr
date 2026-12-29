@@ -105,6 +105,244 @@ class TestDecoding:
         )
         assert chk is not None and chk["consistent"] == 1.0
 
+    def test_years_under_a_spanner_stay_in_the_header_the_model_boxed(self):
+        """10.1016_j.mmr.2026.100085 Table 1: "Number (million)" over the columns 1990 and 2023.
+
+        The column-header box covers both rows; the guard against numeric
+        rows took the years for data and ended the header after the spanner.
+        """
+
+        def decode(second_row: tuple[str, str, str]):
+            dets = [
+                (1, 0.99, (0.00, 0.00, 0.30, 1.00)),
+                (1, 0.99, (0.31, 0.00, 0.65, 1.00)),
+                (1, 0.99, (0.66, 0.00, 1.00, 1.00)),
+                (2, 0.99, (0.00, 0.00, 1.00, 0.24)),
+                (2, 0.99, (0.00, 0.25, 1.00, 0.49)),
+                (2, 0.99, (0.00, 0.50, 1.00, 0.74)),
+                (2, 0.99, (0.00, 0.75, 1.00, 1.00)),
+                (3, 0.95, (0.00, 0.00, 1.00, 0.49)),
+                (5, 0.95, (0.31, 0.00, 1.00, 0.24)),
+            ]
+            words = [
+                ("Indicator", 0.05, 0.05, 0.20, 0.18),
+                ("Number", 0.40, 0.05, 0.55, 0.18),
+                ("(million)", 0.70, 0.05, 0.90, 0.18),
+                *(((second_row[0], 0.05, 0.30, 0.25, 0.42),) if second_row[0] else ()),
+                (second_row[1], 0.40, 0.30, 0.55, 0.42),
+                (second_row[2], 0.75, 0.30, 0.90, 0.42),
+                ("Incidence", 0.05, 0.55, 0.25, 0.68),
+                ("6.20", 0.40, 0.55, 0.50, 0.68),
+                ("9.38", 0.75, 0.55, 0.85, 0.68),
+                ("Prevalence", 0.05, 0.80, 0.27, 0.92),
+                ("125.68", 0.40, 0.80, 0.55, 0.92),
+                ("288.65", 0.75, 0.80, 0.90, 0.92),
+            ]
+            return decode_table_objects(table_objects(dets), words)
+
+        years = decode(("", "1990", "2023"))
+        assert years.rebuilt is not None
+        assert (years.n_rows, years.rebuilt.header_rows) == (4, 2)
+        assert "<th>1990</th><th>2023</th>" in years.rebuilt.html
+        classes = decode(("Fit", "1", "2"))
+        assert classes.rebuilt is not None
+        assert classes.rebuilt.header_rows == 2
+        # A first data row of counts under the same spanner is still data.
+        counts = decode(("N", "120", "135"))
+        assert counts.rebuilt is not None
+        assert counts.rebuilt.header_rows == 1
+
+    def test_bounded_one_row_header_lookahead_promotes_label_rows_and_rejects_data_rows(self):
+        """Strictly bounded 1-row lookahead at ``in_box`` promotes whole-number label rows
+        (``Item | 1 | 2 | 3``, repeated years, supported dose levels) under a genuine
+        geometric spanner, while strictly rejecting observation rows like
+        ``["Alice", "1", "2", "4"]`` or unspanned / boundary-crossing / non-distinct rows."""
+        from bibr.ocr.table_headers import flatten_header_levels
+
+        def decode_case(
+            rows_text: list[list[str]],
+            *,
+            spanners: list[tuple[int, int, int, int]] | None = None,
+            header_rows_in_box: int = 1,
+        ):
+            nrows = len(rows_text)
+            ncols = len(rows_text[0])
+            rh = 1.0 / nrows
+            cw = 1.0 / ncols
+            dets: list[tuple[int, float, tuple[float, float, float, float]]] = [
+                (1, 0.99, (c * cw, 0.0, (c + 1) * cw, 1.0)) for c in range(ncols)
+            ]
+            dets += [(2, 0.99, (0.0, r * rh, 1.0, (r + 1) * rh - 0.01)) for r in range(nrows)]
+            dets.append((3, 0.95, (0.0, 0.0, 1.0, header_rows_in_box * rh - 0.01)))
+            for r0, r1, c0, c1 in spanners or ():
+                dets.append((5, 0.95, (c0 * cw, r0 * rh, (c1 + 1) * cw, (r1 + 1) * rh - 0.01)))
+            words = [
+                (
+                    text,
+                    c * cw + 0.08 * cw,
+                    r * rh + 0.2 * rh,
+                    c * cw + 0.85 * cw,
+                    r * rh + 0.75 * rh,
+                )
+                for r, row in enumerate(rows_text)
+                for c, text in enumerate(row)
+                if text
+            ]
+            return decode_table_objects(table_objects(dets), words)
+
+        # 1. "Item | 1 | 2 | 3" below a geometric spanner promotes header_rows: 1 -> 2.
+        promoted = decode_case(
+            [
+                ["", "", "Factor", ""],
+                ["Item", "1", "2", "3"],
+                ["pH", "4.3", "4.2", "4.6"],
+                ["Salt", "1.1", "1.4", "1.7"],
+            ],
+            spanners=[(0, 0, 1, 3)],
+        )
+        assert promoted.rebuilt is not None
+        assert promoted.rebuilt.header_rows == 2
+        assert "<th>Item</th><th>1</th><th>2</th><th>3</th>" in promoted.rebuilt.html
+        contents = [
+            flatten_header_levels(promoted.rebuilt.grid[:2]),
+            *promoted.rebuilt.grid[2:],
+        ]
+        chk = check_html_contents_consistency(
+            {"html": promoted.rebuilt.html, "contents": contents, "header_rows": 2}
+        )
+        assert chk is not None and chk["consistent"] == 1.0
+
+        # 2. Repeated year block under two geometric spanners promotes header_rows: 1 -> 2.
+        years = decode_case(
+            [
+                ["Indicator", "Cases", "", "Deaths", ""],
+                ["", "1990", "2023", "1990", "2023"],
+                ["Global", "6.20", "9.38", "1.10", "1.45"],
+            ],
+            spanners=[(0, 0, 1, 2), (0, 0, 3, 4)],
+        )
+        assert years.rebuilt is not None
+        assert years.rebuilt.header_rows == 2
+
+        # 3. Supported dose pattern under geometric spanner promotes header_rows: 1 -> 2.
+        doses = decode_case(
+            [
+                ["Outcome", "", "Dose (mg/kg)", "", "", ""],
+                ["", "0", "1", "3", "10", "30"],
+                ["Alive", "99", "95", "80", "40", "12"],
+            ],
+            spanners=[(0, 0, 1, 5)],
+        )
+        assert doses.rebuilt is not None
+        assert doses.rebuilt.header_rows == 2
+
+        # 4. Data row ["Alice", "1", "2", "4"] is strictly REJECTED.
+        alice_124 = decode_case(
+            [
+                ["", "", "Scores", ""],
+                ["Alice", "1", "2", "4"],
+                ["Bob", "4.3", "4.2", "4.6"],
+            ],
+            spanners=[(0, 0, 1, 3)],
+        )
+        assert alice_124.rebuilt is not None
+        assert alice_124.rebuilt.header_rows == 1
+
+        # 5. Even consecutive ["Alice", "1", "2", "3"] is rejected (non-header stub).
+        alice_123 = decode_case(
+            [
+                ["", "", "Scores", ""],
+                ["Alice", "1", "2", "3"],
+                ["Bob", "4.3", "4.2", "4.6"],
+            ],
+            spanners=[(0, 0, 1, 3)],
+        )
+        assert alice_123.rebuilt is not None
+        assert alice_123.rebuilt.header_rows == 1
+
+        # 6. Without a genuine geometric spanner (weak blank text only), strictly REJECTED.
+        no_spanner = decode_case(
+            [
+                ["", "", "Factor", ""],
+                ["Item", "1", "2", "3"],
+                ["pH", "4.3", "4.2", "4.6"],
+            ],
+            spanners=[],
+        )
+        assert no_spanner.rebuilt is not None
+        assert no_spanner.rebuilt.header_rows == 1
+
+        # 7. Row span crossing the proposed header/body boundary (rows 1..2) is REJECTED.
+        crossing_span = decode_case(
+            [
+                ["", "", "Factor", ""],
+                ["Item", "1", "2", "3"],
+                ["", "4.3", "4.2", "4.6"],
+                ["Salt", "1.1", "1.4", "1.7"],
+            ],
+            spanners=[(0, 0, 1, 3), (1, 2, 0, 0)],
+        )
+        assert crossing_span.rebuilt is not None
+        assert crossing_span.rebuilt.header_rows == 1
+
+        # 8. No body row remaining after in_box -> strictly REJECTED.
+        no_body = decode_case(
+            [
+                ["", "", "Factor", ""],
+                ["Item", "1", "2", "3"],
+            ],
+            spanners=[(0, 0, 1, 3)],
+        )
+        assert no_body.rebuilt is not None
+        assert no_body.rebuilt.header_rows == 1
+
+        # 9. Next row lacks independent body structure (same integer run or non-numeric) -> REJECTED.
+        same_dist = decode_case(
+            [
+                ["", "", "Factor", ""],
+                ["Item", "1", "2", "3"],
+                ["Bob", "2", "3", "4"],
+            ],
+            spanners=[(0, 0, 1, 3)],
+        )
+        assert same_dist.rebuilt is not None
+        assert same_dist.rebuilt.header_rows == 1
+
+        text_body = decode_case(
+            [
+                ["", "", "Options", ""],
+                ["Item", "1", "2", "3"],
+                ["Row A", "Yes", "No", "Maybe"],
+            ],
+            spanners=[(0, 0, 1, 3)],
+        )
+        assert text_body.rebuilt is not None
+        assert text_body.rebuilt.header_rows == 1
+
+        # 10. Col-0 header rowspan (rows 0..1) stays intact inside thead on promotion.
+        header_rowspan = decode_case(
+            [
+                ["Item", "", "Factor", ""],
+                ["", "1", "2", "3"],
+                ["pH", "4.3", "4.2", "4.6"],
+            ],
+            spanners=[(0, 1, 0, 0), (0, 0, 1, 3)],
+        )
+        assert header_rowspan.rebuilt is not None
+        assert header_rowspan.rebuilt.header_rows == 2
+        assert '<th rowspan="2">Item</th>' in header_rowspan.rebuilt.html
+        chk2 = check_html_contents_consistency(
+            {
+                "html": header_rowspan.rebuilt.html,
+                "contents": [
+                    flatten_header_levels(header_rowspan.rebuilt.grid[:2]),
+                    *header_rowspan.rebuilt.grid[2:],
+                ],
+                "header_rows": 2,
+            }
+        )
+        assert chk2 is not None and chk2["consistent"] == 1.0
+
     def test_a_group_heading_gets_the_whole_width_only_when_its_text_needs_it(self):
         # 5 rows x 3 cols:
         #   Row 0: Header (Metric, A, B)
@@ -1187,6 +1425,9 @@ class TestDoubtfulTables:
         assert not self._doubtful(row=0.69, words=("",))
         assert not self._doubtful(row=0.69, names=("1", "2", "3", "4", "5", "All"))
         assert not self._doubtful(row=0.69, heading=True)
+        # Legitimate missing-value / reference placeholders must not falsely trigger doubtful.
+        for placeholder in ("-", "—", "–", "NA", "N/A", "n/a", "ND", "NR", "NS", "Ref."):
+            assert not self._doubtful(row=0.69, words=(placeholder,)), placeholder
 
     def test_an_added_row_or_column_is_an_unsure_one(self):
         assert self._doubtful(column=0.89, missed_row=4)
@@ -1273,14 +1514,17 @@ class TestPageModel:
             logits[0, 6, 2] = -0.1  # just below one half
             logits[0, 8, 1] = -0.1  # a column can still fill a gap,
             logits[0, 9, 1] = -3.0  # but not with a score below 0.1
-            logits[0, 7, 10] = 5.0  # a row of a turned table
+            logits[0, 7, 10] = 5.0  # a row of a turned table (preserved for turn=0 fallback)
+            logits[0, 10, 0] = 5.0  # whole table box (ignored)
+            logits[0, 11, 8] = 5.0  # rotated whole table box (ignored)
+            logits[0, 12, 14] = 5.0  # rotated caption (ignored)
             return [logits, boxes]
 
         rec = self._recognizer(monkeypatch, tmp_path, run=run)
         page = Image.new("L", (850, 1100), 255)
         [first, second] = rec.recognize_batch([(page, 0), (page, 0)])
         assert first == second == rec.recognize(page)
-        assert [obj.cls for obj in first] == [2, 4, 1]
+        assert [obj.cls for obj in first] == [2, 4, 10, 1]
         assert first[0].score == pytest.approx(0.953, abs=1e-3)
         assert first[0][2:] == pytest.approx((0.1, 0.2, 0.9, 0.3))
         assert all(x.shape == (1, 3, 768, 768) and x.dtype == np.float32 for x in seen)

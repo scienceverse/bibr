@@ -109,6 +109,84 @@ def test_credit_roles_map_term_names_and_common_phrasings_in_credit_order():
     assert credit_roles([]) == []
 
 
+@pytest.mark.parametrize(
+    "role",
+    [
+        "writing – original draft, review, and editing",
+        "original draft and review, editing",
+        "writing the original draft, reviewing and editing",
+    ],
+)
+def test_credit_roles_read_both_writing_roles_from_one_phrase(role):
+    assert credit_roles([role]) == [
+        f"{CREDIT_BASE_URI}writing-original-draft/",
+        f"{CREDIT_BASE_URI}writing-review-editing/",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("role", "expected_slugs"),
+    [
+        ("designed the study", ["conceptualization"]),
+        ("study design", ["conceptualization"]),
+        ("Study concept and design", ["conceptualization"]),
+        ("curated data", ["data-curation"]),
+        ("data management", ["data-curation"]),
+        ("analyzed the data", ["formal-analysis"]),
+        ("the data were analysed", ["formal-analysis"]),
+        ("Statistical analysis", ["formal-analysis"]),
+        ("analysis and interpretation of results", ["formal-analysis"]),
+        ("secured funding", ["funding-acquisition"]),
+        ("collected the data", ["investigation"]),
+        ("data collection", ["investigation"]),
+        ("performed experiments", ["investigation"]),
+        ("collected the samples", ["investigation"]),
+        ("developed the methods", ["methodology"]),
+        ("experimental design", ["methodology"]),
+        ("Administrative support", ["project-administration"]),
+        ("coordinated the project", ["project-administration"]),
+        ("contributed reagents", ["resources"]),
+        ("provided materials", ["resources"]),
+        ("wrote the code", ["software"]),
+        ("oversaw the study", ["supervision"]),
+        ("validated the results", ["validation"]),
+        ("also made the figures", ["visualization"]),
+        ("prepared the figures", ["visualization"]),
+        ("wrote the paper", ["writing-original-draft"]),
+        ("drafted the manuscript", ["writing-original-draft"]),
+        ("Drafting of the paper", ["writing-original-draft"]),
+        ("manuscript preparation", ["writing-original-draft"]),
+        ("The text was drafted", ["writing-original-draft"]),
+        ("critically revised", ["writing-review-editing"]),
+        ("edited the manuscript", ["writing-review-editing"]),
+        ("reviewed the paper", ["writing-review-editing"]),
+        ("commented on the draft", ["writing-review-editing"]),
+        ("Writing\u2010review", ["writing-review-editing"]),
+    ],
+)
+def test_credit_roles_maps_common_academic_phrases(role, expected_slugs):
+    assert credit_roles([role]) == [f"{CREDIT_BASE_URI}{slug}/" for slug in expected_slugs]
+
+
+@pytest.mark.parametrize(
+    "non_role",
+    [
+        "tea",
+        "is the guarantor",
+        "obtained ethical approval",
+        "approved the final manuscript",
+        "read and approved the final version",
+        "contributed equally",
+        "reviewed the literature",
+        "analyzed blood samples",
+        "designed a questionnaire",
+        "misconception",
+    ],
+)
+def test_credit_roles_does_not_overmatch_ambiguous_or_non_role_phrases(non_role):
+    assert credit_roles([non_role]) == []
+
+
 def test_arxiv_id_from_doi_or_the_page_one_stamp():
     assert arxiv_id("10.48550/arXiv.2101.12345", []) == "2101.12345"
     assert arxiv_id(None, ["arXiv:2101.12345v2 [cs.CL] 3 Feb 2021"]) == "2101.12345"

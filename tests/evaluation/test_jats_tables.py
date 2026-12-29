@@ -210,3 +210,13 @@ def test_a_number_in_a_table_that_belongs_nowhere_counts_against_precision():
     asked, other = grid("I | A\nx1 | 11"), grid("Q | R\nz | 99")
     out = score_places([[asked]], [(0, asked), (None, other)])
     assert (out.asked, out.placed, out.given) == (1, 1, 2)
+
+
+def test_headerless_continuation_grid_inherits_column_names_preserving_physical_head():
+    asked = grid("Var | p\nA | 0.01\nB | 0.02", head=1)
+    first = grid("Var | p\nA | 0.01", head=1)
+    second = grid("B | 0.02", head=0)
+    out = places(asked, first, second)
+    assert (out.asked, out.given, out.placed) == (2, 2, 2)
+    assert (out.asked_named, out.given_named, out.named) == (2, 2, 2)
+    assert second.head == 0  # physical header depth untouched

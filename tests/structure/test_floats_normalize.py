@@ -397,14 +397,90 @@ class TestMergeTableContinuations:
         out = merge_table_continuations(tables)
         assert len(out) == 2
 
-    def test_column_count_mismatch_is_not_merged(self):
+    @pytest.mark.parametrize(
+        "caption",
+        [
+            "Table 2. Cont.",
+            "Table 2 continued",
+            "TABLE 2 Continued",
+            "Table 2. Continued.",
+            "Table 2 | Contd",
+            "Table 2 (Cont.)",
+            "Table 2 Uses (cont'd)",
+            "Table 2 Uses (continued )",
+        ],
+    )
+    def test_a_caption_that_says_continued_joins_the_first_page(self, caption):
+        """The label and the word and nothing else, or the word in brackets
+        at the end: 10.3390_nano16231606 prints "Table 2. Cont." over every
+        later page of Table 2."""
+        tables = [_tbl(1, 4, "Table 2. Plant-mediated gold systems"), _tbl(2, 5, caption)]
+        out = merge_table_continuations(tables)
+        assert [t.caption for t in out] == ["Table 2. Plant-mediated gold systems"]
+        assert len(out[0].df) == 2
+
+    @pytest.mark.parametrize(
+        "caption",
+        [
+            "Table 2. Continued use of the drug by group",
+            "Table 2 Trials that were continued",
+            "Table 2. Cont. rates by site",
+            "Table 2. Contact details",
+            "Table 2. Uses, continued",
+            "Table 2 (continued). Uses",
+        ],
+    )
+    def test_the_word_among_other_words_is_not_a_continuation(self, caption):
+        tables = [_tbl(1, 4, "Table 2. Plant-mediated gold systems"), _tbl(2, 5, caption)]
+        assert len(merge_table_continuations(tables)) == 2
+
+    def test_a_wider_continuation_page_is_joined_by_position(self):
+        """A page read with another column count is still a page of the table
+        its caption names; the first page's rows end in empty cells."""
         df_wide = pd.DataFrame([["a", "b", "c"]], columns=["x", "y", "z"])
         tables = [
             _tbl(1, 4, "Table 2 Caption"),
             _tbl(2, 5, "Table 2 Caption (Continued)", df_wide),
         ]
-        out = merge_table_continuations(tables)
-        assert len(out) == 2
+        (table,) = merge_table_continuations(tables)
+        assert list(table.df.columns) == ["c1", "c2", "Unnamed: 2"]
+        assert table.df.values.tolist() == [["x", "y", ""], ["x", "y", "z"], ["a", "b", "c"]]
+        assert table.tbl_html.count("<table") == 2
+        assert table.page_number == 4
+
+    def test_a_narrower_continuation_page_ends_in_empty_cells(self):
+        first = pd.DataFrame([["a", "1", "2"]], columns=["Species", "Uses", "Parts"])
+        narrow = pd.DataFrame([["b", "3"]], columns=["Species", "Uses Parts"])
+        tables = [
+            _tbl(1, 4, "Table 2. Species", first),
+            _tbl(2, 5, "Table 2. Cont.", narrow),
+            _tbl(3, 6, "Table 2. Cont.", first.replace("a", "c")),
+        ]
+        (table,) = merge_table_continuations(tables)
+        assert list(table.df.columns) == ["Species", "Uses", "Parts"]
+        # The narrow page repeats the header's words, so no header row comes back.
+        assert table.df.values.tolist() == [["a", "1", "2"], ["b", "3", ""], ["c", "1", "2"]]
+
+    def test_a_headerless_page_of_another_width_restores_no_header(self):
+        first = pd.DataFrame([["a", "1", "2"]], columns=["Species", "Uses", "Parts"])
+        headerless = pd.DataFrame([["b", "3"]])
+        tables = [_tbl(1, 4, "Table 2. Species", first), _tbl(2, 5, "Table 2. Cont.", headerless)]
+        (table,) = merge_table_continuations(tables)
+        assert table.df.values.tolist() == [["a", "1", "2"], ["b", "3", ""]]
+
+    def test_a_ragged_join_keeps_several_header_levels(self):
+        first = pd.DataFrame(
+            [["a", "1"]], columns=pd.MultiIndex.from_tuples([("Group", "Name"), ("Group", "N")])
+        )
+        wide = pd.DataFrame([["b", "2", "3"]], columns=["Name", "N", "Group"])
+        tables = [_tbl(1, 4, "Table 2. Groups", first), _tbl(2, 5, "Table 2. Cont.", wide)]
+        (table,) = merge_table_continuations(tables)
+        assert list(table.df.columns) == [
+            ("Group", "Name"),
+            ("Group", "N"),
+            ("Unnamed: 2", "Unnamed: 2"),
+        ]
+        assert table.df.values.tolist() == [["a", "1", ""], ["b", "2", "3"]]
 
     def test_headerless_continuation_recovers_promoted_header_row(self):
         """A continuation page with no header row has its first data row

@@ -308,3 +308,51 @@ def test_public_instructions_do_not_send_readers_to_the_invite_only_demo():
     ]
     for path in paths:
         assert "try.bibr.org" not in path.read_text(encoding="utf-8"), path
+
+
+# --------------------------------------------------------------------------
+# REST API: options, limits and routes
+# --------------------------------------------------------------------------
+
+
+def test_rest_reference_names_every_upload_option_and_limit():
+    import pytest
+
+    pytest.importorskip("starlette")
+    from bibr.serve.ingress import _FORM_OPTION_NAMES, _MAX_FORM_FIELDS
+
+    rest = _read("docs/reference/rest-api.md")
+    fields = _table_col_codes(rest, "| Field | Type | Required | Description |", col=0)
+    assert fields == {"file", *_FORM_OPTION_NAMES}
+    for page in (rest, _read("docs/guides/deployment.md")):
+        limits = re.findall(r"(\d+)\s+text\s+parts", page)
+        assert limits == [str(_MAX_FORM_FIELDS)]
+
+
+def test_job_docs_give_the_default_number_of_retained_results():
+    from bibr.config import JobsOptions
+
+    default = str(JobsOptions.model_fields["max_retained"].default)
+    rest = re.search(
+        r"`JOBS_MAX_RETAINED` results \(default `(\d+)`\)", _read("docs/reference/rest-api.md")
+    )
+    guide = re.search(r"\| `JOBS_MAX_RETAINED` \| `(\d+)` \|", _read("docs/guides/deployment.md"))
+    assert rest and rest.group(1) == default
+    assert guide and guide.group(1) == default
+
+
+def test_rest_reference_has_a_section_for_every_public_route():
+    import pytest
+
+    pytest.importorskip("fastapi")
+    from fastapi import FastAPI
+
+    from bibr.serve.jobs import MemoryJobStore, register_job_routes
+
+    app = FastAPI()
+    register_job_routes(app, store=MemoryJobStore(), upload_store=object(), tracker=object())
+    rest = _read("docs/reference/rest-api.md")
+    for path, operations in app.openapi()["paths"].items():
+        for method in operations:
+            heading = f"#### `{method.upper()} {path.replace('{job_id}', '{id}')}`"
+            assert heading in rest, heading

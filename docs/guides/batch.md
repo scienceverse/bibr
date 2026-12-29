@@ -291,13 +291,14 @@ Concurrency adapts to the serve:
   does not count as a failed paper. A full hour waiting for a slot
   exhausts a submission attempt.
 - **502/503/504** answers to a submit or poll (an open circuit breaker on
-  the serve answers 502), connection errors, and a job the serve failed
-  because a service or model it needs was down (OCR server unreachable, a
-  layout model or LLM server that could not start: the job's error says
-  `"outage": true`) are *transient*: in-flight shrinks by one and the paper
-  is retried with backoff up to `--retries` times (default 3). If it never
-  recovers, the last transient code is recorded, and the next run picks the
-  paper up again.
+  the serve answers 502), a **408** to a submit (the upload stopped on its way;
+  bibr 0.9.6 and older record it as a final failure), connection errors, and
+  a job the serve failed because a service or model it needs was down (OCR
+  server unreachable, a layout model or LLM server that could not start: the
+  job's error says `"outage": true`) are *transient*: in-flight shrinks by one
+  and the paper is retried with backoff up to `--retries` times (default 3). If
+  it never recovers, the last transient code is recorded, and the next run
+  picks the paper up again.
 - Every success grows in-flight by one, back toward `--max-concurrency`.
 - A job the serve failed with **504** ran out of the serve's
   `PIPELINE_TIMEOUT`, which counts the wait for a free pipeline slot as well

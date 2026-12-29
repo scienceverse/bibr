@@ -32,6 +32,14 @@ column name, and names the tables to check first.
   `bibr inspect` and the demo show it. It never holds back a result. In our tests it
   named 15% of the tables. Nearly half of these had a mistake, and one in ten of the
   others.
+- Standard mode gives authors their roles. It reads the author-contributions statement,
+  as a list ("Conceptualization: A.P., B.L.") or as sentences ("A.P. designed the
+  study"), and fills `role` and `credit_roles`, which only XL mode did. No language
+  model is involved. In 200 new papers it found 97% of the roles in the publisher's XML,
+  and 98% of the roles it gave were right.
+- XL mode reads the roles with the same rules, which find more of them than its language
+  model and get fewer wrong. It asks the model only where the rules read nothing.
+  `CONTRIBUTION_RULES=false` asks the model for every paper, as before.
 - `evaluation.jats_metrics` scores p-values, test statistics, tables, headings,
   paragraphs, statements and grant numbers against the publisher's XML. New
   measures: numbers in the right row and column of a table, with and without the
@@ -62,15 +70,87 @@ column name, and names the tables to check first.
   rows empty.
 - A note below the last row that belongs to the table's area gets a row of its own.
   Before, its words ran into the cells above.
+- bibr warns about authors and abstracts only where it has found something wrong.
+  `VAL_AUTHOR_MISSING` gives the names in the byline that the list of authors lacks,
+  `VAL_AUTHOR_UNGROUNDED` the authors that the paper does not print, or that stand in
+  another place of the byline. `VAL_ABSTRACT_SUSPECT` comes when the paper does not
+  print the words of the abstract, when it stops in the middle of a sentence, when it
+  holds keywords, dates, an address or a licence, or when it is very long. On 272
+  papers we had not used before, these warnings and `VAL_AUTHOR_UNCHECKED` named 92
+  papers instead of 215, and 82 of them had such a mistake; before, it was 111. The
+  extracted data are the same.
+- `VAL_ABSTRACT_SUSPECT` has new reasons: `other_text`, `no_sentence_end` and
+  `length_gt_4000`. The reasons `cross_boundary` and `length_gt_2500` are gone.
+- In Standard mode, `FRONT_TAGGER_FLAGGED` comes when the model for the first pages
+  holds its answer for more likely wrong than right, or when bibr found a fault in it.
+  Before, it came below 90% confidence.
+- `bibr serve` does not start when `JOBS_TTL_SECONDS` is below 1. With such a value,
+  a finished job was gone before its client could fetch the result. Remove the
+  setting for the default of one hour, or set the time you want.
+- `bibr serve` answers `408` when no part of a request body arrives for 60 seconds,
+  or when an upload does not finish arriving within 10 minutes.
+  `bibr batch --serve-url` sends such a paper again. bibr 0.9.6 and older record it
+  as failed (`http_408`): update the client, or run the batch again with
+  `--retry-failed`.
+- `POST /papers/jobs/status` and `POST /papers/jobs/results` take bodies up to
+  1 MiB. The 500 ids they accept need about 18 KB.
+- With `PIPELINE_RESTART_WORKERS=true`, async jobs that still wait in the queue when
+  the worker dies stay `queued` and run on the new worker. Before, all of them
+  failed with it. The papers in work still fail with `503`, and so do the waiting
+  ones when no new worker is ready after 10 minutes.
+- `docker-compose.yml` gives `bibr serve` 40 seconds to stop, so that open requests
+  (`POST /papers/extract`) can finish. With Docker's default of 10 seconds it was
+  killed. The server does not wait for async jobs: they end when it stops, and have
+  to be sent again.
+- The mode switch and preset selector of the web demo are off while papers are read
+  on ZeroGPU. They changed the page only: the GPU worker keeps the startup
+  configuration.
 
 ### Fixed
 
+- **`bibr serve` keeps taking uploads.** Clients that stopped sending or trickled
+  bytes indefinitely in the middle of an upload could block all others until they
+  hung up. After a clean-up of `/tmp` had removed the server's upload folder, every
+  upload failed until a restart; the server now makes the folder again, and refuses
+  to write, sweep, or delete inside a folder replaced by a symlink or another user.
+- **Large inputs hold up the other requests of `bibr serve` less.** Large JSON
+  bodies on the two bulk job routes are refused, and the step that looks for the
+  title and authors in very long HTML, XML, ePub and Word files is faster and runs
+  beside the other work.
+- Malformed requests get `400` instead of `500` or `503`: JSON that is nested too
+  deeply, half an emoji in a job id, a table name or an option, and a form with a
+  character set that cannot be read. Half an emoji in a file name is replaced with
+  `U+FFFD`; before, the status of that job could not be read.
+- **The web demo shows the settings it uses.** After somebody switched the mode or
+  chose a preset, other pages still showed the old settings, also after a reload. So
+  a paper could go to a cloud LLM, OCR endpoint, or Crossref while the page said
+  something else. The page is now up to date after a reload, shows endpoint URLs and
+  Crossref enrichment, and reads no paper while the page shows stale settings.
+- Choosing another file in the web demo stops the paper that is still being read.
+  Before, its result came up beside the name of the new file.
+- `save_paper` and `save_references` of the MCP server keep the old file when the new
+  one cannot be written, for example on a full disk, and leave no part of a file
+  behind that blocks the next try. A file with a second hard link, or in a folder
+  that takes no new file, is written in place as before.
+- The REST API reference now documents the two bulk job routes
+  (`POST /papers/jobs/status` and `POST /papers/jobs/results`) alongside the upload
+  timeout and worker-restart behaviour.
+- Authors, addresses and the contact line of a title page are rows of their own where
+  each is printed in its own text box, or the addresses are numbered. Some ran together,
+  and an address or the corresponding author was missing. E-mail addresses that the page
+  breaks before their last part ("jdoe@west. ac.uk") are read whole.
+- The second e-mail address of an author no longer goes to another author. In
+  "Corresponding author: Ana Lindqvist, ana1@gmail.com, alindqvist@uni.edu", bibr gave the
+  second one to somebody without an address and marked them as corresponding too.
 - Numbers with "11" in a table stay whole. In some fonts the two ones stand far
   apart, and bibr read "0.311" as "0.31 1" and "11.4" as "1 1.4". This concerned
   about one table in 40, in journals of Dove, BMC and SpringerOpen.
 - A comma in a table stays with its number or word. In some fonts bibr read "1,614" as
   "1 , 614" and "adults," as "adults ,". This concerned about one paper in ten, mostly
   in its texts.
+- PDFs made with "Microsoft Print to PDF" and the font Calibri keep all their letters.
+  bibr read "attention" as "aƩenƟon" and "after" as "aŌer", up to 1,800 times in one
+  manuscript. This concerned 2 of 300 manuscripts from PsyArXiv.
 - The last row of a table keeps its decimal points and commas. When the detected
   table ended in the middle of that row, bibr read "0.855" as "0 855" and "2,4" as
   "24". This concerned about one paper in 200.
@@ -82,6 +162,14 @@ column name, and names the tables to check first.
   tables in 23 of 787 papers get their title.
 - A page head that the layout model takes for text on one page no longer stands in the
   middle of a sentence. This concerned most papers of JMIR's journals.
+- An abstract printed without a heading stands in a section of type `abstract`. The new
+  layout of the *Frontiers* journals prints none: `metadata.abstract` was right, but the
+  sentences stood in the section of the title. In 300 papers, 98% of the sentences of
+  such abstracts are in the right section now, up from 82%. A section headed "Abstract"
+  that had lost its type gets it back.
+- An abstract in XL mode no longer starts with its heading. The 2B model copied
+  "Abstract", "Resumen" or "RESUMO" along with the text in 18 of 720 papers. In two
+  others it gave a line of bibr's own prompt in place of the abstract.
 - A saved web page that does not name its encoding keeps its accents. It is read as
   windows-1252, and as a Central European, Baltic or Turkish encoding only when its
   letters fit one of those clearly better. The parser's guess, used until now, was
@@ -113,6 +201,14 @@ column name, and names the tables to check first.
 
 **Sections and headings**
 
+- The text of a letter below "Dear Editor," is body text (`section_type` `intro`). In many
+  letters it had no type. A list of "Author ORCIDs" is a note about the authors
+  (`endnote`), and dates ("Published: July 24, 2026") and versions ("Reviewed preprint
+  v1") never belong to the part printed above them.
+- "Transparency and openness", which psychology journals ask for, is
+  `data_availability`. In Standard mode it could be an acknowledgment. "Case report" and
+  "Case presentation" below the abstract or introduction are `method`, as in PubMed. A
+  list of abbreviations has no type (`unknown`): it could count as discussion.
 - **Headings nest as they are printed.** In a paper without section numbers bibr put
   every heading between two parts on level 2: the subsections of "Participants"
   stood beside it, and the "Method" and "Results" of each study beside "Study 1".
@@ -180,6 +276,14 @@ column name, and names the tables to check first.
   6026-10700-001-000D" and "GSK study identifier: [218585]". A number from a source
   it does not recognise ("a fellowship (CD-5678) from ...") is no longer given to the
   funder named in the sentence before.
+- **Funders.** Standard mode finds more of the funders that a statement names, and lists
+  fewer names that are none. "Ministry of Science, Innovation and Universities" is one
+  funder; it was read as two. Projects ("through the GRIPBOT project"), those who got the
+  money ("a grant of the Alpine Trust to Harbour University"), places and authors are no
+  longer funders. Grant numbers stand with the right funder more often. In 200 new papers
+  bibr found 89% of the funders in the publisher's XML (86% before), and gave 79% of the
+  grant numbers to the right one (75% before). It read 91 of 133 statements without a
+  mistake (65 before).
 
 **References and citations**
 
@@ -201,18 +305,35 @@ column name, and names the tables to check first.
   initials. So is one by a name with a letter such as "ỳ" or "ễ" ("Nguyễn et al., 2020").
   A citation that a page break cuts in two is linked, and a reference whose
   number could not be read takes the one between its neighbours' numbers.
+- **More citations in the text are found, and fewer go to the wrong reference.** In 165
+  papers that nobody had looked at before, 99.0% of the citations are linked to the right
+  reference, before 97.8%. 106 of 164 papers have no mistake there, before 82.
+- Every place that cites a work is a row of its own. A sentence that cites a work twice
+  gave one row in `xref`. Now each citation has a row, with its own `start` and `end`.
+- Papers that cite with numbers in parentheses get more of their citations. Once a paper
+  has shown that it cites this way, "CRISPR-Cas9 (47)", "(PHQ-9; 58)" and "the disease
+  stage (17–19)" count too. Raised numbers with only spaces between them are read as a
+  list, and so is a list that a column or page break cuts into several pieces.
+- More citations by author and year, most of them in Standard mode: names with the
+  initials in front ("Fu, Z., J. Silver, and A. Berg"), citations in running text ("as
+  reported in Kell et al., 2012, the …"), brackets that are never closed, organisations by
+  the short form that their entry prints, and a work that the list gives one year earlier
+  or later.
 - Citations in figure and table captions and in footnotes are linked for PDF, Word
   and web pages too: by author and year, in square brackets, as raised numbers, and
-  as "ref. 12". Numbers in parentheses are not read there. The figures, tables,
-  equations, sections and supplements that a caption or a note names ("Groups as in
-  Table 1", "see Table S4") are linked as well, but not a figure or table that comes
-  from another work.
+  as "ref. 12". Numbers in parentheses are read there when the text cites only with them.
+  The figures, tables, equations, sections and supplements that a caption or a note names
+  ("Groups as in Table 1", "see Table S4") are linked as well, but not a figure or table
+  that comes from another work.
 - Fewer links to a wrong reference. Powers of ten ("[10−4, 10−1]"), values ("SE =
   [3, 3, 3]"), list labels ("groups: [1] A, [2] B"), numbered names ("IPV1, IPV2"),
   the numbers in a compound's name and the compound numbers of a review are no
   citations. Nor are the digits of gene names ("ABA2", "aao1,2,3") in a paper that
-  cites in brackets. Of two works by the same first author in one year, the citation
+  cites in brackets. Of several works by the same first author in one year, the citation
   goes to the one whose authors come in the order named.
+- Nor are the steps of a scale ("(1–5)"), ranges to try out ("[1, 8], [2, 8], [1, 6]"),
+  kinds of ICC ("ICC (2,1)"), degrees of freedom behind a space ("F [1, 13] = 5.2"), the
+  numbers of a list ("(1) age; (2) sex") and decimals that lost their space ("were.67").
 - In PDFs, the marks of affiliations on the first two pages, and those of the
   corresponding author and of equal contributions, are no longer exported as
   references from the text to a footnote. The notes themselves stay in `footnote`.
@@ -237,6 +358,12 @@ column name, and names the tables to check first.
 - Where a manuscript has its abstract on a page of its own, bibr reads it there. It could
   take a statement, a word count or the highlights from the pages before for the abstract
   (10 of the same 200).
+- More abstracts are complete in Standard mode. An abstract is read on past a box beside it
+  and over the end of a column or a page, and a statement for the public behind it is left
+  out. Of 520 papers whose publisher gives the abstract, 480 are right instead of 454.
+- A letter or an editorial without an abstract gets none. In 66 of 74 such papers Standard
+  mode took the opening of the text for the abstract, and the text then stood under a
+  heading "Abstract" that nobody had printed. This still happens in 11 of them.
 - More authors of manuscripts in Standard mode. A list of authors in double spacing is read
   to its end, "Reed, A., Heron, B. C." gives two authors instead of up to four, and a title
   page with one card for each author (name, ORCID iD or e-mail address, university) gives
@@ -245,6 +372,10 @@ column name, and names the tables to check first.
   and the number of a footnote are no longer part of the title, a title printed twice is read
   once, and a first word that was missing is there. A note as large as the title ("This
   manuscript is under review") could leave a paper without title, authors and abstract.
+- **Letters and editorials that name their authors at the end.** Standard mode reads the
+  names below the last paragraph, with their addresses. It left such papers without
+  authors, or without addresses. In 90 letters and short papers that nobody had looked at
+  before, 304 of the 387 authors are right, before 273, and no paper got worse.
 - More affiliations and e-mail addresses. Affiliation lists at the end of an article are
   found in more places: in Nature's journals, where only the page footer points to them, in
   PNAS, where the letters of the ORCID icon stood in the byline, and in BMJ journals when the
@@ -271,6 +402,14 @@ column name, and names the tables to check first.
   address in "Edited by ..." is no affiliation of the authors.
 - The corresponding author of Springer papers is taken from the envelope printed
   beside the name.
+- **Papers that print their title page in two languages.** Most Chinese journals, and many
+  German ones, print title, authors and abstract in English as well. Standard mode could
+  not choose between the two versions and left all of these fields empty, in 23 of 101
+  papers in Chinese, German, French, Portuguese and Spanish. Now it takes the version whose
+  author list it can read whole, or, for a guideline that is signed by a society and names
+  nobody, the version whose title it has read. It also reads the names under a Chinese
+  title, and the author for correspondence from the notes of a Chinese title page and from
+  the address under "Korrespondenzadresse" at the end of a German paper.
 - In standard mode the journal ("PNAS 2026 Vol. 123") and the year ("(2027) 59:5") are
   also read from the head or foot of the page. "Science Advances" is no longer cut to
   "Science".
@@ -342,6 +481,10 @@ column name, and names the tables to check first.
 - A sample size with a space in it is read whole: "n = 11 360" was `n = 11`.
 - A hyphen at a line end that waits for the next word keeps its space: "pre- and
   post-test", not "pre-and post-test" or "mesoand micro-level".
+- Chinese and Japanese text no longer has a space at every line end ("自我 效能" for
+  "自我效能"), nor between the letters of a line that the PDF stretches to the column's width.
+  Citations in the wide brackets of Chinese journals ("［1-3］") are linked to their
+  reference: 11 of 23 Chinese papers had not a single citation linked.
 - Letters with accents are read in Elsevier papers that set them with TeX's fonts ("Müller"
   was "M€uller"), and where a PDF draws the accents of a line after its letters
   ("Ćurčić").
@@ -365,6 +508,9 @@ column name, and names the tables to check first.
   Before, some of these sentences were joined to the next one, and the number could
   start the next sentence or stand in a row of its own. A sentence no longer ends inside
   a word ("Huatuo" / "GPT-o1") or behind the letter of a panel ("(D)").
+- In Chinese and Japanese papers a sentence also ends at the full stops ("。") that the
+  sentence model misses. In 23 Chinese papers it missed one in five, so that two or more
+  sentences stood in one row of `text`.
 - Icons and other glyphs without a meaning are dropped from titles, headings,
   abstracts and footnotes as well, and counted in `TEXT_LAYER_PRIVATE_USE_DROPPED`.
 - The line numbers of more manuscripts stay out of the text. bibr left them in where the
@@ -377,9 +523,23 @@ column name, and names the tables to check first.
   whole: a DOI at the lower edge was "htt//di/101017/s0033". In 645 recent papers this
   changes 188, most often a note or a caption. In 13 of 420 papers such pieces also gave
   every reference of a page the text of the whole page.
+- A printed line that two text boxes both hold is read once, in the paragraph, caption, note
+  or reference it belongs to. Where the boxes of the layout model overlap, it stood twice in
+  the text, often in the middle of a sentence: "… at the lake. Boats were counted from Boats
+  were counted from the shore." This concerned one paper in five. A paragraph or a reference
+  that two such boxes hold between them is one again, and a heading no longer opens the text
+  below it as well. When one of the boxes cut letters off the line ("terfrau, A. (2018)" for
+  "Musterfrau, A. (2018)"), the whole line stays.
 - An author line is read also when the PDF's font lacks some of the raised numbers behind
   the names. The page then prints empty boxes for them. bibr left such a line out, and the
   paper had no authors.
+- A printed line that no text box of the layout model holds is read, where it was missing
+  from the text before: a line at the edge of a paragraph, an abstract, a reference, a note
+  or a caption, or a heading. This was so in 14% of the manuscripts from PsyArXiv, where it
+  is mostly the DOI at the end of a reference, and in 3% of the other papers.
+- `credit_roles` names the CRediT role "Writing – review & editing" also where a paper
+  prints "review, and editing", "review, editing" or "reviewing and editing". This is for
+  all modes.
 
 **Evaluation**
 

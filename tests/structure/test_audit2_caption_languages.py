@@ -102,3 +102,69 @@ def test_a_figure_caption_in_another_language_read_as_body_text_captions_its_fig
 )
 def test_caption_label_reads_captions_in_other_languages(caption, kind, label):
     assert caption_label(caption, kind) == label
+
+
+@pytest.mark.parametrize(
+    "caption",
+    [
+        "Tab. 1 Herstellung von Kalibrierstandards",
+        "Tab. 1: Herstellung von Kalibrierstandards",
+        "Tab. 1. Characteristics of the sample.",
+        "Tab.1 Goldkonzentrationen im Urin",
+    ],
+)
+@pytest.mark.parametrize("label", ["text", "figure_title"])
+def test_an_abbreviated_table_caption_captions_its_table(caption, label):
+    """10.34865 (MAK Collection): every caption opens "Tab. 1 …" and was read as body text."""
+    contents = _parse(
+        [
+            [
+                _region("text", "Some body text before the table.", [100, 100, 900, 200]),
+                _region(label, caption, [100, 300, 900, 330]),
+                _region("table", _TABLE_HTML, [100, 340, 900, 600]),
+            ]
+        ]
+    )
+    assert [table.caption for table in contents.tables] == [caption]
+    assert contents.tables[0].label == "1"
+    assert caption not in _body(contents)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Tab. 1 zeigt die Ergebnisse der Messung.",
+        "Tab. 1 shows the results of the measurement.",
+        "Tab. 1 und Tab. 2 fassen die Daten zusammen.",
+    ],
+)
+def test_a_sentence_that_opens_with_an_abbreviated_mention_stays_body_text(sentence):
+    contents = _parse(
+        [
+            [
+                _region("text", sentence, [100, 100, 900, 130]),
+                _region("figure_title", "Table 1. The sample.", [100, 300, 900, 330]),
+                _region("table", _TABLE_HTML, [100, 340, 900, 600]),
+            ]
+        ]
+    )
+    assert [table.caption for table in contents.tables] == ["Table 1. The sample."]
+    assert sentence in " ".join(_body(contents))
+
+
+def test_a_bare_abbreviated_table_label_composes_with_its_title():
+    contents = _parse(
+        [
+            [
+                _region("figure_title", "Tab. 3", [100, 300, 400, 320]),
+                _region(
+                    "text", "Clearance-Parameter und Deposition in der Lunge", [100, 322, 600, 340]
+                ),
+                _region("table", _TABLE_HTML, [100, 350, 900, 600]),
+            ]
+        ]
+    )
+    assert [table.caption for table in contents.tables] == [
+        "Tab. 3 Clearance-Parameter und Deposition in der Lunge"
+    ]
+    assert contents.tables[0].label == "3"

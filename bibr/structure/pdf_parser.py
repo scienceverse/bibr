@@ -66,6 +66,7 @@ from bibr.paper_contents import (
 )
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.assembler import DocumentAssembler
+from bibr.structure.box_rows import end_rows_with_boxes
 from bibr.structure.caption_continuations import (
     find_caption_continuations,
     is_bare_figure_label,
@@ -587,6 +588,7 @@ class PDFParser(HeadingHandlersMixin):
         reference entries) are emitted as single sentences in document
         order without consulting *all_segments*.
         """
+        all_segments = end_rows_with_boxes(self.assembler, all_segments)
         if contents.pdf_uri_links:
             all_segments = keep_link_labels_together(
                 self.assembler, all_segments, contents.pdf_uri_links
@@ -1194,15 +1196,16 @@ class PDFParser(HeadingHandlersMixin):
         box = bbox_to_tuple(self.json_result[page_idx][region_idx].bbox_2d)
         if (
             box is None
-            or not self._TABLE_CAPTION_RE.match(text)
-            or self._TABLE_GOES_ON_RE.fullmatch(text)
+            or opening_label(text, "table") is None
             or _margin_key(text) in self._repeated_margin_texts()
         ):
             return False
         return any(
             other[1] >= box[1] and min(box[2], other[2]) > max(box[0], other[0])
             for region in self.json_result[page_idx]
-            if region.label == "table" and (other := bbox_to_tuple(region.bbox_2d))
+            if (region.native_label if region.native_label in LABEL_TREATMENT else region.label)
+            == "table"
+            and (other := bbox_to_tuple(region.bbox_2d))
         )
 
     def _is_table_note_footer(self, page_idx: int, region_idx: int, content: str) -> bool:

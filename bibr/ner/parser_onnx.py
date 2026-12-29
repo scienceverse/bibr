@@ -11,6 +11,7 @@ parameters taken from the bundle manifest.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from collections.abc import Sequence
 from functools import partial
@@ -29,6 +30,62 @@ from .decode import decode_bio_spans, map_fields_to_paper_ref
 from .tags import BIO_TAGS
 
 logger = logging.getLogger(__name__)
+
+_NON_ORT_CPU_PROVIDERS = frozenset(
+    {
+        "CUDAExecutionProvider",
+        "MLXExecutionProvider",
+        "OpenVINOExecutionProvider",
+        "CoreMLExecutionProvider",
+    }
+)
+
+
+def _session_uses_cpu_dynamic_int8(
+    session: object,
+    device: str | None,
+    model_path: Path | None,
+) -> bool:
+    """True when *session* runs on ORT CPU with dynamic INT8 activation scaling.
+
+    ORT's ``DynamicQuantizeLinear`` computes a single tensor-wide quantization
+    scale across the entire ``(batch, seq, hidden)`` tensor, so batch size > 1
+    couples every reference's emissions and decoded fields to its neighbours.
+    """
+    if device == "cuda":
+        return False
+    get_providers = getattr(session, "get_providers", None)
+    if callable(get_providers):
+        providers = get_providers() or ()
+        if any(p in _NON_ORT_CPU_PROVIDERS for p in providers):
+            return False
+
+    from bibr.utils.onnx_graph_opt import cpu_int8_enabled, graph_opt_enabled
+
+    if model_path is None:
+        return graph_opt_enabled() and cpu_int8_enabled()
+
+    from bibr.utils.openvino_runtime import is_ort_quantized_onnx
+
+    if is_ort_quantized_onnx(model_path):
+        return True
+    if not (graph_opt_enabled() and cpu_int8_enabled()):
+        return False
+
+    from bibr.utils.onnx_providers import _has_external_data
+
+    try:
+        if not model_path.is_file():
+            return False
+        resolved = model_path.resolve()
+        size = resolved.stat().st_size
+    except OSError:
+        return False
+    if size < 5_000_000 and os.environ.get("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "") != "1":
+        return False
+    return not (
+        _has_external_data(model_path) or (resolved != model_path and _has_external_data(resolved))
+    )
 
 
 def count_truncated(texts: list[str], offsets: list, max_seq_len: int) -> int:
@@ -56,6 +113,7 @@ class OnnxRefParser:
     #: References the last ``parse_batch`` cut off at ``max_seq_len`` tokens.
     last_truncated_count = 0
     _intra_threads: int | None = None
+    _cpu_dynamic_int8: bool | None = None
 
     def __init__(
         self,
@@ -94,9 +152,25 @@ class OnnxRefParser:
             model_name="NER reference parser (ONNX)",
             cpu_settings=self._cpu_settings,
         )
+        self._cpu_dynamic_int8 = _session_uses_cpu_dynamic_int8(
+            self.session, self.device, self._model_path
+        )
         self._input_names = [i.name for i in self.session.get_inputs()]
         self._cpu_session = None
         self._cpu_session_lock = threading.Lock()
+
+    def _uses_cpu_dynamic_int8(self) -> bool:
+        """True when this instance executes ORT CPU dynamic INT8 graphs."""
+        if getattr(self, "device", None) == "cuda":
+            return False
+        flag = getattr(self, "_cpu_dynamic_int8", None)
+        if flag is not None:
+            return bool(flag)
+        return _session_uses_cpu_dynamic_int8(
+            getattr(self, "session", None),
+            getattr(self, "device", None),
+            getattr(self, "_model_path", None),
+        )
 
     def check_graph(self) -> None:
         """Run the graph on references, in two shapes ``parse_batch`` sends.
@@ -174,7 +248,15 @@ class OnnxRefParser:
         slots = [i for i, t in enumerate(ref_texts) if t and t.strip()]
         slots.sort(key=lambda i: len(ref_texts[i]))
         on_gpu = getattr(self, "device", None) == "cuda"
-        step = max(1, batch_size if on_gpu else min(batch_size, 8))
+        # On CPU with ORT dynamic INT8 (DynamicQuantizeLinear), activations use
+        # one tensor-wide quantization scale per batch, so batch > 1 makes each
+        # reference's emissions and decoded fields drift with its neighbours.
+        if on_gpu:
+            step = max(1, batch_size)
+        elif self._uses_cpu_dynamic_int8():
+            step = 1
+        else:
+            step = max(1, min(batch_size, 8))
         from contextlib import nullcontext
 
         from bibr.utils.onnx_providers import (

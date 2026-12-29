@@ -1,0 +1,521 @@
+{
+  "paper_id": "v13_boundary_cases",
+  "schema_version": "13.0",
+  "source": {
+    "file_name": "v13_boundary_cases.pdf",
+    "sha256": "4b227777d4dd1fc61c6f884f48641d02b4d121d3fd328cb08b5531fcacdabf8a",
+    "input_format": "pdf"
+  },
+  "metadata": {
+    "title": "Boundary Conformance Cases for Schema v13",
+    "title_formatted": "Boundary Conformance Cases for <i>Schema v13</i>",
+    "abstract": "We evaluate v13 boundary cases across text, tables, statistics, and URLs.",
+    "abstract_formatted": "We evaluate v13 boundary cases across <i>text</i>, tables, statistics, and URLs.",
+    "keywords": [
+      "schema-v13",
+      "conformance",
+      "meta-research"
+    ],
+    "doi": "10.1234/v13.boundary.2026",
+    "pmid": "90001234",
+    "pmcid": "PMC9000123",
+    "arxiv": "2601.00123",
+    "language": "en",
+    "paper_type": "empirical",
+    "article_type": "research-article",
+    "oecd_l1": "Social Sciences",
+    "oecd_l2": "Psychology and Cognitive Sciences",
+    "journal": "Journal of Schema Conformance",
+    "volume": "13",
+    "issue": "1",
+    "first_page": "1",
+    "last_page": "12",
+    "issn": "2049-3630",
+    "publisher": "Scienceverse Press",
+    "published": "2026-12-01",
+    "published_date": "2026-12-01",
+    "license": "CC-BY-4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "license_spdx": "CC-BY-4.0",
+    "funding_statement": "Supported by Open Science Grant OSG-2026-01.",
+    "coi_statement": "The authors declare no competing interests.",
+    "ethics_statement": "Approved by the Institutional Review Board (IRB-2026-42).",
+    "data_availability": "All boundary fixtures and code are archived at https://osf.io/abcde."
+  },
+  "author": [
+    {
+      "author_id": 1,
+      "given": "Ada",
+      "family": "Lovelace",
+      "suffix": null,
+      "literal": null,
+      "email": "ada@example.org",
+      "corresponding": true,
+      "orcid": "https://orcid.org/0000-0002-1825-0097",
+      "role": [
+        "methodology",
+        "software"
+      ],
+      "credit_roles": [
+        "https://credit.niso.org/contributor-roles/methodology/",
+        "https://credit.niso.org/contributor-roles/software/"
+      ]
+    }
+  ],
+  "affiliation": [
+    {
+      "affiliation_id": 1,
+      "text": "Department of Methodology, Example University",
+      "institution": "Example University",
+      "department": "Department of Methodology",
+      "city": "Eindhoven",
+      "country": "Netherlands",
+      "author_ids": [
+        1
+      ],
+      "ror": "https://ror.org/02c2pew55"
+    }
+  ],
+  "funding": [
+    {
+      "funding_id": 1,
+      "funder": "Open Science Grant Foundation",
+      "award_ids": [
+        "OSG-2026-01"
+      ],
+      "funder_doi": "10.13039/100000001"
+    }
+  ],
+  "section": [
+    {
+      "section_id": 1,
+      "header": "Abstract",
+      "level": 1,
+      "parent_section_id": null,
+      "section_type": "abstract"
+    },
+    {
+      "section_id": 2,
+      "header": "Results",
+      "level": 1,
+      "parent_section_id": null,
+      "section_type": "results"
+    }
+  ],
+  "text": [
+    {
+      "text_id": 1,
+      "paragraph_id": 1,
+      "section_id": 1,
+      "page_number": 1,
+      "kind": "abstract",
+      "text": "We evaluate v13 boundary cases across text, tables, statistics, and URLs.",
+      "formatted": "We evaluate v13 boundary cases across <i>text</i>, tables, statistics, and URLs."
+    },
+    {
+      "text_id": 2,
+      "paragraph_id": 2,
+      "section_id": 2,
+      "page_number": 1,
+      "kind": "body",
+      "text": "Across trials, scores dropped significantly, t(42) = −2.35, p < .001, d ≥ 0.80, p ≤ .05, while control differed insignificantly, p > .05 (see https://osf.io/abcde).",
+      "formatted": null
+    },
+    {
+      "text_id": 3,
+      "paragraph_id": 3,
+      "section_id": 2,
+      "page_number": 2,
+      "kind": "body",
+      "text": "Follow-up confirmed t(42) = −2.35, p ≤ .05, and r = −0.41 (see Table 1 and Table 2).",
+      "formatted": null
+    },
+    {
+      "text_id": 4,
+      "paragraph_id": 4,
+      "section_id": null,
+      "page_number": 3,
+      "kind": "reference",
+      "text": "Keller, M. (2024). Boundary checks in meta-research. Journal of Checks, 12(1), 1–14. https://doi.org/10.1234/jc.2024.001",
+      "formatted": null
+    },
+    {
+      "text_id": 5,
+      "paragraph_id": 5,
+      "section_id": null,
+      "page_number": 2,
+      "kind": "caption",
+      "text": "Table 1. HTML-only table whose structured cell matrix is empty.",
+      "formatted": null
+    },
+    {
+      "text_id": 6,
+      "paragraph_id": 6,
+      "section_id": null,
+      "page_number": 2,
+      "kind": "caption",
+      "text": "Table 2. Multi-level continued table spanning pages 2 and 3.",
+      "formatted": null
+    },
+    {
+      "text_id": 7,
+      "paragraph_id": 7,
+      "section_id": null,
+      "page_number": 2,
+      "kind": "footnote",
+      "text": "* Negative values use the Unicode minus sign (−).",
+      "formatted": null
+    }
+  ],
+  "bib": [
+    {
+      "bib_id": 1,
+      "text_id": 4,
+      "bib_type": "journal_article",
+      "doi": "10.1234/jc.2024.001",
+      "title": "Boundary checks in meta-research",
+      "authors": "Keller, M.",
+      "editors": null,
+      "publisher": null,
+      "year": 2024,
+      "year_suffix": null,
+      "date": null,
+      "published_date": "2024",
+      "container": "Journal of Checks",
+      "volume": "12",
+      "issue": "1",
+      "first_page": "1",
+      "last_page": "14",
+      "edition": null,
+      "version": null,
+      "url": "https://doi.org/10.1234/jc.2024.001",
+      "is_in_press": false,
+      "arxiv": null,
+      "pmid": null,
+      "series": null,
+      "access_date": null,
+      "note": null
+    },
+    {
+      "bib_id": 2,
+      "text_id": null,
+      "bib_type": "dataset",
+      "doi": "10.17605/osf.io/abcde",
+      "title": "Schema v13 Boundary Dataset",
+      "authors": "Lovelace, A.",
+      "editors": null,
+      "publisher": "OSF",
+      "year": 2026,
+      "year_suffix": null,
+      "date": null,
+      "published_date": "2026",
+      "container": null,
+      "volume": null,
+      "issue": null,
+      "first_page": null,
+      "last_page": null,
+      "edition": null,
+      "version": "1.0",
+      "url": "https://osf.io/abcde",
+      "is_in_press": false,
+      "arxiv": null,
+      "pmid": null,
+      "series": null,
+      "access_date": null,
+      "note": null
+    }
+  ],
+  "bib_author": [
+    {
+      "bib_author_id": 1,
+      "bib_id": 1,
+      "position": 1,
+      "given": "M.",
+      "family": "Keller",
+      "suffix": null,
+      "literal": null
+    },
+    {
+      "bib_author_id": 2,
+      "bib_id": 2,
+      "position": 1,
+      "given": "A.",
+      "family": "Lovelace",
+      "suffix": null,
+      "literal": null
+    }
+  ],
+  "xref": [
+    {
+      "xref_id": 1,
+      "target_id": 1,
+      "xref_type": "table",
+      "contents": "Table 1",
+      "text_id": 3,
+      "start": 63,
+      "end": 70
+    },
+    {
+      "xref_id": 2,
+      "target_id": 2,
+      "xref_type": "table",
+      "contents": "Table 2",
+      "text_id": 3,
+      "start": 75,
+      "end": 82
+    },
+    {
+      "xref_id": 3,
+      "target_id": 1,
+      "xref_type": "footnote",
+      "contents": "*",
+      "text_id": 3,
+      "start": null,
+      "end": null
+    }
+  ],
+  "url": [
+    {
+      "url_id": 1,
+      "href": "https://example.org/journal-header-archive",
+      "link_text": null,
+      "text_id": null,
+      "table_id": null,
+      "start": null,
+      "end": null,
+      "where": "furniture"
+    },
+    {
+      "url_id": 2,
+      "href": "https://osf.io/abcde",
+      "link_text": null,
+      "text_id": 2,
+      "table_id": null,
+      "start": 142,
+      "end": 162,
+      "where": "body"
+    },
+    {
+      "url_id": 3,
+      "href": "https://example.org/table-appendix",
+      "link_text": "appendix",
+      "text_id": null,
+      "table_id": 2,
+      "start": null,
+      "end": null,
+      "where": "table"
+    },
+    {
+      "url_id": 4,
+      "href": "https://doi.org/10.1234/jc.2024.001",
+      "link_text": null,
+      "text_id": 4,
+      "table_id": null,
+      "start": 85,
+      "end": 120,
+      "where": "references"
+    }
+  ],
+  "figure": [],
+  "table": [
+    {
+      "table_id": 1,
+      "label": "1",
+      "section_id": 2,
+      "text_id": 5,
+      "html": "<table><thead><tr><th>Metric</th><th>Estimate</th><th>p</th></tr></thead><tbody><tr><td>Baseline</td><td>−0.42</td><td>&lt;.001</td></tr></tbody></table>",
+      "contents": [],
+      "caption": "Table 1. HTML-only table whose structured cell matrix is empty.",
+      "page_number": 2,
+      "header_rows": 1
+    },
+    {
+      "table_id": 2,
+      "label": "2",
+      "section_id": 2,
+      "text_id": 6,
+      "html": "<table><thead><tr><th rowspan=\"2\">Cohort</th><th colspan=\"2\">Control</th><th colspan=\"2\">Treatment</th><th colspan=\"2\">Comparison</th></tr><tr><th>M</th><th>SD</th><th>M</th><th>SD</th><th>t</th><th>p</th></tr></thead><tbody><tr><td>Block 1</td><td>10.20</td><td>1.80</td><td>12.40</td><td>2.05</td><td>−3.12</td><td>&lt;.001</td></tr><tr><td>Block 2</td><td>11.00</td><td>2.10</td><td>11.95</td><td>1.90</td><td>−1.98</td><td>≤.05</td></tr></tbody></table>\n<table><thead><tr><th rowspan=\"2\">Cohort</th><th colspan=\"2\">Control</th><th colspan=\"2\">Treatment</th><th colspan=\"2\">Comparison</th></tr><tr><th>M</th><th>SD</th><th>M</th><th>SD</th><th>t</th><th>p</th></tr></thead><tbody><tr><td>Block 3</td><td>10.85</td><td>1.95</td><td>11.10</td><td>2.00</td><td>−0.45</td><td>&gt;.05</td></tr><tr><td>Block 4</td><td>9.90</td><td>1.75</td><td>11.80</td><td>1.85</td><td>−2.84</td><td>.006</td></tr></tbody></table>",
+      "contents": [
+        [
+          "Cohort",
+          "Control / M",
+          "Control / SD",
+          "Treatment / M",
+          "Treatment / SD",
+          "Comparison / t",
+          "Comparison / p"
+        ],
+        [
+          "Block 1",
+          "10.20",
+          "1.80",
+          "12.40",
+          "2.05",
+          "−3.12",
+          "<.001"
+        ],
+        [
+          "Block 2",
+          "11.00",
+          "2.10",
+          "11.95",
+          "1.90",
+          "−1.98",
+          "≤.05"
+        ],
+        [
+          "Block 3",
+          "10.85",
+          "1.95",
+          "11.10",
+          "2.00",
+          "−0.45",
+          ">.05"
+        ],
+        [
+          "Block 4",
+          "9.90",
+          "1.75",
+          "11.80",
+          "1.85",
+          "−2.84",
+          ".006"
+        ]
+      ],
+      "caption": "Table 2. Multi-level continued table spanning pages 2 and 3.",
+      "page_number": 2,
+      "header_rows": 2
+    }
+  ],
+  "footnote": [
+    {
+      "footnote_id": 1,
+      "label": "*",
+      "text_id": 7
+    }
+  ],
+  "equation": [
+    {
+      "equation_id": 1,
+      "label": "1",
+      "latex": "d = (\\mu_1 - \\mu_0) / \\sigma",
+      "section_id": 2,
+      "paragraph_id": 2,
+      "text_id": null,
+      "page_number": 1
+    }
+  ],
+  "stat": [
+    {
+      "stat_id": 1,
+      "text_id": 2,
+      "start": null,
+      "end": null,
+      "grp_id": 1,
+      "verbatim": null,
+      "lhs": "t",
+      "df": "42",
+      "comp": "=",
+      "rhs": "−2.35"
+    },
+    {
+      "stat_id": 2,
+      "text_id": 2,
+      "start": null,
+      "end": null,
+      "grp_id": 1,
+      "verbatim": null,
+      "lhs": "p",
+      "df": null,
+      "comp": "<",
+      "rhs": ".001"
+    },
+    {
+      "stat_id": 3,
+      "text_id": 2,
+      "start": null,
+      "end": null,
+      "grp_id": 2,
+      "verbatim": null,
+      "lhs": "d",
+      "df": null,
+      "comp": "≥",
+      "rhs": "0.80"
+    },
+    {
+      "stat_id": 4,
+      "text_id": 2,
+      "start": null,
+      "end": null,
+      "grp_id": 2,
+      "verbatim": null,
+      "lhs": "p",
+      "df": null,
+      "comp": "≤",
+      "rhs": ".05"
+    },
+    {
+      "stat_id": 5,
+      "text_id": 2,
+      "start": null,
+      "end": null,
+      "grp_id": 3,
+      "verbatim": null,
+      "lhs": "p",
+      "df": null,
+      "comp": ">",
+      "rhs": ".05"
+    },
+    {
+      "stat_id": 6,
+      "text_id": 3,
+      "start": 20,
+      "end": 33,
+      "grp_id": 4,
+      "verbatim": "t(42) = −2.35",
+      "lhs": "t",
+      "df": "42",
+      "comp": "=",
+      "rhs": "−2.35"
+    }
+  ],
+  "supplement": [
+    {
+      "supplement_id": 1,
+      "label": "Supplementary Data 1",
+      "text_id": null,
+      "caption": "Boundary test bundle.",
+      "doi": "10.17605/osf.io/abcde",
+      "url": "https://osf.io/abcde",
+      "file_name": "boundary_cases.csv",
+      "media_type": "text/csv"
+    }
+  ],
+  "subject": [
+    {
+      "subject_id": 1,
+      "scheme": "open-science-badge",
+      "term": "Open Data",
+      "code": null
+    }
+  ],
+  "contributor": [],
+  "review": [],
+  "review_text": [],
+  "metadata_match": [],
+  "affiliation_match": [],
+  "funding_match": [],
+  "bib_match": [],
+  "extraction": {
+    "producer": {
+      "name": "bibr",
+      "version": "0.10.0",
+      "build_sha": null
+    },
+    "converter": null,
+    "completed_at": "2026-12-28T00:00:00Z",
+    "ocr": null,
+    "llm": null,
+    "warnings": []
+  }
+}

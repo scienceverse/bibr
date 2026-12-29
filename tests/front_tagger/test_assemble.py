@@ -1322,6 +1322,26 @@ def test_a_loose_email_goes_to_the_longer_of_two_names_it_holds():
     assert [a.email for a in got.byline.authors] == [None, "omsteinberg@example.org"]
 
 
+def test_the_second_email_of_an_author_is_not_a_shorter_name_s():
+    inp = tagger_input(
+        ("doc_title", "Title words"),
+        ("text", "Bohai Lin, Suwlin Tang"),
+        ("text", "Univ A"),
+        ("text", "* Correspondence: tang@inst.example; tang.suwlin@example.org"),
+    )
+    got = _with_rules(
+        inp,
+        ("GIVEN", "Bohai"),
+        ("FAMILY", "Lin"),
+        ("GIVEN", "Suwlin"),
+        ("FAMILY", "Tang"),
+        ("AFFILIATION", "Univ A"),
+        ("EMAIL", "tang@inst.example"),
+        ("EMAIL", "tang.suwlin@example.org"),
+    )
+    assert [a.email for a in got.byline.authors] == [None, "tang@inst.example"]
+
+
 def _title_reasons(title_region: str, title: str) -> list[str]:
     inp = tagger_input(("doc_title", title_region), ("text", "Ana Lima"))
     tags = label(inp, ("TITLE", title), ("GIVEN", "Ana"), ("FAMILY", "Lima"))

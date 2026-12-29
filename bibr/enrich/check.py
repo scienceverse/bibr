@@ -65,6 +65,44 @@ from bibr.enrich.schemas import strip_notice_prefix
 
 CHECK_STATUSES = ("matched", "fields_disagree", "doi_unregistered", "not_found", "unchecked")
 
+# Canonical ``extraction.enrichment.lookups[].outcome`` values aligned with
+# :mod:`bibr.enrich.references`.
+LOOKUP_OUTCOMES = (
+    "doi_hit",
+    "doi_unverified",
+    "doi_rejected",
+    "doi_vetoed",
+    "doi_404",
+    "search_hit",
+    "fingerprint_hit",
+    "raw_hit",
+    "clean_miss",
+    "rate_limited",
+    "error",
+    "timeout",
+    "unchecked",
+)
+
+# Strategy-1 veto reasons that indicate the printed DOI resolves to a different
+# work (or an incompatible record) even without a year difference.
+_WRONG_WORK_VETO_REASONS = frozenset(
+    {
+        "doi_mismatch",
+        "title_mismatch",
+        "first_author_mismatch",
+        "author_mismatch",
+        "title_and_author_mismatch",
+        "about_the_work",
+        "vetoed_work_type",
+        "edition_conflict",
+        "printed_fields_conflict",
+    }
+)
+_UNCHECKED_LOOKUP_OUTCOMES = frozenset(
+    {"doi_unverified", "rate_limited", "error", "timeout", "unchecked"}
+)
+_UNVERIFIED_MATCH_SCORE_BELOW = 0.8
+
 # A title this similar (0-100) or more agrees; below the minor bound it is
 # noted, and below the major bound it names another work.
 TITLE_MAJOR_BELOW = 70
@@ -516,17 +554,40 @@ def _edition_dated(bib: dict, record_type: object) -> bool:
     )
 
 
-def _rejected_doi_notes(bib: dict, lookup: dict, reference: str) -> list[dict]:
-    """The differences between a reference and the record its printed DOI
-    resolved to, which enrichment did not accept because it is dated more than
-    a year from the printed year (lookup outcome ``doi_rejected``).
+def _rejected_doi_lead_author(lookup: dict) -> str | None:
+    """Lead author name recorded on a rejected DOI lookup, if any."""
+    first = lookup.get("record_first_author")
+    if isinstance(first, str) and norm_squash(first) not in ("", *_NOT_NAMES):
+        return first.strip()
+    raw_authors = lookup.get("record_authors") or []
+    if isinstance(raw_authors, list):
+        for entry in raw_authors:
+            if isinstance(entry, str) and norm_squash(entry) not in ("", *_NOT_NAMES):
+                return entry.strip()
+            if isinstance(entry, dict):
+                name = entry.get("family") or entry.get("literal")
+                if isinstance(name, str) and norm_squash(name) not in ("", *_NOT_NAMES):
+                    return name.strip()
+    return None
 
-    A year note always, with both years: minor when the record is a book (its
-    year is the registered edition's) or dated two years before the printed
-    year (an online-first date), major otherwise. When the record's title is
-    another work's, the DOI note comes first: the printed DOI names that work.
-    When the titles agree, the DOI is the cited work's and the year is what
-    differs, so there is no DOI note."""
+
+def _rejected_doi_notes(
+    bib: dict, lookup: dict, reference: str, previous_authors: str = ""
+) -> list[dict]:
+    """The differences between a reference and the record its printed DOI
+    resolved to, which enrichment vetoed (lookup outcome ``doi_rejected`` or
+    ``doi_vetoed``).
+
+    Emits title, first-author, and/or year notes according to what actually
+    disagrees:
+    - When the record's title, first author, or work-type/edition/locator
+      points to another work, a major ``doi`` note comes first.
+    - A ``year`` note is emitted only when both years are known and actually
+      differ (or the veto reason is ``year_mismatch``): minor when the record
+      is a book (registered edition's year) or dated two years before the
+      printed year (online-first), major otherwise.
+    """
+    reason = lookup.get("reason")
     title, record_title = bib.get("title"), lookup.get("record_title")
     title_note = None
     if title and record_title:
@@ -534,23 +595,71 @@ def _rejected_doi_notes(bib: dict, lookup: dict, reference: str) -> list[dict]:
         if score is not None and score < TITLE_MINOR_BELOW:
             severity = "major" if score < TITLE_MAJOR_BELOW else "minor"
             title_note = _note("title", title, record_title, severity)
-    notes = []
-    if title_note is not None and title_note["severity"] == "major":
-        notes.append(_note("doi", bib.get("doi"), None, "major"))
+        elif reason in ("title_mismatch", "title_and_author_mismatch", "about_the_work"):
+            title_note = _note("title", title, record_title, "major")
+
+    author_note = None
+    lead_author = _rejected_doi_lead_author(lookup)
+    printed_authors = bib.get("authors") or ""
+    author_text = " ".join(t for t in (printed_authors, reference) if t)
+    first_text = previous_authors if repeats_previous_author(bib, reference) else author_text
+    if lead_author and first_text:
+        state = name_state(lead_author, first_text)
+        if state == "absent" or reason in (
+            "first_author_mismatch",
+            "author_mismatch",
+            "title_and_author_mismatch",
+        ):
+            author_note = _note("author", printed_authors, lead_author, "major")
+
+    year, record_year = bib.get("year"), lookup.get("record_year")
+    year_note = None
+    years_differ = (
+        isinstance(year, int)
+        and not isinstance(year, bool)
+        and isinstance(record_year, int)
+        and not isinstance(record_year, bool)
+        and year != record_year
+    )
+    if years_differ or (
+        reason == "year_mismatch" and (year is not None or record_year is not None)
+    ):
+        online_first = (
+            isinstance(year, int)
+            and isinstance(record_year, int)
+            and not year_disagrees(year, record_year)
+        )
+        tolerated = online_first or _edition_dated(bib, lookup.get("record_bib_type"))
+        year_note = _note("year", year, record_year, "minor" if tolerated else "major")
+
+    notes: list[dict] = []
+    wrong_work = (
+        (title_note is not None and title_note["severity"] == "major")
+        or (author_note is not None and author_note["severity"] == "major")
+        or reason in _WRONG_WORK_VETO_REASONS
+    )
+    if wrong_work:
+        record_doi = lookup.get("record_doi")
+        # Keep record=None when the printed DOI itself is the record's DOI
+        # (matching the historical contract for wrong-paper printed DOIs).
+        reported_record_doi = (
+            record_doi if _bare_doi(record_doi) != _bare_doi(bib.get("doi")) else None
+        )
+        notes.append(_note("doi", bib.get("doi"), reported_record_doi, "major"))
     if title_note is not None:
         notes.append(title_note)
-    year, record_year = bib.get("year"), lookup.get("record_year")
-    online_first = (
-        isinstance(year, int)
-        and isinstance(record_year, int)
-        and not year_disagrees(year, record_year)
-    )
-    tolerated = online_first or _edition_dated(bib, lookup.get("record_bib_type"))
-    notes.append(_note("year", year, record_year, "minor" if tolerated else "major"))
+    if author_note is not None:
+        notes.append(author_note)
+    if year_note is not None:
+        notes.append(year_note)
+    if not notes:
+        notes.append(_note("doi", bib.get("doi"), None, "major"))
     return notes
 
 
-def _unmatched(bib: dict, lookup: dict | None, reference: str = "") -> tuple[str, list[dict]]:
+def _unmatched(
+    bib: dict, lookup: dict | None, reference: str = "", previous_authors: str = ""
+) -> tuple[str, list[dict]]:
     lookup = lookup or {}
     outcome = lookup.get("outcome")
     if outcome == "doi_404":
@@ -561,9 +670,13 @@ def _unmatched(bib: dict, lookup: dict | None, reference: str = "") -> tuple[str
         # answering. In every case Crossref was not searched for the work by
         # its title, so nothing says Crossref lacks it.
         return "unchecked", []
-    if outcome == "doi_rejected":
-        # The printed DOI resolves, but to a record of another year.
-        return "fields_disagree", _rejected_doi_notes(bib, lookup, reference)
+    if outcome in ("doi_rejected", "doi_vetoed"):
+        # The printed DOI resolved, but failed Strategy-1 verification.
+        return "fields_disagree", _rejected_doi_notes(bib, lookup, reference, previous_authors)
+    if outcome in _UNCHECKED_LOOKUP_OUTCOMES:
+        # Unverified (insufficient title/author evidence), rate-limited,
+        # errored, timed-out, or not queried: never report as "not_found".
+        return "unchecked", []
     if outcome == "clean_miss":
         return "not_found", []
     return "unchecked", []
@@ -581,7 +694,7 @@ def check_bib(
     of the reference before it, which a rule ("——") stands in for."""
     match = _record_for(matches)
     if match is None:
-        status, notes = _unmatched(bib, lookup, reference)
+        status, notes = _unmatched(bib, lookup, reference, previous_authors)
         return {
             "bib_id": bib["bib_id"],
             "status": status,
@@ -593,9 +706,20 @@ def check_bib(
         # Verification checked another record (this one scored below its bar).
         verification = None
     notes = _field_notes(bib, match, reference, verification, previous_authors)
+    status = _status_of_notes(notes)
+    # A low-confidence match flagged ``doi_unverified`` with no comparable
+    # printed fields must stay ``unchecked`` instead of claiming ``matched``.
+    if (
+        status == "matched"
+        and not notes
+        and isinstance(lookup, dict)
+        and lookup.get("outcome") == "doi_unverified"
+        and _score(match) < _UNVERIFIED_MATCH_SCORE_BELOW
+    ):
+        status = "unchecked"
     return {
         "bib_id": bib["bib_id"],
-        "status": _status_of_notes(notes),
+        "status": status,
         "service": match.get("service"),
         "notes": notes,
         "retraction": _retraction(match),

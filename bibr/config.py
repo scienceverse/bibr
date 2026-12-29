@@ -2522,6 +2522,7 @@ class PipelineOptions(_BibrSettings):
         False,
         description="Start a new inference worker when it dies, instead of stopping bibr serve. "
         "Either way the requests in flight on the dead worker are answered with a 503 at once; "
+        "with true, async jobs still in the queue wait for the new worker; "
         "the default (false) stops the server so a supervisor restarts it.",
     )
     upload_spool_memory_bytes: int = Field(
@@ -2709,7 +2710,10 @@ class JobsOptions(_BibrSettings):
         description="Identifier of this bibr serve replica, recorded on each job it "
         "executes and reported as `replica` in job status. Defaults to `<hostname>:<pid>`.",
     )
-    ttl_seconds: int = Field(3600, description="TTL in seconds for completed job records.")
+    ttl_seconds: int = Field(
+        3600,
+        description="TTL in seconds for completed job records. bibr serve needs at least 1.",
+    )
     max_active: int = Field(32, description="Max admitted queued plus running jobs.")
     max_running: int = Field(
         8,
@@ -2929,8 +2933,11 @@ class GlobalSettings(_BibrSettings):
     )
     EQUATION_REPAIR_GLITCHES: bool = Field(
         False,
-        description="Read statistic text through the equation rules and leave out a value whose "
-        "power of ten was not read, as a run with no LLM fallback needs. Standard mode sets it.",
+        description="Read statistic text through the deterministic glitch-repair rules and leave "
+        "out a value whose power of ten was not read. Standard mode sets it. Stays false by "
+        "default in XL so partial regex repairs do not starve the LLM equation fallback on "
+        "sentences with dropped threshold comparators (opt-in via EQUATION_REPAIR_GLITCHES=true "
+        "for bounded deterministic repair in XL).",
     )
     CITATION_RULE_TIER3: bool = Field(
         False,
@@ -2948,6 +2955,14 @@ class GlobalSettings(_BibrSettings):
         False,
         description="With no LLM, read the institution, department, city and country of each "
         "affiliation string with the local rules. Standard mode sets it; an XL run asks the LLM.",
+    )
+    CONTRIBUTION_RULES: bool = Field(
+        True,
+        description="Read each author's roles from the author-contributions statement with the "
+        "local rules. An XL run skips the LLM contribution prompt when all authors are already "
+        "covered and falls back to the LLM only for unresolved human authors (preserving local, "
+        "native JATS, and organization roles); when false, it asks the LLM for every paper. "
+        "Standard mode always uses the rules.",
     )
     SELF_CITATION_METADATA: bool = Field(
         True,

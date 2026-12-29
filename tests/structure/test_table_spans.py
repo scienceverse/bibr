@@ -100,3 +100,27 @@ def test_cals_rowspans_are_scoped_to_their_own_table_group():
 
     assert frame is not None
     assert frame.values.tolist() == [["a", "b", "c"], ["d", "", "c"], ["e", "", ""]]
+
+
+def test_cals_colname_and_namest_position_sparse_cells():
+    frame = _jats(
+        '<table><tgroup cols="4">'
+        '<colspec colnum="1" colname="c1"/>'
+        '<colspec colnum="2" colname="c2"/>'
+        '<colspec colnum="3" colname="c3"/>'
+        '<colspec colnum="4" colname="c4"/>'
+        "<thead><row><entry>Group</entry><entry>Mean</entry>"
+        "<entry>SD</entry><entry>p</entry></row></thead>"
+        "<tbody>"
+        '<row><entry morerows="1">Men</entry><entry colname="c4">0.01</entry></row>'
+        '<row><entry namest="c2" nameend="c3">12.5</entry></row>'
+        '<row><entry colname="c3">0.8</entry></row>'
+        "</tbody></tgroup></table>"
+    )
+
+    assert frame is not None
+    assert frame.values.tolist() == [
+        ["Men", "", "", "0.01"],
+        ["Men", "12.5", "12.5", ""],
+        ["", "", "0.8", ""],
+    ]

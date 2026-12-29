@@ -12,7 +12,7 @@ GriTS, ROUGE-L, NED).
 
 ## Modules
 
-- `evaluate.py` (`metrics_version: 8`): metadata, references, diagnostics, and
+- `evaluate.py` (`metrics_version: 9`): metadata, references, diagnostics, and
   `--sections` text-recall runner with provenance digests and `--threshold` /
   `--min-pass-rate` / `--max-missing-rate` quality gates.
 - `stats.py`: document-clustered bootstrap 95% CIs, exact Clopper-Pearson

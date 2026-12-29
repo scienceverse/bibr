@@ -121,10 +121,10 @@ class TestEnrichReferences:
         """After enrichment, parsed reference fields must NOT be changed."""
         from bibr.enrich.references import enrich_references
 
-        original_authors = "Original Author"
+        original_authors = "Smith, J."
         ref = PaperReference(
             bib_id=1,
-            title="Original Title",
+            title="Original Study of Behavioral Dynamics",
             first_page=None,
             volume=None,
             authors=original_authors,
@@ -132,7 +132,10 @@ class TestEnrichReferences:
             container="Original Journal",
             doi="10.1000/test",
         )
-        cr_item = _make_crossref_item(title="Crossref Title", year=2020)
+        cr_item = _make_crossref_item(
+            title="Original Study of Behavioral Dynamics: A Comprehensive Review",
+            year=2020,
+        )
 
         mock_client = _mock_crossref()
         mock_client.works = mock.AsyncMock(return_value={"message": cr_item})
@@ -140,13 +143,16 @@ class TestEnrichReferences:
         await enrich_references([ref], crossref_client=mock_client)
 
         # Parsed fields must be untouched
-        assert ref.title == "Original Title"
+        assert ref.title == "Original Study of Behavioral Dynamics"
         assert ref.authors is original_authors
         assert ref.year == 2019
         assert ref.container == "Original Journal"
         # Match carries crossref data
         assert MatchSource.CROSSREF in ref.match
-        assert ref.match[MatchSource.CROSSREF].title == "Crossref Title"
+        assert (
+            ref.match[MatchSource.CROSSREF].title
+            == "Original Study of Behavioral Dynamics: A Comprehensive Review"
+        )
         assert ref.match[MatchSource.CROSSREF].year == 2020
 
     async def test_structured_authors_in_match(self):
@@ -181,12 +187,10 @@ class TestEnrichReferences:
         ref2 = _make_ref(bib_id=2, doi="10.1000/bad")
         ref3 = _make_ref(bib_id=3, doi="10.1000/also-good")
 
-        cr_item = _make_crossref_item()
-
         async def mock_works(ids=None, **kwargs):
             if "bad" in (ids or ""):
                 raise Exception("API error")
-            return {"message": cr_item}
+            return {"message": _make_crossref_item(doi=ids or "10.1000/test")}
 
         mock_client = _mock_crossref()
         mock_client.works = mock_works
@@ -462,20 +466,41 @@ class TestDoiYearSanityCheck:
         assert MatchSource.CROSSREF not in ref.match
         assert any("year mismatch" in r.getMessage() for r in caplog.records)
 
-    async def test_year_mismatch_does_not_fall_through_to_search(self):
+    async def test_year_mismatch_falls_back_to_search_and_still_rejects_far_year(self):
         from bibr.enrich.references import enrich_references
 
-        ref = _make_ref(doi="10.1000/test", year=2015, title="A Long Enough Title For Search Here")
-        cr_item = _make_crossref_item(year=2020)
+        title = "A Long Enough Title For Search Here"
+        ref = _make_ref(doi="10.1000/test", year=2015, title=title)
+        cr_item = _make_crossref_item(doi="10.1000/test", title=title, year=2020)
 
         mock_client = _mock_crossref()
         mock_client.works = mock.AsyncMock(return_value={"message": cr_item})
-        mock_client.search = mock.AsyncMock()
+        mock_client.search = mock.AsyncMock(return_value={"message": {"items": [cr_item]}})
 
-        await enrich_references([ref], crossref_client=mock_client)
+        report = await enrich_references([ref], crossref_client=mock_client)
 
         assert MatchSource.CROSSREF not in ref.match
-        mock_client.search.assert_not_called()
+        mock_client.search.assert_called_once()
+        assert report.lookups[0]["outcome"] == "doi_rejected"
+        assert report.lookups[0]["reason"] == "year_mismatch"
+
+    async def test_online_first_plus_two_year_doi_recovers_via_search_fallback(self):
+        from bibr.enrich.references import enrich_references
+
+        title = "Longitudinal Dynamics of Behavioral Change in Cohorts"
+        ref = _make_ref(doi="10.1000/onlinefirst", year=2022, title=title)
+        cr_item = _make_crossref_item(doi="10.1000/onlinefirst", title=title, year=2020)
+
+        mock_client = _mock_crossref()
+        mock_client.works = mock.AsyncMock(return_value={"message": cr_item})
+        mock_client.search = mock.AsyncMock(return_value={"message": {"items": [cr_item]}})
+
+        report = await enrich_references([ref], crossref_client=mock_client)
+
+        mock_client.search.assert_called_once()
+        assert MatchSource.CROSSREF in ref.match
+        assert ref.match[MatchSource.CROSSREF].doi == "10.1000/onlinefirst"
+        assert report.lookups[0]["outcome"] == "search_hit"
 
     async def test_none_year_keeps_score_100(self):
         from bibr.enrich.references import enrich_references
@@ -654,8 +679,8 @@ class TestErrorPropagation:
         ref1 = _make_ref(bib_id=1, doi="10.1000/good")
         ref2 = _make_ref(bib_id=2, doi="10.1000/bad")
 
-        good_item = _make_crossref_item()
-        bad_item = _make_crossref_item()
+        good_item = _make_crossref_item(doi="10.1000/good")
+        bad_item = _make_crossref_item(doi="10.1000/bad")
         # Make bad_item produce an error in _build_match by using a broken type
         bad_item["type"] = None
         bad_item["page"] = 12345  # int instead of str — will cause AttributeError in split
@@ -767,7 +792,7 @@ class TestEnrichmentTimeout:
         from bibr.enrich.references import enrich_references
 
         ref = _make_ref(doi="10.1000/fast")
-        cr_item = _make_crossref_item()
+        cr_item = _make_crossref_item(doi="10.1000/fast")
 
         mock_client = _mock_crossref()
         mock_client.works = mock.AsyncMock(return_value={"message": cr_item})

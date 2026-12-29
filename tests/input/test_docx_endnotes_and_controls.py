@@ -68,7 +68,7 @@ _DOCUMENT = f"""<?xml version="1.0"?>
 </w:document>"""
 
 
-def _docx_bytes(document=_DOCUMENT):
+def _docx_bytes(document=_DOCUMENT, *, footnotes=_FOOTNOTES):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         z.writestr("[Content_Types].xml", _CONTENT_TYPES)
@@ -76,7 +76,7 @@ def _docx_bytes(document=_DOCUMENT):
         z.writestr("word/document.xml", document)
         z.writestr("word/_rels/document.xml.rels", _DOC_RELS)
         z.writestr("word/endnotes.xml", _ENDNOTES)
-        z.writestr("word/footnotes.xml", _FOOTNOTES)
+        z.writestr("word/footnotes.xml", footnotes)
     return buf.getvalue()
 
 
@@ -90,13 +90,13 @@ def _parse(document=_DOCUMENT):
     return contents
 
 
-def _export(body, segments):
+def _export(body, segments, *, footnotes=_FOOTNOTES):
     from bibr.export.json_export import export_paper_to_json
     from bibr.input.file import InputFile, InputFormat
     from bibr.paper import Paper
 
     document = f'<w:document {_W} xmlns:m="{_NS["m"]}"><w:body>{body}</w:body></w:document>'
-    parser = DocxParser(_docx_bytes(document))
+    parser = DocxParser(_docx_bytes(document, footnotes=footnotes))
     contents = parser.parse()
     parser.apply_segmentation(contents, segments)
     parser.create_content_sections(contents)
@@ -312,3 +312,89 @@ class TestTextBoxes:
         text = " ".join(s.text for s in contents.sentences)
 
         assert "Boxed pull quote." in text
+
+
+def test_notes_referenced_only_in_heading_caption_and_table_cell_are_preserved():
+    from bibr.export.json_export import export_paper_to_json
+    from bibr.input.file import InputFile, InputFormat
+    from bibr.paper import Paper
+
+    footnotes_xml = f"""<?xml version="1.0"?>
+<w:footnotes {_W}>
+  <w:footnote w:id="1"><w:p><w:r><w:t>Heading funding footnote.</w:t></w:r></w:p></w:footnote>
+  <w:footnote w:id="2"><w:p><w:r><w:t>Table caption footnote.</w:t></w:r></w:p></w:footnote>
+  <w:footnote w:id="3"><w:p><w:r><w:t>Table cell footnote.</w:t></w:r></w:p></w:footnote>
+</w:footnotes>"""
+    styles_xml = f"""<?xml version="1.0"?>
+<w:styles {_W}>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/></w:style>
+</w:styles>"""
+    content_types = """<?xml version="1.0"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+  <Override PartName="/word/endnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"/>
+  <Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>
+</Types>"""
+    doc_rels = """<?xml version="1.0"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+  <Relationship Id="rId10" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes" Target="endnotes.xml"/>
+  <Relationship Id="rId11" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>
+</Relationships>"""
+    body = """
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Results</w:t><w:footnoteReference w:id="1"/></w:r>
+    </w:p>
+    <w:p><w:r><w:t>Main body sentence.</w:t></w:r></w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Caption"/></w:pPr>
+      <w:r><w:t>Table 1. Summary</w:t><w:footnoteReference w:id="2"/></w:r>
+    </w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>Group</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>Value</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>Control</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>42</w:t><w:footnoteReference w:id="3"/></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>"""
+    document = f'<w:document {_W} xmlns:m="{_NS["m"]}"><w:body>{body}</w:body></w:document>'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", _ROOT_RELS)
+        z.writestr("word/document.xml", document)
+        z.writestr("word/_rels/document.xml.rels", doc_rels)
+        z.writestr("word/styles.xml", styles_xml)
+        z.writestr("word/endnotes.xml", _ENDNOTES)
+        z.writestr("word/footnotes.xml", footnotes_xml)
+
+    parser = DocxParser(buf.getvalue())
+    contents = parser.parse()
+    parser.apply_segmentation(contents, [["Main body sentence."]])
+    parser.create_content_sections(contents)
+    contents.finalize_text()
+    paper = export_paper_to_json(
+        Paper(
+            InputFile("paper.docx", input_format=InputFormat(".docx", "", "docx")),
+            contents=contents,
+        )
+    )
+    note_texts = [row["text"] for row in paper["text"] if row["kind"] == "footnote"]
+    assert note_texts == [
+        "Heading funding footnote.",
+        "Table caption footnote.",
+        "Table cell footnote.",
+    ]
+    assert len(paper["footnote"]) == 3
+    caption_rows = [row for row in paper["text"] if row["kind"] == "caption"]
+    assert len(caption_rows) == 1
+    foot_xrefs = [x for x in paper["xref"] if x["xref_type"] == "footnote"]
+    assert [(x["text_id"], x["target_id"]) for x in foot_xrefs] == [(caption_rows[0]["text_id"], 2)]

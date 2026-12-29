@@ -237,6 +237,20 @@ def test_author_grounding_reports_empty_and_strict_prefix_as_missing():
     assert "reason:strict_prefix_or_truncation" in prefix_issues[0].evidence_ids
 
 
+def test_author_grounding_reads_a_row_whose_names_have_no_known_end():
+    from bibr.extract.core_metadata import assess_author_grounding, build_byline_group
+
+    row = "Alice Example ,1 Bob Sample ,2 Old Town, 2 New Town"
+    candidate = _candidate("c1", row, roles=frozenset({"byline", "affiliation"}), text_ids=(2,))
+    group = build_byline_group(_resolution(candidate))
+    assert group.missing_inference_raw_texts == ()
+
+    issues = assess_author_grounding([_author(1, "Alice", "Example")], group)
+
+    assert [issue.code for issue in issues] == ["VAL_AUTHOR_MISSING"]
+    assert "lacks: Bob Sample;" in issues[0].message
+
+
 @pytest.mark.parametrize(
     ("line", "probation", "accused"),
     [
@@ -362,7 +376,7 @@ def test_author_grounding_does_not_treat_affiliation_prose_as_truncation():
         ),
         (
             _author(1, "", "Smith"),
-            ["VAL_AUTHOR_UNGROUNDED", "VAL_AUTHOR_MISSING"],
+            ["VAL_AUTHOR_UNGROUNDED"],
         ),
     ],
 )
@@ -2544,3 +2558,201 @@ def test_probation_correspondence_footnote_does_not_trigger_val_author_ungrounde
     codes = [issue.code for issue in assess_author_grounding(authors, byline)]
 
     assert "VAL_AUTHOR_UNGROUNDED" not in codes
+
+
+async def test_foreign_opening_text_cannot_self_approve_front_tagger(monkeypatch):
+    """Opening text from another record must not self-approve _accepted_front_tagger()."""
+    from bibr.config import snapshot_settings
+    from bibr.extract.core_metadata import CoreMetadataExtractor
+    from bibr.extract.front_matter import FrontMatterBlock, FrontMatterResolution
+    from bibr.front_tagger.assemble import TaggedFrontMatter
+    from bibr.schemas import AuthorLLM, AuthorsLLM, CoreMetadataLLM, TitleKeywordsLLM
+
+    c_foreign = _candidate(
+        "c1", "Foreign Opening Article Title", roles=frozenset({"title"}), text_ids=(1,)
+    )
+    c_selected = _candidate(
+        "c2", "Selected Article Title About Sleep", roles=frozenset({"title"}), text_ids=(2,)
+    )
+    c_byline = _candidate("c3", "Alice Selected", roles=frozenset({"byline"}), text_ids=(3,))
+    resolution = FrontMatterResolution(
+        candidates=(c_foreign, c_selected, c_byline),
+        blocks=(
+            FrontMatterBlock("b1", ("c1",), ("c1",)),
+            FrontMatterBlock("b2", ("c2", "c3"), ("c2",)),
+        ),
+        selected_block_id="b2",
+        selection_method="expected_identity",
+        reason_flags=(),
+        allowed_text_ids=frozenset({2, 3}),
+        allowed_section_ids=frozenset({1}),
+    )
+    contents = _paper_contents(
+        [
+            (1, "Foreign Opening Article Title", 0),
+            (2, "Selected Article Title About Sleep", 0),
+            (3, "Alice Selected", 0),
+            (4, "Mallory Foreign", 0),
+        ]
+    )
+    contents.front_tagger_result = TaggedFrontMatter(
+        TitleKeywordsLLM(title="Foreign Opening Article Title", abstract="Foreign abstract."),
+        AuthorsLLM(authors=[AuthorLLM(given="Mallory", family="Foreign")]),
+        confidence={"title": 0.99, "authors": 0.99, "abstract": 0.99},
+        opening_text="Foreign Opening Article Title\nMallory Foreign",
+    )
+    settings = snapshot_settings()
+    settings.ml.front_tagger_mode = "primary"
+    settings.ml.paper_classifier_model_id = None
+
+    captured_tagged = []
+
+    async def fake_extract_core_metadata(full_text, **kwargs):  # noqa: ARG001
+        captured_tagged.append(kwargs.get("tagged"))
+        return CoreMetadataLLM(
+            title="Selected Article Title About Sleep",
+            authors=[
+                AuthorLLM(given="Alice", family="Selected"),
+                AuthorLLM(given="Mallory", family="Foreign"),
+            ],
+        )
+
+    llm = mock.MagicMock()
+    llm.extract_core_metadata = mock.AsyncMock(side_effect=fake_extract_core_metadata)
+
+    extractor = CoreMetadataExtractor(
+        contents,
+        llm_client=llm,
+        settings=settings,
+        front_matter_resolution=resolution,
+    )
+    await extractor.extract()
+
+    # Tagger read a foreign opening title; selected-record grounding must reject it.
+    assert captured_tagged == [None]
+    # Scoped _printed_rows() excludes foreign text_id 4 so VAL_AUTHOR_UNGROUNDED fires.
+    assert set(extractor._printed_rows()) == {2, 3}
+    assert "VAL_AUTHOR_UNGROUNDED" in {issue.code for issue in extractor.validation_issues}
+
+
+async def test_without_copied_label_scoped_to_selected_record_preserves_amr_abstract(monkeypatch):
+    """Foreign rows must not strip legitimate 'Abstract Meaning Representation' openings."""
+    from bibr.config import snapshot_settings
+    from bibr.extract.core_metadata import CoreMetadataExtractor
+    from bibr.extract.front_matter import FrontMatterBlock, FrontMatterResolution
+    from bibr.schemas import AuthorLLM, CoreMetadataLLM
+
+    amr_abstract = (
+        "Abstract Meaning Representation (AMR) is a semantic formalism that encodes sentence "
+        "meaning as rooted, directed, acyclic graphs."
+    )
+    c_selected_title = _candidate(
+        "c1", "Parsing With AMR Graphs", roles=frozenset({"title"}), text_ids=(1,)
+    )
+    c_selected_byline = _candidate(
+        "c2", "Alice Selected", roles=frozenset({"byline"}), text_ids=(2,)
+    )
+    c_selected_abs = _candidate("c3", amr_abstract, roles=frozenset({"abstract"}), text_ids=(3,))
+    c_foreign = _candidate(
+        "c4",
+        amr_abstract.removeprefix("Abstract "),
+        roles=frozenset({"abstract"}),
+        text_ids=(99,),
+    )
+    resolution = FrontMatterResolution(
+        candidates=(c_selected_title, c_selected_byline, c_selected_abs, c_foreign),
+        blocks=(
+            FrontMatterBlock("b1", ("c1", "c2", "c3"), ("c1",)),
+            FrontMatterBlock("b2", ("c4",), ()),
+        ),
+        selected_block_id="b1",
+        selection_method="expected_identity",
+        reason_flags=(),
+        allowed_text_ids=frozenset({1, 2, 3}),
+        allowed_section_ids=frozenset({1}),
+    )
+    contents = _paper_contents(
+        [
+            (1, "Parsing With AMR Graphs", 0),
+            (2, "Alice Selected", 0),
+            (3, amr_abstract, 0),
+            (99, amr_abstract.removeprefix("Abstract "), 1),
+        ]
+    )
+    settings = snapshot_settings()
+    settings.ml.paper_classifier_model_id = None
+    llm = mock.MagicMock()
+    llm.extract_core_metadata = mock.AsyncMock(
+        return_value=CoreMetadataLLM(
+            title="Parsing With AMR Graphs",
+            authors=[AuthorLLM(given="Alice", family="Selected")],
+            abstract=amr_abstract,
+        )
+    )
+    extractor = CoreMetadataExtractor(
+        contents, llm_client=llm, settings=settings, front_matter_resolution=resolution
+    )
+    metadata = await extractor.extract()
+
+    assert metadata.abstract == amr_abstract
+
+
+async def test_tagged_title_page_fallback_avoids_abstention_and_preserves_author_grounding():
+    """Single-record Word title-page fallback keeps assess_author_grounding active."""
+    from bibr.config import snapshot_settings
+    from bibr.extract.core_metadata import CoreMetadataExtractor
+    from bibr.extract.front_matter import FrontMatterResolution
+    from bibr.front_tagger.assemble import TaggedFrontMatter
+    from bibr.pipeline.stages.post_parse import (
+        _tagged_title_page_resolution,
+        _tagged_title_page_stands,
+    )
+    from bibr.schemas import AuthorLLM, AuthorsLLM, TitleKeywordsLLM
+
+    title_text = "Recall in Toddlers Across Nursery Settings"
+    abstract_text = "We measured short-term recall in forty toddlers across two nursery rooms."
+    inst_text = "Department of Psychology, Example University"
+    opening = f"{title_text}\nAna Ruiz\n{inst_text}\nAbstract\n{abstract_text}"
+
+    contents = _paper_contents([(1, "Introduction", 1), (2, "Body text follows.", 1)])
+    contents.front_matter_resolution = FrontMatterResolution(
+        candidates=(),
+        blocks=(),
+        selected_block_id=None,
+        selection_method="no_candidates",
+        reason_flags=("no_candidates",),
+        allowed_text_ids=frozenset(),
+        allowed_section_ids=frozenset(),
+    )
+    contents.front_tagger_result = TaggedFrontMatter(
+        TitleKeywordsLLM(title=title_text, abstract=abstract_text),
+        AuthorsLLM(
+            authors=[
+                AuthorLLM(given="Ana", family="Ruiz", affiliation=inst_text),
+                AuthorLLM(given="Mallory", family="Phantom", affiliation=""),
+            ]
+        ),
+        confidence={"title": 0.98, "authors": 0.98, "abstract": 0.98},
+        opening_text=opening,
+    )
+
+    assert _tagged_title_page_stands(contents) is True
+    fallback_res = _tagged_title_page_resolution(contents)
+    assert fallback_res.selected_block_id is not None
+    assert fallback_res.selection_method == "tagged_title_page"
+
+    settings = snapshot_settings()
+    settings.ml.front_tagger_mode = "only"
+    settings.ml.paper_classifier_model_id = None
+    extractor = CoreMetadataExtractor(
+        contents,
+        llm_client=mock.MagicMock(),
+        settings=settings,
+        front_matter_resolution=fallback_res,
+    )
+    metadata = await extractor.extract()
+
+    # Must NOT abstain early, and assess_author_grounding must catch Mallory Phantom!
+    assert metadata.title == title_text
+    assert [a.family for a in metadata.authors] == ["Ruiz", "Phantom"]
+    assert "VAL_AUTHOR_UNGROUNDED" in {issue.code for issue in extractor.validation_issues}

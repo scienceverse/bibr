@@ -329,13 +329,14 @@ def local_build_sha() -> str | None:
 
 
 def write_run_info(out_dir: Path, info: dict[str, Any], *, append_history: bool) -> Path:
-    from bibr.local.artifacts import atomic_write_json
+    from bibr.local.artifacts import atomic_write_json, escape_json_surrogates
 
     path = out_dir / RUN_INFO_FILENAME
     atomic_write_json(path, info, indent=2)
     if append_history:
+        line = escape_json_surrogates(json.dumps(info, ensure_ascii=False, default=str)) + "\n"
         with (out_dir / RUN_HISTORY_FILENAME).open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(info, ensure_ascii=False, default=str) + "\n")
+            handle.write(line)
     return path
 
 
@@ -477,6 +478,18 @@ class WarmChewMany:
 
         return RichProgress(stages=self._stages)
 
+    @staticmethod
+    def _accepts_pair_pdf(fn: Any) -> bool:
+        import inspect
+
+        try:
+            params = inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            return False
+        return "pair_pdf" in params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+
     def __call__(self, paths: list[Path], batch_size: int) -> list[Any]:
         if hasattr(self._chewer, "_achew_batch_with_companions"):
             paired = self._chewer._run_sync(
@@ -488,7 +501,10 @@ class WarmChewMany:
                 )
             )
             return list(paired)
-        result = self._chewer.chew(list(paths), batch_size=batch_size, progress=self._progress())
+        kwargs: dict[str, Any] = {"batch_size": batch_size, "progress": self._progress()}
+        if self._accepts_pair_pdf(self._chewer.chew):
+            kwargs["pair_pdf"] = False
+        result = self._chewer.chew(list(paths), **kwargs)
         return list(result) if isinstance(result, list) else [result]
 
     def run_overlapped(self, driver: ChunkDriver) -> str:
@@ -512,9 +528,10 @@ class WarmChewMany:
                     companion_pdfs=companions,
                 )
                 return list(paired)
-            result = await chewer.achew(
-                list(paths), batch_size=batch_size, progress=self._progress()
-            )
+            kwargs: dict[str, Any] = {"batch_size": batch_size, "progress": self._progress()}
+            if self._accepts_pair_pdf(chewer.achew):
+                kwargs["pair_pdf"] = False
+            result = await chewer.achew(list(paths), **kwargs)
             return list(result) if isinstance(result, list) else [result]
 
         def start(

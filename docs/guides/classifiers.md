@@ -61,7 +61,8 @@ consumers can distinguish model, lookup, LLM, and later hierarchy decisions. Wit
 uses the lookup-only path.
 
 Some sections have no printed heading: an abstract or introduction found by its
-position, a section named after a layout region, and a statement split off the
+position, an abstract found by the words of `metadata.abstract` (source
+`abstract_text`), a section named after a layout region, and a statement split off the
 paragraph or section it was printed in. Their `section[].header` is bibr's own
 wording ("Abstract", "Introduction", "Acknowledgments", "Author contributions")
 or the label the statement opens with ("Funding"), and their row in
@@ -295,8 +296,26 @@ Parenthesized numeric and flattened superscript styles have additional
 document-style and local-context guards to avoid treating equations,
 measurements, and ordinary digits as citations.
 
+Numbers in parentheses are citations only in a paper that cites this way: at least
+three sentences must hold a number that can hardly mean anything else, and the
+reference list must print its numbers. Once that is shown, doubtful numbers count
+as well: behind a name that ends in a digit (`CRISPR-Cas9 (47)`), next to words in one
+bracket (`(PHQ-9; 58)`), and in captions and notes. The steps of a scale (`(1–5)`),
+degrees of freedom, ranges of values, equation numbers and the numbers of a list stay
+out.
+
+Each place where the text cites a work gives a row, so a sentence that cites it twice
+has two rows in `xref`.
+
 ### Tier 2: Author-year citations
 Parenthetical `(Smith, 2020)` and narrative `Smith (2020)` citation patterns are detected via regex and fuzzy-matched against reference author/year fields.
+
+In Standard mode, where no LLM follows, rules read more forms. A group of works that
+runs over several rows, or whose bracket is never closed, is put together first. A work
+is found by its second author, by the letter behind its year, by initials, or by the
+short form of an organisation. A work of several authors that the list gives one year
+earlier or later is linked if no other citation names it by the year in the list. Where
+two works fit equally well, neither is linked.
 
 ### Tier 3: LLM fallback
 Remaining ambiguous or unresolved citation candidates are sent to the LLM for resolution against the reference list.

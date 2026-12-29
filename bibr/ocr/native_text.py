@@ -232,6 +232,36 @@ _INNER_WHITESPACE_OVERSHOOT = 0.25
 _INNER_WHITESPACE_MAX_GAP = 0.25
 # Latin ligature presentation forms (ff, fi, fl, ffi, ffl, long st, st).
 _LIGATURE_CHARS = frozenset("\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06")
+# "Microsoft Print to PDF" writes no table of the characters. pdfium then returns a ligature
+# as the number of its glyph in the font, and in Calibri "ti" is 415: "funcƟon".
+_CALIBRI_LIGATURES = {"Ɵ": "ti", "Ō": "ft", "Ʃ": "tt", "ƫ": "tti", "Ư": "ff"}
+# One of them inside a word, and no theta or sum in a formula: "dƟd", "sinƟcosφ", "nƩxy".
+_LIGATURE_IN_WORD_RE = re.compile(
+    r"[a-z][ŌƫƯ][a-z]|(?<!sin)(?<!cos)(?<!tan)(?<=[a-z][a-zƟŌƩƫƯ])[ƟƩ][a-z]"
+)
+# Token boundary for math-token exclusion during Calibri ligature repair.
+_CALIBRI_TOKEN_RE = re.compile(r"[^\s,;:.()\[\]{}<>=+\-*/^|\\\"'“”‘’′!?~`]+")
+# Whole math / variable tokens containing theta-like "Ɵ" or sigma-like "Ʃ" that
+# stay untouched even when another token on the same page has real Calibri ligatures.
+_CALIBRI_MATH_TOKEN_RE = re.compile(
+    r"^(?:"
+    r"\d*(?:(?:(?:arc)?(?:sin|cos|tan|sec|csc|cot)h?|log|ln|exp|[dΔ∂])[²³\d]*[ƟƩ\u0370-\u03ff]\d*)+d?"
+    r"|\d*[A-Za-z\u0370-\u03ffΔ∂][ƟƩ]\d*"
+    r"|[\u0370-\u03ffΔ∂][ƟƩ][A-Za-z\u0370-\u03ff\d]*"
+    r"|Ʃ[A-Za-zƟƩ\u0370-\u03ff\d]*"
+    r"|[bcdfgjklmnpqrstvwxyzBCDFGJKLMNPQRSTVWXYZ]Ʃ[A-Za-zƟƩ\u0370-\u03ff\d]*"
+    r"|Ɵ(?:[ijkxyz]|\d+)"
+    r")$"
+)
+_FONT_SUBSET_PREFIX_RE = re.compile(r"^[A-Z]{6}\+")
+_FONT_STYLE_SUFFIX_RE = re.compile(
+    r"(?:[-,](?:bold|italic|oblique|regular|roman|medium|light|semibold|demibold|black|"
+    r"condensed|narrow|book|heavy|thin|mt|ps|std|pro|it|bd|bi|rg|lt))+$",
+    re.IGNORECASE,
+)
+_FONT_CAMEL_STYLE_RE = re.compile(
+    r"(?:bolditalic|boldoblique|bold|italic|oblique|regular|roman|mt|ps)+$"
+)
 # pdfium returns a glyph its font leaves unmapped as the raw char code, so a
 # font that draws a symbol at a low code puts a C0 control char in the text.
 # Cambridge's fonts (Psychological Medicine) draw the minus sign at code 1 or
@@ -513,6 +543,77 @@ def _rising_script(a: _Box, b: _Box) -> bool:
     )
 
 
+_EXPONENT_SIGNS = frozenset("+-\u2010\u2011\u2013\u2212")
+_SUPERSCRIPT_SIGN_MAP: dict[str, str] = {
+    "+": "\u207a",
+    "-": "\u207b",
+    "\u2010": "\u207b",
+    "\u2011": "\u207b",
+    "\u2013": "\u207b",
+    "\u2212": "\u207b",
+}
+_SUPERSCRIPT_DIGIT_TABLE = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+_UNICODE_SUPERSCRIPT_DIGITS = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+
+def _is_exponent_digit(ch: str) -> bool:
+    return (ch.isascii() and ch.isdigit()) or ch in _UNICODE_SUPERSCRIPT_DIGITS
+
+
+def _is_raised_exponent_sign(
+    base: _Box | None, sign: _Box | None, digit: _Box | None, digit_ch: str = "0"
+) -> bool:
+    """True when *sign* and *digit* sit on a smaller raised baseline right after *base* ('0' of '10')."""
+    if base is None or sign is None or digit is None:
+        return False
+    ha = base[3] - base[1]
+    hb = sign[3] - sign[1]
+    if ha <= 0 or hb <= 0 or not (0.35 * ha <= hb <= 0.90 * ha):
+        return False
+    if not (
+        sign[1] > base[1] + _SAME_LINE_TOLERANCE * ha
+        and min(base[3], sign[3]) > max(base[1], sign[1])
+    ):
+        return False
+    if not (-0.25 <= (sign[0] - base[2]) / ha <= 0.30):
+        return False
+    if digit_ch in _UNICODE_SUPERSCRIPT_DIGITS:
+        dx = (digit[0] - sign[2]) / ha
+        return -0.25 <= dx <= 0.50 and min(base[3], digit[3]) > max(base[1], digit[1])
+    gap = _same_line_gap(sign, digit)
+    return gap is not None and gap <= 0.50
+
+
+def _continues_raised_exponent(
+    base: _Box | None,
+    sign: _Box | None,
+    prev: _Box | None,
+    cur: _Box | None,
+    prev_ch: str,
+    cur_ch: str,
+) -> bool:
+    """True when *cur* continues the raised exponent digit run started at *sign*."""
+    if base is None or sign is None or prev is None or cur is None:
+        return False
+    ha = base[3] - base[1]
+    hb = sign[3] - sign[1]
+    hc = cur[3] - cur[1]
+    if ha <= 0 or hb <= 0 or hc <= 0:
+        return False
+    if cur_ch in _UNICODE_SUPERSCRIPT_DIGITS:
+        # Never jump from a raised ASCII exponent digit into a trailing Unicode
+        # superscript citation mark ("10−5 ¹,²").
+        if prev_ch.isascii() and prev_ch.isdigit():
+            return False
+        dx = (cur[0] - prev[2]) / ha
+        return -0.25 <= dx <= 0.50 and min(base[3], cur[3]) > max(base[1], cur[1])
+    h = max(hb, hc)
+    tolerance = _SAME_LINE_TOLERANCE * h
+    if not (abs(sign[1] - cur[1]) <= tolerance and abs(sign[3] - cur[3]) <= tolerance):
+        return False
+    return -0.25 <= (cur[0] - prev[2]) / h <= 0.50
+
+
 def _is_tight_word_gap(
     gap: float,
     before: str,
@@ -721,6 +822,8 @@ def _repair_word_boundaries(
     blank: frozenset[int] = frozenset(),
     generated_spaces: frozenset[int] = frozenset(),
     meta: list[tuple[int, int]] | None = None,
+    *,
+    exponent_pairs: frozenset[tuple[int, int]] = frozenset(),
 ) -> list[tuple[str, float, float, bool]]:
     """Fix pdfium's whitespace between consecutive glyphs of one line.
 
@@ -759,6 +862,16 @@ def _repair_word_boundaries(
         if la is None or lb is None:
             continue
         adjacent = rb == ra + 1
+        if exponent_pairs and (ra, rb) in exponent_pairs:
+            if not adjacent:
+                between = range(ra + 1, rb)
+                if all(
+                    i in generated_spaces or i in generated_breaks or i in blank for i in between
+                ):
+                    drop.update(
+                        i for i in between if i in generated_spaces or i in generated_breaks
+                    )
+            continue
         if not adjacent:
             between = range(ra + 1, rb)
             if rb == ra + 2:
@@ -1028,6 +1141,8 @@ def _with_accent(letter: str, accent: str) -> str:
 
 def compose_spacing_accents(
     chars: list[tuple[str, _Box]],
+    *,
+    src: list[int] | None = None,
 ) -> list[tuple[str, _Box]]:
     """Merge spacing accents into the letters they are set on, for ``(char, box)`` lists."""
     positions = [index for index, (ch, _box) in enumerate(chars) if not ch.isspace()]
@@ -1039,11 +1154,143 @@ def compose_spacing_accents(
         at = positions[letter]
         composed[at] = _with_accent(composed.get(at, chars[at][0]), chars[positions[accent]][0])
     dropped = {positions[accent] for accent in targets}
+    if src is not None and len(src) == len(chars):
+        src[:] = [src[index] for index in range(len(chars)) if index not in dropped]
     return [
         (composed.get(index, ch), box)
         for index, (ch, box) in enumerate(chars)
         if index not in dropped
     ]
+
+
+def _is_calibri_math_token(token: str) -> bool:
+    """True when *token* is a math/variable expression whose ``Ɵ``/``Ʃ`` is not a ligature."""
+    if "Ɵ" not in token and "Ʃ" not in token:
+        return False
+    return bool(_CALIBRI_MATH_TOKEN_RE.match(token))
+
+
+def _calibri_font_family(font_name: str) -> str:
+    """Normalize a PDF font name to its family key for Calibri ligature scoping."""
+    if not font_name:
+        return ""
+    name = _FONT_SUBSET_PREFIX_RE.sub("", font_name).strip()
+    name = _FONT_STYLE_SUFFIX_RE.sub("", name).strip("-, ")
+    lowered = _FONT_CAMEL_STYLE_RE.sub("", name.lower())
+    return lowered or name.lower()
+
+
+def _font_lookup_for_indices(textpage, src: Sequence[int]) -> Callable[[int], str]:
+    """Lazy per-char font name lookup mapped from output index to PDFium char index."""
+    cache: dict[int, str] = {}
+
+    def lookup(index: int) -> str:
+        if not (0 <= index < len(src)):
+            return ""
+        pdf_idx = src[index]
+        if pdf_idx < 0:
+            return ""
+        name = cache.get(pdf_idx)
+        if name is None:
+            try:
+                name, _flags = _char_font_info(textpage, pdf_idx)
+            except Exception:  # noqa: BLE001 - best-effort font scoping
+                name = ""
+            cache[pdf_idx] = name
+        return name
+
+    return lookup
+
+
+def with_calibri_ligatures(
+    chars: list[Any],
+    *,
+    font_of: Callable[[int], str] | Sequence[str] | None = None,
+) -> list[Any]:
+    """A page's ``(char, ...)`` tuples, with the letters of Calibri's ligatures.
+
+    A page of such a file has them inside words. Elsewhere "Ɵ" is a theta ("cosƟ", "dƟ").
+    Beside small letters, none of the letters that stand for them is then real ("aƩenƟon",
+    "AŌer"). Only the one for "ti" can open a word ("Ɵme"): "Ōe" is a name.
+
+    Page-level enabling preserves short/edge ligature words such as ``leŌ``, ``Ɵme`` and
+    ``sƟll``, while whole math/variable tokens (``cosƟ``, ``dƟ``, ``sinƟ``, ``ΔƟ``, ``∂Ɵ``,
+    ``xƟ``, ``sƩ``, ``nƩxy``, etc.) and distinct non-ligature font runs (when *font_of*
+    is available) stay untouched.
+    """
+    found = [n for n, char in enumerate(chars) if char[0] in _CALIBRI_LIGATURES]
+    if not found:
+        return chars
+    parts = [char[0] for char in chars]
+    text = "".join(parts)
+    if not _LIGATURE_IN_WORD_RE.search(text):
+        return chars
+
+    offsets: list[int] = []
+    pos = 0
+    for part in parts:
+        offsets.append(pos)
+        pos += len(part)
+
+    # Map each candidate index to its enclosing non-punctuation token in linear time.
+    token_of: dict[int, str] = {}
+    found_idx = 0
+    n_found = len(found)
+    for match in _CALIBRI_TOKEN_RE.finditer(text):
+        m_start, m_end = match.span()
+        while found_idx < n_found and offsets[found[found_idx]] < m_start:
+            found_idx += 1
+        if found_idx >= n_found:
+            break
+        tok = match.group(0)
+        while found_idx < n_found and offsets[found[found_idx]] < m_end:
+            token_of[found[found_idx]] = tok
+            found_idx += 1
+
+    evidence = [
+        n
+        for n in found
+        if (cand_tok := token_of.get(n, ""))
+        and not _is_calibri_math_token(cand_tok)
+        and _LIGATURE_IN_WORD_RE.search(cand_tok)
+    ]
+    if not evidence:
+        return chars
+
+    font_lookup: Callable[[int], str] | None
+    if callable(font_of):
+        font_lookup = font_of
+    elif font_of is not None:
+        seq = font_of
+        font_lookup = lambda idx: seq[idx] if 0 <= idx < len(seq) else ""  # noqa: E731
+    else:
+        font_lookup = None
+
+    ligature_families: set[str] = set()
+    if font_lookup is not None:
+        for n in evidence:
+            fam = _calibri_font_family(font_lookup(n))
+            if fam:
+                ligature_families.add(fam)
+
+    for n in found:
+        if _is_calibri_math_token(token_of.get(n, "")):
+            continue
+        if ligature_families and font_lookup is not None:
+            fam = _calibri_font_family(font_lookup(n))
+            if fam and fam not in ligature_families:
+                continue
+        ch, *rest = chars[n]
+        # Latin letters only: "βƩ" is a sum, and "ΔƟi"/"∂Ɵx" do not open a word.
+        raw_before = chars[n - 1][0] if n else ""
+        before = raw_before if raw_before <= "ÿ" else ""
+        behind = chars[n + 1][0] if n + 1 < len(chars) else ""
+        opens_word = not raw_before or (not raw_before.isalpha() and raw_before not in "Δ∂")
+        if before.islower() or (
+            behind.islower() and ((ch == "Ɵ" and opens_word) or before.isupper())
+        ):
+            chars[n] = (_CALIBRI_LIGATURES[ch], *rest)
+    return chars
 
 
 _CharRecord = tuple[str, float, float, bool]
@@ -1192,6 +1439,26 @@ def _build_page_char_records(
             has_legacy_math_font=has_legacy_math_font,
             prefetched=prefetched,
         )
+    if any(rec[0] in _CALIBRI_LIGATURES for rec in records):
+        import pypdfium2 as pdfium
+
+        font_of: Callable[[int], str] | None = None
+        if isinstance(textpage, pdfium.PdfTextPage):
+            src = trace.record_src if (trace is not None and trace.complete) else None
+            if src is None:
+                local_trace = PageCharTrace()
+                _page_char_records(
+                    textpage,
+                    local_trace,
+                    spaces_at_glyph_end=spaces_misplaced,
+                    has_legacy_math_font=has_legacy_math_font,
+                    prefetched=prefetched,
+                )
+                if local_trace.complete and len(local_trace.record_src) == len(records):
+                    src = local_trace.record_src
+            if src is not None:
+                font_of = _font_lookup_for_indices(textpage, src)
+        records = with_calibri_ligatures(records, font_of=font_of)
     return _IndexedRecords(records)
 
 
@@ -1423,6 +1690,13 @@ def _page_char_records(
             i += 2
             continue
 
+        # An invisible soft hyphen (zero-area tight box) carries no ink on the page;
+        # Springer Nature's WarnockPro/MyriadPro emits one after U+2009/U+00A0
+        # ("P=2.45×\u2009\xad10−6"), which consolidate_text otherwise turns into "-".
+        if ch == "\u00ad" and not unmapped_minus and (ct <= cb or cr <= cl):
+            i += consumed
+            continue
+
         generated_space = (
             code_unit == 32
             and (generated[i] if bulk is not None else is_generated_fn(raw_handle, i)) == 1
@@ -1527,6 +1801,89 @@ def _page_char_records(
             at = glyphs[k][0]
             if glyphs[k][1] == "\u02c6" and k not in accents and glyphs[k + 1][1] in _POWER_NEXT:
                 records[at] = ("^", *records[at][1:])
+    exponent_pairs: set[tuple[int, int]] = set()
+    for k in range(2, len(glyphs) - 1):
+        if (
+            glyphs[k][1] in _EXPONENT_SIGNS
+            and glyphs[k - 2][1] == "1"
+            and glyphs[k - 1][1] == "0"
+            and glyphs[k - 1][0] == glyphs[k - 2][0] + 1
+            and not (
+                k >= 3
+                and glyphs[k - 3][1].isdigit()
+                and (
+                    glyphs[k - 2][0] == glyphs[k - 3][0] + 1
+                    or (
+                        all(
+                            j in generated_breaks
+                            for j in range(glyphs[k - 3][0] + 1, glyphs[k - 2][0])
+                        )
+                        and glyphs[k - 3][2] is not None
+                        and glyphs[k - 2][2] is not None
+                        and (gap_prev := _same_line_gap(glyphs[k - 3][2], glyphs[k - 2][2]))
+                        is not None
+                        and gap_prev < _WORD_GAP_MIN
+                    )
+                )
+            )
+            and _is_exponent_digit(glyphs[k + 1][1])
+            and all(
+                j in generated_breaks or j in generated_spaces
+                for j in range(glyphs[k - 1][0] + 1, glyphs[k][0])
+            )
+            and all(
+                j in generated_breaks or j in generated_spaces
+                for j in range(glyphs[k][0] + 1, glyphs[k + 1][0])
+            )
+            and _is_raised_exponent_sign(
+                glyphs[k - 1][2], glyphs[k][2], glyphs[k + 1][2], glyphs[k + 1][1]
+            )
+        ):
+            end_m = k + 2
+            while (
+                end_m < len(glyphs)
+                and _is_exponent_digit(glyphs[end_m][1])
+                and all(
+                    j in generated_breaks
+                    or (
+                        j in generated_spaces
+                        and glyphs[end_m][1].isascii()
+                        and glyphs[end_m][1].isdigit()
+                    )
+                    for j in range(glyphs[end_m - 1][0] + 1, glyphs[end_m][0])
+                )
+                and _continues_raised_exponent(
+                    glyphs[k - 1][2],
+                    glyphs[k][2],
+                    glyphs[end_m - 1][2],
+                    glyphs[end_m][2],
+                    glyphs[end_m - 1][1],
+                    glyphs[end_m][1],
+                )
+            ):
+                end_m += 1
+            # Keep the rewrite atomic across contiguous exponent digits and preserve
+            # adjacent Unicode citation boundaries: if an immediately adjacent ASCII
+            # or Unicode superscript digit failed to absorb (e.g. missing loose box on
+            # "10−20" or trailing citation "10−5¹,²"), leave the exponent as ASCII.
+            if (
+                end_m < len(glyphs)
+                and _is_exponent_digit(glyphs[end_m][1])
+                and glyphs[end_m][0] == glyphs[end_m - 1][0] + 1
+            ):
+                continue
+            sign_at = glyphs[k][0]
+            sup_sign = _SUPERSCRIPT_SIGN_MAP[glyphs[k][1]]
+            records[sign_at] = (sup_sign, *records[sign_at][1:])
+            glyphs[k] = (sign_at, sup_sign, glyphs[k][2])
+            for idx in range(k + 1, end_m):
+                dig_at = glyphs[idx][0]
+                sup_dig = glyphs[idx][1].translate(_SUPERSCRIPT_DIGIT_TABLE)
+                records[dig_at] = (sup_dig, *records[dig_at][1:])
+                glyphs[idx] = (dig_at, sup_dig, glyphs[idx][2])
+            for j in range(k - 1, end_m - 1):
+                exponent_pairs.add((glyphs[j][0], glyphs[j + 1][0]))
+    frozen_exponent_pairs = frozenset(exponent_pairs)
     if not accents:
         repaired = _repair_word_boundaries(
             records,
@@ -1534,6 +1891,7 @@ def _page_char_records(
             generated_breaks,
             generated_spaces=frozenset(generated_spaces),
             meta=meta,
+            exponent_pairs=frozen_exponent_pairs,
         )
         if trace is not None and meta is not None:
             _finish_trace(trace, meta)
@@ -1548,7 +1906,13 @@ def _page_char_records(
     kept = [glyph for index, glyph in enumerate(glyphs) if index not in accents]
     blank = frozenset(glyphs[accent][0] for accent in accents)
     repaired = _repair_word_boundaries(
-        records, kept, generated_breaks, blank, frozenset(generated_spaces), meta=meta
+        records,
+        kept,
+        generated_breaks,
+        blank,
+        frozenset(generated_spaces),
+        meta=meta,
+        exponent_pairs=frozen_exponent_pairs,
     )
     if trace is None or meta is None:
         return [record for record in repaired if record[0]], misplaced
@@ -1603,6 +1967,14 @@ def _resolve_region_hyphens(
         end = text.rstrip()
         if end.endswith("\x02") and end[-2:-1].isalpha():
             text = end[:-1] + "-"
+    if "\u00ad" in text:
+        # Native PDF text already dropped zero-ink U+00AD in _page_char_records.
+        # Strip break marks beside printed hyphens ("SARS-\xadCoV-2"), then turn
+        # any remaining inked soft hyphen into a literal "-" so geometry-free OCR
+        # soft-hyphen rules cannot drop a genuine printed minus sign.
+        text = re.sub(r"(?<=[-\u2010\u2011])\u00ad+|\u00ad+(?=[-\u2010\u2011])", "", text).replace(
+            "\u00ad", "-"
+        )
     return fix_ocr_artifacts(
         text,
         reference=label in _REFERENCE_LABELS,
@@ -2733,7 +3105,7 @@ def _fill_page_regions_from_textpage(
         )
         if not native_text:
             continue
-        if "\x02" in native_text:
+        if "\x02" in native_text or "\u00ad" in native_text:
             native_text = _resolve_region_hyphens(
                 native_text, label, records, links, document_words
             )

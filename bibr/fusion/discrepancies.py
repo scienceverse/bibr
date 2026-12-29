@@ -36,27 +36,47 @@ if TYPE_CHECKING:
 # cannot flood extraction.warnings.
 _MAX_STAT_WARNINGS = 10
 
-# High-precision statistical patterns: (kind, regex with group 'val').
+# Comparison operators (two-character spellings before single-character ones).
+_COMP_PATTERN = r"(?:<=|>=|<<|>>|≤|≥|⩽|⩾|≪|≫|<|>|=)"
+_COMP_NORM: dict[str, str] = {
+    "<=": "≤",
+    "⩽": "≤",
+    ">=": "≥",
+    "⩾": "≥",
+    "<<": "≪",
+    ">>": "≫",
+}
+
+# High-precision statistical patterns: (kind, regex with groups 'comp' and 'val').
 _STAT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "p-value",
-        re.compile(r"\bp\s*[=<>≤≥]\s*(?P<val>0?\.\d+(?:e[-+]?\d+)?)", re.IGNORECASE),
+        re.compile(
+            rf"\bp\s*(?P<comp>{_COMP_PATTERN})\s*(?P<val>0?\.\d+(?:e[-+]?\d+)?)",
+            re.IGNORECASE,
+        ),
     ),
     (
         "t-stat",
-        re.compile(r"\bt\s*\([^)]{1,20}\)\s*=\s*(?P<val>-?\d*\.?\d+)", re.IGNORECASE),
+        re.compile(
+            rf"\bt\s*\([^)]{{1,20}}\)\s*(?P<comp>{_COMP_PATTERN})\s*(?P<val>-?\d*\.?\d+)",
+            re.IGNORECASE,
+        ),
     ),
     (
         "F-stat",
-        re.compile(r"\bF\s*\([^)]{1,24}\)\s*=\s*(?P<val>-?\d*\.?\d+)"),
+        re.compile(rf"\bF\s*\([^)]{{1,24}}\)\s*(?P<comp>{_COMP_PATTERN})\s*(?P<val>-?\d*\.?\d+)"),
     ),
     (
         "r-stat",
-        re.compile(r"\br\s*(?:\([^)]{1,16}\))?\s*=\s*(?P<val>-?0?\.\d+)", re.IGNORECASE),
+        re.compile(
+            rf"\br\s*(?:\([^)]{{1,16}}\))?\s*(?P<comp>{_COMP_PATTERN})\s*(?P<val>-?0?\.\d+)",
+            re.IGNORECASE,
+        ),
     ),
     (
         "sample-size",
-        re.compile(r"(?<![A-Za-z0-9_])N\s*=\s*(?P<val>\d[\d,]*)"),
+        re.compile(rf"(?<![A-Za-z0-9_])N\s*(?P<comp>{_COMP_PATTERN})\s*(?P<val>\d[\d,]*)"),
     ),
 )
 
@@ -135,10 +155,15 @@ def _norm_number(raw: str) -> Decimal | None:
         return None
 
 
-def _extract_stats(text: str) -> list[tuple[str, str, Decimal]]:
-    """Extract ``(kind, verbatim_match, normalized_decimal)`` triples from *text*."""
+def _norm_comp(raw: str) -> str:
+    cleaned = raw.strip()
+    return _COMP_NORM.get(cleaned, cleaned)
+
+
+def _extract_stats(text: str) -> list[tuple[str, str, str, Decimal]]:
+    """Extract ``(kind, verbatim_match, normalized_comp, normalized_decimal)`` tuples."""
     norm = normalize_for_alignment(text)
-    found: list[tuple[str, str, Decimal]] = []
+    found: list[tuple[str, str, str, Decimal]] = []
     for kind, pat in _STAT_PATTERNS:
         # Match against original (case-preserving for F and N) after dash/ligature normalization.
         src = (
@@ -149,7 +174,7 @@ def _extract_stats(text: str) -> list[tuple[str, str, Decimal]]:
         for m in pat.finditer(src):
             val = _norm_number(m.group("val"))
             if val is not None:
-                found.append((kind, m.group(0).strip(), val))
+                found.append((kind, m.group(0).strip(), _norm_comp(m.group("comp")), val))
     return found
 
 
@@ -203,19 +228,19 @@ def audit_jats_pdf_discrepancies(
         if not pdf_stats:
             continue
 
-        pdf_by_kind: dict[str, list[tuple[str, Decimal]]] = {}
-        for pkind, pverbatim, pval in pdf_stats:
-            pdf_by_kind.setdefault(pkind, []).append((pverbatim, pval))
+        pdf_by_kind: dict[str, list[tuple[str, str, Decimal]]] = {}
+        for pkind, pverbatim, pcomp, pval in pdf_stats:
+            pdf_by_kind.setdefault(pkind, []).append((pverbatim, pcomp, pval))
 
-        for kind, jverbatim, jval in jats_stats:
+        for kind, jverbatim, jcomp, jval in jats_stats:
             same_kind = pdf_by_kind.get(kind)
             if not same_kind:
                 continue
-            if any(pval == jval for _, pval in same_kind):
+            if any(pcomp == jcomp and pval == jval for _, pcomp, pval in same_kind):
                 continue
             stat_mismatches += 1
             if stat_mismatches <= _MAX_STAT_WARNINGS:
-                pdf_repr = ", ".join(pv for pv, _ in same_kind[:3])
+                pdf_repr = ", ".join(pv for pv, _, _ in same_kind[:3])
                 warnings.append(
                     ProcessingWarning(
                         WarningCode.JATS_PDF_DISCREPANCY,

@@ -12,6 +12,7 @@ import logging
 import time
 from collections import Counter
 from collections.abc import Iterator
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -78,6 +79,23 @@ async def run_specialists(ctx: PipelineContext, pending: list[FileState]) -> Non
             )
 
 
+def _is_table_rescue_candidate(region: dict[str, Any]) -> bool:
+    """Whether *region* is a failed-baseline table with provisional words/crop for AE3-TL rescue."""
+    if region.get("task_type") in ("abandon", "skip"):
+        return False
+    if region.get("_text_layer_table") or region.get("_native_text_used"):
+        return False
+    if region.get("_text_layer_kind") == "table_tsr" or region.get("_native_gate") == "usability":
+        return False
+    meta = region.get("_text_layer_table_tsr_meta")
+    return (
+        isinstance(meta, dict)
+        and bool(meta.get("rescue_candidate"))
+        and bool(meta.get("words_turned"))
+        and bool(meta.get("crop_bbox"))
+    )
+
+
 def _eligible_pages(pending: list[FileState]) -> Iterator[tuple[FileState, int, list[dict], Image]]:
     """Yield usable pages with a rendered image and a one-based PDF page number."""
     for fs in pending:
@@ -95,7 +113,9 @@ def _eligible_pages(pending: list[FileState]) -> Iterator[tuple[FileState, int, 
             if ok_pages is not None:
                 if index not in ok_pages:
                     continue
-            elif not any(r.get("_native_text_used") for r in regions):
+            elif not any(
+                r.get("_native_text_used") or _is_table_rescue_candidate(r) for r in regions
+            ):
                 continue
             yield fs, index + 1, regions, image
 
@@ -319,6 +339,8 @@ class _Table:
     region: dict
     image: Image
     meta: dict
+    is_rescue: bool = False
+    was_read_error: bool = False
 
     @property
     def turn(self) -> int:
@@ -326,8 +348,14 @@ class _Table:
 
 
 def _read_table(table: _Table, objects: list[TableObject]) -> str:
-    """Build the table from what the model found on its page and say which reading was kept."""
+    """Build the table from what the model found on its page and say which reading was kept.
+
+    On a failed-baseline rescue candidate (``table.is_rescue``), any rejection leaves
+    the region completely untouched in its original ``"unread"`` state. On promotion,
+    all standard table fields are populated atomically and unread flags are cleared.
+    """
     from bibr.ocr.table_tsr import (
+        crop_pixel_size,
         decode_table_objects,
         normalize_words_to_crop,
         objects_in_table,
@@ -341,35 +369,70 @@ def _read_table(table: _Table, objects: list[TableObject]) -> str:
         objects_in_table(objects, box, turn),
         normalize_words_to_crop(meta["words_turned"], box, turn),
         words_html=meta.get("words_html"),
+        crop_size=crop_pixel_size(box, table.image.size, turn),
     )
-    reason = reason_to_keep_text_layer(prediction)
+    reason = reason_to_keep_text_layer(prediction, require_multi_col=table.is_rescue)
     if reason is not None or prediction.rebuilt is None:
-        return f"reject:{reason}"
-    region["content"] = prediction.rebuilt.html
-    region["_text_layer_table_rows"] = prediction.rebuilt.grid
-    region["_text_layer_table_header_rows"] = prediction.rebuilt.header_rows
+        return f"reject:{reason or 'no_grid'}"
+    rebuilt = prediction.rebuilt
+    region["content"] = rebuilt.html
+    region["_text_layer_table_rows"] = rebuilt.grid
+    region["_text_layer_table_header_rows"] = rebuilt.header_rows
     region["_text_layer_table_doubtful"] = prediction.doubtful
     region["_text_layer_kind"] = "table_tsr"
+    if table.is_rescue:
+        region["_native_text_used"] = True
+        region["_text_layer_table"] = True
+        region["_text_layer_table_rescued"] = True
+        region.pop("_text_layer_unread", None)
+        region.pop("_text_layer_read_error", None)
+        region.pop("_native_gate", None)
     return "accept"
 
 
 async def run_table_specialist(ctx: PipelineContext, pending: list[FileState]) -> set[int]:
-    """Refine text-layer tables with the table model and return IDs of incomplete files."""
+    """Refine text-layer tables (and rescue failed baselines) with AE3-TL."""
     # The model reads a whole page, so the tables of a page share one run.
     pages: dict[tuple[int, int, int], list[_Table]] = {}
+    stats: dict[str, Any] = {
+        "refined_attempted": 0,
+        "refined_accepted": 0,
+        "refined_rejected": 0,
+        "refined_errors": 0,
+        "rescue_attempted": 0,
+        "rescue_promoted": 0,
+        "rescue_rejected": 0,
+        "rescue_errors": 0,
+        "reject_reasons": Counter(),
+    }
     for fs, page_num, regions, image in _eligible_pages(pending):
         for region in regions:
-            if not region.get("_text_layer_table") or region.get("_text_layer_kind") == "table_tsr":
+            if region.get("_text_layer_kind") == "table_tsr":
                 continue
             meta = region.get("_text_layer_table_tsr_meta")
             if (
-                isinstance(meta, dict)
+                region.get("_text_layer_table")
+                and isinstance(meta, dict)
                 and meta.get("words_turned")
                 and meta.get("crop_bbox")
                 and region.get("_text_layer_table_rows")
             ):
-                table = _Table(fs, page_num, region, image, meta)
+                table = _Table(fs, page_num, region, image, meta, is_rescue=False)
                 pages.setdefault((id(fs), page_num, table.turn), []).append(table)
+                stats["refined_attempted"] += 1
+            elif _is_table_rescue_candidate(region):
+                assert isinstance(meta, dict)
+                table = _Table(
+                    fs,
+                    page_num,
+                    region,
+                    image,
+                    meta,
+                    is_rescue=True,
+                    was_read_error=bool(region.get("_text_layer_read_error")),
+                )
+                pages.setdefault((id(fs), page_num, table.turn), []).append(table)
+                stats["rescue_attempted"] += 1
 
     if not pages:
         return set()
@@ -379,10 +442,16 @@ async def run_table_specialist(ctx: PipelineContext, pending: list[FileState]) -
         return {id(tables[0].file) for tables in pages.values()}
 
     result = _SpecialistRun("Table structure")
+    rescued_pages: set[tuple[int, int]] = set()
+    rescued_error_pages: set[tuple[int, int]] = set()
 
     def _failed(table: _Table, step: str, exc: Exception) -> None:
         table.region["_tsr_gate"] = "error"
         table.region.pop("_text_layer_table_tsr_meta", None)
+        if table.is_rescue:
+            stats["rescue_errors"] += 1
+        else:
+            stats["refined_errors"] += 1
         result.error(table.file, table.page_num, step, exc)
 
     def _run_batch(batch: list[list[_Table]]) -> None:
@@ -414,28 +483,86 @@ async def run_table_specialist(ctx: PipelineContext, pending: list[FileState]) -
                     continue
                 table.region["_tsr_gate"] = gate
                 table.region.pop("_text_layer_table_tsr_meta", None)
-                result.decision(table.file, gate == "accept")
+                accepted = gate == "accept"
+                if table.is_rescue:
+                    if accepted:
+                        stats["rescue_promoted"] += 1
+                        rescued_pages.add((id(table.file), table.page_num))
+                        if table.was_read_error:
+                            rescued_error_pages.add((id(table.file), table.page_num))
+                    else:
+                        stats["rescue_rejected"] += 1
+                        stats["reject_reasons"][gate] += 1
+                else:
+                    if accepted:
+                        stats["refined_accepted"] += 1
+                    else:
+                        stats["refined_rejected"] += 1
+                        stats["reject_reasons"][gate] += 1
+                result.decision(table.file, accepted)
 
     # Pass all table pages to recognize_batch so CPU sliding-window DP and
     # CUDA fixed-size batching stream without wave barriers while preserving
     # bounded peak RAM and per-page failure isolation.
     groups = list(pages.values())
     await asyncio.to_thread(_run_batch, groups)
+    stats["reject_reasons"] = dict(stats["reject_reasons"])
+    if isinstance(getattr(ctx, "scratch", None), dict):
+        ctx.scratch["table_specialist_stats"] = stats
     result.report()
+    if stats["rescue_attempted"]:
+        logger.info(
+            "Table structure rescue: %d attempted, %d promoted, %d rejected, %d errors",
+            stats["rescue_attempted"],
+            stats["rescue_promoted"],
+            stats["rescue_rejected"],
+            stats["rescue_errors"],
+        )
     for fs in pending:
         if id(fs) in result.touched:
-            _refresh_table_warnings(fs)
+            _refresh_table_warnings(fs, rescued_pages, rescued_error_pages)
     return result.incomplete
 
 
-def _refresh_table_warnings(fs: FileState) -> None:
-    """Recount the tables that still use the text-layer rebuild."""
+def _refresh_table_warnings(
+    fs: FileState,
+    rescued_pages: AbstractSet[tuple[int, int]] = frozenset(),
+    rescued_error_pages: AbstractSet[tuple[int, int]] = frozenset(),
+) -> None:
+    """Recount tables still using the text-layer rebuild and unread/error regions after rescue."""
     remaining_rebuilt = sum(
         1
         for page in fs.layout_results or []
         for region in page
         if region.get("_text_layer_table") and region.get("_text_layer_kind") == "table_rebuilt"
     )
+    page_indices = getattr(fs, "page_indices", None)
+    unread_by_page: dict[int, Counter] = {}
+    error_by_page: dict[int, Counter] = {}
+    if rescued_pages or rescued_error_pages:
+        for pos, page in enumerate(fs.layout_results or []):
+            pnum = (page_indices[pos] if page_indices and pos < len(page_indices) else pos) + 1
+            if (id(fs), pnum) in rescued_pages:
+                counts: Counter = Counter()
+                for region in page:
+                    if region.get("task_type", "text") in ("abandon", "skip"):
+                        continue
+                    if (
+                        region.get("_text_layer_unread")
+                        and not region.get("_native_text_used")
+                        and not region.get("_text_layer_read_error")
+                    ):
+                        counts[str(region.get("label") or "")] += 1
+                unread_by_page[pnum] = counts
+            if (id(fs), pnum) in rescued_error_pages:
+                err_counts: Counter = Counter()
+                for region in page:
+                    if region.get("task_type", "text") in ("abandon", "skip"):
+                        continue
+                    if region.get("_text_layer_read_error") and not region.get("_native_text_used"):
+                        err_counts[str(region.get("label") or "")] += 1
+                error_by_page[pnum] = err_counts
+
     updated_warnings: list[ProcessingWarning] = []
     for warning in fs.warnings:
         if warning.code == WarningCode.TEXT_LAYER_TABLE_REBUILT:
@@ -448,5 +575,40 @@ def _refresh_table_warnings(fs: FileState) -> None:
                     )
                 )
             continue
+        if warning.code == WarningCode.TEXT_LAYER_REGION_UNREAD and unread_by_page:
+            matched_pnum = next(
+                (pnum for pnum in unread_by_page if warning.message.startswith(f"page {pnum}: ")),
+                None,
+            )
+            if matched_pnum is not None:
+                counts = unread_by_page[matched_pnum]
+                if counts:
+                    listed = ", ".join(f"{lbl} x{cnt}" for lbl, cnt in sorted(counts.items()))
+                    updated_warnings.append(
+                        ProcessingWarning(
+                            WarningCode.TEXT_LAYER_REGION_UNREAD,
+                            f"page {matched_pnum}: {sum(counts.values())} region(s) have "
+                            "no usable text in the PDF text layer and are empty without "
+                            f"OCR ({listed})",
+                        )
+                    )
+                continue
+        if warning.code == WarningCode.TEXT_LAYER_READ_ERROR and error_by_page:
+            matched_pnum = next(
+                (pnum for pnum in error_by_page if warning.message.startswith(f"page {pnum}: ")),
+                None,
+            )
+            if matched_pnum is not None:
+                err_counts = error_by_page[matched_pnum]
+                if err_counts:
+                    listed = ", ".join(f"{lbl} x{cnt}" for lbl, cnt in sorted(err_counts.items()))
+                    updated_warnings.append(
+                        ProcessingWarning(
+                            WarningCode.TEXT_LAYER_READ_ERROR,
+                            f"page {matched_pnum}: reading {sum(err_counts.values())} region(s) "
+                            f"from the PDF text layer failed inside bibr and they are empty ({listed})",
+                        )
+                    )
+                continue
         updated_warnings.append(warning)
     fs.warnings = updated_warnings

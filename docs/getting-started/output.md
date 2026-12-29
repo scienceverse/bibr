@@ -117,6 +117,12 @@ display equation examples come from JATS XML. See the
  "orcid": null, "role": [], "credit_roles": []}
 ```
 
+`role` holds what the author-contributions statement says of this author, in the words
+of the paper, and `credit_roles` the [CRediT](https://credit.niso.org/) terms among
+them. Local rules read the statement; XL mode asks the LLM where they read nothing. Both
+are empty when the paper has no statement, or when it names nobody ("All authors
+approved the manuscript").
+
 Each **`affiliation`** row lists the authors at that affiliation in `author_ids`.
 
 ```json
@@ -130,6 +136,11 @@ Each **`affiliation`** row lists the authors at that affiliation in `author_ids`
 `text` is the affiliation as printed. Standard mode splits it into institution,
 department, city and country with local rules; XL mode asks the LLM. A part that is
 not printed, or that the rules cannot tell from the rest, is `null`.
+
+**`funding`** has one row per funder that the funding statement names, with the grant
+numbers printed for it in `award_ids`. The statement itself is
+`metadata.funding_statement`. Standard mode reads the funders with local rules; XL mode
+asks the LLM. A number that belongs to no named funder is left out.
 
 **`section`** gives each heading a `section_type` such as `intro`, `method`,
 `results` or `references`. A subsection points to its parent via `parent_section_id`.

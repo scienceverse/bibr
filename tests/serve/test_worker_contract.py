@@ -299,3 +299,93 @@ def test_stop_answers_a_request_still_in_flight():
             response = pending.result(timeout=20)
     assert response.status_code == 503
     assert response.json() == {"detail": WORKER_STOPPED_DETAIL}
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_waiting_jobs_run_on_the_worker_that_replaces_a_dead_one(monkeypatch, restart):
+    """One paper that kills the worker took every job behind it down with it."""
+    from bibr.config import Settings
+    from bibr.serve.app import build_server
+    from bibr.serve.deployments import pipeline as pipeline_mod
+    from tests.serve._worker_stub import StubBehaviour
+
+    monkeypatch.setattr(
+        pipeline_mod, "BibrPipelineAPI", lambda *, upload_root, settings: StubBehaviour(upload_root)
+    )
+    monkeypatch.setattr(Settings.pipeline, "restart_workers", restart)
+    monkeypatch.setattr(Settings.jobs, "max_running", 1)
+    server = build_server()
+    server.worker.on_fatal = lambda: None
+    server.worker.start()
+    try:
+        # A server without a key answers its own machine only.
+        with TestClient(server.app, base_url="http://127.0.0.1:8000") as client:
+            ids = [
+                client.post("/papers/jobs", files={"file": (name, PDF, "application/pdf")}).json()[
+                    "job_id"
+                ]
+                for name in ("die.pdf", "ok1.pdf", "ok2.pdf", "ok3.pdf")
+            ]
+            deadline = time.monotonic() + 60
+            while True:
+                found = client.post("/papers/jobs/status", json={"job_ids": ids}).json()["jobs"]
+                jobs = [found[job_id] for job_id in ids]
+                if all(job["status"] in ("succeeded", "failed") for job in jobs):
+                    break
+                assert time.monotonic() < deadline, jobs
+                time.sleep(0.1)
+    finally:
+        server.worker.stop()
+        server.app.state.upload_store.close_sync()
+    # The paper in work is lost either way: it may be the one that killed the worker.
+    assert jobs[0]["status"] == "failed"
+    # Without a restart no worker will come, so waiting would only hide the failure.
+    assert [job["status"] for job in jobs[1:]] == ["succeeded" if restart else "failed"] * 3
+
+
+def test_the_wait_for_a_new_worker_ends_when_its_start_hangs(monkeypatch):
+    """Queued jobs waited for ever, and new ones were still taken."""
+    from unittest import mock
+
+    from bibr.serve import worker as worker_mod
+
+    worker = worker_mod.InferenceWorker(object(), timeout=None, restart=True)
+    assert not worker.restarting
+    seen = []
+
+    def hanging_start():
+        seen.append(worker.restarting)
+        monkeypatch.setattr(worker_mod, "RESTART_WAIT_SECONDS", 0.0)
+        seen.append(worker.restarting)
+
+    monkeypatch.setattr(worker, "start", hanging_start)
+    worker._worker_exited(mock.Mock(exitcode=9), worker._generation)
+    assert seen == [True, False]
+
+
+def test_worker_exited_marks_restarting_before_process_join(monkeypatch):
+    """There must be no window where ready is False while restarting is still False."""
+    from unittest import mock
+
+    from bibr.serve import worker as worker_mod
+
+    worker = worker_mod.InferenceWorker(object(), timeout=None, restart=True)
+    worker._ready = True
+    observed_during_join: list[tuple[bool, bool]] = []
+
+    def observe_join(timeout=None):
+        observed_during_join.append((worker.ready, worker.restarting))
+
+    proc = mock.Mock(pid=1234, exitcode=9)
+    proc.join.side_effect = observe_join
+
+    def failing_start():
+        raise worker_mod.WorkerStartError("boom")
+
+    monkeypatch.setattr(worker, "start", failing_start)
+    worker._worker_exited(proc, worker._generation)
+
+    assert observed_during_join == [(False, True)]
+    assert worker.ready is False
+    assert worker.restarting is False
+    assert worker.died is True

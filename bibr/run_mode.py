@@ -255,7 +255,7 @@ def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     and implicit-section detection, the reference segmenter and parser fallbacks,
     and the merged core-metadata call are off. The local rules that stand in for what
     an LLM would put right (front matter, statistic text, citation linking, funders,
-    affiliation places) are on.
+    affiliation places, author roles) are on.
     A setting-level reference strategy that names the LLM becomes the local one.
     ``settings`` itself is not changed.
     """
@@ -265,10 +265,15 @@ def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     standard.ml.paper_classifier_llm_escalation = False
     standard.IMPLICIT_SECTION_DETECTION = False
     standard.FRONT_TAGGER_RULES = True
+    # Standard mode has no LLM equation fallback, so deterministic glitch repair
+    # is always on here. XL keeps EQUATION_REPAIR_GLITCHES=False by default (opt-in
+    # via env/setting) so partial regex repairs cannot mark a sentence extracted and
+    # skip the LLM fallback on dropped threshold comparators (e.g. "F 16.23, p .05").
     standard.EQUATION_REPAIR_GLITCHES = True
     standard.CITATION_RULE_TIER3 = True
     standard.FUNDING_RULES = True
     standard.AFFILIATION_RULES = True
+    standard.CONTRIBUTION_RULES = True
     standard.REF_SEG_LLM_FALLBACK = False
     standard.REF_NER_LLM_FALLBACK = False
     standard.llm.merged_core_metadata = False

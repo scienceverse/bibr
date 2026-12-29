@@ -250,12 +250,14 @@ def _field_statements(
     blocks: Sequence[ContentBlock],
     rows_by_id: dict[int, PaperSentence],
     sections: dict[int, PaperSection],
+    *,
+    rules_found: bool,
 ) -> list[tuple[TaggedStatement, list[PaperSentence]]]:
     """The statements of a field with their rows, without those tagged by mistake.
 
     An address without a word of the field is none. Text of another section
     without such a word (a Methods paragraph), and a "Disclosure" that tells no
-    interest, are left out when there is another statement.
+    interest, are left out when there is another statement, the rules' included.
     """
     from bibr.extract.integrity_statements import (
         _answer_to_other_heading,
@@ -286,7 +288,30 @@ def _field_statements(
             field == "coi_statement" and discloses_other_matter(section, rows, sections.values())
         )
         (aside if beside else found).append((statement, rows))
-    return found or aside
+    return found if found or rules_found else aside
+
+
+def _has_accepted_rules_statement(
+    contents: PaperContents,
+    resolution: IntegrityStatementResolution,
+    field: str,
+) -> bool:
+    """Whether the rules hold an accepted candidate that renders non-empty text for *field*.
+
+    A candidate index whose candidate was rejected (``accepted=False``) or renders
+    to empty text (e.g. clipped boilerplate or display-formula-only rows) must not
+    suppress a valid ``aside`` prediction from the statement tagger.
+    """
+    from bibr.extract.integrity_statements import _render_indices
+
+    accepted = tuple(
+        index
+        for index in resolution.candidate_indices(field)
+        if resolution.candidates[index].accepted
+    )
+    if not accepted:
+        return False
+    return bool(_render_indices(contents, resolution, accepted))
 
 
 def _field_candidates(
@@ -309,9 +334,12 @@ def _field_candidates(
     for tagger_type, field in FIELD_TYPES.items():
         if field in answered:
             continue  # the rules paired the label with its answer
-        flag = "replaces_rules" if resolution.candidate_indices(field) else "rules_found_none"
+        rules_found = _has_accepted_rules_statement(contents, resolution, field)
+        flag = "replaces_rules" if rules_found else "rules_found_none"
         own = [statement for statement in statements if statement.type == tagger_type]
-        for statement, whole in _field_statements(field, own, blocks, rows_by_id, sections):
+        for statement, whole in _field_statements(
+            field, own, blocks, rows_by_id, sections, rules_found=rules_found
+        ):
             rows = rows_of_statement(field, whole, sections)
             # A heading is the statement's own only when its heading block is in the run.
             first = next(
@@ -362,7 +390,9 @@ def unchanged_fields(
         tagger_ids.setdefault(field, []).extend(candidate.text_ids)
     out = set()
     for field, ids in tagger_ids.items():
-        rules = resolution.candidate_indices(field)
+        rules = [
+            k for k in resolution.candidate_indices(field) if resolution.candidates[k].accepted
+        ]
         if not rules:
             continue
         rules_ids = [i for k in rules for i in resolution.candidates[k].text_ids]
@@ -407,7 +437,11 @@ def apply_section_statements(
     heading says what the section is. Its rows still give the statement
     fields their values. Returns the section types set.
     """
-    from bibr.structure.implicit_sections import _insert_after_source, _rebuild_sections_text
+    from bibr.structure.implicit_sections import (
+        _insert_after_source,
+        _prints_no_abstract,
+        _rebuild_sections_text,
+    )
     from bibr.structure.section_classifier import classify_header
     from bibr.structure.statement_sections import statement_label, statement_place
 
@@ -442,8 +476,16 @@ def apply_section_statements(
                 continue
             own = [row.text_id for row in rows_of.get(section_id, []) if row.text.strip()]
             if set(own) <= set(members) and source.level > 0:
+                # A reply to a letter opens with thanks for it, and no heading stands over them.
+                opens_a_reply = (
+                    section_type == CanonicalSection.ACKNOWLEDGMENT
+                    and source.section_type == CanonicalSection.INTRODUCTION
+                    and source.header_is_synthetic
+                    and _prints_no_abstract(contents)
+                )
                 if (
                     author_metadata
+                    or opens_a_reply
                     or _printed_heading_type(source, classify_header) in _BODY_HEADING_TYPES
                 ):
                     continue

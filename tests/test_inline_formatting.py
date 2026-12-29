@@ -717,3 +717,46 @@ def test_styled_glyph_with_a_combining_accent_and_empty_source_record(indexed):
         50,
     )
     assert styled == "<i>x\u0302</i><b>y</b>"
+
+
+def test_bullet_formatting_preserves_styled_markup():
+    from bibr.ocr.postprocess import format_bullet_points
+    from bibr.pipeline.stages.ocr import _postprocess_ocr_regions
+
+    blocks = [
+        {
+            "label": "text",
+            "native_label": "text",
+            "content": "- First item",
+            "bbox_2d": [100, 100, 500, 120],
+        },
+        {
+            "label": "text",
+            "native_label": "text",
+            "content": "H2O",
+            "_styled": "H<sub>2</sub>O",
+            "bbox_2d": [100, 130, 500, 150],
+        },
+        {
+            "label": "text",
+            "native_label": "text",
+            "content": "- Third item",
+            "bbox_2d": [100, 160, 500, 180],
+        },
+    ]
+    formatted = format_bullet_points(blocks)
+    assert formatted[1]["content"] == "- H2O"
+    assert formatted[1]["_styled"] == "- H<sub>2</sub>O"
+
+    page_regions = [
+        {
+            "label": "text",
+            "native_label": "text",
+            "content": "• n = 5",
+            "_styled": "• <i>n</i> = 5",
+            "bbox_2d": [100, 200, 500, 220],
+        }
+    ]
+    _postprocess_ocr_regions([page_regions])
+    assert page_regions[0]["content"] == "- n = 5"
+    assert page_regions[0]["_styled"] == "- <i>n</i> = 5"

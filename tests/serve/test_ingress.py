@@ -1331,3 +1331,453 @@ def test_extract_route_links_request_id_into_descriptor():
     finally:
         asyncio.run(tracker.close())
         asyncio.run(store.close())
+
+
+# --------------------------------------------------------------------------- #
+# Bodies that stop arriving, and bodies of the bulk job routes
+# --------------------------------------------------------------------------- #
+
+_BOUNDARY_HEADER = (b"content-type", b"multipart/form-data; boundary=B")
+_FIRST_PART = (
+    b'--B\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n\r\n%PDF-1.4 x'
+)
+
+
+async def _call_app(app, path, receive, headers=()):
+    """One POST straight through the ASGI stack; returns status, headers and JSON body."""
+    import json
+
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": list(headers),
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 2),
+    }
+    await app(scope, receive, send)
+    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return sent[0]["status"], dict(sent[0]["headers"]), json.loads(body)
+
+
+def _receive_parts(parts, *, gap=0.0, then_stall=False):
+    """The ASGI receive of a client that sends parts, and then stops if asked to."""
+    import asyncio
+
+    queue = list(parts)
+
+    async def receive():
+        if queue:
+            await asyncio.sleep(gap)
+            body = queue.pop(0)
+            return {
+                "type": "http.request",
+                "body": body,
+                "more_body": then_stall or bool(queue),
+            }
+        await asyncio.Event().wait()
+
+    return receive
+
+
+def _gated_extract_app(limit=1):
+    from fastapi import FastAPI
+
+    from bibr.serve.admission import add_upload_admission
+    from bibr.serve.ingress import (
+        BodySizeLimit,
+        InferenceDispatchTracker,
+        UploadStore,
+        register_extract_route,
+    )
+
+    async def dispatch(descriptor):
+        return {"size": descriptor["size"]}
+
+    app = FastAPI()
+    store = UploadStore.create(max_size=1000, spool_memory_bytes=4, stale_after_seconds=120)
+    tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
+    register_extract_route(app, store, tracker)
+    app.add_middleware(BodySizeLimit, max_size=10_000)
+    gate = add_upload_admission(app, limit)
+    return app, store, tracker, gate
+
+
+async def test_a_body_that_stops_arriving_gets_a_408_and_frees_its_upload_place(monkeypatch):
+    """Clients that stopped sending held every upload place until they hung up."""
+    import asyncio
+
+    from bibr.serve import ingress as ingress_mod
+
+    monkeypatch.setattr(ingress_mod, "BODY_STALL_SECONDS", 0.1, raising=False)
+    app, store, tracker, gate = _gated_extract_app()
+    try:
+        stalled = asyncio.create_task(
+            _call_app(
+                app,
+                "/papers/extract",
+                _receive_parts([_FIRST_PART], then_stall=True),
+                [_BOUNDARY_HEADER],
+            )
+        )
+        done, _ = await asyncio.wait({stalled}, timeout=5)
+        if not done:
+            stalled.cancel()
+            pytest.fail("the stalled upload still holds its place")
+        status, headers, body = stalled.result()
+        assert status == 408
+        assert headers[b"connection"] == b"close"
+        assert "body" in body["detail"]
+        assert gate.active == 0
+        assert gate.inflight.active == 0
+
+        parts = _receive_parts([_FIRST_PART + b"\r\n--B--\r\n"])
+        status, _, body = await _call_app(app, "/papers/extract", parts, [_BOUNDARY_HEADER])
+        assert (status, body) == (200, {"size": 10})
+    finally:
+        await tracker.close()
+        await store.close()
+
+
+async def test_a_slow_body_that_keeps_arriving_is_read_to_its_end(monkeypatch):
+    """A slow line within both the pause limit and the total limit finishes normally."""
+    from bibr.serve import ingress as ingress_mod
+
+    monkeypatch.setattr(ingress_mod, "BODY_STALL_SECONDS", 1.0, raising=False)
+    monkeypatch.setattr(ingress_mod, "BODY_TOTAL_TIMEOUT_SECONDS", 10.0, raising=False)
+    app, store, tracker, _ = _gated_extract_app()
+    try:
+        parts = _receive_parts([_FIRST_PART, b"a", b"b", b"c", b"\r\n--B--\r\n"], gap=0.3)
+        status, _, body = await _call_app(app, "/papers/extract", parts, [_BOUNDARY_HEADER])
+        assert (status, body) == (200, {"size": 13})
+    finally:
+        await tracker.close()
+        await store.close()
+
+
+async def test_a_slow_drip_body_gets_a_408_and_frees_its_upload_place(monkeypatch):
+    """A client trickling bytes faster than BODY_STALL_SECONDS still hits the total deadline."""
+    import asyncio
+
+    from bibr.serve import ingress as ingress_mod
+
+    monkeypatch.setattr(ingress_mod, "BODY_STALL_SECONDS", 1.0, raising=False)
+    monkeypatch.setattr(ingress_mod, "BODY_TOTAL_TIMEOUT_SECONDS", 0.25, raising=False)
+    app, store, tracker, gate = _gated_extract_app()
+    try:
+        drip = _receive_parts(
+            [_FIRST_PART, *(b"x" for _ in range(20)), b"\r\n--B--\r\n"],
+            gap=0.08,
+        )
+        status, headers, body = await asyncio.wait_for(
+            _call_app(app, "/papers/extract", drip, [_BOUNDARY_HEADER]),
+            timeout=5,
+        )
+        assert status == 408
+        assert headers[b"connection"] == b"close"
+        assert "finish arriving" in body["detail"]
+        assert gate.active == 0
+        assert gate.inflight.active == 0
+
+        # The slot is free for the next upload immediately.
+        parts = _receive_parts([_FIRST_PART + b"\r\n--B--\r\n"])
+        status, _, body = await _call_app(app, "/papers/extract", parts, [_BOUNDARY_HEADER])
+        assert (status, body) == (200, {"size": 10})
+    finally:
+        await tracker.close()
+        await store.close()
+
+
+async def test_the_pause_limit_ends_with_the_body(monkeypatch):
+    """A handler that waits for the disconnect after the body may wait for longer."""
+    import asyncio
+
+    from bibr.serve import ingress as ingress_mod
+
+    monkeypatch.setattr(ingress_mod, "BODY_STALL_SECONDS", 0.05, raising=False)
+    seen = []
+
+    async def inner(scope, receive, send):
+        seen.append((await receive())["type"])
+        seen.append((await receive())["type"])
+
+    messages = [{"type": "http.request", "body": b"x", "more_body": False}]
+
+    async def receive():
+        if messages:
+            return messages.pop()
+        await asyncio.sleep(0.3)
+        return {"type": "http.disconnect"}
+
+    layer = ingress_mod.BodySizeLimit(inner, max_size=10)
+    scope = {"type": "http", "path": "/x", "headers": []}
+    await asyncio.wait_for(layer(scope, receive, None), timeout=5)
+    assert seen == ["http.request", "http.disconnect"]
+
+
+def _bulk_app(root_path=""):
+    from fastapi import FastAPI, Request
+
+    from bibr.serve.ingress import BodySizeLimit
+
+    app = FastAPI(root_path=root_path)
+    read = []
+
+    @app.post("/papers/jobs/status")
+    @app.post("/papers/jobs/results")
+    @app.post("/papers/extract")
+    async def _read(request: Request):
+        read.append(len(await request.body()))
+        return {"ok": True}
+
+    app.add_middleware(BodySizeLimit, max_size=50 * 1024 * 1024)
+    return app, read
+
+
+@pytest.mark.parametrize("path", ["/papers/jobs/status", "/papers/jobs/results"])
+@pytest.mark.parametrize("chunked", [False, True])
+def test_the_bulk_job_routes_refuse_a_body_over_one_mebibyte(path, chunked):
+    """These bodies are parsed on the event loop: a 50 MiB one held up every request."""
+    from fastapi.testclient import TestClient
+
+    app, read = _bulk_app()
+    client = TestClient(app)
+    mib = 1024 * 1024
+
+    def send(size, target=path):
+        body = b" " * size
+        return client.post(target, content=iter([body]) if chunked else body)
+
+    assert send(mib).status_code == 200
+    too_large = send(mib + 1)
+    assert too_large.status_code == 413
+    assert too_large.json() == {"detail": "Payload too large"}
+    # The other routes keep the server's own limit.
+    assert send(mib + 1, "/papers/extract").status_code == 200
+    assert read == [mib, mib + 1]
+
+
+async def test_the_bulk_body_limit_holds_behind_a_root_path():
+    app, read = _bulk_app(root_path="/bibr")
+    parts = _receive_parts([b" " * 2_000_000])
+    status, _, _ = await _call_app(app, "/bibr/papers/jobs/status", parts)
+    assert status == 413
+    assert read == []
+
+
+# --------------------------------------------------------------------------- #
+# The upload folder can go away under a running server
+# --------------------------------------------------------------------------- #
+
+
+async def test_store_makes_its_folder_again_after_a_clean_up_of_tmp():
+    """An idle server's empty folder in /tmp can be removed by the system."""
+    from bibr.serve.ingress import UploadStore
+
+    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    try:
+        for content in (b"first", b"second"):
+            store.root.rmdir()
+            stored = await store.persist(_upload(content))
+            assert (store.root / stored.upload_id).read_bytes() == content
+            assert stat.S_IMODE(store.root.stat().st_mode) == 0o700
+            await store.remove(stored.upload_id)
+    finally:
+        await store.close()
+    assert not store.root.exists()
+
+
+async def test_store_does_not_use_a_folder_that_took_the_place_of_its_own(tmp_path):
+    """The name is known in /tmp, so another user could put a link there."""
+    from bibr.serve.ingress import UploadStore
+
+    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store.root.rmdir()
+    store.root.symlink_to(tmp_path, target_is_directory=True)
+    try:
+        with pytest.raises(RuntimeError, match="upload folder"):
+            await store.persist(_upload(b"private"))
+        assert list(tmp_path.iterdir()) == []
+    finally:
+        store.root.unlink()
+        await store.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owners")
+async def test_store_does_not_use_a_folder_of_another_owner(monkeypatch):
+    from bibr.serve.ingress import UploadStore
+
+    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    monkeypatch.setattr(os, "geteuid", lambda: store.root.stat().st_uid + 1)
+    try:
+        with pytest.raises(RuntimeError, match="upload folder"):
+            await store.persist(_upload(b"private"))
+    finally:
+        monkeypatch.undo()
+        await store.close()
+
+
+async def test_close_refuses_to_traverse_or_delete_through_planted_symlink(tmp_path, caplog):
+    """If /tmp cleanup removes store.root and a symlink is planted, close() must not touch target."""
+    import logging
+
+    from bibr.serve.ingress import UploadStore
+
+    victim_dir = tmp_path / "victim"
+    victim_dir.mkdir()
+    victim_file = victim_dir / "keep.txt"
+    victim_file.write_bytes(b"important data")
+
+    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    store.root.rmdir()
+    store.root.symlink_to(victim_dir, target_is_directory=True)
+    try:
+        with caplog.at_level(logging.WARNING, logger="bibr.serve.ingress"):
+            await store.close()
+        assert victim_file.read_bytes() == b"important data"
+        assert store.root.is_symlink()
+        assert "Refusing to close upload folder" in caplog.text
+    finally:
+        store.root.unlink(missing_ok=True)
+
+
+async def test_sweep_stale_refuses_to_traverse_or_delete_through_planted_symlink(tmp_path, caplog):
+    """sweep_stale() must verify root ownership/type before iterating or unlinking."""
+    import logging
+
+    from bibr.serve.ingress import UploadStore
+
+    victim_dir = tmp_path / "victim"
+    victim_dir.mkdir()
+    victim_file = victim_dir / "old.txt"
+    victim_file.write_bytes(b"do not delete")
+    old = time.time() - 3600
+    os.utime(victim_file, (old, old))
+
+    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=10)
+    store.root.rmdir()
+    store.root.symlink_to(victim_dir, target_is_directory=True)
+    try:
+        with caplog.at_level(logging.WARNING, logger="bibr.serve.ingress"):
+            store.sweep_stale(now=time.time())
+        assert victim_file.read_bytes() == b"do not delete"
+        assert store.root.is_symlink()
+        assert "Refusing to sweep upload folder" in caplog.text
+    finally:
+        store.root.unlink(missing_ok=True)
+        await store.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX owners")
+async def test_close_and_sweep_refuse_folder_of_another_owner(monkeypatch, caplog):
+    """Both sweep_stale() and close() refuse a root owned by another UID."""
+    import logging
+
+    from bibr.serve.ingress import UploadStore
+
+    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=10)
+    victim_file = store.root / "other_user.txt"
+    victim_file.write_bytes(b"owned by other")
+    old = time.time() - 3600
+    os.utime(victim_file, (old, old))
+    monkeypatch.setattr(os, "geteuid", lambda: store.root.stat().st_uid + 1)
+    try:
+        with caplog.at_level(logging.WARNING, logger="bibr.serve.ingress"):
+            store.sweep_stale(now=time.time())
+            await store.close()
+        assert victim_file.read_bytes() == b"owned by other"
+        assert store.root.is_dir()
+        assert "Refusing to sweep upload folder" in caplog.text
+        assert "Refusing to close upload folder" in caplog.text
+    finally:
+        monkeypatch.undo()
+        victim_file.unlink(missing_ok=True)
+        if store.root.exists():
+            store.root.rmdir()
+
+
+async def test_a_closed_store_does_not_make_its_folder_again():
+    from bibr.serve.ingress import UploadStore
+
+    store = UploadStore.create(max_size=100, spool_memory_bytes=4, stale_after_seconds=120)
+    await store.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        await store.persist(_upload(b"late"))
+    assert not store.root.exists()
+
+
+# --------------------------------------------------------------------------- #
+# Malformed names, charsets and options
+# --------------------------------------------------------------------------- #
+
+
+def test_half_an_emoji_in_a_file_name_is_replaced():
+    """A lone surrogate has no UTF-8 form, so no JSON answer could carry the name."""
+    from bibr.serve.ingress import bounded_upload_filename
+
+    assert bounded_upload_filename("a\ud83d.pdf") == "a\ufffd.pdf"
+    assert bounded_upload_filename("\U0001f600.pdf") == "\U0001f600.pdf"
+    assert bounded_upload_filename("\ud83d" * 300) == "\ufffd" * 255
+
+
+def test_extract_route_answers_400_to_a_charset_that_cannot_decode_the_form():
+    """Python's ``undefined`` codec refuses every text with a plain UnicodeError."""
+    from fastapi.testclient import TestClient
+
+    app, store, tracker, _ = _gated_extract_app()
+    body = (
+        b'--B\r\nContent-Disposition: form-data; name="file"; filename="a\xff.pdf"\r\n\r\n'
+        b"%PDF-1.4 x\r\n--B--\r\n"
+    )
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        response = client.post(
+            "/papers/extract",
+            content=body,
+            headers={"Content-Type": "multipart/form-data; boundary=B; charset=undefined"},
+        )
+        assert response.status_code == 400
+        assert response.json() == {"detail": "Invalid multipart body"}
+        assert list(store.root.iterdir()) == []
+    finally:
+        _close_sync(tracker, store)
+
+
+def test_extract_route_answers_400_to_half_an_emoji_in_an_option():
+    from fastapi.testclient import TestClient
+
+    app, store, tracker, _ = _gated_extract_app()
+    body = (
+        b'--B\r\nContent-Disposition: form-data; name="refs"\r\n\r\n+2D0-\r\n'
+        + _FIRST_PART
+        + b"\r\n--B--\r\n"
+    )
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        response = client.post(
+            "/papers/extract",
+            content=body,
+            headers={"Content-Type": "multipart/form-data; boundary=B; charset=utf-7"},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"].startswith("refs must be one of")
+    finally:
+        _close_sync(tracker, store)
+
+
+def _close_sync(tracker, store):
+    import asyncio
+
+    asyncio.run(tracker.close())
+    asyncio.run(store.close())

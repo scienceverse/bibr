@@ -81,7 +81,21 @@ logger = logging.getLogger(__name__)
 # Version 32 keeps the type each heading is set in.
 # Version 33 also removes line numbers that are drawn one digit at a time.
 # Version 34 keeps the title of a table caption that is printed up the page.
-_CACHE_FORMAT_VERSION = 34
+# Version 35 reads the ligatures of Calibri in files of Microsoft's PDF printer.
+# Version 36 reads a printed line once where two text boxes overlap (35 is that of #402).
+# Version 37 reads printed lines that no text box holds (35 is that of #402, 36 of #412).
+# Versions 38..40 are reserved for concurrent WIP branches (lost-headings, words-in-pieces,
+# printed-contacts). Version 41 invalidates caches written before the audit-2 integrated build.
+# Version 42 invalidates caches written before the final audit-2 OCR/TSR fidelity, rotation,
+# and reference-geometry fixes.
+# Version 43 invalidates caches written before the scientific-notation text-layer fixes
+# (zero-ink U+00AD soft hyphens, raised U+2010/U+2011 exponent dashes, and generated spaces
+# inside raised negative exponents).
+# Version 44 invalidates caches written before encoding geometry-verified raised signed
+# powers of ten as Unicode superscripts in native plain text (e.g. "10⁻⁶").
+# Version 45 invalidates caches written before restricting SUP-tag stripping to 10-exponents
+# and routing all native regions with U+00AD through inked soft-hyphen preservation.
+_CACHE_FORMAT_VERSION = 45
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.

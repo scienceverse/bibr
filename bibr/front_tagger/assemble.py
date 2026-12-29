@@ -26,6 +26,7 @@ from itertools import groupby
 from typing import TYPE_CHECKING
 
 from bibr.export.normalize import license_ids
+from bibr.front_tagger.chinese_names import chinese_byline, read_contact_notes
 from bibr.front_tagger.contract import WORD_RE, TaggerInput
 from bibr.schemas import AuthorLLM, AuthorsLLM, TitleKeywordsLLM
 
@@ -69,6 +70,22 @@ _ABSTRACT_WORDS = (
     r"sammanfattning|要旨|摘要|초록"
 )
 _ABSTRACT_HEADING_RE = re.compile(rf"^(?:{_ABSTRACT_WORDS})$", re.IGNORECASE)
+# Headings of an abstract in languages the tagger is not asked to know as such.
+_FURTHER_ABSTRACT_WORDS = frozenset(
+    {"kurzfassung", "sammendrag", "resumé", "tiivistelmä", "ágrip", "resum", "rezumat"}
+    | {"összefoglalás", "összefoglaló", "kivonat", "souhrn", "súhrn", "sažetak", "povzetek"}
+    | {"izvleček", "santrauka", "kopsavilkums", "kokkuvõte", "öz", "περίληψη", "реферат"}
+    | {"апстракт", "сажетак", "резиме", "چکیده", "ملخص", "الملخص", "תקציר", "tóm tắt"}
+    | {"annotatsiya", "annotasiya", "xülasə", "аңдатпа", "анотация", "anotace", "anotacija"}
+    | {"국문초록", "요약", "抄録", "要約", "概要"}
+)
+# What the parts of an abstract with labelled parts are called.
+_PART_LABELS = (
+    r"background|introduction|context|importance|rationale|objectives?|aims?|purpose|"
+    r"questions?|methods?|materials?\s+and\s+methods|design|setting|results|findings|"
+    r"conclusions?|significance|interpretation|discussion"
+)
+_PART_LABEL_RE = re.compile(rf"\W*(?:{_PART_LABELS})\b\W*", re.IGNORECASE)
 # The heading words that split title and abstract runs without ``rules``: the
 # words above less the ones the rules added, so that route reads as before.
 _BASE_ABSTRACT_HEADING_RE = re.compile(
@@ -303,6 +320,13 @@ class TaggedFrontMatter:
     #: page can stand in a table or a text box, outside the document's rows of
     #: text. Empty for a PDF.
     opening_text: str = ""
+    #: No page that was read prints an abstract. The layout model may still take the
+    #: opening of the text for one, in a letter or an editorial. ``False`` unless
+    #: ``rules``: without them an LLM looks for the abstract too.
+    prints_no_abstract: bool = False
+    #: The rows behind the running text that the byline was read from, in a paper
+    #: that signs off with its authors. Empty otherwise, and unless ``rules``.
+    closing_text: str = ""
 
     def affiliation_rows(self, *, untagged: bool = True) -> list[Affiliation]:
         """The affiliations no author carries, as rows that name no author.
@@ -779,9 +803,13 @@ def _abstract(
     (:func:`_before_language_switch`), without a companion
     summary (:func:`_without_companions`), with the closing marks the tagger
     left out (:func:`_with_closing_marks`), following the same column over
-    a page break (:func:`_continued_column`) and without a leading "Abstract"
+    a page break (:func:`_continued_column`), read on to where the page ends it
+    (:func:`~bibr.front_tagger.abstract_end.read_on`) and without a leading "Abstract"
     label (:func:`_strip_abstract_label`). With no abstract tagged at all, a
     region the layout calls one is read (:func:`_layout_abstract`).
+
+    Which run is read, and whether it is an abstract at all, is decided in
+    :mod:`~bibr.front_tagger.abstract_choice`.
     """
     if rules:
         groups = _clusters(
@@ -795,23 +823,46 @@ def _abstract(
             return None, None, None
         # No tag vouches for it: the posteriors are the untagged reading's.
         return _printed(inp, body), 0.0, None
-    group = groups[0]
-    words = [i for span in group for i in span.words]
+    runs = [[i for span in group for i in span.words] for group in groups]
     if not rules:
-        return _joined(group), sum(conf[i] for i in words) / len(words), None
-    picked = _with_region_head(inp, tags, conf, words)
-    picked = _beside_each_other(inp, picked)
-    picked = _before_keywords(inp, picked)
-    picked = _before_language_switch(inp, picked)
-    picked = _without_companions(inp, tags, picked)
-    picked = _with_closing_marks(inp, tags, picked)
-    picked = _continued_column(inp, tags, picked)
-    text = _strip_abstract_label(_printed(inp, picked), bare=_may_open_with_label(inp, picked))
-    if not text:
-        return None, None, None
-    tagged = set(words)
-    kept = [i for i in picked if i in tagged] or words
-    return text, sum(conf[i] for i in kept) / len(kept), _runs_off_input(inp, picked, text)
+        return _joined(groups[0]), sum(conf[i] for i in runs[0]) / len(runs[0]), None
+    # They import this module.
+    from bibr.front_tagger.abstract_choice import (
+        belongs_elsewhere,
+        has_heading,
+        in_order,
+        opens_the_text,
+    )
+    from bibr.front_tagger.abstract_end import before_drop_cap, read_on
+
+    opened = False
+    for words in in_order(inp, tags, runs):
+        picked = _with_region_head(inp, tags, conf, words)
+        picked = _beside_each_other(inp, picked)
+        picked = _before_keywords(inp, picked)
+        picked = _before_language_switch(inp, picked)
+        picked = _without_companions(inp, tags, picked)
+        picked = _with_closing_marks(inp, tags, before_drop_cap(inp, picked))
+        picked = _continued_column(inp, tags, picked)
+        read = read_on(inp, tags, picked)
+        if read[-1] > picked[-1]:
+            # What was read on can open with the keywords or the other language cut off above.
+            read = before_drop_cap(inp, _before_language_switch(inp, _before_keywords(inp, read)))
+        picked = read
+        text = _strip_abstract_label(_printed(inp, picked), bare=_may_open_with_label(inp, picked))
+        if not text:
+            continue
+        if not has_heading(inp, picked):
+            if opened or belongs_elsewhere(inp, tags, picked):
+                continue
+            if opens_the_text(inp, tags, picked):
+                opened = True  # Now only a printed heading can show another run to be it.
+                continue
+        tagged = set(words)
+        kept = [i for i in picked if i in tagged] or words
+        confidence = sum(conf[i] for i in kept) / len(kept)
+        return text, confidence, _runs_off_input(inp, picked, text)
+    return None, None, None
 
 
 def _printed(inp: TaggerInput, words: Sequence[int]) -> str:
@@ -903,6 +954,13 @@ def _repeats_words(inp: TaggerInput, head: Sequence[int], before: Sequence[int])
     return bool(own) and 2 * len(own & _trigrams(inp, before)) >= len(own)
 
 
+def _starts_too_late(inp: TaggerInput, start: int, i: int) -> bool:
+    """Whether the words before ``i`` belong to it: "Essential tremor (" in front of "ET) is",
+    or the label of the first part, "IMPORTANCE"."""
+    head = inp.text[inp.words[start].start : inp.words[i].start]
+    return head.count("(") > head.count(")") or bool(_PART_LABEL_RE.fullmatch(head.strip()))
+
+
 def _with_region_head(inp: TaggerInput, tags, conf, words: list[int]) -> list[int]:
     """``words`` with the untagged head of each of their regions the tagger cut off."""
     head: list[int] = []
@@ -916,7 +974,11 @@ def _with_region_head(inp: TaggerInput, tags, conf, words: list[int]) -> list[in
         )
         if (
             start < i
-            and (unsure or (i == words[0] and _opens_mid_sentence(inp, start, i)))
+            and (
+                unsure
+                or (i == words[0] and _opens_mid_sentence(inp, start, i))
+                or (i - start <= _MAX_OPENING_WORDS and _starts_too_late(inp, start, i))
+            )
             and all(tags[j] == "O" for j in range(start, i))
             and not _repeats_words(inp, range(start, i), [j for j in words if j < i])
             and not _labels_a_version(inp, range(start, i))
@@ -932,6 +994,8 @@ _MIN_VERSION_WORDS = 15
 # survey item it quotes) is the abstract's own. A second version cut by the end
 # of the input still comes to a third of the first.
 _MAX_VERSION_RATIO = 3
+# More boxes than an abstract is printed in. The text is compared at each of them.
+_MAX_VERSION_BOXES = 40
 
 
 def _word_count(inp: TaggerInput, words: Sequence[int]) -> int:
@@ -952,9 +1016,9 @@ def _before_language_switch(inp: TaggerInput, words: list[int]) -> list[int]:
     """
     from bibr.extract.front_matter import _dominant_script, language_from_title
 
-    for n in range(1, len(words)):
-        if inp.words[words[n]].region == inp.words[words[n - 1]].region:
-            continue
+    n = 0
+    for run in _region_runs(inp, words)[:_MAX_VERSION_BOXES]:
+        n += len(run)
         before, after = words[:n], words[n:]
         lengths = _word_count(inp, before), _word_count(inp, after)
         if min(lengths) < _MIN_VERSION_WORDS:
@@ -1075,7 +1139,10 @@ def _opens_in(inp: TaggerInput, after: Sequence[int], first: str) -> bool:
 _COMPANION_HEADING_RE = re.compile(
     r"^\W*(?:simple\s+summary|plain\s+(?:language|english)\s+summary|lay\s+summary|"
     r"author\s+summary|graphical\s+abstract|research\s+highlights|highlights|"
-    r"significance\s+statement|elife\s+assessment|editor(?:'s|’s)?\s+evaluation|"
+    r"(?:public\s+)?significance\s+statement|statement\s+of\s+(?:public\s+)?(?:significance|relevance)|"
+    r"translational\s+abstract|general\s+(?:scientific|audience)\s+(?:summary|abstract)|"
+    r"educational\s+impact\s+and\s+implications\s+statement|"
+    r"elife\s+assessment|editor(?:'s|’s)?\s+evaluation|"
     r"public\s+review|impact\s+statement|in\s+brief|paper\s+context)\b",
     re.IGNORECASE,
 )
@@ -1271,21 +1338,41 @@ def _without_companions(inp: TaggerInput, tags, words: list[int]) -> list[int]:
 # abstract's last word untagged nearly always, and the one between two of its
 # runs as often ("... along the river. The reeds ...").
 _SENTENCE_MARKS = frozenset({".", "?", "!", "。", "．"})
+# What can stand between the last word and that mark: "(Study 2).", "15%.", "“reeds”.".
+_CLOSERS = frozenset({")", "]", "}", "”", "’", '"', "'", "»", "%", "+", "°"})
+# How many words at the end of a box the tagger can leave out ("... population. Geographic").
+_MAX_LOST_WORDS = 3
 
 
 def _with_closing_marks(inp: TaggerInput, tags, words: list[int]) -> list[int]:
-    """``words`` with the untagged sentence mark printed right after each of their runs."""
+    """``words`` with the untagged marks printed right after each of their runs: the brackets,
+    quotation marks and percent signs that close it, and the mark that ends the sentence.
+    A run that goes on in another box also keeps the last few words of its own."""
     picked = set(words)
-    marks = [
-        i + 1
-        for i in words
-        if i + 1 < len(inp.words)
-        and i + 1 not in picked
-        and inp.words[i + 1].region == inp.words[i].region
-        and tags[i + 1] == "O"
-        and inp.words[i + 1].text in _SENTENCE_MARKS
-    ]
-    return sorted([*words, *marks])
+    marks: set[int] = set()
+    ends: dict[int, int] = {}
+    for i in words:
+        j = i + 1
+        if j in picked:
+            continue
+        region = inp.words[i].region
+        if region not in ends:
+            ends[region] = _region_end(inp, i)
+        end = ends[region]
+        rest = range(j, end)
+        if (
+            i != words[-1]
+            and len(rest) <= _MAX_LOST_WORDS
+            and all(k in picked or tags[k] == "O" for k in rest)
+        ):
+            marks.update(rest)
+            continue
+        while j < end and j not in picked and tags[j] == "O" and inp.words[j].text in _CLOSERS:
+            j += 1
+        if j < end and j not in picked and tags[j] == "O" and inp.words[j].text in _SENTENCE_MARKS:
+            j += 1
+        marks.update(range(i + 1, j))
+    return sorted(picked | marks)
 
 
 # The page furniture and notes that may follow an abstract cut by the end of
@@ -5204,6 +5291,8 @@ def _set_codes_aside(
 def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float]) -> list[str]:
     """The tags with the name parts in print that the tagger left out added back,
     and the names that are no author's taken out."""
+    if chinese := chinese_byline(inp, tags):
+        return chinese
     repaired = list(tags)
     lines = _word_lines(inp)
     _trim_title_tail_tags(inp, repaired, lines)
@@ -5241,9 +5330,8 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
     _names_before_in_region(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _keyed_last_name(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _given_across_regions(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
-    _adjacent_stacked_authors(
-        inp, repaired, _spans(inp, repaired, conf), _group_authors(_spans(inp, repaired, conf), inp)
-    )
+    cur_spans = _spans(inp, repaired, conf)
+    _adjacent_stacked_authors(inp, repaired, cur_spans, _group_authors(cur_spans, inp))
     _stacked_author_cards(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines)
     _names_from_emails(inp, repaired, _spans(inp, repaired, conf))
     _drop_names_in_affiliations(
@@ -5788,8 +5876,10 @@ def assemble(
             if owner is author and not (author.affiliation and below and below[0] < start)
         ]:
             author.affiliation = "; ".join(own)
+    noted = rules and read_contact_notes(inp, authors)
     _assign_loose_emails(authors, spans, inp, rules=rules)
-    _flag_corresponding(authors, inp, tags, rules=rules)
+    if not noted:
+        _flag_corresponding(authors, inp, tags, rules=rules)
     if rules:
         citation_confirmed = _align_surnames_from_citation(authors, inp)
         _refine_surname_from_email(authors, protected=citation_confirmed)
@@ -5829,6 +5919,7 @@ def assemble(
         unattached_affiliations=unattached,
         untagged_affiliations=_untagged_institutions(inp, tags) if rules and not carried else [],
         abstract_runs_on=abstract_runs_on,
+        prints_no_abstract=rules and abstract is None,
     )
 
 
@@ -6594,7 +6685,8 @@ def _assign_loose_emails(
     """Give an email printed away from the byline to the author it names.
 
     With ``rules``, of two names the address holds, one inside the other ("Berg"
-    and "Steinberg" in "omsteinberg@"), it names the longer.
+    and "Steinberg" in "omsteinberg@"), it names the longer. The second address of
+    an author who has one goes to nobody else ("Lin" in "long.chunlin@").
     """
     taken = {a.email for a in authors if a.email}
     for span in spans:
@@ -6605,7 +6697,7 @@ def _assign_loose_emails(
             continue
         local = _fold(email.split("@", 1)[0])
         if rules:
-            from bibr.extract.author_email_harvester import printed_contact
+            from bibr.extract.author_email_harvester import is_a_second_address, printed_contact
 
             # A local part may include a middle name shared with a different
             # author's surname. Prefer a unique full name printed with the address.
@@ -6628,6 +6720,16 @@ def _assign_loose_emails(
                         owner.email = email
                         taken.add(email)
                     continue
+            names = (
+                (
+                    " ".join(s.text for s in a.given),
+                    " ".join(s.text for s in a.family),
+                    bool(a.email),
+                )
+                for a in authors
+            )
+            if is_a_second_address(local, names):
+                continue
         matches = [
             a
             for a in authors

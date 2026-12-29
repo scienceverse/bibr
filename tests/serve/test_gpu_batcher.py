@@ -201,3 +201,31 @@ async def test_close_during_execution_cancels_unfinished_and_queued_callers(retr
     finally:
         release.set()
         await batcher.close()
+
+
+@pytest.mark.asyncio
+async def test_close_propagates_cancellation_aimed_at_caller():
+    """Cancelling the task awaiting close() must re-raise CancelledError."""
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+
+    def fn(items):
+        loop.call_soon_threadsafe(started.set)
+        release.wait(5)
+        return list(items)
+
+    batcher = GpuBatcher(fn, max_batch_size=1, batch_timeout=60)
+    submit_task = asyncio.create_task(batcher.submit(1))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        closer = asyncio.create_task(batcher.close())
+        await asyncio.sleep(0)
+        closer.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await closer
+    finally:
+        release.set()
+        await batcher.close()
+        with pytest.raises((asyncio.CancelledError, Exception)):
+            await submit_task

@@ -280,12 +280,19 @@ def test_the_example_gives_the_expected_readings():
 
 
 def test_header_rows_counts_rows_of_html():
-    """bibr joins the printed header rows into one row of ``contents``."""
+    """bibr joins the printed header rows into one row of ``contents``.
+
+    Per ``TableExport.html`` in Schema v13, a table continued across pages keeps
+    one ``<table>`` element per printed piece (each with its printed header
+    rows), while ``contents`` merges all pieces under a single flattened header.
+    """
     tables = _load(EXAMPLE)["table"]
     assert [table["header_rows"] for table in tables] == [2, 1, 1]
+    assert [len(re.findall(r"<table\b", table["html"])) for table in tables] == [1, 1, 2]
     for table in tables:
+        pieces = len(re.findall(r"<table\b", table["html"]))
         html_rows = len(re.findall(r"<tr\b", table["html"]))
-        assert html_rows - len(table["contents"]) == table["header_rows"] - 1
+        assert html_rows - len(table["contents"]) == pieces * table["header_rows"] - 1
 
 
 def test_the_example_exposes_common_misreadings():

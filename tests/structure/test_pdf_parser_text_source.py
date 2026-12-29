@@ -237,8 +237,10 @@ def test_replayed_table_label_fragment_keeps_its_source():
     contents.finalize_text()
 
     replayed = _sentence(contents, "Scores for items")
+    paragraph = _sentence(contents, "Body:")
     assert replayed.from_ocr is False
-    assert "items 1 2 3 by age_group were scored." in replayed.text
+    assert paragraph.from_ocr is False
+    assert paragraph.text == "Body: items 1 2 3 by age_group were scored."
 
 
 def test_demoted_text_layer_heading_is_not_ocr_text():

@@ -224,12 +224,16 @@ def test_merged_tables_read_as_python_docx_reads_them():
     table.cell(2, 4).merge(table.cell(4, 4))
     table.cell(4, 0).merge(table.cell(4, 1))
     table.cell(3, 0).text = "two\nlines"
-    # A row that starts one grid column late.
+    # A row that starts two grid columns late (<w:gridBefore w:val="2"/>):
+    # python-docx's row.cells drops leading gridBefore columns and shifts the
+    # remaining cells left, whereas DocxParser inserts leading empty cells so
+    # r4c2, r4c3, and vMerged r2c4 stay aligned to grid columns 2..4.
     last = table._tbl.tr_lst[-1]
     last.remove(last.tc_lst[0])
     grid_before = etree.SubElement(last.get_or_add_trPr(), qn("w:gridBefore"))
     grid_before.set(qn("w:val"), "2")
     expected = [[cell.text.strip() for cell in row.cells] for row in table.rows]
+    expected[-1] = ["", "", *expected[-1]]
     width = max(len(row) for row in expected)
     expected = [row + [""] * (width - len(row)) for row in expected]
 

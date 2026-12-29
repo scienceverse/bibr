@@ -614,7 +614,7 @@ async def test_printed_riassunto_owns_summary_without_synthetic_abstract():
 )
 def test_the_abstract_keeps_its_name_when_the_empty_heading_is_not_its_own(printed, extra):
     from bibr.paper_contents import CanonicalSection, PaperContents, PaperFigure, PaperSection
-    from bibr.pipeline.stages.post_parse import _join_empty_abstract_heading
+    from bibr.pipeline.stages.post_parse import _join_empty_heading
 
     abstract = CanonicalSection.ABSTRACT
     sections = [
@@ -633,6 +633,46 @@ def test_the_abstract_keeps_its_name_when_the_empty_heading_is_not_its_own(print
         sections.insert(1, sections.pop())
     before = [(s.section_id, s.header) for s in sections]
 
-    _join_empty_abstract_heading(contents, {2, 3})
+    _join_empty_heading(contents, {2, 3})
 
     assert [(s.section_id, s.header) for s in contents.sections] == before
+
+
+@pytest.mark.parametrize(
+    ("printed", "populated", "joined"),
+    [
+        ("1. Introduction", {2, 3}, True),
+        ("Einleitung", {2, 3}, True),
+        # Text of its own, or the heading of another part.
+        ("1. Introduction", {1, 2, 3}, False),
+        ("Theoretical background", {2, 3}, False),
+    ],
+)
+def test_a_supplied_introduction_takes_the_empty_heading_above_it(printed, populated, joined):
+    from bibr.paper_contents import (
+        CanonicalSection,
+        PaperContents,
+        PaperSection,
+        PaperURLLink,
+        RegionSummary,
+    )
+    from bibr.pipeline.stages.post_parse import _join_empty_heading
+
+    intro = CanonicalSection.INTRODUCTION
+    sections = [
+        PaperSection(1, printed, 1, 0, intro, 1.0, "exact_alias"),
+        PaperSection(2, "Introduction", 1, 0, intro, 0.9, "positional", header_is_synthetic=True),
+        PaperSection(3, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias"),
+    ]
+    contents = PaperContents(sentences=[], sections=sections, tables=[], links=[], sections_text={})
+    # The heading is a region of the page, and can be a link itself.
+    contents.links = [PaperURLLink("https://example.org", 1)]
+    contents.region_summaries = [RegionSummary(1, 0, "paragraph_title", None, section_id=1)]
+
+    _join_empty_heading(contents, populated)
+
+    held = [item.section_id for item in (*contents.links, *contents.region_summaries)]
+    assert held == ([2, 2] if joined else [1, 1])
+    got = [(s.section_id, s.header, s.header_is_synthetic) for s in contents.sections[:-1]]
+    supplied = (2, "Introduction", True)
+    assert got == ([(2, printed, False)] if joined else [(1, printed, False), supplied])

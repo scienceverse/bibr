@@ -25,11 +25,10 @@ from bibr.ocr.types import OcrRegionResult
 from bibr.paper_contents import CaptionCandidate
 from bibr.structure.caption_matcher import Box, box_gap, box_union
 from bibr.structure.float_labels import (
-    LABEL,
-    OTHER_FIGURE_WORD,
     OTHER_FLOAT_CAPTION_RE,
-    OTHER_TABLE_WORD,
-    SUPPLEMENT_WORD,
+    caption_label,
+    is_bare_label,
+    is_continuation_caption,
     opening_label,
 )
 from bibr.structure.footnote_buffer import printed_marker
@@ -54,21 +53,17 @@ _TABLE_LABELS = frozenset({"table"})
 _FLOAT_LABELS = _FIGURE_LABELS | _TABLE_LABELS
 
 # A fragment that opens with a float label starts a caption of its own.
-_FLOAT_WORD = rf"(?:Figure|Fig\.?|Table|{OTHER_FIGURE_WORD}|{OTHER_TABLE_WORD})"
-_LABEL_START_RE = re.compile(
-    rf"^\s*{SUPPLEMENT_WORD}?(?:Figures?|Figs?\.?|Tables?|Tab\.|{OTHER_FIGURE_WORD}|"
-    rf"{OTHER_TABLE_WORD})\s*{LABEL}",
-    re.IGNORECASE,
-)
-_EXPLICIT_CAPTION_RE = re.compile(rf"^\s*{SUPPLEMENT_WORD}?{_FLOAT_WORD}\s+{LABEL}", re.IGNORECASE)
-_BARE_LABEL_RE = re.compile(
-    rf"^\s*{SUPPLEMENT_WORD}?{_FLOAT_WORD}\s+{LABEL}\s*[.:]?\s*$", re.IGNORECASE
-)
-_BARE_TABLE_LABEL_RE = re.compile(
-    rf"^\s*{SUPPLEMENT_WORD}?(?:Table|{OTHER_TABLE_WORD})\s+{LABEL}\s*[.:]?\s*$", re.I
-)
 _DOI_OR_URL_ONLY_RE = re.compile(r"^\s*(?:doi:\s*|https?://)\S+\s*$", re.IGNORECASE)
 _TERMINAL_RE = re.compile(r"[.!?][\"'”’)\]]*\s*$")
+
+
+def _has_float_label(text: str) -> bool:
+    return caption_label(text, "figure") is not None or caption_label(text, "table") is not None
+
+
+def _is_continuation(text: str) -> bool:
+    return is_continuation_caption(text, "table") or is_continuation_caption(text, "figure")
+
 
 # How the text opens that explains a figure's title: "Note.", "Panel A:".
 _NOTE_RE = re.compile(r"\s*(?:Notes?|Panels? [A-Z])\s*[.:]")
@@ -131,7 +126,7 @@ def stands_directly_under(below: Box, above: Box) -> bool:
 
 def is_bare_figure_label(text: str) -> bool:
     """Whether a text is no more than a figure's label ("FIGURE 7", "Fig. 2.")."""
-    return bool(_BARE_LABEL_RE.match(text)) and opening_label(text, "figure") is not None
+    return is_bare_label(text, "figure") and opening_label(text, "figure") is not None
 
 
 def is_paragraph_of_figure(label: Box, box: Box, text: str, floats: Iterable[Box]) -> bool:
@@ -170,7 +165,7 @@ def is_caption_permalink(caption: CaptionCandidate, line: CaptionCandidate) -> b
         and caption.page_number is not None
         and caption.page_number == line.page_number
         and line.source_index == caption.source_index + 1
-        and _EXPLICIT_CAPTION_RE.match(caption.text)
+        and _has_float_label(caption.text)
         and re.fullmatch(r"https?://doi\.org/10\.\d{4,9}/\S+", line.text, re.I)
         and stands_directly_under(below, box)
         and abs(box[0] - below[0]) <= _FLOAT_SPAN_TOLERANCE
@@ -250,11 +245,12 @@ def find_caption_continuations(
             index
             for index, label in page.labels.items()
             if (
-                (label in _CAPTION_LABELS and _EXPLICIT_CAPTION_RE.match(page.texts[index]))
+                (label in _CAPTION_LABELS and _has_float_label(page.texts[index]))
                 or (label in _CONTENT_LABELS and is_content_caption(page.texts[index]))
                 or (page_idx, index) in unmarked
             )
-            and not _BARE_TABLE_LABEL_RE.match(page.texts[index])
+            and not is_bare_label(page.texts[index], "table")
+            and not is_continuation_caption(page.texts[index], "table")
         ]
         for caption, joined in page.continuations().items():
             continuations[(page_idx, caption)] = [(page_idx, index) for index in joined]
@@ -277,7 +273,8 @@ class _Page:
             index not in self.claimed
             and index not in self.captions
             and len(text) >= _MIN_FRAGMENT_CHARS
-            and not _LABEL_START_RE.match(text)
+            and not _has_float_label(text)
+            and not _is_continuation(text)
             and not OTHER_FLOAT_CAPTION_RE.match(text)
             and not _DOI_OR_URL_ONLY_RE.match(text)
         )
@@ -546,18 +543,27 @@ class _Page:
         found: dict[int, list[int]] = {}
         for caption in self.captions:
             caption_box, caption_text = self.boxes[caption], self.texts[caption]
-            index = self.beside(caption_box, caption_text)
+            if _is_continuation(caption_text):
+                index = None
+            else:
+                index = self.beside(caption_box, caption_text)
             # A bare label ("FIGURE 1", "Figure 3.") is continued by its title
             # even though it may end in a full stop, and also where the title is
             # printed like a paragraph. A titled caption that
             # stops mid-sentence is continued only by a fragment that reads
             # on in lowercase; a capitalised line under it is a heading or
             # the next block ("Appendix E").
-            if index is None and _BARE_LABEL_RE.match(caption_text):
+            if index is None and (
+                is_bare_label(caption_text, "figure") or is_bare_label(caption_text, "table")
+            ):
                 index = self.below(caption_box)
                 if index is None:
                     index = self.paragraph(caption)
-            elif index is None and not _TERMINAL_RE.search(caption_text):
+            elif (
+                index is None
+                and not _is_continuation(caption_text)
+                and not _TERMINAL_RE.search(caption_text)
+            ):
                 index = self.below(caption_box, _starts_lowercase)
             joined: list[int] = []
             while index is not None:
