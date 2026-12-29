@@ -184,6 +184,8 @@ class NativeTextStage:
         native_skip_total = 0
         invisible_layer_pages = 0
         from bibr.ocr.text_layer import (
+            apply_captions,
+            caption_stream,
             is_text_layer_mode,
             text_layer_fallback_reason,
             text_layer_stream,
@@ -196,8 +198,9 @@ class NativeTextStage:
                 continue
             if layer_kwargs:
                 fs.doc_layer_attempted = True
-            # The text-layer read rides on the inspection's page walk.
-            stream = text_layer_stream(fs, settings) if text_layer_mode else None
+            # The text-layer read rides on the inspection's page walk. With an OCR model
+            # it reads the captions only.
+            stream = (text_layer_stream if text_layer_mode else caption_stream)(fs, settings)
             pooled_read = None
             used_pool = False
             try:
@@ -224,6 +227,7 @@ class NativeTextStage:
                                 list(page_indices) if page_indices is not None else None,
                                 settings.ocr.native_text_min_printable_ratio,
                                 settings.ocr.text_layer_read_ocr_layer is True,
+                                not text_layer_mode,
                             )
                             if stream is not None
                             else None
@@ -267,6 +271,12 @@ class NativeTextStage:
             fs.pdf_doi_evidence = inspection.pdf_doi_evidence
             if layer_kwargs:
                 fs.doc_layer = inspection.document
+            if used_pool:
+                read = pooled_read
+            else:
+                read = stream.finish(inspection.layout_results) if stream is not None else None
+            if read is not None and not text_layer_mode:
+                apply_captions(inspection.layout_results, read)
             native_skip_total += sum(
                 1
                 for page in inspection.layout_results
@@ -287,10 +297,6 @@ class NativeTextStage:
                 )
             _log_invisible_layer_errors(fs.path.name, inspection.component_errors)
             if text_layer_mode:
-                if used_pool:
-                    read = pooled_read
-                else:
-                    read = stream.finish(inspection.layout_results) if stream is not None else None
                 await self._read_text_layer(fs, settings, fallback_reason, read)
             emit_figures = (
                 run_config.include_figures

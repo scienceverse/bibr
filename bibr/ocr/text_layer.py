@@ -65,7 +65,9 @@ __all__ = [
     "TextLayerPage",
     "TextLayerRead",
     "TextLayerStream",
+    "apply_captions",
     "apply_text_layer_read",
+    "caption_stream",
     "is_text_layer_mode",
     "note_text_layer_fallback",
     "read_file_text_layer",
@@ -1507,7 +1509,8 @@ class TextLayerStream:
     :meth:`finish` returns what :func:`read_text_layer` would return for the
     inspection's layout, or None when any page could not be read here; the
     caller then reads the text layer the usual way, which fails or succeeds
-    as it always did.
+    as it always did. With *captions_only* it reads what a run with an OCR model
+    takes from the text layer (:func:`_read_captions`).
     """
 
     def __init__(
@@ -1516,10 +1519,12 @@ class TextLayerStream:
         *,
         min_printable_ratio: float = 0.85,
         read_ocr_layer: bool = False,
+        captions_only: bool = False,
     ) -> None:
         self._indices = list(page_indices) if page_indices is not None else None
         self._min_printable_ratio = min_printable_ratio
         self._read_ocr_layer = read_ocr_layer
+        self._captions_only = captions_only
         self._read: dict[int, list[dict[str, Any]]] = {}
         self._pending: list[tuple[int, int, _PageText, list[dict[str, Any]], bool]] = []
         self._result = TextLayerRead(layout_results=[], pages=[], warnings=[])
@@ -1555,7 +1560,7 @@ class TextLayerStream:
             self._failed = True
             return
         try:
-            has_tables = _reads_a_table(regions)
+            has_tables = self._has_tables_to_read(regions)
             text = _page_text(
                 page,
                 textpage,
@@ -1578,6 +1583,9 @@ class TextLayerStream:
             self._failed = True
             return
         self._pending.append((slot, page_index, text, stored_regions, copy_regions))
+
+    def _has_tables_to_read(self, regions: list[dict[str, Any]]) -> bool:
+        return not self._captions_only and _reads_a_table(regions)
 
     def process_pending(
         self,
@@ -1603,13 +1611,17 @@ class TextLayerStream:
                     broken_lines_by_slot.get(slot) if broken_lines_by_slot is not None else None
                 )
                 text._materialize(
-                    broken_lines=broken_lines,
-                    need_chars=_reads_a_table(regions),
+                    broken_lines=broken_lines, need_chars=self._has_tables_to_read(regions)
                 )
                 copied = regions if already_copied else deepcopy(regions)
-                verdict = _read_page(
-                    text, copied, self._result, min_printable_ratio=self._min_printable_ratio
-                )
+                if self._captions_only:
+                    verdict = _read_captions(
+                        text, copied, min_printable_ratio=self._min_printable_ratio
+                    )
+                else:
+                    verdict = _read_page(
+                        text, copied, self._result, min_printable_ratio=self._min_printable_ratio
+                    )
             except Exception:  # noqa: BLE001 - the caller reads the text layer again
                 logger.debug(
                     "Streamed text-layer read failed on page %d", page_index, exc_info=True
@@ -2137,6 +2149,103 @@ def _recover_formula_grids_on_page(
     )
 
 
+def _repair_boxes(page: _PageText, regions: list[dict[str, Any]]) -> None:
+    """Put right the layout boxes that the lines of the text layer show to be wrong."""
+    if page.index < 3:
+        _recover_declarations(page, regions)
+    _read_boxed_text(page, regions)
+    _split_tables_at_captions(page, regions)
+    _box_missed_captions(page, regions)
+
+
+# With an OCR model at hand, a box with less text than this in the text layer is no
+# table there, and no caption unless it opens with a label (OCR_NATIVE_TEXT_MIN_CHARS).
+_MIN_CHARS_BESIDE_OCR = 20
+
+
+def _leave_out_drawn_tables(page: _PageText, regions: list[dict[str, Any]]) -> None:
+    """Keep the picture of a figure that layout took for a table from the OCR model.
+
+    A forest plot or a flow chart is often boxed as a table. As an image it has no
+    text in the text layer, and the nearest caption is a figure's. The model would
+    read a table there, and the figure would be missing. Left empty, the box goes to
+    the figure of that caption, as on the route without OCR.
+    """
+    from bibr.structure.float_labels import opening_label
+
+    captions = [
+        (region["bbox_2d"], kind)
+        for region in regions
+        if region.get("_native_text_used") and region.get("bbox_2d")
+        for kind in ("figure", "table")
+        if opening_label(region.get("content"), kind)
+    ]
+    if not any(kind == "figure" for _box, kind in captions):
+        return
+
+    def distance(a: Sequence[float], b: Sequence[float]) -> float:
+        return max(a[0] - b[2], b[0] - a[2], 0) + max(a[1] - b[3], b[1] - a[3], 0)
+
+    for region in regions:
+        box = region.get("bbox_2d")
+        if _region_task(region) != "table" or not box:
+            continue
+        if len("".join(_read_text(page, box).split())) >= _MIN_CHARS_BESIDE_OCR:
+            continue
+        if min(captions, key=lambda caption: distance(caption[0], box))[1] == "figure":
+            region["_text_layer_unread"] = True
+
+
+def _read_captions(
+    page: _PageText, regions: list[dict[str, Any]], *, min_printable_ratio: float
+) -> TextLayerPage:
+    """Read the captions of a page whose tables, figures and formulas an OCR model reads.
+
+    The model sees only what is inside a layout box. The box of a caption often cuts
+    off its label ("FIGURE 1" on a line of its own), some captions have no box, and
+    a list of abbreviations is boxed as a table. The boxes are put right as on the
+    route without OCR. Only the captions, their labels and the text boxes that this
+    adds are read: what else the native-text pass left to the model stays with it, and
+    so does a caption with a glyph that the text layer has no character for.
+    """
+    from bibr.ocr.native_text import text_boxes
+
+    before = {id(region): (region, region.get("label")) for region in regions}
+    outcomes: dict[int, str] = {}
+    if page.char_count and not page.invisible:
+        _repair_boxes(page, regions)
+        page.text_boxes = text_boxes(regions, page.crop_box, page.rotation)
+        for region in regions:
+            if _region_task(region) in _UNREAD_TASKS | {"table", "formula"}:
+                continue
+            if region.get("_native_text_used") and region.get("content"):
+                outcomes[id(region)] = "filled"
+                continue
+            read = dict(region)
+            outcomes[id(region)] = _fill_region(
+                page, read, min_printable_ratio=min_printable_ratio, page_regions=regions
+            )
+            label = region.get("label")
+            if (
+                outcomes[id(region)] == "filled"
+                and not read.get("_private_use_dropped")
+                and not read.get("_unmapped_glyphs")
+                and (
+                    before.get(id(region), (None, None))[1] != label
+                    or _CAPTION_START_RE.match(read["content"])
+                    or (
+                        label in _CAPTION_LABELS
+                        and len(read["content"].strip()) >= _MIN_CHARS_BESIDE_OCR
+                    )
+                )
+            ):
+                region.clear()
+                region.update(read)
+        _leave_out_drawn_tables(page, regions)
+    verdict = _judge(page, regions, outcomes)
+    return TextLayerPage(page.index, verdict.ok, verdict.reason, verdict.metrics)
+
+
 def _read_page(
     page: _PageText,
     regions: list[dict[str, Any]],
@@ -2144,12 +2253,8 @@ def _read_page(
     *,
     min_printable_ratio: float,
 ) -> TextLayerPage:
-    if page.index < 3 and page.char_count and not page.invisible:
-        _recover_declarations(page, regions)
     if page.char_count and not page.invisible:
-        _read_boxed_text(page, regions)
-        _split_tables_at_captions(page, regions)
-        _box_missed_captions(page, regions)
+        _repair_boxes(page, regions)
     committed_formula_grids: list[FormulaGridProposal] = []
     if page.char_count and not page.invisible and may_hold_formula_grid(regions):
         _recover_formula_grids_on_page(
@@ -2361,6 +2466,27 @@ def text_layer_stream(fs: Any, settings: GlobalSettings) -> TextLayerStream | No
         min_printable_ratio=settings.ocr.native_text_min_printable_ratio,
         read_ocr_layer=settings.ocr.text_layer_read_ocr_layer is True,
     )
+
+
+def caption_stream(fs: Any, settings: GlobalSettings) -> TextLayerStream | None:
+    """A stream that reads *fs*'s captions for a run with an OCR model, or None.
+
+    None when that run takes no text from the text layer (``OCR_NATIVE_TEXT_ENABLED=false``).
+    """
+    if not settings.ocr.native_text_enabled or not fs.pdf_bytes or fs.layout_results is None:
+        return None
+    return TextLayerStream(
+        getattr(fs, "page_indices", None),
+        min_printable_ratio=settings.ocr.native_text_min_printable_ratio,
+        captions_only=True,
+    )
+
+
+def apply_captions(layout_results: list[list[dict[str, Any]]], read: TextLayerRead) -> None:
+    """Take over the captions of *read*, on the pages whose text layer passed its gate."""
+    for slot, page in enumerate(read.pages):
+        if page.ok:
+            layout_results[slot] = read.layout_results[slot]
 
 
 # --- A scan's own OCR layer, read rather than refused --------------------------

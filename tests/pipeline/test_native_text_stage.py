@@ -62,6 +62,8 @@ def _adapt_legacy_helper_mocks(monkeypatch):
         # Passed only with pipeline.document_layer on; the adapter builds no layer.
         include_doc_layer=False,
         render_budget=None,
+        # Hands over no page, so no caption is read.
+        text_layer=None,
     ):
         import bibr.input.pdf_metadata as metadata_mod
         import bibr.input.pdf_outline as outline_mod

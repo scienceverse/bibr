@@ -191,7 +191,7 @@ def _worker_inspect_pdf(
     pdf_bytes: bytes,
     layout_results: list[list[dict[str, Any]]],
     inspect_kwargs: InspectionOptions,
-    text_layer_cfg: tuple[list[int] | None, float, bool] | None,
+    text_layer_cfg: tuple[list[int] | None, float, bool, bool] | None,
 ) -> tuple[Any, Any]:
     """Run ``inspect_pdf`` (and optional ``TextLayerStream``) inside a PDFium helper worker."""
     from bibr.ocr.pdf_inspection import inspect_pdf
@@ -200,11 +200,12 @@ def _worker_inspect_pdf(
     if text_layer_cfg is not None:
         from bibr.ocr.text_layer import TextLayerStream
 
-        page_indices, min_printable_ratio, read_ocr_layer = text_layer_cfg
+        page_indices, min_printable_ratio, read_ocr_layer, captions_only = text_layer_cfg
         stream = TextLayerStream(
             page_indices,
             min_printable_ratio=min_printable_ratio,
             read_ocr_layer=read_ocr_layer,
+            captions_only=captions_only,
         )
 
     inspection = inspect_pdf(pdf_bytes, layout_results, text_layer=stream, **inspect_kwargs)
@@ -253,7 +254,7 @@ async def inspect_pdf_in_pool(
     layout_results: list[list[dict[str, Any]]],
     *,
     inspect_kwargs: InspectionOptions,
-    text_layer_cfg: tuple[list[int] | None, float, bool] | None = None,
+    text_layer_cfg: tuple[list[int] | None, float, bool, bool] | None = None,
 ) -> tuple[Any, Any] | None:
     """Run ``inspect_pdf`` (+ optional text-layer read) in the PDFium pool, or ``None`` if inactive."""
     pool = _get_pool()

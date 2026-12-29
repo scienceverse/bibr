@@ -466,6 +466,13 @@ column name, and names the tables to check first.
   no longer added to it, and a heading inside a table is not repeated in the body.
 - A page of charts whose panels are marked with single letters is no longer taken for
   a scan.
+- With `--ocr` and `--xl`, figures keep their labels. The OCR model sees only what is
+  inside a box of the layout model, and the box of a caption often leaves out its label,
+  such as "FIGURE 1" on a line of its own in Frontiers journals. Where the PDF has a text
+  layer, captions now come from there, as in standard mode. `Table 1` no longer comes
+  out as `Table I` in such a paper, and a picture such as a forest plot is no longer
+  exported as a table. In 103 papers in which captions had gone wrong, 480 of 489
+  figures have their label, 378 before.
 
 **Words and signs**
 

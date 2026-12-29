@@ -565,9 +565,8 @@ Known caveats:
 - A whole table can be missing. This happened in 6 of the 252 new papers with numbered
   tables in standard mode, and in 4 with `--ocr` or `--xl`. Compare the number of
   tables with the paper.
-- With `--ocr` and `--xl`, `Table 1` can come out as `Table I`. This happened in 11 of
-  the 12 new papers from Dove Medical Press (DOIs that begin with 10.2147). The links
-  from the text to that table are then lost.
+- In a scan, `Table 1` can come out as `Table I`. The links from the text to that table
+  are then lost.
 - About one table in eleven has no number (`label`) in standard mode, and one in seven
   with `--ocr` or `--xl`. Many of these are boxes, lists or figures, not tables.
 - Figure exports preserve detected figure regions/captions, but bibr does not

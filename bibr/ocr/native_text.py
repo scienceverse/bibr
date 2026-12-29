@@ -2364,8 +2364,9 @@ def get_native_text_in_bbox(
 
 # Labels in LABEL_TREATMENT that receive text treatment but are intentionally
 # excluded from DEFAULT_ELIGIBLE_LABELS:
-#   - figure_title / table_title / chart_title: captions are often adjacent to
-#     figures/tables with fuzzy bbox boundaries — OCR is safer.
+#   - figure_title / table_title / chart_title: the layout model often cuts the
+#     label off a caption. bibr.ocr.text_layer completes these boxes first and
+#     reads them itself (``apply_captions`` for a run with an OCR model).
 #   - formula_number: short inline text (typically 1-3 chars) that is better
 #     handled by OCR than by the min_chars threshold. Eligible only when
 #     OCR_NATIVE_TEXT_FORMULA_NUMBER is on (see FORMULA_NUMBER_LABELS), with

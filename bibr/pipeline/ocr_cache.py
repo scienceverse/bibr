@@ -95,7 +95,8 @@ logger = logging.getLogger(__name__)
 # powers of ten as Unicode superscripts in native plain text (e.g. "10⁻⁶").
 # Version 45 invalidates caches written before restricting SUP-tag stripping to 10-exponents
 # and routing all native regions with U+00AD through inked soft-hyphen preservation.
-# Version 46 reconciles words-in-pieces (#419) and post-audit-2 OCR/text-layer PRs into dev.
+# Version 46 reconciles words-in-pieces (#419), captions-from-text-layer (#420), and
+# post-audit-2 OCR/text-layer PRs into dev.
 _CACHE_FORMAT_VERSION = 46
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
