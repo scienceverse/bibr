@@ -363,9 +363,11 @@ def test_release_workflow_yaml_validity_and_pre_publish_gating() -> None:
     assert "test_v13_boundary_conformance.py" in gate_dump
     assert "test_release_gates.py" in gate_dump
     assert "gh release download" in gate_dump
+    assert "REQUIRE_SIGNED_ATTESTATION" in gate_dump
     assert "release-attestation-${{ github.sha }}" in gate_dump
+    assert "attestation_acquired" in gate_job.get("outputs", {})
 
-    # Tag release steps MUST enforce --require-signature unconditionally (no conditional bypass).
+    # Enforced tag release steps MUST require --require-signature unconditionally (no key-based bypass).
     gate_verify_steps = [
         s for s in gate_job["steps"] if "scripts/verify_release_attestation.py" in s.get("run", "")
     ]
@@ -382,6 +384,7 @@ def test_release_workflow_yaml_validity_and_pre_publish_gating() -> None:
     assert len(build_verify_steps) == 1
     assert "--require-signature" in build_verify_steps[0]["run"]
     assert "--wheel" in build_verify_steps[0]["run"]
+    assert "REQUIRE_SIGNED_ATTESTATION" in build_verify_steps[0]["if"]
     assert 'if [[ -n "$RELEASE_ATTESTATION_KEY"' not in build_verify_steps[0]["run"]
 
     # release-attestation strictly gates build-dist, which gates publish-pypi & publish-container.
