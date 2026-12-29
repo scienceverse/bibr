@@ -14,15 +14,15 @@ def sample_paper_path() -> Path:
     return Path(str(resources.files("bibr").joinpath("data", "sample_paper.pdf")))
 
 
-def _resolve_single_output_path(output_path: Path, paper_path: Path) -> Path:
+def _resolve_single_output_path(output_path: Path, paper_path: Path, *, ext: str = ".json") -> Path:
     """Resolve the file to write a single-paper result to.
 
     If ``output_path`` is an existing directory (e.g. user passed ``-o foo/``),
-    write inside as ``<paper_stem>.json`` instead of trying to overwrite the
+    write inside as ``<paper_stem><ext>`` instead of trying to overwrite the
     directory itself.
     """
     if output_path.is_dir():
-        return output_path / f"{paper_path.stem}.json"
+        return output_path / f"{paper_path.stem}{ext}"
     return output_path
 
 
@@ -201,10 +201,12 @@ def _collect_files(inputs: list[str]) -> tuple[list[Path], int]:
 def _prepare_output_path(raw: str | None, *, is_batch: bool) -> Path | None:
     """Resolve ``-o/--output`` and ensure the directory exists.
 
-    Batch mode always writes ``<dir>/<stem>.json``, so the directory is
-    always created. Never gate on ``Path.suffix`` — dotted directory names
-    (``Qwen3.5-4B``) read as file suffixes and used to skip creation,
-    crashing the result write.
+    Batch mode normally writes ``<dir>/<stem>.json`` (or ``.bibr``), so the
+    directory is created — except when ``-o`` names a ``.bibr`` archive file
+    (``-o corpus.bibr``), which packs all papers in the batch into one file
+    and therefore needs only its parent directory. Never gate on arbitrary
+    ``Path.suffix`` — dotted directory names (``Qwen3.5-4B``) still create a
+    directory.
 
     Single-file mode writes directly to ``output_path`` (or, if it resolves
     to an existing directory, ``<stem>.json`` inside it — see
@@ -215,6 +217,9 @@ def _prepare_output_path(raw: str | None, *, is_batch: bool) -> Path | None:
     if raw is None:
         return None
     output_path = Path(raw)
+    if is_batch and output_path.suffix.lower() == ".bibr" and not output_path.is_dir():
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        return output_path
     if is_batch:
         output_path.mkdir(parents=True, exist_ok=True)
     elif raw.endswith(("/", "\\")):
@@ -250,7 +255,9 @@ def _output_path_problem(raw: str | None, *, is_batch: bool) -> str | None:
             f"Cannot write output {raw!r}: several papers write one JSON file each, "
             "so -o must name a directory (for example -o results/)"
         )
-    if is_batch or raw.endswith(("/", "\\")) or output_path.is_dir():
+    if is_batch and output_path.suffix.lower() == ".bibr" and not output_path.is_dir():
+        directory = output_path.parent
+    elif is_batch or raw.endswith(("/", "\\")) or output_path.is_dir():
         directory = output_path
     else:
         directory = output_path.parent

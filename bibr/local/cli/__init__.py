@@ -535,7 +535,14 @@ def _main():
         elif args.command == "inspect":
             from bibr.local.inspect import run_inspect
 
+            paper_id = getattr(args, "paper_id", None)
+            if paper_id is not None:
+                sys.exit(run_inspect(args.json_file, paper_id=paper_id))
             sys.exit(run_inspect(args.json_file))
+        elif args.command == "pack":
+            from bibr.local.cli.pack import run_pack
+
+            sys.exit(run_pack(args))
         elif args.command == "tables":
             from bibr.local.cli.tables import run_tables
 

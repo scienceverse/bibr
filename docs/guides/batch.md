@@ -336,6 +336,7 @@ Choose one format per output directory. To change formats, use a new
 | Format | Published files |
 |---|---|
 | `--format parquet` (default) | `tables/<table>/part-00001.parquet`, then numbered parts for later shards |
+| `--format bibr` | `shards/part-00001.bibr`, then numbered parts for later shards (deduplicated Zstd-19 archival container; supports `--profile core` and `--compression-level`) |
 | `--format jsonl-zst` | `shards/part-00001.jsonl.zst`, then numbered parts for later shards |
 | `--format json` | `<paper_id>.json` for each paper and derived `tables/<table>.parquet` files |
 | `--no-tables` alone or with `--format json` | `<paper_id>.json` for each paper |
@@ -357,14 +358,17 @@ empty tables. A raw scan across all files may include superseded versions
 or child files left behind by a process that died before publishing `paper`.
 
 Use `bibr export-json` to reconstruct the newest committed version per id.
-It accepts a batch root, a tables directory, or plain or compressed JSONL
-files and directories. If several corpora share a directory, pass the
-specific tables or shard path. Batch logs are excluded. For JSON-only
-batches, use the existing JSON files directly.
+It accepts a batch root, a tables directory, a `.bibr` archive or shard
+directory, or plain or compressed JSONL files and directories. If several
+corpora share a directory, pass the specific tables or shard path. Batch logs
+are excluded. For JSON-only batches, use the existing JSON files directly.
+Use `bibr pack` to consolidate the latest committed versions from any batch
+into one portable `.bibr` archive.
 
 ```bash
 bibr export-json results/ -o papers-json/
 bibr export-json results/ --paper-id study -o study.json
+bibr pack results/ -o corpus.bibr
 bibr tables papers-json/ --out flat/
 bibr references papers-json/ -o refs.bib
 ```
@@ -406,7 +410,7 @@ One JSON object per line of `outcomes.jsonl`:
 |---|---|---|
 | `paper_id` | str | corpus key, usually the file stem with a hash suffix on collisions |
 | `shard_index` | int | numbered part for a sharded export attempt |
-| `shard_bytes`, `shard_mtime_ns` | int | size and modification time used to avoid rereading unchanged JSONL+Zstd shards |
+| `shard_bytes`, `shard_mtime_ns` | int | size and modification time used to avoid rereading unchanged JSONL+Zstd and `.bibr` shards |
 | `stem` | str | the original file stem |
 | `path` | str | input path as given |
 | `sha256`, `bytes` | str, int | identity and size of the input |

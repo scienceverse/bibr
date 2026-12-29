@@ -354,7 +354,7 @@ def test_vllm_mlx_serves_a_pinned_build_from_its_snapshot_under_the_hub_id(monke
 
     assert pathlib.Path(cmd[cmd.index("--model") + 1]) == pathlib.Path(
         "/nonexistent-hf-cache/models--scienceverse--bibr-extract-qwen35-4b-mlx-8bit/"
-        "snapshots/f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa"
+        "snapshots/6150d22927884d88ec4f18774b34acca41e29694"
     )
     assert cmd[cmd.index("--served-model-name") + 1] == model
     # The shim judges the snapshot by that Hub id: text, as served by id.

@@ -317,10 +317,60 @@ def _print_report(console, data: dict, source: str) -> None:
         console.print(line, markup=False)
 
 
-def run_inspect(json_file: str) -> int:
-    """Print the report for *json_file* to stdout; return the process exit
-    code (0 on success, 1 on a read/parse/shape error). Never raises — every
-    error path is caught and reported as a single clear stderr line."""
+def _fmt_bytes(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024):.2f} MB"
+    return f"{n / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _print_archive_summary(console, info, source: str) -> None:
+    from rich.markup import escape
+
+    console.print(f"[bold]bibr inspect[/bold] — {escape(source)} [dim](.bibr archive)[/dim]\n")
+    ratio = f"{info.compression_ratio:.1f}×" if info.compression_ratio > 0 else "—"
+    transforms = f"   Transforms: {', '.join(info.transforms)}" if info.transforms else ""
+    console.print(
+        f"Format: bibr-archive v{info.format_version} (codec v{info.codec_version})   "
+        f"Profile: {info.profile}   Compression: zstd-{info.compression_level}{transforms}",
+        markup=False,
+    )
+    console.print(
+        f"Papers: {info.papers}   Blocks: {info.blocks}   "
+        f"Figure blobs: {info.figures} ({_fmt_bytes(info.figure_bytes)})",
+        markup=False,
+    )
+    console.print(
+        f"Size: {_fmt_bytes(info.archive_bytes)} on disk "
+        f"({_fmt_bytes(info.raw_json_bytes)} compact JSON → {ratio})",
+        markup=False,
+    )
+    console.print()
+    if info.entries:
+        console.print("[bold]Papers[/bold]")
+        for entry in info.entries[:10]:
+            title = (entry.title or "—")[:68]
+            doi = entry.doi or "—"
+            console.print(
+                f"  {entry.paper_id}   DOI: {doi}   {title}",
+                markup=False,
+            )
+        if len(info.entries) > 10:
+            console.print(f"  … +{len(info.entries) - 10} more papers", markup=False)
+        console.print()
+        first_id = info.entries[0].paper_id
+        console.print(
+            f"[dim]Inspect one paper: bibr inspect {escape(source)} --paper-id {escape(first_id)}[/dim]"
+        )
+
+
+def run_inspect(json_file: str, *, paper_id: str | None = None) -> int:
+    """Print the report for *json_file* (JSON or ``.bibr`` archive) to stdout;
+    return the process exit code (0 on success, 1 on a read/parse/shape error).
+    Never raises — every error path is caught and reported as a single clear stderr line."""
     import sys
 
     from rich.console import Console
@@ -329,10 +379,50 @@ def run_inspect(json_file: str) -> int:
     if path.is_dir():
         print(
             f"bibr inspect: {json_file} is a directory; name one export, "
-            f"for example {path / '<paper>.json'}",
+            f"for example {path / '<paper>.json'} or {path / '<corpus>.bibr'}",
             file=sys.stderr,
         )
         return 1
+
+    from bibr.export.archive import ArchiveError, inspect_archive, is_bibr_archive, read_archive
+
+    if path.suffix.lower() == ".bibr" or is_bibr_archive(path):
+        console = Console(width=120)
+        try:
+            info = inspect_archive(path)
+            if info.papers > 1 and paper_id is None:
+                _print_archive_summary(console, info, json_file)
+                return 0
+            data = read_archive(path, paper_id=paper_id, verify=True)
+            _print_report(console, data, json_file)
+            ratio = f"{info.compression_ratio:.1f}×" if info.compression_ratio > 0 else "—"
+            entry = next((e for e in info.entries if e.paper_id == data.get("paper_id")), None)
+            console.print()
+            console.print("[bold]Archive[/bold]")
+            console.print(
+                f"  Profile: {info.profile} (zstd-{info.compression_level})   "
+                f"Size: {_fmt_bytes(info.archive_bytes)} "
+                f"({_fmt_bytes(info.raw_json_bytes)} compact JSON → {ratio})",
+                markup=False,
+            )
+            if entry is not None:
+                console.print(
+                    f"  Content SHA-256: {entry.content_sha256[:16]}…   "
+                    f"Export SHA-256: {entry.export_sha256[:16]}…",
+                    markup=False,
+                )
+            return 0
+        except (OSError, KeyError, ValueError, ArchiveError) as e:
+            print(f"bibr inspect: {e}", file=sys.stderr)
+            return 1
+
+    if paper_id is not None:
+        print(
+            "bibr inspect: --paper-id is only valid for .bibr archive files",
+            file=sys.stderr,
+        )
+        return 1
+
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as e:

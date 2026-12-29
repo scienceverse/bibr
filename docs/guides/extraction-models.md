@@ -193,24 +193,24 @@ a local model, set `LLM_BACKEND` (such as `vllm` or `llama-cpp`) and
 ### Builds and revisions
 
 bibr pins each 4B and 2B build to a commit on the Hugging Face Hub, so an update to a
-repository does not change what a bibr version runs. The current 4B builds are
-on each repository's `front-rows-v1` branch (`06651e93`) and the current 2B
-builds are on `tranche3-v2` (`8ab4c42b`); `pointer-v1` (bf16 `9199424d`) and
-`main` (bf16 `6ab47a4e`) remain immutable.
+repository does not change what a bibr version runs. The current 4B and 2B builds are
+on each repository's `v2.4-kb-soup` branch (`1c86b805` for 4B, `42a25e28` for 2B);
+`tranche3-v2` (2B `8ab4c42b`), `front-rows-v1` (4B `06651e93`), `pointer-v1` (4B `9199424d`)
+and `main` (4B `6ab47a4e`, 2B `81d0442d`) remain immutable.
 
 | 4B build | Revision bibr uses | How bibr gets it |
 |---|---|---|
-| bf16 | [`06651e93`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b/tree/06651e932b939cbe57b8a84c74b42249d6cc6469) | vLLM downloads it (`--revision`) |
-| W4A16 | [`9c4d7ba2`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-W4A16/tree/9c4d7ba23cda4f3c98f226ee70778d5fc413315a) | vLLM downloads it (`--revision`) |
-| GGUF Q8_0, Q4_K_M | [`7c51c0de`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-GGUF/tree/7c51c0dea14a64a17ed0731cd673aca39e0b8d5b) | bibr downloads the one file into the Hugging Face cache; llama.cpp loads it |
-| MLX 8-bit | [`f4836df6`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-mlx-8bit/tree/f4836df6cc9b62b9bc29c41ee73e7f9ea5cc95aa) | bibr downloads it into the Hugging Face cache; vllm-mlx or Rapid-MLX serves it |
+| bf16 | [`1c86b805`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b/tree/1c86b805c97b25fa855875853147740f5fcfc3d4) | vLLM downloads it (`--revision`) |
+| W4A16 | [`5769d8c4`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-W4A16/tree/5769d8c4014fa425d313c786e40b6155efa920e6) | vLLM downloads it (`--revision`) |
+| GGUF Q8_0, Q4_K_M | [`3b0dd4b8`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-GGUF/tree/3b0dd4b88913c8fce0081da07fcfe5be7c9a8c19) | bibr downloads the one file into the Hugging Face cache; llama.cpp loads it |
+| MLX 8-bit | [`6150d229`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-mlx-8bit/tree/6150d22927884d88ec4f18774b34acca41e29694) | bibr downloads it into the Hugging Face cache; vllm-mlx or Rapid-MLX serves it |
 | FP8-Dynamic | [`df315f29`](https://huggingface.co/scienceverse/bibr-extract-qwen35-4b-FP8-Dynamic/tree/df315f29f04464cf3ce0a8331c285e30a1ad6e85) | not in bibr's registry; see [local model runtime](model-runtime.md#pinned-model-revisions) |
 
 | 2B build | Revision bibr uses | How bibr gets it |
 |---|---|---|
-| bf16 | [`8ab4c42b`](https://huggingface.co/scienceverse/bibr-extract-qwen35-2b/tree/8ab4c42bea24aedfa38692ea76f2ed9369539476) | vLLM downloads it (`--revision`) |
-| GGUF Q8_0, Q4_K_M | [`df04085d`](https://huggingface.co/scienceverse/bibr-extract-qwen35-2b-GGUF/tree/df04085dd457a6d3f159303a827ec99f6d4ff880) | bibr downloads the one file into the Hugging Face cache; llama.cpp loads it |
-| MLX 8-bit | [`83bcf3cc`](https://huggingface.co/scienceverse/bibr-extract-qwen35-2b-mlx-8bit/tree/83bcf3cc39add77f259e545a465f73bdd24e7c89) | bibr downloads it into the Hugging Face cache; vllm-mlx or Rapid-MLX serves it |
+| bf16 | [`42a25e28`](https://huggingface.co/scienceverse/bibr-extract-qwen35-2b/tree/42a25e285b14c70c636dd3fc79ccda9927554908) | vLLM downloads it (`--revision`) |
+| GGUF Q8_0, Q4_K_M | [`0e7ab081`](https://huggingface.co/scienceverse/bibr-extract-qwen35-2b-GGUF/tree/0e7ab0812f4ffa57f29993d7b3da5b39d8226d10) | bibr downloads the one file into the Hugging Face cache; llama.cpp loads it |
+| MLX 8-bit | [`2432d349`](https://huggingface.co/scienceverse/bibr-extract-qwen35-2b-mlx-8bit/tree/2432d349adce1f7fdb3d08c28a390342c156c763) | bibr downloads it into the Hugging Face cache; vllm-mlx or Rapid-MLX serves it |
 
 llama.cpp (`-hf`) and the MLX servers always download a repository's `main`,
 which is why bibr downloads those builds itself. Once a build is in the cache,
@@ -333,7 +333,7 @@ lower end of that interval stays above −4 points.
 | Qwen3.5-2B, not fine-tuned | 190 | −13.1 [−17.5, −9.1] |
 | Qwen3.5-0.8B, fine-tuned | 180 | −17.1 [−21.8, −12.7] |
 
-The current 4B (`06651e93`) and 2B (`8ab4c42b`) were not part of this evaluation. The
+The current 4B (`1c86b805`) and 2B (`42a25e28`) were not part of this evaluation. The
 4B before the current one (`9199424d`) passed 218 on a later bibr commit (e491ed64),
 against 217 for `6ab47a4e` on the same machine, +0.4 points [−0.8, +2.0].
 
@@ -459,7 +459,18 @@ checkpoints can use speculative decoding like their base (see
 [speculative decoding](model-runtime.md#speculative-decoding-on-vllm) for when
 bibr turns it on).
 
-- **bibr extract 4B** (`06651e93`) was trained on about 10,400 title/keywords and
+- **bibr extract 4B** (`1c86b805`, `v2.4-kb-soup`, 29 December 2026) is a 50/50
+  weight soup of two 1-epoch pure-SFT LoRAs warm-started from `6ab47a4e` on
+  11,826 balanced 12-task rows (`ext_v2_3` + `ext_v2_4`, adding 2,471
+  KB-grounded multilingual research-integrity rows and 1,200 diverse
+  implicit-section rows while preserving all non-adapted tensors including
+  `mtp.*` and `float32` DeltaNet norms byte-identically). On paired full-LLM
+  `jats_bs_v1` (200 born-digital PDFs, W4A16+MTP vs `front-rows-v1` `9c4d7ba2`),
+  it matched paper pass rate (`99.0%`, `198/200`, `+0.000` Δ) and improved
+  author exact F1 (`0.9937` vs `0.9932`) while raising held-out research-integrity
+  exact match by `+15.3 pp` (`63.7%` BF16 / `63.0%` W4A16) and implicit-section
+  exact match by `+17.0 pp` (`91.5%` BF16 / `92.5%` W4A16). The previous
+  `front-rows-v1` build (`06651e93`) was trained on about 10,400 title/keywords and
   authors rows from 5,501 CC BY or CC0 papers, labelled from the publishers' JATS XML,
   plus the answers of Qwen3.8-27B that its earlier revisions were trained on. The first
   revision (`6ab47a4e`) was trained on 1,113 answers that Qwen3.8-27B gave to bibr's own
@@ -467,10 +478,12 @@ bibr turns it on).
   answers plus 331 of them restated as pointer answers. A pointer row was
   kept only when bibr's pointer resolver turned it back into the 27B's answer,
   ignoring whitespace (and, in 7 title/keywords rows, punctuation).
-- **bibr extract 2B** (`8ab4c42b`) continues an earlier revision (`81d0442d`), which was
-  trained on the same 1,113 answers plus 4,186 author lists from JATS XML of 6,526
-  open-access papers. The author lists made up for most of its weakness on authors. The
-  current revision was trained for one more epoch on 8,000 rows.
+- **bibr extract 2B** (`42a25e28`, `v2.4-kb-soup`, 29 December 2026) is a 50/50
+  weight soup of two 1-epoch pure-SFT LoRAs warm-started from `81d0442d` on
+  11,656 balanced 12-task rows (`ext_v2_3` + `ext_v2_4`), reaching `98.5%`
+  (`197/200`) on full-LLM `jats_bs_v1` with `+15.4 pp` research-integrity exact
+  match (`54.1%`) and `+20.5 pp` implicit-section exact match (`92.0%`). Earlier
+  revisions (`tranche3-v2` `8ab4c42b` and `main` `81d0442d`) remain immutable.
 
 The training papers were filtered by licence. For the 27B answers, the licence
 statement in each PDF was read: CC BY and CC0 papers were kept and 11 with

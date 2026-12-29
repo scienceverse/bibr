@@ -1016,6 +1016,29 @@ def _payloads(sources: Iterable[Any]) -> Iterator[tuple[str, Mapping[str, Any] |
             except (OSError, ValueError) as exc:
                 yield str(path), None, f"not readable as Parquet tables: {exc}"
             continue
+        if path.is_dir():
+            from bibr.export.archive import archive_files, iter_archive
+
+            if archive_files(path):
+                try:
+                    for item in iter_archive(path, latest_only=True):
+                        reason = _not_an_export(item)
+                        label = f"{path}:{item.get('paper_id', '?')}"
+                        yield label, None if reason else item, reason
+                except (OSError, ValueError) as exc:
+                    yield str(path), None, f"not readable as .bibr archives: {exc}"
+                continue
+        if path.suffix.lower() == ".bibr":
+            from bibr.export.archive import iter_archive
+
+            try:
+                for item in iter_archive(path, latest_only=True):
+                    reason = _not_an_export(item)
+                    label = f"{path}:{item.get('paper_id', '?')}"
+                    yield label, None if reason else item, reason
+            except (OSError, ValueError) as exc:
+                yield str(path), None, f"not readable as .bibr archive: {exc}"
+            continue
         if path.name.endswith(".jsonl.zst") or path.name.endswith(".jsonl"):
             try:
                 for label, item in iter_jsonl_zst(path):

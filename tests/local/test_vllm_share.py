@@ -941,7 +941,7 @@ class TestW4a16Floor:
         assert QWEN35_4B_W4A16_SERVER_ARGS[-2:] == ("--max-num-seqs", "64")
         assert registry_server_args(STUDENT_4B_W4A16) == (
             "--revision",
-            "9c4d7ba23cda4f3c98f226ee70778d5fc413315a",
+            "5769d8c4014fa425d313c786e40b6155efa920e6",
             *QWEN35_4B_W4A16_SERVER_ARGS,
         )
         # 64 sequences capture up to 128: 0.5 + 1.0 x 128 / 512, from the
@@ -1038,7 +1038,7 @@ class TestW4a16Floor:
         )
         cmd = popen.call_args[0][0]
         assert cmd[cmd.index("--model") + 1] == STUDENT_4B_W4A16
-        assert cmd[cmd.index("--revision") + 1] == "9c4d7ba23cda4f3c98f226ee70778d5fc413315a"
+        assert cmd[cmd.index("--revision") + 1] == "5769d8c4014fa425d313c786e40b6155efa920e6"
         assert _launched_share(popen) == "0.26"
         assert cmd[-2:] == ["--max-num-seqs", "64"]
         server._process = None

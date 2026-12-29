@@ -691,7 +691,8 @@ def test_the_result_route_gzips_a_large_result_off_the_loop(monkeypatch):
             response = client.get(f"/papers/jobs/{job_id}/result")  # accepts gzip
             assert response.status_code == 200
             assert response.headers["content-encoding"] == "gzip"
-            assert response.headers["vary"] == "Accept-Encoding"
+            vary_tokens = {t.strip().lower() for t in response.headers["vary"].split(",")}
+            assert {"accept", "accept-encoding"}.issubset(vary_tokens)
             assert response.headers["content-type"] == "application/json"
             assert response.json() == payload
             assert compress_calls == [False]

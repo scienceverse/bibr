@@ -28,6 +28,18 @@ def _jsonl_sources(path: Path) -> list[Path]:
     return []
 
 
+def _bibr_sources(path: Path) -> list[Path]:
+    """Candidate ``.bibr`` archive files, excluding chew sidecars."""
+    from bibr.export.archive import archive_files, is_bibr_archive
+    from bibr.local.artifacts import chew_export_of
+
+    if path.is_dir():
+        return [p for p in archive_files(path) if chew_export_of(p) is None]
+    if path.is_file() and (path.suffix.lower() == ".bibr" or is_bibr_archive(path)):
+        return [path]
+    return []
+
+
 def _resolve_corpus_source(raw: str) -> tuple[str, Path] | None:
     """Resolve one unambiguous corpus, either directly or under a batch root."""
     from bibr.export.tables import PAPER_TABLE, _table_source_path
@@ -39,13 +51,14 @@ def _resolve_corpus_source(raw: str) -> tuple[str, Path] | None:
         if _table_source_path(p, PAPER_TABLE) is not None
     ]
     candidates.extend(("jsonl", p) for p in (path, path / "shards") if _jsonl_sources(p))
+    candidates.extend(("archive", p) for p in (path, path / "shards") if _bibr_sources(p))
     if len(candidates) > 1:
         raise ValueError(f"Multiple corpora at {path}. Pass a specific tables or shard path.")
     if candidates:
         return candidates[0]
     if any((path / name).is_file() for name in _OWN_NON_EXPORT_JSONL):
         raise ValueError(
-            f"Batch output {path} contains no Parquet tables or JSONL shards. "
+            f"Batch output {path} contains no Parquet tables, JSONL shards or .bibr archives. "
             "For a JSON-only batch, use its individual .json files directly."
         )
     return None
@@ -76,6 +89,21 @@ def _iter_selected(kind: str, path: Path, paper_ids: list[str] | None) -> Iterat
         )
         for doc in papers:
             _validate_paper(f"{path}:{doc.get('paper_id', '?')}", doc)
+            yield doc
+        return
+
+    if kind == "archive":
+        from bibr.export.archive import iter_archive, read_archive
+        from bibr.export.schema_artifact import SCHEMA_MAJOR
+
+        papers = (
+            (read_archive(path, pid, verify=True) for pid in paper_ids)
+            if paper_ids
+            else iter_archive(path, verify=True, latest_only=True)
+        )
+        for doc in papers:
+            if str(doc.get("schema_version", "")).split(".")[0] == SCHEMA_MAJOR:
+                _validate_paper(f"{path}:{doc.get('paper_id', '?')}", doc)
             yield doc
         return
 
@@ -166,8 +194,8 @@ def run_export_json(args: Any) -> int:
         if resolved is None:
             ui.error(
                 console,
-                f"No Parquet tables or JSONL shards found at {escape(str(args.source))}.",
-                hint="Pass a batch output directory, a tables/ directory, or a JSONL shard.",
+                f"No Parquet tables, JSONL shards or .bibr archives found at {escape(str(args.source))}.",
+                hint="Pass a batch output directory, a tables/ directory, a .bibr archive, or a JSONL shard.",
             )
             return 2
 

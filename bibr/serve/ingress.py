@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import hmac
 import os
+import re
 import stat
 import tempfile
 import threading
@@ -81,6 +82,25 @@ _PROJECTABLE_ROOT_KEYS = frozenset(
 )
 _ENVELOPE_ROOT_KEYS = ("paper_id", "schema_version", "source")
 PARQUET_MEDIA_TYPE = "application/vnd.apache.parquet"
+ARCHIVE_MEDIA_TYPE = "application/vnd.bibr.archive+zip"
+SERVE_ARCHIVE_COMPRESSION_LEVEL = 6
+_SAFE_ARCHIVE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        *(f"com{i}" for i in range(1, 10)),
+        *(f"lpt{i}" for i in range(1, 10)),
+    }
+)
+_QVALUE_RE = re.compile(r"^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$")
+_SUPPORTED_RESPONSE_MEDIA_TYPES: tuple[tuple[str, str, int], ...] = (
+    ("json", "application/json", 3),
+    ("bibr", ARCHIVE_MEDIA_TYPE, 2),
+    ("parquet", PARQUET_MEDIA_TYPE, 1),
+)
 #: Text parts one request may carry. Unknown names are ignored but still
 #: counted by the parser, so they get an allowance of their own on top of the
 #: options: every option plus a few names this server does not know (a newer
@@ -731,16 +751,151 @@ def project_tables(payload: Mapping[str, Any], tables: list[str]) -> dict[str, A
     return out
 
 
+class NotAcceptableFormatError(Exception):
+    """Raised when the request ``Accept`` header rejects all supported response formats."""
+
+
+def _parse_qvalue(params: list[str]) -> float | None:
+    q = 1.0
+    for param in params:
+        key, sep, val = param.partition("=")
+        if sep and key.strip().lower() == "q":
+            val_s = val.strip()
+            if not _QVALUE_RE.fullmatch(val_s):
+                return None
+            q = float(val_s)
+    return q
+
+
+def accepts_gzip(accept_encoding: str | None) -> bool:
+    """Return True if *accept_encoding* permits ``gzip`` under RFC 9110 q-values."""
+    if not accept_encoding:
+        return False
+    gzip_q: float | None = None
+    star_q: float | None = None
+    for part in accept_encoding.split(","):
+        tokens = [t.strip() for t in part.split(";") if t.strip()]
+        if not tokens:
+            continue
+        coding = tokens[0].lower()
+        q = _parse_qvalue(tokens[1:])
+        if q is None:
+            continue
+        if coding in ("gzip", "x-gzip"):
+            gzip_q = q if gzip_q is None else max(gzip_q, q)
+        elif coding == "*":
+            star_q = q if star_q is None else max(star_q, q)
+    if gzip_q is not None:
+        return gzip_q > 0.0
+    return star_q is not None and star_q > 0.0
+
+
+class GZipAcceptEncodingGuard:
+    """ASGI middleware ensuring Starlette's ``GZipMiddleware`` respects ``gzip;q=0``."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            raw_headers = scope.get("headers", ())
+            ae_vals = [
+                v.decode("latin-1") for k, v in raw_headers if k.lower() == b"accept-encoding"
+            ]
+            if ae_vals and any("gzip" in v.lower() for v in ae_vals):
+                combined = ", ".join(ae_vals)
+                if not accepts_gzip(combined):
+                    # Strip rejected gzip tokens so GZipMiddleware's substring check skips gzip
+                    # while leaving other encodings (e.g. zstd) untouched for route handlers.
+                    kept = [
+                        part.strip()
+                        for part in combined.split(",")
+                        if part.strip()
+                        and part.split(";", 1)[0].strip().lower() not in ("gzip", "x-gzip")
+                    ]
+                    new_headers = [
+                        (k, v) for k, v in raw_headers if k.lower() != b"accept-encoding"
+                    ]
+                    if kept:
+                        new_headers.append((b"accept-encoding", ", ".join(kept).encode("latin-1")))
+                    scope = {**scope, "headers": new_headers}
+        await self.app(scope, receive, send)
+
+
 def resolve_response_format(query_format: str | None, accept_header: str) -> str:
-    """Resolve ``?format=json|parquet`` or ``Accept: application/vnd.apache.parquet``."""
+    """Resolve ``?format=json|parquet|bibr`` or RFC 9110 ``Accept`` media ranges."""
     if query_format:
         norm = query_format.strip().lower()
-        if norm in ("json", "parquet"):
+        if norm in ("json", "parquet", "bibr"):
             return norm
-        raise InvalidUploadOptionError("format must be 'json' or 'parquet'")
-    if PARQUET_MEDIA_TYPE in (accept_header or "").lower():
-        return "parquet"
-    return "json"
+        raise InvalidUploadOptionError("format must be 'json', 'parquet', or 'bibr'")
+    raw_accept = (accept_header or "").strip()
+    if not raw_accept:
+        return "json"
+
+    ranges: list[tuple[str, float]] = []
+    for part in raw_accept.split(","):
+        tokens = [t.strip() for t in part.split(";") if t.strip()]
+        if not tokens:
+            continue
+        media_range = tokens[0].lower()
+        if "/" not in media_range:
+            continue
+        q = _parse_qvalue(tokens[1:])
+        if q is None:
+            continue
+        ranges.append((media_range, q))
+    if not ranges:
+        return "json"
+
+    best: tuple[float, int, int, str] | None = None
+    for fmt_name, media_type, default_pref in _SUPPORTED_RESPONSE_MEDIA_TYPES:
+        main_type = media_type.split("/", 1)[0]
+        # RFC 9110: most specific matching media range determines q for this representation.
+        matched_spec = -1
+        matched_q = 0.0
+        for mr, q in ranges:
+            if mr == media_type:
+                spec = 2
+            elif mr == f"{main_type}/*":
+                spec = 1
+            elif mr == "*/*":
+                spec = 0
+            else:
+                continue
+            if spec > matched_spec or (spec == matched_spec and q > matched_q):
+                matched_spec = spec
+                matched_q = q
+        if matched_spec >= 0 and matched_q > 0.0:
+            candidate = (matched_q, matched_spec, default_pref, fmt_name)
+            if best is None or candidate > best:
+                best = candidate
+
+    if best is None:
+        raise NotAcceptableFormatError(
+            "Accept header does not allow application/json, "
+            f"{ARCHIVE_MEDIA_TYPE}, or {PARQUET_MEDIA_TYPE}"
+        )
+    return best[3]
+
+
+def validate_format_tables(fmt: str, tables: list[str] | None) -> None:
+    """Reject incompatible ``format`` / ``tables`` combinations before doing work."""
+    if fmt == "bibr" and tables:
+        raise InvalidUploadOptionError("tables projection cannot be combined with format='bibr'")
+
+
+def _safe_archive_stem(payload: Mapping[str, Any]) -> str:
+    raw_id = payload.get("paper_id")
+    if (
+        isinstance(raw_id, str)
+        and _SAFE_ARCHIVE_FILENAME_RE.fullmatch(raw_id)
+        and not raw_id.endswith(".")
+        and ".." not in raw_id
+        and raw_id.split(".", 1)[0].lower() not in _WINDOWS_RESERVED_STEMS
+    ):
+        return raw_id
+    return "paper"
 
 
 def render_json_response(
@@ -750,7 +905,7 @@ def render_json_response(
     tables: list[str] | None = None,
     fmt: str = "json",
 ) -> Response:
-    """Render ``content`` as Zstd/gzip/plain JSON (or nested Parquet) off the event loop.
+    """Render ``content`` as Zstd/gzip/plain JSON, nested Parquet, or ``.bibr`` off the event loop.
 
     Negotiates ``Content-Encoding`` via :func:`bibr.utils.compression.negotiate_encoding`
     (preferring ``zstd`` over ``gzip``). When *content* is a :class:`PreEncodedJson`
@@ -763,6 +918,28 @@ def render_json_response(
     from bibr.utils.compression import negotiate_encoding, zstd_compress
     from bibr.utils.json_fast import dumps_bytes, loads_bytes
 
+    validate_format_tables(fmt, tables)
+
+    if fmt == "bibr":
+        from bibr.export.archive import write_archive_bytes
+
+        payload = loads_bytes(content.data) if isinstance(content, PreEncodedJson) else content
+        if not isinstance(payload, Mapping):
+            raise InvalidUploadOptionError("Archive export requires a JSON object payload")
+        arch_bytes = write_archive_bytes(
+            [payload],
+            compression_level=SERVE_ARCHIVE_COMPRESSION_LEVEL,
+        )
+        stem = _safe_archive_stem(payload)
+        return Response(
+            arch_bytes,
+            media_type=ARCHIVE_MEDIA_TYPE,
+            headers={
+                "Content-Disposition": f'attachment; filename="{stem}.bibr"',
+                "Vary": "Accept",
+            },
+        )
+
     if fmt == "parquet":
         from bibr.export.corpus import write_nested_parquet
 
@@ -771,7 +948,11 @@ def render_json_response(
             raise InvalidUploadOptionError("Parquet export requires a JSON object payload")
         buf = io.BytesIO()
         write_nested_parquet([payload], buf)
-        return Response(buf.getvalue(), media_type=PARQUET_MEDIA_TYPE)
+        return Response(
+            buf.getvalue(),
+            media_type=PARQUET_MEDIA_TYPE,
+            headers={"Vary": "Accept"},
+        )
 
     encoding = negotiate_encoding(accept_encoding)
 
@@ -783,24 +964,24 @@ def render_json_response(
                 return Response(
                     content.zstd,
                     media_type="application/json",
-                    headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                    headers={"Content-Encoding": "zstd", "Vary": "Accept, Accept-Encoding"},
                 )
             body = content.data
             if len(body) >= GZIP_MIN_BYTES:
                 return Response(
                     content.zstd_bytes(level=3),
                     media_type="application/json",
-                    headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                    headers={"Content-Encoding": "zstd", "Vary": "Accept, Accept-Encoding"},
                 )
-            return Response(body, media_type="application/json")
+            return Response(body, media_type="application/json", headers={"Vary": "Accept"})
         body = content.data
         if encoding == "gzip" and len(body) >= GZIP_MIN_BYTES:
             return Response(
                 gzip.compress(body, compresslevel=GZIP_COMPRESSLEVEL),
                 media_type="application/json",
-                headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+                headers={"Content-Encoding": "gzip", "Vary": "Accept, Accept-Encoding"},
             )
-        return Response(body, media_type="application/json")
+        return Response(body, media_type="application/json", headers={"Vary": "Accept"})
 
     if tables:
         obj = loads_bytes(content.data) if isinstance(content, PreEncodedJson) else content
@@ -820,17 +1001,17 @@ def render_json_response(
         media_type = response.media_type
 
     if len(body) < GZIP_MIN_BYTES or encoding is None:
-        return Response(body, media_type=media_type)
+        return Response(body, media_type=media_type, headers={"Vary": "Accept"})
     if encoding == "zstd":
         return Response(
             zstd_compress(body, level=3),
             media_type=media_type,
-            headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+            headers={"Content-Encoding": "zstd", "Vary": "Accept, Accept-Encoding"},
         )
     return Response(
         gzip.compress(body, compresslevel=GZIP_COMPRESSLEVEL),
         media_type=media_type,
-        headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+        headers={"Content-Encoding": "gzip", "Vary": "Accept, Accept-Encoding"},
     )
 
 
@@ -851,6 +1032,7 @@ def register_extract_route(
                 request.query_params.get("format"),
                 request.headers.get("accept", ""),
             )
+            validate_format_tables(fmt, tables)
             stored, options = await persist_multipart_request(request, store)
             descriptor = stored.to_descriptor(options)
             descriptor["_raw_json"] = True
@@ -871,6 +1053,8 @@ def register_extract_route(
             return JSONResponse({"detail": str(exc)}, status_code=400)
         except InvalidUploadOptionError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
+        except NotAcceptableFormatError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=406)
         except UploadTooLargeError:
             max_mib = store.max_size / 1024 / 1024
             return JSONResponse(

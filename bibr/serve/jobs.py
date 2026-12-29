@@ -1124,11 +1124,13 @@ def register_job_routes(
 
     @app.post("/papers/jobs/results")
     async def bulk_job_results(request: Request):  # pyright: ignore[reportUnusedFunction]
-        """Fetch completed results for up to 500 jobs as Zstd NDJSON or nested Parquet."""
+        """Fetch completed results for up to 500 jobs as Zstd NDJSON, Parquet, or ``.bibr``."""
         import io
 
         from bibr.serve.ingress import (
+            ARCHIVE_MEDIA_TYPE,
             PARQUET_MEDIA_TYPE,
+            SERVE_ARCHIVE_COMPRESSION_LEVEL,
             parse_tables_param,
             project_tables,
         )
@@ -1150,11 +1152,29 @@ def register_job_routes(
         if not all(isinstance(jid, str) and jid for jid in raw_ids):
             return JSONResponse({"detail": "job_ids must be non-empty strings"}, status_code=400)
         fmt = str(body.get("format") or "jsonl-zst").strip().lower()
-        if fmt not in ("jsonl-zst", "jsonl", "parquet"):
+        if fmt not in ("jsonl-zst", "jsonl", "parquet", "bibr"):
             return JSONResponse(
-                {"detail": "format must be 'jsonl-zst', 'jsonl', or 'parquet'"},
+                {"detail": "format must be 'jsonl-zst', 'jsonl', 'parquet', or 'bibr'"},
                 status_code=400,
             )
+        profile_raw = body.get("profile")
+        profile: Literal["full", "core"] = "full"
+        if profile_raw is not None:
+            if fmt != "bibr":
+                return JSONResponse(
+                    {"detail": "profile is only supported with format='bibr'"},
+                    status_code=400,
+                )
+            norm_profile = str(profile_raw).strip().lower()
+            if norm_profile == "full":
+                profile = "full"
+            elif norm_profile == "core":
+                profile = "core"
+            else:
+                return JSONResponse(
+                    {"detail": "profile must be 'full' or 'core'"},
+                    status_code=400,
+                )
         tables_raw = body.get("tables")
         tables: list[str] | None = None
         if tables_raw is not None:
@@ -1171,6 +1191,11 @@ def register_job_routes(
                 tables = parse_tables_param(tables_str)
             except InvalidUploadOptionError as exc:
                 return JSONResponse({"detail": str(exc)}, status_code=400)
+        if fmt == "bibr" and tables:
+            return JSONResponse(
+                {"detail": "tables projection cannot be combined with format='bibr'"},
+                status_code=400,
+            )
 
         unique_ids = list(dict.fromkeys(raw_ids))
         try:
@@ -1190,6 +1215,74 @@ def register_job_routes(
             "X-Bibr-Succeeded-Count": str(len(succeeded_raw)),
             "X-Bibr-Missing-Count": str(missing_count),
         }
+
+        if fmt == "bibr":
+            from bibr.export.archive import write_archive_bytes
+
+            total_raw_bytes = sum(len(b) for b in succeeded_raw)
+            max_bulk_raw_bytes = 128 * 1024 * 1024
+            if total_raw_bytes > max_bulk_raw_bytes:
+                return JSONResponse(
+                    {
+                        "detail": (
+                            f"Bulk .bibr export exceeds {max_bulk_raw_bytes // (1024 * 1024)} MiB "
+                            "raw JSON limit; split into smaller job_ids batches"
+                        )
+                    },
+                    status_code=413,
+                )
+
+            class _DuplicatePaperIdError(Exception):
+                pass
+
+            def _build_archive() -> bytes:
+                def _iter_docs():
+                    seen_ids: set[str] = set()
+                    while succeeded_raw:
+                        raw_b = succeeded_raw.pop(0)
+                        doc = loads_bytes(raw_b)
+                        if isinstance(doc, Mapping):
+                            pid = doc.get("paper_id")
+                            if isinstance(pid, str) and pid:
+                                if pid in seen_ids:
+                                    raise _DuplicatePaperIdError(pid)
+                                seen_ids.add(pid)
+                        yield doc
+
+                return write_archive_bytes(
+                    _iter_docs(),
+                    profile=profile,
+                    compression_level=SERVE_ARCHIVE_COMPRESSION_LEVEL,
+                    allow_duplicate_ids=False,
+                )
+
+            archive_sem = getattr(app.state, "_bulk_archive_sem", None)
+            if archive_sem is None:
+                archive_sem = asyncio.Semaphore(2)
+                app.state._bulk_archive_sem = archive_sem
+
+            try:
+                async with archive_sem:
+                    arch_bytes = await asyncio.to_thread(_build_archive)
+            except _DuplicatePaperIdError as exc:
+                return JSONResponse(
+                    {
+                        "detail": (
+                            f"Duplicate paper_id {str(exc)!r} across job_ids; .bibr archives "
+                            "require unique paper_id values (use format='jsonl-zst' or 'parquet', "
+                            "or fetch duplicate jobs separately)"
+                        )
+                    },
+                    status_code=409,
+                )
+            return Response(
+                content=arch_bytes,
+                media_type=ARCHIVE_MEDIA_TYPE,
+                headers={
+                    **common_headers,
+                    "Content-Disposition": 'attachment; filename="papers.bibr"',
+                },
+            )
 
         if fmt == "parquet":
             from bibr.export.corpus import write_nested_parquet
@@ -1280,9 +1373,11 @@ def register_job_routes(
     async def job_result(job_id: str, request: Request):  # pyright: ignore[reportUnusedFunction]
         from bibr.serve.ingress import (
             GZIP_COMPRESSLEVEL,
+            NotAcceptableFormatError,
             parse_tables_param,
             render_json_response,
             resolve_response_format,
+            validate_format_tables,
         )
         from bibr.serve.worker import PreEncodedJson
         from bibr.utils.compression import negotiate_encoding, zstd_compress
@@ -1293,8 +1388,11 @@ def register_job_routes(
                 request.query_params.get("format"),
                 request.headers.get("accept", ""),
             )
+            validate_format_tables(fmt, tables)
         except InvalidUploadOptionError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
+        except NotAcceptableFormatError as exc:
+            return JSONResponse({"detail": str(exc)}, status_code=406)
 
         accept_encoding = request.headers.get("accept-encoding", "")
         encoding = negotiate_encoding(accept_encoding)
@@ -1313,7 +1411,7 @@ def register_job_routes(
                 return Response(
                     content=job.result_zstd,
                     media_type="application/json",
-                    headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                    headers={"Content-Encoding": "zstd", "Vary": "Accept, Accept-Encoding"},
                 )
             if job.result_json is None:
                 return JSONResponse({"detail": "job result no longer available"}, status_code=404)
@@ -1323,9 +1421,9 @@ def register_job_routes(
                 return Response(
                     content=zbody,
                     media_type="application/json",
-                    headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                    headers={"Content-Encoding": "zstd", "Vary": "Accept, Accept-Encoding"},
                 )
-            return Response(content=body, media_type="application/json")
+            return Response(content=body, media_type="application/json", headers={"Vary": "Accept"})
 
         # Fast zero-recompress gzip path for legacy zlib records in Redis.
         if fmt == "json" and not tables and encoding == "gzip" and hasattr(store, "get_with_gzip"):
@@ -1341,7 +1439,7 @@ def register_job_routes(
                 return Response(
                     content=job.result_gzip,
                     media_type="application/json",
-                    headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+                    headers={"Content-Encoding": "gzip", "Vary": "Accept, Accept-Encoding"},
                 )
             if job.result_json is None:
                 return JSONResponse({"detail": "job result no longer available"}, status_code=404)
@@ -1366,16 +1464,16 @@ def register_job_routes(
             return Response(
                 content=zbody,
                 media_type="application/json",
-                headers={"Content-Encoding": "zstd", "Vary": "Accept-Encoding"},
+                headers={"Content-Encoding": "zstd", "Vary": "Accept, Accept-Encoding"},
             )
         if encoding == "gzip" and len(body) >= _RESULT_GZIP_MIN_BYTES:
             gbody = await asyncio.to_thread(gzip.compress, body, GZIP_COMPRESSLEVEL)
             return Response(
                 content=gbody,
                 media_type="application/json",
-                headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"},
+                headers={"Content-Encoding": "gzip", "Vary": "Accept, Accept-Encoding"},
             )
-        return Response(content=body, media_type="application/json")
+        return Response(content=body, media_type="application/json", headers={"Vary": "Accept"})
 
     @app.get("/papers/jobs/{job_id}/references")
     async def job_references(  # pyright: ignore[reportUnusedFunction]

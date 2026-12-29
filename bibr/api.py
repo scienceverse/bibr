@@ -355,16 +355,60 @@ class Result:
 
         return cls(read_paper_from_tables(tables_dir, paper_id))
 
-    def save(self, path: str | Path, *, compact: bool = False) -> Path:
-        """Write the raw export dict as JSON; returns the path written."""
-        path = Path(path)
+    @classmethod
+    def load(
+        cls,
+        path: str | Path,
+        paper_id: str | None = None,
+        *,
+        verify: bool = True,
+    ) -> Result:
+        """Load one paper from a ``.bibr`` archive (single or multi-paper) or a ``.json`` file."""
+        target = Path(path)
+        if target.suffix.lower() == ".bibr" or target.is_dir():
+            from bibr.export.archive import read_archive
+
+            return cls(read_archive(target, paper_id=paper_id, verify=verify))
+        from bibr.export.archive import is_bibr_archive, read_archive
+
+        if is_bibr_archive(target):
+            return cls(read_archive(target, paper_id=paper_id, verify=verify))
+        if paper_id is not None:
+            raise ValueError("paper_id is only valid when loading from a .bibr archive")
+        return cls(json.loads(target.read_text(encoding="utf-8")))
+
+    def save(
+        self,
+        path: str | Path,
+        *,
+        compact: bool = False,
+        profile: Literal["full", "core"] = "full",
+        compression_level: int = 19,
+        drop_table_html: bool = False,
+    ) -> Path:
+        """Write the export to *path* (``.bibr`` archive when suffixed ``.bibr``, else JSON)."""
+        target = Path(path)
+        if target.suffix.lower() == ".bibr":
+            from bibr.export.archive import write_archive
+
+            write_archive(
+                [self._data],
+                target,
+                profile=profile,
+                compression_level=compression_level,
+                drop_table_html=drop_table_html,
+                validate=False,
+            )
+            return target
         if compact:
             from bibr.utils.json_fast import dumps_bytes
 
-            path.write_bytes(dumps_bytes(self._data))
+            target.write_bytes(dumps_bytes(self._data))
         else:
-            path.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8")
-        return path
+            target.write_text(
+                json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return target
 
     def consolidate(self, mode: Literal["fill", "replace"] = "fill") -> Result:
         """Return a new Result with ``bib_match`` data merged into ``bib``.

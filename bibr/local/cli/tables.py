@@ -21,15 +21,18 @@ _OWN_NON_EXPORT_JSONL = frozenset({"outcomes.jsonl", "runs.jsonl"})
 def export_files(
     inputs: list[str], *, allow_tables_dir: bool = False
 ) -> tuple[list[Path], list[str]]:
-    """Export files (``.json``, ``.jsonl.zst``, ``.jsonl``) named in *inputs*,
-    and inputs that do not exist.
+    """Export files (``.json``, ``.jsonl.zst``, ``.jsonl``, explicit ``.bibr``)
+    named in *inputs*, and inputs that do not exist.
 
     Directories are searched recursively, leaving out what ``bibr chew -o``
-    writes beside each export and ``bibr batch``'s own ledger files. When
-    *allow_tables_dir* is true and a directory holds Parquet corpus tables
-    (``paper.parquet`` or ``paper/``), the tables directory itself is returned
-    as a source for :func:`bibr.export.tables._payloads`.
+    writes beside each export and ``bibr batch``'s own ledger files. When a
+    directory holds ``.bibr`` shards (or ``shards/*.bibr``) and no JSON exports,
+    the shard directory is returned directly; when *allow_tables_dir* is true
+    and a directory holds Parquet corpus tables (``paper.parquet`` or
+    ``paper/``), the tables directory itself is returned as a source for
+    :func:`bibr.export.tables._payloads`.
     """
+    from bibr.export.archive import archive_files
     from bibr.export.tables import PAPER_TABLE, _table_source_path
 
     files: list[Path] = []
@@ -50,14 +53,22 @@ def export_files(
                     and chew_export_of(p) is None
                     and p.name not in _OWN_NON_EXPORT_JSONL
                 )
+            has_real_json = any(p.name not in _OWN_NON_EXPORTS for p in found_in_dir)
             if (
                 allow_tables_dir
-                and not any(p.name not in _OWN_NON_EXPORTS for p in found_in_dir)
+                and not has_real_json
                 and (path / "tables").is_dir()
                 and _table_source_path(path / "tables", PAPER_TABLE) is not None
             ):
                 files.append(path / "tables")
                 continue
+            if not has_real_json:
+                if archive_files(path):
+                    files.append(path)
+                    continue
+                if (path / "shards").is_dir() and archive_files(path / "shards"):
+                    files.append(path / "shards")
+                    continue
             files.extend(sorted(found_in_dir))
         elif path.is_file():
             files.append(path)
@@ -122,7 +133,7 @@ def run_tables(args: Any) -> int:
     """Entry point for ``bibr tables``; returns the exit code."""
     from rich.console import Console
 
-    from bibr.export.tables import NoExportsError, write_tables
+    from bibr.export.tables import DEFAULT_COMPRESSION_LEVEL, NoExportsError, write_tables
 
     console = Console(stderr=True)
     files, missing = export_files(list(args.inputs or []))
@@ -139,8 +150,13 @@ def run_tables(args: Any) -> int:
     out = Path(args.out)
     resolved_out = out.resolve()
     files = [f for f in files if resolved_out not in f.resolve().parents]
+    compression_level = getattr(args, "compression_level", None)
+    if compression_level is None:
+        compression_level = DEFAULT_COMPRESSION_LEVEL
     try:
-        report = write_tables(files, out, require_exports=True)
+        report = write_tables(
+            files, out, require_exports=True, compression_level=int(compression_level)
+        )
     except NoExportsError as exc:
         warn_skipped(console, exc.skipped)
         ui.error(console, "No bibr exports among the inputs; nothing written.")

@@ -570,6 +570,36 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Compact JSON output (no indentation, for piping to jq or storage)",
     )
     chew.add_argument(
+        "--format",
+        choices=["json", "bibr"],
+        default=None,
+        help=(
+            "Output format (default: inferred from -o *.bibr, else 'json'). "
+            "'bibr' writes a lossless Zstd-compressed archival container (.bibr); "
+            "pass -o corpus.bibr with multiple inputs to pack them into one archive"
+        ),
+    )
+    chew.add_argument(
+        "--profile",
+        choices=["full", "core"],
+        default="full",
+        help=(
+            "Archive profile when writing .bibr output: 'full' (default, 100%% lossless "
+            "round-trip) or 'core' (portable Core Paper Schema without internal extraction receipts)"
+        ),
+    )
+    chew.add_argument(
+        "--compression-level",
+        type=int,
+        default=None,
+        help="Zstd compression level 1–22 for .bibr archives (default: 19)",
+    )
+    chew.add_argument(
+        "--drop-table-html",
+        action="store_true",
+        help="With .bibr output: omit table[].html (lossy; keeps table[].contents)",
+    )
+    chew.add_argument(
         "--paper-id",
         help="Paper ID for single file processing",
     )
@@ -687,14 +717,35 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     batch.add_argument(
         "--format",
-        choices=["parquet", "jsonl-zst", "json"],
+        choices=["parquet", "jsonl-zst", "json", "bibr"],
         default=None,
         help=(
             "Output storage format (default: parquet). "
             "'parquet' streams chunk-sharded Zstd Parquet tables to <out>/tables/<table>/part-*.parquet; "
+            "'bibr' streams deduplicated, Zstd-19 archival .bibr shards to <out>/shards/part-*.bibr; "
             "'jsonl-zst' streams compact Zstd NDJSON shards to <out>/shards/part-*.jsonl.zst; "
             "'json' writes one compact <paper_id>.json per paper (plus derived <out>/tables/ unless --no-tables)."
         ),
+    )
+    batch.add_argument(
+        "--profile",
+        choices=["full", "core"],
+        default="full",
+        help=(
+            "With --format bibr: 'full' (default, 100%% lossless) or 'core' (portable Core Paper "
+            "Schema without internal extraction telemetry)"
+        ),
+    )
+    batch.add_argument(
+        "--compression-level",
+        type=int,
+        default=None,
+        help="Zstd compression level 1–22 (default: 19 for bibr, 3 for parquet and jsonl-zst)",
+    )
+    batch.add_argument(
+        "--drop-table-html",
+        action="store_true",
+        help="With --format bibr: omit table[].html (lossy; keeps table[].contents)",
     )
     batch.add_argument(
         "--shard-size",
@@ -1065,6 +1116,62 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Output directory for the .parquet files",
     )
+    tables_parser.add_argument(
+        "--compression-level",
+        type=int,
+        default=None,
+        help="Zstd compression level 1–22 for Parquet files (default: 3; use 15–19 for archival)",
+    )
+
+    # --- pack subcommand ---
+    pack_parser = sub.add_parser(
+        "pack",
+        help="pack one or more exports into a compressed .bibr archive",
+        description=(
+            "Pack one or more bibr exports (JSON files, directories, Parquet tables, "
+            "JSONL shards, batch output directories, or .bibr archives) into a single "
+            "deduplicated, Zstd-compressed .bibr archival container with cryptographic "
+            "integrity digests and O(1) per-paper lookup."
+        ),
+    )
+    pack_parser.add_argument(
+        "inputs",
+        nargs="+",
+        help="Export files (.json, .jsonl.zst, .bibr), Parquet tables, or batch directories",
+    )
+    pack_parser.add_argument(
+        "-o",
+        "--out",
+        "--output",
+        dest="out",
+        required=True,
+        help="Output .bibr archive file path",
+    )
+    pack_parser.add_argument(
+        "--profile",
+        choices=["full", "core"],
+        default="full",
+        help=(
+            "Archive profile: 'full' (default, 100%% lossless canonical JSON round-trip) or "
+            "'core' (portable Core Paper Schema without internal extraction receipts)"
+        ),
+    )
+    pack_parser.add_argument(
+        "--compression-level",
+        type=int,
+        default=None,
+        help="Zstd compression level 1–22 (default: 19)",
+    )
+    pack_parser.add_argument(
+        "--drop-table-html",
+        action="store_true",
+        help="Omit table[].html (lossy; keeps table[].contents and records transform in manifest)",
+    )
+    pack_parser.add_argument(
+        "--no-validate",
+        action="store_true",
+        help="Skip PaperExportReader validation on v13 inputs while packing",
+    )
 
     # --- references subcommand ---
     references_parser = sub.add_parser(
@@ -1120,17 +1227,17 @@ def _build_parser() -> argparse.ArgumentParser:
     # --- export-json subcommand ---
     export_json_parser = sub.add_parser(
         "export-json",
-        help="reconstruct JSON exports from Parquet tables or JSONL shards",
+        help="reconstruct JSON exports from .bibr archives, Parquet tables or JSONL shards",
         description=(
-            "Reconstruct the latest version of each paper from Parquet tables "
-            "(flat or partitioned) or JSONL shards (plain or Zstd). Pass "
-            "--paper-id to select papers or omit -o to write JSON/NDJSON to "
-            "standard output. JSON-only batches already contain individual JSON files."
+            "Reconstruct the latest version of each paper from .bibr archives "
+            "(single file or sharded directory), Parquet tables (flat or partitioned), "
+            "or JSONL shards (plain or Zstd). Pass --paper-id to select papers or omit -o "
+            "to write JSON/NDJSON to standard output."
         ),
     )
     export_json_parser.add_argument(
         "source",
-        help="Batch output directory, Parquet tables/ directory, or .jsonl or .jsonl.zst file or directory",
+        help="Batch output directory, .bibr archive, Parquet tables/ directory, or JSONL shard",
     )
     export_json_parser.add_argument(
         "--paper-id",
@@ -1155,15 +1262,22 @@ def _build_parser() -> argparse.ArgumentParser:
     # --- inspect subcommand ---
     inspect_parser = sub.add_parser(
         "inspect",
-        help="summarize an extraction-output JSON",
+        help="summarize an extraction-output JSON or .bibr archive",
         description=(
-            "Summarize a bibr JSON export: title/authors/DOI/paper type, "
-            "section/sentence/table/figure/equation counts, reference and "
-            "enrichment stats, the validation block, and per-model LLM "
-            "token usage."
+            "Summarize a bibr JSON export or .bibr archive: title/authors/DOI/paper type, "
+            "section/sentence/table/figure/equation counts, reference and enrichment stats, "
+            "validation, LLM token usage, and archive compression stats. On a multi-paper "
+            ".bibr archive, prints the archive index (or pass --paper-id for one paper)."
         ),
     )
-    inspect_parser.add_argument("json_file", help="Path to a bibr extraction-output JSON file")
+    inspect_parser.add_argument(
+        "json_file", help="Path to a bibr extraction-output .json or .bibr file"
+    )
+    inspect_parser.add_argument(
+        "--paper-id",
+        default=None,
+        help="Inspect one paper inside a multi-paper .bibr archive",
+    )
 
     # --- preset subcommand ---
     preset_parser = sub.add_parser(
