@@ -1069,22 +1069,6 @@ class PDFParser(HeadingHandlersMixin):
                 }
                 if len(pages - {place[0]}) >= 2:
                     self._running_header_regions.add(place)
-        repeated_body = {
-            occurrence
-            for normalized, occurrences in seen_body.items()
-            if len(normalized) <= _RUNNING_HEADER_MAX_LEN
-            and len({pi for pi, _ in occurrences}) >= 2
-            for occurrence in occurrences
-        }
-
-        def in_repeated_block(page_idx: int, region_idx: int) -> bool:
-            # Two or more repeated rows printed together (a chart legend or
-            # a table key reprinted with each float) are float furniture.
-            return (page_idx, region_idx - 1) in repeated_body or (
-                page_idx,
-                region_idx + 1,
-            ) in repeated_body
-
         # A manuscript can print its title page again, before the supplement. The byline
         # and the addresses stay on the first page then.
         titled_pages = {
@@ -1092,28 +1076,26 @@ class PDFParser(HeadingHandlersMixin):
             for first_page, _, title in doc_title_occurrences
             if first_page == self._first_page_index
             for page, _ in (*seen[title], *seen_body.get(title, ()))
-        }
+        } - {self._first_page_index}
         for occurrences in seen_body.values():
-            pages = {pi for pi, _ in occurrences}
-            if len(pages) >= 2:
-                # Repetition alone is not evidence (see the heading path
-                # above): papers legitimately repeat a short body row
-                # mid-column ("where", "(TIF)"). Require the geometry of
-                # actual page furniture, or a block of repeated rows; a
-                # missing bbox still falls back to demotion.
-                is_on_title_page = len(pages & titled_pages) >= 2
-                demoted = [
-                    occ
-                    for occ in occurrences
-                    if self._is_in_margin_band(*occ)
-                    or (
-                        in_repeated_block(*occ)
-                        and not (is_on_title_page and occ[0] == self._first_page_index)
-                    )
-                ]
-                if not demoted:
-                    continue
-                self._running_header_regions.update(demoted)
+            # Repetition alone is not evidence (see the heading path above): a paper can
+            # print a question, a note or a reference twice, also at the edge of a page.
+            # A running head stands at the same height of two pages. Rows without a box
+            # still fall back to demotion.
+            tops = sorted(
+                ((bbox_to_tuple(self.json_result[page][i].bbox_2d) or (0.0, 0.0))[1], page, i)
+                for page, i in occurrences
+                if self._is_in_margin_band(page, i)
+            )
+            if any(
+                page != other and top - above <= _SAME_PLACE
+                for (above, page, _), (top, other, _) in itertools.pairwise(tops)
+            ):
+                self._running_header_regions.update((page, i) for _, page, i in tops)
+            if any(page == self._first_page_index for page, _ in occurrences):
+                self._running_header_regions.update(
+                    occ for occ in occurrences if occ[0] in titled_pages
+                )
 
         # All ``doc_title`` regions after the *real* title are running
         # headers. The anchor is the first doc_title that is not a

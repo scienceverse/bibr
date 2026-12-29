@@ -82,6 +82,10 @@ column name, and names the tables to check first.
   tables in 23 of 787 papers get their title.
 - A page head that the layout model takes for text on one page no longer stands in the
   middle of a sentence. This concerned most papers of JMIR's journals.
+- **Text that a paper prints twice stays.** bibr took a line that stands on two pages for a
+  running head and left it out: the answers of a questionnaire, check boxes, prompts, or a
+  reference that the supplement lists again. This concerned one manuscript in 18. Such a line
+  is now a running head only near the edge and at the same height of two pages.
 - A saved web page that does not name its encoding keeps its accents. It is read as
   windows-1252, and as a Central European, Baltic or Turkish encoding only when its
   letters fit one of those clearly better. The parser's guess, used until now, was
