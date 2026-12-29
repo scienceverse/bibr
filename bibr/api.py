@@ -450,7 +450,8 @@ class Result:
         discrepancy check notes (when a reference clearly disagrees with its
         matched record; one small difference gets no note) and
         ``prefer="record"`` record-source notes; ``check_note=False`` omits
-        both. bibr does not check for retractions. See
+        both. bibr does not independently check for retractions, though it can
+        report notices present on a matched record. See
         :mod:`bibr.export.citations`; ``bibr.write_references()`` writes a file.
         """
         from bibr.export.citations import to_csl_json
@@ -1325,9 +1326,11 @@ def chew(
     reference extraction entirely), ``ref_seg`` (segmentation strategy:
     ``"geom"``/``"region"``/``"llm"``/``"crf"``), ``no_llm`` (structure only),
     ``mode`` (``"standard"``: local metadata extraction with no LLM call — the
-    default; unlike ``bibr chew --standard``, a saved OCR backend or
-    ``CROSSREF_ENRICH=true`` still applies unless you also pass ``ocr=False``
-    and ``crossref=False``; ``"xl"``: also uses the configured LLM and OCR
+    default; unlike ``bibr chew --standard``, which resets a saved OCR backend
+    to text-layer, ``mode="standard"`` keeps an explicitly saved OCR backend
+    unless you also pass ``ocr=False``; both interfaces honor saved
+    ``CROSSREF_ENRICH=true`` unless you pass ``--no-crossref`` /
+    ``crossref=False``; ``"xl"``: also enables the configured LLM and OCR
     backend; ``"auto"``: ``"xl"`` when an LLM is configured, else
     ``"standard"``; omitted follows ``PIPELINE_MODE``), ``device``,
     ``crossref`` (tri-state: ``True`` runs Crossref/resolver reference

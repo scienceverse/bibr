@@ -252,7 +252,7 @@ class TestAspectMetrics:
         ]
         dropped_second = same_group_gold[:2]
         multi_res = score_equations(dropped_second, same_group_gold)
-        assert multi_res["stat_triple_exact_recall"] == pytest.approx(0.5)
+        assert multi_res["stat_triple_recall"] == pytest.approx(0.5)
         assert multi_res["stat_triple_exact_f1"] == pytest.approx(2 / 3, abs=1e-3)
 
         # Decimal commas, middle-dot decimals, and scientific notation must be scored.
@@ -262,12 +262,21 @@ class TestAspectMetrics:
         ]
         assert score_equations(comma_rows, comma_rows)["stat_triple_exact_f1"] == 1.0
 
-        dot_rows = [{"text_id": 3, "grp_id": 1, "lhs": "p", "df": None, "comp": "=", "rhs": "0·008"}]
+        dot_rows = [
+            {"text_id": 3, "grp_id": 1, "lhs": "p", "df": None, "comp": "=", "rhs": "0·008"}
+        ]
         assert score_equations(dot_rows, dot_rows)["stat_triple_exact_f1"] == 1.0
 
         sci_gold = [
             {"text_id": 4, "grp_id": 1, "lhs": "t", "df": "28", "comp": "=", "rhs": "5.10"},
-            {"text_id": 4, "grp_id": 1, "lhs": "p", "df": None, "comp": "=", "rhs": "2.3 × 10\u20116"},
+            {
+                "text_id": 4,
+                "grp_id": 1,
+                "lhs": "p",
+                "df": None,
+                "comp": "=",
+                "rhs": "2.3 × 10\u20116",
+            },
         ]
         assert score_equations(sci_gold, sci_gold)["stat_triple_exact_f1"] == 1.0
         assert score_equations(sci_gold[:1], sci_gold)["stat_triple_exact_f1"] == 0.0

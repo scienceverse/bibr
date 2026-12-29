@@ -393,8 +393,8 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
     ocr = parser.add_argument_group(
         "OCR (PDF pages)",
         # Hand-wrapped: the commands use RawDescriptionHelpFormatter.
-        "With no OCR setting, a standard run reads the PDF's own text layer, and a scan\n"
-        "needs one of these (or --xl). 'bibr doctor' shows what this machine can run.",
+        "With no OCR setting, a standard run reads the PDF's own text layer, and an\n"
+        "image-only scan needs one of these (or --xl). 'bibr doctor' shows what this machine can run.",
     )
     ocr_route = ocr.add_mutually_exclusive_group()
     ocr_route.add_argument(
@@ -1101,9 +1101,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "tables and the extraction_* processing lists — each row keyed by "
             "paper_id. Column types come from the export schema, so every file has "
             "the same columns however many papers it holds. Directories are "
-            "searched recursively for *.json, *.jsonl, and *.jsonl.zst, leaving out what "
+            "searched recursively for saved exports, leaving out what "
             "'bibr chew -o' writes beside each export x.json (x.core.json, "
-            "x.json.receipt.json, x.json.enrichment.json, _quarantine/); other JSON files "
+            "x.json.receipt.json, x.json.enrichment.json, _quarantine/); unrelated JSON files "
             "and exports of another schema major are skipped."
         ),
     )
@@ -1187,10 +1187,11 @@ def _build_parser() -> argparse.ArgumentParser:
             "fills or replaces fields from a matched Crossref record on export). A note "
             "names the fields that differ when the title, first author, year or DOI "
             "clearly differs from the matched record, or when two smaller details do. "
-            "bibr does not check for retractions. "
+            "bibr does not independently check for retractions (though it can report "
+            "notices present on matched records). "
             "Cite keys are unique across the file. "
-            "Pass per-paper JSON files, a directory of exports or Parquet tables, "
-            "or a default Parquet batch directory."
+            "Pass saved export files, a directory of exports or Parquet tables, "
+            "or a batch directory."
         ),
     )
     references_parser.add_argument(

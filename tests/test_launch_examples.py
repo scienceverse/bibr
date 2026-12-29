@@ -365,6 +365,143 @@ def test_colab_upload_isolates_runs_and_keeps_both_same_stem_files(tmp_path, mon
             assert exports[1]["extraction"]["converter"]["name"] == "bibr-colab-quickstart"
 
 
+def test_colab_quickstart_quarantine_receipt_propagates_resolved_path(tmp_path, monkeypatch):
+    """When custom-OCR CLI output is quarantined, extract_paper returns the
+    resolved quarantine path so export_outputs and ZIP bundling succeed."""
+    import sys
+    import zipfile
+    from types import SimpleNamespace
+
+    cells = _notebook_code("notebooks/colab_quickstart.ipynb")
+    namespace = _colab_namespace(cells[0], monkeypatch)
+    namespace["USE_WARM_SERVER"] = False
+    namespace["MODE_ARGS"] = ["--standard", "--ocr", "gemini"]
+
+    folder = tmp_path / "quarantine_test"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+
+    payload = _example_export()
+    payload["paper_id"] = "quarantined-paper"
+    payload["source"].update(file_name="paper.pdf", input_format="pdf")
+
+    def fake_run_bibr(_cmd, _paper_path, *args, **_kwargs):
+        out_idx = args.index("-o") + 1
+        out_json = Path(args[out_idx])
+        q_dir = out_json.parent / "_quarantine"
+        q_dir.mkdir(exist_ok=True)
+        q_path = q_dir / out_json.name
+        q_path.write_text(json.dumps(payload), encoding="utf-8")
+        receipt = out_json.with_name(out_json.name + ".receipt.json")
+        receipt.write_text(
+            json.dumps({"disposition": "quarantine", "destination_path": str(q_path)}),
+            encoding="utf-8",
+        )
+
+    namespace["run_bibr"] = fake_run_bibr
+
+    def upload(target_dir):
+        dest = Path(target_dir)
+        dest.mkdir()
+        (dest / "paper.pdf").write_bytes(b"%PDF-1.4\n")
+        return {str(dest / "paper.pdf"): b"%PDF-1.4\n"}
+
+    monkeypatch.setitem(
+        sys.modules, "google.colab", SimpleNamespace(files=SimpleNamespace(upload=upload))
+    )
+    cell = next(code for code in cells if "colab_files.upload(" in code)
+    # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+    exec(cell, namespace)  # noqa: S102 - committed notebook under test
+
+    bundle = namespace["BUNDLE_ZIP"]
+    assert bundle is not None and bundle.is_file()
+    with zipfile.ZipFile(bundle) as archive:
+        json_names = [n for n in archive.namelist() if n.endswith(".json")]
+        assert len(json_names) == 1
+        exported = json.loads(archive.read(json_names[0]))
+        assert exported["paper_id"] == "quarantined-paper"
+
+
+def test_colab_large_scale_validation_cache_guard_and_manifest_outside_results(tmp_path):
+    """Verify colab_large_scale_validation.ipynb keeps expected_ids.json out of
+    RUN_OUT_DIR (so evaluation.evaluate never globs it) and handles malformed
+    cached source blocks without raising."""
+    cells = _notebook_code("notebooks/colab_large_scale_validation.ipynb")
+    extract_code = next(c for c in cells if "def _cached_matches(" in c)
+    eval_code = next(c for c in cells if '"-m", "evaluation.evaluate"' in c)
+    assert 'EXPECTED_IDS_FILE = SCORE_DIR / "expected_ids.json"' in extract_code
+    assert 'SCORE_DIR / "scored_results"' in extract_code
+    assert '"--max-missing-rate", "0"' in eval_code
+    assert '"--max-unmatched", "0"' in eval_code
+    assert "expected_ids_sha256" in eval_code
+
+    # Extract and exercise _cached_matches directly from the notebook AST.
+    tree = ast.parse(extract_code)
+    fn_node = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_cached_matches"
+    )
+    ns = {"Path": Path, "gzip": __import__("gzip"), "json": json, "GZIP_OUTPUT": False}
+    mod = ast.Module(body=[fn_node], type_ignores=[])
+    ast.fix_missing_locations(mod)
+    # nosemgrep: python.lang.security.audit.exec-detected.exec-detected
+    exec(compile(mod, "colab_large_scale_validation.ipynb", "exec"), ns)  # noqa: S102
+    cached_matches = ns["_cached_matches"]
+
+    bad_source = tmp_path / "bad_source.json"
+    bad_source.write_text(json.dumps({"source": "invalid", "pad": "x" * 200}), encoding="utf-8")
+    assert cached_matches(bad_source, "abc") is False
+
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps({"source": {"sha256": "abc"}, "pad": "x" * 200}), encoding="utf-8")
+    assert cached_matches(good, "abc") is True
+    assert cached_matches(good, "different") is False
+
+    # Synthetic end-to-end check: exact CLI command with expected_ids.json in SCORE_DIR succeeds.
+    import sys
+
+    results_dir = tmp_path / "scored_results"
+    gold_dir = tmp_path / "gold"
+    score_dir = tmp_path / "scores"
+    for d in (results_dir, gold_dir, score_dir):
+        d.mkdir()
+    doc = _example_export()
+    doc["paper_id"] = "p1"
+    (results_dir / "p1.json").write_text(json.dumps(doc), encoding="utf-8")
+    (gold_dir / "p1.json").write_text(json.dumps(doc), encoding="utf-8")
+    manifest = score_dir / "expected_ids.json"
+    manifest.write_text(json.dumps(["p1"]), encoding="utf-8")
+    out_score = score_dir / "core_v8.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "evaluation.evaluate",
+            "--results-dir",
+            str(results_dir),
+            "--gold-dir",
+            str(gold_dir),
+            "--expected-ids",
+            str(manifest),
+            "--max-missing-rate",
+            "0",
+            "--max-unmatched",
+            "0",
+            "--output",
+            str(out_score),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    metrics = json.loads(out_score.read_text(encoding="utf-8"))
+    assert metrics["expected_ids_sha256"]
+    assert metrics["missing_rate"] == 0.0
+
+
 def test_colab_batch_queries_only_use_current_paper_parts(tmp_path):
     pytest.importorskip("duckdb")
     from bibr.export.tables import StreamingTablesWriter

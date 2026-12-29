@@ -83,12 +83,17 @@ def test_serve_image_pins_the_runtime_of_its_stack():
     # The default stack is the ONNX one; the runtime the image pins is the stack's.
     assert "ARG ML_STACK=onnx" in code
     assert "ENV ML_RUNTIME=${ML_STACK}" in code
-    match = re.search(
-        r'if \[ "\$ML_STACK" = "onnx" \]; then(?P<onnx>.*?)else(?P<torch>.*?)fi',
-        code,
-        re.DOTALL,
-    )
-    assert match is not None, "Expected an ML_STACK=onnx/else classifier bake branch"
+    matches = [
+        m
+        for m in re.finditer(
+            r'if \[ "\$ML_STACK" = "onnx" \]; then(?P<onnx>.*?)\belse\b(?P<torch>.*?)\bfi\b',
+            code,
+            re.DOTALL,
+        )
+        if "PAPER_CLASSIFIER_MODEL" in m.group(0)
+    ]
+    assert len(matches) == 1, "Expected exactly one ML_STACK=onnx/else classifier bake branch"
+    match = matches[0]
     onnx_branch = match.group("onnx")
     torch_branch = match.group("torch")
 

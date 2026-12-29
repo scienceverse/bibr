@@ -2475,12 +2475,13 @@ class PipelineOptions(_BibrSettings):
         "standard",
         description='Run mode: "standard" (default) uses local models for metadata extraction '
         "with no LLM call (the front-matter tagger reads the title, authors and abstract), "
-        '"xl" adds the configured LLM and OCR backend, and "auto" runs xl when an LLM is '
+        '"xl" enables the configured LLM and OCR backend, and "auto" runs xl when an LLM is '
         "configured and standard otherwise. OCR and Crossref enrichment are configured "
-        "separately: `bibr chew --standard` also resets a saved OCR backend to text-layer "
-        "unless an explicit OCR option is passed, whereas `bibr.chew(..., mode='standard')`, "
-        "`bibr mcp --standard`, and `bibr serve --standard` keep an explicitly configured OCR "
-        "backend unless overridden (e.g. `ocr=False`, `--no-ocr`, or `--ocr text-layer`).",
+        "separately: `bibr chew --standard` resets a saved OCR backend to text-layer unless "
+        "an explicit OCR option is passed, `bibr.chew(..., mode='standard')` and `bibr mcp "
+        "--standard` keep an explicitly configured OCR backend unless overridden (`ocr=False` "
+        "or `--no-ocr`), and `bibr serve --standard` routes to text-layer or the HTTP OCR "
+        "endpoint at `OCR_BASE_URL` unless overridden with `--ocr text-layer`.",
     )
     bibr_sha: str | None = Field(
         None,

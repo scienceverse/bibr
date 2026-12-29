@@ -308,7 +308,7 @@ how to use another model.
 **Standard mode** (the default) uses none of these models, and is not part of
 this comparison; its scores are [above](#standard-mode-the-default). It needs no
 GPU: it reads born-digital PDFs from their text layer
-(see [the text-layer route](#the-text-layer-route-reads-born-digital-pdfs-only)),
+(see [the text-layer route](#the-text-layer-route-cannot-read-image-only-scans)),
 and an image-only PDF needs OCR (`--ocr` or `--xl`). On 70 scanned papers of a
 development set, reading the scans' own OCR text layer let a standard run read 64
 instead of 5, and 38 of the 59 it added met the pass floors (title, authors,
@@ -411,7 +411,7 @@ bibr 0.9.5 also read worse on x86 processors without VNNI instructions (AMD befo
 Zen 4 and many Intel processors before 2021): it joined neighbouring sentences and
 lost some publication years. Read a paper again if it was read there.
 
-## The text-layer route reads born-digital PDFs only
+## The text-layer route cannot read image-only scans
 
 By default, bibr reads each PDF from its embedded text layer (and can
 automatically recover eligible searchable scans that already carry a usable

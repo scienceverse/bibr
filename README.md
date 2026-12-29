@@ -190,8 +190,9 @@ both for **bibr XL**. With the default settings, these commands select each comb
 You can name a backend, for example `--llm local` or `--ocr paddle`.
 A saved `OCR_BACKEND` also applies to LLM runs. Use `--no-ocr` to force the
 text layer. The older `--no-llm` requests structure only (skipping authors and references
-for PDF and DOCX inputs, while keeping preparsed metadata and structured
-references from JATS XML/HTML/ePub; OCR remains configured separately). Run
+for PDF and DOCX inputs, while keeping preparsed metadata from JATS XML, HTML,
+and ePub, and tagged structured references from JATS XML; OCR remains
+configured separately). Run
 `bibr setup` and answer **No** to keeping standard mode
 to configure one of the XL options.
 

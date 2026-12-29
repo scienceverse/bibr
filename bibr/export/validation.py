@@ -7,8 +7,8 @@ reference-segmentation events. This module runs a battery of cheap, defensive
 checks over the finished export dict (schema v13.0 shape, with fallback
 support for pre-v12 root-level ``validation``) and returns a list of
 :class:`ValidationIssue`; the export wiring surfaces them in
-``extraction.validation``, and there only — findings are never mirrored
-into ``extraction.warnings``.
+``extraction.validation`` (and may inform ``extraction.fields``), never
+mirroring findings into ``extraction.warnings``.
 
 Every check is defensive: it must never raise on malformed input, degrading to
 skipping itself instead. :func:`validate_export` wraps each check so one broken

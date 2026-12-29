@@ -689,7 +689,9 @@ _STAT_EFFECT_LABELS = frozenset(
 
 
 _SUPERSCRIPT_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
-_STAT_MINUS_TRANSLATION = str.maketrans({"\u2212": "-", "\u2013": "-", "\u2014": "-", "\u2010": "-", "\u2011": "-"})
+_STAT_MINUS_TRANSLATION = str.maketrans(
+    {"\u2212": "-", "\u2013": "-", "\u2014": "-", "\u2010": "-", "\u2011": "-"}
+)
 _SCI_MANTISSA_RE = re.compile(
     r"^\s*([+-]?(?:\d+(?:(?:[.,\u00b7]|\{,\})\d+)?|(?:[.,\u00b7]|\{,\})\d+))"
     r"\s*(?:[×xX\u00b7\u2219*]|\\(?:times|cdot))\s*10"
@@ -756,7 +758,11 @@ def _parse_stat_float(v: Any) -> float | None:
     m = _SCI_MANTISSA_RE.match(s)
     if m:
         mantissa_s = _norm_decimal_token(m.group(1))
-        exp_raw = m.group(2) or (m.group(3).translate(_SUPERSCRIPT_TO_ASCII) if m.group(3) else None) or m.group(4)
+        exp_raw = (
+            m.group(2)
+            or (m.group(3).translate(_SUPERSCRIPT_TO_ASCII) if m.group(3) else None)
+            or m.group(4)
+        )
         exp_s = re.sub(r"\s+", "", exp_raw or "")
         try:
             val = float(f"{mantissa_s}e{exp_s}")
@@ -767,7 +773,11 @@ def _parse_stat_float(v: Any) -> float | None:
     m = _SCI_BARE_TEN_RE.match(s)
     if m:
         sign = m.group(1) or ""
-        exp_raw = m.group(2) or (m.group(3).translate(_SUPERSCRIPT_TO_ASCII) if m.group(3) else None) or m.group(4)
+        exp_raw = (
+            m.group(2)
+            or (m.group(3).translate(_SUPERSCRIPT_TO_ASCII) if m.group(3) else None)
+            or m.group(4)
+        )
         exp_s = re.sub(r"\s+", "", exp_raw or "")
         try:
             val = float(f"{sign}1e{exp_s}")
@@ -929,7 +939,14 @@ def _extract_stat_triples(eqs: Sequence[Mapping[str, Any]]) -> list[tuple[str, .
                 segments[0][2].append(leading_ps.pop(0))
             for p_row in leading_ps:
                 triples.append(
-                    ("", "", "", "", _norm_stat_comp(p_row.get("comp")), _norm_stat_num(p_row.get("rhs")))
+                    (
+                        "",
+                        "",
+                        "",
+                        "",
+                        _norm_stat_comp(p_row.get("comp")),
+                        _norm_stat_num(p_row.get("rhs")),
+                    )
                 )
             for test_lhs, test_row, seg_ps in segments:
                 first_p = seg_ps[0] if seg_ps else None

@@ -207,10 +207,11 @@ model override fails), 1 when any paper failed, and 0 otherwise.
 
 **Local** (the default) builds one reusable pipeline (`bibr.api.Chewer`) and feeds
 it chunks of `--batch-size` files (auto-sized from the memory mode like
-`bibr chew`; model residency follows the active memory mode). Inside a chunk, bibr takes the files one after the
-other through layout, text layer and OCR (with a remote OCR server, up to
-`OCR_MAX_CONCURRENT_FILES`, default 4, together), so only the page images of those
-files are in memory. With a managed local LLM or `aggressive` memory, the later
+`bibr chew`; model residency follows the active memory mode). Inside a chunk,
+how many files move through layout, text layer, and OCR together depends on the
+active OCR backend and memory mode (bounded by `OCR_MAX_CONCURRENT_FILES` and
+the backend's window/concurrency settings), so only the active files' page
+images stay in memory. With a managed local LLM or `aggressive` memory, the later
 stages start when the whole chunk has been read. Each paper's `started` line is written as its chunk begins. Success
 appears in the ledger once the file or shard is published. All of `bibr chew`'s
 pipeline flags apply: `--ocr`, `--ocr-url`, `--llm`, `--refs`, `--ref-seg`,

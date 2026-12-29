@@ -96,9 +96,9 @@ if (nrow(author_df) > 0) {
   cat("\n")
 }
 
-# Show first few sentences
+# Show first few text rows
 if (nrow(text_df) > 0) {
-  cat("=== SENTENCES (First 3) ===\n")
+  cat("=== TEXT ROWS (First 3) ===\n")
   for (i in seq_len(min(nrow(text_df), 3))) {
     cat(sprintf("  [%d] %s\n", text_df$text_id[i], text_df$text[i]))
   }

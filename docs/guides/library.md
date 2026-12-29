@@ -320,7 +320,7 @@ chew` CLI flags:
 
 | Option | CLI equivalent | Description |
 |---|---|---|
-| `mode` | `--standard` / `--xl` | `"standard"` uses local metadata extraction (unlike `bibr chew --standard`, a saved `OCR_BACKEND` or `CROSSREF_ENRICH=true` still applies unless you also pass `ocr=False, crossref=False`). `"xl"` requests OCR and the configured LLM. `"auto"` requests XL when an LLM is configured. Omit to follow `PIPELINE_MODE` |
+| `mode` | `--standard` / `--xl` | `"standard"` uses local metadata extraction (unlike `bibr chew --standard`, which resets a saved `OCR_BACKEND` to text-layer, Python `mode="standard"` keeps an explicitly saved `OCR_BACKEND` unless you also pass `ocr=False`; both CLI and Python honor `CROSSREF_ENRICH=true` unless you pass `--no-crossref` / `crossref=False`). `"xl"` requests OCR and the configured LLM. `"auto"` requests XL when an LLM is configured. Omit to follow `PIPELINE_MODE` |
 | `ocr` | `--ocr` / `--no-ocr` | `True` selects configured OCR or `paddle`, `False` reads PDF text. Backend names include `"text-layer"` (the PDF's own text, no OCR model; what a standard run uses when no OCR backend is set), `"paddle"` (picks a local PaddleOCR-VL or GLM-OCR runtime, see [OCR runtime selection](#ocr-runtime-selection-and-diagnostics)), `"paddle-http"`, `"paddle-vllm"`, an explicit `"glm-*"` backend, or a cloud vision backend (`"gemini"`, `"openai"`, `"anthropic"`). An unknown name raises `InvalidOptionError` at once |
 | `llm` | `--llm` | `True` selects the configured backend, `False` keeps local metadata extraction. Backend names include `"cloud"`, or a managed local server (`"local"`, `"vllm"`, `"vllm-mlx"`, `"rapid-mlx"`, `"llama-cpp"`, `"llmster"`) |
 | `memory` | `--memory` | Memory mode: `"aggressive"`, `"balanced"`, `"keep_all"` (default: selected from hardware) |
@@ -457,7 +457,8 @@ The export itself is never changed. Which values are written:
 - **Notes.** When the title, first author, year or DOI clearly differs from
   the matched record, or two smaller details do, a note names the fields that
   differ. It comes after any note the reference printed. A single small
-  difference gets no note, and bibr does not check for retractions.
+  difference gets no note; bibr does not independently check for retractions,
+  though it can report notices present on a matched record.
   `check_note=False` leaves out both discrepancy check notes and
   `prefer="record"` record-source notes. In CSL-JSON the note is `note`, which
   Zotero keeps in the Extra field.

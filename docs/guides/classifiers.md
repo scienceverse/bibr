@@ -53,7 +53,7 @@ pipeline's lifetime, so later chunks fail before rendering or OCR.
 
 ### Tier 3: LLM-based classification
 
-Headers the trained model leaves as `unknown` (when `ML_SECTION_CLASSIFIER_LLM_ESCALATION` is on, the default) or that skip Tier 2 entirely are sent to the configured LLM provider in a batch. The LLM returns one of the canonical section values for each header (confidence: 0.85). Results are validated against the known section types. Ambiguous headings can include body-text snippets and study-scope context.
+Headers that remain `unknown` and eligible for escalation (when `ML_SECTION_CLASSIFIER_LLM_ESCALATION` is on, the default) or that skip Tier 2 entirely are sent to the configured LLM provider in a batch. The LLM returns one of the canonical section values for each header (confidence: 0.85). Results are validated against the known section types. Ambiguous headings can include body-text snippets and study-scope context.
 
 The export records each section's `score` and `source` in
 `extraction.diagnostics.section_classification`, keyed by `section_id`, so

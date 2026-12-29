@@ -1067,7 +1067,7 @@ def main():
         logger.info("OCR route: the OCR server at OCR_BASE_URL")
     else:
         logger.info(
-            "OCR route: text layer (no OCR server; a scanned PDF is refused). "
+            "OCR route: text layer (no OCR server; image-only scanned PDFs are refused). "
             "Set OCR_BASE_URL to send regions to an OCR server instead."
         )
     logger.info("bibr serving on %s:%d", args.host, args.port)
