@@ -263,6 +263,10 @@ All results are on the [limitations page](LIMITATIONS.md).
 - **Where the data are.** Many manuscripts have no data statement but say it in one sentence of the text ("All
   data and materials are available at https://osf.io/..."). `metadata.data_availability` now gives this
   sentence. Of 590 manuscripts from PsyArXiv, 282 had no data statement, and 77 of these have one now.
+- **Ethics, funding and interests in one sentence.** The same holds for these statements: "The study was approved
+  by the University of ..." can stand in the methods, "We received funding from ..." in the author note. Of 600
+  manuscripts from PsyArXiv, 249 had no ethics statement and 267 no funding statement. 32 and 28 of these have
+  one now.
 - **Funders.** In 200 new papers, Standard mode found 89% of the funders in the publisher's XML (86% before)
   and gave 79% of the grant numbers to the right one (75%). Projects, places, authors and those who got the
   money are no funders.

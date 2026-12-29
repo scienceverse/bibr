@@ -718,6 +718,36 @@ async def test_a_sentence_of_the_text_fills_the_missing_data_statement():
 
 
 @pytest.mark.asyncio
+async def test_plain_sentences_of_the_text_fill_the_missing_statements():
+    funding = "We received funding from the Harbor Foundation (12345)."
+    ethics = "The study was approved by the University of Norland."
+    contents = PaperContents(
+        sentences=[
+            PaperSentence(1, funding, section_id=1, paragraph_id=1, page_number=1),
+            PaperSentence(2, ethics, section_id=2, paragraph_id=2, page_number=2),
+            PaperSentence(3, "They saw three boats.", section_id=2, paragraph_id=2, page_number=2),
+        ],
+        sections=[
+            PaperSection(section_id=0, header="Root", level=0, parent_section_id=None),
+            PaperSection(section_id=1, header="Author Note", level=1, parent_section_id=0),
+            PaperSection(section_id=2, header="Methods", level=1, parent_section_id=0),
+        ],
+        tables=[],
+        links=[],
+        sections_text={},
+        detected_title="T",
+    )
+
+    paper = await post_parse(
+        contents=contents, file_name="boats.pdf", file_hash="boats", no_llm=True
+    )
+
+    assert paper.metadata.ethics_statement == ethics
+    assert paper.metadata.funding_statement == funding
+    assert paper.metadata.coi_statement is None
+
+
+@pytest.mark.asyncio
 async def test_native_metadata_passed_as_ocr_metadata(monkeypatch):
     """The stage feeds fs.native_metadata (doc-info harvest) into post_parse's
     fill-empty merge parameter."""
