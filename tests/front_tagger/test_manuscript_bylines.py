@@ -271,7 +271,10 @@ def test_unclosed_parenthetical_nickname_tagged_family_recovers_given_and_surnam
 
 
 def test_single_letter_middle_initial_merged_into_family_moves_to_given():
-    line = "Morena Raiola1, Jorge N Domínguez2, John F. Kennedy3, Sean O'Brien4"
+    line = (
+        "Morena Raiola1, Jorge N Domínguez2, John F. Kennedy3, Sean O'Brien4, "
+        "Sean O Brien5, Maria D Angelo6, João E Silva7, John D. Rockefeller8"
+    )
     spans = [
         ("GIVEN", "Morena"),
         ("FAMILY", "Raiola"),
@@ -285,12 +288,28 @@ def test_single_letter_middle_initial_merged_into_family_moves_to_given():
         ("GIVEN", "Sean"),
         ("FAMILY", "O'Brien"),
         ("AUTHOR_MARK", "4"),
+        ("GIVEN", "Sean"),
+        ("FAMILY", "O Brien"),
+        ("AUTHOR_MARK", "5"),
+        ("GIVEN", "Maria"),
+        ("FAMILY", "D Angelo"),
+        ("AUTHOR_MARK", "6"),
+        ("GIVEN", "João"),
+        ("FAMILY", "E Silva"),
+        ("AUTHOR_MARK", "7"),
+        ("GIVEN", "John"),
+        ("FAMILY", "D. Rockefeller"),
+        ("AUTHOR_MARK", "8"),
     ]
     assert _names([("text", line)], spans) == [
         ("Morena", "Raiola"),
         ("Jorge N", "Domínguez"),
         ("John F.", "Kennedy"),
         ("Sean", "O'Brien"),
+        ("Sean", "O Brien"),
+        ("Maria", "D Angelo"),
+        ("João", "E Silva"),
+        ("John D.", "Rockefeller"),
     ]
 
 

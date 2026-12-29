@@ -29,12 +29,12 @@ needs no language model, and in scanned papers. This release compares itself wit
 - `--ocr` and `--llm` can be turned on separately. `--xl` still means both.
 
 In the Standard-mode release check on 420 open papers (120 development papers and 300 public
-JATS papers) against 0.9.5/0.9.6 with scorer version 9, all regression gates pass with zero
-declines: corresponding-author accuracy rises from 93.8% to 98.3% (+4.5 pts), exact
-affiliations from 88.7% to 93.1% (+4.4 pts) on the 300 JATS papers and from 84.1% to 88.2%
-(+4.1 pts) on the 120 development papers, table structure TEDS rises +1.5 pts (43 wins / 20
-losses), and table p-values reaching Metacheck/pytacheck rise by 245 across the 420 papers.
-All results are on the [limitations page](LIMITATIONS.md).
+JATS papers) against 0.9.5/0.9.6 with scorer version 9, every automated release gate passes:
+corresponding-author accuracy rises from 93.8% to 98.3% (+4.5 pts), exact affiliations from
+88.7% to 93.1% (+4.4 pts) on the 300 JATS papers and from 84.1% to 88.2% (+4.1 pts) on the
+120 development papers, table structure TEDS rises +1.5 pts (43 wins / 20 losses), and table
+p-values reaching Metacheck/pytacheck rise by 245 across the 420 papers. All results are on
+the [limitations page](LIMITATIONS.md).
 
 **When you upgrade**
 

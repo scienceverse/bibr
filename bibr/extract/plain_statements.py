@@ -154,7 +154,7 @@ _MONEY = (
     r"funding|funds?|grants?|scholarships?|sponsorship|stipends?)"
 )
 _THIS_STUDY = (
-    r"(?:(?:current|our|present|the|these|this)\s+(?:\w+\s+){0,3}?"
+    r"(?:(?:current|our|present|the|this)\s+(?:\w+\s+){0,3}?"
     r"(?:analys[ei]s|articles?|collaboration|experiments?|manuscript|papers?|preprint|projects?|"
     r"publication|reports?|research|review|stud(?:ies|y)|trials?|work|writing)|"
     r"(?:data|sample)\s+collection)"
@@ -293,12 +293,21 @@ _RUNNING_TEXT = frozenset(
         CanonicalSection.DISCUSSION,
     }
 )
+# Literature-review, results and discussion prose often describe prior or cited studies'
+# approvals ("Previous studies were approved by the ethics committee").
+_NO_ETHICS_SECTIONS = frozenset(
+    {
+        CanonicalSection.INTRODUCTION,
+        CanonicalSection.RESULTS,
+        CanonicalSection.DISCUSSION,
+    }
+)
 
 
 def _rank_in(field: str, text: str, section_type: CanonicalSection | None) -> int:
     running = section_type in _RUNNING_TEXT
     if field == "ethics_statement":
-        return _ethics_rank(text)
+        return 0 if section_type in _NO_ETHICS_SECTIONS else _ethics_rank(text)
     if field == "funding_statement":
         return _funding_rank(text, running=running)
     return 0 if running else _interests_rank(text)
@@ -319,7 +328,8 @@ _WORD = {
 }
 # An entry of the reference list. Statements printed behind the list have neither.
 _CITED_WORK = re.compile(
-    r"\((?:19|20)\d{2}[a-z]?\)|\b(?:19|20)\d{2}\s*[;:]|\bdoi\b|https?://", re.IGNORECASE
+    r"(?:\((?:19|20)\d{2}[a-z]?\)|\[(?:19|20)\d{2}[a-z]?\])|\b(?:19|20)\d{2}\s*[;:]|\bdoi\b|https?://",
+    re.IGNORECASE,
 )
 
 

@@ -136,6 +136,7 @@ def test_ethics_rank(text: str, expected: int) -> None:
         ("She received a fellowship from the Harbor Foundation.", False, 0),
         ("We thank the Harbor Council for the rooms.", False, 0),
         ("This paper analyzes public survey responses from 2024.", False, 0),
+        ("These studies were funded by the National Science Foundation.", True, 0),
     ],
 )
 def test_funding_rank(text: str, running: bool, expected: int) -> None:
@@ -254,3 +255,35 @@ def test_render_plain_statement_trims_unrelated_footnote_sentences() -> None:
     )
     rendered = render_plain_statement("funding_statement", [row], CanonicalSection.ACKNOWLEDGMENT)
     assert rendered == "This study was funded by NSF grant 1928374."
+
+
+@pytest.mark.parametrize(
+    "section_type",
+    [CanonicalSection.INTRODUCTION, CanonicalSection.RESULTS, CanonicalSection.DISCUSSION],
+)
+def test_ethics_statement_ignored_in_intro_results_and_discussion(
+    section_type: CanonicalSection,
+) -> None:
+    contents = _paper(
+        (
+            section_type.value.title(),
+            section_type,
+            ["Previous studies were approved by the ethics committee of North University."],
+        ),
+    )
+    resolution = resolve_integrity_statements(contents, mode="active")
+    enriched = add_plain_statements(contents, resolution)
+    assert render_integrity_statement(contents, enriched, "ethics_statement") is None
+
+
+def test_reference_entry_with_bracketed_year_is_skipped() -> None:
+    contents = _paper(
+        (
+            "References",
+            CanonicalSection.REFERENCES,
+            ["Doe, J. [2010]. Funding: NIH grant R01MH999999. Journal of Tests."],
+        ),
+    )
+    resolution = resolve_integrity_statements(contents, mode="active")
+    enriched = add_plain_statements(contents, resolution)
+    assert render_integrity_statement(contents, enriched, "funding_statement") is None

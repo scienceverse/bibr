@@ -58,6 +58,10 @@ _MAX_TITLE_WIDTH = 0.67
 _SENTENCE_ENDS = frozenset(".!?。！？")
 _LINE_NUMBER_RE = re.compile(r"\d{4}")  # shorter ones have too few signs
 _LINK_RE = re.compile(r"https?:|www\.|doi\b|10\.\d{4}", re.IGNORECASE)
+_ENDS_WITH_LINK_RE = re.compile(
+    r"(?:https?://\S+|www\.\S+|10\.\d{4,9}/\S+)(?<![),;\"'”’])$",
+    re.IGNORECASE,
+)
 _SHORT_LINK_TAIL_RE = re.compile(r"^[A-Za-z0-9._/()-]{1,3}$")
 _TITLE_START_RE = re.compile(r"(?:\d+\.?\s+)?[^\W\d_a-z]")
 _NUMBERED_TITLE_RE = re.compile(r"\d+(?:\.\d+)+\.?\s+[^\W\d_a-z]")
@@ -309,7 +313,7 @@ def _is_link_tail(line: _Line, before: _Place | None) -> bool:
         or before.text.label not in _RUNNING_LABELS
         or not _SHORT_LINK_TAIL_RE.fullmatch(line.text)
         or not any(ch.isalnum() for ch in line.text)
-        or not _LINK_RE.search(before.edge.text)
+        or not _ENDS_WITH_LINK_RE.search(before.edge.text)
     ):
         return False
     return (
