@@ -609,8 +609,10 @@ column name, and names the tables to check first.
   abstracts and footnotes as well, and counted in `TEXT_LAYER_PRIVATE_USE_DROPPED`.
 - The line numbers of more manuscripts stay out of the text. bibr left them in where the
   manuscript came from Google Docs ("prediction error 61 62 63 increases"), had wide
-  margins, or showed a chart or many formulas on the page. The numbered rows of a table in
-  such a manuscript keep their numbers.
+  margins or a long supplement without line numbers, or showed a chart or many formulas on
+  the page, and on pages with only a few lines: a title page, the page of a figure, the end
+  of a section ("202 Figure 3. ..."). The numbered rows of a table in such a manuscript keep
+  their numbers.
 - A text box no longer takes pieces of the line printed above or below it. Where the edge
   of a box ran through that line, bibr read its commas and low letters: ", , , †Adjusted for
   age", or "g . ." from "Fig. 1." in front of the caption. A line of the box itself is read
