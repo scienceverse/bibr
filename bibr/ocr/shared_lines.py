@@ -179,7 +179,7 @@ class _Box:
 
     @property
     def area(self) -> float:
-        return (self.right - self.left) * (self.bottom - self.top)
+        return float((self.right - self.left) * (self.bottom - self.top))
 
     def cover(self, other: _Box) -> None:
         """Take the place of *other* on the page, too."""
