@@ -17,6 +17,7 @@ from bibr.extract.pdf_doi_evidence import (
     build_pdf_doi_evidence,
 )
 from bibr.input.consolidate_text import count_printed_words
+from bibr.input.name_gaps import rows_with_wide_gaps
 from bibr.input.pdf_metadata import harvest_docinfo, read_docinfo
 from bibr.input.pdf_outline import OutlineItem, _walk_pdfium_outline
 from bibr.ocr.envelope_icons import mark_envelopes
@@ -157,6 +158,7 @@ def inspect_pdf(
     page_lines = {}
     header_page: int | None = None
     stream_lines: list[dict[str, Any]] = []
+    gap_rows: list[tuple[str, ...]] = []
     uri_links: list[dict[str, Any]] = []
     docinfo: dict[str, Any] = {}
     doi_info_values: dict[str, str] = {}
@@ -628,6 +630,8 @@ def inspect_pdf(
                 shown_chars, shown_box, turn = _chars_as_shown(page_chars, crop_box, rotation)
                 broken_chars = _break_wrapped_lines(shown_chars)
                 broken_lines = group_chars_into_lines(broken_chars, page_index)
+                if layout_slot == 0:  # the title page
+                    gap_rows = rows_with_wide_gaps(broken_chars)
                 if capture_ref:
                     page_lines[page_index] = (
                         broken_lines
@@ -676,6 +680,8 @@ def inspect_pdf(
     if not verification_text.strip() and layouts:
         verification_text = "\n".join(str(region.get("content") or "") for region in layouts[0])
     metadata = harvest_docinfo(docinfo, verification_text, pdf_bytes=pdf_bytes)
+    if gap_rows:
+        metadata["_gap_rows"] = gap_rows
     reference_lines = [
         record_to_dict(record) for record in reference_lines_from_pages(page_lines, header_page)
     ]

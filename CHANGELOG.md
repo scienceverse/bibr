@@ -434,6 +434,9 @@ column name, and names the tables to check first.
   ("Qianᵃ"). bibr read "Qiana", or took the whole list for an address: one manuscript
   had 3 of its 39 authors. In 787 papers this finds 47 more authors and loses none.
 - A list of names that was taken for an address is the author line when nothing else is.
+- Authors stay apart where the page draws a line between their names instead of printing a
+  sign or a number, as Wiley's newer layout does. The text of such a page reads "Ada Berg
+  Carl Dahl", and bibr could only guess where the first name ended.
 - Author manuscripts from PubMed Central get their journal, volume, issue, pages and year
   from the line "Published in final edited form as:" above the title, or at least the
   journal from the foot of the page. Most of these fields were empty.
