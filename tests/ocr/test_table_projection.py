@@ -101,6 +101,49 @@ def test_projection_keeps_vlm_vector_math_operator_when_digits_match():
     assert "172.5 ± 6.1" in res.html
 
 
+def test_projection_preserves_vector_minus_sign_when_pdf_drops_it():
+    """PDFs that draw minus signs as vector paths leave positive digits in the text layer."""
+    raw_otsl = "<fcel>Predictor<fcel>Beta<nl><fcel>Age<fcel>-1.012<nl>"
+    pdf_words = [
+        ("Predictor", 40.0, 60.0, 180.0, 90.0),
+        ("Beta", 500.0, 60.0, 580.0, 90.0),
+        ("Age", 40.0, 160.0, 110.0, 190.0),
+        ("1.012", 500.0, 160.0, 590.0, 190.0),
+    ]
+    res = project_otsl_with_pdf_words(raw_otsl, pdf_words)
+    assert res.accepted is True
+    assert res.vlm_symbol_fallbacks == 1
+    assert "-1.012" in res.html
+
+
+def test_projection_wrapped_multiline_header_does_not_bleed_into_left_column():
+    """Regression test for wrapped header sub-lines (C#1 on line 1a in col 1)."""
+    raw_otsl = (
+        "<fcel>Baseline predictor<fcel>C#1 (moderate)<fcel>C#2 (severe)<nl>"
+        "<fcel>Age<fcel>0.41<fcel>0.52<nl>"
+    )
+    pdf_words = [
+        # Line 1a: only col 1 and col 2 have top text; col 0 sits on line 1b!
+        ("C#1", 400.0, 60.0, 460.0, 85.0),
+        ("C#2", 720.0, 60.0, 780.0, 85.0),
+        # Line 1b: col 0 + wrapped continuation of col 1 and col 2
+        ("Baseline", 40.0, 95.0, 150.0, 120.0),
+        ("predictor", 160.0, 95.0, 280.0, 120.0),
+        ("(moderate)", 400.0, 95.0, 540.0, 120.0),
+        ("(severe)", 720.0, 95.0, 840.0, 120.0),
+        # Body row
+        ("Age", 40.0, 180.0, 100.0, 205.0),
+        ("0.41", 400.0, 180.0, 470.0, 205.0),
+        ("0.52", 720.0, 180.0, 790.0, 205.0),
+    ]
+    res = project_otsl_with_pdf_words(raw_otsl, pdf_words)
+    assert res.accepted is True
+    assert res.projected_anchors is not None
+    assert res.projected_anchors[(0, 0)] == "Baseline predictor"
+    assert res.projected_anchors[(0, 1)] == "C#1\n(moderate)"
+    assert res.projected_anchors[(0, 2)] == "C#2\n(severe)"
+
+
 def test_projection_refuses_garbled_pdf_layer_or_mismatched_table():
     raw_otsl = "<fcel>A<fcel>B<nl><fcel>1.0<fcel>2.0<nl>"
 
@@ -165,3 +208,55 @@ async def test_ocr_stage_projects_pdf_words_onto_paddle_table_when_enabled():
     assert out[0]["_raw_ocr_content"] == "<fcel>Arm<fcel>Effect<nl><fcel>Drug<fcel>0.048<nl>"
     # Temporary PDF word buffer must be popped after OCR so it never leaks downstream.
     assert "_table_pdf_words" not in region
+
+
+def test_inspect_pdf_attaches_ocr_grounding_only_when_opted_in():
+    from bibr.ocr.pdf_inspection import inspect_pdf
+    from tests.document._pdfs import PageSpec, build_pdf, text
+
+    pdf = build_pdf(
+        [
+            PageSpec(
+                text("Arm   Effect", 72, 700)
+                + text("Drug  0.043", 72, 680)
+                + text("E = mc^2", 72, 580)
+            )
+        ]
+    )
+    layout = [
+        [
+            {"label": "table", "task_type": "table", "bbox_2d": [50.0, 100.0, 600.0, 220.0]},
+            {
+                "label": "display_formula",
+                "task_type": "formula",
+                "bbox_2d": [50.0, 220.0, 600.0, 320.0],
+            },
+        ]
+    ]
+
+    without = inspect_pdf(
+        pdf,
+        layout,
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=False,
+        min_chars=20,
+        min_printable_ratio=0.85,
+    )
+    assert "_table_pdf_words" not in without.layout_results[0][0]
+    assert "_formula_pdf_text" not in without.layout_results[0][1]
+
+    with_grounding = inspect_pdf(
+        pdf,
+        layout,
+        fill_native_text=True,
+        include_outline=False,
+        include_ref_geometry=False,
+        min_chars=20,
+        min_printable_ratio=0.85,
+        include_ocr_grounding=True,
+    )
+    words = with_grounding.layout_results[0][0].get("_table_pdf_words")
+    assert words and any("0.043" in w[0] for w in words)
+    formula_txt = with_grounding.layout_results[0][1].get("_formula_pdf_text")
+    assert formula_txt and "mc^2" in formula_txt

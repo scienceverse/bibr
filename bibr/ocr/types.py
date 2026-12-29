@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict
 
 if TYPE_CHECKING:
     from bibr.ocr.text_layer_tables import RulingLine
@@ -36,6 +36,7 @@ class InspectionOptions(TypedDict):
     min_printable_ratio: float
     eligible_labels: frozenset[str]
     reject_invisible_text_layer: bool
+    include_ocr_grounding: NotRequired[bool]
 
 
 class PageTextCache(TypedDict, total=False):

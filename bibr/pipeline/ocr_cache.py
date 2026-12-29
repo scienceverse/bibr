@@ -321,8 +321,8 @@ def _key(
     if identity.backend != TEXT_LAYER_BACKEND:
         from bibr.ocr.crop_render import LAZY_CROP_BACKENDS
 
-        image_fmt = getattr(effective.ocr, "image_format", "jpeg")
-        if image_fmt != "jpeg":
+        image_fmt = getattr(effective.ocr, "image_format", "png")
+        if image_fmt != "png":
             parts.append(f"ocr_image_format={image_fmt}")
         if getattr(effective.ocr, "font_scaled_table_dpi", False) is True:
             parts.append("ocr_font_scaled_table_dpi=1")

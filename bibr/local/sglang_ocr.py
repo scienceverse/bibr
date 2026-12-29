@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 _TERM_GRACE_S = 10
 
 
-def _sglang_server_env() -> dict[str, str]:
+def _sglang_server_env(pythonpath_prepend: Path | None = None) -> dict[str, str]:
     """Environment for a managed SGLang server with venv binaries on PATH."""
     env = os.environ.copy()
     bin_dir = str(Path(sys.executable).parent)
@@ -42,6 +42,13 @@ def _sglang_server_env() -> dict[str, str]:
     parts = current_path.split(os.pathsep) if current_path else []
     if bin_dir and bin_dir not in parts:
         env["PATH"] = f"{bin_dir}{os.pathsep}{current_path}" if current_path else bin_dir
+    if pythonpath_prepend is not None:
+        existing_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = (
+            f"{pythonpath_prepend}{os.pathsep}{existing_pp}"
+            if existing_pp
+            else str(pythonpath_prepend)
+        )
     return env
 
 
@@ -96,6 +103,7 @@ class SglangOcrServer:
 
         extra_args = shlex.split(self._settings.ocr.paddle_sglang_extra_args or "")
         max_reqs = int(getattr(self._settings.ocr, "paddle_sglang_max_running_requests", 64) or 64)
+        dtype = str(getattr(self._settings.ocr, "paddle_sglang_dtype", "bfloat16") or "bfloat16")
         cmd = self._resolve_launch_cmd(self._model)
         cmd.extend(
             [
@@ -107,6 +115,8 @@ class SglangOcrServer:
                 self._settings.ocr.paddle_revision,
                 "--served-model-name",
                 self._served_model,
+                "--dtype",
+                dtype,
                 "--mem-fraction-static",
                 str(paddle_vllm_gpu_memory_utilization()),
                 "--context-length",
@@ -120,7 +130,7 @@ class SglangOcrServer:
             ]
         )
         if (
-            getattr(self._settings.ocr, "paddle_sglang_enable_mixed_chunk", True) is True
+            getattr(self._settings.ocr, "paddle_sglang_enable_mixed_chunk", False) is True
             and "--enable-mixed-chunk" not in extra_args
             and "--disable-mixed-chunk" not in extra_args
         ):
@@ -149,6 +159,22 @@ class SglangOcrServer:
 
         cmd.extend(extra_args)
 
+        hook_dir: Path | None = None
+        if getattr(self._settings.ocr, "paddle_sglang_allow_fp16_accumulation", False) is True:
+            hook_base = self._local_media_dir
+            if hook_base is None:
+                hook_base = Path(tempfile.mkdtemp(prefix="bibr-sglang-hook-"))
+                os.chmod(hook_base, 0o700)
+                self._local_media_dir = hook_base
+            hook_dir = hook_base / "_pyhook"
+            hook_dir.mkdir(mode=0o700, exist_ok=True)
+            (hook_dir / "sitecustomize.py").write_text(
+                "import torch\n"
+                "if hasattr(torch.backends.cuda.matmul, 'allow_fp16_accumulation'):\n"
+                "    torch.backends.cuda.matmul.allow_fp16_accumulation = True\n",
+                encoding="utf-8",
+            )
+
         from bibr.utils.secure_temp import open_subprocess_log
 
         self._stderr_log, self._stderr_fh = open_subprocess_log("sglang-ocr", self._port)
@@ -160,7 +186,7 @@ class SglangOcrServer:
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr_fh,
                 start_new_session=True,
-                env=_sglang_server_env(),
+                env=_sglang_server_env(pythonpath_prepend=hook_dir),
             )
             self._wait_until_ready()
         except BaseException:

@@ -1033,8 +1033,10 @@ class OcrOptions(_BibrSettings):
         64,
         ge=1,
         description="Maximum concurrent sequences configured on the managed Paddle vLLM OCR "
-        "server (--max-num-seqs). PaddleOCR-VL-1.8 KV cache is ~18 KiB/token, so 64 sequences "
-        "fit comfortably in the 5 GiB managed share while keeping continuous batching saturated.",
+        "server (--max-num-seqs). 64 reaches 13.56 crops/s (+73% vs 12) on RTX 5090 while "
+        "fitting inside the default 5 GiB managed share across 16-80 GB GPUs; dedicated "
+        "--no-llm runs on 32+ GB cards can raise to 96 alongside a higher "
+        "--gpu-memory-utilization (14.20 crops/s, +81%).",
     )
     paddle_vllm_prefill_interval: int | None = Field(
         None,
@@ -1058,9 +1060,22 @@ class OcrOptions(_BibrSettings):
         "SGLang OCR server (--max-running-requests).",
     )
     paddle_sglang_enable_mixed_chunk: bool = Field(
-        True,
-        description="Pass --enable-mixed-chunk to the managed Paddle SGLang OCR server so "
-        "prefill and decode steps share GPU batches.",
+        False,
+        description="Pass --enable-mixed-chunk to the managed Paddle SGLang OCR server. "
+        "Off by default: RTX 5090 benchmarks show mixed_chunk=False reaches 14.02 crops/s (BF16) "
+        "and 15.32 crops/s (FP16+fp16_accum), whereas mixed_chunk=True regresses FP16 prefill.",
+    )
+    paddle_sglang_dtype: Literal["bfloat16", "float16"] = Field(
+        "bfloat16",
+        description='Weights/compute dtype passed to managed Paddle SGLang ("bfloat16" default, '
+        'or "float16" paired with OCR_PADDLE_SGLANG_ALLOW_FP16_ACCUMULATION=true on Blackwell '
+        "sm_120 for 15.32 crops/s with 100% numeric & formula parity).",
+    )
+    paddle_sglang_allow_fp16_accumulation: bool = Field(
+        False,
+        description="Enable torch.backends.cuda.matmul.allow_fp16_accumulation=True in managed "
+        "SGLang worker processes (doubles dense FP16 tensor-core roofline on consumer Blackwell "
+        "RTX 5090 sm_120; use with OCR_PADDLE_SGLANG_DTYPE=float16).",
     )
     paddle_sglang_startup_timeout: int = Field(
         900,
@@ -1105,9 +1120,11 @@ class OcrOptions(_BibrSettings):
         "PDF text-layer constants inside the formula box.",
     )
     image_format: Literal["jpeg", "png"] = Field(
-        "jpeg",
-        description='Image encoding format sent to HTTP OCR servers: "jpeg" (default) or "png" '
-        "(lossless; avoids JPEG ringing around decimal points, minus signs, and superscripts).",
+        "png",
+        description='Image encoding format sent to HTTP OCR servers: "png" (default, fast '
+        'compress_level=1) or "jpeg". RTX 5090 parity testing showed JPEG-75 causes 7.5% table '
+        "OTSL skeleton drift and 1.7% numeric drift vs lossless PNG, while PNG over /dev/shm IPC "
+        "is equally fast on born-digital tables and formulas.",
     )
     local_media_transport: Literal["auto", "off"] = Field(
         "auto",

@@ -43,6 +43,7 @@ def test_sglang_launch_command_uses_verified_flags_and_local_media(monkeypatch):
         "--port": "9124",
         "--revision": "7ce6ff8e4aac449e61f6086641912161b09216ae",
         "--served-model-name": "paddle-ocr-vl-1.8",
+        "--dtype": "bfloat16",
         "--mem-fraction-static": "0.21",
         "--context-length": "16384",
         "--max-running-requests": "64",
@@ -51,7 +52,7 @@ def test_sglang_launch_command_uses_verified_flags_and_local_media(monkeypatch):
     for opt, val in expected.items():
         assert cmd[cmd.index(opt) + 1] == val
     assert "--disable-radix-cache" in cmd
-    assert "--enable-mixed-chunk" in cmd
+    assert "--enable-mixed-chunk" not in cmd
     assert "--trust-remote-code" in cmd
     assert cmd[-2:] == ["--dtype", "float16"]
 
@@ -62,6 +63,34 @@ def test_sglang_launch_command_uses_verified_flags_and_local_media(monkeypatch):
         assert media_dir.exists()
         server.shutdown()
         assert not media_dir.exists()
+
+
+def test_sglang_fp16_accumulation_hook_and_dtype(monkeypatch):
+    from bibr.local import sglang_ocr
+
+    settings = GlobalSettings()
+    settings.ocr.paddle_sglang_dtype = "float16"
+    settings.ocr.paddle_sglang_allow_fp16_accumulation = True
+    monkeypatch.setattr(sglang_ocr.os, "killpg", MagicMock(), raising=False)
+    server, popen = _mk_server(
+        model="PaddlePaddle/PaddleOCR-VL-1.8",
+        port=9125,
+        settings=settings,
+    )
+
+    cmd = popen.call_args.args[0]
+    env = popen.call_args.kwargs["env"]
+    assert cmd[cmd.index("--dtype") + 1] == "float16"
+    media_dir = server.local_media_dir
+    assert media_dir is not None
+    hook_dir = media_dir / "_pyhook"
+    hook_file = hook_dir / "sitecustomize.py"
+    assert hook_file.is_file()
+    assert "allow_fp16_accumulation = True" in hook_file.read_text(encoding="utf-8")
+    assert env["PYTHONPATH"].startswith(str(hook_dir))
+
+    server.shutdown()
+    assert not media_dir.exists()
 
 
 def test_sglang_cli_fallback_when_module_absent():

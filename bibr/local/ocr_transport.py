@@ -115,7 +115,7 @@ class BaseHttpOcrClient:
         raw_fmt = str(
             image_format
             if image_format is not None
-            else getattr(self._settings.ocr, "image_format", "jpeg") or "jpeg"
+            else getattr(self._settings.ocr, "image_format", "png") or "png"
         ).upper()
         self._image_format = "PNG" if raw_fmt == "PNG" else "JPEG"
         self._loaded = True

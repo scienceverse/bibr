@@ -41,10 +41,12 @@ from bibr.ocr.table_headers import detect_header_rows
 PdfWord = tuple[str, float, float, float, float]
 
 _ALNUM_RE = re.compile(r"[a-z0-9]+")
-_NUM_RE = re.compile(r"[-+]?\d+(?:[.,]\d+)?")
+_NUM_RE = re.compile(r"[-+−–—]?\d+(?:[.,]\d+)?")
+_UNSIGNED_NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
 _MATH_SYMBOL_RE = re.compile(r"[±≤≥×÷−–—αβγδεζηθικλμνξπρστυφχψωΔΣΠΩ∞≈≠√∂]")
 _MIN_KEPT_WORD_SHARE = 0.95
-_MIN_TEXT_AGREEMENT = 0.52
+_MIN_TEXT_AGREEMENT = 0.72
+_MAX_LOW_AGREEMENT_CELL_SHARE = 0.08
 
 
 @dataclass(frozen=True)
@@ -370,6 +372,8 @@ def _assign_line_words_to_cells(
     cells: Sequence[tuple[tuple[int, int], int, int, str]],
     col_centers: Sequence[float],
     table_width: float,
+    *,
+    is_multiline_row: bool = False,
 ) -> dict[tuple[int, int], list[PdfWord]]:
     """Pass 2: Monotone DP partitioning one visual PDF line's words across *cells*.
 
@@ -389,6 +393,10 @@ def _assign_line_words_to_cells(
         0.5 * (col_centers[c_left] + col_centers[c_right]) for _, c_left, c_right, _ in cells
     ]
     inv_w = 1.0 / max(1.0, table_width)
+    # On a wrapped multi-line row, any given column may legitimately have no
+    # words on a particular visual sub-line (e.g. a 1-line stub beside a 3-line
+    # header), so skipping a non-empty cell on one sub-line must carry 0 penalty.
+    skip_nonempty_penalty = 0.0 if is_multiline_row else -0.35
 
     # dp[k][j] = best score assigning words[0:j] to cells[0:k]
     neg_inf = -1e9
@@ -405,7 +413,7 @@ def _assign_line_words_to_cells(
 
         for j in range(n_words + 1):
             # Option 1: cell k-1 takes empty slice [j:j].
-            best_score = dp[k - 1][j] + (0.45 if vlm_empty else -0.35)
+            best_score = dp[k - 1][j] + (0.45 if vlm_empty else skip_nonempty_penalty)
             best_prev = j
 
             # Option 2: cell k-1 takes non-empty slice [p:j] for p < j.
@@ -417,12 +425,12 @@ def _assign_line_words_to_cells(
                 slice_cx = 0.5 * (float(slice_words[0][1]) + float(slice_words[-1][3]))
                 x_dist = abs(slice_cx - target_cx) * inv_w
                 # Inside a colspan cell, tolerate wider horizontal offset.
-                x_penalty = max(0.0, x_dist - span_bonus_w) * 1.4
+                x_penalty = max(0.0, x_dist - span_bonus_w) * 2.0
 
                 if vlm_empty:
                     # Putting words into an <ecel> is strongly discouraged unless
                     # geometry forces it.
-                    cell_score = -0.8 - x_penalty
+                    cell_score = -0.9 - x_penalty
                 else:
                     sim = _token_similarity(slice_str, vlm_txt)
                     # Reward substring containment for wrapped multi-line cells
@@ -431,7 +439,8 @@ def _assign_line_words_to_cells(
                     k_vlm = _norm_key(vlm_txt)
                     if k_slice and k_vlm and k_slice in k_vlm:
                         sim = max(sim, 0.78 + 0.22 * (len(k_slice) / len(k_vlm)))
-                    cell_score = 1.6 * sim - x_penalty
+                    mismatch_pen = -0.45 if (is_multiline_row and sim < 0.15) else 0.0
+                    cell_score = 1.8 * sim + mismatch_pen - x_penalty
 
                 cand = dp[k - 1][p] + cell_score
                 if cand > best_score:
@@ -449,6 +458,11 @@ def _assign_line_words_to_cells(
             assigned[cells[k - 1][0]] = list(line[p:j])
         j = p
     return assigned
+
+
+def _norm_signed_nums(text: str) -> list[str]:
+    norm = (text or "").replace("−", "-").replace("–", "-").replace("—", "-")
+    return _NUM_RE.findall(norm)
 
 
 def _reconcile_cell_text(pdf_text: str, vlm_text: str) -> tuple[str, bool, bool]:
@@ -470,18 +484,30 @@ def _reconcile_cell_text(pdf_text: str, vlm_text: str) -> tuple[str, bool, bool]
     if _has_broken_pdf_glyphs(pdf_clean) and vlm_clean and not _has_broken_pdf_glyphs(vlm_clean):
         return vlm_clean, False, True
 
-    # Missing vector math symbol (e.g. PDF has "12.4 0.3" while VLM has "12.4 ± 0.3"
-    # with IDENTICAL numbers): preserve VLM's operator since digits match 100%.
-    if (
-        vlm_clean
-        and _MATH_SYMBOL_RE.search(vlm_clean)
-        and not _MATH_SYMBOL_RE.search(pdf_clean)
-        and _NUM_RE.findall(pdf_clean) == _NUM_RE.findall(vlm_clean)
-        and _norm_key(pdf_clean) == _norm_key(vlm_clean)
-    ):
-        return vlm_clean, False, True
+    # Missing vector math operator OR missing vector minus sign (e.g. PDF has
+    # "1.012" or "12.4 0.3" while VLM read "-1.012" or "12.4 ± 0.3" with
+    # IDENTICAL unsigned digits and alnum key): preserve VLM's sign/operator so
+    # projection never strips real minus signs or ± operators drawn as paths.
+    if vlm_clean and _norm_key(pdf_clean) == _norm_key(vlm_clean):
+        pdf_signed = _norm_signed_nums(pdf_clean)
+        vlm_signed = _norm_signed_nums(vlm_clean)
+        vlm_has_extra_minus = (
+            bool(vlm_signed)
+            and _UNSIGNED_NUM_RE.findall(pdf_clean) == _UNSIGNED_NUM_RE.findall(vlm_clean)
+            and any(
+                v.startswith("-") and not p.startswith("-")
+                for p, v in zip(pdf_signed, vlm_signed, strict=True)
+            )
+        )
+        vlm_has_extra_math = bool(
+            _MATH_SYMBOL_RE.search(vlm_clean)
+            and not _MATH_SYMBOL_RE.search(pdf_clean)
+            and pdf_signed == vlm_signed
+        )
+        if vlm_has_extra_minus or vlm_has_extra_math:
+            return vlm_clean, False, True
 
-    numeric_fix = bool(vlm_clean and _NUM_RE.findall(pdf_clean) != _NUM_RE.findall(vlm_clean))
+    numeric_fix = bool(vlm_clean and _norm_signed_nums(pdf_clean) != _norm_signed_nums(vlm_clean))
     return pdf_clean, numeric_fix, False
 
 
@@ -530,12 +556,24 @@ def project_otsl_with_pdf_words(
     all_x = [float(w[1]) for w in valid_words] + [float(w[3]) for w in valid_words]
     table_width = max(1.0, max(all_x) - min(all_x))
 
+    # Count visual lines mapped per OTSL row so wrapped multi-line rows use
+    # zero skip penalty in Pass 2 DP.
+    row_line_counts: dict[int, int] = {}
+    for r in line_to_row:
+        row_line_counts[r] = row_line_counts.get(r, 0) + 1
+
     # Pass 2: assign every visual line's words monotonically to that row's active cells.
     anchor_lines: dict[tuple[int, int], list[list[PdfWord]]] = {}
     placed_words = 0
     for line, r in zip(lines, line_to_row, strict=True):
         cells = _active_row_cells(grid, r)
-        line_map = _assign_line_words_to_cells(line, cells, col_centers, table_width)
+        line_map = _assign_line_words_to_cells(
+            line,
+            cells,
+            col_centers,
+            table_width,
+            is_multiline_row=row_line_counts.get(r, 1) > 1,
+        )
         for anchor, ws in line_map.items():
             anchor_lines.setdefault(anchor, []).append(ws)
             placed_words += len(ws)
@@ -555,6 +593,8 @@ def project_otsl_with_pdf_words(
     sim_weight = 0.0
     numeric_fixes = 0
     vlm_fallbacks = 0
+    nonempty_cells = 0
+    low_agreement_cells = 0
 
     for anchor, vlm_text in grid.anchors.items():
         word_lines = anchor_lines.get(anchor, [])
@@ -568,25 +608,38 @@ def project_otsl_with_pdf_words(
 
         weight = max(1, len(_norm_key(vlm_text)), len(_norm_key(pdf_cell_str)))
         if (vlm_text or "").strip() or pdf_cell_str.strip():
-            sim_weighted += _token_similarity(pdf_cell_str, vlm_text) * weight
+            cell_sim = _token_similarity(chosen, vlm_text)
+            sim_weighted += cell_sim * weight
             sim_weight += weight
+            nonempty_cells += 1
+            if cell_sim < 0.60 and not is_num_fix:
+                low_agreement_cells += 1
 
     text_agreement = (sim_weighted / sim_weight) if sim_weight > 0 else 1.0
+    low_cell_share = low_agreement_cells / max(1, nonempty_cells)
 
-    # Check horizontal x-order consistency across adjacent single-line cells in each row.
+    # Check horizontal x-order consistency across adjacent cells in every row:
+    # (1) cell horizontal centers must be strictly non-decreasing left-to-right, and
+    # (2) no cell's bounding span may extend past the horizontal center of the next
+    # cell (catches cross-column word bleed while tolerating slight header overhang).
     x_violations = 0
     tol_x = 0.02 * table_width
     for r in range(grid.n_rows):
         cells = _active_row_cells(grid, r)
+        prev_cx: float | None = None
         prev_x1: float | None = None
         for anchor, _, _, _ in cells:
             wlines = anchor_lines.get(anchor)
-            if not wlines or len(wlines) != 1:
+            if not wlines:
                 continue
-            x0 = min(float(w[1]) for w in wlines[0])
-            x1 = max(float(w[3]) for w in wlines[0])
-            if prev_x1 is not None and x0 < prev_x1 - tol_x:
+            words_flat = [w for wl in wlines for w in wl]
+            x1 = max(float(w[3]) for w in words_flat)
+            cx = sum(0.5 * (float(w[1]) + float(w[3])) for w in words_flat) / len(words_flat)
+            if prev_cx is not None and (
+                cx < prev_cx - tol_x or (prev_x1 is not None and prev_x1 > cx + tol_x)
+            ):
                 x_violations += 1
+            prev_cx = cx
             prev_x1 = x1
 
     if text_agreement < _MIN_TEXT_AGREEMENT:
@@ -594,6 +647,21 @@ def project_otsl_with_pdf_words(
             False,
             "",
             reason=f"low_text_agreement:{text_agreement:.2f}",
+            kept_word_share=kept_share,
+            text_agreement=text_agreement,
+            numeric_fixes=numeric_fixes,
+            vlm_symbol_fallbacks=vlm_fallbacks,
+            x_order_violations=x_violations,
+        )
+    if low_cell_share > _MAX_LOW_AGREEMENT_CELL_SHARE or x_violations > 0:
+        return TableProjectionResult(
+            False,
+            "",
+            reason=(
+                f"x_order_violations:{x_violations}"
+                if x_violations > 0
+                else f"cell_bleed_mismatch:{low_cell_share:.2f}"
+            ),
             kept_word_share=kept_share,
             text_agreement=text_agreement,
             numeric_fixes=numeric_fixes,

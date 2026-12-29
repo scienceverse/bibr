@@ -128,6 +128,7 @@ def inspect_pdf(
     include_doc_layer: bool = False,
     render_budget: RenderBudget | None = None,
     text_layer: TextLayerStream | None = None,
+    include_ocr_grounding: bool = False,
 ) -> PdfInspection:
     """Inspect a PDF under one lock/open and return plain detached values.
 
@@ -408,9 +409,9 @@ def inspect_pdf(
                                     )
                             if (
                                 page_chars is None
+                                and include_ocr_grounding
                                 and fill_native_text
                                 and not invisible_text_layer
-                                and text_layer is None
                                 and any(r.get("task_type") in ("table", "formula") for r in regions)
                             ):
                                 try:
@@ -602,7 +603,7 @@ def inspect_pdf(
                         links=page_link_targets,
                         document_words=document_words,
                     )
-                    if text_layer is None and page_chars:
+                    if include_ocr_grounding and page_chars:
                         try:
                             from bibr.ocr.formula_grounding import attach_formula_pdf_text
                             from bibr.ocr.table_projection import attach_table_pdf_words
@@ -678,7 +679,7 @@ def inspect_pdf(
         text_layer.process_pending(
             broken_lines_by_slot=broken_lines_by_slot, document_words=document_words
         )
-    elif fill_native_text:
+    if include_ocr_grounding and fill_native_text:
         # Document-level broken-font trust vote across all inspected regions:
         # if a PDF carries widespread PUA/U+FFFD corruption, mark unfilled
         # tables so table projection trusts VLM text directly.
