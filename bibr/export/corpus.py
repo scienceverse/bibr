@@ -315,6 +315,13 @@ def _nested_paper_schema():
             lambda v: None if v is None else dumps_bytes(v).decode("utf-8"),
         )
     )
+    fields.append(
+        (
+            "extra_json",
+            pa.string(),
+            lambda v: None if v is None else dumps_bytes(v).decode("utf-8"),
+        )
+    )
     schema = pa.schema(
         [
             pa.field(name, dtype, nullable=name not in ("paper_id", "schema_version"))
@@ -334,9 +341,12 @@ def write_nested_parquet(
 
     Returns the number of papers written. *destination* may be a filesystem path
     or a writable binary file-like object (e.g. ``io.BytesIO`` for HTTP responses).
+    Preserves forward-compatible 13.x unknown keys via ``extra_json``.
     """
     import pyarrow as pa
     import pyarrow.parquet as pq
+
+    from bibr.export.tables import _collect_paper_extras
 
     schema, converters = _nested_paper_schema()
     cols: dict[str, list[Any]] = {name: [] for name, _ in converters}
@@ -344,9 +354,14 @@ def write_nested_parquet(
     for payload in payloads:
         count += 1
         for name, conv in converters:
-            raw_val = payload.get("extraction") if name == "extraction_json" else payload.get(name)
-            if name in _NESTED_TABLE_KEYS and raw_val is None:
-                raw_val = []
+            if name == "extraction_json":
+                raw_val: Any = payload.get("extraction")
+            elif name == "extra_json":
+                raw_val = _collect_paper_extras(payload, include_extraction=False)
+            else:
+                raw_val = payload.get(name)
+                if name in _NESTED_TABLE_KEYS and raw_val is None:
+                    raw_val = []
             cols[name].append(conv(raw_val))
 
     table = pa.Table.from_pydict(cols, schema=schema)
@@ -363,12 +378,13 @@ def read_nested_parquet(source: str | Path | BinaryIO) -> list[dict[str, Any]]:
     """Read a nested Parquet file written by :func:`write_nested_parquet` back into v13 dicts."""
     import pyarrow.parquet as pq
 
-    from bibr.export.tables import TABLES, _strip_omitted_row
+    from bibr.export.tables import TABLES, _apply_paper_extras, _strip_omitted_row
 
     table = pq.read_table(source)
     out: list[dict[str, Any]] = []
     for row in table.to_pylist():
         extraction_raw = row.pop("extraction_json", None)
+        extra_raw = row.pop("extra_json", None)
         row["extraction"] = json.loads(extraction_raw) if isinstance(extraction_raw, str) else None
         for key in _NESTED_TABLE_KEYS:
             items = row.get(key)
@@ -377,5 +393,7 @@ def read_nested_parquet(source: str | Path | BinaryIO) -> list[dict[str, Any]]:
             elif key in TABLES:
                 _, model = TABLES[key]
                 row[key] = [_strip_omitted_row(item, model) for item in items]
+        if isinstance(extra_raw, str):
+            _apply_paper_extras(row, json.loads(extra_raw))
         out.append(row)
     return out

@@ -388,74 +388,345 @@ def _dig(payload: Mapping[str, Any], path: tuple[str, ...]) -> Any:
     return value
 
 
-def _pack_extraction_extra(extraction: Mapping[str, Any] | None) -> str | None:
-    """Serialize remaining non-column ``extraction`` subtrees + presence metadata."""
-    if not isinstance(extraction, Mapping):
-        return None
-    extra: dict[str, Any] = {}
-    for key in _EXTRA_EXTRACTION_KEYS:
-        val = extraction.get(key)
-        if val is not None:
-            extra[key] = val
+def _unwrap_model_annotation(annotation: Any) -> tuple[bool, type[BaseModel] | None]:
+    """Return ``(is_list, model_cls)`` if *annotation* references a Pydantic model."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        return _unwrap_model_annotation(get_args(annotation)[0])
+    if origin in (Union, UnionType):
+        args = [a for a in get_args(annotation) if a is not type(None)]
+        if len(args) == 1:
+            return _unwrap_model_annotation(args[0])
+        return False, None
+    if origin is list:
+        (item,) = get_args(annotation) or (Any,)
+        is_inner_list, inner_model = _unwrap_model_annotation(item)
+        if not is_inner_list and inner_model is not None:
+            return True, inner_model
+        return False, None
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return False, annotation
+    return False, None
 
-    settings = extraction.get("settings")
-    if isinstance(settings, Mapping) and settings.get("models") is not None:
-        extra["settings_models"] = settings["models"]
 
-    timings = extraction.get("timings")
-    if isinstance(timings, Mapping) and timings.get("stages") is not None:
-        extra["timings_stages"] = timings["stages"]
-
-    diagnostics = extraction.get("diagnostics")
-    if isinstance(diagnostics, Mapping):
-        diag_extra = {
-            k: diagnostics[k]
-            for k in _EXTRA_DIAGNOSTICS_KEYS
-            if k in diagnostics and diagnostics[k] is not None
-        }
-        # Preserve any forward-compatible 13.x keys on diagnostics.
-        for k, v in diagnostics.items():
-            if k not in _KNOWN_DIAGNOSTICS_KEYS:
-                diag_extra[k] = v
-        if diag_extra:
-            extra["diagnostics_extra"] = diag_extra
-
-    # Preserve forward-compatible 13.x keys on extraction itself.
-    unknown = {k: v for k, v in extraction.items() if k not in _KNOWN_EXTRACTION_KEYS}
+def _collect_model_extras(obj: Mapping[str, Any], model: type[BaseModel]) -> dict[str, Any] | None:
+    """Recursively collect unknown 13.x keys on *obj* and any nested Pydantic models."""
+    known = model.model_fields
+    unknown = {k: v for k, v in obj.items() if k not in known}
+    nested: dict[str, Any] = {}
+    for field_name, info in known.items():
+        val = obj.get(field_name)
+        if val is None:
+            continue
+        is_list, sub_model = _unwrap_model_annotation(info.annotation)
+        if sub_model is None:
+            continue
+        if is_list and isinstance(val, list):
+            item_extras: dict[str, Any] = {}
+            for idx, item in enumerate(val):
+                if isinstance(item, Mapping):
+                    sub = _collect_model_extras(item, sub_model)
+                    if sub:
+                        item_extras[str(idx)] = sub
+            if item_extras:
+                nested[field_name] = item_extras
+        elif not is_list and isinstance(val, Mapping):
+            sub = _collect_model_extras(val, sub_model)
+            if sub:
+                nested[field_name] = sub
+    out: dict[str, Any] = {}
     if unknown:
-        extra["unknown"] = unknown
+        out["u"] = unknown
+    if nested:
+        out["n"] = nested
+    return out or None
 
-    # Record which optional sub-blocks were explicitly present (even if null/empty)
-    # so reconstruction distinguishes absent blocks from present empty/null ones.
-    present: list[str] = []
-    for key in (
-        "converter",
-        "ocr",
-        "llm",
-        "settings",
-        "timings",
-        "enrichment",
-        "diagnostics",
-        "fields",
-        "validation",
-        "pages",
-        "float_parts",
-        "text_regions",
-    ):
-        if key in extraction:
-            present.append(key)
-    if isinstance(diagnostics, Mapping):
+
+def _apply_model_extras(obj: dict[str, Any], extra: Mapping[str, Any]) -> None:
+    """Restore unknown 13.x keys collected by :func:`_collect_model_extras` onto *obj*."""
+    unknown = extra.get("u")
+    if isinstance(unknown, Mapping):
+        obj.update(unknown)
+    nested = extra.get("n")
+    if isinstance(nested, Mapping):
+        for field_name, sub_extra in nested.items():
+            target = obj.get(field_name)
+            if isinstance(target, list) and isinstance(sub_extra, Mapping):
+                for idx_str, item_extra in sub_extra.items():
+                    idx = int(idx_str)
+                    if 0 <= idx < len(target) and isinstance(target[idx], dict):
+                        _apply_model_extras(target[idx], item_extra)
+            elif isinstance(target, dict) and isinstance(sub_extra, Mapping):
+                _apply_model_extras(target, sub_extra)
+
+
+_EXTRACTION_NESTED_MODELS: tuple[tuple[str, type[BaseModel]], ...] = (
+    ("producer", m.ProducerExport),
+    ("converter", m.ProducerExport),
+    ("ocr", m.OcrEngineExport),
+    ("llm", m.LlmEngineExport),
+    ("settings", m.ExtractionSettingsExport),
+    ("timings", m.TimingsExport),
+    ("enrichment", m.EnrichmentExport),
+    ("validation", m.ValidationExport),
+)
+
+_EXTRACTION_CHILD_TABLE_NAMES: tuple[str, ...] = (
+    "extraction_pages",
+    "extraction_float_parts",
+    "extraction_text_regions",
+    "extraction_section_classification",
+    "extraction_xref_tier",
+    "extraction_consolidation",
+    "extraction_verification",
+    "extraction_validation_issues",
+    "extraction_warnings",
+)
+
+
+def _collect_paper_extras(
+    payload: Mapping[str, Any], *, include_extraction: bool = True
+) -> dict[str, Any] | None:
+    """Collect all forward-compatible 13.x unknown keys across a paper export.
+
+    Returns ``None`` for standard 13.0 payloads (zero storage overhead).
+    """
+    extras: dict[str, Any] = {}
+
+    root_unknown = {k: v for k, v in payload.items() if k not in m.PaperExport.model_fields}
+    if root_unknown:
+        extras["root"] = root_unknown
+
+    src = payload.get("source")
+    if isinstance(src, Mapping):
+        src_extra = _collect_model_extras(src, m.SourceExport)
+        if src_extra:
+            extras["source"] = src_extra
+
+    meta = payload.get("metadata")
+    if isinstance(meta, Mapping):
+        meta_extra = _collect_model_extras(meta, m.MetadataExport)
+        if meta_extra:
+            extras["metadata"] = meta_extra
+
+    table_extras: dict[str, dict[str, Any]] = {}
+    for tname in _CONTENT_ARRAY_TABLES:
+        rows = payload.get(tname)
+        if not isinstance(rows, list):
+            continue
+        _, model = TABLES[tname]
+        row_map: dict[str, Any] = {}
+        for idx, row in enumerate(rows):
+            if isinstance(row, Mapping):
+                row_extra = _collect_model_extras(row, model)
+                if row_extra:
+                    row_map[str(idx)] = row_extra
+        if row_map:
+            table_extras[tname] = row_map
+    if table_extras:
+        extras["tables"] = table_extras
+
+    if include_extraction:
+        extraction = payload.get("extraction")
+        if isinstance(extraction, Mapping):
+            ext_nested: dict[str, Any] = {}
+            for key, model in _EXTRACTION_NESTED_MODELS:
+                sub = extraction.get(key)
+                if isinstance(sub, Mapping):
+                    unknown = {k: v for k, v in sub.items() if k not in model.model_fields}
+                    if unknown:
+                        ext_nested[key] = unknown
+            diag = extraction.get("diagnostics")
+            if isinstance(diag, Mapping):
+                pcls = diag.get("paper_classification")
+                if isinstance(pcls, Mapping):
+                    unknown = {
+                        k: v
+                        for k, v in pcls.items()
+                        if k not in m.PaperClassificationExport.model_fields
+                    }
+                    if unknown:
+                        ext_nested["diagnostics.paper_classification"] = unknown
+            if ext_nested:
+                extras["ext_nested"] = ext_nested
+
+            fields = extraction.get("fields")
+            if isinstance(fields, Mapping):
+                field_extras: dict[str, Any] = {}
+                for fname, rec in fields.items():
+                    if isinstance(rec, Mapping):
+                        f_extra = _collect_model_extras(rec, m.FieldRecordExport)
+                        if f_extra:
+                            field_extras[str(fname)] = f_extra
+                if field_extras:
+                    extras["ext_fields"] = field_extras
+
+            ext_tables: dict[str, dict[str, Any]] = {}
+            for tname in _EXTRACTION_CHILD_TABLE_NAMES:
+                path, model = TABLES[tname]
+                rows = _dig(payload, path)
+                if not isinstance(rows, list):
+                    continue
+                row_map = {}
+                for idx, row in enumerate(rows):
+                    if isinstance(row, Mapping):
+                        row_extra = _collect_model_extras(row, model)
+                        if row_extra:
+                            row_map[str(idx)] = row_extra
+                if row_map:
+                    ext_tables[tname] = row_map
+            if ext_tables:
+                extras["ext_tables"] = ext_tables
+
+    return extras or None
+
+
+def _apply_paper_extras(payload: dict[str, Any], extras: Mapping[str, Any]) -> None:
+    """Restore forward-compatible 13.x unknown keys onto a reconstructed export dict."""
+    root_unknown = extras.get("root")
+    if isinstance(root_unknown, Mapping):
+        payload.update(root_unknown)
+
+    src_extra = extras.get("source")
+    if isinstance(src_extra, Mapping) and isinstance(payload.get("source"), dict):
+        _apply_model_extras(payload["source"], src_extra)
+
+    meta_extra = extras.get("metadata")
+    if isinstance(meta_extra, Mapping) and isinstance(payload.get("metadata"), dict):
+        _apply_model_extras(payload["metadata"], meta_extra)
+
+    table_extras = extras.get("tables")
+    if isinstance(table_extras, Mapping):
+        for tname, row_map in table_extras.items():
+            rows = payload.get(tname)
+            if isinstance(rows, list) and isinstance(row_map, Mapping):
+                for idx_str, row_extra in row_map.items():
+                    idx = int(idx_str)
+                    if 0 <= idx < len(rows) and isinstance(rows[idx], dict):
+                        _apply_model_extras(rows[idx], row_extra)
+
+    extraction = payload.get("extraction")
+    if not isinstance(extraction, dict):
+        return
+
+    ext_nested = extras.get("ext_nested")
+    if isinstance(ext_nested, Mapping):
+        for key, unknown in ext_nested.items():
+            if not isinstance(unknown, Mapping):
+                continue
+            if key == "diagnostics.paper_classification":
+                diag = extraction.get("diagnostics")
+                if isinstance(diag, dict) and isinstance(diag.get("paper_classification"), dict):
+                    diag["paper_classification"].update(unknown)
+            elif isinstance(extraction.get(key), dict):
+                extraction[key].update(unknown)
+
+    ext_fields = extras.get("ext_fields")
+    if isinstance(ext_fields, Mapping) and isinstance(extraction.get("fields"), dict):
+        for fname, f_extra in ext_fields.items():
+            rec = extraction["fields"].get(fname)
+            if isinstance(rec, dict) and isinstance(f_extra, Mapping):
+                _apply_model_extras(rec, f_extra)
+
+    ext_tables = extras.get("ext_tables")
+    if isinstance(ext_tables, Mapping):
+        for tname, row_map in ext_tables.items():
+            if tname not in TABLES or not isinstance(row_map, Mapping):
+                continue
+            path, _ = TABLES[tname]
+            rows = _dig(payload, path)
+            if isinstance(rows, list):
+                for idx_str, row_extra in row_map.items():
+                    idx = int(idx_str)
+                    if 0 <= idx < len(rows) and isinstance(rows[idx], dict):
+                        _apply_model_extras(rows[idx], row_extra)
+
+
+def _pack_extraction_extra(
+    extraction: Mapping[str, Any] | None,
+    *,
+    payload: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Serialize remaining non-column ``extraction`` subtrees, presence metadata and 13.x extras."""
+    extra: dict[str, Any] = {}
+    if isinstance(extraction, Mapping):
+        for key in _EXTRA_EXTRACTION_KEYS:
+            val = extraction.get(key)
+            if val is not None:
+                extra[key] = val
+
+        completed_at = extraction.get("completed_at")
+        if isinstance(completed_at, str):
+            try:
+                roundtripped = _format_timestamp(_as_timestamp(completed_at))
+            except (TypeError, ValueError):
+                roundtripped = None
+            if roundtripped != completed_at:
+                extra["_completed_at_raw"] = completed_at
+
+        settings = extraction.get("settings")
+        if isinstance(settings, Mapping) and settings.get("models") is not None:
+            extra["settings_models"] = settings["models"]
+
+        timings = extraction.get("timings")
+        if isinstance(timings, Mapping) and timings.get("stages") is not None:
+            extra["timings_stages"] = timings["stages"]
+
+        diagnostics = extraction.get("diagnostics")
+        if isinstance(diagnostics, Mapping):
+            diag_extra = {
+                k: diagnostics[k]
+                for k in _EXTRA_DIAGNOSTICS_KEYS
+                if k in diagnostics and diagnostics[k] is not None
+            }
+            # Preserve any forward-compatible 13.x keys on diagnostics.
+            for k, v in diagnostics.items():
+                if k not in _KNOWN_DIAGNOSTICS_KEYS:
+                    diag_extra[k] = v
+            if diag_extra:
+                extra["diagnostics_extra"] = diag_extra
+
+        # Preserve forward-compatible 13.x keys on extraction itself.
+        unknown = {k: v for k, v in extraction.items() if k not in _KNOWN_EXTRACTION_KEYS}
+        if unknown:
+            extra["unknown"] = unknown
+
+        # Record which optional sub-blocks were explicitly present (even if null/empty)
+        # so reconstruction distinguishes absent blocks from present empty/null ones.
+        present: list[str] = []
         for key in (
-            "section_classification",
-            "paper_classification",
-            "xref_tier",
-            "consolidation",
-            "verification",
+            "converter",
+            "ocr",
+            "llm",
+            "settings",
+            "timings",
+            "enrichment",
+            "diagnostics",
+            "fields",
+            "validation",
+            "pages",
+            "float_parts",
+            "text_regions",
         ):
-            if key in diagnostics and diagnostics[key] is not None:
-                present.append(f"diagnostics.{key}")
-    if present:
-        extra["_present"] = present
+            if key in extraction:
+                present.append(key)
+        if isinstance(diagnostics, Mapping):
+            for key in (
+                "section_classification",
+                "paper_classification",
+                "xref_tier",
+                "consolidation",
+                "verification",
+            ):
+                if key in diagnostics and diagnostics[key] is not None:
+                    present.append(f"diagnostics.{key}")
+        if present:
+            extra["_present"] = present
+
+    if payload is not None:
+        paper_extras = _collect_paper_extras(payload, include_extraction=True)
+        if paper_extras:
+            extra["_paper_extras"] = paper_extras
 
     if not extra:
         return None
@@ -465,7 +736,11 @@ def _pack_extraction_extra(extraction: Mapping[str, Any] | None) -> str | None:
 def _extract_figure_and_images(
     figures: Any,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Split data-URI images out of ``figure[]`` rows into binary ``figure_image`` rows."""
+    """Split canonical data-URI images out of ``figure[]`` rows into binary ``figure_image`` rows.
+
+    Non-canonical base64 URIs (e.g., containing whitespace or non-standard padding)
+    stay verbatim on ``figure.parquet`` so round-trip reconstruction stays exact.
+    """
     if not figures:
         return [], []
     fig_rows: list[dict[str, Any]] = []
@@ -479,8 +754,12 @@ def _extract_figure_and_images(
             if match:
                 media_type, b64_data = match.group(1), match.group(2)
                 try:
-                    raw_bytes = base64.b64decode(b64_data, validate=False)
+                    raw_bytes = base64.b64decode(b64_data, validate=True)
                 except Exception:  # noqa: BLE001 - fall back to leaving string on figure
+                    fig_rows.append(dict(row))
+                    continue
+                reencoded = base64.b64encode(raw_bytes).decode("ascii")
+                if f"data:{media_type};base64,{reencoded}" != image_uri:
                     fig_rows.append(dict(row))
                     continue
                 img_rows.append(
@@ -626,7 +905,7 @@ def _append_paper(
     paper_cols = paper_table.col_data
     for (name, conv), (_, path, _) in zip(paper_table.columns, _PAPER_COLUMNS, strict=True):
         if name == "extraction_extra_json":
-            paper_cols[name].append(_pack_extraction_extra(data.get("extraction")))
+            paper_cols[name].append(_pack_extraction_extra(data.get("extraction"), payload=data))
         else:
             paper_cols[name].append(conv(_dig(data, path)))
 
@@ -1359,7 +1638,9 @@ def _reconstruct_paper(
         else:
             extraction["converter"] = None
 
-    completed_at = _format_timestamp(paper_row.get("completed_at"))
+    completed_at = extra.get("_completed_at_raw")
+    if not isinstance(completed_at, str):
+        completed_at = _format_timestamp(paper_row.get("completed_at"))
     if completed_at is not None:
         extraction["completed_at"] = completed_at
 
@@ -1525,6 +1806,10 @@ def _reconstruct_paper(
         extraction.update(extra["unknown"])
 
     payload["extraction"] = extraction
+
+    paper_extras = extra.get("_paper_extras")
+    if isinstance(paper_extras, Mapping):
+        _apply_paper_extras(payload, paper_extras)
     return payload
 
 
