@@ -120,7 +120,8 @@ become `discussion` (source `positional`), as the convention for a paper with
 no methods or results part has it. The subsections of the introduction stay
 introduction, and so does a heading that names its own part ("Historical
 background", "Theoretical framework"). The setting
-`PIPELINE_NON_IMRAD_BODY_AS_DISCUSSION` (on by default) switches this off.
+`PIPELINE_NON_IMRAD_BODY_AS_DISCUSSION` controls this rule (`true` by default;
+set it to `false` to switch the rule off).
 
 The paper type is a guess too, so the rule leaves a paper alone when it prints
 a methods or results part: a heading typed from its own words ("Methods",

@@ -26,14 +26,3 @@ def test_runconfig_figure_tier_defers_to_settings():
     settings.fig.extract = "meta"
     assert RunConfig().figure_extract_tier(settings) == "meta"
     assert RunConfig(figure_extract="off").figure_extract_tier(settings) == "off"
-
-
-def test_emit_figures_widened_by_extraction():
-    settings = GlobalSettings()
-    settings.FIGURE_IMAGES = False
-    settings.fig.extract = "off"
-    assert RunConfig().emit_figures(settings) is False
-    assert RunConfig(figure_extract="meta").emit_figures(settings) is True
-    assert RunConfig(include_figures=True).emit_figures(settings) is True
-    # user images explicitly off, extraction on -> still emit crops
-    assert RunConfig(include_figures=False, figure_extract="meta").emit_figures(settings) is True

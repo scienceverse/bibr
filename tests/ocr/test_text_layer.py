@@ -681,7 +681,7 @@ def test_three_by_three_table_becomes_html_the_table_parser_reads():
         "<tr><td>Bob</td><td>27</td><td>0.75</td></tr>"
         "</tbody></table>"
     )
-    frame = MediaHandlersMixin._parse_html_table(html)
+    frame, _ = MediaHandlersMixin._parse_html_table_with_header_depth(html)
     assert list(frame.columns) == ["Name", "Age", "Score"]
     assert frame.values.tolist() == [["Ann", "31", "0.82"], ["Bob", "27", "0.75"]]
     assert [w.code for w in read.warnings] == [WarningCode.TEXT_LAYER_TABLE_REBUILT]
@@ -824,7 +824,7 @@ def test_a_small_table_keeps_its_columns_under_a_row_that_spans_them(where, row,
         spanning = cells[-1] if where == "below" else cells[0]
         assert [cell for cell in spanning if cell] == [row[0][0]]
         assert spanning.index(row[0][0]) == (2 if row[0][1] > 250 else 0)
-    frame = MediaHandlersMixin._parse_html_table(html)
+    frame, _ = MediaHandlersMixin._parse_html_table_with_header_depth(html)
     assert frame.shape[1] == 4
 
 

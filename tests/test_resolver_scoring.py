@@ -1,9 +1,27 @@
 from bibr.enrich.references import (
+    _best_title_candidate,
     _families_overlap,
-    _score_candidate,
     _TitleCandidate,
 )
-from bibr.enrich.schemas import CrossrefWorkItem
+from bibr.enrich.schemas import CrossrefAuthor, CrossrefWorkItem
+
+
+def _cand(
+    title: str,
+    *,
+    year: int | None = None,
+    families: list[str] | None = None,
+) -> _TitleCandidate:
+    return _TitleCandidate(
+        title=title,
+        year=year,
+        work_type=None,
+        doi=None,
+        authors=tuple(CrossrefAuthor(given="", family=f) for f in (families or ())),
+        container=None,
+        volume=None,
+        first_page=None,
+    )
 
 
 def test_families_overlap_true():
@@ -19,28 +37,47 @@ def test_families_overlap_skips_short_family():
 
 
 def test_score_exact_title_no_penalty():
-    assert _score_candidate("Deep Learning", "Deep Learning", None, None, None, []) == 100.0
+    assert _best_title_candidate("Deep Learning", [_cand("Deep Learning")]) == (0, 100.0)
 
 
-def test_score_year_penalty_halves():
-    assert _score_candidate("Deep Learning", "Deep Learning", 2010, 2020, None, []) == 50.0
+def test_score_year_penalty_rejects_below_threshold():
+    # Exact title (100) with >2-year mismatch -> x0.5 = 50 (< 80 threshold -> rejected)
+    assert (
+        _best_title_candidate(
+            "Deep Learning",
+            [_cand("Deep Learning", year=2020)],
+            ref_year=2010,
+        )
+        is None
+    )
 
 
 def test_score_year_within_two_no_penalty():
-    assert _score_candidate("Deep Learning", "Deep Learning", 2019, 2020, None, []) == 100.0
+    assert _best_title_candidate(
+        "Deep Learning",
+        [_cand("Deep Learning", year=2020)],
+        ref_year=2019,
+    ) == (0, 100.0)
 
 
-def test_score_author_penalty_applies_when_no_overlap():
-    # title >= 80, ref_authors present, no family overlap -> x0.7
+def test_score_author_penalty_rejects_when_no_overlap():
+    # Exact title (100), ref_authors present, no family overlap -> x0.7 = 70 (< 80 -> rejected)
     assert (
-        _score_candidate("Deep Learning", "Deep Learning", None, None, "Smith", ["Jones"]) == 70.0
+        _best_title_candidate(
+            "Deep Learning",
+            [_cand("Deep Learning", families=["Jones"])],
+            ref_authors="Smith",
+        )
+        is None
     )
 
 
 def test_score_author_no_penalty_with_overlap():
-    assert (
-        _score_candidate("Deep Learning", "Deep Learning", None, None, "Smith", ["Smith"]) == 100.0
-    )
+    assert _best_title_candidate(
+        "Deep Learning",
+        [_cand("Deep Learning", families=["Smith"])],
+        ref_authors="Smith",
+    ) == (0, 100.0)
 
 
 def test_crossref_and_resolver_inputs_score_identically():
@@ -71,12 +108,9 @@ def test_crossref_and_resolver_inputs_score_identically():
     from_resolver = _TitleCandidate.from_resolver(resolver_cand)
     assert from_crossref == from_resolver
     assert from_crossref.title == "Attention Is All You Need"
-    score = _score_candidate(
+    assert _best_title_candidate(
         ref_title,
-        from_crossref.title,
-        ref_year,
-        from_crossref.year,
-        ref_authors,
-        [a.family for a in from_crossref.authors],
-    )
-    assert score == 100.0
+        [from_crossref],
+        ref_year=ref_year,
+        ref_authors=ref_authors,
+    ) == (0, 100.0)

@@ -114,11 +114,6 @@ def _normalize_header_echo(header: str | None) -> str:
 _model_cache: ClassifierCache[SectionClassifier] = ClassifierCache("section")
 
 
-def _get_trained_model(settings: GlobalSettings | None = None) -> SectionClassifier | None:
-    """Load the configured classifier. Async callers must use _get_trained_model_async."""
-    return _model_cache.get(section_classifier_common.load_section_classifier, settings)
-
-
 async def _get_trained_model_async(
     settings: GlobalSettings | None = None,
 ) -> SectionClassifier | None:

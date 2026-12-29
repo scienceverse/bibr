@@ -1,24 +1,27 @@
 """Reference lists for reference managers: CSL-JSON, BibTeX and RIS.
 
-Built from an export's ``bib`` rows (the references as printed), its
-``bib_match`` rows (the registry records they were matched to) and its
-``bib_check`` rows (whether each reference agrees with its record).
+Built from an export's ``bib`` rows and its ``bib_match`` rows (the registry
+records they were matched to); reference verification checks are derived on a
+copy when needed (or read from legacy ``bib_check`` rows if present).
 
 Which values are written:
 
-- By default (``prefer="printed"``) every value is the reference's printed
-  value, and a field the reference does not print stays empty: a DOI, page
-  range or journal the paper did not print is never added from a registry
-  record. The record only feeds the check note.
+- By default (``prefer="printed"``) every value is taken from the export's
+  stored ``bib`` row without applying ``bib_match`` overrides. On an
+  unconsolidated export those are the printed values and absent fields stay
+  empty; if ``consolidate`` already merged matched fields into ``bib``, those
+  stored values are emitted as well (keep an unconsolidated export or
+  ``consolidate=False`` when strictly printed values are required).
 - ``prefer="record"`` (opt-in) takes a matched record's values over the
-  printed ones and fills the gaps from it, and the entry's note names the
-  values that came from the record (unless ``check_note=False``). A record is used only when the
-  reference's check status is ``matched``. A reference whose record
-  disagrees with it (``fields_disagree``), whose printed DOI does not exist
-  (``doi_unregistered``), or that was not found or not checked is written as
-  printed. An export without ``bib_check`` rows (enrichment off, or written
-  before export schema 12.3) is checked here first when it has ``bib_match``
-  rows.
+  stored ``bib`` ones and fills the gaps from it, and the entry's note names
+  the values that came from the record (unless ``check_note=False``). A record
+  is used only when the reference's check status is ``matched``. A reference
+  whose record disagrees with it (``fields_disagree``), whose printed DOI does
+  not exist (``doi_unregistered``), or that was not found or not checked is
+  written from its stored ``bib`` row. Current exports do not store
+  ``bib_check`` rows; checks are derived here from ``bib`` and ``bib_match``
+  when needed, while legacy exports that already carry ``bib_check`` are read
+  directly.
 - Names are the printed list, split into family and given names
   (:mod:`bibr.export.names`); with ``prefer="record"`` a matched record's
   names are used. An organization becomes one name, and a list that cannot
@@ -30,9 +33,10 @@ Which values are written:
 - Pages: an abbreviated last page is written in full ("1267-89" as
   1267-1289), and an article number ("e0123456") as the first page only.
 - A note says what the check found when it is not ``matched`` (and not
-  ``unchecked``), naming the fields that disagree with the record;
-  ``check_note=False`` leaves it out. The printed note comes first. bibr does
-  not check for retractions.
+  ``unchecked``), naming the fields that disagree with the record, and under
+  ``prefer="record"`` also names which fields came from the registry record;
+  ``check_note=False`` leaves out both notes. The printed note comes first.
+  bibr does not check for retractions.
 
 The export itself is never changed.
 """
@@ -568,8 +572,8 @@ def _entries(data: Mapping[str, Any], *, prefer: str, check_note: bool) -> list[
     previous: tuple[list[PrintedName], bool] = ([], False)
     for bib in _rows(data, "bib"):
         check = checks.get(bib.get("bib_id"))
-        # Printed values only, unless the caller asked for the record's: bibr
-        # reports what the paper printed and never completes a reference.
+        # Use stored bib values unless the caller asked for bib_match record
+        # overrides (an unconsolidated export holds printed values only).
         record = (
             _matched_record(check, matches_by_bib.get(bib.get("bib_id"), []))
             if prefer == "record"

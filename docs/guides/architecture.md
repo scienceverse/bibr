@@ -509,7 +509,8 @@ with the
 [expected values](https://github.com/scienceverse/bibr/blob/main/tests/fixtures/schema_conformance/expected/reader_contract.json).
 
 Each schema has a stable `$id` under `https://bibr.org/schema/`. The older
-[v12](../schema/bibr-export-v12.schema.json),
+[v12](../schema/bibr-export-v12.schema.json)
+([v12 reader](../schema/bibr-export-v12-reader.schema.json)),
 [v11](../schema/bibr-export-v11.schema.json) and
 [v10](../schema/bibr-export-v10.schema.json) schemas remain available.
 
@@ -579,9 +580,11 @@ Pydantic model for the paper's own fields and reference list:
 - `authors` -- list of `PaperAuthor` (given, family, affiliation, email, orcid, role)
 - `references` -- list of `PaperReference` (BibTeX fields + nested `match` dict with `ExternalMatch` per service)
 
-### CanonicalSection (`bibr/paper_contents.py`)
+### Exported section types (`CanonicalSection`, `bibr/paper_contents.py`)
 
-IMRaD+ section classification enum:
+Exported `section[].section_type` values (internal `CanonicalSection` values
+`open_data` and `footnote` map to `data_availability` and `endnote`, and
+internal `figure`/`table` map to `unknown` on export):
 
 | Value | Description |
 |---|---|

@@ -335,7 +335,7 @@ def _vllm_mlx_cmd(monkeypatch) -> list[str]:
     )
     monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
     with pytest.raises(RuntimeError, match="exited during startup"):
-        mod.VllmMlxServer(model="org/model", port=8766, multimodal=False)
+        mod.VllmMlxServer(model="org/model", port=8766)
     return captured["cmd"]
 
 

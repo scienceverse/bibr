@@ -35,15 +35,14 @@ logger = logging.getLogger(__name__)
 
 
 class VllmMlxServer:
-    """Managed vllm-mlx subprocess server.
+    """Managed vllm-mlx text-LLM subprocess server (Apple Silicon).
 
-    Starts ``vllm-mlx serve <model>`` as a subprocess and polls ``/health``
+    Starts ``bibr.local._vllm_mlx_server`` as a subprocess and polls ``/health``
     until the server is ready.  On ``shutdown()``, sends SIGTERM with a
     10-second grace period before SIGKILL — the OS reclaims all unified
     memory from the terminated process.
 
-    Constructor is **blocking** — designed to run in a thread executor
-    during layout detection.
+    Constructor is **blocking** — designed to run in a thread executor.
     """
 
     # Set by the owner to stop the startup wait early (see ResourceManager).
@@ -54,7 +53,6 @@ class VllmMlxServer:
         model: str,
         port: int,
         continuous_batching: bool = False,
-        multimodal: bool = True,
         extra_args: list[str] | None = None,
         settings: GlobalSettings | None = None,
         *,
@@ -64,12 +62,11 @@ class VllmMlxServer:
         self._settings = settings if settings is not None else snapshot_settings()
         self._port = port
         self._model = model
-        self._multimodal = multimodal
         self._process: subprocess.Popen | None = None
         self._stderr_fh = None
         self._stderr_log: Path | None = None
         self._reused = guard_managed_server_port(
-            "ocr" if multimodal else "llm",
+            "llm",
             base_url=self.base_url,
             model=model,
             server_label="vllm-mlx",
@@ -88,7 +85,7 @@ class VllmMlxServer:
             from bibr.exceptions import UpstreamServiceError
 
             raise UpstreamServiceError(
-                "ocr",
+                "llm",
                 "vllm-mlx is not installed or is incomplete "
                 f"({unavailable_reason}). Install with one of:\n"
                 "  uv sync --extra local-mlx       # if using uv (recommended)\n"
@@ -107,13 +104,9 @@ class VllmMlxServer:
             fetch_pinned_build(model, stop_event=stop_event, server_label="vllm-mlx") or model
         )
 
-        # Use ``python -m vllm_mlx.server`` which supports ``--mllm`` (force
-        # multimodal/VLM inference path via mlx-vlm).  The ``vllm-mlx serve``
-        # CLI subcommand does not expose ``--mllm`` in all versions. Text-only
-        # LLM callers must leave this off so they use mlx-lm rather than paying
-        # for the vision-model path; OCR callers keep the historical default.
-        # Note: ``server.py`` does not support ``--cache-memory-mb`` — the VLM
-        # path loads the full model into unified memory without explicit cap.
+        # Launch via ``bibr.local._vllm_mlx_server`` so text-only models use
+        # mlx-lm directly (vllm-mlx's multimodal OCR path is permanently disabled;
+        # see ``raise_vllm_mlx_ocr_disabled``).
         cmd = [
             sys.executable,
             # -P: never import from the user's working directory, where a
@@ -141,9 +134,7 @@ class VllmMlxServer:
         # Rapid-MLX does for every text LLM.
         if launch_model != model:
             cmd.extend(["--served-model-name", model])
-        if multimodal:
-            cmd.append("--mllm")
-        elif launch_model == model and Path(model).is_dir():
+        elif Path(model).is_dir():
             cmd.append("--no-mllm")
         if continuous_batching:
             cmd.append("--continuous-batching")
@@ -233,44 +224,14 @@ class VllmMlxServer:
         """Force the MLX engine to actually page weights into compute memory.
 
         ``model_loaded: true`` only guarantees ``mlx.load()`` finished (which is
-        mmap, not paging). For multimodal OCR models the vision encoder pages
-        in only when the request contains an image, so a text-only warmup
-        leaves the first real OCR call paying the 30-60 s cost — long enough
-        to exceed the 90 s per-region timeout when stacked behind layout work.
-
-        We send one tiny warmup chat-completion mirroring the real request
-        shape for this server — image+text for multimodal (OCR) servers,
-        text-only for text (LLM) servers. Sending an image to a server started
-        without ``--mllm`` (no vision encoder loaded) has previously hung the
-        request for the full ``warmup_timeout`` (300s) instead of failing
-        fast — every ``--llm local`` run was paying that tax on top of actual
-        inference.
+        mmap, not paging). Send one tiny text-only chat completion so the first
+        real LLM request does not pay the cold paging cost.
         """
-        if self._multimodal:
-            import base64
-            import io as _io
-
-            from PIL import Image
-
-            buf = _io.BytesIO()
-            Image.new("RGB", (32, 32), "white").save(buf, format="JPEG")
-            image_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-
-            content: object = [
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"},
-                },
-                {"type": "text", "text": "Text Recognition:"},
-            ]
-        else:
-            content = "OK"
-
         warmup_url = f"http://127.0.0.1:{self._port}/v1/chat/completions"
         payload = json.dumps(
             {
                 "model": self._model,
-                "messages": [{"role": "user", "content": content}],
+                "messages": [{"role": "user", "content": "OK"}],
                 "max_tokens": 4,
                 "temperature": 0.0,
             }
@@ -301,12 +262,11 @@ class VllmMlxServer:
             from bibr.exceptions import UpstreamServiceError
 
             self.shutdown()
-            what = "images" if self._multimodal else "requests"
             raise UpstreamServiceError(
-                "ocr" if self._multimodal else "llm",
+                "llm",
                 (
                     f"vllm-mlx warmup failed with HTTP {status} ({reason}). "
-                    f"The engine started but cannot process {what}. "
+                    "The engine started but cannot process requests. "
                     f"Last stderr from {self._stderr_log}:\n{stderr_tail[-500:]}"
                 ),
             )

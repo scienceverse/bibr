@@ -611,35 +611,13 @@ def _wire_value_matches(value: Any, schema: dict[str, Any], template: Any) -> bo
     return isinstance(template, str) and value != template
 
 
-def native_wire_value_is_valid(
-    value: Any,
-    *,
-    wire_schema: dict[str, Any],
-    template: dict[str, Any],
-) -> bool:
-    """Validate one decoded completion against the exact native wire contract.
-
-    This deliberately implements only the closed schema forms emitted by
-    :func:`native_contract_for_model`. Unknown unions and shapes fail closed.
-    Semantic formats are template instructions, not lexical wire constraints.
-    """
-    if not isinstance(wire_schema, dict) or not isinstance(template, dict):
-        return False
-    try:
-        if not _wire_shape_is_supported(wire_schema, template):
-            return False
-        return _wire_value_matches(value, wire_schema, template)
-    except Exception:
-        return False
-
-
 def contract_wire_value_is_valid(value: Any, *, contract: NativeSchemaContract) -> bool:
-    """Validate one decoded completion against a builder-made contract.
+    """Validate one decoded completion against a native schema contract.
 
-    The builder checks the static wire shape once (recorded on the
-    contract), so the per-parse path only matches the value. Hand-assembled
-    contracts still pay the shape check, exactly as
-    :func:`native_wire_value_is_valid` would.
+    Builder-made contracts record that their static wire shape was already
+    verified, so the per-parse path only matches the value. Hand-assembled
+    contracts (``shape_checked=False``) still pay the shape check so unknown
+    unions and shapes fail closed.
     """
     if not isinstance(contract.wire_schema, dict) or not isinstance(contract.template, dict):
         return False

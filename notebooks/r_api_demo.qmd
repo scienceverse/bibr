@@ -12,9 +12,10 @@ This notebook demonstrates how to call the bibr REST API from R.
 
 **Prerequisites:**
 
-- bibr API server running (`bibr serve`, `uv run bibr serve` in a project or
-  source checkout, or via Docker). By default it serves in standard
-  mode and needs no API key or OCR server.
+- bibr API server running (`bibr serve` after installing `bibr[serve]`,
+  `uv run --extra serve bibr serve` in a project or source checkout, or via
+  Docker). By default it serves in standard mode and needs no API key or OCR
+  server.
 - R packages: `httr2`, `jsonlite`
 
 ## Configuration
@@ -110,9 +111,14 @@ affiliation_of <- function(author_id) {
   paste(vapply(rows, function(af) af$text %||% "", character(1)), collapse = "; ")
 }
 authors <- do.call(rbind, lapply(data$author, function(a) {
+  given <- a$given %||% ""
+  family <- a$family %||% ""
+  literal <- a$literal %||% ""
   data.frame(
-    given = a$given %||% "",
-    family = a$family %||% "",
+    name = if (nzchar(literal)) literal else trimws(paste(given, family)),
+    given = given,
+    family = family,
+    literal = literal,
     affiliation = affiliation_of(a$author_id),
     email = a$email %||% NA_character_,
     orcid = a$orcid %||% NA_character_,

@@ -1,4 +1,4 @@
-"""Tests for local pipeline chunked processing (FileState, _alive, _auto_batch_size)."""
+"""Tests for local pipeline chunked processing (FileState, PipelineContext.alive, _auto_batch_size)."""
 
 import concurrent.futures
 import os
@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from bibr.local.pipeline import LocalPipeline, _auto_batch_size
-from bibr.pipeline.state import FileState, _alive
+from bibr.pipeline.context import PipelineContext, RunConfig
+from bibr.pipeline.progress import NullProgress
+from bibr.pipeline.state import FileState
 
 # --- FileState cleanup ---
 
@@ -96,7 +98,16 @@ class TestFileStateFreeAll:
         assert fs.error == "something failed"
 
 
-# --- _alive helper ---
+# --- PipelineContext.alive helper ---
+
+
+def _ctx_alive(file_states: list[FileState]) -> list[FileState]:
+    return PipelineContext(
+        file_states=file_states,
+        progress=NullProgress(),
+        resources=MagicMock(),
+        config=RunConfig(),
+    ).alive()
 
 
 class TestAlive:
@@ -106,7 +117,7 @@ class TestAlive:
         fs2.error = "failed"
         fs3 = FileState(path=Path("c.pdf"))
 
-        result = _alive([fs1, fs2, fs3])
+        result = _ctx_alive([fs1, fs2, fs3])
 
         assert result == [fs1, fs3]
 
@@ -114,7 +125,7 @@ class TestAlive:
         fs1 = FileState(path=Path("a.pdf"))
         fs2 = FileState(path=Path("b.pdf"))
 
-        result = _alive([fs1, fs2])
+        result = _ctx_alive([fs1, fs2])
 
         assert result == [fs1, fs2]
 
@@ -124,12 +135,12 @@ class TestAlive:
         fs2 = FileState(path=Path("b.pdf"))
         fs2.error = "err2"
 
-        result = _alive([fs1, fs2])
+        result = _ctx_alive([fs1, fs2])
 
         assert result == []
 
     def test_empty_list(self):
-        assert _alive([]) == []
+        assert _ctx_alive([]) == []
 
 
 # --- _auto_batch_size ---

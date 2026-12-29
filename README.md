@@ -63,14 +63,16 @@ There is nothing to configure. By default, bibr runs locally with its own models
 no LLM and no API key.
 
 - **First run.** With an empty cache, the sample downloads about 2.5 GB of models
-  from Hugging Face. `bibr chew paper.pdf --dry-run` lists what would download.
+  from Hugging Face. `bibr chew paper.pdf --dry-run` previews the expected model
+  downloads (conditional fallback models may still download when triggered).
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
   and under 10 seconds for the two-page sample.
 - **Disk and memory.** Allow about 6 GB of free disk and 8 GB of memory. Besides the
   download, bibr on a CPU writes about 3 GB of optimised model graphs to
   `~/.cache/bibr/ort_opt`, and the Python packages take about 0.55 GB.
-- **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries. A
-  scan has none and needs OCR (`--ocr` or `--xl`). For that you need an NVIDIA GPU or
+- **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries
+  (and can automatically recover eligible searchable scans that carry an embedded OCR
+  text layer). An image-only scan has none and needs OCR (`--ocr` or `--xl`). For that you need an NVIDIA GPU or
   Apple Silicon, an OCR server of your own, or a cloud provider's key; a CPU alone is
   very slow. See [Troubleshooting](https://bibr.org/getting-started/troubleshooting/).
   Word, JATS, HTML and ePub files need no OCR.
@@ -187,8 +189,10 @@ both for **bibr XL**. With the default settings, these commands select each comb
 
 You can name a backend, for example `--llm local` or `--ocr paddle`.
 A saved `OCR_BACKEND` also applies to LLM runs. Use `--no-ocr` to force the
-text layer. The older `--no-llm` requests structure only and skips authors
-and references. Run `bibr setup` and answer **No** to keeping standard mode
+text layer. The older `--no-llm` requests structure only (skipping authors and references
+for PDF and DOCX inputs, while keeping preparsed metadata and structured
+references from JATS XML/HTML/ePub; OCR remains configured separately). Run
+`bibr setup` and answer **No** to keeping standard mode
 to configure one of the XL options.
 
 - bibr's fine-tuned local model, on an NVIDIA GPU with 5 GB of memory or more, or on
@@ -205,7 +209,8 @@ compares the options.
 With the defaults, the content of your papers stays on your machine, even if an
 API key such as `GOOGLE_API_KEY` is in your environment. For a PDF with selectable
 text, preview a local run with `bibr chew paper.pdf --standard --no-ocr --no-crossref --dry-run`.
-The last two options disable OCR and enrichment. `--standard` alone still
+`--no-ocr` and `--no-crossref` disable OCR and enrichment, and `--dry-run` previews
+the run without processing. `--standard` alone still
 allows explicit OCR options and Crossref lookups enabled by `CROSSREF_ENRICH=true`.
 [What leaves your machine](https://bibr.org/guides/privacy/) covers cloud OCR,
 LLMs, enrichment and the two hosted options.

@@ -4,9 +4,10 @@ A quality audit found that catastrophic output defects (placeholder tokens,
 exploded author lists, empty equations, dangling references, …) passed
 silently because the processing warnings only ever carried
 reference-segmentation events. This module runs a battery of cheap, defensive
-checks over the finished export dict (schema v12.0 shape) and returns a list
-of :class:`ValidationIssue`; the export wiring surfaces them in the structured
-top-level ``validation`` block, and there only — findings are never mirrored
+checks over the finished export dict (schema v13.0 shape, with fallback
+support for pre-v12 root-level ``validation``) and returns a list of
+:class:`ValidationIssue`; the export wiring surfaces them in
+``extraction.validation``, and there only — findings are never mirrored
 into ``extraction.warnings``.
 
 Every check is defensive: it must never raise on malformed input, degrading to

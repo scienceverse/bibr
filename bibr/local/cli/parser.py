@@ -406,11 +406,12 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Use OCR_BACKEND or paddle. Does not enable the LLM. "
-            "text-layer: no OCR model, born-digital PDFs only. paddle: PaddleOCR-VL on "
-            "the runtime that fits this machine. anthropic, gemini, openai: a cloud "
-            "vision model (page images leave this machine). A specific runtime: "
-            "paddle-vllm, paddle-rapid-mlx, paddle-mlx-vlm, paddle-http, glm, glm-llama, "
-            "glm-rapid-mlx, glm-http."
+            "text-layer: no OCR model, reads born-digital PDFs (and eligible searchable "
+            "scans; image-only scans are refused). paddle: automatic local selector "
+            "(chooses PaddleOCR-VL or GLM-OCR for this hardware/runtime). anthropic, "
+            "gemini, openai: a cloud vision model (page images leave this machine). A "
+            "specific runtime: paddle-vllm, paddle-rapid-mlx, paddle-mlx-vlm, paddle-http, "
+            "glm, glm-llama, glm-rapid-mlx, glm-http."
         ),
     )
     ocr_route.add_argument(
@@ -978,8 +979,9 @@ def _build_parser() -> argparse.ArgumentParser:
     mcp_run_mode.add_argument(
         "--standard",
         action="store_true",
-        help="Standard mode (default): local models only, no LLM call and no API key "
-        "(as for 'bibr chew').",
+        help="Standard mode (default): local metadata extraction with no LLM call. "
+        "Saved OCR and Crossref settings still apply unless overridden with "
+        "--no-ocr and --no-crossref.",
     )
     mcp_run_mode.add_argument(
         "--lite",
@@ -1099,10 +1101,10 @@ def _build_parser() -> argparse.ArgumentParser:
             "tables and the extraction_* processing lists — each row keyed by "
             "paper_id. Column types come from the export schema, so every file has "
             "the same columns however many papers it holds. Directories are "
-            "searched recursively for *.json, leaving out what 'bibr chew -o' writes "
-            "beside each export x.json (x.core.json, x.json.receipt.json, "
-            "x.json.enrichment.json, _quarantine/); other JSON files and exports of "
-            "another schema major are skipped."
+            "searched recursively for *.json, *.jsonl, and *.jsonl.zst, leaving out what "
+            "'bibr chew -o' writes beside each export x.json (x.core.json, "
+            "x.json.receipt.json, x.json.enrichment.json, _quarantine/); other JSON files "
+            "and exports of another schema major are skipped."
         ),
     )
     tables_parser.add_argument(
@@ -1179,12 +1181,13 @@ def _build_parser() -> argparse.ArgumentParser:
         help="write reference lists from saved exports as CSL-JSON, BibTeX or RIS",
         description=(
             "Write the references of bibr exports as one file for a reference "
-            "manager: CSL-JSON (Zotero, Mendeley, Pandoc), BibTeX or RIS. Values are "
-            "as printed, and a field a reference does not print stays empty "
-            "(--prefer record fills it from a matched Crossref record). A note names the "
-            "fields that differ when the title, first author, year or DOI clearly "
-            "differs from the matched record, or when two smaller details do. bibr does "
-            "not check for retractions. "
+            "manager: CSL-JSON (Zotero, Mendeley, Pandoc), BibTeX or RIS. Values come "
+            "from the stored bib rows (printed values on an unconsolidated export; "
+            "consolidated exports already hold registry-filled fields; --prefer record "
+            "fills or replaces fields from a matched Crossref record on export). A note "
+            "names the fields that differ when the title, first author, year or DOI "
+            "clearly differs from the matched record, or when two smaller details do. "
+            "bibr does not check for retractions. "
             "Cite keys are unique across the file. "
             "Pass per-paper JSON files, a directory of exports or Parquet tables, "
             "or a default Parquet batch directory."
@@ -1212,7 +1215,8 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=["printed", "record"],
         default="printed",
         help=(
-            "printed (default): only what the reference printed; "
+            "printed (default): stored bib values (printed only on an unconsolidated "
+            "export; keep consolidate=False to avoid writing registry fields into bib); "
             "record: a matched record's values first, gaps such as a missing DOI "
             "filled from it, with a note naming those values (needs --crossref "
             "results; a record whose check did not match is never used)"
@@ -1221,7 +1225,7 @@ def _build_parser() -> argparse.ArgumentParser:
     references_parser.add_argument(
         "--no-check-note",
         action="store_true",
-        help="Leave out the note saying what the reference check found",
+        help="Leave out both reference-check notes and --prefer record source notes",
     )
 
     # --- export-json subcommand ---

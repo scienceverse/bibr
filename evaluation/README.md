@@ -1,8 +1,9 @@
 # Scoring your own extractions
 
-This directory contains generic, gold-free validation scorers and statistical
-comparators. It does not include reference corpora, predictions, or private
-experiment runners.
+This directory distributes generic validation scorers and statistical
+comparators without bundled gold datasets. Bring your own reference gold JSON
+and prediction directories; this directory does not include corpora,
+predictions, or private experiment runners.
 
 Every scorer pairs **simple, human-explanatory metrics** (exact match rates,
 pass/fail counts `k/n`, win/loss/tie counts, truncation/residue rates) with
@@ -12,9 +13,10 @@ GriTS, ROUGE-L, NED).
 
 ## Modules
 
-- `evaluate.py` (`metrics_version: 9`): metadata, references, diagnostics, and
-  `--sections` text-recall runner with provenance digests and `--threshold` /
-  `--min-pass-rate` / `--max-missing-rate` quality gates.
+- `evaluate.py` (`metrics_version: 9`): metadata, references, and diagnostics
+  scoring with provenance digests and `--threshold` / `--min-pass-rate` /
+  `--max-missing-rate` / `--max-unmatched` metadata gates, plus `--sections`
+  for section text-recall scoring (separate from the metadata gates).
 - `stats.py`: document-clustered bootstrap 95% CIs, exact Clopper-Pearson
   bounds, Wilson CIs, paired bootstrap delta CIs, and exact McNemar p-values.
 - `compare_runs.py`: paired A/B comparator and `--fail-on-regression` release
@@ -23,9 +25,10 @@ GriTS, ROUGE-L, NED).
 - `table_metrics.py`: `table[]` scorer (detection F1, exact
   row/col/shape/header accuracy, numeric cell F1, LaTeX residue rate, TEDS,
   TEDS-Struct, GriTS-Top, GriTS-Con).
-- `aspect_metrics.py`: gold-free scorers for URLs, in-text citation/figure/table
-  cross-references, research-integrity statements, equations/statistical
-  triples, and structured author affiliations.
+- `aspect_metrics.py`: supervised scorers (against user-supplied gold) for URLs,
+  in-text citation/figure/table cross-references, research-integrity statements,
+  equations/statistical triples (accepting both v13 grouped `stat[]` rows and
+  legacy combined stat dicts), and structured author affiliations.
 - `jats_metrics.py`: scores p-values, test statistics, tables, headings,
   paragraphs, statements and grant numbers against the publisher's XML. The
   rules are in three small modules: `jats_text.py` (text of the XML, numbers,
@@ -44,6 +47,9 @@ models and field states from each prediction when available.
 uv run python -m evaluation.evaluate \
   --results-dir /path/to/predictions \
   --gold-dirs /path/to/gold \
+  --expected-ids /path/to/cohort-ids.json \
+  --max-missing-rate 0 \
+  --max-unmatched 0 \
   --output /path/to/metrics.json
 
 # Paired A/B regression check against a recorded baseline:
@@ -51,6 +57,10 @@ uv run python -m evaluation.compare_runs \
   /path/to/baseline.json /path/to/candidate.json \
   --fail-on-regression --markdown /path/to/diff.md
 ```
+
+Always pass the same `--expected-ids` cohort list (and `--max-missing-rate` /
+`--max-unmatched`) to both baseline and candidate runs so dropped predictions
+cannot silently pass a paired comparison on a shrinking intersection.
 
 See the [evaluation guide](../docs/contributing/evaluation.md) for the input
 format, cohort accounting, metric definitions, and regression gates.
@@ -72,9 +82,12 @@ uv run python -m evaluation.evaluate --results-dir grobid-json/ \
 
 `cohort-ids.txt` lists the paper ids bibr is scored on, one per line, so both
 tools are scored against the same `--expected-ids` list. For the headline
-comparison, read `pass_rate` in both runs, and compare bibr's
-`mean_incl_abstained` with GROBID's `mean`: bibr's `mean` leaves out the
-papers where it abstained, and GROBID never abstains. The
+comparison, read `pass_rate` in both runs, and for front-matter metrics that
+emit `mean_incl_abstained` (title, authors, abstract — DOI and reference metrics
+are unaffected by front-matter abstention and report `mean` only), compare
+bibr's `mean_incl_abstained` (or `mean` when absent) with GROBID's `mean`:
+bibr's `mean` leaves out the papers where it abstained, and GROBID never
+abstains. The
 [evaluation guide](../docs/contributing/evaluation.md#scoring-grobid-output)
 explains both. The converter's module docstring lists what it maps and what it
 leaves out.

@@ -33,8 +33,6 @@ _DOCS_PAGES = {
 _PACKAGE_INPUTS = {
     "LICENSE.md",
     "README.md",
-    "pyproject.toml",
-    "uv.lock",
     "scripts/check_dist_contents.py",
     # The dist-contents gate imports its dataset suffixes from the tree guard.
     "scripts/check_public_tree.py",
@@ -107,7 +105,7 @@ def classify_paths(paths: Iterable[str]) -> dict[str, bool]:
         # The serve image copies bibr/ and runs the segmenter prefetch while building.
         if (
             container_file
-            or path in {"pyproject.toml", "uv.lock", "scripts/prefetch_segmenter.py"}
+            or path == "scripts/prefetch_segmenter.py"
             or _matches_prefix(path, "bibr/")
         ):
             result["container"] = True

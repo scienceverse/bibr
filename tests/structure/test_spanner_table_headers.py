@@ -15,7 +15,7 @@ def test_promotes_two_level_td_spanner_header() -> None:
         "<td>2.86</td><td>0.004</td></tr>"
         "</table>"
     )
-    df = MediaHandlersMixin._parse_html_table(html)
+    df, _ = MediaHandlersMixin._parse_html_table_with_header_depth(html)
     assert df is not None
     assert list(df.columns) == [
         "Dependent variable",
@@ -40,7 +40,7 @@ def test_promotes_three_level_td_spanner_header() -> None:
         "<tr><td>Primary</td><td>0.45</td><td>.012</td><td>0.31</td><td>.048</td><td>.009</td></tr>"
         "</table>"
     )
-    df = MediaHandlersMixin._parse_html_table(html)
+    df, _ = MediaHandlersMixin._parse_html_table_with_header_depth(html)
     assert df is not None
     assert list(df.columns) == [
         "Outcome",
@@ -62,7 +62,7 @@ def test_does_not_promote_numeric_data_row_under_colspan() -> None:
         "<tr><td>Age</td><td>12.1</td><td>2.3</td><td>12.4</td><td>2.1</td></tr>"
         "</table>"
     )
-    df = MediaHandlersMixin._parse_html_table(html)
+    df, _ = MediaHandlersMixin._parse_html_table_with_header_depth(html)
     assert df is not None
     assert list(df.columns) == ["Characteristic", "ADHD", "ADHD", "Controls", "Controls"]
     assert len(df) == 2
@@ -78,7 +78,7 @@ def test_does_not_promote_data_rowspan_without_colspan() -> None:
         "<tr><td>Age</td><td>Mean</td><td>42.1</td></tr>"
         "</table>"
     )
-    df = MediaHandlersMixin._parse_html_table(html)
+    df, _ = MediaHandlersMixin._parse_html_table_with_header_depth(html)
     assert df is not None
     assert list(df.columns) == ["Gender, n (%)", "Women", "1679 (54.65)"]
     assert len(df) == 2
@@ -99,7 +99,7 @@ def test_promotes_three_level_spanner_with_hyphenated_timepoint_and_ci_labels() 
         "<td>0.31</td><td>0.01 to 0.61</td><td>.048</td><td>.009</td></tr>"
         "</table>"
     )
-    df = MediaHandlersMixin._parse_html_table(html)
+    df, _ = MediaHandlersMixin._parse_html_table_with_header_depth(html)
     assert df is not None
     assert list(df.columns) == [
         "Outcome",
@@ -125,7 +125,7 @@ def test_promotes_nested_colspan_without_rowspan_and_stops_at_section_banner() -
         "<tr><td>Task A</td><td>1.2</td><td>0.4</td><td>1.8</td><td>0.5</td></tr>"
         "</table>"
     )
-    df = MediaHandlersMixin._parse_html_table(html)
+    df, _ = MediaHandlersMixin._parse_html_table_with_header_depth(html)
     assert df is not None
     assert list(df.columns) == [
         "Measure",
@@ -148,7 +148,7 @@ def test_nested_ci_colspan_in_row_one_stops_before_numeric_row_two() -> None:
         "<td>2.18</td><td>0.91</td></tr>"
         "</table>"
     )
-    df = MediaHandlersMixin._parse_html_table(html)
+    df, _ = MediaHandlersMixin._parse_html_table_with_header_depth(html)
     assert df is not None
     assert list(df.columns) == [
         "",

@@ -28,10 +28,12 @@ applies to [batches](#batch).
 By default, `chew()` runs in **standard mode**: local models only, no LLM call
 and no API key. A PDF is read from its own text layer, so no OCR model, GPU or
 OCR server is needed (the export records this as
-`extraction.ocr.backend == "text-layer"`). That works for born-digital PDFs. A
-scanned PDF has no usable text layer and fails with the error code
-`scan_needs_ocr` until you pass `mode="xl"` or choose an OCR backend with `ocr=`
-or `ocr_url=` (see [Errors](#errors)).
+`extraction.ocr.backend == "text-layer"`). That works for born-digital PDFs
+(and eligible searchable scans carrying a usable embedded OCR layer; see
+`OCR_TEXT_LAYER_READ_OCR_LAYER`). An image-only scanned PDF has no usable text
+layer and fails with the error code `scan_needs_ocr` until you pass
+`mode="xl"` or choose an OCR backend with `ocr=` or `ocr_url=` (see
+[Errors](#errors)).
 
 Choose the PDF reader and LLM checks independently. Run the example that
 matches your setup. OCR and LLM options require the corresponding models
@@ -318,7 +320,7 @@ chew` CLI flags:
 
 | Option | CLI equivalent | Description |
 |---|---|---|
-| `mode` | `--standard` / `--xl` | `"standard"` uses local metadata extraction. Choose OCR and enrichment separately. `"xl"` requests OCR and the configured LLM. `"auto"` requests XL when an LLM is configured. Omit to follow `PIPELINE_MODE` |
+| `mode` | `--standard` / `--xl` | `"standard"` uses local metadata extraction (unlike `bibr chew --standard`, a saved `OCR_BACKEND` or `CROSSREF_ENRICH=true` still applies unless you also pass `ocr=False, crossref=False`). `"xl"` requests OCR and the configured LLM. `"auto"` requests XL when an LLM is configured. Omit to follow `PIPELINE_MODE` |
 | `ocr` | `--ocr` / `--no-ocr` | `True` selects configured OCR or `paddle`, `False` reads PDF text. Backend names include `"text-layer"` (the PDF's own text, no OCR model; what a standard run uses when no OCR backend is set), `"paddle"` (picks a local PaddleOCR-VL or GLM-OCR runtime, see [OCR runtime selection](#ocr-runtime-selection-and-diagnostics)), `"paddle-http"`, `"paddle-vllm"`, an explicit `"glm-*"` backend, or a cloud vision backend (`"gemini"`, `"openai"`, `"anthropic"`). An unknown name raises `InvalidOptionError` at once |
 | `llm` | `--llm` | `True` selects the configured backend, `False` keeps local metadata extraction. Backend names include `"cloud"`, or a managed local server (`"local"`, `"vllm"`, `"vllm-mlx"`, `"rapid-mlx"`, `"llama-cpp"`, `"llmster"`) |
 | `memory` | `--memory` | Memory mode: `"aggressive"`, `"balanced"`, `"keep_all"` (default: selected from hardware) |
@@ -419,10 +421,14 @@ bibr.write_references(results, "refs.txt", format="csl-json", prefer="record")
 
 The export itself is never changed. Which values are written:
 
-- **Printed only.** Each field is what the reference printed. A field it does
-  not print (the DOI, the pages, the journal) stays empty: bibr never adds a
-  value the paper did not print. The registry record only feeds the check
-  note.
+- **Stored `bib` values (`prefer="printed"`, default).** Reads the export's
+  stored `bib` fields without applying `bib_match` overrides. On an
+  unconsolidated export, each field is what the reference printed and missing
+  fields (a DOI, pages, or journal) stay empty; the registry record only feeds
+  the check note. If you already ran `consolidate()` (or `consolidate=True`),
+  registry-filled fields stored in `bib` are emitted too — keep an
+  unconsolidated export (`consolidate=False`) when strictly printed values are
+  required.
 - **`prefer="record"` (opt-in).** A matched record's values are taken over
   the printed ones, and the record fills what the reference does not print
   (a missing DOI, journal or page range). Each such entry gets a note naming
@@ -452,7 +458,8 @@ The export itself is never changed. Which values are written:
   the matched record, or two smaller details do, a note names the fields that
   differ. It comes after any note the reference printed. A single small
   difference gets no note, and bibr does not check for retractions.
-  `check_note=False` leaves the note out. In CSL-JSON the note is `note`, which
+  `check_note=False` leaves out both discrepancy check notes and
+  `prefer="record"` record-source notes. In CSL-JSON the note is `note`, which
   Zotero keeps in the Extra field.
 
 | `bib_type` | CSL-JSON | BibTeX | RIS |

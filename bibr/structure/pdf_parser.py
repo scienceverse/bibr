@@ -1,10 +1,10 @@
-"""PDF-native parser: converts glmocr json_result → PaperContents.
+"""PDF-native parser: converts OCR/text-layer region results → PaperContents.
 
-All file types (PDF and DOCX-converted-to-PDF) are processed through this
-parser after OCR.
+All PDF and layout-segmented inputs are processed through this parser after
+text-layer extraction or OCR.
 
-The glmocr SDK returns ``json_result`` as a list of pages, where each page is
-a list of region dicts::
+``json_result`` is a sequence of pages, where each page is a sequence of region
+dicts or :class:`~bibr.ocr.types.OcrRegionResult` objects::
 
     [
         [  # page 1

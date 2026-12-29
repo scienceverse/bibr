@@ -1,5 +1,6 @@
 # Stamped to an exact released version (e.g. bibr[demo]==0.10.0) by
 # .github/workflows/hf-space.yml on publish.
-bibr[demo]
-# Guard against tokenizers 1.0.0 breaking Tokenizer.token_to_id when pinning <=0.9.5.
+# app.py requires create_local_demo(..., defer_warmup=True) introduced in 0.10.0.
+bibr[demo]>=0.10.0
+# Keep tokenizers on the tested 0.x API until 1.x support is verified on Spaces.
 tokenizers>=0.21.0,<1

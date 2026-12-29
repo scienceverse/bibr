@@ -217,7 +217,7 @@ def test_docx_rejects_real_oversized_document_xml(monkeypatch):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("word/document.xml", b"<w:document>" + b"A" * 8192 + b"</w:document>")
-    assert validate._check_docx_corruption(buf.getvalue()) is True
+    assert validate._inspect_docx(buf.getvalue())[0] is True
 
 
 # --- Missing spine members and prefixed DOI identifiers (input-parsers-28) ---

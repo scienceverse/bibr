@@ -34,8 +34,6 @@ from bibr.utils.text import IN_PRESS_LABEL, collapse_ws, normalize_doi
 # Author family extraction
 # ---------------------------------------------------------------------------
 
-# Capitalized name token — allows hyphens, apostrophes, Latin extended.
-_FAMILY_CORE = r"[A-Z][a-zA-ZÀ-ɏḀ-ỿ'\-]+"
 _HYPHENATED_INITIALS_RE = re.compile(r"[A-Z]\.?(?:[-\u2010\u2011][A-Z]\.?)+")
 
 

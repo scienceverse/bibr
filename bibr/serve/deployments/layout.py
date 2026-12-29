@@ -1,6 +1,6 @@
 """
-LayoutDetector — serve variant of the shared PP-DocLayoutV3 core
-(:class:`bibr.layout_base.BaseLayoutDetector`).
+LayoutDetector — serve variant of the shared PP-DocLayout core (default
+PP-DocLayoutV4; :class:`bibr.layout_base.BaseLayoutDetector`).
 
 On GPU, optionally wraps the model with ``torch.compile(mode="default")``
 when ``LAYOUT_TORCH_COMPILE`` is set (otherwise eager), and routes all
@@ -186,7 +186,7 @@ class _PreprocessedBatcher(GpuBatcher[_PreprocessedPage, dict]):
 
 
 class LayoutDetector(BaseLayoutDetector):
-    """PP-DocLayoutV3 layout detection model wrapper (serve variant)."""
+    """PP-DocLayout layout detection model wrapper (serve variant; default PP-DocLayoutV4)."""
 
     _variant = "serve"
 

@@ -1,7 +1,7 @@
 """
 Tests for the OCR module.
 
-Tests cover configuration, utilities, and OcrClient (glmocr SDK wrapper).
+Tests cover OCR configuration, PDF utilities, and OCR client behavior.
 """
 
 import importlib.util

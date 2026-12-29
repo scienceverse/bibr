@@ -24,7 +24,8 @@ the paths to start from: `{"service": "bibr", "docs": "/docs", "openapi":
 
 The probes are public. With authentication enabled, an anonymous `/ready`
 response contains only `{"status": "ready"}` or `{"status": "not_ready"}`.
-A valid bearer token also exposes `checks` and the deployment `build_sha`.
+A valid bearer token also exposes `checks`, the server's resolved `mode`, and
+the deployment `build_sha`.
 `/ready` reuses its OCR, Redis and job-store results for 2 seconds, and
 concurrent probes share one round of checks, so a change in those services
 shows within 2 seconds and probe traffic does not multiply requests to them.
@@ -37,8 +38,9 @@ Extract metadata from a scientific paper synchronously. Returns JSON by
 default; pass `?format=bibr` (or `Accept: application/vnd.bibr.archive+zip`)
 for a lossless Zstd-compressed `.bibr` archive, or `?format=parquet` (or
 `Accept: application/vnd.apache.parquet`) for nested Parquet. `?tables=`
-projects JSON/Parquet responses to selected root tables and cannot be combined
-with `?format=bibr`.
+projects JSON/Parquet responses to selected root tables alongside the identity
+envelope (`paper_id`, `schema_version`, `source`) and cannot be combined with
+`?format=bibr`.
 
 **Request:** `multipart/form-data`
 
@@ -144,19 +146,6 @@ as `/papers/extract`'s response, including optional `?format=json|parquet|bibr`,
 `409` while the job is still queued/running, or the job's original error and
 status code if it failed.
 
-#### `POST /papers/jobs/results`
-
-Fetch up to 500 finished job results in a single response. Send JSON
-`{"job_ids": [...], "format": "jsonl-zst" | "jsonl" | "parquet" | "bibr"}`
-(default `"jsonl-zst"`). With `"format": "bibr"`, returns a single multi-paper
-`.bibr` archive (`application/vnd.bibr.archive+zip`, optional
-`"profile": "full" | "core"`, default `"full"`); duplicate `paper_id` values
-across jobs return `409` (use `jsonl-zst`/`parquet` or fetch duplicate jobs
-separately), and batches exceeding 128 MiB of raw JSON return `413`. Optional
-`"tables"` projects NDJSON/Parquet responses and cannot be combined with
-`"format": "bibr"`. Response headers `X-Bibr-Succeeded-Count` and
-`X-Bibr-Missing-Count` report included and missing jobs.
-
 #### `POST /papers/jobs/status`
 
 Returns the status of up to 500 jobs in one request. The body is JSON:
@@ -169,13 +158,14 @@ Returns the status of up to 500 jobs in one request. The body is JSON:
 
 #### `POST /papers/jobs/results`
 
-Returns the results of up to 500 jobs in one file. The JSON body has these keys:
+Returns the results of up to 500 finished jobs in one response. The JSON body has these keys:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `job_ids` | (required) | The jobs, as a list of ids |
-| `format` | `jsonl-zst` | `jsonl-zst` or `jsonl`: one export per line, with or without Zstandard compression (`Content-Encoding: zstd`). `parquet`: one Parquet file with a row per paper |
-| `tables` | all | The export keys to keep, as a list or a comma-separated string. `paper_id`, `schema_version` and `source` are always there. Parquet files hold every key |
+| `format` | `jsonl-zst` | `jsonl-zst` or `jsonl`: one export per line, with or without Zstandard compression (`Content-Encoding: zstd`). `parquet`: one Parquet file with a row per paper. `bibr`: a single multi-paper `.bibr` archive (`application/vnd.bibr.archive+zip`; duplicate `paper_id` values return `409`, and batches exceeding 128 MiB of raw JSON return `413`) |
+| `profile` | `full` | For `format: "bibr"`, `"full"` or `"core"` |
+| `tables` | all | The export keys to keep, as a list or a comma-separated string. `paper_id`, `schema_version` and `source` are always there. Cannot be combined with `format: "bibr"` |
 
 Results come in the order of `job_ids`. A job that has not succeeded, or whose
 result is gone, is left out: the headers `X-Bibr-Succeeded-Count` and
@@ -196,7 +186,7 @@ error). The query parameters are:
 |---|---|---|
 | `format` | `csl-json` | `csl-json`, `bibtex`, `ris` |
 | `prefer` | `printed` | `printed`, `record` |
-| `check_note` | `true` | `false` leaves out the reference-check note |
+| `check_note` | `true` | `false` leaves out both reference-check notes and `prefer=record` source notes |
 
 | `format` | `Content-Type` | File name |
 |---|---|---|
@@ -205,9 +195,11 @@ error). The query parameters are:
 | `ris` | `application/x-research-info-systems; charset=utf-8` | `{id}.ris` |
 
 The file name comes in a `Content-Disposition: attachment` header. Any other
-`format` or `prefer` answers `422`. With the default `prefer=printed` every
-value is printed in the reference; `prefer=record` lets a matched Crossref
-record fill or replace them, with a note naming the values it supplied. The values written are those of
+`format` or `prefer` answers `422`. With the default `prefer=printed`, values
+come from the stored `bib` rows (strictly printed values unless the job ran
+with `consolidate` enabled); `prefer=record` lets a matched Crossref record
+fill or replace them on export, with a note naming the values it supplied
+(omitted when `check_note=false`). The values written are those of
 [`Result.to_bibtex()`](../guides/library.md#reference-manager-files):
 
 ```bash

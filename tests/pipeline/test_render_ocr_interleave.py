@@ -108,7 +108,7 @@ async def test_complete_cache_hit_skips_render_native_and_ocr(tmp_path, monkeypa
     monkeypatch.setattr(Settings.cache, "ocr", True)
     monkeypatch.setattr(Settings.cache, "ocr_dir", str(tmp_path))
     cfg = RunConfig(
-        ocr_backend="glm-mlx",
+        ocr_backend="glm-rapid-mlx",
         llm_backend="cloud",
         memory_mode="balanced",
         ref_seg_strategy="geom",
@@ -157,7 +157,7 @@ async def test_complete_cache_hit_skips_render_native_and_ocr(tmp_path, monkeypa
 async def test_local_ocr_caps_page_images_to_one_file():
     files = _mk_files(6)
     peak = [0]
-    ctx = _ctx(files, RunConfig(ocr_backend="glm-mlx", memory_mode="balanced"))
+    ctx = _ctx(files, RunConfig(ocr_backend="glm-rapid-mlx", memory_mode="balanced"))
 
     await _stage(files, peak).run(ctx)
 

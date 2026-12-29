@@ -71,7 +71,7 @@ cat("File:    ", data$source$file_name[1], "\n")
 cat("Version: ", data$extraction$producer$version[1], "\n\n")
 
 cat("=== CONTENT SUMMARY ===\n")
-cat("Sentences:  ", nrow(text_df), "\n")
+cat("Text rows:  ", nrow(text_df), "\n")
 cat("Sections:   ", nrow(section_df), "\n")
 cat("Authors:    ", nrow(author_df), "\n")
 cat("References: ", nrow(bib_df), "\n")
@@ -82,12 +82,16 @@ cat("Figures:    ", nrow(figure_df), "\n")
 cat("Statistics: ", nrow(stat_df), "\n")
 cat("Equations:  ", nrow(equation_df), "\n")
 
-# Show authors
+# Show authors (supports both personal names and group-author `literal`)
 if (nrow(author_df) > 0) {
   cat("=== AUTHORS ===\n")
   for (i in seq_len(min(nrow(author_df), 10))) {
     a <- author_df[i, ]
-    cat(sprintf("  %s %s\n", a$given, a$family))
+    given <- if ("given" %in% names(a) && !is.na(a$given)) a$given else ""
+    family <- if ("family" %in% names(a) && !is.na(a$family)) a$family else ""
+    literal <- if ("literal" %in% names(a) && !is.na(a$literal)) a$literal else ""
+    name <- if (nzchar(literal)) literal else trimws(paste(given, family))
+    cat(sprintf("  %s\n", name))
   }
   cat("\n")
 }

@@ -18,7 +18,6 @@ import json
 import os
 import platform
 import shutil
-import sys
 import time
 from pathlib import Path
 
@@ -147,8 +146,3 @@ class Timer:
         elapsed = now - self.t0
         self.t0 = now
         return elapsed
-
-
-def die(message: str) -> None:
-    print(f"error: {message}", file=sys.stderr)
-    raise SystemExit(1)

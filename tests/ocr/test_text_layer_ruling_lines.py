@@ -202,7 +202,7 @@ class TestRuleGuidedTableGrid:
         assert grid[2] == ["Accuracy", "0.92", "0.04", "0.85", "0.06"]
         assert grid[3] == ["F1", "0.90", "0.05", "0.81", "0.07"]
         # Downstream HTML parser reads the colspan header cleanly into 5 columns.
-        frame = MediaHandlersMixin._parse_html_table(html)
+        frame, _ = MediaHandlersMixin._parse_html_table_with_header_depth(html)
         assert frame.shape[1] == 5
 
     def test_vertical_rules_split_tight_columns_without_creating_outer_ghost_columns(self):

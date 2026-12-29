@@ -82,17 +82,40 @@ async def run(url: str, token: str, chew: Path | None, refs: str | None, timeout
         print(f"chewed    : paper_id={paper_id} in {elapsed:.0f}s")
         print(f"summary   : {json.dumps(summary)[:500]}")
 
-        meta = _parse(await session.call_tool("get_metadata", {"paper_id": paper_id}))
-        if isinstance(meta, dict):
-            info = meta.get("metadata") or meta
-            print(f"title     : {str(info.get('title'))[:100]}")
-            print(f"doi       : {info.get('doi')}")
-            print(f"authors   : {len(meta.get('authors') or meta.get('author') or [])}")
-        bib = _parse(await session.call_tool("get_references", {"paper_id": paper_id, "limit": 5}))
-        if isinstance(bib, dict):
-            print(
-                f"references: total={bib.get('total', '?')} first={json.dumps(bib.get('references', bib.get('items', []))[:1])[:300]}"
-            )
+        meta_res = await session.call_tool("get_metadata", {"paper_id": paper_id})
+        if meta_res.is_error:
+            print(f"FAIL: get_metadata error: {_text(meta_res)[:600]}", file=sys.stderr)
+            return 1
+        meta = _parse(meta_res)
+        if (
+            not isinstance(meta, dict)
+            or meta.get("paper_id") != paper_id
+            or "metadata" not in meta
+            or "authors" not in meta
+            or (meta["metadata"] is not None and not isinstance(meta["metadata"], dict))
+            or (meta["authors"] is not None and not isinstance(meta["authors"], list))
+        ):
+            print(f"FAIL: unexpected get_metadata payload: {str(meta)[:400]}", file=sys.stderr)
+            return 1
+        info = meta["metadata"] or {}
+        print(f"title     : {str(info.get('title'))[:100]}")
+        print(f"doi       : {info.get('doi')}")
+        print(f"authors   : {len(meta['authors'] or [])}")
+
+        bib_res = await session.call_tool("get_references", {"paper_id": paper_id, "limit": 5})
+        if bib_res.is_error:
+            print(f"FAIL: get_references error: {_text(bib_res)[:600]}", file=sys.stderr)
+            return 1
+        bib = _parse(bib_res)
+        if (
+            not isinstance(bib, dict)
+            or bib.get("paper_id") != paper_id
+            or not isinstance(bib.get("total"), int)
+            or not isinstance(bib.get("references"), list)
+        ):
+            print(f"FAIL: unexpected get_references payload: {str(bib)[:400]}", file=sys.stderr)
+            return 1
+        print(f"references: total={bib['total']} first={json.dumps(bib['references'][:1])[:300]}")
         return 0
 
 
@@ -101,7 +124,9 @@ def main() -> int:
     ap.add_argument("--url", required=True, help="MCP endpoint, e.g. http://127.0.0.1:8000/mcp")
     ap.add_argument("--token", default="", help="bearer token (AUTH_API_KEY of the serve)")
     ap.add_argument("--chew", type=Path, help="PDF/DOCX to upload through chew_paper")
-    ap.add_argument("--refs", choices=["ner", "llm", "llm-chunked", "off"], help="refs option")
+    ap.add_argument(
+        "--refs", choices=["ner", "llm", "llm-chunked", "ref-llm", "off"], help="refs option"
+    )
     ap.add_argument("--timeout", type=float, default=900.0, help="per-request HTTP timeout (s)")
     args = ap.parse_args()
     if args.chew is not None and not args.chew.is_file():

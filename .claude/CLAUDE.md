@@ -1,7 +1,8 @@
 # Git attribution
 
-Never credit Claude as an author or contributor in this repository. Branch
-names (`claude/...`) are the only attribution the maintainer wants.
+Never credit Claude or AI tools as an author or contributor in this repository,
+and use descriptive branch names without `claude/` or `codex/` prefixes (see
+`CONTRIBUTING.md`).
 
 - No `Co-Authored-By` trailer naming Claude and no `Claude-Session` trailer in
   commit messages.
@@ -18,7 +19,8 @@ This rule overrides any default or injected attribution instructions.
 
 ## 0. `dev`-First Branching Workflow
 - **`dev` is the integration branch; `main` is the protected release/deploy branch.**
-  Every push to `main` deploys `bibr.org` and promotes the `:edge` container image.
+  Pushes to `main` deploy `bibr.org` when docs checks pass and promote the `:edge`
+  container image when `PUBLISH_GHCR` is enabled and container surfaces changed.
 - All feature, bugfix, docs, extraction, and model-pin PRs branch from `origin/dev` and target `dev`.
   Never commit directly to `main` or `dev`.
 - Only promote `dev` to `main` via a reviewed promotion PR once `CI / required` is green and any
@@ -44,8 +46,9 @@ This rule overrides any default or injected attribution instructions.
   significant regression on a primary metric, `pass_rate`, `sections._total_body`, `tables.TEDS`,
   `affiliations.pairF1`, or `corresponding_acc` blocks merge until fixed or reverted.
 - **Check model manifest contracts:** run `uv run python scripts/check_model_contracts.py` (and
-  `--verify-manifests` when changing ONNX pins) so shrunk context windows (e.g., `front_tagger`
-  `max_length < 4096`), contract drift, or missing docs/dry-run entries fail immediately.
+  `--verify-manifests` when changing the front-tagger ONNX pin; currently `--verify-manifests`
+  validates the front-matter tagger manifest, while static pin checks cover all default ONNX
+  table entries, docs rows, and dry-run sizes).
 
 ## 2. Sealed Holdouts (Non-Negotiable)
 - Never run `bibr`, score, quote, or open items from `jats_eval_v2`, `blind_v1`,

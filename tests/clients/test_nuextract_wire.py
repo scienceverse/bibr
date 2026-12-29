@@ -18,7 +18,7 @@ from bibr.clients.nuextract import (
     NuExtractNativeBackend,
     native_contract_for_model,
 )
-from bibr.clients.nuextract_schema import native_wire_value_is_valid
+from bibr.clients.nuextract_schema import contract_wire_value_is_valid
 from bibr.config import GlobalSettings
 from bibr.schemas import AuthorsLLM, PaperClassificationLLM, TitleKeywordsLLM
 
@@ -616,11 +616,7 @@ def test_arbitrarily_large_integer_is_a_valid_number_without_float_conversion(
 ):
     value = {"count": 1, "score": 10**400}
 
-    assert native_wire_value_is_valid(
-        value,
-        wire_schema=numeric_contract.wire_schema,
-        template=numeric_contract.template,
-    )
+    assert contract_wire_value_is_valid(value, contract=numeric_contract)
 
 
 def test_final_pydantic_failure_is_safe_and_does_not_retain_raw_context():
@@ -825,11 +821,7 @@ def test_numeric_page_locators_survive_the_wire_gate(reference_contract):
     """
     payload = _reference(reference_contract, first_page=143, volume=4, last_page=150)
 
-    assert native_wire_value_is_valid(
-        payload,
-        wire_schema=reference_contract.wire_schema,
-        template=reference_contract.template,
-    )
+    assert contract_wire_value_is_valid(payload, contract=reference_contract)
 
 
 def test_numeric_page_locators_parse_into_strings(reference_contract):
@@ -882,22 +874,14 @@ def test_a_non_string_bib_type_is_still_rejected(reference_contract):
     the model losing the shape, not disagreeing about a label."""
     payload = _reference(reference_contract, bib_type=7)
 
-    assert not native_wire_value_is_valid(
-        payload,
-        wire_schema=reference_contract.wire_schema,
-        template=reference_contract.template,
-    )
+    assert not contract_wire_value_is_valid(payload, contract=reference_contract)
 
 
 def test_a_boolean_is_not_a_page_number(reference_contract):
     """bool is an int subclass; a stray `true` must not become "True"."""
     payload = _reference(reference_contract, first_page=True)
 
-    assert not native_wire_value_is_valid(
-        payload,
-        wire_schema=reference_contract.wire_schema,
-        template=reference_contract.template,
-    )
+    assert not contract_wire_value_is_valid(payload, contract=reference_contract)
 
 
 def test_the_template_placeholder_is_still_rejected_when_numeric(reference_contract):
@@ -905,11 +889,7 @@ def test_the_template_placeholder_is_still_rejected_when_numeric(reference_contr
     model echoing the prompt); coercion must not open a hole in that."""
     payload = _reference(reference_contract, first_page="string")
 
-    assert not native_wire_value_is_valid(
-        payload,
-        wire_schema=reference_contract.wire_schema,
-        template=reference_contract.template,
-    )
+    assert not contract_wire_value_is_valid(payload, contract=reference_contract)
 
 
 # --- audit S8: the native contract is built once per model, not per call ---

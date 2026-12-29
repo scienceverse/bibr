@@ -106,8 +106,8 @@ def _unconfigured_box(docs: list[SettingDoc]) -> str:
         f"`OCR_BACKEND` default (`{default['OCR_BACKEND']}`) applies in XL mode or once you "
         f"set an OCR option, and `LLM_PROVIDER` (`{default['LLM_PROVIDER']}`) only in XL mode. "
         f"Crossref enrichment is off (`CROSSREF_ENRICH` is `{default['CROSSREF_ENRICH']}`). "
-        "`bibr setup` configures XL mode (OCR + LLM), and `--xl` / `--standard` choose the "
-        "mode for one run.\n"
+        "`bibr setup` lets you keep standard mode or configure XL mode (OCR + LLM), and "
+        "`--xl` / `--standard` choose the mode for one run.\n"
     )
 
 

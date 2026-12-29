@@ -588,14 +588,19 @@ def extract_comparable(paper) -> dict:
                 ref_dict["last_page"] = str(r.last_page)
             refs.append(ref_dict)
 
+    input_file = getattr(paper, "input_file", None)
     file_name = (
-        getattr(paper, "file_name", None)
+        getattr(input_file, "file_name", None)
+        or getattr(paper, "file_name", None)
         or getattr(metadata, "file_name", None)
         or getattr(paper, "paper_id", None)
         or ""
     )
+    issues: list[Any] = list(getattr(paper, "validation_issues", None) or [])
     validation_obj = getattr(paper, "validation", None)
-    issues = getattr(validation_obj, "issues", None) or []
+    legacy_issues = getattr(validation_obj, "issues", None) or []
+    if legacy_issues:
+        issues.extend(legacy_issues)
     abstained = any(
         getattr(issue, "blocking", False)
         and getattr(issue, "code", None) in FRONT_MATTER_ABSTENTION_CODES

@@ -134,7 +134,6 @@ _OECD_L2: frozenset[OecdL2Literal] = frozenset(get_args(OecdL2Literal))
 _INPUT_FORMATS = frozenset(get_args(InputFormatLiteral))
 _EQ_COMPS = frozenset(get_args(StatCompLiteral))
 _XREF_TIERS: frozenset[XrefTierLiteral] = frozenset(get_args(XrefTierLiteral))
-_XREF_TYPES = frozenset(get_args(XrefTypeLiteral))
 _REVIEW_TYPES = frozenset(get_args(ReviewTypeLiteral))
 
 # Runtime labels spelled differently in the published vocabularies. The

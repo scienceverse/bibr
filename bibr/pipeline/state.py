@@ -232,8 +232,3 @@ class FileState:
         self.doc_layer = None
         self.contents = None
         self.paper = None
-
-
-def _alive(file_states: list[FileState]) -> list[FileState]:
-    """Return file states that have not errored."""
-    return [fs for fs in file_states if fs.error is None]
