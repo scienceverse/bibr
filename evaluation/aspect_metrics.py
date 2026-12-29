@@ -67,9 +67,12 @@ def _set_prf(pred: set[Any], gold: set[Any]) -> tuple[float | None, float | None
 # ---------------------------------------------------------------------------
 
 
+_URL_INVISIBLE_CHARS = str.maketrans("", "", "\u200b\u200c\u200d\u2060\ufeff\u00ad")
+
+
 def normalize_url(url: str) -> str:
     """Canonicalize a URL for normalized comparison (scheme/host/www/trailing slash)."""
-    raw = str(url or "").strip().rstrip(".,;:!?)]}>")
+    raw = str(url or "").translate(_URL_INVISIBLE_CHARS).strip().rstrip(".,;:!?)]}>")
     if not raw:
         return ""
     if "://" not in raw and not raw.lower().startswith("mailto:"):

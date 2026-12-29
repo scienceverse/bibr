@@ -172,13 +172,23 @@ def clean_extracted_url(url: str) -> str:
 _DOI_URL_PREFIXES = (
     "https://www.doi.org/",
     "http://www.doi.org/",
+    "https://doi.org./",
+    "http://doi.org./",
+    "https://dx.doi.org./",
+    "http://dx.doi.org./",
     "https://doi.org/",
     "http://doi.org/",
     "https://dx.doi.org/",
     "http://dx.doi.org/",
+    "ttps://doi.org/",
+    "ttp://doi.org/",
+    "ttps://dx.doi.org/",
+    "ttp://dx.doi.org/",
     "://doi.org/",
+    "://dx.doi.org/",
     "www.doi.org/",
     "doi.org/",
+    "dx.doi.org/",
     "urn:doi:",
     "doi:",
 )
@@ -290,13 +300,19 @@ _DOI_URL_QUERY_RE = re.compile(r"\?[A-Za-z_][\w.%-]*(?:=|%3D).*$", re.DOTALL)
 
 def _strip_doi_trailing_junk(value: str) -> str:
     """Trim trailing prose punctuation while keeping balanced closing brackets
-    (e.g. ``10.1000/foo(bar)`` stays intact, ``(10.1000/foo)`` loses ``)``)."""
+    (e.g. ``10.1000/foo(bar)`` stays intact, ``(10.1000/foo)`` loses ``)``, and
+    stray unbalanced trailing quotes like ``10.1111/efp.12303\"`` lose ``\"``)."""
     pairs = {")": "(", "]": "[", "}": "{", ">": "<"}
     end = len(value)
     while end > 0:
         last = value[end - 1]
         if last in ".,;:":
             end -= 1
+        elif last == '"':
+            if value.count('"', 0, end) % 2 == 1:
+                end -= 1
+            else:
+                break
         elif last in pairs:
             opener = pairs[last]
             if value.count(last, 0, end) > value.count(opener, 0, end):
@@ -311,10 +327,11 @@ def _strip_doi_trailing_junk(value: str) -> str:
 def normalize_doi(doi: str | None) -> str | None:
     """Normalize a DOI string to its bare form (e.g. ``10.1016/j.foo.2024``).
 
-    Strips URL prefixes (https://doi.org/..., doi:, etc.), trailing punctuation,
-    embedded URL suffixes (from OCR concatenation), HighWire supplement paths
-    (``/-/DCSupplemental``), a link's query (``?journalCode=…``), and validates the result looks
-    like a real DOI (starts with ``10.NNNN/``).
+    Strips URL prefixes (https://doi.org/..., doi:, etc., including nested
+    resolver prefixes), trailing punctuation, embedded URL suffixes (from OCR
+    concatenation), HighWire supplement paths (``/-/DCSupplemental``), a link's
+    query (``?journalCode=…``), and validates the result looks like a real DOI
+    (starts with ``10.NNNN/``).
 
     Returns None if the input is empty or not a valid DOI after cleanup.
     """
@@ -323,11 +340,17 @@ def normalize_doi(doi: str | None) -> str | None:
 
     cleaned = doi.translate(_INVISIBLE_ID_CHARS).strip().translate(DOI_HYPHENS)
 
-    # Strip known URL prefixes (case-insensitive)
-    lower = cleaned.lower()
-    for prefix in _DOI_URL_PREFIXES:
-        if lower.startswith(prefix):
-            cleaned = cleaned[len(prefix) :].strip()
+    # Strip known URL/DOI prefixes iteratively (handles nested resolvers such as
+    # "https://doi.org/https://doi.org/10.xxxx/..." or "doi: https://doi.org/...").
+    while True:
+        lower = cleaned.lower()
+        stripped = False
+        for prefix in _DOI_URL_PREFIXES:
+            if lower.startswith(prefix):
+                cleaned = cleaned[len(prefix) :].strip()
+                stripped = True
+                break
+        if not stripped:
             break
 
     # Strip trailing punctuation (balance-aware for closing brackets)
