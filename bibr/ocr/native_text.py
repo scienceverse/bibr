@@ -30,8 +30,9 @@ import threading
 import unicodedata
 import weakref
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from bibr.input.consolidate_text import DOI_URL_CONTEXT_RE, fix_ocr_artifacts
@@ -3357,7 +3358,10 @@ def _text_object_text(pdfium_c, obj, textpage) -> str:
 #   labels; text further out makes them a table column ("ID-" before "99").
 # - the document has such a column on at least _LINE_NUMBER_MIN_PAGES pages
 #   and on _LINE_NUMBER_MIN_PAGE_SHARE of its pages with text. A manuscript
-#   numbers nearly every page; a numbered table or list covers a few.
+#   numbers nearly every page; a numbered table or list covers a few. A long
+#   supplement can be without them: then the numbers of _LINE_NUMBER_MIN_RUN pages
+#   in a row count on, from one of the first _LINE_NUMBER_FRONT_PAGES. The rows of
+#   a table that goes on over so many pages are further back.
 # - a column further in than _LINE_NUMBER_NEAR_MARGIN has the margin for itself.
 #   LaTeX's wide margins have line numbers there, but a table on a page with
 #   margins of an inch has its first column there too, and so does the text
@@ -3367,6 +3371,12 @@ def _text_object_text(pdfium_c, obj, textpage) -> str:
 #   _LINE_NUMBER_SAME_EDGE_PT. The rows of a table on some pages of a numbered
 #   manuscript stand elsewhere. Where the pages agree, one with formulas may have
 #   more text between its lines (_LINE_NUMBER_MIN_CLEAN_PAIRS_NUMBERED).
+# A page with fewer than _LINE_NUMBER_MIN_COUNT numbers (a title page, the end of a section,
+# the page of a figure) has no column. In a numbered document the other pages tell which
+# numbers count its lines: they stand as far from the page's edge, and they go on from the
+# page before or lead up to the one behind (_short_pages). Where a manuscript starts again on
+# every page, they begin with the first number there. Up to _LINE_NUMBER_MAX_MISSING can be
+# missing between two of them, joined to the text of their line perhaps.
 # Pages read by OCR keep their numbers.
 _LINE_NUMBER_MARGIN = 0.21
 _LINE_NUMBER_NEAR_MARGIN = 0.13
@@ -3374,6 +3384,8 @@ _LINE_NUMBER_MAX_SHARED = 0.1
 _LINE_NUMBER_MIN_COUNT = 8
 _LINE_NUMBER_MIN_PAGES = 2
 _LINE_NUMBER_MIN_PAGE_SHARE = 0.4
+_LINE_NUMBER_MIN_RUN = 4
+_LINE_NUMBER_FRONT_PAGES = 3
 _LINE_NUMBER_ALIGN_PT = 4.0
 _LINE_NUMBER_SAME_EDGE_PT = 8.0
 _LINE_NUMBER_MIN_SAME_SHARE = 0.25
@@ -3389,6 +3401,12 @@ _LINE_NUMBER_MIN_GAP_HEIGHTS = 0.6
 _LINE_NUMBER_MAX_DIGIT_GAP_HEIGHTS = 0.5
 _LINE_NUMBER_MAX_TOUCHING = 0.2
 _LINE_NUMBER_MAX_OUTER = 0.2
+_LINE_NUMBER_MAX_MISSING = 2
+# No page has as many lines.
+_LINE_NUMBER_MAX_COUNT = 200
+# Where in a document a look at a page tells whether it is numbered at all, beside the last
+# of the front pages.
+_LINE_NUMBER_SAMPLE = (0.25, 0.5, 0.75)
 _LINE_NUMBER_RE = re.compile(r"\d{1,4}")
 
 
@@ -5063,13 +5081,18 @@ def _number_side(box: _Box, page_left: float, page_right: float) -> str:
 _LINE_NUMBER_COLUMNS: weakref.WeakKeyDictionary[object, list[dict[str, float]]] = (
     weakref.WeakKeyDictionary()
 )
+# The same by the index of the page, each with its numbers by side, from the top down.
+_LINE_NUMBER_PAGES: weakref.WeakKeyDictionary[
+    object, dict[int, tuple[dict[str, float], dict[str, list[int]]]]
+] = weakref.WeakKeyDictionary()
 
 
 def _line_number_columns(pdf) -> list[dict[str, float]]:
     """Where the pages of *pdf* have their line numbers, as :func:`_column_edges` gives it.
 
     Nothing unless at least _LINE_NUMBER_MIN_PAGES pages and
-    _LINE_NUMBER_MIN_PAGE_SHARE of the pages with text are numbered. Pages are
+    _LINE_NUMBER_MIN_PAGE_SHARE of the pages with text are numbered, or the
+    numbers count on over the front pages (_front_run). Pages are
     loaded fresh, so the check sees them unstripped; a page that fails to load
     or scan is skipped.
     """
@@ -5077,6 +5100,7 @@ def _line_number_columns(pdf) -> list[dict[str, float]]:
     if columns is not None:
         return columns
     columns = []
+    pages: dict[int, tuple[dict[str, float], dict[str, list[int]]]] = {}
     far_in: list[tuple[dict[str, float], str]] = []
     shared = 0
     with_text = 0
@@ -5088,12 +5112,14 @@ def _line_number_columns(pdf) -> list[dict[str, float]]:
             continue
         try:
             boxes: dict[int, _Box | None] = {}
+            details: list = []
             _watermarks, _texts, line_numbers, n_text = _find_furniture(
-                page, watermark_text=False, text_boxes_out=boxes
+                page, watermark_text=False, details=details, text_boxes_out=boxes
             )
             if line_numbers:
                 edges = _column_edges(line_numbers, boxes, page)
                 columns.append(edges)
+                pages[index] = (edges, _column_values(details, page))
                 page_left, _, page_right, _ = _page_crop_box(page)
                 for side, reach in edges.items():
                     if reach > _LINE_NUMBER_NEAR_MARGIN * (page_right - page_left):
@@ -5110,19 +5136,52 @@ def _line_number_columns(pdf) -> list[dict[str, float]]:
             del edges[side]
         columns = [edges for edges in columns if edges]
     if len(columns) < max(_LINE_NUMBER_MIN_PAGES, _LINE_NUMBER_MIN_PAGE_SHARE * with_text):
-        columns = []
+        columns = _front_run(pages)
     _LINE_NUMBER_COLUMNS[pdf] = columns
+    _LINE_NUMBER_PAGES[pdf] = pages if columns else {}
     return columns
 
 
-def _with_the_document(entries: list, boxes: dict[int, _Box | None], page) -> list:
-    """The line numbers of *entries* that stand where other pages of the document have theirs."""
-    pdf = getattr(page, "pdf", None)
-    columns = _line_number_columns(pdf) if entries and pdf is not None else []
+def _front_run(
+    pages: Mapping[int, tuple[dict[str, float], dict[str, list[int]]]],
+) -> list[dict[str, float]]:
+    """The columns of the front pages whose numbers count on from page to page, if enough do."""
+    first = min(pages, default=_LINE_NUMBER_FRONT_PAGES)
+    if first >= _LINE_NUMBER_FRONT_PAGES:
+        return []
+    for side in pages[first][0]:
+        run: list[dict[str, float]] = []
+        last = None
+        index = first
+        while index in pages and side in pages[index][0]:
+            edges, by_side = pages[index]
+            values = by_side[side]
+            if last is not None and not 0 < values[0] - last <= max(_LINE_NUMBER_STEPS):
+                break
+            run.append(edges)
+            last = values[-1]
+            index += 1
+        if len(run) >= _LINE_NUMBER_MIN_RUN:
+            return run
+    return []
+
+
+def _column_values(details: list, page) -> dict[str, list[int]]:
+    """The line numbers in *details* (see _find_furniture) by side, from the top down."""
+    page_left, _, page_right, _ = _page_crop_box(page)
+    numbers = [(box, text) for kind, _entry, box, text in details if kind == "line_number"]
+    values: dict[str, list[int]] = {"left": [], "right": []}
+    for box, text in sorted(numbers, key=lambda number: -(number[0][1] + number[0][3])):
+        values[_number_side(box, page_left, page_right)].append(int(text))
+    return values
+
+
+def _shared_sides(edges: Mapping[str, float], columns: list[dict[str, float]]) -> set[str]:
+    """The sides on which a page with these *edges* has its numbers where the *columns* are."""
     enough = max(_LINE_NUMBER_MIN_PAGES, _LINE_NUMBER_MIN_SAME_SHARE * len(columns))
-    sides = {
+    return {
         side
-        for side, edge in _column_edges(entries, boxes, page).items()
+        for side, edge in edges.items()
         if sum(
             abs(other[side] - edge) <= _LINE_NUMBER_SAME_EDGE_PT
             for other in columns
@@ -5130,6 +5189,13 @@ def _with_the_document(entries: list, boxes: dict[int, _Box | None], page) -> li
         )
         >= enough
     }
+
+
+def _with_the_document(entries: list, boxes: dict[int, _Box | None], page) -> list:
+    """The line numbers of *entries* that stand where other pages of the document have theirs."""
+    pdf = getattr(page, "pdf", None)
+    columns = _line_number_columns(pdf) if entries and pdf is not None else []
+    sides = _shared_sides(_column_edges(entries, boxes, page), columns)
     page_left, _, page_right, _ = _page_crop_box(page)
     return [
         entry
@@ -5137,6 +5203,257 @@ def _with_the_document(entries: list, boxes: dict[int, _Box | None], page) -> li
         if (box := boxes[id(entry)]) is not None
         and _number_side(box, page_left, page_right) in sides
     ]
+
+
+class _MarginNumber(NamedTuple):
+    value: int
+    box: _Box
+    entries: list  # its text objects: one, or one for each digit
+    text: str
+
+
+class _ShortPages(NamedTuple):
+    """The pages of a numbered document whose line numbers are too few for a column."""
+
+    step: int
+    places: dict[str, list[float]]  # how far the document's numbers reach in, by side, in order
+    counts: dict[int, set[int]]  # the first number of each such page, and how many it has
+
+
+_NO_SHORT_PAGES = _ShortPages(1, {}, {})
+_LINE_NUMBER_SHORT_PAGES: weakref.WeakKeyDictionary[object, _ShortPages] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _short_pages(pdf) -> _ShortPages:
+    """The pages of *pdf* whose few numbers go on with those of the pages around them.
+
+    A document without line numbers costs a look at three of its pages. Callers hold
+    ``pdfium_lock``.
+    """
+    short = _LINE_NUMBER_SHORT_PAGES.get(pdf)
+    if short is None:
+        columns = _line_number_columns(pdf) if _looks_numbered(pdf) else []
+        short = _read_short_pages(pdf, columns) if columns else _NO_SHORT_PAGES
+        _LINE_NUMBER_SHORT_PAGES[pdf] = short
+    return short
+
+
+def _looks_numbered(pdf) -> bool:
+    if (columns := _LINE_NUMBER_COLUMNS.get(pdf)) is not None:
+        return bool(columns)
+    looks = {int(share * len(pdf)) for share in _LINE_NUMBER_SAMPLE}
+    looks.add(min(_LINE_NUMBER_FRONT_PAGES, len(pdf)) - 1)
+    for index in sorted(looks):
+        try:
+            page = pdf[index]
+            try:
+                if _find_furniture(page, watermark_text=False)[2]:
+                    return True
+            finally:
+                page.close()
+        except Exception:  # noqa: BLE001 - a broken page says nothing
+            logger.debug("Line-number look at page %d failed", index, exc_info=True)
+    return False
+
+
+def _read_short_pages(pdf, columns: list[dict[str, float]]) -> _ShortPages:
+    pages = _LINE_NUMBER_PAGES[pdf]
+    places: dict[str, list[float]] = {"left": [], "right": []}
+    read: dict[int, list[int]] = {}  # the line numbers of each page, from the top down
+    for index, (edges, by_side) in pages.items():
+        shared = sorted(_shared_sides(edges, columns))
+        for side in shared:
+            bisect.insort(places[side], edges[side])
+        if numbers := [value for side in shared for value in by_side[side]]:
+            read[index] = numbers
+    # A cover page can have wider margins, and its numbers stand further out than the others.
+    for side, reach in pages[0][0].items() if 0 in pages else ():
+        if places[side] and reach < places[side][0]:
+            places[side].insert(0, reach)
+    others: dict[int, list[int]] = {}  # the numbers at their places on the other pages
+    for index in range(len(pdf)):
+        if index in read:
+            continue
+        try:
+            page = pdf[index]
+            try:
+                has_column, numbers = _numbers_at(places, page)
+            finally:
+                page.close()
+        except Exception:  # noqa: BLE001 - a broken page has none
+            logger.debug("Line-number scan failed on page %d", index, exc_info=True)
+            continue
+        if numbers:
+            (read if has_column else others)[index] = numbers
+    if not read:
+        return _NO_SHORT_PAGES
+    steps = Counter(lower - upper for values in read.values() for upper, lower in pairwise(values))
+    step = next((step for step, _ in steps.most_common() if step in _LINE_NUMBER_STEPS), 1)
+    counted = _counted_pages(read, others, step, pages.keys())
+    counts: dict[int, set[int]] = {}
+    for index in others.keys() & counted.keys():
+        counts.setdefault(counted[index][0], set()).add(len(counted[index]))
+    return _ShortPages(step, places, counts)
+
+
+def _counted_pages(
+    read: dict[int, list[int]], others: dict[int, list[int]], step: int, columns: Collection[int]
+) -> dict[int, list[int]]:
+    """*read*, the line numbers of the pages with a column, and those among the *others*.
+
+    The numbers of the *others* count lines where they go on from the page before or lead
+    up to the page behind. Before the first page of *read*, and where the pages of *read*
+    begin with the first number, they do so too. *columns* are the pages with a column,
+    also where it stands elsewhere than in the document.
+    """
+    counted = dict(read)
+    order = sorted(read.keys() | others.keys())
+    for way in (1, -1):
+        following: int | None = None
+        for index in order[::way]:
+            if index not in counted and following is not None:
+                numbers = others[index][::way]
+                if at := _counting_on(numbers, following, way * step):
+                    counted[index] = [numbers[n] for n in at][::way]
+            if index in counted:
+                following = counted[index][-1 if way > 0 else 0] + way * step
+    restarts = 2 * sum(numbers[0] in (1, step) for numbers in read.values()) > len(read)
+    begin = min(read)
+    for index, numbers in others.items():
+        if index in counted or not (restarts or index < begin):
+            continue
+        at = max((_counting_on(numbers, first, step) for first in (1, step)), key=len)
+        # Enough of them for a column, but none was found: the entries of a list.
+        is_list = len(at) >= _LINE_NUMBER_MIN_COUNT and index not in columns
+        if len(at) > (0 if restarts else 1) and not is_list:
+            counted[index] = [numbers[n] for n in at]
+    return counted
+
+
+def _numbers_at(places: dict[str, list[float]], page) -> tuple[bool, list[int]]:
+    """Whether *page* has a column of line numbers, and the numbers at their *places* on it."""
+    boxes: dict[int, _Box | None] = {}
+    entries: list = []
+    found = _find_furniture(
+        page,
+        watermark_text=False,
+        walk=entries,
+        text_boxes_out=boxes,
+        min_clean_pairs=_LINE_NUMBER_MIN_CLEAN_PAIRS_NUMBERED,
+    )[2]
+    column = {id(entry) for entry in _with_the_document(found, boxes, page)}
+    numbers = _margin_numbers(page, entries, boxes, places)
+    if column:
+        numbers = [number for number in numbers if id(number.entries[0]) in column]
+    return bool(column and numbers), [number.value for number in numbers]
+
+
+def _counting_on(values: Sequence[int], first: int, step: int) -> list[int]:
+    """Where the numbers that count on from *first* stand in *values*, a few left out perhaps."""
+    found: list[int] = []
+    for n, value in enumerate(values):
+        ahead = value - (values[found[-1]] if found else first)
+        most = 1 + _LINE_NUMBER_MAX_MISSING
+        if (ahead % step == 0 and 0 < ahead // step <= most) if found else ahead == 0:
+            found.append(n)
+    return found
+
+
+def _margin_numbers(
+    page, entries: list, boxes: dict[int, _Box | None], places: dict[str, list[float]]
+) -> list[_MarginNumber]:
+    """The numbers of *page* at the *places* of the document's line numbers, from the top down."""
+    import pypdfium2.raw as pdfium_c
+
+    page_left, _, page_right, _ = _page_crop_box(page)
+    found = [
+        (entry, box)
+        for entry in entries
+        if (box := boxes.get(id(entry))) is not None
+        and _line_number_candidate(box, page_left, page_right)
+    ]
+    if not found or _page_rotation(page) != 0:
+        return []
+    digits = []
+    textpage = page.get_textpage()
+    try:
+        for index, (entry, box) in enumerate(found):
+            text = _text_object_text(pdfium_c, entry[1], textpage).strip()
+            if _LINE_NUMBER_RE.fullmatch(text):
+                digits.append((index, box, text))
+    finally:
+        textpage.close()
+    numbers = [
+        _MarginNumber(int(text), box, [found[index][0] for index in parts], text)
+        for parts, box, text in _joined_digits(digits)
+        if _is_at_a_place(box, page_left, page_right, places)
+    ]
+    if len(numbers) > _LINE_NUMBER_MAX_COUNT:
+        return []
+    return sorted(numbers, key=lambda number: -(number.box[1] + number.box[3]))
+
+
+def _is_at_a_place(
+    box: _Box, page_left: float, page_right: float, places: dict[str, list[float]]
+) -> bool:
+    side = _number_side(box, page_left, page_right)
+    reach = box[2] - page_left if side == "left" else page_right - box[0]
+    known = places.get(side, [])
+    n = bisect.bisect_left(known, reach - _LINE_NUMBER_SAME_EDGE_PT)
+    return n < len(known) and known[n] <= reach + _LINE_NUMBER_SAME_EDGE_PT
+
+
+def _numbers_beside(
+    column: list, page, entries: list, boxes: dict[int, _Box | None], details: list | None
+) -> list:
+    """The line numbers of *page* that are not in the *column* found there.
+
+    They are all of them where a page has too few for a column (see _short_pages). Beside a
+    column they go on from it: set flush left, the numbers from 1000 on reach further in.
+    """
+    pdf = getattr(page, "pdf", None)
+    taken = {id(entry) for entry in column}
+    page_left, _, page_right, _ = _page_crop_box(page)
+    free = [
+        box
+        for entry in entries
+        if id(entry) not in taken
+        and (box := boxes.get(id(entry))) is not None
+        and _line_number_candidate(box, page_left, page_right)
+    ]
+    short = _short_pages(pdf) if pdf is not None and free else _NO_SHORT_PAGES
+    if not (short.counts if not column else short.places):
+        return []
+    if column and not any(_is_at_a_place(box, page_left, page_right, short.places) for box in free):
+        return []
+    numbers = _margin_numbers(page, entries, boxes, short.places)
+    values = [number.value for number in numbers]
+    step = short.step
+    at = [n for n, number in enumerate(numbers) if id(number.entries[0]) in taken]
+    found: list[int] = []
+    if at:
+        above = _counting_on(values[: at[0]][::-1], values[at[0]] - step, -step)
+        below = _counting_on(values[at[-1] + 1 :], values[at[-1]] + step, step)
+        found = [at[0] - 1 - n for n in reversed(above)] + [at[-1] + 1 + n for n in below]
+    elif not column:
+        for first in sorted(short.counts.keys() & set(values)):
+            counted = _counting_on(values, first, step)
+            if len(counted) in short.counts[first] and len(counted) > len(found):
+                found = counted
+    left = [numbers[n] for n in found]
+    # A column that stands elsewhere on the page than in the document is in the details already.
+    known = {id(entry) for _kind, entry, _box, _text in details or ()}
+    _extend_details(
+        details,
+        lambda: [
+            ("line_number", number.entries[0], number.box, number.text)
+            for number in left
+            if id(number.entries[0]) not in known
+        ],
+    )
+    return [entry for number in left for entry in number.entries]
 
 
 def strip_furniture_objects(
@@ -5186,6 +5503,7 @@ def strip_furniture_objects(
         min_clean_pairs=_LINE_NUMBER_MIN_CLEAN_PAIRS_NUMBERED,
     )
     line_numbers = _with_the_document(line_numbers, text_boxes, page)
+    line_numbers += _numbers_beside(line_numbers, page, found, text_boxes, details)
     entries = watermarks + line_numbers
     taken = {id(entry) for entry in entries}
     try:
