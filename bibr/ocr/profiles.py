@@ -290,11 +290,11 @@ def resolve_served_family(
 def cloud_vision_model(backend: str, settings: GlobalSettings) -> str:
     """The vision model the cloud OCR *backend* calls under *settings*.
 
-    ``OCR_VISION_MODEL`` when it is set. Its built-in default is a Gemini model,
-    which only the gemini backend serves, so an unset model follows the backend
-    where bibr has a tested choice: ``--ocr anthropic`` on its own (what the
-    scanned-PDF message and ``bibr doctor`` suggest) used to ask Anthropic for the
-    Gemini model. ``bibr setup`` writes the same model for its hosted route.
+    ``OCR_VISION_MODEL`` when it is set. Its built-in default is the Google
+    vision default (``gemini-helium``), so an unset model follows the selected
+    cloud backend (``claude-haiku-5-5`` for ``anthropic``, ``gpt-6-luna`` for
+    ``openai``, ``gemini-helium`` for ``gemini``). ``bibr setup`` writes the
+    same defaults for hosted routes.
     """
     vision = settings.ocr_vision
     fields_set = getattr(vision, "model_fields_set", None)
@@ -303,6 +303,10 @@ def cloud_vision_model(backend: str, settings: GlobalSettings) -> str:
 
         if backend == "anthropic":
             return DEFAULT_LLM_MODELS["anthropic"]
+        if backend == "openai":
+            return DEFAULT_LLM_MODELS["openai"]
+        if backend == "gemini":
+            return DEFAULT_LLM_MODELS["google"]
     return vision.model
 
 

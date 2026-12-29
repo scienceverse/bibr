@@ -183,11 +183,11 @@ def test_all_bundled_providers_registered():
         assert name in providers.known_providers(), f"{name} not registered"
 
 
-def test_google_provider_call_kwargs_uses_legal_default_thinking_budget():
-    """gemini-3 family models default to thinking-on, which makes the model
-    emit reasoning tokens alongside the structured tool call. Instructor
-    rejects that with 'Instructor does not support multiple function calls'.
-    The provider must always pass an explicit ``thinking_config`` so model
+def test_google_provider_call_kwargs_uses_legal_default_thinking_config():
+    """Gemini models default to thinking-on, which makes the model emit
+    reasoning tokens alongside the structured tool call. Instructor rejects
+    that with 'Instructor does not support multiple function calls'. The
+    provider must always pass an explicit ``thinking_config`` so model
     behavior is deterministic regardless of model version."""
     import os
 
@@ -205,21 +205,25 @@ def test_google_provider_call_kwargs_uses_legal_default_thinking_budget():
             "temperature": 0.0,
             "max_tokens": Settings.llm.max_tokens,
         },
-        "thinking_config": {"thinking_budget": 1},
+        "thinking_config": {"thinking_level": "MINIMAL"},
     }
 
 
 def test_google_provider_thinking_budget_passthrough(monkeypatch):
-    """``Settings.llm.thinking_budget > 0`` must surface as the actual
-    thinking_budget passed through to the Gemini API (mirroring the
-    Anthropic provider)."""
+    """``Settings.llm.thinking_budget > 0`` maps to ``thinking_level`` for
+    Gemini 4 / ``gemini-helium`` and passes through as ``thinking_budget`` for
+    legacy Gemini 2.5/3.x models."""
     from bibr.clients import providers
     from bibr.config import Settings
 
     monkeypatch.setattr(Settings.llm, "thinking_budget", 2048)
     provider = providers.get("google")
     kwargs = provider.call_kwargs(reasoning_effort=None)
-    assert kwargs["thinking_config"] == {"thinking_budget": 2048}
+    assert kwargs["thinking_config"] == {"thinking_level": "MEDIUM"}
+
+    monkeypatch.setattr(Settings.llm, "model", "gemini-3.5-flash-lite")
+    legacy_kwargs = providers.get("google").call_kwargs(reasoning_effort=None)
+    assert legacy_kwargs["thinking_config"] == {"thinking_budget": 2048}
 
 
 def test_openai_provider_honours_reasoning_effort(monkeypatch):

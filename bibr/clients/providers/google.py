@@ -32,6 +32,18 @@ logger = logging.getLogger(__name__)
 #
 # Prefixes, so pinned point releases (``…-001``) inherit their family's rules.
 # Verified against the live API 2026-07-25.
+# Newer Gemini generations (Gemini 4 element models such as ``gemini-helium``
+# and ``gemini-3.7-flash``/``gemini-3.8-flash``) configure reasoning via
+# ``thinkingConfig.thinkingLevel`` instead of the legacy ``thinkingBudget``.
+_THINKING_LEVEL_MINIMAL_PREFIXES: tuple[str, ...] = ("gemini-helium",)
+_THINKING_LEVEL_LOW_PREFIXES: tuple[str, ...] = (
+    "gemini-hydrogen",
+    "gemini-neon",
+    "gemini-carbon",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-4",
+)
 _NO_THINKING_DISABLE: tuple[str, ...] = (
     "gemini-2.5-pro",
     "gemini-3-pro",
@@ -45,6 +57,35 @@ _MIN_THINKING_BUDGET: dict[str, int] = {
     "gemini-2.5-flash-lite": 512,
     "gemini-2.5-pro": 128,
 }
+
+
+def _uses_thinking_level(model: str) -> bool:
+    m = (model or "").strip().lower()
+    return m.startswith(_THINKING_LEVEL_MINIMAL_PREFIXES) or m.startswith(
+        _THINKING_LEVEL_LOW_PREFIXES
+    )
+
+
+def _resolve_thinking_config(model: str, budget: int) -> dict[str, int | str] | None:
+    """Build the ``thinking_config`` payload appropriate for *model* and *budget*.
+
+    Gemini 4 / element-codenamed models (``gemini-helium`` etc.) and 3.7+/3.8+
+    models use ``thinking_level``; earlier Gemini 2.5/3.x models use
+    ``thinking_budget``.
+    """
+    m = (model or "").strip().lower()
+    if _uses_thinking_level(m):
+        if budget < 0:
+            return None
+        if budget == 0:
+            level = "MINIMAL" if m.startswith(_THINKING_LEVEL_MINIMAL_PREFIXES) else "LOW"
+            return {"thinking_level": level}
+        if budget <= 1024:
+            return {"thinking_level": "LOW"}
+        if budget <= 8192:
+            return {"thinking_level": "MEDIUM"}
+        return {"thinking_level": "HIGH"}
+    return {"thinking_budget": _resolve_thinking_budget(model, budget)}
 
 
 def _resolve_thinking_budget(model: str, budget: int) -> int:
@@ -122,10 +163,10 @@ class GoogleProvider:
         # when reasoning is genuinely wanted, or set it negative for dynamic
         # thinking. The request is resolved against the model's own limits —
         # see _resolve_thinking_budget.
-        budget = _resolve_thinking_budget(
+        thinking_config = _resolve_thinking_config(
             self._settings.llm.model, self._settings.llm.thinking_budget
         )
-        return {
+        kwargs: dict = {
             "generation_config": {
                 # Deterministic extraction: temperature 0 (matches the OpenAI
                 # adapter). Title/author/DOI/reference extraction must not vary
@@ -133,5 +174,7 @@ class GoogleProvider:
                 "temperature": 0.0,
                 "max_tokens": max_tokens or self._settings.llm.max_tokens,
             },
-            "thinking_config": {"thinking_budget": budget},
         }
+        if thinking_config is not None:
+            kwargs["thinking_config"] = thinking_config
+        return kwargs

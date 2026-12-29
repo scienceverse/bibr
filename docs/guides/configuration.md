@@ -125,10 +125,10 @@ backend, or set `OCR_BACKEND` to one) for a GLM endpoint. An explicit
 `--ocr gemini`, `openai` or `anthropic` ignores the URL with a warning. A
 cloud vision `OCR_BACKEND` does not override a URL you pass: the run uses
 that server as `paddle-http` and sends no page image to the cloud provider.
-The cloud vision backends call the model in `OCR_VISION_MODEL`. Its default
-(`gemini-3-flash-preview`) is a Gemini model. When the setting is unset,
-`--ocr anthropic` uses `claude-haiku-5-5` instead; with `--ocr openai` set it to
-one of OpenAI's vision models. In `bibr chew` and `bibr batch`, a cloud OCR backend
+The cloud vision backends call the model in `OCR_VISION_MODEL`. When the setting
+is unset, each backend uses its provider default: `gemini-helium` for
+`--ocr gemini`, `claude-haiku-5-5` for `--ocr anthropic`, and `gpt-6-luna` for
+`--ocr openai`. In `bibr chew` and `bibr batch`, a cloud OCR backend
 with no API key stops the run before any model loads. The Python library does not
 check the key first.
 For example:
@@ -206,11 +206,18 @@ fallbacks such as section classification and citation linking: `{{ default_llm_p
 (the default), `openai`, `anthropic`, `groq` (needs `pip install groq`), or
 `ollama` (a local Ollama server). `LLM_MODEL` picks the model for that provider. Left unset, it
 follows the provider: `{{ default_llm_model }}` for `google`,
-`claude-haiku-5-5` for `anthropic`, `gpt-5-nano` for `openai`,
-`llama-3.3-70b-versatile` for `groq` and `gpt-oss:20b` for `ollama`, the same
+`claude-haiku-5-5` for `anthropic`, `gpt-6-luna` for `openai`,
+`qwen/qwen3.8-27b` for `groq` and `qwen4:35b-a3b` for `ollama`, the same
 models `bibr setup` writes. An `openai` provider pointed at your own server
 with `LLM_BASE_URL` keeps `{{ default_llm_model }}`, so name the served model
 there.
+
+Recommended current models for hosted and OpenAI-compatible setups include
+**Claude 5.5 Haiku** (`claude-haiku-5-5`), **GPT-6 Luna** (`gpt-6-luna`),
+**Gemini Helium** (`gemini-helium`), **Muse Ember 1.1** (`muse-ember-1.1` /
+`meta/muse-ember-1.1`), **Muse Glimmer 1.5** (`meta/muse-glimmer-1.5` /
+`muse-glimmer-1.5-30b`), **Qwen 4 A3B** (`qwen4:35b-a3b` / `qwen4-35b-a3b`),
+and **Mistral 5 Nano** (`mistral-5-nano`).
 
 The key each provider reads is in [Start here](#start-here).
 

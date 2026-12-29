@@ -258,6 +258,19 @@ def test_openai_provider_omits_temperature_for_reasoning_models(model):
     assert "temperature" not in kwargs
 
 
+def test_openai_provider_maps_minimal_to_none_for_gpt_6_luna():
+    from bibr.clients import providers
+
+    settings = GlobalSettings(llm={"provider": "openai", "model": "gpt-6-luna"})
+    kwargs = providers.get("openai", settings=settings).call_kwargs(None)
+    assert kwargs["reasoning_effort"] == "none"
+    assert kwargs["temperature"] == 0.0
+
+    reasoning_kwargs = providers.get("openai", settings=settings).call_kwargs("low")
+    assert reasoning_kwargs["reasoning_effort"] == "low"
+    assert "temperature" not in reasoning_kwargs
+
+
 @pytest.mark.parametrize("model", ["gpt-4o-mini", "gpt-4.1-mini", "gpt-5-chat-latest"])
 def test_openai_provider_keeps_temperature_for_sampling_models(model):
     from bibr.clients import providers

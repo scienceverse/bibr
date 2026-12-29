@@ -25,20 +25,38 @@ _MODE_ALIASES = {
 }
 
 
-_OPENAI_REASONING_PREFIXES: tuple[str, ...] = ("o1", "o3", "o4", "gpt-5")
+_OPENAI_REASONING_PREFIXES: tuple[str, ...] = ("o1", "o3", "o4", "gpt-5", "gpt-6")
+# Models whose lowest reasoning effort is ``none`` rather than ``minimal``.
+_OPENAI_NONE_EFFORT_PREFIXES: tuple[str, ...] = ("gpt-5.1", "gpt-5.2", "gpt-5.4", "gpt-6")
+
+
+def _normalize_openai_model(model: str) -> str:
+    m = (model or "").strip().lower()
+    if m.startswith("openai/"):
+        m = m[len("openai/") :]
+    return m
+
+
+def _resolve_reasoning_effort(model: str, effort: str | None) -> str | None:
+    """Map legacy ``minimal`` onto ``none`` for GPT-6 / GPT-5.1+ models."""
+    if not effort:
+        return effort
+    m = _normalize_openai_model(model)
+    if effort.strip().lower() == "minimal" and m.startswith(_OPENAI_NONE_EFFORT_PREFIXES):
+        return "none"
+    return effort
 
 
 def _rejects_temperature(model: str, effort: str | None) -> bool:
     """Whether a real OpenAI model rejects explicit ``temperature`` values.
 
-    OpenAI's reasoning families (``o1``, ``o3``, ``o4``, ``gpt-5`` including
-    ``gpt-5-nano`` and ``gpt-5-mini``) answer ``temperature=0.0`` with HTTP 400.
+    OpenAI's reasoning families (``o1``, ``o3``, ``o4``, ``gpt-5``, ``gpt-6``)
+    answer ``temperature=0.0`` with HTTP 400 when reasoning is enabled.
     Non-reasoning ``gpt-5-chat*`` aliases still accept ``temperature``, as do
-    ``gpt-5.1``/``gpt-5.2`` when reasoning is explicitly disabled (``none``).
+    ``gpt-5.1``/``gpt-5.2``/``gpt-5.4``/``gpt-6`` when reasoning is disabled
+    (``none``).
     """
-    m = (model or "").strip().lower()
-    if m.startswith("openai/"):
-        m = m[len("openai/") :]
+    m = _normalize_openai_model(model)
     if not m or m.startswith("gpt-5-chat"):
         return False
     is_reasoning = any(
@@ -47,7 +65,10 @@ def _rejects_temperature(model: str, effort: str | None) -> bool:
     )
     if not is_reasoning:
         return False
-    return not (m.startswith(("gpt-5.1", "gpt-5.2")) and (effort or "").strip().lower() == "none")
+    resolved = _resolve_reasoning_effort(m, effort)
+    return not (
+        m.startswith(_OPENAI_NONE_EFFORT_PREFIXES) and (resolved or "").strip().lower() == "none"
+    )
 
 
 def _resolve_instructor_mode(raw: str) -> instructor.Mode:
@@ -103,10 +124,15 @@ class OpenAIProvider:
         return bound_sdk_client(client, self._settings)
 
     def call_kwargs(self, reasoning_effort: str | None, max_tokens: int | None = None) -> dict:
-        effort = (
+        raw_effort = (
             reasoning_effort
             if reasoning_effort is not None
             else self._settings.llm.reasoning_effort
+        )
+        effort = (
+            raw_effort
+            if self._settings.llm.base_url
+            else _resolve_reasoning_effort(self._settings.llm.model, raw_effort)
         )
         kwargs: dict = {}
         if self._settings.llm.base_url or not _rejects_temperature(

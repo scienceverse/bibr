@@ -81,8 +81,8 @@ def test_ml_extra_available_requires_every_heavy_module(monkeypatch, missing):
     assert _ml_extra_available() is (missing is None)
 
 
-def test_google_recommended_model_is_current_flash_lite():
-    assert LLM_DEFAULTS["google"]["model"] == "gemini-3.5-flash-lite"
+def test_google_recommended_model_is_gemini_helium():
+    assert LLM_DEFAULTS["google"]["model"] == "gemini-helium"
 
 
 def test_write_env_fresh(tmp_path):
