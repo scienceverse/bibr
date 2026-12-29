@@ -246,6 +246,105 @@ def test_a_cut_abstract_is_not_tagged_again_when_the_next_page_holds_no_text(lab
     assert tagger.windows == [0]
 
 
+# --- an abstract on the last page of its window that is read in part
+
+WHOLE = "We counted the reeds along the quiet rivers of the plain over nine summers."
+# The sentence the page breaks off in; the tagger leaves it out where it sees no more of it.
+BEGUN = "The reeds grew taller where the water ran slowly and"
+ENDED = "the banks were soft, and they thinned where it ran fast."
+
+
+def _last_page_paper(
+    behind: tuple[str, str] | None = None, *, page: int = 1, tail: str = "", ended: str = ENDED
+):
+    """The abstract, ``tail`` in its box and the box ``behind`` it, before a page break."""
+    rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"))
+    rows += _front(("text", "Contact: Ana Ruiz, River Board"), page=page)
+    rows += _front(("abstract", f"{WHOLE} {tail}"), *([behind] if behind else []), page=page)
+    rows += _front(("footer", "Reed Review 4"), page=page)
+    rows += _front(("text", ended), ("text", "The next section of the paper"), page=page + 1)
+    return rows
+
+
+def _last_page_tagger(*later: str):
+    head = [("TITLE", TITLE, 1.0), ("GIVEN", "Ana", 1.0), ("FAMILY", "Ruiz", 1.0)]
+    return _WindowTagger(
+        {0: [*head, ("ABSTRACT", WHOLE, 1.0)], 1: [("ABSTRACT", text, 1.0) for text in later]}
+    )
+
+
+@pytest.mark.parametrize("own_box", [False, True], ids=["same-box", "own-box"])
+def test_an_abstract_with_text_left_out_behind_it_is_read_on(own_box):
+    paper = _last_page_paper(("text", BEGUN)) if own_box else _last_page_paper(tail=BEGUN)
+    tagger = _last_page_tagger(WHOLE, BEGUN, ENDED)
+    got = tag_front_matter(tagger, paper, rules=True)
+    assert got.title_keywords.abstract == f"{WHOLE} {BEGUN} {ENDED}"
+    assert got.title_keywords.title == TITLE
+    assert tagger.windows == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ("behind", "tail"),
+    [
+        (None, ""),
+        (None, "Keywords: reeds, rivers"),
+        (("text", "Key words: reeds, rivers"), ""),
+        (("text", "Palabras clave: juncos, ríos"), ""),
+        (("text", "Słowa kluczowe: trzciny, rzeki"), ""),
+        (("paragraph_title", "Significance Statement"), ""),
+    ],
+    ids=[
+        "nothing",
+        "keywords-in-the-box",
+        "keywords",
+        "palabras-clave",
+        "słowa-kluczowe",
+        "heading",
+    ],
+)
+def test_an_abstract_with_nothing_left_out_behind_it_is_not_read_again(behind, tail):
+    tagger = _last_page_tagger(WHOLE, ENDED)
+    got = tag_front_matter(tagger, _last_page_paper(behind, tail=tail), rules=True)
+    assert got.title_keywords.abstract == WHOLE
+    assert tagger.windows == [0]
+
+
+def test_an_abstract_read_again_is_kept_when_the_longer_one_closes_no_sentence():
+    # A running head or the keywords, taken with it from the pages that follow.
+    tagger = _last_page_tagger(WHOLE, "RIVERS AND REEDS")
+    paper = _last_page_paper(("text", "RIVERS AND REEDS"), ended="Reeds line many rivers.")
+    got = tag_front_matter(tagger, paper, rules=True)
+    assert got.title_keywords.abstract == WHOLE
+    assert tagger.windows == [0, 1]
+
+
+def test_an_abstract_before_the_last_page_of_its_window_is_not_read_again():
+    tagger = _last_page_tagger(WHOLE, BEGUN, ENDED)
+    got = tag_front_matter(tagger, _last_page_paper(page=0, tail=BEGUN), rules=True)
+    assert got.title_keywords.abstract == WHOLE
+    assert tagger.windows == [0]
+
+
+def test_an_abstract_that_started_a_page_earlier_is_not_read_again():
+    # The window from its last page would not hold its first words.
+    rows = _front(("doc_title", TITLE), ("text", "Ana Ruiz"), ("abstract", CUT))
+    rows += _front(("abstract", REST), ("text", BEGUN), page=1)
+    rows += _front(("text", "The next section of the paper"), page=2)
+    tagger = _WindowTagger(
+        {0: [("TITLE", TITLE, 1.0), ("ABSTRACT", CUT, 1.0), ("ABSTRACT", REST, 1.0)]}
+    )
+    got = tag_front_matter(tagger, rows, rules=True)
+    assert got.title_keywords.abstract == f"{CUT} {REST}"
+    assert tagger.windows == [0]
+
+
+def test_an_abstract_read_in_part_stays_without_the_rules():
+    tagger = _last_page_tagger(WHOLE, BEGUN, ENDED)
+    got = tag_front_matter(tagger, _last_page_paper(tail=BEGUN), rules=False)
+    assert got.title_keywords.abstract == WHOLE
+    assert tagger.windows == [0]
+
+
 # --- an abstract with a page of its own
 
 STATEMENT = (

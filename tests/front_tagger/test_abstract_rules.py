@@ -812,6 +812,8 @@ def test_an_untagged_mark_at_the_page_break_does_not_end_the_abstract(mark):
         f"Background: {BODY}. Methods: {BODY}.",
         f"OBJECTIVE: {BODY}. DESIGN, SETTING, AND PARTICIPANTS: {BODY}.",
         f"Purpose: {BODY}. Methods: {BODY}. Results: {BODY}.",
+        f"Introduction {BODY}.",
+        f"Background {BODY}. Methods {BODY}.",
     ],
 )
 def test_an_abstract_in_parts_without_its_last_one_goes_on(parts):
@@ -829,6 +831,8 @@ def test_an_abstract_in_parts_without_its_last_one_goes_on(parts):
         f"Methods: {BODY}. Findings: {BODY}. Interpretation: {BODY}. Funding: None.",
         f"Aims: {BODY}. Results: {BODY}. Clinical implications: {BODY}.",
         f"{BODY}. The methods are these: {BODY}.",
+        f"Background {BODY}. Methods {BODY}. Conclusions {BODY}.",
+        f"{BODY}. Results like these are rare.",
     ],
 )
 def test_an_abstract_with_its_last_part_is_whole(parts):
