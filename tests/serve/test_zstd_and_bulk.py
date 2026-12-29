@@ -410,6 +410,9 @@ async def test_serve_routes_bibr_archive_opt_in(tmp_path):
     assert resolve_response_format(None, f"{ARCHIVE_MIMETYPE}, application/json;q=0.9") == "bibr"
     assert resolve_response_format(None, f"application/json, {ARCHIVE_MIMETYPE};q=0.1") == "json"
     assert resolve_response_format(None, f"{ARCHIVE_MIMETYPE};q=0, application/json") == "json"
+    # The header that Java's HttpURLConnection sends when nobody sets one.
+    java = "text/html, image/gif, image/jpeg, *; q=.2, */*; q=.2"
+    assert resolve_response_format(None, java) == "json"
     with pytest.raises(NotAcceptableFormatError):
         resolve_response_format(None, f"{ARCHIVE_MIMETYPE}2")
     with pytest.raises(NotAcceptableFormatError):

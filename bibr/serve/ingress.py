@@ -111,7 +111,8 @@ _WINDOWS_RESERVED_STEMS = frozenset(
         *(f"lpt{i}" for i in range(1, 10)),
     }
 )
-_QVALUE_RE = re.compile(r"^(?:0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)$")
+# "*/*; q=.2" without the zero is what Java's HttpURLConnection sends by itself.
+_QVALUE_RE = re.compile(r"^(?:0(?:\.[0-9]{0,3})?|\.[0-9]{1,3}|1(?:\.0{0,3})?)$")
 _SUPPORTED_RESPONSE_MEDIA_TYPES: tuple[tuple[str, str, int], ...] = (
     ("json", "application/json", 3),
     ("bibr", ARCHIVE_MEDIA_TYPE, 2),
