@@ -179,8 +179,9 @@ the [limitations page](LIMITATIONS.md).
   In manuscripts from PsyArXiv, this concerned about one landscape table in six. Of 477 cells with letters
   out of order, 42 are left.
 - A table that goes on over the page is one table, also when it is printed sideways or when only a note
-  says so. A row that the end of the page leaves alone stays in its table, and notes such as "(Continued)" are
-  no text. More tables have their label and title. A note below the last row gets a row of its own.
+  says so. A page with other columns stays a table of its own. A row that the end of the page leaves alone
+  stays in its table, and notes such as "(Continued)" are no text. More tables have their label and title. A
+  note below the last row gets a row of its own.
 - A name in the first column that stands for several rows is repeated in `contents` for each of them.
 - Table cells no longer hold an invalid character (U+FFFE) where a word is divided, which stopped three
   of Metacheck's p-value modules in R.

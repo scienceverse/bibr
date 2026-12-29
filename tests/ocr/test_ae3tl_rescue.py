@@ -364,7 +364,7 @@ class TestAe3tlTableRescue:
 
 
 class TestStrengthenedAcceptanceGate:
-    def test_missing_comparison_operator_in_text_heavy_table_is_rejected(self):
+    def test_missing_comparison_operator_in_text_heavy_table_is_doubtful(self):
         # Text-heavy table where >95% of characters survive, but "<" is left outside all columns!
         dets = [
             (1, 0.99, (0.00, 0.00, 0.55, 1.00)),
@@ -386,9 +386,10 @@ class TestStrengthenedAcceptanceGate:
         pred = decode_table_objects(_objs(dets), words)
         assert pred.kept > 0.95
         assert pred.operators_lost >= 1
-        assert reason_to_keep_text_layer(pred) == "operators_lost"
+        assert pred.doubtful
+        assert reason_to_keep_text_layer(pred) is None
 
-    def test_operator_split_across_adjacent_columns_is_rejected(self):
+    def test_operator_split_across_adjacent_columns_is_doubtful(self):
         # "<" lands in col 1 while "0.001" lands in col 2 (100% char retention!).
         dets = [
             (1, 0.99, (0.00, 0.00, 0.50, 1.00)),
@@ -409,7 +410,8 @@ class TestStrengthenedAcceptanceGate:
         pred = decode_table_objects(_objs(dets), words)
         assert pred.kept == 1.0
         assert pred.operators_lost >= 1
-        assert reason_to_keep_text_layer(pred) == "operators_lost"
+        assert pred.doubtful
+        assert reason_to_keep_text_layer(pred) is None
 
     def test_missing_body_number_in_text_heavy_table_is_rejected(self):
         dets = [
@@ -467,10 +469,10 @@ class TestStrengthenedAcceptanceGate:
             ("0.015", 0.80, 0.78, 0.92, 0.88),
         ]
         pred = decode_table_objects(_objs(dets), words)
-        assert pred.numbers_displaced >= 1
-        assert reason_to_keep_text_layer(pred) == "numbers_displaced"
+        assert (pred.numbers, pred.numbers_below) == (2, 1)
+        assert reason_to_keep_text_layer(pred) == "numbers_lost"
 
-    def test_dropped_superscript_word_is_rejected(self):
+    def test_dropped_superscript_word_is_doubtful(self):
         dets = [
             (1, 0.99, (0.00, 0.00, 0.55, 1.00)),
             (1, 0.99, (0.56, 0.00, 0.75, 1.00)),
@@ -489,9 +491,10 @@ class TestStrengthenedAcceptanceGate:
         pred = decode_table_objects(_objs(dets), words, words_html=htmls)
         assert pred.kept > 0.95
         assert pred.superscripts_lost >= 1
-        assert reason_to_keep_text_layer(pred) == "superscripts_lost"
+        assert pred.doubtful
+        assert reason_to_keep_text_layer(pred) is None
 
-    def test_same_body_line_split_across_disjoint_rows_is_rejected(self):
+    def test_same_body_line_split_across_disjoint_rows_is_doubtful(self):
         # Row boundary cuts between "Treatment" and "18.7" on the same printed line,
         # while the upper row also owns another printed line so post-NMS cannot merge it.
         dets = [
@@ -522,7 +525,39 @@ class TestStrengthenedAcceptanceGate:
         ]
         pred = decode_table_objects(_objs(dets), words)
         assert pred.numbers_displaced >= 1
-        assert reason_to_keep_text_layer(pred) == "numbers_displaced"
+        assert pred.numbers_below == 0
+        assert pred.doubtful
+        assert reason_to_keep_text_layer(pred) is None
+
+    @pytest.mark.parametrize(
+        ("beside", "below", "reason"),
+        [(1, 0, None), (2, 0, "numbers_lost"), (0, 1, None), (1, 1, "numbers_lost")],
+    )
+    def test_a_tenth_of_the_numbers_may_stand_in_no_cell(self, beside, below, reason):
+        """A stray number is no reason for the weaker reading, a column without a box is."""
+        lefts = (0.00, 0.15, 0.30, 0.45)
+        dets = [
+            *((1, 0.99, (x, 0.00, x + 0.13, 1.00)) for x in lefts),
+            *((2, 0.99, (0.0, i / 16, 1.0, (i + 0.95) / 16)) for i in range(13)),
+            (3, 0.95, (0.00, 0.00, 1.00, 0.06)),
+        ]
+        table = [("Pond", "Season", "Weather", "Herons")]
+        table += [("Mill pond", "Summer", "Light rain", f"{i}.5") for i in range(12)]
+        tops = [i / 16 + 0.01 for i in range(13)]
+        if below:
+            table.append(("Last pond", "Winter", "Heavy snow", "9.3"))
+            tops.append(0.93)
+        words = [
+            (text, x + 0.01, y, x + 0.12, y + 0.04)
+            for row, y in zip(table, tops, strict=True)
+            for text, x in zip(row, lefts, strict=True)
+        ]
+        words += [("0.7", 0.90, y, 0.94, y + 0.04) for y in tops[1 : beside + 1]]
+        pred = decode_table_objects(_objs(dets), words)
+        assert (pred.numbers, pred.numbers_lost, pred.numbers_below) == (12 + beside, beside, below)
+        assert pred.kept > 0.95
+        assert pred.doubtful
+        assert reason_to_keep_text_layer(pred) == reason
 
     def test_missing_value_dash_next_to_number_column_is_not_false_operator_split(self):
         dets = [
@@ -910,7 +945,7 @@ class TestPhase2Ae3tlRegressionFixes:
             (1, 1, 0, 0): "Row1",
             (1, 1, 1, 1): corrupted,
         }
-        nums_lost, ops_lost, sups_lost, displaced = _compute_fidelity_diagnostics(
+        nums_lost, ops_lost, sups_lost, displaced, below = _compute_fidelity_diagnostics(
             rows=rows,
             cols=cols,
             n_hdr=1,
@@ -926,7 +961,7 @@ class TestPhase2Ae3tlRegressionFixes:
         assert (nums_lost > 0) is expect_num_loss
         assert (ops_lost > 0) is expect_op_loss
         assert sups_lost == 0
-        assert displaced == 0
+        assert displaced == below == 0
 
     def test_rotation_aspect_uses_physical_crop_pixels_and_requires_vertical_words(self):
         from bibr.ocr.table_tsr import crop_pixel_size

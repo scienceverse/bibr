@@ -434,53 +434,83 @@ class TestMergeTableContinuations:
         tables = [_tbl(1, 4, "Table 2. Plant-mediated gold systems"), _tbl(2, 5, caption)]
         assert len(merge_table_continuations(tables)) == 2
 
-    def test_a_wider_continuation_page_is_joined_by_position(self):
-        """A page read with another column count is still a page of the table
-        its caption names; the first page's rows end in empty cells."""
-        df_wide = pd.DataFrame([["a", "b", "c"]], columns=["x", "y", "z"])
-        tables = [
-            _tbl(1, 4, "Table 2 Caption"),
-            _tbl(2, 5, "Table 2 Caption (Continued)", df_wide),
+    @pytest.mark.parametrize(
+        ("first", "page"),
+        [
+            # The second half of a correlation matrix: other variables as columns.
+            (["", "M", "SD", "1", "2"], ["", "3", "4"]),
+            # Two further studies as columns.
+            (["Item", "Doe [1]", "Roe [2]", "Poe [3]"], ["Item", "Loe [4]", "Moe [5]"]),
+            # Two columns read as one, and one read as two.
+            (["Study", "Country", "Sample", "Setting"], ["Study", "Country", "Sample Setting"]),
+            (["Study", "Sample"], ["Study", "", "Sample"]),
+            # One group's columns, and nothing says whose they are.
+            (["Item", "M", "SD", "M", "SD"], ["Item", "M", "SD"]),
+            # The same names in another order.
+            (["Item", "M", "SD", "p"], ["Item", "p", "M"]),
+            # No names.
+            (["Item", "M", "SD"], [0, 1]),
+            (["Item", "M", "SD"], ["", ""]),
+        ],
+    )
+    def test_a_page_with_other_columns_stays_a_table_of_its_own(self, first, page):
+        """Joined by position, its values would stand under the names of other columns."""
+        above = pd.DataFrame([[f"a{i}" for i in range(len(first))]], columns=first)
+        below = pd.DataFrame([[f"b{i}" for i in range(len(page))]], columns=page)
+        tables = [_tbl(1, 4, "Table 2. Ponds", above), _tbl(2, 5, "Table 2. Cont.", below)]
+        out = merge_table_continuations(tables)
+        assert [list(table.df.columns) for table in out] == [first, page]
+        assert [table.df.values.tolist() for table in out] == [
+            above.values.tolist(),
+            below.values.tolist(),
         ]
+        assert [table.table_id for table in out] == [1, 2]
+
+    @pytest.mark.parametrize(
+        ("first", "page", "row"),
+        [
+            # The page lacks the first column, or the last, or one in between.
+            (["", "Question", "N", "%"], ["Question", "N", "%"], ["", "b0", "b1", "b2"]),
+            (["Item", "M", "SD", "Note"], ["Item", "M", "SD"], ["b0", "b1", "b2", ""]),
+            (["Item", "M", "SD", "p"], ["item", "SD", "P"], ["b0", "", "b1", "b2"]),
+            # One name printed over two columns.
+            (["Study", "Group", "Group", "N"], ["Study", "Group", "N"], ["b0", "b1", "", "b2"]),
+            (["Item", "Boys / M", "Boys / SD"], ["M", "SD"], ["", "b0", "b1"]),
+        ],
+    )
+    def test_a_page_with_fewer_columns_is_joined_by_their_names(self, first, page, row):
+        above = pd.DataFrame([[f"a{i}" for i in range(len(first))]], columns=first)
+        below = pd.DataFrame([[f"b{i}" for i in range(len(page))]], columns=page)
+        tables = [_tbl(1, 4, "Table 2. Ponds", above), _tbl(2, 5, "Table 2. Cont.", below)]
         (table,) = merge_table_continuations(tables)
-        assert list(table.df.columns) == ["c1", "c2", "Unnamed: 2"]
-        assert table.df.values.tolist() == [["x", "y", ""], ["x", "y", "z"], ["a", "b", "c"]]
+        assert list(table.df.columns) == first
+        assert table.df.values.tolist() == [*above.values.tolist(), row]
         assert table.tbl_html.count("<table") == 2
-        assert table.page_number == 4
 
-    def test_a_narrower_continuation_page_ends_in_empty_cells(self):
-        first = pd.DataFrame([["a", "1", "2"]], columns=["Species", "Uses", "Parts"])
-        narrow = pd.DataFrame([["b", "3"]], columns=["Species", "Uses Parts"])
+    def test_a_page_joins_the_last_part_with_its_columns(self):
+        """The rest of each half of a correlation matrix goes to that half."""
+        left, right = ["", "M", "1"], ["", "2"]
+        pages = [(left, "a"), (right, "b"), (left, "c"), (right, "d")]
         tables = [
-            _tbl(1, 4, "Table 2. Species", first),
-            _tbl(2, 5, "Table 2. Cont.", narrow),
-            _tbl(3, 6, "Table 2. Cont.", first.replace("a", "c")),
+            _tbl(
+                n,
+                n + 3,
+                "Table 1. Ponds" if n == 1 else "Table 1 (continued)",
+                pd.DataFrame([[f"{row}{i}" for i in range(len(names))]], columns=names),
+            )
+            for n, (names, row) in enumerate(pages, 1)
         ]
-        (table,) = merge_table_continuations(tables)
-        assert list(table.df.columns) == ["Species", "Uses", "Parts"]
-        # The narrow page repeats the header's words, so no header row comes back.
-        assert table.df.values.tolist() == [["a", "1", "2"], ["b", "3", ""], ["c", "1", "2"]]
-
-    def test_a_headerless_page_of_another_width_restores_no_header(self):
-        first = pd.DataFrame([["a", "1", "2"]], columns=["Species", "Uses", "Parts"])
-        headerless = pd.DataFrame([["b", "3"]])
-        tables = [_tbl(1, 4, "Table 2. Species", first), _tbl(2, 5, "Table 2. Cont.", headerless)]
-        (table,) = merge_table_continuations(tables)
-        assert table.df.values.tolist() == [["a", "1", "2"], ["b", "3", ""]]
-
-    def test_a_ragged_join_keeps_several_header_levels(self):
-        first = pd.DataFrame(
-            [["a", "1"]], columns=pd.MultiIndex.from_tuples([("Group", "Name"), ("Group", "N")])
-        )
-        wide = pd.DataFrame([["b", "2", "3"]], columns=["Name", "N", "Group"])
-        tables = [_tbl(1, 4, "Table 2. Groups", first), _tbl(2, 5, "Table 2. Cont.", wide)]
-        (table,) = merge_table_continuations(tables)
-        assert list(table.df.columns) == [
-            ("Group", "Name"),
-            ("Group", "N"),
-            ("Unnamed: 2", "Unnamed: 2"),
+        out, remap = merge_table_continuations_with_remap(tables)
+        assert [table.df.values.tolist() for table in out] == [
+            [["a0", "a1", "a2"], ["c0", "c1", "c2"]],
+            [["b0", "b1"], ["d0", "d1"]],
         ]
-        assert table.df.values.tolist() == [["a", "1", ""], ["b", "2", "3"]]
+        assert remap == {
+            "table:1": "table:1",
+            "table:2": "table:2",
+            "table:3": "table:1",
+            "table:4": "table:2",
+        }
 
     def test_headerless_continuation_recovers_promoted_header_row(self):
         """A continuation page with no header row has its first data row
