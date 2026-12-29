@@ -10,7 +10,9 @@ still missing.
 
 A sentence counts when it offers data, code or materials (its subject, "can be found",
 "have been deposited") and names the place: an address, a repository or a request to
-the authors. English only.
+the authors. What the next sentence holds back ("The raw data cannot be shared.") is
+taken with it, but is no statement alone: such sentences are often about the data of
+others. English only.
 """
 
 from __future__ import annotations
@@ -89,6 +91,22 @@ _NOT_THE_SUBJECT = re.compile(
     r"existing|few|many|multiple|numerous|other|several|similar|some|such|various)\b",
     re.IGNORECASE,
 )
+# "The raw data cannot be made public." The past tense is about the study: "Ages were not
+# available for all of them."
+_HELD_BACK = re.compile(
+    r"\b(?:are|can|could|is|may|will|would)\s*not\s+(?:(?:\w+ly|be|made|yet)\s+){0,4}"
+    r"(?:accessible|available|deposited|disclosed|distributed|posted|provided|public|published|"
+    r"released|shared)\b",
+    re.IGNORECASE,
+)
+# "We do not share the raw data", "It is not feasible to make the code public."
+_NOT_GIVEN = re.compile(
+    r"\b(?:(?:authors|we)\b.{0,100}?\b(?:can|could|do|may|will|would)\s*not|"
+    r"not (?:able|allowed|feasible|permitted|possible) to|unable to)\s+(?:\w+ ){0,3}"
+    r"(?:deposit|disclose|distribute|post|publish|release|share|"
+    r"make(?=.{0,80}\b(?:accessible|available|public)))\b",
+    re.IGNORECASE,
+)
 # Between two sentences of one row; not behind "Dr." or "no.".
 _SENTENCE_BREAK = re.compile(r"(?<=\S{3}[.!?])\s+(?=[A-Z])")
 _ANY_ADDRESS = re.compile(_ADDRESS, re.IGNORECASE)
@@ -160,6 +178,14 @@ def offer_in(text: str) -> Offer | None:
     return None
 
 
+def _holds_back(sentence: str) -> bool:
+    """Whether a sentence says that data, code or materials are not given away."""
+    if _HELD_BACK.search(sentence):
+        return _THING.search(sentence) is not None
+    not_given = _NOT_GIVEN.search(sentence)
+    return not_given is not None and _THING.search(sentence, not_given.end()) is not None
+
+
 def _offers_in(row: str) -> list[tuple[str, Offer | None]]:
     """The sentences of a row, each with what it offers.
 
@@ -173,9 +199,15 @@ def told_in(row: str) -> str:
     sentences = _offers_in(row)
     offering = [i for i, (_, offer) in enumerate(sentences) if offer]
     if not offering:
-        # Only the address, or a sentence with its address in the next row.
+        # Only the address, a sentence with its address in the next row, or one that holds
+        # something back.
         return row
-    return " ".join(sentence for sentence, _ in sentences[offering[0] : offering[-1] + 1])
+    first, last = offering[0], offering[-1]
+    if first and _holds_back(sentences[first - 1][0]):
+        first -= 1
+    if last + 1 < len(sentences) and _holds_back(sentences[last + 1][0]):
+        last += 1
+    return " ".join(sentence for sentence, _ in sentences[first : last + 1])
 
 
 def add_data_sentence(
@@ -184,8 +216,9 @@ def add_data_sentence(
     """The resolution with the sentence that says where the data are, if nothing else does.
 
     Of several sentences the first that names data is taken, else the first about code
-    or materials, together with such sentences right before and behind it. A list without
-    a verb ("Data: https://...") comes after a sentence of the same kind.
+    or materials, together with such sentences right before and behind it and with one that
+    says what is held back. A list without a verb ("Data: https://...") comes after a
+    sentence of the same kind.
     """
     from bibr.extract.integrity_statements import (
         IntegrityStatementCandidate,
@@ -230,12 +263,24 @@ def add_data_sentence(
     def beside(i: int) -> bool:
         return i in offers and rows[i].section_id == rows[chosen].section_id
 
+    def holds_back(i: int) -> bool:
+        return (
+            0 <= i < len(rows)
+            and rows[i].section_id == rows[chosen].section_id
+            and not _SENTENCE_BREAK.search(texts[i])
+            and _holds_back(texts[i])
+        )
+
     first = last = chosen
     while beside(first - 1):
         first -= 1
     while beside(last + 1):
         last += 1
     if goes_on(last):
+        last += 1
+    if holds_back(first - 1):
+        first -= 1
+    if holds_back(last + 1):
         last += 1
     told = rows[first : last + 1]
     section = sections.get(rows[chosen].section_id)

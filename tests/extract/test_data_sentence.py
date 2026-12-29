@@ -261,6 +261,75 @@ def test_a_neighbour_in_another_section_is_left_out():
 
 
 @pytest.mark.parametrize(
+    "held",
+    [
+        "The raw data cannot be made publicly available.",
+        "However, the raw data will not be shared.",
+        "The data were collected on the condition that they will not be openly shared.",
+        "The raw data are not yet accessible.",
+        "The recipes and the code can not be made available.",
+        "The data could not be deposited in an archive.",
+        "The data may not be disclosed.",
+        "The stimuli would not be released by their owners.",
+        "The code is not public.",
+        "The materials cannot be distributed.",
+        "The raw data cannot be posted online.",
+        "The raw data will not be provided.",
+        "The raw data cannot be published.",
+        # Who does not give them.
+        "We show the code but do not share participant data.",
+        "The authors could not release the raw data.",
+        "We can not distribute the raw data.",
+        "We may not disclose the raw data.",
+        "We will not post the raw data.",
+        "We would not publish the raw data without their consent.",
+        "We are unable to deposit the raw data.",
+        "It is not possible to share the raw data.",
+        "We are not permitted to publicly share the raw data.",
+        "We are not allowed to share the stimuli.",
+        "We are not able to make the raw data accessible.",
+        "It is not feasible to make the code openly available.",
+        "It is not feasible to make the code public.",
+    ],
+)
+def test_what_is_held_back_goes_with_the_sentence_beside_it(held):
+    other = "We asked 40 people."
+    for told in ([_CODE, held], [held, _CODE]):
+        statement = " ".join(told)
+        assert _statement(_paper(("Methods", _METHODS, [other, *told, other]))) == statement
+        assert told_in(f"{other} {statement} {other}") == statement
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [
+        "Ages were not available for two of the data sets.",
+        "The preprint is not available yet.",
+        "The data do not provide evidence for this view.",
+        "The two data sets do not share any items.",
+        "The two studies do not share the same materials.",
+        "We do not make assumptions about the data.",
+        "Using the same materials, we could not publish the first study.",
+    ],
+)
+def test_a_neighbour_that_holds_nothing_back_is_left_out(beside):
+    assert _statement(_paper(("Methods", _METHODS, [beside, _CODE, beside]))) == _CODE
+    assert told_in(f"{beside} {_CODE} {beside}") == _CODE
+
+
+def test_what_is_held_back_elsewhere_is_left_out():
+    held = "The raw data cannot be shared."
+    other = "We asked 40 people."
+    assert _statement(_paper(("Methods", _METHODS, [other, held]))) is None
+
+    for rows in ([_CODE, other, held], [held, other, _CODE], [_CODE, f"{other} {held} {other}"]):
+        assert _statement(_paper(("Methods", _METHODS, rows))) == _CODE
+        assert told_in(" ".join(rows)) == _CODE
+    contents = _paper(("Methods", _METHODS, [_CODE]), ("Results", CanonicalSection.RESULTS, [held]))
+    assert _statement(contents) == _CODE
+
+
+@pytest.mark.parametrize(
     ("text", "following", "expected"),
     [
         ("All data can be found on OSF:", _OSF, f"All data can be found on OSF: {_OSF}"),

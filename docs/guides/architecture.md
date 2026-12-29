@@ -370,8 +370,9 @@ own choice compares with them.
 
 When neither these rules nor the statement tagger find a data statement,
 `bibr/extract/data_sentence.py` looks for a sentence of the text that says where data,
-code or materials are ("All data are available at https://osf.io/..."). It never replaces
-a statement that was found.
+code or materials are ("All data are available at https://osf.io/..."). A sentence right
+beside it that says what cannot be shared goes with it. The step never replaces a statement
+that was found.
 
 ### 5. Enrich (`bibr/enrich/references.py`)
 
