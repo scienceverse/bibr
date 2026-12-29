@@ -545,10 +545,17 @@ def test_organization_is_one_name_everywhere():
 
 
 def test_unsplittable_list_stays_one_literal():
+    data = _export([_bib(authors="Doe A, B2, C3")])
+    assert _one_csl(data)["author"] == [{"literal": "Doe A, B2, C3"}]
+    ((_, _, fields),) = parse_bibtex(to_bibtex(data))
+    assert fields["author"] == "{Doe A, B2, C3}"
+
+
+def test_chinese_names_are_one_literal_each():
     data = _export([_bib(authors="张三, 李四")])
-    assert _one_csl(data)["author"] == [{"literal": "张三, 李四"}]
+    assert _one_csl(data)["author"] == [{"literal": "张三"}, {"literal": "李四"}]
     ((_, key, fields),) = parse_bibtex(to_bibtex(data))
-    assert fields["author"] == "{张三, 李四}"
+    assert fields["author"] == "{张三} and {李四}"
     assert key == "ref2020"
 
 
