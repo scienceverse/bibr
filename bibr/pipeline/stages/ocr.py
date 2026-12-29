@@ -1064,6 +1064,35 @@ async def _ocr_page_regions_impl(
                 styled=styled,
             ).to_dict()
 
+        # Escalated hybrid tables carry their original text-layer reading in
+        # ``_hybrid_table_fallback``. If VLM OCR fails or returns blank text,
+        # restore the text-layer table rather than shipping an empty table.
+        hybrid_table_tasks = [task for task in ocr_tasks if task[1].get("_hybrid_table_fallback")]
+        for orig_idx, region, *_ in hybrid_table_tasks:
+            slot_idx = slot_map[orig_idx]
+            slot = region_list[slot_idx]
+            if (
+                orig_idx in failed_regions
+                or slot is None
+                or not str(slot.get("content") or "").strip()
+            ):
+                fallback = region["_hybrid_table_fallback"]
+                restored_region = {**region, **fallback, "_native_text_used": True}
+                restored_region.pop("_hybrid_table_fallback", None)
+                region_list[slot_idx] = OcrRegionResult.from_layout_region(
+                    restored_region,
+                    slot_idx=slot_idx,
+                    content=fallback["content"],
+                ).to_dict()
+                if warning_sink is not None:
+                    warning_sink(
+                        ProcessingWarning(
+                            WarningCode.OCR_TEXT_LAYER_FALLBACK,
+                            "VLM OCR returned no text for an escalated hybrid table; kept the "
+                            f"text-layer table instead (page {page_idx + 1}, region {orig_idx})",
+                        )
+                    )
+
         # A scanned page whose invisible OCR layer was set aside (see
         # ``inspect_pdf``) was read from that layer before. A region whose OCR
         # request failed (an error after the retries) takes its layer text as
@@ -1255,6 +1284,11 @@ class OcrStage:
         text_layer = identity.backend == TEXT_LAYER_BACKEND
         if text_layer:
             await self._read_pending_text_layer(ctx, pending)
+        elif (
+            getattr(settings.ocr, "hybrid_text_layer", False) is True
+            and settings.ocr.native_text_enabled is True
+        ):
+            await self._refine_hybrid_tables(ctx, pending)
 
         # Shared-resource init failures (missing model, unreachable server)
         # must fail per-file rather than crash the whole chunk — subsequent
@@ -1409,6 +1443,86 @@ class OcrStage:
                     await rm.release_ocr_between_chunks()
                 else:
                     await rm.shutdown_ocr()
+
+    @staticmethod
+    async def _refine_hybrid_tables(ctx, pending: list) -> None:
+        """Run AE3-TL on born-digital text-layer tables and escalate doubtful/rejected ones to VLM OCR."""
+        from bibr.pipeline.ocr_specialists import run_table_specialist
+
+        run_tsr = getattr(ctx.settings.ocr, "table_specialist", "auto") == "auto"
+        incomplete_tsr: set[int] = set()
+        if run_tsr:
+            t0 = time.monotonic()
+            incomplete_tsr = await run_table_specialist(ctx, pending)
+            if pending:
+                per_file = (time.monotonic() - t0) / len(pending)
+                ctx.scratch["text_layer_specialist_time"] = {id(fs): per_file for fs in pending}
+            for fs in pending:
+                if id(fs) in incomplete_tsr:
+                    fs.warnings.append(
+                        ProcessingWarning(
+                            WarningCode.OCR_SPECIALIST_FAILED,
+                            "Could not complete table specialist recognition for some regions in "
+                            "hybrid mode; escalated affected tables to VLM OCR.",
+                        )
+                    )
+
+        escalated = 0
+        kept = 0
+        for fs in pending:
+            for page in fs.layout_results or []:
+                for region in page:
+                    if not region.get("_native_text_used"):
+                        continue
+                    task = region.get("task_type", "text")
+                    label = region.get("native_label") or region.get("label") or ""
+                    if task != "table" and label != "table":
+                        continue
+                    tsr_gate = region.get("_tsr_gate")
+                    is_doubtful = bool(region.get("_text_layer_table_doubtful"))
+                    should_escalate = is_doubtful or (run_tsr and tsr_gate != "accept")
+                    if should_escalate:
+                        reason = (
+                            tsr_gate
+                            if (run_tsr and tsr_gate != "accept" and tsr_gate)
+                            else ("doubtful" if is_doubtful else "tsr_unavailable")
+                        )
+                        orig_content = str(region.get("content") or "")
+                        if orig_content.strip():
+                            fallback: dict[str, Any] = {"content": orig_content}
+                            for fb_key in (
+                                "_text_layer_kind",
+                                "_text_layer_table",
+                                "_text_layer_table_rows",
+                                "_text_layer_table_header_rows",
+                                "_text_layer_table_doubtful",
+                            ):
+                                if fb_key in region:
+                                    fallback[fb_key] = region[fb_key]
+                            region["_hybrid_table_fallback"] = fallback
+                        for key in (
+                            "_native_text_used",
+                            "_text_layer_unread",
+                            "_text_layer_kind",
+                            "_text_layer_table",
+                            "_text_layer_table_rows",
+                            "_text_layer_table_header_rows",
+                            "_text_layer_table_doubtful",
+                            "_text_layer_table_tsr_meta",
+                        ):
+                            region.pop(key, None)
+                        region["content"] = ""
+                        region["_hybrid_table_escalated"] = reason
+                        escalated += 1
+                    else:
+                        kept += 1
+        if kept or escalated:
+            logger.info(
+                "Hybrid text-layer tables: %d clean AE3-TL table(s) kept, %d doubtful/rejected "
+                "table(s) escalated to VLM OCR",
+                kept,
+                escalated,
+            )
 
     @staticmethod
     async def _read_pending_text_layer(ctx, pending: list) -> None:

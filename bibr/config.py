@@ -1123,6 +1123,13 @@ class OcrOptions(_BibrSettings):
         "loops, and conservatively repair unambiguous 1-digit numeric typos against clean "
         "PDF text-layer constants inside the formula box.",
     )
+    hybrid_text_layer: bool = Field(
+        False,
+        description="On born-digital pages passing the text-layer quality gate, let --ocr / --xl "
+        "read body text, headings, captions, and clean AE3-TL tables from the embedded text layer, "
+        "dispatching only scans, broken text layers, image/unreadable regions, display formulas, "
+        "and tables flagged doubtful or rejected by AE3-TL to the VLM OCR model.",
+    )
     image_format: Literal["jpeg", "png"] = Field(
         "png",
         description='Image encoding format sent to HTTP OCR servers: "png" (default, fast '
