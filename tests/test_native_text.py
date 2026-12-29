@@ -1177,17 +1177,149 @@ def test_extraction_reads_a_line_on_the_edge_of_a_region_whole(printed, outside,
     assert strict and not set(outside) & set(strict)
 
 
+def _cut_at_a_side(line: str):
+    """The letters of *line*, six points apart, and where its "|" stands: at the side of a box.
+
+    "~" is a wide space, as before the number of a page, and "+" one a little wider than
+    between two words. An accent stands on the letter before it and has no text of its own.
+    """
+    records: list[tuple[str, float, float, bool]] = []
+    x = side = 0.0
+    for ch in line:
+        if ch == "|":
+            side = x + 3.0
+            continue
+        x += {"~": 16.0, "+": 7.0, "\u0301": 0.0}.get(ch, 6.0)
+        records.append(({"~": " ", "+": " ", "\u0301": ""}.get(ch, ch), x, 12.0, False))
+    return records, side
+
+
 @pytest.mark.parametrize(
-    "text,low,right",
+    ("line", "read"),
     [
-        ("https://example.org", ".org", 13),  # column edge
-        ("In another line.", ".", 9),
+        ("a survey of pupi|ls", "a survey of pupils"),
+        ("https://doi.org/10.1000/12345|6", "https://doi.org/10.1000/123456"),
+        ("the end of the line|.", "the end of the line."),
+        ("Table |4", "Table 4"),
+        ("Table| 4", "Table 4"),
+        ("the end of the lin|e~12", "the end of the line"),
+        ("the end of the line|~12", "the end of the line"),
+        ("the end of the line|~Next", "the end of the line"),
+        ("A|~C", "A"),  # the letters of two pictures
+        # The number of the line stands further away than the words from each other.
+        ("the end of the line|+12", "the end of the line"),
+        ("the end of the lin|e+12", "the end of the line"),
+        ("the end of the line|+12+Next", "the end of the line"),
+        ("the end of the line| 12", "the end of the line 12"),
+        ("the end of+the line|+12", "the end of the line 12"),
+        ("the end of the line|+12.", "the end of the line 12."),
+        ("the end of the line|+or", "the end of the line or"),
+        ("the end of the year 201|2", "the end of the year 2012"),
+        ("Table|+4", "Table 4"),
+        ("Ta\u0301bla|+4", "Tabla 4"),
     ],
 )
-def test_line_completion_does_not_widen_a_region(text, low, right):
-    records = [(ch, i, 9 if ch in low else 12, False) for i, ch in enumerate(text)]
-    strict = _reconstruct_text_from_records(records, 0, 10, right, 20)
-    assert _reconstruct_text_from_records(records, 0, 10, right, 20, complete_lines=True) == strict
+def test_a_line_goes_on_beyond_the_right_side_of_a_region(line, read):
+    records, side = _cut_at_a_side(line)
+    box, beside = (0, 0, side, 20), (side, 0, 999, 20)
+    strict = line[: line.index("|")].replace("+", " ").replace("\u0301", "")
+    assert _reconstruct_text_from_records(records, *box) == strict
+    assert _reconstruct_text_from_records(records, *box, complete_lines=True) == read
+    # A word with a hyphen goes on in the next column.
+    columns = [box, beside]
+    assert (
+        _reconstruct_text_from_records(records, *box, complete_lines=True, others=columns) == strict
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "read"),
+    [
+        ("Do|e, J., & Roe, R.", "Doe, J., & Roe, R."),
+        ("12 |the first word", "the first word"),  # the number of the line
+        ("12| the first word", " the first word"),
+        ("12 th|e first word", "the first word"),
+    ],
+)
+def test_a_region_too_narrow_on_the_left_gets_the_rest_of_a_word(line, read):
+    records, side = _cut_at_a_side(line)
+    box, beside = (side, 0, 999, 20), (0, 0, side, 20)
+    strict = line[line.index("|") + 1 :]
+    assert _reconstruct_text_from_records(records, *box, complete_lines=True) == read
+    columns = [box, beside]
+    assert (
+        _reconstruct_text_from_records(records, *box, complete_lines=True, others=columns) == strict
+    )
+
+
+def test_a_line_ends_where_the_next_region_begins():
+    records, side = _cut_at_a_side("the end of the line|. Next")
+    box, beside = (0, 0, side, 20), (side + 9, 0, 999, 20)
+    text = _reconstruct_text_from_records(records, *box, complete_lines=True, others=[box, beside])
+    assert text == "the end of the line."
+
+
+def test_a_line_that_two_regions_hold_is_read_whole_in_both():
+    """The box of a reference list is narrower than that of one of its entries."""
+    records, side = _cut_at_a_side("a survey of pupi|ls")
+    reference_list, entry = (0, 0, side, 90), (0, 0, side + 20, 20)
+    for box in (reference_list, entry):
+        text = _reconstruct_text_from_records(
+            records, *box, complete_lines=True, others=[reference_list, entry]
+        )
+        assert text == "a survey of pupils"
+
+
+def test_the_next_word_is_left_to_the_region_that_holds_the_whole_line():
+    """The letter of a panel has a box of its own."""
+    records, side = _cut_at_a_side("(B)| Herons by pond")
+    panel, line = (0, 0, side, 20), (0, 0, 999, 20)
+    text = _reconstruct_text_from_records(
+        records, *panel, complete_lines=True, others=[panel, line]
+    )
+    assert text == "(B)"
+
+
+def test_the_gap_between_two_columns_is_no_usual_distance():
+    records, _side = _cut_at_a_side("the streets|")
+    x = records[-1][1] + 200.0
+    records += [(ch, x + 6.0 * k, 12.0, False) for k, ch in enumerate("ok")]
+    records.append(("2", x + 28.0, 12.0, False))
+    text = _reconstruct_text_from_records(records, 0, 0, x + 3.0, 20, complete_lines=True)
+    assert text == "the streetsok"
+
+
+def test_a_line_inside_two_regions_is_read_in_both():
+    records, side = _cut_at_a_side("Figure |3.")
+    box, below = (0, 5, side, 40), (0, -60, 999, 15)
+
+    def read(records):
+        return [
+            _reconstruct_text_from_records(records, *b, complete_lines=True, others=[box, below])
+            for b in (box, below)
+        ]
+
+    assert read(records) == ["Figure ", "Figure 3."]
+    # The edge of one region cuts the next line, which PDFium counts as part of this one.
+    records += [(ch, 6.0 * k, 4.0, False) for k, ch in enumerate("Two")]
+    assert read(records) == ["", "Figure 3.Two"]
+
+
+@pytest.mark.parametrize("letters", [2, 30])
+def test_a_region_does_not_read_the_next_line_of_turned_text(letters):
+    """In a table printed sideways the next line stands to the right."""
+    records = [
+        (ch, x, 5.0 * i, False) for ch, x in (("a", 10.0), ("b", 20.0)) for i in range(letters)
+    ]
+    text = _reconstruct_text_from_records(records, 5, -5, 15, 200, complete_lines=True)
+    assert text == "a" * letters
+
+
+def test_a_line_that_runs_through_a_corner_of_a_region_is_read_whole():
+    line = "https://example.org"
+    records = [(ch, 6.0 * i, 9.0 if ch in ".org" else 12.0, False) for i, ch in enumerate(line)]
+    assert _reconstruct_text_from_records(records, 0, 10, 80, 20) == "https://example"[:14]
+    assert _reconstruct_text_from_records(records, 0, 10, 80, 20, complete_lines=True) == line
 
 
 def _two_lines(first, second, inside, *, edge=20.0, step=2.0):
@@ -1296,6 +1428,12 @@ def test_the_styled_text_of_a_region_has_the_characters_of_its_content():
         assert content == _reconstruct_text_from_records(
             records, *box, complete_lines=True, others=[box, above]
         )
+    # A raised number to the right of the box, and a line that ends beyond it.
+    records, side = _cut_at_a_side("Ann Lee, Bo Ro|2")
+    records = _IndexedRecords(records)
+    assert styled_text_in_box(records, {(records[-1][1], 12.0): SUP}, 0, 0, side, 20) == (
+        "Ann Lee, Bo Ro<sup>2</sup>"
+    )
 
 
 @pytest.mark.parametrize("height", [19.0, 20.0], ids=["in the box", "on the edge of two boxes"])

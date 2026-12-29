@@ -530,6 +530,16 @@ column name, and names the tables to check first.
   that two such boxes hold between them is one again, and a heading no longer opens the text
   below it as well. When one of the boxes cut letters off the line ("terfrau, A. (2018)" for
   "Musterfrau, A. (2018)"), the whole line stays.
+- The last letters of a line are no longer lost where its text box is a little too narrow:
+  a letter or a full stop ("a survey of pupi"), a short word ("Table" for "Table 4"), or the
+  last digit of a DOI. Nor are the first ones ("oe, J." for "Doe, J."). In 3 of 10 papers
+  this concerned a line or more.
+- Words whose letters stand far apart have no spaces in them ("LI M ITATIONS A N D FU TU R E
+  DIR EC TIONS"), and the last word of a line no longer runs together with the first one of
+  the next ("design strategiesof gels").
+- More names keep their accents. Some publishers, ACS and Frontiers for example, have
+  combining signs in their fonts and draw them after the word: "Bermudez, ́ M." is now
+  "Bermúdez, M.", and "Gutie ́ rrez" is "Gutiérrez".
 - An author line is read also when the PDF's font lacks some of the raised numbers behind
   the names. The page then prints empty boxes for them. bibr left such a line out, and the
   paper had no authors.

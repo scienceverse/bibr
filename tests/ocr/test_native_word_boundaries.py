@@ -15,13 +15,17 @@ import re
 import pypdfium2
 import pytest
 
+from bibr.ocr.char_styles import styled_text_in_box
 from bibr.ocr.native_text import (
     _build_page_char_records,
     _in_raised_list,
+    _IndexedRecords,
     _reconstruct_text_from_records,
     _repair_word_boundaries,
+    _spaces_inside_words,
     get_native_text_in_bbox,
 )
+from bibr.utils.inline_markup import ITALIC
 from tests.ocr.test_watermark_text import (
     _REVIEW_WATERMARK,
     _bt,
@@ -94,17 +98,19 @@ def test_generated_break_before_punctuation_on_the_same_baseline_is_joined():
     assert "perspective\r\ns" not in text
 
 
-@pytest.mark.parametrize("spacing", [0.9, 1.1, 1.45, 1.6, 3.0])
-def test_letter_spaced_heading_gets_no_extra_space(spacing):
-    """Every gap is word-sized, but no in-word gap is next to it: nothing to split."""
+@pytest.mark.parametrize("spacing", [0.9, 1.1, 1.45, 1.6])
+def test_letter_spaced_heading_is_one_word(spacing):
+    """Every gap is word-sized. pdfium makes "ABST R A C T" of the widest."""
     pdf_bytes = _pdf(_letter_spaced("ABSTRACT", 72, 700, spacing=spacing))
-    doc = pypdfium2.PdfDocument(pdf_bytes)
-    try:
-        pdfium_text = doc[0].get_textpage().get_text_range()
-    finally:
-        doc.close()
 
-    assert get_native_text_in_bbox(pdf_bytes, 0, _WHOLE_PAGE) == pdfium_text
+    assert get_native_text_in_bbox(pdf_bytes, 0, _WHOLE_PAGE) == "ABSTRACT"
+
+
+def test_letters_as_far_apart_as_words_keep_their_spaces():
+    """They can be words of one letter."""
+    pdf_bytes = _pdf(_letter_spaced("ABSTRACT", 72, 700, spacing=3.0))
+
+    assert get_native_text_in_bbox(pdf_bytes, 0, _WHOLE_PAGE) == "A B S T R A C T"
 
 
 def test_tight_glyphs_of_one_word_are_not_split():
@@ -430,3 +436,85 @@ def test_glued_word_gap_before_a_link_gets_a_space():
 def test_no_space_goes_between_two_cjk_glyphs(line, expected):
     """Japanese and Chinese set no spaces between words."""
     assert _repair_line(line) == expected
+
+
+@pytest.mark.parametrize("spacing", [1.2, 1.3])
+def test_letters_set_apart_keep_their_words(spacing):
+    """pdfium took some of these gaps for spaces: "School s of the l ittle town"."""
+    for text in ("Schools of the little town", "In 2019 we saw 4711 pupils"):
+        pdf_bytes = _pdf(_letter_spaced(text, 72, 700, spacing=spacing))
+        assert get_native_text_in_bbox(pdf_bytes, 0, _WHOLE_PAGE) == text
+
+
+def _without_false_spaces(line: str, gap: float) -> str:
+    """Set the letters of the line *gap* apart. "_" is a space that pdfium put into a gap half as
+    wide again, " " is one in a gap twice as wide, between two words, and "~" is one of the file."""
+    glyphs, spaced, generated, x, y = [], [], set(), 72.0, 698.0
+    for index, ch in enumerate(line):
+        if ch == "\n":
+            x, y = 72.0, y - 14.0
+        elif ch in "_ ":
+            generated.add(index)
+            spaced.append(len(glyphs) - 1)
+            x += gap if ch == " " else gap / 2
+        elif ch != "~":
+            glyphs.append((index, ch, (x, y, x + 6.0, y + 12.0)))
+            x += 6.0 + gap
+    inside = _spaces_inside_words(glyphs, spaced, frozenset(generated))
+    return "".join(ch for index, ch in enumerate(line) if index not in inside)
+
+
+@pytest.mark.parametrize(
+    ("line", "gap", "expected"),
+    [
+        ("DATA AVA_I_LA_BI_LITY STATE_MENT", 1.0, "DATA AVAILABILITY STATEMENT"),
+        ("in 20_19 we s_aw 4_711 of them", 1.0, "in 2019 we saw 4711 of them"),
+        ("Doe_, John_-Paul and (_Mary) Roe", 1.0, "Doe, John-Paul and (Mary) Roe"),
+        ("HER_2 of (n_=_20_) with 10._1", 1.0, "HER2 of (n=20) with 10.1"),
+        ("我们_研究了_这个_小镇的_学校", 1.0, "我们研究了这个小镇的学校"),
+        ("घर_पर बरतन_रखकर_गए?", 1.0, "घर_पर बरतन_रखकर_गए?"),
+        ("كتب_الولد_رسالة", 1.0, "كتب_الولد_رسالة"),
+        ("(הילד_כתב_מכתב", 1.0, "(הילד_כתב_מכתב"),
+        ("បង_មក_រក_ផល_ផង", 1.0, "បង_មក_រក_ផល_ផង"),
+        ("school_s", 1.0, "schools"),
+        ("to_wns", 1.0, "towns"),
+        ("to_wn", 1.0, "to_wn"),  # too few letters to tell
+        ("a to wn", 1.0, "a to wn"),  # half of the gaps are wide
+        ("ABS_TRACT", 2.4, "ABSTRACT"),
+        # The marks of a scale.
+        ("1 2 3 4 5 6 7", 1.3, "1 2 3 4 5 6 7"),
+        ("Grade 1 2 3 4 5 6 7", 1.0, "Grade 1 2 3 4 5 6 7"),
+        ("t_he\nold town", 1.0, "t_he\nold town"),  # those of another line say nothing
+        ("a_=_1 b_=_2", 1.0, "a_=_1 b_=_2"),  # the signs of a formula stand apart anyway
+        ("the schools_of the town", 0.0, "the schools_of the town"),  # not set apart
+        ("of t_he~old town", 1.0, "of the~old town"),  # the author typed this one
+        ("the sch_ools\nof the town", 1.0, "the schools\nof the town"),
+    ],
+)
+def test_only_the_spaces_inside_a_word_are_false(line, gap, expected):
+    assert _without_false_spaces(line, gap) == (expected or line)
+
+
+def test_a_mark_that_steps_back_begins_no_new_line():
+    """An accent can stand further left than its letter, or a raised number than a full stop."""
+    text = zip("na´b", (80.0, 86.0, 85.0, 96.0), strict=True)
+    records = _IndexedRecords([(ch, x, 704.0, False) for ch, x in text])
+    assert _reconstruct_text_from_records(records, 70.0, 680.0, 90.0, 710.0) == "na´"
+
+
+def test_a_new_line_begins_after_a_space_outside_the_box():
+    """pdfium read on without a line break, and the space at the end of the line is wider
+    than the box, so the last and the first word ran together."""
+    first = [("a", 80.0, 704.0, False), ("b", 86.0, 704.0, False), (" ", 101.0, 704.0, False)]
+    second = [("c", 80.0, 692.0, False), ("d", 86.0, 692.0, False)]
+    records = _IndexedRecords([*first, *second])
+    assert _reconstruct_text_from_records(records, 70.0, 680.0, 100.0, 710.0) == "ab\r\ncd"
+    styled = styled_text_in_box(records, {(80.0, 692.0): ITALIC}, 70.0, 680.0, 100.0, 710.0)
+    assert styled == "ab\n<i>c</i>d"
+    # A hyphen joins the two parts itself.
+    hyphen = [("a", 80.0, 704.0, False), ("\x02", 86.0, 704.0, False), *first[2:]]
+    records = _IndexedRecords([*hyphen, *second])
+    assert _reconstruct_text_from_records(records, 70.0, 680.0, 100.0, 710.0) == "a\x02cd"
+    # Further right on the same line the space is one of the box beside it.
+    beside = _IndexedRecords([*first, ("c", 92.0, 704.0, False)])
+    assert _reconstruct_text_from_records(beside, 70.0, 680.0, 100.0, 710.0) == "abc"
