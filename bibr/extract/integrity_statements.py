@@ -38,6 +38,7 @@ from bibr.extract.statement_scan import (
     lexical_fallback_warning,
 )
 from bibr.paper_contents import CanonicalSection
+from bibr.structure.float_labels import opening_label
 from bibr.utils.text import normalize_text
 from bibr.validation import IssueSeverity, ValidationIssue
 
@@ -1903,16 +1904,30 @@ def _without_repeats(parts: list[str]) -> list[str]:
     """The parts of a statement without those that stand in another part.
 
     A paper often prints the same sentence for each of its studies, or in the author
-    note and again behind the text.
+    note and again behind the text. A caption that took in the statement printed
+    below its figure gives way to the statement.
     """
     if len(parts) > _MAX_COMPARED_PARTS:
         return parts
     words = [f" {_NO_WORD.sub(' ', part.casefold()).strip()} " for part in parts]
+    captions = {
+        text
+        for text, part in zip(words, parts, strict=True)
+        if opening_label(part, "figure") or opening_label(part, "table")
+    }
+    left_out = {
+        caption
+        for caption in captions
+        if any(text in caption for text in words if text not in captions)
+    }
     return [
         part
         for i, part in enumerate(parts)
         if words[i] not in words[:i]
-        and not any(words[i] in other and words[i] != other for other in words)
+        and words[i] not in left_out
+        and not any(
+            words[i] in other and words[i] != other for other in words if other not in left_out
+        )
     ]
 
 

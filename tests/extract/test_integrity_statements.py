@@ -4209,6 +4209,17 @@ _APPROVED = "The study was approved by the ethics committee of the University of
         # Capitals and signs make no difference.
         ([_APPROVED, f"* {_APPROVED.upper()[:-1]}"], [_APPROVED]),
         ([_APPROVED, "All agreed.", _APPROVED], [_APPROVED, "All agreed."]),
+        # The caption above the statement took it in.
+        ([f"Fig. 2. {_APPROVED}", _APPROVED], [_APPROVED]),
+        ([_APPROVED, f"Table 2. Ages {_APPROVED}"], [_APPROVED]),
+        ([f"Fig. 2. Ethics {_APPROVED}", "All agreed.", _APPROVED], ["All agreed.", _APPROVED]),
+        # Two captions: the longer one stays, as elsewhere.
+        (
+            [f"Fig. 2. {_APPROVED}", f"Fig. 2. {_APPROVED} All agreed."],
+            [f"Fig. 2. {_APPROVED} All agreed."],
+        ),
+        # A statement in a caption only.
+        (["Fig. 2. All agreed.", _APPROVED],) * 2,
         # Not the same.
         (["Related interests: none.", "Unrelated interests: none."],) * 2,
         (["Ethics: Not applicable.", "Consent: Not applicable."],) * 2,
