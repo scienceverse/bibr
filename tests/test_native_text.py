@@ -1259,6 +1259,27 @@ def test_a_line_ends_where_the_next_region_begins():
     assert text == "the end of the line."
 
 
+def test_a_line_that_two_regions_hold_is_read_whole_in_both():
+    """The box of a reference list is narrower than that of one of its entries."""
+    records, side = _cut_at_a_side("a survey of pupi|ls")
+    reference_list, entry = (0, 0, side, 90), (0, 0, side + 20, 20)
+    for box in (reference_list, entry):
+        text = _reconstruct_text_from_records(
+            records, *box, complete_lines=True, others=[reference_list, entry]
+        )
+        assert text == "a survey of pupils"
+
+
+def test_the_next_word_is_left_to_the_region_that_holds_the_whole_line():
+    """The letter of a panel has a box of its own."""
+    records, side = _cut_at_a_side("(B)| Herons by pond")
+    panel, line = (0, 0, side, 20), (0, 0, 999, 20)
+    text = _reconstruct_text_from_records(
+        records, *panel, complete_lines=True, others=[panel, line]
+    )
+    assert text == "(B)"
+
+
 def test_the_gap_between_two_columns_is_no_usual_distance():
     records, _side = _cut_at_a_side("the streets|")
     x = records[-1][1] + 200.0

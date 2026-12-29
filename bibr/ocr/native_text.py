@@ -1736,12 +1736,14 @@ def _with_its_ends(
     the rest of a word is read: the numbers of the lines stand there. On the right a number
     alone is one of them, or the number of the page, if it is further away than any two words
     in the box. What another text box holds is left there: a word with a hyphen goes on in the
-    next column.
+    next column. A word that another box holds as well is read to its end in both.
     """
 
     def goes_on(k: int, after: int) -> bool:
+        in_word = abs(after - k) == 1 and line[k][0].strip()
         return abs(line[after][1] - line[k][1]) <= near and not any(
-            _held([line[after]], other) for other in others
+            _held([line[after]], other) and not (in_word and _held([line[k]], other))
+            for other in others
         )
 
     def is_number_beside(k: int, step: float) -> bool:
