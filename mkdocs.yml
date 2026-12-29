@@ -75,6 +75,7 @@ nav:
       - Windows and GPU setups: guides/windows-gpu.md
       - Production deployment: guides/deployment.md
   - Accuracy:
+      - Benchmark results: results.md
       - Known limitations: limitations.md
       - Evaluating extraction quality: contributing/evaluation.md
       - Monitoring extraction quality: contributing/extraction-quality.md
