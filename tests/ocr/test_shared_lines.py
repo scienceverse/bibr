@@ -529,6 +529,20 @@ def test_caption_stays_in_one_box():
     assert _read(above, below) == ["\n".join(lines)]
 
 
+@pytest.mark.parametrize("wide_first", [True, False])
+def test_title_in_two_boxes_stands_where_the_tighter_one_is(wide_first):
+    text = "Boats on the Lake by Month"
+    label = _box(91, "Figure 4", label="figure_title")
+    title, wide = _box(108, text, label="figure_title"), _box(96, text, label="figure_title")
+    wide["bbox_2d"] = [98, 96, 950, 137]
+    page = [label, wide, title] if wide_first else [label, title, wide]
+    read_shared_lines_once(page)
+    assert [(box["content"], box["bbox_2d"]) for box in page] == [
+        ("Figure 4", [100, 91, 900, 106]),
+        (text, [100, 108, 900, 123]),
+    ]
+
+
 def test_two_captions_stay_two():
     lines = ["Figure 2. Boats on the lake.", "Figure 3. Birds on the", "lake in spring."]
     above = _box(100, "\n".join(lines[:2]), label="figure_title")
@@ -567,6 +581,15 @@ def test_letters_cut_off_by_one_box_are_read_from_the_other():
     assert _read(_box(100, above), below) == [
         "Boats were counted twice in the spring, and all of the\ndiscrepancies are due to rounding."
     ]
+
+
+def test_box_that_cut_letters_off_does_not_tell_where_the_line_stands():
+    line = "Musterfrau, A. (2018). Boats on the lake."
+    whole = _box(100, line)
+    cut = _box(100, line.removeprefix("Mus"), left=130)
+    page = [cut, whole]
+    read_shared_lines_once(page)
+    assert [(box["content"], box["bbox_2d"]) for box in page] == [(line, [100, 100, 900, 115])]
 
 
 def test_equal_lines_count_before_lines_that_are_nearly_equal():
