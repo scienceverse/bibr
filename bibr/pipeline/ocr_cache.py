@@ -99,7 +99,7 @@ logger = logging.getLogger(__name__)
 # post-audit-2 OCR/text-layer PRs into dev.
 # Version 47 keeps the text of pages that were taken for scans because only the boxes beside
 # a table or inside a figure had none, and the order of the letters in tables on wide pages.
-_CACHE_FORMAT_VERSION = 47
+_CACHE_FORMAT_VERSION = 48
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.
