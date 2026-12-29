@@ -575,17 +575,18 @@ def test_rejected_or_empty_rules_candidate_does_not_block_aside_model_prediction
         IntegrityStatementResolution,
     )
 
-    rules_row_text = "Ethics text that was rejected." if case == "rejected_candidate" else "   "
+    disclosure = "The authors report nothing to disclose."
+    rules_row_text = "COI text that was rejected." if case == "rejected_candidate" else "   "
     contents = _paper(
         [
-            (1, "Methods", 1, CanonicalSection.METHODS, [(REGISTERED, 1)]),
-            (2, "Ethics statement", 1, CanonicalSection.ETHICS, [(rules_row_text, 2)]),
+            (1, "Disclosure", 1, CanonicalSection.ENDNOTE, [(disclosure, 1)]),
+            (2, "Conflict of interest", 1, CanonicalSection.COI, [(rules_row_text, 2)]),
         ]
     )
     cand = IntegrityStatementCandidate(
-        field="ethics_statement",
+        field="coi_statement",
         method="trusted_section",
-        heading="Ethics statement",
+        heading="Conflict of interest",
         section_ids=(2,),
         text_ids=(2,),
         paragraph_ids=(2,),
@@ -599,17 +600,17 @@ def test_rejected_or_empty_rules_candidate_does_not_block_aside_model_prediction
         mode="active",
         candidates=(cand,),
         legacy_candidate_indices=(),
-        selected_candidate_indices=(("ethics_statement", (0,)),),
+        selected_candidate_indices=(("coi_statement", (0,)),),
         legacy_statement_snapshots=(),
         issues=(),
     )
     settings = _settings()
     merged = apply_statement_tagger(
-        contents, resolution, settings, tagger=SpanTagger("ethics", REGISTERED)
+        contents, resolution, settings, tagger=SpanTagger("coi", disclosure)
     )
     metadata = PaperMetadata(title="Test", doi="")
     apply_integrity_resolution(contents, metadata, merged)
-    assert metadata.ethics_statement == REGISTERED
+    assert metadata.coi_statement == disclosure
 
 
 @pytest.mark.parametrize("mode", ["shadow", "active"])

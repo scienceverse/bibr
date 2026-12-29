@@ -98,7 +98,7 @@ OCR server at that address. `bibr doctor` checks your setup.
 
 | Request or runtime | When it's used |
 |---|---|
-| `text-layer` | Reads embedded text without a GPU or OCR server. Use `--no-ocr` or `--ocr text-layer` to force this for a run. If fewer than half of the text regions are readable, bibr reports `scan_needs_ocr`. See [Known limitations](../limitations.md#the-text-layer-route-reads-born-digital-pdfs-only). |
+| `text-layer` | Reads embedded text without a GPU or OCR server. Use `--no-ocr` or `--ocr text-layer` to force this for a run. If fewer than half of the text regions are readable, bibr reports `scan_needs_ocr`. See [Known limitations](../limitations.md#the-text-layer-route-cannot-read-image-only-scans). |
 | `paddle` | Automatic selector, the default in XL mode. Linux x86_64 with an NVIDIA GPU that has at least 8 GB of memory and compute capability 8.0 or higher (Ampere or newer): `paddle-vllm`, then `glm-llama`. Other Linux machines, and runs whose LLM uses `llama-cpp`: `glm-llama`. Apple Silicon: `paddle-rapid-mlx`, `paddle-mlx-vlm`, `glm-rapid-mlx`, then `glm-llama`. Windows: `glm-llama`. |
 | `paddle-vllm` | Explicit managed PaddleOCR-VL-1.8 vLLM runtime on Linux/CUDA. |
 | `paddle-rapid-mlx` / `paddle-mlx-vlm` | Explicit PaddleOCR-VL-1.8 Apple-Silicon runtimes. Both use the quantized `mlx-community/PaddleOCR-VL-1.8-8bit` default. |

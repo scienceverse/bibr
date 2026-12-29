@@ -1194,17 +1194,21 @@ class AuthorEmailHarvester:
             behind += starred_contacts([rows[n].text or "" for n in sorted(late)], authors)
         for contact in [*contacts, *behind]:
             if contact.email:
+                further_lower = {email.lower() for email in contact.further}
                 for author in authors:
                     if (author.email or "").lower() == contact.email.lower():
                         author.email = None
-                contact.author.email = contact.email
+                if (contact.author.email or "").lower() not in further_lower:
+                    contact.author.email = contact.email
         self._take_over(listed_addresses(rows, authors, front), [*contacts, *behind], authors)
         # The second address of a contact is no coauthor's, unless it spells one.
         taken = {
             email.lower()
             for contact in [*contacts, *behind]
-            for email in contact.further
-            if not _names_another_author(contact.author, email, authors)
+            for email in (contact.email, *contact.further)
+            if email
+            and email.lower() != (contact.author.email or "").lower()
+            and not _names_another_author(contact.author, email, authors)
         }
         rows_to_match = _expand_braced_emails(_with_drawn_envelopes(scoped, self._document))
         self._harvest_rows(authors, rows_to_match, taken)

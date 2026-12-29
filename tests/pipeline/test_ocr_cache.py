@@ -1182,22 +1182,22 @@ def test_cache_directory_and_entries_are_owner_only(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("bundle", [False, True])
-def test_prior_format_and_tsr_normalizer_entries_are_misses_at_v45(
+def test_prior_format_and_tsr_normalizer_entries_are_misses_at_v46(
     enabled_cache, monkeypatch, bundle
 ):
-    """Final audit-2 cache bump: v37..v44 OCR caches and ae3-tl-v2/v3 TSR caches must miss at v45 / ae3-tl-v4."""
+    """Post-reconciliation cache bump: v37..v45 OCR caches and ae3-tl-v2/v3 TSR caches must miss at v46 / ae3-tl-v4."""
     from bibr.ocr import table_tsr
     from bibr.ocr.registry import TEXT_LAYER_BACKEND
 
-    assert ocr_cache._CACHE_FORMAT_VERSION == 45
+    assert ocr_cache._CACHE_FORMAT_VERSION == 46
     assert table_tsr.TSR_NORMALIZER_VERSION == "ae3-tl-v4"
 
     loader = ocr_cache.load_bundle if bundle else ocr_cache.load
     fs, cfg = _fs(), RunConfig(ocr_backend=TEXT_LAYER_BACKEND)
     identity = _identity(backend=TEXT_LAYER_BACKEND, profile=None, model="text-layer")
 
-    # Entries written under older format versions must miss under 45.
-    for old_version in (37, 40, 41, 42, 43, 44):
+    # Entries written under older format versions must miss under 46.
+    for old_version in (37, 40, 41, 42, 43, 44, 45):
         with monkeypatch.context() as m:
             m.setattr(ocr_cache, "_CACHE_FORMAT_VERSION", old_version)
             ocr_cache.store(fs, cfg, identity, _regions())

@@ -812,8 +812,10 @@ def test_newly_recovered_heading_above_existing_paragraph_preserves_order_and_st
 
 
 def test_overlapping_paragraphs_on_page_three_without_ref_geometry_emit_shared_line_once():
-    """Two vertically overlapping paragraphs cutting through the same printed line on page 3
-    with ``include_ref_geometry=False`` keep that line exactly once."""
+    """Two vertically overlapping paragraphs holding the same printed line on page 3
+    with ``include_ref_geometry=False`` keep that line exactly once after shared-line resolution."""
+    from bibr.ocr.shared_lines import read_shared_lines_once
+
     shared = "the shared boundary line between the two paragraphs."
     page3_rows = [
         *FULL,
@@ -821,7 +823,9 @@ def test_overlapping_paragraphs_on_page_three_without_ref_geometry_emit_shared_l
         *FLUSH,
     ]
     pdf_bytes, layouts = _build_multi_page_pdf([DONE, DONE, page3_rows])
-    # Extend the second paragraph's top edge up so both boxes cut through ``shared``.
+    for region in layouts[2]:
+        region["native_label"] = region["label"]
+    # Extend the second paragraph's top edge up so both boxes cover ``shared``.
     top_box = layouts[2][0]["bbox_2d"]
     bot_box = layouts[2][1]["bbox_2d"]
     bot_box[1] = top_box[3] - 18.0
@@ -838,5 +842,7 @@ def test_overlapping_paragraphs_on_page_three_without_ref_geometry_emit_shared_l
         min_printable_ratio=0.85,
     )
     assert not inspection.component_errors
+    read_shared_lines_once(inspection.layout_results[2])
     contents = [r.get("content") or "" for r in inspection.layout_results[2]]
     assert sum(shared in text for text in contents) == 1
+    assert sum(shared.rstrip(".") in text for text in contents) == 1

@@ -235,6 +235,7 @@ def test_validation_notebook_triage_and_scoring(tmp_path, monkeypatch):
         "sh": sh,
         "SRC": tmp_path / "src",
         "GOLD_DIR_ON_DRIVE": tmp_path,
+        "EXPECTED_IDS_ON_DRIVE": "",
         "SCORE_DIR": tmp_path / "scores",
         "BASELINE_SCORE_JSON": baseline,
     }
