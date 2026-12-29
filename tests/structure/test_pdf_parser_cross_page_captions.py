@@ -252,7 +252,6 @@ _ENTRY = "1. Smith J, Doe A. A study of the harvest."
     "pages",
     [
         [_legend_list(), _figure_page()],
-        [_legend_list(_LEGENDS[:1]), _figure_page()],
         [_legend_list([_LEGENDS[1], "Figure 3. Sites."]), _figure_page(), _figure_page()],
         [_figure_page(), _figure_page(), _legend_list()],
         [_legend_list(), _figure_page(), _figure_page(), _figure_page()],
@@ -268,7 +267,6 @@ _ENTRY = "1. Smith J, Doe A. A study of the harvest."
     ],
     ids=[
         "a figure is missing",
-        "one legend",
         "not from the first figure on",
         "figures before the list",
         "one figure more",
@@ -282,6 +280,13 @@ def test_a_legend_list_that_does_not_fit_the_figures_stays_text(pages):
     captions, _other = _figures_and_other_text(pages)
 
     assert not any(captions)
+
+
+def test_the_only_legend_is_for_the_figure_on_the_next_page():
+    captions, other = _figures_and_other_text([_legend_list(_LEGENDS[:1]), _figure_page()])
+
+    assert captions == _LEGENDS[:1]
+    assert _LEGENDS[0] not in other
 
 
 def test_separate_legend_list_binds_to_figure_with_same_printed_label():
@@ -354,10 +359,6 @@ async def test_cover_sheet_metadata_table_does_not_shift_table_numbering():
     assert [table["table_id"] for table in tables if table["label"] == "1"] == [1]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=("#146: a caption printed on the page before its figure is not joined to the figure"),
-)
 def test_caption_on_facing_page_attaches_to_adjacent_page_figure():
     contents = PDFParser(
         [

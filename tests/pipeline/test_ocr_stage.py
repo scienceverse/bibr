@@ -721,6 +721,15 @@ def test_check_ocr_success_threshold_zero_disables_check():
     assert fs.error is None
 
 
+def test_a_file_of_tables_with_a_few_empty_boxes_is_no_scan():
+    table = {"native_label": "table", "content": "<table><tr><td>1</td></tr></table>"}
+    drawn, empty = {**table, "content": ""}, {"native_label": "text", "content": ""}
+    for tables, code in ([table, table], None), ([drawn, drawn], "scan_needs_ocr"):
+        fs = _fs_with_regions("tables.pdf", [[one, empty] for one in tables])
+        OcrStage._check_text_layer_success(fs, 0.5)
+        assert fs.error_code == code
+
+
 # ---------------------------------------------------------------------------
 # _deduplicate_reference_regions — content-based duplicate suppression
 # ---------------------------------------------------------------------------

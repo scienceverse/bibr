@@ -1413,6 +1413,9 @@ def _collapse_vertical_header_runs(
     upward vertical runs of >=3 letters sit in header band(s) alongside upright
     body/stub text, each run is replaced by a single upright glyph token on its
     x-column within its horizontal band.
+
+    The centres of the letters "par" or of ", 50" rise, too, though they stand side
+    by side. So each step of a run has to be longer up the page than across it.
     """
     visible_indices = [
         i
@@ -1423,6 +1426,8 @@ def _collapse_vertical_header_runs(
         return list(chars)
 
     step_limit = max(width, height)
+    # The length of one unit up the page, in units across it.
+    up_unit = width * _A4_ASPECT / height
     # Identify upward vertical runs in text-layer order: same x column, dy > 0 upward.
     runs: list[list[int]] = []
     cur_run: list[int] = []
@@ -1436,7 +1441,10 @@ def _collapse_vertical_header_runs(
             dx = abs((g[1] + g[3]) / 2.0 - (prev[1] + prev[3]) / 2.0)
             dy = (prev[2] + prev[4]) / 2.0 - (g[2] + g[4]) / 2.0  # > 0 when running upward
             x_ov = min(g[3], prev[3]) - max(g[1], prev[1]) > 0
-            x_ok = dx <= (1.2 * step_limit if is_small and x_ov else 0.65 * step_limit)
+            if is_small and x_ov:
+                x_ok = dx <= 1.2 * step_limit
+            else:
+                x_ok = dx <= 0.65 * step_limit and dx < dy * up_unit
             y_ok = (
                 0.0
                 < dy

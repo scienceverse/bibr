@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import re
 
-from bibr.ocr.text_layer_tables import _drop_leader_rules, build_table_grid
+from bibr.ocr.text_layer_tables import (
+    _drop_leader_rules,
+    build_table_grid,
+    prepare_table_words,
+)
 
 _PAGE_W, _PAGE_H = 595.0, 842.0
 _SPACE = (" ", 0.0, 0.0, 0.0, 0.0)
@@ -273,6 +277,30 @@ def test_upright_table_with_dense_vertical_headers_and_sparse_body_is_not_turned
     assert grid[0] == ["", "Law 1.23", "Law 2.34", "Law 3.45", "Law 4.56", "Law 5.67", "Law 6.78"]
     assert grid[1] == ["ZoneA", "x", "x", "x", "x", "x", "x"]
     assert grid[2] == ["ZoneB", "-", "-", "-", "-", "-", "-"]
+
+
+def test_words_on_a_wide_page_are_no_upright_headers():
+    # The centres of the letters "get" rise from one to the next, and on a wide page they
+    # stand few layout units apart. A cell of two lines stands half a line above and below
+    # its row.
+    chars = _table([[("Living", 60.0), ("Aim", 200.0), ("People", 320.0)]])
+    for y, number in ((120.0, "25817"), (145.0, "10482"), (170.0, "99312")):
+        chars += _cell("Together", 60.0, y)
+        chars += _cell("Budget", 200.0, y - _PITCH / 2) + _cell("target", 200.0, y + _PITCH / 2)
+        chars += _cell(number, 320.0, y)
+    wide = [
+        g if g[0] == " " else (g[0], g[1] / _PAGE_H * 1000, g[2] / _PAGE_W * 1000,
+                               g[3] / _PAGE_H * 1000, g[4] / _PAGE_W * 1000)
+        for g in chars
+    ]  # fmt: skip
+    words = [word.text for word in prepare_table_words(wide, _PAGE_W / _PAGE_H).words]
+
+    assert words == [
+        *("Living", "Aim", "People"),
+        *("Together", "Budget", "target", "25817"),
+        *("Together", "Budget", "target", "10482"),
+        *("Together", "Budget", "target", "99312"),
+    ]
 
 
 def test_turned_table_with_two_glyph_horizontal_subscripts_still_rotates():

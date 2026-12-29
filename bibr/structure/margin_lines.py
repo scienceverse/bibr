@@ -16,6 +16,8 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Iterator, Sequence
+from itertools import pairwise
+from statistics import median
 from typing import TYPE_CHECKING
 
 from bibr.structure.float_labels import opening_label
@@ -43,7 +45,8 @@ _PICTURES = frozenset({"chart", "image"})
 # the page. The box of a line is not drawn more exactly.
 _SAME_HEIGHT = 6
 # A line of the text and the box next to it are no more than this many line heights apart,
-# and the letters of the line are not smaller than those in the box by more than this factor.
+# or no further than the other boxes of the page. The letters of the line are not smaller
+# than those in the box by more than this factor.
 _NEXT_LINE_MAX = 2.5
 _SMALLER_MAX = 1.2
 _LETTERS_RE = re.compile(r"[^\W\d_]+")
@@ -55,8 +58,11 @@ _NUMBERED_RE = re.compile(r"\d{1,2}(?:(?:\.\d{1,2}){1,4}\.?(?:\s*\|)?|\.?\s*\|)\
 # "Table 2 (Continued)", which the parts of a table are joined by.
 _GOES_ON_RE = re.compile(r"\(\s*cont", re.IGNORECASE)
 _APPENDIX_RE = re.compile(r"(?:appendi(?:x|ces)|supplement(?:s|al|ary)?)\b", re.IGNORECASE)
-# What goes on from the page before in a list of references. "Cite this article as" doesn't.
-_REFERENCE_PART_RE = re.compile(r"\W*[a-z\d]")
+# What goes on from the page before in a list of references: words, or the rest of a journal's
+# name with its volume ("Processing, 29, 2986-2999"). "Cite this article as" doesn't.
+_REFERENCE_PART_RE = re.compile(
+    r"\W*[a-z\d]|[^\d.:]{2,60}, ?\d{1,4}(?: ?\([^()]{1,12}\))? ?(?:[,:] ?[\de]|\.?$)"
+)
 
 
 def _words(region: OcrRegionResult) -> str:
@@ -124,6 +130,22 @@ def _neighbour(region: OcrRegionResult, box: Sequence[float], regions: Page) -> 
     return nearest, distance
 
 
+def _usual_gap(box: Sequence[float], regions: Page) -> float:
+    """The distance between the boxes of text in the column of *box*, 0 with less than three.
+
+    The references of a manuscript can stand further apart than the lines within them.
+    """
+    column = sorted(
+        (bounds[1], bounds[3])
+        for other in regions
+        if label_of(other) in _BODY
+        and (bounds := bbox_to_tuple(other.bbox_2d))
+        and min(box[2], bounds[2]) > max(box[0], bounds[0])
+    )
+    gaps = [below[0] - above[1] for above, below in pairwise(column)]
+    return median(gaps) if len(gaps) > 1 else 0.0
+
+
 def _kind(
     region: OcrRegionResult,
     box: Sequence[float],
@@ -138,7 +160,8 @@ def _kind(
     text = text_of(region)
     if (
         label not in _BODY
-        or distance > _NEXT_LINE_MAX * (box[3] - box[1])
+        or distance
+        > max(_NEXT_LINE_MAX * (box[3] - box[1]), _usual_gap(box, regions) + _SAME_HEIGHT)
         or _FLOAT_LINK_RE.fullmatch(text)
         or (label_of(region) == "footer" and printed_marker(text))
     ):

@@ -48,7 +48,8 @@ All results are on the [limitations page](LIMITATIONS.md).
 - Papers in the OCR cache are read again once. If you pin `CACHE_VERSION` for `bibr serve`,
   change it.
 - The export stays at schema 13.0. Text IDs can change when you process a paper again. `xref`
-  has a row for every place that cites a work, not one per sentence.
+  has a row for every place that cites a work, not one per sentence. The `html` of a table that goes
+  on over the page holds one `<table>` per page, as the schema says; bibr joined them before.
 - If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old table model, remove the setting.
   bibr cannot use that model any more: it logs a warning and rebuilds tables from the positions
   of the words alone.
@@ -173,6 +174,10 @@ All results are on the [limitations page](LIMITATIONS.md).
   and a word of a name stays in its column. The header ends where every column has a name.
 - Numbers with "11", commas and decimal points stay whole ("0.311" was "0.31 1", "1,614" was
   "1 , 614", "0.855" in the last row was "0 855").
+- **Tables on landscape pages** keep their letters and digits in order. bibr took some of them for column
+  names that are printed upwards: "[<.001, .043]" was "[<.001, .04 3]", and "Separated" was "Se ated par".
+  In manuscripts from PsyArXiv, this concerned about one landscape table in six. Of 477 cells with letters
+  out of order, 42 are left.
 - A table that goes on over the page is one table, also when it is printed sideways or when only a note
   says so. A row that the end of the page leaves alone stays in its table, and notes such as "(Continued)" are
   no text. More tables have their label and title. A note below the last row gets a row of its own.
@@ -186,6 +191,10 @@ All results are on the [limitations page](LIMITATIONS.md).
 - Captions are read to their end, also in two columns, with their notes and panels. More figures have
   their caption: in the margin, on the page before or after, in a list of legends at the end of a
   manuscript, or below a label on a line of its own.
+- **Captions at a page break** find their table or figure. Manuscripts often print "Table 3. Means" as
+  the last line of a page and the table on the next one, or a figure at the foot of a page and its caption
+  on top of the next. Such a table or figure had no label, and its caption stood in the text. A title in
+  double spacing under its label is part of the caption, too.
 - "Figure 3" in the text points to the right figure in more papers.
 - With `--ocr` and `--xl`, figures and tables of ordinary PDFs keep their labels. The OCR model often
   saw a caption without its label. In 103 papers in which captions had gone wrong, 480 of 489 figures
@@ -252,6 +261,7 @@ All results are on the [limitations page](LIMITATIONS.md).
 - Subsections take the type of the part they lie in. "Case report" is `method`, "Transparency and openness"
   `data_availability`, a statement on the use of AI `endnote`, the text of a letter `intro`.
 - Headings are spelled as printed when a PDF cuts them into pieces or repeats them.
+- The title of a table that stands between "Table 2" and the table is no heading.
 
 **Statements**
 
@@ -298,7 +308,9 @@ All results are on the [limitations page](LIMITATIONS.md).
 - **Chinese and Japanese.** No space at line ends or between the letters of a stretched line, citations in wide
   brackets are linked, and a sentence ends at every full stop ("。").
 - A sentence ends at a full stop with a raised citation number behind it, and no longer inside a word.
-- Pages that a PDF stores turned are read as they are shown. A page of charts is no scan.
+- Pages that a PDF stores turned are read as they are shown. A page of charts or tables is no scan: bibr
+  left such pages empty when the layout model drew a few boxes beside a table or inside a figure where the
+  PDF has no text. This had emptied 26 pages in 600 manuscripts, among them whole tables.
 
 **Word, web and publisher's XML files**
 

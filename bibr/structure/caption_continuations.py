@@ -52,6 +52,7 @@ _NOTE_LABELS = frozenset({"vision_footnote"})
 _FIGURE_LABELS = frozenset({"image", "chart"})
 _TABLE_LABELS = frozenset({"table"})
 _FLOAT_LABELS = _FIGURE_LABELS | _TABLE_LABELS
+_KINDS: dict[FloatKind, frozenset[str]] = {"table": _TABLE_LABELS, "figure": _FIGURE_LABELS}
 
 # A fragment that opens with a float label starts a caption of its own.
 _DOI_OR_URL_ONLY_RE = re.compile(r"^\s*(?:doi:\s*|https?://)\S+\s*$", re.IGNORECASE)
@@ -93,6 +94,8 @@ _SIDE_MAX_GAP = 60.0
 _SIDE_BOTTOM_TOLERANCE = 40.0
 _FLOAT_SPAN_TOLERANCE = 15.0
 _FLOAT_MAX_GAP = 60.0
+# A manuscript in double spacing can leave two empty lines under the title of a figure.
+_TITLED_FLOAT_MAX_GAP = 90.0
 _FIGURE_MIN_OVERLAP = 0.2
 # Below fragment: directly under the caption and mostly overlapping it. The boxes of two
 # lines printed close together overlap by up to a small letter's height.
@@ -132,6 +135,42 @@ def is_bare_label(text: str | None, kind: FloatKind | None = None) -> bool:
     return _is_bare_float_label(text, "figure") or _is_bare_float_label(text, "table")
 
 
+def is_title_at_float(title: OcrRegionResult, regions: Iterable[OcrRegionResult]) -> bool:
+    """Does a line stand between the bare label of a table or figure and that table or figure?
+
+    Manuscripts print "Table 2", under it the title in italics and then the table. A
+    label can also stand under its figure. What comes next is not its title then.
+    """
+    box = bbox_to_tuple(title.bbox_2d)
+    if box is None:
+        return False
+    boxes = [
+        (other, bounds)
+        for other in regions
+        if other is not title and (bounds := bbox_to_tuple(other.bbox_2d)) is not None
+    ]
+    for label, above in boxes:
+        kind = next((kind for kind in _KINDS if is_bare_label(label.content, kind)), None)
+        apart = min(abs(box[0] - above[0]), abs(box[0] + box[2] - above[0] - above[2]) / 2)
+        if (
+            kind is None
+            or not _BELOW_MIN_GAP <= box[1] - above[3] <= _PARAGRAPH_MAX_GAP
+            or _horizontal_overlap(above, box) < _BELOW_MIN_OVERLAP
+            or apart > _FLOAT_SPAN_TOLERANCE
+        ):
+            continue
+        floats = [
+            bounds
+            for other, bounds in boxes
+            if (other.native_label or other.label) in _KINDS[kind]
+            and _horizontal_overlap(bounds, box) >= _FIGURE_MIN_OVERLAP
+        ]
+        return any(-8 <= item[1] - box[3] <= _TITLED_FLOAT_MAX_GAP for item in floats) and not any(
+            -8 <= above[1] - item[3] <= _FLOAT_MAX_GAP for item in floats
+        )
+    return False
+
+
 def is_bare_figure_label(text: str) -> bool:
     """Whether a text is no more than a figure's label ("FIGURE 7", "Fig. 2.")."""
     return is_bare_label(text, "figure") and opening_label(text, "figure") is not None
@@ -158,7 +197,8 @@ def is_paragraph_of_figure(label: Box, box: Box, text: str, floats: Iterable[Box
         return False
     near = [item for item in floats if _horizontal_overlap(item, both) >= _FIGURE_MIN_OVERLAP]
     over = any(-8 <= both[1] - item[3] <= _FLOAT_MAX_GAP for item in near)
-    under = any(-8 <= item[1] - both[3] <= _FLOAT_MAX_GAP for item in near)
+    reach = _FLOAT_MAX_GAP if over else _TITLED_FLOAT_MAX_GAP
+    under = any(-8 <= item[1] - both[3] <= reach for item in near)
     if over and gap > _NEXT_LINE_MAX_GAP:
         return under and not _TERMINAL_RE.search(text)
     return over or under
@@ -395,7 +435,7 @@ class _Page:
         found = [
             index
             for index, box in self.boxes.items()
-            if self.labels[index] in _PARAGRAPH_LABELS
+            if self.labels[index] in _PARAGRAPH_LABELS | _CAPTION_LABELS
             and self.is_fragment(index)
             and is_paragraph_of_figure(self.boxes[caption], box, self.texts[index], floats)
         ]

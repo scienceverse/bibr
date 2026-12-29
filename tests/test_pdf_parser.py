@@ -1014,10 +1014,11 @@ class TestBboxCaptionMatching:
         assert contents.figures[0].caption == "Figure 1: Overview"
 
     def test_caption_different_page_not_attached(self, mock_wtpsplit):
-        """Caption on page 1 should not attach to table on page 2."""
+        """Caption on page 1 does not attach to a table on page 2 when text stands between them."""
         json_result = [
             [
-                _region(0, "figure_title", "Table 1: Orphan", bbox=[100, 900, 500, 930]),
+                _region(0, "figure_title", "Table 1: Orphan", bbox=[100, 800, 500, 830]),
+                _region(1, "text", "Intervening discussion paragraph.", bbox=[100, 860, 500, 930]),
             ],
             [
                 _region(0, "table", "| X |\n|---|\n| 1 |", bbox=[100, 50, 500, 200]),
@@ -2205,10 +2206,13 @@ class TestCaptionEdgeCases:
         assert len(contents.sentences) >= 1
 
     def test_caption_on_different_page_not_attached(self, mock_wtpsplit):
-        """Caption on page 1 should not attach to element on page 2."""
+        """Caption on page 1 does not attach to a table on a non-adjacent page."""
         json_result = [
             [
                 _region(0, "figure_title", "Table 1: Results", bbox=[0, 0, 500, 50]),
+            ],
+            [
+                _region(0, "text", "Body text on an intervening page.", bbox=[0, 100, 500, 200]),
             ],
             [
                 _region(0, "table", "| A |\n|---|\n| 1 |", bbox=[0, 100, 500, 300]),
@@ -2216,7 +2220,7 @@ class TestCaptionEdgeCases:
         ]
         contents = _parse_and_segment(json_result)
         if contents.tables:
-            # Caption should NOT be attached across pages
+            # Caption should NOT jump across an intervening page
             assert contents.tables[0].caption is None or contents.tables[0].caption == ""
 
     def test_multiple_tables_get_correct_captions(self, mock_wtpsplit):

@@ -262,8 +262,14 @@ for the interaction with saved settings.
 
 A page must pass the coverage, corrupt-text and lexical checks in
 `bibr/ocr/text_layer_quality.py`. Otherwise it receives a
-`TEXT_LAYER_PAGE_UNUSABLE` warning and its regions stay unread. Private-use
-code points are dropped and counted. The signs that some publishers' math fonts
+`TEXT_LAYER_PAGE_UNUSABLE` warning and its regions stay unread. Low coverage alone
+does not make a page a scan where only artwork is missing: the letters of a
+figure can be part of its picture. A caption or a long paragraph then has to be
+readable, and every empty box has to lie inside a picture, unless the page has
+none. Neither is a page a scan whose tables were read and fill more of it than
+the empty boxes.
+
+Private-use code points are dropped and counted. The signs that some publishers' math fonts
 draw without a character mapping, such as `=`, `<` and `−` in APA's journals,
 are read from the PDF's own glyph names, and the bare codes of the Symbol font
 as Greek letters and signs (`bibr/ocr/math_font_repair.py`). Fonts for formulas

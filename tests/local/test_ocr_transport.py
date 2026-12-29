@@ -7,6 +7,8 @@ isolation.
 """
 
 from unittest import mock
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 import pytest
 
@@ -270,7 +272,7 @@ class TestLocalMediaTransport:
             img_url = json["messages"][0]["content"][0]["image_url"]["url"]
             seen_urls.append(img_url)
             assert img_url.startswith("file://")
-            local_path = img_url.removeprefix("file://")
+            local_path = url2pathname(urlsplit(img_url).path)
             assert local_path.endswith(".png")
             # File exists and holds valid PNG magic bytes while request is in flight.
             with open(local_path, "rb") as fh:

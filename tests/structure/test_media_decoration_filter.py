@@ -235,6 +235,9 @@ def test_badge_whose_only_claim_crosses_a_heading_is_suppressed():
                 _region(0, "image", bbox=[76, 62, 232, 97]),
                 _region(1, "paragraph_title", "Introduction", bbox=[76, 105, 400, 125]),
                 _region(2, "figure_title", "Figure 1. Something.", bbox=[76, 130, 400, 150]),
+                _region(
+                    3, "text", "The first results came in the spring.", bbox=[76, 170, 900, 230]
+                ),
             ],
             [_real_figure(0)],
         ]

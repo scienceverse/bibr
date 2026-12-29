@@ -298,6 +298,62 @@ def test_the_label_of_a_figure_stays_with_its_caption():
     assert [box.content for box in parser.json_result[1]] == [box["content"] for box in page]
 
 
+ROWS = "<tr><th>School</th><th>Pupils</th></tr><tr><td>North</td><td>12</td></tr>"
+TABLE = _box("table", f"<table>{ROWS}</table>")
+PICTURE = _box("image", "")
+
+
+@pytest.mark.parametrize("own", ["paragraph_title", "figure_title", "text"])
+@pytest.mark.parametrize(("label", "below"), [("Table 1.1", TABLE), ("FIGURE 2", PICTURE)])
+def test_the_title_between_a_label_and_its_table_or_figure_is_no_heading(
+    own: str, label: str, below: dict
+):
+    page = _page(_prose(), _box(own, label, BOLD), _heading("Schools and pupils"), below)
+    contents = PDFParser([FIRST, page, LAST]).parse()
+    assert _headings(page) == []
+    floats = contents.tables if below is TABLE else contents.figures
+    assert [" ".join(item.caption.split()) for item in floats] == [f"{label} Schools and pupils"]
+
+
+def _spaced(label: str, below: dict, *tops: int) -> list[dict]:
+    """A page of a manuscript in double spacing: label, title, table or figure, text."""
+    boxes = [_box("paragraph_title", label, BOLD), _heading("Schools and pupils"), below, _prose()]
+    return [
+        {**box, "bbox_2d": [100, top, 900, top + 18]} for box, top in zip(boxes, tops, strict=True)
+    ]
+
+
+@pytest.mark.parametrize(("label", "below"), [("Table 3", TABLE), ("Figure 3", PICTURE)])
+def test_the_title_can_be_printed_in_double_spacing(label: str, below: dict):
+    page = _spaced(label, below, 90, 133, 226, 540)
+    contents = PDFParser([FIRST, page, LAST]).parse()
+    assert _headings(page) == []
+    floats = contents.tables if below is TABLE else contents.figures
+    assert [" ".join(item.caption.split()) for item in floats] == [f"{label} Schools and pupils"]
+
+
+@pytest.mark.parametrize("tops", [(90, 145, 226, 540), (90, 133, 260, 540)])
+def test_a_line_far_from_the_label_or_the_figure_can_be_a_heading(tops: tuple[int, ...]):
+    assert _headings(_spaced("Figure 3", PICTURE, *tops)) == ["Schools and pupils"]
+
+
+@pytest.mark.parametrize(
+    ("heading", "around"),
+    [
+        # The label of the figure above it.
+        ("Schools and pupils", (PICTURE, _box("figure_title", "Figure 2"), PICTURE)),
+        ("Schools and pupils", (_prose(), _box("figure_title", "Table 2"), _prose())),
+        ("Schools and pupils", (_prose(), _box("figure_title", "Table 2"), PICTURE)),
+        ("Schools and pupils", (_prose(), _box("figure_title", "Table 2. Towns"), TABLE)),
+        ("Discussion", (_prose(), _box("figure_title", "Table 2"), TABLE)),
+        ("3.2 Schools and pupils", (_prose(), _box("figure_title", "Table 2"), TABLE)),
+    ],
+)
+def test_a_heading_below_a_label_can_be_one(heading: str, around: tuple[dict, dict, dict]):
+    above, label, below = around
+    assert _headings(_page(above, label, _heading(heading), below)) == [heading]
+
+
 def test_a_number_below_a_heading_is_not_part_of_it():
     assert _headings(_page(_opening("Number of schools", "12"))) == ["Number of schools"]
 

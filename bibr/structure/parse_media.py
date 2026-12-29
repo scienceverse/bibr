@@ -47,7 +47,9 @@ from bibr.structure.float_labels import (
     OTHER_TABLE_WORD,
     SUPPLEMENT_WORD,
     TABLE_CAPTION_OPENER,
+    FloatKind,
     caption_label,
+    is_bare_label,
     is_continuation_caption,
     named_otherwise,
     normalize_label,
@@ -64,6 +66,7 @@ from bibr.structure.floats_normalize import (
 )
 from bibr.structure.footnote_buffer import printed_marker
 from bibr.structure.html_table import HtmlParserName, html_table_frame, resolved_html_parser
+from bibr.structure.page_break_captions import PageBreakCaption, RegionKey
 from bibr.structure.pdf_state import PDFParserState
 from bibr.structure.text_repair import bbox_to_tuple, is_turned
 from bibr.utils.frame_html import frame_html
@@ -187,6 +190,9 @@ def declaration_box_rows(grid: list[list[str]]) -> tuple[int, list[tuple[bool, s
             result.append((appendix, line))
     return start, result
 
+
+# The note under a figure or table whose title stands over it: "Note. Error bars show ...".
+_FLOAT_NOTE_RE = re.compile(r"\W*notes?\b", re.I)
 
 # A table note says what it is with its first word ...
 _TABLE_NOTE_LABEL_RE = re.compile(r"(?:abbreviations?|notes?|nota|sources?)\s*[:.]\s*\S", re.I)
@@ -576,6 +582,10 @@ class MediaHandlersMixin(PDFParserState):
         self._table_source_indices: dict[int, int] = {}
         # Pages whose last table goes on as the first one of the next page.
         self._tables_cut_after_page: set[int] = set()
+        # Captions whose table or figure may stand on the other side of a page break, and
+        # the region summary of each region, by its place on its page.
+        self._page_break_captions: list[PageBreakCaption] = []
+        self._source_of_region: dict[RegionKey, int] = {}
         self._structure_validation_issues: list[ValidationIssue] = []
         self._caption_barriers: list[int] = []
         # The box of each heading in ``_caption_barriers`` (see ``_stands_beside``).
@@ -3273,6 +3283,176 @@ class MediaHandlersMixin(PDFParserState):
         for figure in dropped:
             figure_by_id.pop(f"figure:{figure.figure_id}", None)
 
+    def _sides_of_captions(
+        self,
+        finalized: list[CaptionAssignment],
+        candidate_by_id: dict[str, CaptionCandidate],
+        targets: dict[str, CaptionTarget],
+    ) -> dict[str, int]:
+        """Does the paper print captions over its figures and tables (above 0) or under them?
+
+        Captions at a page break do not count, as it is not clear what they belong to.
+        """
+        at_breaks = {self._source_of_region.get(pair.caption) for pair in self._page_break_captions}
+        sides: dict[str, int] = {"figure": 0, "table": 0}
+        for item in finalized:
+            caption, target = candidate_by_id[item.caption_id], targets.get(item.object_id or "")
+            kind: FloatKind = "table" if caption.object_type == "table" else "figure"
+            if (
+                target is not None
+                and target.object_type == kind
+                and target.page_number == caption.page_number
+                and target.bbox is not None
+                and caption.bbox is not None
+                and caption.source_index not in at_breaks
+                and caption_label(caption.text, kind) is not None
+                and _horizontal_overlap(caption.bbox, target.bbox) > 0
+            ):
+                sides[kind] += 1 if self._stands_over(caption.bbox, target.bbox) else -1
+        return sides
+
+    @staticmethod
+    def _stands_over(caption: Box, box: Box) -> bool:
+        return caption[1] + caption[3] < box[1] + box[3]
+
+    def _take_captions_at_page_breaks(
+        self,
+        finalized: list[CaptionAssignment],
+        candidate_by_id: dict[str, CaptionCandidate],
+    ) -> bool:
+        """Give tables and figures the captions that only a page break parts from them.
+
+        They have found no caption on their own page. The caption has found nothing on its
+        page either, or it took what stands on its wrong side: in a paper that prints
+        captions over its figures, a caption at the foot of a page is not that of the figure
+        above it. Returns whether a figure or table has lost its caption in this way.
+        """
+        targets = {
+            item.object_id: item for item in (*self._figure_targets(), *self._table_targets())
+        }
+        sides = self._sides_of_captions(finalized, candidate_by_id, targets)
+        index_of = {
+            (caption.source_index, caption.object_type): index
+            for index, item in enumerate(finalized)
+            if not any(reason.startswith("duplicate_of:") for reason in item.reasons)
+            and (caption := candidate_by_id[item.caption_id])
+        }
+        floats: dict[str, PaperFigure | PaperTable] = {
+            **{f"figure:{item.figure_id}": item for item in self.figures},
+            **{f"table:{item.table_id}": item for item in self.tables},
+        }
+
+        def display_text(index: int) -> str:
+            caption_id = finalized[index].caption_id
+            return self._caption_display_text_by_id.get(
+                caption_id, candidate_by_id[caption_id].text
+            )
+
+        def is_waiting(object_id: str, kind: FloatKind) -> bool:
+            caption = floats[object_id].caption or ""
+            return caption_label(caption, kind) is None and (
+                bool(_FLOAT_NOTE_RE.match(caption)) or not named_otherwise(caption)
+            )
+
+        def has_choice(index: int, kind: FloatKind) -> bool:
+            """Is there something on its own page that a caption belongs to or could belong to?"""
+            page = candidate_by_id[finalized[index].caption_id].page_number
+            return finalized[index].object_id is not None or any(
+                object_id.startswith(kind)
+                and any(part.page_number == page for part in item.parts)
+                and is_waiting(object_id, kind)
+                for object_id, item in floats.items()
+            )
+
+        def at_page_break(pair: PageBreakCaption) -> str | None:
+            """The table or figure at the other side of the page break."""
+            region = self.region_summaries[self._source_of_region[pair.float_region]]
+            return next(
+                (
+                    object_id
+                    for object_id, item in floats.items()
+                    if object_id.startswith(pair.kind)
+                    and any(
+                        part.page_number == region.page
+                        and self._caption_overlap(region.bbox, part.bbox)
+                        >= self._NESTED_FIGURE_CONTAINMENT
+                        for part in item.parts
+                    )
+                    and not (isinstance(item, PaperFigure) and self._is_decoration_shaped(item))
+                ),
+                None,
+            )
+
+        def is_on_wrong_side(index: int, pair: PageBreakCaption) -> bool:
+            """Has a caption at a page break taken a figure that is not its own?"""
+            owner = finalized[index].object_id or ""
+            box, target = candidate_by_id[finalized[index].caption_id].bbox, targets.get(owner)
+            return (
+                sides[pair.kind] != 0
+                and target is not None
+                and target.bbox is not None
+                and box is not None
+                and self._stands_over(box, target.bbox) != pair.comes_first
+                and floats[owner].caption == display_text(index)
+            )
+
+        def is_listed(pair: PageBreakCaption) -> bool:
+            """Is it one of several captions that stand together without a figure?"""
+            source = self._source_of_region.get(pair.neighbour) if pair.neighbour else None
+            return source is not None and any(
+                finalized[index].object_id is None
+                for (other, _kind), index in index_of.items()
+                if other == source
+            )
+
+        lost = changed = False
+        waiting = [pair for pair in self._page_break_captions if not is_listed(pair)]
+        while waiting:
+            changed = False
+            for pair in list(waiting):
+                index = index_of.get((self._source_of_region.get(pair.caption, -1), pair.kind))
+                object_id = at_page_break(pair)
+                side = sides[pair.kind] if pair.comes_first else -sides[pair.kind]
+                # A table stands under its caption unless the paper shows something else.
+                unusual = pair.kind == "table" and not pair.comes_first
+                if (
+                    index is None
+                    or object_id is None
+                    or (unusual and side < 1)
+                    or (side < 0 and has_choice(index, pair.kind))
+                ):
+                    waiting.remove(pair)
+                    continue
+                if not is_waiting(object_id, pair.kind):
+                    continue
+                owner = finalized[index].object_id
+                if owner is not None:
+                    if not is_on_wrong_side(index, pair):
+                        continue
+                    floats[owner].caption = None
+                    lost = True
+                text, found = display_text(index), floats[object_id]
+                if found.caption and not (
+                    _FLOAT_NOTE_RE.match(found.caption) or is_bare_label(text, pair.kind)
+                ):
+                    # A paragraph next to the figure, taken for its caption.
+                    for other, item in enumerate(finalized):
+                        if item.object_id == object_id and display_text(other) == found.caption:
+                            finalized[other] = CaptionAssignment(
+                                item.caption_id, None, 0.0, ("caption_at_page_break",)
+                            )
+                            found.caption = None
+                            break
+                found.caption = f"{text}\n{found.caption}" if found.caption else text
+                finalized[index] = CaptionAssignment(
+                    finalized[index].caption_id, object_id, 0.0, ("page_break",)
+                )
+                waiting.remove(pair)
+                changed = True
+            if not changed:
+                break
+        return lost
+
     def _take_nearby_labels(self) -> None:
         """Give a figure whose caption was not found the label printed next to it.
 
@@ -3637,14 +3817,18 @@ class MediaHandlersMixin(PDFParserState):
             finalized.append(assignment)
 
         finalized.extend(duplicate_assignments)
-        self._recover_unowned_captions(
-            finalized,
-            candidate_by_id,
-            figure_by_id,
-            table_by_id,
-            figure_id_by_identity,
-            table_id_by_identity,
-        )
+        for _ in range(2):
+            self._recover_unowned_captions(
+                finalized,
+                candidate_by_id,
+                figure_by_id,
+                table_by_id,
+                figure_id_by_identity,
+                table_id_by_identity,
+            )
+            # A figure that lost a wrong caption is free for the right one on its page.
+            if not self._take_captions_at_page_breaks(finalized, candidate_by_id):
+                break
         # Every caption is attached now. Its printed label is what in-text
         # mentions resolve by (``detect_xrefs``); the ids stay provisional.
         for figure in self.figures:
@@ -3657,6 +3841,7 @@ class MediaHandlersMixin(PDFParserState):
                 (item.object_id, candidate_by_id[item.caption_id].bbox)
                 for item in finalized
                 if self._EXPLICIT_FIGURE_RE.match(candidate_by_id[item.caption_id].text)
+                and item.reasons != ("page_break",)
             ]
         )
         # ``finalized`` is complete here, so unowned means unowned. Delete
