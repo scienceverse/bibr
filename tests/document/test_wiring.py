@@ -238,8 +238,12 @@ async def test_native_text_stage_asks_for_the_layer_only_when_on(monkeypatch, on
     assert len(calls) == 1
     assert fs.doc_layer_attempted is on
     if on:
+        from bibr.pipeline.stages.layout import effective_render_dpi
+
         assert calls[0]["include_doc_layer"] is True
-        assert calls[0]["render_budget"] == render_budget(ctx.settings)
+        assert calls[0]["render_budget"] == render_budget(
+            ctx.settings, dpi=effective_render_dpi(ctx)
+        )
         assert fs.doc_layer is layer
     else:
         assert "include_doc_layer" not in calls[0]

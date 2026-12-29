@@ -44,10 +44,11 @@ def effective_render_dpi(ctx: PipelineContext) -> int:
         return base_dpi
     if tl_dpi >= base_dpi:
         return base_dpi
+    from bibr.ocr.crop_render import should_use_lazy_crop_render
     from bibr.ocr.text_layer import is_text_layer_mode
 
     if not is_text_layer_mode(ctx):
-        return base_dpi
+        return tl_dpi if should_use_lazy_crop_render(ctx) else base_dpi
     cfg = ctx.config
     emit_figures = (
         cfg.include_figures if cfg.include_figures is not None else bool(settings.FIGURE_IMAGES)
@@ -188,6 +189,7 @@ class LayoutStage:
             images: list[Image.Image] = [img for _, img in page_tuples]
             fs.page_images = list(images)
             fs.page_indices = [idx for idx, _ in page_tuples]
+            fs.layout_render_dpi = render_dpi
             return images
 
         def _start_prepare(fs: FileState) -> tuple[asyncio.Task[list[Image.Image]], float]:

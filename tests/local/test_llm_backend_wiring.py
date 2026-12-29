@@ -334,3 +334,63 @@ def test_the_classifiers_leave_room_only_for_the_ocr_the_run_starts(
     monkeypatch.setattr(registry, "_nvidia_compute_capability", lambda: 8.6)
     fraction = _managed_gpu_fraction(llm_backend, "paddle", GlobalSettings())
     assert fraction == pytest.approx(expected)
+
+
+def test_dedicated_no_llm_ocr_grants_vram_and_seq96_on_32gb_card(monkeypatch):
+    """--no-llm on a 32+ GB card grants 0.21 VRAM share and seq=96 while preserving overrides."""
+    from bibr.config import GlobalSettings
+    from bibr.local.pipeline import LocalPipeline
+    from bibr.ocr import registry
+
+    monkeypatch.setattr(registry.sys, "platform", "linux")
+    monkeypatch.setattr(registry.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(registry, "_cuda_vram_gb", lambda: 31.84)
+    monkeypatch.setattr(registry, "_managed_gpu_vram_gb", lambda: 31.84)
+    monkeypatch.setattr(registry, "_nvidia_compute_capability", lambda: 12.0)
+
+    pipe = LocalPipeline(
+        ocr_backend="paddle-vllm",
+        memory_mode="balanced",
+        no_llm=True,
+        settings=GlobalSettings(),
+    )
+    assert pipe._resources._dedicated_ocr_gpu is True
+    assert pipe._settings.ocr.paddle_vllm_max_num_seqs == 96
+    assert pipe._settings.ocr.max_concurrent_regions == 96
+    assert pipe._resources._ocr_kwargs("paddle-vllm")["dedicated_gpu"] is True
+    assert pipe._resources._classifiers._managed_vllm_fraction == pytest.approx(0.21)
+
+    # Explicit user overrides must never be overwritten.
+    monkeypatch.setenv("OCR_PADDLE_VLLM_MAX_NUM_SEQS", "48")
+    monkeypatch.setenv("OCR_MAX_CONCURRENT_REGIONS", "32")
+    pipe_custom = LocalPipeline(
+        ocr_backend="paddle-vllm",
+        memory_mode="balanced",
+        no_llm=True,
+        settings=GlobalSettings(),
+    )
+    assert pipe_custom._resources._dedicated_ocr_gpu is True
+    assert pipe_custom._settings.ocr.paddle_vllm_max_num_seqs == 48
+    assert pipe_custom._settings.ocr.max_concurrent_regions == 32
+
+    # Non-no-llm runs, aggressive mode, and <30 GB cards stay on stock 5 GiB / seq=64.
+    monkeypatch.delenv("OCR_PADDLE_VLLM_MAX_NUM_SEQS", raising=False)
+    monkeypatch.delenv("OCR_MAX_CONCURRENT_REGIONS", raising=False)
+    pipe_aggr = LocalPipeline(
+        ocr_backend="paddle-vllm",
+        memory_mode="aggressive",
+        no_llm=True,
+        settings=GlobalSettings(),
+    )
+    assert pipe_aggr._resources._dedicated_ocr_gpu is False
+    assert pipe_aggr._settings.ocr.paddle_vllm_max_num_seqs == 64
+
+    monkeypatch.setattr(registry, "_managed_gpu_vram_gb", lambda: 24.0)
+    pipe_24 = LocalPipeline(
+        ocr_backend="paddle-vllm",
+        memory_mode="balanced",
+        no_llm=True,
+        settings=GlobalSettings(),
+    )
+    assert pipe_24._resources._dedicated_ocr_gpu is False
+    assert pipe_24._settings.ocr.paddle_vllm_max_num_seqs == 64

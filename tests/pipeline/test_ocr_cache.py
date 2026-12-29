@@ -1213,3 +1213,24 @@ def test_prior_format_and_tsr_normalizer_entries_are_misses_at_v46(
             ocr_cache.store(fs, cfg, identity, _regions(), settings=settings)
             assert loader(_fs(), cfg, identity, settings=settings)
         assert not loader(_fs(), cfg, identity, settings=settings)
+
+
+def test_key_changes_with_image_format_font_scaled_dpi_and_lazy_crop():
+    from bibr.config import GlobalSettings
+
+    fs = _fs()
+    cfg = RunConfig(ocr_backend="paddle-vllm")
+    paddle = _identity(backend="paddle-vllm", model="paddle-ocr-vl-1.8")
+
+    base = GlobalSettings()
+    jpeg = GlobalSettings()
+    jpeg.ocr.image_format = "jpeg"
+    font_scaled = GlobalSettings()
+    font_scaled.ocr.font_scaled_table_dpi = True
+    no_lazy = GlobalSettings()
+    no_lazy.ocr.lazy_crop_render = False
+
+    k_base = ocr_cache._key(fs, cfg, paddle, base)
+    assert ocr_cache._key(fs, cfg, paddle, jpeg) != k_base
+    assert ocr_cache._key(fs, cfg, paddle, font_scaled) != k_base
+    assert ocr_cache._key(fs, cfg, paddle, no_lazy) != k_base

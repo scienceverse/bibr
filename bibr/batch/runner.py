@@ -461,6 +461,24 @@ class WarmChewMany:
         self._chewer._library_wording = False
         self._stages = local.stages
         self._companion_pdfs: dict[Path, Path] = {}
+        self._started_pdfium_pool = False
+
+    def _ensure_pdfium_pool(self, path_count: int, batch_size: int) -> None:
+        """Start the multi-process PDFium pool lazily for multi-file batches.
+
+        Only runs when processing more than one paper on a real Chewer (not
+        single-file chunks or lightweight test doubles), avoiding process-pool
+        startup overhead on tiny runs while removing the process-wide
+        ``pdfium_lock`` bottleneck during multi-file batches.
+        """
+        if self._started_pdfium_pool or max(path_count, batch_size) <= 1:
+            return
+        if not callable(getattr(self._chewer, "close", None)):
+            return
+        from bibr.ocr.pdfium_pool import pdfium_pool_active, start_pdfium_pool
+
+        if not pdfium_pool_active() and start_pdfium_pool() > 0:
+            self._started_pdfium_pool = True
 
     def set_companion_pdfs(self, companion_pdfs: Mapping[Path, Path]) -> None:
         """Attach pre-paired JATS→PDF companions discovered during batch planning."""
@@ -491,6 +509,7 @@ class WarmChewMany:
         )
 
     def __call__(self, paths: list[Path], batch_size: int) -> list[Any]:
+        self._ensure_pdfium_pool(len(paths), batch_size)
         if hasattr(self._chewer, "_achew_batch_with_companions"):
             paired = self._chewer._run_sync(
                 lambda: self._chewer._achew_batch_with_companions(
@@ -537,6 +556,7 @@ class WarmChewMany:
         def start(
             paths: list[Path], batch_size: int
         ) -> tuple[asyncio.Task[list[Any]], asyncio.Event]:
+            self._ensure_pdfium_pool(len(paths), batch_size)
             front_done = asyncio.Event()
             context = contextvars.copy_context()
             context.run(FRONT_HALF_DONE.set, front_done)
@@ -547,7 +567,14 @@ class WarmChewMany:
         return chewer._run_sync(lambda: driver(start))
 
     def close(self) -> None:
-        self._chewer.close()
+        try:
+            self._chewer.close()
+        finally:
+            if self._started_pdfium_pool:
+                self._started_pdfium_pool = False
+                from bibr.ocr.pdfium_pool import shutdown_pdfium_pool
+
+                shutdown_pdfium_pool()
 
 
 def open_chew_many(local: LocalOptions) -> WarmChewMany:

@@ -193,6 +193,10 @@ class NativeTextStage:
 
         text_layer_mode = is_text_layer_mode(ctx)
         fallback_reason = text_layer_fallback_reason(getattr(ctx, "resources", None))
+        need_ocr_grounding = not text_layer_mode and (
+            getattr(settings.ocr, "project_pdf_text_on_tables", False) is True
+            or getattr(settings.ocr, "ground_formulas", False) is True
+        )
         for fs in ctx.alive():
             if not fs.pdf_bytes or fs.layout_results is None:
                 continue
@@ -218,6 +222,8 @@ class NativeTextStage:
                     eligible_labels=eligible_labels,
                     reject_invisible_text_layer=settings.ocr.native_text_reject_invisible_layer,
                 )
+                if need_ocr_grounding:
+                    inspect_kwargs["include_ocr_grounding"] = True
                 if not layer_kwargs and inspect_pdf is _DEFAULT_INSPECT_PDF:
                     from bibr.ocr.pdfium_pool import inspect_pdf_in_pool, pdfium_pool_active
 

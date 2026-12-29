@@ -73,6 +73,18 @@ class OtslCompleteness:
     reasons: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class OtslGrid:
+    """Resolved rectangular OTSL grid topology (anchors, spans, and optional caption)."""
+
+    n_rows: int
+    n_cols: int
+    owners: tuple[tuple[tuple[int, int], ...], ...]
+    anchors: dict[tuple[int, int], str]
+    extents: dict[tuple[int, int], tuple[int, int, int]]
+    caption: str = ""
+
+
 #: Completeness reasons that signal the generation was cut short (worth one
 #: retry at a higher token budget). Everything else — ``malformed_structure``,
 #: ``no_grid_cells``, ``empty`` — reproduces deterministically, so retrying
@@ -333,8 +345,55 @@ def _pad_rows(rows: list[list[_Cell]]) -> None:
         row.extend(_Cell("<ecel>", "") for _ in range(width - len(row)))
 
 
-def _render_spanned(rows: list[list[_Cell]]) -> str:
-    """Resolve OTSL continuation markers and render their rectangular spans."""
+def parse_otsl_grid(raw: str) -> OtslGrid | None:
+    """Parse complete, rectangular Paddle OTSL into its resolved span topology.
+
+    Returns ``None`` if *raw* is empty, ragged/truncated, or has malformed spans.
+    """
+    stripped = raw.strip()
+    if not stripped:
+        return None
+    if not check_otsl_completeness(stripped).complete:
+        return None
+    rows = _tokenize(stripped)
+    _pad_rows(rows)
+    caption = _take_caption(rows)
+    if not rows or not rows[0]:
+        return None
+    try:
+        owners, anchors, extents = _resolve_grid(rows)
+    except ValueError:
+        return None
+    n_cols = len(rows[0])
+    return OtslGrid(
+        n_rows=len(rows),
+        n_cols=n_cols,
+        owners=tuple(tuple(owner for owner in row if owner is not None) for row in owners),
+        anchors=anchors,
+        extents=extents,
+        caption=caption,
+    )
+
+
+def render_otsl_grid(
+    grid: OtslGrid, anchors_override: dict[tuple[int, int], str] | None = None
+) -> str:
+    """Render an :class:`OtslGrid` back into canonical HTML, optionally replacing cell text."""
+    anchors = anchors_override if anchors_override is not None else grid.anchors
+    rows_stub = [[_Cell("<fcel>", "")] * grid.n_cols for _ in range(grid.n_rows)]
+    owners_list: list[list[tuple[int, int] | None]] = [list(r) for r in grid.owners]
+    table_html = _render_anchors(rows_stub, owners_list, anchors, grid.extents)
+    return _with_caption(table_html, grid.caption)
+
+
+def _resolve_grid(
+    rows: list[list[_Cell]],
+) -> tuple[
+    list[list[tuple[int, int] | None]],
+    dict[tuple[int, int], str],
+    dict[tuple[int, int], tuple[int, int, int]],
+]:
+    """Resolve OTSL continuation markers into owners, anchor text, and extents."""
     owners: list[list[tuple[int, int] | None]] = [[None for _ in row] for row in rows]
     anchors: dict[tuple[int, int], str] = {}
     # The last row and column of each anchor's cell, and how many places it covers.
@@ -363,6 +422,12 @@ def _render_spanned(rows: list[list[_Cell]]) -> str:
         if places != (bottom - top + 1) * (right - left + 1):
             raise ValueError("continuation coverage is not rectangular")
 
+    return owners, anchors, extents
+
+
+def _render_spanned(rows: list[list[_Cell]]) -> str:
+    """Resolve OTSL continuation markers and render their rectangular spans."""
+    owners, anchors, extents = _resolve_grid(rows)
     return _render_anchors(rows, owners, anchors, extents)
 
 

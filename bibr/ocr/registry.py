@@ -74,6 +74,7 @@ SCAN_NEEDS_OCR_ROUTES_LIBRARY = (
 OCR_BACKEND_NAMES = (
     "paddle",
     "paddle-vllm",
+    "paddle-sglang",
     "paddle-rapid-mlx",
     "paddle-mlx-vlm",
     "paddle-http",
@@ -123,6 +124,14 @@ def check_backend_request(name: str | None, *, option: str = "ocr") -> None:
 # when the server starts, so the launcher turns this into a share of the card
 # (``paddle_vllm_gpu_memory_utilization``) instead of claiming most of it.
 PADDLE_VLLM_GPU_MEMORY_GB = 5.0
+# Dedicated --no-llm OCR runs on 32+ GB GPUs have no competing local LLM server,
+# so grant 6.5 GiB (0.21 on RTX 5090, 0.14 on 48 GB, 0.11 on 64 GB, 0.09 on
+# 80 GB). Under vLLM 0.35 + CUDA 13.5, fixed non-KV startup overhead reaches
+# ~4.5-4.65 GiB; 6.5 GiB yields ~1.85 GiB KV cache (~105k tokens) and lets
+# max_num_seqs=96 run cleanly while keeping >25 GiB free for ONNX sessions.
+PADDLE_VLLM_DEDICATED_GPU_MEMORY_GB = 6.5
+PADDLE_VLLM_DEDICATED_MIN_VRAM_GB = 30.0
+PADDLE_VLLM_DEDICATED_MAX_NUM_SEQS = 96
 
 # The largest share the managed PaddleOCR-VL server is launched with, and its
 # share when the card it starts on cannot be identified.
@@ -437,13 +446,27 @@ def paddle_vllm_unavailable_reason(*, vram_gb: float | None | object = _PROBE) -
     return None
 
 
-def paddle_vllm_gpu_memory_utilization(*, vram_gb: float | None | object = _PROBE) -> float:
+def paddle_ocr_dedicated_gpu_eligible(*, vram_gb: float | None | object = _PROBE) -> bool:
+    """True when the managed GPU has enough VRAM for dedicated no-LLM OCR scaling."""
+    vram = _managed_gpu_vram_gb() if vram_gb is _PROBE else vram_gb
+    return isinstance(vram, int | float) and vram >= PADDLE_VLLM_DEDICATED_MIN_VRAM_GB
+
+
+def paddle_vllm_gpu_memory_utilization(
+    *,
+    vram_gb: float | None | object = _PROBE,
+    dedicated_gpu: bool = False,
+) -> float:
     """``--gpu-memory-utilization`` for the managed PaddleOCR-VL vLLM server.
 
     ``PADDLE_VLLM_GPU_MEMORY_GB`` as a share of the card the server starts on,
     rounded up to the next hundredth and capped at
     ``PADDLE_VLLM_GPU_MEMORY_UTILIZATION`` (also the answer when that card
     cannot be identified): 0.16 on a 32 GB card, 0.21 on 24 GB, 0.32 on 16 GB.
+    When *dedicated_gpu* is True on a card with at least
+    ``PADDLE_VLLM_DEDICATED_MIN_VRAM_GB`` (``--no-llm`` runs with no competing
+    local LLM server), uses ``PADDLE_VLLM_DEDICATED_GPU_MEMORY_GB`` (0.21 on
+    32 GB, 0.14 on 48 GB, 0.11 on 64 GB, 0.09 on 80 GB).
 
     vLLM refuses to start unless that share of the whole card is free. bibr
     keeps its layout, SaT and NER ONNX sessions on the GPU between chunks, so
@@ -454,9 +477,14 @@ def paddle_vllm_gpu_memory_utilization(*, vram_gb: float | None | object = _PROB
     vram = _managed_gpu_vram_gb() if vram_gb is _PROBE else vram_gb
     if not isinstance(vram, int | float) or vram <= 0:
         return PADDLE_VLLM_GPU_MEMORY_UTILIZATION
+    target_gb = (
+        PADDLE_VLLM_DEDICATED_GPU_MEMORY_GB
+        if dedicated_gpu and vram >= PADDLE_VLLM_DEDICATED_MIN_VRAM_GB
+        else PADDLE_VLLM_GPU_MEMORY_GB
+    )
     # round() first, so float noise (7 / 35 * 100 = 20.000000000000004) cannot
     # push the share up a hundredth.
-    share = math.ceil(round(PADDLE_VLLM_GPU_MEMORY_GB / vram * 100, 6)) / 100
+    share = math.ceil(round(target_gb / vram * 100, 6)) / 100
     return min(PADDLE_VLLM_GPU_MEMORY_UTILIZATION, share)
 
 
@@ -662,6 +690,16 @@ def local_runtime_unavailable_reason(backend: str) -> str | None:
                 "vllm is not installed and uv is unavailable to bootstrap it "
                 "(install with: uv sync --extra vllm)"
             )
+        return None
+    if backend == "paddle-sglang":
+        import importlib.util
+        import shutil
+
+        reason = paddle_vllm_unavailable_reason()
+        if reason is not None:
+            return reason.replace("paddle-vllm", "paddle-sglang")
+        if importlib.util.find_spec("sglang") is None and shutil.which("sglang") is None:
+            return "sglang is not installed (install with: pip install sglang)"
         return None
     if backend == "glm-llama":
         from bibr.local.llama_cpp import find_llama_server, missing_binary_message

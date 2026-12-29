@@ -984,6 +984,7 @@ class OcrOptions(_BibrSettings):
         "paddle",
         description='OCR server backend: "paddle" (default automatic local selector: chooses '
         'PaddleOCR-VL or GLM-OCR for the current hardware/runtime), "paddle-vllm" (GPU/vLLM), '
+        '"paddle-sglang" (GPU/SGLang), '
         '"paddle-rapid-mlx" (Apple Silicon/Rapid-MLX), "paddle-mlx-vlm" '
         '(Apple Silicon/MLX-VLM), or "paddle-http" (external Paddle server); '
         '"glm-mlx" (disabled — use glm-rapid-mlx), '
@@ -1032,11 +1033,109 @@ class OcrOptions(_BibrSettings):
         "paddle-ocr-vl-1.8", description="Served model name expected from Paddle OCR HTTP servers."
     )
     paddle_vllm_port: int = Field(8774, description="Port for the managed Paddle vLLM OCR server.")
+    paddle_vllm_max_num_seqs: int = Field(
+        64,
+        ge=1,
+        description="Maximum concurrent sequences configured on the managed Paddle vLLM OCR "
+        "server (--max-num-seqs). 64 reaches 13.56 crops/s (+73% vs 12) on RTX 5090 while "
+        "fitting inside the default 5 GiB managed share across 16-80 GB GPUs; dedicated "
+        "--no-llm runs on 32+ GB cards can raise to 96 alongside a higher "
+        "--gpu-memory-utilization (14.20 crops/s, +81%).",
+    )
+    paddle_vllm_prefill_interval: int | None = Field(
+        None,
+        ge=1,
+        description="Optional --prefill-schedule-interval passed to the managed Paddle vLLM OCR "
+        "server (e.g., 4 or 8 accumulates image crops into larger packed ViT batches in batch runs).",
+    )
     paddle_vllm_startup_timeout: int = Field(
         900, description="Startup timeout in seconds for the managed Paddle vLLM OCR server."
     )
     paddle_vllm_extra_args: str = Field(
         "", description="Extra CLI args appended to the managed Paddle vLLM OCR server command."
+    )
+    paddle_sglang_port: int = Field(
+        8776, description="Port for the managed Paddle SGLang OCR server."
+    )
+    paddle_sglang_max_running_requests: int = Field(
+        64,
+        ge=1,
+        description="Maximum concurrent running requests configured on the managed Paddle "
+        "SGLang OCR server (--max-running-requests).",
+    )
+    paddle_sglang_enable_mixed_chunk: bool = Field(
+        False,
+        description="Pass --enable-mixed-chunk to the managed Paddle SGLang OCR server. "
+        "Off by default: RTX 5090 benchmarks show mixed_chunk=False reaches 14.02 crops/s (BF16) "
+        "and 15.32 crops/s (FP16+fp16_accum), whereas mixed_chunk=True regresses FP16 prefill.",
+    )
+    paddle_sglang_dtype: Literal["bfloat16", "float16"] = Field(
+        "bfloat16",
+        description='Weights/compute dtype passed to managed Paddle SGLang ("bfloat16" default, '
+        'or "float16" paired with OCR_PADDLE_SGLANG_ALLOW_FP16_ACCUMULATION=true on Blackwell '
+        "sm_120 for 15.32 crops/s with 100% numeric & formula parity).",
+    )
+    paddle_sglang_allow_fp16_accumulation: bool = Field(
+        False,
+        description="Enable torch.backends.cuda.matmul.allow_fp16_accumulation=True in managed "
+        "SGLang worker processes (doubles dense FP16 tensor-core roofline on consumer Blackwell "
+        "RTX 5090 sm_120; use with OCR_PADDLE_SGLANG_DTYPE=float16).",
+    )
+    paddle_sglang_startup_timeout: int = Field(
+        900,
+        ge=30,
+        description="Startup timeout in seconds for the managed Paddle SGLang OCR server.",
+    )
+    paddle_sglang_extra_args: str = Field(
+        "", description="Extra CLI args appended to the managed Paddle SGLang OCR server command."
+    )
+    managed_batch_window: int = Field(
+        8,
+        ge=1,
+        description="Number of PDF files pooled into a single cross-paper OCR window for "
+        "continuous-batching managed OCR servers (paddle-vllm, paddle-sglang) in balanced/keep_all "
+        "memory modes. Pooling regions across papers prevents single-paper table stragglers from "
+        "starving the GPU. Aggressive memory mode always keeps window size 1.",
+    )
+    lazy_crop_render: bool = Field(
+        True,
+        description="Render pages at LAYOUT_TEXT_LAYER_DPI (default 100 DPI) for layout detection "
+        "and lazily render only OCR-needed regions at high DPI via PDFium clip-rect cropping. "
+        "Eliminates 4x full-page rasterization overhead on born-digital prose pages while "
+        "keeping full resolution on tables, formulas, and scanned pages.",
+    )
+    font_scaled_table_dpi: bool = Field(
+        False,
+        description="Scale lazy table crop DPI from each table's native median glyph height "
+        "(targeting ~15 px glyph height, clamped to [120, LAYOUT_DPI]) to cut vision-encoder "
+        "FLOPs on ordinary 8-10 pt tables. Experimental; benchmark before enabling by default.",
+    )
+    project_pdf_text_on_tables: bool = Field(
+        False,
+        description="Project exact PDF text-layer words onto PaddleOCR-VL OTSL table grids "
+        "on born-digital pages so the VLM provides structure (rows, columns, spans, headers) "
+        "while exact digits and text come from the PDF text layer (anti-hallucination). "
+        "Automatically falls back to raw VLM output on scans, broken fonts, or low agreement.",
+    )
+    ground_formulas: bool = Field(
+        False,
+        description="Verify VLM formula LaTeX for unbalanced braces/environments and repetition "
+        "loops, and conservatively repair unambiguous 1-digit numeric typos against clean "
+        "PDF text-layer constants inside the formula box.",
+    )
+    image_format: Literal["jpeg", "png"] = Field(
+        "png",
+        description='Image encoding format sent to HTTP OCR servers: "png" (default, fast '
+        'compress_level=1) or "jpeg". RTX 5090 parity testing showed JPEG-75 causes 7.5% table '
+        "OTSL skeleton drift and 1.7% numeric drift vs lossless PNG, while PNG over /dev/shm IPC "
+        "is equally fast on born-digital tables and formulas.",
+    )
+    local_media_transport: Literal["auto", "off"] = Field(
+        "auto",
+        description='How crops are sent to a managed local vLLM OCR server: "auto" (default on '
+        "Linux when /dev/shm is writable: write crops to a private 0700 /dev/shm directory "
+        "passed via --allowed-local-media-path and send file:// URIs to skip base64/JSON "
+        'bloat) or "off" (always inline base64 data URLs).',
     )
     paddle_mlx_model: str = Field(
         "mlx-community/PaddleOCR-VL-1.8-8bit",
@@ -1242,7 +1341,7 @@ class OcrOptions(_BibrSettings):
     local_gpus: int = Field(
         1,
         description="Number of GPUs dedicated to the local OCR server (tensor parallelism). Also "
-        "sets ocr.max_concurrent_regions = 16 x this value.",
+        "sets ocr.max_concurrent_regions = 64 x this value.",
         # OCR_SGLANG_GPUS kept as an alias: the setting predates the removal of
         # the bundled SGLang backend and is not SGLang-specific.
         validation_alias=AliasChoices("OCR_LOCAL_GPUS", "OCR_SGLANG_GPUS"),
@@ -1251,15 +1350,14 @@ class OcrOptions(_BibrSettings):
         4, ge=1, description="Max concurrent files being OCR'd simultaneously."
     )
     max_concurrent_regions: int = Field(
-        16,
+        64,
         ge=1,
         description="Max concurrent OCR region requests server-wide "
-        "(default 16 x OCR_LOCAL_GPUS; keep <= 16 per server instance to avoid detokenizer "
-        "stalls). Binds every OCR path, and is the cap used on its own when files run one at "
-        "a time against a managed batching server (paddle-vllm).",
+        "(default 64 x OCR_LOCAL_GPUS on continuous-batching GPUs, 1 on Apple Silicon MLX). "
+        "Binds every OCR path and determines how deeply cross-paper batching feeds the engine.",
     )
     concurrent_regions_per_file: int = Field(
-        6,
+        16,
         ge=1,
         description="Max concurrent OCR region requests per file (prevents one file starving "
         "others when files overlap). Never exceeds OCR_MAX_CONCURRENT_REGIONS.",
@@ -3406,7 +3504,7 @@ class GlobalSettings(_BibrSettings):
         )
 
         if "max_concurrent_regions" not in self.ocr.model_fields_set:
-            self.ocr.max_concurrent_regions = 1 if pin_local_mlx else 16 * self.ocr.local_gpus
+            self.ocr.max_concurrent_regions = 1 if pin_local_mlx else 64 * self.ocr.local_gpus
         if pin_local_mlx and "concurrent_regions_per_file" not in self.ocr.model_fields_set:
             self.ocr.concurrent_regions_per_file = 1
         return self

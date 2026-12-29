@@ -517,6 +517,28 @@ class TestPaddleVllmShareIsSizedFromItsNeed:
 
         monkeypatch.setattr(registry, "_managed_gpu_vram_gb", lambda: 31.84)
         assert registry.paddle_vllm_gpu_memory_utilization() == 0.16
+        assert registry.paddle_vllm_gpu_memory_utilization(dedicated_gpu=True) == 0.21
+
+    @pytest.mark.parametrize(
+        ("vram_gb", "share", "eligible"),
+        [
+            (15.99, 0.32, False),
+            (24.0, 0.21, False),
+            (31.84, 0.21, True),  # RTX 5090 (6.5 GiB dedicated)
+            (47.99, 0.14, True),
+            (64.0, 0.11, True),
+            (79.65, 0.09, True),
+            (None, 0.92, False),
+        ],
+    )
+    def test_dedicated_no_llm_share_by_card(self, vram_gb, share, eligible):
+        from bibr.ocr import registry
+
+        assert registry.paddle_ocr_dedicated_gpu_eligible(vram_gb=vram_gb) is eligible
+        assert (
+            registry.paddle_vllm_gpu_memory_utilization(vram_gb=vram_gb, dedicated_gpu=True)
+            == share
+        )
 
     @pytest.mark.parametrize("vram_gb", [8.0, 10.0, *_CARDS.values()])
     def test_share_holds_paddleocr_vl(self, vram_gb):

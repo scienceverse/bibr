@@ -239,7 +239,7 @@ def resolve_ocr_runtime_identity(cfg: RunConfig, settings: GlobalSettings) -> Oc
         return text_layer_identity()
     model = (
         settings.ocr.paddle_served_model
-        if backend == "paddle-vllm"
+        if backend in ("paddle-vllm", "paddle-sglang")
         else cfg.ocr_model
         or _default_ocr_model(
             requested_backend=requested_backend,
@@ -340,7 +340,7 @@ def resolve_served_model(
         # rewrites any local GLM runtime to glm-http — asks for the served
         # alias rather than the local backend's HuggingFace repo id.
         return ocr.model or GLM_SERVED_MODEL_ALIAS
-    if concrete_backend == "paddle-http" or requested_backend == "paddle-vllm":
+    if concrete_backend == "paddle-http" or requested_backend in ("paddle-vllm", "paddle-sglang"):
         # paddle-http likewise: the ``ocr_url`` rule turns the ``paddle``
         # selector and every local Paddle runtime into it.
         return ocr.paddle_served_model

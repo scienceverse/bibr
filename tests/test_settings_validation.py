@@ -93,7 +93,7 @@ def test_preset_reruns_auto_tune_validators(manager, clean_env, monkeypatch):
 
     from bibr.config import GlobalSettings
 
-    # 16 x OCR_LOCAL_GPUS is the non-Apple-Silicon rule; Apple Silicon pins 1.
+    # 64 x OCR_LOCAL_GPUS is the non-Apple-Silicon rule; Apple Silicon pins 1.
     monkeypatch.setattr(platform, "machine", lambda: "x86_64")
     manager.save("tuned", {"LLM_PROVIDER": "ollama", "OCR_LOCAL_GPUS": "4"})
     settings = GlobalSettings()
@@ -102,7 +102,7 @@ def test_preset_reruns_auto_tune_validators(manager, clean_env, monkeypatch):
     assert settings.llm.provider == "ollama"
     assert settings.llm.rate_limit_rpm == 10
     assert settings.ocr.local_gpus == 4
-    assert settings.ocr.max_concurrent_regions == 16 * settings.ocr.local_gpus
+    assert settings.ocr.max_concurrent_regions == 64 * settings.ocr.local_gpus
 
 
 def test_preset_resolves_ror_mcp_and_alias_prefixes(manager, clean_env):

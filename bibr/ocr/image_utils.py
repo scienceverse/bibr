@@ -34,6 +34,20 @@ def pil_to_bytes(img, fmt: str = "JPEG") -> bytes:
         return buf.getvalue()
 
 
+def encode_region_bytes_for_ocr(img, geometry, fmt: str = "JPEG") -> bytes:
+    """Encode a region crop to raw image bytes (JPEG/PNG) aligned to the patch grid."""
+    from bibr.ocr.image_processing import load_image_to_bytes
+
+    return load_image_to_bytes(
+        img,
+        t_patch_size=geometry.t_patch_size,
+        max_pixels=geometry.max_pixels,
+        image_format=fmt,
+        patch_expand_factor=geometry.patch_expand_factor,
+        min_pixels=geometry.min_pixels,
+    )
+
+
 def encode_region_for_ocr(img, geometry, fmt: str = "JPEG") -> str:
     """Convert a region crop to base64, resized to one model family's patch grid.
 

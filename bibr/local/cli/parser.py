@@ -216,6 +216,7 @@ def _describe_usage_error(parser: argparse.ArgumentParser, message: str) -> tupl
 OCR_BACKEND_CHOICES = [
     "paddle",
     "paddle-vllm",
+    "paddle-sglang",
     "paddle-rapid-mlx",
     "paddle-mlx-vlm",
     "paddle-http",
@@ -410,8 +411,8 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
             "scans; image-only scans are refused). paddle: automatic local selector "
             "(chooses PaddleOCR-VL or GLM-OCR for this hardware/runtime). anthropic, "
             "gemini, openai: a cloud vision model (page images leave this machine). A "
-            "specific runtime: paddle-vllm, paddle-rapid-mlx, paddle-mlx-vlm, paddle-http, "
-            "glm, glm-llama, glm-rapid-mlx, glm-http."
+            "specific runtime: paddle-vllm, paddle-sglang, paddle-rapid-mlx, paddle-mlx-vlm, "
+            "paddle-http, glm, glm-llama, glm-rapid-mlx, glm-http."
         ),
     )
     ocr_route.add_argument(

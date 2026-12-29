@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import heapq
 import logging
 import math
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from bibr.exceptions import UpstreamServiceError
 from bibr.layout_utils import LABEL_TASK_MAPPING
@@ -55,7 +56,97 @@ REMOTE_OCR_BACKENDS = CLOUD_VISION_OCR_BACKENDS | {"glm-http", "paddle-http", "s
 
 # Shared GPU execution is serialized by the runtime; keep this concurrency default aligned with
 # the settings model.
-CONCURRENT_MANAGED_OCR_BACKENDS = frozenset({"paddle-vllm"})
+CONCURRENT_MANAGED_OCR_BACKENDS = frozenset({"paddle-vllm", "paddle-sglang"})
+
+# Longest-processing-time-first (LPT) priority ranks for continuous-batching
+# OCR servers: tables decode the most tokens (launch largest first to avoid
+# tail stragglers), text regions next, short display formulas last.
+_LPT_TASK_RANK: dict[str, int] = {"table": 0, "text": 1, "formula": 2}
+
+# Files with at most this many lazy-rendered crops fetch them in a single
+# PDFium open/worker call. Larger scanned PDFs render lazily per page behind
+# a bounded page semaphore so high-DPI crops never accumulate across 50+ pages.
+_LAZY_CROP_SINGLE_BATCH_LIMIT = 80
+_LAZY_CROP_STREAM_PAGE_CONCURRENCY = 4
+
+
+def _ocr_task_priority(task_type: str, bbox: Sequence[float] | None) -> tuple[int, float]:
+    """Return an ascending min-heap key for LPT scheduling (lower runs first)."""
+    rank = _LPT_TASK_RANK.get(task_type, 1)
+    try:
+        assert bbox is not None
+        area = max(0.0, float(bbox[2]) - float(bbox[0])) * max(0.0, float(bbox[3]) - float(bbox[1]))
+    except (AssertionError, IndexError, TypeError, ValueError):
+        area = 0.0
+    return (rank, -area)
+
+
+class _PrioritySemaphoreSlot:
+    """Async context manager holding one permit on a :class:`_PrioritySemaphore`."""
+
+    __slots__ = ("_sem", "_priority")
+
+    def __init__(self, sem: _PrioritySemaphore, priority: tuple[int, float]) -> None:
+        self._sem = sem
+        self._priority = priority
+
+    async def __aenter__(self) -> _PrioritySemaphore:
+        await self._sem.acquire(self._priority)
+        return self._sem
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self._sem.release()
+
+
+class _PrioritySemaphore:
+    """Async semaphore waking waiters in ascending priority order (FIFO on ties).
+
+    Uses direct permit handoff from :meth:`release` to the highest-priority
+    live waiter so permits can never be stolen or over-credited on cancellation.
+    """
+
+    def __init__(self, value: int) -> None:
+        if value < 1:
+            raise ValueError("semaphore value must be >= 1")
+        self._value = value
+        self._waiters: list[tuple[tuple[int, float, int], asyncio.Future[None]]] = []
+        self._seq = 0
+
+    async def acquire(self, priority: tuple[int, float] = (1, 0.0)) -> None:
+        if self._value > 0:
+            self._value -= 1
+            return
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[None] = loop.create_future()
+        self._seq += 1
+        heapq.heappush(self._waiters, ((priority[0], priority[1], self._seq), fut))
+        try:
+            await fut
+        except BaseException:
+            if not fut.done():
+                fut.cancel()
+            elif not fut.cancelled():
+                # Permit was directly handed off before cancellation reached us.
+                self.release()
+            raise
+
+    def release(self) -> None:
+        while self._waiters:
+            _, fut = heapq.heappop(self._waiters)
+            if not fut.done():
+                fut.set_result(None)
+                return
+        self._value += 1
+
+    def prioritize(self, priority: tuple[int, float]) -> _PrioritySemaphoreSlot:
+        return _PrioritySemaphoreSlot(self, priority)
+
+    async def __aenter__(self) -> _PrioritySemaphore:
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.release()
 
 
 def _ocr_server_gone(exc: BaseException) -> bool:
@@ -543,13 +634,14 @@ def ocr_page_regions(
     page_idx: int,
     filename: str,
     ocr_fn,
-    ocr_sem: asyncio.Semaphore | _DualSemaphore | None = None,
+    ocr_sem: asyncio.Semaphore | _DualSemaphore | _PrioritySemaphore | None = None,
     *,
     include_figures: bool | None = None,
     settings: GlobalSettings | None = None,
     profile: OcrProfile = GLM_PROFILE,
     warning_sink: Callable[[ProcessingWarning], None] | None = None,
     layer_fallback_sink: Callable[[int], None] | None = None,
+    pre_rendered_crops: dict[int, Any] | None = None,
 ) -> Coroutine[None, None, list[dict]]:
     """OCR all regions on a single page (shared between the serve and local pipelines).
 
@@ -567,7 +659,8 @@ def ocr_page_regions(
     no text at all, and ``layer_fallback_sink`` gets the page index.
 
     ``include_figures`` overrides ``Settings.FIGURE_IMAGES`` for this request
-    when not None.
+    when not None. ``pre_rendered_crops`` optionally supplies high-DPI crops
+    keyed by layout region index (consumed/popped as each region runs).
     """
     return _ocr_page_regions_impl(
         page_img,
@@ -581,6 +674,7 @@ def ocr_page_regions(
         profile=profile,
         warning_sink=warning_sink,
         layer_fallback_sink=layer_fallback_sink,
+        pre_rendered_crops=pre_rendered_crops,
     )
 
 
@@ -597,6 +691,7 @@ async def _ocr_page_regions_impl(
     profile: OcrProfile = GLM_PROFILE,
     warning_sink: Callable[[ProcessingWarning], None] | None = None,
     layer_fallback_sink: Callable[[int], None] | None = None,
+    pre_rendered_crops: dict[int, Any] | None = None,
 ) -> list[dict]:
     """Implementation of ocr_page_regions; see public wrapper for documentation.
 
@@ -697,10 +792,17 @@ async def _ocr_page_regions_impl(
 
     # Decode lazy images before concurrent crops. A page read entirely from
     # its text layer can still be used when a specialist couldn't load it.
-    if (ocr_tasks or figure_encode_tasks) and hasattr(page_img, "load"):
+    needs_page_crop = figure_encode_tasks or (
+        ocr_tasks
+        and (
+            pre_rendered_crops is None
+            or any(orig_idx not in pre_rendered_crops for orig_idx, *_ in ocr_tasks)
+        )
+    )
+    if needs_page_crop and page_img is not None and hasattr(page_img, "load"):
         page_img.load()
 
-    # Send OCR requests concurrently (throttled by semaphore)
+    # Send OCR requests concurrently (throttled by semaphore, LPT-ordered)
     if ocr_tasks:
 
         def _crop(bbox):
@@ -746,22 +848,54 @@ async def _ocr_page_regions_impl(
                 return result
             return retried if ocr_corruption_count(retried) < corruption else result
 
-        _offload_crop = getattr(page_img, "width", 0) * getattr(page_img, "height", 0) >= 1_000_000
+        _offload_crop = (
+            page_img is not None
+            and getattr(page_img, "width", 0) * getattr(page_img, "height", 0) >= 1_000_000
+        )
 
-        async def _run_ocr(bbox, prompt):
+        async def _run_ocr(orig_idx, bbox, task_type, prompt):
+            async def _execute():
+                cropped = (
+                    pre_rendered_crops.pop(orig_idx, None)
+                    if pre_rendered_crops is not None
+                    else None
+                )
+                if cropped is None:
+                    cropped = await asyncio.to_thread(_crop, bbox) if _offload_crop else _crop(bbox)
+                return await _ocr_with_corruption_retry(cropped, prompt)
+
+            if isinstance(ocr_sem, _PrioritySemaphore):
+                async with ocr_sem.prioritize(_ocr_task_priority(task_type, bbox)):
+                    return await _execute()
             if ocr_sem is not None:
                 async with ocr_sem:
-                    cropped = await asyncio.to_thread(_crop, bbox) if _offload_crop else _crop(bbox)
-                    return await _ocr_with_corruption_retry(cropped, prompt)
-            cropped = await asyncio.to_thread(_crop, bbox) if _offload_crop else _crop(bbox)
-            return await _ocr_with_corruption_retry(cropped, prompt)
+                    return await _execute()
+            return await _execute()
 
-        ocr_coros = [_run_ocr(bbox, prompt) for _, _, bbox, _, prompt in ocr_tasks]
+        # On managed continuous-batching servers (_PrioritySemaphore), launch
+        # longest-processing-time-first (largest tables -> text -> formulas) to
+        # eliminate tail stragglers; single-slot / mock callers preserve layout order.
+        if isinstance(ocr_sem, _PrioritySemaphore):
+            ordered_indices = sorted(
+                range(len(ocr_tasks)),
+                key=lambda idx: _ocr_task_priority(ocr_tasks[idx][3], ocr_tasks[idx][2]),
+            )
+        else:
+            ordered_indices = list(range(len(ocr_tasks)))
+        ocr_coros = [
+            _run_ocr(
+                ocr_tasks[idx][0],
+                ocr_tasks[idx][2],
+                ocr_tasks[idx][3],
+                ocr_tasks[idx][4],
+            )
+            for idx in ordered_indices
+        ]
         if figure_encode_tasks:
             fig_coros = [
                 asyncio.to_thread(_encode_figure, fig_bbox) for _, fig_bbox in figure_encode_tasks
             ]
-            ocr_results, fig_results = await asyncio.gather(
+            ordered_results, fig_results = await asyncio.gather(
                 asyncio.gather(*ocr_coros, return_exceptions=True),
                 asyncio.gather(*fig_coros),
             )
@@ -771,7 +905,11 @@ async def _ocr_page_regions_impl(
                     slot_dict["image_b64"] = b64_str
             figure_encode_tasks.clear()
         else:
-            ocr_results = await asyncio.gather(*ocr_coros, return_exceptions=True)
+            ordered_results = await asyncio.gather(*ocr_coros, return_exceptions=True)
+
+        ocr_results: list[Any] = [None] * len(ocr_tasks)
+        for idx, res in zip(ordered_indices, ordered_results, strict=True):
+            ocr_results[idx] = res
 
         # Fill pre-allocated slots in their original positions
         from bibr.exceptions import BibrError
@@ -841,20 +979,79 @@ async def _ocr_page_regions_impl(
                     logger.warning(warning.message)
                     if warning_sink is not None:
                         warning_sink(warning)
-                normalized = normalize_ocr_output(profile, task_type, result)
-                content, styled = normalized.content, normalized.styled
-                raw_content = (
-                    result
-                    if region.get("_native_text_rejection_reason") is not None
-                    else normalized.raw_content
-                )
-                if warning_sink is not None:
-                    for warning in normalized.warnings:
-                        warning_sink(
-                            ProcessingWarning(
-                                warning.code,
-                                f"{warning.message} (page {page_idx + 1}, region {orig_idx})",
+                table_pdf_words = region.pop("_table_pdf_words", None)
+                region.pop("_table_font_pt", None)
+                doc_font_untrusted = bool(region.pop("_doc_font_untrusted", False))
+                formula_pdf_text = region.pop("_formula_pdf_text", None)
+                projected_ok = False
+                if (
+                    profile.name == "paddle"
+                    and task_type == "table"
+                    and getattr(effective.ocr, "project_pdf_text_on_tables", False) is True
+                    and table_pdf_words
+                ):
+                    from bibr.ocr.table_arbiter import arbitrate_table
+
+                    arb = arbitrate_table(
+                        result,
+                        table_pdf_words,
+                        font_untrusted=doc_font_untrusted,
+                    )
+                    if arb.winner == "projected_paddle":
+                        content = arb.html
+                        styled = None
+                        raw_content = result
+                        projected_ok = True
+                        proj = arb.projection
+                        logger.debug(
+                            "Projected PDF text layer onto Paddle table "
+                            "(page %d, region %d, agreement=%.2f, num_fixes=%d, vlm_sym=%d)",
+                            page_idx + 1,
+                            orig_idx,
+                            proj.text_agreement if proj else 0.0,
+                            proj.numeric_fixes if proj else 0,
+                            proj.vlm_symbol_fallbacks if proj else 0,
+                        )
+                if not projected_ok:
+                    normalized = normalize_ocr_output(profile, task_type, result)
+                    content, styled = normalized.content, normalized.styled
+                    raw_content = (
+                        result
+                        if region.get("_native_text_rejection_reason") is not None
+                        else normalized.raw_content
+                    )
+                    if warning_sink is not None:
+                        for warning in normalized.warnings:
+                            warning_sink(
+                                ProcessingWarning(
+                                    warning.code,
+                                    f"{warning.message} (page {page_idx + 1}, region {orig_idx})",
+                                )
                             )
+                if (
+                    task_type == "formula"
+                    and content
+                    and getattr(effective.ocr, "ground_formulas", False) is True
+                ):
+                    from bibr.ocr.formula_grounding import verify_and_ground_formula
+
+                    grounded = verify_and_ground_formula(content, formula_pdf_text)
+                    if grounded.repairs:
+                        if raw_content is None:
+                            raw_content = result
+                        content = grounded.latex
+                        logger.debug(
+                            "Repaired formula numeric typo(s) from PDF text layer "
+                            "(page %d, region %d, repairs=%s)",
+                            page_idx + 1,
+                            orig_idx,
+                            grounded.repairs,
+                        )
+                    elif grounded.has_repetition_loop:
+                        logger.warning(
+                            "Formula OCR output contains a repetition loop (page %d, region %d)",
+                            page_idx + 1,
+                            orig_idx,
                         )
 
             slot_idx = slot_map[orig_idx]
@@ -1162,7 +1359,11 @@ class OcrStage:
                 # Size against the runtime that actually started, not the
                 # requested backend: the automatic ``paddle`` selector resolves
                 # to a concrete candidate whose concurrency ceiling differs.
-                ocr_sem = asyncio.Semaphore(_local_region_limit(settings, identity.backend))
+                limit = _local_region_limit(settings, identity.backend)
+                if identity.backend in CONCURRENT_MANAGED_OCR_BACKENDS:
+                    ocr_sem: asyncio.Semaphore | _PrioritySemaphore = _PrioritySemaphore(limit)
+                else:
+                    ocr_sem = asyncio.Semaphore(limit)
                 await self._run_local(ctx, ocr_fn, ocr_sem)
             self._check_ocr_success(ctx)
             # A native-only window under the automatic chain ran with a static
@@ -1367,36 +1568,198 @@ class OcrStage:
         """
         return [fs for fs in ctx.alive() if fs.contents is None and fs.ocr_regions is None]
 
+    @staticmethod
+    def _collect_lazy_crop_requests(fs, ctx) -> dict[int, list]:
+        """Build per-page high-DPI ``CropRequest``s when layout ran at low DPI."""
+        settings = ctx.settings
+        base_dpi = int(settings.layout.dpi)
+        layout_dpi = getattr(fs, "layout_render_dpi", None)
+        if (
+            not isinstance(layout_dpi, int)
+            or isinstance(layout_dpi, bool)
+            or layout_dpi >= base_dpi
+            or not fs.pdf_bytes
+        ):
+            return {}
+
+        from bibr.ocr.crop_render import CropRequest, estimate_region_target_dpi
+
+        font_scaled = getattr(settings.ocr, "font_scaled_table_dpi", False) is True
+        containment = settings.layout.containment_threshold
+        by_page: dict[int, list[CropRequest]] = {}
+        for orig_idx, page_img, regions in zip(
+            fs.page_indices, fs.page_images, fs.layout_results, strict=True
+        ):
+            if not regions:
+                continue
+            dropped = contained_formula_indices(regions, containment, pre_ocr=True)
+            page_height_pt = (
+                page_img.height * 72.0 / float(layout_dpi)
+                if page_img is not None and getattr(page_img, "height", 0) > 0
+                else None
+            )
+            page_reqs: list[CropRequest] = []
+            for region_idx, region in enumerate(regions):
+                if region_idx in dropped:
+                    continue
+                if region.get("task_type", "text") in ("abandon", "skip"):
+                    continue
+                if region.get("_native_text_used") or region.get("_text_layer_unread"):
+                    continue
+                bbox = region.get("bbox_2d")
+                if not bbox or len(bbox) != 4:
+                    continue
+                target_dpi = estimate_region_target_dpi(
+                    region,
+                    base_dpi=base_dpi,
+                    font_scaled=font_scaled,
+                    page_height_pt=page_height_pt,
+                )
+                page_reqs.append(
+                    CropRequest(
+                        page_idx=orig_idx,
+                        region_idx=region_idx,
+                        bbox_2d=(
+                            float(bbox[0]),
+                            float(bbox[1]),
+                            float(bbox[2]),
+                            float(bbox[3]),
+                        ),
+                        dpi=target_dpi,
+                    )
+                )
+            if page_reqs:
+                by_page[orig_idx] = page_reqs
+        return by_page
+
+    @staticmethod
+    async def _render_lazy_crops(
+        fs, requests: list, settings: GlobalSettings
+    ) -> dict[int, dict[int, Any]]:
+        """Render ``CropRequest``s via the PDFium pool (or worker thread) into ``{page: {region: PIL}}``."""
+        if not requests or not fs.pdf_bytes:
+            return {}
+        from bibr.ocr.crop_render import render_page_crops_from_pdf
+        from bibr.ocr.image_utils import MIN_REDUCED_RENDER_DPI
+        from bibr.ocr.pdfium_pool import pdfium_pool_active, render_pdf_crops_in_pool
+
+        layout = settings.layout
+        try:
+            pooled = None
+            if pdfium_pool_active():
+                pooled = await render_pdf_crops_in_pool(
+                    fs.pdf_bytes,
+                    requests,
+                    max_render_pixels=layout.max_render_pixels,
+                    max_render_dimension=layout.max_render_dimension,
+                    min_dpi=MIN_REDUCED_RENDER_DPI,
+                )
+            rendered: dict[tuple[int, int], Any] = (
+                pooled
+                if pooled is not None
+                else await asyncio.to_thread(
+                    render_page_crops_from_pdf,
+                    fs.pdf_bytes,
+                    requests,
+                    max_render_pixels=layout.max_render_pixels,
+                    max_render_dimension=layout.max_render_dimension,
+                    min_dpi=MIN_REDUCED_RENDER_DPI,
+                )
+            )
+        except Exception as e:  # noqa: BLE001 — fall back to cropping page_images
+            logger.warning(
+                "Lazy high-DPI crop render failed for %s (%s); falling back to layout page images",
+                fs.path.name,
+                e,
+            )
+            return {}
+        by_page: dict[int, dict[int, Any]] = {}
+        for (page_idx, region_idx), img in rendered.items():
+            by_page.setdefault(page_idx, {})[region_idx] = img
+        return by_page
+
     async def _ocr_one_file(self, fs, ctx, ocr_fn, region_sem) -> None:
         """OCR all pages of one file; sets fs.ocr_regions or fs.error.
 
-        Shared per-file body for both the concurrent remote path and the
-        sequential local path — they differ only in file-level concurrency and
-        how ``region_sem`` is sized (see ``_run_remote`` / ``_run_local``).
+        Shared per-file body for the concurrent remote path, the pooled
+        managed-server path, and the sequential local path.
         """
         cfg = ctx.config
         profile: OcrProfile = ctx.scratch["ocr_profile"]
         try:
             fs_t0 = time.monotonic()
             layer_fallback_pages: list[int] = []
-            page_coros = [
-                ocr_page_regions(
-                    page_img,
-                    regions,
-                    orig_idx,
-                    fs.path.name,
-                    ocr_fn,
-                    region_sem,
-                    include_figures=cfg.include_figures,
-                    settings=ctx.settings,
-                    profile=profile,
-                    warning_sink=fs.warnings.append,
-                    layer_fallback_sink=layer_fallback_pages.append,
-                )
-                for orig_idx, page_img, regions in zip(
-                    fs.page_indices, fs.page_images, fs.layout_results, strict=True
-                )
-            ]
+
+            lazy_by_page = self._collect_lazy_crop_requests(fs, ctx)
+            total_lazy = sum(len(reqs) for reqs in lazy_by_page.values())
+            pre_rendered_by_page: dict[int, dict[int, Any]] = {}
+            stream_lazy_pages = total_lazy > _LAZY_CROP_SINGLE_BATCH_LIMIT
+            if total_lazy > 0 and not stream_lazy_pages:
+                all_reqs = [req for reqs in lazy_by_page.values() for req in reqs]
+                pre_rendered_by_page = await self._render_lazy_crops(fs, all_reqs, ctx.settings)
+
+            if stream_lazy_pages:
+                page_crop_sem = asyncio.Semaphore(_LAZY_CROP_STREAM_PAGE_CONCURRENCY)
+
+                async def _run_page_streamed(orig_idx, page_img, regions):
+                    page_reqs = lazy_by_page.get(orig_idx)
+                    if not page_reqs:
+                        return await ocr_page_regions(
+                            page_img,
+                            regions,
+                            orig_idx,
+                            fs.path.name,
+                            ocr_fn,
+                            region_sem,
+                            include_figures=cfg.include_figures,
+                            settings=ctx.settings,
+                            profile=profile,
+                            warning_sink=fs.warnings.append,
+                            layer_fallback_sink=layer_fallback_pages.append,
+                        )
+                    async with page_crop_sem:
+                        rendered = await self._render_lazy_crops(fs, page_reqs, ctx.settings)
+                        return await ocr_page_regions(
+                            page_img,
+                            regions,
+                            orig_idx,
+                            fs.path.name,
+                            ocr_fn,
+                            region_sem,
+                            include_figures=cfg.include_figures,
+                            settings=ctx.settings,
+                            profile=profile,
+                            warning_sink=fs.warnings.append,
+                            layer_fallback_sink=layer_fallback_pages.append,
+                            pre_rendered_crops=rendered.get(orig_idx),
+                        )
+
+                page_coros = [
+                    _run_page_streamed(orig_idx, page_img, regions)
+                    for orig_idx, page_img, regions in zip(
+                        fs.page_indices, fs.page_images, fs.layout_results, strict=True
+                    )
+                ]
+            else:
+                page_coros = [
+                    ocr_page_regions(
+                        page_img,
+                        regions,
+                        orig_idx,
+                        fs.path.name,
+                        ocr_fn,
+                        region_sem,
+                        include_figures=cfg.include_figures,
+                        settings=ctx.settings,
+                        profile=profile,
+                        warning_sink=fs.warnings.append,
+                        layer_fallback_sink=layer_fallback_pages.append,
+                        pre_rendered_crops=pre_rendered_by_page.pop(orig_idx, None),
+                    )
+                    for orig_idx, page_img, regions in zip(
+                        fs.page_indices, fs.page_images, fs.layout_results, strict=True
+                    )
+                ]
             page_results = await asyncio.gather(*page_coros, return_exceptions=True)
 
             # CancelledError must escape so the caller's shutdown logic runs.
@@ -1609,8 +1972,23 @@ class OcrStage:
         await asyncio.gather(*(_process(fs) for fs in files))
 
     async def _run_local(self, ctx, ocr_fn, ocr_sem) -> None:
-        # Sequential across files; the single ``ocr_sem`` (built once in
-        # ``_run`` and passed down) caps concurrent regions within each file and
-        # is reused across files.
-        for fs in self._eligible_files(ctx):
+        # Continuous-batching managed OCR servers (e.g. ``paddle-vllm``) pool
+        # all files in the window together against one shared priority semaphore
+        # so sparse tables/formulas across papers saturate GPU batching.
+        # Single-slot local engines stay strictly sequential across files.
+        files = self._eligible_files(ctx)
+        if not files:
+            return
+        identity = ctx.scratch.get("ocr_runtime_identity")
+        pool_across_files = len(files) > 1 and (
+            isinstance(ocr_sem, _PrioritySemaphore)
+            or (
+                isinstance(identity, OcrRuntimeIdentity)
+                and identity.backend in CONCURRENT_MANAGED_OCR_BACKENDS
+            )
+        )
+        if pool_across_files:
+            await asyncio.gather(*(self._ocr_one_file(fs, ctx, ocr_fn, ocr_sem) for fs in files))
+            return
+        for fs in files:
             await self._ocr_one_file(fs, ctx, ocr_fn, ocr_sem)

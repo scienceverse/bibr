@@ -130,6 +130,7 @@ def inspect_pdf(
     include_doc_layer: bool = False,
     render_budget: RenderBudget | None = None,
     text_layer: TextLayerStream | None = None,
+    include_ocr_grounding: bool = False,
 ) -> PdfInspection:
     """Inspect a PDF under one lock/open and return plain detached values.
 
@@ -425,6 +426,22 @@ def inspect_pdf(
                                     component_errors[f"ref_geometry:{page_index}"] = _error_text(
                                         exc
                                     )
+                            if (
+                                page_chars is None
+                                and include_ocr_grounding
+                                and fill_native_text
+                                and not invisible_text_layer
+                                and any(r.get("task_type") in ("table", "formula") for r in regions)
+                            ):
+                                try:
+                                    page_chars = _extract_page_chars(
+                                        textpage,
+                                        codes=page_cache.get("codes"),
+                                        char_boxes=page_cache.get("boxes"),
+                                        has_legacy_math_font=page_cache.get("has_legacy_math_font"),
+                                    )
+                                except Exception:  # noqa: BLE001 — table/formula harvest is optional
+                                    page_chars = None
                             if collect_doi_page:
                                 try:
                                     has_inv = page_cache.get("has_invisible_text")
@@ -605,6 +622,30 @@ def inspect_pdf(
                         links=page_link_targets,
                         document_words=document_words,
                     )
+                    if include_ocr_grounding and page_chars:
+                        try:
+                            from bibr.ocr.formula_grounding import attach_formula_pdf_text
+                            from bibr.ocr.table_projection import attach_table_pdf_words
+
+                            attach_table_pdf_words(
+                                regions,
+                                page_chars,
+                                crop_box=crop_box,
+                                rotation=rotation,
+                                page_height_pt=float(height),
+                            )
+                            attach_formula_pdf_text(
+                                regions,
+                                page_chars,
+                                crop_box=crop_box,
+                                rotation=rotation,
+                            )
+                        except Exception:  # noqa: BLE001 — projection/grounding harvest is optional
+                            logger.debug(
+                                "Table/formula PDF-text harvest failed on page %d",
+                                page_index,
+                                exc_info=True,
+                            )
                 except Exception as exc:  # noqa: BLE001
                     component_errors[f"native_text:{page_index}"] = _error_text(exc)
             else:
@@ -659,6 +700,23 @@ def inspect_pdf(
         text_layer.process_pending(
             broken_lines_by_slot=broken_lines_by_slot, document_words=document_words
         )
+    if include_ocr_grounding and fill_native_text:
+        # Document-level broken-font trust vote across all inspected regions:
+        # if a PDF carries widespread PUA/U+FFFD corruption, mark unfilled
+        # tables so table projection trusts VLM text directly.
+        from bibr.ocr.table_arbiter import FontTrustTracker
+
+        tracker = FontTrustTracker()
+        for page_regs in layouts:
+            for reg in page_regs:
+                sample = reg.get("_native_text_candidate") or reg.get("content") or ""
+                if sample:
+                    tracker.record_text(str(sample))
+        if tracker.is_untrusted():
+            for page_regs in layouts:
+                for reg in page_regs:
+                    if reg.get("_table_pdf_words") is not None:
+                        reg["_doc_font_untrusted"] = True
 
     pdf_doi_evidence: PdfDoiEvidence | None = None
     if not doi_evidence_failed and doi_raw_pages:
