@@ -448,8 +448,10 @@ The export itself is never changed. Which values are written:
   read, with particles ("van der Berg") and suffixes ("Jr.") kept with their
   name. Two full names in a row are always two people. An organization ("World
   Health Organization") is one name: a CSL `literal`, a braced BibTeX name, one
-  RIS `AU` line. A list that fits none of these styles is written as one such
-  name rather than split wrongly. "et al." becomes "and others" in BibTeX and
+  RIS `AU` line. So is a name in Chinese, Japanese or Korean script, and an entry
+  that cannot be read, such as "Roe C2" in "Doe B, Roe C2, Poe D". A list that
+  mostly fits none of these styles is written as one such name rather than split
+  wrongly. "et al." becomes "and others" in BibTeX and
   is left out of CSL-JSON and RIS. A rule ("——") repeats the previous
   reference's authors.
 - **Pages.** An abbreviated last page is written in full ("1267–89" as

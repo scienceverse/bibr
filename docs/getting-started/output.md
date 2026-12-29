@@ -190,8 +190,9 @@ the list and can be cited, so keep it when you join `bib` to `text`.
 ```
 
 **`bib_author`** separates the cited names in `bib.authors`. Join on `bib_id`
-and sort by `position` for author order within a reference. A group name
-can appear in `literal`.
+and sort by `position` for author order within a reference. `literal` holds a
+group name, a name in Chinese, Japanese or Korean script, or a list that bibr
+could not split into names.
 
 ```json
 {"bib_author_id": 1, "bib_id": 1, "position": 1, "given": "A.", "family": "Vole",
