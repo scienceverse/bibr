@@ -1777,3 +1777,80 @@ class TestTableStage:
             _stage(rec), [_paper([_table_region(), _table_region(550.0, turn=1)])]
         )
         assert [call.args[1] for call in rec.recognize.call_args_list] == [0, 1]
+
+
+def test_count_header_rows_ignores_spurious_full_table_header_box():
+    from bibr.ocr.table_tsr import _count_header_rows
+
+    rows = [(i * 0.12, (i + 1) * 0.12, 0.95) for i in range(8)]
+    texts = [
+        ["Group", "Quant", "Qual"],
+        ["", "Metric", "Notes"],
+        ["A", "Area", "Landscape"],
+        ["B", "Species", "Diversity"],
+        ["C", "Height", "Canopy"],
+        ["D", "Shape", "Structure"],
+        ["E", "Cover", "Density"],
+        ["F", "Texture", "Foliage"],
+    ]
+    # AE3-TL emits both the real 2-row header box and a spurious full-table header box.
+    hdr_boxes = [(0.0, 0.24), (0.0, 0.95)]
+    assert _count_header_rows(rows, hdr_boxes, texts) == 2
+
+    # Even if only a single spurious full-table header box exists on a pure-text table,
+    # fall back to 1 header row instead of marking half or nearly all rows as <thead>.
+    assert _count_header_rows(rows, [(0.0, 0.95)], texts) == 1
+
+    # A legitimate 3-row header in a 5-row table is preserved even beside a stray 1-row box.
+    five_rows = [(i * 0.2, (i + 1) * 0.2, 0.95) for i in range(5)]
+    five_texts = [
+        ["", "Group A", "Group B"],
+        ["", "Sub 1", "Sub 2"],
+        ["Variable", "M", "SD"],
+        ["Age", "24.1", "3.2"],
+        ["Score", "88.5", "4.1"],
+    ]
+    assert _count_header_rows(five_rows, [(0.0, 0.2), (0.0, 0.6)], five_texts) == 3
+
+
+def test_count_header_rows_advances_past_panel_banner_above_starred_estimates():
+    from bibr.ocr.table_tsr import _count_header_rows
+
+    rows = [(i * 0.2, (i + 1) * 0.2, 0.95) for i in range(4)]
+    texts = [
+        ["Panel A. Better income", "", ""],
+        ["Variables", "II (LT products)", "III (EGs)"],
+        ["logLTPI", "−0.155*** (0.036)", ""],
+        ["logEGI", "", "−0.100*** (0.038)"],
+    ]
+    assert _count_header_rows(rows, [(0.0, 0.2)], texts) == 2
+
+
+def test_dedupe_nested_columns_drops_empty_nested_duplicate_column():
+    from bibr.ocr.table_tsr import _dedupe_nested_columns
+
+    # (0.708, 0.789, 0.50) is 100% inside (0.708, 0.896, 0.77) with IoU 0.43 (< 0.45)
+    # and zero words in the uncovered right strip (0.789, 0.896).
+    cols = [
+        (0.025, 0.245, 0.92),
+        (0.245, 0.489, 0.94),
+        (0.493, 0.709, 0.91),
+        (0.708, 0.789, 0.50),
+        (0.708, 0.896, 0.77),
+    ]
+    words = [
+        ("P", 0.73, 0.03, 0.75, 0.05),
+        (".85", 0.72, 0.20, 0.76, 0.23),
+        (".45", 0.72, 0.30, 0.76, 0.33),
+    ]
+    deduped = _dedupe_nested_columns(cols, words)
+    assert len(deduped) == 4
+    assert deduped[-1] == (0.708, 0.896, 0.77)
+
+    # When the uncovered strip actually holds its own words (>= 2), keep both boxes.
+    words_two_cols = [
+        *words,
+        ("CI", 0.83, 0.03, 0.87, 0.05),
+        ("0.1-0.9", 0.82, 0.20, 0.88, 0.23),
+    ]
+    assert len(_dedupe_nested_columns(cols, words_two_cols)) == 5

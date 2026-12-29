@@ -211,10 +211,13 @@ def test_a_title_over_ruled_columns_names_none_of_them():
     [
         (["31", "27"], True),
         (["12 (40%)", "0.82*", "none", "n/a"], True),
+        (["−0.155*** (0.036)", "−0.100** (0.038)"], True),
+        (["↑0.573***", "↓6.917***"], True),
         (["31", "", "27", "", ""], True),
         (["31", "27", "yes", "no", "yes"], False),
         (["31"], False),
         (["Confidence interval", "Odds ratio"], False),
+        (["II (LT products)", "III (EGs)"], False),
     ],
 )
 def test_a_column_of_numbers_has_two_or_more_and_at_least_half(column, holds_numbers):

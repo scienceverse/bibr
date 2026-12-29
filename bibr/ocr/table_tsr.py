@@ -31,6 +31,7 @@ import numpy as np
 
 from bibr.ocr.table_headers import (
     _COLUMN_NUMBER_RE,
+    _DEFAULT_MAX_HEADER_ROWS,
     Span,
     _is_numeric_cell,
     _is_numeric_data_row,
@@ -49,7 +50,7 @@ TSR_DEFAULT_MODEL_ID = "scienceverse/bibr-ae3-tl"
 TSR_DEFAULT_REVISION = "14d6d8bbdc89b0d5ccf7eb832b8ccc2fbd323c4f"
 TSR_MODEL_FILE = "weights/ae3tl_pages_v3_ep1_fp32_opset17.onnx"
 # Part of the OCR cache key: raise it when the same boxes give another table.
-TSR_NORMALIZER_VERSION = "ae3-tl-v4"
+TSR_NORMALIZER_VERSION = "ae3-tl-v5"
 
 # The model takes a page as a square, whatever the page's shape.
 _INPUT_SIDE = 768
@@ -530,6 +531,35 @@ def _line_cells(line: Sequence[_Word], cols: Sequence[_Band]) -> dict[int, str]:
     return cells
 
 
+def _dedupe_nested_columns(cols: list[_Band], words: Sequence[_Word]) -> list[_Band]:
+    """Drop lower-scoring column boxes mostly nested inside a higher-scoring column box.
+
+    ``_nms_1d`` uses 1D IoU (0.45), so a narrow duplicate column box fully inside a wider
+    box (e.g. width 0.08 inside 0.19, IoU 0.43) survives and creates an empty phantom column.
+    Keep both only when the uncovered strip of the outer box holds words of its own (>= 2).
+    """
+    kept: list[_Band] = []
+    centers = [(w[1] + w[3]) / 2.0 for w in words if w[0].strip()]
+    for x0, x1, score in sorted(cols, key=lambda col: -col[2]):
+        width = max(1e-6, x1 - x0)
+        nested = False
+        for left, right, _ in kept:
+            ov = max(0.0, min(x1, right) - max(x0, left))
+            if ov < 0.80 * min(width, max(1e-6, right - left)):
+                continue
+            outer_lo, outer_hi = min(x0, left), max(x1, right)
+            inner_lo, inner_hi = max(x0, left), min(x1, right)
+            uncovered = sum(
+                outer_lo <= cx <= outer_hi and not (inner_lo <= cx <= inner_hi) for cx in centers
+            )
+            if uncovered < 2:
+                nested = True
+                break
+        if not nested:
+            kept.append((x0, x1, score))
+    return sorted(kept)
+
+
 def _add_unsure_columns(
     cols: list[_Band], unsure: Sequence[_Band], words: Sequence[_Word], header_bottom: float
 ) -> list[_Band]:
@@ -542,8 +572,11 @@ def _add_unsure_columns(
         ):
             continue
         own = [_center_y([word]) for word in words if x0 <= (word[1] + word[3]) / 2.0 <= x1]
-        # One or two words without a name above them reach over from the column beside.
-        if len(own) > 2 or any(y < header_bottom for y in own):
+        # One or two words without a name above them reach over from the column beside,
+        # and a stray header fragment with no body words below it is not a separate column.
+        has_header = any(y < header_bottom for y in own)
+        has_body = any(y >= header_bottom for y in own)
+        if len(own) > 2 or (has_header and (has_body or header_bottom <= 0.0)):
             found.append((x0, x1, score))
     return sorted(found)
 
@@ -1088,9 +1121,25 @@ def _count_header_rows(
     """The number of header rows: those in the model's header box, corrected with their text."""
     if len(rows) < 2:
         return 0
+    # Drop spurious nearly-full-table header boxes when a shorter header box exists
+    # (e.g. AE3-TL emits both the real 2-row header box and a second box spanning 7/8 rows,
+    # while preserving legitimate 3-row headers in 5-row tables).
+    valid_boxes = list(header_boxes)
+    if len(rows) >= 4 and len(valid_boxes) >= 2:
+        full_table_min = max(len(rows) - 1, int(0.75 * len(rows)))
+        box_counts = [
+            sum(min(y1, b1) - max(y0, b0) >= 0.5 * (y1 - y0) for y0, y1, _ in rows)
+            for b0, b1 in valid_boxes
+        ]
+        if any(1 <= cnt < full_table_min for cnt in box_counts):
+            valid_boxes = [
+                box
+                for box, cnt in zip(valid_boxes, box_counts, strict=True)
+                if cnt < full_table_min
+            ]
     in_box = 0
     for y0, y1, _ in rows[:-1]:
-        if not any(min(y1, b1) - max(y0, b0) >= 0.5 * (y1 - y0) for b0, b1 in header_boxes):
+        if not any(min(y1, b1) - max(y0, b0) >= 0.5 * (y1 - y0) for b0, b1 in valid_boxes):
             break
         in_box += 1
     # The box can reach into the data. Below its last row of words it can hold numbers that belong
@@ -1104,17 +1153,38 @@ def _count_header_rows(
     count = 1 + max(words, default=0)
     while count < in_box and not texts[count][0].strip():
         count += 1
+    # Guard against a single spurious full-table header box on pure-text tables (no numeric rows
+    # below to halt ``words``) turning almost the entire table into <thead>.
+    max_hdr_cap = min(_DEFAULT_MAX_HEADER_ROWS, len(rows) // 2)
+    if (
+        len(rows) >= 4
+        and count > max_hdr_cap
+        and not any(_is_numeric_data_row(r) for r in texts[count:])
+    ):
+        count = 1 if count >= len(rows) - 1 else max(1, max_hdr_cap)
 
     # Or it ends above a row that names every column: one without a name of its own, one below
-    # column numbers ("(1) (2) (3)"), or one below a header that leaves a column without a name.
+    # column numbers ("(1) (2) (3)"), a full-row panel banner, or a header that leaves a column
+    # without a name.
     while count < len(rows) - 1:
         first, *names = (text.strip() for text in texts[count])
         above = ["".join(column).strip() for column in zip(*texts[:count], strict=True)][1:]
         below = next((row[1:] for row in texts[count + 1 :] if "".join(row[1:]).strip()), [])
+        banner_only = (
+            count == 1
+            and spanned_above is not None
+            and all(spanned_above(0)[1:])
+            and len({cell.strip() for cell in texts[0] if cell.strip()}) <= 1
+        )
         if (
             not names
             or not all(names)
-            or (first and all(above) and not all(map(_COLUMN_NUMBER_RE.fullmatch, above)))
+            or (
+                first
+                and all(above)
+                and not banner_only
+                and not all(map(_COLUMN_NUMBER_RE.fullmatch, above))
+            )
             or any(ch.isdigit() for name in names for ch in _INTERVAL_RE.sub("", name))
             or not any(map(_is_numeric_cell, below))
         ):
@@ -1525,7 +1595,7 @@ def decode_table_objects(
         elif cls == _CLS_SPANNING_CELL and sc >= _SPAN_SCORE_THRESHOLD:
             spans.append((x0, y0, x1, y1, sc))
 
-    cols = _nms_1d(cols_raw, _NMS_1D_IOU)
+    cols = _dedupe_nested_columns(_nms_1d(cols_raw, _NMS_1D_IOU), active_words)
     rows = _nms_1d(rows_raw, _NMS_1D_IOU)
     if not rows or not cols:
         return TablePrediction(rebuilt=None, rotated_classes_used=rotated_classes_used)
