@@ -153,7 +153,7 @@ _TOPIC_WORD = (
     r"educação|saúde|ensino|bildung|wissenschaft|forschung|kunst|kultur|technologie|raumfahrt|gesundheit|umwelt|"
     r"landwirtschaft|wirtschaft|energie|klimaschutz|frauen|jugend|senioren|familien?|(?:ländliche\s+)?entwicklung|"
     r"ernährung|verbraucherschutz|soziales|arbeit|digitalisierung|digitales|verkehr|klima|naturschutz|bau|heimat|"
-    r"stadtentwicklung|wohnen|europa|medien|pflege|gleichstellung|forsten|justiz|inneres|finanzen|sport)"
+    r"stadtentwicklung|wohnen|europa|medien|pflege|gleichstellung|forsten|justiz|inneres|finanzen)"
 )
 # These too, but too common in running text to belong to a name written in lower case.
 _ANY_TOPIC = (
@@ -430,7 +430,8 @@ _BEFORE_NAME = r"(?:the\s+|an?\s+)?(?:20\d\d\s+)?[“\"]?$"
 _ONE_GRANT = re.compile(r"\ban?\s+[“\"]?$", re.I)
 _STRONG_CUE = re.compile(
     r"\b(?:supported|funded|financed|sponsored|supplied|provided|paid|covered)"
-    r"(?:,?\s+(?:in\s+part|partly|partially|financially|jointly|also|mainly|entirely),?)*\s+(?:by|through|via)\s+"
+    r"(?:(?:,?\s+(?:in\s+part|partly|partially|financially|jointly|also|mainly|entirely))+,?)?"
+    r"\s+(?:by|through|via)\s+"
     rf"{_BEFORE_NAME}|\b(?:funded|financed)\s+with\s+{_BEFORE_NAME}|"
     r"\b(?:funding|funds|support|grants?|donations?|awards?|fellowships?|scholarships?|gifts?)\s+"
     rf"(?:\([^()]*\)\s*)?(?:from|by)\s+{_BEFORE_NAME}|\bcontract\s+with\s+{_BEFORE_NAME}",
@@ -549,9 +550,8 @@ _GRANT_FROM = re.compile(
 _TITLE = re.compile(
     r"\s+(?:Fellowship|Scholarship|Studentship|Professorship|Award|Prize)\b(?!\s+(?:from|by)\b)"
 )
-_GRANT_WORDS = re.compile(
-    rf"(?:{_LEVEL_WORD}|{_KIND_WORD})(?:\s+(?:{_LEVEL_WORD}|{_KIND_WORD}))*", re.I
-)
+_LEVEL_OR_KIND = rf"(?>(?:{_LEVEL_WORD}|{_KIND_WORD})\b)"  # "career" is both
+_GRANT_WORDS = re.compile(rf"{_LEVEL_OR_KIND}(?:\s+{_LEVEL_OR_KIND})*", re.I)
 _IN_TITLE = re.compile(r"\b(?:on|under|based|with|using|between|by|about|from|through|its|their)\b")
 _NEW_GRANT = re.compile(
     r"\b(?:by|from)\b|\ban?\s+$"
