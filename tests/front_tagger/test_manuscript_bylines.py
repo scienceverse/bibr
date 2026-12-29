@@ -253,3 +253,83 @@ def test_pages_without_text_have_no_authors():
     result = assemble(inp, [], [], rules=True)
     assert "no_authors" in result.problems
     assert not (result.byline and result.byline.authors)
+
+
+def test_unclosed_parenthetical_nickname_tagged_family_recovers_given_and_surname():
+    line = "Hang (Heather) Do1 Yujie Fu1"
+    spans = [
+        ("FAMILY", "Hang (Heather"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Yujie"),
+        ("FAMILY", "Fu"),
+        ("AUTHOR_MARK", "1"),
+    ]
+    assert _names([("text", line)], spans) == [
+        ("Hang (Heather)", "Do"),
+        ("Yujie", "Fu"),
+    ]
+
+
+def test_single_letter_middle_initial_merged_into_family_moves_to_given():
+    line = "Morena Raiola1, Jorge N Domínguez2, John F. Kennedy3, Sean O'Brien4"
+    spans = [
+        ("GIVEN", "Morena"),
+        ("FAMILY", "Raiola"),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Jorge"),
+        ("FAMILY", "N Domínguez"),
+        ("AUTHOR_MARK", "2"),
+        ("GIVEN", "John"),
+        ("FAMILY", "F. Kennedy"),
+        ("AUTHOR_MARK", "3"),
+        ("GIVEN", "Sean"),
+        ("FAMILY", "O'Brien"),
+        ("AUTHOR_MARK", "4"),
+    ]
+    assert _names([("text", line)], spans) == [
+        ("Morena", "Raiola"),
+        ("Jorge N", "Domínguez"),
+        ("John F.", "Kennedy"),
+        ("Sean", "O'Brien"),
+    ]
+
+
+def test_inverted_split_byline_with_interleaved_sidebar_joins_top_to_bottom():
+    # Nature Communications layout where reading order emits the lower line of
+    # the right-column byline before the sidebar and the upper lines of the byline.
+    lower = replace(
+        regions(("text", "Graham J. Hutchings 3 & Marc Pera-Titus 1"))[0],
+        index=7,
+        styled="Graham J. Hutchings <sup>3</sup> &amp; Marc Pera-Titus <sup>1</sup>",
+        x0=0.359,
+        x1=0.713,
+        y0=0.251,
+        y1=0.268,
+    )
+    sidebar = replace(
+        regions(("text", "Check for updates"))[0],
+        index=9,
+        styled="Check for updates",
+        x0=0.064,
+        x1=0.345,
+        y0=0.294,
+        y1=0.313,
+    )
+    upper = replace(
+        regions(("text", "Kang Wang1, Vivekananda Sinha1, Richard J. Lewis 3,"))[0],
+        index=10,
+        styled=(
+            "Kang Wang<sup>1</sup>, Vivekananda Sinha<sup>1</sup>, Richard J. Lewis <sup>3</sup>,"
+        ),
+        x0=0.361,
+        x1=0.898,
+        y0=0.219,
+        y1=0.261,
+    )
+    joined = with_byline_joined([lower, sidebar, upper])
+    assert len(joined) == 2
+    assert joined[0].text.splitlines() == [
+        "Kang Wang1, Vivekananda Sinha1, Richard J. Lewis 3,",
+        "Graham J. Hutchings 3 & Marc Pera-Titus 1",
+    ]
+    assert joined[1].text == "Check for updates"

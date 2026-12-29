@@ -846,3 +846,23 @@ def test_overlapping_paragraphs_on_page_three_without_ref_geometry_emit_shared_l
     contents = [r.get("content") or "" for r in inspection.layout_results[2]]
     assert sum(shared in text for text in contents) == 1
     assert sum(shared.rstrip(".") in text for text in contents) == 1
+
+
+def test_short_wrapped_doi_tail_below_doi_box_is_taken_up():
+    rows = [
+        ("paragraph_title", "DOI", {"x": 360, "to": 420}),
+        ("text", "10.37651/aujlps.2024.151911.131", {"x": 325, "to": 475, "step": 13}),
+        ("", "1", {"x": 398, "to": 404, "step": 12.5}),
+        ("text 2", "Submitted: 26/7/2024", {"x": 325, "to": 430, "step": 16}),
+    ]
+    read = _read(rows)
+    assert read[1] == ("text", "10.37651/aujlps.2024.151911.131\r\n1")
+
+
+def test_short_unboxed_digit_below_plain_text_stays_out():
+    rows = [
+        ("text", "Regular sentence without any link or identifier.", {"x": 100, "to": 350}),
+        ("", "1", {"x": 200, "to": 206, "step": 12.5}),
+    ]
+    read = _read(rows)
+    assert read == [("text", "Regular sentence without any link or identifier.")]

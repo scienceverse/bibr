@@ -58,6 +58,7 @@ _MAX_TITLE_WIDTH = 0.67
 _SENTENCE_ENDS = frozenset(".!?。！？")
 _LINE_NUMBER_RE = re.compile(r"\d{4}")  # shorter ones have too few signs
 _LINK_RE = re.compile(r"https?:|www\.|doi\b|10\.\d{4}", re.IGNORECASE)
+_SHORT_LINK_TAIL_RE = re.compile(r"^[A-Za-z0-9._/()-]{1,3}$")
 _TITLE_START_RE = re.compile(r"(?:\d+\.?\s+)?[^\W\d_a-z]")
 _NUMBERED_TITLE_RE = re.compile(r"\d+(?:\.\d+)+\.?\s+[^\W\d_a-z]")
 
@@ -242,13 +243,16 @@ class _Page:
         """The lines that no box holds, without margins and numbers."""
         margin = _MARGIN * (self.crop_box[3] - self.crop_box[1])
         low, high = margin, self.crop_box[3] - self.crop_box[1] - margin
-        return [
-            line
-            for line in self.free
-            if low <= (line.top + line.bottom) / 2 <= high
-            and sum(not char.isspace() for char in line.text) >= _MIN_SIGNS
-            and not _LINE_NUMBER_RE.fullmatch(line.text)
-        ]
+        out: list[_Line] = []
+        for line in self.free:
+            if not (low <= (line.top + line.bottom) / 2 <= high):
+                continue
+            signs = sum(not char.isspace() for char in line.text)
+            if (signs >= _MIN_SIGNS and not _LINE_NUMBER_RE.fullmatch(line.text)) or (
+                0 < signs < _MIN_SIGNS and _is_link_tail(line, _nearest(line, True, self))
+            ):
+                out.append(line)
+        return out
 
 
 class _Place:
@@ -286,6 +290,8 @@ class _Place:
     def goes_on(self) -> bool:
         """May the line be one more line of the text?"""
         line, text = self.line, self.text
+        if self.above and _is_link_tail(line, self):
+            return True
         if (
             self.away > _MAX_DISTANCE
             or abs(line.size - text.size) > _MAX_SIZE_GAP * text.size
@@ -294,6 +300,24 @@ class _Place:
         ):
             return False
         return text.label not in _TITLE_LABELS or line.type[1:] == self.edge.type[1:]
+
+
+def _is_link_tail(line: _Line, before: _Place | None) -> bool:
+    """Whether a short unboxed line (1-3 chars) continues a wrapped DOI/URL directly above it."""
+    if (
+        before is None
+        or before.text.label not in _RUNNING_LABELS
+        or not _SHORT_LINK_TAIL_RE.fullmatch(line.text)
+        or not any(ch.isalnum() for ch in line.text)
+        or not _LINK_RE.search(before.edge.text)
+    ):
+        return False
+    return (
+        before.away <= _MAX_DISTANCE
+        and abs(line.size - before.text.size) <= _MAX_SIZE_GAP * before.text.size
+        and before.text.left - line.size <= line.left
+        and line.right <= before.text.right + line.size
+    )
 
 
 def _holds(box: Box, line: _Line) -> bool:
@@ -527,6 +551,7 @@ def _is_word_free(
     low, high = crop_box[1] + margin, crop_box[3] - margin
     last = held[0]
     begins, free = True, 0
+    has_short_free = False
     for index, code in enumerate(codes):
         if code <= 32:
             begins = True
@@ -540,7 +565,14 @@ def _is_word_free(
                 last = inside[0]
             elif low <= y <= high:
                 word = takewhile(lambda sign: sign > 32, islice(codes, index, None))
-                free += sum(map(_is_letter, word))
+                count = sum(map(_is_letter, word))
+                free += count
+                if count > 0:
+                    has_short_free = True
                 if free >= _MIN_SIGNS:
                     return True
+    if has_short_free:
+        page_text = "".join(chr(c) for c in codes if 0 <= c <= 0x10FFFF)
+        if _LINK_RE.search(page_text):
+            return True
     return False
