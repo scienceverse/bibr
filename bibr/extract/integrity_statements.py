@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Literal
 
 from bibr.extract.data_sentence import METHOD as DATA_SENTENCE
 from bibr.extract.data_sentence import render_data_sentence
+from bibr.extract.plain_statements import METHOD as PLAIN_SENTENCE
+from bibr.extract.plain_statements import render_plain_statement
 from bibr.extract.statement_scan import (
     _ANCHORS,
     _BARE_CATEGORY_LABELS,
@@ -2023,6 +2025,13 @@ def _render_indices(
             return render_data_sentence(
                 [rows_by_id[i].text for i in candidate.text_ids if i in rows_by_id]
             )
+        if candidate.method == PLAIN_SENTENCE:
+            types = {section.section_id: section.section_type for section in contents.sections}
+            return render_plain_statement(
+                candidate.field,
+                [rows_by_id[i].text for i in candidate.text_ids if i in rows_by_id],
+                types.get(candidate.section_ids[0]),
+            )
         if candidate.method.startswith("legacy_") or candidate.method == "statement_tagger":
             # Rows the statement tagger chose are rendered as the compatibility
             # copies are: whole rows, clipped at publisher furniture.
@@ -2335,7 +2344,7 @@ def apply_integrity_resolution(
         rendered = render_integrity_statement(contents, resolution, field)
         lexical = bool(
             {resolution.candidates[index].method for index in selected}
-            & {"legacy_lexical_capture", "anchored_paragraph", DATA_SENTENCE}
+            & {"legacy_lexical_capture", "anchored_paragraph", DATA_SENTENCE, PLAIN_SENTENCE}
         )
         tagger = any(
             resolution.candidates[index].method == "statement_tagger" for index in selected

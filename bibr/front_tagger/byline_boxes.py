@@ -60,8 +60,11 @@ def _goes_on(before: FrontRegion, region: FrontRegion) -> bool:
     height = region.y1 - region.y0
     if (
         before.page != region.page
+        or height <= 0
         or height > _MAX_LINE_HEIGHT
-        or not -height / 3 < region.y0 - before.y1 < _MAX_GAP_LINES * height
+        or region.y0 <= before.y0
+        or region.y1 <= before.y1
+        or not -0.75 * height < region.y0 - before.y1 < _MAX_GAP_LINES * height
         or min(
             abs(before.x0 - region.x0),
             abs(before.x0 + before.x1 - region.x0 - region.x1) / 2,
@@ -78,24 +81,72 @@ def _goes_on(before: FrontRegion, region: FrontRegion) -> bool:
     )
 
 
+def _merge_regions(upper: FrontRegion, lower: FrontRegion) -> FrontRegion:
+    return replace(
+        upper,
+        text=f"{upper.text}\n{lower.text}",
+        styled=f"{upper.styled}\n{lower.styled}",
+        x0=min(upper.x0, lower.x0),
+        x1=max(upper.x1, lower.x1),
+        y0=min(upper.y0, lower.y0),
+        y1=max(upper.y1, lower.y1),
+    )
+
+
+def _has_column_blocker(
+    between: Sequence[FrontRegion], upper: FrontRegion, lower: FrontRegion
+) -> bool:
+    """Whether any intervening region overlaps horizontally and sits vertically between *upper* and *lower*."""
+    col_x0, col_x1 = min(upper.x0, lower.x0), max(upper.x1, lower.x1)
+    for other in between:
+        if other.page != upper.page or not (other.text or "").strip():
+            continue
+        if (
+            min(other.x1, col_x1) > max(other.x0, col_x0)
+            and other.y0 < lower.y1
+            and other.y1 > upper.y0
+        ):
+            return True
+    return False
+
+
 def with_byline_joined(
     regions: Sequence[FrontRegion], first_page_index: int = 0
 ) -> list[FrontRegion]:
-    """The regions, with an author list on the first page that is boxed line by line as one."""
+    """The regions, with an author list on the first page that is boxed line by line as one.
+
+    Also rejoins a split byline when layout reading order interleaved a sidebar box
+    or emitted the bottom line of the byline ahead of its upper lines.
+    """
     out: list[FrontRegion] = []
     for region in regions:
         before = out[-1] if out else None
         if before is not None and region.page == first_page_index and _goes_on(before, region):
-            out[-1] = replace(
-                before,
-                text=f"{before.text}\n{region.text}",
-                styled=f"{before.styled}\n{region.styled}",
-                x0=min(before.x0, region.x0),
-                x1=max(before.x1, region.x1),
-                y1=region.y1,
-            )
-        else:
-            out.append(region)
+            out[-1] = _merge_regions(before, region)
+            continue
+        if region.page == first_page_index and _list_line(region) is not None:
+            merged = False
+            for idx in range(len(out) - 1, -1, -1):
+                candidate = out[idx]
+                if candidate.page != first_page_index:
+                    continue
+                if _goes_on(candidate, region) and not _has_column_blocker(
+                    out[idx + 1 :], candidate, region
+                ):
+                    out[idx] = _merge_regions(candidate, region)
+                    merged = True
+                    break
+                if _goes_on(region, candidate) and not _has_column_blocker(
+                    out[idx + 1 :], region, candidate
+                ):
+                    # Layout reading order put the lower line (*candidate*) before its
+                    # upper byline block (*region*). Merge in physical top-to-bottom order.
+                    out[idx] = _merge_regions(region, candidate)
+                    merged = True
+                    break
+            if merged:
+                continue
+        out.append(region)
     return out
 
 

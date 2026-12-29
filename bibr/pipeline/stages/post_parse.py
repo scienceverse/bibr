@@ -2795,9 +2795,13 @@ async def post_parse(
             # Where neither the rules nor the tagger found a data statement, a sentence
             # of the text may still say where the data are.
             from bibr.extract.data_sentence import add_data_sentence
+            from bibr.extract.plain_statements import add_plain_statements
 
             integrity_resolution = await asyncio.to_thread(
                 add_data_sentence, contents, integrity_resolution
+            )
+            integrity_resolution = await asyncio.to_thread(
+                add_plain_statements, contents, integrity_resolution
             )
             apply_integrity_resolution(contents, paper_metadata, integrity_resolution)
             # The shadow comparison (legacy copy vs bounded selection) is a

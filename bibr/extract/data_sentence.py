@@ -23,8 +23,11 @@ from typing import TYPE_CHECKING, NamedTuple
 from bibr.paper_contents import CanonicalSection
 
 if TYPE_CHECKING:
-    from bibr.extract.integrity_statements import IntegrityStatementResolution
-    from bibr.paper_contents import PaperContents
+    from bibr.extract.integrity_statements import (
+        IntegrityStatementCandidate,
+        IntegrityStatementResolution,
+    )
+    from bibr.paper_contents import PaperContents, PaperSection, PaperSentence
 
 FIELD = "data_availability"
 METHOD = "data_sentence"
@@ -108,7 +111,7 @@ _NOT_GIVEN = re.compile(
     re.IGNORECASE,
 )
 # Between two sentences of one row; not behind "Dr." or "no.".
-_SENTENCE_BREAK = re.compile(r"(?<=\S{3}[.!?])\s+(?=[A-Z])")
+SENTENCE_BREAK = re.compile(r"(?<=\S{3}[.!?])\s+(?=[A-Z])")
 _ANY_ADDRESS = re.compile(_ADDRESS, re.IGNORECASE)
 _OPENS_WITH_ADDRESS = re.compile(rf"\W*(?:{_ADDRESS})", re.IGNORECASE)
 _SENTENCE_END = re.compile(r"[.!?][\"'\u2019\u201d)\]]*$")
@@ -191,7 +194,7 @@ def _offers_in(row: str) -> list[tuple[str, Offer | None]]:
 
     A row is one sentence as a rule. A footnote or a caption can be more of them in one row.
     """
-    return [(sentence, offer_in(sentence)) for sentence in _SENTENCE_BREAK.split(row)]
+    return [(sentence, offer_in(sentence)) for sentence in SENTENCE_BREAK.split(row)]
 
 
 def told_in(row: str) -> str:
@@ -210,6 +213,27 @@ def told_in(row: str) -> str:
     return " ".join(sentence for sentence, _ in sentences[first : last + 1])
 
 
+def candidate_from(
+    field: str, method: str, told: list[PaperSentence], section: PaperSection | None
+) -> IntegrityStatementCandidate:
+    """The statement that these rows of one section make."""
+    from bibr.extract.integrity_statements import IntegrityStatementCandidate
+
+    return IntegrityStatementCandidate(
+        field=field,
+        method=method,
+        heading=section.header if section is not None else None,
+        section_ids=(told[0].section_id,),
+        text_ids=tuple(row.text_id for row in told),
+        paragraph_ids=tuple(dict.fromkeys(row.paragraph_id for row in told)),
+        pages=tuple(dict.fromkeys(r.page_number for r in told if r.page_number is not None)),
+        classification_source=section.classification_source if section is not None else None,
+        classification_score=section.classification_score if section is not None else None,
+        reason_flags=("lexical_anchor",),
+        accepted=True,
+    )
+
+
 def add_data_sentence(
     contents: PaperContents, resolution: IntegrityStatementResolution
 ) -> IntegrityStatementResolution:
@@ -220,10 +244,7 @@ def add_data_sentence(
     says what is held back. A list without a verb ("Data: https://...") comes after a
     sentence of the same kind.
     """
-    from bibr.extract.integrity_statements import (
-        IntegrityStatementCandidate,
-        render_integrity_statement,
-    )
+    from bibr.extract.integrity_statements import render_integrity_statement
     from bibr.statement_tagger.pipeline import merge_field_candidates
 
     if render_integrity_statement(contents, resolution, FIELD):
@@ -267,7 +288,7 @@ def add_data_sentence(
         return (
             0 <= i < len(rows)
             and rows[i].section_id == rows[chosen].section_id
-            and not _SENTENCE_BREAK.search(texts[i])
+            and not SENTENCE_BREAK.search(texts[i])
             and _holds_back(texts[i])
         )
 
@@ -282,21 +303,8 @@ def add_data_sentence(
         first -= 1
     if holds_back(last + 1):
         last += 1
-    told = rows[first : last + 1]
     section = sections.get(rows[chosen].section_id)
-    candidate = IntegrityStatementCandidate(
-        field=FIELD,
-        method=METHOD,
-        heading=section.header if section is not None else None,
-        section_ids=(rows[chosen].section_id,),
-        text_ids=tuple(row.text_id for row in told),
-        paragraph_ids=tuple(dict.fromkeys(row.paragraph_id for row in told)),
-        pages=tuple(dict.fromkeys(r.page_number for r in told if r.page_number is not None)),
-        classification_source=section.classification_source if section is not None else None,
-        classification_score=section.classification_score if section is not None else None,
-        reason_flags=("lexical_anchor",),
-        accepted=True,
-    )
+    candidate = candidate_from(FIELD, METHOD, rows[first : last + 1], section)
     return merge_field_candidates(resolution, [(FIELD, candidate)])
 
 

@@ -3005,24 +3005,69 @@ def _tidy_name_spans(inp: TaggerInput, tags: list[str], spans: list[Span]) -> No
             tags[kept[0]] = f"B-{span.field}"
             # Close a trailing parenthetical nickname left unclosed by the tagger:
             # "Zhiying (Bella" + ")" -> "Zhiying (Bella)".
-            if span.field == "GIVEN":
-                open_p = sum(words[k].text.count("(") for k in kept)
-                close_p = sum(words[k].text.count(")") for k in kept)
-                if open_p > close_p:
-                    nxt = kept[-1] + 1
-                    reg = words[kept[-1]].region
-                    if nxt < len(words) and words[nxt].region == reg and tags[nxt] == "O":
-                        if words[nxt].text == ")":
-                            tags[nxt] = "I-GIVEN"
-                        elif (
-                            _is_name_word(words[nxt].text)
-                            and nxt + 1 < len(words)
-                            and words[nxt + 1].region == reg
-                            and tags[nxt + 1] == "O"
-                            and words[nxt + 1].text == ")"
-                        ):
-                            tags[nxt] = "I-GIVEN"
-                            tags[nxt + 1] = "I-GIVEN"
+            open_p = sum(words[k].text.count("(") for k in kept)
+            close_p = sum(words[k].text.count(")") for k in kept)
+            if open_p > close_p:
+                nxt = kept[-1] + 1
+                reg = words[kept[-1]].region
+                close_idx: int | None = None
+                if nxt < len(words) and words[nxt].region == reg and tags[nxt] == "O":
+                    if words[nxt].text == ")":
+                        close_idx = nxt
+                    elif (
+                        _is_name_word(words[nxt].text)
+                        and nxt + 1 < len(words)
+                        and words[nxt + 1].region == reg
+                        and tags[nxt + 1] == "O"
+                        and words[nxt + 1].text == ")"
+                    ):
+                        close_idx = nxt + 1
+                if close_idx is not None and span.field == "GIVEN":
+                    for k in range(nxt, close_idx + 1):
+                        tags[k] = "I-GIVEN"
+                elif close_idx is not None and span.field == "FAMILY":
+                    # The tagger sometimes starts a nickname-bearing author as FAMILY
+                    # ("Hang (Heather" [FAMILY] + ")" [O] + "Do" [O] + "1" [AUTHOR_MARK]).
+                    # Promote the nickname-bearing given name to GIVEN and tag the
+                    # trailing surname word as FAMILY when no GIVEN precedes this span.
+                    surname_idx = close_idx + 1
+                    span_pos = names.index(span)
+                    has_prior_given = (
+                        span_pos > 0
+                        and names[span_pos - 1].field == "GIVEN"
+                        and words[names[span_pos - 1].words[-1]].region == reg
+                        and not any(
+                            words[k].text in _LIST_SEPARATORS
+                            or _is_connective(words[k].text)
+                            or _field(tags[k]) == "AUTHOR_MARK"
+                            for k in range(names[span_pos - 1].words[-1] + 1, kept[0])
+                        )
+                    )
+                    if (
+                        not has_prior_given
+                        and surname_idx < len(words)
+                        and words[surname_idx].region == reg
+                        and tags[surname_idx] == "O"
+                        and _is_name_word(words[surname_idx].text)
+                        and not _is_connective(words[surname_idx].text)
+                        and not _INSTITUTION_RE.search(words[surname_idx].text)
+                    ):
+                        after = surname_idx + 1
+                        bounded = (
+                            after == len(words)
+                            or words[after].region != reg
+                            or _field(tags[after]) in ("AUTHOR_MARK", "GIVEN")
+                            or words[after].text in _LIST_SEPARATORS
+                            or _is_connective(words[after].text)
+                            or words[after].text in _SYMBOL_MARKS
+                        )
+                        if bounded:
+                            tags[kept[0]] = "B-GIVEN"
+                            for k in kept[1:]:
+                                tags[k] = "I-GIVEN"
+                            for k in range(nxt, close_idx + 1):
+                                tags[k] = "I-GIVEN"
+                            tags[surname_idx] = "B-FAMILY"
     # A single-letter middle initial tagged FAMILY between a GIVEN and another
     # GIVEN/FAMILY in the same region with no separator ("Angus" / "I." / "G." /
     # "Ramsay") is a middle initial, not a surname.
@@ -3054,6 +3099,47 @@ def _tidy_name_spans(inp: TaggerInput, tags: list[str], spans: list[Span]) -> No
                     tags[k] = "I-GIVEN"
             for k in next_s.words:
                 tags[k] = "I-GIVEN"
+    # Same repair when a leading single-letter middle initial was folded into the
+    # start of a multi-word FAMILY span ("Jorge" [GIVEN] + "N Domínguez" [FAMILY]).
+    # Guard against apostrophe/hyphen surnames like "O'Brien" or "D'Angelo".
+    for prev_s, fam_s in zip(names, names[1:], strict=False):
+        if prev_s.field != "GIVEN" or fam_s.field != "FAMILY":
+            continue
+        if words[prev_s.words[-1]].region != words[fam_s.words[0]].region:
+            continue
+        between = range(prev_s.words[-1] + 1, fam_s.words[0])
+        if any(
+            words[k].text in _LIST_SEPARATORS
+            or _is_connective(words[k].text)
+            or _field(tags[k]) == "AUTHOR_MARK"
+            for k in between
+        ):
+            continue
+        if _field(tags[prev_s.words[-1]]) != "GIVEN":
+            continue
+        fam_words = [k for k in fam_s.words if _field(tags[k]) == "FAMILY"]
+        while len(fam_words) >= 2:
+            k0 = fam_words[0]
+            w0 = words[k0].text
+            if not (len(w0) == 1 and w0.isalpha() and w0.isupper()):
+                break
+            init_end = 2 if len(fam_words) >= 3 and words[fam_words[1]].text == "." else 1
+            k_next = fam_words[init_end]
+            w_next = words[k_next].text
+            gap_text = inp.text[words[fam_words[init_end - 1]].end : words[k_next].start]
+            if (
+                w_next in ("'", "’", "-", "‐", "‑")
+                or any(ch in gap_text for ch in ("'", "’", "-", "‐", "‑"))
+                or not any(
+                    _is_name_word(words[k].text) and len(words[k].text) >= 2
+                    for k in fam_words[init_end:]
+                )
+            ):
+                break
+            for k in fam_words[:init_end]:
+                tags[k] = "I-GIVEN"
+            tags[k_next] = "B-FAMILY"
+            fam_words = fam_words[init_end:]
     for a, b in zip(names, names[1:], strict=False):
         if (
             a.field == b.field

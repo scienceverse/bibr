@@ -5,7 +5,11 @@ two references must not share one row, or the citation linker reads that
 row's printed number on both and links neither.
 """
 
-from bibr.extract.ref_extractor import _finalize_reference_fields, _map_bib_text_ids
+from bibr.extract.ref_extractor import (
+    _finalize_reference_fields,
+    _is_stub_reference,
+    _map_bib_text_ids,
+)
 from bibr.paper import PaperReference
 from bibr.paper_contents import CanonicalSection, PaperContents, PaperSection, PaperSentence
 
@@ -304,3 +308,25 @@ def test_text_fields_lose_the_line_break_of_a_wrapped_reference():
     assert fields["authors"] == "Fox, N.A., Dean, J."
     assert fields["container"] == "Social Cognition and Social Development"
     assert fields["publisher"] == "Cambridge University Press"
+
+
+def test_orcid_only_yearless_entry_is_dropped_as_stub_reference():
+    orcid_entry = PaperReference(
+        bib_id=1,
+        title="http://orcid.org/0000-0002-1234-5678",
+        authors="Bariki Mchome",
+        year=None,
+        container=None,
+        volume=None,
+        first_page=None,
+        url="http://orcid.org/0000-0002-1234-5678",
+    )
+    assert _is_stub_reference(orcid_entry)
+
+    # A real reference that happens to carry a year or non-ORCID URL is kept.
+    dated_orcid = orcid_entry.model_copy(update={"year": 2024})
+    assert not _is_stub_reference(dated_orcid)
+    other_url = orcid_entry.model_copy(
+        update={"title": "Registry note", "url": "https://example.org/note"}
+    )
+    assert not _is_stub_reference(other_url)

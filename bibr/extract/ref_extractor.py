@@ -1389,15 +1389,45 @@ def _unresolved_slot_raw_text(ref: PaperReference) -> str:
     return _UNRESOLVED_NER_SLOT_RE.sub("", ref.note, count=1).strip()
 
 
+_ORCID_ENTRY_URL_RE = re.compile(
+    r"^(?:https?://)?orcid\.org/\d{4}-\d{4}-\d{4}-\d{3}[\dX]/?$", re.IGNORECASE
+)
+_ANY_ENTRY_URL_RE = re.compile(r"https?://\S+|\borcid\.org/\S+", re.IGNORECASE)
+
+
+def _is_orcid_only_non_reference(ref: PaperReference) -> bool:
+    """An entry without a year or bibliographic metadata whose links are all ORCID iDs.
+
+    Some journals print a block of author ORCID links right before the reference list
+    (e.g. ``Bariki Mchome http://orcid.org/0000-0002-...``); those are author identifiers,
+    not cited works.
+    """
+    if (
+        ref.year is not None
+        or ref.is_in_press
+        or ref.doi
+        or ref.container
+        or ref.volume
+        or ref.first_page
+        or ref.arxiv
+    ):
+        return False
+    combined = " ".join(part for part in (ref.url, ref.title, ref.authors) if part)
+    urls = [m.rstrip(".,;)]") for m in _ANY_ENTRY_URL_RE.findall(combined)]
+    return bool(urls) and all(_ORCID_ENTRY_URL_RE.fullmatch(u) for u in urls)
+
+
 def _is_stub_reference(ref: PaperReference) -> bool:
     """A reference carrying neither a title nor authors — nothing to match on.
 
     Preserved unresolved numbered NER slots are retained so numbered
     bibliography cardinality and downstream numeric citation links never
-    shift off-by-one.
+    shift off-by-one. Yearless author-ORCID directory lines are dropped too.
     """
     if _is_preserved_unresolved_slot(ref):
         return False
+    if _is_orcid_only_non_reference(ref):
+        return True
     return not (ref.title or "").strip() and not (ref.authors or "").strip()
 
 
