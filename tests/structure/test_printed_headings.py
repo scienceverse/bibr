@@ -206,6 +206,10 @@ def test_a_heading_ends_with_a_stop_only_where_others_do():
         (_line("Age of the pupils (years)"), _prose()),  # a list
         (_prose(), _line("Age of the pupils")),
         (_prose("The schools were in the"), _prose()),  # inside a sentence
+        # The title of a table or figure below its label.
+        (_box("figure_title", "Table 1.1"), _prose()),
+        (_box("paragraph_title", "Table 3"), _prose()),
+        (_box("figure_title", "Figure S2."), _prose()),
         (_prose(), _prose("and in the villages around it.")),
         # Its label.
         (_prose(), _box("table", "<table><tr><td>1</td></tr></table>")),

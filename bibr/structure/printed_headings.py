@@ -18,6 +18,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from bibr.structure.caption_continuations import is_bare_label
 from bibr.structure.float_labels import opening_label
 from bibr.structure.page_labels import is_in_title, repeats_title
 from bibr.structure.section_classifier import _classify_lookup_full
@@ -129,13 +130,10 @@ def _stands_alone(regions: Page, region_idx: int, own: LetterType) -> bool:
         for other in (above, below)
     ):
         return False
-    if (
-        above is not None
-        and label_of(above) == _TEXT
-        and (text := text_of(above))
-        and text[-1] not in _SENTENCE_END
-    ):
-        return False
+    if above is not None and (text := text_of(above)):
+        goes_on = label_of(above) == _TEXT and text[-1] not in _SENTENCE_END
+        if goes_on or is_bare_label(text):
+            return False
     return below is None or not (
         label_of(below) in _FLOATS or (label_of(below) == _TEXT and text_of(below)[:1].islower())
     )

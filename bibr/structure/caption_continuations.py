@@ -129,9 +129,14 @@ def stands_directly_under(below: Box, above: Box) -> bool:
     )
 
 
+def is_bare_label(text: str) -> bool:
+    """Whether a text is no more than the label of a figure or table ("Table 3")."""
+    return _BARE_LABEL_RE.match(text) is not None
+
+
 def is_bare_figure_label(text: str) -> bool:
     """Whether a text is no more than a figure's label ("FIGURE 7", "Fig. 2.")."""
-    return bool(_BARE_LABEL_RE.match(text)) and opening_label(text, "figure") is not None
+    return is_bare_label(text) and opening_label(text, "figure") is not None
 
 
 def is_paragraph_of_figure(label: Box, box: Box, text: str, floats: Iterable[Box]) -> bool:
