@@ -4990,6 +4990,76 @@ def _names_on_keyed_lines(inp: TaggerInput, tags: list[str], lines: list[tuple[i
             _tag_whole_name(inp, tags, units)
 
 
+# So many lines of a list of authors the tagger must have read.
+_MIN_AUTHOR_LINES = 3
+
+
+def _authors_with_their_institutions(
+    inp: TaggerInput, tags: list[str], lines: list[tuple[int, int]]
+) -> None:
+    """Read a list that prints one author per line, the institution behind the name.
+
+    "Ada Kell*, Norland University / Bo Moss, Reed University / Cy Orr, Weir College": where
+    the tagger read most of the names, the other lines start with an author's, too. The
+    affiliation of each author is what stands behind the name.
+    """
+    words = inp.words
+    n = len(words)
+    starts = [i for i in range(n) if i == 0 or lines[i - 1] != lines[i]] + [n]
+    line_end = dict(zip(starts, starts[1:], strict=False))
+    # The name of each line, and the separator behind it: "," or "(".
+    heads: list[tuple[list[list[int]], int]] = []
+    for first in starts[:-1]:
+        units = _name_units(inp, tags, first, line_end[first])
+        if not units or not _whole_name(inp, units):
+            continue
+        i = units[-1][-1] + 1
+        while i < n and words[i].text in _SYMBOL_MARKS:
+            i += 1
+        # Behind a raised mark the text layer can break the line: "Ada Kell* / , Norland".
+        if (
+            i < n - 1
+            and words[i].text in (",", "(")
+            and lines[i][0] == lines[first][0]
+            and lines[i][1] <= lines[first][1] + 1
+            and not _degree_word(words[i + 1].text)
+        ):
+            heads.append((units, i))
+    runs: list[list[tuple[list[list[int]], int, int]]] = []
+    end = -1
+    for pos, (units, separator) in enumerate(heads):
+        stop = starts[bisect.bisect_right(starts, separator)]
+        following = heads[pos + 1][0][0][0] if pos + 1 < len(heads) else n
+        if stop < following == line_end[stop] and lines[stop][0] == lines[separator][0]:
+            stop = following  # an institution that goes on in a second line
+        closing = stop - 1 if words[separator].text == "(" else stop
+        text = " ".join(word.text for word in words[separator + 1 : closing])
+        if not _INSTITUTION_RE.search(text) or (closing < stop and words[closing].text != ")"):
+            continue
+        if units[0][0] != end:
+            runs.append([])
+        runs[-1].append((units, separator, closing))
+        end = stop
+    for run in runs:
+        fields = [{_field(tags[i]) for unit in units for i in unit} for units, _, _ in run]
+        read = sum(bool(found & _NAME_FIELDS) for found in fields)
+        if read < _MIN_AUTHOR_LINES or 2 * read <= len(run):
+            continue
+        for (units, separator, closing), found in zip(run, fields, strict=True):
+            if not found <= _NAME_FIELDS | {None, "AFFILIATION"}:
+                continue
+            if not found <= _NAME_FIELDS:
+                _tag_whole_name(inp, tags, units)
+            institution = range(separator + 1, closing)
+            if {_field(tags[i]) for i in institution} <= {None, "AFFILIATION"}:
+                for i in institution:
+                    tags[i] = "I-AFFILIATION"
+                tags[separator + 1] = "B-AFFILIATION"
+                for i in (separator, closing):
+                    if i < n and i not in institution and words[i].text in (",", "(", ")"):
+                        tags[i] = "O"
+
+
 def _drop_names_in_brackets(inp: TaggerInput, tags: list[str], authors: list[_Author]) -> None:
     """Untag a name in brackets right behind an author's.
 
@@ -5358,6 +5428,7 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
         inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines
     )
     _names_on_keyed_lines(inp, repaired, lines)
+    _authors_with_their_institutions(inp, repaired, lines)
     _drop_names_in_brackets(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp))
     _names_from_emails(inp, repaired, _spans(inp, repaired, conf))
     _drop_names_in_affiliations(

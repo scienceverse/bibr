@@ -1157,6 +1157,62 @@ def test_a_name_alone_in_front_of_an_authors_key_is_read(key, read):
     assert _names(inp, tags) == [("Orla", "Venn"), ("Tea", "Roth")][: 1 + read]
 
 
+# One author per line, the institution behind the name.
+
+_PEOPLE = {
+    "Orla Venn": "Norland University",
+    "Ivo Marn": "Department of Tides, Harbour Institute",
+    "Tea Roth": "Reed College",
+    "Kai Lund": "Weir University",
+}
+
+
+def _read_people(form: str, *read: str, people=_PEOPLE) -> list[tuple[str, str]]:
+    rows = "\n".join(form.format(name, place) for name, place in people.items())
+    inp = tagger_input(("doc_title", _TITLE), ("text", rows))
+    names = [pair for name in read for pair in zip(("GIVEN", "FAMILY"), name.split(), strict=True)]
+    tags = label(inp, ("TITLE", _TITLE), *names)
+    authors = assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+    return [(f"{a.given} {a.family}", a.affiliation) for a in authors]
+
+
+@pytest.mark.parametrize("form", ["{}, {}", "{} ({})", "{}†\n, {}", "{}*\n({})"])
+def test_a_list_with_an_author_and_an_institution_per_line_is_read_whole(form):
+    assert _read_people(form, "Orla Venn", "Ivo Marn", "Kai Lund") == list(_PEOPLE.items())
+
+
+def test_an_institution_can_go_on_below_its_line():
+    people = {**_PEOPLE, "Ivo Marn": "Department of Tides,\nHarbour Institute"}
+    read = _read_people("{}, {}", "Orla Venn", "Ivo Marn", "Kai Lund", people=people)
+    assert read == list(_PEOPLE.items())
+
+
+def test_an_author_read_as_the_affiliation_above_is_read():
+    rows = "\n".join(f"{name}\n({place})" for name, place in _PEOPLE.items())
+    inp = tagger_input(("doc_title", _TITLE), ("text", rows))
+    tags = label(
+        inp,
+        ("TITLE", _TITLE),
+        ("GIVEN", "Orla"),
+        ("FAMILY", "Venn"),
+        ("GIVEN", "Ivo"),
+        ("FAMILY", "Marn"),
+        ("GIVEN", "Tea"),
+        ("FAMILY", "Roth"),
+        ("AFFILIATION", "Reed College) Kai Lund (Weir University"),
+    )
+    authors = assemble(inp, tags, [1.0] * len(tags), rules=True).byline.authors
+    assert [(f"{a.given} {a.family}", a.affiliation) for a in authors] == list(_PEOPLE.items())
+
+
+def test_two_authors_in_a_list_of_people_do_not_make_the_others_authors():
+    # "Reviewed by: Tea Roth, Reed College": the lines of a journal's reviewers look the same.
+    assert [name for name, _ in _read_people("{}, {}", "Orla Venn", "Ivo Marn")] == [
+        "Orla Venn",
+        "Ivo Marn",
+    ]
+
+
 def test_words_in_brackets_behind_a_name_are_no_author():
     inp = tagger_input(
         ("doc_title", _TITLE),

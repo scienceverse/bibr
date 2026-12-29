@@ -100,10 +100,14 @@ column name, and names the tables to check first.
 - "Created with BioRender.com" below a figure is no longer listed as a link. An
   address with a path (`BioRender.com/m3o0ecx`) still is.
 - **Manuscripts keep all their authors.** bibr could leave out an author in a numbered
-  list ("3. Ada Kell") or in front of an affiliation number, and read the words in
-  brackets behind a name as one more author ("Ada Kell (Norland Nation)"). Authors with
-  such brackets had no affiliation. When a manuscript opens with its own citation or with
-  the heading "PREPRINT", bibr no longer misses its authors.
+  list ("3. Ada Kell"), in a list with an institution behind each name ("Ada Kell,
+  Norland University") or in front of an affiliation number, and read the words in
+  brackets behind a name as one more author ("Ada Kell (Norland Nation)"). Authors in such
+  lists could have another author's affiliation or none. When a manuscript opens with its
+  own citation or with the heading "PREPRINT", bibr no longer misses its authors. When it
+  prints its title page a second time, before the supplement, the authors and their
+  addresses are in the text again. The word "correspondences" in an abstract no longer
+  makes every author a corresponding one.
 - **A web address in the reference list no longer ends it.** When the layout model took
   such a line for a heading, the references behind it were missing.
 - **A paper's own volume and pages.** Standard mode left `metadata.volume` empty for two
