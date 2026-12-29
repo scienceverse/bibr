@@ -254,6 +254,60 @@ class TestKeywordFinalize:
         _finalize_abstract_and_keywords(self._kw_contents("memory, aging"), meta)
         assert meta.keywords == ["from-llm"]
 
+    def _tagged(self, keywords, source="front_tagger"):
+        from bibr.extract.field_decisions import FieldCandidate
+
+        meta = PaperMetadata(doi="", title="T")
+        meta._field_decisions.propose(FieldCandidate("keywords", source, keywords))
+        return meta
+
+    @pytest.mark.parametrize(
+        ("printed", "tagged", "expected"),
+        [
+            ("reeds, water speed, herons", ["reeds", "water speed"], "reeds|water speed|herons"),
+            ("reeds; soft banks; herons.", ["reeds"], "reeds|soft banks|herons"),
+            ("reeds, soft banks, herons", ["soft banks", "herons"], "reeds|soft banks|herons"),
+            # The short title.
+            ("reeds, herons, soft banks", ["Quiet rivers"], "reeds|herons|soft banks"),
+            ("reeds, herons", ["Quiet rivers"], "Quiet rivers"),
+            # Other words, or no more of them.
+            ("reeds, herons, soft banks", ["reeds", "tall herons"], "reeds|tall herons"),
+            ("reeds, herons", ["herons", "reeds"], "herons|reeds"),
+        ],
+    )
+    @pytest.mark.parametrize("in_abstract", [True, False])
+    def test_a_printed_list_completes_the_tagged_keywords(
+        self, printed, tagged, expected, in_abstract
+    ):
+        """The tagger often leaves out the last keyword at the end of its input."""
+        contents = (
+            _abstract_contents(["Summary.", f"Keywords: {printed}"])
+            if in_abstract
+            else self._kw_contents(printed)
+        )
+        meta = self._tagged(tagged)
+        _finalize_abstract_and_keywords(contents, meta)
+        assert meta.keywords == expected.split("|")
+        # A language model's own choice of keywords stays.
+        meta = self._tagged(tagged, source="llm")
+        _finalize_abstract_and_keywords(contents, meta)
+        assert meta.keywords == tagged
+
+    def test_the_list_that_holds_the_tagged_keywords_completes_them(self):
+        from bibr.extract.field_decisions import FieldCandidate
+
+        contents = _abstract_contents(
+            ["Palabras clave: juncos; garzas; orillas.", "Keywords: reeds; herons; banks."]
+        )
+        meta = self._tagged(["reeds", "herons"])
+        doc_info = FieldCandidate("keywords", "doc_info", ["birds"])
+        _finalize_abstract_and_keywords(contents, meta, doc_info_keywords=doc_info)
+        assert meta.keywords == ["reeds", "herons", "banks"]
+        # With no tagged keywords the file's own list comes first.
+        meta = self._tagged([])
+        _finalize_abstract_and_keywords(contents, meta, doc_info_keywords=doc_info)
+        assert meta.keywords == ["birds"]
+
     def test_sidebar_omitted_from_layout_uses_aligned_pdf_lines(self):
         contents = _abstract_contents(["Summary."])
         contents.ref_page_lines = [
@@ -264,9 +318,9 @@ class TestKeywordFinalize:
                 strict=True,
             )
         ]
-        meta = PaperMetadata(doi="", title="T")
-        _finalize_abstract_and_keywords(contents, meta)
-        assert meta.keywords == ["Heart rate", "Exercise", "Adults"]
+        for meta in (PaperMetadata(doi="", title="T"), self._tagged(["Heart rate", "Exercise"])):
+            _finalize_abstract_and_keywords(contents, meta)
+            assert meta.keywords == ["Heart rate", "Exercise", "Adults"]
         native = PaperMetadata(doi="", title="T")
         _finalize_abstract_and_keywords(contents, native, native=True)
         assert native.keywords == []

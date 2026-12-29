@@ -42,6 +42,14 @@ def keyword_list(text: str, *, section: bool = False, abstract: bool = False) ->
     return entries
 
 
+def completes(printed: Sequence[str], keywords: Sequence[str]) -> bool:
+    """Whether a printed list holds all of *keywords* and more.
+
+    A single one can be missing in a list of three or more: it is the paper's short title.
+    """
+    return set(keywords) < set(printed) or (len(keywords) == 1 and len(printed) > 2)
+
+
 def page_keywords(lines: Sequence[dict]) -> list[str]:
     """Read an unboxed list in the PDF margin or above a graphical abstract.
 

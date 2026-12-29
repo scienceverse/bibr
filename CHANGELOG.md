@@ -285,6 +285,10 @@ column name, and names the tables to check first.
 - An abstract is read whole when it goes on over the page or is set in two columns above
   the text, as the CDC's journal prints it. bibr stopped at the end of the page or of
   the first column, or read the start of the introduction with it.
+- The last keyword of a manuscript is no longer lost. Where the keywords are the last
+  text on the title page or below the abstract, standard mode often left out the last
+  one, in 1 of 12 manuscripts with a list of keywords. bibr now completes them from the
+  printed list.
 - Authors are found where the letter of their affiliation stands right behind the name
   ("Qianᵃ"). bibr read "Qiana", or took the whole list for an address: one manuscript
   had 3 of its 39 authors. In 787 papers this finds 47 more authors and loses none.
