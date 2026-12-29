@@ -474,52 +474,102 @@ def test_repeated_mid_column_body_sentence_survives_full_parse():
     assert repeated not in parser.detected_headers
 
 
-def test_repeated_legend_rows_printed_together_stay_demoted():
-    """A block of repeated rows (a chart legend reprinted with each float) is
-    float furniture, not body text, wherever it sits on the page."""
+def test_questions_and_answers_printed_in_two_places_are_text():
+    """Rows that repeat together were taken for a chart legend printed with each figure."""
+    rows = ["Did you see a heron today?", "Yes, from the bank", "No"]
     pages = [
-        [
-            _text("Quadro 4 lists the green-area laws.", y=300),
-            _text("com interface", y=541),
-            _text("□ sem interface", y=562),
-            _text("Na composição das áreas verdes, os impactos são frequentes.", y=600),
-        ],
-        [
-            _text("Quadro 5 lists the morphology laws.", y=300),
-            _text("com interface", y=428),
-            _text("□ sem interface", y=449),
-            _text("Aos aspectos morfológicos, Lamas (2014) associa a forma.", y=500),
-        ],
+        [_text("The survey for spring.", y=300), *_rows_at(rows, 541)],
+        [_text("The survey for autumn.", y=300), *_rows_at(rows, 428)],
     ]
     parser = PDFParser(json_result=pages)
     parser.parse()
 
-    assert {(0, 1), (0, 2), (1, 1), (1, 2)} <= parser._running_header_regions
-    assert not any("com interface" in t[0] for t in parser._deferred_texts)
+    assert not parser._running_header_regions
+    text = " ".join(t[0] for t in parser._deferred_texts)
+    assert [text.count(row) for row in rows] == [2, 2, 2]
 
 
-def test_a_title_page_printed_again_keeps_its_rows_on_the_first_page():
+def _rows_at(rows: list[str], y: int) -> list[dict]:
+    return [_text(row, y=y + 60 * i) for i, row in enumerate(rows)]
+
+
+@pytest.mark.parametrize(
+    ("tops", "is_running_head"),
+    [
+        # The same height of two pages. A third place in the margin goes with them.
+        ([40, 40], True),
+        ([40, 45], True),
+        ([40, 70, 40], True),
+        ([870, 870], True),
+        # At the top or bottom of a page by chance.
+        ([40, 500], False),
+        ([40, 870], False),
+        ([870, 40], False),
+        ([40, 46], False),
+        ([500, 500], False),
+        ([40, 500, 500], False),
+    ],
+)
+def test_a_running_head_stands_at_the_same_height_of_two_pages(tops, is_running_head):
+    row = "The authors have nothing to report."
+    pages = [[_text(row, y=y), _text(f"Text of page {y}.", y=300)] for y in tops]
+    parser = PDFParser(json_result=pages)
+    parser._mark_running_headers()
+
+    places = {(page, 0) for page in range(len(tops))} if is_running_head else set()
+    assert parser._running_header_regions == places
+
+
+def test_two_places_on_one_page_are_no_running_head():
+    row = "No, for this reason:"
+    pages = [[_text(row, y=40), _text(row, y=42)], [_text(row, y=300)]]
+    parser = PDFParser(json_result=pages)
+    parser._mark_running_headers()
+
+    assert not parser._running_header_regions
+
+
+def test_repeated_rows_without_a_box_are_running_heads():
+    pages = [[{"label": "text", "content": "River Studies, preprint"}] for _ in range(2)]
+    parser = PDFParser(json_result=pages)
+    parser._mark_running_headers()
+
+    assert parser._running_header_regions == {(0, 0), (1, 0)}
+
+
+@pytest.mark.parametrize("label", ["doc_title", "paragraph_title", "text"])
+def test_a_title_page_printed_again_keeps_its_rows_on_the_first_page(label):
     """A manuscript can print its title page again before the supplement. The byline
     and the addresses count as repeated rows then, and were missing on both pages."""
+    title = "Listening and Reading in Early School Years"
     byline = "Ana Lindqvist a,*, Bo Okafor b"
     address = "a Department of Psychology, University of Riverton"
-    title_page = [
-        _heading("doc_title", "Listening and Reading in Early School Years", y=120),
-        _text(byline, y=250),
-        _text(address, y=320),
-    ]
+    rows = [_text(byline, y=250), _text(address, y=320)]
+    question = "How often do you read?"
     pages = [
-        [*title_page, _text("Word count: 10472", y=530)],
-        [_text("Children learn to read in several steps.", y=300)],
-        [*title_page, _text("Supplemental Information", y=480)],
+        [_heading("doc_title", title, y=120), *rows, _text("Word count: 10472", y=530)],
+        [_text("Children learn to read in several steps.", y=300), _text(question, y=400)],
+        [_heading(label, title, y=120), *rows, _text(question, y=480)],
     ]
     parser = PDFParser(json_result=pages)
     parser.parse()
 
-    assert {(0, 1), (0, 2)}.isdisjoint(parser._running_header_regions)
+    assert {(0, 1), (0, 2), (1, 1), (2, 3)}.isdisjoint(parser._running_header_regions)
     assert {(2, 1), (2, 2)} <= parser._running_header_regions
     text = " ".join(t[0] for t in parser._deferred_texts)
     assert (text.count(byline), text.count(address)) == (1, 1)
+
+
+def test_a_row_of_the_first_page_stays_below_another_title():
+    row = "Please read this page first."
+    pages = [
+        [_heading("doc_title", "Reading in School", y=120), _text(row, y=400)],
+        [_heading("doc_title", "The Questionnaire", y=300), _text(row, y=500)],
+    ]
+    parser = PDFParser(json_result=pages)
+    parser._mark_running_headers()
+
+    assert {(0, 1), (1, 1)}.isdisjoint(parser._running_header_regions)
 
 
 def _sidebar_pages(sidebar_heading: str) -> list[list[dict]]:
