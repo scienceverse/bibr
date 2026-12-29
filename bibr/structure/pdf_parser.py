@@ -83,6 +83,7 @@ from bibr.structure.floats_normalize import (
     remap_caption_receipt,
 )
 from bibr.structure.footnote_buffer import marks_an_author, printed_marker
+from bibr.structure.page_break_captions import find_page_break_captions
 from bibr.structure.parse_headings import (
     _FRONT_ABSTRACT_HEADING_ALIASES,
     HeadingHandlersMixin,
@@ -390,7 +391,8 @@ class PDFParser(HeadingHandlersMixin):
         # The only row of a table on its page, by region (see ``_mark_rows_at_page_breaks``).
         self._rows_at_page_breaks: dict[tuple[int, int], list[str]] = {}
         # Body and note regions that are the caption of a figure next to them
-        # (see ``_mark_unmarked_figure_captions``).
+        # (see ``_mark_unmarked_figure_captions``), and all captions that a page break
+        # parts from their table or figure (see ``_mark_captions_at_page_breaks``).
         self._unmarked_figure_captions: set[tuple[int, int]] = set()
         # Caption regions continued by other regions (a second column, a title
         # under a bare label), and those continuation regions, which dispatch
@@ -493,6 +495,7 @@ class PDFParser(HeadingHandlersMixin):
         self._mark_unmarked_figure_captions()
         self._mark_caption_continuations()
         self._mark_rows_at_page_breaks()
+        self._mark_captions_at_page_breaks()
 
         for page_idx, page_regions in enumerate(self.json_result):
             page_number = page_idx + 1  # 1-based
@@ -508,14 +511,15 @@ class PDFParser(HeadingHandlersMixin):
         # before carry-over flush can mutate region ordering/text state.
         caption_assignment_receipt = self._finalize_media()
 
+        # Flush any remaining carry-over text (routes through _flush_carry_over
+        # so the originating section_id is honored — see C6). It was printed before
+        # the captions that are put back behind it.
+        self._flush_carry_over()
+
         # A caption candidate that found no owner is otherwise deleted — its
         # text reaches the export only through its figure/table. Put it back as
         # body content before the assembler closes.
         self.replay_unowned_captions(caption_assignment_receipt)
-
-        # Flush any remaining carry-over text (routes through _flush_carry_over
-        # so the originating section_id is honored — see C6).
-        self._flush_carry_over()
 
         # Apply the PDF outline (bookmarks) as the authoritative heading
         # hierarchy when enabled — overrides numbering inference for matched
@@ -1773,7 +1777,7 @@ class PDFParser(HeadingHandlersMixin):
                         )
                     )
                     or any(
-                        kind in ("text", "content", "abstract")
+                        kind in ("text", "content", "abstract", "figure_title")
                         and is_paragraph_of_figure(box, paragraph, words, waiting)
                         for kind, paragraph, words in unlabelled
                     )
@@ -1810,6 +1814,32 @@ class PDFParser(HeadingHandlersMixin):
         self._caption_continuation_regions = {
             key for keys in self._caption_continuation_parts.values() for key in keys
         }
+
+    def _mark_captions_at_page_breaks(self) -> None:
+        """Find captions that a page break parts from their table or figure.
+
+        Whatever the layout model called such a line, it is parsed as a caption, together
+        with the title under a bare label (see :mod:`bibr.structure.page_break_captions`).
+        """
+        found = find_page_break_captions(
+            self.json_result,
+            lambda key: self._clean_region_content.get(key, ""),
+            lambda region: (
+                region.native_label if region.native_label in LABEL_TREATMENT else region.label
+            ),
+            self._running_header_regions | self._shadowed_reference_regions,
+            self._caption_continuation_parts,
+            lambda key: (
+                key not in self._rows_at_page_breaks
+                and len(table_grid(self.json_result[key[0]][key[1]])) == 1
+            ),
+        )
+        self._page_break_captions = found.captions
+        self._unmarked_figure_captions.update(pair.caption for pair in found.captions)
+        self._caption_continuation_parts.update(found.titles)
+        self._caption_continuation_regions.update(
+            key for title in found.titles.values() for key in title
+        )
 
     def _find_legends_elsewhere(self) -> dict[tuple[int, int], tuple[int, int]]:
         """Map each caption that only says "Legend on next page" to that legend.
@@ -1882,14 +1912,14 @@ class PDFParser(HeadingHandlersMixin):
             return False
         return self._page_has_float_kind(page_idx, kinds)
 
-    def _caption_regions(self, key: tuple[int, int]) -> list[OcrRegionResult]:
+    def _caption_region_keys(self, key: tuple[int, int]) -> list[tuple[int, int]]:
         """The regions that print a caption: its own, unless that only names the
         page of the legend, and those that continue it."""
         own = [] if key in self._legends_elsewhere else [key]
-        return [
-            self.json_result[page_idx][region_idx]
-            for page_idx, region_idx in own + self._caption_continuation_parts.get(key, [])
-        ]
+        return own + self._caption_continuation_parts.get(key, [])
+
+    def _caption_regions(self, key: tuple[int, int]) -> list[OcrRegionResult]:
+        return [self.json_result[page][index] for page, index in self._caption_region_keys(key)]
 
     def _joined_caption_region(
         self, key: tuple[int, int], content: str, bbox: list | None
@@ -1910,7 +1940,12 @@ class PDFParser(HeadingHandlersMixin):
             else:
                 joined += f"\n{text}"
         joined = fix_ocr_artifacts(joined, reference=False, links=self._link_targets)
-        boxes = [box for region in regions if (box := bbox_to_tuple(region.bbox_2d)) is not None]
+        boxes = [
+            box
+            for (page, _), region in zip(self._caption_region_keys(key), regions, strict=True)
+            # The title of the last line of a page can stand on top of the next page.
+            if page == key[0] and (box := bbox_to_tuple(region.bbox_2d)) is not None
+        ]
         if boxes and key not in self._legends_elsewhere:
             # A note under the figure belongs to the text of the title over it, not to its box:
             # that would cover all panels of the figure.
@@ -2149,9 +2184,13 @@ class PDFParser(HeadingHandlersMixin):
         # Detect table/figure captions that OCR labeled as plain content.
         # Route them through the caption handlers so they get attached to
         # their adjacent table/figure rather than appearing as body text.
-        if self._TABLE_CAPTION_RE.match(text) or (
-            self._UNPUNCTUATED_TABLE_CAPTION_RE.match(text)
-            and self._page_has_float_kind(page_number - 1, {"table"})
+        if (
+            self._TABLE_CAPTION_RE.match(text)
+            or self._BARE_TABLE_LABEL_RE.fullmatch(text)
+            or (
+                self._UNPUNCTUATED_TABLE_CAPTION_RE.match(text)
+                and self._page_has_float_kind(page_number - 1, {"table"})
+            )
         ):
             self._handle_table_caption(text, bbox, page_number, from_ocr=from_ocr)
             return
@@ -2265,6 +2304,7 @@ class PDFParser(HeadingHandlersMixin):
             )
             self.region_summaries.append(region_summary)
             self._source_region_index = len(self.region_summaries) - 1
+            self._source_of_region[key] = self._source_region_index
 
             if review_page:
                 # Preserve the source regions without assigning reviewer

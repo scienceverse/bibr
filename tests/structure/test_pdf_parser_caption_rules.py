@@ -48,6 +48,23 @@ def test_full_table_caption_read_as_a_note_captions_its_table():
     assert [note[0] for note in parser._footnotes] == ["Data are n (%). HR=hazard ratio."]
 
 
+@pytest.mark.parametrize("label", ["Table 1", "Supplementary Table 1", "Table S1."])
+def test_a_label_alone_in_a_text_box_captions_the_table_with_its_title(label):
+    title = "Schools and pupils of both towns"
+    page = [
+        _region(0, "text", "Results were consistent across sites.", [110, 90, 880, 200]),
+        _region(1, "text", label, [110, 267, 326, 287]),
+        _region(2, "text", title, [110, 298, 783, 318]),
+        _region(3, "table", _TABLE, [110, 327, 880, 656]),
+    ]
+
+    parser, contents = _parse([page])
+
+    (table,) = contents.tables
+    assert table.caption == f"{label} {title}"
+    assert [entry.text for entry in parser.assembler.entries] == [page[0]["content"]]
+
+
 def test_caption_shaped_note_without_a_float_of_its_kind_stays_a_note():
     page = [
         _region(0, "text", "Results were consistent across sites.", [100, 100, 900, 150]),

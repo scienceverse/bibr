@@ -315,6 +315,28 @@ def test_the_title_between_a_label_and_its_table_or_figure_is_no_heading(
     assert [" ".join(item.caption.split()) for item in floats] == [f"{label} Schools and pupils"]
 
 
+def _spaced(label: str, below: dict, *tops: int) -> list[dict]:
+    """A page of a manuscript in double spacing: label, title, table or figure, text."""
+    boxes = [_box("paragraph_title", label, BOLD), _heading("Schools and pupils"), below, _prose()]
+    return [
+        {**box, "bbox_2d": [100, top, 900, top + 18]} for box, top in zip(boxes, tops, strict=True)
+    ]
+
+
+@pytest.mark.parametrize(("label", "below"), [("Table 3", TABLE), ("Figure 3", PICTURE)])
+def test_the_title_can_be_printed_in_double_spacing(label: str, below: dict):
+    page = _spaced(label, below, 90, 133, 226, 540)
+    contents = PDFParser([FIRST, page, LAST]).parse()
+    assert _headings(page) == []
+    floats = contents.tables if below is TABLE else contents.figures
+    assert [" ".join(item.caption.split()) for item in floats] == [f"{label} Schools and pupils"]
+
+
+@pytest.mark.parametrize("tops", [(90, 145, 226, 540), (90, 133, 260, 540)])
+def test_a_line_far_from_the_label_or_the_figure_can_be_a_heading(tops: tuple[int, ...]):
+    assert _headings(_spaced("Figure 3", PICTURE, *tops)) == ["Schools and pupils"]
+
+
 @pytest.mark.parametrize(
     ("heading", "around"),
     [
