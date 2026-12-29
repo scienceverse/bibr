@@ -694,6 +694,30 @@ async def test_default_shadow_renders_statement_from_final_text_through_post_par
 
 
 @pytest.mark.asyncio
+async def test_a_sentence_of_the_text_fills_the_missing_data_statement():
+    text = "All data$^{1}$ and materials can be found on OSF."
+    contents = PaperContents(
+        sentences=[PaperSentence(1, text, section_id=1, paragraph_id=1, page_number=1)],
+        sections=[
+            PaperSection(section_id=0, header="Root", level=0, parent_section_id=None),
+            PaperSection(section_id=1, header="Methods", level=1, parent_section_id=0),
+        ],
+        tables=[],
+        links=[],
+        sections_text={},
+        detected_title="T",
+    )
+
+    paper = await post_parse(
+        contents=contents, file_name="tides.pdf", file_hash="tides", no_llm=True
+    )
+
+    final = paper.contents.sentences[0].text
+    assert "$" not in final
+    assert paper.metadata.data_availability == final
+
+
+@pytest.mark.asyncio
 async def test_native_metadata_passed_as_ocr_metadata(monkeypatch):
     """The stage feeds fs.native_metadata (doc-info harvest) into post_parse's
     fill-empty merge parameter."""

@@ -313,6 +313,15 @@ column name, and names the tables to check first.
   reference list, approvals by an animal care and use committee, and labels printed
   in a column of their own ("Financial support: Conflict of interest:"). Informed
   consent named as one topic of a list is no ethics statement.
+- Many manuscripts print no data statement but say in one sentence where their data are
+  ("All data and materials are available at https://osf.io/..."), for example in the
+  methods, the author note or the abstract. `metadata.data_availability` now gives this
+  sentence. It also counts when it offers only code or materials. What the sentence beside it
+  holds back ("The raw data cannot be shared") is part of the statement, too. Of 590
+  manuscripts from PsyArXiv, 282 had no data statement, and 77 of these have one now.
+- A statement holds each of its paragraphs once. A paper with several studies often
+  prints the same sentence for each of them ("All participants gave informed consent"),
+  and bibr repeated it. This concerned about one manuscript in 25.
 - Standard mode reads the funder and the number in "USDA-ARS center project
   6026-10700-001-000D" and "GSK study identifier: [218585]". A number from a source
   it does not recognise ("a fellowship (CD-5678) from ...") is no longer given to the

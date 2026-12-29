@@ -424,6 +424,12 @@ integrity-statement resolver defaults to `PIPELINE_INTEGRITY_STATEMENT_MODE=shad
 it exports the same statement fields as before and only logs, at `DEBUG` level, how its
 own choice compares with them.
 
+When neither these rules nor the statement tagger find a data statement,
+`bibr/extract/data_sentence.py` looks for a sentence of the text that says where data,
+code or materials are ("All data are available at https://osf.io/..."). A sentence right
+beside it that says what cannot be shared goes with it. The step never replaces a statement
+that was found.
+
 ### 5. Enrich (`bibr/enrich/references.py`)
 
 Replaying an enrichment sidecar requires a matching core hash, schema

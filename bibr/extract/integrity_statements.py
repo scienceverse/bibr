@@ -16,6 +16,8 @@ from dataclasses import dataclass, replace
 from itertools import groupby
 from typing import TYPE_CHECKING, Literal
 
+from bibr.extract.data_sentence import METHOD as DATA_SENTENCE
+from bibr.extract.data_sentence import render_data_sentence
 from bibr.extract.statement_scan import (
     _ANCHORS,
     _BARE_CATEGORY_LABELS,
@@ -36,6 +38,7 @@ from bibr.extract.statement_scan import (
     lexical_fallback_warning,
 )
 from bibr.paper_contents import CanonicalSection
+from bibr.structure.float_labels import opening_label
 from bibr.utils.text import normalize_text
 from bibr.validation import IssueSeverity, ValidationIssue
 
@@ -1891,6 +1894,43 @@ def _with_heading(candidate: IntegrityStatementCandidate, text: str) -> str:
     return f"{label}: {text}"
 
 
+_NO_WORD = re.compile(r"[\W_]+")
+# A statement has a few parts. Each is compared with all others, so a text of thousands
+# of them is left as it is.
+_MAX_COMPARED_PARTS = 50
+
+
+def _without_repeats(parts: list[str]) -> list[str]:
+    """The parts of a statement without those that stand in another part.
+
+    A paper often prints the same sentence for each of its studies, or in the author
+    note and again behind the text. A caption that took in the statement printed
+    below its figure gives way to the statement.
+    """
+    if len(parts) > _MAX_COMPARED_PARTS:
+        return parts
+    words = [f" {_NO_WORD.sub(' ', part.casefold()).strip()} " for part in parts]
+    captions = {
+        text
+        for text, part in zip(words, parts, strict=True)
+        if opening_label(part, "figure") or opening_label(part, "table")
+    }
+    left_out = {
+        caption
+        for caption in captions
+        if any(text in caption for text in words if text not in captions)
+    }
+    return [
+        part
+        for i, part in enumerate(parts)
+        if words[i] not in words[:i]
+        and words[i] not in left_out
+        and not any(
+            words[i] in other and words[i] != other for other in words if other not in left_out
+        )
+    ]
+
+
 def _render_indices(
     contents: PaperContents,
     resolution: IntegrityStatementResolution,
@@ -1903,29 +1943,32 @@ def _render_indices(
         return None
     if by_id is None:
         by_id = {sentence.text_id: sentence for sentence in contents.sentences}
+    rows_by_id = by_id
+
+    def render(candidate: IntegrityStatementCandidate) -> str:
+        if candidate.method == DATA_SENTENCE:
+            return render_data_sentence(
+                [rows_by_id[i].text for i in candidate.text_ids if i in rows_by_id]
+            )
+        if candidate.method.startswith("legacy_") or candidate.method == "statement_tagger":
+            # Rows the statement tagger chose are rendered as the compatibility
+            # copies are: whole rows, clipped at publisher furniture.
+            return _render_legacy_candidate(
+                contents, candidate, by_id=rows_by_id, section_by_id=section_by_id
+            )
+        return _render_candidate(contents, candidate, by_id=rows_by_id)
+
     parts = [
         (resolution.candidates[index], rendered)
         for index in indices
-        if (
-            rendered := (
-                # Rows the statement tagger chose are rendered as the compatibility
-                # copies are: whole rows, clipped at publisher furniture.
-                _render_legacy_candidate(
-                    contents,
-                    resolution.candidates[index],
-                    by_id=by_id,
-                    section_by_id=section_by_id,
-                )
-                if resolution.candidates[index].method.startswith("legacy_")
-                or resolution.candidates[index].method == "statement_tagger"
-                else _render_candidate(contents, resolution.candidates[index], by_id=by_id)
-            )
-        )
+        if (rendered := render(resolution.candidates[index]))
     ]
     if len(parts) > 1:
         # Joined sections keep their headings, or "Not applicable." parts
         # lose their meaning.
-        return "\n\n".join(_with_heading(candidate, text) for candidate, text in parts)
+        return "\n\n".join(
+            _without_repeats([_with_heading(candidate, text) for candidate, text in parts])
+        )
     return parts[0][1] if parts else None
 
 
@@ -2219,7 +2262,7 @@ def apply_integrity_resolution(
         rendered = render_integrity_statement(contents, resolution, field)
         lexical = bool(
             {resolution.candidates[index].method for index in selected}
-            & {"legacy_lexical_capture", "anchored_paragraph"}
+            & {"legacy_lexical_capture", "anchored_paragraph", DATA_SENTENCE}
         )
         tagger = any(
             resolution.candidates[index].method == "statement_tagger" for index in selected
