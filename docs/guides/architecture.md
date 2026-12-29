@@ -439,7 +439,8 @@ approved by the University of ...", "We received funding from ...", "The authors
 to declare." Of several sentences the one that says most counts, for ethics an approval
 before rules that were followed, and these before a consent. In the introduction, methods,
 results and discussion only the funding of the study itself counts, and no interests are
-looked for. Neither step ever replaces a statement that was found.
+looked for. The approval of an earlier study or of others' studies does not count in the
+introduction, results and discussion. Neither step ever replaces a statement that was found.
 
 ### 5. Enrich (`bibr/enrich/references.py`)
 
