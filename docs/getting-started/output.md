@@ -43,7 +43,7 @@ DOI: —
 Paper type: empirical
 
 Sections: 7
-Sentences: 32
+Sentences: 33
 Tables: 1   Figures: 0   Footnotes: 0   Equations: 0   Stats: 12
 
 References
@@ -160,7 +160,7 @@ Use `kind` to select `body`, `abstract`, `reference`, `caption` or `footnote`.
 `page_number` can be `null` for unpaginated sources.
 
 ```json
-{"text_id": 3, "paragraph_id": 2, "section_id": 2, "page_number": 1, "kind": "abstract",
+{"text_id": 4, "paragraph_id": 2, "section_id": 2, "page_number": 1, "kind": "abstract",
  "text": "Using simulated burrowing-agent trajectories across four experimental groups, CRE separates the groups with a reported effect size of d = 0.82.",
  "formatted": null}
 ```
@@ -182,7 +182,7 @@ could not link the entry to a text row. Such a reference is still part of
 the list and can be cited, so keep it when you join `bib` to `text`.
 
 ```json
-{"bib_id": 1, "text_id": 22, "bib_type": "journal_article",
+{"bib_id": 1, "text_id": 23, "bib_type": "journal_article",
  "authors": "Vole, A., & Capybarov, B.", "year": 2023,
  "title": "Synthetic coefficients for pipeline testing",
  "container": "Journal of Fabricated Metrics", "volume": "12", "issue": "3",
@@ -204,11 +204,11 @@ given by `xref_type`. An unresolved target has `target_id: null`.
 
 ```json
 {"xref_id": 1, "target_id": 1, "xref_type": "table", "contents": "Table 1",
- "text_id": 13, "start": 0, "end": 7}
+ "text_id": 14, "start": 0, "end": 7}
 ```
 
-Here sentence 13 mentions table 1. A mention with several targets produces
-a row for each. In the sample, `[1, 2]` in sentence 5 gives two rows with
+Here sentence 14 mentions table 1. A mention with several targets produces
+a row for each. In the sample, `[1, 2]` in sentence 6 gives two rows with
 `xref_type` equal to `bib`, pointing to `bib_id` 1 and 2.
 
 A mention of a figure or table is matched to its printed `label`. If bibr
@@ -219,11 +219,11 @@ figure has a label, the third one is Figure 3.
 the others, and `native` for links that JATS XML declares itself.
 
 **`table`** gives the cells as a list of rows (`contents`) and as HTML.
-Its `text_id` points to the caption (row 32), while `section_id` identifies
+Its `text_id` points to the caption (row 33), while `section_id` identifies
 the section where the table appears. The sample has one header row.
 
 ```json
-{"table_id": 1, "label": "1", "section_id": 4, "text_id": 32, "page_number": 1,
+{"table_id": 1, "label": "1", "section_id": 4, "text_id": 33, "page_number": 1,
  "caption": "Table 1. Simulated sample characteristics by group.",
  "header_rows": 1,
  "contents": [["Group", "N", "Mean CRE", "SD"], ["A", "12", "0.91", "0.14"],
@@ -258,13 +258,13 @@ of freedom (when printed), comparator and right-hand side. `grp_id` groups
 statistics reported together.
 
 ```json
-{"stat_id": 1, "text_id": 3, "start": 134, "end": 142, "grp_id": 1,
+{"stat_id": 1, "text_id": 4, "start": 134, "end": 142, "grp_id": 1,
  "verbatim": "d = 0.82", "lhs": "d", "df": null, "comp": "=", "rhs": "0.82"}
 ```
 
 Statistics and cross-references use zero-based offsets into the plain text,
 counted in Unicode code points. A span includes `start` and excludes `end`,
-so `sentence["text"][134:142]` gives `d = 0.82` for sentence 3. Both offsets
+so `sentence["text"][134:142]` gives `d = 0.82` for sentence 4. Both offsets
 can be `null` if the exact span is unknown.
 
 **`equation`** holds mathematical expressions. A display equation occupies

@@ -86,7 +86,7 @@ DOI: —
 Paper type: empirical
 
 Sections: 7
-Sentences: 32
+Sentences: 33
 Tables: 1   Figures: 0   Footnotes: 0   Equations: 0   Stats: 12
 
 References
@@ -99,7 +99,7 @@ Validation
 ```
 
 The JSON links tables by ID. In this excerpt, the first reported statistic
-points to sentence 3 in the abstract. Its `start` and `end` locate the exact
+points to sentence 4 in the abstract. Its `start` and `end` locate the exact
 phrase in that sentence. Mathematical formulas have a separate `equation`
 table, which is empty for this sample.
 
@@ -111,9 +111,9 @@ table, which is empty for this sample.
                "language": "en", "paper_type": "empirical", "doi": null},
   "author": [{"author_id": 1, "given": "Ada", "family": "Vole", "orcid": null}],
   "section": [{"section_id": 2, "header": "Abstract", "section_type": "abstract"}],
-  "text": [{"text_id": 3, "section_id": 2, "page_number": 1, "kind": "abstract",
+  "text": [{"text_id": 4, "section_id": 2, "page_number": 1, "kind": "abstract",
             "text": "Using simulated burrowing-agent trajectories across four experimental groups, CRE separates the groups with a reported effect size of d = 0.82."}],
-  "stat": [{"stat_id": 1, "text_id": 3, "start": 134, "end": 142,
+  "stat": [{"stat_id": 1, "text_id": 4, "start": 134, "end": 142,
             "verbatim": "d = 0.82", "lhs": "d", "comp": "=", "rhs": "0.82"}],
   "equation": [],
   "bib": [{"bib_id": 1, "title": "Synthetic coefficients for pipeline testing", "year": 2023,
