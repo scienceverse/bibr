@@ -2214,6 +2214,58 @@ class PDFParser(HeadingHandlersMixin):
             )
             return
 
+        bbox_tuple = bbox_to_tuple(bbox)
+        region_styled = (
+            self._region_styles.get((page_number, bbox_tuple), (None, None))[1]
+            if bbox_tuple is not None
+            else None
+        )
+        run_in = self._split_run_in_subheading(
+            content.strip(), region_styled, page_number=page_number, from_ocr=from_ocr
+        )
+        if run_in is not None:
+            run_in_heading, run_in_body, run_in_styled = run_in
+            parent_sec = next(
+                (
+                    s
+                    for s in reversed(self.sections)
+                    if s.section_id not in self._run_in_section_ids
+                    and s.section_id not in self._hint_section_ids
+                ),
+                None,
+            )
+            prev_count = len(self.sections)
+            self._flush_carry_over()
+            self._handle_heading(
+                "paragraph_title",
+                run_in_heading,
+                page_number,
+                bbox,
+                from_ocr=from_ocr,
+            )
+            if len(self.sections) > prev_count:
+                opened = self.sections[-1]
+                self._run_in_section_ids.add(opened.section_id)
+                if parent_sec is not None:
+                    opened.parent_section_id = parent_sec.section_id
+                    opened.level = max(parent_sec.level + 1, 2)
+            cleaned_body = clean_text_content(run_in_body)
+            if cleaned_body:
+                if bbox_tuple is not None:
+                    self._region_styles[(page_number, bbox_tuple)] = (
+                        cleaned_body,
+                        run_in_styled,
+                    )
+                self._emit_content_without_promotion(
+                    cleaned_body,
+                    page_number,
+                    bbox,
+                    region_meta=region_meta,
+                    from_ocr=from_ocr,
+                    _already_cleaned=True,
+                )
+            return
+
         if self._stage_pending_table_label_fragment(
             text, bbox, page_number, region_meta=region_meta, from_ocr=from_ocr
         ):

@@ -7,6 +7,7 @@ and joins split front-page titles. A heading can turn out to be body text or a
 caption, so the heading handler builds on both lower-level handlers.
 """
 
+import html as html_lib
 import logging
 import re
 from enum import StrEnum
@@ -46,6 +47,104 @@ _CONTENT_HEADING_MAX_WORDS = 8
 # A body row that opens with a list-bullet glyph — never a heading, even bold.
 _BULLET_ROW_RE = re.compile(r"^[-•*‣·]\s")
 _BOLD_HEADING_MAX_WORDS = 6
+# Run-in subheadings ("<b>Participants.</b> We recruited 200 adults...",
+# "<i>Procedure:</i> All volunteers..."). Requires inline bold/italic emphasis
+# on the opening label, a trailing '.' or ':', substantial body prose after it,
+# and either a canonical academic subheading name or explicit subsection numbering.
+_RUN_IN_STYLED_RE = re.compile(
+    r"^\s*(?P<open>(?:<(?:b|i)>){1,2})(?P<label>[^<>]{2,60}?)(?P<close>(?:</(?:b|i)>){1,2})"
+    r"\s*(?P<punct>[.:]?)\s+(?P<rest>.+)$",
+    re.DOTALL,
+)
+_RUN_IN_MD_RE = re.compile(
+    r"^\s*(?P<open>\*\*|\*)(?P<label>[^*\n]{2,60}?)(?P=open)"
+    r"\s*(?P<punct>[.:]?)\s+(?P<rest>.+)$",
+    re.DOTALL,
+)
+_RUN_IN_NUMBERED_RE = re.compile(r"^\d+(?:\.\d+)+\.?\s+[^\W\d_]")
+_RUN_IN_MIN_BODY_CHARS = 25
+_RUN_IN_MIN_BODY_WORDS = 4
+_RUN_IN_MAX_LABEL_CHARS = 45
+_RUN_IN_MAX_LABEL_WORDS = 5
+_RUN_IN_SUBHEADINGS = frozenset(
+    {
+        "analysis plan",
+        "analytic strategy",
+        "apparatus",
+        "attention check",
+        "attention checks",
+        "blinding",
+        "coding",
+        "covariates",
+        "data analyses",
+        "data analysis",
+        "data collection",
+        "data preprocessing",
+        "descriptive statistics",
+        "design",
+        "exclusion criteria",
+        "exclusions",
+        "experimental design",
+        "exploratory analyses",
+        "inclusion criteria",
+        "instruments",
+        "intervention",
+        "interventions",
+        "main findings",
+        "manipulation check",
+        "manipulation checks",
+        "materials",
+        "materials and apparatus",
+        "measures",
+        "outcome measures",
+        "outcomes",
+        "participants",
+        "power analysis",
+        "preliminary analyses",
+        "preprocessing",
+        "primary analyses",
+        "primary outcome",
+        "procedure",
+        "procedures",
+        "protocol",
+        "questionnaires",
+        "randomization",
+        "reliability",
+        "robustness checks",
+        "sample",
+        "sample size",
+        "samples",
+        "scales",
+        "secondary analyses",
+        "secondary outcomes",
+        "sensitivity analyses",
+        "statistical analyses",
+        "statistical analysis",
+        "stimuli",
+        "study design",
+        "subjects",
+        "task",
+        "tasks",
+        "validity",
+        "variables",
+    }
+)
+# Only split run-in subheadings inside genuine Methods and Results sections (never
+# Title, Abstract, Introduction, Discussion, References, or margin statement blocks).
+_RUN_IN_ALLOWED_SECTIONS = frozenset(
+    {
+        CanonicalSection.METHODS,
+        CanonicalSection.RESULTS,
+    }
+)
+_RUN_IN_BLOCKED_SECTIONS = frozenset(
+    {
+        CanonicalSection.ABSTRACT,
+        CanonicalSection.REFERENCES,
+        CanonicalSection.TITLE,
+        CanonicalSection.KEYWORDS,
+    }
+)
 # A candidate with more words that ends like a sentence is prose.
 _HEADING_MAX_SENTENCE_WORDS = 12
 _PRINTED_HEADING_MAX_WORDS = 25  # in the type of the headings
@@ -404,6 +503,9 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         # Section IDs created by section hints (Abstract, References, etc.)
         # These should not act as parents for heading-created sections.
         self._hint_section_ids: set[int] = set()
+        # Section IDs opened by inline run-in subheadings ("Participants. We...").
+        # Consecutive run-in subheadings stay siblings under their enclosing section.
+        self._run_in_section_ids: set[int] = set()
 
         # First doc_title on page 1 (used as authoritative paper title)
         self._detected_title: str | None = None
@@ -1214,6 +1316,133 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         ):
             return stripped
         return None
+
+    def _split_run_in_subheading(
+        self,
+        text: str,
+        styled: str | None,
+        *,
+        page_number: int,
+        from_ocr: bool,
+    ) -> tuple[str, str, str | None] | None:
+        """Split a formatted run-in subheading (``<b>Participants.</b> We recruited...``).
+
+        Returns ``(heading, body_text, body_styled)`` when a body paragraph inside a
+        regular body section opens with a bold/italic canonical subheading (or numbered
+        subsection) followed by ``.`` or ``:`` and substantial regular prose. Never
+        splits title/front-matter, structured abstracts, reference lists, or carry-over
+        continuations.
+        """
+        if self._current_section_id <= 0 or self._carry_over.text:
+            return None
+        if self._is_reference_list_section(self._current_section_id):
+            return None
+        by_id = {s.section_id: s for s in self.sections}
+        current = by_id.get(self._current_section_id)
+        if current is None or current.header_is_synthetic:
+            return None
+        if (
+            current.section_id == self._title_section_id
+            or current.section_id in self._doc_title_ids
+            or current.section_id in self._hint_section_ids
+        ):
+            return None
+        from bibr.structure.section_classifier import _classify_lookup
+        from bibr.utils.inline_markup import plain_text
+
+        # Walk the ancestor chain: reject anything inside Abstract/References/Keywords
+        # (including structured abstract subsections such as "Abstract -> Methods")
+        # and require an enclosing printed Methods or Results section. Note that top-level
+        # body headings (level 2) have the doc_title (level 1) as parent_section_id, so
+        # _title_section_id / _doc_title_ids are checked on ``current`` above, not ancestors.
+        in_allowed = False
+        node: PaperSection | None = current
+        seen: set[int] = set()
+        while node is not None and node.section_id not in seen:
+            seen.add(node.section_id)
+            if node.section_id in self._hint_section_ids:
+                return None
+            node_type, _score = _classify_lookup(normalize_text(node.header))
+            if node_type in (
+                CanonicalSection.ABSTRACT,
+                CanonicalSection.REFERENCES,
+                CanonicalSection.KEYWORDS,
+            ):
+                return None
+            if (
+                node.section_id not in self._run_in_section_ids
+                and node_type in _RUN_IN_ALLOWED_SECTIONS
+            ):
+                in_allowed = True
+            parent_id = node.parent_section_id
+            node = by_id.get(parent_id) if parent_id else None
+        if not in_allowed:
+            return None
+        # Also block structured-abstract subsections on page 1 ("Abstract" -> "Methods"
+        # before any "Introduction" has opened).
+        if page_number == 1:
+            seen_abstract = False
+            seen_intro = False
+            for sec in self.sections:
+                sec_type, _ = _classify_lookup(normalize_text(sec.header))
+                if sec_type == CanonicalSection.ABSTRACT:
+                    seen_abstract = True
+                elif sec_type == CanonicalSection.INTRODUCTION:
+                    seen_intro = True
+            if seen_abstract and not seen_intro:
+                return None
+
+        rest_styled: str | None = None
+        if styled:
+            m = _RUN_IN_STYLED_RE.match(styled)
+            if m is None:
+                return None
+            raw_label = html_lib.unescape(m.group("label")).strip()
+            punct = m.group("punct")
+            rest_styled = m.group("rest").strip()
+            body_text = plain_text(rest_styled).strip()
+        elif from_ocr:
+            m = _RUN_IN_MD_RE.match(text)
+            if m is None:
+                return None
+            raw_label = m.group("label").strip()
+            punct = m.group("punct")
+            body_text = m.group("rest").strip()
+        else:
+            return None
+
+        # Must terminate the run-in heading with '.' or ':' (either inside or right after tags).
+        has_sep = punct in (".", ":") or raw_label.endswith((".", ":"))
+        if not has_sep:
+            return None
+        label = raw_label.rstrip(".:").strip()
+        if not label or len(label) > _RUN_IN_MAX_LABEL_CHARS or "\n" in label:
+            return None
+        if "[" in label or "]" in label or _BULLET_ROW_RE.match(label):
+            return None
+        words = label.split()
+        if not (1 <= len(words) <= _RUN_IN_MAX_LABEL_WORDS):
+            return None
+        if not (label[0].isupper() or _RUN_IN_NUMBERED_RE.match(label)):
+            return None
+        if self._is_implausible_heading(label):
+            return None
+
+        # Require substantial unstyled body prose after the run-in label.
+        if (
+            len(body_text) < _RUN_IN_MIN_BODY_CHARS
+            or len(body_text.split()) < _RUN_IN_MIN_BODY_WORDS
+        ):
+            return None
+        if rest_styled and re.fullmatch(r"(?:<(?:b|i)>)+.*(?:</(?:b|i)>)+", rest_styled, re.DOTALL):
+            return None
+
+        norm = normalize_text(label)
+        is_known = norm in _RUN_IN_SUBHEADINGS
+        is_numbered = bool(_RUN_IN_NUMBERED_RE.match(label))
+        if not (is_known or is_numbered):
+            return None
+        return label, body_text, rest_styled
 
     def _apply_outline_hierarchy(self) -> None:
         """Override heading levels from the PDF outline (bookmarks) when enabled.
