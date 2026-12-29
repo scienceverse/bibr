@@ -184,6 +184,24 @@ def test_projection_surgical_numeric_repair_never_bleeds_wrapped_prose():
     assert res.numeric_fixes == 3
 
 
+def test_projection_does_not_double_dot_inline_latex_decimal():
+    """Paddle sometimes emits 'p = .$018^{*}$' where '.' precedes '$'; never emit '.$.018'."""
+    raw_otsl = "<fcel>Model<fcel>p-value<nl><fcel>A<fcel>p = .$018^{*}$<nl>"
+    pdf_words = [
+        ("Model", 40.0, 50.0, 120.0, 75.0),
+        ("p-value", 400.0, 50.0, 500.0, 75.0),
+        ("A", 40.0, 130.0, 70.0, 155.0),
+        ("p", 400.0, 130.0, 415.0, 155.0),
+        ("=", 420.0, 130.0, 435.0, 155.0),
+        (".018*", 442.0, 130.0, 505.0, 155.0),
+    ]
+    res = project_otsl_with_pdf_words(raw_otsl, pdf_words)
+    assert res.accepted is True
+    assert res.numeric_fixes == 0
+    assert res.projected_anchors is not None
+    assert res.projected_anchors[(1, 1)] == "p = .$018^{*}$"
+
+
 def test_projection_refuses_garbled_pdf_layer_or_mismatched_table():
     raw_otsl = "<fcel>A<fcel>B<nl><fcel>1.0<fcel>2.0<nl>"
 

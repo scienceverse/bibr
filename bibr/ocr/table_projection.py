@@ -620,6 +620,16 @@ def _reconcile_cell_text(pdf_text: str, vlm_text: str) -> tuple[str, bool, bool]
                 replacements.append((vm.start(1), vm.end(1), "-" + v_u_raw))
             continue
 
+        # Do not insert a second decimal dot when Paddle splits inline LaTeX
+        # across the decimal point (e.g. "p = .$018^{*}$" vs PDF "p = .018*").
+        if (
+            p_u_raw.startswith(".")
+            and not v_u_raw.startswith(".")
+            and v_u_raw == p_u_raw[1:]
+            and re.search(r"\.\s*\$\s*$", vlm_clean[: vm.start(1)])
+        ):
+            continue
+
         # Unsigned magnitudes differ: accept ONLY a plausible OCR slip / decimal drop.
         v_cmp = v_u_raw.replace(",", "")
         p_cmp = p_u_raw.replace(",", "")
