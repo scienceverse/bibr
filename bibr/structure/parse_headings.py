@@ -234,6 +234,8 @@ def _is_hint_alias(header: str, hint_key: str, aliases: frozenset[str]) -> bool:
 # "Breiman [2001]:" or "Smith (1999)." — a capitalised surname immediately
 # followed by a bracketed/parenthesised 4-digit year and a colon/period.
 _REF_LEADIN_RE = re.compile(r"^[A-Z][\w'’\-]+\s*(?:\[\d{4}\]|\(\d{4}\))\s*[:.]")
+# The square that a journal prints before each heading: "■ RESULTS".
+_HEADING_SQUARE_RE = re.compile(r"^■\s*(?=\w)")
 # The number of a heading: "3.1.4 | ", "2.5 ".
 _HEADING_NUMBER_RE = re.compile(r"\d{1,2}(?:\.\d{1,2})*\.?(?:\s*\|\s*|\s+)(?=[^\W\d_])")
 
@@ -447,6 +449,7 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         # overprinted repeats caught inside the heading box (see text_repair).
         text = strip_heading_watermark_text(text)
         text = repair_heading_artifacts(text)
+        text = _HEADING_SQUARE_RE.sub("", text)
         if not text:
             return
 
@@ -779,8 +782,8 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
                 return True
 
         # (e) A copyright line ("© The Author(s) 2026"), which would take the
-        # rows printed after it out of their section.
-        if stripped.startswith("©"):
+        # rows printed after it out of their section; an answer with a box to tick.
+        if stripped.startswith(("©", "☐", "☑", "☒", "❏")):
             return True
 
         # (f) Long sentence-like candidate: >12 words ending in sentence

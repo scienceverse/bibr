@@ -66,6 +66,10 @@ DEMOTED = [
     "Table 2 Caption",
     "Table 2: Some caption text here",
     "A very long sentence-like candidate that runs past twelve words and ends with a period.",
+    "☐ Yes, at this address:",
+    "☑ No, because:",
+    "☒ Yes",
+    "❏ Yes. Please describe:",
 ]
 
 KEPT = [
@@ -84,6 +88,11 @@ def test_implausible_heading_demoted_to_content(candidate):
 @pytest.mark.parametrize("candidate", KEPT)
 def test_plausible_heading_kept_as_section(candidate):
     assert candidate in _headers_for(candidate)
+
+
+@pytest.mark.parametrize("candidate", ["■ RESULTS AND DISCUSSION", "■RESULTS AND DISCUSSION"])
+def test_the_square_before_a_heading_is_no_part_of_it(candidate):
+    assert _headers_for(candidate)[-1] == "RESULTS AND DISCUSSION"
 
 
 def test_demoted_heading_text_is_not_dropped():

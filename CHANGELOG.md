@@ -129,6 +129,8 @@ column name, and names the tables to check first.
 - A line of the text at the top or bottom of a page is no longer left out as a running head.
 - The text of a manuscript below its title printed a second time, as APA style asks for, is
   the section "Introduction".
+- The square that some journals print before a heading ("■ RESULTS") is no longer part of
+  it, and an answer with a box to tick ("☐ Yes") is no heading.
 - A heading and the first subsection right below it ("Methods" over "Study site") are
   two headings where print shows it. bibr read some of them as one, "Methods Study
   site". A heading that the layout model cut into two is one.
