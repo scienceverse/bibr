@@ -236,6 +236,16 @@ _LIGATURE_CHARS = frozenset("\ufb00\ufb01\ufb02\ufb03\ufb04\ufb05\ufb06")
 # "Microsoft Print to PDF" writes no table of the characters. pdfium then returns a ligature
 # as the number of its glyph in the font, and in Calibri "ti" is 415: "funcƟon".
 _CALIBRI_LIGATURES = {"Ɵ": "ti", "Ō": "ft", "Ʃ": "tt", "ƫ": "tti", "Ư": "ff"}
+# macOS Quartz Word-to-PDF exports subset Calibri fonts with arbitrary ASCII punctuation
+# codes assigned to ligature glyphs ("Popula;on", "ar*cle", "Misinforma.on", "Objec>ves",
+# "Par$cipants", "Contribu?ons", "Affilia&ons", "h`p://", "le:ers", "Dra$"). Every such
+# glyph carries the tight bounding box of a tall baseline-sitting Calibri ligature rather
+# than the box of real punctuation (`.` is tiny, `*`/`>`/`` ` `` float high, `;`/`:`/`?`
+# are narrow or descend below the baseline).
+_MAC_CALIBRI_PUNCT_SLOTS = frozenset(";*.?>`:&$!~^<")
+_MAC_CALIBRI_PUNCT_ORDS = frozenset(ord(c) for c in _MAC_CALIBRI_PUNCT_SLOTS)
+_X_HEIGHT_LETTERS = frozenset("acemnorsuvwxz")
+_DESCENDER_LETTERS = frozenset("gjpqy")
 # One of them inside a word, and no theta or sum in a formula: "dƟd", "sinƟcosφ", "nƩxy".
 _LIGATURE_IN_WORD_RE = re.compile(
     r"[a-z][ŌƫƯ][a-z]|(?<!sin)(?<!cos)(?<!tan)(?<=[a-z][a-zƟŌƩƫƯ])[ƟƩ][a-z]"
@@ -1312,7 +1322,7 @@ def _calibri_font_family(font_name: str) -> str:
         return ""
     name = _FONT_SUBSET_PREFIX_RE.sub("", font_name).strip()
     name = _FONT_STYLE_SUFFIX_RE.sub("", name).strip("-, ")
-    lowered = _FONT_CAMEL_STYLE_RE.sub("", name.lower())
+    lowered = _FONT_CAMEL_STYLE_RE.sub("", name.lower()).strip("-, ")
     return lowered or name.lower()
 
 
@@ -1427,6 +1437,254 @@ def with_calibri_ligatures(
         ):
             chars[n] = (_CALIBRI_LIGATURES[ch], *rest)
     return chars
+
+
+def _is_latin_alpha(ch: str) -> bool:
+    return len(ch) == 1 and ch.isalpha() and ch <= "ÿ"
+
+
+def _is_latin_lower(ch: str) -> bool:
+    return len(ch) == 1 and ch.islower() and ch <= "ÿ"
+
+
+def _mac_calibri_ligature_replacement(
+    ch: str,
+    font_name: str,
+    box: _Box,
+    adj_box: _Box,
+    adj_char: str,
+    *,
+    adj_before: bool,
+    word_final: bool,
+    next_char: str,
+) -> str | None:
+    """Return ``'ti'``, ``'tt'`` or ``'ft'`` when *box* in Calibri is a disguised ligature.
+
+    Real punctuation in Calibri fails at least one geometric invariant:
+    - ``.`` has tiny height (~0.24× x-height vs ~1.35× for ligatures);
+    - ``*``, ``>``, ``<``, `` ` ``, ``~``, ``^`` float above the baseline;
+    - ``:``, ``;``, ``?``, ``!`` are narrow (``w/h <= 0.55`` vs ``0.68..1.02``);
+    - real ``&`` has ``w/h ≈ 0.96`` so ``&`` is only ever decoded as ``ti`` (``w/h <= 0.88``).
+    """
+    x0, y0, x1, y1 = box
+    ax0, ay0, ax1, ay1 = adj_box
+    h = y1 - y0
+    w = x1 - x0
+    adj_h = ay1 - ay0
+    if h <= 2.5 or w <= 0.0 or adj_h <= 1.5:
+        return None
+    # Directly attached to the adjacent letter (no word-space gap).
+    if adj_before:
+        if x0 - ax1 > 0.35 * h or x0 < ax0 - 0.15 * h:
+            return None
+    elif ax0 - x1 > 0.35 * h or x1 > ax1 + 0.15 * h:
+        return None
+    # Sits on the baseline (not floating high like '*' or descending like ';').
+    db = y0 - ay0
+    if adj_char in _DESCENDER_LETTERS:
+        if not (-0.12 * h <= db <= 0.48 * h):
+            return None
+    elif abs(db) > 0.16 * h:
+        return None
+    # Ascender height (taller than x-height letters; near-full height beside ascenders).
+    min_h_ratio = 1.12 if adj_char in _X_HEIGHT_LETTERS else 0.82
+    if h < min_h_ratio * adj_h:
+        return None
+    ratio = w / h
+    if not (0.68 <= ratio <= 1.02):
+        return None
+    is_italic = "italic" in font_name.lower() or "oblique" in font_name.lower()
+    if ratio >= 0.91:
+        if ch == "&":
+            return None
+        return "tt"
+    if 0.85 <= ratio < 0.91 and (not is_italic or ratio >= 0.865):
+        if word_final or next_char in "eioswylhbn":
+            return "ft"
+        return None
+    if ratio <= (0.865 if is_italic else 0.85):
+        return "ti"
+    return None
+
+
+def _has_mac_calibri_candidate(chars: Sequence[Any]) -> bool:
+    """Fast O(n) pre-check before touching PDFium font/box metadata."""
+    n = len(chars)
+    for i, item in enumerate(chars):
+        ch = item[0]
+        if ch not in _MAC_CALIBRI_PUNCT_SLOTS:
+            continue
+        prev_ch = chars[i - 1][0] if i > 0 else ""
+        next_ch = chars[i + 1][0] if i + 1 < n else ""
+        if (_is_latin_alpha(prev_ch) and _is_latin_lower(next_ch)) or (
+            not _is_latin_alpha(prev_ch) and _is_latin_lower(next_ch)
+        ):
+            return True
+        if ch == "$" and _is_latin_lower(prev_ch) and not _is_latin_alpha(next_ch):
+            return True
+    return False
+
+
+def with_mac_calibri_ligatures(
+    chars: list[Any],
+    *,
+    font_of: Callable[[int], str] | Sequence[str] | None,
+    box_of: Callable[[int], _Box | None] | None,
+) -> list[Any]:
+    """Repair macOS Quartz Calibri subset ligatures encoded as ASCII punctuation.
+
+    Inspects only runs in the ``calibri`` font family using each glyph's tight
+    bounding box against its attached Latin letter. Single-occurrence title
+    ligatures (``Misinforma.on``, ``Affilia&ons:``, ``the fa.gue``) are repaired
+    directly from mid-word geometric evidence; word-initial/word-final ligatures
+    (``;me`` → ``time``, ``*tle`` → ``title``, ``sani;`` → ``saniti``) reuse
+    confirmed ``(font, char)`` pairs on the page or clear word-edge geometry.
+    """
+    if font_of is None or box_of is None or not chars:
+        return chars
+    font_lookup: Callable[[int], str]
+    if callable(font_of):
+        font_lookup = font_of
+    else:
+        seq = font_of
+        font_lookup = lambda idx: seq[idx] if 0 <= idx < len(seq) else ""  # noqa: E731
+
+    n = len(chars)
+    confirmed_mid: dict[tuple[str, str], str] = {}
+    mid_replacements: dict[int, str] = {}
+    edge_candidates: list[tuple[int, str, str, bool]] = []
+
+    for i, item in enumerate(chars):
+        ch = item[0]
+        if ch not in _MAC_CALIBRI_PUNCT_SLOTS:
+            continue
+        prev_ch = chars[i - 1][0] if i > 0 else ""
+        next_ch = chars[i + 1][0] if i + 1 < n else ""
+        mid_word = _is_latin_alpha(prev_ch) and _is_latin_lower(next_ch)
+        word_initial = not _is_latin_alpha(prev_ch) and _is_latin_lower(next_ch)
+        word_final = _is_latin_lower(prev_ch) and not _is_latin_alpha(next_ch)
+        if not (mid_word or word_initial or word_final):
+            continue
+        fname = font_lookup(i)
+        if _calibri_font_family(fname) != "calibri":
+            continue
+        box = box_of(i)
+        if box is None:
+            continue
+        if mid_word:
+            # Prefer an x-height neighbor when comparing height, falling back to either side.
+            adj_idx, adj_ch, adj_before = (
+                (i - 1, prev_ch, True)
+                if prev_ch in _X_HEIGHT_LETTERS or next_ch not in _X_HEIGHT_LETTERS
+                else (i + 1, next_ch, False)
+            )
+            adj_box = box_of(adj_idx)
+            if adj_box is None:
+                adj_idx = i + 1 if adj_before else i - 1
+                adj_ch = next_ch if adj_before else prev_ch
+                adj_before = not adj_before
+                adj_box = box_of(adj_idx)
+            if adj_box is None:
+                continue
+            repl = _mac_calibri_ligature_replacement(
+                ch,
+                fname,
+                box,
+                adj_box,
+                adj_ch,
+                adj_before=adj_before,
+                word_final=False,
+                next_char=next_ch,
+            )
+            if repl is not None:
+                mid_replacements[i] = repl
+                confirmed_mid.setdefault((fname, ch), repl)
+        else:
+            edge_candidates.append((i, fname, ch, word_initial))
+
+    if not mid_replacements and not edge_candidates:
+        return chars
+
+    for i, repl in mid_replacements.items():
+        _ch, *rest = chars[i]
+        chars[i] = (repl, *rest)
+
+    for i, fname, ch, word_initial in edge_candidates:
+        prev_ch = chars[i - 1][0] if i > 0 else ""
+        next_ch = chars[i + 1][0] if i + 1 < n else ""
+        box = box_of(i)
+        adj_idx = i + 1 if word_initial else i - 1
+        adj_ch = next_ch if word_initial else prev_ch
+        adj_box = box_of(adj_idx)
+        if box is None or adj_box is None:
+            continue
+        repl = _mac_calibri_ligature_replacement(
+            ch,
+            fname,
+            box,
+            adj_box,
+            adj_ch,
+            adj_before=not word_initial,
+            word_final=not word_initial,
+            next_char=next_ch,
+        )
+        if repl is None:
+            continue
+        known = confirmed_mid.get((fname, ch))
+        if known == repl:
+            _ch, *rest = chars[i]
+            chars[i] = (repl, *rest)
+        elif word_initial and repl == "ti" and ch in ";*?>":
+            next2 = chars[i + 2][0] if i + 2 < n else ""
+            if _is_latin_lower(next2):
+                _ch, *rest = chars[i]
+                chars[i] = (repl, *rest)
+        elif not word_initial and repl == "ft" and ch == "$" and prev_ch in "aeiou":
+            _ch, *rest = chars[i]
+            chars[i] = (repl, *rest)
+    return chars
+
+
+def _page_has_mac_calibri_punct(
+    textpage,
+    prefetched: dict[str, Any],
+) -> bool:
+    """Fast O(candidates) check that avoids tracing non-Calibri pages.
+
+    Checks only pdfium indices whose raw code is in ``_MAC_CALIBRI_PUNCT_ORDS``
+    and sits beside a Latin letter, querying ``_char_font_info`` lazily until a
+    Calibri font is seen (or returning False immediately for non-Calibri pages).
+    """
+    bulk = prefetched.get("bulk")
+    if bulk is not None:
+        codes = bulk[0]
+        n = len(codes)
+        for i, code in enumerate(codes):
+            if code not in _MAC_CALIBRI_PUNCT_ORDS:
+                continue
+            prev_c = chr(codes[i - 1]) if i > 0 and codes[i - 1] < 0x110000 else ""
+            next_c = chr(codes[i + 1]) if i + 1 < n and codes[i + 1] < 0x110000 else ""
+            if _is_latin_lower(next_c) or (code == 36 and _is_latin_lower(prev_c)):
+                try:
+                    fname, _flags = _char_font_info(textpage, i)
+                except Exception:  # noqa: BLE001, S112 - best-effort font probe
+                    continue
+                if _calibri_font_family(fname) == "calibri":
+                    return True
+        return False
+    # Fallback when bulk reader isn't active: probe a small stride of chars for Calibri.
+    n_chars = int(prefetched.get("n_chars") or 0)
+    if not n_chars:
+        return False
+    step = max(1, n_chars // 32)
+    for i in range(0, n_chars, step):
+        try:
+            fname, _flags = _char_font_info(textpage, i)
+        except Exception:  # noqa: BLE001, S112 - best-effort font probe
+            continue
+        if _calibri_font_family(fname) == "calibri":
+            return True
+    return False
 
 
 _CharRecord = tuple[str, float, float, bool]
@@ -1575,13 +1833,24 @@ def _build_page_char_records(
             has_legacy_math_font=has_legacy_math_font,
             prefetched=prefetched,
         )
-    if any(rec[0] in _CALIBRI_LIGATURES for rec in records):
+    need_calibri = any(rec[0] in _CALIBRI_LIGATURES for rec in records)
+    need_mac_calibri = _has_mac_calibri_candidate(records)
+    if need_calibri or need_mac_calibri:
+        import pypdfium2 as pdfium
+
+        is_real_tp = isinstance(textpage, pdfium.PdfTextPage)
+        if need_mac_calibri and (
+            not is_real_tp or not _page_has_mac_calibri_punct(textpage, prefetched)
+        ):
+            need_mac_calibri = False
+    if need_calibri or need_mac_calibri:
         import pypdfium2 as pdfium
 
         font_of: Callable[[int], str] | None = None
+        box_of: Callable[[int], _Box | None] | None = None
         if isinstance(textpage, pdfium.PdfTextPage):
-            src = trace.record_src if (trace is not None and trace.complete) else None
-            if src is None:
+            active_trace = trace if (trace is not None and trace.complete) else None
+            if active_trace is None:
                 local_trace = PageCharTrace()
                 _page_char_records(
                     textpage,
@@ -1591,10 +1860,29 @@ def _build_page_char_records(
                     prefetched=prefetched,
                 )
                 if local_trace.complete and len(local_trace.record_src) == len(records):
-                    src = local_trace.record_src
-            if src is not None:
+                    active_trace = local_trace
+            if active_trace is not None:
+                src = active_trace.record_src
+                boxes = active_trace.boxes
                 font_of = _font_lookup_for_indices(textpage, src)
-        records = with_calibri_ligatures(records, font_of=font_of)
+
+                def _box_lookup(
+                    index: int,
+                    _src: list[int] = src,
+                    _boxes: list[_Box | None] = boxes,
+                ) -> _Box | None:
+                    if not (0 <= index < len(_src)):
+                        return None
+                    pdf_idx = _src[index]
+                    if 0 <= pdf_idx < len(_boxes):
+                        return _boxes[pdf_idx]
+                    return None
+
+                box_of = _box_lookup
+        if need_calibri:
+            records = with_calibri_ligatures(records, font_of=font_of)
+        if need_mac_calibri and font_of is not None and box_of is not None:
+            records = with_mac_calibri_ligatures(records, font_of=font_of, box_of=box_of)
     return _IndexedRecords(records)
 
 
