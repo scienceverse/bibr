@@ -375,6 +375,8 @@ column name, and names the tables to check first.
   paper and left all of them empty.
 - So does a manuscript that prints its numbered addresses as large as its title. bibr took
   the address for the title of a second paper (3 of 200 manuscripts on PsyArXiv).
+- And so does, in Standard mode, a paper with a supplement, an extended abstract, a list of
+  words that the participants read or the reports of its reviewers in the same file.
 - Where a manuscript has its abstract on a page of its own, bibr reads it there. It could
   take a statement, a word count or the highlights from the pages before for the abstract
   (10 of the same 200).

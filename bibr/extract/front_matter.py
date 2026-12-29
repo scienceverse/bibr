@@ -2349,6 +2349,21 @@ def _block_candidates(
     return tuple(by_id[candidate_id] for candidate_id in block.candidate_ids)
 
 
+def _start_of_body(contents: PaperContents) -> int:
+    """The place of the first section that its heading names as one of the body ("1 Introduction")."""
+
+    return next(
+        (
+            index
+            for index, section in enumerate(contents.sections)
+            if section.level > 0
+            and section.section_type in _BODY_SECTION_TYPES
+            and section.classification_source not in _GUESSED_TYPE_SOURCES
+        ),
+        len(contents.sections),
+    )
+
+
 def _without_back_matter_blocks(
     blocks: tuple[FrontMatterBlock, ...],
     by_id: dict[str, FrontMatterCandidate],
@@ -2365,16 +2380,7 @@ def _without_back_matter_blocks(
     """
 
     order = {section.section_id: index for index, section in enumerate(contents.sections)}
-    body_start = next(
-        (
-            order[section.section_id]
-            for section in contents.sections
-            if section.level > 0
-            and section.section_type in _BODY_SECTION_TYPES
-            and section.classification_source not in _GUESSED_TYPE_SOURCES
-        ),
-        len(order),
-    )
+    body_start = _start_of_body(contents)
 
     def is_back_matter(block: FrontMatterBlock) -> bool:
         rows = _block_candidates(block, by_id)
@@ -3984,6 +3990,10 @@ def _lists_initials(text: str) -> bool:
     return found > 1
 
 
+# "Jane Doe, e-mail: doe@lakes.org, address: Lake Road 1, Riverton"
+_POSTAL_ADDRESS_RE = re.compile(r"\badd?resse?\s*:[^;)]*", re.IGNORECASE)
+
+
 def _named_people(
     identity: _RecordIdentity, *, on_title_page: bool = False
 ) -> frozenset[str] | None:
@@ -4013,7 +4023,7 @@ def _named_people(
             continue
         if not any(char.isupper() or char.islower() for char in text):
             return None
-        names |= _person_surnames(text) - {"email"}
+        names |= _person_surnames(_POSTAL_ADDRESS_RE.sub("", text)) - {"email"}
     return frozenset(names)
 
 
@@ -4052,19 +4062,65 @@ def _select_unsigned_record(
     return None
 
 
+def _is_part_of_paper(
+    other: _RecordIdentity,
+    record: _RecordIdentity,
+    people: frozenset[str],
+    authors: list[tuple[str, str]],
+    by_id: dict[str, FrontMatterCandidate],
+    contents: PaperContents,
+) -> bool:
+    """Whether *other*, which names *people* under a title of its own, belongs to *record*'s paper.
+
+    A supplement and an extended abstract name authors of the paper and nobody
+    else. An appendix and the reports of the reviewers start below the first
+    heading of the body, and print no abstract. A second paper has a list of
+    references behind its title page, and the first paper's list before it.
+    """
+
+    order = {section.section_id: index for index, section in enumerate(contents.sections)}
+    start = order.get(other.rows[0].section_id or 0, 0)
+    lists = [
+        index
+        for index, section in enumerate(contents.sections)
+        if section.section_type == CanonicalSection.REFERENCES
+    ]
+    between_lists = any(index < start for index in lists) and any(index > start for index in lists)
+    if between_lists and other.abstract:
+        return False
+    known = record.surnames.union(family for _given, family in authors)
+    if all(any(_same_surname(person, author) for author in known) for person in people):
+        # One surname can be another person's.
+        if len(people) >= min(2, len(authors)):
+            return True
+        printed = _identity_key(
+            " ".join(row.raw_text for row in _block_candidates(other.block, by_id))
+        )
+        if any(given + family in printed for given, family in authors):
+            return True
+    return (
+        start > _start_of_body(contents)
+        and bool(lists)
+        and not between_lists
+        and not other.abstract
+    )
+
+
 def _is_second_paper(
     other: _RecordIdentity,
     record: _RecordIdentity,
     authors: list[tuple[str, str]],
     by_id: dict[str, FrontMatterCandidate],
+    contents: PaperContents,
 ) -> bool:
     """Whether *other* can be another paper than *record*, whose title and *authors* are known.
 
     A block without a byline is none, as for every tagger record, unless its
     names can be in a script that hides them ("孙伟臻" has no capitals). Nor is
-    the paper's own title page printed again, or translated: directly below the
-    record, in another language, by the same people. Names in two scripts can't
-    be compared; their number can.
+    a part of the same paper (:func:`_is_part_of_paper`), or the paper's own
+    title page printed again, or translated: directly below the record, in
+    another language, by the same people. Names in two scripts can't be
+    compared; their number can.
     """
 
     language = _record_text_language(record, by_id) or record.language
@@ -4078,11 +4134,13 @@ def _is_second_paper(
         return True
     if not people:
         return False
+    families = frozenset(family for _given, family in authors)
+    if _is_part_of_paper(other, record, people, authors, by_id, contents):
+        return False
     if record.dois and other.dois - record.dois:
         return True
     if not foreign:
         return not _titles_agree(record, other)
-    families = frozenset(family for _given, family in authors)
     if any(char.isascii() for family in families for char in family):
         return not _surnames_agree(people, families)
     pages = (*record.block.pages[:1], *other.block.pages[:1])
@@ -4095,6 +4153,7 @@ def _select_whole_byline(
     by_id: dict[str, FrontMatterCandidate],
     title_key: str,
     authors: list[tuple[str, str]],
+    contents: PaperContents,
 ) -> tuple[FrontMatterBlock | None, tuple[str, ...]]:
     """The block printing the tagger's title and the full name of everybody it read.
 
@@ -4114,7 +4173,7 @@ def _select_whole_byline(
             given + family in printed or family + given in printed for given, family in authors
         ):
             if any(
-                _is_second_paper(other, identity, authors, by_id)
+                _is_second_paper(other, identity, authors, by_id, contents)
                 for other in identities
                 if other is not identity
             ):
@@ -4171,7 +4230,9 @@ def _select_tagger_record(
             )
             for author in authors
         ]
-        whole, whole_flags = _select_whole_byline(identities, by_id, _identity_key(title), names)
+        whole, whole_flags = _select_whole_byline(
+            identities, by_id, _identity_key(title), names, contents
+        )
         if whole is not None:
             return whole, whole_flags
     return selected, flags

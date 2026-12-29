@@ -155,6 +155,9 @@ signed by a society names nobody; there the block with the title the tagger has 
 is taken, if the only other title is its translation right below. bibr still
 gives no front matter when another block can be a second paper: one in the same
 language with a title of its own, one with other authors, or one that stands apart.
+A supplement, an appendix or a reviewer's report is none (`_is_part_of_paper`). It
+names authors of the paper and nobody else, or it starts below the first heading of the
+body, prints no abstract and has no second list of references behind it.
 Chinese or Russian names can't be compared with names in Latin letters, so a paper by
 other people that follows directly in such a pair is not noticed, unless it names less
 than half as many. The names under a Chinese title are read by rules

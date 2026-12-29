@@ -769,3 +769,161 @@ def test_a_german_heading_over_running_text_is_no_byline(heading, chosen):
     resolution, _issues = resolve_front_matter(contents, target_required=True, settings=_standard())
 
     assert (resolution.selected_block_id == "front-matter-block-1") is chosen
+
+
+BYLINE = "Mei Lin1, Jordan Smith2, Arthur Holloway1"
+NAMES = (("Mei", "Lin"), ("Jordan", "Smith"), ("Arthur", "Holloway"))
+REFERENCES = CanonicalSection.REFERENCES
+
+
+def _paper_with(
+    title: str,
+    *rows: str,
+    page: int = 9,
+    order: tuple[str, ...] = ("front", "body", "references", "later"),
+    abstract: str | None = None,
+    names: tuple[tuple[str, str], ...] = NAMES,
+    byline: str = BYLINE,
+) -> PaperContents:
+    """A paper of several pages. *later* prints *title* and *rows*, and perhaps an *abstract*."""
+    sections, sentences = [_root()], []
+
+    def heading(text, kind, page, **more):
+        sections.append(_section(len(sections), text, kind, page=page, top=60.0, **more))
+
+    def row(text, label="text", page=1, y=None):
+        n = len(sentences) + 1
+        y = 90.0 + 40 * n if y is None else y
+        section_id = sections[-1].section_id
+        sentences.append(_row(n, text, y=y, label=label, section_id=section_id, page=page))
+
+    for part in order:
+        if part == "front":
+            heading(FIRST_TITLE, CanonicalSection.TITLE, 1, source="title", score=1.0)
+            row(byline)
+            heading("Abstract", CanonicalSection.ABSTRACT, 1, source="exact_alias", score=1.0)
+            row("We interviewed older immigrants about loneliness.", "abstract")
+        elif part == "body":
+            heading("Introduction", CanonicalSection.INTRODUCTION, 2, source="exact_alias")
+            row("Loneliness is common in later life.", page=2)
+        elif part == "references":
+            heading("References", REFERENCES, 8, source="exact_alias")
+            row("Example, A. (2001). Lakes. Journal of Lakes, 1, 1-9.", "reference", 8)
+        else:
+            heading(title, CanonicalSection.TITLE, page, source="model", score=0.9)
+            for text in rows:
+                row(text, page=page)
+            if abstract:
+                heading("Abstract", CanonicalSection.ABSTRACT, page, source="exact_alias")
+                row(abstract, "abstract", page)
+    contents = _section_contents(sections, sentences, title=FIRST_TITLE)
+    return _tagged_in_full(contents, FIRST_TITLE, *names)
+
+
+SUPPLEMENT = "Interview Questions and Further Results on Social Technology Use"
+IN_THE_PAPER = ("front", "body", "later", "references")
+TWO_LISTS = ("front", "body", "references", "later", "references")
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        # A supplement or an extended abstract, also with a list of references of its own.
+        _paper_with(SUPPLEMENT, "Lin, Smith, & Holloway"),
+        _paper_with(SUPPLEMENT, BYLINE, order=TWO_LISTS),
+        _paper_with(SUPPLEMENT, BYLINE, abstract="We asked about technology."),
+        # A note on the title page that names one author in full, and where to write to.
+        _paper_with(
+            "Conceptualization: ML, JS Writing: ML, AH",
+            "Jordan Smith, e-mail: smith@lakes.org, address: Lake Road 1, Riverton, Lakeland",
+            page=1,
+            order=("front", "later", "body", "references"),
+        ),
+        # The reports of the reviewers, and the words that the participants read.
+        _paper_with("Current Referee Status:", "Ana B. Reader, PhD"),
+        _paper_with("Target Words: Tompel Dinken", "Big River, Old Town", order=IN_THE_PAPER),
+        # Names with other letters, and a title page on which they stand behind a subtitle.
+        _paper_with(
+            SUPPLEMENT,
+            "Øre, de Lake",
+            order=TWO_LISTS,
+            names=(("Mei", "Øre"), ("Jordan", "de Lake")),
+            byline="Mei Øre1, Jordan de Lake2",
+        ),
+        _paper_with(
+            SUPPLEMENT,
+            "Lin, Smith, & Holloway",
+            order=TWO_LISTS,
+            byline="Interviews in three cities, a study by Mei Lin1 · Jordan Smith2 · Arthur Holloway1",
+        ),
+        # The author of a thesis.
+        _paper_with(
+            SUPPLEMENT,
+            "Lin, M.",
+            order=TWO_LISTS,
+            names=NAMES[:1],
+            byline="Mei Lin, Lake University",
+        ),
+    ],
+    ids=[
+        "names of the authors",
+        "own references",
+        "own abstract",
+        "contact",
+        "reviewer",
+        "word list",
+        "other letters",
+        "names behind a subtitle",
+        "one author",
+    ],
+)
+def test_a_part_of_the_paper_is_no_second_paper(contents):
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id == "front-matter-block-1"
+    assert "tagger_byline_whole" in resolution.reason_flags
+    assert issues == ()
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        # A paper of its own, also by the same people.
+        _paper_with(SECOND_TITLE, "Ana Reader, Bo Writer", order=TWO_LISTS),
+        _paper_with(SECOND_TITLE, BYLINE, abstract="We surveyed adults.", order=TWO_LISTS),
+        # The first page of another paper behind this one.
+        _paper_with(SECOND_TITLE, "Ana Reader, Bo Writer", abstract="We surveyed adults."),
+        # One of the surnames is an author's.
+        _paper_with(SECOND_TITLE, "Ana B. Smith, PhD", order=TWO_LISTS),
+        _paper_with(SECOND_TITLE, "Mei Lin, Ana Reader", order=TWO_LISTS),
+        _paper_with(
+            SECOND_TITLE,
+            "Mei Lin (address: Lake Road 1, Riverton), Ana Reader (address: Hill Road 2, Riverton)",
+            order=TWO_LISTS,
+        ),
+        # Before the body, or where no list of references was found.
+        _paper_with(
+            SECOND_TITLE,
+            "Ana Reader, Bo Writer",
+            page=1,
+            order=("front", "later", "body", "references"),
+        ),
+        _paper_with(SECOND_TITLE, "Ana Reader, Bo Writer", order=("front", "body", "later")),
+    ],
+    ids=[
+        "two lists",
+        "two papers by the same people",
+        "first page of another",
+        "one surname",
+        "one author more",
+        "addresses",
+        "before the body",
+        "no list",
+    ],
+)
+def test_a_second_paper_keeps_abstaining(contents):
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=_standard())
+
+    assert resolution.selected_block_id is None
+    assert "several_bylines" in resolution.reason_flags
+    assert [issue.code for issue in issues] == ["VAL_METADATA_MULTI_ITEM"]
