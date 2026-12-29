@@ -52,13 +52,13 @@ def _files(kind: str) -> list[Path]:
 
 def _validator(*, reader: bool):
     jsonschema = pytest.importorskip("jsonschema")
-    schema = json.loads((SCHEMA_DIR / schema_file_name(reader=reader)).read_text())
+    schema = json.loads((SCHEMA_DIR / schema_file_name(reader=reader)).read_text(encoding="utf-8"))
     return jsonschema.Draft202012Validator(schema)
 
 
 @pytest.mark.parametrize("path", _files("valid"), ids=lambda p: p.stem)
 def test_valid_examples_pass_both_schemas(path):
-    payload = json.loads(path.read_text())
+    payload = json.loads(path.read_text(encoding="utf-8"))
     assert not list(_validator(reader=False).iter_errors(payload))
     assert not list(_validator(reader=True).iter_errors(payload))
     PaperExport.model_validate(payload)
@@ -66,7 +66,7 @@ def test_valid_examples_pass_both_schemas(path):
 
 @pytest.mark.parametrize("path", _files("invalid"), ids=lambda p: p.stem)
 def test_invalid_examples_fail_both_schemas(path):
-    payload = json.loads(path.read_text())
+    payload = json.loads(path.read_text(encoding="utf-8"))
     assert list(_validator(reader=False).iter_errors(payload))
     if path.stem not in _SCHEMA_ONLY:
         with pytest.raises(ValidationError):
@@ -81,7 +81,7 @@ def test_invalid_examples_fail_both_schemas(path):
 
 @pytest.mark.parametrize("path", _files("reader_valid"), ids=lambda p: p.stem)
 def test_newer_minor_examples_pass_only_the_reader(path):
-    payload = json.loads(path.read_text())
+    payload = json.loads(path.read_text(encoding="utf-8"))
     assert list(_validator(reader=False).iter_errors(payload))
     assert not list(_validator(reader=True).iter_errors(payload))
     PaperExportReader.model_validate(payload)
@@ -89,7 +89,7 @@ def test_newer_minor_examples_pass_only_the_reader(path):
 
 def test_the_full_example_has_every_root_key_in_order():
     """``valid/full.json`` is a real export of the shared demo paper."""
-    example = json.loads((ROOT / "valid" / "full.json").read_text())
+    example = json.loads((ROOT / "valid" / "full.json").read_text(encoding="utf-8"))
     assert list(example) == list(PaperExport.model_fields)
     # carries every v12 feature
     assert example["xref"][0]["start"] is not None
