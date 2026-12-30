@@ -2225,6 +2225,8 @@ async def test_managed_paddle_vllm_pools_regions_across_files_in_window():
     del rm.ocr.wait_for_server
 
     ctx = _ctx(files, resources=rm, config=RunConfig(ocr_backend="paddle-vllm"))
+    # Apple Silicon auto-tunes max_concurrent_regions to 1; pin >3 to test multi-file pooling.
+    ctx.settings.ocr.max_concurrent_regions = 6
     ctx.scratch["ocr_runtime_identity"] = OcrRuntimeIdentity(
         backend="paddle-vllm",
         model="paddle-ocr-vl-1.8",

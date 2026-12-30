@@ -254,6 +254,9 @@ the [limitations page](LIMITATIONS.md).
 - **More headings are found**, also where the layout model takes them for text or for a running head, or
   draws one box around a heading and its text. bibr knows a heading by the type the paper prints its other
   headings in.
+- **A label in bold or italics that starts a paragraph is a heading** in Methods and Results ("Participants.
+  We asked 40 pupils …"). This holds for common words such as "Participants" or "Procedure", for numbered
+  labels, and for the labels in the same type that follow them.
 - **Labels of the page are no sections.** An article type, a badge ("Open Access") or a running head is left
   out. An author's name or the dates of submission are rows in `text`. This concerned about half of the
   recent papers.

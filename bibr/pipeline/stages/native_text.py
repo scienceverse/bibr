@@ -185,6 +185,7 @@ class NativeTextStage:
         invisible_layer_pages = 0
         from bibr.ocr.text_layer import (
             apply_captions,
+            apply_hybrid_text_layer_read,
             caption_stream,
             is_text_layer_mode,
             text_layer_fallback_reason,
@@ -192,6 +193,12 @@ class NativeTextStage:
         )
 
         text_layer_mode = is_text_layer_mode(ctx)
+        hybrid_mode = (
+            not text_layer_mode
+            and getattr(settings.ocr, "hybrid_text_layer", False) is True
+            and settings.ocr.native_text_enabled is True
+        )
+        full_text_stream = text_layer_mode or hybrid_mode
         fallback_reason = text_layer_fallback_reason(getattr(ctx, "resources", None))
         need_ocr_grounding = not text_layer_mode and (
             getattr(settings.ocr, "project_pdf_text_on_tables", False) is True
@@ -203,8 +210,8 @@ class NativeTextStage:
             if layer_kwargs:
                 fs.doc_layer_attempted = True
             # The text-layer read rides on the inspection's page walk. With an OCR model
-            # it reads the captions only.
-            stream = (text_layer_stream if text_layer_mode else caption_stream)(fs, settings)
+            # it reads the captions only (unless hybrid_text_layer is explicitly opted in).
+            stream = (text_layer_stream if full_text_stream else caption_stream)(fs, settings)
             pooled_read = None
             used_pool = False
             try:
@@ -233,7 +240,7 @@ class NativeTextStage:
                                 list(page_indices) if page_indices is not None else None,
                                 settings.ocr.native_text_min_printable_ratio,
                                 settings.ocr.text_layer_read_ocr_layer is True,
-                                not text_layer_mode,
+                                not full_text_stream,
                             )
                             if stream is not None
                             else None
@@ -281,7 +288,9 @@ class NativeTextStage:
                 read = pooled_read
             else:
                 read = stream.finish(inspection.layout_results) if stream is not None else None
-            if read is not None and not text_layer_mode:
+            if read is not None and hybrid_mode:
+                apply_hybrid_text_layer_read(fs, read)
+            elif read is not None and not text_layer_mode:
                 apply_captions(inspection.layout_results, read)
             native_skip_total += sum(
                 1
@@ -322,7 +331,9 @@ class NativeTextStage:
                 consensus_enabled=consensus_on,
                 formula_specialist_enabled=getattr(settings.ocr, "formula_specialist", "auto")
                 != "off",
-                table_specialist_enabled=getattr(settings.ocr, "table_specialist", "auto") != "off",
+                table_specialist_enabled=(
+                    getattr(settings.ocr, "table_specialist", "auto") != "off" or hybrid_mode
+                ),
             )
 
         if native_skip_total:

@@ -940,7 +940,8 @@ def assign_hierarchy_from_top_level(
     title, table-of-contents headings, lettered appendices handled by
     ``repair_appendix_hierarchy`` and PDF-outline levels keep their place.
 
-    Level-0 sections (root) are never reparented.
+    Level-0 sections (root) are never reparented, nor are the labels that start a
+    paragraph (``nest_run_in_labels`` places them).
     """
     from bibr.structure.section_classifier import is_ai_statement
 
@@ -960,7 +961,7 @@ def assign_hierarchy_from_top_level(
     after_discussion = False
 
     for sec in sections:
-        if sec.level == 0:
+        if sec.level == 0 or sec.is_run_in:
             continue
         scope = scope_ids.get(sec.section_id, 0) if scope_ids else 0
         seen = seen_types.setdefault(scope, set())

@@ -104,7 +104,7 @@ from bibr.structure.reference_boundaries import (
     bibliographic_entries,
     reference_footnotes,
 )
-from bibr.structure.section_tree import _is_panel_heading
+from bibr.structure.section_tree import _is_panel_heading, infer_level_from_numbering
 from bibr.structure.text_repair import (
     bbox_to_tuple,
     is_turned,
@@ -2211,6 +2211,53 @@ class PDFParser(HeadingHandlersMixin):
                 bbox,
                 from_ocr=from_ocr,
                 print_style=(region_meta or {}).get("print_style"),
+            )
+            return
+
+        bbox_tuple = bbox_to_tuple(bbox)
+        region_styled = (
+            self._region_styles.get((page_number, bbox_tuple), (None, None))[1]
+            if bbox_tuple is not None
+            else None
+        )
+        run_in = self._split_run_in_subheading(
+            text, region_styled, page_number=page_number, from_ocr=from_ocr
+        )
+        if run_in is not None:
+            parent_sec = next(
+                (
+                    s
+                    for s in reversed(self.sections)
+                    if s.section_id not in self._run_in_types
+                    and s.section_id not in self._hint_section_ids
+                ),
+                None,
+            )
+            prev_count = len(self.sections)
+            self._flush_carry_over()
+            self._handle_heading(
+                "paragraph_title",
+                run_in.heading,
+                page_number,
+                bbox,
+                from_ocr=from_ocr,
+            )
+            if len(self.sections) > prev_count:
+                opened = self.sections[-1]
+                self._run_in_types[opened.section_id] = run_in.print_type
+                opened.is_run_in = infer_level_from_numbering(run_in.heading) is None
+                if parent_sec is not None:
+                    opened.parent_section_id = parent_sec.section_id
+                    opened.level = max(parent_sec.level + 1, 2)
+            if bbox_tuple is not None:
+                self._region_styles[(page_number, bbox_tuple)] = (run_in.body, run_in.styled)
+            self._emit_content_without_promotion(
+                run_in.body,
+                page_number,
+                bbox,
+                region_meta=region_meta,
+                from_ocr=from_ocr,
+                _already_cleaned=True,
             )
             return
 

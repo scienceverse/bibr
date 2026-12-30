@@ -66,6 +66,7 @@ __all__ = [
     "TextLayerRead",
     "TextLayerStream",
     "apply_captions",
+    "apply_hybrid_text_layer_read",
     "apply_text_layer_read",
     "caption_stream",
     "is_text_layer_mode",
@@ -2400,6 +2401,65 @@ def _read_page(
 
 
 # --- Pipeline glue -------------------------------------------------------------
+
+
+def apply_hybrid_text_layer_read(fs: Any, read: TextLayerRead) -> None:
+    """Apply born-digital text-layer regions for hybrid ``--ocr`` / ``--xl`` mode.
+
+    On pages passing the text-layer quality gate (``page.ok``), keeps body text,
+    headings, captions, and rebuilt tables from Standard's text-layer reader
+    (preserving ``_text_layer_table_tsr_meta`` for AE3-TL), while leaving display
+    formulas and unreadable/image regions unfilled so ``OcrStage`` sends them to
+    the VLM OCR model. On pages failing the gate (scans, invisible OCR layers,
+    broken font encodings), leaves every region unfilled for VLM OCR.
+    """
+    from dataclasses import replace
+
+    merged_layout: list[list[dict[str, Any]]] = []
+    for page_verdict, page_regions in zip(read.pages, read.layout_results, strict=False):
+        out_regions: list[dict[str, Any]] = []
+        for region in page_regions:
+            r = dict(region)
+            task = _region_task(r)
+            if task in _UNREAD_TASKS:
+                out_regions.append(r)
+                continue
+            raw_label = str(r.get("label") or "")
+            label = str(r.get("native_label") or raw_label)
+            is_formula = (
+                task == "formula" or raw_label in _FORMULA_LABELS or label in _FORMULA_LABELS
+            )
+            if not page_verdict.ok or is_formula or r.get("_text_layer_unread"):
+                for key in (
+                    "_native_text_used",
+                    "_text_layer_unread",
+                    "_text_layer_kind",
+                    "_text_layer_table",
+                    "_text_layer_table_rows",
+                    "_text_layer_table_header_rows",
+                    "_text_layer_table_doubtful",
+                    "_text_layer_table_tsr_meta",
+                    "_tsr_gate",
+                    "_formula_source",
+                    "_styled",
+                ):
+                    r.pop(key, None)
+                r["content"] = ""
+            out_regions.append(r)
+        merged_layout.append(out_regions)
+
+    fs.layout_results = merged_layout
+    verdicts = {page.index: page for page in read.pages}
+    inspection = getattr(fs, "pdf_inspection", None)
+    if inspection is not None:
+        pages = tuple(
+            replace(page, text_layer_ok=verdict.ok, text_layer_reason=verdict.reason)
+            if (verdict := verdicts.get(page.index)) is not None
+            else page
+            for page in inspection.pages
+        )
+        fs.pdf_inspection = replace(inspection, pages=pages, layout_results=merged_layout)
+    fs.page_kinds = None
 
 
 def apply_text_layer_read(fs: Any, read: TextLayerRead) -> None:

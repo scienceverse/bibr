@@ -689,7 +689,7 @@ async def _classify_sections(
     ``contents``. Study-scope ids are transient locals — never serialized.
     Returns the headings for :func:`nest_below_introduction`."""
     from bibr.paper_contents import CanonicalSection
-    from bibr.structure.heading_styles import nest_by_print
+    from bibr.structure.heading_styles import nest_by_print, nest_run_in_labels
     from bibr.structure.implicit_sections import introduce_below_repeated_title
     from bibr.structure.section_classifier import (
         classify_headers_batch,
@@ -824,6 +824,7 @@ async def _classify_sections(
     assign_hierarchy_from_top_level(contents.sections, scope_ids=scope_ids, marker_ids=set(markers))
     # The type a heading is printed in shows levels its name and order cannot.
     lower = nest_by_print(contents.sections, marker_ids=set(markers))
+    nest_run_in_labels(contents.sections)
     if structured_abstract is not None:
         abstract, labels = structured_abstract
         for section in labels:
@@ -2383,7 +2384,7 @@ async def post_parse(
     )
     from bibr.extract.ref_extractor import _resolve_ref_strategies
     from bibr.paper import doc_info_candidates
-    from bibr.structure.heading_styles import nest_below_introduction
+    from bibr.structure.heading_styles import nest_below_introduction, nest_run_in_labels
 
     # Single LLMClient for the entire post-parse pipeline — shared across
     # section classification, implicit section detection, and metadata extraction
@@ -2556,6 +2557,7 @@ async def post_parse(
             )
             if lower_headings:
                 moved = nest_below_introduction(contents.sections, lower_headings)
+                nest_run_in_labels(contents.sections)
                 _inherit_child_section_types(contents.sections, only_ids=moved)
             detected_title = contents.detected_title
             if expected_identity is None and _tagged_title_page_stands(contents):
