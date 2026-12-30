@@ -4435,9 +4435,10 @@ def title_in_body_language(title: str | None, contents: PaperContents | None) ->
     Only the original line break and an independently classified introduction
     can select a version. Ordinary wrapped titles keep their tagged reading.
     """
-    if not title or not contents:
+    if not title or not contents or not getattr(contents, "sections", None):
         return None
-    for region in getattr(contents, "region_summaries", None) or ():
+    regions: Sequence[RegionSummary] = getattr(contents, "region_summaries", None) or ()
+    for region in regions:
         if region.label != "doc_title" or not region.content:
             continue
         lines = [line.strip() for line in region.content.splitlines() if line.strip()]

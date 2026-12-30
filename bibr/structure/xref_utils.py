@@ -185,7 +185,8 @@ SECTION_XREF_RE = re.compile(
 # Skip sentences that cannot match any of the patterns above. Keep the
 # float vocabulary in one place so a new spelling also passes this gate.
 _XREF_PRESCAN_RE = re.compile(
-    rf"(?<![A-Za-z])(?:{TABLE_WORD}|{FIGURE_WORD}|supplementa|eq(?:uation|[s.\s(\d])|(?:sub)?section)|§",
+    rf"{_FLOAT_START}(?:{TABLE_WORD}|{FIGURE_WORD})"
+    r"|(?<![A-Za-z])(?:supplementa|eq(?:uation|[s.\s(\d])|(?:sub)?section)|§",
     re.IGNORECASE,
 )
 

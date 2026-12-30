@@ -242,6 +242,7 @@ def test_multilingual_lists(text):
 def test_multilingual_boundaries():
     assert _links("на подписи. конфигурация 1. desfigura 2. арис. 2. 表明了") == []
     assert _links("結果は図２に示す", figures=[_figure(9, "2")]) == [("figure", 9, "label")]
+    assert _links("参照PDF図２", figures=[_figure(9, "2")]) == [("figure", 9, "label")]
 
 
 LABELLED = [

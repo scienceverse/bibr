@@ -666,8 +666,8 @@ def add_pdf_anchor_links(contents: PaperContents, metadata: PaperMetadata) -> in
         if row.get("page") not in by_page:
             continue
         if email := _printed_email(row, mail_by_page[row["page"]]):
-            sent, start, end, url = email
-            if not any(item.url == url for item in existing.get(sent.text_id, ())):
+            sent, _, _, mailto = email
+            if not any(item.url == mailto for item in existing.get(sent.text_id, ())):
                 matches.append(email)
             continue
         if not _anchor(row):

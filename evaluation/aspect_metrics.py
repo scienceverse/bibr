@@ -37,7 +37,7 @@ from evaluation.validation_metrics import (
 ASPECT_METRICS_VERSION = 2
 ASPECT_FAMILY_VERSIONS: dict[str, int] = {
     "urls": 1,
-    "xref": 2,
+    "xref": 3,
     "statements": 1,
     "equations": 3,
     "affiliations": 1,
