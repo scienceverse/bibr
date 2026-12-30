@@ -45,6 +45,8 @@ CONTENT_HASH_DOMAIN = b"bibr-content-13-v1\0"
 _MAX_TABLE_ROWS = 2_000_000
 _MAX_TABLE_CELLS = 20_000_000
 _MAX_RESTORED_FIGURE_BYTES = 256 * 1024 * 1024
+# Text that rows repeat takes a few bytes in the archive and its full size when decoded.
+_MAX_REPEATED_CHARS = 256 * 1024 * 1024
 
 ArchiveProfile = Literal["full", "core"]
 
@@ -355,7 +357,32 @@ def _validate_indices(
     return out
 
 
-def _decode_value_list(spec: Any, n: int) -> list[Any]:
+class _Budget:
+    """What one paper may still decode to."""
+
+    def __init__(self, max_cells: int) -> None:
+        self._max_cells = self._cells = max_cells
+        self._chars = _MAX_REPEATED_CHARS
+
+    def take_cells(self, count: int) -> None:
+        self._cells -= count
+        if self._cells < 0:
+            raise ValueError(f"Archive paper exceeds decoded cell budget ({self._max_cells})")
+
+    def take_text(self, chars: int) -> None:
+        self._chars -= chars
+        if self._chars < 0:
+            raise ValueError(f"Archive paper repeats more than {_MAX_REPEATED_CHARS} characters")
+
+    def take_repeated(self, value: Any, count: int) -> None:
+        """Count *value* for *count* rows, before anything of that size exists."""
+        if isinstance(value, str):
+            self.take_text(len(value) * count)
+        elif isinstance(value, (dict, list)):
+            self.take_text(len(_compact_json_bytes(value)) * count)
+
+
+def _decode_value_list(spec: Any, n: int, budget: _Budget) -> list[Any]:
     if not isinstance(spec, list) or len(spec) < 2:
         raise ValueError("Malformed column encoding specification")
     tag = spec[0]
@@ -366,6 +393,7 @@ def _decode_value_list(spec: Any, n: int) -> list[Any]:
         return list(vals)
     if tag == "c":
         val = spec[1]
+        budget.take_repeated(val, n)
         if isinstance(val, (dict, list)):
             return [copy.deepcopy(val) for _ in range(n)]
         return [val] * n
@@ -381,6 +409,7 @@ def _decode_value_list(spec: Any, n: int) -> list[Any]:
         indices = _validate_indices(raw_indices, n, "sparse column indices", require_unique=True)
         if not isinstance(overrides, list) or len(indices) != len(overrides):
             raise ValueError("Sparse column index/value length mismatch")
+        budget.take_repeated(default_val, n)
         if isinstance(default_val, (dict, list)):
             out = [copy.deepcopy(default_val) for _ in range(n)]
         else:
@@ -540,8 +569,7 @@ def _encode_table(
 def _decode_table(
     spec: Any,
     text_by_id: Mapping[int, str],
-    *,
-    cell_budget: list[int] | None = None,
+    budget: _Budget,
 ) -> list[dict[str, Any]]:
     """Decode a columnar table back into a list of dicts with strict bounds."""
     if not isinstance(spec, Mapping):
@@ -565,10 +593,7 @@ def _decode_table(
     cells = n * max(1, len(keys))
     if cells > _MAX_TABLE_CELLS:
         raise ValueError(f"Columnar table exceeds decoded cell limit ({_MAX_TABLE_CELLS})")
-    if cell_budget is not None:
-        cell_budget[0] += cells
-        if cell_budget[0] > cell_budget[1]:
-            raise ValueError(f"Archive paper exceeds decoded cell budget ({cell_budget[1]})")
+    budget.take_cells(cells)
 
     if n == 0:
         return []
@@ -593,14 +618,14 @@ def _decode_table(
             if len(col_spec) < 3:
                 raise ValueError(f"Malformed opt column {k!r}")
             p_idx = _validate_indices(col_spec[1], n, f"opt indices for {k}", require_unique=True)
-            p_vals = _decode_value_list(col_spec[2], len(p_idx))
+            p_vals = _decode_value_list(col_spec[2], len(p_idx), budget)
             col_arr = [None] * n
             for idx, val in zip(p_idx, p_vals, strict=True):
                 col_arr[idx] = val
             decoded_cols[k] = col_arr
             present_masks[k] = set(p_idx)
         else:
-            decoded_cols[k] = _decode_value_list(col_spec, n)
+            decoded_cols[k] = _decode_value_list(col_spec, n, budget)
 
     # Pass 2: resolve derived columns.
     for k, col_spec in deferred:
@@ -626,6 +651,7 @@ def _decode_table(
                     sv = src_vals[i]
                     if type(sv) is not str:
                         raise ValueError("dfmt source value must be a string")
+                    budget.take_text(len(sv))
                     out_col.append(strip_inline_markup(sv))
                 else:
                     out_col.append(next(rem_it))
@@ -651,6 +677,7 @@ def _decode_table(
                     tid = id_vals[i]
                     if type(tid) is not int or tid not in text_by_id:
                         raise ValueError(f"dref references missing text_id {tid!r}")
+                    budget.take_text(len(text_by_id[tid]))
                     out_col.append(text_by_id[tid])
                 else:
                     out_col.append(next(rem_it))
@@ -699,6 +726,7 @@ def _decode_table(
                         or not (0 <= st <= en <= len(txt))
                     ):
                         raise ValueError(f"Invalid dslice bounds ({st!r}, {en!r})")
+                    budget.take_text(en - st)
                     out_col.append(txt[st:en])
                 else:
                     out_col.append(next(rem_it))
@@ -720,7 +748,7 @@ def _decode_table(
                 if idx_enc is True
                 else _validate_indices(idx_enc, n, "dhtml indices", require_unique=True)
             )
-            variants = _decode_value_list(var_spec, len(matched_list))
+            variants = _decode_value_list(var_spec, len(matched_list), budget)
             if not isinstance(remaining, list) or len(remaining) != n - len(matched_list):
                 raise ValueError("dhtml remaining value count mismatch")
             var_by_idx: dict[int, int] = {}
@@ -732,7 +760,9 @@ def _decode_table(
             out_col = []
             for i in range(n):
                 if i in var_by_idx:
-                    out_col.append(render_canonical_table_html(contents_vals[i], var_by_idx[i]))
+                    html = render_canonical_table_html(contents_vals[i], var_by_idx[i])
+                    budget.take_text(len(html))
+                    out_col.append(html)
                 else:
                     out_col.append(next(rem_it))
             decoded_cols[k] = out_col
@@ -1021,18 +1051,18 @@ def decode_paper(
     meta_derivs: list[str] = list(raw_meta_derivs or ())
     blob_refs: list[Any] = list(raw_blob_refs or ())
 
-    cell_budget = [0, max_cells]
+    budget = _Budget(max_cells)
 
     # 1. Decode ``text`` first so cross-table derivations (dref, dslice) can reference it.
     if "text" in encoded_root_tables:
-        doc["text"] = _decode_table(doc.get("text"), {}, cell_budget=cell_budget)
+        doc["text"] = _decode_table(doc.get("text"), {}, budget)
     text_by_id = _build_unambiguous_text_map(doc.get("text"))
 
     # 2. Decode remaining root tables.
     for tname in encoded_root_tables:
         if tname == "text":
             continue
-        doc[tname] = _decode_table(doc.get(tname), text_by_id, cell_budget=cell_budget)
+        doc[tname] = _decode_table(doc.get(tname), text_by_id, budget)
 
     # 3. Decode nested extraction tables.
     extraction = doc.get("extraction")
@@ -1046,7 +1076,7 @@ def decode_paper(
                 raise ValueError("Malformed $et path entry")
             path = tuple(path_list)
             spec = _get_nested(extraction, path)
-            _set_nested(extraction, path, _decode_table(spec, text_by_id, cell_budget=cell_budget))
+            _set_nested(extraction, path, _decode_table(spec, text_by_id, budget))
 
     # 4. Restore derived metadata scalars.
     metadata = doc.get("metadata")

@@ -571,6 +571,19 @@ def _opening_author(text: str, full_names: list[tuple[str, PaperAuthor]]) -> Pap
     return max(fits, key=lambda fit: fit[0])[1] if fits else None
 
 
+def _first_author_of_line(
+    left: str, right: str, full_names: list[tuple[str, PaperAuthor]]
+) -> PaperAuthor | None:
+    """The first author of a line, when a link seems to stand in the middle of that name.
+
+    The place of a link in its line is an estimate, and icons are wider than letters. So
+    the text before the first of many icons can end in "Bea (Beatrix", without a surname.
+    """
+    if _opening_author(left, full_names) is not None:
+        return None
+    return _opening_author(f"{left} {right}", full_names)
+
+
 def _owner_of_entry(
     entry: str, full_names: list[tuple[str, PaperAuthor]]
 ) -> tuple[PaperAuthor, str] | None:
@@ -942,6 +955,8 @@ class AuthorOrcidHarvester:
                     continue
             if owner is None:
                 owner = _match_author_by_initials(left_clean, authors)
+            if owner is None and has_left_name:
+                owner = _first_author_of_line(left_clean, right_text, full_names)
             if right_text and (
                 (owner is None and not has_left_name)
                 or (owner is not None and _has_valid_orcid(owner))

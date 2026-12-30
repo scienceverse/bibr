@@ -985,8 +985,8 @@ def _not_an_export(payload: Any) -> str | None:
 def _payloads(sources: Iterable[Any]) -> Iterator[tuple[str, Mapping[str, Any] | None, str | None]]:
     """``(label, payload, skip_reason)`` for each source: a dict, a
     :class:`bibr.Result`, an :class:`ExportFile`, a path to an export JSON file,
-    or a ``.jsonl.zst`` / ``.jsonl`` shard file."""
-    from bibr.export.corpus import iter_jsonl_zst
+    a ``.jsonl.zst`` / ``.jsonl`` / ``.bibr`` file, or a directory of tables or shards."""
+    from bibr.export.corpus import _BATCH_LOG_JSONL, iter_jsonl_zst
 
     for source in sources:
         if isinstance(source, ExportFile):
@@ -1021,6 +1021,9 @@ def _payloads(sources: Iterable[Any]) -> Iterator[tuple[str, Mapping[str, Any] |
             from bibr.export.corpus import iter_latest_jsonl_zst, jsonl_files
 
             if archive_files(path):
+                if any(p.name not in _BATCH_LOG_JSONL for p in jsonl_files(path)):
+                    yield str(path), None, "holds both .bibr archives and JSONL exports"
+                    continue
                 try:
                     for item in iter_archive(path, latest_only=True):
                         reason = _not_an_export(item)

@@ -55,6 +55,9 @@ class PageBreakCaption:
     # Another caption right before it (or right after it, on the page behind). If that one
     # belongs to nothing either, the two are part of a list of captions.
     neighbour: RegionKey | None = None
+    # Does a figure stand right below it, too? Then only the paper's other captions can tell
+    # which of the two it names.
+    contested: bool = False
 
 
 @dataclass
@@ -72,6 +75,8 @@ class _Line:
     key: RegionKey
     label: str
     text: str
+    # What the regions print that already go on with this caption, such as its title.
+    rest: str = ""
 
     def opens(self) -> FloatKind | None:
         """The kind of the table or figure whose caption opens here, if any."""
@@ -80,7 +85,7 @@ class _Line:
         return next((kind for kind in _KINDS if opening_label(self.text, kind)), None)
 
     def is_bare(self) -> bool:
-        return any(is_bare_label(self.text, kind) for kind in _KINDS)
+        return not self.rest and any(is_bare_label(self.text, kind) for kind in _KINDS)
 
     def can_be_title(self, labels: Collection[str] = _TITLE_LABELS) -> bool:
         return (
@@ -149,7 +154,8 @@ def find_page_break_captions(
         for region_idx, region in enumerate(pages[page_idx]):
             key = (page_idx, region_idx)
             label, text = label_of(region), text_of(key).strip()
-            line = _Line(key, label, text)
+            rest = " ".join(text_of(part).strip() for part in continuations.get(key, ()))
+            line = _Line(key, label, text, rest.strip())
             if (
                 key in skip
                 or key in joined
@@ -218,7 +224,7 @@ def _at_foot(
                 title = [head]
             pair = PageBreakCaption(kind, caption.key, line.key, True, neighbour)
             return pair, title
-        text = title[-1].text if title else caption.text
+        text = title[-1].text if title else caption.rest or caption.text
         if line.label in _FLOAT_LABELS or line.opens() is not None:
             return None
         if (
@@ -244,8 +250,8 @@ def _on_top(before: list[_Line], after: list[_Line]) -> tuple[PageBreakCaption, 
     title = []
     if caption.is_bare() and rest and rest[0].can_be_title():
         title, rest = [rest[0]], rest[1:]
-    # It is the caption of what stands right below it. Under a bare label, any short lines
-    # can part the two.
+    # It can be the caption of what stands right below it. Under a bare label, any short
+    # lines can part the two.
     following = next(
         (
             line
@@ -259,7 +265,8 @@ def _on_top(before: list[_Line], after: list[_Line]) -> tuple[PageBreakCaption, 
         ),
         None,
     )
-    if following is not None and following.label in _KINDS[kind]:
+    contested = following is not None and following.label in _KINDS[kind]
+    if contested and (kind == "table" or caption.is_bare()):
         return None
     last = next(
         (
@@ -274,4 +281,4 @@ def _on_top(before: list[_Line], after: list[_Line]) -> tuple[PageBreakCaption, 
     if last is None or last.label not in _KINDS[kind]:
         return None
     neighbour = rest[0].key if rest and rest[0].opens() else None
-    return PageBreakCaption(kind, caption.key, last.key, False, neighbour), title
+    return PageBreakCaption(kind, caption.key, last.key, False, neighbour, contested), title

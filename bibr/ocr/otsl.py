@@ -19,7 +19,7 @@ _GRID_MARKERS = frozenset(_MARKERS) - {"<nl>"}
 _BOLD_ITALIC_RE = re.compile(r"</?[bi]>")
 _CAPTION_ROW_RE = re.compile(r"table\s+[A-Z]?\d+\s*[.:|]?\s+[^\W\d_]", re.IGNORECASE)
 _HTML_TABLE_OPEN_RE = re.compile(r"^<table\b", re.IGNORECASE)
-_HTML_TABLE_CLOSE_RE = re.compile(r"</table>\s*$", re.IGNORECASE)
+_HTML_TABLE_TAG_RE = re.compile(r"<(/?)table\b", re.IGNORECASE)
 _HTML_TABLE_CELL_RE = re.compile(r"<(?:tr|td|th)\b", re.IGNORECASE)
 _HTML_FENCE_OPEN_RE = re.compile(r"^```(?:html?)?\s*\n", re.IGNORECASE)
 _HTML_FENCE_CLOSE_RE = re.compile(r"\n```\s*$")
@@ -49,6 +49,20 @@ _SAFE_HTML_TAGS = frozenset(
 _VOID_HTML_TAGS = frozenset({"br", "col"})
 _SAFE_HTML_ATTRS = frozenset({"colspan", "rowspan", "scope", "align", "valign"})
 _DROP_CONTENT_TAGS = frozenset({"script", "style"})
+# Other elements lose their tags and keep their text. A name that is not HTML is text:
+# "<LLOQ" stands for a value below the limit of quantification.
+_OTHER_HTML_TAGS = (
+    "a|big|body|center|code|del|div|font|h[1-6]|head|hr|html|img|ins|kbd|label|li|mark|math|"
+    "ol|pre|s|samp|section|small|strike|tt|u|ul|var"
+)
+_TEXT_LESS_THAN_RE = re.compile(
+    rf"<(?!/?(?:{'|'.join(sorted(_SAFE_HTML_TAGS | _DROP_CONTENT_TAGS))}|{_OTHER_HTML_TAGS})"
+    r"\b[^<>]*>)",
+    re.IGNORECASE,
+)
+_TEXT_AMPERSAND_RE = re.compile(
+    r"&(?!(?:#\d{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]{1,31});)", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -170,6 +184,17 @@ class _TableHtmlSanitizer(HTMLParser):
         return "".join(self.parts)
 
 
+def _with_text_signs_escaped(markup: str) -> str:
+    """*markup* with "<" and "&" escaped where they are part of a cell's text."""
+    return _TEXT_LESS_THAN_RE.sub("&lt;", _TEXT_AMPERSAND_RE.sub("&amp;", markup))
+
+
+def _closes_its_tables(markup: str) -> bool:
+    """Whether every table is closed. A note can follow the last one."""
+    closing = [bool(tag[1]) for tag in _HTML_TABLE_TAG_RE.finditer(markup)]
+    return closing.count(True) >= closing.count(False)
+
+
 def _strip_html_table_candidate(stripped: str) -> str | None:
     """Return raw ``<table>`` HTML when *stripped* contains HTML table markup and no OTSL markers."""
     if _MARKER_RE.search(stripped):
@@ -209,7 +234,7 @@ def check_otsl_completeness(raw: str) -> OtslCompleteness:
 
     html_table = _strip_html_table_candidate(stripped)
     if html_table is not None:
-        if _HTML_TABLE_CLOSE_RE.search(html_table):
+        if _closes_its_tables(html_table):
             return OtslCompleteness(True, ())
         return OtslCompleteness(False, ("unclosed_html_table",))
 
@@ -246,11 +271,11 @@ def decode_otsl(raw: str) -> OtslDecodeResult:
     html_table = _strip_html_table_candidate(stripped)
     if html_table is not None:
         sanitizer = _TableHtmlSanitizer()
-        sanitizer.feed(html_table)
+        sanitizer.feed(_with_text_signs_escaped(html_table))
         sanitizer.close()
         clean_html = sanitizer.finalize()
         warnings: tuple[ProcessingWarning, ...] = ()
-        if sanitizer.unclosed or not _HTML_TABLE_CLOSE_RE.search(html_table):
+        if sanitizer.unclosed or not _closes_its_tables(html_table):
             warnings = (
                 ProcessingWarning(
                     WarningCode.OCR_TABLE_MALFORMED,

@@ -225,6 +225,39 @@ def test_a_caption_on_top_leaves_the_figure_under_it():
     assert floats == [(str(n), f"Figure {n}. Scores in year {n}") for n in range(1, 5)]
 
 
+@pytest.mark.parametrize("over", [False, True])
+def test_a_caption_on_top_with_a_figure_right_below_it_follows_the_papers_habit(over):
+    """The two figures before show whether "Figure 3" names the figure over it or under it."""
+    floats, _text_rows = _parse(
+        _page(*_figure(1, 90, over=over), *_figure(2, 400, over=over)),
+        _page(_text(), ("chart", "", [110, 300, 880, 900])),
+        _page(
+            ("figure_title", "Figure 3. Scores in year 3", [110, 80, 600, 100]),
+            ("chart", "", [110, 120, 880, 400]),
+            *(
+                []
+                if over
+                else [("figure_title", "Figure 4. Scores in year 4", [110, 410, 600, 430])]
+            ),
+            _text(500),
+        ),
+    )
+
+    captions = [(str(n), f"Figure {n}. Scores in year {n}") for n in range(1, 5)]
+    assert floats == ([*captions[:2], (None, None), captions[2]] if over else captions)
+
+
+def test_a_caption_on_top_stays_with_the_figure_below_it_without_a_habit():
+    caption = "Figure 1. Scores by age"
+
+    floats, _text_rows = _parse(
+        _page(_text(), ("chart", "", [110, 300, 880, 900])),
+        _page(("figure_title", caption, [110, 80, 600, 100]), ("chart", "", [110, 120, 880, 400])),
+    )
+
+    assert floats == [(None, None), ("1", caption)]
+
+
 def _figures_over_which_captions_stand(*last):
     """A paper that prints two captions over their figures, and a third on top of a page."""
     return _parse(
@@ -291,6 +324,14 @@ def test_the_name_of_the_first_panel_can_stand_under_the_title():
             _page(_CHART, _text(500)),
         ],
         [
+            _page(
+                _text(),
+                ("text", "Figure S2 Sites of the study", [110, 790, 880, 810]),
+                ("text", "Figure S3 Means of both groups", _FOOT),
+            ),
+            _page(_CHART, _text(500)),
+        ],
+        [
             _page(_text(), ("text", "Table 3. Scores by age", _FOOT)),
             _page(_CHART, _text(500)),
         ],
@@ -306,6 +347,7 @@ def test_the_name_of_the_first_panel_can_stand_under_the_title():
         "a table on the next page",
         "a sentence about the figure",
         "a list of captions",
+        "a list of captions taken for text",
         "the caption of a table before a figure",
         "a table over its caption",
     ],
@@ -372,6 +414,43 @@ def test_the_text_after_a_label_under_a_figure_stays_text():
     )
 
     assert floats == [("3", "Figure 3"), ("4", "Figure 4")]
+    assert text == [_PROSE, _PROSE]
+
+
+_LABEL_AND_TITLE = [
+    ("vision_footnote", "FIGURE 4", [110, 710, 180, 722]),
+    ("figure_title", "Scores by age. Bars show standard errors.", [110, 726, 880, 760]),
+]
+
+
+def test_a_label_with_its_title_takes_no_text_of_the_next_page():
+    """The figure above the label fills the page and was taken for a table without text."""
+    _floats, text = _parse(
+        _page(_text(text="None of the groups that were asked again")),
+        _page(("table", "", [110, 90, 880, 700]), *_LABEL_AND_TITLE),
+        _page(
+            ("text", "after a year had lower scores. Doe", [110, 90, 480, 130]),
+            ("text", "et al. found the same in both", [500, 90, 880, 130]),
+            ("chart", "", [110, 300, 880, 700]),
+        ),
+    )
+
+    assert "asked again after a year had lower scores. Doe et al. found" in " ".join(text)
+
+
+def test_a_label_with_its_title_on_top_of_a_page_takes_no_text_below_it():
+    floats, text = _parse(
+        _page(_text(), ("chart", "", [110, 300, 880, 900])),
+        _page(
+            *(
+                (label, words, [x0, y0 - 620, x1, y1 - 620])
+                for label, words, (x0, y0, x1, y1) in _LABEL_AND_TITLE
+            ),
+            _text(200),
+        ),
+    )
+
+    assert floats == [("4", "FIGURE 4\nScores by age. Bars show standard errors.")]
     assert text == [_PROSE, _PROSE]
 
 

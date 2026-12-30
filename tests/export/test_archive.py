@@ -51,7 +51,7 @@ from bibr.local.cli.export_json import run_export_json
 from bibr.local.cli.inputs import _output_path_problem, _prepare_output_path
 from bibr.local.cli.pack import run_pack
 from bibr.local.cli.references import run_references
-from bibr.local.cli.tables import run_tables
+from bibr.local.cli.tables import export_files, run_tables
 from bibr.local.inspect import run_inspect
 from tests.export.conftest import _demo_paper, extraction_block
 
@@ -703,3 +703,162 @@ def test_hostile_columnar_bounds_indices_duplicate_zip_and_missing_hashes(tmp_pa
     # 6. Directory path refused cleanly by ArchiveWriter.
     with pytest.raises(IsADirectoryError):
         ArchiveWriter(tmp_path)
+
+
+# ── Folders of results, single bad papers and repeated runs ─────────────
+
+
+def _chew_result(folder: Path, name: str, *, before: dict, after: dict) -> None:
+    """What ``bibr chew -o <folder>/<name>`` leaves: result, checkpoint and receipt."""
+    from types import SimpleNamespace
+
+    from bibr.pipeline.artifacts import RunState
+
+    fs = SimpleNamespace(artifact_disposition=None, core_sha256="0" * 64, path=folder / "p.pdf")
+    sink = LocalArtifactSink(folder / name)
+    sink.write_core(fs, before)
+    sink.materialize(fs, after)
+    sink.record(fs, RunState.CORE_WRITTEN)
+
+
+def _titles(files: list[Path]) -> list[str]:
+    from bibr.export.tables import _payloads
+
+    return [payload["metadata"]["title"] for _, payload, _ in _payloads(files) if payload]
+
+
+def test_a_folder_gives_the_result_and_not_the_checkpoint(tmp_path: Path, capsys):
+    before, after = _make_payload("p", title="Before"), _make_payload("p", title="After")
+    _chew_result(tmp_path, "p.bibr", before=before, after=after)
+    assert (tmp_path / "p.core.bibr").is_file()
+
+    assert _titles(export_files([str(tmp_path)])[0]) == ["After"]
+    assert read_archive(tmp_path)["metadata"]["title"] == "After"
+    assert [doc["metadata"]["title"] for doc in iter_archive(tmp_path)] == ["After"]
+    args = _build_parser().parse_args(["export-json", str(tmp_path), "-o", "-"])
+    assert run_export_json(args) == 0
+    assert json.loads(capsys.readouterr().out)["metadata"]["title"] == "After"
+    # Named on its own, the checkpoint can still be read.
+    assert _titles([tmp_path / "p.core.bibr"]) == ["Before"]
+
+
+def test_exports_in_subfolders_are_read(tmp_path: Path):
+    for folder, name in (("", "one"), ("sub", "two")):
+        with ShardedJsonlZstWriter(tmp_path / "jsonl" / folder) as writer:
+            writer.add(_make_payload(name, title=name))
+        write_archive(
+            [_make_payload(name, title=name)], tmp_path / "bibr" / folder / f"{name}.bibr"
+        )
+
+    for kind in ("jsonl", "bibr"):
+        assert sorted(_titles(export_files([str(tmp_path / kind)])[0])) == ["one", "two"]
+
+
+def test_other_json_does_not_hide_the_papers_of_a_batch(tmp_path: Path):
+    paper = _make_payload("p", title="Paper")
+    with ShardedArchiveWriter(tmp_path / "bibr" / "shards") as writer:
+        writer.add(paper)
+    write_tables([paper], tmp_path / "parquet" / "tables")
+    for root in ("bibr", "parquet"):
+        (tmp_path / root / "run_info.json").write_text("{}", encoding="utf-8")
+        (tmp_path / root / "report.json").write_text('{"total": 1}', encoding="utf-8")
+        files, _ = export_files([str(tmp_path / root)], allow_tables_dir=True)
+        assert _titles(files) == ["Paper"]
+
+
+def test_two_kinds_of_exports_in_a_folder_are_refused(tmp_path: Path):
+    """Reading both would count most papers twice, reading one would lose some."""
+    (tmp_path / "a.json").write_text(json.dumps(_make_payload("a")), encoding="utf-8")
+    write_archive([_make_payload("b")], tmp_path / "b.bibr")
+
+    with pytest.raises(ValueError, match="found .bibr archives and JSON exports"):
+        export_files([str(tmp_path)])
+    files, _ = export_files([str(tmp_path / "a.json"), str(tmp_path / "b.bibr")])
+    assert len(_titles(files)) == 2
+
+
+def test_pack_replaces_its_archive_inside_the_packed_folder(tmp_path: Path):
+    json_dir, batch = tmp_path / "json", tmp_path / "batch"
+    json_dir.mkdir()
+    with ShardedArchiveWriter(batch / "shards") as writer:
+        writer.add(_make_payload("p", title="Old"))
+    for title in ("Old", "New"):
+        paper = _make_payload("p", title=title)
+        (json_dir / "p.json").write_text(json.dumps(paper), encoding="utf-8")
+        with ShardedArchiveWriter(batch / "shards") as writer:
+            writer.add(paper)
+        for source, out in ((json_dir, json_dir / "all.bibr"), (batch, batch / "shards/x.bibr")):
+            assert write_archive([source], out).papers == 1
+            assert read_archive(out)["metadata"]["title"] == title
+
+
+def test_a_paper_that_cannot_be_stored_fails_alone(tmp_path: Path):
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from bibr.local.cli.process import _write_chunk_results
+
+    bad = _make_payload("bad")
+    bad["source"]["file_name"] = "caf\udce9.pdf"  # a file name that is not UTF-8
+
+    verdicts: list[dict] = []
+    ledger = Ledger(tmp_path / "batch" / "outcomes.jsonl")
+    publisher = ShardPublisher(
+        ShardedArchiveWriter(tmp_path / "batch" / SHARDS_DIRNAME), ledger, verdicts.append
+    )
+    for paper in (_make_payload("a"), bad, _make_payload("b")):
+        entry = {"run_id": "r", "attempt": 1, "status": "ok", "path": "x.pdf"}
+        publisher.add(paper, {"paper_id": paper["paper_id"], **entry})
+    publisher.close()
+    assert {v["paper_id"]: v["status"] for v in verdicts} == {"a": "ok", "bad": "failed", "b": "ok"}
+
+    states = [
+        SimpleNamespace(path=tmp_path / f"{paper['paper_id']}.pdf", error=None, result_json=paper)
+        for paper in (_make_payload("a"), bad, _make_payload("b"))
+    ]
+    with ArchiveWriter(tmp_path / "bundle.bibr") as writer:
+        counts = _write_chunk_results(
+            states,
+            output_path=tmp_path / "bundle.bibr",
+            json_kwargs={},
+            console=Console(quiet=True),
+            is_batch=True,
+            total_files=3,
+            total_t0=0.0,
+            archive_writer=writer,
+        )
+    assert counts == (2, 1)
+    assert list_paper_ids_from_archive(tmp_path / "bundle.bibr") == ["a", "b"]
+
+
+@pytest.mark.parametrize(
+    ("keys", "columns"),
+    [
+        (["url"], {"url": ["c", "x" * 5_000]}),
+        (["url"], {"url": ["c", ["x" * 5_000]]}),
+        (["url"], {"url": ["sp", "x" * 5_000, [], []]}),
+        (["text_id", "caption"], {"text_id": ["c", 1], "caption": ["dref", "text_id", True, []]}),
+        (
+            ["text_id", "start", "end", "contents"],
+            {
+                "text_id": ["c", 1],
+                "start": ["c", 0],
+                "end": ["c", 5_000],
+                "contents": ["dslice", "text_id", "start", "end", True, []],
+            },
+        ),
+    ],
+)
+def test_text_that_rows_repeat_has_a_limit(keys, columns):
+    """200,000 rows of 5,000 characters fit into a few bytes and decode to one gigabyte."""
+    record = {
+        "$v": 1,
+        "$t": ["url"],
+        "p": {
+            "text": [{"text_id": 1, "text": "x" * 5_000}],
+            "url": {"$c": 1, "n": 200_000, "k": keys, "d": columns},
+        },
+    }
+    with pytest.raises(ValueError, match="repeats more than"):
+        decode_paper(record)

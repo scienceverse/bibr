@@ -3761,6 +3761,51 @@ def _raised_candidates(
     return candidates + secondary
 
 
+def _without_lone_powers(
+    numeric: list[CitationCandidate],
+    other_style_recurs: bool,
+    valid_citation_numbers: set[int],
+    printed_numeric_ids: set[int],
+) -> list[CitationCandidate]:
+    """Refuse raised digits of the font ("¹⁻³") in a paper that does not cite with them.
+
+    "age²", "3D-SIM²" and the marks of a list of addresses look like a citation,
+    so the paper has to show that habit in other places, as it has to for
+    ``_raised_candidates``: in three sentences, for three works, and with groups
+    of numbers or with marks for most of a numbered list. A LaTeX marker
+    ("$^{12}$") is the same habit, because OCR can write a paper's marks both ways.
+    """
+    habit = [
+        c
+        for c in numeric
+        if c.accepted
+        and not {"unicode_superscript_marker", "superscript_marker"}.isdisjoint(c.evidence)
+    ]
+    cited = {number for c in habit for number in c.bib_ids}
+    groups = {c.text_id for c in habit if len(c.bib_ids) > 1}
+    if (
+        len({c.text_id for c in habit}) >= _MIN_FALLBACK_STYLE_HITS
+        and len(cited) >= _MIN_FALLBACK_STYLE_HITS
+        and (
+            len(groups) >= 2
+            if other_style_recurs
+            else groups or (printed_numeric_ids and 2 * len(cited) > len(valid_citation_numbers))
+        )
+    ):
+        return numeric
+    return [
+        replace(
+            c,
+            accepted=False,
+            confidence=0.0,
+            rejection_reasons=(*c.rejection_reasons, "insufficient_recurring_marker_evidence"),
+        )
+        if c.accepted and "unicode_superscript_marker" in c.evidence
+        else c
+        for c in numeric
+    ]
+
+
 def _digits_belong_to_names(
     bracketed: list[CitationCandidate],
     flattened: list[CitationCandidate],
@@ -3891,12 +3936,21 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
         references_by_number,
     )
     bracket_rows = {c.text_id for c in numeric if c.accepted and "bracket_marker" in c.evidence}
+    other_style_recurs = len(bracket_rows) >= _MIN_FALLBACK_STYLE_HITS or any(
+        c.accepted for c in parenthetical
+    )
     raised = _raised_candidates(
         body_sents,
         valid_citation_numbers,
         styles_by_id,
         reference_sources,
-        len(bracket_rows) >= _MIN_FALLBACK_STYLE_HITS or any(c.accepted for c in parenthetical),
+        other_style_recurs,
+    )
+    numeric = _without_lone_powers(
+        numeric,
+        other_style_recurs or bool(raised),
+        valid_citation_numbers,
+        printed_numeric_ids,
     )
     numeric.extend(raised)
     numeric_sentence_count = len({candidate.text_id for candidate in numeric if candidate.accepted})

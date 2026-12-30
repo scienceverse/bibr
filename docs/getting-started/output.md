@@ -483,3 +483,6 @@ bibr export-json corpus.bibr -o json/       # reconstruct exact v13 JSON files
 bibr tables corpus.bibr --out tables/       # convert to Parquet tables
 bibr references corpus.bibr -o refs.bib     # export bibliography
 ```
+
+`bibr tables` and `bibr references` refuse a folder that holds archives beside JSON or
+JSONL exports, because these are most often the same papers. Pass the files of one kind.

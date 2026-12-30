@@ -1284,6 +1284,16 @@ class TestRowsOfPrintedLines:
             read = self._read(lines, rows, missed_columns=[1], unsure_columns=[(third, 2 * third)])
             assert len(read[0]) == columns
 
+    def test_an_unsure_column_with_a_name_can_be_empty(self):
+        lines = [
+            (0.02, ["Study", "Mean", "Notes"]),
+            (0.12, ["Ames", "1.5", ""]),
+            (0.22, ["Bell", "2.5", ""]),
+        ]
+        rows = [(0.0, 0.1), (0.1, 0.2), (0.2, 0.3)]
+        read = self._read(lines, rows, missed_columns=[2], unsure_columns=[(2 / 3, 1.0)])
+        assert read == [texts for _, texts in lines]
+
     @pytest.mark.parametrize("between", [["Beach", "", "", "", ""], ["—", "—", "—", "—", "—"]])
     def test_a_few_words_or_signs_between_two_columns_are_not_a_column(self, between):
         lines = [(0.02, ["Place", "", "Mean"])]
@@ -1811,6 +1821,20 @@ def test_count_header_rows_ignores_spurious_full_table_header_box():
         ["Score", "88.5", "4.1"],
     ]
     assert _count_header_rows(five_rows, [(0.0, 0.2), (0.0, 0.6)], five_texts) == 3
+
+
+def test_count_header_rows_keeps_three_rows_of_names_above_two_rows_of_text():
+    from bibr.ocr.table_tsr import _count_header_rows
+
+    rows = [(i * 0.2, (i + 1) * 0.2, 0.95) for i in range(5)]
+    texts = [
+        ["", "Contextual factors", "Contextual factors"],
+        ["", "Question", "Source"],
+        ["", "Survey", "Interview"],
+        ["Clinic", "How large was the team?", "Head of the team"],
+        ["Person", "What was the motive?", "Each member"],
+    ]
+    assert _count_header_rows(rows, [(0.0, 0.6)], texts) == 3
 
 
 def test_count_header_rows_advances_past_panel_banner_above_starred_estimates():

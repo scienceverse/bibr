@@ -580,6 +580,23 @@ async def _reload(demo) -> dict:
     return shown
 
 
+@pytest.mark.parametrize(
+    ("address", "shown"),
+    [
+        ("http://localhost:8000/v1", "http://localhost:8000/v1"),
+        ("https://user:pass-word@host.example/v1?key=abc", "https://host.example/v1"),
+        ("user:pass-word@host.example:8000/v1", "host.example:8000/v1"),
+        ("http://user:pa#ss?word@host.example/v1", "http://host.example/v1"),
+        ("http://localhost:80x/v1", "http://localhost:80x/v1"),
+        ("http://[::1]:8000/v1", "http://[::1]:8000/v1"),
+        ("  ", None),
+        (None, None),
+    ],
+)
+def test_the_settings_show_an_address_without_its_password(address, shown):
+    assert local_app._display_url(address) == shown
+
+
 async def test_a_reloaded_page_shows_the_mode_in_use(_switchable_demo):
     """The page is built once with the mode of the start, and every reload gets that copy."""
     demo = _switchable_demo[0]()

@@ -593,9 +593,9 @@ misclassified paper type, or a low-confidence enrichment result.
 Pay extra attention to:
 
 - Authors of the works in the reference list (`bib_author`). Where a list prints given
-  names first, the first part of a double surname can end up in the given name: 5 of
-  21,508 authors in 232 papers kept for this test. A list in no usual style stays in one
-  piece, in `literal`: 24 of 5,040 lists. `bib.authors` has every list as printed.
+  names first, the first part of a double surname can end up in the given name: 15 of
+  64,263 authors in 448 papers kept for this test. A list in no usual style stays in one
+  piece, in `literal`: 6 of 16,474 lists. `bib.authors` has every list as printed.
 - The abstract. Where a paper prints none, as a letter or an editorial, a paragraph of the
   text can be taken for it: in 11 of 74 such papers in Standard mode.
 - Author affiliations. They may be missed, merged, attached to the wrong author,
