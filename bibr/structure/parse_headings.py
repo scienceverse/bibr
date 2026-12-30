@@ -10,6 +10,7 @@ caption, so the heading handler builds on both lower-level handlers.
 import html as html_lib
 import logging
 import re
+import unicodedata
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
@@ -66,6 +67,36 @@ _RUN_IN_MIN_BODY_CHARS = 25
 _RUN_IN_MIN_BODY_WORDS = 4
 _RUN_IN_MAX_LABEL_CHARS = 45
 _RUN_IN_MAX_LABEL_WORDS = 5
+# Between a run-in label and its body: closing brackets/quotes, OCR markdown
+# emphasis markers, and the terminating '.' or ':'.
+_AFTER_RUN_IN_LABEL_RE = re.compile(r"([)\]'\"’”]*)[*_]*\s*[.:]?[*_]*\s*")
+
+
+def _cut_label(text: str, label: str) -> tuple[str, str] | None:
+    """Slice *label* and the following body from repaired *text*.
+
+    *label* comes from the marked-up copy of the region (which may retain
+    PDF line-end ``\\x02`` hyphenation markers), while *text* is already
+    cleaned and dehyphenated. Alphanumeric characters are aligned so repaired
+    words and URLs in *text* are preserved verbatim; returns ``None`` if
+    *text* does not start with *label*.
+    """
+    alnums = [ch for ch in unicodedata.normalize("NFKC", label) if ch.isalnum()]
+    if not alnums:
+        return None
+    end = 0
+    for ch in alnums:
+        while end < len(text) and not text[end].isalnum():
+            end += 1
+        if text[end : end + 1] != ch:
+            return None
+        end += 1
+    after = _AFTER_RUN_IN_LABEL_RE.match(text, end)
+    if after is None:
+        return None
+    return text[: after.end(1)].strip(" *_"), text[after.end() :].strip()
+
+
 _RUN_IN_SUBHEADINGS = frozenset(
     {
         "analysis plan",
@@ -1348,7 +1379,6 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         ):
             return None
         from bibr.structure.section_classifier import _classify_lookup
-        from bibr.utils.inline_markup import plain_text
 
         # Walk the ancestor chain: reject anything inside Abstract/References/Keywords
         # (including structured abstract subsections such as "Abstract -> Methods")
@@ -1400,14 +1430,12 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             raw_label = html_lib.unescape(m.group("label")).strip()
             punct = m.group("punct")
             rest_styled = m.group("rest").strip()
-            body_text = plain_text(rest_styled).strip()
         elif from_ocr:
             m = _RUN_IN_MD_RE.match(text)
             if m is None:
                 return None
             raw_label = m.group("label").strip()
             punct = m.group("punct")
-            body_text = m.group("rest").strip()
         else:
             return None
 
@@ -1415,7 +1443,11 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         has_sep = punct in (".", ":") or raw_label.endswith((".", ":"))
         if not has_sep:
             return None
-        label = raw_label.rstrip(".:").strip()
+        parted = _cut_label(text, raw_label)
+        if parted is None:
+            return None
+        raw_cut_label, body_text = parted
+        label = raw_cut_label.rstrip(".:").strip()
         if not label or len(label) > _RUN_IN_MAX_LABEL_CHARS or "\n" in label:
             return None
         if "[" in label or "]" in label or _BULLET_ROW_RE.match(label):

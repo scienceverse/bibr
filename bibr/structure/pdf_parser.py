@@ -2221,7 +2221,7 @@ class PDFParser(HeadingHandlersMixin):
             else None
         )
         run_in = self._split_run_in_subheading(
-            content.strip(), region_styled, page_number=page_number, from_ocr=from_ocr
+            text, region_styled, page_number=page_number, from_ocr=from_ocr
         )
         if run_in is not None:
             run_in_heading, run_in_body, run_in_styled = run_in
@@ -2249,15 +2249,14 @@ class PDFParser(HeadingHandlersMixin):
                 if parent_sec is not None:
                     opened.parent_section_id = parent_sec.section_id
                     opened.level = max(parent_sec.level + 1, 2)
-            cleaned_body = clean_text_content(run_in_body)
-            if cleaned_body:
+            if run_in_body:
                 if bbox_tuple is not None:
                     self._region_styles[(page_number, bbox_tuple)] = (
-                        cleaned_body,
+                        run_in_body,
                         run_in_styled,
                     )
                 self._emit_content_without_promotion(
-                    cleaned_body,
+                    run_in_body,
                     page_number,
                     bbox,
                     region_meta=region_meta,

@@ -176,3 +176,44 @@ def test_structured_abstract_methods_subsection_never_splits() -> None:
     ]
     contents = PDFParser([page]).parse()
     assert "Participants" not in [s.header for s in contents.sections]
+
+
+def test_run_in_split_uses_repaired_text_not_raw_styled_with_control_chars() -> None:
+    page = [
+        _region(0, "doc_title", "A Behavioral Experiment"),
+        _region(1, "paragraph_title", "Methods"),
+        _region(
+            2,
+            "text",
+            (
+                "Participants. Thirty-two rats participated in this experiment, "
+                "and online volunteers were recruited via www.prolific.com for replication."
+            ),
+            styled=(
+                "<b>Partici\x02pants.</b> Thirty-two rats partici\x02pated in this experiment, "
+                "and online volunteers were recruited via www.prolific.\x02com for replication."
+            ),
+        ),
+    ]
+    parser = PDFParser([page])
+    contents = parser.parse()
+    participants = next(s for s in contents.sections if s.header == "Participants")
+    body = next(e.text for e in parser.assembler.entries if e.section_id == participants.section_id)
+    assert "\x02" not in body
+    assert "participated in this experiment" in body
+    assert "www.prolific.com" in body
+
+
+def test_run_in_split_skips_when_repaired_text_diverges_from_styled_label() -> None:
+    page = [
+        _region(0, "doc_title", "A Behavioral Experiment"),
+        _region(1, "paragraph_title", "Methods"),
+        _region(
+            2,
+            "text",
+            "Completely different repaired opening text with plenty of words here.",
+            styled="<b>Participants.</b> Completely different repaired opening text with plenty of words here.",
+        ),
+    ]
+    contents = PDFParser([page]).parse()
+    assert "Participants" not in [s.header for s in contents.sections]
