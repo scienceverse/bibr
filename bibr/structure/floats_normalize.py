@@ -42,7 +42,7 @@ from collections.abc import Sequence
 
 import pandas as pd
 
-from bibr.ocr.table_headers import _is_numeric_cell, flatten_dataframe_columns
+from bibr.ocr.table_headers import flatten_dataframe_columns
 from bibr.paper_contents import (
     CaptionAssignment,
     CaptionAssignmentReceipt,
@@ -379,9 +379,12 @@ def merge_table_continuations_with_remap(
     the inline ownership layer already weighs evidence this function cannot
     see (an intervening section heading, for one) and deliberately keeps such
     tables apart.
-    Rows are concatenated; a page read with another number of columns is
-    joined by position, its shorter rows ending in empty cells, because its
-    caption still says whose rows they are. A header the continuation page repeats is dropped
+    A page joins the last part of its table that has the same columns: as
+    many, or all of its own by name. Any other page stays a table of its own
+    under its own column names, because joined it would give its values the
+    names of other columns: the second half of a correlation matrix, further
+    studies as columns, or a page on which two columns were read as one.
+    Rows are concatenated. A header the continuation page repeats is dropped
     even when it is read with other spacing, case, dashes or punctuation, and
     a continuation page whose header row was promoted to column names by the
     HTML parser (headerless page) has that row restored as data. Survivors
@@ -399,7 +402,7 @@ def merge_table_continuations_with_remap(
     # what the caption receipt was frozen against.
     old_object_ids = {id(table): f"table:{table.table_id}" for table in tables}
     result: list[PaperTable] = []
-    by_label: dict[str, PaperTable] = {}
+    by_label: dict[str, list[PaperTable]] = {}
     absorbed: list[tuple[str, PaperTable]] = []  # old object id -> survivor
     pending_frames: dict[int, list[pd.DataFrame]] = {}
     pending_html: dict[int, list[str]] = {}
@@ -414,40 +417,39 @@ def merge_table_continuations_with_remap(
         if label is None:
             result.append(table)
             continue
-        norm_label = normalize_label(label)
-        survivor = by_label.get(norm_label)
-        if survivor is not None and is_continuation_caption(caption, "table"):
-            pieces = _continuation_pieces(survivor.df.columns, table.df)
-            if pieces is None:
-                pieces = _ragged_continuation_pieces(survivor.df.columns, table.df)
-                header_restored = len(pieces) == 1 and len(pieces[0]) > len(table.df)
-            else:
-                header_restored = len(pieces) > 1 or _is_synthetic_int_columns(table.df.columns)
-            sid = id(survivor)
-            frames = pending_frames.get(sid)
-            if frames is None:
-                frames = pending_frames[sid] = [survivor.df]
-                pending_html[sid] = [survivor.tbl_html]
-            frames.extend(pieces)
-            part_html = (
-                demote_continuation_table_headers(table.tbl_html)
-                if header_restored and table.tbl_html
-                else table.tbl_html
-            )
-            pending_html[sid].append(part_html)
-            survivor.provenance.extend(table.provenance)
-            survivor.parts.extend(table.parts)
-            merges += 1
-            absorbed.append((old_object_ids[id(table)], survivor))
+        same_label = by_label.setdefault(normalize_label(label), [])
+        candidates = reversed(same_label) if is_continuation_caption(caption, "table") else ()
+        joined = next(
+            (
+                (part, pieces)
+                for part in candidates
+                if (pieces := _continuation_pieces(part.df.columns, table.df)) is not None
+            ),
+            None,
+        )
+        if joined is None:
+            same_label.append(table)
+            result.append(table)
             continue
-        by_label[norm_label] = table
-        result.append(table)
+        survivor, pieces = joined
+        frames = pending_frames.setdefault(id(survivor), [survivor.df])
+        frames.extend(pieces)
+        header_restored = len(pieces) > 1 or _is_synthetic_int_columns(table.df.columns)
+        part_html = (
+            demote_continuation_table_headers(table.tbl_html)
+            if header_restored and table.tbl_html
+            else table.tbl_html
+        )
+        pending_html.setdefault(id(survivor), [survivor.tbl_html]).append(part_html)
+        survivor.provenance.extend(table.provenance)
+        survivor.parts.extend(table.parts)
+        merges += 1
+        absorbed.append((old_object_ids[id(table)], survivor))
     if not merges and not dropped:
         return result, {}
     for table in result:
-        frames = pending_frames.get(id(table))
-        if frames is not None:
-            table.df = _stack_frames(frames)
+        if id(table) in pending_frames:
+            table.df = _stack_frames(pending_frames[id(table)])
             table.tbl_html = "\n".join(h for h in pending_html[id(table)] if h and h.strip())
     logger.debug(
         "merge_table_continuations: %d -> %d tables (%d continuation pages merged, %d end-matter boxes dropped)",
@@ -542,9 +544,15 @@ def _header_tokens(columns: pd.Index | Sequence[str]) -> set[str]:
 
 
 def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.DataFrame] | None:
-    """Frames to append to a survivor with *s_columns*, or None on column-count mismatch."""
+    """Frames to append to a survivor with *s_columns*, or None when its columns are others."""
     if len(s_columns) != len(c_df.columns):
-        return None
+        positions = _header_column_positions(s_columns, c_df.columns)
+        if positions is None:
+            return None
+        body = c_df.set_axis(positions, axis=1).reindex(
+            columns=range(len(s_columns)), fill_value=""
+        )
+        return [body.set_axis(s_columns, axis=1)]
     s_flat = flatten_dataframe_columns(s_columns)
     c_flat = flatten_dataframe_columns(c_df.columns)
     body = c_df.copy()
@@ -604,174 +612,57 @@ def _shares_header_vocabulary(
 
 
 def _header_column_positions(s_columns: pd.Index, c_columns: pd.Index) -> list[int] | None:
-    """Map narrower continuation columns to matching survivor column indices, or ``None``.
+    """For each column of a narrower continuation page, the survivor's column of that name.
 
-    Compares flattened full header keys first, then leaf header keys (after
-    ``" / "``). Returns a strictly increasing column index per continuation
-    column when a unique contiguous slice or unique monotonic subsequence
-    matches all named continuation headers.
+    The full names count first, then their last level (after ``" / "``). None unless
+    every name of the page is among the survivor's in the same order, and in one way
+    only. A name printed over several columns stands for the first of them.
     """
-    s_width, c_width = len(s_columns), len(c_columns)
-    if c_width == 0 or c_width >= s_width or _is_synthetic_int_columns(c_columns):
+    if len(c_columns) >= len(s_columns) or _is_synthetic_int_columns(c_columns):
         return None
     s_flat = flatten_dataframe_columns(s_columns)
-    c_flat = flatten_dataframe_columns(c_columns)
-    c_keys = [_header_key(c) for c in c_flat]
-    non_empty = [i for i, k in enumerate(c_keys) if k]
-    if not non_empty:
+    c_keys = [_header_key(c) for c in flatten_dataframe_columns(c_columns)]
+    if not any(c_keys):
         return None
-
-    for s_keys in (
-        [_header_key(c) for c in s_flat],
-        [_header_key(c.split(" / ")[-1]) for c in s_flat],
-    ):
-        contiguous_hits = [
-            offset
-            for offset in range(s_width - c_width + 1)
-            if all(c_keys[i] == s_keys[offset + i] for i in non_empty)
-        ]
-        if len(contiguous_hits) == 1:
-            offset = contiguous_hits[0]
-            return list(range(offset, offset + c_width))
-
-        if len(non_empty) == c_width and c_width >= 2:
-            forward: list[int] = []
-            cursor = 0
-            for key in c_keys:
-                found = next((j for j in range(cursor, s_width) if s_keys[j] == key), None)
-                if found is None:
-                    forward = []
-                    break
-                forward.append(found)
-                cursor = found + 1
-            if len(forward) == c_width:
-                backward: list[int] = []
-                cursor = s_width - 1
-                for key in reversed(c_keys):
-                    found = next((j for j in range(cursor, -1, -1) if s_keys[j] == key), None)
-                    if found is None:
-                        backward = []
-                        break
-                    backward.append(found)
-                    cursor = found - 1
-                backward.reverse()
-                if forward == backward:
-                    return forward
+    for names in (s_flat, [c.split(" / ")[-1] for c in s_flat]):
+        s_keys = [_header_key(c) for c in names]
+        first = _positions_in_order(c_keys, s_keys)
+        last = _positions_in_order(c_keys[::-1], s_keys[::-1])
+        if first is None or last is None:
+            continue
+        ends = [len(s_keys) - 1 - position for position in reversed(last)]
+        if all(len(set(s_keys[a : b + 1])) == 1 for a, b in zip(first, ends, strict=True)):
+            return first
     return None
 
 
-def _column_value_kind(values: Sequence[object]) -> str | None:
-    """Classify a column's non-empty cells as ``"num"``, ``"text"``, or ``None``."""
-    non_empty = [str(v).strip() for v in values if v is not None and str(v).strip()]
-    if not non_empty:
-        return None
-    num_count = sum(1 for v in non_empty if _is_numeric_cell(v))
-    if num_count * 2 >= len(non_empty):
-        return "num"
-    if num_count == 0:
-        return "text"
-    return None
-
-
-def _value_profile_column_positions(
-    survivor_df: pd.DataFrame, piece_df: pd.DataFrame
-) -> list[int] | None:
-    """Right-align a narrower continuation when it clearly dropped the left text stub.
-
-    Requires every skipped left survivor column to be purely non-numeric text,
-    the continuation's leading column to be numeric, zero type mismatches on
-    right-alignment, and strictly more column-type matches than left-alignment.
-    """
-    s_width, c_width = len(survivor_df.columns), len(piece_df.columns)
-    if c_width == 0 or c_width >= s_width or len(survivor_df) == 0 or len(piece_df) == 0:
-        return None
-    shift = s_width - c_width
-    s_kinds = [_column_value_kind(survivor_df.iloc[:, j].tolist()) for j in range(s_width)]
-    c_kinds = [_column_value_kind(piece_df.iloc[:, i].tolist()) for i in range(c_width)]
-    if not all(s_kinds[j] == "text" for j in range(shift)):
-        return None
-    if c_kinds[0] != "num":
-        return None
-    left_matches = sum(1 for i, ck in enumerate(c_kinds) if ck is not None and s_kinds[i] == ck)
-    right_matches = sum(
-        1 for i, ck in enumerate(c_kinds) if ck is not None and s_kinds[i + shift] == ck
-    )
-    right_mismatches = sum(
-        1
-        for i, ck in enumerate(c_kinds)
-        if ck is not None and s_kinds[i + shift] is not None and s_kinds[i + shift] != ck
-    )
-    if right_mismatches == 0 and right_matches > left_matches:
-        return list(range(shift, s_width))
-    return None
-
-
-def _ragged_continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.DataFrame]:
-    """Frames for a continuation page read with another column count than the survivor's.
-
-    A header matching the survivor's letters, vocabulary, or a unique column
-    subset is a repeat and is omitted (retaining its column labels so
-    :func:`_stack_frames` aligns missing-stub continuations cleanly); synthetic
-    positional integer columns (``0..k-1``) have no header to restore; any
-    other header (including non-matching numeric year headers) is restored as a
-    flattened data row.
-    """
-    if _is_synthetic_int_columns(c_df.columns):
-        return [c_df]
-    s_flat = flatten_dataframe_columns(s_columns)
-    c_flat = flatten_dataframe_columns(c_df.columns)
-    s_key = "".join(_header_key(c) for c in s_flat)
-    c_key = "".join(_header_key(c) for c in c_flat)
-    if (
-        (s_key and s_key == c_key)
-        or _shares_header_vocabulary(s_flat, c_flat)
-        or _header_column_positions(s_columns, c_df.columns) is not None
-    ):
-        return [c_df]
-    body = c_df.copy()
-    body.columns = pd.RangeIndex(len(c_flat))
-    header_row = pd.DataFrame([c_flat], columns=body.columns)
-    return [pd.concat([header_row, body], ignore_index=True)]
+def _positions_in_order(keys: list[str], among: list[str]) -> list[int] | None:
+    """The first place of each of *keys* in *among*, each after the one before."""
+    positions: list[int] = []
+    for key in keys:
+        start = positions[-1] + 1 if positions else 0
+        if key not in among[start:]:
+            return None
+        positions.append(among.index(key, start))
+    return positions
 
 
 def _stack_frames(frames: list[pd.DataFrame]) -> pd.DataFrame:
-    """*frames* one under the other.
+    """*frames* one under the other, under the labels of the first.
 
-    Frames of one width carry the survivor's labels and concatenate. When a
-    page was read with another column count, narrower frames check header-name
-    and value-profile compatibility before padding so a continuation missing
-    its left stub column does not shift values left; wider frames extend the
-    survivor's labels with pandas' ``Unnamed: <k>`` placeholders.
+    The rows of a frame with fewer columns end in empty cells. A frame with more adds
+    columns that are named as pandas names those without a header, ``Unnamed: <k>``.
     """
+    first = frames[0].columns
     width = max(len(frame.columns) for frame in frames)
-    first_frame = frames[0]
-    first = first_frame.columns
-    if all(len(frame.columns) == width for frame in frames):
-        aligned = [
-            frame if frame.columns.equals(first) else frame.set_axis(first, axis=1)
-            for frame in frames
-        ]
-        return pd.concat(aligned, ignore_index=True)
-    blank = [f"Unnamed: {i}" for i in range(len(first), width)]
-    columns: pd.Index
-    if isinstance(first, pd.MultiIndex):
-        columns = pd.MultiIndex.from_tuples([*first, *((name,) * first.nlevels for name in blank)])
-    else:
-        columns = pd.Index([*first, *blank])
-    rows: list[list[object]] = []
-    for idx, frame in enumerate(frames):
-        positions: list[int] | None = None
-        if idx > 0 and len(frame.columns) < len(first):
-            positions = _header_column_positions(first, frame.columns)
-            if positions is None:
-                positions = _value_profile_column_positions(first_frame, frame)
-        if positions is not None:
-            for row in frame.itertuples(index=False, name=None):
-                padded: list[object] = [""] * width
-                for col_idx, val in zip(positions, row, strict=True):
-                    padded[col_idx] = val
-                rows.append(padded)
-        else:
-            for row in frame.itertuples(index=False, name=None):
-                rows.append([*row, *[""] * (width - len(row))])
-    return pd.DataFrame(rows, columns=columns)
+    labels: list[object] = list(first)
+    for i in range(len(first), width):
+        name = f"Unnamed: {i}"
+        labels.append((name,) * first.nlevels if isinstance(first, pd.MultiIndex) else name)
+    aligned = [
+        frame.set_axis(range(len(frame.columns)), axis=1).reindex(
+            columns=range(width), fill_value=""
+        )
+        for frame in frames
+    ]
+    return pd.concat(aligned, ignore_index=True).set_axis(labels, axis=1)

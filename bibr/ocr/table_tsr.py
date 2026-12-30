@@ -50,7 +50,7 @@ TSR_DEFAULT_MODEL_ID = "scienceverse/bibr-ae3-tl"
 TSR_DEFAULT_REVISION = "14d6d8bbdc89b0d5ccf7eb832b8ccc2fbd323c4f"
 TSR_MODEL_FILE = "weights/ae3tl_pages_v3_ep1_fp32_opset17.onnx"
 # Part of the OCR cache key: raise it when the same boxes give another table.
-TSR_NORMALIZER_VERSION = "ae3-tl-v5"
+TSR_NORMALIZER_VERSION = "ae3-tl-v6"
 
 # The model takes a page as a square, whatever the page's shape.
 _INPUT_SIDE = 768
@@ -127,8 +127,10 @@ _MISSED_COLUMN_SHARE = 0.4
 # A word lower than this, compared with the full height of its cell's words, can be raised or
 # lowered. LaTeX sets such marks at 0.7 of the text's size.
 _MARK_HEIGHT = 0.72
-# A table that holds less of its words than this is refused.
+# A table that holds less of its words than this is refused, and one that has lost more of its
+# numbers than this.
 _MIN_KEPT_SHARE = 0.80
+_MAX_LOST_NUMBER_SHARE = 0.10
 # A table without a header is a list when this share of its lines are entries. In the lists that
 # were tried it is 0.68 to 1, in the other tables at most 0.6.
 _MIN_ENTRY_SHARE = 2 / 3
@@ -155,6 +157,16 @@ class TableObject(NamedTuple):
     y1: float
 
 
+class _Losses(NamedTuple):
+    """What the cells have lost of the printed table, as `TablePrediction` counts it."""
+
+    numbers_lost: int = 0
+    operators_lost: int = 0
+    superscripts_lost: int = 0
+    numbers_displaced: int = 0
+    numbers_below: int = 0
+
+
 @dataclass(frozen=True)
 class TablePrediction:
     """The table that the detected boxes and the words of the text layer give."""
@@ -174,6 +186,8 @@ class TablePrediction:
     """Post-NMS row boxes before unsupported overlapping-row suppression."""
     n_lines_rejoined: int = 0
     """Overlapping row boxes whose partial-line words were rejoined into their line's row."""
+    numbers: int = 0
+    """Count of numeric tokens printed in the table, without a note below it."""
     numbers_lost: int = 0
     """Multiplicity count of table numeric tokens missing from emitted table cells."""
     operators_lost: int = 0
@@ -182,6 +196,8 @@ class TablePrediction:
     """Count of superscript-marked table words dropped or stripped of superscript markup."""
     numbers_displaced: int = 0
     """Count of numeric body words displaced into notes or split across disjoint rows."""
+    numbers_below: int = 0
+    """Those of ``numbers_displaced`` that stand in printed rows below the last row."""
     rotated_classes_used: bool = False
     """Whether rotated AE3-TL classes (9..13) were inverse-transformed to decode this table."""
 
@@ -572,11 +588,9 @@ def _add_unsure_columns(
         ):
             continue
         own = [_center_y([word]) for word in words if x0 <= (word[1] + word[3]) / 2.0 <= x1]
-        # One or two words without a name above them reach over from the column beside,
-        # and a stray header fragment with no body words below it is not a separate column.
-        has_header = any(y < header_bottom for y in own)
-        has_body = any(y >= header_bottom for y in own)
-        if len(own) > 2 or (has_header and (has_body or header_bottom <= 0.0)):
+        # One or two words without a name above them reach over from the column beside. A column
+        # that has a name can be empty.
+        if len(own) > 2 or any(y < header_bottom for y in own):
             found.append((x0, x1, score))
     return sorted(found)
 
@@ -1154,14 +1168,13 @@ def _count_header_rows(
     while count < in_box and not texts[count][0].strip():
         count += 1
     # Guard against a single spurious full-table header box on pure-text tables (no numeric rows
-    # below to halt ``words``) turning almost the entire table into <thead>.
-    max_hdr_cap = min(_DEFAULT_MAX_HEADER_ROWS, len(rows) // 2)
-    if (
-        len(rows) >= 4
-        and count > max_hdr_cap
-        and not any(_is_numeric_data_row(r) for r in texts[count:])
-    ):
-        count = 1 if count >= len(rows) - 1 else max(1, max_hdr_cap)
+    # below to halt ``words``) turning almost the entire table into <thead>. Three rows of names
+    # above two rows of text are a header.
+    if len(rows) >= 4 and not any(_is_numeric_data_row(r) for r in texts[count:]):
+        if count >= len(rows) - 1:
+            count = 1
+        else:
+            count = min(count, _DEFAULT_MAX_HEADER_ROWS, max(3, len(rows) // 2))
 
     # Or it ends above a row that names every column: one without a name of its own, one below
     # column numbers ("(1) (2) (3)"), a full-row panel banner, or a header that leaves a column
@@ -1381,10 +1394,10 @@ def _compute_fidelity_diagnostics(
     cell_html: dict[tuple[int, int, int, int], str],
     grid: Sequence[Sequence[str]],
     markup: dict[int, str | None],
-) -> tuple[int, int, int, int]:
-    """Compute ``(numbers_lost, operators_lost, superscripts_lost, numbers_displaced)``."""
+) -> _Losses:
+    """Compare the cells with the words that are printed in the table's rows."""
     if not rows or not table_words:
-        return 0, 0, 0, 0
+        return _Losses()
 
     band_tol = 0.015
     band_top = rows[0][0] - band_tol
@@ -1500,6 +1513,7 @@ def _compute_fidelity_diagnostics(
             numbers_displaced += 1
 
     # 4b. Displaced body numeric rows sitting below rows[-1][1] inside below_note.
+    numbers_below = 0
     if below_note and len(cols) >= 2:
         body_rows = grid[n_hdr : len(rows)]
         numeric_cols = {
@@ -1523,7 +1537,7 @@ def _compute_fidelity_diagnostics(
                 and 0 in line_cells
                 and non_num_words < 6
             ):
-                numbers_displaced += len(num_cols_hit)
+                numbers_below += len(num_cols_hit)
 
     # 4c. Same printed body line split across disjoint rows (without a shared rowspan).
     # Flag only when either (i) the body numeric cells on the line are themselves split
@@ -1555,7 +1569,13 @@ def _compute_fidelity_diagnostics(
             ):
                 numbers_displaced += 1
 
-    return numbers_lost, operators_lost, superscripts_lost, numbers_displaced
+    return _Losses(
+        numbers_lost=numbers_lost,
+        operators_lost=operators_lost,
+        superscripts_lost=superscripts_lost,
+        numbers_displaced=numbers_displaced + numbers_below,
+        numbers_below=numbers_below,
+    )
 
 
 def decode_table_objects(
@@ -1757,20 +1777,18 @@ def decode_table_objects(
         [cell_text[owner.get((r, c), (r, r, c, c))] for c in range(ncols)] for r in range(nrows)
     ]
 
-    numbers_lost, operators_lost, superscripts_lost, numbers_displaced = (
-        _compute_fidelity_diagnostics(
-            rows=rows,
-            cols=cols,
-            n_hdr=n_hdr,
-            table_words=table_words,
-            below_note=below_note,
-            unique_cells=unique_cells,
-            assigned=assigned,
-            cell_text=cell_text,
-            cell_html=cell_html,
-            grid=grid,
-            markup=markup,
-        )
+    losses = _compute_fidelity_diagnostics(
+        rows=rows,
+        cols=cols,
+        n_hdr=n_hdr,
+        table_words=table_words,
+        below_note=below_note,
+        unique_cells=unique_cells,
+        assigned=assigned,
+        cell_text=cell_text,
+        cell_html=cell_html,
+        grid=grid,
+        markup=markup,
     )
     non_empty_rows = sum(any(cell.strip() for cell in row) for row in grid[:nrows])
 
@@ -1798,7 +1816,7 @@ def decode_table_objects(
 
     # A row with one text over the whole width is a heading and holds no values.
     values = [row for row in grid[n_hdr:] if len(set(row)) > 1]
-    doubtful = _is_doubtful(rows, cols, len(spans), values)
+    doubtful = any(losses) or _is_doubtful(rows, cols, len(spans), values)
     head = _emit_rows(range(0, n_hdr), "th")
     body = _emit_rows(range(n_hdr, nrows), "td")
     if note:
@@ -1823,10 +1841,12 @@ def decode_table_objects(
         non_empty_rows=non_empty_rows,
         n_row_boxes=n_row_boxes,
         n_lines_rejoined=n_lines_rejoined,
-        numbers_lost=numbers_lost,
-        operators_lost=operators_lost,
-        superscripts_lost=superscripts_lost,
-        numbers_displaced=numbers_displaced,
+        numbers=sum(len(_extract_numeric_tokens(w[0])) for w in table_words),
+        numbers_lost=losses.numbers_lost,
+        operators_lost=losses.operators_lost,
+        superscripts_lost=losses.superscripts_lost,
+        numbers_displaced=losses.numbers_displaced,
+        numbers_below=losses.numbers_below,
         rotated_classes_used=rotated_classes_used,
     )
 
@@ -1836,9 +1856,12 @@ def reason_to_keep_text_layer(
 ) -> str | None:
     """Why the predicted table must be refused (keeping the text-layer baseline or unread), or ``None``.
 
-    Enforces supported row/column structure, >=80% character retention, preservation of
-    table numeric tokens with multiplicity, comparison/sign operators, superscripts,
-    and absence of unexplained displacement of body numbers into notes or wrong rows.
+    The table needs two rows and columns enough, and it must hold most of its words and
+    numbers. Numbers that stand below its last row are lost, too.
+
+    Smaller losses make a table doubtful, but they do not decide: a few numbers, a sign
+    parted from its number, a raised mark or a line cut into two rows. The rows and
+    columns that the word positions give are worse in nearly all of these tables.
     """
     if prediction.rebuilt is None or prediction.n_rows < 2:
         return "no_grid"
@@ -1855,14 +1878,9 @@ def reason_to_keep_text_layer(
         return "no_grid"
     if prediction.kept < _MIN_KEPT_SHARE:
         return "words_lost"
-    if prediction.operators_lost > 0:
-        return "operators_lost"
-    if prediction.numbers_lost > 0:
+    lost = prediction.numbers_lost + prediction.numbers_below
+    if lost > _MAX_LOST_NUMBER_SHARE * (prediction.numbers + prediction.numbers_below):
         return "numbers_lost"
-    if prediction.numbers_displaced > 0:
-        return "numbers_displaced"
-    if prediction.superscripts_lost > 0:
-        return "superscripts_lost"
     return None
 
 

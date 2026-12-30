@@ -267,8 +267,10 @@ def _extract_page_chars(
         _CALIBRI_LIGATURES,
         _SPACING_ACCENTS,
         _font_lookup_for_indices,
+        _has_mac_calibri_candidate,
         compose_spacing_accents,
         with_calibri_ligatures,
+        with_mac_calibri_ligatures,
     )
 
     n_chars = textpage.count_chars()
@@ -417,10 +419,19 @@ def _extract_page_chars(
         i += 1
     if has_spacing_accent:
         out = compose_spacing_accents(out, src=out_src if is_real_tp else None)
-    if not has_calibri_ligature:
+    need_mac_calibri = is_real_tp and _has_mac_calibri_candidate(out)
+    if not has_calibri_ligature and not need_mac_calibri:
         return out
     font_of = _font_lookup_for_indices(textpage, out_src) if is_real_tp else None
-    return with_calibri_ligatures(out, font_of=font_of)
+    if has_calibri_ligature:
+        out = with_calibri_ligatures(out, font_of=font_of)
+    if need_mac_calibri and font_of is not None:
+        out = with_mac_calibri_ligatures(
+            out,
+            font_of=font_of,
+            box_of=lambda idx: out[idx][1] if 0 <= idx < len(out) else None,
+        )
+    return out
 
 
 def recover_reference_lines(pdf_bytes: bytes) -> list[LineRecord]:

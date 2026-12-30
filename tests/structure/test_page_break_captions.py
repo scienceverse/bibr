@@ -375,6 +375,43 @@ def test_the_text_after_a_label_under_a_figure_stays_text():
     assert text == [_PROSE, _PROSE]
 
 
+_LABEL_AND_TITLE = [
+    ("vision_footnote", "FIGURE 4", [110, 710, 180, 722]),
+    ("figure_title", "Scores by age. Bars show standard errors.", [110, 726, 880, 760]),
+]
+
+
+def test_a_label_with_its_title_takes_no_text_of_the_next_page():
+    """The figure above the label fills the page and was taken for a table without text."""
+    _floats, text = _parse(
+        _page(_text(text="None of the groups that were asked again")),
+        _page(("table", "", [110, 90, 880, 700]), *_LABEL_AND_TITLE),
+        _page(
+            ("text", "after a year had lower scores. Doe", [110, 90, 480, 130]),
+            ("text", "et al. found the same in both", [500, 90, 880, 130]),
+            ("chart", "", [110, 300, 880, 700]),
+        ),
+    )
+
+    assert "asked again after a year had lower scores. Doe et al. found" in " ".join(text)
+
+
+def test_a_label_with_its_title_on_top_of_a_page_takes_no_text_below_it():
+    floats, text = _parse(
+        _page(_text(), ("chart", "", [110, 300, 880, 900])),
+        _page(
+            *(
+                (label, words, [x0, y0 - 620, x1, y1 - 620])
+                for label, words, (x0, y0, x1, y1) in _LABEL_AND_TITLE
+            ),
+            _text(200),
+        ),
+    )
+
+    assert floats == [("4", "FIGURE 4\nScores by age. Bars show standard errors.")]
+    assert text == [_PROSE, _PROSE]
+
+
 def test_a_caption_on_top_of_a_page_belongs_to_the_figure_right_under_it():
     floats, _text_rows = _parse(
         _page(_text(), ("chart", "", [110, 300, 880, 900])),

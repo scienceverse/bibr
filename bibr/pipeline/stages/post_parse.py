@@ -689,7 +689,7 @@ async def _classify_sections(
     ``contents``. Study-scope ids are transient locals — never serialized.
     Returns the headings for :func:`nest_below_introduction`."""
     from bibr.paper_contents import CanonicalSection
-    from bibr.structure.heading_styles import nest_by_print
+    from bibr.structure.heading_styles import nest_by_print, nest_run_in_labels
     from bibr.structure.implicit_sections import introduce_below_repeated_title
     from bibr.structure.section_classifier import (
         classify_headers_batch,
@@ -824,6 +824,7 @@ async def _classify_sections(
     assign_hierarchy_from_top_level(contents.sections, scope_ids=scope_ids, marker_ids=set(markers))
     # The type a heading is printed in shows levels its name and order cannot.
     lower = nest_by_print(contents.sections, marker_ids=set(markers))
+    nest_run_in_labels(contents.sections)
     if structured_abstract is not None:
         abstract, labels = structured_abstract
         for section in labels:
@@ -2192,6 +2193,7 @@ async def _link_citations(
     llm_client,
     *,
     rule_tier3: bool = False,
+    emit_unmatched_citations: bool = False,
     validation_issue_sink: list[ValidationIssue] | None = None,
     warning_sink: list[ProcessingWarning] | None = None,
 ) -> None:
@@ -2219,6 +2221,7 @@ async def _link_citations(
         references_from_notes=_references_from_notes(contents),
         rule_tier3=rule_tier3,
         existing_bib_xrefs=native_bib,
+        emit_unmatched_citations=emit_unmatched_citations,
     )
     contents.xrefs.extend(bib_xrefs)
     contents.citation_receipt = receipt_sink[0] if receipt_sink else None
@@ -2253,7 +2256,7 @@ async def _link_citations(
     if validation_issue_sink is not None:
         issue = xref_low_coverage_issue(
             {reference.bib_id for reference in paper_metadata.references},
-            {xref.xref_id for xref in bib_xrefs if xref.xref_type == "bib"},
+            {xref.xref_id for xref in bib_xrefs if xref.xref_type == "bib" and xref.xref_id},
             bib_count=len(paper_metadata.references),
             origin_stage="post_parse",
         )
@@ -2381,7 +2384,7 @@ async def post_parse(
     )
     from bibr.extract.ref_extractor import _resolve_ref_strategies
     from bibr.paper import doc_info_candidates
-    from bibr.structure.heading_styles import nest_below_introduction
+    from bibr.structure.heading_styles import nest_below_introduction, nest_run_in_labels
 
     # Single LLMClient for the entire post-parse pipeline — shared across
     # section classification, implicit section detection, and metadata extraction
@@ -2488,6 +2491,10 @@ async def post_parse(
             }
             if _accepts_kwarg(_link_citations, "warning_sink"):
                 cite_kwargs["warning_sink"] = cite_warnings
+            if getattr(
+                effective_settings, "EXPORT_UNMATCHED_CITATIONS", False
+            ) is True and _accepts_kwarg(_link_citations, "emit_unmatched_citations"):
+                cite_kwargs["emit_unmatched_citations"] = True
             cite_task = asyncio.create_task(
                 _link_citations(
                     contents,
@@ -2550,6 +2557,7 @@ async def post_parse(
             )
             if lower_headings:
                 moved = nest_below_introduction(contents.sections, lower_headings)
+                nest_run_in_labels(contents.sections)
                 _inherit_child_section_types(contents.sections, only_ids=moved)
             detected_title = contents.detected_title
             if expected_identity is None and _tagged_title_page_stands(contents):
