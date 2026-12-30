@@ -99,9 +99,13 @@ _KNOWN_WRAPPED_TLDS = frozenset(
 _PROSE_AMBIGUOUS_TLDS = frozenset(
     {"at", "be", "in", "it", "my", "no", "us", "de", "es", "se", "il"}
 )
+# Start a wrap repair only once per possible local part. Otherwise every
+# dot in a long row of initials starts another scan to the end of the row.
+_MAIL_LOCAL = r"(?<![\w.+-])[\w.+-]+@"
 # The ending can have two parts: "jdoe@west. ac.uk".
 _SPACE_WRAPPED_TLD_RE = re.compile(
-    r"([\w.+-]+@[\w.-]+\.)[ \t]+((?:(?:ac|co|com|edu|gov|net|org)\.)?[a-z]{2,3})"
+    rf"({_MAIL_LOCAL}[\w.-]+\.)[ \t]+"
+    r"((?:(?:ac|co|com|edu|gov|net|org)\.)?[a-z]{2,3})"
     r"(?=$|\.(?:$|\s)|[\s,;)\]}])"
 )
 _STANDALONE_EMAIL_LINE_RE = re.compile(r"^\s*[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\s*$")
@@ -137,7 +141,7 @@ def _repair_wrapped_emails(text: str) -> str:
     if "@" not in text:
         return text
     if "\ufffe" in text:
-        text = re.sub(r"([\w.+-]+@[\w.-]*)\ufffe([\w.-]+)", r"\1-\2", text)
+        text = re.sub(rf"({_MAIL_LOCAL}[\w.-]*)\ufffe([\w.-]+)", r"\1-\2", text)
     # A line break may have become a space during sentence assembly. Before
     # the @, insist on an email label so "Dr. lee@..." stays two words.
     text = re.sub(
@@ -145,10 +149,11 @@ def _repair_wrapped_emails(text: str) -> str:
         r"\1\2",
         text,
     )
-    text = re.sub(r"([\w.+-]+@)\s+([\w.-]+\.[A-Za-z]{2,})\b", r"\1\2", text)
+    text = re.sub(rf"({_MAIL_LOCAL})\s+([\w.-]+\.[A-Za-z]{{2,}})\b", r"\1\2", text)
     if "\n" in text or "\r" in text:
         text = re.sub(
-            r"([\w.+-]+@[\w.-]*[.-])[ \t]*\r?\n[ \t]*([A-Za-z0-9.-]+\.[A-Za-z]{2,}|[A-Za-z]{2,})\b",
+            rf"({_MAIL_LOCAL}[\w.-]*[.-])[ \t]*\r?\n[ \t]*"
+            r"([A-Za-z0-9.-]+\.[A-Za-z]{2,}|[A-Za-z]{2,})\b",
             r"\1\2",
             text,
         )
