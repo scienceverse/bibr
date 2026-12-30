@@ -313,6 +313,33 @@ def test_single_letter_middle_initial_merged_into_family_moves_to_given():
     ]
 
 
+@pytest.mark.parametrize(
+    ("given", "family", "expected"),
+    [
+        *(("Ann", f"D{sign}Doe", ("Ann", f"D{sign}Doe")) for sign in "'’‘´`′-‐‑"),
+        ("Ann", "O´Doe", ("Ann", "O´Doe")),
+        ("Ann", "Ó Doe", ("Ann", "Ó Doe")),
+        ("Ann", "O Doe", ("Ann", "O Doe")),
+        ("Ann", "O. Doe", ("Ann O.", "Doe")),
+        ("Ann", "D Doe", ("Ann D", "Doe")),
+        ("Ann", "D Orange", ("Ann", "D Orange")),
+        ("Ann", "E Doe", ("Ann E", "Doe")),
+        ("Ann", "E Sousa", ("Ann", "E Sousa")),
+    ],
+)
+def test_a_letter_of_the_surname_is_no_middle_initial(given, family, expected):
+    line = f"{given} {family}1, Mary Roe2"
+    spans = [
+        ("GIVEN", given),
+        ("FAMILY", family),
+        ("AUTHOR_MARK", "1"),
+        ("GIVEN", "Mary"),
+        ("FAMILY", "Roe"),
+        ("AUTHOR_MARK", "2"),
+    ]
+    assert _names([("text", line)], spans) == [expected, ("Mary", "Roe")]
+
+
 def test_inverted_split_byline_with_interleaved_sidebar_joins_top_to_bottom():
     # Nature Communications layout where reading order emits the lower line of
     # the right-column byline before the sidebar and the upper lines of the byline.

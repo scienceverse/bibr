@@ -56,8 +56,8 @@ def _row(text_id, text, *, top, label="text", section_id=0, font_size=9.0):
     )
 
 
-def _contents(sentences, sections=None, *, byline_scores=()):
-    """*byline_scores*: the text ids the front-role classifier calls a byline."""
+def _contents(sentences, sections=None, *, byline_scores=(), role="byline"):
+    """*byline_scores*: the text ids the front-role classifier calls a byline, or another *role*."""
     sections = sections or [_section(0, "Root")]
     summaries = [
         RegionSummary(
@@ -85,8 +85,8 @@ def _contents(sentences, sections=None, *, byline_scores=()):
             ),
             0.0,
         )
-        probs.update(byline=0.92, other=0.08)
-        scores = RoleScores(probs=probs, top="byline", confidence=0.92)
+        probs.update({"byline": 0.0, "other": 0.08, role: 0.92})
+        scores = RoleScores(probs=probs, top=role, confidence=0.92)
         predictions = FrontRolePredictions(
             {(1, text_id): scores for text_id in byline_scores}, model_version="test"
         )
@@ -249,5 +249,66 @@ def test_a_title_region_that_opens_with_an_abstract_kicker_stays_a_title():
 )
 def test_a_title_that_only_starts_with_the_word_abstract_stays_a_title(title):
     contents = _contents([_row(1, title, top=60, label="doc_title", font_size=18.0)])
+
+    assert "title" in _roles(contents)[title]
+
+
+@pytest.mark.parametrize(
+    "cited",
+    [
+        f"Kell A and Marn IB (2026) {TITLE}.",
+        f"Kell A, Marn IB, van der Orr C-D (2026) {TITLE}.",
+        f"Kell, A., & Marn, I. B. (2026). {TITLE}.",
+        f"Kell A, et al. (2026) {TITLE}.",
+        f"Kell A (2026) {TITLE}.",
+    ],
+)
+def test_the_papers_own_citation_in_a_box_roots_no_record(cited):
+    # The box beside the title repeats it. As a second title it made two records
+    # of one page, and the paper lost its title, its authors and its abstract.
+    contents = _contents(
+        [
+            _row(1, "Edited by Ola Finn, Norland University", top=40),
+            _row(2, cited, top=90, section_id=1),
+            _row(3, "J. Tides 4:26. doi: 10.1234/shelf.5678", top=120, section_id=1),
+            _row(4, "Ada Kell and Ivo B Marn", top=200, section_id=2),
+            _row(5, "Norland University, Department of Geography", top=240, section_id=2),
+            _row(6, ABSTRACT, top=300, label="abstract", section_id=2),
+        ],
+        sections=[
+            _section(0, "Root"),
+            _section(1, "CITATION", bbox=(90.0, 75.0, 500.0, 88.0)),
+            _section(
+                2, TITLE, section_type=CanonicalSection.TITLE, bbox=(90.0, 160.0, 500.0, 190.0)
+            ),
+        ],
+        byline_scores=(2,),
+        role="title",
+    )
+
+    assert "title" not in _roles(contents)[cited]
+    resolution, issues = resolve_front_matter(contents, target_required=True)
+
+    assert resolution.selection_method == "unique_block"
+    assert issues == ()
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "The tides of the northern shelf (2019) and what they carry",
+        "Sand, wind and water (2019): a survey of the northern shelf",
+    ],
+)
+def test_a_title_with_a_year_in_it_can_still_be_a_title(title):
+    contents = _contents(
+        [
+            _row(1, title, top=60),
+            _row(2, "Ada Kell and Ivo Marn", top=100),
+            _row(3, ABSTRACT, top=160, label="abstract"),
+        ],
+        byline_scores=(1,),
+        role="title",
+    )
 
     assert "title" in _roles(contents)[title]
