@@ -10,8 +10,9 @@ caption, so the heading handler builds on both lower-level handlers.
 import html as html_lib
 import logging
 import re
+import unicodedata
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -52,7 +53,7 @@ _BOLD_HEADING_MAX_WORDS = 6
 # on the opening label, a trailing '.' or ':', substantial body prose after it,
 # and either a canonical academic subheading name or explicit subsection numbering.
 _RUN_IN_STYLED_RE = re.compile(
-    r"^\s*(?P<open>(?:<(?:b|i)>){1,2})(?P<label>[^<>]{2,60}?)(?P<close>(?:</(?:b|i)>){1,2})"
+    r"^\s*(?P<open>(?:<(?:b|i)>){1,2})(?P<label>[^<>]{2,110}?)(?P<close>(?:</(?:b|i)>){1,2})"
     r"\s*(?P<punct>[.:]?)\s+(?P<rest>.+)$",
     re.DOTALL,
 )
@@ -64,8 +65,13 @@ _RUN_IN_MD_RE = re.compile(
 _RUN_IN_NUMBERED_RE = re.compile(r"^\d+(?:\.\d+)+\.?\s+[^\W\d_]")
 _RUN_IN_MIN_BODY_CHARS = 25
 _RUN_IN_MIN_BODY_WORDS = 4
-_RUN_IN_MAX_LABEL_CHARS = 45
-_RUN_IN_MAX_LABEL_WORDS = 5
+# Words of a label that is neither numbered nor in the list below.
+_RUN_IN_MAX_LABEL_WORDS = 8
+_RUN_IN_NUMBERED_MAX_WORDS = 12
+_RUN_IN_NOTE_RE = re.compile(r"(?:notes?|n\.?b\.?|abbreviations?|sources?)\b", re.IGNORECASE)
+# Between a label and its paragraph: closing brackets or quotes, emphasis marks of
+# OCR text, and the "." or ":" that ends the label.
+_AFTER_RUN_IN_LABEL_RE = re.compile(r"([)\]'\"’”]*)[*_]*\s*[.:]?[*_]*\s*")
 _RUN_IN_SUBHEADINGS = frozenset(
     {
         "analysis plan",
@@ -145,6 +151,39 @@ _RUN_IN_BLOCKED_SECTIONS = frozenset(
         CanonicalSection.KEYWORDS,
     }
 )
+
+
+class _RunIn(NamedTuple):
+    """A paragraph parted from the subheading it opens with."""
+
+    heading: str
+    body: str
+    # The body with its inline formatting, None when the source has none.
+    styled: str | None
+    # How the label is set: its tags and the mark that ends it ("<b>.").
+    print_type: str
+
+
+def _cut_label(text: str, label: str) -> tuple[str, str] | None:
+    """The printed *label* at the start of *text*, and the text behind it.
+
+    *label* comes from the marked-up copy of the region, which keeps the
+    line-end hyphens of the PDF, while *text* is repaired. So only the letters
+    and digits are compared; None when *text* starts with other ones.
+    """
+    end = 0
+    for char in filter(str.isalnum, unicodedata.normalize("NFKC", label)):
+        while end < len(text) and not text[end].isalnum():
+            end += 1
+        if text[end : end + 1] != char:
+            return None
+        end += 1
+    after = _AFTER_RUN_IN_LABEL_RE.match(text, end)
+    if after is None:
+        return None
+    return text[: after.end(1)].strip(" *_"), text[after.end() :].strip()
+
+
 # A candidate with more words that ends like a sentence is prose.
 _HEADING_MAX_SENTENCE_WORDS = 12
 _PRINTED_HEADING_MAX_WORDS = 25  # in the type of the headings
@@ -503,9 +542,10 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         # Section IDs created by section hints (Abstract, References, etc.)
         # These should not act as parents for heading-created sections.
         self._hint_section_ids: set[int] = set()
-        # Section IDs opened by inline run-in subheadings ("Participants. We...").
-        # Consecutive run-in subheadings stay siblings under their enclosing section.
-        self._run_in_section_ids: set[int] = set()
+        # Section IDs opened by inline run-in subheadings ("Participants. We..."), and
+        # how each label is set (``_RunIn.print_type``). Consecutive run-in
+        # subheadings stay siblings under their enclosing section.
+        self._run_in_types: dict[int, str] = {}
 
         # First doc_title on page 1 (used as authoritative paper title)
         self._detected_title: str | None = None
@@ -1324,16 +1364,17 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         *,
         page_number: int,
         from_ocr: bool,
-    ) -> tuple[str, str, str | None] | None:
+    ) -> _RunIn | None:
         """Split a formatted run-in subheading (``<b>Participants.</b> We recruited...``).
 
-        Returns ``(heading, body_text, body_styled)`` when a body paragraph inside a
-        regular body section opens with a bold/italic canonical subheading (or numbered
-        subsection) followed by ``.`` or ``:`` and substantial regular prose. Never
-        splits title/front-matter, structured abstracts, reference lists, or carry-over
-        continuations.
+        Returns the parts when a body paragraph inside a regular body section opens
+        with a bold/italic canonical subheading (or numbered subsection) followed by
+        ``.`` or ``:`` and substantial regular prose. Behind such a subheading, any label
+        in the same type is the next one ("Lyric Recall Task." after "Questionnaires.");
+        a label in another type belongs to the subsection. Never splits
+        title/front-matter, structured abstracts or reference lists.
         """
-        if self._current_section_id <= 0 or self._carry_over.text:
+        if self._current_section_id <= 0:
             return None
         if self._is_reference_list_section(self._current_section_id):
             return None
@@ -1348,7 +1389,6 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
         ):
             return None
         from bibr.structure.section_classifier import _classify_lookup
-        from bibr.utils.inline_markup import plain_text
 
         # Walk the ancestor chain: reject anything inside Abstract/References/Keywords
         # (including structured abstract subsections such as "Abstract -> Methods")
@@ -1369,10 +1409,7 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
                 CanonicalSection.KEYWORDS,
             ):
                 return None
-            if (
-                node.section_id not in self._run_in_section_ids
-                and node_type in _RUN_IN_ALLOWED_SECTIONS
-            ):
+            if node.section_id not in self._run_in_types and node_type in _RUN_IN_ALLOWED_SECTIONS:
                 in_allowed = True
             parent_id = node.parent_section_id
             node = by_id.get(parent_id) if parent_id else None
@@ -1397,35 +1434,45 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             m = _RUN_IN_STYLED_RE.match(styled)
             if m is None:
                 return None
-            raw_label = html_lib.unescape(m.group("label")).strip()
-            punct = m.group("punct")
+            printed = html_lib.unescape(m.group("label")).strip()
             rest_styled = m.group("rest").strip()
-            body_text = plain_text(rest_styled).strip()
         elif from_ocr:
             m = _RUN_IN_MD_RE.match(text)
             if m is None:
                 return None
-            raw_label = m.group("label").strip()
-            punct = m.group("punct")
-            body_text = m.group("rest").strip()
+            printed = m.group("label").strip()
         else:
             return None
 
         # Must terminate the run-in heading with '.' or ':' (either inside or right after tags).
-        has_sep = punct in (".", ":") or raw_label.endswith((".", ":"))
-        if not has_sep:
+        mark = m.group("punct") or printed[-1:]
+        if mark not in (".", ":"):
             return None
-        label = raw_label.rstrip(".:").strip()
-        if not label or len(label) > _RUN_IN_MAX_LABEL_CHARS or "\n" in label:
+        parted = _cut_label(text, printed)
+        if parted is None:
+            return None
+        label, body_text = parted
+        if not label or "\n" in label:
             return None
         if "[" in label or "]" in label or _BULLET_ROW_RE.match(label):
             return None
-        words = label.split()
-        if not (1 <= len(words) <= _RUN_IN_MAX_LABEL_WORDS):
+
+        print_type = m.group("open") + mark
+        is_numbered = bool(_RUN_IN_NUMBERED_RE.match(label))
+        is_next = self._run_in_types.get(
+            self._current_section_id
+        ) == print_type and not _RUN_IN_NOTE_RE.match(label)
+        if not (is_numbered or is_next or normalize_text(label) in _RUN_IN_SUBHEADINGS):
             return None
-        if not (label[0].isupper() or _RUN_IN_NUMBERED_RE.match(label)):
+        most_words = _RUN_IN_NUMBERED_MAX_WORDS if is_numbered else _RUN_IN_MAX_LABEL_WORDS
+        if len(label.split()) > most_words:
             return None
-        if self._is_implausible_heading(label):
+        if not (label[0].isupper() or is_numbered):
+            return None
+        if (
+            self._classify_heading_disposition("paragraph_title", label)
+            != HeadingDisposition.SECTION_HEADING
+        ):
             return None
 
         # Require substantial unstyled body prose after the run-in label.
@@ -1436,13 +1483,7 @@ class HeadingHandlersMixin(MediaHandlersMixin, TextHandlersMixin):
             return None
         if rest_styled and re.fullmatch(r"(?:<(?:b|i)>)+.*(?:</(?:b|i)>)+", rest_styled, re.DOTALL):
             return None
-
-        norm = normalize_text(label)
-        is_known = norm in _RUN_IN_SUBHEADINGS
-        is_numbered = bool(_RUN_IN_NUMBERED_RE.match(label))
-        if not (is_known or is_numbered):
-            return None
-        return label, body_text, rest_styled
+        return _RunIn(label, body_text, rest_styled, print_type)
 
     def _apply_outline_hierarchy(self) -> None:
         """Override heading levels from the PDF outline (bookmarks) when enabled.
