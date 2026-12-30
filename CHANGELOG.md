@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-29
+## [0.10.0] - 2027-01-04
 
 bibr reads papers better in every mode. The largest steps are in Standard mode, which
 needs no language model, and in scanned papers. This release compares itself with 0.9.6.
@@ -28,13 +28,24 @@ needs no language model, and in scanned papers. This release compares itself wit
 - **Long runs** publish their results every 10 minutes, and need less time and memory on a CPU.
 - `--ocr` and `--llm` can be turned on separately. `--xl` still means both.
 
-In the Standard-mode release check on 420 open papers (120 development papers and 300 public
-JATS papers) against 0.9.5/0.9.6 with scorer version 9, every automated release gate passes:
-corresponding-author accuracy rises from 93.8% to 98.3% (+4.5 pts), exact affiliations from
-88.7% to 93.1% (+4.4 pts) on the 300 JATS papers and from 84.1% to 88.2% (+4.1 pts) on the
-120 development papers, table structure TEDS rises +1.5 pts (43 wins / 20 losses), and table
-p-values reaching Metacheck/pytacheck rise by 245 across the 420 papers. All results are on
-the [limitations page](LIMITATIONS.md).
+In the Standard-mode CPU check on 420 open papers (120 development papers and 300 public
+JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23a0`):
+- **300 public JATS papers:** pass rate rises from 99.3% to 100.0% (298 to 300/300),
+  corresponding-author accuracy from 93.4% to 99.0% (+5.5 pts, p = 0.0002, 16 wins / 0 losses),
+  exact affiliations from 88.1% to 93.3% (+5.3 pts), and exact reference counts from 88.3% to
+  97.3% (+9.0 pts).
+- **120 development papers:** pass rate rises from 111 to 112/120 (93.3%), matched-table TEDS
+  from 85.3% to 89.8% (+4.5 pts, p = 0.004, 58 wins / 15 losses), table cell text F1 from 76.7%
+  to 88.1% (+11.3 pts), numeric cell F1 from 79.1% to 90.2% (+11.1 pts), exact author–affiliation
+  pairs from 76.5% to 84.8% (+8.3 pts), strict in-text citation F1 from 71.1% to 77.6% (+6.5 pts),
+  figure-link F1 from 66.8% to 73.3% (+6.5 pts), table-link F1 from 78.6% to 82.2% (+3.6 pts),
+  and body shingle recall from 89.6% to 92.4% (+2.8 pts; body unigram precision moves from 79.5%
+  to 79.2% as newly recovered edge and section lines shift boundaries).
+- **Downstream reader:** table p-values reaching Metacheck/pytacheck rise by 338 across the 420
+  papers (3,482 to 3,820).
+- Against pre-release `main` (`53a62a0e`), all four Standard-mode scorer gates pass (matched-table
+  TEDS 88.1% to 89.8%, directional at p = 0.45). Full results are on the
+  [limitations page](LIMITATIONS.md).
 
 **When you upgrade**
 
@@ -78,6 +89,14 @@ the [limitations page](LIMITATIONS.md).
 - **OCR and language model separately.** `--ocr` reads scanned PDFs, `--llm` asks a language
   model, `--xl` does both. `--no-ocr` reads the text of the PDF even when an OCR backend is
   configured. The Python API takes booleans for `ocr` and `llm`.
+- **Opt-in hybrid text-layer reading in OCR runs (`OCR_HYBRID_TEXT_LAYER=true`, default `false`).**
+  When enabled alongside `--ocr` or `--xl`, born-digital pages keep native text, headings, captions,
+  and accepted AE3-TL tables while routing scans, broken fonts, display formulas, and doubtful tables
+  to VLM OCR with automatic text-layer fallback.
+- **Opt-in unmatched author-year citations (`EXPORT_UNMATCHED_CITATIONS=true`, default `false`).**
+  When enabled, emits `xref` rows with `target_id: null` for plausible parenthetical, `et al.`, or
+  co-author citations that lack a bibliography match in papers passing a heuristic bibliography-completeness
+  check.
 - **Tables to check.** `VAL_TABLE_SUSPECT` in `extraction.validation.issues` names the tables
   whose numbers may stand in the wrong row or column, with their pages and, in `evidence_ids`,
   their `table_id`. `bibr chew`, `bibr inspect` and the demo show it. It never holds back a result.
@@ -293,8 +312,10 @@ the [limitations page](LIMITATIONS.md).
   type, also in BibTeX, RIS and CSL-JSON files. A web address in the list no longer ends it.
 - **Citations.** In 165 papers nobody had looked at before, 99.0% are linked to the right reference, before
   97.8%, and 106 of 164 papers have no mistake there, before 82. New are numbers in parentheses, raised
-  numbers with only spaces between them, organisations by their short form, and citations that a page break
-  cuts in two. Citations in captions and footnotes are linked, and so are the figures and tables they name.
+  numbers with only spaces between them, bracketed citations carrying page or section locators
+  (`[25, p. 295]`, `[25, с. 254]`, `[25, S. 12]`, `[1, 5, p. 12]`), organisations by their short form,
+  and citations that a page break cuts in two. Citations in captions and footnotes are linked, and so
+  are the figures and tables they name.
 - **Authors of cited works.** Surnames keep their particles and all their words ("A. Van Doe", "B. Roe Poe").
   Lists with a lost comma, four initials ("Doe ABCD"), Chinese names or one odd entry are split, too: in 474
   papers kept for this test, 6 lists of several authors stay in one piece, 237 before. Organizations such as
@@ -307,7 +328,8 @@ the [limitations page](LIMITATIONS.md).
 - **Letters and signs that fonts name wrongly or not at all** are read as printed: formulas of Springer and
   BioMed Central, statistics in APA's journals (`p < .001` was `p .001`), Greek letters and minus signs from
   Symbol fonts, "fi" and "ff" in Hindawi, Royal Society of Chemistry and Frontiers papers and in PDFs from
-  Microsoft Word, accents in papers of Elsevier, ACS and Frontiers.
+  Microsoft Word, macOS Quartz Calibri `ti`/`ft`/`tt` ligatures mapped to ASCII punctuation (`Popula;on`,
+  `ar*cle`, `Par$cipants`), and accents in papers of Elsevier, ACS and Frontiers.
 - **Lines are complete and stand once.** A line that no text box holds, or that runs through the edge of a
   box, is read whole, with its first and last letters. A line that two boxes hold is read once; it stood
   twice in one paper in five.
@@ -340,6 +362,10 @@ the [limitations page](LIMITATIONS.md).
   each input path to its outcome; `pair_pdf=False` processes every path on its own.
 - Parquet readers take every table from the same version of a paper. `bibr export-json` checks an export
   before it writes it.
+- `.bibr` archive and folder commands (`read_archive`, `bibr tables`, `bibr references`, `bibr pack`,
+  `bibr export-json`) read subfolders recursively, ignore `.core.bibr` checkpoints unless explicitly named,
+  isolate single-paper packing failures, cap repeated-text decoding at 256 million characters per paper,
+  and refuse folders that mix `.bibr` archives with JSON/JSONL exports to avoid double-counting.
 - Computers with and without AVX-512 can share a home directory.
 - On Windows without the right to make symbolic links, the sentence model runs as fast as elsewhere.
 - Papers with unfinished formula or table recognition carry `OCR_SPECIALIST_FAILED` and are not cached, so the
