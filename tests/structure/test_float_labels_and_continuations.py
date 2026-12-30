@@ -604,3 +604,44 @@ class TestContinuationTableNormalization:
             parsed = parse_table({"html": tbl.tbl_html, "contents": tbl.contents, "header_rows": 1})
             assert (parsed.n_rows, parsed.n_cols, parsed.header_rows) == (4, 3, 1)
             assert [c.text for c in parsed.grid[2]] == ["Calcium", "ND - 74,185", "USGS"]
+
+    def test_reordered_same_width_continuation_headers_stay_separate_tables(self) -> None:
+        """A continuation page that swaps column order (Item|M|p -> Item|p|M) must not merge."""
+        first_html = (
+            "<table><thead><tr><th>Item</th><th>M</th><th>p</th></tr></thead>"
+            "<tbody><tr><td>A</td><td>10</td><td>0.01</td></tr></tbody></table>"
+        )
+        second_html = (
+            "<table><thead><tr><th>Item</th><th>p</th><th>M</th></tr></thead>"
+            "<tbody><tr><td>B</td><td>0.03</td><td>12</td></tr></tbody></table>"
+        )
+        # 1) Inline parse_media grouping must keep the two parts as separate tables.
+        parser = PDFParser(
+            [
+                [
+                    _region(0, "table_title", "Table 1. Scores", [80, 100, 900, 130]),
+                    _region(1, "table", first_html, [80, 150, 900, 880]),
+                ],
+                [
+                    _region(0, "table_title", "Table 1 (Continued)", [80, 80, 900, 110]),
+                    _region(1, "table", second_html, [80, 130, 900, 420]),
+                ],
+            ]
+        )
+        contents = parser.parse()
+        assert len(contents.tables) == 2
+        assert contents.tables[0].contents == [["Item", "M", "p"], ["A", "10", "0.01"]]
+        assert contents.tables[1].contents == [["Item", "p", "M"], ["B", "0.03", "12"]]
+
+        # 2) Post-assembly floats_normalize must also keep them separate.
+        df1 = pd.DataFrame([["A", "10", "0.01"]], columns=["Item", "M", "p"])
+        df2 = pd.DataFrame([["B", "0.03", "12"]], columns=["Item", "p", "M"])
+        out, _remap = merge_table_continuations_with_remap(
+            [
+                _tbl(1, 1, "Table 1. Scores", df1, first_html),
+                _tbl(2, 2, "Table 1 (Continued)", df2, second_html),
+            ]
+        )
+        assert len(out) == 2
+        assert out[0].contents == [["Item", "M", "p"], ["A", "10", "0.01"]]
+        assert out[1].contents == [["Item", "p", "M"], ["B", "0.03", "12"]]
