@@ -15,7 +15,7 @@ from bibr.paper_contents import (
     PaperSentence,
     Provenance,
 )
-from bibr.schemas import FrontMatterResult, FrontMatterSegment
+from bibr.schemas import FrontMatterResult, FrontMatterSegment, TitleKeywordsLLM
 from bibr.structure.implicit_sections import (
     _apply_boundaries,
     _apply_positional_abstract_fallback,
@@ -3918,3 +3918,28 @@ def test_no_abstract_is_made_of_a_letter():
         _apply_positional_abstract_fallback(contents)
         types = {section.section_type for section in contents.sections}
         assert (CanonicalSection.ABSTRACT in types) is not found_none
+
+
+@pytest.mark.parametrize(
+    ("read", "made"),
+    [
+        (None, True),
+        (" ".join(LETTER), True),
+        # A cover prints the title in two languages, and the page after it the abstract.
+        (
+            "The herons of the plain nest where the reeds are tallest and leave when the water "
+            "rises in spring, so their number tells how the reeds have fared.",
+            False,
+        ),
+    ],
+)
+def test_no_abstract_is_made_of_a_cover_when_it_was_read_on_another_page(read, made):
+    title = PaperSection(1, "Paper Title", 1, 0, CanonicalSection.TITLE, 1.0, "title")
+    methods = PaperSection(2, "Methods", 1, 0, CanonicalSection.METHODS, 1.0, "exact_alias")
+    rows = [PaperSentence(n + 1, text, 1, n + 1, page_number=1) for n, text in enumerate(LETTER)]
+    rows.append(PaperSentence(5, "We counted the reeds.", 2, 5, page_number=2))
+    contents = _make_contents([title, methods], rows)
+    contents.front_tagger_result = TaggedFrontMatter(TitleKeywordsLLM(abstract=read), None)
+    _apply_positional_abstract_fallback(contents)
+    types = {section.section_type for section in contents.sections}
+    assert (CanonicalSection.ABSTRACT in types) is made
