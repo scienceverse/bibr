@@ -389,6 +389,72 @@ def test_ref_line_stream_sorts_interleaved_two_column_separate_regions():
     assert [ln.column for ln in stream.lines] == [0, 0, 1, 1]
 
 
+def test_ref_geometry_keeps_the_order_of_a_three_column_page():
+    # Pdfium emitted the columns one after the other. A sort that knows two
+    # columns would weave two of them together.
+    texts = [
+        f"{column} {n}: Author ({2000 + n})."
+        for column in ("One", "Two", "Three")
+        for n in (1, 2, 3)
+    ]
+    chars: list = []
+    for i, text in enumerate(texts):
+        chars += _chars(text, y=700.0 - 20.0 * (i % 3), x0=50.0 + 180.0 * (i // 3))
+        chars.append(("\n", (0, 0, 0, 0)))
+    assert [ln.text for ln in group_chars_into_lines(chars, page=3)] == texts
+
+
+def test_ref_line_stream_keeps_the_order_of_a_three_column_page():
+    # The columns of a page of JACC: Advances, with a box per entry.
+    texts = [
+        f"{n}. {name}, {name[0]}. ({2000 + n}). Study {n}."
+        for n, name in enumerate(("Adams", "Baker", "Clark", "Davis", "Evans", "Flynn"), start=1)
+    ]
+    boxes = [
+        (left, top, left + 280.0, top + 90.0)
+        for left in (70.0, 360.0, 650.0)
+        for top in (64.0, 206.0)
+    ]
+    contents = PaperContents(
+        sentences=[
+            PaperSentence(
+                text_id=idx,
+                text=text,
+                section_id=1,
+                paragraph_id=idx,
+                page_number=1,
+                provenance=[Provenance(page_no=1, bbox=box)],
+                region_meta={
+                    "region_type": "reference_content",
+                    "region_page": 1,
+                    "region_index": idx,
+                },
+            )
+            for idx, (box, text) in enumerate(zip(boxes, texts, strict=True))
+        ],
+        sections=[
+            PaperSection(0, "Root", 0, None, CanonicalSection.UNKNOWN),
+            PaperSection(1, "References", 1, 0, CanonicalSection.REFERENCES),
+        ],
+        tables=[],
+        links=[],
+        sections_text={},
+        region_summaries=[
+            RegionSummary(page=1, index=idx, label="reference_content", bbox=box)
+            for idx, box in enumerate(boxes)
+        ],
+        ref_page_lines=[],
+    )
+    ref_df = contents.sentences_df[contents.sentences_df["section_id"] == 1]
+
+    stream = build_line_stream(contents, ref_df)
+    assert stream is not None
+    assert [ln.text for ln in stream.lines] == texts
+    assert [ln.column for ln in stream.lines] == [0, 0, 1, 1, 2, 2]
+    # The rows behind the entries keep the same order.
+    assert ex._in_column_order(ref_df, contents)["text"].tolist() == texts
+
+
 # ---------------------------------------------------------------------------
 # 1C. Unnumbered CJK & Korean (Hangul) reference segmentation
 # ---------------------------------------------------------------------------

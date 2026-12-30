@@ -583,7 +583,7 @@ def _order_two_column_indices(
     """Return ``(ordered_indices, column_by_index)`` in layout-space column-then-y order.
 
     Layout boxes are ``(x0, top, x1, bottom)`` with ``top`` increasing downward.
-    Returns ``None`` when the boxes do not form a 2-column layout.
+    Returns ``None`` when the boxes do not form a 2-column layout, as on a page of three columns.
     """
     x_split = _find_layout_two_column_split(
         [(b[0], b[1], b[2], b[3], t) for b, t in zip(boxes, texts, strict=True)]
@@ -614,6 +614,12 @@ def _order_two_column_indices(
         else:
             right.append(idx)
             columns[idx] = 1
+
+    # A side that splits again makes three columns or more. Sorted as two, their
+    # lines would be woven together, so the page keeps its order.
+    for side in (left, right):
+        if _find_layout_two_column_split([(*boxes[i], texts[i]) for i in side]) is not None:
+            return None
 
     # Preserve original intra-box line order for lines sharing a bbox via idx tie-break.
     spanning.sort(key=lambda i: (boxes[i][1], boxes[i][0], i))
