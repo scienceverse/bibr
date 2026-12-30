@@ -611,6 +611,37 @@ class TestPhase26JatsNative:
         assert ref.is_in_press is True
         assert ref.publisher == "Academic Press"
 
+    @pytest.mark.parametrize(
+        ("comments", "note"),
+        [
+            # Some publishers print the names of their links as comments of the entry.
+            ("<comment>doi</comment><comment>Medline</comment>", None),
+            ("<comment>doi: 10.1000/abc</comment>", None),
+            ("<comment>https://doi.org/10.1000/ABC</comment>", None),
+            ("<comment>Available from: https://example.org/report</comment>", None),
+            ("<comment>Accessed</comment>", None),
+            # Another link and words of its own stay.
+            ("<comment>doi: 10.1000/other</comment>", "doi: 10.1000/other"),
+            ("<comment>doi</comment><comment>Epub 2020 May 1</comment>", "Epub 2020 May 1"),
+            ("<comment>Accessed May 1, 2020</comment>", "Accessed May 1, 2020"),
+        ],
+    )
+    def test_a_comment_that_only_names_the_link_is_no_note(self, comments, note):
+        xml = f"""<?xml version="1.0"?>
+        <article xmlns:xlink="http://www.w3.org/1999/xlink">
+          <front><article-meta><title-group><article-title>T</article-title></title-group></article-meta></front>
+          <body><sec><title>Intro</title><p>Body.</p></sec></body>
+          <back><ref-list><ref id="r1"><element-citation publication-type="journal">
+            <article-title>Statistical Methods</article-title><source>Stats</source><year>2020</year>
+            <pub-id pub-id-type="doi">10.1000/abc</pub-id>
+            <ext-link ext-link-type="uri" xlink:href="https://example.org/report">Report</ext-link>
+            {comments}
+          </element-citation></ref></ref-list></back>
+        </article>"""
+        contents = JatsParser(xml.encode()).parse()
+        assert contents.native_references is not None
+        assert contents.native_references[0].note == note
+
 
 class TestPhase26DocxOmmlAndTables:
     def test_recursive_omml_structures_and_unicode_superscripts(self):
@@ -759,6 +790,26 @@ class TestPhase26DocxOmmlAndTables:
             ["Metric", "Arm A / Mean", "Arm A / SD"],
             ["", "1.25", "0.15"],
         ]
+
+    def test_docx_table_with_every_row_marked_as_header_keeps_its_rows(self):
+        docx = pytest.importorskip("docx")
+        from docx.oxml import OxmlElement
+
+        from bibr.input.docx_native import DocxParser
+
+        rows = [["", "M", "SD"], ["Men", "1.2", "0.3"], ["Women", "1.4", "0.5"]]
+        doc = docx.Document()
+        table = doc.add_table(rows=3, cols=3)
+        for cells, row in zip(rows, table.rows, strict=True):
+            row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+            for text, cell in zip(cells, row.cells, strict=True):
+                cell.text = text
+        buf = io.BytesIO()
+        doc.save(buf)
+
+        (tbl,) = DocxParser(buf.getvalue()).parse().tables
+        assert tbl.contents == rows
+        assert tbl.header_rows == 1
 
 
 class TestPhase26DoiIdentityRepositories:

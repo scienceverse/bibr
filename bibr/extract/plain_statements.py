@@ -293,21 +293,30 @@ _RUNNING_TEXT = frozenset(
         CanonicalSection.DISCUSSION,
     }
 )
-# Literature-review, results and discussion prose often describe prior or cited studies'
-# approvals ("Previous studies were approved by the ethics committee").
-_NO_ETHICS_SECTIONS = frozenset(
+# These sections also tell of others' work: "Previous studies were approved by the ethics
+# committee." The paper's own approval can stand in them, too, so only such a sentence is
+# passed over. The type of a section is a model's guess.
+_TELLS_OF_OTHERS = frozenset(
     {
         CanonicalSection.INTRODUCTION,
         CanonicalSection.RESULTS,
         CanonicalSection.DISCUSSION,
     }
 )
+_OTHERS_STUDY = re.compile(
+    r"\b(?:cited|earlier|existing|other|past|previous|prior|reviewed|several|some|such|those)\s+"
+    r"(?:\w+\s+){0,2}?(?:articles?|experiments?|papers?|research|stud(?:ies|y)|surveys?|"
+    r"trials?|work)\b|\bet\s+al\b",
+    re.IGNORECASE,
+)
 
 
 def _rank_in(field: str, text: str, section_type: CanonicalSection | None) -> int:
     running = section_type in _RUNNING_TEXT
     if field == "ethics_statement":
-        return 0 if section_type in _NO_ETHICS_SECTIONS else _ethics_rank(text)
+        if section_type in _TELLS_OF_OTHERS and _OTHERS_STUDY.search(text):
+            return 0
+        return _ethics_rank(text)
     if field == "funding_statement":
         return _funding_rank(text, running=running)
     return 0 if running else _interests_rank(text)

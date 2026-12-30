@@ -1294,7 +1294,7 @@ def _year_led_title_reference(ref: PaperReference, citation: str) -> PaperRefere
 # Prefix placed in ``PaperReference.note`` for numbered references where NER
 # yielded neither title nor authors (even after ``lone_container_as_title``).
 # Preserving the slot retains numbered bibliography cardinality so downstream
-# numeric citation links never shift off-by-one.
+# numeric citation links never shift off-by-one. ``extract`` takes it off again.
 _UNRESOLVED_NER_SLOT_PREFIX = "[unresolved_ner_slot"
 _UNRESOLVED_NER_SLOT_RE = re.compile(r"^\[unresolved_ner_slot(?:\s+#\d+)?\]\s*")
 _BARE_LOCATOR_FRAGMENT_RE = re.compile(
@@ -2389,6 +2389,10 @@ class ReferenceExtractor:
             duplicate_reasons=duplicate_reasons,
             source_record_count=source_record_count,
         )
+        for ref in all_refs:
+            if _is_preserved_unresolved_slot(ref):
+                # The mark has done its work; the note keeps the entry as it is printed.
+                ref.note = _unresolved_slot_raw_text(ref) or None
         logger.info(f"Extracted {len(all_refs)} references")
         return all_refs
 

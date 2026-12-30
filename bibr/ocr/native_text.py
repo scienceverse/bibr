@@ -270,9 +270,7 @@ _FONT_STYLE_SUFFIX_RE = re.compile(
     r"condensed|narrow|book|heavy|thin|mt|ps|std|pro|it|bd|bi|rg|lt))+$",
     re.IGNORECASE,
 )
-_FONT_CAMEL_STYLE_RE = re.compile(
-    r"(?:bolditalic|boldoblique|bold|italic|oblique|regular|roman|mt|ps)+$"
-)
+_FONT_CAMEL_STYLE_RE = re.compile(r"(?:bold|italic|oblique|regular|roman|mt|ps)+$")
 # pdfium returns a glyph its font leaves unmapped as the raw char code, so a
 # font that draws a symbol at a low code puts a C0 control char in the text.
 # Cambridge's fonts (Psychological Medicine) draw the minus sign at code 1 or

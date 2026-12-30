@@ -116,6 +116,13 @@ _JATS_IN_PRESS_RE = re.compile(
     r"|ahead\s+of\s+print|to\s+appear)\b",
     re.IGNORECASE,
 )
+# How a comment names the link of its entry: "doi", "Medline", "Available from: ...".
+_LINK_LABEL_RE = re.compile(
+    r"https?://(?:dx\.)?doi\.org/"
+    r"|\b(?:available(?:\s+(?:online|at|from))?|retrieved\s+from|doi|medline|pubmed|crossref"
+    r"|google\s+scholar|url|link|accessed|isbn)\b",
+    re.IGNORECASE,
+)
 _MONTH_NAME_TO_NUM: dict[str, int] = {
     "jan": 1,
     "january": 1,
@@ -142,6 +149,15 @@ _MONTH_NAME_TO_NUM: dict[str, int] = {
     "dec": 12,
     "december": 12,
 }
+
+
+def _says_more_than_its_link(comment: str, *links: str | None) -> bool:
+    """Whether a reference's comment holds text besides the entry's own links and their labels."""
+    rest = comment.casefold()
+    for link in links:
+        if link:
+            rest = rest.replace(link.casefold(), " ")
+    return any(char.isalnum() for char in _LINK_LABEL_RE.sub(" ", rest))
 
 
 def _parse_month_num(raw: str) -> int | None:
@@ -3468,7 +3484,11 @@ class JatsParser:
             )
 
         note_parts = [
-            txt for el in ec.iter() if _ln(el) in ("comment", "annotation") and (txt := _text(el))
+            txt
+            for el in ec.iter()
+            if _ln(el) in ("comment", "annotation")
+            and (txt := _text(el))
+            and _says_more_than_its_link(txt, doi, url)
         ]
         note = "; ".join(note_parts) or None
 

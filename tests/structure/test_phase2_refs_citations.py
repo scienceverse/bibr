@@ -6,6 +6,7 @@ linking, and bare Unicode superscript citations.
 
 from __future__ import annotations
 
+import pandas as pd
 import pytest
 
 from bibr.config import GlobalSettings
@@ -815,6 +816,112 @@ async def test_bare_unicode_superscript_citations_link_cleanly_and_block_math_ex
     strip_citation_superscripts(body + ref_rows, _body_and_ref_sections(), receipt, xrefs)
     assert body[0].text == "Several longitudinal studies¹⁻³ support this conclusion."
     assert body[3].text.startswith("Each plot covered 10 m² and 25 cm³ at 10⁻³ M")
+
+
+async def _raised_links(*texts, entries=9, numbered=True):
+    """The works that the raised digits of *texts* are linked to, one row for each text."""
+    refs = [_ref(i, text_id=100 + i) for i in range(1, entries + 1)]
+    ref_rows = [
+        PaperSentence(
+            text_id=100 + i,
+            text=f"{i}. Smith A. Study {i}." if numbered else f"Smith A. Study {i}.",
+            section_id=2,
+            paragraph_id=2,
+        )
+        for i in range(1, entries + 1)
+    ]
+    body = [_sent(i, text) for i, text in enumerate(texts)]
+    xrefs, _receipt = await detect_bib_xrefs_with_receipt(
+        body + ref_rows, _body_and_ref_sections(), refs
+    )
+    raised = "\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079"
+    return [
+        [x.xref_id for x in xrefs if x.text_id == i and set(x.contents) & set(raised)]
+        for i in range(len(texts))
+    ]
+
+
+async def test_a_square_is_no_citation_in_a_paper_that_cites_in_brackets():
+    texts = [
+        "To test linearity, we added a quadratic term (age²) to the full model.",
+        "The formula was: α = (K / (K-1)) * ((Sy² - ΣSi²) / Sy²).",
+        "A live-cell 3D-SIM³ picture of the formation is shown.",
+        "Others report the same [1].",
+        "It was found before [2, 3].",
+        "The scale is from earlier work [4].",
+    ]
+
+    assert await _raised_links(*texts) == [[], [], [], [], [], []]
+
+
+async def test_marks_of_addresses_and_single_squares_are_no_citations():
+    texts = [
+        "Institute of Attention, Barcelona, Spain ² College of Psychology ³ University",
+        "We added the semi-partial R-square (Rsp²) when an effect was found.",
+    ]
+
+    assert await _raised_links(*texts, numbered=False) == [[], []]
+
+
+@pytest.mark.parametrize(
+    ("texts", "entries", "links"),
+    [
+        # Marks for most of a short list, without a group.
+        (["It is known.¹", "Others agree.²", "It holds for children.³"], 5, [[1], [2], [3]]),
+        # The same marks in a long list can be the notes of a page.
+        (["It is known.¹", "Others agree.²", "It holds for children.³"], 9, [[], [], []]),
+        # OCR writes the marks of one paper in two ways.
+        (
+            ["It is known $ ^{1,4} $.", "Others agree $ ^{5} $.", "It holds for children.³"],
+            9,
+            [[], [], [3]],
+        ),
+    ],
+)
+async def test_a_paper_has_to_cite_with_raised_digits_more_than_once(texts, entries, links):
+    assert await _raised_links(*texts, entries=entries) == links
+
+
+async def test_the_note_of_an_unread_entry_is_its_print_without_the_internal_mark(monkeypatch):
+    entries = [
+        "1. Smith A. First study on memory. Nature. 2019;570:10-15.",
+        "2. http://en.example.org/wiki/Dar_es_salaam. Accessed on 18th December, 2015.",
+        "3. Jones B. Third study on attention. Science. 2021;372:20-25.",
+    ]
+
+    class _Parser:
+        def parse_batch(self, texts, batch_size=32):
+            return [
+                {"authors": "Smith A", "title": "First study on memory", "year": 2019}
+                if "Smith" in text
+                else {"authors": "Jones B", "title": "Third study on attention", "year": 2021}
+                if "Jones" in text
+                else {}
+                for text in texts
+            ]
+
+    async def segments(_text, _strategy):
+        return entries
+
+    monkeypatch.setattr(ex, "_get_ner_parser", lambda *_a: _Parser())
+    contents = _contents(
+        [("References", CanonicalSection.REFERENCES)], [(1, 9, text) for text in entries]
+    )
+    extractor = ex.ReferenceExtractor(
+        contents=contents,
+        file_hash="x",
+        settings=GlobalSettings(),
+        seg_strategy="geom",
+        parse_strategy="ner",
+    )
+    monkeypatch.setattr(extractor, "_segment_references", segments)
+
+    refs = await extractor.extract(pd.DataFrame({"text": entries, "page_number": [9] * 3}))
+
+    assert [ref.bib_id for ref in refs] == [1, 2, 3]
+    assert refs[1].title == ""
+    assert refs[1].note == entries[1].removeprefix("2. ")
+    assert refs[1].text_id == 2
 
 
 def test_merged_numbered_gap_detects_swallowed_entry_and_dash_list_rejoins_tail():

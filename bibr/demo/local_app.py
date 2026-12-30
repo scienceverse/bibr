@@ -26,7 +26,7 @@ from html import escape as _esc
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NotRequired, Protocol, TypedDict
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote
 
 import gradio as gr
 
@@ -1725,17 +1725,13 @@ def _build_status_summary(ocr_backend: str | None, mode: str, llm_backend: str |
 
 
 def _display_url(raw: str | None) -> str | None:
-    """Return *raw* stripped of any embedded userinfo for display in the settings panel."""
-    if not raw or not str(raw).strip():
-        return None
-    parts = urlsplit(str(raw).strip())
-    if not parts.scheme and not parts.netloc:
-        return str(raw).strip()
-    host = parts.hostname or ""
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    netloc = f"{host}:{parts.port}" if parts.port is not None else host
-    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    """*raw* for the settings panel, without a user name, a password or a query.
+
+    The address can be wrong or lack its scheme, so it is cut as text and not parsed.
+    """
+    scheme, separator, rest = str(raw or "").strip().rpartition("://")
+    address = re.split(r"[?#]", rest.rpartition("@")[2], maxsplit=1)[0]
+    return f"{scheme}{separator}{address}" if address else None
 
 
 def _active_preset_label(pipeline_state: Mapping[str, Any]) -> str | None:

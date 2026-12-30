@@ -339,6 +339,31 @@ def test_decode_otsl_sanitizes_fenced_raw_html_table_and_handles_unclosed_html()
     assert res_trunc.html == "<table><tr><td>A</td><td>1</td></tr></table>"
 
 
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [
+        ("<5", "&lt;5"),
+        ("<LLOQ", "&lt;LLOQ"),
+        ("<n.d.>", "&lt;n.d.&gt;"),
+        ("R&D", "R&amp;D"),
+        ("a &lt; b &amp; c &#945;", "a &lt; b &amp; c &#945;"),
+        ("<div><u>x</u></div>", "x"),
+    ],
+)
+def test_less_than_and_ampersand_stay_in_the_cells_of_a_raw_html_table(cell, expected):
+    result = decode_otsl(f"<table><tr><td>{cell}</td><td>1</td></tr></table>")
+
+    assert result.html == f"<table><tr><td>{expected}</td><td>1</td></tr></table>"
+    assert result.warnings == ()
+
+
+def test_a_note_behind_a_raw_html_table_does_not_leave_it_unclosed():
+    raw = "<table><tr><td>A</td><td>1</td></tr></table>\nNote: values are means."
+
+    assert check_otsl_completeness(raw).complete
+    assert decode_otsl(raw).warnings == ()
+
+
 def test_decode_otsl_isolates_single_malformed_span_keeping_valid_spans_and_headers():
     # Row 0 has a valid colspan="2" spanner, row 1 is a valid header row,
     # row 2-3 has a valid rowspan="2" on "Cohort", and row 4 has ONE stray <lcel> in col 0!

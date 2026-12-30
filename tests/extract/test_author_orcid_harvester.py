@@ -345,6 +345,19 @@ def test_icons_can_stand_in_front_of_the_names():
     assert _owners(names, lines, links[1:]) == {"Vance": IDS[1]}
 
 
+def test_the_place_of_the_first_icon_can_fall_into_the_first_name():
+    # The icons widen the line, so the text before the first one ends in "Bea (Beatrix)".
+    names = [("Bea (Beatrix)", "Do"), ("Yu", "Fell"), ("Cy", "Mercer")]
+    line = _line("Bea (Beatrix) Do1 Yu Fell1 Cy Mercer2", 100.0)
+    links = [
+        _link(orcid, 100.0, x, x + 14.0)
+        for orcid, x in zip(IDS, (186.0, 274.0, 378.0), strict=True)
+    ]
+    assert _owners(names, [line], links) == {"Do": IDS[0], "Fell": IDS[1], "Mercer": IDS[2]}
+    # The first name is not the one that a link further right seems to stand in.
+    assert _owners(names[1:], [line], links[:1]) == {}
+
+
 def test_a_link_can_cover_the_name_itself():
     names = [("Ada", "Vance"), ("Bo", "Reed"), ("Cy", "Mercer")]
     text = "Ada Vance1, Bo Reed2, Cy Mercer1"

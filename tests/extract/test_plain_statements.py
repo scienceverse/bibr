@@ -261,19 +261,41 @@ def test_render_plain_statement_trims_unrelated_footnote_sentences() -> None:
     "section_type",
     [CanonicalSection.INTRODUCTION, CanonicalSection.RESULTS, CanonicalSection.DISCUSSION],
 )
-def test_ethics_statement_ignored_in_intro_results_and_discussion(
-    section_type: CanonicalSection,
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Previous studies were approved by the ethics committee of North University.",
+        "The trial of Doe et al. was approved by the ethics committee of North University.",
+    ],
+)
+def test_approval_of_others_studies_is_ignored_in_intro_results_and_discussion(
+    section_type: CanonicalSection, sentence: str
 ) -> None:
-    contents = _paper(
-        (
-            section_type.value.title(),
-            section_type,
-            ["Previous studies were approved by the ethics committee of North University."],
-        ),
-    )
+    contents = _paper((section_type.value.title(), section_type, [sentence]))
     resolution = resolve_integrity_statements(contents, mode="active")
     enriched = add_plain_statements(contents, resolution)
     assert render_integrity_statement(contents, enriched, "ethics_statement") is None
+
+
+@pytest.mark.parametrize(
+    "section_type",
+    [CanonicalSection.INTRODUCTION, CanonicalSection.RESULTS, CanonicalSection.DISCUSSION],
+)
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "All procedures were approved by the Institutional Review Board of North University.",
+        "All participants gave written informed consent before the experiment.",
+        "These studies were approved by the ethics committee of North University.",
+    ],
+)
+def test_own_approval_counts_in_intro_results_and_discussion(
+    section_type: CanonicalSection, sentence: str
+) -> None:
+    contents = _paper((section_type.value.title(), section_type, [sentence]))
+    resolution = resolve_integrity_statements(contents, mode="active")
+    enriched = add_plain_statements(contents, resolution)
+    assert render_integrity_statement(contents, enriched, "ethics_statement") == sentence
 
 
 def test_reference_entry_with_bracketed_year_is_skipped() -> None:

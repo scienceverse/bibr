@@ -216,6 +216,23 @@ def test_calibri_ligature_scopes_per_font_run_across_native_and_ref_geometry():
     assert ref_text.splitlines() == expected_lines
 
 
+@pytest.mark.parametrize(
+    ("font", "family"),
+    [
+        ("ABCDEF+Calibri-BoldItalic", "calibri"),
+        ("CalibriBoldItalicMT", "calibri"),
+        ("ABCDEF+Calibri,BoldItalic", "calibri"),
+        ("Calibri,Bold", "calibri"),
+        ("BoldItalic", "bolditalic"),
+        ("bolditalic" * 40 + "x", "bolditalic" * 40 + "x"),
+    ],
+)
+def test_a_font_name_gives_its_family_at_once(font, family):
+    start = time.perf_counter()
+    assert native_text._calibri_font_family(font) == family
+    assert time.perf_counter() - start < _BUDGET_S
+
+
 # ---------------------------------------------------------------------------
 # References header
 # ---------------------------------------------------------------------------

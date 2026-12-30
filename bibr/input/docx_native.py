@@ -2291,11 +2291,8 @@ class DocxParser:
     ) -> None:
         from bibr.ocr.table_headers import count_html_header_rows
 
-        use_multi = (
-            header_row_count >= 2
-            and header_row_count <= 6
-            and not (header_row_count == len(cell_rows) and header_row_count > 4)
-        )
+        # A table with every row marked to repeat on each page has no marked header.
+        use_multi = 2 <= header_row_count <= 6 and header_row_count < len(cell_rows)
         columns: pd.Index | list[str]
         if use_multi:
             hdr_rows = [r for r in cell_rows[:header_row_count] if any(r)]

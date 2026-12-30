@@ -196,6 +196,9 @@ def verify_and_ground_formula(
     vlm_spans = _extract_trusted_number_spans(raw)
     pdf_nums = _TRUSTED_NUM_RE.findall(pdf_clean)
     vlm_nums = [val for _, _, val in vlm_spans]
+    if sorted(vlm_nums) == sorted(pdf_nums):
+        # In another order: the text of a fraction can start with its denominator.
+        pdf_nums = vlm_nums
 
     drift_before = sum(1 for a, b in zip(vlm_nums, pdf_nums, strict=False) if a != b) + abs(
         len(vlm_nums) - len(pdf_nums)
