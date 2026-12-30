@@ -467,8 +467,10 @@ head names the paper's journal or DOI or stands on two pages. Set
 `EXPORT_UNMATCHED_CITATIONS` (`false` by default) controls whether unmatched
 author-year citations are exported. When `true`, bibr emits `xref` rows with
 `target_id: null` for parenthetical, `et al.`, or co-author citations that have
-no matching entry in a paper's reference list (restricted to papers with
-complete bibliographies so narrative year mentions are not flagged).
+no matching entry in a paper's reference list, gated by a heuristic
+bibliography-completeness check (at least 5 references, 3 accepted author-year
+citations, and 65% linked share) so narrative year mentions and truncated
+reference lists are not flagged.
 
 ### Dedicated fine-tuned reference parser
 

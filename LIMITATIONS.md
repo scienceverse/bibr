@@ -213,8 +213,8 @@ If the whole affiliation has to be the same, the exact author–affiliation pair
   against the publishers' own XML. The sealed test in the next table used the
   same papers, with an earlier build and an older scorer that counted references
   left empty in the answer key as missed.
-- In the same check, XL mode with bibr extract 4B passed 109 of the 120 and 298
-  of the 300.
+- In an earlier release check (before the late-December front-matter and model
+  updates), XL mode with bibr extract 4B passed 109 of the 120 and 298 of the 300.
 - GROBID's output is its stored run of 24 November 2026, without consolidation,
   converted and scored again with the same scorer and answer key as bibr. GROBID
   passed none of the 34 Frontiers in Psychology papers, because it lists the
