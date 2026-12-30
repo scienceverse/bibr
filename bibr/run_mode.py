@@ -271,6 +271,8 @@ def standard_settings(settings: GlobalSettings | None = None) -> GlobalSettings:
     # skip the LLM fallback on dropped threshold comparators (e.g. "F 16.23, p .05").
     standard.EQUATION_REPAIR_GLITCHES = True
     standard.CITATION_RULE_TIER3 = True
+    if "EXPORT_UNMATCHED_CITATIONS" not in standard.model_fields_set:
+        standard.EXPORT_UNMATCHED_CITATIONS = True
     standard.FUNDING_RULES = True
     standard.AFFILIATION_RULES = True
     standard.CONTRIBUTION_RULES = True

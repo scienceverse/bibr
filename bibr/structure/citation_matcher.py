@@ -603,6 +603,17 @@ _IN_PRESS_RE = re.compile(r"\b(" + IN_PRESS_LABEL + r")\b", re.IGNORECASE)
 # "(American Diabetes Association, n.d.)": a work without a year.
 _NO_DATE_RE = re.compile(r"\bn\.\s?d\.")
 _IN_PRESS_PAREN_RE = re.compile(r"\(\s*(" + IN_PRESS_LABEL + r")\s*\)", re.IGNORECASE)
+
+# In a family-first byline the cited name is at the *start* of an
+# unsegmented full name. Require a year and verify all surnames in order
+# before treating these short runs of ideographs as author names.
+_HAN_FAMILY = r"[\u3400-\u9fff々]{1,4}?"
+_HAN_NAMES = rf"{_HAN_FAMILY}(?:\s*[・、，,]\s*{_HAN_FAMILY}){{0,15}}"
+_HAN_CITE_RE = re.compile(
+    rf"(?:[（(]\s*(?P<inner>{_HAN_NAMES})(?:\s*(?P<others>他|等))?[\s,，]+"
+    rf"|(?<![\u3400-\u9fff々・])(?P<outer>{_HAN_NAMES})\s*[（(]\s*)"
+    r"(?P<year>1[5-9]\d{2}|20\d{2})(?P<suffix>[a-z])?\s*[)）]"
+)
 _UPPER_LATIN_CLS = r"[A-Z\u00C0-\u00D6\u00D8-\u00DE\u0100-\u024F\u1E00-\u1EFF]"
 _SENTENCE_BOUNDARY_RE = re.compile(r"[.!?]\s+(?=" + _UPPER_LATIN_CLS + ")")
 
@@ -660,7 +671,14 @@ _NARRATIVE_NAMES_PAT = (
 )
 # "Smith et al.'s (2010)" and "Smith, (2010)" as well as "Smith (2010)".
 _NARRATIVE_PREFIX_RE = re.compile(_NARRATIVE_NAMES_PAT + "(?:[" + _APOS + "]s)?,?\\s*$")
+# A sentence connective followed by a comma can look like the first
+# author in a list. Restrict this to narrative citations.
+_LEAD_IN_RE = re.compile(
+    r"(?:Similarly|Previously|Recently|Conversely|However|Moreover|Thus|Hence|Furthermore|"
+    r"Additionally|Specifically|Recentemente|Anteriormente),\s+"
+)
 _FAMILY_MULTI_RE = re.compile(_FAMILY_PHRASE_PAT)
+
 _WORK_NOUNS = (
     "account|analysis|article|book|essay|findings|framework|method|model|monograph|paper|"
     "publication|report|results|review|study|survey|theory|work"
@@ -857,6 +875,22 @@ def _find_candidates(
     """
     out: list[_Candidate] = []
 
+    if rules and ("(" in text or "（" in text):
+        for match in _HAN_CITE_RE.finditer(text):
+            out.append(
+                _Candidate(
+                    text_id=text_id,
+                    start=match.start(),
+                    end=match.end(),
+                    raw=match.group(),
+                    year=int(match["year"]),
+                    year_suffix=match["suffix"],
+                    families=re.split(r"\s*[・、，,]\s*", match["inner"] or match["outer"]),
+                    has_et_al=bool(match["others"]),
+                    surface_kind="family-first",
+                )
+            )
+
     for m in _PAREN_CHUNK_RE.finditer(text):
         chunk = m.group(1)
         chunk_cursor = 0
@@ -983,6 +1017,9 @@ def _find_candidates(
         )
         if not prefix:
             continue
+        lead = _LEAD_IN_RE.match(prefix) if rules and surface_kind == "standard" else None
+        if lead:
+            prefix = prefix[lead.end() :]
         families = _extract_families_from_span(prefix)
         if not families:
             continue
@@ -992,6 +1029,8 @@ def _find_candidates(
             if last_boundary > 0
             else lookback_start + pm.start()
         )
+        if lead:
+            prefix_start += lead.end()
         span_end = close + 1 if close != -1 else ym.end()
         initials = _INITIALS_BEFORE_RE.search(text[max(0, prefix_start - 12) : prefix_start])
         # The years of these names end where another work is named: "Smith
@@ -1615,8 +1654,28 @@ _READING_EVIDENCE = {
     "tie_break": ("family_match", "year_match", "author_list_tie_break"),
     "prefix": ("family_prefix_match", "year_match"),
     "fuzzy": ("family_fuzzy_match", "year_match"),
+    "family-first": ("family_prefix_match", "year_match", "author_order_match"),
 }
-_READING_CONFIDENCE = {"exact": 0.95, "tie_break": 0.9, "prefix": 0.8, "fuzzy": 0.7}
+_READING_CONFIDENCE = {
+    "exact": 0.95,
+    "tie_break": 0.9,
+    "prefix": 0.8,
+    "fuzzy": 0.7,
+    "family-first": 0.85,
+}
+
+
+def _family_first_match(cand: _Candidate, ref: _RefIdx) -> bool:
+    authors = re.split(r"[\s,，、・;]+", (ref.authors or "").strip())
+    if cand.has_et_al:
+        if len(authors) <= len(cand.families):
+            return False
+    elif len(authors) != len(cand.families):
+        return False
+    return all(
+        name.startswith(family) and len(family) < len(name) <= 6
+        for name, family in zip(authors, cand.families, strict=False)
+    )
 
 
 def _match_letters(pool: list[_RefIdx], cand: _Candidate) -> _RefIdx | None:
@@ -1646,6 +1705,12 @@ def _match_reading(
     named = [ref for ref in pool if cand.whole_name and ref.whole_name == cand.whole_name]
     if len(named) == 1:
         return named[0], [], "exact"
+
+    if cand.surface_kind == "family-first":
+        hits = [ref for ref in pool if _family_first_match(cand, ref)]
+        if len(hits) == 1:
+            return hits[0], [], "family-first"
+        return None, [], None
 
     pools = [pool]
     if rules:
@@ -2134,6 +2199,31 @@ def _reads_as_organisation(words: list[str]) -> bool:
     return any(word in _ORGANISATION_WORDS or word in _ORGANISATION_CONNECTORS for word in words)
 
 
+def _match_run_on_byline(pool: list[_RefIdx], cand: _Candidate) -> _RefIdx | None:
+    """Recover a first surname from a parsed author list that lost its commas.
+
+    "Alice Baker Carl Davis ..." is indexed as one long name. For an
+    explicit "Baker et al." accept the surname after the first given name
+    and any middle initials, only if a single work of that year fits.
+    """
+    if not cand.has_et_al or len(cand.families) != 1:
+        return None
+    cited = _whole_name_keys(cand.families[0])
+    hits = []
+    for ref in pool:
+        words = re.split(r"[,;]", ref.authors or "", maxsplit=1)[0].split()
+        if len(words) < 4 or _reads_as_organisation([w.casefold() for w in words]):
+            continue
+        pos = 1
+        while pos < len(words) and len(words[pos].rstrip(".")) == 1:
+            pos += 1
+        if pos + 2 >= len(words) or not all(w[0].isupper() for w in words[: pos + 3]):
+            continue
+        if _family_key(words[pos]) in cited:
+            hits.append(ref)
+    return hits[0] if len(hits) == 1 else None
+
+
 def _is_initials_of(cited: str, name: str) -> bool:
     """Whether *cited* is the initials of the organisation *name*.
 
@@ -2267,7 +2357,11 @@ def resolve_citations_by_rules(
             )
             if ref is None and not _tied:
                 pool = _year_pool(cand, by_year, in_press_refs)
-                ref = _match_any_author(pool, cand) or _match_by_initials(pool, cand)
+                ref = (
+                    _match_run_on_byline(pool, cand)
+                    or _match_any_author(pool, cand)
+                    or _match_by_initials(pool, cand)
+                )
             if ref is not None:
                 linked.add(ref.bib_id)
         resolved.append((text_id, text, tuple(sorted(linked))))

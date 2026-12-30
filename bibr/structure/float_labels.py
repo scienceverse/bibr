@@ -15,36 +15,33 @@ mention detection, so a label printed one way is read the same way in both.
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Literal
 
 FloatKind = Literal["figure", "table"]
 
-# The words a figure or table caption, and a mention of one, open with.
-# None may run on into another letter ("TABLET 2", "Tablet2", "Tabs 2",
-# "FIGURED 2", "FIGO", "TBLC"). Short table abbreviations ("Tab", "Tbl")
-# require either a dot ("Tab. 2", "Tab.2", "Tab. IV", "Tab. S2") or a digit
-# ("Tab 2", "Tab2", "Tab S2") so ordinary prose or UI labels ("Tablet",
-# "Tab A") never match.
-FIGURE_WORD = r"(?:Figures?(?![A-Za-z])|Figs?\.|Figs?(?![A-Za-z]))"
-TABLE_WORD = r"(?:Tables?(?![A-Za-z])|(?:Tab|Tbl)(?:\.|(?=\d|\s+(?:[Ss]\s?)?\d)))"
+# Captions, standalone label elements and in-text mentions use the same
+# vocabulary. Include inflected forms used in prose ("в таблице 2"). A word
+# cannot run into another letter: "TABELA" is not "TABEL" with a label "A".
+OTHER_TABLE_WORD = (
+    r"(?:Tabellen?|Tabella|Tabelas?|Tabell|Tabel|Tableaux?|Tablas?|Tablic[ae]|"
+    r"[CQ]uadros?|Таблиц(?:а|ы|е|у|ей|ах|ам|ами)|Табл\.?|表)(?![^\W\d_])"
+)
+OTHER_FIGURE_WORD = (
+    r"(?:Figuras?|Figuur|Figur|Abbildungen|Abbildung|Abb\.|Ryc\.|Rys\.|Gambar\.?|"
+    r"Рисун(?:ок|к[аеуи]|ком|ках|ков)|Рис\.|[図图圖])(?![^\W\d_])"
+)
+FIGURE_WORD = rf"(?:{OTHER_FIGURE_WORD}|Figures?(?![A-Za-z])|Figs?\.|Figs?(?![A-Za-z]))"
+TABLE_WORD = (
+    rf"(?:{OTHER_TABLE_WORD}|Tables?(?![A-Za-z])|(?:Tab|Tbl)(?:\.|(?=\d|\s+(?:[Ss]\s?)?\d)))"
+)
 _WORDS: dict[str, str] = {"figure": FIGURE_WORD, "table": TABLE_WORD}
 
-# The words a caption opens with in papers written in Dutch, a Scandinavian
-# language, Spanish, French, Portuguese, Polish, German or Italian. Captions
-# only: mentions are read with the words above. The longer spellings come
-# first, and none may run on into a letter, so "TABELA 1" is not read as
-# "TABEL" with a label "A", nor "FIGURE LEGENDS" as "FIGUR" with "E".
-OTHER_TABLE_WORD = r"(?:Tabella|Tabelle|Tabela|Tabell|Tabel|Tableau|Tabla)(?![A-Za-z])"
-OTHER_FIGURE_WORD = r"(?:Figura|Figuur|Figur|Abbildung|Abb\.)(?![A-Za-z])"
 # What a table caption opens with, up to its label: the word and the space
 # after it ("Table 2", "Tabelle 2"), or the abbreviation "Tab. 2" / "Tab.2"
 # (German and central European journals, where the dot may omit the space) or
 # "Tab 2" / "Tab2" (when followed by a digit).
 TABLE_CAPTION_OPENER = rf"(?:(?:Table|{OTHER_TABLE_WORD})\s+|(?:Tab|Tbl)(?:\.\s*|\s*(?=\d)))"
-_CAPTION_WORDS: dict[str, str] = {
-    "figure": rf"(?:{FIGURE_WORD}|{OTHER_FIGURE_WORD})",
-    "table": rf"(?:{TABLE_WORD}|{OTHER_TABLE_WORD})",
-}
 
 # The caption of a float that is numbered as neither a figure nor a table. It opens
 # with a capital: a line that opens "graph A shows" goes on with a sentence.
@@ -105,7 +102,7 @@ _CAPTION_LABEL_RES = {
         rf"|{SUPPLEMENT_WORD}{_SINGULAR_WORDS[kind]}\s*(?P<named>{_NAMED_SUPPLEMENT_LABEL})",
         re.IGNORECASE,
     )
-    for kind, word in _CAPTION_WORDS.items()
+    for kind, word in _WORDS.items()
 }
 
 # A label element on its own (JATS ``<label>``): "Table 2", "Fig. 3.", a bare
@@ -125,7 +122,7 @@ _SUPPLEMENTARY_LABEL_RE = re.compile(r"s[.-]?\d")
 def printed_label(label: str, *, supplement: bool = False) -> str:
     """*label* as printed with whitespace removed; "S" prefixed when the word
     before it said "Supplementary" and the label does not start with one."""
-    label = "".join(label.split())
+    label = unicodedata.normalize("NFKC", "".join(label.split()))
     if supplement and label[:1].isdigit():
         return f"S{label}"
     return label
@@ -164,7 +161,7 @@ _UNLABELLED_CONTINUED_RES = {
         rf"{SUPPLEMENT_WORD}?{word}\s*[\s.:|-]*\(?\s*{_CONTINUED_WORD}\s*\)?\s*[.:]?\s*$",
         re.IGNORECASE,
     )
-    for kind, word in _CAPTION_WORDS.items()
+    for kind, word in _WORDS.items()
 }
 _BARE_LABEL_TAIL_RE = re.compile(r"\s*[.:|]?\s*$")
 
@@ -340,7 +337,7 @@ def label_element_label(text: str | None, kind: FloatKind) -> str | None:
 
 def normalize_label(label: str) -> str:
     """The form labels are compared in: case-insensitive, whitespace removed."""
-    return "".join(label.split()).casefold()
+    return printed_label(label).casefold()
 
 
 def is_supplementary_label(label: str) -> bool:

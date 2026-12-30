@@ -3827,6 +3827,10 @@ def _parse_cyrillic_author_line(
             if (tok.isdigit() and len(tok) <= 2) or tok in _SYMBOL_MARKS:
                 marks.append(row[pos])
                 pos += 1
+            elif marks and tok == "," and pos + 1 < n and words[row[pos + 1]].text.isdigit():
+                # The comma in Иванов¹,² separates keys, not two authors.
+                marks.append(row[pos])
+                pos += 1
             else:
                 break
         parsed.append((given, family, marks))
@@ -3836,27 +3840,43 @@ def _parse_cyrillic_author_line(
 def _parse_jp_presenter_line(
     inp: TaggerInput, row: list[int]
 ) -> list[tuple[list[int], list[int], list[int]]] | None:
-    """Parse a Japanese conference presenter line opening with ``○``/``●``/``◎``
-    (e.g. ``○芝崎良典 1`` or ``○山田太郎 1・鈴木花子 2``)."""
+    """Read a presenter line or a list of explicitly spaced, keyed Japanese names."""
     words = inp.words
-    if len(row) < 3 or words[row[0]].text not in _JP_PRESENTER_MARKERS:
+    if len(row) < 3:
         return None
+    presenter = words[row[0]].text in _JP_PRESENTER_MARKERS
+    separators = _LIST_SEPARATORS
     n = len(row)
     pos = 0
     parsed: list[tuple[list[int], list[int], list[int]]] = []
     while pos < n:
         if words[row[pos]].text in _JP_PRESENTER_MARKERS:
             pos += 1
-        elif parsed and words[row[pos]].text in (_LIST_SEPARATORS | {"・", "、"}):
+        elif parsed and words[row[pos]].text in separators:
             pos += 1
             if pos < n and words[row[pos]].text in _JP_PRESENTER_MARKERS:
                 pos += 1
         elif parsed:
             return None
         chars: list[int] = []
-        while pos < n and _CJK_NAME_CHAR_RE.fullmatch(words[row[pos]].text):
+        while (
+            pos < n
+            and words[row[pos]].text not in separators
+            and _CJK_NAME_CHAR_RE.fullmatch(words[row[pos]].text)
+        ):
             chars.append(row[pos])
             pos += 1
+        # A foreign author's name can be printed in the same family-first
+        # order between two middle dots in an otherwise Japanese byline.
+        if (
+            not chars
+            and parsed
+            and pos + 1 < n
+            and words[row[pos - 1]].text == "・"
+            and all(re.fullmatch(r"[A-Z][a-z]+", words[i].text) for i in row[pos : pos + 2])
+        ):
+            chars = row[pos : pos + 2]
+            pos += 2
         if not 2 <= len(chars) <= 7:
             return None
         marks: list[int] = []
@@ -3874,10 +3894,93 @@ def _parse_jp_presenter_line(
             if any(c.isspace() for c in gap):
                 split = k
                 break
+        if not presenter and (not marks or split is None):
+            return None
         if split is None:
             split = 1 if len(chars) == 2 else 2
         parsed.append((chars[split:], chars[:split], marks))
+    if not presenter and len(parsed) < 2:
+        return None
     return parsed or None
+
+
+def _tag_names(tags: list[str], parsed: list[tuple[list[int], list[int], list[int]]]) -> None:
+    for given, family, marks in parsed:
+        for name_field, indices in (("GIVEN", given), ("FAMILY", family), ("AUTHOR_MARK", marks)):
+            for k, i in enumerate(indices):
+                tags[i] = ("I-" if k else "B-") + name_field
+
+
+def _adjacent_scripted_byline(inp: TaggerInput, tags: list[str], spans: list[Span]) -> None:
+    """A complete byline in its own box can be tagged as affiliation or abstract.
+
+    Check only the immediate neighbours of the first matching layout title,
+    as a whole (commas may wrap). Keep an existing byline unless it belongs
+    to the parallel title with the very same sequence of affiliation keys.
+    """
+    title = _first(spans, "TITLE")
+    if title is None:
+        # A completely missed layout title needs the stronger evidence of
+        # a neighbouring list of several names with explicit initials.
+        region = next((i for i, r in enumerate(inp.regions) if r.label == "doc_title"), -1)
+        if region < 0:
+            return
+    else:
+        region = inp.words[title.words[0]].region
+    head = inp.regions[region]
+    if head.page != 0 or head.label != "doc_title":
+        return
+    script = _title_script(head.text)
+    if script not in {"CJK", "CYRILLIC"}:
+        return
+    names = [s for s in spans if s.field in _NAME_FIELDS]
+    for target in (region + 1, region - 1):
+        if not 0 <= target < len(inp.regions):
+            continue
+        box = inp.regions[target]
+        if box.page != 0 or box.label not in {"text", "paragraph_title", "vision_footnote"}:
+            continue
+        row = [i for i, w in enumerate(inp.words) if w.region == target]
+        if not row or any(_field(tags[i]) not in {None, "ABSTRACT", "AFFILIATION"} for i in row):
+            continue
+        if script == "CYRILLIC":
+            # The existing scan below the title handles single untagged
+            # lines, including a succession of author/affiliation blocks.
+            if target > region and all(tags[i] == "O" for i in row):
+                continue
+            parsed = _parse_cyrillic_author_line(inp, row)
+        else:
+            parsed = _parse_jp_presenter_line(inp, row)
+        if not parsed:
+            continue
+        if title is None:
+            indices = [i for i, w in enumerate(inp.words) if w.region == region]
+            if (
+                script != "CYRILLIC"
+                or len(parsed) < 2
+                or names
+                or len(indices) < 4
+                or any(tags[i] != "O" for i in indices)
+            ):
+                continue
+            for k, i in enumerate(indices):
+                tags[i] = "B-TITLE" if k == 0 else "I-TITLE"
+        if names:
+            if script != "CJK" or not any(
+                r.label == "doc_title" and _title_script(r.text) == "LATIN"
+                for r in inp.regions[target + 1 : inp.words[names[0].words[0]].region]
+            ):
+                continue
+            marks = [s for s in spans if s.field == "AUTHOR_MARK"]
+            if [s.text for s in marks] != [_printed(inp, keys) for _, _, keys in parsed]:
+                continue
+            for span in names + marks:
+                for i in span.words:
+                    tags[i] = "O"
+        for i in row:
+            tags[i] = "O"
+        _tag_names(tags, parsed)
+        return
 
 
 def _byline_under_title_scripted(
@@ -3925,15 +4028,6 @@ def _byline_under_title_scripted(
             candidate_rows.append(seen_keys[key])
         seen_keys[key].append(i)
 
-    def _apply(parsed: list[tuple[list[int], list[int], list[int]]]) -> None:
-        for given, family, marks in parsed:
-            for k, w_idx in enumerate(given):
-                tags[w_idx] = "B-GIVEN" if k == 0 else "I-GIVEN"
-            for k, w_idx in enumerate(family):
-                tags[w_idx] = "B-FAMILY" if k == 0 else "I-FAMILY"
-            for k, w_idx in enumerate(marks):
-                tags[w_idx] = "B-AUTHOR_MARK" if k == 0 else "I-AUTHOR_MARK"
-
     # Pass 1: Cyrillic initial+surname author lines (collect across regions since
     # Russian papers often interleave author -> affiliation -> email blocks).
     found_cyrillic = False
@@ -3941,7 +4035,7 @@ def _byline_under_title_scripted(
         if any(_field(tags[i]) is not None for i in row):
             continue
         if (parsed := _parse_cyrillic_author_line(inp, row)) is not None:
-            _apply(parsed)
+            _tag_names(tags, parsed)
             found_cyrillic = True
     if found_cyrillic:
         return
@@ -3951,7 +4045,7 @@ def _byline_under_title_scripted(
         if any(_field(tags[i]) is not None for i in row):
             continue
         if (parsed := _parse_jp_presenter_line(inp, row)) is not None:
-            _apply(parsed)
+            _tag_names(tags, parsed)
             return
 
 
@@ -5630,6 +5724,7 @@ def _repair_byline(inp: TaggerInput, tags: Sequence[str], conf: Sequence[float])
     _trim_affiliation_line_bleed(inp, repaired, _spans(inp, repaired, conf), lines)
     _family_before_initials(inp, repaired, _spans(inp, repaired, conf))
     _contact_cards(inp, repaired, _group_authors(_spans(inp, repaired, conf), inp), lines)
+    _adjacent_scripted_byline(inp, repaired, _spans(inp, repaired, conf))
     spans = _spans(inp, repaired, conf)
     authors = _group_authors(spans, inp)
     if not authors:
@@ -5854,8 +5949,22 @@ def _drop_duplicate_incomplete_authors(inp: TaggerInput, authors: list[_Author])
     words = inp.words
     promoted: set[int] = set()
     kept: list[_Author] = []
+    byline_names = {
+        key
+        for _, key, author in complete
+        if inp.regions[words[author.first_word].region].label != "footer"
+    }
     for idx, a in enumerate(authors):
         if idx in promoted:
+            continue
+        # A running footer may repeat the whole initial-and-surname byline.
+        # Keep namesakes within the byline itself.
+        if (
+            inp.regions[words[a.first_word].region].label == "footer"
+            and a.given
+            and a.family
+            and re.sub(r"\W+", "", _full_name_key(a)) in byline_names
+        ):
             continue
         if (not a.given or not a.family) and _incomplete_name(a):
             inc_key = re.sub(r"\W+", "", _full_name_key(a))

@@ -411,6 +411,24 @@ def test_a_known_deposit_host_is_a_link_without_a_path(text, expected):
     assert _found(text, bare=False) == []
 
 
+def test_bare_institution_domains_in_prose_keep_printed_offsets():
+    text = "Registered at db.agency.gov and stored at data.uni.ac.uk."
+    links = find_text_links(text)
+    assert [link.url for link in links] == ["https://db.agency.gov", "https://data.uni.ac.uk"]
+    assert [text[link.start : link.end] for link in links] == ["db.agency.gov", "data.uni.ac.uk"]
+    assert not find_text_links(text, bare=False)
+    assert not find_text_links("a@lab.uni.edu, user@dept.ac.uk, file.gov.txt, edu.py")
+
+
+def test_access_date_is_outside_the_link_but_a_doi_year_is_part_of_it():
+    text = "URL https://example.org/data/(2021 年 2 月)."
+    (link,) = find_text_links(text)
+    assert text[link.start : link.end] == link.url == "https://example.org/data/"
+    assert _found("https://doi.org/10.1000/(2021)ABC") == [
+        ("https://doi.org/10.1000/(2021)ABC", None)
+    ]
+
+
 def test_a_wrapped_query_value_with_a_plus_is_joined():
     assert _found("see https://example.org/page/Comprehensive+ File+And+Panel now") == [
         ("https://example.org/page/Comprehensive+File+And+Panel", None)

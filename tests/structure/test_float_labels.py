@@ -183,6 +183,67 @@ def _links(text, tables=(), figures=()):
     ]
 
 
+@pytest.mark.parametrize(
+    ("kind", "word"),
+    [
+        ("figure", word)
+        for word in (
+            "Figura",
+            "Abb.",
+            "Abbildung",
+            "Рисунок",
+            "Рис.",
+            "Ryc.",
+            "Rys.",
+            "Gambar",
+            "図",
+            "图",
+        )
+    ]
+    + [
+        ("table", word)
+        for word in (
+            "Tabla",
+            "Tabela",
+            "Tableau",
+            "Tabelle",
+            "Tabella",
+            "Quadro",
+            "Cuadro",
+            "Tab.",
+            "Таблица",
+            "Табл.",
+            "表",
+            "Tablica",
+        )
+    ],
+)
+def test_caption_element_and_prose_share_float_words(kind, word):
+    marker = f"{word} 3"
+    assert caption_label(f"{marker}. Results", kind) == "3"
+    assert label_element_label(marker, kind) == "3"
+    sentence = f"({marker.lower()})"
+    (xref,) = detect_xrefs(_sent(sentence), [_table(7, "3")], [_figure(9, "3")])
+    assert xref.xref_type == kind
+    assert xref.xref_id == (7 if kind == "table" else 9)
+    assert sentence[xref.start : xref.end] == marker.lower()
+
+
+@pytest.mark.parametrize(
+    "text", ["Tablas 1 y 2", "Tabelas 1 e 2", "в таблице 1 и 2", "见表１、２所示"]
+)
+def test_multilingual_lists(text):
+    assert _links(text, [_table(8, "1"), _table(7, "2")]) == [
+        ("table", 8, "label"),
+        ("table", 7, "label"),
+    ]
+
+
+def test_multilingual_boundaries():
+    assert _links("на подписи. конфигурация 1. desfigura 2. арис. 2. 表明了") == []
+    assert _links("結果は図２に示す", figures=[_figure(9, "2")]) == [("figure", 9, "label")]
+
+
 LABELLED = [
     _table(10, "1"),
     _table(11, "3.1"),

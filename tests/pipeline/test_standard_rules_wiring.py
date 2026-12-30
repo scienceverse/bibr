@@ -29,6 +29,7 @@ _RULES = (
     "FRONT_TAGGER_RULES",
     "EQUATION_REPAIR_GLITCHES",
     "CITATION_RULE_TIER3",
+    "EXPORT_UNMATCHED_CITATIONS",
     "FUNDING_RULES",
     "AFFILIATION_RULES",
 )
@@ -49,6 +50,13 @@ def test_the_rules_for_author_roles_are_on_in_every_run():
 def test_a_standard_run_turns_the_rules_on():
     standard = standard_settings(GlobalSettings())
     assert [getattr(standard, name) for name in _RULES] == [True] * len(_RULES)
+
+
+def test_unmatched_citations_respect_an_explicit_opt_out(monkeypatch):
+    settings = GlobalSettings(EXPORT_UNMATCHED_CITATIONS=False)
+    assert not standard_settings(settings).EXPORT_UNMATCHED_CITATIONS
+    monkeypatch.setenv("EXPORT_UNMATCHED_CITATIONS", "false")
+    assert not standard_settings(GlobalSettings()).EXPORT_UNMATCHED_CITATIONS
 
 
 def test_the_run_picks_the_settings_the_rules_follow():

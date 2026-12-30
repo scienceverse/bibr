@@ -35,6 +35,40 @@ def _sent(text_id, text):
     return PaperSentence(text_id=text_id, text=text, section_id=1, paragraph_id=1)
 
 
+def test_family_first_citations_require_all_named_authors_in_order():
+    refs = [
+        _ref(1, "山田太郎,近藤茜"),
+        _ref(2, "山田一郎 高橋健"),
+        _ref(3, "鈴木京子", year=2019),
+    ]
+    text = "山田・高橋 (2020) と（山田，近藤 2020）を比較した（鈴木 2019）。"
+    assert [x.xref_id for x in _rule_xrefs([_sent(1, text)], refs)] == [2, 1, 3]
+    for bad in ("(山田 他 2020)", "(近藤,山田 2020)", "(山田,鈴木 2020)", "鈴木 (2018)"):
+        assert not _rule_xrefs([_sent(2, bad)], refs)
+    assert _rule_xrefs([_sent(1, "(山田 他 2020)")], refs[:1])[0].xref_id == 1
+    assert _rule_xrefs([_sent(1, "(山田他 2020)")], refs[:1])[0].xref_id == 1
+
+
+def test_sentence_connectives_are_outside_the_author_span():
+    text = "Previously, Irving et al. (2020) reported the same pattern."
+    (xref,) = _rule_xrefs([_sent(1, text)], [_ref(1, "Irving, B., Chen, A.")])
+    assert xref.contents == "Irving et al. (2020)"
+    (xref,) = _rule_xrefs(
+        [_sent(1, "Kelly, Jones and Lin (2020) agree.")], [_ref(1, "Kelly, C., Jones, K., Lin, A.")]
+    )
+    assert xref.contents == "Kelly, Jones and Lin (2020)"
+
+
+def test_lost_author_delimiters_need_et_al_and_a_unique_first_surname():
+    from bibr.structure.citation_matcher import resolve_citations_by_rules
+
+    refs = [_ref(1, "Anna J. Bell David Stone Rachel Smith")]
+    cites = [(1, "(Bell et al., 2020)"), (2, "(Bell, 2020)"), (3, "(Stone et al., 2020)")]
+    assert [x[2] for x in resolve_citations_by_rules(cites, refs)] == [(1,), (), ()]
+    refs.append(_ref(2, "Lucas Bell Carla Chen Peter Pan"))
+    assert not resolve_citations_by_rules(cites[:1], refs)[0][2]
+
+
 class TestExtractFamilies:
     def test_apa_single(self):
         assert extract_families("Smith, J.") == ["Smith"]

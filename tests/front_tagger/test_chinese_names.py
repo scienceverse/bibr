@@ -43,6 +43,15 @@ def test_names_keys_and_addresses():
     ]
 
 
+def test_repeated_numeric_keys_with_closing_parentheses():
+    authors = _read("赵敏1)2) 钱小雨1） 欧阳明2)", ADDRESSES)
+    assert [(a.family, a.given, a.affiliation) for a in authors] == [
+        ("赵", "敏", f"{SCHOOL}; {HOSPITAL}"),
+        ("钱", "小雨", SCHOOL),
+        ("欧阳", "明", HOSPITAL),
+    ]
+
+
 @pytest.mark.parametrize(
     "byline",
     ["赵敏 钱小雨 欧阳明 李 静", "赵敏，钱小雨，欧阳明，李静", "赵　敏、钱小雨、欧阳明、李　静"],

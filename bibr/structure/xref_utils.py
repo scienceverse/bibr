@@ -79,12 +79,15 @@ _NUM_RANGE = rf"(?:\s*[{RANGE_DASHES}]\s*\d+)?"
 # A letter glued to a short form makes another word of it: "FIGO stage",
 # "TBLC", "FIGS".
 _LABEL_SEP = rf"\s*(?:[{RANGE_DASHES}]|(?:,\s*)?(?:&|\band\b)|,)\s*"
+_FLOAT_SEP = rf"(?:{_LABEL_SEP}|\s+(?:y|e|et|und|i|и|dan)\s+|\s*[、，]\s*)"
+# CJK prose commonly runs straight into the label ("如图2所示").
+_FLOAT_START = r"(?:(?<![^\W\d_])|(?=[図图圖表]))"
 
 
 def _float_xref_re(word: str) -> re.Pattern[str]:
     return re.compile(
-        rf"(?<![A-Za-z])(?P<supplement>{SUPPLEMENT_WORD})?(?P<word>{word})\s*"
-        rf"(?P<labels>{NUMBERED_LABEL}(?:{_LABEL_SEP}{NUMBERED_LABEL})*"
+        rf"{_FLOAT_START}(?P<supplement>{SUPPLEMENT_WORD})?(?P<word>{word})\s*"
+        rf"(?P<labels>{NUMBERED_LABEL}(?:{_FLOAT_SEP}{NUMBERED_LABEL})*"
         rf"|(?<!fig|tab|tbl){LETTERED_LABEL}(?:{_LABEL_SEP}{LETTERED_LABEL})*)",
         re.IGNORECASE,
     )
@@ -97,7 +100,7 @@ FIGURE_XREF_RE = _float_xref_re(FIGURE_WORD)
 # each one telling a range ("1–3") from a list ("1 and 3").
 _FIRST_NUMBERED_RE = re.compile(NUMBERED_LABEL, re.IGNORECASE)
 _FIRST_LETTERED_RE = re.compile(LETTERED_LABEL, re.IGNORECASE)
-_NEXT_NUMBERED_RE = re.compile(rf"(?P<sep>{_LABEL_SEP})(?P<label>{NUMBERED_LABEL})", re.IGNORECASE)
+_NEXT_NUMBERED_RE = re.compile(rf"(?P<sep>{_FLOAT_SEP})(?P<label>{NUMBERED_LABEL})", re.IGNORECASE)
 _NEXT_LETTERED_RE = re.compile(rf"(?P<sep>{_LABEL_SEP})(?P<label>{LETTERED_LABEL})", re.IGNORECASE)
 
 # A label split into what precedes its last number and that number:
@@ -179,14 +182,10 @@ SECTION_XREF_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Every pattern above requires one of these literals (case-insensitively):
-# "Table"/"Tab."→tab, "Tbl."→tbl, "Figure"/"Fig."→fig, "Supplementary"/
-# "Supplemental"→supplementa, "Equation"/"Eq."→eq, "Section"/"Subsection"→
-# section, and the section sign. A necessary condition, so a sentence that
-# fails it can skip every pass — ~6.5 ms/paper of the shared serve event
-# loop, verified match-identical on 200 real papers.
+# Skip sentences that cannot match any of the patterns above. Keep the
+# float vocabulary in one place so a new spelling also passes this gate.
 _XREF_PRESCAN_RE = re.compile(
-    r"(?<![A-Za-z])(?:tab|tbl|fig|supplementa|eq(?:uation|[s.\s(\d])|(?:sub)?section)|§",
+    rf"(?<![A-Za-z])(?:{TABLE_WORD}|{FIGURE_WORD}|supplementa|eq(?:uation|[s.\s(\d])|(?:sub)?section)|§",
     re.IGNORECASE,
 )
 

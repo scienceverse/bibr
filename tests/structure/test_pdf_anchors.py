@@ -230,6 +230,32 @@ def test_rejects_non_web_and_malformed_targets(target):
     assert _add(_contents("Research materials", _row("materials", target))) == 0
 
 
+def test_correspondence_uri_needs_the_printed_address_on_its_page():
+    uri = "mailto:first.last+data@uni.edu"
+    text = "Contact first.last+data @uni.edu for the data."
+    paper = _contents(text, _row("", uri), _row("first.last", uri))
+    assert _add(paper) == 1
+    assert _add(paper) == 0
+    (link,) = paper.links
+    assert link.url == uri
+    assert text[link.start : link.end] == link.link_text == "first.last+data @uni.edu"
+    assert link.text_id == 1
+    assert _add(_contents(text, _row("", uri), section=CanonicalSection.REFERENCES)) == 0
+    assert _add(_contents(text, _row("", uri), section=CanonicalSection.TITLE)) == 0
+    labelled = _contents("*Correspondence: " + text, _row("", uri), section=CanonicalSection.TITLE)
+    assert _add(labelled) == 1
+    assert labelled.links[0].link_text == "first.last+data @uni.edu"
+    assert _add(_contents(text, {"page": 1, "uri": uri})) == 0
+    for other in (
+        uri + "?subject=text",
+        uri.replace("first.", ""),
+        uri + "%0a",
+        uri + ",cc@uni.edu",
+    ):
+        assert _add(_contents(text, _row("", other))) == 0
+    assert _add(_contents(text + text, _row("", uri))) == 0
+
+
 def test_reservations_in_a_path_and_in_query_values_survive_target_cleanup():
     target = "https://example.org/a%2Fb/c%2Dd?q=x%3Dy&amp;b=2"
     paper = _contents("Research materials", _row("materials", target))

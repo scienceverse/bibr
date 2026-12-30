@@ -464,13 +464,16 @@ missing of the journal, volume, issue and pages, with every strategy, when the
 head names the paper's journal or DOI or stands on two pages. Set
 `SELF_CITATION_METADATA=false` to turn both off.
 
-`EXPORT_UNMATCHED_CITATIONS` (`false` by default) controls whether unmatched
-author-year citations are exported. When `true`, bibr emits `xref` rows with
+Standard mode enables `EXPORT_UNMATCHED_CITATIONS` by default. Set it to
+`false` to keep only linked citations. Other modes default to `false`.
+When enabled, bibr emits `xref` rows with
 `target_id: null` for parenthetical, `et al.`, or co-author citations that have
 no matching entry in a paper's reference list, gated by a heuristic
 bibliography-completeness check (at least 5 references, 3 accepted author-year
 citations, and 65% linked share) so narrative year mentions and truncated
-reference lists are not flagged.
+reference lists are not flagged. In a paper with bracket citations linked in
+at least three sentences, bibr can also retain a single missing bracketed
+number when both neighbouring numbers were cited and linked.
 
 ### Dedicated fine-tuned reference parser
 

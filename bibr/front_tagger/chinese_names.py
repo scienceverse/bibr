@@ -168,6 +168,10 @@ def _read_names(
                 text.isdigit() and len(text) <= _LONGEST_KEY and after not in (".", "．")
             ):
                 keys.append(i)
+                # Repeated affiliation keys can each end in a right
+                # parenthesis ("王林1)2) 李静3)"). Keep just the digits.
+                if text.isdigit() and after in (")", "）"):
+                    i += 1
             elif not (keys and text in _SEPARATORS and after.isdigit()):
                 break
             i += 1

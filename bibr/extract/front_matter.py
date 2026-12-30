@@ -4221,6 +4221,51 @@ def _select_whole_byline(
     return None, ()
 
 
+def _parallel_keyed_bylines(
+    primary: _RecordIdentity,
+    translated: _RecordIdentity,
+    by_id: dict[str, FrontMatterCandidate],
+    families: list[str],
+) -> bool:
+    """Two scripts can print the same byline without sharing a surname string.
+
+    Require two adjacent title/byline/abstract presentations on the same
+    page. A repeated, non-uniform sequence of affiliation symbols ties the
+    names together independently of the tagger and of transliteration.
+    """
+    if (
+        primary.order + 1 != translated.order
+        or not primary.doc_title
+        or not translated.doc_title
+        or not primary.abstract
+        or not translated.abstract
+        or primary.cover
+        or translated.cover
+        or len(primary.dois | translated.dois) > 1
+        or len(families) < 2
+        or not re.search(r"[\u3400-\u9fff\u3040-\u30ff]", primary.titles[0])
+        or _dominant_script(translated.titles[0]) != "LATIN"
+    ):
+        return False
+    first = _block_candidates(primary.block, by_id)
+    second = _block_candidates(translated.block, by_id)
+    if len(first) < 3 or len(second) < 3 or first[0].page is None:
+        return False
+    if not first[0].page == first[1].page == second[0].page == second[1].page:
+        return False
+    if first[0].raw_text != primary.titles[0] or second[0].raw_text != translated.titles[0]:
+        return False
+    keys = re.findall(r"[†‡*§¶]+", first[1].raw_text)
+    if len(set(keys)) < 2 or len(keys) != len(families):
+        return False
+    if keys != re.findall(r"[†‡*§¶]+", second[1].raw_text):
+        return False
+    parts = re.split(r"[†‡*§¶]+", first[1].raw_text)
+    return all(
+        _identity_key(part).startswith(key) for part, key in zip(parts, families, strict=False)
+    )
+
+
 def _select_tagger_record(
     blocks: tuple[FrontMatterBlock, ...],
     by_id: dict[str, FrontMatterCandidate],
@@ -4362,6 +4407,10 @@ def _match_tagger_record(
             flags: tuple[str, ...] = (f"tagger_record:{identity.block.block_id}",)
             if bylined and bylined[0] is not identity:
                 record = bylined[0]
+                if len(identities) == 2 and _parallel_keyed_bylines(
+                    identity, record, by_id, families
+                ):
+                    return identity.block, (*flags, "parallel_keyed_bylines")
                 if not _tagger_title_translates(title, identity, record, by_id):
                     return None, (f"tagger_title_outside_byline:{identity.block.block_id}",)
                 selected = record
@@ -4378,6 +4427,37 @@ def _match_tagger_record(
                 return None, (f"tagger_authors_outside_record:{selected.block.block_id}",)
             return selected.block, flags
     return None, ("tagger_title_outside_blocks",)
+
+
+def title_in_body_language(title: str | None, contents: PaperContents | None) -> str | None:
+    """Separate two full translations tagged as one title in a single layout box.
+
+    Only the original line break and an independently classified introduction
+    can select a version. Ordinary wrapped titles keep their tagged reading.
+    """
+    if not title or not contents:
+        return None
+    for region in getattr(contents, "region_summaries", None) or ():
+        if region.label != "doc_title" or not region.content:
+            continue
+        lines = [line.strip() for line in region.content.splitlines() if line.strip()]
+        if len(lines) != 2 or _identity_key(" ".join(lines)) != _identity_key(title):
+            continue
+        languages = [language_from_title(line) for line in lines]
+        if not all(languages) or languages[0] == languages[1]:
+            return None
+        intro = {
+            section.section_id
+            for section in contents.sections
+            if section.section_type == CanonicalSection.INTRODUCTION
+        }
+        sample = " ".join(s.text for s in contents.sentences if s.section_id in intro)[:2000]
+        if (
+            len(_WORD_RE.findall(sample)) >= 40
+            and (lang := language_from_title(sample)) in languages
+        ):
+            return lines[languages.index(lang)]
+    return None
 
 
 def translated_record_title(resolution: FrontMatterResolution | None, contents) -> str | None:

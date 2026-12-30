@@ -543,3 +543,13 @@ def test_inspect_escapes_rich_markup_in_title_and_path(tmp_path, capsys):
     assert "Study of [/i] and [red] brackets" in captured.out
     assert "study_[bold]_dir" in unwrapped
     assert captured.err == ""
+
+
+def test_coverage_counts_unresolved_occurrences_separately():
+    from bibr.local.inspect import _citation_coverage
+
+    data = {
+        "xref": [{"xref_type": "bib", "target_id": target} for target in [1, 1, None]],
+        "bib": [{}, {}],
+    }
+    assert _citation_coverage(data) == "2 linked, 1 unresolved → 1 of 2 references cited (50%)"

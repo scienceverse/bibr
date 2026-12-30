@@ -1105,7 +1105,7 @@ class PaperXref:
 
     # ID of the referenced item: bib_id, table_id, figure_id, or the text_id of
     # the footnote's sentence (the export turns it into a footnote_id); 0 for a
-    # table or figure reference that names no extracted float (or two). For
+    # citation or float reference without an unambiguous target. For
     # equation, section and supplementary references it is the number they
     # print (0 when none), which the export does not publish.
     xref_id: int

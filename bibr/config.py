@@ -3067,9 +3067,8 @@ class GlobalSettings(_BibrSettings):
     )
     EXPORT_UNMATCHED_CITATIONS: bool = Field(
         False,
-        description="Emit high-confidence author-year in-text citations that have no matching "
-        "entry in a complete reference list as bib xref rows with target_id=null. Disabled by "
-        "default so reference-consistency consumers opt in explicitly.",
+        description="Emit high-confidence citations without a matching reference as bib xref "
+        "rows with target_id=null. Standard mode enables this unless explicitly disabled.",
     )
     FUNDING_RULES: bool = Field(
         False,
