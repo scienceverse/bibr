@@ -38,7 +38,9 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Sequence
+from itertools import pairwise
 
 import pandas as pd
 
@@ -543,6 +545,42 @@ def _header_tokens(columns: pd.Index | Sequence[str]) -> set[str]:
     return set(_HEADER_TOKEN_RE.findall(joined))
 
 
+def _headers_are_reordered(
+    s_columns: pd.Index | Sequence[str], c_columns: pd.Index | Sequence[str]
+) -> bool:
+    """Whether two same-width headers carry the same named columns in a different order.
+
+    A continuation page whose columns are transposed (e.g. ``Item | M | p`` vs.
+    ``Item | p | M``) shares 100% of its header vocabulary with the survivor, so
+    positional stacking would silently swap column values. Detect any inversion
+    among unique non-empty column keys (full or leaf level) and refuse the merge.
+    """
+    s_flat = (
+        flatten_dataframe_columns(s_columns) if isinstance(s_columns, pd.Index) else list(s_columns)
+    )
+    c_flat = (
+        flatten_dataframe_columns(c_columns) if isinstance(c_columns, pd.Index) else list(c_columns)
+    )
+    if len(s_flat) != len(c_flat):
+        return False
+    for s_keys, c_keys in (
+        ([_header_key(c) for c in s_flat], [_header_key(c) for c in c_flat]),
+        (
+            [_header_key(c.split(" / ")[-1]) for c in s_flat],
+            [_header_key(c.split(" / ")[-1]) for c in c_flat],
+        ),
+    ):
+        if s_keys == c_keys:
+            continue
+        s_counts = Counter(s_keys)
+        c_counts = Counter(c_keys)
+        s_pos = {k: i for i, k in enumerate(s_keys) if k and s_counts[k] == 1 and c_counts[k] == 1}
+        shared_positions = [s_pos[k] for k in c_keys if k in s_pos]
+        if len(shared_positions) >= 2 and any(a >= b for a, b in pairwise(shared_positions)):
+            return True
+    return False
+
+
 def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.DataFrame] | None:
     """Frames to append to a survivor with *s_columns*, or None when its columns are others."""
     if len(s_columns) != len(c_df.columns):
@@ -576,6 +614,8 @@ def _continuation_pieces(s_columns: pd.Index, c_df: pd.DataFrame) -> list[pd.Dat
     leaf_row = [_header_key(c.split(" / ")[-1]) for c in s_flat]
     if any(c_keys) and c_keys == leaf_row:
         return [body]
+    if _headers_are_reordered(s_flat, c_flat):
+        return None
     if _shares_header_vocabulary(s_flat, c_flat):
         return [body]
     # Headerless continuation page: the HTML parser promoted its first data
@@ -597,6 +637,8 @@ def _shares_header_vocabulary(
     same header vocabulary). High vocabulary overlap is a repeated header, unless
     corresponding cells carry different decimal numbers (two data rows worded alike).
     """
+    if _headers_are_reordered(s_columns, c_columns):
+        return False
     s_keys = [_header_key(str(c)) for c in s_columns]
     c_keys = [_header_key(str(c)) for c in c_columns]
     if len(s_keys) == len(c_keys) and any(

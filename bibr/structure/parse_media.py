@@ -2339,6 +2339,11 @@ class MediaHandlersMixin(PDFParserState):
                 grouped.append(table)
                 group_last_source[id(table)] = current_source
                 continue
+            pieces = _continuation_pieces(previous.df.columns, part_df)
+            if pieces is None:
+                grouped.append(table)
+                group_last_source[id(table)] = current_source
+                continue
             previous.parts.extend(table.parts)
             previous.provenance.extend(table.provenance)
             # Accumulate frames per survivor and concatenate once at the end of
@@ -2354,21 +2359,13 @@ class MediaHandlersMixin(PDFParserState):
                 cell = f'<td colspan="{len(row)}">{html_lib.escape(item.text)}</td>'
                 pending_html_parts[pid].append((f"<table><tr>{cell}</tr></table>", 0))
                 self._non_caption_candidate_reasons[item.caption_id] = ("table_row",)
-            pieces = _continuation_pieces(previous.df.columns, part_df)
-            if pieces is not None:
-                frames.extend(pieces)
-                strip_rows = (
-                    0
-                    if len(pieces) != 1 or _is_synthetic_int_columns(part_df.columns)
-                    else (table.header_rows or 1)
-                )
-                pending_html_parts[pid].append((table.tbl_html, strip_rows))
-            else:
-                frames.append(table.df)
-                strip_rows = (
-                    0 if _is_synthetic_int_columns(table.df.columns) else (table.header_rows or 1)
-                )
-                pending_html_parts[pid].append((table.tbl_html, strip_rows))
+            frames.extend(pieces)
+            strip_rows = (
+                0
+                if len(pieces) != 1 or _is_synthetic_int_columns(part_df.columns)
+                else (table.header_rows or 1)
+            )
+            pending_html_parts[pid].append((table.tbl_html, strip_rows))
             self._table_source_indices[pid] = min(
                 self._table_source_indices[pid], self._table_source_indices[id(table)]
             )
