@@ -73,6 +73,10 @@ _NO_ADDRESS_RE = re.compile(
     r"[\s\[［【(（]*(?:摘\s*要|目\s*的|关\s*键|關\s*鍵|通[信讯訊]|基金|收稿|作者简介|DOI|中图|Abstract)",
     re.IGNORECASE,
 )
+# The last address and a parenthesized manuscript history can share a box.
+_RECEIVED_DATE_RE = re.compile(
+    r"[(（]\s*\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日\s*(?:收到|收稿|修回)"
+)
 # "通信作者（Corresponding author）:马 艳，教授；E-mail：…", "* 通信联系人 .Tel：…, E-mail：…（卞雷）",
 # "△ Corresponding author": who takes the letters.
 _CONTACT_RE = re.compile(
@@ -189,6 +193,11 @@ def _read_names(
 def _tag_address(inp: TaggerInput, tags: list[str], start: int, stop: int) -> None:
     """Tag "（1. 中南大学湘雅医院，长沙 410008；2. …）": a key, then an address up to the semicolon."""
     words = inp.words
+    if received := _RECEIVED_DATE_RE.search(inp.text, words[start].start, words[stop - 1].end):
+        while stop > start and words[stop - 1].end > received.start():
+            stop -= 1
+            if tags[stop][2:] in {"AFF_MARK", "AFFILIATION"}:
+                tags[stop] = "O"
     opens = True
     for i in range(start, stop):
         text = words[i].text
