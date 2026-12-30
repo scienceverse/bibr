@@ -29,12 +29,11 @@ def _jsonl_sources(path: Path) -> list[Path]:
 
 
 def _bibr_sources(path: Path) -> list[Path]:
-    """Candidate ``.bibr`` archive files, excluding chew sidecars."""
+    """Candidate ``.bibr`` archive files."""
     from bibr.export.archive import archive_files, is_bibr_archive
-    from bibr.local.artifacts import chew_export_of
 
     if path.is_dir():
-        return [p for p in archive_files(path) if chew_export_of(p) is None]
+        return archive_files(path)
     if path.is_file() and (path.suffix.lower() == ".bibr" or is_bibr_archive(path)):
         return [path]
     return []
