@@ -3911,6 +3911,42 @@ def _tag_names(tags: list[str], parsed: list[tuple[list[int], list[int], list[in
                 tags[i] = ("I-" if k else "B-") + name_field
 
 
+def _align_mixed_byline(inp: TaggerInput, row: list[int], tags: list[str]) -> None:
+    """A Latin name in a family-first list may be tagged in Western order.
+
+    Only reverse it if the parallel Latin byline prints that exact pair
+    in the opposite order, in the same position with the same markers.
+    """
+    parsed = _parse_jp_presenter_line(inp, row)
+    if not parsed or len(parsed) < 2:
+        return
+    keys = [_printed(inp, marks) for _, _, marks in parsed]
+    if len(set(keys)) < 2:
+        return
+    start = inp.words[row[0]].region + 1
+    for i in range(start, len(inp.regions) - 1):
+        title, byline = inp.regions[i : i + 2]
+        if title.page or byline.page:
+            return
+        if title.label != "doc_title":
+            continue
+        if _title_script(title.text) != "LATIN":
+            return
+        parts = re.split(r"([†‡*§¶]+)", byline.text)
+        if parts[1::2] != keys:
+            return
+        for (given, family, _), segment in zip(parsed, parts[::2], strict=False):
+            if len(given) != 1 or len(family) != 1:
+                continue
+            first, last = family[0], given[0]
+            if tags[first] != "B-GIVEN" or tags[last] != "B-FAMILY":
+                continue
+            a, b = inp.words[first].text, inp.words[last].text
+            if a.isascii() and b.isascii() and segment.split()[-2:] == [b, a]:
+                tags[first], tags[last] = "B-FAMILY", "B-GIVEN"
+        return
+
+
 def _adjacent_scripted_byline(inp: TaggerInput, tags: list[str], spans: list[Span]) -> None:
     """A complete byline in its own box can be tagged as affiliation or abstract.
 
@@ -3941,6 +3977,9 @@ def _adjacent_scripted_byline(inp: TaggerInput, tags: list[str], spans: list[Spa
         if box.page != 0 or box.label not in {"text", "paragraph_title", "vision_footnote"}:
             continue
         row = [i for i, w in enumerate(inp.words) if w.region == target]
+        if script == "CJK" and any(_field(tags[i]) in _NAME_FIELDS for i in row):
+            _align_mixed_byline(inp, row, tags)
+            continue
         if not row or any(_field(tags[i]) not in {None, "ABSTRACT", "AFFILIATION"} for i in row):
             continue
         if script == "CYRILLIC":

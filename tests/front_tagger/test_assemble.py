@@ -2975,6 +2975,36 @@ def test_spaced_japanese_byline_and_mixed_script_names_need_keys():
         assert _given_family(got) == expected
 
 
+@pytest.mark.parametrize(
+    ("translated", "reverse"),
+    [("Alice Brown‡", True), ("Alice Brown†", False), ("Carol Brown‡", False)],
+)
+def test_reverse_a_tagged_latin_name_only_if_the_parallel_byline_confirms_it(translated, reverse):
+    title = "文章の長さと読みやすさの関係"
+    inp = tagger_input(
+        ("doc_title", title),
+        ("text", "山下　花子†・Brown Alice‡"),
+        ("abstract", "本文の読みやすさを調べた。"),
+        ("doc_title", "The Relationship Between Text Length and Readability"),
+        ("text", f"Hana Yamashita† and {translated}"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", title),
+        ("FAMILY", "山下"),
+        ("GIVEN", "花子"),
+        ("AUTHOR_MARK", "†"),
+        ("GIVEN", "Brown"),
+        ("FAMILY", "Alice"),
+        ("AUTHOR_MARK", "‡"),
+    )
+    got = assemble(inp, tags, _ones(inp), rules=True)
+    assert _given_family(got) == [
+        ("花子", "山下"),
+        ("Alice", "Brown") if reverse else ("Brown", "Alice"),
+    ]
+
+
 @pytest.mark.parametrize("key", ["††", "‡"])
 def test_first_byline_replaces_the_transliteration_only_with_matching_keys(key):
     title = "文章の長さと読みやすさの関係"
