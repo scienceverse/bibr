@@ -2786,6 +2786,65 @@ def test_labelled_human_and_animal_rights_statement_is_ethics():
     assert metadata.ethics_statement == text
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "Disclosure of interest: The authors completed the disclosure form and disclose no"
+        " relevant interests.",
+        "Disclosures of interest: J.D. has received honoraria from Example Pharma.",
+        "Declarations of interest: none.",
+    ],
+)
+def test_declaration_of_interest_inside_a_funding_paragraph_is_found(statement: str):
+    funding = "This work was funded by the Example Research Council (grant 123)."
+    contents = _contents(
+        [
+            (
+                1,
+                "Funding",
+                CanonicalSection.FUNDING,
+                "exact_alias",
+                1.0,
+                [
+                    (funding, 1),
+                    (statement, 1),
+                    ("Additional material Online Supplementary Document", 1),
+                ],
+            )
+        ]
+    )
+
+    metadata = _shadow_values(contents)
+
+    assert metadata.coi_statement == statement
+    assert metadata.funding_statement == funding
+
+
+@pytest.mark.parametrize(
+    "guideline",
+    [
+        "STROBE statement: The authors have read the STROBE Statement.",
+        "CONSORT 2025 statement: The authors have read the CONSORT 2025 Statement.",
+        "CARE Checklist (2016) statement: The authors have read the CARE Checklist (2016).",
+        "Open-Access: This article is an open-access article that was selected by an editor.",
+    ],
+)
+def test_data_sharing_and_interest_statements_stop_at_the_next_label(guideline: str):
+    interest = "Conflict-of-interest statement: The authors have no conflicts of interest."
+    data = "Data sharing statement: The dataset is available from the corresponding author."
+    contents = _contents(
+        [
+            (1, "FOOTNOTES", CanonicalSection.UNKNOWN, None, 0.0, [(interest, 1), (guideline, 1)]),
+            (2, "FOOTNOTES", CanonicalSection.UNKNOWN, None, 0.0, [(data, 2), (guideline, 2)]),
+        ]
+    )
+
+    metadata = _shadow_values(contents)
+
+    assert metadata.coi_statement == interest
+    assert metadata.data_availability == data
+
+
 def test_labelled_coi_after_the_reference_list_is_found():
     # The layout model typed the last-page end matter as reference content.
     statement = (

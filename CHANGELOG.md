@@ -272,8 +272,9 @@ the [limitations page](LIMITATIONS.md).
 - Statements below a heading "Declarations" are its subsections. Labels printed as the first words of a
   paragraph ("Acknowledgments") get their own section.
 - Statements hold less text that does not belong to them: they start at their own label, not at an address or a
-  link before it, and each paragraph stands once. More are found: after the reference list, in the margin of
-  the first page, and in labels printed in a column of their own.
+  link before it, end before a label such as "Open-Access:", and each paragraph stands once. More are found:
+  after the reference list, in the margin of the first page, in labels printed in a column of their own, and
+  behind "Disclosure of interest:" or "Data sharing statement:" inside a paragraph.
 - **Where the data are.** Many manuscripts have no data statement but say it in one sentence of the text ("All
   data and materials are available at https://osf.io/..."). `metadata.data_availability` now gives this
   sentence. Of 590 manuscripts from PsyArXiv, 282 had no data statement, and 77 of these have one now.

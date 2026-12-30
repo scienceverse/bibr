@@ -220,6 +220,7 @@ _LEGACY_ANCHORS: dict[str, tuple[re.Pattern[str], ...]] = {
     "coi_statement": _legacy_compile(
         r"conflicts? of interest",
         r"competing interests?",
+        r"(?:declarations?|disclosures?) of interests?",
         r"no potential conflict",
     ),
     "ethics_statement": _legacy_compile(
@@ -235,6 +236,7 @@ _LEGACY_ANCHORS: dict[str, tuple[re.Pattern[str], ...]] = {
     ),
     "data_availability": _legacy_compile(
         r"data availability",
+        r"data sharing statement",
         r"data are available",
         r"data are openly available",
         r"code availability",
@@ -415,6 +417,8 @@ _END_MATTER_LABEL = re.compile(
     r"keywords?|key words|e-?mail|correspondence|how to cite|cite this article|"
     r"open access(?!\s+(?:funding|publication|fees?|charges?|costs?|was|is|has)\b)|"
     r"copyright(?=\s*(?:©|\(c\)|:|\d{4}|notice|holder))|abbreviations|supplementary (?:material|information|data)|orcid|"
+    r"open-access(?=\s*:)|additional material(?=\s+online\b)|"
+    r"(?:arrive|care|consort|prisma|strobe)\b[\w ()]{0,24} statement(?=\s*:)|"
     r"article history|disclaimer|publisher['’]?s note|additional information|"
     r"ai tool disclosure|use of (?:ai|artificial intelligence)|declaration of generative ai|"
     r"all rights reserved|no reuse allowed|the copyright holder)\b|^\W*©",
