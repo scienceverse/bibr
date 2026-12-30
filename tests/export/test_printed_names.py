@@ -149,6 +149,8 @@ def test_full_names_are_never_merged_into_one_person(printed, expected):
         ("King, M. L., Jr.", [P("King", "M. L.", "Jr.")]),
         ("Smith, J. A., III, & Doe, B.", [P("Smith", "J. A.", "III"), P("Doe", "B.")]),
         ("Thorpe RJ Jr, Doe A", [P("Thorpe", "RJ", "Jr"), P("Doe", "A")]),
+        # initials that spell the Dutch or the French "and"
+        ("Doe A and Roe EN Jr", [P("Doe", "A"), P("Roe", "EN", "Jr")]),
         ("Gates WH III, Doe A", [P("Gates", "WH", "III"), P("Doe", "A")]),
         ("Reynolds III CF, Doe A", [P("Reynolds", "CF", "III"), P("Doe", "A")]),
         ("Simone CB 2nd, Neal JW", [P("Simone", "CB", "2nd"), P("Neal", "JW")]),
@@ -162,6 +164,8 @@ def test_full_names_are_never_merged_into_one_person(printed, expected):
             "Doe, Jane, John Roe, Jr., Ann Lee",
             [P("Doe", "Jane"), P("Roe", "John", "Jr."), P("Lee", "Ann")],
         ),
+        # one printed with the initials of the next author is a name of its own
+        ("Doe, R. M., Jr, F. J., Roe, M.", [P("Doe", "R. M."), P("Jr", "F. J."), P("Roe", "M.")]),
     ],
 )
 def test_suffixes_and_initials_that_look_like_them(printed, expected):
@@ -221,7 +225,21 @@ def test_initials_without_their_last_period(printed, expected):
         # an organization whose words were taken for initials
         ("Team, R. C.", [L("Team, R. C.")]),
         ("Core Team, R.", [L("Core Team, R.")]),
+        (
+            "Doe, J., & Lake Health Monitoring, I.",
+            [P("Doe", "J."), L("Lake Health Monitoring, I.")],
+        ),
+        ("(WHO) WHO", [L("(WHO) WHO")]),
         ("Doe A, Roe B, Group TP", [P("Doe", "A"), P("Roe", "B"), L("Group TP")]),
+        # one or two words before what makes it an organization, or after it
+        ("Lakeside Research", [L("Lakeside Research")]),
+        ("River Studies International", [L("River Studies International")]),
+        ("Lakeside Tools Limited", [L("Lakeside Tools Limited")]),
+        ("Brasil, Ministério da Pesca", [P("Brasil"), L("Ministério da Pesca")]),
+        (
+            "Doe, J., Roe, A., COMMITTEE ON LAKES",
+            [P("Doe", "J."), P("Roe", "A."), L("COMMITTEE ON LAKES")],
+        ),
         # ... but these are family names, too
         (
             "Service, F. J., Press, O., & Bank, S.",
@@ -233,6 +251,9 @@ def test_initials_without_their_last_period(printed, expected):
             "Smith, J., & World Health Center",
             [P("Smith", "J."), L("World Health Center")],
         ),
+        ("Lake Center, River Center for Boats", [L("Lake Center"), L("River Center for Boats")]),
+        ("Jane Press, Ann Doe", [P("Press", "Jane"), P("Doe", "Ann")]),
+        ("World Bank, Ann Doe", [L("World Bank"), P("Doe", "Ann")]),
     ],
 )
 def test_organizations_are_one_literal_name(printed, expected):
@@ -246,6 +267,7 @@ def test_organizations_are_one_literal_name(printed, expected):
         ("Smith et al.", [P("Smith")]),
         ("Smith JA, Doe B, et al", [P("Smith", "JA"), P("Doe", "B")]),
         ("Smith, J., and others", [P("Smith", "J.")]),
+        ("Smith, J., Doe, A.others", [P("Smith", "J."), P("Doe", "A.")]),
     ],
 )
 def test_et_al_is_cut_off_and_reported(printed, expected):
@@ -292,6 +314,21 @@ def test_et_al_is_cut_off_and_reported(printed, expected):
         ("Poela i Doe, L., & Roe, B.", [P("Poela i Doe", "L."), P("Roe", "B.")]),
         # one that has lost its blank
         ("Z. Roe and B. deDoe", [P("Roe", "Z."), P("deDoe", "B.")]),
+        # in capitals
+        ("VON DOE T, ROE D", [P("VON DOE", "T"), P("ROE", "D")]),
+        ("LO W C, ROE D", [P("LO", "W C"), P("ROE", "D")]),
+        ("FINCH J. C. DE MOOR, F.", [P("FINCH", "J. C."), P("DE MOOR", "F.")]),
+        # the first part of the name without its apostrophe, or in capitals
+        ("O Doe, E., Ó Roe, C., & Poe, A.", [P("O Doe", "E."), P("Ó Roe", "C."), P("Poe", "A.")]),
+        ("Roe M, D Orange P, EL Poe S", [P("Roe", "M"), P("D Orange", "P"), P("EL Poe", "S")]),
+        # "E" between two names, and an initial inside the family name
+        (
+            "Roe, A.C.; Doe E Silva Poe, M.M.; Da S. Loe, S.",
+            [P("Roe", "A.C."), P("Doe E Silva Poe", "M.M."), P("Da S. Loe", "S.")],
+        ),
+        ("Roe TJ, De Doe E Poe F", [P("Roe", "TJ"), P("De Doe E Poe", "F")]),
+        ("te Doe YM, ten Roe HH", [P("te Doe", "YM"), P("ten Roe", "HH")]),
+        ("Jane M. Roe de Doe, Ann Poe", [P("Roe de Doe", "Jane M."), P("Poe", "Ann")]),
     ],
 )
 def test_particles(printed, expected):
@@ -326,6 +363,7 @@ def test_particles(printed, expected):
             "Mai AS, Lee ARYB, Tay RYK",
             [P("Mai", "AS"), P("Lee", "ARYB"), P("Tay", "RYK")],
         ),
+        ("El-Doe EGAEM, Roe YA, Poe MA", [P("El-Doe", "EGAEM"), P("Roe", "YA"), P("Poe", "MA")]),
         ("St. John AB, Smith JA", [P("St. John", "AB"), P("Smith", "JA")]),
         ("Coven JA. Gupta IY", [P("Coven", "JA."), P("Gupta", "IY")]),
         ("EE.UU. USC", [L("EE.UU. USC")]),
@@ -344,9 +382,40 @@ def test_particles(printed, expected):
         ("Roevi´c, S., & Doe, A.", [P("Roevi´c", "S."), P("Doe", "A.")]),
         ("´ Doe A, Roe B,˜ Poe C", [P("Doe", "A"), P("Roe", "B"), P("Poe", "C")]),
         ("O′Doe JP, Roe A", [P("O′Doe", "JP"), P("Roe", "A")]),
+        # a second given name in small letters
+        ("Doe, J. eun, & Roe, S. a", [P("Doe", "J. eun"), P("Roe", "S. a")]),
+        # abbreviated given names
+        ("Doe, N. Chr., & Roe, W. O’R.", [P("Doe", "N. Chr."), P("Roe", "W. O’R.")]),
     ],
 )
 def test_initials_and_signs_in_other_forms(printed, expected):
+    assert _split(printed) == (expected, False)
+
+
+@pytest.mark.parametrize(
+    ("printed", "expected"),
+    [
+        ("DOE GN, KIM EJ, LEE SH", [P("DOE", "GN"), P("KIM", "EJ"), P("LEE", "SH")]),
+        ("DOE, T. H., LEE, C., & ROE, S.", [P("DOE", "T. H."), P("LEE", "C."), P("ROE", "S.")]),
+        ("Doe, K., O, J., & Roe, Y.", [P("Doe", "K."), P("O", "J."), P("Roe", "Y.")]),
+        ("Doe S, V SK, Roe A", [P("Doe", "S"), P("V", "SK"), P("Roe", "A")]),
+        ("DOE C. J., LIU B. S.", [P("DOE", "C. J."), P("LIU", "B. S.")]),
+        ("DOE B. M. DITT P. H., ROE A.", [P("DOE", "B. M."), P("DITT", "P. H."), P("ROE", "A.")]),
+        (
+            "FINCH K. E., SNG O. MOORE S. L.",
+            [P("FINCH", "K. E."), P("SNG", "O."), P("MOORE", "S. L.")],
+        ),
+        ("McDOE J, LeROE A", [P("McDOE", "J"), P("LeROE", "A")]),
+        # ... but these are initials
+        ("Doe, P., M., & Roe, S., T.", [P("Doe", "P. M."), P("Roe", "S. T.")]),
+        # and these an abbreviation
+        ("US EPA", [L("US EPA")]),
+        ("LAKENET ABCD", [L("LAKENET ABCD")]),
+        # ... but not this
+        ("FINCHLEY WE", [P("FINCHLEY", "WE")]),
+    ],
+)
+def test_short_family_names_in_capitals_are_no_initials(printed, expected):
     assert _split(printed) == (expected, False)
 
 
@@ -364,6 +433,17 @@ def test_initials_and_signs_in_other_forms(printed, expected):
         ("J. Doe R. Roe", [P("Doe", "J."), P("Roe", "R.")]),
         ("John N. Doe Mary W. Roe", [P("Doe", "John N."), P("Roe", "Mary W.")]),
         ("Doe S Roe AM, Poe B", [P("Doe", "S"), P("Roe", "AM"), P("Poe", "B")]),
+        ("Ann B. Doe Carl Roe", [P("Doe", "Ann B."), P("Roe", "Carl")]),
+        (
+            "Ann Doe Carl D Roe, and Eve Poe",
+            [P("Doe", "Ann"), P("Roe", "Carl D"), P("Poe", "Eve")],
+        ),
+        (
+            "Doe, Ann B., Carl D. Roe Eve F. Poe",
+            [P("Doe", "Ann B."), P("Roe", "Carl D."), P("Poe", "Eve F.")],
+        ),
+        # ... but one person has two given names around an initial
+        ("J. Mark G. Doe, Ann Roe", [P("Doe", "J. Mark G."), P("Roe", "Ann")]),
         # a blank before the initials
         ("DoeCD, Roe B, Poe A", [P("Doe", "CD"), P("Roe", "B"), P("Poe", "A")]),
         ("OpenAI, Roe B, Poe A", [P("OpenAI"), P("Roe", "B"), P("Poe", "A")]),
@@ -388,6 +468,10 @@ def test_lost_commas_and_blanks(printed, expected):
         ("Smith, J., Doe, A., Roe", [P("Smith", "J."), P("Doe", "A."), P("Roe")]),
         ("Mononym, Smith, M., Doe, A.", [P("Mononym"), P("Smith", "M."), P("Doe", "A.")]),
         ("L. Doe T., Roe A, Poe B", [P("Doe", "T. L."), P("Roe", "A"), P("Poe", "B")]),
+        (
+            "Doe, B., Ann Roe, Poe, D., & Loe, E.",
+            [P("Doe", "B."), P("Roe", "Ann"), P("Poe", "D."), P("Loe", "E.")],
+        ),
         # an entry that can't be read stays as it is printed
         ("Doe B, Roe C2, Poe D", [P("Doe", "B"), L("Roe C2"), P("Poe", "D")]),
         # family names alone
@@ -408,6 +492,7 @@ def test_one_odd_entry_does_not_keep_the_list_whole(printed, expected):
         ("Loe, C., A. Doe Roe, and B. Poe", [P("Loe", "C."), P("Doe Roe", "A."), P("Poe", "B.")]),
         # ... but not a common given name
         ("R. Michael Doe, B. Poe", [P("Doe", "R. Michael"), P("Poe", "B.")]),
+        ("Poe, B., D. Julian Doe, C. Roe", [P("Poe", "B."), P("Doe", "D. Julian"), P("Roe", "C.")]),
         ("A. Doe Roe and Ann Poe", [P("Roe", "A. Doe"), P("Poe", "Ann")]),
         ("A. Doe Roe", [P("Roe", "A. Doe")]),
     ],
@@ -416,7 +501,15 @@ def test_two_family_names(printed, expected):
     assert _split(printed) == (expected, False)
 
 
-@pytest.mark.parametrize("printed", ["Smith J2, Doe A3, Roe B4", "Doe A, B2, C3"])
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "Smith J2, Doe A3, Roe B4",
+        "Doe A, B2, C3",
+        # names without commas that have no sure cut
+        "Ann M. Doe Bea Roe Cat K. Poe Dan Loe Eve J.",
+    ],
+)
 def test_lists_that_fit_no_style_stay_whole(printed):
     names, et_al = _split(printed)
     assert names == [L(printed)]

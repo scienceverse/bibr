@@ -295,9 +295,9 @@ the [limitations page](LIMITATIONS.md).
   numbers with only spaces between them, organisations by their short form, and citations that a page break
   cuts in two. Citations in captions and footnotes are linked, and so are the figures and tables they name.
 - **Authors of cited works.** Surnames keep their particles and all their words ("A. Van Doe", "B. Roe Poe").
-  Lists with a lost comma, four initials ("Doe ABCD"), Chinese names or one odd entry are split, too: in 257
-  papers kept for this test, 24 of 5,040 lists stay in one piece, 172 before. This also holds for BibTeX, RIS
-  and CSL-JSON files.
+  Lists with a lost comma, four initials ("Doe ABCD"), Chinese names or one odd entry are split, too: in 474
+  papers kept for this test, 6 lists of several authors stay in one piece, 237 before. Organizations such as
+  "Amnesty International" are no longer read as a person. This also holds for BibTeX, RIS and CSL-JSON files.
 - Powers of ten, values, lists, scales, degrees of freedom, gene names and compound numbers are no
   citations. The marks of affiliations and of the corresponding author no longer point to footnotes.
 
