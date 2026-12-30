@@ -229,9 +229,10 @@ it starts without the Hub, so offline runs work.
 [Local model runtime](model-runtime.md#pinned-model-revisions) shows how to run
 the previous revision.
 
-### How the current 4B was scored
+### How `front-rows-v1` (4B) was scored {: #how-the-current-4b-was-scored }
 
-The current revision (`front-rows-v1`, bf16 `06651e93`, 29 November 2026) was
+The earlier `front-rows-v1` revision (bf16 `06651e93`, 29 November 2026, before the current
+`v2.4-kb-soup` build `1c86b805`) was
 trained from Qwen3.5-4B again, on far more front-matter examples than the
 previous one: about 10,400 title/keywords and authors rows from 5,501 CC BY or
 CC0 papers from PubMed Central, labelled from the publishers' JATS XML and given

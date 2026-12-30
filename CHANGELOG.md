@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [0.10.0] - 2026-12-29
+## [0.10.0] - 2027-01-04
 
 bibr reads papers better in every mode. The largest steps are in Standard mode, which
 needs no language model, and in scanned papers. This release compares itself with 0.9.6.
@@ -29,12 +29,15 @@ needs no language model, and in scanned papers. This release compares itself wit
 - `--ocr` and `--llm` can be turned on separately. `--xl` still means both.
 
 In the Standard-mode release check on 420 open papers (120 development papers and 300 public
-JATS papers) against 0.9.5/0.9.6 with scorer version 9, every automated release gate passes:
-corresponding-author accuracy rises from 93.8% to 98.3% (+4.5 pts), exact affiliations from
-88.7% to 93.1% (+4.4 pts) on the 300 JATS papers and from 84.1% to 88.2% (+4.1 pts) on the
-120 development papers, table structure TEDS rises +1.5 pts (43 wins / 20 losses), and table
-p-values reaching Metacheck/pytacheck rise by 245 across the 420 papers. All results are on
-the [limitations page](LIMITATIONS.md).
+JATS papers) against 0.9.6 (`main`) with scorer version 9, every automated release gate passes
+(300/300 public JATS papers and 112/120 development papers pass): corresponding-author accuracy
+rises from 94.5% to 99.0% (+4.5 pts, p = 0.0002, 13 wins / 0 losses), exact affiliations rise
+from 92.1% to 93.3% (+1.3 pts) on the 300 JATS papers and from 85.4% to 88.2% (+2.9 pts) on
+the 120 development papers, strict in-text citation F1 rises from 75.4% to 77.6% (+2.2 pts,
+p = 0.006), table-link F1 rises from 80.1% to 82.2% (+2.1 pts, p = 0.004), matched-table TEDS
+moves from 88.1% to 89.8% (44 wins / 19 losses, directional, not statistically significant at
+p = 0.45), and table p-values reaching Metacheck/pytacheck rise by 236 across the 420 papers
+(3,584 to 3,820). All results are on the [limitations page](LIMITATIONS.md).
 
 **When you upgrade**
 
@@ -78,6 +81,13 @@ the [limitations page](LIMITATIONS.md).
 - **OCR and language model separately.** `--ocr` reads scanned PDFs, `--llm` asks a language
   model, `--xl` does both. `--no-ocr` reads the text of the PDF even when an OCR backend is
   configured. The Python API takes booleans for `ocr` and `llm`.
+- **Opt-in hybrid text-layer reading in OCR runs (`OCR_HYBRID_TEXT_LAYER=true`, default `false`).**
+  When enabled alongside `--ocr` or `--xl`, born-digital pages keep native text, headings, captions,
+  and accepted AE3-TL tables while routing scans, broken fonts, display formulas, and doubtful tables
+  to VLM OCR with automatic text-layer fallback.
+- **Opt-in unmatched author-year citations (`EXPORT_UNMATCHED_CITATIONS=true`, default `false`).**
+  When enabled, emits `xref` rows with `target_id: null` for plausible parenthetical, `et al.`, or
+  co-author citations that lack a bibliography match in papers with complete reference lists.
 - **Tables to check.** `VAL_TABLE_SUSPECT` in `extraction.validation.issues` names the tables
   whose numbers may stand in the wrong row or column, with their pages and, in `evidence_ids`,
   their `table_id`. `bibr chew`, `bibr inspect` and the demo show it. It never holds back a result.
@@ -293,8 +303,10 @@ the [limitations page](LIMITATIONS.md).
   type, also in BibTeX, RIS and CSL-JSON files. A web address in the list no longer ends it.
 - **Citations.** In 165 papers nobody had looked at before, 99.0% are linked to the right reference, before
   97.8%, and 106 of 164 papers have no mistake there, before 82. New are numbers in parentheses, raised
-  numbers with only spaces between them, organisations by their short form, and citations that a page break
-  cuts in two. Citations in captions and footnotes are linked, and so are the figures and tables they name.
+  numbers with only spaces between them, bracketed citations carrying page or section locators
+  (`[25, p. 295]`, `[25, с. 254]`, `[25, S. 12]`, `[1, 5, p. 12]`), organisations by their short form,
+  and citations that a page break cuts in two. Citations in captions and footnotes are linked, and so
+  are the figures and tables they name.
 - **Authors of cited works.** Surnames keep their particles and all their words ("A. Van Doe", "B. Roe Poe").
   Lists with a lost comma, four initials ("Doe ABCD"), Chinese names or one odd entry are split, too: in 474
   papers kept for this test, 6 lists of several authors stay in one piece, 237 before. Organizations such as
@@ -307,7 +319,8 @@ the [limitations page](LIMITATIONS.md).
 - **Letters and signs that fonts name wrongly or not at all** are read as printed: formulas of Springer and
   BioMed Central, statistics in APA's journals (`p < .001` was `p .001`), Greek letters and minus signs from
   Symbol fonts, "fi" and "ff" in Hindawi, Royal Society of Chemistry and Frontiers papers and in PDFs from
-  Microsoft Word, accents in papers of Elsevier, ACS and Frontiers.
+  Microsoft Word, macOS Quartz Calibri `ti`/`ft`/`tt` ligatures mapped to ASCII punctuation (`Popula;on`,
+  `ar*cle`, `Par$cipants`), and accents in papers of Elsevier, ACS and Frontiers.
 - **Lines are complete and stand once.** A line that no text box holds, or that runs through the edge of a
   box, is read whole, with its first and last letters. A line that two boxes hold is read once; it stood
   twice in one paper in five.

@@ -114,6 +114,14 @@ from their text layer as `text-layer` does, and marks each export
 `OCR_BACKEND_UNAVAILABLE`; scanned PDFs then fail, since they need OCR. A
 runtime that is installed but fails to start is still an error.
 
+`OCR_HYBRID_TEXT_LAYER` (`false` by default) is an opt-in mode for `--ocr` and
+`--xl` runs. When `true`, born-digital pages with a clean text layer keep their
+native text, headings, captions, and accepted AE3-TL tables while dispatching
+scans, broken fonts, display formulas, unreadable regions, and doubtful tables
+to the configured VLM OCR backend (falling back to the native table with
+`OCR_TEXT_LAYER_FALLBACK` if OCR fails or returns blank). Its OCR cache entries
+are keyed separately from full-page OCR.
+
 The `paddle` selector's fallback between candidates is **startup-only**: a
 candidate must construct and pass its
 readiness check before it is selected. Once one has started, bibr records its
@@ -455,6 +463,12 @@ Most journals print the volume and the pages in the running heads too
 missing of the journal, volume, issue and pages, with every strategy, when the
 head names the paper's journal or DOI or stands on two pages. Set
 `SELF_CITATION_METADATA=false` to turn both off.
+
+`EXPORT_UNMATCHED_CITATIONS` (`false` by default) controls whether unmatched
+author-year citations are exported. When `true`, bibr emits `xref` rows with
+`target_id: null` for parenthetical, `et al.`, or co-author citations that have
+no matching entry in a paper's reference list (restricted to papers with
+complete bibliographies so narrative year mentions are not flagged).
 
 ### Dedicated fine-tuned reference parser
 

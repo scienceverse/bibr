@@ -1,6 +1,6 @@
 # Known limitations
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 bibr is alpha software. It already exports rich paper structure, metadata,
 references, cross-references, tables, figures, equations, and provenance fields,
@@ -175,22 +175,22 @@ right as well in 191 of the 300 papers in standard mode, and in 56 with GROBID.
 #### On the papers of the release check
 
 These papers were used while bibr was developed, and some fixes were written
-from them, so new papers can score lower. The scores are from 29 December 2026, on a
+from them, so new papers can score lower. The scores are from 30 December 2026, on a
 CPU, with scorer version 9.
 
 | Measure | 120 development papers: bibr | 300 public JATS papers: bibr | Same 300 papers: GROBID 0.9.1 |
 |---|---|---|---|
-| Papers that pass: title, DOI, author names and reference list all clear their thresholds | 112 (93.3%) | 299 (99.7%) | 198 (66.0%) |
+| Papers that pass: title, DOI, author names and reference list all clear their thresholds | 112 (93.3%) | 300 (100.0%) | 198 (66.0%) |
 | Title, share right (small differences allowed) | 0.992 (119) | 1.000 (300) | 0.910 |
-| DOI, share right | 0.981 (105) | 1.000 (300) | 0.983 |
-| Author full names, F1 | 0.996 (119) | 0.999 (300) | 0.905 |
+| DOI, share right | 0.990 (105) | 1.000 (300) | 0.983 |
+| Author full names, F1 | 0.996 (119) | 1.000 (300) | 0.905 |
 | Abstract, text overlap (ROUGE-L) | 0.956 (113) | 0.994 (300) | 0.874 |
 | Reference list, F1 | 0.981 (120) | 0.997 (300) | 0.976 |
 | Journal name of a reference, share right | 0.945 (117) | 0.987 (300) | 0.962 |
 | Pages of a reference, share right | 0.976 (115) | 0.996 (300) | 0.918 |
 | Author–affiliation pairs, F1 (a partly matching affiliation counts) | 0.931 (118) | Not scored | Not scored |
-| Corresponding author, share right | No answer key | 0.983 (289) | 0.616 |
-| In-text citations of references, F1 (strict scorer v9) | 0.770 (118) | No answer key | No answer key |
+| Corresponding author, share right | No answer key | 0.990 (289) | 0.616 |
+| In-text citations of references, F1 (strict scorer v9) | 0.776 (118) | No answer key | No answer key |
 | Links to tables, F1 (strict scorer v9) | 0.822 (79) | No answer key | No answer key |
 | Links to figures, F1 (strict scorer v9) | 0.733 (75) | No answer key | No answer key |
 
@@ -200,7 +200,7 @@ title matches (ignoring case and punctuation; a title cut short still counts if
 at least 70% of it is there), the DOI is exact, author full-name F1 is at least
 0.9 and reference F1 is at least 0.8, each where the answer key has the field.
 If the whole affiliation has to be the same, the exact author–affiliation pair F1 is 0.848
-(and exact affiliation string F1 is 0.882; table structure TEDS is 0.894).
+(and exact affiliation string F1 is 0.882; table structure TEDS is 0.898).
 
 - The 120 development papers come from many fields, were published from 2015 to
   2025 and are mostly in English. Language models transcribed their answer keys
