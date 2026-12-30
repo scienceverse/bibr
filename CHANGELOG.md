@@ -179,8 +179,9 @@ the [limitations page](LIMITATIONS.md).
   In manuscripts from PsyArXiv, this concerned about one landscape table in six. Of 477 cells with letters
   out of order, 42 are left.
 - A table that goes on over the page is one table, also when it is printed sideways or when only a note
-  says so. A row that the end of the page leaves alone stays in its table, and notes such as "(Continued)" are
-  no text. More tables have their label and title. A note below the last row gets a row of its own.
+  says so. A page with other columns stays a table of its own. A row that the end of the page leaves alone
+  stays in its table, and notes such as "(Continued)" are no text. More tables have their label and title. A
+  note below the last row gets a row of its own.
 - A name in the first column that stands for several rows is repeated in `contents` for each of them.
 - Table cells no longer hold an invalid character (U+FFFE) where a word is divided, which stopped three
   of Metacheck's p-value modules in R.
@@ -253,6 +254,9 @@ the [limitations page](LIMITATIONS.md).
 - **More headings are found**, also where the layout model takes them for text or for a running head, or
   draws one box around a heading and its text. bibr knows a heading by the type the paper prints its other
   headings in.
+- **A label in bold or italics that starts a paragraph is a heading** in Methods and Results ("Participants.
+  We asked 40 pupils …"). This holds for common words such as "Participants" or "Procedure", for numbered
+  labels, and for the labels in the same type that follow them.
 - **Labels of the page are no sections.** An article type, a badge ("Open Access") or a running head is left
   out. An author's name or the dates of submission are rows in `text`. This concerned about half of the
   recent papers.
@@ -291,9 +295,9 @@ the [limitations page](LIMITATIONS.md).
   numbers with only spaces between them, organisations by their short form, and citations that a page break
   cuts in two. Citations in captions and footnotes are linked, and so are the figures and tables they name.
 - **Authors of cited works.** Surnames keep their particles and all their words ("A. Van Doe", "B. Roe Poe").
-  Lists with a lost comma, four initials ("Doe ABCD"), Chinese names or one odd entry are split, too: in 257
-  papers kept for this test, 24 of 5,040 lists stay in one piece, 172 before. This also holds for BibTeX, RIS
-  and CSL-JSON files.
+  Lists with a lost comma, four initials ("Doe ABCD"), Chinese names or one odd entry are split, too: in 474
+  papers kept for this test, 6 lists of several authors stay in one piece, 237 before. Organizations such as
+  "Amnesty International" are no longer read as a person. This also holds for BibTeX, RIS and CSL-JSON files.
 - Powers of ten, values, lists, scales, degrees of freedom, gene names and compound numbers are no
   citations. The marks of affiliations and of the corresponding author no longer point to footnotes.
 

@@ -62,7 +62,7 @@ class PrintedName:
 # Everything after them is dropped.
 _ET_AL = re.compile(
     r"(?:\s*[,;])?\s*(?:(?:\.\s*){3}|…)?\s*"
-    r"(?:\bet\.?\s*al\b\.?|\band\s+others\b|&\s*others\b|\bu\.\s*a\.)",
+    r"(?:\bet\.?\s*al\b\.?|\band\s+others\b|&\s*others\b|(?<=\.)others\b|\bu\.\s*a\.)",
     re.IGNORECASE,
 )
 # An editor marker: "(Eds.)", "(Ed.)", "Eds.", "(Hrsg.)", "edited by".
@@ -81,8 +81,9 @@ _RULE = re.compile(r"^\s*[-\u2010-\u2015_]{2,}")
 _RULE_LEAD = re.compile(r"^\s*[-\u2010-\u2015_]{2,}\s*[.,;]?\s*(?:(?:&|and)\s+)?", re.IGNORECASE)
 # Words joining the last two names.
 # ("y" and "e" are left out: "Ortega y Gasset" and "Silva e Souza" are one name.)
-_AND = re.compile(r"\s+(?:and|und|en|et|og|och)\s+", re.IGNORECASE)
-_LEADING_AND = re.compile(r"^(?:and|und|en|et|og|och)\s+", re.IGNORECASE)
+# "EN" and "ET" are initials: "Roe EN Jr"
+_AND = re.compile(r"\s+(?:(?i:and|und|och)|en|et|og)\s+")
+_LEADING_AND = re.compile(r"^(?:(?i:and|und|och)|en|et|og)\s+")
 _SUFFIXES = frozenset({"jr", "jr.", "sr", "sr.", "ii", "iii", "iv", "2nd", "3rd", "4th"})
 # Lowercase words that belong to a family name.
 _PARTICLES = frozenset(
@@ -128,6 +129,7 @@ _PARTICLES = frozenset(
         "van't",
         "aan",
         "i",
+        "ul",
     }
 )
 # More of them that are only printed with a capital ("E. Dal Roe", "J. St. Doe").
@@ -146,50 +148,21 @@ _CAPITAL_PARTICLES = _PARTICLES - {"e", "y", "i", "te"} | {
 _INNER_PARTICLES = frozenset({"da", "das", "de", "del", "di", "do", "dos", "e", "y"})
 # Common given names, for "R. Michael Doe".
 _GIVEN_NAMES = frozenset(
-    {
-        "alan",
-        "alexander",
-        "andrew",
-        "anthony",
-        "benjamin",
-        "brian",
-        "charles",
-        "christopher",
-        "daniel",
-        "david",
-        "edward",
-        "elizabeth",
-        "eric",
-        "frank",
-        "gregory",
-        "james",
-        "jason",
-        "jeffrey",
-        "john",
-        "jonathan",
-        "joseph",
-        "keith",
-        "kevin",
-        "larry",
-        "maria",
-        "mark",
-        "matthew",
-        "michael",
-        "nicholas",
-        "pablo",
-        "patrick",
-        "paul",
-        "peter",
-        "philip",
-        "richard",
-        "robert",
-        "stephen",
-        "steven",
-        "thomas",
-        "timothy",
-        "todd",
-        "william",
-    }
+    """
+    adam alan albert alexander allan amy anders andrew anna anne anthony barry benjamin brad
+    brent brian bruce catherine charles chris christine christoph christopher claire colleen
+    craig dale daniel david dennis diane donald douglas duncan edward elaine elizabeth ellen
+    emily eric eugene evan frank fred gary geoffrey gerald glenn gordon gregory harold heather
+    helen jacob james jane janet jason jeffrey jennifer jeremy jerry jessica jill joan joanie
+    joel john jonathan joseph joshua joy judith julia julian julie justin karen karl katharine
+    katherine kathleen katja keith kenneth kent kevin kurt kyle larry laura lauren leslie linda
+    lisa louise lynn lynne margaret maria marie mark martha mary matthew megan melissa michael
+    michelle nancy nathan neil nicholas nicole pablo patricia patrick paul peter philip philipp
+    philippe phillip pierre rachel ralph randall randy raymond rebecca richard robert roger
+    ronald russell ruth ryan samuel sandra sarah scott sean shawn sophia stephanie stephen steve
+    steven stuart susan terry theodore thomas tim timothy todd tom tory tracy victoria virginia
+    wayne wesley william zachary
+    """.split()  # noqa: SIM905 - 165 names, one a line
 )
 # Words that make a name an organization's.
 _ORGANIZATION_WORDS = frozenset(
@@ -198,65 +171,111 @@ _ORGANIZATION_WORDS = frozenset(
         "administration",
         "agency",
         "alliance",
+        "analytics",
         "association",
         "authority",
         "bank",
         "board",
+        "bundesamt",
+        "bundesministerium",
         "bureau",
         "census",
         "center",
         "centre",
+        "clearinghouse",
+        "clinic",
         "coalition",
         "collaboration",
         "collaborative",
+        "collaborators",
+        "collective",
         "college",
         "commission",
         "committee",
+        "community",
         "company",
         "consortium",
-        "corporation",
         "corp",
+        "corporation",
         "council",
+        "database",
         "department",
+        "developers",
+        "disease",
+        "division",
+        "editors",
+        "faculty",
         "federation",
         "force",
+        "forum",
         "foundation",
         "fund",
         "government",
         "group",
+        "health",
         "hospital",
         "inc",
+        "incorporated",
+        "informatics",
         "initiative",
+        "innovation",
         "institute",
         "institution",
+        "intelligence",
+        "international",
         "investigators",
         "laboratory",
         "league",
+        "limited",
         "llc",
         "ltd",
+        "media",
+        "ministerio",
         "ministry",
+        "ministério",
         "nations",
         "network",
+        "news",
+        "observatory",
         "office",
         "organisation",
         "organization",
         "panel",
+        "parliament",
         "partnership",
         "press",
         "program",
         "programme",
         "project",
+        "publishers",
+        "publishing",
         "registry",
+        "repository",
+        "research",
+        "researchers",
+        "science",
+        "sciences",
+        "secretaria",
+        "secretaría",
         "service",
         "services",
         "society",
+        "software",
+        "solutions",
         "statistics",
+        "studies",
+        "study",
         "survey",
+        "systems",
         "team",
+        "technologies",
+        "trends",
         "trust",
+        "trusts",
         "union",
-        "university",
         "unit",
+        "university",
+        "workgroup",
     }
 )
 # Those of them that are family names, too ("Service AB", "Center MM").
@@ -280,21 +299,34 @@ _APOSTROPHES = "'’‘´\u2032"
 # Single-letter initials joined by periods or hyphens, the last period
 # optional: "J.A", "J.-P", "J-P.", "A.M.-C.".
 _INITIAL_RUN = re.compile(rf"[^\W\d_](?:(?:\.[{_DASHES}]?|[{_DASHES}])[^\W\d_])+\.?")
+# The same with a period after each, and with "Th.", "Chr." and "O'R.".
+_DOTTED_RUN = re.compile(rf"(?:(?:[^\W\d_]{{1,2}}|Chr|[DO][{_APOSTROPHES}][^\W\d_])\.)+")
 # Runs of capitals with a hyphen: "J-YC", "CC-J", "VW–S" (but "AL-ANI" is a name).
 _HYPHENATED_RUN = re.compile(
     rf"(?:[^\W\d_][{_DASHES}])+[^\W\d_]{{1,3}}|[^\W\d_]{{1,3}}(?:[{_DASHES}][^\W\d_])+"
 )
 # A lowercase initial after the first one: "Doe, N. u.".
 _SMALL_INITIAL = re.compile(r"[a-z]\.")
-# Four or five initials, or some with a particle: "ABCD", "AdeB". Only in a list
-# of Vancouver names, because a short family name can look like it ("Jean ROEL").
-_MANY_INITIALS = re.compile(r"[A-Z][A-Za-z]{0,3}[A-Z]")
+# A short given name in small letters after an initial: "Doe, J. eun".
+_SMALL_GIVEN = re.compile(r"(?<=\.) (?!(?:and|eds?|of)$)[a-z]{1,3}$")
+# Four or five initials, or some with a particle: "ABCD", "AdeB" (but "McDOE" is a
+# name). Only in a list of Vancouver names, because a short family name can look
+# like it ("Jean ROEL").
+_MANY_INITIALS = re.compile(r"(?!(?:Mc|De|Di|Du|La|Le)[A-Z]{2})[A-Z][A-Za-z]{0,3}[A-Z]")
+# A short family name in capitals looks like initials: "LEE, C.", "O, J.", and,
+# before its initials, "KIM EJ", "LI F", "V SK".
+_SHORT_FAMILY = re.compile(r"[^\W\d_]{1,3}")
+_SHORT_FAMILY_FIRST = re.compile(r"[^\W\d_]{2,3}(?: [^\W\d_]{1,3}\.?)+|[^\W\d_] [^\W\d_]{2}")
+# Two abbreviations alone are no person: "US EPA".
+_ACRONYMS = re.compile(r"[A-Z]{2,4} [A-Z]{2,}|[A-Z]{2,} [A-Z]{3,}")
 # A name in brackets or quotes after the initials: "Doe, W. (Sophia)".
 _NICKNAME = re.compile(r"[(“\"‘][^\W\d_]+\.?[)”\"’]\.?")
 # A name in Chinese, Japanese or Korean script.
 _EAST_ASIAN_NAME = re.compile("[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]{2,5}")
 # The Spanish or Portuguese "and" after an initial: "Doe, E. Z. y Roe, T.".
 _AND_AFTER_INITIAL = re.compile(r"(?<=\.),?\s+[ye]\s+(?=[^\W\d_]{2})")
+# The start of a family name that looks like an initial: "O Doe", "D Arc", "EL Doe".
+_LOST_APOSTROPHE = re.compile(r"[OÓ] [^\W\d_]{2}|[DL] [AEIOUHÉ]|(?:AL|EL) [^\W\d_]{2}")
 # A small particle that has lost its blank: "vonDoe", "deRoe".
 _GLUED_PARTICLE = re.compile(r"[a-z]{2,4}[A-Z][a-z]")
 # A family name that has lost the blank before its initials: "DoakesCD" (not "OpenAI").
@@ -308,7 +340,7 @@ _BLANK_BEFORE_HYPHEN = re.compile(
     rf"(?<=\.)\s+(?=[{_DASHES}][^\W\d_]\.)"
     rf"|(?<=[^\W\d_])\s+(?=[{_DASHES}]\s?[^\W\d_]+(?:[{_DASHES}][^\W\d_]+)?,\s*[^\W\d_]\.)"
 )
-_BLANK_AFTER_HYPHEN = re.compile(rf"(?<=[^\W\d_][{_DASHES}])\s+(?=[^\W\d_])(?!und\b)")
+_BLANK_AFTER_HYPHEN = re.compile(rf"(?<=[^\W\d_][{_DASHES}])\s+(?=[^\W\d_a-z])")
 
 
 def is_repeated_author_rule(text: str | None) -> bool:
@@ -334,7 +366,7 @@ def _is_initial(token: str) -> bool:
         return False
     if token.lower() in _SUFFIXES and not (token.isalpha() and token.isupper()):
         return False
-    if re.fullmatch(r"(?:[^\W\d_]{1,2}\.)+", token) or _INITIAL_RUN.fullmatch(token):
+    if _DOTTED_RUN.fullmatch(token) or _INITIAL_RUN.fullmatch(token):
         # Those after the first may be lowercase: "K.d.P.", "C.-h.", "Y.-t".
         return True
     run = _HYPHENATED_RUN.fullmatch(token) or re.fullmatch(r"[^\W\d_]{1,3}\.?", token)
@@ -388,27 +420,35 @@ def _is_family_word(token: str) -> bool:
     return _is_name_word(token) and not _is_initial(token)
 
 
+def _is_mixed_case(tokens: list[str]) -> bool:
+    """Is one of these a family name in ordinary letters, not "Van" or "DOE"?"""
+    return any(
+        _is_family_word(t) and not t.isupper() and not _is_capital_particle(t) for t in tokens
+    )
+
+
 def _family_tokens(tokens: list[str]) -> bool:
     """Family name tokens: name words (not initials) with particles before them."""
     if not tokens or not _is_family_word(tokens[-1]):
         return False
-    if _MANY_INITIALS.fullmatch(tokens[-1]) and any(
-        _is_family_word(t) and not t.isupper() for t in tokens
-    ):
+    if _MANY_INITIALS.fullmatch(tokens[-1]) and _is_mixed_case(tokens):
         return False  # "Doe JCCP", "Roe AdosS": initials
+    if len(tokens) > 1 and _LOST_APOSTROPHE.match(" ".join(tokens[:2])):
+        tokens = tokens[1:]
     return all(
         _is_family_word(t)
         or _is_particle(t)
         or _is_capital_particle(t)
         or (t.lower() in _CAPITAL_PARTICLES and tokens[-1].isupper())  # "VAN DOE"
-        or (t in {"E", "Y"} and _is_particle(tokens[0]))  # "de Doe E Roe"
+        or (t in {"E", "Y"} and (_is_particle(tokens[0]) or _is_capital_particle(tokens[0])))
+        # "de Doe E Roe"
         for t in tokens
     )
 
 
 def _strip_dot(word: str) -> str:
     """A family name keeps no trailing period ("Smith." at the list's end)."""
-    return word[:-1] if word.endswith(".") and not _is_initial(word) else word
+    return word.removesuffix(".")
 
 
 def _family(tokens: list[str]) -> str:
@@ -490,11 +530,10 @@ def _given_first(segment: str) -> PrintedName | None:
     )
     if first_particle is not None and _family_tokens(tokens[first_particle:]):
         start = first_particle
-        kinds = _kinds(tokens)
-        initials = len(kinds) - len(kinds.lstrip("i"))
+        initials = re.match("w?i+", _kinds(tokens))
         if initials and tokens[start].lower() in _INNER_PARTICLES:
             # "A. Doe da Roe": the word after the initials is family name, too.
-            start = initials if _family_tokens(tokens[initials:]) else start
+            start = initials.end()
     else:
         start = len(tokens) - 1
         while start > 0 and _is_particle(tokens[start - 1]):
@@ -511,19 +550,18 @@ def _given_first(segment: str) -> PrintedName | None:
         for t in given
     ):
         return None
-    if given and (
-        _mangled_organization(family[-1])
-        or (
-            family[-1].lower() in _FAMILY_NAMES_TOO
-            and len(given) >= 2
-            and not all(_is_initial(t) for t in given)
-        )
+    if any(map(_mangled_organization, [*given, *family])):
+        return None  # "World Health Organization", but "C. Press" is a person
+    if (
+        family[-1].lower() in _FAMILY_NAMES_TOO
+        and not all(map(_is_initial, given))
+        and not any(t.lower() in _GIVEN_NAMES for t in given)
     ):
-        return (
-            None  # "World Health Organization", "World Health Center", but "C. Press" is a person
-        )
-    if re.match(r"i+w+i", _kinds(given)):
-        return None  # "A. B. Doe C. Roe": two names without a comma
+        return None  # "Lake Medical Center", but "Jane Press" is a person
+    if given and all(map(_NICKNAME.fullmatch, given)):
+        return None  # "(WHO) WHO"
+    if re.match(r"i+w+i", _kinds(given)) and not any(t.lower() in _GIVEN_NAMES for t in given):
+        return None  # "A. B. Doe C. Roe": two names without a comma, but "J. Mark G. Doe"
     return PrintedName(family=_family(family), given=" ".join(given) or None, suffix=suffix)
 
 
@@ -565,9 +603,11 @@ def _vancouver(segment: str) -> PrintedName | None:
     tokens = segment.split()
     suffix = _trailing_suffix(tokens, after_initials=True)
     split = len(_kinds(tokens).rstrip("i"))
-    if split == 0 and re.fullmatch(r"[A-Z]{2,3}(?: [A-Z]\.?)+", segment):
-        # "LI F", "KIM S Y": a short name in capitals before single initials.
-        return PrintedName(family=tokens[0], given=" ".join(tokens[1:]))
+    if split == 0 and _SHORT_FAMILY_FIRST.fullmatch(segment):
+        # Two words before the initials with a particle: "VON ARX T".
+        particle = tokens[0].lower() in _CAPITAL_PARTICLES and len(tokens[1]) > 1
+        split = 2 if particle and len(tokens) > 2 else 1
+        return PrintedName(family=" ".join(tokens[:split]), given=" ".join(tokens[split:]))
     if split == 0 or split == len(tokens):
         return None
     family, given = tokens[:split], tokens[split:]
@@ -597,8 +637,11 @@ def _odd_vancouver(segment: str) -> list[PrintedName] | None:
     if re.fullmatch("i+w+i+", kinds):
         start, end = kinds.index("w"), kinds.rindex("w") + 1
         family = tokens[start:end]
-        given = [*tokens[end:], *tokens[:start]]
-        return [_person(family, given)] if _family_tokens(family) else None
+        if not _family_tokens(family):
+            return None
+        if before := _vancouver(" ".join(tokens[:start])):  # "LEE O. ROE S. L."
+            return [before, _person(family, tokens[end:])]
+        return [_person(family, [*tokens[end:], *tokens[:start]])]
     if len(tokens) == 1:
         tokens = _GLUED_INITIALS.sub(" ", segment).split()
         if len(tokens) == 1:
@@ -608,25 +651,41 @@ def _odd_vancouver(segment: str) -> list[PrintedName] | None:
         family, given = people[-1]
         if (
             _is_initial(token)
-            or (family and _MANY_INITIALS.fullmatch(token))
-            or (given and _is_particle(token) and _initials_follow(tokens[n : n + 4]))
+            or (_MANY_INITIALS.fullmatch(token) and _is_mixed_case(family))
+            or (given and _is_particle(token) and _initials_follow(tokens[n:]))
         ):
             given.append(token)
         elif given:
-            people.append(([token], []))
+            # "DOE J. C. DE ROE F.": the particle belongs to the name after it.
+            split = token.isupper() and given[-1].lower() in _CAPITAL_PARTICLES
+            particle = [given.pop()] if split else []
+            people.append(([*particle, token], []))
         else:
             family.append(token)
-    if not all(given and _family_tokens(family) for family, given in people):
+    if not all(given and _family_tokens(family) for family, given in people) or (
+        len(people) > 1 and any(len(family) > 3 for family, _ in people)
+    ):
         return _two_given_first(segment)
     return [_person(family, given) for family, given in people]
 
 
+def _odd_person(segment: str) -> PrintedName | None:
+    """The one person that :func:`_odd_vancouver` finds in *segment*."""
+    found = _odd_vancouver(segment) or []
+    return found[0] if len(found) == 1 else None
+
+
 def _two_given_first(segment: str) -> list[PrintedName] | None:
     """Two names or more without a comma between them: 'F. Doe G. Roe',
-    'William N. Doe Robert W. Roe'."""
+    'William N. Doe Robert W. Roe', 'Jane Doe Robert W. Roe'."""
     kinds = _kinds(segment.split())
-    name = next((n for n in ("i+w+", "wi+w") if re.fullmatch(f"(?:{n}){{2,}}", kinds)), None)
-    if name is None:
+    if re.fullmatch("wi+www|wwwi+w", kinds) and not any(
+        _is_particle(t) or t.isupper() for t in segment.split() if len(t) > 3
+    ):
+        name = "wi+w|ww"
+    else:
+        name = next((n for n in ("i+w{1,2}", "wi+w") if re.fullmatch(f"(?:{n}){{2,}}", kinds)), "")
+    if not name:
         return None
     tokens = iter(segment.split())
     parts = [" ".join(next(tokens) for _ in part) for part in re.findall(name, kinds)]
@@ -652,15 +711,15 @@ class _Segment:
 
 
 def _segments(text: str) -> list[_Segment]:
-    """Split on commas, semicolons and "&", then on "and" between two names
+    """Split on commas and "&", then on "and" between two names
     (not inside an organization's name)."""
     parts: list[_Segment] = []
     joined = False
-    for raw in re.split(r"([,;&])", text):
+    for raw in re.split("([,&])", text):
         if raw == "&":
             joined = True
             continue
-        if raw in (",", ";"):
+        if raw == ",":
             continue
         part = raw.strip()
         stripped = _LEADING_AND.sub("", part).strip()
@@ -677,6 +736,29 @@ def _segments(text: str) -> list[_Segment]:
     return parts
 
 
+def _without_inner_initials(tokens: list[str], given: str) -> list[str]:
+    """The family name's words before initials, "Doe E Roe" without its "and" and
+    "Da S. Doe" without its initial."""
+    if not _only_initials(given):
+        return tokens
+    particle = _is_particle(tokens[0]) or _is_capital_particle(tokens[0])
+    return [
+        t
+        for n, t in enumerate(tokens)
+        if not (0 < n < len(tokens) - 1 and (t in {"E", "Y"} or (particle and _is_initial(t))))
+    ]
+
+
+def _short_family(family: str, given: str) -> bool:
+    """'LEE' before 'C.': initials would have a period, too."""
+    return (
+        bool(_SHORT_FAMILY.fullmatch(family))
+        and family.isupper()
+        and _only_initials(given)
+        and "." in given
+    )
+
+
 def _inverted_pair(segments: list[_Segment], i: int) -> PrintedName | None:
     """Segments *i* and *i + 1* read as "Family, Given", or None. A given
     name never follows an "and" and is never a suffix on its own ("John Roe,
@@ -685,9 +767,12 @@ def _inverted_pair(segments: list[_Segment], i: int) -> PrintedName | None:
     if i + 1 >= len(segments) or segments[i + 1].joined or _is_suffix(segments[i + 1].text):
         return None
     family, given = segments[i].text, segments[i + 1].text
-    if _only_initials(given) and _mangled_organization(family.split()[-1]):
+    if _is_suffix(family) and not _only_initials(given):
+        return None  # but "Jr, A. B." is printed as a name
+    if _only_initials(given) and any(map(_mangled_organization, family.split())):
         return _organization(f"{family}, {given}")
-    if _looks_corporate(given) or _looks_corporate(family):
+    known = _SMALL_GIVEN.sub("", given)
+    if _looks_corporate(known) or _looks_corporate(family):
         return None
     family_tokens, given_tokens = family.split(), given.split()
     suffix = None
@@ -697,7 +782,13 @@ def _inverted_pair(segments: list[_Segment], i: int) -> PrintedName | None:
         and (not _is_initial(family_tokens[-1]) or all(_is_initial(t) for t in given_tokens))
     ):
         suffix = family_tokens.pop()
-    if not (_family_tokens(family_tokens) and _given_tokens(given_tokens)):
+    if not (
+        _given_tokens(known.split())
+        and (
+            _family_tokens(_without_inner_initials(family_tokens, given))
+            or _short_family(family, given)
+        )
+    ):
         return None
     person = _person(family_tokens, given_tokens)
     return _with_suffix(person, suffix) if suffix else person
@@ -710,12 +801,16 @@ def _with_lost_commas(segments: list[_Segment]) -> list[_Segment]:
     In "Doe, J., A. Roe, B. Poe" the others are printed given name first.
     """
     out: list[_Segment] = []
-    i = 0
+    i = end = 0
     while i < len(segments):
         out.append(segments[i])
         i += 1
-        end = i
-        while end < len(segments) and re.fullmatch("i+w+", _kinds(segments[end].text.split())):
+        end = max(end, i)
+        while (
+            end < len(segments)
+            and re.fullmatch("i+w+", _kinds(segments[end].text.split()))
+            and not segments[end].text.endswith(".")
+        ):
             end += 1
         if (
             i < end < len(segments)
@@ -747,11 +842,11 @@ def _parse_inverted(segments: list[_Segment]) -> list[PrintedName] | None:
     while i < len(segments):
         segment = segments[i].text
         tokens = segment.split()
-        if names and _is_suffix(segment) and names[-1].literal is None:
+        pair = None if given_first_rest else _inverted_pair(segments, i)
+        if names and _is_suffix(segment) and names[-1].literal is None and not pair:
             names[-1] = _with_suffix(names[-1], segment)
             i += 1
             continue
-        pair = None if given_first_rest else _inverted_pair(segments, i)
         if pair is not None:
             if _full_name(segment) and _full_name(segments[i + 1].text):
                 if not names:
@@ -768,10 +863,11 @@ def _parse_inverted(segments: list[_Segment]) -> list[PrintedName] | None:
         else:
             # Chicago: the authors after the first are printed given name first.
             person = _given_first(segment) if len(tokens) > 1 else None
-            if person is None:
+            people = [person] if person else _two_given_first(segment)
+            if not people:
                 return None
             inverted = inverted or len(names)
-            names.append(person)
+            names.extend(people)
             given_first_rest = True
         i += 1
     return _compound_families(names, inverted) if inverted else names
@@ -793,12 +889,21 @@ def _parse_each(segments: list[str], parse) -> list[PrintedName] | None:
     return names
 
 
-def _belongs_to_previous(text: str) -> bool:
-    """Initials (and particles: "Doe, M. de") or a suffix."""
+def _belongs_to_previous(segments: list[_Segment], i: int, before: str) -> bool:
+    """Initials (and particles: "Doe, M. de") or a suffix that go on from *before*.
+
+    After a name with initials they can be a name of their own that looks like
+    initials: "LIU B. S.", or "O" before "J.".
+    """
+    text = segments[i].text
     tokens = text.split()
     while len(tokens) > 1 and _is_particle(tokens[-1]):
         tokens.pop()
-    return _only_initials(" ".join(tokens)) or _is_suffix(text)
+    if segments[i].joined or not (_only_initials(" ".join(tokens)) or _is_suffix(text)):
+        return False
+    return not (
+        _kinds(before.split()).endswith("i") and (_vancouver(text) or _inverted_pair(segments, i))
+    )
 
 
 def _initials_first(segment: str) -> PrintedName | None:
@@ -811,16 +916,22 @@ def _parse_most(segments: list[_Segment]) -> list[PrintedName] | None:
     """A list in one style but for a few entries ("Doe B, Roe C2, Poe D").
 
     At least two thirds of its names must be sure. The other entries are read
-    in the other order ("Doe J, MS Roe, S Poe"), or stay as printed.
+    in the other order ("Doe J, MS Roe, S Poe"), or stay as printed. Of two
+    styles that fit, the one with fewer such entries counts.
     """
     parts: list[tuple[str, PrintedName | None]] = []
     for i, segment in enumerate(segments):
-        if parts and not segment.joined and _belongs_to_previous(segment.text):
-            # "Doe A, Roe, B., Poe C": an inverted name among the others.
-            pair = _inverted_pair(segments, i - 1) or _odd_pair(segments, i - 1)
-            parts[-1] = f"{parts[-1][0]} {segment.text}", pair
+        before = parts[-1][0] if parts else ""
+        if before and _belongs_to_previous(segments, i, before):
+            pair = None
+            if before == segments[i - 1].text:
+                # "Doe A, Roe, B., Poe C": an inverted name among the others.
+                pair = _inverted_pair(segments, i - 1) or _odd_pair(segments, i - 1)
+            parts[-1] = f"{before} {segment.text}", pair
         else:
             parts.append((segment.text, None))
+    best: list[PrintedName] | None = None
+    fewest = len(parts)
     for parse, parse_odd, turned in (
         (_vancouver, _odd_vancouver, _initials_first),
         (_given_first, _two_given_first, _vancouver),
@@ -828,17 +939,22 @@ def _parse_most(segments: list[_Segment]) -> list[PrintedName] | None:
         names: list[PrintedName] = []
         sure = odd = 0
         for text, pair in parts:
+            corporate = _looks_corporate(text)
+            if corporate and parse is _given_first and not pair:
+                names.append(_organization(text))  # not "Science Lab" as a person
+                continue
             name = parse(text) or pair
             found = [name] if name else parse_odd(text)
             if found and found[0].given:
                 sure += len(found)
             else:
-                odd += not _looks_corporate(text)
+                odd += not corporate
                 found = found or [turned(text) or _organization(text)]
             names.extend(found)
-        if sure >= 2 and 2 * odd <= sure:
-            return _compound_families(names) if parse is _given_first else names
-    return None
+        if sure >= 2 and 2 * odd <= sure and odd < fewest:
+            fewest = odd
+            best = _compound_families(names) if parse is _given_first else names
+    return best
 
 
 def _odd_pair(segments: list[_Segment], i: int) -> PrintedName | None:
@@ -871,7 +987,7 @@ def _parse_most_inverted(segments: list[_Segment]) -> list[PrintedName] | None:
             and _only_initials(following.text)
             and not _looks_corporate(text)
         ):
-            pair = next(iter(_odd_vancouver(f"{text} {following.text}") or []), None)
+            pair = _odd_person(f"{text} {following.text}")
         if pair is not None:
             if pair.given:
                 initials = _is_initial(pair.given.split()[0])
@@ -940,11 +1056,11 @@ def _parse_all_caps_family(segments: list[str]) -> list[PrintedName] | None:
     first with family names set in ALL CAPS.
 
     Requires every non-corporate entry to follow ``Given FAMILY`` (with a
-    >=2-letter all-caps surname) and at least one entry to carry an unmistakable
+    >=2-letter all-caps surname) and at least half of them to carry an unmistakable
     all-caps surname so short Vancouver lists ("Smith JA, Doe BC") stay Vancouver.
     """
     names: list[PrintedName] = []
-    has_clear = False
+    clear = persons = 0
     for segment in segments:
         if names and _is_suffix(segment) and names[-1].literal is None:
             names[-1] = _with_suffix(names[-1], segment)
@@ -974,17 +1090,17 @@ def _parse_all_caps_family(segments: list[str]) -> list[PrintedName] | None:
             return None
         if _mangled_organization(family[-1]):
             return None
-        if _is_clear_all_caps_surname(family, given):
-            has_clear = True
+        clear += _is_clear_all_caps_surname(family, given)
+        persons += 1
         names.append(PrintedName(family=_family(family), given=" ".join(given), suffix=suffix))
-    return names if names and has_clear else None
+    return names if clear and 2 * clear >= persons else None
 
 
 def _split_commas(text: str) -> list[PrintedName] | None:
     """The names of a list without semicolons."""
     segments = _with_lost_commas(_segments(text))
     texts = [segment.text for segment in segments]
-    if len(texts) == 1 and _looks_corporate(texts[0]):
+    if len(texts) == 1 and (_looks_corporate(texts[0]) or _ACRONYMS.fullmatch(texts[0])):
         return [_organization(texts[0])]
     if all(map(_EAST_ASIAN_NAME.fullmatch, texts)):
         return [PrintedName(literal=text) for text in texts]
@@ -1008,7 +1124,7 @@ def _semicolon_part(part: str) -> list[PrintedName] | None:
         pair = _inverted_pair([family, given], 0)
         if pair is None and _only_initials(given.text):
             # Initials that got to the family name: "Doe JT, A.", "E Doe, C.".
-            pair = next(iter(_odd_vancouver(f"{family.text} {given.text}") or []), None)
+            pair = _odd_person(f"{family.text} {given.text}")
         if pair is not None:
             return [_with_suffix(pair, rest[0].text) if rest else pair]
     names = _split_commas(part)

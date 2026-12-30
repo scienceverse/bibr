@@ -25,7 +25,6 @@ from bibr.structure.float_labels import (
 )
 from bibr.structure.floats_normalize import (
     _continuation_pieces,
-    _ragged_continuation_pieces,
     _stack_frames,
     merge_table_continuations_with_remap,
 )
@@ -424,11 +423,6 @@ class TestContinuationTableNormalization:
         assert stacked.values.tolist() == [["u1", "u2"], ["Y / 3", "Z / 4"], ["v1", "v2"]]
         assert not any("(" in str(v) for row in stacked.values.tolist() for v in row)
 
-        # 3) Ragged MultiIndex continuation with non-matching headers also avoids tuple repr.
-        ragged_pieces = _ragged_continuation_pieces(pd.Index(["A", "B", "C"]), c_df)
-        ragged_rows = [row for f in ragged_pieces for row in f.values.tolist()]
-        assert ragged_rows == [["Y / 3", "Z / 4"], ["v1", "v2"]]
-
     def test_real_year_integer_columns_are_distinguished_from_synthetic_indices(self) -> None:
         # 1) Equal-width: non-matching year integer headers [2020, 2021] are NOT dropped.
         s_cols = pd.Index(["Metric", "Value"])
@@ -445,14 +439,10 @@ class TestContinuationTableNormalization:
         assert len(pieces_match) == 1
         assert pieces_match[0].values.tolist() == [["10", "20"]]
 
-        # 3) Ragged: non-matching integer year columns [2020, 2021] are NOT silently dropped.
-        ragged = _ragged_continuation_pieces(pd.Index(["A", "B", "C"]), year_df)
-        assert [row for f in ragged for row in f.values.tolist()] == [
-            ["2020", "2021"],
-            ["10", "20"],
-        ]
+        # 3) Fewer columns: years that are no names of the first page make another table.
+        assert _continuation_pieces(pd.Index(["A", "B", "C"]), year_df) is None
 
-        # 4) Ragged: matching year columns [2020, 2021] under ["Item", "2020", "2021"]
+        # 4) Fewer columns: matching year columns [2020, 2021] under ["Item", "2020", "2021"]
         #    align to columns [1, 2] instead of shifting left into "Item".
         first_year = pd.DataFrame([["GDP", "1.1", "1.2"]], columns=["Item", "2020", "2021"])
         tables = [
@@ -487,39 +477,23 @@ class TestContinuationTableNormalization:
             ["", "28.0", "4.0"],
         ]
 
-        # Case B: Headerless continuation (int Index) missing left text stub.
+        # Case B: without names, nothing says which columns these are.
         narrow_headerless = pd.DataFrame(
             [["28.0", "4.0"], ["19.5", "2.8"]],
             columns=pd.Index([0, 1], dtype="int64"),
         )
-        (merged_b,) = merge_table_continuations_with_remap(
+        first_page, second_page = merge_table_continuations_with_remap(
             [
                 _tbl(1, 1, "Table 1. Descriptives", first),
                 _tbl(2, 2, "Table 1. Cont.", narrow_headerless),
             ]
         )[0]
-        assert merged_b.contents == [
+        assert first_page.contents == [
             ["Variable", "Mean", "SD"],
             ["Age", "34.1", "5.2"],
             ["BMI", "24.3", "3.1"],
-            ["", "28.0", "4.0"],
-            ["", "19.5", "2.8"],
         ]
-
-        # Case C: Direct _stack_frames() call also checks compatibility before padding.
-        stacked_direct = _stack_frames([first, narrow_headed])
-        assert stacked_direct.values.tolist() == [
-            ["Age", "34.1", "5.2"],
-            ["BMI", "24.3", "3.1"],
-            ["", "28.0", "4.0"],
-        ]
-        stacked_direct_hl = _stack_frames([first, narrow_headerless])
-        assert stacked_direct_hl.values.tolist() == [
-            ["Age", "34.1", "5.2"],
-            ["BMI", "24.3", "3.1"],
-            ["", "28.0", "4.0"],
-            ["", "19.5", "2.8"],
-        ]
+        assert second_page.df.values.tolist() == [["28.0", "4.0"], ["19.5", "2.8"]]
 
     def test_parse_media_and_floats_normalize_match_v13_html_and_contents_contract(self) -> None:
         first_html = (

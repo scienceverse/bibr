@@ -99,7 +99,7 @@ logger = logging.getLogger(__name__)
 # post-audit-2 OCR/text-layer PRs into dev.
 # Version 47 keeps the text of pages that were taken for scans because only the boxes beside
 # a table or inside a figure had none, and the order of the letters in tables on wide pages.
-_CACHE_FORMAT_VERSION = 47
+_CACHE_FORMAT_VERSION = 48
 
 # Owner-only, as the LLM response cache: entries hold the text of papers that
 # may be unpublished. The umask can only narrow these.
@@ -348,6 +348,21 @@ def _key(
             parts.append("ocr_project_pdf_text_on_tables=1")
         if getattr(effective.ocr, "ground_formulas", False) is True:
             parts.append("ocr_ground_formulas=1")
+        if getattr(effective.ocr, "hybrid_text_layer", False) is True:
+            parts.append("ocr_hybrid_text_layer=1")
+            if getattr(effective.ocr, "table_specialist", "off") == "auto":
+                from bibr.ocr.table_tsr import (
+                    TSR_DEFAULT_MODEL_ID,
+                    TSR_DEFAULT_REVISION,
+                    TSR_NORMALIZER_VERSION,
+                )
+
+                tsr_id = getattr(effective.ocr, "table_specialist_model_id", TSR_DEFAULT_MODEL_ID)
+                tsr_rev = getattr(effective.ocr, "table_specialist_revision", TSR_DEFAULT_REVISION)
+                parts.append(
+                    f"hybrid_table_specialist={effective.ocr.table_specialist}:"
+                    f"{tsr_id}@{tsr_rev}:{TSR_NORMALIZER_VERSION}"
+                )
         tl_dpi = layout.text_layer_dpi
         if (
             getattr(effective.ocr, "lazy_crop_render", False) is True
