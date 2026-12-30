@@ -107,7 +107,8 @@ def _find_two_column_split(lines: list[LineRecord], *, min_gap: float = 4.0) -> 
 def _sort_two_column_lines(lines: list[LineRecord]) -> list[LineRecord]:
     """Order a 2-column page in true column-then-y reading order (top to bottom).
 
-    Single-column pages (including hanging-indent lists) are returned unchanged.
+    Single-column pages (including hanging-indent lists) and pages of three columns
+    or more are returned unchanged.
     Full-width or gutter-centered spanning lines (headers, section headings,
     footers) and narrow corner running headers/footers sitting strictly outside
     the two-column vertical band divide the page into vertical bands; within
@@ -136,6 +137,11 @@ def _sort_two_column_lines(lines: list[LineRecord]) -> list[LineRecord]:
             left.append(ln)
         else:
             right.append(ln)
+
+    # A side that splits again makes three columns or more. Sorted as two, their
+    # lines would be woven together, so the page keeps its order.
+    if any(_find_two_column_split(side) is not None for side in (left, right)):
+        return lines
 
     # Peel narrow corner running headers (strictly above BOTH columns) and corner
     # page-number footers (strictly below BOTH columns) into ``spanning`` so they
