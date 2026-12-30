@@ -860,6 +860,10 @@ class PaperSection:
     # where the heading fills its lines. None for a heading OCR read and for formats
     # without pages. Consumed by ``nest_by_print`` in ``heading_styles.py``.
     print_style: tuple[float, int, bool, bool | None] | None = None
+    # Transient, never serialized: True for a label without a number that starts its
+    # paragraph ("Participants. We asked ..."). It lies below the heading printed
+    # before it; see ``nest_run_in_labels`` in ``heading_styles.py``.
+    is_run_in: bool = False
     provenance: list[Provenance] = field(default_factory=list)
     children: list[PaperSection] = field(default_factory=list, repr=False, compare=False)
     # Internal provenance: an inferred label is not text printed in the document.
