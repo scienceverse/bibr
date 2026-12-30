@@ -32,6 +32,8 @@ _FURTHER_LABEL_RE = re.compile(
     r"(?:structured|extended|short)\s+abstract)\s*(?:[.:：–—】]|$)",
     re.IGNORECASE,
 )
+# What the words for an abstract begin with.
+_INITIALS = "arsz"
 # Nothing else, also with the number of its line.
 _ABSTRACT_RE = re.compile(r"[\W\d]*abstract[\W\d]*", re.IGNORECASE)
 # More words than an abstract without a heading has.
@@ -167,13 +169,18 @@ def _goes_first(inp: TaggerInput, headed: Sequence[int], before: Sequence[Sequen
 
 
 def names_abstract(heading: str) -> bool:
-    """Whether a heading is that of an abstract, also when it is set "A B S T R A C T"."""
+    """Whether a heading is that of an abstract, also when it is set "A B S T R A C T".
+
+    A journal can print the first letter as an ornament that is no part of the heading:
+    the "R" of "Résumé" in a circle, beside "ésumé".
+    """
     closed = "".join(heading.split())
     return bool(
         _opens_with_label(heading)
         or _FURTHER_LABEL_RE.fullmatch(heading.strip())
         or _ABSTRACT_HEADING_RE.match(closed)
         or _ABSTRACT_RE.fullmatch(closed)
+        or any(_ABSTRACT_HEADING_RE.match(initial + closed) for initial in _INITIALS)
     )
 
 

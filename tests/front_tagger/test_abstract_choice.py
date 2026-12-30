@@ -488,11 +488,32 @@ def test_an_abstract_is_set_apart_from_the_text(below):
         "Structured abstract",
         "Synopsis",
         "Précis",
+        # One heading for the versions in two languages.
+        "Résumés",
+        "ABSTRACTS",
+        "Resúmenes",
+        "Resumos",
+        "Riassunti",
+        "Zusammenfassungen",
     ],
 )
 def test_a_heading_settles_the_question(heading):
     text = f"In this issue, Vale et al. and Holt et al. count the reeds [1, 2]. {BODY}"
     assert _read(("paragraph_title", heading), ("text", text), tagged=(text,)) == text
+
+
+@pytest.mark.parametrize(
+    ("heading", "read"),
+    [("ésumé", BODY), ("bstract", BODY), ("UMMARY", BODY), ("ntroduction", None)],
+)
+def test_a_heading_can_lack_its_first_letter(heading, read):
+    # A journal prints the "R" of "Résumé" in a circle, as an ornament beside the heading.
+    assert _read(("paragraph_title", heading), ("text", BODY)) == read
+
+
+def test_the_first_of_two_versions_is_read_when_its_heading_lacks_the_first_letter():
+    rows = [("paragraph_title", "ésumé"), ("text", OTHER), ("paragraph_title", "Abstract")]
+    assert _read(*rows, ("text", BODY), tagged=(OTHER, BODY)) == OTHER
 
 
 @pytest.mark.parametrize("heading", ["Abstract:", "ABSTRACT", "Öz:", "Synopsis."])

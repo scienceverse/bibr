@@ -69,8 +69,10 @@ _CORRESPONDING_RE = re.compile(
 )
 # Case-sensitive Taylor & Francis correspondence-block cue ("CONTACT Name email").
 _CONTACT_CUE_RE = re.compile(r"(?:^|\b)CONTACT\b")
+# With the plurals that stand above versions in two languages ("Résumés").
 _ABSTRACT_WORDS = (
-    r"abstract|summary|resumen|resumo|r[ée]sum[ée]|zusammenfassung|riassunto|sommario|"
+    r"abstracts?|summary|resumen|res[uú]menes|resumos?|r[ée]sum[ée]s?|zusammenfassung(?:en)?|"
+    r"riassunt[oi]|sommario|"
     r"аннотация|анотація|резюме|abstrakt|abstrak|samenvatting|streszczenie|özet|"
     r"sammanfattning|要旨|摘要|초록"
 )

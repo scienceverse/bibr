@@ -858,7 +858,8 @@ def _apply_positional_abstract_fallback(contents: PaperContents) -> None:
 
     Used when LLM detection is disabled or fails. If no ABSTRACT section
     exists and the paper has a detected title, collect selected page-1 title
-    section sentences before the first real IMRaD body sentence.
+    section sentences before the first real IMRaD body sentence. Not when the
+    front-matter tagger read the abstract in another place.
     """
     resolution = getattr(contents, "front_matter_resolution", None)
     if resolution is not None and resolution.selected_block_id is None:
@@ -906,6 +907,13 @@ def _apply_positional_abstract_fallback(contents: PaperContents) -> None:
     ]
     abstract_sents = _trim_front_matter_metadata(abstract_sents)
     if not abstract_sents:
+        return
+    # A cover can print the title in two languages, and the page after it the abstract.
+    tagged = getattr(contents, "front_tagger_result", None)
+    abs_words = _intro_tokens(
+        getattr(getattr(tagged, "title_keywords", None), "abstract", None) or ""
+    )
+    if len(abs_words) >= 20 and not _prints_abstract(abstract_sents, abs_words):
         return
     # Commentaries/letters without empirical Methods/Results and without
     # Keywords whose opening prose contains inline citations are unheaded
