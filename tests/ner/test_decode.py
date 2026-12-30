@@ -48,10 +48,104 @@ def test_trailing_field_without_closing_o_is_captured():
 
 
 def test_disjoint_spans_same_field_joined_with_single_space():
-    text = "Smith and Jones"
-    tags = ["B-AUTHOR", "O", "B-AUTHOR"]
-    offsets = [(0, 5), (6, 9), (10, 15)]
-    assert decode_bio_spans(tags, offsets, text) == {"AUTHOR": "Smith Jones"}
+    text = "Part One - Part Two"
+    tags = ["B-TITLE", "I-TITLE", "O", "B-TITLE", "I-TITLE"]
+    offsets = [(0, 4), (5, 8), (9, 10), (11, 15), (16, 19)]
+    assert decode_bio_spans(tags, offsets, text) == {"TITLE": "Part One Part Two"}
+
+
+@pytest.mark.parametrize(
+    ("text", "tags", "offsets", "field", "expected"),
+    [
+        (
+            "Smith and Jones",
+            ["B-AUTHOR", "O", "B-AUTHOR"],
+            [(0, 5), (6, 9), (10, 15)],
+            "AUTHOR",
+            "Smith and Jones",
+        ),
+        (
+            "Alice Baker, Carl Davis, and Emma Green",
+            [
+                "B-AUTHOR",
+                "I-AUTHOR",
+                "O",
+                "B-AUTHOR",
+                "I-AUTHOR",
+                "O",
+                "O",
+                "B-AUTHOR",
+                "I-AUTHOR",
+            ],
+            [
+                (0, 5),
+                (5, 11),
+                (11, 12),
+                (12, 17),
+                (17, 23),
+                (23, 24),
+                (24, 28),
+                (28, 33),
+                (33, 39),
+            ],
+            "AUTHOR",
+            "Alice Baker, Carl Davis, and Emma Green",
+        ),
+        (
+            "Baker, A.; Davis, C.; Green, E.",
+            ["B-EDITOR", "O", "B-EDITOR", "O", "B-EDITOR"],
+            [(0, 9), (9, 10), (11, 20), (20, 21), (22, 31)],
+            "EDITOR",
+            "Baker, A.; Davis, C.; Green, E.",
+        ),
+        (
+            "Baker, A., & Davis, C.",
+            ["B-AUTHOR", "O", "O", "B-AUTHOR"],
+            [(0, 9), (9, 10), (11, 12), (13, 22)],
+            "AUTHOR",
+            "Baker, A., & Davis, C.",
+        ),
+        (
+            "Baker, A.\n  and  Davis, C.",
+            ["B-AUTHOR", "O", "B-AUTHOR"],
+            [(0, 9), (12, 15), (17, 26)],
+            "AUTHOR",
+            "Baker, A. and Davis, C.",
+        ),
+        (
+            "山田太郎・鈴木花子",
+            ["B-AUTHOR", "O", "B-AUTHOR"],
+            [(0, 4), (4, 5), (5, 9)],
+            "AUTHOR",
+            "山田太郎・鈴木花子",
+        ),
+    ],
+)
+def test_adjacent_author_or_editor_spans_preserve_list_separators(
+    text, tags, offsets, field, expected
+):
+    assert decode_bio_spans(tags, offsets, text) == {field: expected}
+
+
+def test_author_spans_do_not_pull_non_separator_or_intervening_fields():
+    text = "Alice Baker (eds.) Carl Davis"
+    tags = ["B-AUTHOR", "I-AUTHOR", "O", "B-AUTHOR", "I-AUTHOR"]
+    offsets = [(0, 5), (6, 11), (12, 18), (19, 23), (24, 29)]
+    assert decode_bio_spans(tags, offsets, text) == {"AUTHOR": "Alice Baker Carl Davis"}
+
+    text_split = "Alice Baker, 2020, Carl Davis"
+    tags_split = ["B-AUTHOR", "I-AUTHOR", "O", "B-YEAR", "O", "B-AUTHOR", "I-AUTHOR"]
+    offsets_split = [(0, 5), (6, 11), (11, 12), (13, 17), (17, 18), (19, 23), (24, 29)]
+    assert decode_bio_spans(tags_split, offsets_split, text_split) == {
+        "AUTHOR": "Alice Baker Carl Davis",
+        "YEAR": "2020",
+    }
+
+    # A word conjunction glued directly to a letter is not a separator.
+    text_glued = "Smith anderson"
+    tags_glued = ["B-AUTHOR", "O", "B-AUTHOR"]
+    offsets_glued = [(0, 5), (6, 9), (9, 14)]
+    assert decode_bio_spans(tags_glued, offsets_glued, text_glued) == {"AUTHOR": "Smith erson"}
 
 
 def test_whitespace_only_span_is_dropped():

@@ -140,12 +140,26 @@ async def test_unmatched_author_year_xrefs_opt_in_and_default_off() -> None:
         (7, "Ambig, B.", 2020),
         # Yearless reference for YearlessAuthor -> must NOT emit null
         (8, "Yearless, Y.", None),
+        # Two identical organisation+year entries -> ambiguous_same_surname_year (must NOT emit null)
+        (9, "North Valley Council [NVC].", 2025),
+        (10, "North Valley Council [NVC].", 2025),
+    )
+    refs.append(
+        PaperReference(
+            bib_id=11,
+            title="National Energy Transition Blueprint. Energy Planning Unit",
+            authors="Energy Planning Unit",
+            year=2021,
+            container="Policy Series",
+            volume="1",
+            first_page="1",
+        )
     )
     sentences, sections = _body(
         "Prior work established this (Alpha, 2018; Beta, 2019; Gamma, 2020; Delta, 2021).",
         "Epsilon (2022) and Alpha (2018) confirmed the replication alongside Beta (2019).",
         "However, Missingone et al. (2021) and (Missingtwo, 2019) are absent from the bibliography.",
-        "Ambiguous (Ambig, 2020) and yearless (Yearless, 2019) must not emit nulls.",
+        "Ambiguous (Ambig, 2020), (North Valley Council [NVC], 2025), title-cited (National Energy Transition Blueprint, 2021), and yearless (Yearless, 2019) must not emit nulls.",
         "Citation: Norris and Zhang (2021) An example article.",
         "Ethical approval [Ethical Review (2017) No. 123].",
         "Non-citations like (PISA, 2018), (OECD, 2020), (Table, 2020), (SD=1052.97), Germany (2019), Python (2020), Brexit (2016), and London Olympics (2012) stay out.",

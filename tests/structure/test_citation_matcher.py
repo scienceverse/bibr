@@ -2030,6 +2030,67 @@ class TestPrintedForms:
         assert extract_families("DE SOUZA AB", rules=True) == ["DE SOUZA"]
         assert extract_families("Burdsall HH Jr") == ["Burdsall HH Jr"]
 
+    def test_dotless_middle_initial_in_given_first_byline_is_not_split_as_vancouver(self):
+        assert extract_families("Alice B Carter and Carl Davis", rules=True) == [
+            "Alice B Carter",
+            "Carl Davis",
+        ]
+        assert extract_families("Alice B Carter, Carl D Davis, and Emma Green", rules=True) == [
+            "Alice B Carter",
+            "Carl D Davis",
+            "Emma Green",
+        ]
+        refs = [_ref(1, "Alice B Carter and Carl Davis", year=2018)]
+        assert [
+            x.xref_id for x in _rule_xrefs([_sent(1, "Prior work (Carter and Davis, 2018).")], refs)
+        ] == [1]
+
+    def test_title_cased_surname_matching_particle_spelling_links(self):
+        refs = [
+            _ref(1, "Wei Du and Alan Ray", year=2017),
+            _ref(2, "Minh Le, Sara Kim, and Paul Cho", year=2019),
+            _ref(3, "Berg van", year=2017),
+        ]
+        assert [
+            x.xref_id
+            for x in _rule_xrefs(
+                [_sent(1, "See (Du and Ray, 2017) and (Le et al., 2019), not (Van, 2017).")],
+                refs,
+            )
+        ] == [1, 2]
+
+    def test_same_year_organisation_tie_is_ambiguous_not_unmatched(self):
+        refs = [
+            _ref(1, "North Valley Council [NVC].", year=2025, title="Annual Staff Directory"),
+            _ref(2, "North Valley Council [NVC].", year=2025, title="Annual Budget Review"),
+        ]
+        xrefs, ambiguous, candidates = match_with_candidates(
+            [_sent(1, "Figures come from (North Valley Council [NVC], 2025).")],
+            refs,
+            rules=True,
+        )
+        assert xrefs == []
+        assert len(ambiguous) == 1
+        assert sorted(ambiguous[0].candidate_bib_ids) == [1, 2]
+        assert [c.rejection_reasons for c in candidates] == [("ambiguous_same_surname_year",)]
+
+    def test_report_cited_by_title_links_to_reference_with_org_author(self):
+        refs = [
+            _ref(
+                1,
+                "Energy Planning Unit",
+                year=2021,
+                title="National Energy Transition Blueprint. Energy Planning Unit",
+            )
+        ]
+        assert [
+            x.xref_id
+            for x in _rule_xrefs(
+                [_sent(1, "Targets follow (National Energy Transition Blueprint, 2021).")],
+                refs,
+            )
+        ] == [1]
+
 
 class TestGroupAuthors:
     """A body, or a title in the author's place, is cited by its whole name."""

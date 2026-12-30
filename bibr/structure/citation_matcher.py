@@ -107,6 +107,52 @@ _GENERATION_RE = re.compile(r"\s+(?:[JS]r|[2-9](?:nd|rd|th)|I{2,3}|IV)\.?$")
 _LOST_COMMA_RE = re.compile(r"((?<=[a-zß-ɏḀ-ỿ]) [A-Z]{1,3})\s+(?=[A-ZÀ-Þ][a-zß-ɏḀ-ỿ'’\-]+ )")
 
 
+def _vancouver_family(part: str, *, rules: bool) -> str | None:
+    """Return the family name from a Vancouver ``Family Initials`` part, or ``None``."""
+    cleaned = re.sub(r"^(?:and|&)\s+", "", part.strip(), flags=re.IGNORECASE)
+    if rules:
+        cleaned = _GENERATION_RE.sub("", cleaned)
+    tokens = cleaned.rstrip(".").split()
+    suffix_start = len(tokens)
+    # The last word of "Family Initials" is the initials, as long as it
+    # looks like some ("Li JAMK"); a word before it in capitals is the family.
+    while (
+        suffix_start > 0
+        and _is_initials(
+            tokens[suffix_start - 1], caps_surnames=rules and suffix_start < len(tokens)
+        )
+        and not (rules and suffix_start == len(tokens) and _is_caps_name_end(tokens))
+    ):
+        initials = "".join(c for c in tokens[suffix_start - 1] if c.isalpha())
+        if not initials or not all(c.isupper() for c in initials):
+            break
+        suffix_start -= 1
+    if suffix_start == len(tokens) or suffix_start == 0:
+        return None
+    family = " ".join(tokens[:suffix_start]).strip()
+    return family or None
+
+
+def _expand_lost_vancouver_commas(part: str, *, rules: bool) -> list[str]:
+    """Split a comma-less Vancouver run only when every resulting piece has trailing initials.
+
+    Avoids mistaking a dotless middle initial in given-first order
+    (``Alice B Carter and Carl Davis``) for a Vancouver ``Family Initials`` entry.
+    """
+    split_parts = [
+        name.strip() for name in _LOST_COMMA_RE.sub(r"\1,", part).split(",") if name.strip()
+    ]
+    if len(split_parts) <= 1:
+        return [part]
+    if all(
+        (rules and _ET_AL_RE.fullmatch(sub.rstrip(".")))
+        or _vancouver_family(sub, rules=rules) is not None
+        for sub in split_parts
+    ):
+        return split_parts
+    return [part]
+
+
 def extract_families(authors_str: str | None, *, rules: bool = False) -> list[str]:
     """Best-effort APA-style author parsing — returns family names in order.
 
@@ -142,41 +188,28 @@ def extract_families(authors_str: str | None, *, rules: bool = False) -> list[st
     )
     vancouver_parts = [p.strip() for p in re.split(r"[,;]", vancouver_source) if p.strip()]
     vancouver_parts = [
-        name for part in vancouver_parts for name in _LOST_COMMA_RE.sub(r"\1,", part).split(",")
+        name
+        for part in vancouver_parts
+        for name in _expand_lost_vancouver_commas(part, rules=rules)
     ]
     vancouver_families: list[str] = []
     others = 0
     for part in vancouver_parts:
-        part = re.sub(r"^(?:and|&)\s+", "", part, flags=re.IGNORECASE)
+        cleaned = re.sub(r"^(?:and|&)\s+", "", part, flags=re.IGNORECASE)
         if rules:
-            if _ET_AL_RE.fullmatch(part.rstrip(".")):
+            if _ET_AL_RE.fullmatch(cleaned.rstrip(".")):
                 continue
-            part = _GENERATION_RE.sub("", part)
-        tokens = part.rstrip(".").split()
-        suffix_start = len(tokens)
-        # The last word of "Family Initials" is the initials, as long as it
-        # looks like some ("Li JAMK"); a word before it in capitals is the family.
-        while (
-            suffix_start > 0
-            and _is_initials(
-                tokens[suffix_start - 1], caps_surnames=rules and suffix_start < len(tokens)
-            )
-            and not (rules and suffix_start == len(tokens) and _is_caps_name_end(tokens))
-        ):
-            initials = "".join(c for c in tokens[suffix_start - 1] if c.isalpha())
-            if not initials or not all(c.isupper() for c in initials):
-                break
-            suffix_start -= 1
-        if suffix_start == len(tokens) or suffix_start == 0:
+            cleaned = _GENERATION_RE.sub("", cleaned)
+        family = _vancouver_family(part, rules=rules)
+        if family is None:
             if not rules or not vancouver_families:
                 vancouver_families = []
                 break
             others += 1
-            suffix_start = len(tokens)
-        family = " ".join(tokens[:suffix_start]).strip()
-        if not family:
-            vancouver_families = []
-            break
+            family = " ".join(cleaned.rstrip(".").split()).strip()
+            if not family:
+                vancouver_families = []
+                break
         vancouver_families.append(family)
     if vancouver_families and 2 * others <= len(vancouver_families):
         return vancouver_families
@@ -310,8 +343,11 @@ def _family_key(family: str, *, rules: bool = False) -> str:
 
 def _family_keys_for(family: str, *, rules: bool = False) -> set[str]:
     """All match-keys for a family name. Multi-word names also index under
-    their last token so a candidate ``Toorn`` can match a ref ``van der Toorn``.
+    their last token so a candidate ``Toorn`` can match a ref ``van der Toorn``,
+    and a given-first name whose surname matches a lowercase particle spelling
+    (e.g. ``Minh Le``, ``Wei Du``) still indexes under that title-cased surname.
     """
+    raw_parts = _GENERATION_RE.sub("", family.strip()).rstrip(",.").split()
     base = _family_key(family, rules=rules)
     if not base:
         return set()
@@ -319,7 +355,8 @@ def _family_keys_for(family: str, *, rules: bool = False) -> set[str]:
     parts = base.split()
     if len(parts) > 1:
         last = parts[-1]
-        if last not in _NAME_PARTICLES:
+        raw_last = raw_parts[-1] if raw_parts else ""
+        if last not in _NAME_PARTICLES or (raw_last[:1].isupper() and not raw_last.isupper()):
             keys.add(last)
     return keys
 
@@ -1692,6 +1729,50 @@ def _match_letters(pool: list[_RefIdx], cand: _Candidate) -> _RefIdx | None:
     return spelt[0] if len(spelt) == 1 else None
 
 
+_TITLE_CLAUSE_SPLIT_RE = re.compile(r"[.:]")
+_MIN_TITLE_MATCH_WORDS = 3
+
+
+def _ref_title_whole_names(ref: _RefIdx) -> set[tuple[str, ...]]:
+    """Whole-name word tuples for a reference's title (full and leading clause)."""
+    title = ref.entry.title if ref.entry is not None else None
+    if not title:
+        return set()
+    out: set[tuple[str, ...]] = set()
+    full = _whole_name_words(title)
+    if len(full) >= _MIN_TITLE_MATCH_WORDS:
+        out.add(full)
+    lead = _whole_name_words(_TITLE_CLAUSE_SPLIT_RE.split(title, maxsplit=1)[0])
+    if len(lead) >= _MIN_TITLE_MATCH_WORDS:
+        out.add(lead)
+    return out
+
+
+def _match_by_title(pool: list[_RefIdx], cand: _Candidate) -> tuple[_RefIdx | None, list[int]]:
+    """Match a report or document cited by its printed title when author lookup fails."""
+    if cand.has_et_al or cand.year is None:
+        return None, []
+    prefix = _YEAR_RE.split(cand.raw, maxsplit=1)[0]
+    by_title: dict[tuple[str, ...], list[_RefIdx]] = defaultdict(list)
+    for ref in pool:
+        for key in _ref_title_whole_names(ref):
+            by_title[key].append(ref)
+    if not by_title:
+        return None, []
+    matched = _listed_whole_name(prefix, by_title, least=_MIN_TITLE_MATCH_WORDS)
+    if not matched:
+        return None, []
+    hits = by_title[matched]
+    if len(hits) == 1:
+        return hits[0], []
+    entries = [ref.entry for ref in hits if ref.entry is not None]
+    if len(entries) == len(hits) and all(
+        _is_listed_again(a, b) for i, a in enumerate(entries) for b in entries[i + 1 :]
+    ):
+        return hits[0], []
+    return None, sorted(ref.bib_id for ref in hits)
+
+
 def _match_reading(
     cand: _Candidate,
     by_year: dict[tuple[int | None, str | None], list[_RefIdx]],
@@ -1703,8 +1784,22 @@ def _match_reading(
     """``_match``, and how the reference was placed (a key of ``_READING_EVIDENCE``)."""
     pool = _year_pool(cand, by_year, in_press_refs)
     named = [ref for ref in pool if cand.whole_name and ref.whole_name == cand.whole_name]
+    if rules and not named and cand.whole_name:
+        named = [ref for ref in _lettered_refs(cand, by_year) if ref.whole_name == cand.whole_name]
     if len(named) == 1:
         return named[0], [], "exact"
+    if len(named) > 1:
+        if rules and cand.year_suffix:
+            suffixed = [ref for ref in named if ref.year_suffix == cand.year_suffix]
+            if len(suffixed) == 1:
+                return suffixed[0], [], "exact"
+        if rules:
+            entries = [ref.entry for ref in named if ref.entry is not None]
+            if len(entries) == len(named) and all(
+                _is_listed_again(a, b) for i, a in enumerate(entries) for b in entries[i + 1 :]
+            ):
+                return named[0], [], "tie_break"
+        return None, sorted(ref.bib_id for ref in named), None
 
     if cand.surface_kind == "family-first":
         hits = [ref for ref in pool if _family_first_match(cand, ref)]
@@ -1729,6 +1824,7 @@ def _match_reading(
         return None, [], None
     if ref := _match_letters(pool, cand):
         return ref, [], "exact"
+    loose_tied = False
     for reading in _LOOSE_READINGS:
         ref, tied, _by_tie_break = _match_pool(pool, cand, reading)
         if ref is not None:
@@ -1738,7 +1834,14 @@ def _match_reading(
                 return None, [], None
             return ref, [], reading.name
         if tied:
+            loose_tied = True
             break
+    if not loose_tied:
+        ref, title_tied = _match_by_title(pool, cand)
+        if ref is not None:
+            return ref, [], "exact"
+        if title_tied:
+            return None, title_tied, None
     return None, [], None
 
 
@@ -2300,7 +2403,9 @@ _SECONDARY_SOURCE_RE = re.compile(
 )
 
 
-def _rule_candidates(text: str, text_id: int) -> list[_Candidate]:
+def _rule_candidates(
+    text: str, text_id: int, *, whole_names: Collection[tuple[str, ...]] = ()
+) -> list[_Candidate]:
     """The citations ``text`` names, as ``resolve_citations_by_rules`` reads them.
 
     A bare "Smith, 2010" is read as if parenthesised. Where a ";"-separated
@@ -2312,9 +2417,9 @@ def _rule_candidates(text: str, text_id: int) -> list[_Candidate]:
     """
 
     def read(part: str) -> list[_Candidate]:
-        return _find_candidates(part, text_id, rules=True) or _find_candidates(
-            f"({part})", text_id, rules=True
-        )
+        return _find_candidates(
+            part, text_id, rules=True, whole_names=whole_names
+        ) or _find_candidates(f"({part})", text_id, rules=True, whole_names=whole_names)
 
     segments = text.split(";")
     markers = [list(_SECONDARY_SOURCE_RE.finditer(segment)) for segment in segments]
@@ -2346,12 +2451,13 @@ def resolve_citations_by_rules(
     """
     if not references:
         return [(text_id, text, ()) for text_id, text in cites]
-    _refs, by_year, in_press_refs = _build_ref_index(references, rules=True)
+    refs, by_year, in_press_refs = _build_ref_index(references, rules=True)
+    whole_names = {ref.whole_name for ref in refs if len(ref.whole_name) > 1 or ref.authors}
     listed_compact = _listed_compact_names(by_year)
     resolved: list[tuple[int, str, tuple[int, ...]]] = []
     for text_id, text in cites:
         linked: set[int] = set()
-        for cand in _rule_candidates(text, text_id):
+        for cand in _rule_candidates(text, text_id, whole_names=whole_names):
             ref, _tied = _match(
                 cand, by_year, in_press_refs, rules=True, listed_compact=listed_compact
             )
