@@ -1690,7 +1690,7 @@ _MANUSCRIPT_NOTE_RE = re.compile(
 def _is_false_title_seed(draft: _CandidateDraft) -> bool:
     """Whether the row is printed journal furniture that must not root a record.
 
-    Article-type kickers, badges, and information-box headings can be misclassified as TITLE sections and split the real record. Use anchored full-string matching so substrings of genuine titles remain eligible. A row that is nothing but a link, a qualified article-type label, an address with its number, a note on the manuscript ("This manuscript is under review"), or a box that opens with the bare "Abstract" heading is furniture of the same kind: neither a title nor a byline.
+    Article-type kickers, badges, and information-box headings can be misclassified as TITLE sections and split the real record. Use anchored full-string matching so substrings of genuine titles remain eligible. A row that is nothing but a link, a qualified article-type label, an address with its number, a note on the manuscript ("This manuscript is under review"), the paper's own citation, or a box that opens with the bare "Abstract" heading is furniture of the same kind: neither a title nor a byline.
     """
 
     text = " ".join(draft.raw_text.split())
@@ -1705,9 +1705,27 @@ def _is_false_title_seed(draft: _CandidateDraft) -> bool:
         # "Abstract" kicker can sit above a title in the title's region.
         or (
             (draft.region_label or "").casefold() != "doc_title"
-            and _opens_with_abstract_heading(draft.raw_text)
+            and (_opens_with_abstract_heading(draft.raw_text) or _opens_with_names_and_year(text))
         )
     )
+
+
+# "Doe J, Roe AB and Poe C (2026) Title", "Doe, J., & Roe, A. B. (2026). Title"
+_NAMES_AND_YEAR_RE = re.compile(r"([^()]{4,600}?) ?\((?:19|20)\d\d[a-z]?\)\W*\w")
+_ENDS_IN_INITIALS_RE = re.compile(r"(?:^|[^\W\d_]{2} )(?:[A-Z]\.?[ -]?){1,4}$")
+
+
+def _opens_with_names_and_year(text: str) -> bool:
+    """A row that cites the paper itself, in a box of its title page: "Doe J and Roe AB (2026) Title".
+
+    It repeats the title, so the front-role classifier can take it for one.
+    """
+
+    cited = _NAMES_AND_YEAR_RE.match(text)
+    if cited is None:
+        return False
+    names = re.split(r"[,;] |,? (?:and|&) ", cited.group(1).strip(" ,"))
+    return 2 * sum(bool(_ENDS_IN_INITIALS_RE.search(name)) for name in names) >= len(names)
 
 
 def _opens_with_abstract_heading(text: str) -> bool:

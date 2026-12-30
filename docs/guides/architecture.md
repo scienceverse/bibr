@@ -306,14 +306,15 @@ words show more than the model found, bibr corrects it. It adds missed rows and
 columns, divides printed rows that share a box, counts all lines of the header,
 and gives a note below the last row a row of its own. In a list without a header,
 such as one of abbreviations, each entry is a row. The table rebuilt from glyph
-positions stays when the model finds no rows and columns, or when more than a
-fifth of the letters found no cell.
+positions stays when the model finds no rows and columns, or when more than a fifth
+of the letters or a tenth of the numbers found no cell.
 
 Five signs show that a table was hard: a row or a column that the model is unsure
 about or that bibr added, more than 150 cells, more than three merged cells, and a
 cell with words in a column of numbers. A table with two of them is named in the
-warning `VAL_TABLE_SUSPECT` of the export. So is a table rebuilt from glyph
-positions that has a column of numbers.
+warning `VAL_TABLE_SUSPECT` of the export. So is a table in which bibr misses a
+printed number, sign or raised mark or finds a printed line in two rows, and a table
+rebuilt from glyph positions that has a column of numbers.
 
 **Scan path (`bibr/scan/`).** Each inspected page is classed as born-digital,
 born-digital with a broken text layer (most of its text regions failed the
@@ -475,7 +476,7 @@ Opt-in Crossref (and optional bibr-resolver) enrichment of extracted references:
 - Join content rows by ID within a paper. For example, `stat.text_id` points to `text.text_id`. Match rows refer to the paper or the content they enrich. In a corpus, include `paper_id` in the join.
 - `xref`, `url` and `stat` rows carry `start`/`end` character spans within their sentence's `text` when available. Printed values can have normalized companions including `metadata.published_date` (ISO 8601), `license_url`/`license_spdx`, `author.credit_roles` (CRediT URIs), and declared `language`/`pmid`/`pmcid`/`arxiv`.
 - Every bounding box is `[x0, y0, x1, y1]` in PDF points on the page as displayed, measured from its top-left corner; `extraction.pages` gives each page's width and height.
-- Figure and table rows describe the whole object: a figure assembled from several panel crops gets a composited `image`, and a table continued across pages keeps each printed piece's HTML in `html` and all rows in `contents`.
+- Figure and table rows describe the whole object: a figure assembled from several panel crops gets a composited `image`, and a table continued across pages keeps each printed piece's HTML in `html` and all rows in `contents`. A continued page with more or fewer columns joins only when its column names are among those of the first page, in the same order; otherwise it is a table of its own.
 - `metadata` includes scalar fields such as `title` and arrays such as `keywords`. Missing scalar values can be `null`.
 - IDs identify records within one export. Use the actual ID fields for lookups. A display formula in `equation` uses `paragraph_id` to indicate its position among the text paragraphs and has a null `text_id`.
 - Caption and footnote sentences appear after the body in `text` with a null `section_id`. Each `figure` and `table` points to its caption with `text_id` and to its containing section with `section_id`. A `footnote` reference targets one `footnote` row per footnote or endnote.

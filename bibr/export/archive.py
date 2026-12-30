@@ -40,7 +40,7 @@ import re
 import uuid
 import zipfile
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -355,7 +355,12 @@ def is_bibr_archive(source: str | Path | bytes | bytearray | memoryview) -> bool
 
 
 def archive_files(directory: Path) -> list[Path]:
-    """Order numbered ``part-NNNNN.bibr`` files numerically, then any other ``*.bibr`` files."""
+    """Order numbered ``part-NNNNN.bibr`` files numerically, then any other ``*.bibr`` files.
+
+    The checkpoint that ``bibr chew -o x.bibr`` keeps beside its result is left out:
+    ``x.core.bibr`` is the same paper before enrichment.
+    """
+    from bibr.local.artifacts import chew_export_of
 
     def order(path: Path) -> tuple[str, int, str]:
         match = _SHARD_RE.fullmatch(path.name)
@@ -365,7 +370,10 @@ def archive_files(directory: Path) -> list[Path]:
         (
             p
             for p in directory.iterdir()
-            if p.suffix.lower() == ARCHIVE_EXTENSION and not p.name.startswith(".") and p.is_file()
+            if p.suffix.lower() == ARCHIVE_EXTENSION
+            and not p.name.startswith(".")
+            and p.is_file()
+            and chew_export_of(p) is None
         ),
         key=order,
     )
@@ -391,6 +399,52 @@ def _validate_archive_payload(payload: Any) -> str | None:
     if not isinstance(payload.get("paper_id"), str) or not payload["paper_id"]:
         return "not a bibr export (no paper_id)"
     return None
+
+
+@dataclass(frozen=True)
+class _EncodedPaper:
+    """One paper ready to be written. The index entry gets its place in ``_append``."""
+
+    line: bytes
+    blobs: dict[str, bytes]
+    entry: ArchiveIndexEntry
+
+
+def _encode_export(
+    payload: Mapping[str, Any], *, profile: ArchiveProfile, drop_table_html: bool
+) -> _EncodedPaper:
+    """Do everything that can fail for one paper alone, before anything of it is written."""
+    projected = project_paper(payload, profile=profile, drop_table_html=drop_table_html)
+    raw_json_bytes = len(dumps_bytes(projected))
+    blobs: dict[str, bytes] = {}
+    line = dumps_bytes(encode_paper(projected, blobs=blobs, verify_roundtrip=True)) + b"\n"
+    if len(line) > _MAX_BLOCK_RAW_BYTES:
+        raise ArchiveError(
+            f"Encoded paper exceeds maximum block size ({_MAX_BLOCK_RAW_BYTES} bytes)"
+        )
+    for blob_name, raw_bytes in blobs.items():
+        if len(raw_bytes) > _MAX_FIGURE_BYTES:
+            raise ArchiveError(
+                f"Figure blob {blob_name!r} exceeds maximum size ({_MAX_FIGURE_BYTES} bytes)"
+            )
+
+    raw_meta = projected.get("metadata")
+    meta: Mapping[str, Any] = raw_meta if isinstance(raw_meta, Mapping) else {}
+    raw_src = projected.get("source")
+    src: Mapping[str, Any] = raw_src if isinstance(raw_src, Mapping) else {}
+    entry = ArchiveIndexEntry(
+        paper_id=str(projected["paper_id"]),
+        schema_version=str(projected["schema_version"]),
+        doi=meta.get("doi") if isinstance(meta.get("doi"), str) else None,
+        title=meta.get("title") if isinstance(meta.get("title"), str) else None,
+        source_sha256=src.get("sha256") if isinstance(src.get("sha256"), str) else None,
+        export_sha256=compute_export_sha256(projected),
+        content_sha256=compute_content_sha256(projected),
+        block=0,
+        line=0,
+        raw_json_bytes=raw_json_bytes,
+    )
+    return _EncodedPaper(line=line, blobs=blobs, entry=entry)
 
 
 class ArchiveWriter:
@@ -533,17 +587,12 @@ class ArchiveWriter:
         if not self.allow_duplicate_ids and paper_id in self._seen_ids:
             raise ValueError(f"Duplicate paper_id {paper_id!r} in archive {self.out_path}")
 
-        projected = project_paper(
-            payload, profile=self.profile, drop_table_html=self.drop_table_html
+        return self._append(
+            _encode_export(payload, profile=self.profile, drop_table_html=self.drop_table_html)
         )
-        raw_json_len = len(dumps_bytes(projected))
-        export_sha256 = compute_export_sha256(projected)
-        content_sha256 = compute_content_sha256(projected)
 
-        paper_blobs: dict[str, bytes] = {}
-        encoded = encode_paper(projected, blobs=paper_blobs, verify_roundtrip=True)
-        line = dumps_bytes(encoded) + b"\n"
-
+    def _append(self, paper: _EncodedPaper) -> ArchiveIndexEntry:
+        line = paper.line
         # If this paper alone would push an already-nonempty block over the raw byte cap,
         # flush the previous block first so block sizes stay predictable.
         if self._block_lines and (
@@ -556,39 +605,17 @@ class ArchiveWriter:
         assert self._zf is not None
 
         # Stream any newly seen figure blobs directly to the ZIP archive (O(1) RAM).
-        for blob_name, raw_bytes in sorted(paper_blobs.items()):
+        for blob_name, raw_bytes in sorted(paper.blobs.items()):
             if blob_name not in self._written_blobs:
-                if len(raw_bytes) > _MAX_FIGURE_BYTES:
-                    raise ArchiveError(
-                        f"Figure blob {blob_name!r} exceeds maximum size ({_MAX_FIGURE_BYTES} bytes)"
-                    )
                 blob_sha = hashlib.sha256(raw_bytes).hexdigest()
                 self._zf.writestr(_make_zipinfo(blob_name), raw_bytes)
                 self._written_blobs[blob_name] = (len(raw_bytes), blob_sha)
 
-        block_idx = len(self._blocks_meta)
-        line_idx = len(self._block_lines)
+        entry = replace(paper.entry, block=len(self._blocks_meta), line=len(self._block_lines))
         self._block_lines.append(line)
         self._block_raw_bytes += len(line)
-        self._total_raw_json_bytes += raw_json_len
-        self._seen_ids.add(paper_id)
-
-        raw_meta = projected.get("metadata")
-        meta: Mapping[str, Any] = raw_meta if isinstance(raw_meta, Mapping) else {}
-        raw_src = projected.get("source")
-        src: Mapping[str, Any] = raw_src if isinstance(raw_src, Mapping) else {}
-        entry = ArchiveIndexEntry(
-            paper_id=paper_id,
-            schema_version=str(projected["schema_version"]),
-            doi=meta.get("doi") if isinstance(meta.get("doi"), str) else None,
-            title=meta.get("title") if isinstance(meta.get("title"), str) else None,
-            source_sha256=src.get("sha256") if isinstance(src.get("sha256"), str) else None,
-            export_sha256=export_sha256,
-            content_sha256=content_sha256,
-            block=block_idx,
-            line=line_idx,
-            raw_json_bytes=raw_json_len,
-        )
+        self._total_raw_json_bytes += entry.raw_json_bytes
+        self._seen_ids.add(entry.paper_id)
         self._entries.append(entry)
 
         if (
@@ -754,7 +781,7 @@ class ShardedArchiveWriter:
         self.fsync = fsync
 
         self._shard_index = _next_shard_index(self.out_dir)
-        self._buffer: list[Mapping[str, Any]] = []
+        self._buffer: list[_EncodedPaper] = []
         self._shards: list[Path] = []
         self._papers = 0
         self._closed = False
@@ -791,7 +818,10 @@ class ShardedArchiveWriter:
         problem = _validate_archive_payload(payload)
         if problem is not None:
             raise ValueError(problem)
-        self._buffer.append(payload)
+        # Encoded here and not in flush, where one bad paper would fail the whole shard.
+        self._buffer.append(
+            _encode_export(payload, profile=self.profile, drop_table_html=self.drop_table_html)
+        )
         self._papers += 1
         if len(self._buffer) >= self.shard_size:
             return self.flush()
@@ -814,8 +844,8 @@ class ShardedArchiveWriter:
                 allow_duplicate_ids=True,
                 fsync=self.fsync,
             ) as writer:
-                for doc in buffered:
-                    writer.add(doc)
+                for paper in buffered:
+                    writer._append(paper)  # noqa: SLF001
         except BaseException:
             self._papers -= count
             raise
@@ -1206,7 +1236,11 @@ def iter_archive(
         for shard in shards:
             yield from _iter_single_archive(shard, verify=verify)
         return
+    yield from _iter_newest(shards, verify=verify)
 
+
+def _iter_newest(shards: list[Path], *, verify: bool = True) -> Iterator[dict[str, Any]]:
+    """The last version of each paper in *shards*, in first-appearance order."""
     # Pass 1: inspect lightweight indexes to find the winning (shard_idx, entry_idx) per paper_id.
     first_order: list[str] = []
     winner: dict[str, tuple[int, int]] = {}
@@ -1237,9 +1271,12 @@ def iter_archive(
 
 
 def _iter_pack_sources(
-    sources: Iterable[Any],
+    sources: Iterable[Any], *, out: Path | None = None
 ) -> Iterator[tuple[str, Mapping[str, Any] | None, str | None, bool]]:
     """Yield ``(label, payload, skip_reason, allow_overwrite)`` from any bibr export source.
+
+    *out* is the archive being written, resolved. A folder can hold the one of an
+    earlier run, which this run replaces and so doesn't read.
 
     Accepts dicts, :class:`bibr.Result`, :class:`ExportFile`, ``.json``,
     ``.jsonl``, ``.jsonl.zst``, ``.bibr`` files, Parquet tables directories,
@@ -1288,7 +1325,7 @@ def _iter_pack_sources(
                 )
             )
             shards_dir = path / "shards" if (path / "shards").is_dir() else path
-            bibr_shards = archive_files(shards_dir) if shards_dir.is_dir() else []
+            bibr_shards = [p for p in archive_files(shards_dir) if p.resolve() != out]
             jsonl_shards = (
                 [p for p in jsonl_files(shards_dir) if p.name not in _OWN_NON_EXPORT_JSONL]
                 if shards_dir.is_dir()
@@ -1309,7 +1346,7 @@ def _iter_pack_sources(
             if bibr_shards and (
                 shards_dir != path or all(_SHARD_RE.fullmatch(p.name) for p in bibr_shards)
             ):
-                for doc in iter_archive(shards_dir, latest_only=True):
+                for doc in _iter_newest(bibr_shards):
                     reason = _validate_archive_payload(doc)
                     yield (
                         f"{shards_dir}:{doc.get('paper_id', '?')}",
@@ -1345,6 +1382,7 @@ def _iter_pack_sources(
                     and chew_export_of(p) is None
                     and p.name not in _OWN_NON_EXPORT_JSONL
                     and p.name not in _OWN_NON_EXPORTS
+                    and p.resolve() != out
                 )
             found = sorted(dict.fromkeys(found))
             found_set = set(found)
@@ -1419,7 +1457,9 @@ def write_archive(
         fsync=fsync,
     )
     try:
-        for label, payload, reason, _allow_overwrite in _iter_pack_sources(sources):
+        for label, payload, reason, _allow_overwrite in _iter_pack_sources(
+            sources, out=Path(out_path).resolve()
+        ):
             if payload is None:
                 skipped.append((label, reason or "skipped"))
                 continue

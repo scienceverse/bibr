@@ -1123,6 +1123,13 @@ class OcrOptions(_BibrSettings):
         "loops, and conservatively repair unambiguous 1-digit numeric typos against clean "
         "PDF text-layer constants inside the formula box.",
     )
+    hybrid_text_layer: bool = Field(
+        False,
+        description="On born-digital pages passing the text-layer quality gate, let --ocr / --xl "
+        "read body text, headings, captions, and clean AE3-TL tables from the embedded text layer, "
+        "dispatching only scans, broken text layers, image/unreadable regions, display formulas, "
+        "and tables flagged doubtful or rejected by AE3-TL to the VLM OCR model.",
+    )
     image_format: Literal["jpeg", "png"] = Field(
         "png",
         description='Image encoding format sent to HTTP OCR servers: "png" (default, fast '
@@ -3057,6 +3064,12 @@ class GlobalSettings(_BibrSettings):
         description="Link the author-year citations the exact reading leaves over with the "
         "matcher's rules (family prefixes, a close spelling, et al. forms) where an LLM "
         "would be asked. Standard mode sets it; an XL run asks the LLM.",
+    )
+    EXPORT_UNMATCHED_CITATIONS: bool = Field(
+        False,
+        description="Emit high-confidence author-year in-text citations that have no matching "
+        "entry in a complete reference list as bib xref rows with target_id=null. Disabled by "
+        "default so reference-consistency consumers opt in explicitly.",
     )
     FUNDING_RULES: bool = Field(
         False,

@@ -154,7 +154,7 @@ def _body(sections: list[PaperSection], marker_ids: Collection[int]) -> list[Pap
             has_abstract = True
     if start < len(sections):
         start = _next_introduction(sections, start, marker_ids)
-    return [sec for sec in sections[start:] if sec.level > 0]
+    return [sec for sec in sections[start:] if sec.level > 0 and not sec.is_run_in]
 
 
 def _numbers_say_levels(headings: list[PaperSection]) -> bool:
@@ -460,6 +460,22 @@ def nest_by_print(sections: list[PaperSection], marker_ids: Collection[int] = ()
             sec.level = min(parent.level + 1, _MAX_LEVEL)
             moved.add(sec.section_id)
     return lower
+
+
+def nest_run_in_labels(sections: list[PaperSection]) -> None:
+    """Put each label that starts a paragraph one level below the heading printed before it.
+
+    "Covariates. Because earlier studies ..." under "Measures" is a part of "Measures".
+    Such a label is set like the text, so neither its name nor its type shows its level.
+    """
+    printed: PaperSection | None = None
+    for sec in sections:
+        if not sec.is_run_in:
+            if sec.level > 0 and not sec.header_is_synthetic:
+                printed = sec
+        elif printed is not None:
+            sec.level = min(printed.level + 1, _MAX_LEVEL)
+            sec.parent_section_id = printed.section_id
 
 
 def nest_below_introduction(sections: list[PaperSection], lower: Collection[int]) -> set[int]:

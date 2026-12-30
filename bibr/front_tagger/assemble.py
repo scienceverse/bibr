@@ -49,6 +49,11 @@ _ABOVE_TITLE_HONORIFIC_RE = re.compile(
 )
 _SYMBOL_MARKS = frozenset("*†‡§¶#‖⁎∗✉☯✝")
 _RANGE_DASHES = frozenset("-–—")
+# Signs that join a letter to the rest of its surname, as words of their own: "D´Angelo".
+_INSIDE_SURNAME = frozenset("'’‘´`′-‐‑")
+# A letter that belongs to the surname after it, whose apostrophe was dropped or never
+# printed: "O Brien", "Ó Briain", "D Angelo", "E Silva" (but "D Doe", "E Doe").
+_SURNAME_LETTER_RE = re.compile(r"[OÓ] |D [AEIOUHÀÉ]|E (?:Castro|Costa|Melo|Silva|Sou[sz]a)\b")
 _TRIM = " \t\n,;:.·|"
 _ORCID_RE = re.compile(r"(\d{4})[\s-]?(\d{4})[\s-]?(\d{4})[\s-]?(\d{3}[\dXx])")
 _ISO_DATE_RE = re.compile(r"\b((?:19|20)\d\d)-(\d\d)-(\d\d)\b")
@@ -3101,7 +3106,8 @@ def _tidy_name_spans(inp: TaggerInput, tags: list[str], spans: list[Span]) -> No
                 tags[k] = "I-GIVEN"
     # Same repair when a leading single-letter middle initial was folded into the
     # start of a multi-word FAMILY span ("Jorge" [GIVEN] + "N Domínguez" [FAMILY]).
-    # Guard against apostrophe/hyphen surnames like "O'Brien" or "D'Angelo".
+    # Guard against apostrophe/hyphen surnames like "O'Brien" or "D'Angelo", also with an
+    # accent for the apostrophe or without any. An initial "O." has its period.
     for prev_s, fam_s in zip(names, names[1:], strict=False):
         if prev_s.field != "GIVEN" or fam_s.field != "FAMILY":
             continue
@@ -3125,16 +3131,10 @@ def _tidy_name_spans(inp: TaggerInput, tags: list[str], spans: list[Span]) -> No
                 break
             has_period = len(fam_words) >= 3 and words[fam_words[1]].text == "."
             init_end = 2 if has_period else 1
-            # Without a period, O / D / E can be surname prefixes whose apostrophe
-            # was dropped ("Sean O Brien", "Maria D Angelo", "João E Silva").
-            if not has_period and w0 in ("O", "D", "E"):
-                break
             k_next = fam_words[init_end]
-            w_next = words[k_next].text
-            gap_text = inp.text[words[fam_words[init_end - 1]].end : words[k_next].start]
             if (
-                w_next in ("'", "’", "-", "‐", "‑")
-                or any(ch in gap_text for ch in ("'", "’", "-", "‐", "‑"))
+                (not has_period and _SURNAME_LETTER_RE.match(f"{w0} {words[k_next].text}"))
+                or words[k_next].text in _INSIDE_SURNAME
                 or not any(
                     _is_name_word(words[k].text) and len(words[k].text) >= 2
                     for k in fam_words[init_end:]

@@ -493,6 +493,21 @@ async def test_a_json_file_for_several_papers_is_refused(tmp_path, capsys, pipel
     assert not Path("x.json").exists()
 
 
+async def test_an_archive_needs_a_file_that_ends_in_bibr(tmp_path, capsys, pipeline):
+    """The ending decides what is written, so this wrote JSON."""
+    target = tmp_path / "result.json"
+
+    with pytest.raises(SystemExit) as exc:
+        await _chew(str(_pdf(tmp_path)), "--no-llm", "--format", "bibr", "-o", str(target))
+
+    assert exc.value.code == 2
+    assert "--format bibr needs an output file that ends in .bibr" in " ".join(
+        capsys.readouterr().err.split()
+    )
+    assert pipeline.built == []
+    assert not target.exists()
+
+
 async def test_a_json_file_for_a_directory_input_is_refused(tmp_path, capsys, pipeline):
     papers = tmp_path / "papers"
     papers.mkdir()
