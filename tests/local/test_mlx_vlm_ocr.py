@@ -252,3 +252,84 @@ def test_requested_model_path_beats_candidate_model(monkeypatch):
 
     assert server_factory.call_args.kwargs["model"] == "requested/PaddleOCR-VL"
     assert http_factory.call_args.kwargs["model"] == "requested/PaddleOCR-VL"
+
+
+def test_uv_launch_tries_offline_first_so_expired_pypi_cache_works_without_internet(monkeypatch):
+    """uv's PyPI metadata expires after 10 minutes; launching with UV_OFFLINE=1 first keeps
+    warm cached environments working offline without touching PyPI."""
+    from bibr.utils import hf_cache
+
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: False)
+    monkeypatch.setattr(hf_cache, "hub_answers", lambda: False)
+    mod, _server = _mk_server(monkeypatch)
+
+    env = mod.subprocess.Popen.call_args.kwargs["env"]
+    assert env["UV_OFFLINE"] == "1"
+    assert env["HF_HUB_OFFLINE"] == "1"
+
+
+def test_uv_launch_falls_back_online_once_on_cold_cache(monkeypatch):
+    """If uv's local cache does not yet hold mlx-vlm, retry once without UV_OFFLINE."""
+    from bibr.local import mlx_vlm_ocr as mod
+    from bibr.utils import hf_cache
+
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: False)
+    monkeypatch.setattr(hf_cache, "hub_answers", lambda: True)
+    monkeypatch.setattr(mod.importlib.util, "find_spec", lambda _name: None)
+    monkeypatch.setattr(mod.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    monkeypatch.setattr(mod, "guard_managed_server_port", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(mod.os, "killpg", MagicMock(), raising=False)
+
+    seen_envs: list[dict[str, str]] = []
+
+    def fake_popen(_cmd, **kwargs):
+        seen_envs.append(dict(kwargs["env"]))
+        return MagicMock()
+
+    attempts = 0
+
+    def fake_wait(self):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError(
+                "PaddleOCR-VL MLX-VLM process exited during startup (code 2): "
+                "Packages were unavailable because the network was disabled"
+            )
+
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mod.MlxVlmOcrServer, "_wait_until_ready", fake_wait)
+
+    mod.MlxVlmOcrServer()
+
+    assert len(seen_envs) == 2
+    assert seen_envs[0].get("UV_OFFLINE") == "1"
+    assert "UV_OFFLINE" not in seen_envs[1]
+
+
+def test_uv_launch_does_not_retry_online_when_hf_hub_offline_is_set(monkeypatch):
+    from bibr.local import mlx_vlm_ocr as mod
+    from bibr.utils import hf_cache
+
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: True)
+    monkeypatch.setattr(mod.importlib.util, "find_spec", lambda _name: None)
+    monkeypatch.setattr(mod.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    monkeypatch.setattr(mod, "guard_managed_server_port", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(mod.os, "killpg", MagicMock(), raising=False)
+    popen = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(mod.subprocess, "Popen", popen)
+    monkeypatch.setattr(
+        mod.MlxVlmOcrServer,
+        "_wait_until_ready",
+        lambda self: (_ for _ in ()).throw(
+            RuntimeError("Packages were unavailable because the network was disabled")
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="network was disabled"):
+        mod.MlxVlmOcrServer()
+
+    assert popen.call_count == 1

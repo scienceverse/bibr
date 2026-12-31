@@ -35,6 +35,7 @@ from bibr.local.http_runtime import (
     log_server_start,
     pause_startup_poll,
     request_bytes,
+    use_cached_models_without_hub,
 )
 from bibr.local.ocr import HttpOcrClient, PaddleHttpOcrClient
 from bibr.local.ocr_transport import BaseHttpOcrClient
@@ -367,12 +368,17 @@ class RapidMlxServer:
 
     def _subprocess_env(self) -> dict[str, str]:
         env = os.environ.copy()
+        # Rapid-MLX sends anonymous PostHog telemetry and checks GitHub for
+        # updates on startup unless disabled; honor explicit user overrides.
+        env.setdefault("RAPID_MLX_TELEMETRY", "0")
+        env.setdefault("RAPID_MLX_DISABLE_VERSION_CHECK", "1")
         if self._settings.rapid_mlx.hf_home:
             env["HF_HOME"] = self._settings.rapid_mlx.hf_home
         if self._settings.rapid_mlx.hf_hub_cache:
             env["HF_HUB_CACHE"] = self._settings.rapid_mlx.hf_hub_cache
         if self._settings.rapid_mlx.home:
             env["HOME"] = self._settings.rapid_mlx.home
+        use_cached_models_without_hub(env)
         return env
 
     def _wait_until_healthy(self) -> None:

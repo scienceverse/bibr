@@ -602,6 +602,27 @@ def test_pinned_llama_cpp_build_cache_status_reads_its_commit(monkeypatch):
     ]
 
 
+def _valid_safetensors_bytes() -> bytes:
+    import struct
+
+    header = b'{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}'
+    return struct.pack("<Q", len(header)) + header + b"\x00\x00\x00\x00"
+
+
+def _valid_onnx_bytes() -> bytes:
+    # Minimal protobuf ModelProto: ir_version=7 (field 1, varint) + empty graph (field 7, len 2).
+    return b"\x08\x07\x3a\x02\x12\x00"
+
+
+def _valid_npz_bytes() -> bytes:
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("arr_0.npy", b"\x93NUMPY")
+    return buf.getvalue()
+
+
 def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch, tmp_path):
     import huggingface_hub.constants
 
@@ -619,7 +640,7 @@ def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch,
     # The previous revision's weights (still on main) do not count.
     old = snapshots / "6ab47a4e4e8b1b76c1ab234aec66f360683ff9fc"
     old.mkdir(parents=True)
-    (old / "model-00001-of-00002.safetensors").write_bytes(b"x")
+    (old / "model-00001-of-00002.safetensors").write_bytes(_valid_safetensors_bytes())
     assert _hf_cache_status(model) == will_download
 
     pinned = snapshots / "1c86b805c97b25fa855875853147740f5fcfc3d4"
@@ -629,7 +650,7 @@ def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch,
         json.dumps({"weight_map": {"a": shards[0], "b": shards[1]}})
     )
     # One shard of two is not the model.
-    (pinned / shards[0]).write_bytes(b"x")
+    (pinned / shards[0]).write_bytes(_valid_safetensors_bytes())
     assert _hf_cache_status(model) == will_download
     # A snapshot link whose blob was deleted is not a cached file.
     try:
@@ -640,7 +661,7 @@ def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch,
         assert _hf_cache_status(model) == will_download
         (pinned / shards[1]).unlink()
 
-    (pinned / shards[1]).write_bytes(b"x")
+    (pinned / shards[1]).write_bytes(_valid_safetensors_bytes())
     assert _hf_cache_status(model) == "cached (revision 1c86b805)"
 
 
@@ -841,11 +862,26 @@ def test_a_fresh_machine_with_no_hub_cache_says_every_model_will_download(fresh_
     assert "0.13 GB" in status
 
 
-def _cache_snapshot(cache, repo_id, revision, filename="onnx/model.onnx"):
+def _cache_snapshot(
+    cache, repo_id, revision, filename="onnx/model.onnx", data: bytes | None = None
+):
     """One downloaded file of *repo_id* at *revision*, as the Hub cache lays it out."""
     path = cache / f"models--{repo_id.replace('/', '--')}" / "snapshots" / revision / filename
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"weights")
+    if data is None:
+        suffix = path.suffix.lower()
+        if suffix == ".onnx":
+            data = _valid_onnx_bytes()
+        elif suffix == ".npz":
+            data = _valid_npz_bytes()
+        elif suffix == ".safetensors":
+            data = _valid_safetensors_bytes()
+        elif suffix == ".json":
+            data = b"{}"
+        else:
+            data = b"weights"
+    path.write_bytes(data)
+    return path
 
 
 @pytest.mark.parametrize(
@@ -1306,3 +1342,67 @@ def test_announce_downloads_is_silent_on_a_warm_cache(fresh_machine, monkeypatch
 
     assert console.file.getvalue() == ""
     assert named == []
+
+
+def test_damaged_cached_models_are_reported_as_damaged_not_cached(fresh_machine):
+    """Truncated ONNX, safetensors, NPZ, GGUF and missing OCR GGUF projector are never 'cached'."""
+    import struct
+
+    from bibr.config import Settings
+    from bibr.local.cli.dry_run import _hf_cache_status
+
+    # 1. Truncated ONNX model (declared 100-byte graph, truncated to 20 bytes)
+    layout_repo = Settings.layout.onnx_model_id
+    layout_rev = Settings.layout.onnx_revision
+    truncated_onnx = b"\x08\x07\x3a\x64" + b"\x00" * 16
+    _cache_snapshot(fresh_machine, layout_repo, layout_rev, "onnx/model.onnx", data=truncated_onnx)
+    assert _hf_cache_status(layout_repo).startswith("damaged")
+
+    # 2. Zero-byte ONNX file
+    _cache_snapshot(fresh_machine, layout_repo, layout_rev, "onnx/model.onnx", data=b"")
+    assert _hf_cache_status(layout_repo).startswith("damaged")
+
+    # 3. Cut-in-half safetensors shard
+    vllm_model = "scienceverse/bibr-extract-qwen35-4b"
+    vllm_rev = "1c86b805c97b25fa855875853147740f5fcfc3d4"
+    full_st = _valid_safetensors_bytes()
+    _cache_snapshot(fresh_machine, vllm_model, vllm_rev, "model.safetensors", data=full_st[:-2])
+    assert _hf_cache_status(vllm_model).startswith("damaged")
+
+    # 4. Corrupt NPZ (flipped CRC / bad zip)
+    front_repo = Settings.ml.front_role_model_id
+    front_rev = Settings.ml.front_role_revision
+    _cache_snapshot(
+        fresh_machine, front_repo, front_rev, "front_role.npz", data=_valid_npz_bytes()[:-10]
+    )
+    assert _hf_cache_status(front_repo).startswith("damaged")
+
+    # 5. OCR GGUF model: empty folder, model without projector, and truncated GGUF
+    ocr_gguf = Settings.ocr.llama_cpp_model
+    gguf_repo, _, _ = ocr_gguf.partition(":")
+    snap = fresh_machine / f"models--{gguf_repo.replace('/', '--')}" / "snapshots" / ("a" * 40)
+    snap.mkdir(parents=True)
+    refs = snap.parent.parent / "refs"
+    refs.mkdir(exist_ok=True)
+    (refs / "main").write_text("a" * 40, encoding="utf-8")
+    assert _hf_cache_status(ocr_gguf).startswith("will download")
+
+    # Valid minimal GGUF (v3, 0 tensors, 0 kv) without projector -> still will download
+    valid_gguf = struct.pack("<4sIQQ", b"GGUF", 3, 0, 0)
+    (snap / "GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf)
+    assert _hf_cache_status(ocr_gguf).startswith("will download")
+
+    # Add valid projector -> cached
+    (snap / "mmproj-GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf)
+    assert _hf_cache_status(ocr_gguf) == "cached"
+
+    # Truncate model GGUF (declares 1 tensor at offset 0 but has no weight bytes) -> damaged
+    tname = b"w"
+    trunc_gguf = (
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+        + struct.pack("<Q", len(tname))
+        + tname
+        + struct.pack("<IQIQ", 1, 4, 0, 0)
+    )
+    (snap / "GLM-OCR-Q8_0.gguf").write_bytes(trunc_gguf)
+    assert _hf_cache_status(ocr_gguf).startswith("damaged")

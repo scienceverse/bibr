@@ -885,7 +885,25 @@ def _check_models_here(ok, warn) -> None:
         rows = models.setup_rows()
     except Exception:  # noqa: BLE001 — the checks above judge the settings; this only counts
         return
+    damaged = [row for row in rows if dry_run.is_damaged(row)]
+    if damaged:
+        names = ", ".join(label for label, *_ in damaged[:5])
+        verb = "is" if len(damaged) == 1 else "are"
+        hint = (
+            "Turn HF_HUB_OFFLINE off and run: bibr models download"
+            if hub_offline()
+            else "Re-fetch with: bibr models download"
+        )
+        warn(f"{len(damaged)} of {len(rows)} models {verb} damaged ({names})", hint=hint)
+        return
     missing = sum(dry_run.is_missing(row) for row in rows)
+    unknown = sum(dry_run.is_unknown(row) for row in rows)
+    if unknown and not missing:
+        warn(
+            f"{unknown} of {len(rows)} models could not be checked in the Hugging Face cache",
+            hint="Run bibr models to inspect the local cache",
+        )
+        return
     if not missing:
         off = "; downloads are off (HF_HUB_OFFLINE)" if hub_offline() else ""
         ok(f"All {len(rows)} models are on this computer{off}")

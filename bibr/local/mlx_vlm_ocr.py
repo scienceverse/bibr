@@ -27,6 +27,7 @@ from bibr.local.http_runtime import (
     log_server_start,
     pause_startup_poll,
     request_bytes,
+    use_cached_models_without_hub,
 )
 from bibr.local.ocr import PaddleHttpOcrClient
 from bibr.ocr.registry import register
@@ -38,6 +39,21 @@ _MLX_VLM_VERSION = "0.6.3"
 # mlx-vlm 0.6.3 accepts any newer mlx-lm, and with mlx-lm 0.32 its server starts
 # but answers every health check with a 500, so no scan was ever read.
 _MLX_LM_REQUIREMENT = "mlx-lm<0.32"
+
+# Substrings (lowercased) in uv stderr indicating the isolated tool environment
+# is not yet in uv's local cache when launched with UV_OFFLINE=1.
+_UV_OFFLINE_CACHE_MISS_MARKERS = (
+    "network was disabled",
+    "offline mode",
+    "unavailable because the network",
+    "not found in the cache",
+    "no solution found when resolving",
+)
+
+
+def _is_uv_offline_cache_miss(exc: BaseException) -> bool:
+    text = str(exc).lower()
+    return any(marker in text for marker in _UV_OFFLINE_CACHE_MISS_MARKERS)
 
 
 def _mlx_vlm_installed() -> bool:
@@ -96,6 +112,36 @@ class MlxVlmOcrServer:
         cmd.extend(["--host", "127.0.0.1", "--port", str(self._port)])
         cmd.extend(shlex.split(self._settings.ocr.paddle_mlx_extra_args or ""))
 
+        uses_uv = bool(cmd) and Path(cmd[0]).name == "uv"
+        from bibr.utils.hf_cache import hub_offline
+
+        user_set_uv_offline = "UV_OFFLINE" in os.environ
+        # Try UV_OFFLINE=1 first when launching via uv: PyPI simple-index
+        # metadata expires after 10 minutes (max-age=600), so without
+        # UV_OFFLINE=1 a warm cache fails revalidation once offline. Fall back
+        # to online uv once if the tool environment is not yet cached.
+        if uses_uv and not user_set_uv_offline:
+            try:
+                self._spawn_and_wait(cmd, env=self._subprocess_env(offline_uv=True))
+                return
+            except RuntimeError as exc:
+                if hub_offline() or not _is_uv_offline_cache_miss(exc):
+                    raise
+                logger.info("mlx-vlm is not yet in uv's local cache; retrying online to fetch it")
+        self._spawn_and_wait(cmd, env=self._subprocess_env(offline_uv=False))
+
+    def _subprocess_env(self, *, offline_uv: bool) -> dict[str, str]:
+        from bibr.utils.hf_cache import hub_offline
+
+        env = os.environ.copy()
+        use_cached_models_without_hub(env)
+        if offline_uv:
+            env.setdefault("UV_OFFLINE", "1")
+        elif not hub_offline() and "UV_OFFLINE" not in os.environ:
+            env.pop("UV_OFFLINE", None)
+        return env
+
+    def _spawn_and_wait(self, cmd: list[str], *, env: dict[str, str]) -> None:
         from bibr.utils.secure_temp import open_subprocess_log
 
         self._stderr_log, self._stderr_fh = open_subprocess_log("mlx-vlm-ocr", self._port)
@@ -106,6 +152,7 @@ class MlxVlmOcrServer:
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr_fh,
                 start_new_session=True,
+                env=env,
             )
             self._wait_until_ready()
         except BaseException:

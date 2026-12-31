@@ -282,3 +282,85 @@ def test_a_mistyped_action_is_named(capsys):
     assert _bibr("models", "donwload") == 2
 
     assert "Did you mean 'download'?" in capsys.readouterr().err
+
+
+def test_models_reports_damaged_model_instead_of_all_ready(cached, monkeypatch, capsys):
+    monkeypatch.setattr(
+        dry_run,
+        "_hf_cache_status",
+        lambda repo_id, **_kw: (
+            "damaged (model.onnx: truncated ONNX file)" if "layout" in repo_id else "cached"
+        ),
+    )
+
+    assert _bibr("models") == 0
+
+    out = capsys.readouterr().out
+    assert "All 13 models are on this computer" not in out
+    assert "1 of 13 models is damaged" in out
+    assert "layout (PP-DocLayout)" in out
+
+
+def test_offline_models_download_opens_cached_models_and_fails_on_corrupt_loader(
+    cached, loaders, monkeypatch, capsys
+):
+    """Offline `bibr models download` must actually open cached models so same-size corruption
+    or missing tokenizers fail instead of returning exit 0 untouched."""
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: True)
+    monkeypatch.setattr(dry_run, "_hf_cache_status", lambda repo_id, **_kw: "cached")
+
+    # All cached and healthy -> opens all 13 loaders and succeeds.
+    assert _bibr("models", "download") == 0
+    assert len(loaders) == 13
+    assert "All 13 models are on this computer" in capsys.readouterr().out
+
+    # One cached model fails to load (e.g. same-size corrupt weights) -> exits 1, never prints All ready.
+    loaders.clear()
+    real_override = model_overrides.load_model_override
+
+    def corrupt_parser(settings, env, **kwargs):
+        if env == "NER_PARSER_CKPT":
+            raise RuntimeError("corrupt ONNX graph")
+        return real_override(settings, env, **kwargs)
+
+    monkeypatch.setattr(model_overrides, "load_model_override", corrupt_parser)
+    assert _bibr("models", "download") == 1
+    out = capsys.readouterr().out
+    assert "corrupt ONNX graph" in out
+    assert "All 13 models are on this computer" not in out
+
+
+def test_online_models_download_does_not_claim_all_ready_when_a_loader_fails(
+    cached, loaders, pages_read, monkeypatch, capsys
+):
+    """When files exist on disk (not missing) but a loader fails, never print 'All N models are on this computer'."""
+    monkeypatch.setattr(dry_run, "_hf_cache_status", lambda repo_id, **_kw: "cached")
+    monkeypatch.setattr(ResourceManager, "ensure_table_tsr", lambda self: None)
+
+    assert _bibr("models", "download") == 1
+    out = capsys.readouterr().out
+    assert "All 13 models are on this computer" not in out
+    assert "could not be opened" in out
+
+
+def test_doctor_warns_when_a_cached_model_is_damaged(monkeypatch):
+    from bibr.local.cli import doctor
+
+    rows = [
+        (
+            "layout (PP-DocLayout)",
+            "scienceverse/bibr-layout-onnx",
+            "damaged (model.onnx: empty file)",
+        ),
+        ("sentence segmenter", "scienceverse/bibr-sat-6l-sm-v31", "cached"),
+    ]
+    monkeypatch.setattr("bibr.local.cli.models.setup_rows", lambda: rows)
+    monkeypatch.setattr("bibr.utils.hf_cache.hub_offline", lambda: True)
+    ok_lines: list[str] = []
+    warn_lines: list[tuple[str, str]] = []
+
+    doctor._check_models_here(ok_lines.append, lambda msg, hint="": warn_lines.append((msg, hint)))
+
+    assert ok_lines == []
+    assert len(warn_lines) == 1
+    assert "1 of 2 models is damaged" in warn_lines[0][0]

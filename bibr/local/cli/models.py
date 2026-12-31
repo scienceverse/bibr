@@ -59,11 +59,24 @@ def setup_rows() -> list[_Row]:
 
 def _print_rows(console: Console, rows: list[_Row], width: int) -> None:
     for label, repo_id, status in rows:
-        missing = dry_run.is_missing((label, repo_id, status))
-        mark = "[yellow]↓[/yellow]" if missing else f"[green]{ui.OK}[/green]"
-        size = f" {ui.SEP} {dry_run.shown_size(status)}" if missing else ""
+        row = (label, repo_id, status)
+        missing = dry_run.is_missing(row)
+        damaged = dry_run.is_damaged(row)
+        unknown = dry_run.is_unknown(row)
+        if damaged:
+            mark = f"[red]{ui.FAIL}[/red]"
+            detail = f" {ui.SEP} {status}"
+        elif unknown:
+            mark = "[yellow]?[/yellow]"
+            detail = f" {ui.SEP} {status}"
+        elif missing:
+            mark = "[yellow]↓[/yellow]"
+            detail = f" {ui.SEP} {dry_run.shown_size(status)}"
+        else:
+            mark = f"[green]{ui.OK}[/green]"
+            detail = ""
         console.print(
-            f"  {mark} {escape(label):<{width}}  [dim]{escape(repo_id)}{size}[/dim]",
+            f"  {mark} {escape(label):<{width}}  [dim]{escape(repo_id)}{escape(detail)}[/dim]",
             soft_wrap=True,
         )
 
@@ -71,6 +84,56 @@ def _print_rows(console: Console, rows: list[_Row], width: int) -> None:
 def _missing(rows: list[_Row]) -> list[str]:
     """The cache status of each model in *rows* that is not on this computer."""
     return [row[2] for row in rows if dry_run.is_missing(row)]
+
+
+def _damaged(rows: list[_Row]) -> list[_Row]:
+    """Each model in *rows* whose cached files failed integrity validation."""
+    return [row for row in rows if dry_run.is_damaged(row)]
+
+
+def _unknown(rows: list[_Row]) -> list[_Row]:
+    """Each model in *rows* whose cache state could not be determined."""
+    return [row for row in rows if dry_run.is_unknown(row)]
+
+
+def _clear_damaged_cache_files(rows: list[_Row]) -> None:
+    """Remove structurally damaged cached files so online ``bibr models download`` re-fetches them."""
+    from bibr.utils.hf_cache import validate_cached_snapshot
+
+    root = dry_run.hf_cache_root(None)
+    for _label, repo_id, status in rows:
+        if not status.startswith("damaged"):
+            continue
+        bare_repo = dry_run._HF_CACHE_REPO_ALIASES.get(repo_id, repo_id).split(":", 1)[0]
+        repo_dir = root / f"models--{bare_repo.replace('/', '--')}"
+        blobs_dir = (repo_dir / "blobs").resolve()
+        snapshots_dir = repo_dir / "snapshots"
+        if not snapshots_dir.is_dir():
+            continue
+        commit = dry_run._pinned_commit(bare_repo)
+        candidates = (
+            [snapshots_dir / commit]
+            if commit and (snapshots_dir / commit).is_dir()
+            else [p for p in snapshots_dir.iterdir() if p.is_dir()]
+        )
+        for snap in candidates:
+            _problem, bad_files = validate_cached_snapshot(snap)
+            for bad in bad_files:
+                try:
+                    if bad.is_symlink():
+                        target = bad.resolve()
+                        bad.unlink(missing_ok=True)
+                        # Only remove a blob owned directly by this repo's blobs/ (never an external symlink target).
+                        if (
+                            target.is_file()
+                            and not target.is_symlink()
+                            and blobs_dir in target.parents
+                        ):
+                            target.unlink(missing_ok=True)
+                    else:
+                        bad.unlink(missing_ok=True)
+                except OSError:
+                    continue
 
 
 def _without(rows: list[_Row], others: list[_Row]) -> list[_Row]:
@@ -86,12 +149,31 @@ def _print_state(
     fetching: bool,
     flags: list[str] | None = None,
     page_read: bool = True,
+    complete: bool = True,
 ) -> bool:
-    """Say how many models are here and what to do about the rest. True when none is missing."""
+    """Say how many models are here and what to do about the rest. True when all are healthy."""
     from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
 
     missing = _missing(rows)
+    damaged = _damaged(rows)
+    unknown = _unknown(rows)
     console.print()
+    if damaged:
+        verb = "is" if len(damaged) == 1 else "are"
+        names = ", ".join(escape(label) for label, *_ in damaged[:5])
+        more = f" and {len(damaged) - 5} more" if len(damaged) > 5 else ""
+        command = " ".join(["bibr models download", *(flags or [])])
+        hint = (
+            f"Turn HF_HUB_OFFLINE off and re-fetch them with: {command}"
+            if hub_offline()
+            else f"Re-fetch them with: {command}"
+        )
+        ui.fail(
+            console,
+            f"{len(damaged)} of {len(rows)} models {verb} damaged ({names}{more}).",
+            hint=hint,
+        )
+        return False
     if missing:
         verb = "is" if len(missing) == 1 else "are"
         if hub_offline():
@@ -106,6 +188,21 @@ def _print_state(
             f"{len(missing)} of {len(rows)} models {verb} missing "
             f"({dry_run.download_total(missing).partition('(')[2]}.",
             hint=hint,
+        )
+        return False
+    if unknown:
+        verb = "has" if len(unknown) == 1 else "have"
+        ui.warn(
+            console,
+            f"{len(unknown)} of {len(rows)} models {verb} an unknown cache state.",
+            hint="Could not verify the local Hugging Face cache.",
+        )
+        return False
+    if not complete:
+        ui.fail(
+            console,
+            "Some cached models could not be opened.",
+            hint="The errors above name the damaged or incomplete model(s).",
         )
         return False
     if not page_read:
@@ -272,26 +369,50 @@ def run_models(args: argparse.Namespace) -> int:
         return 0
 
     if hub_offline():
-        if not _missing(rows):
-            return 0 if _print_state(console, rows, fetching=True) else 1
-        ui.fail(
-            console,
-            "HF_HUB_OFFLINE is set, so nothing can be downloaded.",
-            hint="Turn it off, fetch the models, and turn it on again.",
+        if _missing(rows) or _damaged(rows) or _unknown(rows):
+            if _damaged(rows):
+                _print_state(console, rows, fetching=True, flags=flags)
+                return 1
+            ui.fail(
+                console,
+                "HF_HUB_OFFLINE is set, so nothing can be downloaded.",
+                hint="Turn it off, fetch the models, and turn it on again.",
+            )
+            return 1
+        console.print(
+            f"  HF_HUB_OFFLINE is set. Checking each of the {len(rows)} cached models.",
+            soft_wrap=True,
         )
-        return 1
+        opened = _open_models(usual, every + some, console)
+        complete = _open_models(config, more, console) and opened
+        here = _print_state(
+            console, sum(models(), []), fetching=True, flags=flags, complete=complete
+        )
+        return 0 if here and complete else 1
 
     name_download_bars(True)
     missing = _missing(rows)
+    damaged = _damaged(rows)
+    if damaged:
+        _clear_damaged_cache_files(damaged)
     begin = (
         f"Fetching {dry_run.download_total(missing)}, and opening"
         if missing
-        else "Every model is here. Opening"
+        else (
+            "Re-fetching damaged models, and opening" if damaged else "Every model is here. Opening"
+        )
     )
     console.print(f"  {begin} each of the {len(rows)} once.", soft_wrap=True)
     opened = _open_models(usual, every + some, console)
     complete = _open_models(config, more, console) and opened
     served = [label for label, *_ in rows if label in _SERVER_LABELS]
     page_read = _read_a_page(config, served, console) if served else True
-    here = _print_state(console, sum(models(), []), fetching=True, page_read=page_read)
+    here = _print_state(
+        console,
+        sum(models(), []),
+        fetching=True,
+        flags=flags,
+        page_read=page_read,
+        complete=complete,
+    )
     return 0 if here and complete and page_read else 1

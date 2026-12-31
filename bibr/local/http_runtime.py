@@ -156,6 +156,7 @@ def use_cached_models_without_hub(env: dict[str, str]) -> None:
             return
         logger.info("Hugging Face does not answer: the server uses the models on this computer")
     env["HF_HUB_OFFLINE"] = "1"
+    env.setdefault("UV_OFFLINE", "1")
 
 
 def vllm_server_env(api_key: str, *, enable_sleep_mode: bool = False) -> dict[str, str]:

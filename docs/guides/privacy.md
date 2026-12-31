@@ -143,6 +143,9 @@ builds on:
   graphics cards. It says nothing about models or papers.
 - **vLLM** servers that bibr starts (`VLLM_NO_USAGE_STATS`). A vLLM server you run
   yourself keeps vLLM's default.
+- **Rapid-MLX** servers that bibr starts (`RAPID_MLX_TELEMETRY=0` turns off PostHog
+  usage reports, and `RAPID_MLX_DISABLE_VERSION_CHECK=1` turns off startup version
+  checks). A Rapid-MLX server you run yourself keeps Rapid-MLX's defaults.
 - **Gradio**, in the web demo (`GRADIO_ANALYTICS_ENABLED`).
 
 If you have set one of these variables yourself, bibr leaves it as it is.

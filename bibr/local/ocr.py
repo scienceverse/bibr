@@ -26,6 +26,7 @@ from bibr.local.http_runtime import (
     log_server_start,
     pause_startup_poll,
     request_bytes,
+    use_cached_models_without_hub,
 )
 from bibr.local.ocr_transport import BaseHttpOcrClient
 from bibr.ocr.image_utils import encode_region_for_ocr
@@ -153,12 +154,15 @@ class VllmMlxServer:
         self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-mlx", port)
 
         log_server_start(logger, "vllm-mlx", cmd, self._stderr_log)
+        env = os.environ.copy()
+        use_cached_models_without_hub(env)
         try:
             self._process = subprocess.Popen(  # noqa: S603
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr_fh,
                 start_new_session=(os.name != "nt"),
+                env=env,
             )
         except BaseException:
             self._close_stderr_fh()

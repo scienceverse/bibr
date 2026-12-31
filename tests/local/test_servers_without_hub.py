@@ -203,3 +203,37 @@ def test_llama_cpp_never_asks_the_hub_in_offline_mode(monkeypatch, gguf_cache, l
     _command, env = llama_start()
 
     assert env["LLAMA_ARG_OFFLINE"] == "1"
+
+
+def test_rapid_mlx_and_vllm_mlx_set_offline_env_when_hub_is_silent(monkeypatch):
+    from bibr.config import GlobalSettings
+    from bibr.local import ocr as ocr_mod
+    from bibr.local import rapid_mlx as rapid_mod
+
+    monkeypatch.setattr(hf_cache, "hub_answers", lambda: False)
+
+    # RapidMlxServer._subprocess_env
+    srv = rapid_mod.RapidMlxServer.__new__(rapid_mod.RapidMlxServer)
+    srv._settings = GlobalSettings()
+    env = srv._subprocess_env()
+    assert env["HF_HUB_OFFLINE"] == "1"
+
+    # VllmMlxServer passes env with HF_HUB_OFFLINE=1 to Popen
+    captured: dict[str, object] = {}
+
+    def fake_popen(_cmd, **kwargs):
+        captured["env"] = kwargs["env"]
+        proc = MagicMock()
+        proc.poll.return_value = None
+        return proc
+
+    monkeypatch.setattr(ocr_mod, "guard_managed_server_port", lambda *_a, **_k: False)
+    monkeypatch.setattr("bibr.local.vllm_mlx_runtime.vllm_mlx_unavailable_reason", lambda: None)
+    monkeypatch.setattr("bibr.local.hub_pins.fetch_pinned_build", lambda *_a, **_k: None)
+    monkeypatch.setattr(ocr_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ocr_mod.VllmMlxServer, "_wait_until_ready", lambda self: None)
+
+    vllm_mlx = ocr_mod.VllmMlxServer(model="mlx-community/Qwen3.5-4B-MLX-4bit", port=8774)
+    vllm_mlx._process = None
+    vllm_mlx.shutdown()
+    assert captured["env"]["HF_HUB_OFFLINE"] == "1"

@@ -73,3 +73,44 @@ def test_config_set_knows_it(online, tmp_path, monkeypatch):
 
     assert config_cli._cmd_set(args, Console(quiet=True)) == 0
     assert "HF_HUB_OFFLINE" in env_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_empty_or_whitespace_hf_hub_offline_in_shell_defaults_to_false(
+    online, tmp_path, monkeypatch, blank
+):
+    _settings_file(tmp_path, monkeypatch, "")
+    monkeypatch.setenv("HF_HUB_OFFLINE", blank)
+
+    settings = _SettingsProxy()
+
+    assert settings.HF_HUB_OFFLINE is False
+    assert not hub_offline()
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_empty_or_whitespace_hf_hub_offline_in_settings_file_defaults_to_false(
+    online, tmp_path, monkeypatch, blank
+):
+    _settings_file(tmp_path, monkeypatch, f"HF_HUB_OFFLINE={blank}\n")
+
+    settings = _SettingsProxy()
+
+    assert settings.HF_HUB_OFFLINE is False
+    assert not hub_offline()
+
+
+def test_padded_hf_hub_offline_value_is_stripped(online, tmp_path, monkeypatch):
+    _settings_file(tmp_path, monkeypatch, "")
+    monkeypatch.setenv("HF_HUB_OFFLINE", " 1 ")
+
+    assert _SettingsProxy().HF_HUB_OFFLINE is True
+    assert hub_offline()
+
+
+def test_empty_shell_hf_hub_offline_overrides_true_in_settings_file(online, tmp_path, monkeypatch):
+    _settings_file(tmp_path, monkeypatch, "HF_HUB_OFFLINE=true\n")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "")
+
+    assert _SettingsProxy().HF_HUB_OFFLINE is False
+    assert not hub_offline()

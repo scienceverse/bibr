@@ -400,12 +400,18 @@ class _BibrSettings(BaseSettings):
             return data
         fields = cls.model_fields
         if cls.__name__ == "GlobalSettings":
-            # Top-level keeps the pre-fix rule exactly: every blank becomes
-            # None (nullable fields disable; plain fields then fail, as
-            # before). See ``empty_str_to_none`` on the old tree.
+            # Top-level keeps the pre-fix rule: every blank becomes None
+            # (nullable fields disable; plain fields then fail, as before),
+            # except HF_HUB_OFFLINE which Hugging Face's own library treats as
+            # unset/off when blank or whitespace.
             for key, value in list(data.items()):
+                if isinstance(value, str) and key.upper() == "HF_HUB_OFFLINE":
+                    value = data[key] = value.strip()
                 if value == "":
-                    data[key] = None
+                    if key.upper() == "HF_HUB_OFFLINE":
+                        del data[key]
+                    else:
+                        data[key] = None
             return data
         for key, value in list(data.items()):
             if value != "":
