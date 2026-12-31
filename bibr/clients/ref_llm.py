@@ -99,8 +99,8 @@ def validate_record(raw: str, reference: str) -> dict[str, Any] | None:
     if (
         first
         and last
-        and first.isdigit()
-        and last.isdigit()
+        and first.isdecimal()
+        and last.isdecimal()
         and len(last) >= len(first)
         and int(last) < int(first)
     ):

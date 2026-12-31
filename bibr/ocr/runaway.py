@@ -23,6 +23,7 @@ answer, is not touched here.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,6 +48,21 @@ KEEP_FIRST_COPY_MIN_CHARS = 40
 MIN_COUNTING_REPEATS = 8
 
 _DIGITS_RE = re.compile(r"\d+")
+
+#: Longest number the counting search parses (Python's ``int()`` refuses >4,300 digits).
+_MAX_NUMBER_DIGITS = 18
+
+#: Scripts written without word spaces, and fullwidth punctuation: any of these
+#: ends a token the way whitespace does in spaced scripts. Tibetan is excluded
+#: intentionally because real OCR loops can drift into Tibetan letters.
+_UNSPACED = (
+    "\u0e00-\u0eff"  # Thai, Lao
+    "\u1000-\u109f\u1780-\u17ff"  # Burmese, Khmer
+    "\u2e80-\u30ff\u31a0-\u31bf\u31f0-\u31ff"  # CJK punctuation, kana, bopomofo
+    "\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff"  # Han
+    "\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff9f"  # fullwidth punctuation, kana
+)
+_TOKEN_END_RE = re.compile(rf"[\s{_UNSPACED}]")
 _DANGLING_LABEL_RE = re.compile(r"[\s,;(\[]*\b(?:doi|pmid|pmcid|url)\s*:\Z", re.IGNORECASE)
 
 
@@ -116,7 +132,7 @@ def _find_counting_loop(text: str) -> tuple[int, int] | None:
     origin: list[int] = []
     in_number = False
     for index, ch in enumerate(text):
-        if ch.isdigit():
+        if ch.isdecimal():  # matches \d and int(); isdigit() also accepts "²" and "①"
             if in_number:
                 continue
             in_number = True
@@ -133,13 +149,20 @@ def _find_counting_loop(text: str) -> tuple[int, int] | None:
         return None
     start = origin[folded_start]
     matches = list(_DIGITS_RE.finditer(text, start))
-    if text[-1].isdigit():
+    if matches and text[-1].isdecimal():
         # The limit can cut the last number short.
         matches.pop()
+    if len(matches) < MIN_COUNTING_REPEATS:
+        return None
     # The fold reaches back over any number that sits where the loop's would
     # ("[Medline: 12345] [2100] [2101] …"): count only the run that counts.
     first = len(matches) - 1
-    while first > 0 and int(matches[first].group()) == int(matches[first - 1].group()) + 1:
+    while (
+        first > 0
+        and len(matches[first].group()) <= _MAX_NUMBER_DIGITS
+        and len(matches[first - 1].group()) <= _MAX_NUMBER_DIGITS
+        and int(matches[first].group()) == int(matches[first - 1].group()) + 1
+    ):
         first -= 1
     if len(matches) - first < MIN_COUNTING_REPEATS:
         return None
@@ -177,8 +200,8 @@ def trim_runaway_tail(text: str) -> RunawayTrim | None:
     start, unit_len = found
     unit = text[start : start + unit_len]
     keep_to = start
-    if not any(ch.isspace() for ch in unit):
-        while keep_to > 0 and not text[keep_to - 1].isspace():
+    if _TOKEN_END_RE.search(unit) is None:
+        while keep_to > 0 and not _TOKEN_END_RE.match(text[keep_to - 1]):
             keep_to -= 1
     else:
         if not counting and unit_len >= KEEP_FIRST_COPY_MIN_CHARS:
@@ -186,9 +209,9 @@ def trim_runaway_tail(text: str) -> RunawayTrim | None:
         # The loop is found from its first repeated character, which can sit
         # inside a token: finish that token. Not when that would take a whole
         # copy of the unit ("Semantic" + "Object-Based Object-Based …").
-        if keep_to > 0 and not text[keep_to - 1].isspace():
+        if keep_to > 0 and not _TOKEN_END_RE.match(text[keep_to - 1]):
             token_end = keep_to
-            while token_end < len(text) and not text[token_end].isspace():
+            while token_end < len(text) and not _TOKEN_END_RE.match(text[token_end]):
                 token_end += 1
             if keep_to > start or token_end - start < len(unit.strip()):
                 keep_to = token_end
@@ -203,6 +226,29 @@ def trim_runaway_tail(text: str) -> RunawayTrim | None:
         unit=unit,
         removed_chars=len(text) - len(content),
     )
+
+
+#: Share of the first answer's text before its loop that a second reading must hold.
+MIN_REREAD_COVERAGE = 0.6
+
+
+def reread_holds_first(first: str, second: str) -> bool:
+    """Whether *second* still holds most of what *first* had before its loop.
+
+    Compared by three-character pieces without spaces and punctuation, so two
+    readings of one page agree in every script (including CJK and Thai). An
+    empty or truncated second reading does not replace good first-pass text.
+    """
+    first_letters = "".join(ch for ch in first.casefold() if ch.isalnum())
+    second_letters = "".join(ch for ch in second.casefold() if ch.isalnum())
+    if not second_letters:
+        return False
+    if not first_letters:
+        return True
+    k = min(3, len(first_letters))
+    wanted = Counter(first_letters[i : i + k] for i in range(len(first_letters) - k + 1))
+    held = Counter(second_letters[i : i + k] for i in range(max(len(second_letters) - k + 1, 0)))
+    return (wanted & held).total() >= MIN_REREAD_COVERAGE * wanted.total()
 
 
 #: Band of the crop's height, around the middle, where a split row is sought.

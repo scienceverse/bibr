@@ -232,3 +232,104 @@ def test_a_low_crop_is_not_split():
     from PIL import Image
 
     assert split_for_reread(Image.new("RGB", (400, MIN_SPLIT_HEIGHT - 1), "white")) is None
+
+
+@pytest.mark.parametrize(
+    ("prefix", "unit", "copies", "expected"),
+    [
+        (
+            "本研究旨在探讨城市老年人睡眠质量与抑郁症状之间的关系，结果显示睡眠质量差的老年人抑郁症状检出率显著高于睡眠质量好的老年人。",
+            "睡眠质量的",
+            60,
+            "本研究旨在探讨城市老年人睡眠质量与抑郁症状之间的关系，结果显示睡眠质量差的老年人抑郁症状检出率显著高于睡眠质量好的老年人。",
+        ),
+        (
+            "本研究旨在探讨城市老年人睡眠质量与抑郁症状之间的关系，多因素分析表明，",
+            "的",
+            200,
+            "本研究旨在探讨城市老年人睡眠质量与抑郁症状之间的关系，多因素分析表明，",
+        ),
+        (
+            "本研究の目的は、高齢者における睡眠の質と抑うつ症状との関連を明らかにすることである。その結果、",
+            "睡眠の質が",
+            40,
+            "本研究の目的は、高齢者における睡眠の質と抑うつ症状との関連を明らかにすることである。その結果、",
+        ),
+        (
+            "การศึกษานี้มีวัตถุประสงค์เพื่อศึกษาความสัมพันธ์ระหว่างคุณภาพการนอนหลับและภาวะซึมเศร้าในผู้สูงอายุ",
+            "ผู้สูงอายุ",
+            40,
+            "การศึกษานี้มีวัตถุประสงค์เพื่อศึกษาความสัมพันธ์ระหว่างคุณภาพการนอนหลับและภาวะซึมเศร้าใน",
+        ),
+    ],
+)
+def test_unspaced_script_paragraphs_are_preserved_when_loop_is_trimmed(
+    prefix, unit, copies, expected
+):
+    trim = trim_runaway_tail(prefix + unit * copies)
+
+    assert trim is not None
+    assert trim.content == expected
+
+
+def test_unspaced_script_followed_by_doi_loop_keeps_paragraph_and_drops_doi():
+    prefix = "本研究旨在探讨城市老年人睡眠质量与抑郁症状之间的关系。"
+    text = prefix + "https://doi.org/10.1038/s0000" + "0" * 300
+
+    trim = trim_runaway_tail(text)
+
+    assert trim is not None
+    assert trim.content == prefix
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Authors: "
+        + " ".join(
+            str(i).translate(str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")) for i in range(1, 40)
+        ),
+        "Authors: x" + " ²" * 20,
+        "步骤 " + " ".join("①②③④⑤⑥⑦⑧⑨"),
+        "步骤：" + "、".join("①②③④⑤⑥⑦⑧⑨"),
+        " ".join("9" * 4400 for _ in range(12)) + " ",
+    ],
+)
+def test_superscript_circled_and_huge_digits_do_not_crash(text):
+    # Must never raise IndexError or int-conversion ValueError.
+    trim_runaway_tail(text)
+
+
+def test_huge_number_before_counting_loop_still_trims_counting_tail():
+    prefix = "x " + "1" * 5000
+    text = prefix + " " + " ".join(str(i) for i in range(100, 160))
+
+    trim = trim_runaway_tail(text)
+
+    assert trim is not None
+    assert trim.content == prefix
+
+
+def test_arabic_indic_counting_loop_still_trims():
+    trans = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+    text = "مراجع " + " ".join(f"[{str(i).translate(trans)}]" for i in range(1, 40))
+
+    trim = trim_runaway_tail(text)
+
+    assert trim is not None
+    assert trim.content == "مراجع"
+
+
+def test_reread_holds_first_checks_coverage_across_scripts():
+    from bibr.ocr.runaway import reread_holds_first
+
+    en = "The first paragraph of the paper has a good reading of its text."
+    assert reread_holds_first(en, en + "\nAnd the second paragraph follows cleanly.")
+    assert not reread_holds_first(en, "")
+    assert not reread_holds_first(en, "last line only.")
+    assert reread_holds_first("", "Recovered text from halves.")
+    assert not reread_holds_first("", "")
+    assert reread_holds_first("1", "1. First reference")
+    zh = "本研究旨在探讨城市老年人睡眠质量与抑郁症状之间的关系。"
+    assert reread_holds_first(zh, zh + "结果显示显著相关。")
+    assert not reread_holds_first(zh, "结论。")

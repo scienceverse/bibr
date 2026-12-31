@@ -28,7 +28,12 @@ from bibr.ocr.profiles import (
 )
 from bibr.ocr.ref_patterns import alnum_key, alnum_text_covered, drop_edge_fragments
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
-from bibr.ocr.runaway import RunawayTrim, split_for_reread, trim_runaway_tail
+from bibr.ocr.runaway import (
+    RunawayTrim,
+    reread_holds_first,
+    split_for_reread,
+    trim_runaway_tail,
+)
 from bibr.ocr.types import OcrRegionResult
 from bibr.pipeline.progress import files_detail
 from bibr.processing_warnings import NOT_FINAL_CODES, ProcessingWarning, WarningCode
@@ -857,33 +862,53 @@ async def _ocr_page_regions_impl(
             except Exception as e:
                 logger.warning("[page %d] corrupted-region re-OCR failed: %s", page_idx, e)
                 return result
-            return retried if ocr_corruption_count(retried) < corruption else result
+            if ocr_corruption_count(retried) >= corruption:
+                return result
+            clean_first = "".join(ch for ch in str(result) if ch >= " " or ch in "\n\t\r")
+            clean_retried = "".join(ch for ch in str(retried) if ch >= " " or ch in "\n\t\r")
+            first_alnum = sum(ch.isalnum() for ch in clean_first)
+            retried_alnum = sum(ch.isalnum() for ch in clean_retried)
+            if first_alnum and (
+                retried_alnum == 0
+                or (
+                    retried_alnum < 0.5 * first_alnum
+                    and not reread_holds_first(clean_first, clean_retried)
+                )
+            ):
+                return result
+            return retried
 
         async def _read_region(cropped, prompt, task_type):
             # A text answer that repeats itself up to the generation limit is read
-            # again in two halves. They replace it only when both end by themselves;
-            # otherwise the loop is cut off below.
+            # again in two halves. They replace it only when both end cleanly and
+            # keep what the first answer had already read; otherwise the loop is
+            # cut off below.
             result = await _ocr_with_corruption_retry(cropped, prompt)
-            if (
-                task_type != "text"
-                or getattr(result, "finish_reason", None) != "length"
-                or trim_runaway_tail(result) is None
-            ):
+            if task_type != "text" or getattr(result, "finish_reason", None) != "length":
+                return result
+            first = trim_runaway_tail(result)
+            if first is None:
                 return result
             parts: list[str] = []
             for half in split_for_reread(cropped) or ():
                 try:
                     part = await ocr_fn(half, prompt)
+                    bad_half = (
+                        getattr(part, "finish_reason", None) == "length"
+                        or ocr_corruption_count(part) >= OCR_CORRUPTION_MIN_CHARS
+                        or trim_runaway_tail(part) is not None
+                    )
                 except Exception as e:
                     logger.warning("[page %d] re-reading a looping region failed: %s", page_idx, e)
                     return result
-                if getattr(part, "finish_reason", None) == "length" or trim_runaway_tail(part):
+                if bad_half:
                     return result
                 parts.append(str(part).strip())
-            if not parts:
+            joined = "\n".join(filter(None, parts))
+            if not joined or not reread_holds_first(first.content, joined):
                 return result
             logger.info("[page %d] a looping OCR region was read again in two halves", page_idx)
-            return OcrText("\n".join(filter(None, parts)), finish_reason="stop")
+            return OcrText(joined, finish_reason="stop")
 
         _offload_crop = (
             page_img is not None

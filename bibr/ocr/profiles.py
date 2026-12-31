@@ -131,8 +131,9 @@ def text_layer_identity() -> OcrRuntimeIdentity:
 
 PADDLE_PROFILE = OcrProfile(
     name="paddle",
-    # v3 cuts a text answer that repeated itself up to the generation limit.
-    normalizer_version="paddle-canonical-v3",
+    # v3 cuts a text answer that repeated itself up to the generation limit;
+    # v4 keeps unspaced-script prefixes and guards half-crop retries.
+    normalizer_version="paddle-canonical-v4",
     prompts={
         "text": "OCR:",
         "table": "Table Recognition:",
@@ -149,8 +150,9 @@ PADDLE_PROFILE = OcrProfile(
 GLM_PROFILE = OcrProfile(
     name="glm",
     # v2 keeps the complete OCR text, so v1 cache entries without it are not reused;
-    # v3 cuts a text answer that repeated itself up to the generation limit.
-    normalizer_version="glm-canonical-v3",
+    # v3 cuts a text answer that repeated itself up to the generation limit;
+    # v4 keeps unspaced-script prefixes and guards half-crop retries.
+    normalizer_version="glm-canonical-v4",
     prompts={
         "text": "Text Recognition:",
         "table": "Table Recognition:",
