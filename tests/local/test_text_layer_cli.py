@@ -372,7 +372,7 @@ def test_doctor_passes_the_text_layer_backend(monkeypatch):
 
     [(kind, message, _), scans] = rec.calls
     assert kind == "ok"
-    assert "text-layer" in message and "embedded text layer" in message
+    assert "text-layer" in message and "without an OCR model" in message
     assert scans[0] == "ok" and scans[1].startswith("Scanned PDFs: ")
 
 
@@ -431,7 +431,7 @@ def test_doctor_reports_the_text_layer_for_a_fast_run_that_chose_no_route(monkey
     _check_ocr_backend(rec.ok, rec.warn, rec.fail, text_layer=True)
 
     assert [kind for kind, _, _ in rec.calls] == ["ok", "ok"]
-    assert rec.calls[0][1].startswith("OCR backend: text-layer — no OCR model")
+    assert rec.calls[0][1].startswith("OCR backend: text-layer — bibr reads the text")
 
 
 @pytest.mark.parametrize("fallback", ["off", "auto"])
