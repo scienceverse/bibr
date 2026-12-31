@@ -284,6 +284,14 @@ def _or_none(value: str | None) -> str | None:
     return value if value and value.strip() else None
 
 
+_LINE_BREAK_RE = re.compile(r"\s*[\r\n]\s*")
+
+
+def _one_line(caption: str | None) -> str | None:
+    """A caption without the line breaks of the page it was read from."""
+    return caption and _LINE_BREAK_RE.sub(" ", caption).strip()
+
+
 def _snake(label: str | None) -> str | None:
     """A runtime label in the published snake_case spelling (``meta-analysis``
     -> ``meta_analysis``)."""
@@ -2196,7 +2204,7 @@ def _export_paper_payload(
                 section_id=ids.float_section_id(f),
                 text_id=ids.caption_text_id(f),
                 image=_data_uri(f.image_b64),
-                caption=f.caption,
+                caption=_one_line(f.caption),
                 page_number=(
                     f.page_number if isinstance(f.page_number, int) and f.page_number >= 1 else None
                 ),
@@ -2211,7 +2219,7 @@ def _export_paper_payload(
                 text_id=ids.caption_text_id(t),
                 html=t.tbl_html or None,
                 contents=t.contents,
-                caption=t.caption,
+                caption=_one_line(t.caption),
                 page_number=(
                     t.page_number if isinstance(t.page_number, int) and t.page_number >= 1 else None
                 ),
