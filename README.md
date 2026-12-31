@@ -62,9 +62,9 @@ To use bibr as a Python library in a project, run `uv add bibr` in a uv project 
 There is nothing to configure. By default, bibr runs locally with its own models,
 no LLM and no API key.
 
-- **First run.** With an empty cache, the sample downloads about 2.5 GB of models
+- **First run.** With an empty cache, the sample downloads about 2 GB of models
   from Hugging Face. `bibr chew paper.pdf --dry-run` previews the expected model
-  downloads (conditional fallback models may still download when triggered).
+  downloads, and marks the ones that only some papers need.
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
   and under 10 seconds for the two-page sample.
 - **Disk and memory.** Allow about 6 GB of free disk and 8 GB of memory. Besides the

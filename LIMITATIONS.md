@@ -491,7 +491,8 @@ With `--regions` (`include_regions=true` in the API),
   papers now finishes with swap off: it peaked at 4.7 GB, and the memory it keeps
   between papers stayed at 1.6 to 2.0 GB. Before 0.9.1 the same runs stopped after 33
   to 51 papers, because each model's onnxruntime CPU memory arena kept its largest
-  allocation and the batch grew from paper to paper (see the changelog).
+  allocation and the batch grew from paper to paper (see the
+  [changelog](https://github.com/scienceverse/bibr/blob/main/CHANGELOG.md)).
   `ML_ONNX_CPU_ARENA_SHRINK=false` turns off post-run arena shrinkage and brings
   back that growth (`ML_ONNX_CPU_ARENA=false` disables CPU memory arenas
   altogether).

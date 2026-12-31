@@ -12,7 +12,7 @@ Use non-confidential files on hosted services.
 |---|---|---|
 | Python 3.11 (3.11.5 or later), 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11.5–3.14 environment installs the same package. |
-| Disk space | Yes | About 6 GB free on a CPU. For the bundled PDF with an empty cache, `bibr chew --sample --dry-run` estimates about 2.5 GB of models to download. The Python packages take about 0.55 GB, and bibr writes optimised copies of the model graphs to `~/.cache/bibr/ort_opt` (about 2.7 GB after the first run, 3 GB later; `BIBR_ORT_CACHE_DIR` moves the folder). NVIDIA and Apple Silicon machines keep other files. |
+| Disk space | Yes | About 6 GB free on a CPU. For the bundled PDF with an empty cache, `bibr chew --sample --dry-run` estimates about 1.9 GB of models to download, and up to 0.25 GB more when a paper has tables or formulas. The Python packages take about 0.55 GB, and bibr writes optimised copies of the model graphs to `~/.cache/bibr/ort_opt` (about 2.7 GB after the first run, 3 GB later; `BIBR_ORT_CACHE_DIR` moves the folder). NVIDIA and Apple Silicon machines keep other files. |
 | Memory | Yes | 8 GB recommended. In tests, a run on the sample peaked at about 3 GB (4.7 GB on the first run, which writes the graph copies), and a batch of 60 papers ran in 4.7 GB under an 8 GB limit. |
 | An NVIDIA GPU or Apple Silicon | Optional | Standard runs on the CPU and can use CUDA or Metal for acceleration. Local LLM and OCR serving in bibr XL have their own GPU requirements. |
 
@@ -21,7 +21,13 @@ Use non-confidential files on hosted services.
     or select an older release. The early placeholder 0.0.2 has no `bibr`
     command. The uv commands below avoid this by pinning Python 3.13.
 
+    The Python that comes with macOS is 3.9, and has no `pip` command. Use uv
+    there; it brings a Python of its own.
+
 ## Install from PyPI
+
+First install [uv](https://docs.astral.sh/uv/getting-started/installation/), with one
+command from its page, and open a new terminal.
 
 **Command-line tool (recommended).** Installs `bibr` in an isolated environment and puts
 the `bibr` command on your `PATH`, so you can run `bibr chew` from any folder:
@@ -58,8 +64,8 @@ quickly and stays small in containers.
 
 The models download from Hugging Face the first time a run needs them, at pinned
 revisions; there is nothing to configure. `bibr chew paper.pdf --dry-run` previews the
-expected models, cache status, and approximate sizes (conditional fallback models may
-still download when triggered). [Local model runtime](../guides/model-runtime.md)
+expected models, cache status, and approximate sizes, and marks the ones that are
+downloaded only if a paper needs them. [Local model runtime](../guides/model-runtime.md)
 explains the ONNX and PyTorch runtimes.
 
 The Google and Anthropic SDKs are extras: `google` for `LLM_PROVIDER=google`
@@ -180,6 +186,9 @@ show that inference works.
 
 ## Updating
 
+The [changelog](https://github.com/scienceverse/bibr/blob/main/CHANGELOG.md) says what is
+new, and under "When you upgrade" what to do.
+
 Installed as a uv tool:
 
 ```bash
@@ -209,7 +218,12 @@ With pip:
 
 ```bash
 python -m pip install --upgrade bibr
+bibr --version
 ```
+
+Compare the version with the newest one on [PyPI](https://pypi.org/project/bibr/). If your
+Python is too old for it, pip keeps the bibr you have and reports no error. This happens
+with Python 3.11.0 to 3.11.4, for example the 3.11.2 of Debian 12.
 
 An update does not touch your `.env`, your presets or the downloaded models. A new
 release can pin new model revisions, which then download on the next run.

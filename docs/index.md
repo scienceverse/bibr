@@ -78,7 +78,7 @@ Read the [full sample output](getting-started/output.md) or the
 ## Run the sample locally
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run these
-commands in a terminal. The first run downloads about 2.5 GB of models. Allow about
+commands in a terminal. The first run downloads about 2 GB of models. Allow about
 6 GB of free disk, because on a CPU bibr also writes optimised copies of the model
 graphs.
 
