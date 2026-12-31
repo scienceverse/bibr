@@ -26,6 +26,7 @@ from bibr.local.http_runtime import (
     kill_process_group,
     pause_startup_poll,
     request_bytes,
+    use_cached_models_without_hub,
 )
 from bibr.local.ocr import PaddleHttpOcrClient
 from bibr.ocr.registry import paddle_vllm_gpu_memory_utilization, register
@@ -50,6 +51,7 @@ def _sglang_server_env(pythonpath_prepend: Path | None = None) -> dict[str, str]
             if existing_pp
             else str(pythonpath_prepend)
         )
+    use_cached_models_without_hub(env)
     return env
 
 

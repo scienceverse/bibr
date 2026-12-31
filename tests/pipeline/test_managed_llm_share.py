@@ -6,6 +6,7 @@ works out its share from the VRAM free when it starts (bibr.local.vllm_share).
 
 from __future__ import annotations
 
+import json
 import platform
 
 import pytest
@@ -154,9 +155,8 @@ async def test_24gb_first_start_share_with_and_without_ocr(
     assert ("--speculative-config" in cmd) is speculative
     assert ("--no-async-scheduling" in cmd) is speculative
     if speculative:
-        assert cmd[cmd.index("--speculative-config") + 1] == (
-            '{"method":"mtp","num_speculative_tokens":3}'
-        )
+        drafts = json.loads(cmd[cmd.index("--speculative-config") + 1])
+        assert (drafts["method"], drafts["num_speculative_tokens"]) == ("mtp", 3)
     # Never signal the mocked process.
     rm._llm_server._process = None
 
