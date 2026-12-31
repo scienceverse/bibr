@@ -364,3 +364,115 @@ def test_doctor_warns_when_a_cached_model_is_damaged(monkeypatch):
     assert ok_lines == []
     assert len(warn_lines) == 1
     assert "1 of 2 models is damaged" in warn_lines[0][0]
+
+
+def test_refetch_damaged_files_uses_hf_download_and_respects_cache_revision_and_containment(
+    tmp_path, monkeypatch
+):
+    """Repair re-fetches exact snapshot files via hf_hub_download(force_download=True)
+    in the selected cache/revision, never deleting external sentinels or touching
+    unrelated revisions or the default cache when repairing a custom Rapid-MLX cache."""
+    import json
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from bibr.config import Settings
+    from bibr.local.cli import models
+
+    default_hub = tmp_path / "default_hub"
+    custom_hub = tmp_path / "custom_rapid_hub"
+    sentinel = tmp_path / "external_sentinel.safetensors"
+    sentinel.write_bytes(b"do-not-delete")
+
+    # Shared hub/blobs store (huggingface_hub 2.x layout) in custom_hub + untouched revision + default_hub copy.
+    repo = "scienceverse/bibr-front-role-v2"
+    pinned = "4" * 40
+    other_rev = "9" * 40
+    store = custom_hub / "blobs" / "11" / ("1" * 64)
+    model_dir = custom_hub / "models--scienceverse--bibr-front-role-v2"
+    snap = model_dir / "snapshots" / pinned
+    other_snap = model_dir / "snapshots" / other_rev
+    for folder in (store.parent, model_dir / "blobs", snap, other_snap):
+        folder.mkdir(parents=True)
+    store.write_bytes(b"PK\x03\x04 cut off")
+    (model_dir / "blobs" / "etag").symlink_to(Path("../../blobs/11") / store.name)
+    (snap / "front_role.npz").symlink_to("../../blobs/etag")
+    # Evil index pointing to external sentinel + unrelated revision with a damaged file.
+    (snap / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": str(sentinel)}}), encoding="utf-8"
+    )
+    (other_snap / "front_role.npz").write_bytes(b"damaged-in-other-rev")
+    # Default cache copy that must stay untouched when custom Rapid-MLX cache is configured.
+    default_snap = default_hub / "models--scienceverse--bibr-front-role-v2" / "snapshots" / pinned
+    default_snap.mkdir(parents=True)
+    (default_snap / "front_role.npz").write_bytes(b"default-cache-bytes")
+
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_hub_cache", str(custom_hub))
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_home", None)
+    monkeypatch.setattr(dry_run, "_pinned_commit", lambda _repo: pinned)
+
+    asked: list[tuple[str, str, str, str, bool]] = []
+
+    def fake_download(repo_id, filename, *, revision, cache_dir, force_download=False):
+        asked.append((repo_id, filename, revision, cache_dir, force_download))
+        return str(snap / filename)
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", fake_download)
+    cfg = SimpleNamespace(llm_backend="rapid-mlx")
+
+    models._refetch_damaged_files(
+        [("front-role classifier", repo, "damaged (front_role.npz: corrupt)")], cfg, Console()
+    )
+
+    # Re-fetched ONLY contained damaged files in the exact pinned revision of custom_hub.
+    assert set(asked) == {
+        (repo, "front_role.npz", pinned, str(custom_hub), True),
+        (repo, "model.safetensors.index.json", pinned, str(custom_hub), True),
+    }
+    # External sentinel, unrelated revision, and default cache are 100% untouched.
+    assert sentinel.read_bytes() == b"do-not-delete"
+    assert (other_snap / "front_role.npz").read_bytes() == b"damaged-in-other-rev"
+    assert (default_snap / "front_role.npz").read_bytes() == b"default-cache-bytes"
+
+
+def test_offline_models_download_verifies_served_models_via_page_check(monkeypatch, capsys):
+    """Offline `bibr models download` must not claim ready when a served OCR/LLM model fails."""
+    from bibr.local.cli import models
+
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: True)
+    monkeypatch.setattr(
+        models,
+        "_rows",
+        lambda _cfg: ([("OCR weights", "mlx-community/PaddleOCR-VL-1.8-8bit", "cached")], []),
+    )
+    page_calls: list[tuple[list[str], bool]] = []
+
+    def fake_read_page(_cfg, labels, _console, *, offline=False):
+        page_calls.append((list(labels), offline))
+        return False
+
+    monkeypatch.setattr(models, "_read_a_page", fake_read_page)
+
+    assert _bibr("models", "download", "--ocr", "paddle-mlx-vlm") == 1
+    assert page_calls == [(["OCR weights"], True)]
+    out = capsys.readouterr().out
+    assert "sample page could not be read" in out
+
+
+def test_doctor_paddle_status_fails_when_model_cache_is_damaged(monkeypatch):
+    from bibr.local.cli import doctor
+
+    monkeypatch.setattr("importlib.util.find_spec", lambda _name: object())
+    monkeypatch.setattr(
+        dry_run,
+        "_hf_cache_status",
+        lambda _model, **_kw: "damaged (model.safetensors: truncated)",
+    )
+
+    ok_mlx, msg_mlx = doctor._paddle_mlx_vlm_status("mlx-community/PaddleOCR-VL-1.8-8bit")
+    ok_vllm, msg_vllm = doctor._paddle_vllm_status("PaddlePaddle/PaddleOCR-VL-1.5")
+
+    assert ok_mlx is False and "damaged" in msg_mlx
+    assert ok_vllm is False and "damaged" in msg_vllm

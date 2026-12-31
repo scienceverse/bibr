@@ -72,7 +72,8 @@ def _paddle_mlx_vlm_status(model: str) -> tuple[bool, str]:
     from bibr.local.cli.dry_run import _hf_cache_status
 
     launch = "installed mlx-vlm package" if package_available else "uv-managed mlx-vlm runner"
-    return True, f"launch: {launch}; model cache: {_hf_cache_status(model)}"
+    cache_status = _hf_cache_status(model)
+    return not cache_status.startswith("damaged"), f"launch: {launch}; model cache: {cache_status}"
 
 
 def _paddle_vllm_status(model: str) -> tuple[bool, str]:
@@ -91,7 +92,8 @@ def _paddle_vllm_status(model: str) -> tuple[bool, str]:
     from bibr.local.cli.dry_run import _hf_cache_status
 
     launch = "importable vllm package" if package_available else "uv isolated vllm runner"
-    return True, f"launch: {launch}; model cache: {_hf_cache_status(model)}"
+    cache_status = _hf_cache_status(model)
+    return not cache_status.startswith("damaged"), f"launch: {launch}; model cache: {cache_status}"
 
 
 def _check_paddle_rapid_mlx(backend: str, ok, warn, fail) -> None:  # noqa: ARG001

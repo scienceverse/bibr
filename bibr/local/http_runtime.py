@@ -143,6 +143,25 @@ def vllm_sleep_mode_enabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+# Substrings (lowercased) in uv stderr indicating the isolated tool environment
+# or one of its wheels is missing from uv's local cache when UV_OFFLINE=1 is set.
+UV_OFFLINE_CACHE_MISS_MARKERS = (
+    "network was disabled",
+    "network connectivity is disabled",
+    "wasn't found in the cache",
+    "offline mode",
+    "unavailable because the network",
+    "not found in the cache",
+    "no solution found when resolving",
+)
+
+
+def is_uv_offline_cache_miss(exc: BaseException) -> bool:
+    """Whether *exc* indicates ``uv`` could not resolve/fetch a tool while ``UV_OFFLINE=1``."""
+    text = str(exc).lower()
+    return any(marker in text for marker in UV_OFFLINE_CACHE_MISS_MARKERS)
+
+
 def use_cached_models_without_hub(env: dict[str, str]) -> None:
     """Set offline mode in *env*, a server's environment, when Hugging Face cannot be reached.
 
@@ -155,8 +174,10 @@ def use_cached_models_without_hub(env: dict[str, str]) -> None:
         if hf_cache.hub_answers():
             return
         logger.info("Hugging Face does not answer: the server uses the models on this computer")
+        env["HF_HUB_OFFLINE"] = "1"
+        env.setdefault("UV_OFFLINE", "1")
+        return
     env["HF_HUB_OFFLINE"] = "1"
-    env.setdefault("UV_OFFLINE", "1")
 
 
 def vllm_server_env(api_key: str, *, enable_sleep_mode: bool = False) -> dict[str, str]:

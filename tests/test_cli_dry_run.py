@@ -610,8 +610,8 @@ def _valid_safetensors_bytes() -> bytes:
 
 
 def _valid_onnx_bytes() -> bytes:
-    # Minimal protobuf ModelProto: ir_version=7 (field 1, varint) + empty graph (field 7, len 2).
-    return b"\x08\x07\x3a\x02\x12\x00"
+    # Minimal protobuf ModelProto: ir_version=7 (field 1) + GraphProto (field 7) with one node.
+    return b"\x08\x07\x3a\x06\x0a\x04\x12\x02op"
 
 
 def _valid_npz_bytes() -> bytes:
@@ -1387,8 +1387,19 @@ def test_damaged_cached_models_are_reported_as_damaged_not_cached(fresh_machine)
     (refs / "main").write_text("a" * 40, encoding="utf-8")
     assert _hf_cache_status(ocr_gguf).startswith("will download")
 
-    # Valid minimal GGUF (v3, 0 tensors, 0 kv) without projector -> still will download
-    valid_gguf = struct.pack("<4sIQQ", b"GGUF", 3, 0, 0)
+    def _valid_gguf_bytes() -> bytes:
+        tname = b"w"
+        hdr = (
+            struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+            + struct.pack("<Q", len(tname))
+            + tname
+            + struct.pack("<IQIQ", 1, 4, 0, 0)  # 1-D F32 tensor of 4 elems (16 bytes), offset 0
+        )
+        pad = (-len(hdr)) % 32
+        return hdr + b"\x00" * pad + b"\x00" * 16
+
+    # Valid minimal GGUF without projector -> still will download
+    valid_gguf = _valid_gguf_bytes()
     (snap / "GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf)
     assert _hf_cache_status(ocr_gguf).startswith("will download")
 
@@ -1396,13 +1407,126 @@ def test_damaged_cached_models_are_reported_as_damaged_not_cached(fresh_machine)
     (snap / "mmproj-GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf)
     assert _hf_cache_status(ocr_gguf) == "cached"
 
-    # Truncate model GGUF (declares 1 tensor at offset 0 but has no weight bytes) -> damaged
+    # Truncate final tensor to 1 of 16 required weight bytes -> damaged
+    (snap / "GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf[:-15])
+    assert _hf_cache_status(ocr_gguf).startswith("damaged")
+
+    # Zero-tensor GGUF header -> damaged
+    (snap / "GLM-OCR-Q8_0.gguf").write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 0))
+    assert _hf_cache_status(ocr_gguf).startswith("damaged")
+
+
+def test_structural_validators_reject_empty_truncated_and_uncontained_artifacts(tmp_path):
+    """Cover GGUF final-tensor extents, empty safetensors/ONNX, corrupt deflated NPZ,
+    GGUF selection alignment with cached_gguf, missing local bundles, and snapshot containment."""
+    import struct
+    import zipfile
+
+    from bibr.local.cli.dry_run import _hf_cache_status, _validate_gguf_repo_status
+    from bibr.utils.hf_cache import validate_cached_file, validate_cached_snapshot
+
+    # 1. GGUF with 1 F32 tensor (16 bytes) at offset 0, aligned to 64, file size 65 bytes -> damaged.
     tname = b"w"
-    trunc_gguf = (
+    gguf_hdr = (
         struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
         + struct.pack("<Q", len(tname))
         + tname
         + struct.pack("<IQIQ", 1, 4, 0, 0)
     )
-    (snap / "GLM-OCR-Q8_0.gguf").write_bytes(trunc_gguf)
-    assert _hf_cache_status(ocr_gguf).startswith("damaged")
+    gguf_short = gguf_hdr + b"\x00" * (64 - len(gguf_hdr)) + b"\x01"
+    p_gguf = tmp_path / "short.gguf"
+    p_gguf.write_bytes(gguf_short)
+    assert validate_cached_file(p_gguf) is not None
+
+    # 2. GGUF with 0 tensors -> damaged.
+    p_gguf0 = tmp_path / "empty.gguf"
+    p_gguf0.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 0))
+    assert validate_cached_file(p_gguf0) is not None
+
+    # 3. Safetensors with empty JSON header {} -> damaged.
+    p_st = tmp_path / "empty.safetensors"
+    p_st.write_bytes(struct.pack("<Q", 2) + b"{}")
+    assert validate_cached_file(p_st) is not None
+
+    # 4. ONNX with only an empty graph field -> damaged.
+    p_onnx = tmp_path / "empty_graph.onnx"
+    p_onnx.write_bytes(b"\x08\x07\x3a\x00")
+    assert validate_cached_file(p_onnx) is not None
+    p_onnx_named = tmp_path / "empty_named_graph.onnx"
+    p_onnx_named.write_bytes(b"\x08\x07\x3a\x02\x12\x00")
+    assert validate_cached_file(p_onnx_named) is not None
+
+    # 5. NPZ with a corrupted deflated stream returns a damaged string instead of raising zlib.error.
+    p_npz = tmp_path / "bad_deflate.npz"
+    with zipfile.ZipFile(p_npz, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("arr_0.npy", b"A" * 500)
+    raw = bytearray(p_npz.read_bytes())
+    # Corrupt compressed payload bytes inside the local file data (after 30-byte header + 9-byte name).
+    raw[42:52] = b"\xff\x00\xfe\x01\xfd\x02\xfc\x03\xfb\x04"
+    p_npz.write_bytes(bytes(raw))
+    err = validate_cached_file(p_npz)
+    assert err is not None and "corrupt" in err
+
+    # 6. Missing local bundle is not reported as available locally.
+    assert _hf_cache_status("local bundle: /__mock__/missing").startswith("damaged")
+
+    # 7. GGUF readiness matches cached_gguf: absent refs/main, split files, ambiguous projectors -> not cached.
+    cache = tmp_path / "gguf_hub"
+    repo_dir = cache / "models--org--glm-gguf"
+    snap = repo_dir / "snapshots" / ("b" * 40)
+    snap.mkdir(parents=True)
+    valid_gguf = gguf_hdr + b"\x00" * ((-len(gguf_hdr)) % 32) + b"\x00" * 16
+    (snap / "GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf)
+    (snap / "mmproj-glm.gguf").write_bytes(valid_gguf)
+    # Without refs/main -> None (not cached).
+    assert (
+        _validate_gguf_repo_status("org/glm-gguf:Q8_0", str(cache), require_projector=True) is None
+    )
+    (repo_dir / "refs").mkdir()
+    (repo_dir / "refs" / "main").write_text("b" * 40, encoding="utf-8")
+    assert (
+        _validate_gguf_repo_status("org/glm-gguf:Q8_0", str(cache), require_projector=True)
+        == "cached"
+    )
+    # Ambiguous second projector -> None (matches cached_gguf).
+    (snap / "mmproj-glm-f16.gguf").write_bytes(valid_gguf)
+    assert (
+        _validate_gguf_repo_status("org/glm-gguf:Q8_0", str(cache), require_projector=True) is None
+    )
+    (snap / "mmproj-glm-f16.gguf").unlink()
+    # Split GGUF file -> None (matches cached_gguf).
+    (snap / "GLM-OCR-Q8_0.gguf").unlink()
+    (snap / "GLM-OCR-Q8_0-00001-of-00002.gguf").write_bytes(valid_gguf)
+    assert (
+        _validate_gguf_repo_status("org/glm-gguf:Q8_0", str(cache), require_projector=True) is None
+    )
+
+    # 8. Snapshot containment rejects ../, absolute paths, and symlinked parent escapes.
+    outside = tmp_path / "external_sentinel.safetensors"
+    outside.write_bytes(b"precious")
+    evil_snap = tmp_path / "hub" / "models--org--evil" / "snapshots" / ("c" * 40)
+    evil_snap.mkdir(parents=True)
+    escape_dir = tmp_path / "escape_dir"
+    escape_dir.mkdir()
+    escape_file = escape_dir / "secret.safetensors"
+    escape_file.write_bytes(b"secret")
+    (evil_snap / "linked_sub").symlink_to(escape_dir)
+    (evil_snap / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "a": str(outside),
+                    "b": "../../../../../external_sentinel.safetensors",
+                    "c": "linked_sub/secret.safetensors",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    problem, damaged = validate_cached_snapshot(evil_snap)
+    assert problem is not None and "uncontained" in problem
+    # External sentinels and symlink-parent targets are NEVER returned in damaged_paths.
+    for path in damaged:
+        assert path.parent.resolve().is_relative_to(evil_snap.resolve())
+    assert outside.read_bytes() == b"precious"
+    assert escape_file.read_bytes() == b"secret"

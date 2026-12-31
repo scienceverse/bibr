@@ -329,7 +329,63 @@ def test_uv_launch_does_not_retry_online_when_hf_hub_offline_is_set(monkeypatch)
         ),
     )
 
-    with pytest.raises(RuntimeError, match="network was disabled"):
+    with pytest.raises(RuntimeError, match="UV_OFFLINE=0"):
         mod.MlxVlmOcrServer()
 
     assert popen.call_count == 1
+
+
+def test_uv_launch_retries_online_after_interrupted_first_install_uv_013_message(monkeypatch):
+    """When uv has cached metadata but a wheel was interrupted, retry online once."""
+    from bibr.local import mlx_vlm_ocr as mod
+    from bibr.utils import hf_cache
+
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: False)
+    monkeypatch.setattr(hf_cache, "hub_answers", lambda: True)
+    monkeypatch.setattr(mod.importlib.util, "find_spec", lambda _name: None)
+    monkeypatch.setattr(mod.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    monkeypatch.setattr(mod, "guard_managed_server_port", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(mod.os, "killpg", MagicMock(), raising=False)
+
+    seen_offline: list[str | None] = []
+
+    def fake_popen(_cmd, **kwargs):
+        seen_offline.append(kwargs["env"].get("UV_OFFLINE"))
+        return MagicMock()
+
+    def fake_wait(_self):
+        if seen_offline[-1] == "1":
+            raise RuntimeError(
+                "PaddleOCR-VL MLX-VLM process exited during startup (code 1): error: Failed to "
+                "download `numpy==2.3.5`\n  cause: Network connectivity is disabled, but the "
+                "requested data wasn't found in the cache: https://files.pythonhosted.org/x.whl"
+            )
+
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mod.MlxVlmOcrServer, "_wait_until_ready", fake_wait)
+
+    mod.MlxVlmOcrServer()
+
+    assert seen_offline == ["1", None]
+
+
+def test_vllm_server_env_does_not_force_uv_offline_when_only_hf_hub_offline_is_set(monkeypatch):
+    """HF_HUB_OFFLINE keeps Hugging Face offline without locking out uv upgrades on vLLM."""
+    from huggingface_hub import constants
+
+    from bibr.local.http_runtime import vllm_server_env
+    from bibr.utils import hf_cache
+
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    env = vllm_server_env("key")
+    assert env["HF_HUB_OFFLINE"] == "1"
+    assert "UV_OFFLINE" not in env
+
+    # When the Hub genuinely does not answer (truly offline), both HF and uv go offline.
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(hf_cache, "hub_answers", lambda: False)
+    offline_env = vllm_server_env("key")
+    assert offline_env["HF_HUB_OFFLINE"] == "1"
+    assert offline_env["UV_OFFLINE"] == "1"

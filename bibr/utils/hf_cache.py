@@ -6,11 +6,13 @@ import functools
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import struct
 import sys
 import zipfile
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -250,6 +252,49 @@ _GGUF_SCALAR_SIZES = {
     12: 8,  # FLOAT64
 }
 
+# Standard GGML tensor types: ggml_type -> (block_elements, bytes_per_block).
+_GGML_TYPE_INFO: dict[int, tuple[int, int]] = {
+    0: (1, 4),  # F32
+    1: (1, 2),  # F16
+    2: (32, 18),  # Q4_0
+    3: (32, 20),  # Q4_1
+    6: (32, 22),  # Q5_0
+    7: (32, 24),  # Q5_1
+    8: (32, 34),  # Q8_0
+    9: (32, 36),  # Q8_1
+    10: (256, 84),  # Q2_K
+    11: (256, 110),  # Q3_K
+    12: (256, 144),  # Q4_K
+    13: (256, 176),  # Q5_K
+    14: (256, 210),  # Q6_K
+    15: (256, 292),  # Q8_K
+    16: (256, 66),  # IQ2_XXS
+    17: (256, 74),  # IQ2_XS
+    18: (256, 98),  # IQ3_XXS
+    19: (256, 50),  # IQ1_S
+    20: (32, 18),  # IQ4_NL
+    21: (256, 110),  # IQ3_S
+    22: (256, 82),  # IQ2_S
+    23: (256, 136),  # IQ4_XS
+    24: (1, 1),  # I8
+    25: (1, 2),  # I16
+    26: (1, 4),  # I32
+    27: (1, 8),  # I64
+    28: (1, 8),  # F64
+    29: (256, 56),  # IQ1_M
+    30: (1, 2),  # BF16
+    34: (256, 54),  # TQ1_0
+    35: (256, 66),  # TQ2_0
+    39: (32, 17),  # MXFP4
+}
+
+# JSON files larger than this (e.g. 34 MB tokenizer.json) use fast head+tail framing
+# instead of full json.loads on every startup to avoid multi-second CLI latency.
+_LARGE_JSON_BYTES = 2_000_000
+
+# In-process memo: (resolved_path_str, size, mtime_ns) -> validation result.
+_VALIDATION_CACHE: dict[tuple[str, int, int], str | None] = {}
+
 
 def _read_varint(handle: Any, pos: int, size: int) -> tuple[int, int] | None:
     shift = 0
@@ -268,8 +313,56 @@ def _read_varint(handle: Any, pos: int, size: int) -> tuple[int, int] | None:
             return None
 
 
+def _validate_onnx_graph(handle: Any, start: int, end: int) -> str | None:
+    """Validate nested ONNX GraphProto framing and require at least one tensor/node/input."""
+    if end <= start:
+        return "empty ONNX graph"
+    has_content = False
+    pos = start
+    handle.seek(start)
+    while pos < end:
+        parsed = _read_varint(handle, pos, end)
+        if parsed is None:
+            return "truncated ONNX graph tag"
+        tag, pos = parsed
+        field_num = tag >> 3
+        wire_type = tag & 0x7
+        if field_num == 0:
+            return "invalid ONNX graph field 0"
+        if wire_type == 0:
+            val = _read_varint(handle, pos, end)
+            if val is None:
+                return "truncated ONNX graph varint"
+            _, pos = val
+        elif wire_type == 1:
+            if pos + 8 > end:
+                return "truncated ONNX graph 64-bit field"
+            pos += 8
+            handle.seek(pos)
+        elif wire_type == 2:
+            length_parsed = _read_varint(handle, pos, end)
+            if length_parsed is None:
+                return "truncated ONNX graph length"
+            length, pos = length_parsed
+            if pos + length > end:
+                return "truncated ONNX graph field"
+            # node (1), initializer (5), input (11), or sparse_initializer (15)
+            if field_num in (1, 5, 11, 15) and length > 0:
+                has_content = True
+            pos += length
+            handle.seek(pos)
+        elif wire_type == 5:
+            if pos + 4 > end:
+                return "truncated ONNX graph 32-bit field"
+            pos += 4
+            handle.seek(pos)
+        else:
+            return f"invalid ONNX graph wire type {wire_type}"
+    return None if has_content else "empty ONNX graph"
+
+
 def _validate_onnx_file(path: Path, size: int) -> str | None:
-    """Validate ONNX ModelProto top-level protobuf framing without loading weights."""
+    """Validate ONNX ModelProto and GraphProto protobuf framing without loading weights."""
     has_graph = False
     try:
         with path.open("rb") as handle:
@@ -283,8 +376,6 @@ def _validate_onnx_file(path: Path, size: int) -> str | None:
                 wire_type = tag & 0x7
                 if field_num == 0:
                     return "invalid protobuf field 0"
-                if field_num == 7 and wire_type == 2:
-                    has_graph = True
                 if wire_type == 0:
                     val = _read_varint(handle, pos, size)
                     if val is None:
@@ -302,6 +393,11 @@ def _validate_onnx_file(path: Path, size: int) -> str | None:
                     length, pos = length_parsed
                     if pos + length > size:
                         return f"truncated ONNX file (expected >= {pos + length} bytes, got {size})"
+                    if field_num == 7:
+                        graph_err = _validate_onnx_graph(handle, pos, pos + length)
+                        if graph_err is not None:
+                            return graph_err
+                        has_graph = True
                     pos += length
                     handle.seek(pos)
                 elif wire_type == 5:
@@ -329,23 +425,27 @@ def _validate_safetensors_file(path: Path, size: int) -> str | None:
         return f"corrupt safetensors header ({type(exc).__name__})"
     if not isinstance(header, dict):
         return "invalid safetensors header"
+    tensor_count = 0
     max_end = 0
     for key, value in header.items():
         if key == "__metadata__":
             continue
+        tensor_count += 1
         if not isinstance(value, dict) or "data_offsets" not in value:
             return f"malformed tensor entry {key!r}"
         offsets = value["data_offsets"]
         if (
             not isinstance(offsets, list)
             or len(offsets) != 2
-            or not all(isinstance(x, int) for x in offsets)
+            or not all(isinstance(x, int) and not isinstance(x, bool) for x in offsets)
             or offsets[0] < 0
             or offsets[1] < offsets[0]
         ):
             return f"invalid tensor offsets for {key!r}"
         if offsets[1] > max_end:
             max_end = offsets[1]
+    if tensor_count == 0:
+        return "empty safetensors (no tensors)"
     expected = 8 + header_len + max_end
     if expected > size:
         return f"truncated safetensors (expected {expected} bytes, got {size})"
@@ -360,7 +460,7 @@ def _validate_npz_file(path: Path) -> str | None:
             bad = zf.testzip()
             if bad is not None:
                 return f"corrupt archive entry {bad!r}"
-    except (OSError, zipfile.BadZipFile, ValueError) as exc:
+    except (OSError, zipfile.BadZipFile, zlib.error, RuntimeError, ValueError) as exc:
         return f"corrupt npz archive ({type(exc).__name__})"
     return None
 
@@ -396,6 +496,17 @@ def _skip_gguf_value(handle: Any, vtype: int, size: int) -> bool:
     return False
 
 
+def _gguf_tensor_bytes(dims: Sequence[int], ggml_type: int) -> int:
+    n_elements = math.prod(dims) if dims else 0
+    if n_elements <= 0:
+        return 0
+    info = _GGML_TYPE_INFO.get(ggml_type)
+    if info is None:
+        return 1
+    block_elems, block_bytes = info
+    return ((n_elements + block_elems - 1) // block_elems) * block_bytes
+
+
 def _validate_gguf_file(path: Path, size: int) -> str | None:
     if size < 24:
         return "truncated GGUF header"
@@ -407,6 +518,8 @@ def _validate_gguf_file(path: Path, size: int) -> str | None:
             version, tensor_count, kv_count = struct.unpack("<IQQ", handle.read(20))
             if version not in (1, 2, 3):
                 return f"unsupported GGUF version {version}"
+            if tensor_count == 0:
+                return "empty GGUF (0 tensors)"
             alignment = 32
             for _ in range(kv_count):
                 raw_klen = handle.read(8)
@@ -426,7 +539,7 @@ def _validate_gguf_file(path: Path, size: int) -> str | None:
                         alignment = parsed_align
                 elif not _skip_gguf_value(handle, vtype, size):
                     return "truncated GGUF metadata value"
-            max_offset = 0
+            max_end = 0
             for _ in range(tensor_count):
                 raw_nlen = handle.read(8)
                 if len(raw_nlen) < 8:
@@ -436,19 +549,48 @@ def _validate_gguf_file(path: Path, size: int) -> str | None:
                     return "truncated GGUF tensor table"
                 handle.seek(nlen, os.SEEK_CUR)
                 n_dims = struct.unpack("<I", handle.read(4))[0]
-                skip_bytes = n_dims * 8 + 4  # dims (u64 each) + ggml_type (u32)
-                if handle.tell() + skip_bytes + 8 > size:
+                if n_dims > 16 or handle.tell() + n_dims * 8 + 12 > size:
                     return "truncated GGUF tensor table"
-                handle.seek(skip_bytes, os.SEEK_CUR)
-                offset = struct.unpack("<Q", handle.read(8))[0]
-                if offset > max_offset:
-                    max_offset = offset
+                dims = struct.unpack(f"<{n_dims}Q", handle.read(n_dims * 8)) if n_dims else ()
+                ggml_type, offset = struct.unpack("<IQ", handle.read(12))
+                tensor_end = offset + _gguf_tensor_bytes(dims, ggml_type)
+                if tensor_end > max_end:
+                    max_end = tensor_end
             header_end = handle.tell()
             data_start = ((header_end + alignment - 1) // alignment) * alignment
-            if tensor_count > 0 and data_start + max_offset >= size:
-                return f"truncated GGUF weights (tensor starts at {data_start + max_offset}, size {size})"
+            if data_start + max_end > size:
+                return (
+                    f"truncated GGUF weights (expected >= {data_start + max_end} bytes, got {size})"
+                )
     except (OSError, struct.error, ValueError) as exc:
         return f"corrupt GGUF ({type(exc).__name__})"
+    return None
+
+
+def _validate_json_file(path: Path, size: int) -> str | None:
+    if size <= _LARGE_JSON_BYTES:
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            return f"corrupt JSON ({type(exc).__name__})"
+        return None
+    # Large JSON (e.g. 34 MB tokenizer.json): verify UTF-8 framing & matching root brackets
+    # at start and end so truncated downloads fail immediately without multi-second parses.
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(4096)
+            handle.seek(max(size - 4096, 0))
+            tail = handle.read(4096)
+        if b"\x00" in head or b"\x00" in tail:
+            return "corrupt JSON (NUL bytes)"
+        head_text = head.decode("utf-8", errors="ignore").lstrip("\ufeff \t\r\n")
+        tail_text = tail.decode("utf-8", errors="ignore").rstrip(" \t\r\n")
+        if not head_text or not tail_text:
+            return "corrupt JSON (empty)"
+        if (head_text[0], tail_text[-1]) not in (("{", "}"), ("[", "]")):
+            return "truncated JSON (unclosed root)"
+    except OSError as exc:
+        return f"unreadable ({exc.strerror or type(exc).__name__})"
     return None
 
 
@@ -457,35 +599,74 @@ def validate_cached_file(path: Path) -> str | None:
 
     Performs fast structural validation (no network calls, no full-weight hashing,
     compatible with Xet-named HF cache blobs): checks non-empty size, valid JSON,
-    ONNX protobuf framing, safetensors header & tensor bounds, NPZ zip CRCs, and
-    GGUF header & tensor table bounds.
+    ONNX protobuf & graph framing, safetensors header & tensor bounds, NPZ zip CRCs,
+    and GGUF header & final tensor extents.
     """
     try:
         if not path.exists():
             return "broken link" if path.is_symlink() else "missing file"
         if not path.is_file():
             return "not a regular file"
-        size = path.stat().st_size
+        st = path.stat()
+        size = st.st_size
+        cache_key = (str(path.resolve()), size, st.st_mtime_ns)
     except OSError as exc:
         return f"unreadable ({exc.strerror or type(exc).__name__})"
     if size == 0:
         return "empty file (0 bytes)"
+    if cache_key in _VALIDATION_CACHE:
+        return _VALIDATION_CACHE[cache_key]
     suffix = path.suffix.lower()
+    result: str | None = None
     if suffix == ".json":
-        try:
-            json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, ValueError) as exc:
-            return f"corrupt JSON ({type(exc).__name__})"
+        result = _validate_json_file(path, size)
+    elif suffix == ".onnx":
+        result = _validate_onnx_file(path, size)
+    elif suffix == ".safetensors":
+        result = _validate_safetensors_file(path, size)
+    elif suffix == ".npz":
+        result = _validate_npz_file(path)
+    elif suffix == ".gguf":
+        result = _validate_gguf_file(path, size)
+    if len(_VALIDATION_CACHE) > 2048:
+        _VALIDATION_CACHE.clear()
+    _VALIDATION_CACHE[cache_key] = result
+    return result
+
+
+def safe_snapshot_child(snapshot: Path, rel: str | Path) -> Path | None:
+    """Return ``snapshot / rel`` only if strictly contained within *snapshot*.
+
+    Rejects absolute paths, ``..`` traversal, and symlinked parent directories
+    that escape *snapshot*. Legitimate Hugging Face leaf symlinks pointing into
+    the owning cache's ``blobs/`` store are permitted; symlinks pointing outside
+    the cache root are rejected.
+    """
+    try:
+        rel_path = Path(rel)
+    except TypeError:
         return None
-    if suffix == ".onnx":
-        return _validate_onnx_file(path, size)
-    if suffix == ".safetensors":
-        return _validate_safetensors_file(path, size)
-    if suffix == ".npz":
-        return _validate_npz_file(path)
-    if suffix == ".gguf":
-        return _validate_gguf_file(path, size)
-    return None
+    if not str(rel) or rel_path.is_absolute() or ".." in rel_path.parts:
+        return None
+    try:
+        snap_root = snapshot.resolve()
+        candidate = snapshot / rel_path
+        if not candidate.parent.resolve().is_relative_to(snap_root):
+            return None
+        if candidate.is_symlink():
+            if candidate.exists():
+                cache_root = (
+                    snap_root.parents[2]
+                    if snap_root.parent.name == "snapshots" and len(snap_root.parents) >= 3
+                    else snap_root
+                )
+                if not candidate.resolve().is_relative_to(cache_root):
+                    return None
+        elif candidate.exists() and not candidate.resolve().is_relative_to(snap_root):
+            return None
+    except OSError:
+        return None
+    return candidate
 
 
 def validate_cached_snapshot(
@@ -493,40 +674,66 @@ def validate_cached_snapshot(
     *,
     required_files: Sequence[str] = (),
 ) -> tuple[str | None, list[Path]]:
-    """Validate all weight/JSON files in *snapshot*.
+    """Validate all weight/JSON files strictly contained in *snapshot*.
 
     Returns ``(problem, damaged_paths)`` where ``problem`` is ``None`` if the
-    snapshot holds at least one valid weight file and zero damaged files.
+    snapshot holds at least one valid weight file and zero damaged files. Every
+    returned path in ``damaged_paths`` is guaranteed to have its resolved parent
+    inside *snapshot*.
     """
     if not snapshot.is_dir():
         return "snapshot directory missing", []
+    snap_root = snapshot.resolve()
     damaged: list[Path] = []
     first_problem: str | None = None
 
-    def _check(file_path: Path) -> None:
+    def _record_problem(msg: str, path: Path | None = None) -> None:
         nonlocal first_problem
+        if first_problem is None:
+            first_problem = msg
+        if path is not None and path not in damaged:
+            damaged.append(path)
+
+    def _check(file_path: Path) -> None:
         err = validate_cached_file(file_path)
         if err is not None:
-            damaged.append(file_path)
-            if first_problem is None:
-                first_problem = f"{file_path.name}: {err}"
+            _record_problem(f"{file_path.name}: {err}", file_path)
 
     for rel in required_files:
-        _check(snapshot / rel)
+        safe = safe_snapshot_child(snapshot, rel)
+        if safe is None:
+            _record_problem(f"uncontained required file {rel!r}")
+        else:
+            _check(safe)
 
-    index_path = snapshot / "model.safetensors.index.json"
-    if index_path.exists() or index_path.is_symlink():
+    index_path = safe_snapshot_child(snapshot, "model.safetensors.index.json")
+    if index_path is not None and (index_path.exists() or index_path.is_symlink()):
         _check(index_path)
         if index_path not in damaged:
             try:
                 index_data = json.loads(index_path.read_text(encoding="utf-8"))
-                shards = set((index_data.get("weight_map") or {}).values())
-                for shard in sorted(shards):
-                    _check(snapshot / shard)
+                weight_map = index_data.get("weight_map")
+                if not isinstance(weight_map, dict) or not weight_map:
+                    _record_problem(f"{index_path.name}: empty weight_map", index_path)
+                else:
+                    shards = set(weight_map.values())
+                    for shard in sorted(shards, key=str):
+                        if not isinstance(shard, str):
+                            _record_problem(
+                                f"{index_path.name}: invalid shard entry {shard!r}", index_path
+                            )
+                            continue
+                        safe_shard = safe_snapshot_child(snapshot, shard)
+                        if safe_shard is None:
+                            _record_problem(
+                                f"{index_path.name}: uncontained shard path {shard!r}", index_path
+                            )
+                            continue
+                        _check(safe_shard)
             except (OSError, ValueError, AttributeError, TypeError) as exc:
-                if first_problem is None:
-                    first_problem = f"{index_path.name}: invalid index ({type(exc).__name__})"
-                damaged.append(index_path)
+                _record_problem(
+                    f"{index_path.name}: invalid index ({type(exc).__name__})", index_path
+                )
 
     weight_count = 0
     seen = set(damaged)
@@ -536,6 +743,17 @@ def validate_cached_snapshot(
         return f"cannot read snapshot ({exc.strerror or type(exc).__name__})", damaged
     for entry in entries:
         if entry.is_dir() and not entry.is_symlink():
+            continue
+        try:
+            rel_entry = entry.relative_to(snapshot)
+        except ValueError:
+            continue
+        safe_entry = safe_snapshot_child(snapshot, rel_entry)
+        if safe_entry is None:
+            if entry.parent.resolve().is_relative_to(snap_root):
+                _record_problem(f"{entry.name}: symlink points outside cache", entry)
+            else:
+                _record_problem(f"{entry.name}: uncontained snapshot path")
             continue
         suffix = entry.suffix.lower()
         if suffix in _WEIGHT_FILE_SUFFIXES:

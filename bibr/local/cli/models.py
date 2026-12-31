@@ -96,44 +96,70 @@ def _unknown(rows: list[_Row]) -> list[_Row]:
     return [row for row in rows if dry_run.is_unknown(row)]
 
 
-def _clear_damaged_cache_files(rows: list[_Row]) -> None:
-    """Remove structurally damaged cached files so online ``bibr models download`` re-fetches them."""
-    from bibr.utils.hf_cache import validate_cached_snapshot
+def _refetch_damaged_files(rows: list[_Row], config: ResolvedRunConfig, console: Console) -> None:
+    """Re-fetch structurally damaged cached files in place via ``huggingface_hub``.
 
-    root = dry_run.hf_cache_root(None)
-    for _label, repo_id, status in rows:
+    Re-fetching with ``force_download=True`` replaces the damaged blob cleanly
+    across both repo-local ``blobs/`` and ``huggingface_hub`` 2.x's shared
+    ``hub/blobs/`` store, leaves everything intact if the download fails, and
+    never unlinks arbitrary files on disk.
+    """
+    from huggingface_hub import hf_hub_download
+
+    from bibr.utils.hf_cache import validate_cached_file, validate_cached_snapshot
+
+    for label, repo_id, status in rows:
         if not status.startswith("damaged"):
             continue
-        bare_repo = dry_run._HF_CACHE_REPO_ALIASES.get(repo_id, repo_id).split(":", 1)[0]
-        repo_dir = root / f"models--{bare_repo.replace('/', '--')}"
-        blobs_dir = (repo_dir / "blobs").resolve()
-        snapshots_dir = repo_dir / "snapshots"
-        if not snapshots_dir.is_dir():
+        if repo_id.startswith("local bundle: "):
+            ui.warn(
+                console,
+                f"{escape(label)}: local bundle cannot be re-fetched automatically ({escape(status)})",
+            )
             continue
-        commit = dry_run._pinned_commit(bare_repo)
-        candidates = (
-            [snapshots_dir / commit]
-            if commit and (snapshots_dir / commit).is_dir()
-            else [p for p in snapshots_dir.iterdir() if p.is_dir()]
+        root, bare_repo, snap, quant = dry_run._resolve_repo_snapshot(
+            repo_id, llm_backend=config.llm_backend
         )
-        for snap in candidates:
+        if snap is None or not snap.is_dir():
+            continue
+        snap_root = snap.resolve()
+        bad_files: list[Path]
+        if quant is not None:
+            entries = [p for p in snap.rglob("*.gguf") if p.is_file() or p.is_symlink()]
+            projectors = [p for p in entries if "mmproj" in p.name.lower()]
+            models = [p for p in entries if p not in projectors and quant.lower() in p.name.lower()]
+            candidates = [
+                p
+                for p in [*models, *projectors]
+                if p.parent.resolve().is_relative_to(snap_root)
+                and validate_cached_file(p) is not None
+            ]
+            bad_files = candidates
+        else:
             _problem, bad_files = validate_cached_snapshot(snap)
-            for bad in bad_files:
-                try:
-                    if bad.is_symlink():
-                        target = bad.resolve()
-                        bad.unlink(missing_ok=True)
-                        # Only remove a blob owned directly by this repo's blobs/ (never an external symlink target).
-                        if (
-                            target.is_file()
-                            and not target.is_symlink()
-                            and blobs_dir in target.parents
-                        ):
-                            target.unlink(missing_ok=True)
-                    else:
-                        bad.unlink(missing_ok=True)
-                except OSError:
+        for bad in bad_files:
+            try:
+                if not bad.parent.resolve().is_relative_to(snap_root):
                     continue
+                rel = bad.relative_to(snap)
+            except (OSError, ValueError):
+                continue
+            if rel.is_absolute() or ".." in rel.parts:
+                continue
+            name = rel.as_posix()
+            try:
+                hf_hub_download(
+                    bare_repo,
+                    name,
+                    revision=snap.name,
+                    cache_dir=str(root),
+                    force_download=True,
+                )
+            except Exception as exc:  # noqa: BLE001 — final state summary reports remaining damage
+                ui.warn(
+                    console,
+                    f"{escape(label)}: {escape(name)} not fetched ({escape(str(exc))})",
+                )
 
 
 def _without(rows: list[_Row], others: list[_Row]) -> list[_Row]:
@@ -299,8 +325,14 @@ def _open_models(config: ResolvedRunConfig, rows: list[_Row], console: Console) 
     return opened
 
 
-def _read_a_page(config: ResolvedRunConfig, labels: list[str], console: Console) -> bool:
-    """Read one page of the sample paper, so that the servers fetch their models. Whether it worked.
+def _read_a_page(
+    config: ResolvedRunConfig,
+    labels: list[str],
+    console: Console,
+    *,
+    offline: bool = False,
+) -> bool:
+    """Read one page of the sample paper, so that the servers fetch or verify their models.
 
     A language model at a provider has nothing to fetch, and is not asked.
     """
@@ -313,7 +345,12 @@ def _read_a_page(config: ResolvedRunConfig, labels: list[str], console: Console)
     flags += ["--llm", str(config.llm_backend)] if "LLM weights" in labels else ["--standard"]
     flags += ["--refs", "off"]  # the page has no reference list, and a run would warn about that
     console.print()
-    console.print("  Reading one page of the sample paper, which fetches the rest:", soft_wrap=True)
+    action = (
+        "Reading one page of the sample paper to verify the served models:"
+        if offline
+        else "Reading one page of the sample paper, which fetches the rest:"
+    )
+    console.print(f"  {action}", soft_wrap=True)
     with tempfile.TemporaryDirectory(prefix="bibr-models-") as folder:
         page = str(Path(folder) / "page.json")
         run = ["chew", "--sample", "--pages", "1", "--no-crossref", "-o", page, *flags]
@@ -385,16 +422,23 @@ def run_models(args: argparse.Namespace) -> int:
         )
         opened = _open_models(usual, every + some, console)
         complete = _open_models(config, more, console) and opened
+        served = [label for label, *_ in rows if label in _SERVER_LABELS]
+        page_read = _read_a_page(config, served, console, offline=True) if served else True
         here = _print_state(
-            console, sum(models(), []), fetching=True, flags=flags, complete=complete
+            console,
+            sum(models(), []),
+            fetching=True,
+            flags=flags,
+            page_read=page_read,
+            complete=complete,
         )
-        return 0 if here and complete else 1
+        return 0 if here and complete and page_read else 1
 
     name_download_bars(True)
     missing = _missing(rows)
     damaged = _damaged(rows)
     if damaged:
-        _clear_damaged_cache_files(damaged)
+        _refetch_damaged_files(damaged, config, console)
     begin = (
         f"Fetching {dry_run.download_total(missing)}, and opening"
         if missing

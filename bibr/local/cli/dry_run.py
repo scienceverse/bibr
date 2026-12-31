@@ -6,6 +6,7 @@ ones the real run already does via ``resolve_run_config``/``_default_memory_mode
 — none of them construct a pipeline, backend client, or HTTP/HF-hub session.
 """
 
+import contextlib
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -377,41 +378,88 @@ def _holds_commit(repo: "CachedRepoInfo", commit: str | None) -> bool:
     return bool(_matching_revisions(repo, commit))
 
 
+def _configured_cache_dir(repo_id: str, *, llm_backend: str | None = None) -> str | None:
+    """The configured HF cache directory (custom Rapid-MLX cache when set), or None."""
+    from bibr.config import Settings
+    from bibr.local.llm_models import REGISTRY, variant_revision
+
+    cache_dir: str | None = None
+    if Settings.rapid_mlx.hf_hub_cache:
+        cache_dir = Settings.rapid_mlx.hf_hub_cache
+    elif Settings.rapid_mlx.hf_home:
+        cache_dir = str(Path(Settings.rapid_mlx.hf_home) / "hub")
+    variant = next((v for m in REGISTRY for v in m.variants if v.hf_id == repo_id), None)
+    if (
+        variant is not None
+        and variant_revision(variant) is not None
+        and (variant.platform != "mlx" or llm_backend != "rapid-mlx")
+    ):
+        return None
+    return cache_dir
+
+
+def _resolve_repo_snapshot(
+    repo_id: str, *, llm_backend: str | None = None
+) -> tuple[Path, str, Path | None, str | None]:
+    """Return ``(cache_root, bare_repo, snapshot_dir, quant)`` for the exact revision bibr reads."""
+    from bibr.local.llm_models import REGISTRY, variant_revision
+
+    aliased = _HF_CACHE_REPO_ALIASES.get(repo_id, repo_id)
+    bare_repo, has_quant, quant = aliased.partition(":")
+    cache_dir = _configured_cache_dir(repo_id, llm_backend=llm_backend)
+    root = hf_cache_root(cache_dir)
+    repo_dir = root / f"models--{bare_repo.replace('/', '--')}"
+    snapshots_dir = repo_dir / "snapshots"
+    if not snapshots_dir.is_dir():
+        return root, bare_repo, None, quant if has_quant else None
+    variant = next((v for m in REGISTRY for v in m.variants if v.hf_id == repo_id), None)
+    pinned = variant_revision(variant) if variant is not None else _pinned_commit(bare_repo)
+    snap: Path | None = None
+    if pinned is not None:
+        candidate = snapshots_dir / pinned
+        if candidate.is_dir():
+            snap = candidate
+    else:
+        ref_main = repo_dir / "refs" / "main"
+        if ref_main.is_file():
+            try:
+                commit = ref_main.read_text(encoding="utf-8").strip()
+                candidate = snapshots_dir / commit
+                if commit and candidate.is_dir():
+                    snap = candidate
+            except OSError:
+                pass
+    return root, bare_repo, snap, quant if has_quant else None
+
+
 def _validate_gguf_repo_status(
     repo_id: str, cache_dir: str | None, *, require_projector: bool
 ) -> str | None:
-    """Validate a ``repo:QUANT`` GGUF model in the HF cache; returns status string."""
+    """Validate a ``repo:QUANT`` GGUF model in the HF cache matching ``hub_pins.cached_gguf``."""
     from bibr.utils.hf_cache import validate_cached_file
 
     bare_repo, _, quant = repo_id.partition(":")
     root = hf_cache_root(cache_dir)
     repo_dir = root / f"models--{bare_repo.replace('/', '--')}"
-    snapshots_dir = repo_dir / "snapshots"
-    if not snapshots_dir.is_dir():
-        return None
-    snapshot: Path | None = None
     ref_main = repo_dir / "refs" / "main"
-    if ref_main.is_file():
-        try:
-            commit = ref_main.read_text(encoding="utf-8").strip()
-            candidate = snapshots_dir / commit
-            if candidate.is_dir():
-                snapshot = candidate
-        except OSError:
-            pass
-    if snapshot is None:
-        dirs = sorted(p for p in snapshots_dir.iterdir() if p.is_dir())
-        snapshot = dirs[-1] if dirs else None
-    if snapshot is None:
+    if not ref_main.is_file():
+        return None
+    try:
+        commit = ref_main.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    snapshot = repo_dir / "snapshots" / commit
+    if not commit or not snapshot.is_dir():
         return None
     entries = [p for p in snapshot.rglob("*.gguf") if p.is_file() or p.is_symlink()]
     projectors = [p for p in entries if "mmproj" in p.name.lower()]
     models = [p for p in entries if p not in projectors and quant.lower() in p.name.lower()]
-    if not models:
+    # Match hub_pins.cached_gguf: unambiguous single non-split model and (when needed) 1 projector.
+    if len(models) != 1 or "-of-" in models[0].name:
         return None
-    if require_projector and not projectors:
+    if require_projector and len(projectors) != 1:
         return None
-    to_check = [models[0], *(projectors[:1] if require_projector else ())]
+    to_check = [models[0], *(projectors if require_projector else ())]
     for path in to_check:
         if problem := validate_cached_file(path):
             return f"damaged ({path.name}: {problem})"
@@ -429,32 +477,54 @@ def _validate_repo_cache_on_disk(
     snapshots_dir = repo_dir / "snapshots"
     if not snapshots_dir.is_dir():
         return None
+    snap: Path | None = None
     if commit is not None:
-        snap = snapshots_dir / commit
-        if not snap.is_dir():
+        candidate = snapshots_dir / commit
+        if not candidate.is_dir():
             return None
-        problem, damaged = validate_cached_snapshot(snap)
-        if damaged:
-            return f"damaged ({problem})"
-        return None
-    ref_main = repo_dir / "refs" / "main"
-    snap = None
-    if ref_main.is_file():
-        try:
-            candidate = snapshots_dir / ref_main.read_text(encoding="utf-8").strip()
-            if candidate.is_dir():
-                snap = candidate
-        except OSError:
-            pass
-    if snap is None:
-        dirs = sorted(p for p in snapshots_dir.iterdir() if p.is_dir())
-        snap = dirs[-1] if dirs else None
+        snap = candidate
+    else:
+        ref_main = repo_dir / "refs" / "main"
+        if ref_main.is_file():
+            try:
+                ref_commit = ref_main.read_text(encoding="utf-8").strip()
+                candidate = snapshots_dir / ref_commit
+                if ref_commit and candidate.is_dir():
+                    snap = candidate
+            except OSError:
+                pass
     if snap is None:
         return None
     problem, damaged = validate_cached_snapshot(snap)
-    if damaged:
+    if damaged or (problem is not None and problem != "no model weight files in snapshot"):
         return f"damaged ({problem})"
     return None
+
+
+def _validate_local_bundle(bundle_str: str) -> str:
+    """Check that a local bundle path exists and holds no structurally corrupt model files."""
+    from bibr.utils.hf_cache import _WEIGHT_FILE_SUFFIXES, validate_cached_file
+
+    bundle_path = Path(bundle_str).expanduser()
+    if not bundle_path.exists():
+        return "damaged (local bundle not found)"
+    if bundle_path.is_file():
+        if problem := validate_cached_file(bundle_path):
+            return f"damaged ({bundle_path.name}: {problem})"
+        return "available locally"
+    try:
+        entries = sorted(bundle_path.rglob("*"))
+    except OSError as exc:
+        return f"damaged (local bundle unreadable: {exc.strerror or type(exc).__name__})"
+    for entry in entries:
+        if entry.is_dir() and not entry.is_symlink():
+            continue
+        suffix = entry.suffix.lower()
+        if (suffix in _WEIGHT_FILE_SUFFIXES or suffix == ".json") and (
+            problem := validate_cached_file(entry)
+        ):
+            return f"damaged ({entry.name}: {problem})"
+    return "available locally"
 
 
 def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
@@ -469,7 +539,7 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
     (vllm-mlx reads the default one).
     """
     if repo_id.startswith("local bundle: "):
-        return "available locally"
+        return _validate_local_bundle(repo_id.removeprefix("local bundle: ").strip())
     aliased = _HF_CACHE_REPO_ALIASES.get(repo_id, repo_id)
     bare_repo_id, has_quant, _quant = aliased.partition(":")
     try:
@@ -515,10 +585,26 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
     if matched_repos:
         # Validate real cached files on disk when present (unit tests that mock
         # scan_cache_dir with SimpleNamespace omit file_path).
-        from bibr.utils.hf_cache import validate_cached_file
+        from bibr.utils.hf_cache import validate_cached_file, validate_cached_snapshot
+
+        preferred_commit = commit
+        if preferred_commit is None:
+            ref_main = (
+                hf_cache_root(cache_dir)
+                / f"models--{bare_repo_id.replace('/', '--')}"
+                / "refs"
+                / "main"
+            )
+            if ref_main.is_file():
+                with contextlib.suppress(OSError):
+                    preferred_commit = ref_main.read_text(encoding="utf-8").strip() or None
 
         for repo in matched_repos:
             revs = _matching_revisions(repo, commit)
+            if preferred_commit is not None:
+                preferred = [r for r in revs if getattr(r, "commit_hash", None) == preferred_commit]
+                if preferred:
+                    revs = preferred
             for rev in revs:
                 real_paths = [
                     Path(fp) for f in rev.files if (fp := getattr(f, "file_path", None)) is not None
@@ -527,9 +613,7 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
                     return "cached"
                 snap_dir = getattr(rev, "snapshot_path", None)
                 if snap_dir is not None and Path(snap_dir).is_dir():
-                    from bibr.utils.hf_cache import validate_cached_snapshot
-
-                    problem, damaged = validate_cached_snapshot(Path(snap_dir))
+                    problem, _files = validate_cached_snapshot(Path(snap_dir))
                     if problem is not None:
                         return f"damaged ({problem})"
                     return "cached"
@@ -604,13 +688,13 @@ def _snapshot_weights_state(repo_id: str, revision: str, cache_dir: str | None) 
 
     from huggingface_hub import constants
 
-    from bibr.utils.hf_cache import validate_cached_file
+    from bibr.utils.hf_cache import safe_snapshot_child, validate_cached_file
 
     root = Path(cache_dir) if cache_dir else Path(constants.HF_HUB_CACHE)
     snapshot = root / f"models--{repo_id.replace('/', '--')}" / "snapshots" / revision
     try:
-        index = snapshot / "model.safetensors.index.json"
-        if index.exists() or index.is_symlink():
+        index = safe_snapshot_child(snapshot, "model.safetensors.index.json")
+        if index is not None and (index.exists() or index.is_symlink()):
             if err := validate_cached_file(index):
                 return f"damaged ({index.name}: {err})"
             shards = sorted(
@@ -619,7 +703,9 @@ def _snapshot_weights_state(repo_id: str, revision: str, cache_dir: str | None) 
             if not shards:
                 return None
             for name in shards:
-                shard_path = snapshot / name
+                shard_path = safe_snapshot_child(snapshot, name)
+                if shard_path is None:
+                    return f"damaged ({index.name}: uncontained shard path {name!r})"
                 if not shard_path.exists():
                     return None
                 if err := validate_cached_file(shard_path):
@@ -1078,6 +1164,8 @@ def _print_dry_run_plan(
         status = _hf_cache_status(repo_id, llm_backend=config.llm_backend)
         if status.startswith("cached") or status == "available locally":
             mark = f"[green]{ui.OK}[/green]"
+        elif status.startswith("damaged"):
+            mark = f"[red]{ui.FAIL}[/red]"
         elif status.startswith("will download"):
             mark = "[yellow]↓[/yellow]"
             if _on_demand(label, config):

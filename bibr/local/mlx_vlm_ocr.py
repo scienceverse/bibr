@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import ClassVar
+from typing import IO, ClassVar
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
@@ -23,6 +23,7 @@ from bibr.local.http_runtime import (
     StartupNotes,
     check_startup_stop,
     guard_managed_server_port,
+    is_uv_offline_cache_miss,
     kill_process_group,
     log_server_start,
     pause_startup_poll,
@@ -40,20 +41,9 @@ _MLX_VLM_VERSION = "0.6.3"
 # but answers every health check with a 500, so no scan was ever read.
 _MLX_LM_REQUIREMENT = "mlx-lm<0.32"
 
-# Substrings (lowercased) in uv stderr indicating the isolated tool environment
-# is not yet in uv's local cache when launched with UV_OFFLINE=1.
-_UV_OFFLINE_CACHE_MISS_MARKERS = (
-    "network was disabled",
-    "offline mode",
-    "unavailable because the network",
-    "not found in the cache",
-    "no solution found when resolving",
-)
-
 
 def _is_uv_offline_cache_miss(exc: BaseException) -> bool:
-    text = str(exc).lower()
-    return any(marker in text for marker in _UV_OFFLINE_CACHE_MISS_MARKERS)
+    return is_uv_offline_cache_miss(exc)
 
 
 def _mlx_vlm_installed() -> bool:
@@ -92,7 +82,7 @@ class MlxVlmOcrServer:
         self._model = model or self._settings.ocr.paddle_mlx_model
         self._port = port if port is not None else self._settings.ocr.paddle_mlx_port
         self._process: subprocess.Popen | None = None
-        self._stderr_fh = None
+        self._stderr_fh: IO[bytes] | None = None
         self._stderr_log: Path | None = None
         self._reused = guard_managed_server_port(
             "ocr",
@@ -113,19 +103,30 @@ class MlxVlmOcrServer:
         cmd.extend(shlex.split(self._settings.ocr.paddle_mlx_extra_args or ""))
 
         uses_uv = bool(cmd) and Path(cmd[0]).name == "uv"
-        from bibr.utils.hf_cache import hub_offline
+        from bibr.utils.hf_cache import hub_answers, hub_offline
 
         user_set_uv_offline = "UV_OFFLINE" in os.environ
         # Try UV_OFFLINE=1 first when launching via uv: PyPI simple-index
         # metadata expires after 10 minutes (max-age=600), so without
         # UV_OFFLINE=1 a warm cache fails revalidation once offline. Fall back
-        # to online uv once if the tool environment is not yet cached.
+        # to online uv once if the tool environment (or a wheel after an
+        # interrupted install) is missing from uv's local cache.
         if uses_uv and not user_set_uv_offline:
             try:
                 self._spawn_and_wait(cmd, env=self._subprocess_env(offline_uv=True))
                 return
             except RuntimeError as exc:
-                if hub_offline() or not _is_uv_offline_cache_miss(exc):
+                cache_miss = _is_uv_offline_cache_miss(exc)
+                if hub_offline():
+                    if cache_miss:
+                        raise RuntimeError(
+                            f"{exc}\nHint: uv's offline cache is incomplete. Run once with "
+                            "UV_OFFLINE=0 (and internet) to populate it."
+                        ) from exc
+                    raise
+                if not cache_miss and not (
+                    "exited during startup" in str(exc).lower() and hub_answers()
+                ):
                     raise
                 logger.info("mlx-vlm is not yet in uv's local cache; retrying online to fetch it")
         self._spawn_and_wait(cmd, env=self._subprocess_env(offline_uv=False))
