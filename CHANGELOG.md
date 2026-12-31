@@ -284,9 +284,10 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   or a note under review is no longer part of the title, and words in brackets behind a name ("Ada Kell
   (Norland Nation)") are no author. Line numbers stay out of the text, also on a title page or beside a figure. The last keyword of a list
   is no longer lost.
-- **Title pages in two languages**, as in most Chinese and many German journals. Standard mode left title,
-  authors and abstract empty in 23 of 101 papers in five languages. It now takes the version it can read
-  whole. It also reads the title page when a supplement or the reports of reviewers stand in the same file.
+- **Title pages in two languages**, as in most Chinese and many German journals. Title, authors and abstract
+  stayed empty in 23 of 101 papers in five languages. bibr now takes the version it can read whole, in
+  Standard mode and with `--xl` where the language model is one of bibr's own. It also reads the title page
+  when a supplement or the reports of reviewers stand in the same file.
 - **Short articles printed with their neighbours.** The PDF of a letter can hold the end of the article
   before and the start of the next. bibr leaves these parts out and says so with
   `NEIGHBOUR_ARTICLES_DROPPED`.
@@ -372,7 +373,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   BioMed Central, statistics in APA's journals (`p < .001` was `p .001`), Greek letters and minus signs from
   Symbol fonts, "fi" and "ff" in Hindawi, Royal Society of Chemistry and Frontiers papers and in PDFs from
   Microsoft Word, macOS Quartz Calibri `ti`/`ft`/`tt` ligatures mapped to ASCII punctuation (`Popula;on`,
-  `ar*cle`, `Par$cipants`), and accents in papers of Elsevier, ACS and Frontiers.
+  `ar*cle`, `Par$cipants`), and accents in papers of Elsevier, ACS and Frontiers. A decimal point that a
+  font calls a colon is a point (`p < 0:001` is `p < 0.001`), as in one in 80 papers, mostly of Nature
+  Communications, Frontiers and Hindawi.
 - **Lines are complete and stand once.** A line that no text box holds, or that runs through the edge of a
   box, is read whole, with its first and last letters. A line that two boxes hold is read once; it stood
   twice in one paper in five.
