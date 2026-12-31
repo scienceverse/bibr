@@ -10,6 +10,7 @@ Use non-confidential files on hosted services.
 
 | What | Needed? | Notes |
 |---|---|---|
+| A 64-bit system | Yes | Windows 10 or 11, macOS 13 or later, or Linux with glibc 2.28 or later (Debian 10, Ubuntu 20.04, RHEL 8 and newer). See [what does not work](#systems-that-do-not-work). |
 | Python 3.11 (3.11.5 or later), 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11.5–3.14 environment installs the same package. |
 | Disk space | Yes | About 6 GB free on a CPU. The models that every PDF needs are about 1.9 GB to download, and those that only some papers need (for tables, formulas and some reference lists) about 0.6 GB more; `bibr models` lists them. The Python packages take about 0.55 GB, and bibr writes optimised copies of the model graphs to `~/.cache/bibr/ort_opt` (about 2.7 GB after the first run, 3 GB later; `BIBR_ORT_CACHE_DIR` moves the folder). NVIDIA and Apple Silicon machines keep other files. |
@@ -24,10 +25,23 @@ Use non-confidential files on hosted services.
     The Python that comes with macOS is 3.9, and has no `pip` command. Use uv
     there; it brings a Python of its own.
 
+### Systems that do not work
+
+Some packages that bibr needs do not exist for these systems, so the installation stops
+with an error:
+
+- Windows on ARM.
+- Alpine and other Linux systems without glibc. In a container, use an image such as
+  `python:3.13-slim`.
+- macOS 12 with Python 3.13 or later. Use `--python 3.12` in the commands below.
+- Python 3.14 on a Mac with an Intel processor, or on macOS 13. Python 3.13 works there.
+
 ## Install from PyPI
 
 First install [uv](https://docs.astral.sh/uv/getting-started/installation/), with one
-command from its page, and open a new terminal.
+command from its page, and open a new terminal. uv is a small program that installs
+Python programs, together with the Python they need, and keeps them apart from everything
+else on your computer.
 
 **Command-line tool (recommended).** Installs `bibr` in an isolated environment and puts
 the `bibr` command on your `PATH`, so you can run `bibr chew` from any folder:
@@ -38,7 +52,8 @@ bibr doctor
 ```
 
 If your shell says `bibr: command not found`, run `uv tool update-shell` once and open a
-new terminal.
+new terminal. It adds the folder with the `bibr` command to your `PATH`, the list of
+folders in which a terminal looks for programs.
 
 **Python project / library.** If you want to `import bibr` in a Python project:
 
@@ -53,14 +68,23 @@ For an existing uv project, run `uv add bibr` in that project (and run CLI comma
 `uv run bibr ...`). In an existing Python 3.11.5–3.14 environment, `python -m pip install
 bibr` installs the same package; then run `bibr` directly.
 
+**Conda.** Make an environment for bibr. In one you already use, pip can replace its
+numpy and pandas with newer versions, and other programs there may need the old ones.
+
+```bash
+conda create --name bibr python=3.13
+conda activate bibr
+python -m pip install bibr
+```
+
 This installs core bibr: the `bibr` command, the Python library, native DOCX, JATS,
 HTML and ePub parsing, LLM extraction through any OpenAI-compatible endpoint (OpenAI,
 Ollama, a local model server, or Groq with `LLM_PROVIDER=openai` and
 `LLM_BASE_URL=https://api.groq.com/openai/v1`), and bibr's own trained models (layout
 detection, sentence splitting, the section and paper classifiers, the front-matter
 and reference models). None of them needs PyTorch: the neural models run through
-**ONNX Runtime**. Core has no `torch`, no `transformers` and no OpenCV, so it installs
-quickly and stays small in containers.
+**ONNX Runtime**, a small library that only runs trained models. Core has no `torch`, no
+`transformers` and no OpenCV, so it installs quickly and stays small in containers.
 
 The models download from Hugging Face the first time a run needs them, at pinned
 revisions; there is nothing to configure. `bibr models` lists them, with their sizes and
@@ -274,13 +298,15 @@ after 30 days without use, but not the downloads.
 
 Installed as a uv tool, run `uv tool uninstall bibr`. In a uv project, run `uv remove
 bibr` or delete the project folder; with pip, `python -m pip uninstall bibr`. That
-leaves three things behind, each safe to delete:
+removes only the program, about 0.5 GB. What it leaves behind is safe to delete. `~` is
+your user folder, so on Windows `~/.bibr` is `C:\Users\<name>\.bibr`.
 
 | What | Where | Remove with |
 |---|---|---|
-| Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; it also uses `strangelab/pix2text-mfr-1.5-onnx-cache` (formulas) and `facebookAI/xlm-roberta-base` (a tokenizer). Run `bibr models --ocr` before you uninstall to see the list. | `hf cache ls` lists the cache and `hf cache rm model/<repo>` removes one repository. In a uv project, run them with `uv run` before you remove bibr; for a `uv tool` install, use `uv tool run --from huggingface-hub hf cache ls`, or delete the folders by hand. Other tools may share this cache. |
+| Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; it also uses `strangelab/pix2text-mfr-1.5-onnx-cache` (formulas) and `facebookAI/xlm-roberta-base` (a tokenizer), and for scans one of `PaddlePaddle/*`, `mlx-community/*` or `ggml-org/*` (1 to 2 GB). Run `bibr models --ocr` before you uninstall to see the list. | `hf cache ls` lists the cache and `hf cache rm model/<repo>` removes one repository. In a uv project, run them with `uv run` before you remove bibr; for a `uv tool` install, use `uv tool run --from huggingface-hub hf cache ls`, or delete the folders by hand. Other tools may share this cache. |
 | Your settings and presets | `~/.bibr/` (a user-wide `.env` and `presets/`), and any `.env` in your project folders | Delete them. |
 | Caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): the models as [optimized for your processor](../guides/model-runtime.md#optimized-model-graphs), about 3 GB, and the OCR and LLM response caches, which exist only if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. |
+| Packages that uv keeps | The folder that `uv cache dir` prints. It can hold 1 to 2 GB, more with a local OCR or language model. | `uv cache clean`. Your other uv tools go on working; uv downloads a package again when it needs it. |
 
 Tools you installed separately for a local LLM or OCR, such as llama.cpp, are not part
 of bibr; uninstall them the way you installed them.

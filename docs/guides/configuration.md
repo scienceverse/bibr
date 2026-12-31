@@ -8,15 +8,16 @@ lists every public variable and its default (run
 
 ## Start here
 
-`bibr config show --sources` lists settings that differ from their defaults
-and where they came from. `bibr config show --all` includes the defaults.
+`bibr config show --sources` lists the settings you have set, where each comes from
+and what its default is. `bibr config show --all` lists every setting.
 To see the plan for one paper without processing it, run
 `bibr chew paper.pdf --dry-run`.
 
 bibr reads `~/.bibr/.env`, then `./.env`. Environment variables take precedence
 over both. `bibr config set KEY VALUE` writes one setting to `./.env`, for runs in
-this folder. `bibr config set --global KEY VALUE` writes it to `~/.bibr/.env`, for
-all runs.
+this folder, or to `~/.bibr/.env` if only that file exists, and says where it applies.
+`bibr config set --global KEY VALUE` always writes it to `~/.bibr/.env`, for all runs.
+`bibr config unset KEY` takes a setting out again, so that the default applies.
 You can also use `bibr setup` to choose a configuration for your machine.
 Command-line flags, a saved preset (`--preset`) or Python arguments can
 override settings for one run. In a uv project or source checkout, prefix
