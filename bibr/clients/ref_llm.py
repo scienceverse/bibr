@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import unicodedata
 from collections.abc import Callable
 from typing import Any
 
@@ -96,15 +97,11 @@ def validate_record(raw: str, reference: str) -> dict[str, Any] | None:
     if record["doi"] and not re.fullmatch(r"10\.\d{4,9}/\S+", record["doi"]):
         return None
     first, last = record["first_page"], record["last_page"]
-    if (
-        first
-        and last
-        and first.isdecimal()
-        and last.isdecimal()
-        and len(last) >= len(first)
-        and int(last) < int(first)
-    ):
-        return None
+    if first and last and first.isdecimal() and last.isdecimal() and len(last) >= len(first):
+        norm_first = "".join(str(unicodedata.digit(ch)) for ch in first).lstrip("0") or "0"
+        norm_last = "".join(str(unicodedata.digit(ch)) for ch in last).lstrip("0") or "0"
+        if (len(norm_last), norm_last) < (len(norm_first), norm_first):
+            return None
     return record
 
 

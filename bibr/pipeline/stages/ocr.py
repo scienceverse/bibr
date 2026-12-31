@@ -866,13 +866,25 @@ async def _ocr_page_regions_impl(
                 return result
             clean_first = "".join(ch for ch in str(result) if ch >= " " or ch in "\n\t\r")
             clean_retried = "".join(ch for ch in str(retried) if ch >= " " or ch in "\n\t\r")
-            first_alnum = sum(ch.isalnum() for ch in clean_first)
-            retried_alnum = sum(ch.isalnum() for ch in clean_retried)
+            # Evaluate usable content after trimming any runaway loop so a clean
+            # retry beats a corrupted loop while a looping retry never replaces
+            # a readable first pass.
+            cut_first = trim_runaway_tail(clean_first)
+            effective_first = cut_first.content if cut_first is not None else clean_first
+            cut_retried = trim_runaway_tail(clean_retried)
+            effective_retried = cut_retried.content if cut_retried is not None else clean_retried
+            first_alnum = sum(ch.isalnum() for ch in effective_first)
+            retried_alnum = sum(ch.isalnum() for ch in effective_retried)
             if first_alnum and (
                 retried_alnum == 0
                 or (
                     retried_alnum < 0.5 * first_alnum
-                    and not reread_holds_first(clean_first, clean_retried)
+                    and not reread_holds_first(effective_first, effective_retried)
+                )
+                or (
+                    cut_retried is not None
+                    and cut_first is None
+                    and not reread_holds_first(effective_first, effective_retried)
                 )
             ):
                 return result
@@ -889,12 +901,15 @@ async def _ocr_page_regions_impl(
             first = trim_runaway_tail(result)
             if first is None:
                 return result
+            has_useful_first = bool(first.content.strip())
             parts: list[str] = []
             for half in split_for_reread(cropped) or ():
                 try:
                     part = await ocr_fn(half, prompt)
+                    part_text = str(part).strip()
                     bad_half = (
-                        getattr(part, "finish_reason", None) == "length"
+                        (has_useful_first and not part_text)
+                        or getattr(part, "finish_reason", None) == "length"
                         or ocr_corruption_count(part) >= OCR_CORRUPTION_MIN_CHARS
                         or trim_runaway_tail(part) is not None
                     )
@@ -903,7 +918,7 @@ async def _ocr_page_regions_impl(
                     return result
                 if bad_half:
                     return result
-                parts.append(str(part).strip())
+                parts.append(part_text)
             joined = "\n".join(filter(None, parts))
             if not joined or not reread_holds_first(first.content, joined):
                 return result
