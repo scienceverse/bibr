@@ -14,6 +14,7 @@ import logging
 import sys
 import warnings
 from io import StringIO
+from pathlib import Path
 
 import pytest
 from rich.console import Console
@@ -103,6 +104,28 @@ def cli_logging():
     for name, level in saved[2].items():
         logging.getLogger(name).setLevel(level)
     warnings.filters[:] = saved_filters
+
+
+@pytest.mark.parametrize(("verbosity", "shown"), [(0, False), (1, True)])
+def test_the_command_of_a_server_is_shown_only_with_v(cli_logging, monkeypatch, verbosity, shown):
+    """It fills several lines, and says nothing to somebody who reads a scan."""
+    from bibr.local.cli import _configure_logging
+    from bibr.local.http_runtime import log_server_start
+
+    screen = StringIO()
+    monkeypatch.setattr(sys, "stderr", screen)
+    cli_logging()
+    _configure_logging(verbosity)
+
+    log_server_start(
+        logging.getLogger("bibr.local.llama_cpp"),
+        "llama.cpp",
+        ["llama", "serve", "-m", "x.gguf"],
+        Path("llama.log"),
+    )
+
+    assert "Starting llama.cpp (its log: llama.log)" in screen.getvalue()
+    assert ("llama serve -m x.gguf" in screen.getvalue()) is shown
 
 
 class TestShowOnceFilter:

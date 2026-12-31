@@ -1306,7 +1306,7 @@ async def _resolve_preparsed_references(
                 contents.processing_warnings.append(reference_section_not_found(e, from_notes=True))
                 _notify_references(on_references_ready, paper_metadata.references)
                 return paper_metadata
-        logger.warning(f"Reference section not found: {e}")
+        logger.warning("The reference list is empty: %s", e)
         contents.processing_warnings.append(reference_section_not_found(e, from_notes=False))
         return paper_metadata
     except (ProcessingError, ModelOverrideError):

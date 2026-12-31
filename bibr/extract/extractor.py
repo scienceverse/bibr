@@ -348,7 +348,7 @@ class MetadataExtractor:
                 from_notes = self.refs.note_citations_for(0)
                 missing_section = e
                 if from_notes is None:
-                    logger.warning(f"Reference section not found: {e}")
+                    logger.warning("The reference list is empty: %s", e)
                     self._record_warning(reference_section_not_found(e, from_notes=False))
                 else:
                     logger.info(f"Reference section not found ({e}); reading the notes")

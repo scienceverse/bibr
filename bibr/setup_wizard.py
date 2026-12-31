@@ -638,7 +638,7 @@ def _quiet_internals() -> Iterator[None]:
 
     The connection test and the test extraction run the real pipeline, which
     logs (a traceback for an OCR backend that cannot start, the Instructor
-    retry lines, "Reference section not found") and warns (torch about an old
+    retry lines, "The reference list is empty") and warns (torch about an old
     driver). The wizard prints one line of its own for each failure instead.
     """
     previous = logging.root.manager.disable

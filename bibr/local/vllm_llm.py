@@ -26,6 +26,7 @@ from bibr.local.http_runtime import (
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
+    log_server_start,
     new_server_api_key,
     own_server_key,
     pause_startup_poll,
@@ -212,8 +213,7 @@ class VllmLlmServer:
 
         self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-llm", self._port)
 
-        logger.info("Starting vLLM LLM server: %s", " ".join(cmd))
-        logger.info("vLLM stderr -> %s", self._stderr_log)
+        log_server_start(logger, "vLLM LLM", cmd, self._stderr_log)
         # /health stays public, so the readiness poll needs no key.
         self.api_key = new_server_api_key()
         # New session so shutdown() can kill the whole process group — vLLM

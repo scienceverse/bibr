@@ -24,6 +24,7 @@ from bibr.local.http_runtime import (
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
+    log_server_start,
     pause_startup_poll,
     request_bytes,
 )
@@ -98,8 +99,7 @@ class MlxVlmOcrServer:
         from bibr.utils.secure_temp import open_subprocess_log
 
         self._stderr_log, self._stderr_fh = open_subprocess_log("mlx-vlm-ocr", self._port)
-        logger.info("Starting PaddleOCR-VL MLX-VLM server: %s", " ".join(cmd))
-        logger.info("PaddleOCR-VL MLX-VLM stderr -> %s", self._stderr_log)
+        log_server_start(logger, "PaddleOCR-VL MLX-VLM", cmd, self._stderr_log)
         try:
             self._process = subprocess.Popen(  # noqa: S603
                 cmd,

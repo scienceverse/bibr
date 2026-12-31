@@ -24,6 +24,7 @@ from bibr.local.http_runtime import (
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
+    log_server_start,
     pause_startup_poll,
     request_bytes,
     use_cached_models_without_hub,
@@ -182,8 +183,7 @@ class SglangOcrServer:
         from bibr.utils.secure_temp import open_subprocess_log
 
         self._stderr_log, self._stderr_fh = open_subprocess_log("sglang-ocr", self._port)
-        logger.info("Starting PaddleOCR-VL SGLang server: %s", " ".join(cmd))
-        logger.info("PaddleOCR-VL SGLang stderr -> %s", self._stderr_log)
+        log_server_start(logger, "PaddleOCR-VL SGLang", cmd, self._stderr_log)
         try:
             self._process = subprocess.Popen(  # noqa: S603
                 cmd,

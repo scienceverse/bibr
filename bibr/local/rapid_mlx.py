@@ -32,6 +32,7 @@ from bibr.local.http_runtime import (
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
+    log_server_start,
     pause_startup_poll,
     request_bytes,
 )
@@ -331,8 +332,7 @@ class RapidMlxServer:
         except OSError:
             self._stderr_offset = 0
 
-        logger.info("Starting Rapid-MLX server: %s", " ".join(cmd))
-        logger.info("Rapid-MLX stderr -> %s", self._stderr_log)
+        log_server_start(logger, "Rapid-MLX", cmd, self._stderr_log)
         try:
             self._process = subprocess.Popen(  # noqa: S603
                 cmd,

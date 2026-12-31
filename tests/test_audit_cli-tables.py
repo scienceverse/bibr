@@ -364,7 +364,7 @@ async def test_dry_run_prints_a_bracketed_ocr_model_literally(tmp_path, capsys):
 
     await _run_process(args)
 
-    assert "OCR model: m[/x]" in capsys.readouterr().out
+    assert "glm-llama · m[/x] · profile glm" in capsys.readouterr().out
 
 
 def test_unknown_preset_settings_are_printed_literally(monkeypatch, capsys):
