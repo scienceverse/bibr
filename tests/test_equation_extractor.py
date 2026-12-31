@@ -832,6 +832,33 @@ class TestStatisticNames:
     """
 
     @pytest.mark.parametrize(
+        ("text", "name", "value"),
+        [
+            ("The study had adequate power (1−β = 0.96 at α = 0.05).", "1−β", "0.96"),
+            ("With α = .05 and 1 − β = .80, we needed 128 people.", "1 − β", ".80"),
+            ("We assumed α = 0.05 and 1-β = 0.8 for this test.", "1-β", "0.8"),
+            ("The sample was set for a power of 1 – β = 0.90.", "1 – β", "0.90"),
+        ],
+    )
+    def test_power_is_not_read_as_beta(self, text, name, value):
+        # Cut to its β, a power of .80 is an error rate of .80
+        found = _components(_extract(text))
+
+        assert (name, "", "=", value) in found
+        assert "β" not in [lhs for lhs, *_ in found]
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("Age predicted recall in Model 1 – β = 0.25, p = .01.", ("β", "", "=", "0.25")),
+            ("Age predicted recall in Step 1 - β = .31, p = .02.", ("β", "", "=", ".31")),
+            ("The error rate was β = .20.", ("β", "", "=", ".20")),
+        ],
+    )
+    def test_a_beta_after_a_numbered_label_is_no_power(self, text, expected):
+        assert expected in _components(_extract(text))
+
+    @pytest.mark.parametrize(
         "name",
         [
             "η²p",

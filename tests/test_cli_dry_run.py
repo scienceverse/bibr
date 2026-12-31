@@ -15,6 +15,7 @@ import io
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -478,15 +479,23 @@ async def test_dry_run_hf_cache_cached_vs_will_download(tmp_path, capsys, monkey
     'will download (~size)'."""
     hf_hub = pytest.importorskip("huggingface_hub")
     from bibr.local.cli import _build_parser, _run_process
+    from bibr.segmenter_base import resolve_wtpsplit_model
 
     _neutralize_local_rapid_mlx_env(monkeypatch)
-
-    class _FakeRepo:
-        def __init__(self, repo_id):
-            self.repo_id = repo_id
+    segmenter = "scienceverse/bibr-sat-6l-sm-v31"
 
     class _FakeCacheInfo:
-        repos = [_FakeRepo("scienceverse/bibr-sat-6l-sm-v31")]
+        repos = [
+            SimpleNamespace(
+                repo_id=segmenter,
+                revisions=[
+                    SimpleNamespace(
+                        commit_hash=resolve_wtpsplit_model(segmenter).revision,
+                        files=[SimpleNamespace(file_name="model_optimized.onnx")],
+                    )
+                ],
+            )
+        ]
 
     monkeypatch.setattr(hf_hub, "scan_cache_dir", lambda: _FakeCacheInfo())
 
@@ -793,6 +802,8 @@ def fresh_machine(tmp_path, monkeypatch):
         "ML_SECTION_CLASSIFIER_MODEL_ID",
         "ML_PAPER_CLASSIFIER_MODEL_ID",
         "ML_FRONT_ROLE_MODEL_ID",
+        "ML_STATEMENT_TAGGER_MODEL_ID",
+        "REF_GEOM_TAGGER_MODEL_ID",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr("bibr.config.Settings", GlobalSettings())
@@ -828,6 +839,74 @@ def test_a_fresh_machine_with_no_hub_cache_says_every_model_will_download(fresh_
     status = _hf_cache_status("scienceverse/bibr-layout-onnx")
     assert status.startswith("will download")
     assert "0.13 GB" in status
+
+
+def _cache_snapshot(cache, repo_id, revision, filename="onnx/model.onnx"):
+    """One downloaded file of *repo_id* at *revision*, as the Hub cache lays it out."""
+    path = cache / f"models--{repo_id.replace('/', '--')}" / "snapshots" / revision / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"weights")
+
+
+@pytest.mark.parametrize(
+    ("repo_id", "group", "field", "filename"),
+    [
+        (
+            "scienceverse/bibr-paper-classifier",
+            "ml",
+            "paper_classifier_revision",
+            "onnx/model.onnx",
+        ),
+        ("scienceverse/bibr-front-role-v2", "ml", "front_role_revision", "front_role.npz"),
+        ("scienceverse/bibr-layout-onnx", "layout", "onnx_revision", "onnx/model.onnx"),
+        ("scienceverse/bibr-ae3-tl", "ocr", "table_specialist_revision", "onnx/model.onnx"),
+    ],
+)
+def test_a_model_cached_at_another_commit_is_still_a_download(
+    fresh_machine, repo_id, group, field, filename
+):
+    """After an upgrade the old version of a model is no reason to leave it out.
+
+    The run loads the pinned commit, so the new weights are downloaded, and the
+    notice named half of what an upgrade really fetched."""
+    from bibr.config import Settings
+    from bibr.local.cli.dry_run import _hf_cache_status
+
+    _cache_snapshot(fresh_machine, repo_id, "0" * 40, filename)
+    assert _hf_cache_status(repo_id).startswith("will download")
+
+    pinned = getattr(getattr(Settings, group), field)
+    # The manifest alone is an interrupted download, not the model.
+    _cache_snapshot(fresh_machine, repo_id, pinned, "README.md")
+    assert _hf_cache_status(repo_id).startswith("will download")
+
+    _cache_snapshot(fresh_machine, repo_id, pinned, filename)
+    assert _hf_cache_status(repo_id) == "cached"
+
+
+def test_the_sentence_segmenter_is_checked_at_its_pinned_commit(fresh_machine):
+    from bibr.config import Settings
+    from bibr.local.cli.dry_run import _hf_cache_status, display_wtpsplit_repo_id
+    from bibr.segmenter_base import resolve_wtpsplit_model
+
+    repo_id = display_wtpsplit_repo_id(Settings.WTPSPLIT_MODEL)
+    _cache_snapshot(fresh_machine, repo_id, "0" * 40, "model_optimized.onnx")
+    assert _hf_cache_status(repo_id).startswith("will download")
+
+    pinned = resolve_wtpsplit_model(Settings.WTPSPLIT_MODEL).revision
+    _cache_snapshot(fresh_machine, repo_id, pinned, "model_optimized.onnx")
+    assert _hf_cache_status(repo_id) == "cached"
+
+
+def test_a_model_without_a_pinned_commit_is_cached_at_any(fresh_machine, monkeypatch):
+    """A branch can move, so nothing here can say which commit it names."""
+    from bibr.config import Settings
+    from bibr.local.cli.dry_run import _hf_cache_status
+
+    monkeypatch.setattr(Settings.ml, "paper_classifier_revision", "main")
+    _cache_snapshot(fresh_machine, "scienceverse/bibr-paper-classifier", "0" * 40)
+
+    assert _hf_cache_status("scienceverse/bibr-paper-classifier") == "cached"
 
 
 def test_a_hub_cache_that_exists_but_cannot_be_scanned_stays_unknown(fresh_machine, monkeypatch):
@@ -949,6 +1028,126 @@ def _config(*argv):
     return resolve_run_config(_build_parser().parse_args(["chew", "paper.pdf", *argv]))
 
 
+def _announced(files, monkeypatch, cached=()):
+    """``(labels counted as downloads, whole text)`` of the notice for *files*."""
+    from rich.console import Console
+
+    from bibr.local.cli import dry_run
+    from bibr.utils import hf_cache
+
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: False)
+    if cached:
+        monkeypatch.setattr(
+            dry_run,
+            "_hf_cache_status",
+            lambda repo_id, **_kw: "cached" if repo_id in cached else "will download (~90 MB)",
+        )
+    console = Console(file=io.StringIO(), width=300)
+    dry_run.announce_downloads(_config(), files, console)
+    text = console.file.getvalue()
+    rows = [line.strip() for line in text.splitlines() if line.startswith("    ")]
+    return [row.split(":", 1)[0] for row in rows if "only if" not in row], text
+
+
+_EVERY_KIND = [
+    "sentence segmenter (wtpsplit)",
+    "section classifier",
+    "paper classifier",
+    "statement tagger",
+    "ref parser (ner)",
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "more"),
+    [
+        (
+            "paper.pdf",
+            [
+                "layout (PP-DocLayout)",
+                "front-role classifier",
+                "front-matter tagger",
+                "ref tagger (geom)",
+            ],
+        ),
+        ("paper.docx", ["front-matter tagger"]),
+        ("paper.xml", []),
+        ("paper.html", []),
+    ],
+)
+def test_the_notice_counts_the_models_this_kind_of_file_loads(
+    fresh_machine, monkeypatch, name, more
+):
+    """A run on Word, XML or HTML files announced models that only a PDF loads,
+    again on every run, because nothing ever fetched them."""
+    labels, _text = _announced([Path(name)], monkeypatch)
+
+    assert sorted(labels) == sorted(_EVERY_KIND + more)
+
+
+def test_the_notice_names_the_models_only_some_papers_need_apart(fresh_machine, monkeypatch):
+    labels, text = _announced([Path("paper.pdf")], monkeypatch)
+
+    assert "First run: downloading 9 models" in text
+    last = text.splitlines()[-1]
+    assert "only if a paper needs them" in last
+    for label in ("ref segmenter (geom)", "formula specialist", "table specialist"):
+        assert label in last
+        assert not [counted for counted in labels if counted.startswith(label)]
+
+
+def test_the_notice_does_not_come_back_for_models_no_paper_has_needed(fresh_machine, monkeypatch):
+    """It said "First run: downloading 2 models" on every run, and downloaded nothing."""
+    from bibr.config import Settings
+    from bibr.local.cli import dry_run
+
+    seg, parse = dry_run._dry_run_ref_strategies(_config())
+    specs = dry_run._dry_run_model_specs(_config(), seg, parse, needs_ocr=True)
+    on_demand = {
+        Settings.REF_GEOM_SEG_MODEL_ID,
+        Settings.ocr.formula_specialist_model_id,
+        Settings.ocr.table_specialist_model_id,
+    }
+    cached = {repo_id for _label, repo_id in specs} - on_demand
+
+    labels, text = _announced([Path("paper.pdf")], monkeypatch, cached=cached)
+
+    assert labels == []
+    assert text == ""
+
+
+def test_the_geometry_segmenter_counts_when_no_tagger_is_asked_first(fresh_machine, monkeypatch):
+    from bibr.config import Settings
+
+    monkeypatch.setattr(Settings, "REF_GEOM_TAGGER_MODEL_ID", None)
+    labels, _text = _announced([Path("paper.pdf")], monkeypatch)
+
+    assert "ref segmenter (geom)" in labels
+
+
+def test_offline_the_notice_still_names_every_missing_model(fresh_machine, monkeypatch):
+    """Offline a formula or a table model cannot be fetched when a paper needs it."""
+    from rich.console import Console
+
+    from bibr.local.cli import dry_run
+    from bibr.utils import hf_cache
+
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: True)
+    console = Console(file=io.StringIO(), width=300)
+    dry_run.announce_downloads(_config(), [Path("paper.pdf")], console)
+
+    text = console.file.getvalue()
+    assert "12 models are not in the cache" in text
+    assert "formula specialist" in text
+
+
+def test_dry_run_counts_only_the_models_every_paper_needs(fresh_machine, tmp_path, capsys):
+    out = _plan([], tmp_path, capsys)
+
+    assert "Would download 9 models" in out
+    assert re.search(r"formula specialist .* if a paper needs it", out)
+
+
 def test_pending_downloads_lists_only_what_the_cache_lacks(fresh_machine, monkeypatch):
     from bibr.local.cli import dry_run
 
@@ -1042,6 +1241,7 @@ def test_announce_downloads_is_silent_on_a_warm_cache(fresh_machine, monkeypatch
     from bibr.utils import hf_cache
 
     monkeypatch.setattr(dry_run, "pending_downloads", lambda config, files: [])
+    monkeypatch.setattr(dry_run, "on_demand_downloads", lambda config, files: [])
     named = []
     monkeypatch.setattr(hf_cache, "name_download_bars", lambda enabled=True: named.append(enabled))
     console = Console(file=io.StringIO(), width=200)

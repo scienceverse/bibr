@@ -3,6 +3,7 @@
 Run bibr in a terminal or from R. Read a single paper with
 [jsonlite](https://cran.r-project.org/package=jsonlite), or analyse a
 corpus with [Arrow](https://cran.r-project.org/package=arrow) and dplyr.
+To check papers with Metacheck, install both and go to [Metacheck](#metacheck).
 
 ## Before you start
 
@@ -249,14 +250,29 @@ are longer examples.
 ## Metacheck
 
 [Metacheck](https://www.scienceverse.org/metacheck/) checks papers for
-research best practices. If you use pak, install it with
-`pak::pkg_install("scienceverse/metacheck")`.
-Check that your Metacheck release supports the
-`schema_version` in your JSON export before importing it. Schema 13 changed
-the representation of statistics and equations.
+research best practices. With R 4.5 or newer on Windows or a Mac, this
+installs it in seconds, without developer tools.
 
-For a compatible release, read one JSON export or the folder of paper JSON
-files produced by `bibr export-json` above.
+```r
+install.packages("metacheck", repos = c(
+  "https://scienceverse.r-universe.dev",
+  "https://cloud.r-project.org"
+))
+```
+
+There are no ready-made packages for an older R. On Windows, update R first.
+On a Mac with an older R, and on Linux, install it with pak, which can take a
+few minutes.
+
+```r
+install.packages("pak")
+pak::pkg_install("scienceverse/metacheck")
+```
+
+Metacheck 0.6.2.18 and later read the JSON that this version of bibr writes
+(`schema_version` 13.0). `packageVersion("metacheck")` shows yours. Read one
+JSON export, or the folder of paper JSON files produced by `bibr export-json`
+above.
 
 ```r
 paper <- metacheck::read("paper.json")
@@ -267,9 +283,11 @@ Point folder readers at a directory containing only paper exports.
 A `bibr chew` output directory also contains `.core.json` files that repeat
 the paper IDs. A JSON batch directory includes `run_info.json`.
 
-See the [Metacheck manual](https://www.scienceverse.org/metacheck_book/)
-for installation and the [`report()` reference](https://www.scienceverse.org/metacheck/reference/report.html)
-for reports. To send papers directly to a bibr server, see
+Metacheck's HTML reports need [Pandoc](https://pandoc.org/installing.html),
+which comes with RStudio. If `rmarkdown::pandoc_available()` is `FALSE`,
+install it. See the [Metacheck manual](https://www.scienceverse.org/metacheck_book/)
+and the [`report()` reference](https://www.scienceverse.org/metacheck/reference/report.html).
+To send papers directly to a bibr server, see
 [`convert_bibr()`](https://www.scienceverse.org/metacheck/reference/convert_bibr.html)
 with `backend = "selfhosted"`. Set `BIBR_API_URL` to the server address
 and `BIBR_API_KEY` if it requires a token.

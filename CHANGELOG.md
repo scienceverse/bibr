@@ -61,6 +61,10 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - The export stays at schema 13.0. Text IDs can change when you process a paper again. `xref`
   has a row for every place that cites a work, not one per sentence. The `html` of a table that goes
   on over the page holds one `<table>` per page, as the schema says; bibr joined them before.
+- In Standard mode, `xref` also has rows for citations that bibr finds but cannot link. Their
+  `target_id` is null. `EXPORT_UNMATCHED_CITATIONS=false` leaves them out.
+- `bibr setup` of 0.9.x wrote `WTPSPLIT_MODEL=sat-6l-sm` into your `.env`. Remove the line, or bibr
+  keeps dividing sentences with the old model.
 - If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old table model, remove the setting.
   bibr cannot use that model any more: it logs a warning and rebuilds tables from the positions
   of the words alone.
@@ -93,10 +97,10 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   When enabled alongside `--ocr` or `--xl`, born-digital pages keep native text, headings, captions,
   and accepted AE3-TL tables while routing scans, broken fonts, display formulas, and doubtful tables
   to VLM OCR with automatic text-layer fallback.
-- **Opt-in unmatched author-year citations (`EXPORT_UNMATCHED_CITATIONS=true`, default `false`).**
-  When enabled, emits `xref` rows with `target_id: null` for plausible parenthetical, `et al.`, or
-  co-author citations that lack a bibliography match in papers passing a heuristic bibliography-completeness
-  check.
+- **Citations without a match (`EXPORT_UNMATCHED_CITATIONS`).** `xref` has a row with
+  `target_id: null` for a citation that looks right but has no entry in the reference list: in
+  parentheses, with `et al.`, with two authors, or a number missing from the list. bibr gives them only
+  for papers whose reference list looks complete. This is on in Standard mode and off with `--llm`.
 - **Tables to check.** `VAL_TABLE_SUSPECT` in `extraction.validation.issues` names the tables
   whose numbers may stand in the wrong row or column, with their pages and, in `evidence_ids`,
   their `table_id`. `bibr chew`, `bibr inspect` and the demo show it. It never holds back a result.
@@ -206,6 +210,10 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   of Metacheck's p-value modules in R.
 - Lists of abbreviations and pieces of a figure are no tables.
 
+**Statistics**
+
+- The power of a test is read as printed: `1 − β = .80` was exported as `β = .80`, an error rate of 80%.
+
 **Figures**
 
 - Captions are read to their end, also in two columns, with their notes and panels. More figures have
@@ -215,7 +223,8 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   the last line of a page and the table on the next one, or a figure at the foot of a page and its caption
   on top of the next. Such a table or figure had no label, and its caption stood in the text. A title in
   double spacing under its label is part of the caption, too.
-- "Figure 3" in the text points to the right figure in more papers.
+- "Figure 3" in the text points to the right figure in more papers, also in other languages
+  ("Tabela 2", "рис. 3", "图 1").
 - With `--ocr` and `--xl`, figures and tables of ordinary PDFs keep their labels. The OCR model often
   saw a caption without its label. In 103 papers in which captions had gone wrong, 480 of 489 figures
   have their label, 378 before. A picture such as a forest plot is no longer exported as a table.
@@ -320,6 +329,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   Lists with a lost comma, four initials ("Doe ABCD"), Chinese names or one odd entry are split, too: in 474
   papers kept for this test, 6 lists of several authors stay in one piece, 237 before. Organizations such as
   "Amnesty International" are no longer read as a person. This also holds for BibTeX, RIS and CSL-JSON files.
+- **Citations in more forms.** bibr links names in Chinese characters with a year, reports cited by their
+  title, authors with a middle initial without a full stop, and surnames such as Du or Le. When two
+  references by the same organisation and year fit, it says so and no longer calls the work missing.
 - Powers of ten, values, lists, scales, degrees of freedom, gene names and compound numbers are no
   citations. The marks of affiliations and of the corresponding author no longer point to footnotes.
 
@@ -353,6 +365,14 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 
 ### Fixed: running bibr
 
+- **Scans on a Mac.** Since October, `--ocr` stopped after ten minutes on every Mac where bibr fetches its
+  scan reader itself: with a new release of one of its parts, the reader never got ready.
+- **Scans with llama.cpp**, on computers without a large NVIDIA card. bibr sends one region of a page at
+  a time. More of them only waited for each other, ran into the time limit and had to be read twice.
+- The first run announces what it downloads: the version of each model that this bibr uses, and not the
+  models that only some papers need. "First run: downloading 2 models" came back on every run, and after
+  an update half of the download was missing from the list.
+- `bibr batch --dry-run` says what a run would download, and downloads nothing.
 - Every x86 processor reads a paper the same way. On processors without VNNI (AMD before Zen 4, many Intel
   processors before 2021) sentences were joined, section types changed and years lost. A paper's subject field
   and section types no longer depend on the papers read at the same time.

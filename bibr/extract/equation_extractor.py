@@ -152,6 +152,9 @@ _STAT_SIMPLE_NAMES = (
     # tight "dz" is an integral's differential as often as a d_z.
     r"|r[\s_]?s|d[\s_](?:z|av)"
     r"|Cohen['\u2019]s\s+d(?:\s?(?:z|av))?"  # before its bare "d"
+    # Statistical power, "1 − β = .80", before its bare β: read as β, a power of
+    # .80 became an error rate of .80. The 1 of "Model 1 – β = .25" is a label's.
+    r"|(?<!Model )(?<!Step )(?<!Study )(?<!Block )1\s?[-−–‐‑]\s?β"
     r"|[MNndfzZWUkrpdgβBb]"  # single-letter stats
     r")"
 )

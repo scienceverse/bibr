@@ -504,7 +504,9 @@ def _front_tagger_bundle(model_id: str, revision: str | None) -> Path | None:
     return find_onnx_bundle(model_id, revision, label="front-matter tagger", raise_transient=True)
 
 
-def _preflight_model_overrides(config: ResolvedRunConfig, warn=None) -> str | None:
+def _preflight_model_overrides(
+    config: ResolvedRunConfig, warn=None, *, load: bool = True
+) -> str | None:
     """Fail fast when a model setting changed from its default cannot be loaded.
 
     An override (see :mod:`bibr.utils.model_overrides`) that does not load
@@ -515,6 +517,7 @@ def _preflight_model_overrides(config: ResolvedRunConfig, warn=None) -> str | No
     id, is loaded here as the run loads it, probe included; with every model
     setting at its default nothing is. An override this run never asks is not
     loaded: ``warn`` receives one line for it, naming the setting and why.
+    ``load=False`` (a plan) checks the settings and loads and fetches nothing.
     """
     from bibr.config import Settings, snapshot_settings
     from bibr.run_mode import run_settings
@@ -535,7 +538,7 @@ def _preflight_model_overrides(config: ResolvedRunConfig, warn=None) -> str | No
         return f"Model override problem: the run's settings could not be read ({exc})"
     problems, warnings = check_model_overrides(
         settings,
-        load=True,
+        load=load,
         memory_mode=getattr(config, "memory_mode", None),
         no_llm=getattr(config, "no_llm", False) is True,
     )

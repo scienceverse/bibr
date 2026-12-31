@@ -170,10 +170,18 @@ def _local_region_limit(settings: GlobalSettings, backend: str) -> int:
     path previously ignored entirely, leaving a managed continuous-batching
     server under-subscribed (PaddleOCR-VL's vLLM is launched with
     ``--max-num-seqs 12`` against a client cap of 6).
+
+    bibr starts llama.cpp with a single slot, so it gets one region at a time
+    unless the user set a limit. More only queue there, against the client's
+    read timeout: on a CPU, 16 at once lost 7 of the 72 regions of a six-page
+    scan. ``LlamaCppOcrClient`` clamps the same two settings, but on its own
+    copy of them, which this path does not see.
     """
     ocr = settings.ocr
     if backend in CONCURRENT_MANAGED_OCR_BACKENDS:
         return max(1, ocr.max_concurrent_regions)
+    if backend == "glm-llama" and not ocr.user_set_concurrency:
+        return 1
     return max(1, min(ocr.concurrent_regions_per_file, ocr.max_concurrent_regions))
 
 

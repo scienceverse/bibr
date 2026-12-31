@@ -214,7 +214,7 @@ def _remote_options(args: Any, console: Any) -> Any:
 def _local_options(args: Any, console: Any) -> Any:
     """Resolve the local pipeline exactly as ``bibr chew`` does; ``None`` on error."""
     from bibr.batch.runner import LocalOptions
-    from bibr.local.cli.dry_run import announce_downloads
+    from bibr.local.cli.dry_run import announce_downloads, download_plan_lines
     from bibr.local.cli.run_config import (
         _apply_runtime_settings,
         _preflight_front_tagger,
@@ -237,8 +237,14 @@ def _local_options(args: Any, console: Any) -> Any:
     warned = False
     announced = False
 
+    def announce(files: Sequence[Path]) -> None:
+        nonlocal announced
+        if not announced:
+            announced = True
+            announce_downloads(config, files, console)
+
     def preflight(files: Sequence[Path]) -> str | None:
-        nonlocal announced, warned
+        nonlocal warned
         if any(f.suffix.lower() == ".pdf" for f in files):
             opencv_problem = _preflight_opencv()
             if opencv_problem is not None:
@@ -250,20 +256,23 @@ def _local_options(args: Any, console: Any) -> Any:
             problem = _preflight_ocr_runtime(config)
             if problem is not None:
                 return problem
-        if any(f.suffix.lower() in (".pdf", ".docx") for f in files):
+        # A plan fetches and loads nothing, and the front-matter tagger's check
+        # fetches it on a first run. The notice comes before that check, and after
+        # the ones above: a run that cannot start has downloaded nothing.
+        if not args.dry_run and any(f.suffix.lower() in (".pdf", ".docx") for f in files):
+            announce(files)
             problem = _preflight_front_tagger(config)
             if problem is not None:
                 return problem
         # Every input kind: a DOCX, XML or HTML paper loads the reference,
         # classifier and statement models too.
-        problem = _preflight_model_overrides(config, warn=lambda m: ui.warn(console, m))
+        problem = _preflight_model_overrides(
+            config, warn=lambda m: ui.warn(console, m), load=not args.dry_run
+        )
         if problem is not None:
             return problem
-        if not announced:
-            # Once, and after the checks above: a run that cannot start has
-            # downloaded nothing to announce.
-            announced = True
-            announce_downloads(config, files, console)
+        if not args.dry_run:
+            announce(files)
         return None
 
     return LocalOptions(
@@ -271,6 +280,7 @@ def _local_options(args: Any, console: Any) -> Any:
         batch_size=config.chunk_size,
         stages=config.active_stages(),
         summary=_local_summary(config),
+        downloads=lambda files: download_plan_lines(config, files),
         preflight=preflight,
     )
 
