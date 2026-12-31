@@ -190,11 +190,14 @@ _LHS_PATTERN = _DELTA + r"(?:" + _STAT_WITH_DF.pattern + r"|" + _STAT_SIMPLE_NAM
 # ---------------------------------------------------------------------------
 
 # A power of ten written with its exponent: "10^-5", OCR LaTeX "10^{-5}",
-# "10**-5", or Unicode superscripts "10⁻⁵". Appended to a literal "10".
+# "10**-5", Unicode superscripts "10⁻⁵", or mixed superscript + ASCII digits
+# ("10⁻5", "10⁻²0", "10⁻¹2") without absorbing trailing citation superscripts
+# after an ASCII exponent ("10−6¹,²"). Appended to a literal "10".
 _POWER = (
     r"(?:\s*(?:\^|\*\*)\s*"
     r"(?:\{\s*[+−–‐‑-]?\s*\d+\s*\}|\(\s*[+−–‐‑-]?\s*\d+\s*\)|[+−–‐‑-]?\s*\d+)"
-    r"|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
+    r"|[⁺⁻](?:[⁰¹²³⁴⁵⁶⁷⁸⁹]+\d*|\d+)"
+    r"|[⁰¹²³⁴⁵⁶⁷⁸⁹]+\d*)"
 )
 
 # Mixed Latin-1 superscript + ASCII exponent digits ("²0", "¹07") without

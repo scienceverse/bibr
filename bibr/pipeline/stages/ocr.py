@@ -885,7 +885,17 @@ async def _ocr_page_regions_impl(
                     retried_alnum < 0.5 * first_alnum
                     and not reread_holds_first(effective_first, effective_retried)
                 )
-                or (cut_retried is not None and cut_first is None)
+                # A looping retry loses against a clean non-looping first pass when it
+                # holds less text or would not be trimmed downstream (finish_reason != "length").
+                # A first pass that was mostly control chars still yields to a complete retry.
+                or (
+                    cut_retried is not None
+                    and cut_first is None
+                    and (
+                        retried_alnum < first_alnum
+                        or getattr(retried, "finish_reason", None) != "length"
+                    )
+                )
             ):
                 return result
             return retried

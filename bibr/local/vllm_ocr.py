@@ -189,19 +189,27 @@ class VllmOcrServer:
                 )
                 self._wait_until_ready()
             except BaseException:
-                self.shutdown()
+                # Preserve _local_media_dir across an offline->online uv retry;
+                # terminal failure cleans it up in the outer handler below.
+                self.shutdown(keep_media_dir=True)
                 raise
 
-        if uses_uv and not user_set_uv_offline:
-            try:
-                _spawn_and_wait(offline_uv=True)
-            except RuntimeError as exc:
-                if not is_uv_offline_cache_miss(exc):
-                    raise
-                logger.info("vLLM OCR is not yet in uv's local cache; retrying online to fetch it")
+        try:
+            if uses_uv and not user_set_uv_offline:
+                try:
+                    _spawn_and_wait(offline_uv=True)
+                except RuntimeError as exc:
+                    if not is_uv_offline_cache_miss(exc):
+                        raise
+                    logger.info(
+                        "vLLM OCR is not yet in uv's local cache; retrying online to fetch it"
+                    )
+                    _spawn_and_wait(offline_uv=False)
+            else:
                 _spawn_and_wait(offline_uv=False)
-        else:
-            _spawn_and_wait(offline_uv=False)
+        except BaseException:
+            self._cleanup_local_media_dir()
+            raise
         register_server_key(self.base_url, self.api_key)
 
     @staticmethod
@@ -392,12 +400,13 @@ class VllmOcrServer:
             self._local_media_dir = None
             shutil.rmtree(media_dir, ignore_errors=True)
 
-    def shutdown(self) -> None:
+    def shutdown(self, *, keep_media_dir: bool = False) -> None:
         """Terminate the owned process group and close its log handle."""
         self._sleeping = False
         if self._process is None:
             self._close_stderr_fh()
-            self._cleanup_local_media_dir()
+            if not keep_media_dir:
+                self._cleanup_local_media_dir()
             return
         process, self._process = self._process, None
         if self.api_key:
@@ -417,7 +426,8 @@ class VllmOcrServer:
                 process.wait(timeout=5)
         finally:
             self._close_stderr_fh()
-            self._cleanup_local_media_dir()
+            if not keep_media_dir:
+                self._cleanup_local_media_dir()
         logger.info("PaddleOCR-VL vLLM server shut down")
 
 

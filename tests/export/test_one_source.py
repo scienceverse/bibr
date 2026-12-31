@@ -234,4 +234,21 @@ def test_cli_references_does_not_overwrite_existing_bibliography_with_empty_outp
         == 1
     )
     assert target.read_bytes() == original_bytes
-    assert "no references found" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "no references found" in err
+    assert "require_exports=False" not in err
+
+    # Repeating an already-empty bibliography succeeds idempotently.
+    assert write_references(no_refs, fresh).references == 0
+    assert (
+        run_references(
+            SimpleNamespace(
+                inputs=[str(no_refs_file)],
+                out=str(fresh),
+                format=None,
+                prefer="printed",
+                no_check_note=False,
+            )
+        )
+        == 0
+    )

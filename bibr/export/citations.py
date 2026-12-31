@@ -980,13 +980,19 @@ def write_references(
     if enforce_non_empty and not exports:
         raise NoExportsError(tuple(skipped))
     text, count = render_references(exports, fmt, prefer=prefer, check_note=check_note)
-    if require_exports is not False and existing_target and count == 0:
+    if (
+        require_exports is not False
+        and existing_target
+        and count == 0
+        and target.is_file()
+        and target.read_bytes().strip() not in (b"", text.encode("utf-8").strip())
+    ):
         raise NoExportsError(
             tuple(skipped),
             message=(
                 f"no references found in {len(exports)} export(s); refusing to replace "
                 f"existing {target.name} with an empty bibliography "
-                "(pass require_exports=False to overwrite)"
+                "(delete it first; from Python: require_exports=False)"
             ),
         )
     target.parent.mkdir(parents=True, exist_ok=True)

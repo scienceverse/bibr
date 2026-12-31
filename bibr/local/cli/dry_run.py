@@ -378,6 +378,21 @@ def _holds_commit(repo: "CachedRepoInfo", commit: str | None) -> bool:
     return bool(_matching_revisions(repo, commit))
 
 
+_RAPID_MLX_OCR_BACKENDS = frozenset({"paddle-rapid-mlx", "glm-rapid-mlx"})
+
+
+def _resolved_ocr_backend(config: ResolvedRunConfig) -> str:
+    """Resolve the concrete primary OCR backend for *config* (e.g. auto ``paddle``)."""
+    backend = config.ocr_backend
+    if backend != "paddle":
+        return backend
+    from bibr.config import Settings
+    from bibr.ocr.registry import resolve_backend_candidates
+
+    candidates = resolve_backend_candidates(backend, Settings, llm_backend=_run_llm_backend(config))
+    return candidates[0].backend if candidates else backend
+
+
 def _configured_cache_dir(
     repo_id: str,
     *,
@@ -386,7 +401,7 @@ def _configured_cache_dir(
 ) -> str | None:
     """The custom Rapid-MLX HF cache dir when *repo_id* is actually read by Rapid-MLX, else None."""
     from bibr.config import Settings
-    from bibr.local.llm_models import REGISTRY, variant_revision
+    from bibr.local.llm_models import REGISTRY
 
     rapid_cache: str | None = None
     if Settings.rapid_mlx.hf_hub_cache:
@@ -395,18 +410,21 @@ def _configured_cache_dir(
         rapid_cache = str(Path(Settings.rapid_mlx.hf_home) / "hub")
     if rapid_cache is None:
         return None
-    # Rapid-MLX cache overrides apply only to Rapid-MLX subprocesses (MLX LLM
-    # builds on rapid-mlx, and Rapid-MLX OCR), never to layout/segmenter/
-    # classifier models, vllm/vllm-mlx, or llama.cpp GGUF models.
-    variant = next((v for m in REGISTRY for v in m.variants if v.hf_id == repo_id), None)
-    if (
-        variant is not None
-        and variant_revision(variant) is not None
-        and variant.platform == "mlx"
-        and llm_backend == "rapid-mlx"
-    ):
+    # Rapid-MLX OCR backends (paddle-rapid-mlx, glm-rapid-mlx, or auto paddle
+    # resolved to Rapid-MLX first) always read Rapid-MLX's cache override,
+    # including custom --ocr-model and independently changed paddle_rapid_mlx_model.
+    if ocr_backend in _RAPID_MLX_OCR_BACKENDS:
         return rapid_cache
-    if ocr_backend == "paddle-rapid-mlx" and repo_id == Settings.ocr.paddle_mlx_model:
+    # Rapid-MLX LLM models (pinned MLX builds, aliases like qwen3.5-4b-4bit,
+    # custom or unpinned MLX repos) read Rapid-MLX's cache override; never
+    # hijack GGUF (:QUANT) or non-MLX registry variants (vLLM/llama.cpp).
+    if llm_backend == "rapid-mlx":
+        aliased = _HF_CACHE_REPO_ALIASES.get(repo_id, repo_id)
+        if ":" in aliased:
+            return None
+        variant = next((v for m in REGISTRY for v in m.variants if v.hf_id == repo_id), None)
+        if variant is not None and variant.platform != "mlx":
+            return None
         return rapid_cache
     return None
 
@@ -519,7 +537,13 @@ def _validate_repo_cache_on_disk(
 
 def _validate_local_bundle(bundle_str: str) -> str:
     """Check that a local bundle path exists and holds valid, non-empty model weights."""
-    from bibr.utils.hf_cache import validate_cached_file, validate_cached_snapshot
+    import os
+
+    from bibr.utils.hf_cache import (
+        _WEIGHT_FILE_SUFFIXES,
+        validate_cached_file,
+        validate_cached_snapshot,
+    )
 
     bundle_path = Path(bundle_str).expanduser()
     if not bundle_path.exists():
@@ -528,8 +552,36 @@ def _validate_local_bundle(bundle_str: str) -> str:
         if problem := validate_cached_file(bundle_path):
             return f"damaged ({bundle_path.name}: {problem})"
         return "available locally"
+    # Validate standard snapshot layout first (including model.safetensors.index.json).
     problem, _damaged = validate_cached_snapshot(bundle_path)
-    if problem is not None:
+    if problem is None:
+        return "available locally"
+    if problem != "no model weight files in snapshot":
+        return f"damaged ({problem})"
+    # User-owned local bundles may keep weights inside a linked sub-folder;
+    # Path.rglob() does not traverse symlinked directories, so follow them here.
+    weight_count = 0
+    seen_dirs: set[tuple[int, int]] = set()
+    try:
+        for dirpath, dirnames, filenames in os.walk(bundle_path, followlinks=True):
+            st = os.stat(dirpath)
+            key = (st.st_dev, st.st_ino)
+            if key in seen_dirs:
+                dirnames[:] = []
+                continue
+            seen_dirs.add(key)
+            for fname in sorted(filenames):
+                fpath = Path(dirpath) / fname
+                suffix = fpath.suffix.lower()
+                if suffix in _WEIGHT_FILE_SUFFIXES:
+                    weight_count += 1
+                if (suffix in _WEIGHT_FILE_SUFFIXES or suffix == ".json") and (
+                    err := validate_cached_file(fpath)
+                ):
+                    return f"damaged ({fpath.name}: {err})"
+    except OSError as exc:
+        return f"damaged (local bundle unreadable: {exc.strerror or type(exc).__name__})"
+    if weight_count == 0:
         return f"damaged ({problem})"
     return "available locally"
 
@@ -894,6 +946,18 @@ def download_total(statuses: list[str]) -> str:
     return f"{len(statuses)} {noun} (about {total}{extra})"
 
 
+def _cache_kwargs_for_row(label: str, config: ResolvedRunConfig) -> dict[str, str | None]:
+    """Backend kwargs scoping custom Rapid-MLX caches strictly to Rapid-MLX OCR/LLM rows."""
+    if label == "LLM weights":
+        return {"llm_backend": config.llm_backend}
+    if label == "OCR weights":
+        resolved_ocr = _resolved_ocr_backend(config)
+        if resolved_ocr in _RAPID_MLX_OCR_BACKENDS:
+            return {"llm_backend": None, "ocr_backend": resolved_ocr}
+        return {"llm_backend": None}
+    return {"llm_backend": None}
+
+
 def model_rows(
     config: ResolvedRunConfig, files: Sequence[Path], *, on_demand: bool
 ) -> list[tuple[str, str, str]]:
@@ -907,19 +971,7 @@ def model_rows(
         config, seg, parse, needs_ocr=".pdf" in suffixes, reads_docx=".docx" in suffixes
     )
     return [
-        (
-            label,
-            repo_id,
-            _hf_cache_status(
-                repo_id,
-                llm_backend=config.llm_backend,
-                **(
-                    {"ocr_backend": config.ocr_backend}
-                    if config.ocr_backend == "paddle-rapid-mlx"
-                    else {}
-                ),
-            ),
-        )
+        (label, repo_id, _hf_cache_status(repo_id, **_cache_kwargs_for_row(label, config)))
         for label, repo_id in specs
         if _on_demand(label, config) == on_demand
     ]
@@ -1177,15 +1229,7 @@ def _print_dry_run_plan(
         out.print("  [dim]none[/dim]")
     downloads: list[str] = []
     for label, repo_id in specs:
-        status = _hf_cache_status(
-            repo_id,
-            llm_backend=config.llm_backend,
-            **(
-                {"ocr_backend": config.ocr_backend}
-                if config.ocr_backend == "paddle-rapid-mlx"
-                else {}
-            ),
-        )
+        status = _hf_cache_status(repo_id, **_cache_kwargs_for_row(label, config))
         if status.startswith("cached") or status == "available locally":
             mark = f"[green]{ui.OK}[/green]"
         elif status.startswith("damaged"):

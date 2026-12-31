@@ -45,6 +45,8 @@ _SAFE_SIGNED_NUM = rf"[+\-‐‑−–]?\s*{_SAFE_UNSIGNED_NUM}"
 # Bounded quantifiers and a single annotation group keep matching strictly O(n).
 _SAFE_SIGNED_CELL_RE = re.compile(
     rf"^[+\-]\s{{0,4}}{_SAFE_UNSIGNED_NUM}"
+    # One star before a bracket stays disarmed: "-0.12*(0.03)" is a product to a spreadsheet.
+    r"(?:\*{2,4}|[†‡§]{1,4})?"
     r"(?:"
     rf"\s{{0,4}}±\s{{0,4}}{_SAFE_UNSIGNED_NUM}"
     rf"|\s{{0,4}}\(\s{{0,4}}{_SAFE_SIGNED_NUM}(?:\s{{0,4}}(?:,|;|to|–|−)\s{{0,4}}{_SAFE_SIGNED_NUM})?\s{{0,4}}\)"

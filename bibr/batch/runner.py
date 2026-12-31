@@ -354,7 +354,8 @@ def _pending_force_pass(
 
     A ``--force`` run writes its target ``paper_ids`` and ``run_ids`` into
     ``run_info.json`` before starting and marks ``completed=True`` once all
-    planned papers settle or reach the retry cap. If it is interrupted, hits
+    planned papers settle (or reach the retry cap without a pre-pass ``ok``;
+    capped refreshes after a prior ``ok`` keep the pass open for ``--retry-failed``). If it is interrupted, hits
     ``--deadline``, or is killed, a subsequent plain resume (without ``--force``)
     automatically finishes the remaining papers while respecting the 3-attempt cap
     on repeated crashes and model-override fallbacks.

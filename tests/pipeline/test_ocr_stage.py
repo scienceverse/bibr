@@ -2026,6 +2026,49 @@ async def test_looping_corruption_retry_with_matching_prefix_preserves_first_pas
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "readable", ["The", "The sample was drawn from three cities."], ids=["word", "sentence"]
+)
+async def test_complete_looping_retry_beats_mostly_corrupted_first_pass(readable):
+    """When the first pass lost almost everything to control chars, a complete retry wins."""
+    from PIL import Image, ImageDraw
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    page = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(page)
+    for y in range(20, 390, 24):
+        draw.rectangle((20, y, 380, y + 12), fill="black")
+    top = "The sample was drawn from three cities. We asked 1,200 people and 1,034 answered."
+    bottom = "Those who did not answer were older on average. We weighted all analyses by age."
+    answers = iter(
+        [
+            OcrText(readable + "\x00" * 40, finish_reason="stop"),
+            OcrText(f"{top} {bottom}" + " the risk of" * 120, finish_reason="length"),
+            OcrText(top, finish_reason="stop"),
+            OcrText(bottom, finish_reason="stop"),
+        ]
+    )
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return next(answers)
+
+    out = await ocr_page_regions(
+        page,
+        [{"label": "text", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}],
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+    )
+
+    assert out[0]["content"].split() == f"{top} {bottom}".split()
+
+
+@pytest.mark.asyncio
 async def test_looping_corruption_retry_on_short_crop_preserves_first_pass():
     """A length-limited looping corruption retry must not replace readable first-pass text."""
     from PIL import Image

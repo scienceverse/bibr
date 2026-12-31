@@ -1564,6 +1564,59 @@ def test_structural_validators_reject_empty_truncated_and_uncontained_artifacts(
     p_bad_shape.write_bytes(struct.pack("<Q", len(bad_shape_hdr)) + bad_shape_hdr + b"\x00")
     assert validate_cached_file(p_bad_shape) is not None
 
+    # Structurally broken safetensors headers (missing dtype/shape, unknown dtype, overlap, trailing bytes).
+    for idx, (hdr_obj, data_len) in enumerate(
+        (
+            ({"w": {"data_offsets": [0, 0]}}, 0),
+            ({"w": {"dtype": "F32", "data_offsets": [0, 4]}}, 4),
+            ({"w": {"shape": [1], "data_offsets": [0, 4]}}, 4),
+            ({"w": {"dtype": "XYZ", "shape": [1], "data_offsets": [0, 4]}}, 4),
+            (
+                {
+                    "a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+                    "b": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+                },
+                4,
+            ),
+            ({"w": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}, 5),
+        )
+    ):
+        hdr_bytes = json.dumps(hdr_obj).encode("utf-8")
+        p_st_bad = tmp_path / f"bad_st_{idx}.safetensors"
+        p_st_bad.write_bytes(struct.pack("<Q", len(hdr_bytes)) + hdr_bytes + b"\x00" * data_len)
+        assert validate_cached_file(p_st_bad) is not None, hdr_obj
+
+    # Valid zero-size tensor + valid F32 tensor passes.
+    zero_ok_hdr = json.dumps(
+        {
+            "empty": {"dtype": "F32", "shape": [0], "data_offsets": [0, 0]},
+            "w": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+        }
+    ).encode("utf-8")
+    p_st_ok = tmp_path / "ok_zero_tensor.safetensors"
+    p_st_ok.write_bytes(struct.pack("<Q", len(zero_ok_hdr)) + zero_ok_hdr + b"\x00" * 4)
+    assert validate_cached_file(p_st_ok) is None
+
+    # Newer llama.cpp GGML type (e.g. 40 / 143) with present weight byte passes, while 9999 fails.
+    gguf_new_type = (
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+        + struct.pack("<Q", 1)
+        + b"w"
+        + struct.pack("<IQIQ", 1, 4, 40, 0)
+    )
+    p_ntype = tmp_path / "new_type.gguf"
+    p_ntype.write_bytes(gguf_new_type + b"\x00" * 64)
+    assert validate_cached_file(p_ntype) is None
+
+    # Local bundle with weights inside a linked sub-folder is available locally.
+    linked_target = tmp_path / "real_weights_dir"
+    linked_target.mkdir()
+    (linked_target / "model.onnx").write_bytes(_valid_onnx_bytes())
+    bundle_with_link = tmp_path / "linked_bundle"
+    bundle_with_link.mkdir()
+    (bundle_with_link / "onnx").symlink_to(linked_target)
+    assert _hf_cache_status(f"local bundle: {bundle_with_link}") == "available locally"
+
     # GGUF zero-dimension tensor and unsupported tensor type are rejected.
     gguf_zero_dim = (
         struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
@@ -1660,3 +1713,98 @@ def test_local_bundle_rapid_mlx_cache_scoping_and_refs_main_authority(
     assert _hf_cache_status(unpinned_repo).startswith("will download")
     _cache_snapshot(default_hub, unpinned_repo, main_rev, "model.safetensors")
     assert _hf_cache_status(unpinned_repo) == "cached"
+
+
+def test_rapid_mlx_cache_scoping_covers_all_rapid_mlx_ocr_and_llm_roles(
+    fresh_machine, tmp_path, monkeypatch
+):
+    """GLM Rapid-MLX, auto Paddle (Rapid-MLX primary), custom --ocr-model, changed
+    paddle_rapid_mlx_model, and Rapid-MLX LLM aliases all inspect & repair Rapid-MLX's
+    cache, while MLX-VLM stays on the default cache."""
+    import platform
+    import sys
+
+    from rich.console import Console
+
+    from bibr.config import Settings
+    from bibr.local.cli import models
+    from bibr.local.cli.dry_run import _HF_CACHE_REPO_ALIASES
+
+    default_hub = fresh_machine
+    rapid_hub = tmp_path / "rapid_hub"
+    default_hub.mkdir(parents=True, exist_ok=True)
+    rapid_hub.mkdir()
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_hub_cache", str(rapid_hub))
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_home", None)
+
+    rev = "a" * 40
+    good_st = _valid_safetensors_bytes()
+    bad_st = good_st[:-2]
+
+    def populate(repo_id: str, *, default_good: bool, rapid_good: bool) -> None:
+        bare = _HF_CACHE_REPO_ALIASES.get(repo_id, repo_id)
+        for hub, good in ((default_hub, default_good), (rapid_hub, rapid_good)):
+            _cache_snapshot(hub, bare, rev, "model.safetensors", data=good_st if good else bad_st)
+            refs = hub / f"models--{bare.replace('/', '--')}" / "refs"
+            refs.mkdir(exist_ok=True)
+            (refs / "main").write_text(rev, encoding="utf-8")
+
+    # 1. --ocr glm-rapid-mlx -> reads rapid_hub
+    populate(Settings.ocr.rapid_mlx_model, default_good=True, rapid_good=False)
+    cfg_glm = models._resolve_config(["--ocr", "glm-rapid-mlx"])
+    ocr_row_glm = next(r for r in sum(models._rows(cfg_glm), []) if r[0] == "OCR weights")
+    assert ocr_row_glm[2].startswith("damaged")
+
+    # 2. --ocr paddle with Rapid-MLX primary on Darwin/arm64 -> reads rapid_hub
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    populate(Settings.ocr.paddle_rapid_mlx_model, default_good=True, rapid_good=False)
+    cfg_auto = models._resolve_config(["--ocr", "paddle"])
+    ocr_row_auto = next(r for r in sum(models._rows(cfg_auto), []) if r[0] == "OCR weights")
+    assert ocr_row_auto[2].startswith("damaged")
+
+    # 3. --ocr paddle-mlx-vlm -> stays on default_hub (cached even when rapid_hub is damaged)
+    cfg_vlm = models._resolve_config(["--ocr", "paddle-mlx-vlm"])
+    ocr_row_vlm = next(r for r in sum(models._rows(cfg_vlm), []) if r[0] == "OCR weights")
+    assert ocr_row_vlm[2] == "cached"
+
+    # 4. --ocr paddle-rapid-mlx --ocr-model my-org/Paddle_alt -> reads rapid_hub
+    populate("my-org/Paddle_alt", default_good=True, rapid_good=False)
+    cfg_alt = models._resolve_config(
+        ["--ocr", "paddle-rapid-mlx", "--ocr-model", "my-org/Paddle_alt"]
+    )
+    ocr_row_alt = next(r for r in sum(models._rows(cfg_alt), []) if r[0] == "OCR weights")
+    assert ocr_row_alt[2].startswith("damaged")
+
+    # 5. Independently changed paddle_rapid_mlx_model -> reads rapid_hub
+    monkeypatch.setattr(Settings.ocr, "paddle_rapid_mlx_model", "my-org/Paddle_custom_setting")
+    populate("my-org/Paddle_custom_setting", default_good=True, rapid_good=False)
+    cfg_changed = models._resolve_config(["--ocr", "paddle-rapid-mlx"])
+    ocr_row_changed = next(r for r in sum(models._rows(cfg_changed), []) if r[0] == "OCR weights")
+    assert ocr_row_changed[2].startswith("damaged")
+
+    # 6. --xl --llm rapid-mlx with alias (qwen3.5-4b-4bit) -> reads rapid_hub
+    monkeypatch.setattr(Settings.llm, "local_model", "qwen3.5-4b-4bit")
+    populate("qwen3.5-4b-4bit", default_good=True, rapid_good=False)
+    cfg_llm = models._resolve_config(["--xl", "--llm", "rapid-mlx"])
+    llm_row = next(r for r in sum(models._rows(cfg_llm), []) if r[0] == "LLM weights")
+    assert llm_row[2].startswith("damaged")
+
+    # 7. Repair targets rapid_hub (not default_hub) for Rapid-MLX OCR & LLM rows.
+    asked: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        "huggingface_hub.hf_hub_download",
+        lambda repo_id, filename, *, revision, cache_dir, force_download=False: asked.append(
+            (repo_id, filename, cache_dir)
+        ),
+    )
+    models._refetch_damaged_files([ocr_row_alt], cfg_alt, Console())
+    models._refetch_damaged_files([llm_row], cfg_llm, Console())
+    assert asked == [
+        ("my-org/Paddle_alt", "model.safetensors", str(rapid_hub)),
+        (
+            _HF_CACHE_REPO_ALIASES["qwen3.5-4b-4bit"],
+            "model.safetensors",
+            str(rapid_hub),
+        ),
+    ]

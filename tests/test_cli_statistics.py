@@ -336,6 +336,11 @@ def test_csv_cell_stays_linear_on_long_signed_strings():
     list(statistics_rows({"stat": [{"lhs": "t", "comp": "=", "rhs": " " * 3_000 + "x"}]}))
     assert time.perf_counter() - t0 < 0.2
     assert csv_cell("-1,234.5") == "-1,234.5"
+    assert csv_cell("-0.4619*** (0.1132)") == "-0.4619*** (0.1132)"
+    assert csv_cell("-0.46** [−0.61, −0.31]") == "-0.46** [−0.61, −0.31]"
+    assert csv_cell("-0.46† (0.11)") == "-0.46† (0.11)"
+    assert csv_cell("-0.12*(0.03)") == "'-0.12*(0.03)"
+    assert csv_cell("-0.46*** (0.11)*3") == "'-0.46*** (0.11)*3"
 
 
 def test_decimal_commas_ranges_and_scientific_p_values_end_to_end():
@@ -356,6 +361,13 @@ def test_decimal_commas_ranges_and_scientific_p_values_end_to_end():
         ("p = ,05", ".05", True),
         ("p = ,005", ".005", True),
         ("p = 1,234 × 10^-5", "1.234e-5", True),
+        ("p = 10⁻5", "1e-5", True),
+        ("p = 10⁻²0", "1e-20", True),
+        ("p = 10⁻¹2", "1e-12", True),
+        ("p = 2×10⁻5", "2e-5", True),
+        ("p = 2×10⁻²0", "2e-20", True),
+        ("p = 4×10-²0", "4e-20", True),
+        ("p = 10⁻⁵", "1e-5", True),
     ]
     extractor = EquationExtractor()
     for text, expected_value, expected_is_p in cases:

@@ -92,7 +92,11 @@ def run_references(args: Any) -> int:
         warn_skipped(console, exc.skipped)
         warn_failed_in_inputs(console, list(args.inputs or []))
         if "no references found" in str(exc):
-            ui.error(console, escape(str(exc)))
+            msg = str(exc).replace(
+                "(delete it first; from Python: require_exports=False)",
+                "(delete it first or write to a new path)",
+            )
+            ui.error(console, escape(msg))
         else:
             ui.error(console, "No bibr exports among the inputs; nothing written.")
         return 1

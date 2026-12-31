@@ -451,7 +451,7 @@ def _validate_safetensors_file(path: Path, size: int) -> str | None:
     if not isinstance(header, dict):
         return "invalid safetensors header"
     tensor_count = 0
-    max_end = 0
+    intervals: list[tuple[int, int, str]] = []
     for key, value in header.items():
         if key == "__metadata__":
             continue
@@ -468,26 +468,35 @@ def _validate_safetensors_file(path: Path, size: int) -> str | None:
         ):
             return f"invalid tensor offsets for {key!r}"
         dtype = value.get("dtype")
+        if not isinstance(dtype, str) or dtype not in _SAFETENSORS_DTYPE_BYTES:
+            return f"unsupported or missing tensor dtype {dtype!r} for {key!r}"
         shape = value.get("shape")
-        if shape is not None:
-            if not isinstance(shape, list) or not all(
-                isinstance(d, int) and not isinstance(d, bool) and d >= 0 for d in shape
-            ):
-                return f"invalid tensor shape for {key!r}"
-            if isinstance(dtype, str) and dtype in _SAFETENSORS_DTYPE_BYTES:
-                expected_nbytes = math.prod(shape) * _SAFETENSORS_DTYPE_BYTES[dtype]
-                if offsets[1] - offsets[0] != expected_nbytes:
-                    return (
-                        f"tensor {key!r} byte length {offsets[1] - offsets[0]} "
-                        f"does not match {dtype}{shape} ({expected_nbytes} bytes)"
-                    )
-        if offsets[1] > max_end:
-            max_end = offsets[1]
+        if not isinstance(shape, list) or not all(
+            isinstance(d, int) and not isinstance(d, bool) and d >= 0 for d in shape
+        ):
+            return f"missing or invalid tensor shape for {key!r}"
+        expected_nbytes = math.prod(shape) * _SAFETENSORS_DTYPE_BYTES[dtype]
+        if offsets[1] - offsets[0] != expected_nbytes:
+            return (
+                f"tensor {key!r} byte length {offsets[1] - offsets[0]} "
+                f"does not match {dtype}{shape} ({expected_nbytes} bytes)"
+            )
+        intervals.append((offsets[0], offsets[1], key))
     if tensor_count == 0:
         return "empty safetensors (no tensors)"
-    expected = 8 + header_len + max_end
+    intervals.sort(key=lambda item: (item[0], item[1]))
+    cursor = 0
+    for start, end, key in intervals:
+        if start < cursor:
+            return f"overlapping tensor offsets for {key!r}"
+        if start > cursor:
+            return f"gap in safetensors data before {key!r}"
+        cursor = end
+    expected = 8 + header_len + cursor
     if expected > size:
         return f"truncated safetensors (expected {expected} bytes, got {size})"
+    if expected < size:
+        return f"trailing uncovered safetensors data (expected {expected} bytes, got {size})"
     return None
 
 
@@ -543,7 +552,10 @@ def _gguf_tensor_bytes(dims: Sequence[int], ggml_type: int) -> int | None:
         return 0
     info = _GGML_TYPE_INFO.get(ggml_type)
     if info is None:
-        return None
+        # Newer llama.cpp releases add GGML enum values (e.g. 40-43, 143).
+        # Reject clearly corrupt IDs (> 255), while requiring at least 1 byte
+        # at the tensor offset for newer plausible GGML types.
+        return 1 if ggml_type <= 255 else None
     block_elems, block_bytes = info
     return ((n_elements + block_elems - 1) // block_elems) * block_bytes
 

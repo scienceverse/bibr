@@ -432,3 +432,76 @@ def test_vllm_uv_launch_tries_offline_first_and_retries_online_even_with_hf_hub_
     assert seen_envs[0]["UV_OFFLINE"] == "1"
     assert seen_envs[1]["HF_HUB_OFFLINE"] == "1"
     assert "UV_OFFLINE" not in seen_envs[1]
+
+
+def test_vllm_ocr_uv_retry_preserves_local_media_dir_and_cleans_up_on_shutdown(
+    tmp_path, monkeypatch
+):
+    """VllmOcrServer offline->online uv retry must keep --allowed-local-media-path alive."""
+    from pathlib import Path
+
+    from huggingface_hub import constants
+
+    from bibr.local import vllm_ocr as mod
+
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(mod, "guard_managed_server_port", lambda *_a, **_k: False)
+    monkeypatch.setattr(mod, "register_server_key", lambda *_a, **_k: None)
+    monkeypatch.setattr(mod, "unregister_server_key", lambda *_a, **_k: None)
+    monkeypatch.setattr(mod, "pause_startup_poll", lambda *_a, **_k: None)
+    monkeypatch.setattr(mod.os, "killpg", MagicMock(), raising=False)
+    monkeypatch.setattr("bibr.ocr.registry.paddle_vllm_unavailable_reason", lambda: None)
+    monkeypatch.setattr("bibr.local.vllm_ocr.paddle_vllm_gpu_memory_utilization", lambda **_k: 0.4)
+    monkeypatch.setattr(
+        mod.VllmOcrServer,
+        "_resolve_launch_cmd",
+        staticmethod(lambda _m: ["uv", "tool", "run", "vllm", "serve", "m"]),
+    )
+
+    shm_stub = tmp_path / "shm"
+    shm_stub.mkdir()
+    real_mkdtemp = mod.tempfile.mkdtemp
+    monkeypatch.setattr(
+        mod.tempfile,
+        "mkdtemp",
+        lambda prefix="bibr-ocr-", dir=None: real_mkdtemp(prefix=prefix, dir=str(shm_stub)),
+    )
+
+    spawns: list[tuple[list[str], dict[str, str], bool]] = []
+
+    def fake_popen(cmd, **kwargs):
+        media_idx = cmd.index("--allowed-local-media-path")
+        media_path = Path(cmd[media_idx + 1])
+        spawns.append((list(cmd), dict(kwargs["env"]), media_path.is_dir()))
+        proc = MagicMock()
+        if len(spawns) == 1:
+            proc.poll.return_value = 1
+            proc.returncode = 1
+        else:
+            proc.poll.return_value = None
+            proc.returncode = None
+        return proc
+
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(
+        mod.VllmOcrServer,
+        "_read_stderr_tail",
+        lambda _self: "vllm was not found in the cache (network connectivity is disabled)",
+    )
+    monkeypatch.setattr(
+        mod,
+        "request_bytes",
+        lambda _url, **_kw: (200, "OK", b'{"data":[{"id":"paddle-ocr-vl-1.8"}]}'),
+    )
+
+    server = mod.VllmOcrServer(port=8789)
+    assert len(spawns) == 2
+    assert spawns[0][1]["UV_OFFLINE"] == "1" and spawns[0][2] is True
+    assert "UV_OFFLINE" not in spawns[1][1] and spawns[1][2] is True
+    media_dir = server.local_media_dir
+    assert media_dir is not None and media_dir.is_dir()
+
+    server.shutdown()
+    assert server.local_media_dir is None
+    assert not media_dir.exists()
