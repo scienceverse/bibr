@@ -68,7 +68,6 @@ def settings(monkeypatch):
 
     monkeypatch.setattr(llama_cpp, "find_llama_server", lambda: ["llama-server"])
     monkeypatch.setattr(llama_cpp, "supported_flags", lambda prefix: frozenset())
-    monkeypatch.setattr(llama_cpp, "probe_backend_kind", lambda *a, **k: "cpu")
     monkeypatch.setattr(rapid_mlx, "_resolve_executable", lambda *a, **k: "/fake/rapid-mlx")
     monkeypatch.setattr(vllm_mlx_runtime, "vllm_mlx_unavailable_reason", lambda: None)
     monkeypatch.setattr(registry, "paddle_vllm_unavailable_reason", lambda **k: None)

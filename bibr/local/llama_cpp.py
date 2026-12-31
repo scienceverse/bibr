@@ -242,7 +242,10 @@ def install_hint(*, platform_name: str | None = None) -> str:
     """One-line install guidance for the current (or given) platform."""
     plat = platform_name if platform_name is not None else sys.platform
     if plat == "win32" or plat.startswith("win"):
-        return "Install with: winget install llama.cpp  (or a CUDA build from the GitHub releases)"
+        return (
+            "Install with: winget install llama.cpp  (without winget, in PowerShell: "
+            "irm https://llama.app/install.ps1 | iex)"
+        )
     if plat == "darwin":
         return (
             "Install llama.cpp with GPU support "
@@ -653,8 +656,7 @@ def _gpu_backend_from_output(probe_args: list[str], combined: str) -> bool | Non
 # Backend kinds in precedence order, each mapped to the markers that identify it
 # in ``--list-devices`` / ``--version`` output. Device *names* (nvidia, geforce,
 # radeon, ...) are deliberately excluded: the Vulkan build lists NVIDIA cards as
-# "Vulkan0: NVIDIA GeForce ...", so a name match would misread Vulkan as CUDA —
-# exactly the case this probe exists to catch.
+# "Vulkan0: NVIDIA GeForce ...", so a name match would misread Vulkan as CUDA.
 _BACKEND_KIND_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cuda", ("ggml_cuda", "cuda")),
     ("hip", ("ggml_hip", "rocm", "hipblas")),
@@ -678,56 +680,6 @@ def _classify_backend_kind(text: str) -> str | None:
         if any(marker in lower for marker in markers):
             return kind
     return None
-
-
-# Cache of probe_backend_kind() results keyed by ``tuple(prefix)``, mirroring
-# ``_HELP_CACHE``: every non-Vulkan build re-execs ``--list-devices``/
-# ``--version`` on each ``LlamaCppServer`` construction otherwise, because
-# ``_warn_cuda_steering_once``'s once-flag only latches when a Vulkan+NVIDIA
-# hint actually fires.
-_BACKEND_KIND_CACHE: dict[tuple[str, ...], str | None] = {}
-
-
-def probe_backend_kind(
-    prefix: list[str] | None = None,
-    *,
-    timeout: float = 8.0,
-) -> str | None:
-    """Return the installed llama.cpp build's GPU backend KIND, or None.
-
-    One of ``"cuda"``, ``"hip"``, ``"metal"``, ``"vulkan"``, ``"sycl"`` or
-    ``"cpu"``; ``None`` when the binary is missing, the probe fails, or the
-    output names no backend. Where :func:`probe_gpu_backend` answers only
-    present/absent, this identifies *which* backend so callers can steer
-    Vulkan-on-NVIDIA users to a faster CUDA build. Prefers ``--list-devices``,
-    then falls back to ``--version``. Result is cached per ``tuple(prefix)``.
-    """
-    cmd_prefix = find_llama_server() if prefix is None else prefix
-    if not cmd_prefix:
-        return None
-
-    key = tuple(cmd_prefix)
-    if key in _BACKEND_KIND_CACHE:
-        return _BACKEND_KIND_CACHE[key]
-
-    kind: str | None = None
-    for probe_args in (["--list-devices"], ["--version"]):
-        try:
-            result = subprocess.run(  # noqa: S603
-                [*cmd_prefix, *probe_args],
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        combined = f"{result.stdout or ''}\n{result.stderr or ''}"
-        kind = _classify_backend_kind(combined)
-        if kind is not None:
-            break
-    _BACKEND_KIND_CACHE[key] = kind
-    return kind
 
 
 #: The oldest llama.cpp build ``bibr setup`` runs its 10–11 GB llama.cpp pair on
@@ -827,7 +779,7 @@ def cuda_llama_server_for_setup(*, timeout: float = 8.0) -> tuple[list[str] | No
     qualifies when its device list shows a working GPU backend (as
     :func:`probe_gpu_backend` reads it: a CUDA build on a driver older than
     its CUDA lists no device, and llama.cpp would run on the CPU), that
-    backend is CUDA (as :func:`probe_backend_kind` reads it) and names a CUDA
+    backend is CUDA (as :func:`_classify_backend_kind` reads it) and names a CUDA
     device (``_CUDA_DEVICE_RE``: output that mentions CUDA only in a library
     that failed to load names none), and its build is at least
     ``LLAMA_CPP_MIN_MEASURED_BUILD``. One ``--list-devices`` and one
@@ -849,8 +801,6 @@ def cuda_llama_server_for_setup(*, timeout: float = 8.0) -> tuple[list[str] | No
             gpu = _gpu_backend_from_output(probe_args, run.text)
         if kind is None and run.text is not None:
             kind = _classify_backend_kind(run.text)
-    if kind is not None:
-        _BACKEND_KIND_CACHE.setdefault(tuple(prefix), kind)
     version_run = runs[1][1]
     build = _parse_build_number(version_run.text)
     reason: str | None
@@ -881,53 +831,6 @@ def cuda_llama_server_for_setup(*, timeout: float = 8.0) -> tuple[list[str] | No
     else:
         reason = SETUP_REJECT_NO_BACKEND
     return (prefix, None) if reason is None else (None, reason)
-
-
-def cuda_steering_hint(kind: str | None) -> str | None:
-    """Steer Vulkan-on-NVIDIA users toward a faster CUDA llama.cpp build.
-
-    Returns an actionable message when *kind* is ``"vulkan"`` and an NVIDIA GPU
-    is present (``nvidia-smi`` visible via
-    :func:`bibr.local.llm_models._nvidia_vram_gb`); ``None`` otherwise — no
-    NVIDIA GPU, or a non-Vulkan build where a CUDA swap would not help.
-    """
-    if kind != "vulkan":
-        return None
-    from bibr.local.llm_models import _nvidia_vram_gb
-
-    if _nvidia_vram_gb() is None:
-        return None
-    return (
-        "llama.cpp is the Vulkan build (what `winget install llama.cpp` ships), but an "
-        "NVIDIA GPU is present. A CUDA build is ~1.5-2x faster for bibr's prefill-heavy "
-        "OCR/LLM. Download llama-<ver>-bin-win-cuda-12.4-x64.zip AND "
-        "cudart-llama-bin-win-cuda-12.4-x64.zip from "
-        f"{_LLAMA_CPP_RELEASES_URL}, extract both into one folder, and put it on PATH "
-        "ahead of the winget install. GPUs newer than the GTX 10-series may use the "
-        "cuda-13.x zips instead."
-    )
-
-
-# Fired at most once per process (both server roles share it).
-_cuda_steering_warned = False
-
-
-def _warn_cuda_steering_once(prefix: list[str]) -> None:
-    """Log the Vulkan→CUDA steering hint once per process (log-only, never raises).
-
-    A probe failure must never break a server that already started healthily.
-    """
-    global _cuda_steering_warned
-    if _cuda_steering_warned:
-        return
-    try:
-        hint = cuda_steering_hint(probe_backend_kind(prefix))
-    except Exception:  # noqa: BLE001 - a steering probe must not fail startup
-        return
-    if hint is None:
-        return
-    _cuda_steering_warned = True
-    logger.warning("%s", hint)
 
 
 def log_offload_status(stderr: str) -> None:
@@ -1135,9 +1038,6 @@ class LlamaCppServer:
             raise
         register_server_key(self.base_url, self.api_key)
         self._n_slots = _n_slots_from_argv(launched)
-        # Server is healthy — nudge Vulkan-on-NVIDIA users toward CUDA (log-only,
-        # once per process, both roles). Never blocks or fails startup.
-        _warn_cuda_steering_once(prefix)
 
     def _launch(self, cmd: list[str], popen_kwargs: dict, startup_timeout: int) -> list[str]:
         """Spawn the server and block until healthy; return the launched argv."""

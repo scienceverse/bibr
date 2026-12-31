@@ -126,7 +126,6 @@ def llama_start(monkeypatch):
     popen = MagicMock(return_value=MagicMock())
     monkeypatch.setattr(llama_cpp, "find_llama_server", lambda: ["llama-server"])
     monkeypatch.setattr(llama_cpp, "supported_flags", lambda _prefix: frozenset())
-    monkeypatch.setattr(llama_cpp, "_warn_cuda_steering_once", lambda _prefix: None)
     monkeypatch.setattr(llama_cpp.subprocess, "Popen", popen)
     monkeypatch.setattr(llama_cpp.LlamaCppServer, "_wait_until_healthy", lambda self, _t: None)
 

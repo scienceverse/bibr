@@ -62,36 +62,22 @@ terminal. bibr itself does not need Administrator rights.
 
 ### 2. Install llama.cpp
 
-bibr needs `llama-server` (or the unified `llama` program) on your `PATH`.
-You have two choices:
+Use [one command](scans.md#1-install-the-program-that-runs-the-model). It needs no
+administrator rights. The build that it installs runs on graphics cards through Vulkan, also
+on those from NVIDIA.
 
-- **A CUDA build (faster on NVIDIA).** From the
-  [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases), download
-  both `llama-<version>-bin-win-cuda-12.4-x64.zip` and
-  `cudart-llama-bin-win-cuda-12.4-x64.zip`, extract them into one folder, and
-  add that folder to your `PATH`. GTX 10-series cards need these CUDA 12.4
-  builds; newer cards may use the CUDA 13 zips instead.
-- **winget.** `winget install llama.cpp` is the command `bibr setup` prints.
-  It installs the Vulkan build, which works on NVIDIA cards but is slower than a
-  CUDA build.
+You do not need the CUDA build for an NVIDIA card. We compared the two on an RTX 3090: with
+the CUDA build, bibr read scans 3% faster, and papers with a local language model 5% faster.
+If you have a CUDA build and its `llama-server` is on your `PATH`, bibr uses that one.
 
-If you have both, put the CUDA folder ahead of the winget one in `PATH`, so
-`llama-server` resolves to the CUDA build.
-
-Update your NVIDIA driver, open a new PowerShell window so the new `PATH`
-applies, and check that the GPU and llama.cpp are visible:
-
-```powershell
-nvidia-smi
-Get-Command llama-server
-llama-server --version
-```
+Update the driver of your graphics card, open a new PowerShell window, and run
+`bibr doctor`. It says whether bibr finds llama.cpp.
 
 bibr also reads the `PATH` saved in your Windows user and system settings, so
 it finds a fresh install even in a terminal that was open before it.
 
 Use a recent llama.cpp release. Every llama.cpp run behind bibr's model
-defaults used build 11282 (`llama-server --version` prints the build number),
+defaults used build 11282 (`llama --version` or `llama-server --version` prints it),
 and the models need recent builds. bibr checks the build number only in one
 case on Linux ([below](#nvidia-on-linux)).
 
@@ -183,8 +169,8 @@ Mode
 LLM
   ✓ LLM: not used in standard mode (no provider or key checked)
 OCR
-  ✓ OCR backend: text-layer — no OCR model; born-digital PDFs are read from
-    their embedded text layer
+  ✓ OCR backend: text-layer — bibr reads the text that a PDF holds, without an
+    OCR model
   ✓ Scanned PDFs: add --ocr local to read them with a local model (glm-llama
     can start here)
 Pipeline
@@ -198,8 +184,6 @@ llama.cpp, look for these:
 - `llama.cpp not installed`: neither `llama-server` nor `llama` is on your `PATH`.
 - `llama.cpp looks CPU-only (no CUDA/Metal/Vulkan backend)`: replace it with
   a GPU build.
-- `Vulkan build on an NVIDIA GPU — a CUDA build is faster`: the winget build;
-  switch to the CUDA build as in [step 2](#2-install-llamacpp).
 
 On Linux with the `gpu` extra, the ONNX Runtime line should say `GPU build`.
 
@@ -214,7 +198,7 @@ Plan
   mode       standard + OCR: local metadata extraction, no LLM checks
   ocr        glm-llama · ggml-org/GLM-OCR-GGUF:Q8_0 · cpu
   llm        disabled (standard mode)
-  refs       bibr's own models (geom, ner)
+  refs       bibr's own models
 ...
 Models
   ...

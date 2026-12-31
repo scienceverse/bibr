@@ -31,6 +31,14 @@ You do this once.
     winget install llama.cpp
     ```
 
+    If Windows does not know `winget`, use the installer of llama.cpp itself:
+
+    ```powershell
+    irm https://llama.app/install.ps1 | iex
+    ```
+
+    You need no administrator rights. The program uses your graphics card if it can.
+
 === "macOS"
 
     On a Mac with an Apple chip (M1 or later) there is nothing to install. bibr gets the

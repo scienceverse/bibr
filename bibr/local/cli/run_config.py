@@ -346,10 +346,8 @@ def _preflight_local_backend(backend: str) -> str | None:
     problem = _local_llm_backend_blocker(backend)
     if problem is None and backend == "llama-cpp":
         from bibr.local.llama_cpp import (
-            cuda_steering_hint,
             find_llama_server,
             install_hint,
-            probe_backend_kind,
             probe_gpu_backend,
         )
 
@@ -358,23 +356,14 @@ def _preflight_local_backend(backend: str) -> str | None:
             return None
         # Soft check only — CPU builds are usable but painfully slow; surface
         # that at doctor time rather than hard-failing preflight (users may be
-        # smoke-testing install order before swapping in a CUDA binary).
-        gpu = probe_gpu_backend(prefix)
-        if gpu is False:
+        # smoke-testing install order before swapping in a GPU build).
+        if probe_gpu_backend(prefix) is False:
             import logging
 
             logging.getLogger(__name__).warning(
                 "llama.cpp appears to be a CPU-only build; OCR/LLM will be very slow. %s",
                 install_hint(),
             )
-        else:
-            # Not CPU-only: the Vulkan build runs but is slower than CUDA on
-            # NVIDIA for bibr's prefill-heavy workload — nudge toward CUDA.
-            steer = cuda_steering_hint(probe_backend_kind(prefix))
-            if steer is not None:
-                import logging
-
-                logging.getLogger(__name__).warning("%s", steer)
     return problem
 
 

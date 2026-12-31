@@ -45,17 +45,12 @@ _VULKAN_DEVICES = (
 
 @pytest.fixture(autouse=True)
 def _fresh_probe_caches():
-    caches = (
-        llama_cpp._PROBE_RUN_CACHE,
-        llama_cpp._BACKEND_KIND_CACHE,
-    )
-    saved = [dict(cache) for cache in caches]
-    for cache in caches:
-        cache.clear()
+    cache = llama_cpp._PROBE_RUN_CACHE
+    before = dict(cache)
+    cache.clear()
     yield
-    for cache, before in zip(caches, saved, strict=True):
-        cache.clear()
-        cache.update(before)
+    cache.clear()
+    cache.update(before)
 
 
 def _server(monkeypatch, list_devices, version, *, prefix=_SERVER, on="stderr"):
@@ -274,7 +269,6 @@ def test_one_list_devices_and_one_version_run_answer_every_check(monkeypatch):
     assert llama_cpp.cuda_llama_server_for_setup() == (_SERVER, None)
     assert llama_cpp.cuda_llama_server_for_setup() == (_SERVER, None)
     assert llama_cpp.probe_build_number(_SERVER) == 11282
-    assert llama_cpp.probe_backend_kind(_SERVER) == "cuda"
     assert calls == [[*_SERVER, "--list-devices"], [*_SERVER, "--version"]]
 
 
@@ -289,7 +283,7 @@ def test_the_setup_check_agrees_with_the_runtime_probes(monkeypatch):
     """The CUDA-init failure reads as kind "cuda" but no GPU to the runtime's
     own probes, which is why setup asks for both."""
     _server(monkeypatch, _CUDA_INIT_FAILED + "Available devices:\n", _CUDA_INIT_FAILED)
-    assert llama_cpp.probe_backend_kind(_SERVER) == "cuda"
+    assert llama_cpp._classify_backend_kind(_CUDA_INIT_FAILED) == "cuda"
     assert llama_cpp.probe_gpu_backend(_SERVER) is False
 
 

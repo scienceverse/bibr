@@ -192,10 +192,7 @@ def _check_ocr_backend(
         return
 
     if backend == TEXT_LAYER_BACKEND:
-        ok(
-            "OCR backend: text-layer — no OCR model; born-digital PDFs are read from their "
-            "embedded text layer"
-        )
+        ok("OCR backend: text-layer — bibr reads the text that a PDF holds, without an OCR model")
         ok(_scan_reading_line(Settings, llm_backend))
         return
     # OCR_FALLBACK_TO_TEXT_LAYER=auto: an automatic chain that cannot start here
@@ -391,10 +388,8 @@ def _check_ocr_backend(
             return
     elif resolved == "glm-llama":
         from bibr.local.llama_cpp import (
-            cuda_steering_hint,
             find_llama_server,
             install_hint,
-            probe_backend_kind,
             probe_gpu_backend,
         )
 
@@ -419,14 +414,6 @@ def _check_ocr_backend(
             )
         elif gpu is True:
             label = f"{label} (GPU backend detected)"
-            # The Vulkan build works on NVIDIA but a CUDA build is faster for
-            # bibr's prefill-heavy OCR — surface that as a soft warning.
-            steer = cuda_steering_hint(probe_backend_kind(prefix))
-            if steer is not None:
-                soft_warn = (
-                    f"{label}: Vulkan build on an NVIDIA GPU — a CUDA build is faster",
-                    steer,
-                )
         else:
             label = f"{label} (llama.cpp found; GPU backend not verified)"
     elif resolved in ("glm-http", "serve-http"):
@@ -524,16 +511,32 @@ def _check_device(ok, warn, fail) -> None:
         from bibr.utils.onnx_providers import cuda_provider_available
 
         device = "cuda" if cuda_provider_available() else "cpu"
-        ok(f"Device: {device} (ONNX Runtime; torch not installed)")
+        ok(f"Device: {device} (ONNX Runtime)")
     except Exception as e:  # noqa: BLE001
         fail(f"Device: {e}")
 
 
+def _check_uv(ok, *, platform: str = sys.platform) -> None:
+    """Report uv, or what it would be for. A pip install works without it.
+
+    Only the vLLM and MLX-VLM servers come through uv, and their own checks fail when they
+    need it. Neither runs on Windows.
+    """
+    import shutil
+
+    if shutil.which("uv"):
+        ok("uv available")
+    elif platform != "win32":
+        ok("No uv: only the vLLM and MLX-VLM servers need it (https://docs.astral.sh/uv/)")
+
+
 def _check_native(ok, warn) -> None:
-    """Report optional ``bibr-native`` Cython accelerator binding state."""
-    from bibr.utils.native import format_status
+    """Report the state of the optional ``bibr-native`` accelerators, where they are installed."""
+    from bibr.utils.native import NOT_INSTALLED, format_status
 
     level, msg = format_status()
+    if msg == NOT_INSTALLED:
+        return
     if level == "ok":
         ok(msg)
     else:
@@ -720,10 +723,8 @@ def _check_llm_local_backend(backend: str, model: str, ok, fail) -> None:
         return
     if backend == "llama-cpp":
         from bibr.local.llama_cpp import (
-            cuda_steering_hint,
             find_llama_server,
             install_hint,
-            probe_backend_kind,
             probe_gpu_backend,
         )
 
@@ -740,13 +741,6 @@ def _check_llm_local_backend(backend: str, model: str, ok, fail) -> None:
             )
             return
         if gpu is True:
-            # Vulkan-on-NVIDIA runs but is slower than CUDA for bibr's prefill-
-            # heavy workload; encode the steering hint in the status line (no
-            # warn channel here, same as the CPU-only case above).
-            steer = cuda_steering_hint(probe_backend_kind(prefix))
-            if steer is not None:
-                ok(f"LLM backend: {backend} (Vulkan build on NVIDIA GPU, model={model}) — {steer}")
-                return
             ok(f"LLM backend: {backend} (GPU, managed local server, model={model})")
             return
     ok(f"LLM backend: {backend} (managed local server, model={model})")
@@ -909,16 +903,13 @@ def _check_models_here(ok, warn) -> None:
 
 
 def _check_redis(ok, warn) -> None:
+    """Check a configured Redis. ``bibr serve`` and shared rate limits can use one."""
     from urllib.parse import urlsplit
 
     from bibr.config import Settings
 
     url, password = Settings.redis.url, Settings.redis.password
     if not url:
-        ok(
-            "Redis: not configured "
-            "(optional; for bibr serve and rate limits shared between processes)"
-        )
         return
     try:
         password_in_url = urlsplit(url).password
@@ -1004,18 +995,7 @@ def _run_doctor() -> None:
 
     _check_python(ok, fail)
 
-    import shutil
-
-    if shutil.which("uv"):
-        ok("uv available")
-    else:
-        # A pip install works without uv; only the uv-managed vLLM and MLX-VLM
-        # runners need it, and their checks below fail when they do.
-        warn(
-            "uv not on PATH",
-            hint="Only the uv-managed vLLM and MLX-VLM runners need it. "
-            "Install from https://docs.astral.sh/uv/",
-        )
+    _check_uv(ok)
 
     # --- Configuration -------------------------------------------------------
     ui.section(console, "Configuration")
@@ -1144,7 +1124,7 @@ def _run_doctor() -> None:
         _check_reference_model(ok, fail, ref_settings)
 
     # --- Services --------------------------------------------------------------
-    if config_ok:
+    if config_ok and settings.redis.url:
         ui.section(console, "Services")
         _check_redis(ok, warn)
 
