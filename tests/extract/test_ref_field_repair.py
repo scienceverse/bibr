@@ -930,6 +930,69 @@ def test_colon_closing_a_byline_is_dropped():
     assert "author_trailing_colon" in fired
 
 
+@pytest.mark.parametrize(
+    ("authors", "text", "expected"),
+    [
+        # Vancouver: the comma stands before "et al."
+        (
+            "Wielgosz A, Jaffey J, Williams K",
+            "Wielgosz A, Jaffey J, Williams K, et al. Atlas of Cardiovascular Health. 2011.",
+            "Wielgosz A, Jaffey J, Williams K, et al.",
+        ),
+        # Nature: a space only, before a title
+        (
+            "Deppe, U.",
+            "Deppe, U. et al. A title of its own. Nature 326, 1-2 (1987).",
+            "Deppe, U. et al.",
+        ),
+        # the last initial lost its full stop, which is printed before "et al."
+        (
+            "Sharma, N",
+            "Sharma, N. et al. The emergence of transcriptional identity. Nature 574 (2019).",
+            "Sharma, N. et al.",
+        ),
+        # the tagger kept the comma
+        (
+            "R. Zheng,",
+            "R. Zheng, et al., Cancer incidence and mortality in China, J. Cancer 2 (2022) 1-9.",
+            "R. Zheng, et al.",
+        ),
+        # a line break inside the byline and before "et al", which has no full stop
+        (
+            "Johnell O, Kanis JA, Odén A",
+            "Johnell O, Kanis JA,\nOdén A,\net al: Mortality after fracture. Bone. 2004;15:38-42.",
+            "Johnell O, Kanis JA, Odén A, et al",
+        ),
+        ("Eugene, S.K.", "Eugene, S.K., et. al., 2015. Montreal.", "Eugene, S.K., et. al."),
+        ("Li L", "Li L & et al. Guidelines for care. 2016.", "Li L & et al."),
+    ],
+)
+def test_et_al_printed_after_the_last_name_stays_in_the_author_list(authors, text, expected):
+    fields, fired = _repair({"authors": authors, "title": "x"}, text)
+    assert fields["authors"] == expected
+    assert "author_et_al" in fired
+
+
+@pytest.mark.parametrize(
+    ("authors", "text"),
+    [
+        # already there
+        ("Smith J, et al.", "Smith J, et al. A study of et al. J Tests. 2019."),
+        # a complete list
+        ("Smith J, Brown K", "Smith J, Brown K. A study. J Tests. 2019."),
+        # "et al." later in the entry belongs to something else
+        ("Smith J", "Smith J. A reply to Brown et al. J Tests. 2019."),
+        # a word that only starts like it
+        ("Smith J", "Smith J, et alia res. J Tests. 2019."),
+        ("Brown K", "Brown K. Et aliud. J Tests. 2019."),
+    ],
+)
+def test_et_al_is_added_only_where_it_closes_the_byline(authors, text):
+    fields, fired = _repair({"authors": authors, "title": "x"}, text)
+    assert fields["authors"] == authors
+    assert "author_et_al" not in fired
+
+
 def test_line_break_inside_a_hyphenated_initial_is_closed():
     fields, fired = _repair(
         {"authors": "Adler, K., Falk, L.- S., Hart, A.- G. M., & Young, É.- J."},

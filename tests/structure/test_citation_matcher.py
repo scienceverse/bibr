@@ -94,6 +94,20 @@ class TestExtractFamilies:
     def test_hyphenated(self):
         assert extract_families("Fei-Fei, L.") == ["Fei-Fei"]
 
+    @pytest.mark.parametrize("rules", [False, True])
+    @pytest.mark.parametrize(
+        ("names", "families"),
+        [
+            ("Shyng, S. L.", ["Shyng"]),
+            ("Fisher, J.J., Cole, C.", ["Fisher", "Cole"]),
+            ("Fisher J, Cole C", ["Fisher", "Cole"]),
+            ("Della Sala, S.", ["Della Sala"]),
+        ],
+    )
+    def test_et_al_is_no_author(self, names, families, rules):
+        for closing in (" et al.", ", et al.", " et al", ", & et. al."):
+            assert extract_families(names + closing, rules=rules) == families
+
     @pytest.mark.parametrize("initials", ["J-K", "J.-K.", "J‐K", "J‑K"])
     def test_hyphenated_initials_keep_vancouver_and_apa_families(self, initials):
         assert extract_families(f"Li J, Su {initials}, Rowe-Hill PD") == [
@@ -852,6 +866,31 @@ class TestAndOthersMarkers:
         sents = [_sent(0, "As shown (Park J. et al., 2020) here.")]
         assert _rule_xrefs(sents, refs) == []
 
+    @pytest.mark.parametrize("rest", [" et al.", ", et al.", ", Cole, C., et al."])
+    def test_initials_decide_between_shortened_author_lists(self, rest):
+        refs = [
+            _ref(1, f"Park, S.{rest}", title="A"),
+            _ref(2, f"Park, J.{rest}", title="B"),
+        ]
+        sents = [_sent(0, "As shown (Park J. et al., 2020) here.")]
+        assert [x.xref_id for x in _rule_xrefs(sents, refs)] == [2]
+
+    @pytest.mark.parametrize(
+        ("cited", "expected"),
+        [("Park et al., 2020", 2), ("Park, 2020", 1), ("Park & Cole, 2020", 3)],
+    )
+    def test_a_list_closed_by_et_al_has_more_authors_than_it_names(self, cited, expected):
+        refs = [
+            _ref(1, "Park, J.", title="A"),
+            _ref(2, "Park, J. et al.", title="B"),
+            _ref(3, "Park, J., & Cole, C.", title="C"),
+            _ref(4, "Park, J., Cole, C., et al.", title="D"),
+        ]
+        if expected != 3:
+            refs = refs[:3]
+        sents = [_sent(0, f"As shown ({cited}) here.")]
+        assert [x.xref_id for x in _rule_xrefs(sents, refs)] == [expected]
+
     def test_duplicate_surnames_on_a_long_team_do_not_add_author_matches(self):
         refs = [
             _ref(1, "Hill J, Park S, Lee M, Lee J, Lee A", title="A"),
@@ -1350,6 +1389,8 @@ def test_a_group_whose_bracket_is_never_closed(text, cited):
     [
         ("This is known (Fuller et al., 2021), as Fuller et al. (2021) say.", [1]),
         ("This is known (Lee & Moser, 2018).", [2]),
+        # The list names one author and "et al."
+        ("This is known (Novak et al., 2021).", [4]),
         # Two years apart, fewer authors, another author, or one author only.
         ("This is known (Fuller et al., 2022).", []),
         ("This is known (Fuller & Gibbs, 2021).", []),
@@ -1364,6 +1405,7 @@ def test_a_work_listed_under_the_next_year(text, cited):
         _ref(1, "Fuller, R., Gibbs, E., & Levin, R.", year=2020),
         _ref(2, "Lee, L., & Moser, H.", year=2019),
         _ref(3, "Grant, B.", year=2022),
+        _ref(4, "Novak, P. et al.", year=2020),
     ]
     found, _, candidates = match_with_candidates([_sent(0, text)], refs, rules=True)
     assert list(dict.fromkeys(x.xref_id for x in found)) == cited

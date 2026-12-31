@@ -1513,6 +1513,16 @@ def _find_links(text: str, bare: bool) -> list[TextLink]:
 _WS_RUN_RE = re.compile(r"\s+")
 
 
+_CLOSING_ET_AL_RE = re.compile(r"(?<!\w)et[\s.,\-\u2010\u2011]*al\s*[.:]?\s*$", re.IGNORECASE)
+
+
+def without_et_al(authors: str | None) -> str:
+    """The names in an author list, without the "et al." that closes a shortened one."""
+    names = authors or ""
+    closing = _CLOSING_ET_AL_RE.search(names)
+    return names[: closing.start()].rstrip(" ,;&") if closing else names
+
+
 def collapse_ws(text: str) -> str:
     """Collapse every run of whitespace to a single space and strip the ends.
 

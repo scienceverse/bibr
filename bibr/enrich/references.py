@@ -28,7 +28,7 @@ from bibr.models import BibAuthor, MatchFunder, MatchOrganization, canonicalize_
 from bibr.paper import ExternalMatch, MatchSource, PaperReference, migrate_bib_type
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.utils.redact import describe_error
-from bibr.utils.text import normalize_doi
+from bibr.utils.text import normalize_doi, without_et_al
 
 logger = logging.getLogger(__name__)
 
@@ -894,7 +894,7 @@ async def _fetch_crossref_item(
         query_parts = [ref.title]
         if ref.authors:
             # Use author string for better precision
-            query_parts.append(ref.authors)
+            query_parts.append(without_et_al(ref.authors))
         if ref.year:
             query_parts.append(str(ref.year))
 
@@ -970,7 +970,7 @@ async def _fetch_crossref_item(
 def _fingerprint_query(ref) -> str:
     """Build a CrossRef bibliographic query for a title-less reference from its
     printed fingerprint (authors, container, volume, first page, year)."""
-    parts = [ref.authors, ref.container, str(ref.volume)]
+    parts = [without_et_al(ref.authors), ref.container, str(ref.volume)]
     if ref.first_page:
         parts.append(str(ref.first_page))
     if ref.year:
