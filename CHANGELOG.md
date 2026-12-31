@@ -355,6 +355,8 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   (`[25, p. 295]`, `[25, с. 254]`, `[25, S. 12]`, `[1, 5, p. 12]`), organisations by their short form,
   and citations that a page break cuts in two. Citations in captions and footnotes are linked, and so
   are the figures and tables they name.
+- **arXiv numbers.** `arxiv` in `bib` holds the number wherever a reference prints it, also in a DOI or a link.
+  It stayed empty in 184 of 185 such references of 420 papers.
 - **"et al." stays.** Where a reference shortens its authors, `authors` in `bib` ends in "et al." as printed. bibr
   left it out in one of eight references, and a list of the first three names looked like all of them.
 - **Authors of cited works.** Surnames keep their particles and all their words ("A. Van Doe", "B. Roe Poe").
