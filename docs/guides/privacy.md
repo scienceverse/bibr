@@ -23,7 +23,7 @@ bibr chew paper.pdf --standard --no-ocr --no-crossref -o paper.json
 - **`--standard`** turns off LLM checks for this run. An explicit OCR option
   still applies, and `--standard` alone leaves enrichment settings in effect.
 - **`--no-ocr`** reads the PDF's own text. For an image-only scan, replace this
-  with `--ocr paddle` to use [local OCR](windows-gpu.md). Check that
+  with `--ocr paddle` to use [local OCR](scans.md#on-your-computer). Check that
   `OCR_CONSENSUS_BACKEND` is unset so no second service receives scanned regions.
 - **`--no-crossref`** disables enrichment even if `CROSSREF_ENRICH=true` is saved.
 - **Offline use.** Download the models first using a non-confidential example that
