@@ -782,6 +782,68 @@ def test_batch_dry_run_states_the_mode(tmp_path, keyless, monkeypatch, capsys):
     assert "llm disabled (standard mode)" in printed
 
 
+def test_batch_dry_run_fetches_no_model(tmp_path, keyless, monkeypatch, capsys):
+    """The preview says "nothing was processed": it must not download 270 MB either."""
+    monkeypatch.setattr(
+        "bibr.local.cli.run_config._front_tagger_bundle",
+        lambda model_id, revision: pytest.fail("a preview must not fetch the front-matter tagger"),
+    )
+    monkeypatch.setattr(
+        "bibr.local.cli.dry_run.pending_downloads",
+        lambda config, files: [("layout", "org/layout", "will download (~0.13 GB)")],
+    )
+    args = _build_parser().parse_args(
+        ["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o"), "--dry-run"]
+    )
+
+    assert _run_batch(args) == 0
+
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+    assert "Would download 1 model (about 130 MB) on the first run" in text
+    assert "First run: downloading" not in text
+    assert keyless == []  # the notice of a real run
+
+
+def test_batch_dry_run_loads_no_overridden_model(tmp_path, keyless, monkeypatch):
+    """Like ``bibr chew --dry-run``: the setting is checked, the model is not loaded."""
+    from bibr.utils import model_overrides
+
+    asked = []
+
+    def check(settings, *, load, **_kwargs):
+        asked.append(load)
+        return [], []
+
+    monkeypatch.setattr(model_overrides, "check_model_overrides", check)
+    monkeypatch.setattr("bibr.local.cli.dry_run.pending_downloads", lambda config, files: [])
+    args = _build_parser().parse_args(
+        ["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o"), "--dry-run"]
+    )
+
+    assert _run_batch(args) == 0
+    assert asked == [False]
+
+
+def test_batch_announces_the_downloads_before_the_first_one(tmp_path, keyless, monkeypatch):
+    """The check for the front-matter tagger fetches it, so the notice comes first."""
+    order = []
+    monkeypatch.setattr(
+        "bibr.local.cli.dry_run.announce_downloads",
+        lambda config, files, console: order.append("notice"),
+    )
+    monkeypatch.setattr(
+        "bibr.local.cli.run_config._front_tagger_bundle",
+        lambda model_id, revision: order.append("fetch") or tmp_path,
+    )
+    _stub_chew_many(monkeypatch)
+    args = _build_parser().parse_args(["batch", str(_pdf(tmp_path)), "--out", str(tmp_path / "o")])
+
+    _run_batch(args)
+
+    assert order == ["notice", "fetch"]
+
+
 def test_batch_announces_the_downloads_once_for_the_whole_run(tmp_path, keyless, monkeypatch):
     _stub_chew_many(monkeypatch)
     first, second = _pdf(tmp_path, "one"), _pdf(tmp_path, "two")

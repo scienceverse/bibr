@@ -550,6 +550,7 @@ def _standard_mode_download_summary() -> str | None:
             _dry_run_model_specs,
             _dry_run_ref_strategies,
             _hf_cache_status,
+            _on_demand,
         )
         from bibr.local.cli.run_config import ResolvedRunConfig
         from bibr.ocr.registry import TEXT_LAYER_BACKEND
@@ -563,7 +564,7 @@ def _standard_mode_download_summary() -> str | None:
         )
         seg, parse = _dry_run_ref_strategies(config)
         specs = _dry_run_model_specs(config, seg, parse, needs_ocr=True)
-        statuses = [_hf_cache_status(repo_id) for _label, repo_id in specs]
+        statuses = [_hf_cache_status(repo_id) for label, repo_id in specs if not _on_demand(label)]
     except Exception:  # noqa: BLE001 — a preview line must never stop setup
         return None
     pending = [status for status in statuses if status.startswith("will download")]

@@ -9,6 +9,7 @@ ones the real run already does via ``resolve_run_config``/``_default_memory_mode
 import re
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rich.markup import escape
 
@@ -24,6 +25,9 @@ from bibr.local.cli.run_config import (
     _run_llm_backend,
 )
 from bibr.ocr.profiles import GLM_SERVED_MODEL_ALIAS
+
+if TYPE_CHECKING:
+    from huggingface_hub import CachedRepoInfo
 
 # Mirrors what ``resolve_served_model`` resolves for each HTTP backend, so the
 # preview cannot drift from what the run actually asks the server for.
@@ -112,6 +116,13 @@ _APPROX_MODEL_SIZES: dict[str, str] = {
 _HF_CACHE_REPO_ALIASES: dict[str, str] = {
     "qwen3.5-4b-4bit": "mlx-community/Qwen3.5-4B-MLX-4bit",
 }
+
+_GEOM_SEGMENTER_LABEL = "ref segmenter (geom)"
+_FORMULA_SPECIALIST_LABEL = "formula specialist (Pix2Text MFR 1.5)"
+_TABLE_SPECIALIST_LABEL = "table specialist (AE3-TL)"
+
+_COMMIT_HASH = re.compile(r"[0-9a-f]{40}")
+_WEIGHT_SUFFIXES = (".onnx", ".npz", ".safetensors", ".bin", ".pt", ".joblib")
 
 
 def _dry_run_ocr_model(config: ResolvedRunConfig) -> tuple[str, str | None]:
@@ -303,12 +314,49 @@ def display_wtpsplit_repo_id(value: str) -> str:
     return f"{resolved.hub_prefix}/{resolved.model_name}"
 
 
+def _pinned_commit(repo_id: str) -> str | None:
+    """The commit the run loads *repo_id* at, or None when its setting names a branch or no pin."""
+    from bibr.config import Settings
+    from bibr.segmenter_base import resolve_wtpsplit_model
+    from bibr.utils.model_overrides import MODEL_SETTINGS, setting_value
+
+    layout, ocr = Settings.layout, Settings.ocr
+    pins = [setting_value(Settings, spec.env) for spec in MODEL_SETTINGS]
+    pins += [
+        (layout.onnx_model_id, layout.onnx_revision),
+        (layout.model_id, layout.model_revision),
+        (ocr.formula_specialist_model_id, ocr.formula_specialist_revision),
+        (ocr.table_specialist_model_id, ocr.table_specialist_revision),
+        (ocr.paddle_model, ocr.paddle_revision),
+    ]
+    if repo_id == display_wtpsplit_repo_id(Settings.WTPSPLIT_MODEL):
+        sentences = resolve_wtpsplit_model(
+            Settings.WTPSPLIT_MODEL, Settings.WTPSPLIT_MODEL_REVISION
+        )
+        pins.append((repo_id, sentences.revision))
+    revision = next((commit for value, commit in pins if value == repo_id), None)
+    return revision if revision and _COMMIT_HASH.fullmatch(revision) else None
+
+
+def _holds_commit(repo: "CachedRepoInfo", commit: str | None) -> bool:
+    """Whether the cached *repo* has model weights at *commit*; any copy counts without a pin."""
+    if commit is None:
+        return True
+    return any(
+        cached.commit_hash == commit
+        and any(file.file_name.endswith(_WEIGHT_SUFFIXES) for file in cached.files)
+        for cached in repo.revisions
+    )
+
+
 def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
     """'cached' / 'will download (~size)' / 'will download (size unknown)' / cache-unknown.
 
     Reads the local Hugging Face cache index (``scan_cache_dir`` — no
     network) when ``huggingface_hub`` is importable; otherwise reports that
-    the cache state can't be determined rather than guessing. *llm_backend*
+    the cache state can't be determined rather than guessing. A model pinned to
+    a commit counts as cached at that commit only: after an upgrade the version
+    an older bibr used is still there, and the new one is downloaded. *llm_backend*
     is the run's LLM backend: bibr downloads a pinned MLX build into
     Rapid-MLX's own cache only for Rapid-MLX (vllm-mlx reads the default one).
     """
@@ -332,9 +380,10 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
     cache_model_dir = (
         Path(cache_dir) / f"models--{bare_repo_id.replace('/', '--')}" if cache_dir else None
     )
+    commit = _pinned_commit(bare_repo_id)
     try:
         cache_info = scan_cache_dir(cache_dir=cache_dir) if cache_dir else scan_cache_dir()
-        cached_ids = {repo.repo_id for repo in cache_info.repos}
+        cached_ids = {repo.repo_id for repo in cache_info.repos if _holds_commit(repo, commit)}
     except Exception:  # noqa: BLE001 — a broken/unreadable cache dir shouldn't crash the preview
         if cache_model_dir is not None and cache_model_dir.exists():
             return "cached"
@@ -344,7 +393,7 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
         # raises for a missing directory): nothing is cached, so every model is
         # a download, which is the answer the preview exists to give.
         cached_ids = set()
-    if cache_model_dir is not None and cache_model_dir.exists():
+    if commit is None and cache_model_dir is not None and cache_model_dir.exists():
         return "cached"
     if bare_repo_id in cached_ids:
         return "cached"
@@ -426,8 +475,14 @@ def _dry_run_model_specs(
     parse_strategy: str,
     *,
     needs_ocr: bool,
+    reads_docx: bool = False,
 ) -> list[tuple[str, str]]:
-    """``(label, repo_id)`` for every model this run's resolved config implies."""
+    """``(label, repo_id)`` for every model this run's resolved config implies.
+
+    *needs_ocr* says that the inputs include a PDF, *reads_docx* a Word file:
+    the models that read a page, its front matter or the geometry of its
+    reference list are not loaded for the other kinds.
+    """
     from bibr.config import Settings, snapshot_settings
     from bibr.run_mode import run_settings
     from bibr.utils.ml_runtime import torch_available
@@ -451,7 +506,7 @@ def _dry_run_model_specs(
         for label, model_id in (
             ("section classifier", ml.section_classifier_model_id),
             ("paper classifier", ml.paper_classifier_model_id),
-            ("front-role classifier", ml.front_role_model_id),
+            ("front-role classifier", ml.front_role_model_id if needs_ocr else None),
         ):
             if model_id:
                 specs.append((label, _hub_or_local(model_id)))
@@ -463,7 +518,8 @@ def _dry_run_model_specs(
         llm_backend=getattr(config, "llm_backend", "cloud"),
         no_llm=config.no_llm,
     ).ml
-    if run_ml.front_tagger_mode != "off" and ml.front_tagger_model_id:
+    fronted = needs_ocr or (reads_docx and config.mode == "standard")
+    if fronted and run_ml.front_tagger_mode != "off" and ml.front_tagger_model_id:
         specs.append(("front-matter tagger", _hub_or_local(ml.front_tagger_model_id)))
     # The statement tagger is enabled by default and runs in every mode except --no-llm.
     if not config.no_llm and ml.statement_tagger_model_id:
@@ -472,8 +528,8 @@ def _dry_run_model_specs(
     # Reference seg/parse models run in both standard and XL modes whenever
     # --no-llm is not set and --refs is not off.
     if not config.no_llm and parse_strategy != "off":
-        if seg_strategy == "geom":
-            specs.append(("ref segmenter (geom)", Settings.REF_GEOM_SEG_MODEL_ID))
+        if seg_strategy == "geom" and needs_ocr:
+            specs.append((_GEOM_SEGMENTER_LABEL, Settings.REF_GEOM_SEG_MODEL_ID))
             if Settings.REF_GEOM_TAGGER_MODEL_ID:
                 specs.append(
                     ("ref tagger (geom)", _hub_or_local(Settings.REF_GEOM_TAGGER_MODEL_ID))
@@ -496,7 +552,7 @@ def _dry_run_model_specs(
         ):
             specs.append(
                 (
-                    "formula specialist (Pix2Text MFR 1.5)",
+                    _FORMULA_SPECIALIST_LABEL,
                     _hub_or_local(Settings.ocr.formula_specialist_model_id),
                 )
             )
@@ -507,7 +563,7 @@ def _dry_run_model_specs(
         ):
             specs.append(
                 (
-                    "table specialist (AE3-TL)",
+                    _TABLE_SPECIALIST_LABEL,
                     _hub_or_local(Settings.ocr.table_specialist_model_id),
                 )
             )
@@ -520,6 +576,21 @@ def _dry_run_model_specs(
                 specs.append(("LLM weights", llm_weight_repo))
 
     return specs
+
+
+def _on_demand(label: str) -> bool:
+    """Whether the run loads this model only when a paper calls for it.
+
+    The display-formula and table readers, and the geometry segmenter behind the
+    line tagger that is asked first. Counted among a run's downloads, they
+    brought "First run: downloading 2 models" back on every run until some paper
+    had needed each of them.
+    """
+    from bibr.config import Settings
+
+    if label == _GEOM_SEGMENTER_LABEL:
+        return bool(Settings.REF_GEOM_TAGGER_MODEL_ID)
+    return label in (_FORMULA_SPECIALIST_LABEL, _TABLE_SPECIALIST_LABEL)
 
 
 _SIZE_TEXT = re.compile(r"~([\d.]+)(?:-([\d.]+))?\s*(GB|MB)")
@@ -545,35 +616,74 @@ def _download_total(statuses: list[str]) -> str:
     return f"{len(statuses)} {noun} (about {total}{extra})"
 
 
-def pending_downloads(
-    config: ResolvedRunConfig, files: Sequence[Path]
+def _missing_models(
+    config: ResolvedRunConfig, files: Sequence[Path], *, on_demand: bool
 ) -> list[tuple[str, str, str]]:
-    """``(label, repo_id, status)`` for each model this run would download, nothing fetched.
-
-    The same rows ``--dry-run`` lists under Models, kept to the ones whose cache
-    status says "will download". A cache that cannot be read yields none: the
-    notice is a courtesy and never a reason to stop.
-    """
     seg, parse = _dry_run_ref_strategies(config)
-    needs_ocr = any(f.suffix.lower() == ".pdf" for f in files)
+    suffixes = {f.suffix.lower() for f in files}
     try:
-        specs = _dry_run_model_specs(config, seg, parse, needs_ocr=needs_ocr)
+        specs = _dry_run_model_specs(
+            config, seg, parse, needs_ocr=".pdf" in suffixes, reads_docx=".docx" in suffixes
+        )
         rows = [
             (label, repo_id, _hf_cache_status(repo_id, llm_backend=config.llm_backend))
             for label, repo_id in specs
+            if _on_demand(label) == on_demand
         ]
     except Exception:  # noqa: BLE001 — the announcement must not fail the run it announces
         return []
     return [row for row in rows if row[2].startswith("will download")]
 
 
-def format_download_notice(pending: list[tuple[str, str, str]]) -> list[str]:
-    """Rich lines announcing the downloads in *pending*, with the total and each model's size."""
-    if not pending:
-        return []
+def pending_downloads(
+    config: ResolvedRunConfig, files: Sequence[Path]
+) -> list[tuple[str, str, str]]:
+    """``(label, repo_id, status)`` for each model this run downloads first, nothing fetched.
+
+    The rows ``--dry-run`` lists under Models, kept to the ones whose cache
+    status says "will download"; :func:`on_demand_downloads` has the ones only
+    some papers need. A cache that cannot be read yields none: the notice is a
+    courtesy and never a reason to stop.
+    """
+    return _missing_models(config, files, on_demand=False)
+
+
+def on_demand_downloads(
+    config: ResolvedRunConfig, files: Sequence[Path]
+) -> list[tuple[str, str, str]]:
+    """The rows of :func:`pending_downloads` for the models only some papers need."""
+    return _missing_models(config, files, on_demand=True)
+
+
+def _would_download(statuses: list[str]) -> str:
+    """A plan's sentence for the "will download" *statuses*."""
+    return f"Would download {_download_total(statuses)} on the first run; later runs use the cache."
+
+
+def download_plan_lines(config: ResolvedRunConfig, files: Sequence[Path]) -> list[str]:
+    """What a plan says about the models still to fetch: one line, or none on a warm cache."""
+    pending = pending_downloads(config, files)
+    return [_would_download([status for *_, status in pending])] if pending else []
+
+
+def format_download_notice(
+    pending: list[tuple[str, str, str]], on_demand: Sequence[tuple[str, str, str]] = ()
+) -> list[str]:
+    """Rich lines announcing the downloads in *pending*, with the total and each model's size.
+
+    The models in *on_demand* get one line below them and no notice of their
+    own: online they are fetched if a paper needs them. Offline they count,
+    because then nothing can fetch them.
+    """
     from bibr.utils.hf_cache import hub_offline
 
-    if hub_offline():
+    offline = hub_offline()
+    if offline:
+        pending = [*pending, *on_demand]
+    if not pending:
+        return []
+
+    if offline:
         count = len(pending)
         lines = [
             f"  [yellow]![/yellow] {count} model{'s are' if count != 1 else ' is'} not in the "
@@ -588,10 +698,18 @@ def format_download_notice(pending: list[tuple[str, str, str]]) -> list[str]:
             "They are cached, so later runs start without this."
         ]
     for label, repo_id, status in pending:
-        found = _SIZE_TEXT.search(status)
-        shown = found.group(0) if found else "size unknown"
-        lines.append(f"    [dim]{escape(label)}: {escape(repo_id)} {ui.SEP} {escape(shown)}[/dim]")
+        lines.append(
+            f"    [dim]{escape(label)}: {escape(repo_id)} {ui.SEP} {_shown_size(status)}[/dim]"
+        )
+    if on_demand and not offline:
+        rest = ", ".join(f"{escape(label)} {_shown_size(row)}" for label, _, row in on_demand)
+        lines.append(f"    [dim]Later, only if a paper needs them: {rest}[/dim]")
     return lines
+
+
+def _shown_size(status: str) -> str:
+    found = _SIZE_TEXT.search(status)
+    return found.group(0) if found else "size unknown"
 
 
 def announce_downloads(config: ResolvedRunConfig, files: Sequence[Path], console) -> None:
@@ -605,9 +723,10 @@ def announce_downloads(config: ResolvedRunConfig, files: Sequence[Path], console
     from bibr.utils.hf_cache import name_download_bars
 
     pending = pending_downloads(config, files)
-    for line in format_download_notice(pending):
+    on_demand = on_demand_downloads(config, files)
+    for line in format_download_notice(pending, on_demand):
         console.print(line, soft_wrap=True)
-    if pending:
+    if pending or on_demand:
         name_download_bars(True)
 
 
@@ -666,7 +785,7 @@ def _print_dry_run_plan(
 
     out = Console()
     seg_strategy, parse_strategy = _dry_run_ref_strategies(config)
-    needs_ocr = any(f.suffix.lower() == ".pdf" for f in files)
+    suffixes = {f.suffix.lower() for f in files}
 
     ui.brand_header(
         out,
@@ -721,7 +840,13 @@ def _print_dry_run_plan(
     out.print(ui.kv("memory", _dry_run_memory_mode_label(args, config)))
 
     ui.section(out, "Models")
-    specs = _dry_run_model_specs(config, seg_strategy, parse_strategy, needs_ocr=needs_ocr)
+    specs = _dry_run_model_specs(
+        config,
+        seg_strategy,
+        parse_strategy,
+        needs_ocr=".pdf" in suffixes,
+        reads_docx=".docx" in suffixes,
+    )
     if not specs:
         out.print("  [dim]none[/dim]")
     downloads: list[str] = []
@@ -731,14 +856,16 @@ def _print_dry_run_plan(
             mark = f"[green]{ui.OK}[/green]"
         elif status.startswith("will download"):
             mark = "[yellow]↓[/yellow]"
-            downloads.append(status)
+            if _on_demand(label):
+                status += " if a paper needs it"
+            else:
+                downloads.append(status)
         else:
             mark = "[dim]?[/dim]"
         out.print(f"  {mark} {escape(f'{label}: {repo_id} — {status}')}", soft_wrap=True)
     if downloads:
         # What a fresh machine needs to hear before it commits to the run.
-        summary = f"Would download {_download_total(downloads)} on the first run; later runs use the cache."
-        out.print(f"  [dim]{escape(summary)}[/dim]", soft_wrap=True)
+        out.print(f"  [dim]{escape(_would_download(downloads))}[/dim]", soft_wrap=True)
 
     ui.section(out, "Output")
     for line in _dry_run_output_destinations(

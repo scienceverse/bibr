@@ -2059,11 +2059,12 @@ async def test_retry_keeps_original_when_retry_is_worse():
     assert out[0]["content"] == "\x00Res\x00ults\x00"
 
 
-def _limit_settings(*, server_wide: int, per_file: int):
+def _limit_settings(*, server_wide: int, per_file: int, user_set: tuple[str, ...] = ()):
     return SimpleNamespace(
         ocr=SimpleNamespace(
             max_concurrent_regions=server_wide,
             concurrent_regions_per_file=per_file,
+            user_set_concurrency=frozenset(user_set),
         )
     )
 
@@ -2077,18 +2078,47 @@ def test_managed_batching_server_uses_the_server_wide_region_cap():
 
 
 def test_serialized_engines_keep_the_per_file_region_cap():
-    """MLX prefill serializes on the device and the llama.cpp OCR client
-    clamps to its single slot, so these must not inherit the batching cap."""
+    """MLX prefill serializes on the device, so it must not inherit the batching cap."""
     settings = _limit_settings(server_wide=16, per_file=6)
-    assert _local_region_limit(settings, "glm-llama") == 6
     assert _local_region_limit(settings, "paddle-rapid-mlx") == 6
+
+
+def test_llama_cpp_gets_one_region_at_a_time():
+    """bibr starts llama.cpp with one slot. Regions sent beside the one being
+    read only wait in its queue, against the read timeout: on a CPU 16 at once
+    lost 7 of the 72 regions of a six-page scan."""
+    settings = _limit_settings(server_wide=64, per_file=16)
+    assert _local_region_limit(settings, "glm-llama") == 1
+
+
+@pytest.mark.parametrize(
+    ("server_wide", "per_file", "user_set", "expected"),
+    [
+        (64, 4, ("concurrent_regions_per_file",), 4),
+        (3, 16, ("max_concurrent_regions",), 3),
+        (2, 6, ("max_concurrent_regions", "concurrent_regions_per_file"), 2),
+    ],
+)
+def test_llama_cpp_keeps_a_region_limit_the_user_set(server_wide, per_file, user_set, expected):
+    """With more slots (``--parallel`` in OCR_LLAMA_CPP_EXTRA_ARGS) the user's number holds."""
+    settings = _limit_settings(server_wide=server_wide, per_file=per_file, user_set=user_set)
+    assert _local_region_limit(settings, "glm-llama") == expected
+
+
+def test_the_default_settings_give_llama_cpp_one_region_at_a_time(monkeypatch):
+    """The limit is read from the run's settings: the client's own clamp works on a copy."""
+    from bibr.config import GlobalSettings
+
+    monkeypatch.delenv("OCR_MAX_CONCURRENT_REGIONS", raising=False)
+    monkeypatch.delenv("OCR_CONCURRENT_REGIONS_PER_FILE", raising=False)
+    assert _local_region_limit(GlobalSettings(), "glm-llama") == 1
 
 
 def test_server_wide_cap_binds_the_per_file_cap():
     """OCR_MAX_CONCURRENT_REGIONS is documented as the server-wide ceiling;
     the sequential-file path used to ignore it entirely."""
     settings = _limit_settings(server_wide=2, per_file=6)
-    assert _local_region_limit(settings, "glm-llama") == 2
+    assert _local_region_limit(settings, "paddle-rapid-mlx") == 2
 
 
 def test_region_limit_never_drops_below_one():

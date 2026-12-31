@@ -91,6 +91,7 @@ nav:
   - Contributing:
       - Development setup: contributing/setup.md
       - Project history: about/history.md
+  - Changelog: https://github.com/scienceverse/bibr/blob/main/CHANGELOG.md
 
 markdown_extensions:
   - admonition
