@@ -25,6 +25,7 @@ from bibr.local.http_runtime import (
     env_with_api_key,
     guard_managed_server_port,
     kill_process_group,
+    log_server_start,
     new_server_api_key,
     own_server_key,
     pause_startup_poll,
@@ -1140,8 +1141,7 @@ class LlamaCppServer:
 
     def _launch(self, cmd: list[str], popen_kwargs: dict, startup_timeout: int) -> list[str]:
         """Spawn the server and block until healthy; return the launched argv."""
-        logger.info("Starting llama.cpp server: %s", " ".join(cmd))
-        logger.info("llama.cpp stderr -> %s", self._stderr_log)
+        log_server_start(logger, "llama.cpp", cmd, self._stderr_log)
         self._process = subprocess.Popen(cmd, **popen_kwargs)  # noqa: S603
         self._wait_until_healthy(startup_timeout)
         return cmd

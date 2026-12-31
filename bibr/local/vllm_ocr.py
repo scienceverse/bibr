@@ -25,6 +25,7 @@ from bibr.local.http_runtime import (
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
+    log_server_start,
     new_server_api_key,
     own_server_key,
     pause_startup_poll,
@@ -162,8 +163,7 @@ class VllmOcrServer:
         from bibr.utils.secure_temp import open_subprocess_log
 
         self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-ocr", self._port)
-        logger.info("Starting PaddleOCR-VL vLLM server: %s", " ".join(cmd))
-        logger.info("PaddleOCR-VL vLLM stderr -> %s", self._stderr_log)
+        log_server_start(logger, "PaddleOCR-VL vLLM", cmd, self._stderr_log)
         self.api_key = new_server_api_key()
         try:
             self._process = subprocess.Popen(  # noqa: S603

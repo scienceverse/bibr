@@ -23,6 +23,7 @@ from bibr.local.http_runtime import (
     StartupNotes,
     check_startup_stop,
     guard_managed_server_port,
+    log_server_start,
     pause_startup_poll,
     request_bytes,
 )
@@ -151,8 +152,7 @@ class VllmMlxServer:
 
         self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-mlx", port)
 
-        logger.info("Starting vllm-mlx server: %s", " ".join(cmd))
-        logger.info("vllm-mlx stderr -> %s", self._stderr_log)
+        log_server_start(logger, "vllm-mlx", cmd, self._stderr_log)
         try:
             self._process = subprocess.Popen(  # noqa: S603
                 cmd,

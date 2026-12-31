@@ -27,25 +27,8 @@ needs no language model, and in scanned papers. This release compares itself wit
 - **Warnings** about authors and abstracts come only where bibr has found something wrong.
 - **Long runs** publish their results every 10 minutes, and need less time and memory on a CPU.
 - `--ocr` and `--llm` can be turned on separately. `--xl` still means both.
-
-In the Standard-mode CPU check on 420 open papers (120 development papers and 300 public
-JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23a0`):
-- **300 public JATS papers:** pass rate rises from 99.3% to 100.0% (298 to 300/300),
-  corresponding-author accuracy from 93.4% to 99.0% (+5.5 pts, p = 0.0002, 16 wins / 0 losses),
-  exact affiliations from 88.1% to 93.3% (+5.3 pts), and exact reference counts from 88.3% to
-  97.3% (+9.0 pts).
-- **120 development papers:** pass rate rises from 111 to 112/120 (93.3%), matched-table TEDS
-  from 85.3% to 89.8% (+4.5 pts, p = 0.004, 58 wins / 15 losses), table cell text F1 from 76.7%
-  to 88.1% (+11.3 pts), numeric cell F1 from 79.1% to 90.2% (+11.1 pts), exact author–affiliation
-  pairs from 76.5% to 84.8% (+8.3 pts), strict in-text citation F1 from 71.1% to 77.6% (+6.5 pts),
-  figure-link F1 from 66.8% to 73.3% (+6.5 pts), table-link F1 from 78.6% to 82.2% (+3.6 pts),
-  and body shingle recall from 89.6% to 92.4% (+2.8 pts; body unigram precision moves from 79.5%
-  to 79.2% as newly recovered edge and section lines shift boundaries).
-- **Downstream reader:** table p-values reaching Metacheck/pytacheck rise by 338 across the 420
-  papers (3,482 to 3,820).
-- Against pre-release `main` (`53a62a0e`), all four Standard-mode scorer gates pass (matched-table
-  TEDS 88.1% to 89.8%, directional at p = 0.45). Full results are on the
-  [limitations page](LIMITATIONS.md).
+- **New commands.** `bibr statistics` writes the statistics of all papers into a spreadsheet, and
+  `bibr models download` prepares bibr for work without internet.
 
 **When you upgrade**
 
@@ -85,6 +68,30 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   older versions have to be made again before you replay them. Code that checks for
   `ResponseCache` with `isinstance` should also check for `RedisResponseCache`.
 - The demo needs Gradio 6.34.0 or newer.
+
+**Measured**
+
+Standard mode, on 300 open papers with the publisher's XML and on 120 papers that we used during
+development. The [limitations page](LIMITATIONS.md) has all results, and how we measured.
+
+| Right in bibr's result | Papers | 0.9.6 | 0.10.0 |
+|---|---|---|---|
+| Title, DOI, authors and reference list, all together | 300 | 99.3% | 100.0% |
+| Corresponding author | 300 | 93.4% | 99.0% |
+| Affiliations, word for word | 300 | 88.1% | 93.3% |
+| Number of references | 300 | 88.3% | 97.3% |
+| Title, DOI, authors and reference list, all together | 120 | 92.5% | 93.3% |
+| Authors with their affiliations | 120 | 76.5% | 84.8% |
+| Rows and columns of tables (TEDS) | 120 | 85.3% | 89.8% |
+| Text in table cells (F1) | 120 | 76.7% | 88.1% |
+| Numbers in table cells (F1) | 120 | 79.1% | 90.2% |
+| Citations in the text (F1) | 120 | 71.1% | 77.6% |
+| Mentions of figures (F1) | 120 | 66.8% | 73.3% |
+| Mentions of tables (F1) | 120 | 78.6% | 82.2% |
+| Text of the paper that bibr finds | 120 | 89.6% | 92.4% |
+| Words of bibr that are in the paper | 120 | 79.5% | 79.2% |
+
+From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck. It was 3,482 with 0.9.6.
 
 ### Added
 
@@ -427,6 +434,7 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - A scan shows how many minutes are left. In a container that may use only some of the processors, scans are
   faster: two pages took 134 seconds, not 176, with 4 processors of a laptop.
 - A run on an NVIDIA card no longer begins with a dozen yellow lines about "ScatterND".
+- When a local server starts, bibr says so in one line. It printed the whole command, which `-v` still shows.
 - bibr says "Starting..." at once. On a slow computer, nothing was to be seen for up to 20 seconds.
 - **A result with a gap is not called clean.** When a table could not be read, or references seem to be
   missing, `bibr chew` and `bibr inspect` name the part that may be incomplete. `bibr inspect` also names

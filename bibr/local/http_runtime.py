@@ -105,6 +105,18 @@ def new_server_api_key() -> str:
     return secrets.token_urlsafe(32)
 
 
+#: Not one of the loggers that speak up without ``-v``, as those of the servers do.
+_command_logger = logging.getLogger("bibr.local.server_command")
+
+
+def log_server_start(
+    log: logging.Logger, server: str, command: list[str], log_file: Path | None
+) -> None:
+    """Say that *server* starts, and where its log is; its command line only with ``-v``."""
+    log.info("Starting %s (its log: %s)", server, log_file)
+    _command_logger.info("%s: %s", server, " ".join(command))
+
+
 def env_with_api_key(variable: str, api_key: str) -> dict[str, str]:
     """This process's environment plus a server key in *variable*.
 
