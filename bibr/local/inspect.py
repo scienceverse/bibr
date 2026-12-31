@@ -478,24 +478,63 @@ def _inspect_command(folder: Path, paper_id: str | None = None) -> str:
     return ui.command("bibr", "inspect", str(folder), *paper)
 
 
-def _failed_papers_line(folder: Path) -> str | None:
-    """The papers that a batch in *folder* could not read, and where the reasons are."""
+def _folder_ledger_report(folder: Path) -> dict[str, Any] | None:
+    """Batch report for *folder* (including unclosed ``started`` attempts), or None."""
     from bibr.batch.ledger import LEDGER_FILENAME, Ledger
-    from bibr.batch.report import compute_report, name_papers
+    from bibr.batch.report import compute_report
+    from bibr.batch.runner import is_out_dir_locked
 
     ledger = Ledger(folder / LEDGER_FILENAME)
     if not ledger.path.is_file():
         return None
     try:
-        failures = compute_report(ledger.read())["failures"]["papers"]
+        return compute_report(ledger.read(started=True), active_lock=is_out_dir_locked(folder))
     except (OSError, ValueError):
         return None
-    names = [name for failed in failures.values() for name in failed]
-    if not names:
+
+
+def _failed_papers_line(folder: Path) -> str | None:
+    """The papers that a batch in *folder* could not read, and where the reasons are."""
+    from bibr.batch.report import name_papers
+
+    report = _folder_ledger_report(folder)
+    if report is None:
         return None
-    failed = "1 paper" if len(names) == 1 else f"{len(names)} papers"
+    failures = report["failures"]
+    failed_names = [name for group in failures["papers"].values() for name in group]
+    unfinished_names = list(failures.get("unfinished") or ())
+    in_progress = bool(failures.get("in_progress"))
+    parts: list[str] = []
+    if failed_names:
+        count = "1 paper" if len(failed_names) == 1 else f"{len(failed_names)} papers"
+        parts.append(f"{count} failed: {name_papers(failed_names)}")
+    if unfinished_names:
+        count = "1 paper" if len(unfinished_names) == 1 else f"{len(unfinished_names)} papers"
+        state = "in progress (no result yet)" if in_progress else "ended without a result"
+        parts.append(f"{count} {state}: {name_papers(unfinished_names)}")
+    if not parts:
+        return None
     command = ui.command("bibr", "batch", "report", str(folder))
-    return f"! {failed} failed: {name_papers(names)}. The reasons: {command}"
+    return f"! {'; '.join(parts)}. The reasons: {command}"
+
+
+def _failed_paper_reason(folder: Path, paper_id: str) -> str | None:
+    """Why *paper_id* has no export in *folder* according to its batch ledger, or None."""
+    report = _folder_ledger_report(folder)
+    if report is None:
+        return None
+    failures = report["failures"]
+    command = ui.command("bibr", "batch", "report", str(folder))
+    for code, names in failures["papers"].items():
+        if paper_id in names:
+            return (
+                f"{folder} has no export for {paper_id!r} because it failed ({code}). "
+                f"The reasons: {command}"
+            )
+    if paper_id in (failures.get("unfinished") or ()):
+        state = "is still in progress" if failures.get("in_progress") else "ended without a verdict"
+        return f"{folder} has no export for {paper_id!r} ({state}). The details: {command}"
+    return None
 
 
 def _print_results(console, folder: Path, total: int, papers: list[dict[str, Any]]) -> None:
@@ -545,11 +584,17 @@ def _inspect_folder(folder: Path, paper_id: str | None) -> int:
         print(f"bibr inspect: {e}", file=sys.stderr)
         return 1
     if not papers:
-        message = (
-            f"{folder} holds no results of bibr"
-            if paper_id is None
-            else f"{folder} holds no paper {paper_id!r}. For the list: {_inspect_command(folder)}"
-        )
+        if paper_id is None:
+            failed = _failed_papers_line(folder)
+            message = (
+                f"{folder} holds no results of bibr ({failed.lstrip('! ')})"
+                if failed
+                else f"{folder} holds no results of bibr"
+            )
+        else:
+            message = _failed_paper_reason(folder, paper_id) or (
+                f"{folder} holds no paper {paper_id!r}. For the list: {_inspect_command(folder)}"
+            )
         print(f"bibr inspect: {message}", file=sys.stderr)
         return 1
     console = Console(width=120)

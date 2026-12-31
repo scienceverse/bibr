@@ -50,6 +50,7 @@ WARNING_SAMPLE = 3
 WARNING_TEXT_LIMIT = 200
 STARTED = "started"  # the status of a line written before the paper runs
 INTERRUPTED = "interrupted"
+PROCESS_KILLED = "process_killed"
 UPSTREAM_UNAVAILABLE = "upstream_unavailable"
 CHUNK_ERROR = "chunk_error"
 # The export could not be written: usually the machine's (a full disk, a
@@ -443,6 +444,7 @@ class Ledger:
         retry_failed: bool = False,
         entries: Sequence[Mapping[str, Any]] | None = None,
         missing_outputs: Collection[str] = (),
+        force_ids: Collection[str] = (),
     ) -> ResumePlan:
         """Split *items* into run / skip buckets from the latest verdict per paper.
 
@@ -455,6 +457,7 @@ class Ledger:
         (:func:`fell_back_on_override`) runs again until the paper has fallen
         back :data:`MAX_UNSETTLED_FAILURES` times in a row; then it waits for
         ``--retry-failed`` in :attr:`ResumePlan.override_capped`.
+        *force_ids* names papers still pending in an interrupted ``--force`` pass.
         """
         entries = self.read(started=True) if entries is None else entries
         latest = self.latest(entries)
@@ -477,12 +480,14 @@ class Ledger:
                 unsettled[pid] = unsettled.get(pid, 0) + 1
         for pid in unfinished:
             unsettled[pid] = unsettled.get(pid, 0) + 1
+        forced_set = set(force_ids)
         plan = ResumePlan(to_run=[], skipped_ok=[], skipped_failed=[])
         for item in items:
             pid = item.paper_id
             last = latest.get(pid)
             n_unsettled = unsettled.get(pid, 0)
-            if last is not None and last.get("status") == "ok" and not force:
+            item_forced = force or pid in forced_set
+            if last is not None and last.get("status") == "ok" and not item_forced:
                 # A later killed extraction can leave this version intact.
                 # The batch planner also checks the actual published shard.
                 if pid in missing_outputs or not _same_input(last, item):
@@ -503,7 +508,7 @@ class Ledger:
                 runs = (
                     last is None or retry_failed or reruns_by_default(last, unsettled=n_unsettled)
                 )
-            if force or runs:
+            if item_forced or runs:
                 plan.to_run.append(item)
             else:
                 plan.skipped_failed.append(item)

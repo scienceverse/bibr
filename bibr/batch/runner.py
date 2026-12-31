@@ -49,6 +49,7 @@ from bibr.batch.ledger import (
     Outcome,
     ResumePlan,
     fell_back_on_override,
+    reruns_by_default,
     summarize_export,
     utc_now_iso,
 )
@@ -148,6 +149,7 @@ class BatchPlan:
     to_run: list[BatchItem]
     seed: int | None
     recovered: list[dict[str, Any]] = field(default_factory=list)
+    continuing_force_pass: dict[str, Any] | None = None
 
     @property
     def collisions(self) -> list[BatchItem]:
@@ -236,6 +238,97 @@ def out_dir_lock(out_dir: Path) -> Iterator[bool]:
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+def is_out_dir_locked(out_dir: Path) -> bool:
+    """Whether another ``bibr batch`` process currently holds ``<out>/.lock``."""
+    lock_path = out_dir / LOCK_FILENAME
+    if not lock_path.is_file():
+        return False
+    try:
+        with lock_path.open("r+b") as handle:
+            locked = _try_lock(handle)
+            if locked and sys.platform == "win32":
+                import msvcrt
+
+                handle.seek(0)
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            return not locked
+    except OSError:
+        return False
+
+
+def _read_run_info(out_dir: Path) -> dict[str, Any]:
+    path = out_dir / RUN_INFO_FILENAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _remaining_force_ids(
+    paper_ids: Sequence[str],
+    run_ids: Collection[str],
+    entries: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Papers from *paper_ids* that have not yet reached a settled verdict in *run_ids*."""
+    run_set = set(run_ids)
+    latest_verdict: dict[str, Mapping[str, Any]] = {}
+    unsettled: dict[str, int] = {}
+    for entry in entries:
+        pid = str(entry.get("paper_id"))
+        status = entry.get("status")
+        if status == "started":
+            continue
+        latest_verdict[pid] = entry
+        if status == "ok":
+            unsettled.pop(pid, None)
+        elif str(entry.get("run_id")) in run_set:
+            unsettled[pid] = unsettled.get(pid, 0) + 1
+    remaining: list[str] = []
+    for pid in paper_ids:
+        last = latest_verdict.get(pid)
+        if last is not None and str(last.get("run_id")) in run_set:
+            if last.get("status") == "ok" and not fell_back_on_override(last):
+                continue
+            if last.get("status") != "ok" and not reruns_by_default(
+                last, unsettled=unsettled.get(pid, 1)
+            ):
+                continue
+        remaining.append(pid)
+    return remaining
+
+
+def _pending_force_pass(
+    out_dir: Path, entries: Sequence[Mapping[str, Any]]
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Return ``(force_pass_dict, remaining_paper_ids)`` for an unfinished ``--force`` pass.
+
+    A ``--force`` run writes its target ``paper_ids`` and ``run_ids`` into
+    ``run_info.json`` before starting and marks ``completed=True`` once all
+    planned papers settle. If it is interrupted, hits ``--deadline``, or is
+    killed, a subsequent plain resume (without ``--force``) automatically
+    finishes the remaining papers instead of skipping untouched old ``ok``
+    results or re-running papers already refreshed in this pass.
+    """
+    info = _read_run_info(out_dir)
+    fp = info.get("force_pass")
+    if not isinstance(fp, dict) or fp.get("completed") is True:
+        return None, []
+    raw_ids = fp.get("paper_ids")
+    raw_runs = fp.get("run_ids")
+    if not isinstance(raw_ids, list) or not isinstance(raw_runs, list):
+        return None, []
+    paper_ids = [str(pid) for pid in raw_ids if isinstance(pid, str) and pid]
+    run_ids = [str(rid) for rid in raw_runs if isinstance(rid, str) and rid]
+    if not paper_ids or not run_ids:
+        return None, []
+    remaining = _remaining_force_ids(paper_ids, run_ids, entries)
+    if not remaining:
+        return None, []
+    return {"run_ids": run_ids, "paper_ids": paper_ids}, remaining
+
+
 def build_plan(
     options: BatchOptions, ledger: Ledger, *, discovery: Discovery | None = None
 ) -> BatchPlan:
@@ -262,12 +355,17 @@ def build_plan(
         items = [
             dataclasses.replace(item, companion_pdf=companion_map.get(item.path)) for item in items
         ]
+    continuing_force_pass: dict[str, Any] | None = None
+    pending_force_ids: list[str] = []
+    if not options.force:
+        continuing_force_pass, pending_force_ids = _pending_force_pass(options.out, entries)
     resume = ledger.plan(
         items,
         force=options.force,
         retry_failed=options.retry_failed,
         entries=entries,
         missing_outputs=missing,
+        force_ids=pending_force_ids,
     )
     to_run = list(resume.to_run)
     seed = options.seed
@@ -284,6 +382,7 @@ def build_plan(
         to_run=to_run,
         seed=seed,
         recovered=recovered,
+        continuing_force_pass=continuing_force_pass,
     )
 
 
@@ -383,16 +482,29 @@ def write_batch_tables(
 
     files: list[Path] = []
     source = hashlib.sha256(bibr_version().encode())
+    latest_ok: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        if entry.get("status") == "ok":
+            latest_ok[str(entry["paper_id"])] = entry
     for paper_id, entry in sorted(ledger.latest(entries).items()):
+        # An interrupted or override-stopped re-run never overwrote the JSON file
+        # of a previously completed paper: keep that paper in tables/.
+        effective = entry
+        if (
+            entry.get("status") != "ok"
+            and entry.get("error_code") in (INTERRUPTED, MODEL_OVERRIDE_FAILED)
+            and paper_id in latest_ok
+        ):
+            effective = latest_ok[paper_id]
         path = out_dir / f"{paper_id}.json"
         try:
             info = path.stat()
         except OSError:
             continue
-        if entry.get("status") != "ok" or not S_ISREG(info.st_mode):
+        if effective.get("status") != "ok" or not S_ISREG(info.st_mode):
             continue
         files.append(path)
-        identity = [paper_id, entry.get("run_id"), entry.get("attempt")]
+        identity = [paper_id, effective.get("run_id"), effective.get("attempt")]
         source.update(json.dumps([*identity, info.st_size, info.st_mtime_ns]).encode())
     if not files:
         return
@@ -1307,6 +1419,21 @@ def _execute(
         "collisions": {item.paper_id: str(item.path) for item in plan.collisions},
         "settings": redacted_settings_snapshot(),
     }
+    force_pass_state: dict[str, Any] | None = None
+    if options.force and plan.to_run:
+        force_pass_state = {
+            "run_ids": [run_id],
+            "paper_ids": [item.paper_id for item in plan.to_run],
+            "completed": False,
+        }
+        info["force_pass"] = force_pass_state
+    elif plan.continuing_force_pass is not None:
+        force_pass_state = {
+            "run_ids": [*plan.continuing_force_pass["run_ids"], run_id],
+            "paper_ids": list(plan.continuing_force_pass["paper_ids"]),
+            "completed": False,
+        }
+        info["force_pass"] = force_pass_state
     if options.remote is not None:
         info["serve"] = {
             "url": options.remote.serve_url,
@@ -1391,7 +1518,7 @@ def _execute(
             StreamingTablesWriter(
                 options.out / TABLES_DIRNAME,
                 papers_per_shard=options.shard_size,
-                allow_duplicate_ids=options.force,
+                allow_duplicate_ids=options.force or plan.continuing_force_pass is not None,
                 compression_level=pq_level,
             ),
             ledger,
@@ -1607,9 +1734,17 @@ def _execute(
         # --serve, whose models load in the server.
         if overrides := run_records():
             info["model_overrides"] = overrides
+    all_entries = ledger.read(started=True)
+    entries = [e for e in all_entries if e.get("status") != "started"]
+    if force_pass_state is not None:
+        still_remaining = _remaining_force_ids(
+            force_pass_state["paper_ids"], force_pass_state["run_ids"], all_entries
+        )
+        force_pass_state["completed"] = (
+            reason == "completed" and not interrupted and fatal is None and not still_remaining
+        )
+        info["force_pass"] = force_pass_state
     write_run_info(options.out, info, append_history=False)
-
-    entries = ledger.read()
     if options.output_format == "parquet":
         from bibr.export.tables import TablesReport
 
@@ -1641,29 +1776,34 @@ def _execute(
             )
     elif options.tables:
         write_batch_tables(options.out, ledger, entries, console=console)
-    report = compute_report(entries, run_id=run_id)
+    report = compute_report(all_entries, run_id=run_id)
     if options.report_json:
         print(json.dumps(report, indent=2))
     else:
         if total:
             # A run with nothing to do said so above; its own table would be all zeros.
             print(render_report(report, title=f"bibr batch {ui.SEP} run {run_id} ({reason})"))
+        resume_hint = (
+            "re-run without --force to finish the remaining papers "
+            "(--force starts over from the beginning)"
+            if options.force
+            else "re-run the same command to continue"
+        )
         if reason == "deadline":
-            console.print("  [dim]deadline reached — re-run the same command to continue[/dim]")
+            console.print(f"  [dim]deadline reached — {resume_hint}[/dim]")
         elif reason in ("stopped", "interrupted"):
             left = n_interrupted + (total - done)
             console.print(
-                f"  [dim]{left} {_papers(left)} interrupted or not started — "
-                "re-run the same command to continue[/dim]"
+                f"  [dim]{left} {_papers(left)} interrupted or not started — {resume_hint}[/dim]"
                 if left
-                else "  [dim]stopped — re-run the same command to continue[/dim]"
+                else f"  [dim]stopped — {resume_hint}[/dim]"
             )
         elif reason == MODEL_OVERRIDE_FAILED:
             console.print(
                 f"  the run stopped on a model override: {n_not_finished} "
                 f"{'paper' if n_not_finished == 1 else 'papers'} not finished and "
                 f"{total - done} not attempted, none of them through a fault of its PDF; "
-                "fix or unset the setting below and re-run the same command to process them",
+                f"fix or unset the setting below and {resume_hint}",
                 soft_wrap=True,
             )
         if fell_back:
@@ -1671,7 +1811,16 @@ def _execute(
                 console.print(f"  {line}", markup=False, soft_wrap=True)
         if capped:
             console.print(f"  {override_capped_text(capped)}", markup=False, soft_wrap=True)
-        if older := _failed_before(plan, entries):
+        if total and plan.resume.skipped_failed:
+            skipped_names = [item.paper_id for item in plan.resume.skipped_failed]
+            n_skipped = len(skipped_names)
+            console.print(
+                f"  {n_skipped} failed {_papers(n_skipped)} skipped: {name_papers(skipped_names)} "
+                "(--retry-failed runs them again)",
+                markup=False,
+                soft_wrap=True,
+            )
+        if older := _failed_before(plan, all_entries):
             others = "1 other paper" if len(older) == 1 else f"{len(older)} other papers"
             command = ui.command("bibr", "batch", "report", str(options.out))
             console.print(
@@ -1749,7 +1898,10 @@ def _nothing_to_do(plan: BatchPlan) -> str:
     capped = len(plan.resume.override_capped)
     parts = [f"{ok} {_papers(ok)} already ok in the ledger"]
     if failed:
-        parts.append(f"{failed} failed {_papers(failed)} skipped (--retry-failed runs them again)")
+        names = name_papers([item.paper_id for item in plan.resume.skipped_failed])
+        parts.append(
+            f"{failed} failed {_papers(failed)} skipped ({names}; --retry-failed runs them again)"
+        )
     if capped:
         parts.append(f"{capped} skipped after falling back on a model override")
     return "nothing to do: " + "; ".join(parts)

@@ -24,6 +24,7 @@ def run_references(args: Any) -> int:
         export_files,
         papers_given,
         plural,
+        warn_failed_in_inputs,
         warn_papers,
         warn_skipped,
     )
@@ -100,4 +101,5 @@ def run_references(args: Any) -> int:
         f"{plural(count, 'reference')} from {plural(n_papers, 'paper')} {ui.ARROW} "
         f"{target} ({fmt})",
     )
+    warn_failed_in_inputs(console, list(args.inputs or []))
     return 0

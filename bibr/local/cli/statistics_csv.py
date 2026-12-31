@@ -26,6 +26,7 @@ def run_statistics(args: Any) -> int:
         export_files,
         papers_given,
         plural,
+        warn_failed_in_inputs,
         warn_papers,
         warn_skipped,
     )
@@ -89,6 +90,7 @@ def run_statistics(args: Any) -> int:
         names = ", ".join(report.papers_without[:_NAMES_SHOWN])
         more = len(report.papers_without) - _NAMES_SHOWN
         ui.note(console, f"None found in {names}{f' and {more} more' if more > 0 else ''}.")
+    warn_failed_in_inputs(console, list(args.inputs or []))
     ui.note(
         console,
         'Not in this list: values in words, such as "α was .94", and numbers that are '

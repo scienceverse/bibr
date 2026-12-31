@@ -17,7 +17,10 @@ from bibr.batch.ledger import (
     INTERRUPTED,
     MAX_UNSETTLED_FAILURES,
     MODEL_OVERRIDE_FAILED,
+    PROCESS_KILLED,
+    STARTED,
     fell_back_on_override,
+    is_unsettled_failure,
 )
 from bibr.pipeline.stages.export import _OVERLAPPED_TIMINGS
 from bibr.processing_warnings import INCOMPLETE_PARTS, WarningCode
@@ -115,10 +118,39 @@ def compute_report(
     entries: Iterable[Mapping[str, Any]],
     *,
     run_id: str | None = None,
+    active_lock: bool = False,
 ) -> dict[str, Any]:
-    """Aggregate ledger *entries* (optionally only those from *run_id*)."""
+    """Aggregate ledger *entries* (optionally only those from *run_id*).
+
+    When ``started`` lines are included (``Ledger.read(started=True)``), papers
+    whose run died before writing a verdict are surfaced instead of disappearing:
+    one that hit :data:`MAX_UNSETTLED_FAILURES` unclosed attempts is reported
+    under ``process_killed``, while fewer open attempts are reported under
+    ``unfinished`` (or ``in_progress`` when *active_lock* is True).
+    """
     entries = list(entries)
-    rows = [dict(e) for e in entries if run_id is None or e.get("run_id") == run_id]
+    scoped = [dict(e) for e in entries if run_id is None or e.get("run_id") == run_id]
+    rows = [r for r in scoped if r.get("status") != STARTED]
+    # Track unclosed ``started`` attempts across the full ledger so papers that
+    # repeatedly killed the process (OOM / native crash) are never invisible.
+    unsettled_counts: dict[str, int] = {}
+    open_started: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        pid = str(entry.get("paper_id"))
+        status = entry.get("status")
+        if status == STARTED:
+            if pid in open_started:
+                unsettled_counts[pid] = unsettled_counts.get(pid, 0) + 1
+            open_started[pid] = dict(entry)
+            continue
+        open_started.pop(pid, None)
+        if status == "ok":
+            unsettled_counts.pop(pid, None)
+        elif is_unsettled_failure(entry):
+            unsettled_counts[pid] = unsettled_counts.get(pid, 0) + 1
+    for pid in open_started:
+        unsettled_counts[pid] = unsettled_counts.get(pid, 0) + 1
+
     # Fallbacks in a row per paper over the whole ledger: a resume runs a paper
     # whose export fell back again until it has fallen back the cap's times.
     in_a_row: dict[str, int] = {}
@@ -130,6 +162,31 @@ def compute_report(
     latest: dict[str, dict] = {}
     for row in rows:
         latest[str(row.get("paper_id"))] = row
+
+    # Papers in scope that have an open ``started`` line and no winning ``ok`` verdict.
+    scoped_open_pids = [
+        pid
+        for pid, entry in open_started.items()
+        if (run_id is None or entry.get("run_id") == run_id)
+        and (pid not in latest or latest[pid].get("status") != "ok")
+    ]
+    killed_capped: list[dict[str, Any]] = []
+    unfinished_papers: list[str] = []
+    for pid in scoped_open_pids:
+        if pid in latest and latest[pid].get("error_code") not in (
+            None,
+            INTERRUPTED,
+            MODEL_OVERRIDE_FAILED,
+        ):
+            continue  # already counted under its real failure verdict
+        if not active_lock and unsettled_counts.get(pid, 0) >= MAX_UNSETTLED_FAILURES:
+            killed_capped.append(
+                {"paper_id": pid, "status": "failed", "error_code": PROCESS_KILLED}
+            )
+            latest[pid] = killed_capped[-1]
+        else:
+            unfinished_papers.append(pid)
+
     ok_latest = [r for r in latest.values() if r.get("status") == "ok"]
     # A paper the run stopped on a model override before it finished has no
     # verdict of its own (bibr.utils.model_overrides): not a failed paper.
@@ -239,30 +296,43 @@ def compute_report(
     versions = _versions(latest)
     # The table at the end of a resumed run is about its own papers. The folder can hold
     # more of them, read by the version before an update.
-    folder = _versions({str(e.get("paper_id")): e for e in entries})
+    folder = _versions({str(e.get("paper_id")): e for e in entries if e.get("status") != STARTED})
+
+    papers_block: dict[str, Any] = {
+        "total": len(latest) + len(unfinished_papers),
+        "ok": len(ok_latest),
+        "failed": len(failed_latest),
+        # Interrupted before it finished; a resume runs them.
+        "interrupted": len(interrupted),
+        # Not finished because the run stopped on a model override; a resume runs them.
+        "stopped_on_model_override": len(not_finished),
+        # ok, but an overridden model raised on them and they fell back; a resume runs
+        # them, until they have fallen back MAX_UNSETTLED_FAILURES times in a row.
+        "fell_back_on_model_override": sum(1 for r in ok_latest if fell_back_on_override(r)),
+        # Of those, the papers that have reached that cap: they wait for --retry-failed.
+        "fell_back_capped": sum(
+            1
+            for r in ok_latest
+            if fell_back_on_override(r)
+            and in_a_row.get(str(r.get("paper_id")), 0) >= MAX_UNSETTLED_FAILURES
+        ),
+        "attempts": len(rows) + len(killed_capped) + len(unfinished_papers),
+    }
+    if unfinished_papers:
+        papers_block["unfinished"] = len(unfinished_papers)
+
+    failures_block: dict[str, Any] = {
+        "by_error_code": dict(sorted(by_code.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "by_failed_stage": dict(sorted(by_stage.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "papers": failed_papers,
+    }
+    if unfinished_papers:
+        failures_block["unfinished"] = unfinished_papers
+        failures_block["in_progress"] = bool(active_lock)
 
     return {
         "run_id": run_id,
-        "papers": {
-            "total": len(latest),
-            "ok": len(ok_latest),
-            "failed": len(failed_latest),
-            # Interrupted before it finished; a resume runs them.
-            "interrupted": len(interrupted),
-            # Not finished because the run stopped on a model override; a resume runs them.
-            "stopped_on_model_override": len(not_finished),
-            # ok, but an overridden model raised on them and they fell back; a resume runs
-            # them, until they have fallen back MAX_UNSETTLED_FAILURES times in a row.
-            "fell_back_on_model_override": sum(1 for r in ok_latest if fell_back_on_override(r)),
-            # Of those, the papers that have reached that cap: they wait for --retry-failed.
-            "fell_back_capped": sum(
-                1
-                for r in ok_latest
-                if fell_back_on_override(r)
-                and in_a_row.get(str(r.get("paper_id")), 0) >= MAX_UNSETTLED_FAILURES
-            ),
-            "attempts": len(rows),
-        },
+        "papers": papers_block,
         # One file under several names: each name is a paper in the counts above.
         "same_file": _same_files(ok_latest),
         # The papers whose latest result is there, by the bibr that read them.
@@ -295,11 +365,7 @@ def compute_report(
             "match_rate": _round(total_matched / total_refs) if total_refs else None,
             "mean_per_paper": _round(total_refs / len(refs)) if refs else None,
         },
-        "failures": {
-            "by_error_code": dict(sorted(by_code.items(), key=lambda kv: (-kv[1], kv[0]))),
-            "by_failed_stage": dict(sorted(by_stage.items(), key=lambda kv: (-kv[1], kv[0]))),
-            "papers": failed_papers,
-        },
+        "failures": failures_block,
         "warnings": {
             # Papers with a warning other than an EXPECTED_WARNINGS one.
             "papers_with_warnings": papers_with_warnings,
@@ -397,12 +463,19 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
     capped = papers.get("fell_back_capped") or 0
     fell_back = (papers.get("fell_back_on_model_override") or 0) - capped
     interrupted = papers.get("interrupted") or 0
+    unfinished = papers.get("unfinished") or 0
+    in_progress = bool(failures.get("in_progress"))
     attempts = papers["attempts"]
     rows.append(
         (
             "papers",
             f"{papers['ok']} ok · {papers['failed']} failed · "
             + (f"{interrupted} interrupted · " if interrupted else "")
+            + (
+                f"{unfinished} {'in progress' if in_progress else 'unfinished'} · "
+                if unfinished
+                else ""
+            )
             + (f"{stopped} not finished · " if stopped else "")
             + f"{papers['total']} total ({attempts} {'attempt' if attempts == 1 else 'attempts'})",
         )
@@ -512,6 +585,14 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
     if failures["by_failed_stage"]:
         failure_text += f" | stage: {_fmt_counts(failures['by_failed_stage'])}"
     rows.append(("failures", failure_text))
+    if unfinished_names := failures.get("unfinished"):
+        label = "in progress" if in_progress else "unfinished"
+        detail = (
+            "no result yet (batch is running)"
+            if in_progress
+            else "ended without a verdict; a resumed run tries them alone"
+        )
+        rows.append((label, f"{name_papers(unfinished_names)} ({detail})"))
     gaps = warnings.get("incomplete") or {"papers": 0, "parts": {}}
     if gaps["papers"]:
         missing = " · ".join(
