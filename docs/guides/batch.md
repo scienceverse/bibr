@@ -507,14 +507,15 @@ table for its own lines:
 bibr batch report · results/
   papers       412 ok · 9 failed · 421 total (430 attempts)
   version      0.10.0
-  window       2026-09-02T10:00:00+00:00 → 2026-09-03T04:12:31+00:00 (18.21 h)
+  window       2026-09-02 10:00:00 → 2026-09-03 04:12:31 (18 h 12 min)
   throughput   22.6 papers/h
   latency      p50 128.4s · p90 301.0s · max 812.7s (n=412)
-  stage share  ocr 63% · extract 24% · enrich 8% · parse 3% · layout 2%
+  stage share  reading 63% · extract 24% · enrich 8% · parsing 3% · layout 2%
   llm tokens   41,220,118 total · 100,049 / paper
   references   19,870 refs · 17,102 matched (86%) · 48.2 / paper
   failures     poll_timeout ×5 · http_413 ×3 · scan_needs_ocr ×1 | stage: ocr ×1
-  warnings     140 papers · OCR region failed ×212 · STATEMENT_LEXICAL_FALLBACK ×31
+  gaps         3 papers may lack content · text: smith2019, lopez2021 · references: ito2020
+  notes        140 papers · statement found by its wording ×98 · OCR region failed ×4
 ```
 
 - **papers** counts the *latest* attempt per paper; **attempts** is the
@@ -525,21 +526,28 @@ bibr batch report · results/
   keeps the papers the old version has finished, and their results can differ from the
   new ones. The run says so when it starts, and the report then counts the papers of each
   version. `--force` reads every paper again.
-- **throughput** is successful papers over the window from the earliest
-  `started_at` to the latest `finished_at` — for a directory that holds
-  several runs, that window spans all of them.
+- **window** runs from the first start to the last end, on the clock of this computer
+  (the JSON has UTC). For a directory that holds several runs, it spans all of them, and
+  so does **throughput**, the successful papers per hour of the window.
 - **latency** percentiles are over successful attempts' `duration_s`.
 - **stage share** is each stage's share of the *summed* stage time across
   successful attempts — where the pipeline spends its time, not a per-paper
-  mean. Stages under half a percent (`ocr` on the text-layer route) are left
-  out of the table, not of the JSON.
-- **references** is the corpus match rate (`n_matched / n_refs`).
+  mean. `reading` is the text of the page, from an OCR model or from the PDF itself
+  (`ocr` in the JSON), and `parsing` puts it into sections, tables and figures
+  (`parse_segment`). Stages under half a percent are left out of the table, not of the JSON.
+- **llm tokens** is there only when a language model was used.
+- **references** also says how many were matched if the run looked them up in Crossref.
 - **failures** groups the latest-failed papers by `error_code` and, when the
   export reported it, by `failed_stage`.
-- **warnings** counts the papers with a warning and lists the ten most
+- **gaps** names the papers that may lack something, and what: text, tables, figures,
+  title and authors, authors, or references. Look at these first; `bibr inspect` says more
+  about one of them. The table names up to five papers for each part, the JSON all of
+  them (`warnings.incomplete`).
+- **notes** counts the papers with a note of any kind and lists the ten most
   frequent ones (`extraction.warnings[].code`), the common codes as short
   phrases ("OCR region failed" for `OCR_REGION_FAILED`) and any other as its
-  code. The JSON keeps the codes. Legacy `LLM_SKIPPED` warnings from older
+  code. Most only say how bibr read something, and need no action. The JSON keeps the
+  codes, under `warnings`. Legacy `LLM_SKIPPED` warnings from older
   fast/lite exports are not counted: the JSON keeps them under
   `warnings.expected`. An export older than 12.0 has prose
   warnings, counted by the text before the first colon

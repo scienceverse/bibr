@@ -397,7 +397,7 @@ With `-o sample.json`, bibr writes the following files.
 |---|---|
 | `sample.json` | The result. |
 | `sample.core.json` | The extraction before any enrichment. Without `--crossref` (the default) it has the same content as `sample.json`. |
-| `sample.json.receipt.json` | Where the result went (`destination_path`), its `disposition` (`promotable` for a normal result) and the steps completed. |
+| `sample.json.receipt.json` | Where the result went (`destination_path`), its `disposition` (`promotable` for a normal result, `null` when the paper failed and there is no result) and the steps completed. |
 | `sample.json.enrichment.json` | What enrichment returned when you enable `--crossref`. |
 
 A result that is not promotable, for example one with a blocking validation error, goes

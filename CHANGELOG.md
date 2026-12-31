@@ -138,8 +138,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   offers it as a download.
 - **The version that read a paper.** `bibr inspect` and `bibr batch report` show it. A batch that goes on
   after an update says how many of its papers the old version has read.
-- **Settings for every folder.** `bibr config set --global` writes `~/.bibr/.env`. `bibr config set` says in
-  which folder a setting applies, and when another value wins.
+- **Settings for every folder, and back.** `bibr config set --global` writes `~/.bibr/.env`. `bibr config set`
+  says in which folder a setting applies, and when another value wins. `bibr config unset` takes a setting
+  out again. `bibr config show --sources` shows the default beside each value.
 - An example export for programs that read bibr's JSON, with the values they should get from it:
   `valid/reader_contract.json` and `expected/reader_contract.json` in
   `tests/fixtures/schema_conformance/`.
@@ -182,6 +183,13 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   warning `VAL_PUBLICATION_DATE_REFINED` in one of five papers.
 - **`bibr batch` publishes every 10 minutes**, not only after 1,000 papers or at the end. A run that is
   killed repeats only the papers since then, as long as the output folder survives.
+- **`bibr batch` names the papers.** Each step says which paper it works on, and each warning which paper it is
+  about. The report at the end has a line `gaps` with the papers that may lack text, tables, authors or
+  references; everything else is under `notes`, because most of it needs no action. It shows when the run
+  started and ended on your clock. It says nothing about a language model or Crossref when the run used none.
+  When the same file is there under two names, bibr says so before it starts.
+- `bibr.write_tables()` and `bibr.write_references()` also take one result, one file or one folder. They read a
+  single name letter by letter, and wrote empty tables without a word.
 - **Faster on a CPU, with less memory.** A process needs 0.6 to 0.8 GB less, because the
   optimized model graphs in `~/.cache/bibr/ort_opt` are mapped instead of copied; graphs that nobody
   has used for 30 days are removed. The layout model runs in 8 bits there
@@ -236,6 +244,7 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 
 **Figures**
 
+- `caption` is one line. It kept the line breaks of the page, which split a row in a spreadsheet.
 - Captions are read to their end, also in two columns, with their notes and panels. More figures have
   their caption: in the margin, on the page before or after, in a list of legends at the end of a
   manuscript, or below a label on a line of its own.
@@ -345,6 +354,8 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   (`[25, p. 295]`, `[25, с. 254]`, `[25, S. 12]`, `[1, 5, p. 12]`), organisations by their short form,
   and citations that a page break cuts in two. Citations in captions and footnotes are linked, and so
   are the figures and tables they name.
+- **"et al." stays.** Where a reference shortens its authors, `authors` in `bib` ends in "et al." as printed. bibr
+  left it out in one of eight references, and a list of the first three names looked like all of them.
 - **Authors of cited works.** Surnames keep their particles and all their words ("A. Van Doe", "B. Roe Poe").
   Lists with a lost comma, four initials ("Doe ABCD"), Chinese names or one odd entry are split, too: in 474
   papers kept for this test, 6 lists of several authors stay in one piece, 237 before. Organizations such as
@@ -394,6 +405,7 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - **Without internet, or while Hugging Face is down**, `--ocr` and `--xl --llm local` also start on a large
   NVIDIA card, with the models that are on the computer. vLLM asks for them online at each start, and gave up.
 - A run on an NVIDIA card no longer begins with a dozen yellow lines about "ScatterND".
+- bibr says "Starting..." at once. On a slow computer, nothing was to be seen for up to 20 seconds.
 - **A result with a gap is not called clean.** When a table could not be read, or references seem to be
   missing, `bibr chew` and `bibr inspect` name the part that may be incomplete. `bibr inspect` also names
   up to ten authors, not three, and shows the publication date and the first and last reference.
@@ -425,6 +437,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   each run say when a setting still names a model of an earlier version, and a message about a table or
   formula model that cannot be loaded names its setting.
 - `bibr batch --dry-run` says what a run would download, and downloads nothing.
+- An output folder that cannot be written is one line, not a Python error. A scan that needs OCR says so once, not
+  twice. The receipt of a paper that failed no longer calls it `promotable`.
+- `bibr doctor` and `--dry-run` say in words what reads the references. It was `seg=geom, parse=ner`.
 - Every x86 processor reads a paper the same way. On processors without VNNI (AMD before Zen 4, many Intel
   processors before 2021) sentences were joined, section types changed and years lost. A paper's subject field
   and section types no longer depend on the papers read at the same time.

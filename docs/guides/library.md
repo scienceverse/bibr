@@ -184,6 +184,10 @@ for path, outcome in zip(paths, results, strict=True):
     print(path, outcome.ok)
 ```
 
+Nothing is printed while a batch runs in Python. To follow a long one, use
+[`bibr batch`](batch.md), which shows each paper, or read the files one by one with a
+[warm session](#warm-sessions) and print after each.
+
 `bibr.chew("papers/")` discovers {{ supported_extensions }} files in sorted
 order, skips subdirectories and uses the same [pairing rules](batch.md#inputs).
 A directory with no supported files raises `ValueError`. An empty list returns an empty
@@ -221,8 +225,9 @@ directories. Batch-specific methods take an explicit sequence of paths.
 
 ## Corpus tables (Parquet)
 
-`bibr.write_tables()` takes an iterable of results, export dictionaries or
-paths to export files and writes a flat directory of Parquet files. Each
+`bibr.write_tables()` takes one paper or many (a result, an export dictionary, the
+path of an export file, a folder of them, or a list of these) and writes a flat
+directory of Parquet files. Each
 table has a fixed set of columns from the schema. `paper.parquet` holds
 one row per paper, and `extraction_*.parquet` files hold processing details.
 The report lists failed batch slots and skipped files, such as a receipt
@@ -235,7 +240,11 @@ import pandas as pd
 report = bibr.write_tables(bibr.chew("papers/"), "tables/")
 papers = pd.read_parquet("tables/paper.parquet")
 refs = pd.read_parquet("tables/bib.parquet")
+papers["year"] = papers["published_date"].str[:4].astype("Int64")
 ```
+
+`published_date` is text, as exact as the paper prints it: `2023`, `2023-05` or
+`2023-05-17`. The last line above takes the year out of it as a number.
 
 Content IDs start at 1 in each paper. To find the sentence containing each
 reported statistic across the corpus, join on **both** `paper_id` and

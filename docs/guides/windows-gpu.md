@@ -214,7 +214,7 @@ Plan
   mode       standard + OCR: local metadata extraction, no LLM checks
   ocr        glm-llama · ggml-org/GLM-OCR-GGUF:Q8_0 · cpu
   llm        disabled (standard mode)
-  refs       seg geom · parse ner
+  refs       bibr's own models (geom, ner)
 ...
 Models
   ...
