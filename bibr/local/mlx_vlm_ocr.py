@@ -33,6 +33,9 @@ logger = logging.getLogger(__name__)
 
 _TERM_GRACE_S = 10
 _MLX_VLM_VERSION = "0.6.3"
+# mlx-vlm 0.6.3 accepts any newer mlx-lm, and with mlx-lm 0.32 its server starts
+# but answers every health check with a 500, so no scan was ever read.
+_MLX_LM_REQUIREMENT = "mlx-lm<0.32"
 
 
 class MlxVlmOcrServer:
@@ -135,6 +138,8 @@ class MlxVlmOcrServer:
                 "run",
                 "--from",
                 f"mlx-vlm=={_MLX_VLM_VERSION}",
+                "--with",
+                _MLX_LM_REQUIREMENT,
                 "mlx_vlm.server",
                 "--model",
                 model,
@@ -145,7 +150,8 @@ class MlxVlmOcrServer:
         raise UpstreamServiceError(
             "ocr",
             "mlx-vlm is not installed and uv is unavailable. Install uv so bibr can launch "
-            "the pinned isolated mlx-vlm==0.6.3 runtime, or install mlx-vlm separately.",
+            f"the pinned isolated mlx-vlm=={_MLX_VLM_VERSION} runtime, or install mlx-vlm "
+            "separately.",
         )
 
     @property

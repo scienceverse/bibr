@@ -20,12 +20,16 @@ def test_uv_fallback_launches_exact_pinned_mlx_vlm_tool(monkeypatch):
     mod, _server = _mk_server(monkeypatch, model="olragon/PaddleOCR-VL-1.6-8bit")
 
     cmd = mod.subprocess.Popen.call_args.args[0]
-    assert cmd[:8] == [
+    assert cmd[:10] == [
         "uv",
         "tool",
         "run",
         "--from",
         "mlx-vlm==0.6.3",
+        # mlx-vlm 0.6.3 takes any newer mlx-lm, and with 0.32 its /health
+        # answers 500 for ever: every scan on such a Mac failed to start.
+        "--with",
+        "mlx-lm<0.32",
         "mlx_vlm.server",
         "--model",
         "olragon/PaddleOCR-VL-1.6-8bit",
