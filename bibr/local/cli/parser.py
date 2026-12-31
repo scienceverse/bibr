@@ -1340,21 +1340,22 @@ def _build_parser() -> argparse.ArgumentParser:
     # --- inspect subcommand ---
     inspect_parser = sub.add_parser(
         "inspect",
-        help="summarize an extraction-output JSON or .bibr archive",
+        help="summarize a result, or list the papers in a folder of results",
         description=(
             "Summarize a bibr JSON export or .bibr archive: title/authors/DOI/paper type, "
             "section/sentence/table/figure/equation counts, reference and enrichment stats, "
-            "validation, LLM token usage, and archive compression stats. On a multi-paper "
-            ".bibr archive, prints the archive index (or pass --paper-id for one paper)."
+            "validation, LLM token usage, and archive compression stats. For a folder that "
+            "'bibr batch' wrote, or an archive of several papers, list the papers; "
+            "--paper-id summarizes one of them."
         ),
     )
     inspect_parser.add_argument(
-        "json_file", help="Path to a bibr extraction-output .json or .bibr file"
+        "json_file", help="A result (.json or .bibr), or the output folder of 'bibr batch'"
     )
     inspect_parser.add_argument(
         "--paper-id",
         default=None,
-        help="Inspect one paper inside a multi-paper .bibr archive",
+        help="Summarize one paper of a folder of results or a .bibr archive",
     )
 
     # --- preset subcommand ---

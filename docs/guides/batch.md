@@ -16,6 +16,7 @@ bibr batch manifest.txt --out results/ \
     --serve-url https://bibr.example.org              # remote: a bibr serve job API
 bibr batch manifest.txt --out results/ --dry-run      # the plan, nothing processed
 bibr batch report results/                            # summarise the ledger
+bibr inspect results/                                 # list the papers; --paper-id shows one
 ```
 
 Re-running the **same command** continues where the previous run stopped.
@@ -540,9 +541,9 @@ bibr batch report · results/
 - **failures** groups the latest-failed papers by `error_code` and, when the
   export reported it, by `failed_stage`.
 - **gaps** names the papers that may lack something, and what: text, tables, figures,
-  title and authors, authors, or references. Look at these first; `bibr inspect` says more
-  about one of them. The table names up to five papers for each part, the JSON all of
-  them (`warnings.incomplete`).
+  title and authors, authors, or references. Look at these first:
+  `bibr inspect results/ --paper-id smith2019` says more about one of them. The table names up
+  to five papers for each part, the JSON all of them (`warnings.incomplete`).
 - **notes** counts the papers with a note of any kind and lists the ten most
   frequent ones (`extraction.warnings[].code`), the common codes as short
   phrases ("OCR region failed" for `OCR_REGION_FAILED`) and any other as its

@@ -418,6 +418,8 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - **A result with a gap is not called clean.** When a table could not be read, or references seem to be
   missing, `bibr chew` and `bibr inspect` name the part that may be incomplete. `bibr inspect` also names
   up to ten authors, not three, and shows the publication date and the first and last reference.
+- **`bibr inspect results/`** lists the papers of a batch and marks those that may lack something.
+  `--paper-id` shows one of them. By default a batch writes tables, and `bibr inspect` could not read them.
 - Formulas no longer print "Dropping expression with unknown comparator", which looked like a lost p-value.
 - When the disk is full, bibr says once, in one line, that it could not save its optimized copies of the
   models, and where. It printed several lines of C++ for each model.

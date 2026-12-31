@@ -16,6 +16,9 @@ isn't valid UTF-8/JSON, or is JSON but clearly not a bibr export (no root
 ``_looks_like_bibr_export``), exits 1 with a single clear error line and
 never a traceback.
 
+A folder of results, in any format that ``bibr batch`` writes, gives the list of its
+papers, and with ``paper_id`` the report on one of them.
+
 Field names below are read verbatim from the export models
 (``bibr/export/models.py``) — see the symbol cited in each helper (class or
 field name, not a line number: the top-of-file changelog comment in that
@@ -26,6 +29,7 @@ rot silently) rather than re-deriving them here.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +43,7 @@ from bibr.local.cli import _format_validation_line
 from bibr.local.cli.process import (
     _ROUTINE_NOTES,
     incomplete_part,
+    incomplete_parts,
     processing_notes,
     validation_issues,
     validation_subject,
@@ -414,9 +419,137 @@ def _print_archive_summary(console, info, source: str) -> None:
         )
 
 
+_PAPERS_LISTED = 20
+_ID_WIDTH = 44
+_TITLE_WIDTH = 68
+
+
+def _exports_in(path: Path) -> Iterator[dict[str, Any]]:
+    """The exports in one file or shard folder of a folder of results. A JSON file of an
+    older bibr counts too, as it does when it is named itself."""
+    from bibr.export.tables import _payloads
+
+    if path.suffix.lower() != ".json":
+        for _label, payload, _reason in _payloads([path]):
+            if payload is not None:
+                yield dict(payload)
+        return
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return
+    if _looks_like_bibr_export(data):
+        yield data if data.get("paper_id") else {**data, "paper_id": path.stem}
+
+
+def _results_in(folder: Path, wanted: str | None = None) -> tuple[int, list[dict[str, Any]]]:
+    """How many results *folder* holds and the first of them, or only the one named *wanted*."""
+    from bibr.export.tables import (
+        PAPER_TABLE,
+        _table_source_path,
+        list_paper_ids_from_tables,
+        read_paper_from_tables,
+    )
+    from bibr.local.cli.tables import export_files
+
+    total = 0
+    first: list[dict[str, Any]] = []
+    files, _missing = export_files([str(folder)], allow_tables_dir=True)
+    for path in files:
+        room = _PAPERS_LISTED - len(first)
+        if path.is_dir() and _table_source_path(path, PAPER_TABLE) is not None:
+            ids = [i for i in list_paper_ids_from_tables(path) if wanted in (None, i)]
+            total += len(ids)
+            first += [read_paper_from_tables(path, i) for i in ids[:room]]
+            continue
+        for paper in _exports_in(path):
+            if wanted not in (None, paper["paper_id"], path.stem):
+                continue
+            total += 1
+            if len(first) < _PAPERS_LISTED:
+                first.append(paper)
+    return total, first
+
+
+def _inspect_command(folder: Path, paper_id: str | None = None) -> str:
+    """The command for *folder*, ready to copy also where a name holds a space."""
+    parts = [str(folder), *(["--paper-id", paper_id] if paper_id is not None else [])]
+    quoted = [f'"{part}"' if any(c.isspace() for c in part) else part for part in parts]
+    return " ".join(["bibr inspect", *quoted])
+
+
+def _print_results(console, folder: Path, total: int, papers: list[dict[str, Any]]) -> None:
+    """The papers of a folder of results: name, title and what may be missing."""
+    from rich.markup import escape
+
+    console.print(
+        f"[bold]bibr inspect[/bold] — {escape(str(folder))} [dim]({total} papers)[/dim]\n",
+        soft_wrap=True,
+    )
+    width = min(max(len(paper["paper_id"]) for paper in papers), _ID_WIDTH)
+    for paper in papers:
+        metadata = paper.get("metadata")
+        title = metadata.get("title") if isinstance(metadata, dict) else None
+        title = title if isinstance(title, str) and title else "no title"
+        if len(title) > _TITLE_WIDTH:
+            title = title[: _TITLE_WIDTH - 1].rstrip() + "…"
+        parts = incomplete_parts(paper)
+        gap = f"   ! {', '.join(parts)} may be incomplete" if parts else ""
+        console.print(
+            f"  {paper['paper_id']:<{width}}   {title}{gap}", markup=False, soft_wrap=True
+        )
+    if total > len(papers):
+        console.print(f"  … and {total - len(papers)} more", markup=False)
+    console.print()
+    console.print(
+        f"One paper: {_inspect_command(folder, papers[0]['paper_id'])}",
+        markup=False,
+        soft_wrap=True,
+    )
+
+
+def _inspect_folder(folder: Path, paper_id: str | None) -> int:
+    """The report on a folder of results; the exit code as for one file."""
+    import sys
+
+    from rich.console import Console
+
+    try:
+        total, papers = _results_in(folder, paper_id)
+    except (OSError, KeyError, ValueError) as e:
+        print(f"bibr inspect: {e}", file=sys.stderr)
+        return 1
+    if not papers:
+        message = (
+            f"{folder} holds no results of bibr"
+            if paper_id is None
+            else f"{folder} holds no paper {paper_id!r}. For the list: {_inspect_command(folder)}"
+        )
+        print(f"bibr inspect: {message}", file=sys.stderr)
+        return 1
+    console = Console(width=120)
+    if total == 1 or paper_id is not None:
+        _print_report(console, papers[0], f"{folder}: {papers[0]['paper_id']}")
+    else:
+        _print_results(console, folder, total, papers)
+    return 0
+
+
+def _in_the_tables_instead(path: Path) -> str | None:
+    """The command for a result that was asked for as ``<folder>/<paper>.json`` and is in
+    the tables or shards of that folder."""
+    if not path.parent.is_dir():
+        return None
+    try:
+        found = _results_in(path.parent, path.stem)[0]
+    except (OSError, KeyError, ValueError):
+        return None
+    return _inspect_command(path.parent, path.stem) if found else None
+
+
 def run_inspect(json_file: str, *, paper_id: str | None = None) -> int:
-    """Print the report for *json_file* (JSON or ``.bibr`` archive) to stdout;
-    return the process exit code (0 on success, 1 on a read/parse/shape error).
+    """Print the report for *json_file* (JSON, ``.bibr`` archive or a folder of results) to
+    stdout; return the process exit code (0 on success, 1 on a read/parse/shape error).
     Never raises — every error path is caught and reported as a single clear stderr line."""
     import sys
 
@@ -424,9 +557,11 @@ def run_inspect(json_file: str, *, paper_id: str | None = None) -> int:
 
     path = Path(json_file)
     if path.is_dir():
+        return _inspect_folder(path, paper_id)
+    if not path.exists() and (command := _in_the_tables_instead(path)):
         print(
-            f"bibr inspect: {json_file} is a directory; name one export, "
-            f"for example {path / '<paper>.json'} or {path / '<corpus>.bibr'}",
+            f"bibr inspect: there is no file {json_file}. This batch did not write one file for "
+            f"each paper. Use: {command}",
             file=sys.stderr,
         )
         return 1
@@ -465,7 +600,7 @@ def run_inspect(json_file: str, *, paper_id: str | None = None) -> int:
 
     if paper_id is not None:
         print(
-            "bibr inspect: --paper-id is only valid for .bibr archive files",
+            "bibr inspect: --paper-id is for a folder of results or a .bibr archive",
             file=sys.stderr,
         )
         return 1

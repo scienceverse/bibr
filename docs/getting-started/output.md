@@ -66,7 +66,11 @@ LLM usage
 ```
 
 Compare the first and the last reference with the paper: a list that was cut
-short shows there. The sample contains 12 reported statistics and no display equations.
+short shows there. For the folder of a [batch run](../guides/batch.md), `bibr inspect results/`
+lists the papers and marks those that may lack something. Add `--paper-id` and the name of a
+paper to see this summary for it.
+
+The sample contains 12 reported statistics and no display equations.
 Model versions and settings can change these counts. See
 [Validation and warnings](#validation-and-warnings) for how to read
 the checks and processing notes.
