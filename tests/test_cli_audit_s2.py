@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -416,6 +417,7 @@ async def test_dry_run_automatic_paddle_checks_weight_repo_not_served_alias(
     import pytest as _pytest
 
     hf_hub = _pytest.importorskip("huggingface_hub")
+    from bibr.config import Settings
     from bibr.local.cli import _build_parser, _run_process
 
     monkeypatch.setattr("bibr.ocr.registry._cuda_vram_gb", lambda: 24.0)
@@ -425,14 +427,13 @@ async def test_dry_run_automatic_paddle_checks_weight_repo_not_served_alias(
         "bibr.ocr.registry.automatic_backend_names", lambda **_: ("paddle-vllm", "glm-llama")
     )
 
-    class _FakeRepo:
-        def __init__(self, repo_id):
-            self.repo_id = repo_id
+    weights = SimpleNamespace(
+        commit_hash=Settings.ocr.paddle_revision,
+        files=[SimpleNamespace(file_name="model.safetensors")],
+    )
+    cached = SimpleNamespace(repo_id="PaddlePaddle/PaddleOCR-VL-1.8", revisions=[weights])
 
-    class _FakeCacheInfo:
-        repos = [_FakeRepo("PaddlePaddle/PaddleOCR-VL-1.8")]
-
-    monkeypatch.setattr(hf_hub, "scan_cache_dir", lambda *a, **k: _FakeCacheInfo())
+    monkeypatch.setattr(hf_hub, "scan_cache_dir", lambda *a, **k: SimpleNamespace(repos=[cached]))
     # Neutralize the dry-run OCR-runtime blocker (see above): this test
     # asserts cache rendering, not readiness.
     monkeypatch.setattr("bibr.local.cli.dry_run._preflight_ocr_runtime", lambda config: None)

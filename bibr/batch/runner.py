@@ -93,6 +93,8 @@ class LocalOptions:
     batch_size: int = 0
     stages: list[str] | None = None
     summary: list[str] = field(default_factory=list)
+    # The plan's lines on the models still to be downloaded; nothing is fetched.
+    downloads: Callable[[Sequence[Path]], list[str]] | None = None
     # Runs after discovery, before any model loads; returns a blocking reason.
     preflight: Callable[[Sequence[Path]], str | None] | None = None
 
@@ -1051,7 +1053,10 @@ def _print_plan(options: BatchOptions, plan: BatchPlan, ledger: Ledger) -> None:
     else:
         local = options.local or LocalOptions()
         console.print(kv("local", f"batch size {local.batch_size or 'auto'}"))
-        for line in local.summary:
+        lines = list(local.summary)
+        if local.downloads is not None and plan.to_run:
+            lines += local.downloads([item.path for item in plan.to_run])
+        for line in lines:
             console.print(f"  {line}", soft_wrap=True)
 
     ui.section(console, "Output")
