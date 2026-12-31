@@ -54,30 +54,38 @@ def _rotated_pdf_bytes(pdf_bytes: bytes, rotation: int) -> bytes:
         doc.close()
 
 
-def test_should_use_lazy_crop_render_gates():
-    assert should_use_lazy_crop_render(_ctx(config=RunConfig(ocr_backend="paddle-vllm"))) is True
-    assert should_use_lazy_crop_render(_ctx(config=RunConfig(ocr_backend="paddle"))) is True
-    assert should_use_lazy_crop_render(_ctx(config=RunConfig(ocr_backend="paddle-http"))) is True
-    assert should_use_lazy_crop_render(_ctx(config=RunConfig(ocr_backend="glm-llama"))) is False
-    assert should_use_lazy_crop_render(_ctx(config=RunConfig(ocr_backend="text-layer"))) is False
-    assert (
-        should_use_lazy_crop_render(
-            _ctx(config=RunConfig(ocr_backend="paddle-vllm", include_figures=True))
-        )
-        is False
-    )
+def _lazy(**ocr) -> GlobalSettings:
+    settings = GlobalSettings()
+    settings.ocr.lazy_crop_render = True
+    for name, value in ocr.items():
+        setattr(settings.ocr, name, value)
+    return settings
 
-    s_off = GlobalSettings()
-    s_off.ocr.lazy_crop_render = False
-    assert should_use_lazy_crop_render(_ctx(settings=s_off)) is False
 
-    s_no_native = GlobalSettings()
-    s_no_native.ocr.native_text_enabled = False
-    assert should_use_lazy_crop_render(_ctx(settings=s_no_native)) is False
+def test_regions_are_cut_from_the_full_page_by_default():
+    """Read from regions drawn one by one, fewer tables keep their rows and columns."""
+    assert should_use_lazy_crop_render(_ctx()) is False
+    assert should_use_lazy_crop_render(_ctx(settings=_lazy())) is True
 
-    s_cons = GlobalSettings()
-    s_cons.ocr.consensus_backend = "glm-http"
-    assert should_use_lazy_crop_render(_ctx(settings=s_cons)) is False
+
+@pytest.mark.parametrize(
+    ("config", "lazy"),
+    [
+        (RunConfig(ocr_backend="paddle-vllm"), True),
+        (RunConfig(ocr_backend="paddle"), True),
+        (RunConfig(ocr_backend="paddle-http"), True),
+        (RunConfig(ocr_backend="glm-llama"), False),
+        (RunConfig(ocr_backend="text-layer"), False),
+        (RunConfig(ocr_backend="paddle-vllm", include_figures=True), False),
+    ],
+)
+def test_lazy_crop_render_is_for_engines_that_read_many_regions_at_once(config, lazy):
+    assert should_use_lazy_crop_render(_ctx(config=config, settings=_lazy())) is lazy
+
+
+def test_lazy_crop_render_needs_native_text_and_a_single_reading():
+    assert should_use_lazy_crop_render(_ctx(settings=_lazy(native_text_enabled=False))) is False
+    assert should_use_lazy_crop_render(_ctx(settings=_lazy(consensus_backend="glm-http"))) is False
 
 
 def test_estimate_region_target_dpi_scales_tables_only():
