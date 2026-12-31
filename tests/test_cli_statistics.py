@@ -144,6 +144,15 @@ def test_p_values_alone(results, tmp_path, capsys):
         ("t", ".045", False),
         ("Poisson", "~3 per 30 min", False),
         ("PT-EXT", "63.4%", False),
+        ("padj", "0.006", True),
+        ("PCLOSE", ".990", True),
+        ("Pembryo-weight", "0.002", True),
+        ("PABAK", "0.37", False),
+        ("PRE", ".051", False),
+        ("PP4", "0.9", False),
+        ("pseudo-R2", ".21", False),
+        ("Pearson correlation coefficient", "0.8", False),
+        ("posterior probability", "0.56", False),
     ],
 )
 def test_what_counts_as_a_p_value(name, value, is_one):

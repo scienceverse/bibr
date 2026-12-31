@@ -209,6 +209,26 @@ def test_download_in_offline_mode_says_so_and_loads_nothing(cached, loaders, mon
     assert loaders == []
 
 
+def test_with_ocr_the_models_of_ordinary_pdfs_count_too(cached, loaders, pages_read, capsys):
+    """Who prepares a computer for scans reads other papers on it as well, and those use the
+    table and the formula reader, which a run with OCR does without."""
+    assert _bibr("models", "--ocr", "glm-llama") == 0
+
+    out = capsys.readouterr().out
+    ordinary, with_ocr = out.split("Also with --ocr glm-llama")
+    assert "table specialist" in ordinary
+    assert "formula specialist" in ordinary
+    assert "OCR weights" in with_ocr and "OCR weights" not in ordinary
+    assert "14 of 14 models are missing" in with_ocr
+    assert "bibr models download --ocr glm-llama" in with_ocr
+
+    _bibr("models", "download", "--ocr", "glm-llama")
+
+    assert {"ensure_table_tsr", "ensure_formula_mfr"} <= set(loaders)
+    assert len(loaders) == len(set(loaders)) == 13
+    assert len(pages_read) == 1
+
+
 def test_the_model_that_reads_scans_comes_from_reading_one_page(
     cached, loaders, pages_read, monkeypatch
 ):
@@ -244,7 +264,7 @@ def test_download_does_not_call_a_reader_ready_that_did_not_start(
     assert _bibr("models", "download", "--ocr", "glm-llama") == 1
 
     out = " ".join(capsys.readouterr().out.split())
-    assert "All 12 models are on this computer, but the sample page could not be read." in out
+    assert "All 14 models are on this computer, but the sample page could not be read." in out
     assert "The message above says why" in out
     assert "To work without internet from now on" not in out
 

@@ -291,7 +291,9 @@ async def test_missing_reference_section_is_warned():
 
     assert metadata.references == []
     assert _codes(ext.contents.processing_warnings) == [WarningCode.REF_SECTION_NOT_FOUND]
-    assert ext.contents.processing_warnings[0].message.endswith("; the reference list is empty")
+    assert ext.contents.processing_warnings[0].message == (
+        "No reference section found; the reference list is empty"
+    )
 
 
 def test_inferred_reference_section_is_warned():

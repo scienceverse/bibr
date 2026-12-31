@@ -416,7 +416,8 @@ point them at a folder.
 
 ## References, statistics and tables out of the JSON
 
-Use `bibr references` to export the bibliography for a reference manager.
+Use `bibr references` to export the bibliography for Zotero, EndNote or another reference
+manager.
 
 ```bash
 bibr references sample.json -o refs.bib    # or refs.ris, or refs.json (CSL-JSON)
