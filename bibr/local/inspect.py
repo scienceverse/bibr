@@ -482,13 +482,19 @@ def _folder_ledger_report(folder: Path) -> dict[str, Any] | None:
     """Batch report for *folder* (including unclosed ``started`` attempts), or None."""
     from bibr.batch.ledger import LEDGER_FILENAME, Ledger
     from bibr.batch.report import compute_report
-    from bibr.batch.runner import is_out_dir_locked
+    from bibr.batch.runner import _read_run_info, is_out_dir_locked
 
     ledger = Ledger(folder / LEDGER_FILENAME)
     if not ledger.path.is_file():
         return None
     try:
-        return compute_report(ledger.read(started=True), active_lock=is_out_dir_locked(folder))
+        locked = is_out_dir_locked(folder)
+        active_run_id = _read_run_info(folder).get("run_id") if locked else None
+        return compute_report(
+            ledger.read(started=True),
+            active_lock=locked,
+            active_run_id=str(active_run_id) if active_run_id else None,
+        )
     except (OSError, ValueError):
         return None
 
@@ -502,16 +508,21 @@ def _failed_papers_line(folder: Path) -> str | None:
         return None
     failures = report["failures"]
     failed_names = [name for group in failures["papers"].values() for name in group]
-    unfinished_names = list(failures.get("unfinished") or ())
-    in_progress = bool(failures.get("in_progress"))
+    in_progress_names = list(failures.get("in_progress_papers") or ())
+    unfinished_names = list(
+        failures.get("unfinished_papers")
+        or (() if in_progress_names else (failures.get("unfinished") or ()))
+    )
     parts: list[str] = []
     if failed_names:
         count = "1 paper" if len(failed_names) == 1 else f"{len(failed_names)} papers"
         parts.append(f"{count} failed: {name_papers(failed_names)}")
+    if in_progress_names:
+        count = "1 paper" if len(in_progress_names) == 1 else f"{len(in_progress_names)} papers"
+        parts.append(f"{count} in progress (no result yet): {name_papers(in_progress_names)}")
     if unfinished_names:
         count = "1 paper" if len(unfinished_names) == 1 else f"{len(unfinished_names)} papers"
-        state = "in progress (no result yet)" if in_progress else "ended without a result"
-        parts.append(f"{count} {state}: {name_papers(unfinished_names)}")
+        parts.append(f"{count} ended without a result: {name_papers(unfinished_names)}")
     if not parts:
         return None
     command = ui.command("bibr", "batch", "report", str(folder))

@@ -707,7 +707,10 @@ def _build_parser() -> argparse.ArgumentParser:
     batch.add_argument(
         "--force",
         action="store_true",
-        help="Re-run every paper, ignoring the ledger",
+        help=(
+            "Re-run every paper, ignoring the ledger (if interrupted, a plain resume "
+            "finishes the remaining papers of this pass)"
+        ),
     )
     batch.add_argument(
         "--dry-run",

@@ -445,6 +445,7 @@ class Ledger:
         entries: Sequence[Mapping[str, Any]] | None = None,
         missing_outputs: Collection[str] = (),
         force_ids: Collection[str] = (),
+        force_run_ids: Collection[str] | None = None,
     ) -> ResumePlan:
         """Split *items* into run / skip buckets from the latest verdict per paper.
 
@@ -457,7 +458,11 @@ class Ledger:
         (:func:`fell_back_on_override`) runs again until the paper has fallen
         back :data:`MAX_UNSETTLED_FAILURES` times in a row; then it waits for
         ``--retry-failed`` in :attr:`ResumePlan.override_capped`.
-        *force_ids* names papers still pending in an interrupted ``--force`` pass.
+        *force_ids* names papers still pending in an interrupted ``--force`` pass;
+        when *force_run_ids* is also given, retry caps for those papers are counted
+        within that pass so untouched papers still get refreshed once while
+        repeated crashes or fallbacks converge after :data:`MAX_UNSETTLED_FAILURES`
+        attempts.
         """
         entries = self.read(started=True) if entries is None else entries
         latest = self.latest(entries)
@@ -480,13 +485,77 @@ class Ledger:
                 unsettled[pid] = unsettled.get(pid, 0) + 1
         for pid in unfinished:
             unsettled[pid] = unsettled.get(pid, 0) + 1
+
+        # Scoped accounting for an unfinished --force pass so papers untouched
+        # in the pass still refresh once while papers attempted in the pass
+        # respect MAX_UNSETTLED_FAILURES for crashes and override fallbacks.
+        pass_touched: set[str] = set()
+        pass_unsettled: dict[str, int] = {}
+        pass_unfinished: set[str] = set()
+        pass_fallbacks: dict[str, int] = {}
+        if force_run_ids is not None:
+            run_set = set(force_run_ids)
+            for entry in entries:
+                if str(entry.get("run_id")) not in run_set:
+                    continue
+                pid = str(entry["paper_id"])
+                pass_touched.add(pid)
+                status = entry.get("status")
+                if status == STARTED:
+                    if pid in pass_unfinished:
+                        pass_unsettled[pid] = pass_unsettled.get(pid, 0) + 1
+                    pass_unfinished.add(pid)
+                    continue
+                pass_unfinished.discard(pid)
+                if status == "ok":
+                    pass_unsettled.pop(pid, None)
+                    pass_fallbacks[pid] = (
+                        pass_fallbacks.get(pid, 0) + 1 if fell_back_on_override(entry) else 0
+                    )
+                elif is_unsettled_failure(entry):
+                    pass_unsettled[pid] = pass_unsettled.get(pid, 0) + 1
+            for pid in pass_unfinished:
+                pass_unsettled[pid] = pass_unsettled.get(pid, 0) + 1
+
         forced_set = set(force_ids)
         plan = ResumePlan(to_run=[], skipped_ok=[], skipped_failed=[])
         for item in items:
             pid = item.paper_id
             last = latest.get(pid)
             n_unsettled = unsettled.get(pid, 0)
-            item_forced = force or pid in forced_set
+            pending = pid in forced_set
+            untouched_in_pass = pending and force_run_ids is not None and pid not in pass_touched
+            eff_unsettled = (
+                pass_unsettled.get(pid, 0) if force_run_ids is not None and pending else n_unsettled
+            )
+            eff_fallbacks = (
+                pass_fallbacks.get(pid, 0)
+                if force_run_ids is not None and pending
+                else fallbacks.get(pid, 0)
+            )
+            # Plain resumes of an unfinished --force pass obey the same retry
+            # caps as ordinary resumes once a paper has been attempted in the pass.
+            killed_capped = (
+                pending
+                and not force
+                and not retry_failed
+                and not untouched_in_pass
+                and eff_unsettled >= MAX_UNSETTLED_FAILURES
+            )
+            fallback_capped = (
+                pending
+                and not force
+                and not retry_failed
+                and not untouched_in_pass
+                and eff_fallbacks >= MAX_UNSETTLED_FAILURES
+            )
+            if killed_capped:
+                plan.skipped_failed.append(item)
+                continue
+            if fallback_capped:
+                plan.override_capped.append(item)
+                continue
+            item_forced = force or pending
             if last is not None and last.get("status") == "ok" and not item_forced:
                 # A later killed extraction can leave this version intact.
                 # The batch planner also checks the actual published shard.

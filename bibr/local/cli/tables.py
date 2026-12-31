@@ -203,6 +203,7 @@ def run_tables(args: Any) -> int:
     papers, files = papers_given(files)
     warn_papers(console, papers)
     if not files:
+        warn_failed_in_inputs(console, list(args.inputs or []))
         if papers:
             ui.error(console, "No bibr exports to read; nothing written.")
             return 1
@@ -220,6 +221,7 @@ def run_tables(args: Any) -> int:
         )
     except NoExportsError as exc:
         warn_skipped(console, exc.skipped)
+        warn_failed_in_inputs(console, list(args.inputs or []))
         ui.error(console, "No bibr exports among the inputs; nothing written.")
         return 1
     except (ValueError, OSError) as exc:

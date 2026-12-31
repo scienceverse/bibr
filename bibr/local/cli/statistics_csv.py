@@ -53,6 +53,7 @@ def run_statistics(args: Any) -> int:
         ui.error(console, "No bibr exports to read; nothing written.")
         return 1
     if not files:
+        warn_failed_in_inputs(console, list(args.inputs or []))
         ui.error(console, "No JSON exports found.", hint=_HINT)
         return 2
     try:
@@ -66,6 +67,7 @@ def run_statistics(args: Any) -> int:
             sys.stdout.flush()
     except NoExportsError as exc:
         warn_skipped(console, exc.skipped)
+        warn_failed_in_inputs(console, list(args.inputs or []))
         ui.error(console, "No bibr exports among the inputs; nothing written.")
         return 1
     except PermissionError as exc:

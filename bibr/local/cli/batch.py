@@ -290,14 +290,20 @@ def _local_options(args: Any, console: Any) -> Any:
 def _print_report(out: Path, *, json_output: bool, console: Any) -> int:
     from bibr.batch.ledger import LEDGER_FILENAME, Ledger
     from bibr.batch.report import compute_report, render_report
-    from bibr.batch.runner import is_out_dir_locked
+    from bibr.batch.runner import _read_run_info, is_out_dir_locked
 
     ui.started()
     ledger = Ledger(out / LEDGER_FILENAME)
     if not ledger.path.is_file():
         ui.error(console, f"No ledger found at {ledger.path}")
         return 2
-    report = compute_report(ledger.read(started=True), active_lock=is_out_dir_locked(out))
+    locked = is_out_dir_locked(out)
+    active_run_id = _read_run_info(out).get("run_id") if locked else None
+    report = compute_report(
+        ledger.read(started=True),
+        active_lock=locked,
+        active_run_id=str(active_run_id) if active_run_id else None,
+    )
     if json_output:
         print(json.dumps(report, indent=2))
     else:

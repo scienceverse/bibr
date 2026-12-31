@@ -361,3 +361,166 @@ def test_inspect_all_failed_folder_and_export_commands_surface_failed_papers(tmp
         == 0
     )
     assert "1 paper failed: broken" in capsys.readouterr().err
+
+
+def test_pending_force_pass_caps_repeated_kills_and_override_fallbacks(tmp_path):
+    """Plain resumes of an unfinished --force pass converge at MAX_UNSETTLED_FAILURES."""
+    from bibr.batch.runner import _remaining_force_ids
+
+    pdf_a = _pdf(tmp_path / "papers" / "a.pdf", b"a")
+    item_a = BatchItem(pdf_a, "a", "a")
+
+    # 1. Three unclosed starts after an earlier ok: stops retrying, marks skipped_failed.
+    ledger_kill = Ledger(tmp_path / "out_kill" / LEDGER_FILENAME)
+    ledger_kill.record(item_a, Outcome("ok", export=_export("a")), context=CTX)
+    run_ids = ["r1", "r2", "r3"]
+    for idx, rid in enumerate(run_ids):
+        ctx = LedgerContext(run_id=rid, executor="local", bibr_version="0.10.0", build_sha=None)
+        assert ledger_kill.plan(
+            [item_a], force_ids=["a"], force_run_ids=run_ids[: idx + 1]
+        ).to_run == [item_a]
+        ledger_kill.start(item_a, context=ctx)
+
+    entries_kill = ledger_kill.read(started=True)
+    assert _remaining_force_ids(["a"], run_ids, entries_kill) == []
+    # Both scoped (build_plan) and direct force_ids calls enforce the cap.
+    for plan in (
+        ledger_kill.plan([item_a], force_ids=["a"], force_run_ids=run_ids),
+        ledger_kill.plan([item_a], force_ids=["a"]),
+    ):
+        assert plan.to_run == []
+        assert plan.skipped_failed == [item_a]
+    assert ledger_kill.plan([item_a], force_ids=["a"], retry_failed=True).to_run == [item_a]
+    assert ledger_kill.plan([item_a], force=True).to_run == [item_a]
+
+    # 2. Three override fallbacks during the pass: converges as override_capped.
+    ledger_fb = Ledger(tmp_path / "out_fb" / LEDGER_FILENAME)
+    ledger_fb.record(item_a, Outcome("ok", export=_export("a")), context=CTX)
+    fb_export = _export("a")
+    fb_export["extraction"] = {
+        "warnings": [{"code": "MODEL_OVERRIDE_INFERENCE_FAILED", "message": "fallback"}]
+    }
+    for rid in run_ids:
+        ctx = LedgerContext(run_id=rid, executor="local", bibr_version="0.10.0", build_sha=None)
+        ledger_fb.record(item_a, Outcome("ok", export=fb_export), context=ctx)
+
+    entries_fb = ledger_fb.read(started=True)
+    assert _remaining_force_ids(["a"], run_ids, entries_fb) == []
+    plan_fb = ledger_fb.plan([item_a], force_ids=["a"], force_run_ids=run_ids)
+    assert plan_fb.to_run == []
+    assert plan_fb.override_capped == [item_a]
+    assert ledger_fb.plan([item_a], force_ids=["a"], retry_failed=True).to_run == [item_a]
+
+    # 3. Untouched paper in the force pass still refreshes once even with prior failures.
+    pdf_b = _pdf(tmp_path / "papers" / "b.pdf", b"b")
+    item_b = BatchItem(pdf_b, "b", "b")
+    ledger_old = Ledger(tmp_path / "out_old" / LEDGER_FILENAME)
+    for idx in range(MAX_UNSETTLED_FAILURES):
+        ctx = LedgerContext(
+            run_id=f"old{idx}", executor="local", bibr_version="0.10.0", build_sha=None
+        )
+        ledger_old.start(item_b, context=ctx)
+    assert _remaining_force_ids(["b"], ["new_force"], ledger_old.read(started=True)) == ["b"]
+    plan_untouched = ledger_old.plan([item_b], force_ids=["b"], force_run_ids=["new_force"])
+    assert plan_untouched.to_run == [item_b]
+
+
+def test_report_counts_distinct_papers_attempts_and_run_scoped_liveness():
+    """Verify no double-counting, accurate attempt totals, and run-scoped active lock."""
+    # 1. Interrupted verdict followed by an unclosed start for the same ID: 1 paper, 2 attempts.
+    entries_1 = [
+        {"paper_id": "p1", "status": "started", "run_id": "r1", "attempt": 1},
+        {
+            "paper_id": "p1",
+            "status": "failed",
+            "error_code": "interrupted",
+            "run_id": "r1",
+            "attempt": 1,
+        },
+        {"paper_id": "p1", "status": "started", "run_id": "r2", "attempt": 2},
+    ]
+    rep_1 = compute_report(entries_1, active_lock=False)
+    assert rep_1["papers"]["total"] == 1
+    assert rep_1["papers"]["interrupted"] == 0
+    assert rep_1["papers"]["unfinished"] == 1
+    assert rep_1["papers"]["attempts"] == 2
+
+    # 2. Three unclosed starts for the same ID: 1 process-killed paper, 3 attempts.
+    entries_2 = [
+        {"paper_id": "p1", "status": "started", "run_id": "r1", "attempt": 1},
+        {"paper_id": "p1", "status": "started", "run_id": "r2", "attempt": 2},
+        {"paper_id": "p1", "status": "started", "run_id": "r3", "attempt": 3},
+    ]
+    rep_2 = compute_report(entries_2, active_lock=False)
+    assert rep_2["papers"]["total"] == 1
+    assert rep_2["papers"]["failed"] == 1
+    assert rep_2["papers"]["attempts"] == 3
+    assert rep_2["failures"]["papers"][PROCESS_KILLED] == ["p1"]
+
+    # 3. Three prior unclosed starts for A, then a different active run starts B with lock held:
+    # A stays capped as process_killed; only B is in progress.
+    entries_3 = [
+        {"paper_id": "A", "status": "started", "run_id": "r1", "attempt": 1},
+        {"paper_id": "A", "status": "started", "run_id": "r2", "attempt": 2},
+        {"paper_id": "A", "status": "started", "run_id": "r3", "attempt": 3},
+        {"paper_id": "B", "status": "started", "run_id": "r4", "attempt": 1},
+    ]
+    rep_3 = compute_report(entries_3, active_lock=True)
+    assert rep_3["papers"]["total"] == 2
+    assert rep_3["papers"]["failed"] == 1
+    assert rep_3["failures"]["papers"][PROCESS_KILLED] == ["A"]
+    assert rep_3["failures"]["in_progress_papers"] == ["B"]
+    assert rep_3["papers"]["attempts"] == 4
+
+
+def test_export_clis_warn_about_failed_and_unfinished_papers_when_folder_has_no_exports(
+    tmp_path, capsys
+):
+    """All-failed and unfinished-only folders still explain why there are no exports."""
+    parser = _build_parser()
+    for name, line, needle in (
+        (
+            "all-failed",
+            {"paper_id": "broken", "status": "failed", "error_code": "corrupted_file"},
+            "1 paper failed: broken",
+        ),
+        (
+            "unfinished-only",
+            {"paper_id": "killed", "status": "started", "run_id": "r1", "attempt": 1},
+            "1 paper ended without a result: killed",
+        ),
+    ):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / LEDGER_FILENAME).write_text(json.dumps(line) + "\n", encoding="utf-8")
+        # Include run_info.json so both NoExportsError and empty-folder paths are covered.
+        (folder / "run_info.json").write_text(json.dumps({"run_id": "r1"}), encoding="utf-8")
+
+        assert (
+            run_tables(SimpleNamespace(inputs=[str(folder)], out=str(tmp_path / f"t-{name}"))) != 0
+        )
+        assert needle in capsys.readouterr().err
+
+        assert (
+            run_references(
+                SimpleNamespace(
+                    inputs=[str(folder)],
+                    out=str(tmp_path / f"r-{name}.bib"),
+                    format=None,
+                    prefer="printed",
+                    no_check_note=False,
+                )
+            )
+            != 0
+        )
+        assert needle in capsys.readouterr().err
+
+        assert (
+            run_statistics(
+                parser.parse_args(
+                    ["statistics", str(folder), "-o", str(tmp_path / f"s-{name}.csv")]
+                )
+            )
+            != 0
+        )
+        assert needle in capsys.readouterr().err

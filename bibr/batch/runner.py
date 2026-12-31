@@ -266,50 +266,98 @@ def _read_run_info(out_dir: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _force_pass_partition(
+    paper_ids: Sequence[str],
+    run_ids: Collection[str],
+    entries: Sequence[Mapping[str, Any]],
+) -> tuple[list[str], list[str]]:
+    """Split *paper_ids* into ``(remaining_runnable, capped_killed_after_ok)`` for *run_ids*.
+
+    Papers untouched in *run_ids* remain runnable so their pre-pass ``ok`` gets
+    refreshed once. Papers already attempted in *run_ids* follow the same
+    ``MAX_UNSETTLED_FAILURES`` convergence rules as :meth:`Ledger.plan` for
+    unclosed ``started`` crashes, unsettled failures, and consecutive override
+    fallbacks.
+    """
+    from bibr.batch.ledger import MAX_UNSETTLED_FAILURES, STARTED, is_unsettled_failure
+
+    run_set = set(run_ids)
+    touched: set[str] = set()
+    latest_verdict: dict[str, Mapping[str, Any]] = {}
+    unsettled: dict[str, int] = {}
+    unfinished: set[str] = set()
+    fallbacks: dict[str, int] = {}
+    prior_ok: set[str] = set()
+    for entry in entries:
+        pid = str(entry.get("paper_id"))
+        status = entry.get("status")
+        in_pass = str(entry.get("run_id")) in run_set
+        if not in_pass:
+            if status == "ok":
+                prior_ok.add(pid)
+            continue
+        touched.add(pid)
+        if status == STARTED:
+            if pid in unfinished:
+                unsettled[pid] = unsettled.get(pid, 0) + 1
+            unfinished.add(pid)
+            continue
+        unfinished.discard(pid)
+        latest_verdict[pid] = entry
+        if status == "ok":
+            unsettled.pop(pid, None)
+            fallbacks[pid] = fallbacks.get(pid, 0) + 1 if fell_back_on_override(entry) else 0
+        elif is_unsettled_failure(entry):
+            unsettled[pid] = unsettled.get(pid, 0) + 1
+    for pid in unfinished:
+        unsettled[pid] = unsettled.get(pid, 0) + 1
+
+    remaining: list[str] = []
+    capped_after_ok: list[str] = []
+    for pid in paper_ids:
+        if pid not in touched:
+            remaining.append(pid)
+            continue
+        if pid in unfinished:
+            if unsettled.get(pid, 0) < MAX_UNSETTLED_FAILURES:
+                remaining.append(pid)
+            elif pid in prior_ok:
+                capped_after_ok.append(pid)
+            continue
+        last = latest_verdict.get(pid)
+        if last is None:
+            remaining.append(pid)
+            continue
+        if last.get("status") == "ok":
+            if fell_back_on_override(last) and fallbacks.get(pid, 0) < MAX_UNSETTLED_FAILURES:
+                remaining.append(pid)
+            continue
+        if reruns_by_default(last, unsettled=unsettled.get(pid, 1)):
+            remaining.append(pid)
+    return remaining, capped_after_ok
+
+
 def _remaining_force_ids(
     paper_ids: Sequence[str],
     run_ids: Collection[str],
     entries: Sequence[Mapping[str, Any]],
 ) -> list[str]:
-    """Papers from *paper_ids* that have not yet reached a settled verdict in *run_ids*."""
-    run_set = set(run_ids)
-    latest_verdict: dict[str, Mapping[str, Any]] = {}
-    unsettled: dict[str, int] = {}
-    for entry in entries:
-        pid = str(entry.get("paper_id"))
-        status = entry.get("status")
-        if status == "started":
-            continue
-        latest_verdict[pid] = entry
-        if status == "ok":
-            unsettled.pop(pid, None)
-        elif str(entry.get("run_id")) in run_set:
-            unsettled[pid] = unsettled.get(pid, 0) + 1
-    remaining: list[str] = []
-    for pid in paper_ids:
-        last = latest_verdict.get(pid)
-        if last is not None and str(last.get("run_id")) in run_set:
-            if last.get("status") == "ok" and not fell_back_on_override(last):
-                continue
-            if last.get("status") != "ok" and not reruns_by_default(
-                last, unsettled=unsettled.get(pid, 1)
-            ):
-                continue
-        remaining.append(pid)
+    """Papers from *paper_ids* that still need a run in *run_ids* under convergence caps."""
+    remaining, _capped = _force_pass_partition(paper_ids, run_ids, entries)
     return remaining
 
 
 def _pending_force_pass(
     out_dir: Path, entries: Sequence[Mapping[str, Any]]
 ) -> tuple[dict[str, Any] | None, list[str]]:
-    """Return ``(force_pass_dict, remaining_paper_ids)`` for an unfinished ``--force`` pass.
+    """Return ``(force_pass_dict, force_ids_for_plan)`` for an unfinished ``--force`` pass.
 
     A ``--force`` run writes its target ``paper_ids`` and ``run_ids`` into
     ``run_info.json`` before starting and marks ``completed=True`` once all
-    planned papers settle. If it is interrupted, hits ``--deadline``, or is
-    killed, a subsequent plain resume (without ``--force``) automatically
-    finishes the remaining papers instead of skipping untouched old ``ok``
-    results or re-running papers already refreshed in this pass.
+    planned papers settle or reach the retry cap. If it is interrupted, hits
+    ``--deadline``, or is killed, a subsequent plain resume (without ``--force``)
+    automatically finishes the remaining papers while respecting the 3-attempt cap
+    on repeated crashes and model-override fallbacks.
     """
     info = _read_run_info(out_dir)
     fp = info.get("force_pass")
@@ -323,10 +371,10 @@ def _pending_force_pass(
     run_ids = [str(rid) for rid in raw_runs if isinstance(rid, str) and rid]
     if not paper_ids or not run_ids:
         return None, []
-    remaining = _remaining_force_ids(paper_ids, run_ids, entries)
-    if not remaining:
+    remaining, capped_after_ok = _force_pass_partition(paper_ids, run_ids, entries)
+    if not remaining and not capped_after_ok:
         return None, []
-    return {"run_ids": run_ids, "paper_ids": paper_ids}, remaining
+    return {"run_ids": run_ids, "paper_ids": paper_ids}, [*remaining, *capped_after_ok]
 
 
 def build_plan(
@@ -366,6 +414,7 @@ def build_plan(
         entries=entries,
         missing_outputs=missing,
         force_ids=pending_force_ids,
+        force_run_ids=continuing_force_pass["run_ids"] if continuing_force_pass else None,
     )
     to_run = list(resume.to_run)
     seed = options.seed
@@ -1421,11 +1470,26 @@ def _execute(
     }
     force_pass_state: dict[str, Any] | None = None
     if options.force and plan.to_run:
-        force_pass_state = {
-            "run_ids": [run_id],
-            "paper_ids": [item.paper_id for item in plan.to_run],
-            "completed": False,
-        }
+        prior_fp, _ = _pending_force_pass(options.out, ledger.read(started=True))
+        planned_ids = [item.paper_id for item in plan.to_run]
+        if prior_fp is not None and options.limit and options.limit > 0:
+            # A limited --force run carries over remaining papers from an unfinished pass.
+            prior_remaining = _remaining_force_ids(
+                prior_fp["paper_ids"], prior_fp["run_ids"], ledger.read(started=True)
+            )
+            merged_ids = list(dict.fromkeys([*planned_ids, *prior_remaining]))
+            merged_runs = [*prior_fp["run_ids"], run_id]
+            force_pass_state = {
+                "run_ids": merged_runs,
+                "paper_ids": merged_ids,
+                "completed": False,
+            }
+        else:
+            force_pass_state = {
+                "run_ids": [run_id],
+                "paper_ids": planned_ids,
+                "completed": False,
+            }
         info["force_pass"] = force_pass_state
     elif plan.continuing_force_pass is not None:
         force_pass_state = {

@@ -129,7 +129,14 @@ for sharded output, the committed part. These rules apply to unchanged inputs.
 | `failed` before the paper got a verdict: `error_code` `interrupted`, `model_override_failed`, `http_401` or `http_403` | run | run | run |
 | `failed` during shard publication (`output_write_failed` with `failed_stage` set to `shard`) | run | run | run |
 | `failed` on a crash, service outage or individual export error (`chunk_error`, `upstream_unavailable`, other `output_write_failed`, or `transient_exhausted: true`) | run until the paper has failed this way 3 times, then skip | run | run |
-| `started` with no verdict after it: the run was killed outright (after an `ok`, the `ok` row applies: its export is intact) | as a crash: run (alone) until it happened 3 times, then skip | run | run |
+| `started` with no verdict after it: the run was killed outright (after an `ok`, the `ok` row applies unless an unfinished `--force` pass is continuing) | as a crash: run (alone) until it happened 3 times, then skip | run | run |
+
+An interrupted, deadline-stopped, or killed `--force` run records its pending
+paper list in `run_info.json`. A subsequent plain resume (without `--force`)
+automatically finishes the papers not yet refreshed in that pass instead of
+skipping pre-pass `ok` results, while still enforcing the three-attempt cap on
+repeated crashes and model-override fallbacks. Passing `--force` again starts a
+new forced pass (carrying over remaining papers when combined with `--limit`).
 
 A paper the run was interrupted on (Ctrl-C), whose upload the serve refused
 because of the token, or that was running when the run stopped on a model
@@ -445,8 +452,11 @@ chunk runs: `paper_id`, `stem`, `path`, `sha256`, `bytes`,
 `status: "started"`, `started_at`, `bibr_version`, `build_sha`, `executor`,
 `attempt` and `run_id`. The verdict line (`ok` or `failed`) that follows
 repeats its `attempt`; a `started` line with no verdict after it is a run
-killed mid-paper (see [Resumability](#resumability)). `bibr batch report`, the
-tables and `Ledger.read()` see only verdict lines; when you read
+killed mid-paper (see [Resumability](#resumability)). `Ledger.read()` defaults
+to verdict lines only (pass `started=True` to include `started` lines), while
+`bibr batch report` reads `started` lines too so it distinguishes unfinished
+papers, papers currently in progress in an active run, and papers capped as
+`process_killed` after three unclosed attempts. When you read
 `outcomes.jsonl` yourself, drop the `started` lines first
 (`df[df.status != "started"]`). An older bibr resuming such a ledger treats
 a killed paper as failed: it waits for `--retry-failed`.
