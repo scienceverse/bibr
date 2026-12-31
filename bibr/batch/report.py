@@ -234,7 +234,10 @@ def compute_report(
         if count - expected > 0:
             papers_with_warnings += 1
     top_warnings = sorted(warning_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_WARNINGS]
-    versions = Counter(str(r["bibr_version"]) for r in ok_latest if r.get("bibr_version"))
+    versions = _versions(latest)
+    # The table at the end of a resumed run is about its own papers. The folder can hold
+    # more of them, read by the version before an update.
+    folder = _versions({str(e.get("paper_id")): e for e in entries})
 
     return {
         "run_id": run_id,
@@ -259,7 +262,8 @@ def compute_report(
             "attempts": len(rows),
         },
         # The papers whose latest result is there, by the bibr that read them.
-        "bibr_versions": dict(versions.most_common()),
+        "bibr_versions": versions,
+        **({"bibr_versions_in_folder": folder} if run_id is not None else {}),
         "window": {
             "started_at": window_start.isoformat(timespec="seconds") if window_start else None,
             "finished_at": window_end.isoformat(timespec="seconds") if window_end else None,
@@ -346,6 +350,16 @@ def _fmt_names(names: Sequence[str]) -> str:
     return ", ".join(names[:NAMED_PAPERS]) + (f" and {more} more" if more > 0 else "")
 
 
+def _versions(latest: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
+    """How many papers each bibr has read, from the *latest* line of each paper."""
+    read = Counter(
+        str(row["bibr_version"])
+        for row in latest.values()
+        if row.get("status") == "ok" and row.get("bibr_version")
+    )
+    return dict(read.most_common())
+
+
 def _fmt_counts(counts: Mapping[str, int], *, limit: int | None = None) -> str:
     items = list(counts.items())
     if limit is not None:
@@ -404,13 +418,17 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
             )
         )
     versions = report.get("bibr_versions") or {}
+    in_folder = report.get("bibr_versions_in_folder") or {}
+    where = ""
+    if versions and len(in_folder) > 1:
+        versions, where = in_folder, " in this folder"
     if len(versions) == 1:
         rows.append(("version", next(iter(versions))))
     elif versions:
         rows.append(
             (
                 "versions",
-                f"{_fmt_counts(versions)}: their results can differ; "
+                f"{_fmt_counts(versions)}{where}: their results can differ; "
                 "bibr batch --force reads every paper again",
             )
         )
@@ -425,9 +443,10 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
     rows.append(("throughput", "—" if tp is None else f"{tp:.1f} papers/h"))
     rows.append(
         (
-            "latency",
-            f"p50 {_fmt_seconds(latency['p50'])} · p90 {_fmt_seconds(latency['p90'])} · "
-            f"max {_fmt_seconds(latency['max'])} (n={latency['n']})",
+            "per paper",
+            f"half within {_fmt_seconds(latency['p50'])} · "
+            f"9 in 10 within {_fmt_seconds(latency['p90'])} · "
+            f"longest {_fmt_seconds(latency['max'])}",
         )
     )
     # Stages under half a percent would print as 0%.

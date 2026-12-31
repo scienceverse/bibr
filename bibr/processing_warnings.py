@@ -140,7 +140,8 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     "grid; the table may be incomplete.",
     WarningCode.OCR_TABLE_MALFORMED: "The spans of an OCR table could not be resolved; the "
     "table was kept without merged cells.",
-    WarningCode.OCR_TABLE_DROPPED: "Table regions could not be parsed and were dropped.",
+    WarningCode.OCR_TABLE_DROPPED: "Regions that look like tables could not be read as one and "
+    "were left out; the message quotes them, since some are no tables, such as a running head.",
     WarningCode.OCR_CONTROL_CHARS: "OCR output contained control characters; section headers "
     "and references may be unreliable.",
     WarningCode.OCR_NATIVE_TEXT_PUA_FALLBACK: "Embedded PDF text used private-use characters; "
@@ -158,8 +159,8 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     "that is missing, corrupt or misplaced); with no OCR its text regions are empty.",
     WarningCode.TEXT_LAYER_REGION_UNREAD: "Layout regions had no text in the PDF text layer "
     "(text drawn as an image or as vector paths) and, with no OCR, are empty.",
-    WarningCode.TEXT_LAYER_TABLE_REBUILT: "Tables were rebuilt from text-layer glyph positions, "
-    "not read by an OCR model; merged cells and multi-line cells may be split.",
+    WarningCode.TEXT_LAYER_TABLE_REBUILT: "Tables were rebuilt from the positions of the words "
+    "on the page, not read by a table model; merged cells and multi-line cells may be split.",
     WarningCode.TEXT_LAYER_FORMULA_TEXT: "Display formulas were read from the PDF text layer as "
     "plain text, not LaTeX; their formatted text may lose sub- and superscripts.",
     WarningCode.TEXT_LAYER_PRIVATE_USE_DROPPED: "Private-use code points (publisher icons or "

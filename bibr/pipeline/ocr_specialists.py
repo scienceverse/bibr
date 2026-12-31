@@ -570,8 +570,8 @@ def _refresh_table_warnings(
                 updated_warnings.append(
                     ProcessingWarning(
                         WarningCode.TEXT_LAYER_TABLE_REBUILT,
-                        f"{remaining_rebuilt} table(s) were rebuilt from text-layer "
-                        "glyph positions, not read by an OCR model",
+                        f"{remaining_rebuilt} table(s) were rebuilt from the positions of the "
+                        "words on the page, not read by a table model",
                     )
                 )
             continue
