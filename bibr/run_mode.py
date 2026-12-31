@@ -208,6 +208,8 @@ def describe_ref_strategies(seg: str, parse: str) -> str:
     if parse == "off":
         return "not read (off)"
     own = "bibr's own model"
+    if (seg, parse) == ("geom", "ner"):  # the default
+        return f"{own}s"
     splitter = "the LLM" if seg == "llm" else own
     reader = {"ref-llm": "the reference LLM"}.get(parse, "the LLM")
     if parse not in LLM_PARSE_STRATEGIES:

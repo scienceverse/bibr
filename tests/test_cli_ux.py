@@ -294,6 +294,18 @@ async def test_the_preamble_is_a_single_mode_line_on_the_text_layer_route(
     assert not any(line.startswith("OCR model") for line in lines)
 
 
+@pytest.mark.parametrize("ocr", ["text-layer", "glm-http"])
+async def test_the_preamble_says_nothing_about_ocr_without_a_pdf(tmp_path, capsys, pipeline, ocr):
+    """A Word file has no pages to recognise."""
+    draft = tmp_path / "draft.docx"
+    draft.write_bytes(b"PK")
+    await _chew(str(draft), "--standard", "--ocr", ocr, "-o", str(tmp_path / "o.json"))
+
+    lines = [line.strip() for line in capsys.readouterr().err.splitlines()]
+    assert lines[0].startswith("mode standard")
+    assert not [line for line in lines[:2] if "OCR" in line.replace("standard + OCR", "")]
+
+
 async def test_the_preamble_adds_a_model_line_when_an_ocr_model_runs(tmp_path, capsys, pipeline):
     await _chew(
         str(_pdf(tmp_path)),

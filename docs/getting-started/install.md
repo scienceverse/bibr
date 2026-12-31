@@ -1,8 +1,21 @@
 # Installation
 
-Use the [command-line tool](#install-from-pypi) to run bibr from a terminal,
-or install the library in your Python project. To try the sample before
-installing anything, [open the Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
+Most people need one command. First install
+[uv](https://docs.astral.sh/uv/getting-started/installation/), as its page says, and open a
+new terminal. Then run:
+
+```bash
+uv tool install --python 3.13 bibr
+```
+
+bibr needs about 6 GB of disk space and 8 GB of memory, and no graphics card. Go on with the
+[quickstart](quickstart.md). The rest of this page is for other cases: a
+[Python project](#install-from-pypi), pip or conda, [systems that do not
+work](#systems-that-do-not-work), [extras](#extras), [updating](#updating) and
+[removing bibr](#uninstalling).
+
+To try the sample before installing anything,
+[open the Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
 For Google Drive batches, [open the Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
 Use non-confidential files on hosted services.
 
@@ -152,27 +165,44 @@ the llama.cpp route for smaller cards and Windows, are in
 
 ## GPU ONNX Runtime
 
-The `gpu` extra installs `onnxruntime-gpu` next to the core `onnxruntime`
-package. They are separate packages that write the same `onnxruntime/`
-directory, and when one install writes both, as `uv sync --extra gpu` does,
-either build can end up loaded. When the CPU build wins, every ONNX model runs
-on the CPU. After syncing, reinstall the GPU build so its files are written
-last:
+With the `gpu` extra, bibr's own models can run on an NVIDIA card. It takes two steps.
+
+1. Add the extra to your installation:
+
+    === "uv tool"
+
+        ```bash
+        uv tool install --python 3.13 'bibr[gpu]'
+        ```
+
+    === "uv project"
+
+        ```bash
+        uv add 'bibr[gpu]'
+        ```
+
+    === "pip"
+
+        ```bash
+        python -m pip install 'bibr[gpu]'
+        ```
+
+2. Run `bibr doctor`. Its line `ONNX Runtime` should say `GPU build`. If it says that the CPU
+   build is loaded, run the command that it prints below, and check again.
+
+The second step is there because the extra installs `onnxruntime-gpu` next to the core
+package `onnxruntime`. Both write into the same folder `onnxruntime/`, and the one that is
+written last is loaded. The command of `bibr doctor` writes the GPU build again.
+`bibr setup` does this itself when it installs the `gpu` extra. Its recommended plan includes
+the extra on Linux x86_64 with an Ampere or newer NVIDIA card, and leaves it out elsewhere.
+
+From a source checkout, with the version that `uv.lock` pins, the last release of
+`onnxruntime-gpu` on PyPI built for CUDA 12:
 
 ```bash
 uv sync --extra gpu
 uv pip install --reinstall-package onnxruntime-gpu "onnxruntime-gpu[cuda,cudnn]==1.26.0"
 ```
-
-`1.26.0` is the version `uv.lock` pins, the last `onnxruntime-gpu` release on
-PyPI built for CUDA 12. In a project that installed `bibr[gpu]` from PyPI, use
-the version that install chose (`uv pip show onnxruntime-gpu`). For a `uv tool`
-install, add `--python "$(uv tool dir)/bibr/bin/python"` (Windows:
-`.../bibr/Scripts/python.exe`) to both `uv pip` commands, or copy the command that
-`bibr doctor` prints. With pip, the command is `python -m pip install --force-reinstall --no-deps
-"onnxruntime-gpu==<version>"`. `bibr setup` runs this step itself when it
-installs the `gpu` extra. Its recommended plan includes the extra on Linux x86_64
-with an Ampere or newer NVIDIA card, and leaves it out elsewhere.
 
 Leave `onnxruntime` installed too. `uv run` reinstalls it when it is missing,
 and its files would then replace the GPU build's. For the same reason, repeat
@@ -310,8 +340,31 @@ earlier version.
 
 Installed as a uv tool, run `uv tool uninstall bibr`. In a uv project, run `uv remove
 bibr` or delete the project folder; with pip, `python -m pip uninstall bibr`. That
-removes only the program, about 0.5 GB. What it leaves behind is safe to delete. `~` is
-your user folder, so on Windows `~/.bibr` is `C:\Users\<name>\.bibr`.
+removes only the program, about 0.5 GB.
+
+The models, the caches and your settings stay, up to 10 GB. If no other program on this
+computer uses models from Hugging Face, delete them in one go:
+
+=== "Windows (PowerShell)"
+
+    ```powershell
+    Remove-Item -Recurse -Force -ErrorAction Ignore "$HOME\.cache\huggingface", "$HOME\.cache\bibr", "$HOME\.bibr"
+    uv cache clean
+    ```
+
+=== "macOS and Linux"
+
+    ```bash
+    rm -rf ~/.cache/huggingface ~/.cache/bibr ~/.bibr
+    uv cache clean
+    ```
+
+If you installed uv only for bibr, you can
+[remove uv too](https://docs.astral.sh/uv/getting-started/installation/#uninstallation), with
+the Python that it downloaded.
+
+This is what the commands delete. Everything here is safe to delete by hand, too. `~` is your
+user folder, so on Windows `~/.bibr` is `C:\Users\<name>\.bibr`.
 
 | What | Where | Remove with |
 |---|---|---|

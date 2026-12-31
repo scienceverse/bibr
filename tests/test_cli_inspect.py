@@ -219,7 +219,8 @@ def test_full_export_validation_block(capsys):
     # ``extraction.warnings`` is its own section, each entry with its code.
     assert "Processing notes" in out
     assert (
-        "· funding_statement filled by lexical anchor matching  [STATEMENT_LEXICAL_FALLBACK]" in out
+        "· funding_statement found by its wording, not under a heading  [STATEMENT_LEXICAL_FALLBACK]"
+        in out
     )
 
 
@@ -706,6 +707,34 @@ def test_the_name_of_a_result_that_is_in_the_tables(tmp_path, capsys):
     assert f"bibr inspect {results} --paper-id brown-2025" in captured.err
 
 
+@pytest.mark.parametrize("ids", [("adams-2024", "brown-2025"), ("adams-2024",)])
+def test_the_papers_that_failed_are_not_forgotten(tmp_path, capsys, ids):
+    """The list holds what was read. Who only looks here would miss the others."""
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path, ids=ids)
+    rows = [{"paper_id": paper_id, "status": "ok"} for paper_id in ids]
+    rows += [
+        {"paper_id": "clark-2026", "status": "failed", "error_code": "encrypted_file"},
+        {"paper_id": "davis-2026", "status": "failed", "error_code": "interrupted"},
+    ]
+    (results / "outcomes.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+    )
+
+    assert run_inspect(str(results)) == 0
+    out = capsys.readouterr().out.replace("\n", " ")
+
+    # An interrupted paper has no verdict yet, and the next run reads it.
+    assert "1 paper failed: clark-2026." in out
+    assert f"bibr batch report {results}" in out
+
+    assert run_inspect(str(results), paper_id="adams-2024") == 0
+    assert "clark-2026" not in capsys.readouterr().out
+
+
 def test_a_long_folder_of_results_shows_the_first_papers(tmp_path, capsys):
     from bibr.local.inspect import run_inspect
 
@@ -817,3 +846,14 @@ def test_inspect_reads_the_version_of_older_exports(tmp_path, capsys):
     assert "bibr 0.8.1" in _inspected(tmp_path, capsys, extraction={"bibr_version": "0.8.1"})
     assert "Extracted by: —" in _inspected(tmp_path, capsys)
     assert "Extracted by: —" in _inspected(tmp_path, capsys, extraction={"producer": "bibr"})
+
+
+def test_citations_without_a_reference_list_are_not_called_absent():
+    """The text can cite works by number while the file ends before its list."""
+    from bibr.local.inspect import _citation_coverage
+
+    assert (
+        _citation_coverage({"xref": [], "bib": []}) == "none linked, as there is no reference list"
+    )
+    assert _citation_coverage({"xref": [], "bib": [{"bib_id": 1}]}) == "none linked"
+    assert _citation_coverage({}) == "not present"

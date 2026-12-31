@@ -82,3 +82,19 @@ def test_chew_and_batch_say_it_first_and_leave_nothing_behind(monkeypatch, tmp_p
     assert ended.value.code in (0, 1, 2)
     assert terminal.getvalue().startswith("  Starting...\r")
     assert "Starting" not in _seen(terminal.getvalue())
+
+
+def test_a_batch_report_starts_on_a_clean_line(monkeypatch, tmp_path):
+    """The report goes to standard output, which shares the screen with the line."""
+    from bibr.batch.ledger import LEDGER_FILENAME
+    from bibr.local.cli import main
+
+    (tmp_path / LEDGER_FILENAME).write_text("", encoding="utf-8")
+    terminal = _on_a_terminal(monkeypatch)
+    monkeypatch.setattr(sys, "stdout", terminal)
+    monkeypatch.setattr(sys, "argv", ["bibr", "batch", "report", str(tmp_path)])
+    with pytest.raises(SystemExit) as ended:
+        main()
+        sys.exit(0)
+    assert ended.value.code == 0
+    assert _seen(terminal.getvalue()).startswith("bibr batch report")

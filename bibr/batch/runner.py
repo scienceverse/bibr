@@ -71,7 +71,7 @@ from bibr.batch.publication import (
     remove_staging,
 )
 from bibr.batch.remote import RemoteAuthError, RemoteExecutor, RemoteOptions, configured_value
-from bibr.batch.report import compute_report, render_report
+from bibr.batch.report import compute_report, name_papers, render_report
 from bibr.utils.model_overrides import find_model_override_error
 from bibr.utils.transient import is_service_outage
 
@@ -1671,6 +1671,15 @@ def _execute(
                 console.print(f"  {line}", markup=False, soft_wrap=True)
         if capped:
             console.print(f"  {override_capped_text(capped)}", markup=False, soft_wrap=True)
+        if older := _failed_before(plan, entries):
+            others = "1 other paper" if len(older) == 1 else f"{len(older)} other papers"
+            command = ui.command("bibr", "batch", "report", str(options.out))
+            console.print(
+                f"  {others} in this folder failed in an earlier run: {name_papers(older)}. "
+                f"The reasons: {command}",
+                markup=False,
+                soft_wrap=True,
+            )
 
     if fatal:
         ui.error(console, escape(fatal))
@@ -1685,6 +1694,13 @@ def _execute(
 
 def _papers(n: int) -> str:
     return "paper" if n == 1 else "papers"
+
+
+def _failed_before(plan: BatchPlan, entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The failed papers of the folder that are not among the inputs of this run."""
+    asked = {item.paper_id for item in plan.items}
+    failures = compute_report(entries)["failures"]["papers"]
+    return [name for names in failures.values() for name in names if name not in asked]
 
 
 def _other_versions(plan: BatchPlan, ledger: Ledger, current: str) -> str | None:

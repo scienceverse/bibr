@@ -616,7 +616,7 @@ def test_equation_repair_glitches_is_standard_on_and_xl_opt_in(monkeypatch):
 @pytest.mark.parametrize(
     ("seg", "parse", "words"),
     [
-        ("geom", "ner", "bibr's own models (geom, ner)"),
+        ("geom", "ner", "bibr's own models"),
         ("llm", "llm-chunked", "the LLM (llm, llm-chunked)"),
         ("geom", "llm", "split by bibr's own model, read by the LLM (geom, llm)"),
         ("geom", "ref-llm", "split by bibr's own model, read by the reference LLM (geom, ref-llm)"),

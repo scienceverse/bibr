@@ -970,7 +970,7 @@ def test_the_tagger_statement_takes_the_field_and_says_so():
     codes = [(w.code, w.message) for w in contents.processing_warnings]
     assert (
         WarningCode.STATEMENT_TAGGER,
-        "funding_statement filled by the statement tagger",
+        "funding_statement found by its content, with a model",
     ) in codes
 
 
@@ -989,8 +989,8 @@ def test_a_tagger_statement_that_reads_as_the_rules_changes_nothing():
         assert resolution.legacy_indices(field) == before.legacy_indices(field)
     assert not [c for c in resolution.candidates if c.method == "statement_tagger"]
     messages = [w.message for w in contents.processing_warnings]
-    assert "funding_statement filled by the statement tagger" not in messages
-    assert "coi_statement filled by the statement tagger" not in messages
+    assert "funding_statement found by its content, with a model" not in messages
+    assert "coi_statement found by its content, with a model" not in messages
 
 
 def test_rows_that_differ_in_whitespace_only_read_as_the_same_statement():
@@ -1018,8 +1018,8 @@ def test_a_tagger_statement_holding_the_rules_sentence_replaces_it():
     messages = [w.message for w in contents.processing_warnings]
     assert metadata.funding_statement.startswith("We thank the staff")
     assert source == "statement_tagger"
-    assert "funding_statement filled by the statement tagger" in messages
-    assert "acknowledgment filled by the statement tagger" in messages
+    assert "funding_statement found by its content, with a model" in messages
+    assert "acknowledgment found by its content, with a model" in messages
 
 
 def test_the_rules_value_stays_where_the_tagger_found_nothing():
@@ -1091,11 +1091,14 @@ def test_an_acknowledgment_inside_a_body_section_gets_a_section_of_its_own():
     assert "We thank" in contents.sections_text[section.section_id]
     assert "We thank" not in contents.sections_text.get(2, "")
     codes = [(w.code, w.message) for w in contents.processing_warnings]
-    assert (WarningCode.STATEMENT_TAGGER, "acknowledgment filled by the statement tagger") in codes
+    assert (
+        WarningCode.STATEMENT_TAGGER,
+        "acknowledgment found by its content, with a model",
+    ) in codes
     # The tagger read the funding row the rules chose: no change, no warning.
     assert (
         WarningCode.STATEMENT_TAGGER,
-        "funding_statement filled by the statement tagger",
+        "funding_statement found by its content, with a model",
     ) not in codes
 
 
@@ -1158,7 +1161,7 @@ def test_a_section_under_a_printed_body_heading_is_never_retyped(heading):
     assert [(s.section_id, s.header, s.section_type) for s in contents.sections] == before
     assert {r.section_id for r in contents.sentences if r.text_id in (2, 3)} == {2}
     messages = [w.message for w in contents.processing_warnings]
-    assert "acknowledgment filled by the statement tagger" not in messages
+    assert "acknowledgment found by its content, with a model" not in messages
     # Its rows still give the statement fields their values.
     metadata = PaperMetadata(doi="", title="T")
     apply_integrity_resolution(contents, metadata, resolution)

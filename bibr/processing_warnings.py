@@ -230,8 +230,8 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     "...', SELF_CITATION_METADATA); the message names the fields and the text rows.",
     WarningCode.PUBLICATION_DATE_COMPLETED: "The publication date had no day or no month, and "
     "the title page prints the full date after its label; the message gives both.",
-    WarningCode.STATEMENT_LEXICAL_FALLBACK: "A research-integrity statement was filled by "
-    "lexical anchor matching.",
+    WarningCode.STATEMENT_LEXICAL_FALLBACK: "A research-integrity statement was found by its "
+    "wording in the running text, not under a heading of its own; the message names the field.",
     WarningCode.STATEMENT_TAGGER: "A funding, competing interests, ethics or data "
     "availability statement, or an acknowledgments or author contributions section the "
     "paper had none of, was taken from the opt-in statement tagger "

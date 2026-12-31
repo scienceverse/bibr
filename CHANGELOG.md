@@ -21,7 +21,8 @@ needs no language model, and in scanned papers. This release compares itself wit
   abstract: letters, manuscripts, Word files, and papers with a title page in two languages.
 - **Citations.** More are found, each place has a row of its own, and fewer go to the wrong
   reference.
-- **Headings** nest as they are printed, and labels of the page are no sections any more.
+- **Headings** nest as they are printed, and a bare label of the page, such as "Research article",
+  is no section any more.
 - **Standard mode** also gives the roles of authors, more funders and grant numbers, and the
   institution in an affiliation.
 - **Warnings** about authors and abstracts come only where bibr has found something wrong.
@@ -335,9 +336,10 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
 - **A label in bold or italics that starts a paragraph is a heading** in Methods and Results ("Participants.
   We asked 40 pupils …"). This holds for common words such as "Participants" or "Procedure", for numbered
   labels, and for the labels in the same type that follow them.
-- **Labels of the page are no sections.** An article type, a badge ("Open Access") or a running head is left
-  out. An author's name or the dates of submission are rows in `text`. This concerned about half of the
-  recent papers.
+- **A bare label of the page is no section.** An article type, a badge ("Open Access") or a running head is
+  left out. An author's name or the dates of submission are rows in `text`. This concerned about half of the
+  recent papers. A box with a text of its own stays a section: "Citation", "Copyright", or "Open Access"
+  above the licence.
 - A box or a margin column no longer cuts the Introduction in two, and an introduction without a heading
   gets its own section.
 - Subsections take the type of the part they lie in. "Case report" is `method`, "Transparency and openness"
@@ -422,8 +424,9 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
 ### Fixed: running bibr
 
 - **No reports to Microsoft.** ONNX Runtime, the library that runs bibr's models, reports its use to
-  Microsoft by default, on Linux and macOS too: models, speed, errors and the operating system. bibr now
-  turns that off (`ORT_DISABLE_TELEMETRY=1`). With an earlier bibr, set this variable yourself.
+  Microsoft by default: models, speed, errors and the operating system. bibr now turns that off. With an
+  earlier bibr on Linux or macOS, set `ORT_DISABLE_TELEMETRY=1` yourself; on Windows, switch off optional
+  diagnostic data in the settings of Windows.
 - **`--xl --llm local` on an NVIDIA card with about 20 GB or more** downloaded the language model twice:
   the version that bibr uses, and for the faster MTP mode also the first one, 8.7 GB more. Both now come
   from the same version.

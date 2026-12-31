@@ -39,7 +39,7 @@ from typing import Any
 # render "?") — exactly the crash-safety this command's degrade contract
 # needs. cli.py is a light import (argparse/json/stdlib + a couple of lazy
 # in-function imports), so importing it here doesn't pull in heavy deps.
-from bibr.local.cli import _format_validation_line
+from bibr.local.cli import _format_validation_line, ui
 from bibr.local.cli.process import (
     _ROUTINE_NOTES,
     incomplete_part,
@@ -177,12 +177,12 @@ def _reference_ends(data: dict) -> list[str]:
 def _citation_coverage(data: dict) -> str:
     """Count linked and unresolved occurrences separately from reference coverage."""
     xref = data.get("xref")
-    if not isinstance(xref, list) or not xref:
+    if not isinstance(xref, list):
         return "not present"
     bib_xrefs = [x for x in xref if isinstance(x, dict) and x.get("xref_type") == "bib"]
     n = len(bib_xrefs)
     if n == 0:
-        return "not present"
+        return "none linked" if data.get("bib") else "none linked, as there is no reference list"
     cited_ids = {x.get("target_id") for x in bib_xrefs if x.get("target_id") is not None}
     missing = sum(x.get("target_id") is None for x in bib_xrefs)
     summary = f"{n - missing} linked"
@@ -473,9 +473,28 @@ def _results_in(folder: Path, wanted: str | None = None) -> tuple[int, list[dict
 
 def _inspect_command(folder: Path, paper_id: str | None = None) -> str:
     """The command for *folder*, ready to copy also where a name holds a space."""
-    parts = [str(folder), *(["--paper-id", paper_id] if paper_id is not None else [])]
-    quoted = [f'"{part}"' if any(c.isspace() for c in part) else part for part in parts]
-    return " ".join(["bibr inspect", *quoted])
+    paper = ["--paper-id", paper_id] if paper_id is not None else []
+    return ui.command("bibr", "inspect", str(folder), *paper)
+
+
+def _failed_papers_line(folder: Path) -> str | None:
+    """The papers that a batch in *folder* could not read, and where the reasons are."""
+    from bibr.batch.ledger import LEDGER_FILENAME, Ledger
+    from bibr.batch.report import compute_report, name_papers
+
+    ledger = Ledger(folder / LEDGER_FILENAME)
+    if not ledger.path.is_file():
+        return None
+    try:
+        failures = compute_report(ledger.read())["failures"]["papers"]
+    except (OSError, ValueError):
+        return None
+    names = [name for failed in failures.values() for name in failed]
+    if not names:
+        return None
+    failed = "1 paper" if len(names) == 1 else f"{len(names)} papers"
+    command = ui.command("bibr", "batch", "report", str(folder))
+    return f"! {failed} failed: {name_papers(names)}. The reasons: {command}"
 
 
 def _print_results(console, folder: Path, total: int, papers: list[dict[str, Any]]) -> None:
@@ -532,6 +551,9 @@ def _inspect_folder(folder: Path, paper_id: str | None) -> int:
         _print_report(console, papers[0], f"{folder}: {papers[0]['paper_id']}")
     else:
         _print_results(console, folder, total, papers)
+    if paper_id is None and (failed := _failed_papers_line(folder)):
+        console.print()
+        console.print(failed, markup=False, soft_wrap=True)
     return 0
 
 

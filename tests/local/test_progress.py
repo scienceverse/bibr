@@ -145,6 +145,33 @@ class TestRichProgress:
         assert words in _drawn(rp)
         rp.ocr_end()
 
+    def test_the_minutes_left_follow_pages_that_take_longer(self, monkeypatch):
+        """The last pages of a paper are often dense: tables, and references in small print."""
+        clock = [100.0]
+        monkeypatch.setattr("bibr.pipeline.progress.time.monotonic", lambda: clock[0])
+        rp = self._make()
+        rp.ocr_start(72)
+        for seconds in [5.0] * 34 + [15.0] * 17:
+            clock[0] += seconds
+            rp.ocr_region_done()
+
+        # 21 regions at 15 seconds each. The pace of the whole run would say 3 minutes.
+        assert rp._ocr_time_left() == "about 5 min left"
+        rp.ocr_end()
+
+    def test_the_minutes_left_do_not_drop_when_a_few_regions_are_quick(self, monkeypatch):
+        clock = [100.0]
+        monkeypatch.setattr("bibr.pipeline.progress.time.monotonic", lambda: clock[0])
+        rp = self._make()
+        rp.ocr_start(72)
+        for seconds in [15.0] * 34 + [1.0] * 18:
+            clock[0] += seconds
+            rp.ocr_region_done()
+
+        # 20 regions at the 10 seconds of the whole run, not at the last second each.
+        assert rp._ocr_time_left() == "about 3 min left"
+        rp.ocr_end()
+
     def test_ocr_region_done_without_start_is_safe(self):
         rp = self._make()
         rp.ocr_region_done()  # no start — should not raise

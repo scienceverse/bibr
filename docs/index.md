@@ -101,9 +101,11 @@ strongest for English-language social science papers. See
 [known limitations](limitations.md) and [evaluation methods](contributing/evaluation.md).
 
 bibr is free software under the
-[AGPL-3.0-or-later](https://github.com/scienceverse/bibr/blob/main/LICENSE.md). What it
-writes about your papers is yours, and the format of its files is in the public domain
-(CC0), so other tools can read them freely.
+[AGPL-3.0-or-later](https://github.com/scienceverse/bibr/blob/main/LICENSE.md). You can use it
+for any purpose, also on a server for other people. If you change bibr and pass your version
+on, or let others use it over a network, offer them its source code. What bibr writes about
+your papers is yours, and the format of its files is in the public domain (CC0), so other
+tools can read them freely.
 
 There are guides for [Python](guides/library.md), [R and Metacheck](guides/r.md),
 [batch runs](guides/batch.md), the [web demo](guides/demo.md) and the

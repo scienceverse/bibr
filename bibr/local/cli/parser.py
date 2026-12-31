@@ -1291,8 +1291,8 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Write one row for each statistic that the text of a paper reports (p, t, F, a "
             "confidence interval, ...), with the paper, the page, the section and the "
-            "sentence, as a CSV file for Excel, LibreOffice or R. Numbers that are printed "
-            "only in a table are not in it. "
+            "sentence, as a CSV file for Excel, LibreOffice or R. Not in it: values in words, "
+            "such as 'alpha was .94', and numbers that are only in a table or a formula. "
             "Pass saved export files, a directory of exports or Parquet tables, "
             "or a batch directory."
         ),

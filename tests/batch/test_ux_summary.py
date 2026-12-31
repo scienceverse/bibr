@@ -79,6 +79,34 @@ def test_a_resume_with_nothing_to_do_says_so(monkeypatch, corpus, tmp_path, caps
     assert "0 ok · 0 failed · 0 total" not in printed
 
 
+def test_a_good_night_still_mentions_older_failures(monkeypatch, corpus, tmp_path):
+    """A nightly run over new files ends with 0, while a paper of last week has no result."""
+    from bibr.batch.ledger import LEDGER_FILENAME, Ledger
+
+    out = tmp_path / "out"
+    out.mkdir()
+    ledger = Ledger(out / LEDGER_FILENAME)
+    ledger.append(_row("old", status="failed", error_code="encrypted_file"))
+    ledger.append(_row("stopped", status="failed", error_code="interrupted"))
+
+    for _night in range(2):  # the papers are read, then there is nothing to do
+        code, console_text, _ = _run(monkeypatch, corpus, out, _FakeChewMany())
+        assert code == 0
+        assert "1 other paper in this folder failed in an earlier run: old" in console_text
+        assert f"bibr batch report {out}" in console_text
+
+
+def test_a_failure_of_this_run_is_not_an_older_one(monkeypatch, corpus, tmp_path):
+    from bibr.batch.ledger import LEDGER_FILENAME, Ledger
+
+    out = tmp_path / "out"
+    out.mkdir()
+    Ledger(out / LEDGER_FILENAME).append(_row("p1", status="failed", error_code="encrypted_file"))
+
+    _code, console_text, _ = _run(monkeypatch, corpus, out, _FakeChewMany())
+    assert "earlier run" not in console_text
+
+
 def test_an_interrupt_is_not_counted_as_failures(monkeypatch, corpus, tmp_path, capsys):
     out = tmp_path / "out"
     code, console_text, _ = _run(monkeypatch, corpus, out, _FakeChewMany(KeyboardInterrupt()))

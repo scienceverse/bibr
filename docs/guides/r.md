@@ -15,7 +15,7 @@ Standard mode runs local models and needs no API key.
 Install the R packages once.
 
 ```r
-install.packages(c("jsonlite", "arrow", "dplyr"))
+install.packages(c("jsonlite", "arrow", "dplyr"), repos = "https://cloud.r-project.org")
 ```
 
 ## Run bibr
@@ -285,9 +285,23 @@ Point folder readers at a directory containing only paper exports.
 A `bibr chew` output directory also contains `.core.json` files that repeat
 the paper IDs. A JSON batch directory includes `run_info.json`.
 
-Metacheck's HTML reports need [Pandoc](https://pandoc.org/installing.html),
-which comes with RStudio. If `rmarkdown::pandoc_available()` is `FALSE`,
-install it. See the [Metacheck manual](https://www.scienceverse.org/metacheck_book/)
+This writes Metacheck's report on the paper as a web page:
+
+```r
+metacheck::report(paper, output_file = "report.html")
+```
+
+The report needs [Pandoc](https://pandoc.org/installing.html), which comes with RStudio.
+If you use R without RStudio, `rmarkdown::pandoc_available()` may be `FALSE`. Then install
+Pandoc. Without administrator rights, take its zip file for Windows from
+[the Pandoc releases](https://github.com/jgm/pandoc/releases/latest), unpack it, and tell R
+where it is, before you call `report()`:
+
+```r
+Sys.setenv(RSTUDIO_PANDOC = "C:/path/to/pandoc-3.15")  # the folder that holds pandoc.exe
+```
+
+See the [Metacheck manual](https://www.scienceverse.org/metacheck_book/)
 and the [`report()` reference](https://www.scienceverse.org/metacheck/reference/report.html).
 To send papers directly to a bibr server, see
 [`convert_bibr()`](https://www.scienceverse.org/metacheck/reference/convert_bibr.html)

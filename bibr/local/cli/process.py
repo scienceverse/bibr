@@ -209,10 +209,13 @@ def _print_validation_line(console, result_json: dict | None, export_path=None) 
     console.print(f"    {glyph}[dim]{escape(line)}[/dim]", soft_wrap=True)
 
 
-def _format_run_summary(config: ResolvedRunConfig) -> str:
-    """The line(s) a run opens with: its mode and OCR route, without building a runtime."""
-    lines = [_format_mode_line(config)]
-    if config.ocr_backend != "text-layer":
+def _format_run_summary(config: ResolvedRunConfig, *, pdfs: bool = True) -> str:
+    """The line(s) a run opens with: its mode and OCR route, without building a runtime.
+
+    Without *pdfs*, as for a Word file, there is nothing to say about OCR.
+    """
+    lines = [_format_mode_line(config, pdfs=pdfs)]
+    if pdfs and config.ocr_backend != "text-layer":
         model = config.ocr_model or config.ocr_summary_model or "resolved at startup"
         profile = config.ocr_profile or "resolved at startup"
         lines.append(
@@ -237,10 +240,10 @@ def _ocr_route(config: ResolvedRunConfig) -> str:
     return str(config.ocr_backend)
 
 
-def _format_mode_line(config: ResolvedRunConfig) -> str:
+def _format_mode_line(config: ResolvedRunConfig, *, pdfs: bool = True) -> str:
     """One line: the run mode, the OCR route and what the mode leaves out."""
     sep = f" [dim]{ui.SEP}[/dim] "
-    route = f"[dim]OCR[/dim] {escape(_ocr_route(config))}"
+    route = f"{sep}[dim]OCR[/dim] {escape(_ocr_route(config))}" if pdfs else ""
     head = f"[dim]mode[/dim] {config.mode_label}"
     if config.no_llm:
         tail = "skips authors, references, equations and Crossref"
@@ -248,11 +251,11 @@ def _format_mode_line(config: ResolvedRunConfig) -> str:
         tail = "local models" if config.ocr_backend == "text-layer" else "local metadata extraction"
     else:
         return (
-            f"  {head}{sep}{route}{sep}[dim]llm[/dim] "
+            f"  {head}{route}{sep}[dim]llm[/dim] "
             f"{escape(str(config.llm_backend))}{sep}[dim]memory[/dim] "
             f"{escape(str(config.memory_mode))}"
         )
-    return f"  {head}{sep}{escape(tail)}{sep}{route}"
+    return f"  {head}{sep}{escape(tail)}{route}"
 
 
 def _print_actual_ocr_summary(console, resources) -> None:
@@ -687,7 +690,8 @@ async def _run_process(args) -> None:
     ui.started()
     # The dry-run plan carries the same facts in full.
     if not args.dry_run:
-        console.print(_format_run_summary(config), soft_wrap=True)
+        pdfs = not files or any(path.suffix.lower() == ".pdf" for path in files)
+        console.print(_format_run_summary(config, pdfs=pdfs), soft_wrap=True)
     # Batch mode follows the kind of input, not how many files it matched: a
     # directory holding one paper still writes <dir>/<stem>.json, as it does
     # with two, instead of a file named after the directory.

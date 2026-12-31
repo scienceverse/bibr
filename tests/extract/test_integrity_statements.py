@@ -448,7 +448,7 @@ def test_legacy_lexical_fallback_warning_is_preserved_and_idempotent(mode: str):
     assert contents.processing_warnings == [
         ProcessingWarning(
             WarningCode.STATEMENT_LEXICAL_FALLBACK,
-            "funding_statement filled by lexical anchor matching",
+            "funding_statement found by its wording, not under a heading",
         )
     ]
 

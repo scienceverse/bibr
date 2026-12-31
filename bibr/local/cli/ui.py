@@ -130,6 +130,11 @@ def fail(console: Console, msg: str, *, hint: str = "") -> None:
     _hint(console, hint)
 
 
+def command(*parts: str) -> str:
+    """A command line to copy: a part that holds a space is in quotes."""
+    return " ".join(f'"{part}"' if any(c.isspace() for c in part) else part for part in parts)
+
+
 def note(console: Console, msg: str) -> None:
     """One dim line below a status line."""
     _hint(console, msg)

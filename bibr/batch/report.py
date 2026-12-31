@@ -200,9 +200,11 @@ def compute_report(
 
     by_code: dict[str, int] = {}
     by_stage: dict[str, int] = {}
+    failed_papers: dict[str, list[str]] = {}
     for row in failed_latest:
         code = str(row.get("error_code") or "unknown")
         by_code[code] = by_code.get(code, 0) + 1
+        failed_papers.setdefault(code, []).append(str(row.get("paper_id")))
         stage = row.get("failed_stage")
         if stage:
             by_stage[str(stage)] = by_stage.get(str(stage), 0) + 1
@@ -261,6 +263,8 @@ def compute_report(
             ),
             "attempts": len(rows),
         },
+        # One file under several names: each name is a paper in the counts above.
+        "same_file": _same_files(ok_latest),
         # The papers whose latest result is there, by the bibr that read them.
         "bibr_versions": versions,
         **({"bibr_versions_in_folder": folder} if run_id is not None else {}),
@@ -294,6 +298,7 @@ def compute_report(
         "failures": {
             "by_error_code": dict(sorted(by_code.items(), key=lambda kv: (-kv[1], kv[0]))),
             "by_failed_stage": dict(sorted(by_stage.items(), key=lambda kv: (-kv[1], kv[0]))),
+            "papers": failed_papers,
         },
         "warnings": {
             # Papers with a warning other than an EXPECTED_WARNINGS one.
@@ -345,9 +350,19 @@ def _fmt_window(started_at: str, finished_at: str) -> str:
     return f"{start:%Y-%m-%d %H:%M:%S} → {until} ({length})"
 
 
-def _fmt_names(names: Sequence[str]) -> str:
+def name_papers(names: Sequence[str]) -> str:
+    """The first of *names*, and how many more there are."""
     more = len(names) - NAMED_PAPERS
     return ", ".join(names[:NAMED_PAPERS]) + (f" and {more} more" if more > 0 else "")
+
+
+def _same_files(rows: Iterable[Mapping[str, Any]]) -> list[list[str]]:
+    """The papers of *rows* that are one file, for each file that has several names."""
+    by_content: dict[str, list[str]] = {}
+    for row in rows:
+        if sha := row.get("sha256"):
+            by_content.setdefault(str(sha), []).append(str(row.get("paper_id")))
+    return [names for names in by_content.values() if len(names) > 1]
 
 
 def _versions(latest: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
@@ -417,6 +432,9 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
                 "--retry-failed after fixing the model",
             )
         )
+    if same := report.get("same_file"):
+        files = name_papers([" = ".join(names) for names in same])
+        rows.append(("same file", f"{files} (counted as separate papers)"))
     versions = report.get("bibr_versions") or {}
     in_folder = report.get("bibr_versions_in_folder") or {}
     where = ""
@@ -483,14 +501,21 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
             + (f" · {mean_refs:.1f} / paper" if mean_refs is not None else ""),
         )
     )
-    failure_text = _fmt_counts(failures["by_error_code"])
+    named = failures.get("papers") or {}
+    failure_text = (
+        " · ".join(
+            f"{code} ×{count}" + (f": {name_papers(named[code])}" if code in named else "")
+            for code, count in failures["by_error_code"].items()
+        )
+        or "—"
+    )
     if failures["by_failed_stage"]:
         failure_text += f" | stage: {_fmt_counts(failures['by_failed_stage'])}"
     rows.append(("failures", failure_text))
     gaps = warnings.get("incomplete") or {"papers": 0, "parts": {}}
     if gaps["papers"]:
         missing = " · ".join(
-            f"{part}: {_fmt_names(names)}" for part, names in gaps["parts"].items()
+            f"{part}: {name_papers(names)}" for part, names in gaps["parts"].items()
         )
         rows.append(
             ("gaps", f"{gaps['papers']} {_papers(gaps['papers'])} may lack content · {missing}")

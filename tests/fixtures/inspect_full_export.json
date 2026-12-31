@@ -476,7 +476,7 @@
     "warnings": [
       {
         "code": "STATEMENT_LEXICAL_FALLBACK",
-        "message": "funding_statement filled by lexical anchor matching"
+        "message": "funding_statement found by its wording, not under a heading"
       }
     ],
     "validation": {

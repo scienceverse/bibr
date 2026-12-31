@@ -968,7 +968,7 @@ def test_dry_run_standard_swaps_the_llm_reference_strategies_for_local_ones(
     fresh_machine  # noqa: B018 - the fixture sets up the keyless machine
     out = _plan(["--ocr", "glm-llama", "--standard"], tmp_path, capsys)
 
-    assert re.search(r"^  refs\s+bibr's own models \(geom, ner\)$", out, re.MULTILINE)
+    assert re.search(r"^  refs\s+bibr's own models$", out, re.MULTILINE)
 
 
 def test_dry_run_xl_names_the_llm_and_does_not_list_the_tagger(

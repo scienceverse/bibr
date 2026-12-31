@@ -138,7 +138,7 @@ bibr batch papers/ --out corpus/       # resumable Parquet parts in corpus/table
 bibr export-json corpus/ -o exports/   # latest version of each paper as JSON
 bibr tables results/ --out tables/     # JSON results → one Parquet file per table
 bibr references results/ -o refs.bib   # reference lists → BibTeX (.ris, CSL-JSON .json)
-bibr statistics results/ -o stats.csv  # every reported statistic with its sentence → CSV
+bibr statistics results/ -o stats.csv  # statistics in the text, with their sentences → CSV
 ```
 
 For per-paper JSON and one Parquet file per table in the same run, use
@@ -272,6 +272,8 @@ We are grateful to the open-source projects that bibr builds on:
 ## License
 
 [AGPL-3.0-or-later](https://github.com/scienceverse/bibr/blob/main/LICENSE.md).
+You can use bibr for any purpose, also on a server for other people. If you change bibr and
+pass your version on, or let others use it over a network, offer them its source code.
 The export schema documents in [`docs/schema/`](https://github.com/scienceverse/bibr/tree/main/docs/schema) are dedicated to
 the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/),
 so other tools can adopt the format freely.

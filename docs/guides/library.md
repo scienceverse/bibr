@@ -118,7 +118,8 @@ keeping each paragraph's sentences in `text_id` order. Inline math stays
 in `result.text`. The `latex` field can contain plain text, including Word
 equations and flattened MathML.
 
-`result.stats` holds reported comparisons such as `t(28) = 2.10`.
+`result.stats` holds the comparisons that sentences print, such as `t(28) = 2.10`. See
+[what is not in it](../getting-started/output.md#what-is-not-in-the-list).
 Setting `equations=False` skips this statistical extraction and still
 exports display equations. The [output guide](../getting-started/output.md#following-the-links)
 shows how to follow a statistic to its sentence and an equation reference

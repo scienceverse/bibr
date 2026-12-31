@@ -621,12 +621,15 @@ def _low_reference_count_warning(
     n_numbered = _count_numbered_citations(cited_numbers or set())
     n_cited = max(n_author_year, n_numbered)
     if n_cited >= _MIN_BODY_CITES_FOR_WARNING and n_refs < _REF_DEFICIT_RATIO * n_cited:
-        kind = "numbered in-text citations" if n_numbered > n_author_year else "in-text citations"
-        return ProcessingWarning(
-            WarningCode.REF_UNDER_EXTRACTION_SUSPECTED,
-            f"{n_refs} references parsed vs {n_cited} distinct {kind} in the body — some "
-            f"reference entries may have been dropped (OCR region omission).",
-        )
+        by_number = " by number" if n_numbered > n_author_year else ""
+        cites = f"The text cites {n_cited} different works{by_number}, but "
+        if n_refs:
+            verb = "reference was" if n_refs == 1 else "references were"
+            found = f"only {n_refs} {verb} read. Compare the reference list with the paper."
+        else:
+            # Half of a scan, or the first pages of a paper, has no list to read.
+            found = "no reference list was found. Check that the file is complete."
+        return ProcessingWarning(WarningCode.REF_UNDER_EXTRACTION_SUSPECTED, cites + found)
     return None
 
 
@@ -3050,7 +3053,7 @@ def _build_paper(
             cited_numbers=cited_reference_numbers(contents.citation_receipt),
         )
         if warning:
-            logger.warning("Reference under-extraction suspected: %s", warning.message)
+            logger.warning("%s", warning.message)
             paper.processing_warnings.append(warning)
 
     # Report-only parse-quality score (Docling port): rates each region's text

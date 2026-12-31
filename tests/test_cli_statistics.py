@@ -161,14 +161,17 @@ def test_what_counts_as_a_p_value(name, value, is_one):
     assert is_p_value({"lhs": name, "rhs": value}) is is_one
 
 
-def test_papers_without_a_statistic_and_numbers_in_tables_are_mentioned(results, tmp_path, capsys):
+def test_papers_without_a_statistic_are_named(results, tmp_path, capsys):
     _run(str(results), "-o", str(tmp_path / "statistics.csv"))
-    err = " ".join(capsys.readouterr().err.split())
-    assert "None found in review" in err
-    assert "printed only in a table" in err
+    assert "None found in review" in " ".join(capsys.readouterr().err.split())
 
+
+def test_it_says_what_the_list_leaves_out(results, tmp_path, capsys):
+    """Without this, a count of alphas or p-values looks complete."""
     _run(str(results / "review.json"), "-o", str(tmp_path / "review.csv"))
-    assert "in a table" not in capsys.readouterr().err
+    err = " ".join(capsys.readouterr().err.split())
+    assert 'Not in this list: values in words, such as "α was .94", and numbers' in err
+    assert "only in a table or a formula" in err
 
 
 def test_standard_output_is_plain_csv(results, capsysbinary):

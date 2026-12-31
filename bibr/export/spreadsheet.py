@@ -57,7 +57,6 @@ class StatisticsReport:
     statistics: int
     papers: int
     papers_without: tuple[str, ...]
-    papers_with_tables: int
     skipped: tuple[tuple[str, str], ...]
 
 
@@ -146,10 +145,10 @@ def write_statistics(
 
     skipped: list[tuple[str, str]] = []
     without: list[str] = []
-    papers = tables = count = 0
+    papers = count = 0
 
     def rows() -> Iterator[tuple[Any, ...]]:
-        nonlocal papers, tables, count
+        nonlocal papers, count
         for label, payload, reason in _payloads(sources):
             if payload is None:
                 skipped.append((label, reason or "skipped"))
@@ -157,7 +156,6 @@ def write_statistics(
             if not papers:
                 yield STATISTICS_COLUMNS
             papers += 1
-            tables += bool(payload.get("table"))
             before = count
             for row in statistics_rows(payload, p_values_only=p_values_only):
                 count += 1
@@ -189,6 +187,5 @@ def write_statistics(
         statistics=count,
         papers=papers,
         papers_without=tuple(without),
-        papers_with_tables=tables,
         skipped=tuple(skipped),
     )

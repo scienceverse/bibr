@@ -692,7 +692,8 @@ def _bounded_sentence_for_field(field: str, text: str) -> str:
 def lexical_fallback_warning(field: str) -> ProcessingWarning:
     """The warning recorded when lexical anchors fill statement *field*."""
     return ProcessingWarning(
-        WarningCode.STATEMENT_LEXICAL_FALLBACK, f"{field} filled by lexical anchor matching"
+        WarningCode.STATEMENT_LEXICAL_FALLBACK,
+        f"{field} found by its wording, not under a heading",
     )
 
 

@@ -156,6 +156,7 @@ class RichProgress:
         self._ocr_total = 0
         self._ocr_done = 0
         self._ocr_start_time = 0.0
+        self._ocr_done_at: list[float] = []
 
     def stage_start(self, name: str, detail: str = "") -> None:
         idx = self._stage_index.get(name)
@@ -193,6 +194,7 @@ class RichProgress:
         self._ocr_total = total_regions
         self._ocr_done = 0
         self._ocr_start_time = time.monotonic()
+        self._ocr_done_at = []
         self._ocr_progress = Progress(
             TextColumn("       "),
             BarColumn(bar_width=30),
@@ -206,18 +208,28 @@ class RichProgress:
     def ocr_region_done(self) -> None:
         if self._ocr_progress is not None and self._ocr_task_id is not None:
             self._ocr_done += 1
+            self._ocr_done_at.append(time.monotonic())
             left = self._ocr_time_left()
             self._ocr_progress.update(
                 self._ocr_task_id, completed=self._ocr_done, left=f" · {left}" if left else ""
             )
 
     def _ocr_time_left(self) -> str:
-        """How long the rest takes at the pace so far; empty in a short run and at its ends."""
+        """How long the rest takes; empty in a short run and at its ends.
+
+        The slower of two paces counts, that of the run so far and that of its latest
+        quarter: a paper often ends with pages that take longer, tables and references.
+        """
         left = self._ocr_total - self._ocr_done
         elapsed = time.monotonic() - self._ocr_start_time
         if left <= 0 or self._ocr_done < 3 or elapsed < 20:
             return ""
-        seconds = elapsed / self._ocr_done * left
+        pace = elapsed / self._ocr_done
+        latest = max(3, self._ocr_total // 4)
+        if self._ocr_done > latest:
+            spent = self._ocr_done_at[-1] - self._ocr_done_at[-1 - latest]
+            pace = max(pace, spent / latest)
+        seconds = pace * left
         return (
             f"about {round(seconds / 60)} min left" if seconds >= 60 else "less than a minute left"
         )

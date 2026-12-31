@@ -291,6 +291,7 @@ def _print_report(out: Path, *, json_output: bool, console: Any) -> int:
     from bibr.batch.ledger import LEDGER_FILENAME, Ledger
     from bibr.batch.report import compute_report, render_report
 
+    ui.started()
     ledger = Ledger(out / LEDGER_FILENAME)
     if not ledger.path.is_file():
         ui.error(console, f"No ledger found at {ledger.path}")

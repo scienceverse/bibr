@@ -192,7 +192,8 @@ def test_render_report_is_compact_and_json_roundtrips():
     assert any("4,500 total · 1,500 / paper" in line for line in lines)
     assert any("40 refs · 30 matched (75%)" in line for line in lines)
     assert any(
-        "REF_PARSE ×1 · poll_timeout ×1 | stage: extract ×1 · ocr ×1" in line for line in lines
+        "REF_PARSE ×1: e · poll_timeout ×1: d | stage: extract ×1 · ocr ×1" in line
+        for line in lines
     )
     assert any("VALIDATION:warning:X ×3" in line for line in lines)
     assert json.loads(json.dumps(report)) == report
@@ -308,3 +309,44 @@ def test_a_report_of_an_old_ledger_has_no_version_line():
 
     assert report["bibr_versions"] == {}
     assert "version" not in render_report(report)
+
+
+def test_the_report_names_the_papers_that_failed():
+    """Whoever has to ask for an unlocked copy needs the name, not the count."""
+    rows = [
+        _row("notes", status="failed", error_code="corrupted_file"),
+        _row("empty", status="failed", error_code="corrupted_file"),
+        _row("locked", status="failed", error_code="encrypted_file"),
+        _row("fine"),
+    ]
+    report = compute_report(rows)
+    assert report["failures"]["papers"] == {
+        "corrupted_file": ["notes", "empty"],
+        "encrypted_file": ["locked"],
+    }
+    assert "corrupted_file ×2: notes, empty · encrypted_file ×1: locked" in render_report(report)
+
+
+def test_a_long_list_of_failed_papers_is_cut_in_the_table():
+    rows = [_row(f"p{n}", status="failed", error_code="timeout") for n in range(1, 9)]
+    report = compute_report(rows)
+    assert len(report["failures"]["papers"]["timeout"]) == 8
+    assert "timeout ×8: p1, p2, p3, p4, p5 and 3 more" in render_report(report)
+
+
+def test_one_file_under_two_names_is_not_two_papers():
+    rows = [
+        _row("smith-2024", sha256="aa"),
+        _row("copy-of-smith", sha256="aa"),
+        _row("jones-2025", sha256="bb"),
+        _row("old-ledger"),
+        _row("older-ledger"),
+        _row("locked", status="failed", error_code="encrypted_file", sha256="bb"),
+    ]
+    report = compute_report(rows)
+    assert report["papers"]["ok"] == 5
+    assert report["same_file"] == [["smith-2024", "copy-of-smith"]]
+    assert "same file    smith-2024 = copy-of-smith (counted as separate papers)" in render_report(
+        report
+    )
+    assert "same file" not in render_report(compute_report(rows[2:]))

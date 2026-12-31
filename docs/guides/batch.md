@@ -514,7 +514,7 @@ bibr batch report · results/
   stage share  reading 63% · extract 24% · enrich 8% · parsing 3% · layout 2%
   llm tokens   41,220,118 total · 100,049 / paper
   references   19,870 refs · 17,102 matched (86%) · 48.2 / paper
-  failures     poll_timeout ×5 · http_413 ×3 · scan_needs_ocr ×1 | stage: ocr ×1
+  failures     scan_needs_ocr ×5: wu2020, li2019, diaz2018, roy2018, kim2017 · encrypted_file ×4: adams2021, novak2021, brown2016, meyer2015
   gaps         3 papers may lack content · text: smith2019, lopez2021 · references: ito2020
   notes        140 papers · statement found by its wording ×98 · OCR region failed ×4
 ```
@@ -538,8 +538,11 @@ bibr batch report · results/
   (`parse_segment`). Stages under half a percent are left out of the table, not of the JSON.
 - **llm tokens** is there only when a language model was used.
 - **references** also says how many were matched if the run looked them up in Crossref.
-- **failures** groups the latest-failed papers by `error_code` and, when the
-  export reported it, by `failed_stage`.
+- **failures** names the papers whose latest attempt failed, by `error_code`, up to five for
+  each code. The JSON has all of them (`failures.papers`). When the run knows the step that
+  failed, it is at the end (`stage`).
+- **same file** is there only when one file was read under several names. Each name counts as
+  a paper, so count those files once in your results (`same_file` in the JSON).
 - **gaps** names the papers that may lack something, and what: text, tables, figures,
   title and authors, authors, or references. Look at these first:
   `bibr inspect results/ --paper-id smith2019` says more about one of them. The table names up

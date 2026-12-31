@@ -186,7 +186,7 @@ def test_processing_warnings_become_a_processing_notes_suffix(tmp_path):
             "warnings": [
                 {
                     "code": "STATEMENT_LEXICAL_FALLBACK",
-                    "message": "funding_statement filled by lexical anchor matching",
+                    "message": "funding_statement found by its wording, not under a heading",
                 }
             ]
         },

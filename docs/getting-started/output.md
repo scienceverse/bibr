@@ -89,7 +89,7 @@ Every v13 export has all these keys. A table with no rows is `[]`.
 | `xref`, `url` | Cross-references and hyperlinks. |
 | `figure`, `table`, `footnote` | Figures, tables with their cells, and notes. |
 | `equation` | Mathematical expressions such as display equations, with their labels and locations. |
-| `stat` | Comparisons reported in sentences, such as `d = 0.82` or `p < .05`. |
+| `stat` | Comparisons printed in sentences, such as `d = 0.82` or `p < .05`. |
 | `supplement`, `subject`, `contributor`, `review`, `review_text` | Supplementary files, subject terms and badges, editors and reviewers, and published peer review with its paragraphs. |
 | `metadata_match`, `affiliation_match`, `funding_match`, `bib_match` | What external registries returned. Empty unless you turn on enrichment. |
 | `extraction` | Run settings, engines, timings, validation results, processing notes and other provenance. |
@@ -153,6 +153,8 @@ asks the LLM. A number that belongs to no named funder is left out.
 
 **`section`** gives each heading a `section_type` such as `intro`, `method`,
 `results` or `references`. A subsection points to its parent via `parent_section_id`.
+The boxes that a journal prints on the first page, such as Citation or Copyright, are
+sections, too. Their type is `unknown`, so choose sections by type to leave them out.
 From a PDF, the `level` of a heading comes from its section number or, where it has
 none, from the way it is printed: size, weight, italics, case, and whether it is centred.
 
@@ -263,9 +265,9 @@ This JATS example has no page number.
  "page_number": null}
 ```
 
-**`stat`** splits each reported comparison into its left-hand side, degrees
+**`stat`** splits each comparison that a sentence prints into its left-hand side, degrees
 of freedom (when printed), comparator and right-hand side. `grp_id` groups
-statistics reported together.
+statistics reported together. See also [what is not in it](#what-is-not-in-the-list).
 
 ```json
 {"stat_id": 1, "text_id": 4, "start": 134, "end": 142, "grp_id": 1,
@@ -445,8 +447,9 @@ Point it at a folder of results to get one file for all of them.
 
 ### A spreadsheet of the statistics
 
-Use `bibr statistics` to list every statistic with its page and its sentence in a CSV file.
-Excel, LibreOffice and R open it. It takes one result or a folder of results.
+Use `bibr statistics` to write the statistics in the text of a paper into a CSV file, each
+with its page and its sentence. Excel, LibreOffice and R open it. It takes one result or a
+folder of results.
 
 ```bash
 bibr statistics sample.json -o statistics.csv
@@ -463,8 +466,18 @@ bibr statistics results/ -o p-values.csv --p-values    # only the p-values
 | `printed`, `sentence` | The statistic as the paper prints it, and the whole sentence. |
 
 `--p-values` also finds the names that papers give them, such as `P`, `p_FDR` or `P for trend`.
-Numbers that are printed only in a table are not in this file. They are in the table's
-`contents`, and the [web demo](../guides/demo.md#downloads) saves the tables of a paper as CSV files.
+
+#### What is not in the list
+
+The list holds what a sentence prints with a sign, such as `α = .94`. So it leaves out:
+
+- values in words, such as "α was .94";
+- numbers that are only in a table. They are in the table's `contents`, and the
+  [web demo](../guides/demo.md#downloads) saves the tables of a paper as CSV files;
+- a result on a line of its own, printed like a formula. It is in `equation`.
+
+It also holds comparisons that are no results, such as a setting (`λ = 0.5`) or a criterion
+("we took `p < .05` as significant"). Read the sentence before you count them.
 
 If Excel shows everything in one column, it expects a semicolon, as in countries that write
 a decimal comma. Open an empty sheet and choose **Data**, then **From Text/CSV**.
