@@ -556,6 +556,23 @@ class TestInPressYearEnrichment:
         query = call_kwargs.kwargs.get("query", call_kwargs.args[0] if call_kwargs.args else "")
         assert "0" not in query.split()
 
+    async def test_search_query_leaves_out_et_al(self):
+        """The names help to find the work; "et al." is no name."""
+        from bibr.enrich.references import _fingerprint_query, enrich_references
+
+        ref = _make_ref(doi=None, title="A Great Paper on Search Queries", year=2019)
+        ref.authors = "Smith J, Jones K, et al."
+        mock_client = _mock_crossref()
+        mock_client.search = mock.AsyncMock(return_value={"message": {"items": []}})
+
+        await enrich_references([ref], crossref_client=mock_client)
+
+        assert mock_client.search.call_args.kwargs["query"] == (
+            "A Great Paper on Search Queries Smith J, Jones K 2019"
+        )
+        ref.container, ref.volume, ref.first_page = "J Tests", "12", "34"
+        assert _fingerprint_query(ref) == "Smith J, Jones K J Tests 12 34 2019"
+
     def test_find_best_match_year_zero_no_penalty(self):
         """year=0 should skip the year-proximity penalty in _find_best_match."""
         from bibr.enrich.references import _find_best_match
