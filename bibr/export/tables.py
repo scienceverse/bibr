@@ -1045,7 +1045,7 @@ def _payloads(sources: Any) -> Iterator[tuple[str, Mapping[str, Any] | None, str
                 except (OSError, ValueError) as exc:
                     yield str(path), None, f"not readable as .bibr archives: {exc}"
                 continue
-            if jsonl_files(path):
+            if any(p.name not in _BATCH_LOG_JSONL for p in jsonl_files(path)):
                 try:
                     for label, item in iter_latest_jsonl_zst(path):
                         reason = _not_an_export(item)
@@ -1056,10 +1056,12 @@ def _payloads(sources: Any) -> Iterator[tuple[str, Mapping[str, Any] | None, str
             from bibr.local.cli.tables import export_files
 
             try:
-                files, _ = export_files([str(path)])
+                files, _ = export_files([str(path)], allow_tables_dir=True)
             except ValueError as exc:  # two corpora in one folder
                 yield str(path), None, str(exc)
                 continue
+            resolved_dir = path.resolve()
+            files = [f for f in files if f.resolve() != resolved_dir]
             if files:
                 yield from _payloads(files)
             else:
@@ -1138,7 +1140,7 @@ def write_tables(
     sources: Any,
     out_dir: str | Path,
     *,
-    require_exports: bool = False,
+    require_exports: bool | None = None,
     validate: bool = True,
     compression: str = DEFAULT_COMPRESSION,
     compression_level: int | None = DEFAULT_COMPRESSION_LEVEL,
@@ -1146,8 +1148,12 @@ def write_tables(
     """Write the exports in *sources* as one Zstd Parquet file per table in *out_dir*.
 
     *sources* is one export or many: dicts, :class:`bibr.Result` objects, :class:`ExportFile`,
-    or paths to ``.json`` / ``.jsonl.zst`` / ``.jsonl`` files or to folders of them. By default
-    (``validate=True``), every export is validated with the lenient 13.x reader;
+    or paths to ``.json`` / ``.jsonl.zst`` / ``.jsonl`` / ``.bibr`` files or to folders of them
+    (including ``bibr batch`` output directories). By default (``require_exports=None``), empty
+    inputs raise :class:`NoExportsError` when *out_dir* already holds Parquet tables so existing
+    tables are never overwritten with empty ones, while still allowing fresh empty tables in a
+    new directory; pass ``require_exports=True`` or ``False`` to force either behavior. By
+    default (``validate=True``), every export is validated with the lenient 13.x reader;
     trusted freshly exported pipeline dicts can pass ``validate=False`` to avoid
     redundant Pydantic round-tripping at scale.
     """
@@ -1158,8 +1164,11 @@ def write_tables(
     from bibr.export.models import PaperExportReader
 
     out = Path(out_dir)
-    if _table_layout(out) == "partitioned":
+    layout = _table_layout(out)
+    if layout == "partitioned":
         raise ValueError(f"Cannot write flat tables into partitioned Parquet directory {out}")
+    if require_exports is None:
+        require_exports = layout is not None
     created = not out.exists()
     out.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".bibr-tables-", dir=out))

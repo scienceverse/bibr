@@ -465,7 +465,7 @@ bibr statistics results/ -o p-values.csv --p-values    # only the p-values
 | `statistic`, `df`, `comparator`, `value` | The parts, such as `t`, `28`, `=` and `2.10`. |
 | `printed`, `sentence` | The statistic as the paper prints it, and the whole sentence. |
 
-`--p-values` also finds the names that papers give them, such as `P`, `p_FDR` or `P for trend`.
+`--p-values` also finds the names that papers give them, such as `P`, `p_FDR` or `p-value`.
 
 #### What is not in the list
 

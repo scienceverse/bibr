@@ -941,20 +941,22 @@ def write_references(
     format: str | None = None,
     prefer: Prefer = "printed",
     check_note: bool = True,
-    require_exports: bool = False,
+    require_exports: bool | None = None,
 ) -> ReferencesReport:
     """Write the references of *sources* to *path* as CSL-JSON, BibTeX or RIS.
 
     *sources* is one export or many: dicts, :class:`bibr.Result` objects or
-    paths to export JSON files or to folders of them. Files that are not bibr exports of this major
-    version, and the :class:`bibr.ChewFailure` slots of a batch, are skipped
-    and listed in the report. *format* is ``"csl-json"``, ``"bibtex"`` or
-    ``"ris"``; left out, the extension of *path* decides (.json, .bib, .ris).
-    Cite keys are unique across the file. *prefer* and *check_note* are as
-    for :func:`to_csl_json`. The file is replaced whole, or left as it was
-    when writing fails. With ``require_exports=True``, sources that hold no
-    export at all raise :class:`~bibr.export.tables.NoExportsError` and
-    nothing is written.
+    paths to export JSON files or to folders of them (including ``bibr batch``
+    output directories). Files that are not bibr exports of this major version,
+    and the :class:`bibr.ChewFailure` slots of a batch, are skipped and listed
+    in the report. *format* is ``"csl-json"``, ``"bibtex"`` or ``"ris"``; left
+    out, the extension of *path* decides (.json, .bib, .ris). Cite keys are
+    unique across the file. *prefer* and *check_note* are as for
+    :func:`to_csl_json`. The file is replaced whole, or left as it was when
+    writing fails. By default (``require_exports=None``), empty inputs raise
+    :class:`~bibr.export.tables.NoExportsError` when *path* already exists so
+    existing files are never replaced with an empty bibliography; pass
+    ``require_exports=True`` or ``False`` to force either behavior.
     """
     from bibr.export.tables import NoExportsError, _payloads
 
@@ -973,6 +975,8 @@ def write_references(
             skipped.append((label, reason or "skipped"))
         else:
             exports.append(payload)
+    if require_exports is None:
+        require_exports = target.exists()
     if require_exports and not exports:
         raise NoExportsError(tuple(skipped))
     text, count = render_references(exports, fmt, prefer=prefer, check_note=check_note)
