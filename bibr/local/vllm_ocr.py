@@ -20,6 +20,7 @@ from typing import ClassVar
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
     LocalHttpError,
+    StartupNotes,
     bearer_headers,
     check_startup_stop,
     guard_managed_server_port,
@@ -35,6 +36,7 @@ from bibr.local.http_runtime import (
 )
 from bibr.local.ocr import PaddleHttpOcrClient
 from bibr.ocr.registry import paddle_vllm_gpu_memory_utilization, register
+from bibr.utils.extras import install_hint
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +199,8 @@ class VllmOcrServer:
                 "vLLM is not installed in this environment; launching PaddleOCR-VL through an "
                 "isolated `uv tool run --from vllm==0.35.0` environment instead. The first run "
                 "downloads several GB and can take minutes before OCR starts. "
-                "On Python 3.11.5 through 3.13, `uv sync --extra vllm` skips this bootstrap."
+                "On Python 3.11.5 through 3.13, the vllm extra skips this bootstrap: %s",
+                install_hint("vllm"),
             )
             cmd = ["uv", "tool", "run"]
             if sys.version_info >= (3, 14):
@@ -299,6 +302,7 @@ class VllmOcrServer:
         deadline = time.monotonic() + timeout
         models_url = f"{self.base_url}/v1/models"
 
+        notes = StartupNotes(logger, "PaddleOCR-VL vLLM", deadline=deadline, timeout=timeout)
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "PaddleOCR-VL vLLM")
             if self._process.poll() is not None:
@@ -332,6 +336,7 @@ class VllmOcrServer:
                         return
             except (LocalHttpError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
                 pass
+            notes.tick()
             pause_startup_poll(2.0, self._stop_event, "PaddleOCR-VL vLLM")
 
         try:

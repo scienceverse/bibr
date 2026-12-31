@@ -8,6 +8,7 @@ import sys
 from bibr.exceptions import ConfigurationError
 from bibr.local.cli import ui
 from bibr.local.cli.run_config import _managed_llm_model
+from bibr.utils.extras import install_hint as extra_hint
 from bibr.utils.redact import redact_url_secrets
 
 
@@ -95,13 +96,13 @@ def _paddle_vllm_status(model: str) -> tuple[bool, str]:
 
 def _check_paddle_rapid_mlx(backend: str, ok, warn, fail) -> None:  # noqa: ARG001
     """Report Rapid-MLX as a candidate until image OCR smoke proves it."""
-    from bibr.local.rapid_mlx import rapid_mlx_unavailable_reason
+    from bibr.local.rapid_mlx import rapid_mlx_install_command, rapid_mlx_unavailable_reason
 
     unavailable_reason = rapid_mlx_unavailable_reason()
     if unavailable_reason is not None:
         fail(
             f"OCR backend: {backend} — Rapid-MLX executable unavailable ({unavailable_reason})",
-            hint="Install with: pip install 'rapid-mlx[guided]'",
+            hint=f"Install with: {rapid_mlx_install_command()}",
         )
         return
     warn(
@@ -128,6 +129,39 @@ def _check_paddle_http(backend: str, url: str | None, ok, warn) -> None:
     ok(f"{label}: {shown})")
 
 
+def _scan_reading_line(settings, llm_backend: str | None) -> str:
+    """Whether local OCR could read a scan on this machine, and if not, what it lacks.
+
+    A run that refuses a scan sends its reader here, so this line must not
+    recommend ``--ocr paddle`` where that cannot start.
+    """
+    from bibr.ocr.registry import (
+        LOCAL_OCR_SETUP_URL,
+        automatic_chain_blockers,
+        local_runtime_unavailable_reason,
+        resolve_backend_candidates,
+    )
+
+    blockers = automatic_chain_blockers(settings, llm_backend=llm_backend)
+    if not blockers:
+        runtime = next(
+            candidate.backend
+            for candidate in resolve_backend_candidates("paddle", settings, llm_backend=llm_backend)
+            if local_runtime_unavailable_reason(candidate.backend) is None
+        )
+        return (
+            "Scanned PDFs: add --ocr paddle to read them with a local model "
+            f"({runtime} can start here)"
+        )
+    # One reason needs no backend name in front of it.
+    reasons = blockers if len(blockers) > 1 else [blockers[0].partition(": ")[2]]
+    return (
+        "Scanned PDFs: local OCR is not set up (optional). "
+        f"{'; '.join(reason.rstrip('.') for reason in reasons)}. "
+        f"Step by step: {LOCAL_OCR_SETUP_URL}"
+    )
+
+
 _VISION_OCR_KEY_HINTS = {
     "gemini": "Set GOOGLE_API_KEY (or LLM_API_KEY) in .env",
     "openai": "Set LLM_API_KEY in .env",
@@ -150,7 +184,7 @@ def _check_ocr_backend(
     """
     import importlib.util
 
-    from bibr.ocr.registry import SCAN_NEEDS_OCR_ROUTES, TEXT_LAYER_BACKEND
+    from bibr.ocr.registry import TEXT_LAYER_BACKEND
 
     try:
         from bibr.config import Settings
@@ -163,8 +197,9 @@ def _check_ocr_backend(
     if backend == TEXT_LAYER_BACKEND:
         ok(
             "OCR backend: text-layer — no OCR model; born-digital PDFs are read from their "
-            f"embedded text layer. A scanned PDF needs {SCAN_NEEDS_OCR_ROUTES}"
+            "embedded text layer"
         )
+        ok(_scan_reading_line(Settings, llm_backend))
         return
     # OCR_FALLBACK_TO_TEXT_LAYER=auto: an automatic chain that cannot start here
     # is not fatal, since chew and batch then read the text layer instead.
@@ -338,21 +373,23 @@ def _check_ocr_backend(
         # Disabled outright (bibr.local.ocr.raise_vllm_mlx_ocr_disabled): the
         # vllm-mlx --mllm path emitted corrupted text and leaks memory, so a
         # config that still names it fails here instead of at the first chew.
+        from bibr.local.rapid_mlx import rapid_mlx_install_command
+
         fail(
             f"{label}: the vllm-mlx OCR backend is disabled (it produced corrupted text and "
             "leaks memory on bibr's workload)",
             hint="Use OCR_BACKEND=paddle (automatic selector) or OCR_BACKEND=glm-rapid-mlx "
-            "(pip install 'rapid-mlx[guided]')",
+            f"({rapid_mlx_install_command()})",
         )
         return
     elif resolved == "glm-rapid-mlx":
-        from bibr.local.rapid_mlx import rapid_mlx_unavailable_reason
+        from bibr.local.rapid_mlx import rapid_mlx_install_command, rapid_mlx_unavailable_reason
 
         unavailable_reason = rapid_mlx_unavailable_reason()
         if unavailable_reason is not None:
             fail(
                 f"{label}: rapid-mlx launcher not available ({unavailable_reason})",
-                hint="Install with: pip install 'rapid-mlx[guided]'",
+                hint=f"Install with: {rapid_mlx_install_command()}",
             )
             return
     elif resolved == "glm-llama":
@@ -437,7 +474,7 @@ def _check_ocr_backend(
             fail(
                 f"{label}: {opencv_reason}",
                 hint=(
-                    "Install with: uv sync --extra torch"
+                    f"Install with: {extra_hint('torch')}"
                     if "not installed" in opencv_reason
                     else "Reinstall: uv pip install --reinstall opencv-python-headless"
                 ),
@@ -607,14 +644,14 @@ def _check_ref_strategies(ok, fail, settings=None) -> None:
         # The CRF segmenter has no ONNX export; it is a torch-only opt-in.
         fail(
             f"{label}: the crf segmenter is torch-only",
-            hint="Install with: uv sync --extra torch, or set REF_SEG_STRATEGY=geom",
+            hint=f"Install with: {extra_hint('torch')}, or set REF_SEG_STRATEGY=geom",
         )
         return
     if parse_strategy == "ner" and torch_missing:
         if Settings.ml.runtime == "torch":
             fail(
                 f"{label}: ML_RUNTIME=torch but torch is not installed",
-                hint="Install with: uv sync --extra torch, or set ML_RUNTIME=auto",
+                hint=f"Install with: {extra_hint('torch')}, or set ML_RUNTIME=auto",
             )
             return
         # A core install parses references through the ONNX bundle, which is

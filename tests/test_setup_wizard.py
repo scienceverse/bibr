@@ -2711,11 +2711,11 @@ def test_install_failure_detail_keeps_bracketed_extra_names(monkeypatch, tmp_pat
 
 def test_smoke_import_error_hint_keeps_brackets(monkeypatch):
     """An ImportError carrying the torch hint must print 'bibr[torch]' literally."""
-    from bibr.utils.ml_extra import TORCH_EXTRA_HINT
+    from bibr.utils.ml_extra import torch_extra_hint
 
     wizard = _recording_wizard()
     err = ImportError(
-        f"Layout detection (LayoutDetector) requires the 'ml' extra: {TORCH_EXTRA_HINT}"
+        f"Layout detection (LayoutDetector) requires the 'ml' extra: {torch_extra_hint()}"
     )
     monkeypatch.setattr("bibr.setup_wizard.Confirm.ask", lambda *a, **k: True)
     with patch("bibr.api.chew_file", side_effect=err):
@@ -4222,7 +4222,7 @@ def test_the_plan_blocker_names_a_missing_llama_cpp_once_with_its_install_hint(m
     assert blocked is not None
     why, unblock = blocked
     assert why == "llama.cpp (llama-server) is not installed, and bibr does not install it"
-    assert "https://github.com/ggml-org/llama.cpp/releases" in unblock
+    assert "https://llama.app/install.sh" in unblock
     assert _REAL_PLAN_BLOCKER({"LLM_BACKEND": "cloud", "OCR_BACKEND": "anthropic"}) is None
 
 

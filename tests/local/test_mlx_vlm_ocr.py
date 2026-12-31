@@ -37,6 +37,27 @@ def test_uv_fallback_launches_exact_pinned_mlx_vlm_tool(monkeypatch):
     assert cmd[-4:] == ["--host", "127.0.0.1", "--port", "8775"]
 
 
+@pytest.mark.parametrize(
+    ("on_path", "starts"),
+    [({"uv"}, True), ({"mlx_vlm.server"}, True), (set(), False)],
+)
+def test_the_preflight_knows_whether_mlx_vlm_can_be_launched(monkeypatch, on_path, starts):
+    """Without uv and mlx-vlm the run failed only after the layout model had loaded."""
+    from bibr.local import mlx_vlm_ocr
+    from bibr.ocr.registry import local_runtime_unavailable_reason
+
+    monkeypatch.setattr(
+        mlx_vlm_ocr.shutil, "which", lambda name: f"/usr/bin/{name}" if name in on_path else None
+    )
+    monkeypatch.setattr(mlx_vlm_ocr.importlib.util, "find_spec", lambda name: None)
+
+    reason = local_runtime_unavailable_reason("paddle-mlx-vlm")
+
+    assert (reason is None) == starts
+    if reason is not None:
+        assert "https://docs.astral.sh/uv/" in reason
+
+
 def test_mlx_vlm_ignores_the_rapid_mlx_extra_args(monkeypatch):
     """Each Paddle Apple-Silicon runtime reads only its own extra args (local-runtimes-17)."""
     from bibr.config import GlobalSettings

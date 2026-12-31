@@ -294,12 +294,12 @@ class BaseLayoutDetector:
             import torch
             from transformers import AutoImageProcessor, AutoModelForObjectDetection
         except ImportError as e:
-            from bibr.utils.ml_extra import TORCH_EXTRA_HINT
+            from bibr.utils.ml_extra import torch_extra_hint
 
             raise ImportError(
                 "PDF processing, including cloud OCR, needs the layout detector. Its ONNX "
                 "bundle was not selected (LAYOUT_ONNX_MODEL_ID / ML_RUNTIME), so it requires "
-                f"the 'torch' extra: {TORCH_EXTRA_HINT}. The core install remains sufficient "
+                f"the 'torch' extra: {torch_extra_hint()}. The core install remains sufficient "
                 "for native DOCX, JATS, HTML, and ePub inputs."
             ) from e
 

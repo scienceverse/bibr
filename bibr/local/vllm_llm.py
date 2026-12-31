@@ -21,6 +21,7 @@ from bibr.config import snapshot_settings
 from bibr.local.http_runtime import (
     MANAGED_LOCAL_LLM_RATE_LIMIT_RPM,
     LocalHttpError,
+    StartupNotes,
     bearer_headers,
     check_startup_stop,
     guard_managed_server_port,
@@ -34,6 +35,7 @@ from bibr.local.http_runtime import (
     vllm_server_env,
     vllm_sleep_mode_enabled,
 )
+from bibr.utils.extras import install_hint
 
 logger = logging.getLogger(__name__)
 
@@ -334,7 +336,8 @@ class VllmLlmServer:
                 "vLLM is not installed in this environment; launching the local LLM through "
                 "an isolated `uv tool run --from vllm==0.35.0` environment instead. The first "
                 "run downloads several GB and can take minutes before the model loads. "
-                "On Python 3.11.5 through 3.13, `uv sync --extra vllm` skips this bootstrap."
+                "On Python 3.11.5 through 3.13, the vllm extra skips this bootstrap: %s",
+                install_hint("vllm"),
             )
             cmd = ["uv", "tool", "run"]
             if sys.version_info >= (3, 14):
@@ -363,9 +366,8 @@ class VllmLlmServer:
             "  1. Install uv (recommended — keeps vLLM isolated from bibr's env):\n"
             "       curl -LsSf https://astral.sh/uv/install.sh | sh\n"
             "     Then bibr launches vLLM automatically via `uv tool run`.\n"
-            "  2. Install vllm into bibr's env:\n"
-            "       uv sync --extra vllm    # Python 3.11.5 through 3.13\n"
-            "       pip install vllm        # if using plain pip",
+            "  2. Install vllm into bibr's env (Python 3.11.5 through 3.13):\n"
+            f"       {install_hint('vllm')}",
         )
 
     @property
@@ -446,6 +448,7 @@ class VllmLlmServer:
         deadline = time.monotonic() + timeout
         health_url = f"{self.base_url}/health"
 
+        notes = StartupNotes(logger, "vLLM", deadline=deadline, timeout=timeout)
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "vLLM")
             if self._process.poll() is not None:
@@ -479,6 +482,7 @@ class VllmLlmServer:
                         return
             except (LocalHttpError, json.JSONDecodeError):
                 pass
+            notes.tick()
             pause_startup_poll(2.0, self._stop_event, "vLLM")
 
         try:

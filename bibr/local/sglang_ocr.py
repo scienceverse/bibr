@@ -20,6 +20,7 @@ from typing import ClassVar
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
     LocalHttpError,
+    StartupNotes,
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
@@ -237,6 +238,7 @@ class SglangOcrServer:
         deadline = time.monotonic() + timeout
         models_url = f"{self.base_url}/v1/models"
 
+        notes = StartupNotes(logger, "PaddleOCR-VL SGLang", deadline=deadline, timeout=timeout)
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "PaddleOCR-VL SGLang")
             if self._process.poll() is not None:
@@ -267,6 +269,7 @@ class SglangOcrServer:
                         return
             except (LocalHttpError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
                 pass
+            notes.tick()
             pause_startup_poll(2.0, self._stop_event, "PaddleOCR-VL SGLang")
 
         try:

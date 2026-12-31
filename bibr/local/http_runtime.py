@@ -45,6 +45,41 @@ def pause_startup_poll(
     check_startup_stop(stop_event, server_label)
 
 
+#: How often a managed server that is still starting says so.
+_STARTUP_NOTE_S = 60.0
+
+
+class StartupNotes:
+    """Logs once a minute that a managed server is still starting.
+
+    A first start downloads the model, and a small computer needs minutes to load it.
+    Without a line in between, the run looked stuck. The caller passes its own logger,
+    because the terminal shows the INFO lines of the server modules only.
+    """
+
+    def __init__(
+        self, log: logging.Logger, server_label: str, *, deadline: float, timeout: float
+    ) -> None:
+        self._log = log
+        self._label = server_label
+        self._timeout = timeout
+        self._started = self._last = deadline - timeout
+
+    def tick(self) -> None:
+        """Call this on every poll; it logs when the next note is due."""
+        now = time.monotonic()
+        if now - self._last < _STARTUP_NOTE_S:
+            return
+        self._last = now
+        self._log.info(
+            "%s is still starting after %.0f min (bibr waits up to %.0f min). "
+            "The first start also downloads the model.",
+            self._label,
+            (now - self._started) / 60,
+            self._timeout / 60,
+        )
+
+
 # Rate limit applied to a managed local LLM server bibr started itself.
 # ``LLM_RATE_LIMIT_RPM``'s 60 default guards a cloud provider's quota; against
 # our own server there is no external budget to protect, and at roughly 5-8

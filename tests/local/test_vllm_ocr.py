@@ -125,7 +125,7 @@ def test_readiness_requires_the_exact_served_alias(monkeypatch):
     server._stderr_log = None
     server._reused = False
     monkeypatch.setattr(Settings.ocr, "paddle_vllm_startup_timeout", 10)
-    monkeypatch.setattr(vllm_ocr.time, "monotonic", MagicMock(side_effect=[0, 1, 2]))
+    monkeypatch.setattr(vllm_ocr.time, "monotonic", MagicMock(side_effect=[0, 1, 1, 2]))
     monkeypatch.setattr(
         vllm_ocr,
         "request_bytes",

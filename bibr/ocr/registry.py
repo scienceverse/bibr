@@ -57,15 +57,19 @@ TEXT_LAYER_MODEL = "pdf-text-layer"
 SCAN_NEEDS_OCR_ROUTES = (
     "an OCR backend. Use --ocr paddle for local OCR, --ocr-url for your server "
     "or --ocr anthropic to send page images to Anthropic. "
-    "See https://bibr.org/guides/configuration/#ocr-backends"
+    "See https://bibr.org/guides/scans/"
 )
 
 #: Python callers pass options instead of command-line flags.
 SCAN_NEEDS_OCR_ROUTES_LIBRARY = (
     'an OCR backend. Use ocr="paddle" for local OCR, ocr_url="..." for your server '
     'or ocr="anthropic" to send page images to Anthropic. '
-    "See https://bibr.org/guides/configuration/#ocr-backends"
+    "See https://bibr.org/guides/scans/"
 )
+
+#: How to install what local OCR lacks, step by step. Named wherever a run or
+#: ``bibr doctor`` finds that no local OCR runtime can start.
+LOCAL_OCR_SETUP_URL = "https://bibr.org/guides/scans/"
 
 #: The OCR backend names a caller can ask for (``bibr.chew(ocr=...)``,
 #: ``bibr chew --ocr``): the automatic ``paddle`` selector, the ``glm`` alias,
@@ -686,9 +690,11 @@ def local_runtime_unavailable_reason(backend: str) -> str | None:
         if reason is not None:
             return reason
         if importlib.util.find_spec("vllm") is None and shutil.which("uv") is None:
+            from bibr.utils.extras import install_hint
+
             return (
-                "vllm is not installed and uv is unavailable to bootstrap it "
-                "(install with: uv sync --extra vllm)"
+                "vllm is not installed and uv is unavailable to bootstrap it. "
+                f"Install it with: {install_hint('vllm')}"
             )
         return None
     if backend == "paddle-sglang":
@@ -708,12 +714,16 @@ def local_runtime_unavailable_reason(backend: str) -> str | None:
             return missing_binary_message()
         return None
     if backend in {"paddle-rapid-mlx", "glm-rapid-mlx"}:
-        from bibr.local.rapid_mlx import rapid_mlx_unavailable_reason
+        from bibr.local.rapid_mlx import rapid_mlx_install_command, rapid_mlx_unavailable_reason
 
         reason = rapid_mlx_unavailable_reason()
         if reason is not None:
-            return f"rapid-mlx launcher not available ({reason}); pip install 'rapid-mlx[guided]'"
+            return f"rapid-mlx launcher not available ({reason}); {rapid_mlx_install_command()}"
         return None
+    if backend == "paddle-mlx-vlm":
+        from bibr.local.mlx_vlm_ocr import mlx_vlm_unavailable_reason
+
+        return mlx_vlm_unavailable_reason()
     if backend == "glm-mlx":
         return "this backend is disabled (vllm-mlx produced corrupted text); use glm-rapid-mlx"
     from bibr.clients.sdk_extras import missing_ocr_sdk
