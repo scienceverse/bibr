@@ -130,7 +130,11 @@ def resolve_run_config(args) -> ResolvedRunConfig:
     ``--ocr-model``/``--ocr-profile``).
     """
     from bibr.config import snapshot_settings
-    from bibr.ocr.registry import TEXT_LAYER_BACKEND, resolve_backend_candidates
+    from bibr.ocr.registry import (
+        TEXT_LAYER_BACKEND,
+        first_startable,
+        resolve_backend_candidates,
+    )
     from bibr.run_mode import resolve_ocr_request, resolve_run_mode
 
     settings = snapshot_settings()
@@ -201,9 +205,10 @@ def resolve_run_config(args) -> ResolvedRunConfig:
 
     chunk_size = args.batch_size if args.batch_size > 0 else _auto_batch_size(memory_mode)
 
-    summary_candidate = resolve_backend_candidates(
-        ocr_backend, settings, llm_backend=server_llm_backend
-    )[0]
+    candidates = resolve_backend_candidates(ocr_backend, settings, llm_backend=server_llm_backend)
+    summary_candidate = candidates[0]
+    if len(candidates) > 1:
+        summary_candidate = first_startable(candidates) or summary_candidate
     return ResolvedRunConfig(
         ocr_backend=ocr_backend,
         memory_mode=memory_mode,

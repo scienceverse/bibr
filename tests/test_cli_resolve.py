@@ -796,6 +796,24 @@ def test_a_structure_only_run_keeps_the_automatic_chain(keyless):
     assert config.ocr_backend == "paddle"
 
 
+def test_the_summary_names_the_ocr_backend_that_can_start_here(monkeypatch, keyless):
+    """On a Mac without Rapid-MLX a run announced Rapid-MLX, and MLX-VLM then read the scan."""
+    from bibr.ocr import registry
+
+    monkeypatch.setattr(registry.sys, "platform", "darwin")
+    monkeypatch.setattr(registry.platform, "machine", lambda: "arm64")
+    monkeypatch.setattr(
+        registry,
+        "local_runtime_unavailable_reason",
+        lambda backend: None if backend == "paddle-mlx-vlm" else "not installed",
+    )
+
+    config = _resolve("paper.pdf", "--ocr", "paddle")
+
+    assert config.ocr_backend == "paddle"
+    assert config.ocr_summary_backend == "paddle-mlx-vlm"
+
+
 def test_the_summary_names_the_first_concrete_ocr_backend(monkeypatch, keyless):
     from bibr.ocr import registry
 

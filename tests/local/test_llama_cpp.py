@@ -1287,15 +1287,16 @@ def test_ocr_client_clamps_concurrency_to_single_slot_at_runtime(monkeypatch, tm
     settings.ocr.max_concurrent_regions = 8
     settings.ocr.concurrent_regions_per_file = 8
 
-    with caplog.at_level(logging.INFO, logger="bibr.local.ocr"):
+    with caplog.at_level(logging.DEBUG, logger="bibr.local.ocr"):
         ocr_mod.LlamaCppOcrClient(settings=settings)
         assert settings.ocr.concurrent_regions_per_file == 1
         assert settings.ocr.max_concurrent_regions == 1
         # Reconstruction is idempotent and must not re-log the clamp.
         ocr_mod.LlamaCppOcrClient(settings=settings)
 
-    info_records = [r for r in caplog.records if r.name == "bibr.local.ocr"]
-    assert len(info_records) == 1
+    # Nothing a reader of the run has to act on, so it stays out of the normal output.
+    records = [r for r in caplog.records if r.name == "bibr.local.ocr"]
+    assert [r.levelno for r in records] == [logging.DEBUG]
 
 
 def test_ocr_client_respects_env_explicit_concurrency(monkeypatch, tmp_path):
