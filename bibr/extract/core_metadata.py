@@ -3600,10 +3600,11 @@ class CoreMetadataExtractor:
             ledger = metadata._field_decisions
             # The title/keywords call's fields, or the tagger's answer in its place.
             source = "front_tagger" if "title_keywords" in tagger_parts else "llm"
+            title_source = "front_tagger" if "title" in tagger_parts else source
             ledger.propose(
                 FieldCandidate(
                     "title",
-                    source if title == model_title else "title_grounding",
+                    title_source if title == model_title else "title_grounding",
                     title,
                     evidence_ids=tuple(title_evidence),
                     transforms=tuple(title_transforms),
@@ -4166,6 +4167,8 @@ class CoreMetadataExtractor:
         title/keywords call. So do the authors when the byline prints a name
         the tagger left out. ``primary`` also gives up a part the tagger is not
         confident of, ``first`` only one it holds for more likely wrong than right.
+        ``first`` also keeps the title where only the abstract is in doubt: one
+        call returns both, and the model's title is no better there.
         """
         ml = self._settings.ml
         result = getattr(self.contents, "front_tagger_result", None)
@@ -4184,11 +4187,12 @@ class CoreMetadataExtractor:
             )
             return None
         title_reasons = result.title_reasons(threshold)
+        keeps_title = mode == "first" and result.doubts_only_the_abstract(threshold)
         byline_reasons = [r for r in result.byline_reasons(threshold) if r not in kept_in_doubt]
         is_sure = result.byline is not None and not byline_reasons
         if is_sure and self._leaves_out_a_name(result.byline, title):
             byline_reasons = ["name_left_out"]
-        if title_reasons and byline_reasons:
+        if title_reasons and byline_reasons and not keeps_title:
             logger.info(
                 "Front-matter tagger not used (hash=%s): %s",
                 self.file_hash,
@@ -4199,11 +4203,12 @@ class CoreMetadataExtractor:
             "Front-matter tagger answer used for %s (hash=%s)%s",
             " and ".join(
                 part
-                for part, reasons in (
-                    ("title/keywords", title_reasons),
-                    ("authors", byline_reasons),
+                for part, is_used in (
+                    ("title/keywords", not title_reasons),
+                    ("title", keeps_title),
+                    ("authors", not byline_reasons),
                 )
-                if not reasons
+                if is_used
             ),
             self.file_hash,
             f"; LLM asked for the rest: {', '.join(title_reasons + byline_reasons)}"
@@ -4214,6 +4219,7 @@ class CoreMetadataExtractor:
             result,
             title_keywords=None if title_reasons else result.title_keywords,
             byline=None if byline_reasons else result.byline,
+            sure_title=title if keeps_title else None,
         )
 
     def _leaves_out_a_name(self, byline: AuthorsLLM, title: str) -> bool:

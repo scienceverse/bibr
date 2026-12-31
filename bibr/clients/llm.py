@@ -3109,7 +3109,7 @@ class LLMClient:
         ``tagged`` is an accepted front-matter tagger answer
         (``ML_FRONT_TAGGER_MODE=primary``): each part it carries stands in for
         its call (title/keywords, authors); a part left ``None`` is asked of
-        the LLM as usual.
+        the LLM as usual. A ``sure_title`` replaces the title of the LLM's answer.
         """
         if getattr(self._settings.llm, "merged_core_metadata", False):
             try:
@@ -3277,14 +3277,20 @@ class LLMClient:
                 )
             )
 
+        sure_title = tagged.sure_title if tagged is not None else None
         combined = CoreMetadataLLM.from_calls(
             title_kw,
             authors,
             classification,
+            sure_title=sure_title,
             field_failures=field_failures,
             front_tagger_parts=frozenset(
                 part
-                for part, answer in (("title_keywords", tagged_title), ("authors", tagged_byline))
+                for part, answer in (
+                    ("title_keywords", tagged_title),
+                    ("title", sure_title),
+                    ("authors", tagged_byline),
+                )
                 if answer is not None
             ),
         )

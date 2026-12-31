@@ -163,8 +163,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - **A language model on your machine is asked less.** `--xl` and `--llm` read title, authors,
   abstract and keywords the way Standard mode does, and ask the language model only for what that
   reading misses or more likely has wrong than right. In our 420 test papers the abstracts were
-  better, the author lists at least as good, and a run took about 20% less time. With a cloud model
-  nothing changes. `ML_FRONT_TAGGER_MODE=off` asks the language model for everything, as before.
+  better, the author lists at least as good, and a run took about 20% less time. On a scan, the language
+  model still reads the authors. With a cloud model nothing changes. `ML_FRONT_TAGGER_MODE=off` asks the
+  language model for everything, as before.
 - **New models.** Sentences are divided better in English (about 60 mistakes where the old model made
   180), headings get the right type more often, and so does the subject field of a paper.
 - **A new model for tables.** Standard mode finds rows and columns with

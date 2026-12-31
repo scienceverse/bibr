@@ -293,6 +293,8 @@ _TITLE_PROBLEMS = frozenset(
         "short_abstract",
     }
 )
+# Those of them, and of the low confidences, that say nothing about the title.
+_ABSTRACT_REASONS = frozenset({"no_abstract", "short_abstract", "low_confidence_abstract"})
 
 
 @dataclass
@@ -334,6 +336,9 @@ class TaggedFrontMatter:
     #: The rows behind the running text that the byline was read from, in a paper
     #: that signs off with its authors. Empty otherwise, and unless ``rules``.
     closing_text: str = ""
+    #: The title, where the title/keywords answer goes to the LLM only because the
+    #: abstract is in doubt. It stands in for the title of the LLM's answer.
+    sure_title: str | None = None
 
     def affiliation_rows(self, *, untagged: bool = True) -> list[Affiliation]:
         """The affiliations no author carries, as rows that name no author.
@@ -368,6 +373,11 @@ class TaggedFrontMatter:
         """Why the title/keywords answer cannot replace its call (empty when it can)."""
         problems = [p for p in self.problems if p in _TITLE_PROBLEMS]
         return problems + self._low(("title", "abstract"), min_confidence)
+
+    def doubts_only_the_abstract(self, min_confidence: float) -> bool:
+        """Whether the title/keywords answer is held back, and not because of its title."""
+        reasons = self.title_reasons(min_confidence)
+        return bool(reasons) and _ABSTRACT_REASONS.issuperset(reasons)
 
     def byline_reasons(self, min_confidence: float) -> list[str]:
         """Why the authors answer cannot replace its call (empty when it can)."""

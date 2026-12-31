@@ -590,8 +590,8 @@ MPS path, and the `torch.compile` path `bibr serve` uses for layout.
 Standard mode reads title, authors, abstract and keywords with the front-matter tagger
 alone. With one of bibr's own LLMs (`scienceverse/bibr-extract-...`, which `--llm local`
 loads unless you name another), the tagger is asked first, and the LLM only for what the
-tagger misses or more likely has wrong than right. Any other LLM is asked for everything,
-because we have not measured the tagger against it. `ML_FRONT_TAGGER_MODE` changes this for
+tagger misses or more likely has wrong than right, and for the authors of a scanned page. Any
+other LLM is asked for everything, because we have not measured the tagger against it. `ML_FRONT_TAGGER_MODE` changes this for
 every LLM: `first` works as with bibr's own, `primary` asks the LLM wherever the tagger is
 in doubt, `off` asks it for everything. The default is `auto`.
 
