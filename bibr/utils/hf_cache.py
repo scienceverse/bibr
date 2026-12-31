@@ -294,23 +294,30 @@ _GGML_TYPE_INFO: dict[int, tuple[int, int]] = {
     39: (32, 17),  # MXFP4
 }
 
-# Standard safetensors element sizes in bytes.
-_SAFETENSORS_DTYPE_BYTES: dict[str, int] = {
-    "BOOL": 1,
-    "U8": 1,
-    "I8": 1,
-    "F8_E5M2": 1,
-    "F8_E4M3": 1,
-    "I16": 2,
-    "U16": 2,
-    "F16": 2,
-    "BF16": 2,
-    "I32": 4,
-    "U32": 4,
-    "F32": 4,
-    "I64": 8,
-    "U64": 8,
-    "F64": 8,
+# Standard safetensors element sizes in bits (supports packed sub-byte types like F4/F6).
+_SAFETENSORS_DTYPE_BITS: dict[str, int] = {
+    "F4": 4,
+    "F6_E2M3": 6,
+    "F6_E3M2": 6,
+    "BOOL": 8,
+    "U8": 8,
+    "I8": 8,
+    "F8_E5M2": 8,
+    "F8_E4M3": 8,
+    "F8_E4M3FNUZ": 8,
+    "F8_E5M2FNUZ": 8,
+    "F8_E8M0": 8,
+    "I16": 16,
+    "U16": 16,
+    "F16": 16,
+    "BF16": 16,
+    "I32": 32,
+    "U32": 32,
+    "F32": 32,
+    "I64": 64,
+    "U64": 64,
+    "F64": 64,
+    "C64": 64,
 }
 
 # JSON files larger than this (e.g. 34 MB tokenizer.json) use fast head+tail framing
@@ -468,18 +475,18 @@ def _validate_safetensors_file(path: Path, size: int) -> str | None:
         ):
             return f"invalid tensor offsets for {key!r}"
         dtype = value.get("dtype")
-        if not isinstance(dtype, str) or dtype not in _SAFETENSORS_DTYPE_BYTES:
+        if not isinstance(dtype, str) or dtype not in _SAFETENSORS_DTYPE_BITS:
             return f"unsupported or missing tensor dtype {dtype!r} for {key!r}"
         shape = value.get("shape")
         if not isinstance(shape, list) or not all(
             isinstance(d, int) and not isinstance(d, bool) and d >= 0 for d in shape
         ):
             return f"missing or invalid tensor shape for {key!r}"
-        expected_nbytes = math.prod(shape) * _SAFETENSORS_DTYPE_BYTES[dtype]
-        if offsets[1] - offsets[0] != expected_nbytes:
+        total_bits = math.prod(shape) * _SAFETENSORS_DTYPE_BITS[dtype]
+        if total_bits % 8 != 0 or offsets[1] - offsets[0] != total_bits // 8:
             return (
                 f"tensor {key!r} byte length {offsets[1] - offsets[0]} "
-                f"does not match {dtype}{shape} ({expected_nbytes} bytes)"
+                f"does not match {dtype}{shape} ({total_bits / 8:g} bytes)"
             )
         intervals.append((offsets[0], offsets[1], key))
     if tensor_count == 0:

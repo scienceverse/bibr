@@ -461,12 +461,13 @@ def test_vllm_ocr_uv_retry_preserves_local_media_dir_and_cleans_up_on_shutdown(
 
     shm_stub = tmp_path / "shm"
     shm_stub.mkdir()
-    real_mkdtemp = mod.tempfile.mkdtemp
-    monkeypatch.setattr(
-        mod.tempfile,
-        "mkdtemp",
-        lambda prefix="bibr-ocr-", dir=None: real_mkdtemp(prefix=prefix, dir=str(shm_stub)),
-    )
+
+    def test_path(value, *args, **kwargs):
+        if value == "/dev/shm":
+            return shm_stub
+        return Path(value, *args, **kwargs)
+
+    monkeypatch.setattr(mod, "Path", test_path)
 
     spawns: list[tuple[list[str], dict[str, str], bool]] = []
 

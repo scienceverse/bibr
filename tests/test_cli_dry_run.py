@@ -1597,6 +1597,23 @@ def test_structural_validators_reject_empty_truncated_and_uncontained_artifacts(
     p_st_ok.write_bytes(struct.pack("<Q", len(zero_ok_hdr)) + zero_ok_hdr + b"\x00" * 4)
     assert validate_cached_file(p_st_ok) is None
 
+    # Valid packed and extended safetensors 0.8 dtypes pass exact bit-width validation.
+    for dtype, nbytes in (
+        ("F8_E4M3FNUZ", 8),
+        ("F8_E5M2FNUZ", 8),
+        ("F8_E8M0", 8),
+        ("C64", 64),
+        ("F4", 4),
+        ("F6_E2M3", 6),
+        ("F6_E3M2", 6),
+    ):
+        hdr_ext = json.dumps(
+            {"w": {"dtype": dtype, "shape": [8], "data_offsets": [0, nbytes]}}
+        ).encode("utf-8")
+        p_ext = tmp_path / f"ok_{dtype.lower()}.safetensors"
+        p_ext.write_bytes(struct.pack("<Q", len(hdr_ext)) + hdr_ext + b"\x00" * nbytes)
+        assert validate_cached_file(p_ext) is None, dtype
+
     # Newer llama.cpp GGML type (e.g. 40 / 143) with present weight byte passes, while 9999 fails.
     gguf_new_type = (
         struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
