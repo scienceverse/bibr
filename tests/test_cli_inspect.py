@@ -65,19 +65,107 @@ def test_group_author_is_named_by_its_literal():
     assert _authors_line(data) == "1 (The Consortium)"
 
 
-def test_full_export_authors_count_and_first_three(capsys):
+def test_every_author_of_an_ordinary_paper_is_named(capsys):
     from bibr.local.inspect import run_inspect
 
     run_inspect(str(FULL))
     out = capsys.readouterr().out
 
-    assert "Authors: 4" in out
-    assert "Jane Doe" in out
-    assert "John Smith" in out
-    assert "Alice Wong" in out
-    # Only the first 3 are named; the 4th is folded into a "+N more" marker.
-    assert "Bob Lee" not in out
-    assert "+1 more" in out
+    assert "Authors: 4 (Jane Doe, John Smith, Alice Wong, Bob Lee)" in out
+
+
+def test_a_long_path_and_title_stay_on_one_line(tmp_path, capsys):
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    data = json.loads(FULL.read_text())
+    data["metadata"]["title"] = "A long title " * 12
+    path = tmp_path / f"{'long-name-' * 12}.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    run_inspect(str(path))
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"bibr inspect — {path}"
+    assert f"Title: {'A long title ' * 12}".rstrip() in [line.rstrip() for line in lines]
+
+
+def test_a_long_author_list_is_cut_after_ten():
+    from bibr.local.inspect import _authors_line
+
+    authors = [{"given": "A.", "family": f"Vole{n}"} for n in range(1, 13)]
+    line = _authors_line({"author": authors})
+    assert line.startswith("12 (A. Vole1, ")
+    assert line.endswith("A. Vole10, … +2 more)")
+
+
+def test_the_publication_date_is_shown(capsys):
+    from bibr.local.inspect import run_inspect
+
+    run_inspect(str(FULL))
+    assert "Published: 2026\n" in capsys.readouterr().out
+
+
+def test_the_first_and_the_last_reference_are_shown(capsys):
+    """Whether a reference list is complete shows at its ends."""
+    from bibr.local.inspect import _reference_ends
+
+    bib = [
+        {"authors": "Vole, A., & Capybarov, B.", "year": 2019, "title": "Burrows"},
+        {"authors": "Lemming, C.", "year": 2020, "title": "Cliffs"},
+        {"authors": None, "year": None, "title": "T" * 200},
+    ]
+    assert _reference_ends({"bib": bib}) == [
+        "  First: Vole, A., & Capybarov, B. (2019). Burrows",
+        f"  Last: {'T' * 99}…",
+    ]
+    assert _reference_ends({"bib": bib[:1]}) == [
+        "  First: Vole, A., & Capybarov, B. (2019). Burrows"
+    ]
+    assert _reference_ends({"bib": []}) == []
+    assert _reference_ends({"bib": ["not a row"]}) == []
+
+
+def _with_notes(tmp_path, notes: list[dict]):
+    import json
+
+    data = json.loads(FULL.read_text())
+    data["extraction"]["validation"] = {"errors": 0, "warnings": 0, "issues": []}
+    data["extraction"]["warnings"] = notes
+    path = tmp_path / "paper.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_a_result_that_lost_a_table_is_not_called_clean(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    path = _with_notes(
+        tmp_path,
+        [
+            {"code": "STATEMENT_TAGGER", "message": "funding_statement filled"},
+            {"code": "OCR_TABLE_DROPPED", "message": "1 table region(s) were dropped"},
+            {"code": "REF_UNDER_EXTRACTION_SUSPECTED", "message": "0 references vs 49 citations"},
+        ],
+    )
+    assert run_inspect(str(path)) == 0
+    out = capsys.readouterr().out
+
+    assert "clean" not in out
+    assert "tables and references may be incomplete" in out
+    notes = out.split("Processing notes")[1]
+    # What may be missing comes first and is marked like a warning.
+    assert notes.index("! 1 table region(s)") < notes.index("! 0 references vs 49 citations")
+    assert notes.index("! 0 references vs 49 citations") < notes.index("· funding_statement filled")
+
+
+def test_an_ordinary_note_leaves_a_result_clean(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    path = _with_notes(
+        tmp_path, [{"code": "TEXT_LAYER_REGION_UNREAD", "message": "page 1: 1 region (header)"}]
+    )
+    run_inspect(str(path))
+    assert "clean (0 errors, 0 warnings)" in capsys.readouterr().out
 
 
 def test_full_export_structure_counts(capsys):

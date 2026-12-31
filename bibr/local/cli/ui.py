@@ -49,6 +49,7 @@ _COMMAND_ORDER = (
     "export-json",
     "tables",
     "references",
+    "statistics",
     "preset",
     "config",
     "serve",
@@ -99,6 +100,11 @@ def fail(console: Console, msg: str, *, hint: str = "") -> None:
     """One indented red-cross status line, plus an optional dim hint below it."""
     console.print(f"{INDENT}[red]{FAIL}[/red] {_markup(console, msg)}", soft_wrap=True)
     _hint(console, hint)
+
+
+def note(console: Console, msg: str) -> None:
+    """One dim line below a status line."""
+    _hint(console, msg)
 
 
 def _hint(console: Console, hint: str) -> None:

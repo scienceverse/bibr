@@ -38,6 +38,7 @@ from typing import Any
 from bibr.local.cli import _format_validation_line
 from bibr.local.cli.process import (
     _ROUTINE_NOTES,
+    incomplete_part,
     processing_notes,
     validation_issues,
     validation_subject,
@@ -122,9 +123,14 @@ def _count_or_dash(data: dict, key: str) -> str:
     return "—"
 
 
+# Names and characters that a line of the report has room for.
+_AUTHORS_SHOWN = 10
+_REFERENCE_WIDTH = 100
+
+
 def _authors_line(data: dict) -> str:
     """``author`` (``PaperExport.author``, ``models.py::AuthorExport``):
-    count plus the first three as "Given Family", folding any remainder into
+    count plus the names as "Given Family", folding those of a long list into
     a "+N more" marker."""
     authors = data.get("author")
     if not isinstance(authors, list):
@@ -132,7 +138,7 @@ def _authors_line(data: dict) -> str:
     if not authors:
         return "0"
     names = []
-    for a in authors[:3]:
+    for a in authors[:_AUTHORS_SHOWN]:
         if isinstance(a, dict):
             given = (a.get("given") or "").strip()
             family = (a.get("family") or "").strip()
@@ -141,9 +147,26 @@ def _authors_line(data: dict) -> str:
         else:
             full = "?"
         names.append(full)
-    more = len(authors) - 3
+    more = len(authors) - _AUTHORS_SHOWN
     suffix = f", … +{more} more" if more > 0 else ""
     return f"{len(authors)} ({', '.join(names)}{suffix})"
+
+
+def _reference_ends(data: dict) -> list[str]:
+    """The first and the last entry of ``bib``: a list that was cut short shows there."""
+    bib = data.get("bib")
+    rows = [row for row in bib if isinstance(row, dict)] if isinstance(bib, list) else []
+    lines = []
+    for label, row in zip(("First", "Last"), dict.fromkeys((0, len(rows) - 1)), strict=False):
+        if not rows:
+            break
+        entry = rows[row]
+        year = f"({entry['year']})." if entry.get("year") else ""
+        text = " ".join(str(p) for p in (entry.get("authors"), year, entry.get("title")) if p)
+        if len(text) > _REFERENCE_WIDTH:
+            text = f"{text[: _REFERENCE_WIDTH - 1]}…"
+        lines.append(f"  {label}: {text or '—'}")
+    return lines
 
 
 def _citation_coverage(data: dict) -> str:
@@ -258,15 +281,17 @@ def _validation_lines(data: dict) -> list[str]:
 def _processing_note_lines(data: dict) -> list[str]:
     """``extraction.warnings`` (``ExtractionInfo.warnings``): what the run did
     differently from the plain path — a fallback taken, a field recovered, or a
-    legacy routine note."""
+    legacy routine note. Notes about content that may be missing come first, marked
+    like a warning."""
     notes = processing_notes(data)
     if not notes:
         return ["  none"]
     lines: list[str] = []
-    for note in notes:
+    for note in sorted(notes, key=lambda note: incomplete_part(note) is None):
         code = note.get("code")
+        glyph = "!" if incomplete_part(note) else "·"
         tag = "  (routine)" if code in _ROUTINE_NOTES else ""
-        lines.append(f"  · {note.get('message') or '?'}  [{code or '?'}]{tag}")
+        lines.append(f"  {glyph} {note.get('message') or '?'}  [{code or '?'}]{tag}")
     return lines
 
 
@@ -278,11 +303,12 @@ def _print_report(console, data: dict, source: str) -> None:
         legacy_info = data.get("info")
         metadata = legacy_info if isinstance(legacy_info, dict) else {}
 
-    console.print(f"[bold]bibr inspect[/bold] — {escape(source)}\n")
+    console.print(f"[bold]bibr inspect[/bold] — {escape(source)}\n", soft_wrap=True)
 
-    console.print(f"Title: {_scalar(metadata, 'title')}", markup=False)
-    console.print(f"Authors: {_authors_line(data)}", markup=False)
+    console.print(f"Title: {_scalar(metadata, 'title')}", markup=False, soft_wrap=True)
+    console.print(f"Authors: {_authors_line(data)}", markup=False, soft_wrap=True)
     console.print(f"DOI: {_scalar(metadata, 'doi')}", markup=False)
+    console.print(f"Published: {_scalar(metadata, 'published')}", markup=False)
     console.print(f"Paper type: {_scalar(metadata, 'paper_type')}", markup=False)
     if metadata.get("article_type"):
         console.print(f"Article type: {_scalar(metadata, 'article_type')}", markup=False)
@@ -317,6 +343,8 @@ def _print_report(console, data: dict, source: str) -> None:
 
     console.print("[bold]References[/bold]")
     console.print(f"  Bibliography entries: {_count_or_dash(data, 'bib')}", markup=False)
+    for line in _reference_ends(data):
+        console.print(line, markup=False, soft_wrap=True)
     console.print(f"  In-text citations: {_citation_coverage(data)}", markup=False)
     console.print(f"  Enrichment: {_enrichment_state(data)}", markup=False)
     console.print()

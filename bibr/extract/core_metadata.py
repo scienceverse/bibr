@@ -3462,13 +3462,11 @@ class CoreMetadataExtractor:
             precision_context = render_block_context(resolution) if resolution is not None else ""
             published = refine_publication_date(llm_metadata.published, precision_context)
             if published != llm_metadata.published:
-                self.validation_issues.append(
-                    ValidationIssue(
-                        code="VAL_PUBLICATION_DATE_REFINED",
-                        severity=IssueSeverity.WARNING,
-                        message="Restored publication-date precision from labelled front matter",
-                        origin_stage="extract",
-                        evidence_ids=("reason:printed_publication_date", f"published:{published}"),
+                self.contents.processing_warnings.append(
+                    ProcessingWarning(
+                        WarningCode.PUBLICATION_DATE_COMPLETED,
+                        f"publication date {llm_metadata.published} completed to {published}, "
+                        "as the title page prints it",
                     )
                 )
 

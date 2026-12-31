@@ -131,9 +131,14 @@ async def test_extract_preserves_printed_publication_date_precision():
     metadata = await extractor.extract()
     assert metadata.published == "2020-04-11"
     assert raw.published == "2020"
-    assert any(
-        issue.code == "VAL_PUBLICATION_DATE_REFINED" for issue in extractor.validation_issues
-    )
+    # The date is complete and printed, so there is nothing to check: a note, not a warning.
+    assert [(w.code, w.message) for w in extractor.contents.processing_warnings] == [
+        (
+            "PUBLICATION_DATE_COMPLETED",
+            "publication date 2020 completed to 2020-04-11, as the title page prints it",
+        )
+    ]
+    assert not any("DATE" in issue.code for issue in extractor.validation_issues)
 
 
 async def test_extract_repairs_whole_given_from_printed_name_and_email():
