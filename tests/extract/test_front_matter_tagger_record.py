@@ -103,6 +103,22 @@ def test_standard_mode_reads_the_record_the_tagger_answered_from():
     assert issues == ()
 
 
+@pytest.mark.parametrize("mode", ["first", "primary"])
+def test_an_llm_run_that_asks_the_tagger_reads_its_record(mode):
+    """The title and authors are the tagger's then too, or the LLM reads the block that
+    prints them. Without the rule ``--xl`` refused title pages in two languages."""
+    settings = GlobalSettings()
+    settings.ml.front_tagger_mode = mode
+    contents = _two_languages(EN_BYLINE)
+    _tagged_in_full(contents, ZH_TITLE, *ZH_NAMES)
+
+    resolution, issues = resolve_front_matter(contents, target_required=True, settings=settings)
+
+    assert resolution.selection_method == "tagger_record"
+    assert resolution.selected_block_id == "front-matter-block-1"
+    assert issues == ()
+
+
 def test_standard_mode_selects_the_block_printing_the_tagger_title():
     # A rubric set as a layout title ahead of the article's own title page.
     contents = _contents(
@@ -559,7 +575,7 @@ def test_a_tagger_title_no_block_prints_keeps_abstaining():
     assert "tagger_title_outside_blocks" in resolution.reason_flags
 
 
-def test_the_llm_route_keeps_abstaining_with_a_tagger_answer():
+def test_an_llm_run_without_the_tagger_keeps_abstaining():
     contents = _tagged(_two_abstracts(None))
 
     resolution, issues = resolve_front_matter(

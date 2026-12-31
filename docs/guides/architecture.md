@@ -147,10 +147,12 @@ found is checked against the text of those pages. A file with the title pages of
 several papers gives no front matter, as for a PDF. In a run with an LLM, the LLM
 reads the document's text instead.
 
-**Title pages in two languages in standard mode.** Most Chinese journals and many
+**Title pages in two languages.** Most Chinese journals and many
 German ones print title, authors and abstract a second time, in English. When the
 tagger has read one version with everybody's full name, that block is the paper's
-title page (`_select_whole_byline` in `bibr/extract/front_matter.py`). A guideline
+title page (`_select_whole_byline` in `bibr/extract/front_matter.py`). This holds in
+standard mode and in a run whose LLM is asked after the tagger. A run without the
+tagger gives no front matter for such a page. A guideline
 signed by a society names nobody; there the block with the title the tagger has read
 is taken, if the only other title is its translation right below. bibr still
 gives no front matter when another block can be a second paper: one in the same

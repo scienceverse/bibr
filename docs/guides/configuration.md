@@ -595,6 +595,10 @@ because we have not measured the tagger against it. `ML_FRONT_TAGGER_MODE` chang
 every LLM: `first` works as with bibr's own, `primary` asks the LLM wherever the tagger is
 in doubt, `off` asks it for everything. The default is `auto`.
 
+Set `ML_FRONT_TAGGER_MODE=first` if you use another LLM for papers with a title page in two
+languages, as in most Chinese and many German journals. Without the tagger, bibr cannot tell
+the two versions from two papers and leaves title, authors and abstract empty.
+
 These bundles are published, so a core install needs no configuration:
 
 | Model | Repo | Pinned revision |

@@ -4273,12 +4273,13 @@ def _select_tagger_record(
     contents: PaperContents,
     settings: GlobalSettings | None,
 ) -> tuple[FrontMatterBlock | None, tuple[str, ...]]:
-    """In standard mode, the block printing the title the tagger read, if one paper is in sight.
+    """Where the tagger was asked, the block printing its title, if one paper is in sight.
 
-    The abstention exists because a model reads the selected block only, so a
-    wrong block means another paper's metadata. Standard mode's tagger reads the
-    page and has already answered: a second title on its own (a translation, a
-    journal masthead, a running head) costs nothing there. Two blocks that each
+    The abstention exists because an LLM reads the selected block only, so a
+    wrong block means another paper's metadata. The tagger reads the page and
+    has already answered: a second title on its own (a translation, a
+    journal masthead, a running head) costs nothing there. An LLM asked after it
+    reads the block that prints its answer. Two blocks that each
     print a byline can be two papers (an abstract book, a proceedings page).
     Except for a verified disclosure cover, those still abstain, as does a
     tagger answer without a title, or without an author where the blocks are
@@ -4288,7 +4289,7 @@ def _select_tagger_record(
     """
 
     ml = getattr(settings, "ml", None)
-    if getattr(ml, "front_tagger_mode", "off") != "only":
+    if getattr(ml, "front_tagger_mode", "off") not in ("only", "first", "primary"):
         return None, ()
     tagged = getattr(contents, "front_tagger_result", None)
     title = getattr(getattr(tagged, "title_keywords", None), "title", None)
