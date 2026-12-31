@@ -21,6 +21,7 @@ from bibr.extract.pdf_doi_evidence import _printed_char_records
 from bibr.ocr.math_font_repair import (
     _document_signs,
     is_math_font,
+    math_font_repairs,
     repair_legacy_math_code,
 )
 from bibr.ocr.native_text import (
@@ -642,6 +643,49 @@ def test_a_ring_is_a_degree_sign_behind_a_digit_or_before_the_scale(
 
     assert text == expected
     assert chars == expected
+
+
+_DOT = b"278 0 90 0 190 100 d1\n90 0 100 100 re f\n"
+_COMMA = b"278 0 80 -140 190 100 d1\n80 -140 110 240 re f\n"
+_COLON = b"278 0 90 0 190 450 d1\n90 0 100 100 re 90 350 100 100 re f\n"
+_SEMICOLON = b"278 0 80 -140 190 450 d1\n80 -140 110 240 re 90 350 100 100 re f\n"
+# A font whose name says nothing, with a glyph on the codes of ":" and ";".
+_COLON_FONT = (
+    b"<< /Type /Font /Subtype /Type3 /BaseFont /ABCDEF+AdvTT01234567.I "
+    b"/FontBBox [0 -200 600 900] /FontMatrix [0.001 0 0 0.001 0 0] "
+    b"/CharProcs << /colon 9 0 R /semicolon 10 0 R >> "
+    b"/Encoding << /Type /Encoding /Differences [58 /colon /semicolon] >> "
+    b"/FirstChar 58 /LastChar 59 /Widths [278 278] >>"
+)
+
+
+@pytest.mark.parametrize(
+    ("colon", "semicolon", "printed"),
+    [
+        (_DOT, _COMMA, "p > 0.05, W 1,23 at .30"),
+        (_COLON, _SEMICOLON, "p > 0:05, W 1;23 at :30"),
+    ],
+)
+def test_a_colon_that_is_drawn_as_one_dot_is_a_decimal_point(colon, semicolon, printed):
+    """TeX's italic font has the decimal point in the place of ":"; new Hindawi articles
+    print every p-value with it, in a font whose name does not say so."""
+    line = ["p > 0", (0, b"3a"), "05, W 1", (0, b"3b"), "23 at ", (0, b"3a"), "30"]
+    pdf = _pdf([line], [_COLON_FONT], extra=[_stream(colon), _stream(semicolon)])
+    assert _read(pdf) == (printed, printed)
+
+
+@pytest.mark.parametrize(("colon", "point"), [(_DOT, True), (_COLON, False)])
+def test_a_colon_keeps_its_two_dots_in_text_that_runs_up_the_page(colon, point):
+    line = b"BT 0 1 -1 0 72 300 Tm /F1 10 Tf (9) Tj /M0 10 Tf <3a> Tj /F1 10 Tf (30) Tj ET\n"
+    doc = pypdfium2.PdfDocument(
+        _pdf([line], [_COLON_FONT], extra=[_stream(colon), _stream(_COMMA)])
+    )
+    textpage = doc[0].get_textpage()
+    try:
+        assert math_font_repairs(textpage) == ({1: ord(".")} if point else {})
+    finally:
+        textpage.close()
+        doc.close()
 
 
 @pytest.mark.parametrize(
