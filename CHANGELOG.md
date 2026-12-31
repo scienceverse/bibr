@@ -256,6 +256,7 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
 - A name in the first column that stands for several rows is repeated in `contents` for each of them.
 - Table cells no longer hold an invalid character (U+FFFE) where a word is divided, which stopped three
   of Metacheck's p-value modules in R.
+- A raised digit stays with its letter: "χ²", "η²" and "R²" were "χ ²" in tables of 35 of 420 papers.
 - Lists of abbreviations and pieces of a figure are no tables.
 
 **Statistics**
@@ -390,6 +391,8 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
   references by the same organisation and year fit, it says so and no longer calls the work missing.
 - Powers of ten, values, lists, scales, degrees of freedom, gene names and compound numbers are no
   citations. The marks of affiliations and of the corresponding author no longer point to footnotes.
+- With a language model, a participant number ("[P8]"), a formula ("[CO2]") or a variable in brackets is no
+  citation either, unless the reference list prints such labels. "[P8]" could point to reference 8.
 
 **Words and signs**
 
@@ -442,12 +445,16 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
 - **A result with a gap is not called clean.** When a table could not be read, or references seem to be
   missing, `bibr chew` and `bibr inspect` name the part that may be incomplete. `bibr inspect` also names
   up to ten authors, not three, and shows the publication date and the first and last reference.
-- **`bibr inspect results/`** lists the papers of a batch and marks those that may lack something.
-  `--paper-id` shows one of them. By default a batch writes tables, and `bibr inspect` could not read them.
+- **`bibr inspect results/`** lists the papers of a batch, marks those that may lack something and names
+  those that failed. `--paper-id` shows one of them. By default a batch writes tables, and `bibr inspect`
+  could not read them.
 - **A table that could not be read** is named with its page and its first words, so you see whether it was a
   table at all. bibr said only how many there were.
 - The report of `bibr batch` says in words how long the papers took ("half within 39.2s"; it was `p50`), and
-  which versions of bibr have read the papers of the folder.
+  which versions of bibr have read the papers of the folder. It names the papers that failed, and files that
+  were read under two names. A run over new papers says when older ones in the same folder have failed.
+- When a paper cites works but the file ends before its reference list, as a scan of the first pages does,
+  bibr asks whether the file is complete. It blamed the OCR model.
 - `--dry-run` says once which OCR would run. `bibr doctor` shows when downloads are off, and
   `bibr config show --all` says that most settings take effect only with a flag. For a PDF with a password,
   bibr says how to save a copy without it.
@@ -458,6 +465,9 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
   scan reader itself: with a new release of one of its parts, the reader never got ready.
 - **Scans with llama.cpp**, on computers without a large NVIDIA card. bibr sends one region of a page at
   a time. More of them only waited for each other, ran into the time limit and had to be read twice.
+- **One llama.cpp for every graphics card on Windows.** With an NVIDIA card, bibr warned at each run that
+  the CUDA build is 1.5 to 2 times faster. It is not: on an RTX 3090 it gains 3% with scans and 5% with a
+  language model. Without `winget`, bibr names the installer of llama.cpp itself.
 - **Scans with the program `llama`**, which the installer of llama.cpp gives you. Since 17 December it
   starts a service of its own in the background. The service went on after bibr had finished, so bibr read
   one scan and refused the next. bibr now runs the server alone, and leaves nothing behind.
@@ -482,6 +492,8 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
 - An output folder that cannot be written is one line, not a Python error. A scan that needs OCR says so once, not
   twice. The receipt of a paper that failed no longer calls it `promotable`.
 - `bibr doctor` and `--dry-run` say in words what reads the references. It was `seg=geom, parse=ner`.
+  `bibr doctor` no longer lists what you have not set up and do not need, such as Redis, and no longer warns
+  about uv when you installed bibr with pip.
 - Every x86 processor reads a paper the same way. On processors without VNNI (AMD before Zen 4, many Intel
   processors before 2021) sentences were joined, section types changed and years lost. A paper's subject field
   and section types no longer depend on the papers read at the same time.
