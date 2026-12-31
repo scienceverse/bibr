@@ -1,4 +1,4 @@
-"""``bibr config`` subcommand suite: show / path / set / example.
+"""``bibr config`` subcommand suite: show / path / set / unset / example.
 
 Config-safety centerpiece for the CLI: lets a user see what bibr will
 actually read, where each value comes from, and edit ``.env`` without
@@ -26,7 +26,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
-from dotenv import set_key
+from dotenv import set_key, unset_key
 
 from bibr.config_introspect import SettingDoc, iter_setting_docs
 from bibr.env_utils import read_dotenv
@@ -414,10 +414,13 @@ def _cmd_show(args: argparse.Namespace, console) -> int:
         return 0
 
     rows.sort(key=lambda r: r[0].env_name)
-    table = ui.minimal_table("Key", "Value", *(["Source"] if show_sources else []))
+    table = ui.minimal_table("Key", "Value", *(["Default", "Source"] if show_sources else []))
     for doc, value, prov in rows:
         cells = [doc.env_name, escape(value)]
         if show_sources:
+            default = _default_display(doc)
+            same = value.casefold() == default.casefold()
+            cells.append("[dim]same[/dim]" if same else escape(default or "none"))
             cells.append(escape(_format_source(prov)))
         table.add_row(*cells)
     console.print(table)
@@ -485,6 +488,47 @@ def _print_what_wins(console, doc: SettingDoc, target: Path) -> None:
         )
 
 
+def _editable_files(args: argparse.Namespace, console) -> tuple[Path, ...]:
+    """The files ``set`` and ``unset`` may change, the first one read first.
+
+    With ``--global`` only the user-wide file. Empty after an error message when
+    bibr reads no such file.
+    """
+    from bibr.config import ENV_FILE_OVERRIDE_VAR, dotenv_enable_hint
+
+    paths = _env_chain()
+    if not paths:
+        variable = _dotenv_disabled_by()
+        ui.error(
+            console,
+            f"Dotenv loading is disabled by {variable}.",
+            hint=f"{dotenv_enable_hint(variable)} before editing configuration.",
+        )
+        return ()
+    if not getattr(args, "global_env", False):
+        return paths
+    if _home_env_file() not in paths:
+        ui.error(
+            console,
+            f"--global writes ~/.bibr/.env, which bibr does not read while "
+            f"{ENV_FILE_OVERRIDE_VAR} is set.",
+            hint=f"Unset {ENV_FILE_OVERRIDE_VAR}, or leave out --global to write the file "
+            "it names.",
+        )
+        return ()
+    return (_home_env_file(),)
+
+
+def _unknown_setting(console, key: str, known: Iterable[str]) -> int:
+    """Say that *key* is no setting, name the closest one, and return the exit code."""
+    from rich.markup import escape
+
+    suggestion = suggest_key(key, known)
+    hint = f"Did you mean [cyan]{escape(suggestion)}[/cyan]?" if suggestion else ""
+    ui.error(console, f"Unknown setting [cyan]{escape(key)}[/cyan].", hint=hint)
+    return 2
+
+
 def _cmd_set(args: argparse.Namespace, console) -> int:
     from rich.markup import escape
 
@@ -493,10 +537,7 @@ def _cmd_set(args: argparse.Namespace, console) -> int:
     lookup = _known_names(docs)
     doc = lookup.get(key)
     if doc is None:
-        suggestion = suggest_key(key, lookup.keys())
-        hint = f"Did you mean [cyan]{escape(suggestion)}[/cyan]?" if suggestion else ""
-        ui.error(console, f"Unknown setting [cyan]{escape(key)}[/cyan].", hint=hint)
-        return 2
+        return _unknown_setting(console, key, lookup)
 
     try:
         validate_value(doc, args.value)
@@ -504,33 +545,12 @@ def _cmd_set(args: argparse.Namespace, console) -> int:
         ui.error(console, f"Invalid value for [cyan]{escape(key)}[/cyan]: {escape(str(exc))}")
         return 2
 
-    paths = _env_chain()
+    paths = _editable_files(args, console)
     if not paths:
-        from bibr.config import dotenv_enable_hint
-
-        variable = _dotenv_disabled_by()
-        ui.error(
-            console,
-            f"Dotenv loading is disabled by {variable}.",
-            hint=f"{dotenv_enable_hint(variable)} before editing configuration.",
-        )
         return 2
+    target = next((path for path in paths if path.exists()), paths[0])
     if getattr(args, "global_env", False):
-        from bibr.config import ENV_FILE_OVERRIDE_VAR
-
-        target = _home_env_file()
-        if target not in paths:
-            ui.error(
-                console,
-                f"--global writes ~/.bibr/.env, which bibr does not read while "
-                f"{ENV_FILE_OVERRIDE_VAR} is set.",
-                hint=f"Unset {ENV_FILE_OVERRIDE_VAR}, or leave out --global to write the file "
-                "it names.",
-            )
-            return 2
         target.parent.mkdir(parents=True, exist_ok=True)
-    else:
-        target = next((path for path in paths if path.exists()), paths[0])
     # python-dotenv replaces a symlink with a regular file and leaves the real
     # dotfile unchanged; write through the link, like ``write_env_text``.
     set_key(os.path.realpath(target), key, args.value)
@@ -542,6 +562,51 @@ def _cmd_set(args: argparse.Namespace, console) -> int:
     )
     console.print(f"    [dim]{_scope_line(target)}[/dim]", soft_wrap=True)
     _print_what_wins(console, doc, target)
+    return 0
+
+
+def _cmd_unset(args: argparse.Namespace, console) -> int:
+    """Take a setting out of the first file that has it, and say what applies then.
+
+    A name bibr does not know is removed too when a file has it: that is how a
+    setting of an older version leaves the file.
+    """
+    from rich.markup import escape
+
+    key = args.key.strip().upper()
+    lookup = _known_names(iter_setting_docs())
+    doc = lookup.get(key)
+    names = {key} if doc is None else {doc.env_name, *doc.aliases}
+    paths = _editable_files(args, console)
+    if not paths:
+        return 2
+    shown = f"[cyan]{escape(key)}[/cyan]"
+    for path in paths:
+        found = [name for name in read_dotenv(path) if name.upper() in names]
+        if not found:
+            continue
+        for name in found:
+            unset_key(os.path.realpath(path), name)
+        ui.ok(console, f"Removed {shown} from {escape(str(path))}")
+        break
+    else:
+        if doc is None:
+            return _unknown_setting(console, key, lookup)
+        where = "~/.bibr/.env" if getattr(args, "global_env", False) else "a .env file"
+        ui.note(console, f"{shown} is not set in {where}.")
+    if doc is None:
+        line = "bibr has no setting of this name, so nothing else changes."
+    else:
+        now = resolve_provenance(doc)
+        value = escape(format_value(doc, now.value or ""))
+        if now.tier == "env":
+            line = f"{escape(key)} is set in your environment, and that value applies."
+        elif now.path is not None:
+            line = f"{escape(now.path)} sets {escape(doc.env_name)}={value}, which applies now."
+        else:
+            default = _default_display(doc)
+            line = f"The default, {escape(default)}, applies." if default else "It has no default."
+    console.print(f"    [dim]{line}[/dim]", soft_wrap=True)
     return 0
 
 
@@ -576,6 +641,8 @@ def run_config_command(
         return _cmd_path(console)
     if cmd == "set":
         return _cmd_set(args, console)
+    if cmd == "unset":
+        return _cmd_unset(args, console)
     if cmd == "example":
         return _cmd_example(args, console)
 
