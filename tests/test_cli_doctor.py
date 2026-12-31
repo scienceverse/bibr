@@ -1208,6 +1208,20 @@ def test_doctor_without_env_file_is_ok_not_a_warning(monkeypatch):
     assert code == 0
 
 
+def test_doctor_checks_the_models(monkeypatch):
+    monkeypatch.setattr(
+        "bibr.local.cli.models.setup_rows",
+        lambda: [("a", "org/a", "cached (revision 1234)"), ("b", "org/b", "available locally")],
+    )
+    monkeypatch.setenv("WTPSPLIT_MODEL", "sat-6l-sm")
+
+    lines, code, _fake = _run_doctor_lines(monkeypatch)
+
+    assert "! WTPSPLIT_MODEL=sat-6l-sm is the model of an earlier bibr" in lines
+    assert "✓ All 2 models are on this computer" in lines
+    assert code == 0
+
+
 def test_doctor_unconfigured_redis_is_ok_not_a_warning(monkeypatch):
     """bibr serve and the shared rate limits use Redis; not having it is the normal setup."""
     import bibr.config

@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Collection, Coroutine, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -1455,6 +1456,8 @@ def _execute(
         + (f"{len(capped)} skipped, fell back on a model override {ui.SEP} " if capped else "")
         + f"{options.executor} {ui.SEP} run {run_id}[/dim]"
     )
+    if options.remote is None and (note := _other_versions(plan, ledger, bibr_version())):
+        ui.warn(console, note)
 
     reason = "completed"
     interrupted = False
@@ -1672,6 +1675,24 @@ def _execute(
 
 def _papers(n: int) -> str:
     return "paper" if n == 1 else "papers"
+
+
+def _other_versions(plan: BatchPlan, ledger: Ledger, current: str) -> str | None:
+    """What a resumed run says when another version of bibr read the papers it skips."""
+    latest = ledger.latest()
+    by_version = Counter(
+        str(version)
+        for item in plan.resume.skipped_ok
+        if (version := latest.get(item.paper_id, {}).get("bibr_version")) and version != current
+    )
+    if not by_version:
+        return None
+    n = sum(by_version.values())
+    return (
+        f"{n} of the finished papers {'was' if n == 1 else 'were'} read by bibr "
+        f"{', '.join(sorted(by_version))}, and this is {current}. "
+        "--force reads every paper again."
+    )
 
 
 def _nothing_to_do(plan: BatchPlan) -> str:

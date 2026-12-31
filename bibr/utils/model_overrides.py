@@ -157,6 +157,33 @@ MODEL_SETTINGS: tuple[ModelSetting, ...] = (
 )
 _BY_ENV = {spec.env: spec for spec in MODEL_SETTINGS}
 
+#: Names that were a model setting's default in an earlier release. A settings file written
+#: then keeps naming that model after an update (``bibr setup`` wrote ``WTPSPLIT_MODEL``
+#: down up to 0.9.6), so ``bibr doctor`` points it out. Add a name here when a default changes.
+FORMER_DEFAULTS: dict[str, frozenset[str]] = {
+    "WTPSPLIT_MODEL": frozenset({"sat-6l-sm"}),
+    "OCR_TABLE_SPECIALIST_MODEL_ID": frozenset(
+        {"Xenova/table-transformer-structure-recognition-v1.1-all"}
+    ),
+    "NER_PARSER_CKPT": frozenset(
+        {
+            "scienceverse/bibr-parser-v4-5-gold",
+            "scienceverse/bibr-parser-v5-1-ultrabert",
+            "scienceverse/bibr-parser-v7-mmbert-small",
+        }
+    ),
+    "REF_GEOM_TAGGER_MODEL_ID": frozenset({"scienceverse/bibr-ref-line-tagger-v1"}),
+    "REF_TEXT_SEG_MODEL_ID": frozenset({"scienceverse/bibr-ref-text-segmenter-v1"}),
+    "ML_FRONT_ROLE_MODEL_ID": frozenset({"scienceverse/bibr-front-role-v1"}),
+    "ML_STATEMENT_TAGGER_MODEL_ID": frozenset({"scienceverse/bibr-statement-tagger-v1"}),
+    "ML_SECTION_CLASSIFIER_MODEL_ID": frozenset(
+        {
+            "scienceverse/bibr-section-classifier",
+            "scienceverse/bibr-section-classifier-v6-mmbert-base",
+        }
+    ),
+}
+
 _HASH_CHUNK = 1 << 20
 NOT_USED = "not used in this run"
 
@@ -209,6 +236,19 @@ def is_model_override(settings: Any, env: str) -> bool:
     if spec.revision_attr is None:
         return False
     return revision != (_text(_default(spec.revision_attr)))
+
+
+def outdated_models(settings: Any) -> list[tuple[str, str]]:
+    """``(setting, value)`` for each setting that still names an earlier release's default."""
+    elsewhere = {
+        "WTPSPLIT_MODEL": ("WTPSPLIT_MODEL",),
+        "OCR_TABLE_SPECIALIST_MODEL_ID": ("ocr", "table_specialist_model_id"),
+    }
+    named = (
+        (env, _text(_read(settings, elsewhere[env] if env in elsewhere else _BY_ENV[env].attr)))
+        for env in FORMER_DEFAULTS
+    )
+    return [(env, value) for env, value in named if value and value in FORMER_DEFAULTS[env]]
 
 
 def model_overrides(settings: Any) -> list[ModelSetting]:
@@ -711,14 +751,15 @@ def text_segmenter_conflict(settings: Any) -> str | None:
     )
 
 
-def load_model_override(settings: Any, env: str, *, memory_mode: str | None = None) -> None:
-    """Load the model of ``env`` as the run loads it, probe included.
+def load_model_override(settings: Any, env: str, *, memory_mode: str | None = None) -> object:
+    """Load the model of ``env`` as the run loads it, probe included, and return it.
 
     The reference models, the front-role classifier, the front-matter tagger
     and the statement tagger stay in their loaders' process caches, so the run that follows does not
     load them again; a classifier is loaded on the CPU and released (the
     pipeline places it). Raises what the loader raises: for an override, a
-    :class:`~bibr.exceptions.ModelOverrideError` for any failure.
+    :class:`~bibr.exceptions.ModelOverrideError` for any failure. A shipped model that
+    the run can do without comes back as ``None`` when it cannot be loaded.
     """
     if env in _TORCH_CLASSIFIERS:
         import importlib
@@ -742,35 +783,32 @@ def load_model_override(settings: Any, env: str, *, memory_mode: str | None = No
             if (strict := override_load_error(settings, env, exc)) is not None:
                 raise strict from exc
             raise
-        del model
-        return
+        return model
     if env == "ML_FRONT_ROLE_MODEL_ID":
         from bibr.extract.front_role import load_front_role_classifier
 
-        load_front_role_classifier(settings)
-        return
+        return load_front_role_classifier(settings)
     if env == "ML_FRONT_TAGGER_MODEL_ID":
         from bibr.front_tagger.runtime import load_front_tagger
 
-        load_front_tagger(settings)
-        return
+        return load_front_tagger(settings)
     if env == "ML_STATEMENT_TAGGER_MODEL_ID":
         from bibr.statement_tagger.pipeline import get_statement_tagger
 
-        get_statement_tagger(settings)
-        return
+        return get_statement_tagger(settings)
     from bibr.extract import ref_extractor
 
     if env == "NER_PARSER_CKPT":
-        ref_extractor._get_ner_parser(settings, memory_mode)
-    elif env == "NER_SEG_CKPT":
-        ref_extractor._get_ner_segmenter(settings)
-    elif env == "REF_GEOM_SEG_MODEL_ID":
-        ref_extractor._get_geom_segmenter(settings)
-    elif env == "REF_GEOM_TAGGER_MODEL_ID":
-        ref_extractor._get_geom_tagger(settings)
-    elif env == "REF_TEXT_SEG_MODEL_ID":
-        ref_extractor._get_text_segmenter(settings)
+        return ref_extractor._get_ner_parser(settings, memory_mode)
+    if env == "NER_SEG_CKPT":
+        return ref_extractor._get_ner_segmenter(settings)
+    if env == "REF_GEOM_SEG_MODEL_ID":
+        return ref_extractor._get_geom_segmenter(settings)
+    if env == "REF_GEOM_TAGGER_MODEL_ID":
+        return ref_extractor._get_geom_tagger(settings)
+    if env == "REF_TEXT_SEG_MODEL_ID":
+        return ref_extractor._get_text_segmenter(settings)
+    raise ValueError(f"{env} names no model")
 
 
 def _problem(spec: ModelSetting, value: str, exc: BaseException) -> str:
@@ -984,6 +1022,7 @@ def is_finite_number(value: Any) -> bool:
 
 
 __all__ = [
+    "FORMER_DEFAULTS",
     "MODEL_SETTINGS",
     "NOT_USED",
     "INFERENCE_FAILURE_LIMIT",
@@ -1002,6 +1041,7 @@ __all__ = [
     "note_inference_failure",
     "note_inference_success",
     "onnx_bundle_files",
+    "outdated_models",
     "override_failure_scope",
     "override_load_error",
     "paper_scope",

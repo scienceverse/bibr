@@ -132,3 +132,23 @@ def test_stages_that_round_to_zero_are_left_out():
     text = render_report(compute_report(rows))
     assert "parse_segment 100%" in text
     assert "ocr 0%" not in text
+
+
+def test_a_resume_after_an_update_says_who_read_the_finished_papers(
+    monkeypatch, corpus, tmp_path, capsys
+):
+    out = tmp_path / "out"
+    monkeypatch.setattr("bibr.batch.runner.bibr_version", lambda: "0.9.6")
+    first = _run(monkeypatch, corpus, out, _FakeChewMany())[1]
+    again = _run(monkeypatch, corpus, out, _FakeChewMany())[1]
+    (corpus / "p3.pdf").write_bytes(b"%PDF-1.4\np3")
+    monkeypatch.setattr("bibr.batch.runner.bibr_version", lambda: "0.10.0")
+
+    updated = " ".join(_run(monkeypatch, corpus, out, _FakeChewMany())[1].split())
+
+    note = (
+        "2 of the finished papers were read by bibr 0.9.6, and this is 0.10.0. "
+        "--force reads every paper again."
+    )
+    assert note in updated
+    assert "were read by" not in first + again

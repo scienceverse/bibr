@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import json
 import os
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -2999,6 +3000,12 @@ class GlobalSettings(_BibrSettings):
             raise ValueError("SERVE_LOG_LEVEL must be one of debug, info, warning, error")
         return level
 
+    HF_HUB_OFFLINE: bool = Field(
+        False,
+        description="Use only the models that are already on this computer, and download nothing. "
+        "Fetch them first with bibr models download. The variable belongs to Hugging Face's own "
+        "library; bibr also reads it from its settings files.",
+    )
     WTPSPLIT_MODEL: str = Field(
         "scienceverse/bibr-sat-6l-sm-v31",
         description="WtP-split sentence segmentation model.",
@@ -3889,6 +3896,20 @@ def baseline_problems() -> set[str]:
     return set()
 
 
+def _hand_on_hub_offline(settings: GlobalSettings) -> None:
+    """Put ``HF_HUB_OFFLINE`` from a settings file where the Hub library and child processes look.
+
+    The library reads the environment once, when it is imported, and the servers bibr
+    starts inherit it.
+    """
+    if not settings.HF_HUB_OFFLINE:
+        return
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    constants = sys.modules.get("huggingface_hub.constants")
+    if constants is not None:
+        setattr(constants, "HF_HUB_OFFLINE", True)  # noqa: B010 — a module, typed as one
+
+
 class _SettingsProxy:
     """Lazy, identity-stable stand-in for the global settings singleton.
 
@@ -3925,6 +3946,7 @@ class _SettingsProxy:
                 raise _configuration_error(exc) from exc
             except SettingsError as exc:
                 raise _settings_error(exc) from exc
+            _hand_on_hub_offline(inst)
             object.__setattr__(self, "_instance", inst)
         return inst
 

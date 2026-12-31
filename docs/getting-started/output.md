@@ -41,6 +41,7 @@ Title: The Coefficient of Rodential Efficiency: A Synthetic Benchmark
 Authors: 2 (Ada Vole, Boris Capybarov)
 DOI: —
 Paper type: empirical
+Extracted by: bibr 0.10.0
 
 Sections: 7
 Sentences: 33

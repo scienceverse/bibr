@@ -463,6 +463,86 @@ def test_set_creates_cwd_env_when_neither_exists(env_chain):
     assert not home_env.exists()
 
 
+def _set(capsys, *argv: str) -> tuple[int, str]:
+    """Run ``bibr config set *argv`` as the command line parses it; ``(exit code, output)``."""
+    from bibr.local.cli.parser import _build_parser
+
+    code = config_cli.run_config_command(_build_parser().parse_args(["config", "set", *argv]))
+    return code, " ".join(capsys.readouterr().out.split())
+
+
+def test_set_in_a_folder_says_that_it_applies_there(env_chain, monkeypatch, capsys):
+    """Someone who set a value in one folder and ran bibr in another lost it without a word."""
+    cwd_env, _home_env = env_chain
+    monkeypatch.setenv("COLUMNS", "300")
+
+    code, out = _set(capsys, "CROSSREF_API_EMAIL", "me@example.com")
+
+    assert code == 0
+    assert f"It applies when you run bibr from {cwd_env.parent}." in out
+    assert "bibr config set --global" in out
+
+
+def test_set_in_the_home_file_says_that_it_applies_everywhere(env_chain, monkeypatch, capsys):
+    _cwd_env, home_env = env_chain
+    home_env.write_text("EXISTING=1\n")
+    monkeypatch.setenv("COLUMNS", "300")
+
+    code, out = _set(capsys, "CROSSREF_API_EMAIL", "me@example.com")
+
+    assert code == 0
+    assert "It applies wherever you run bibr." in out
+    assert "--global" not in out
+
+
+def test_set_global_writes_the_home_file(env_chain, monkeypatch, capsys):
+    cwd_env, home_env = env_chain
+    home_env.parent.rmdir()
+    cwd_env.write_text("LLM_MODEL=here\n")
+    monkeypatch.setenv("COLUMNS", "300")
+
+    code, out = _set(capsys, "--global", "CROSSREF_API_EMAIL", "me@example.com")
+
+    assert code == 0
+    assert "CROSSREF_API_EMAIL" in home_env.read_text()
+    assert cwd_env.read_text() == "LLM_MODEL=here\n"
+    assert "It applies wherever you run bibr." in out
+
+
+def test_set_global_says_when_this_folder_has_its_own_value(env_chain, monkeypatch, capsys):
+    cwd_env, _home_env = env_chain
+    cwd_env.write_text("LLM_MODEL=here\n")
+    monkeypatch.setenv("COLUMNS", "300")
+
+    code, out = _set(capsys, "--global", "LLM_MODEL", "everywhere")
+
+    assert code == 0
+    assert f"{cwd_env} sets LLM_MODEL=here, which wins in this folder." in out
+
+
+def test_set_global_is_refused_while_other_files_are_named(
+    env_chain, tmp_path, monkeypatch, capsys
+):
+    _cwd_env, home_env = env_chain
+    monkeypatch.setenv("BIBR_ENV_FILE", str(tmp_path / "other.env"))
+    monkeypatch.setenv("COLUMNS", "300")
+
+    code, out = _set(capsys, "--global", "LLM_MODEL", "everywhere")
+
+    assert code == 2
+    assert "BIBR_ENV_FILE" in out
+    assert not home_env.exists()
+
+
+def test_set_says_when_the_environment_wins(env_chain, monkeypatch, capsys):
+    monkeypatch.setenv("LLM_MODEL", "from-the-shell")
+    monkeypatch.setenv("COLUMNS", "300")
+
+    _code, out = _set(capsys, "LLM_MODEL", "from-the-file")
+
+    assert "LLM_MODEL is also set in your environment, and that value wins." in out
+
+
 def test_set_unknown_key_suggests_close_match(env_chain, capsys):
     exit_code = config_cli.run_config_command(
         _args(config_command="set", key="CROSSREF_API_EMIAL", value="me@example.com")

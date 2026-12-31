@@ -228,3 +228,34 @@ def test_a_paper_that_fell_back_three_times_in_a_row_is_reported_as_capped():
     # A paper the candidate answered in between starts counting again.
     rows.insert(1, _row("a"))
     assert compute_report(rows)["papers"]["fell_back_capped"] == 0
+
+
+def test_the_report_names_the_version_that_read_the_papers():
+    report = compute_report([_row("a", bibr_version="0.10.0"), _row("b", bibr_version="0.10.0")])
+
+    assert report["bibr_versions"] == {"0.10.0": 2}
+    (line,) = [x for x in render_report(report).splitlines() if x.strip().startswith("version")]
+    assert line.split() == ["version", "0.10.0"]
+
+
+def test_a_report_says_when_different_versions_read_the_papers():
+    """A batch that is resumed after an update keeps what the old version read."""
+    rows = [
+        _row("a", bibr_version="0.9.6"),
+        _row("b", bibr_version="0.9.6"),
+        _row("c", bibr_version="0.9.6"),
+        _row("a", bibr_version="0.10.0"),  # read again: the later attempt counts
+    ]
+    report = compute_report(rows)
+
+    assert report["bibr_versions"] == {"0.9.6": 2, "0.10.0": 1}
+    (line,) = [x for x in render_report(report).splitlines() if x.strip().startswith("versions")]
+    assert "0.9.6 ×2 · 0.10.0 ×1" in line
+    assert "bibr batch --force reads every paper again" in line
+
+
+def test_a_report_of_an_old_ledger_has_no_version_line():
+    report = compute_report(_ledger())
+
+    assert report["bibr_versions"] == {}
+    assert "version" not in render_report(report)

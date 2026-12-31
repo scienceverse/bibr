@@ -523,6 +523,15 @@ def _main():
                 sys.exit(1)
         elif args.command == "doctor":
             _resolve("_run_doctor")()
+        elif args.command == "models":
+            from bibr.local.cli.models import run_models
+
+            try:
+                sys.exit(run_models(args))
+            except KeyboardInterrupt:  # what is here stays; the next try goes on from there
+                _print_error("Interrupted.")
+                signum = _terminating_signal()
+                sys.exit(128 + signum if signum else 130)
         elif args.command == "ref-model":
             from pathlib import Path
 

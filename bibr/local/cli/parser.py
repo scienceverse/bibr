@@ -1092,6 +1092,48 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    # --- models subcommand ---
+    models_parser = sub.add_parser(
+        "models",
+        help="list the models bibr uses here, or download them all",
+        description=(
+            "List the models that this setup uses, and which of them are on this computer. "
+            "bibr downloads each one when a paper first needs it. 'bibr models download' "
+            "fetches them all now and opens each one once, so that bibr can then work "
+            "without internet (set HF_HUB_OFFLINE=1). It exits 1 when a model is missing. "
+            "The options are those of 'bibr chew'."
+        ),
+    )
+    models_parser.add_argument(
+        "action",
+        nargs="?",
+        choices=["download"],
+        help="Fetch the models. Without it, the command only lists them",
+    )
+    models_mode = models_parser.add_mutually_exclusive_group()
+    models_mode.add_argument(
+        "--standard", action="store_true", help="The models of standard mode (default)"
+    )
+    models_mode.add_argument(
+        "--xl", action="store_true", help="The models of bibr XL (same as --ocr --llm)"
+    )
+    models_parser.add_argument(
+        "--ocr",
+        nargs="?",
+        const="auto",
+        choices=[*OCR_BACKEND_CHOICES, "auto"],
+        metavar="BACKEND",
+        help="Also the model that reads scanned PDFs",
+    )
+    models_parser.add_argument(
+        "--llm",
+        nargs="?",
+        const="auto",
+        choices=[*LLM_BACKEND_CHOICES, "auto"],
+        metavar="BACKEND",
+        help="Also the language model, when it runs on this computer (such as --llm local)",
+    )
+
     # --- tables subcommand ---
     tables_parser = sub.add_parser(
         "tables",
@@ -1358,6 +1400,12 @@ def _build_parser() -> argparse.ArgumentParser:
     config_sub.add_parser("path", help="Show the .env file(s) bibr reads and whether they exist")
 
     config_set = config_sub.add_parser("set", help="Write one setting to .env")
+    config_set.add_argument(
+        "--global",
+        dest="global_env",
+        action="store_true",
+        help="Write ~/.bibr/.env, which applies in every folder, instead of this folder's .env",
+    )
     config_set.add_argument("key", help="Setting name (env var), case-insensitive")
     config_set.add_argument("value", help="Value to write")
 

@@ -118,8 +118,11 @@ _HF_CACHE_REPO_ALIASES: dict[str, str] = {
 }
 
 _GEOM_SEGMENTER_LABEL = "ref segmenter (geom)"
-_FORMULA_SPECIALIST_LABEL = "formula specialist (Pix2Text MFR 1.5)"
-_TABLE_SPECIALIST_LABEL = "table specialist (AE3-TL)"
+_GEOM_TAGGER_LABEL = "ref tagger (geom)"
+_TEXT_SEGMENTER_LABEL = "ref segmenter (text, fallback)"
+FORMULA_SPECIALIST_LABEL = "formula specialist (Pix2Text MFR 1.5)"
+TABLE_SPECIALIST_LABEL = "table specialist (AE3-TL)"
+
 
 _COMMIT_HASH = re.compile(r"[0-9a-f]{40}")
 _WEIGHT_SUFFIXES = (".onnx", ".npz", ".safetensors", ".bin", ".pt", ".joblib")
@@ -387,7 +390,7 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
     except Exception:  # noqa: BLE001 — a broken/unreadable cache dir shouldn't crash the preview
         if cache_model_dir is not None and cache_model_dir.exists():
             return "cached"
-        if _hf_cache_root(cache_dir).exists():
+        if hf_cache_root(cache_dir).exists():
             return "cache state unknown (could not scan HF cache)"
         # A fresh machine has no Hugging Face cache yet (``scan_cache_dir``
         # raises for a missing directory): nothing is cached, so every model is
@@ -401,7 +404,7 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
     return f"will download (~{size})" if size else "will download (size unknown)"
 
 
-def _hf_cache_root(cache_dir: str | None) -> Path:
+def hf_cache_root(cache_dir: str | None) -> Path:
     """The Hugging Face hub cache directory a status check reads."""
     if cache_dir:
         return Path(cache_dir)
@@ -531,13 +534,14 @@ def _dry_run_model_specs(
         if seg_strategy == "geom" and needs_ocr:
             specs.append((_GEOM_SEGMENTER_LABEL, Settings.REF_GEOM_SEG_MODEL_ID))
             if Settings.REF_GEOM_TAGGER_MODEL_ID:
-                specs.append(
-                    ("ref tagger (geom)", _hub_or_local(Settings.REF_GEOM_TAGGER_MODEL_ID))
-                )
+                specs.append((_GEOM_TAGGER_LABEL, _hub_or_local(Settings.REF_GEOM_TAGGER_MODEL_ID)))
         elif seg_strategy == "crf" and Settings.REF_TEXT_SEG_MODEL_ID:
             specs.append(("ref segmenter (text)", _hub_or_local(Settings.REF_TEXT_SEG_MODEL_ID)))
         elif seg_strategy == "crf":
             specs.append(("ref segmenter (crf)", Settings.NER_SEG_CKPT))
+        # Every other strategy ends with it, when nothing else can split the list.
+        if seg_strategy != "crf" and Settings.REF_TEXT_SEG_MODEL_ID and (needs_ocr or reads_docx):
+            specs.append((_TEXT_SEGMENTER_LABEL, _hub_or_local(Settings.REF_TEXT_SEG_MODEL_ID)))
         if parse_strategy == "ner":
             specs.append(("ref parser (ner)", Settings.NER_PARSER_CKPT))
 
@@ -552,7 +556,7 @@ def _dry_run_model_specs(
         ):
             specs.append(
                 (
-                    _FORMULA_SPECIALIST_LABEL,
+                    FORMULA_SPECIALIST_LABEL,
                     _hub_or_local(Settings.ocr.formula_specialist_model_id),
                 )
             )
@@ -563,7 +567,7 @@ def _dry_run_model_specs(
         ):
             specs.append(
                 (
-                    _TABLE_SPECIALIST_LABEL,
+                    TABLE_SPECIALIST_LABEL,
                     _hub_or_local(Settings.ocr.table_specialist_model_id),
                 )
             )
@@ -578,19 +582,22 @@ def _dry_run_model_specs(
     return specs
 
 
-def _on_demand(label: str) -> bool:
+def _on_demand(label: str, config: ResolvedRunConfig) -> bool:
     """Whether the run loads this model only when a paper calls for it.
 
-    The display-formula and table readers, and the geometry segmenter behind the
-    line tagger that is asked first. Counted among a run's downloads, they
-    brought "First run: downloading 2 models" back on every run until some paper
-    had needed each of them.
+    The display-formula and table readers, the geometry segmenter behind the line
+    tagger that is asked first, the last resort for splitting a reference list, and
+    with OCR the line tagger itself, which reads the lines of the PDF's own text.
+    Counted among a run's downloads, they brought "First run: downloading 2 models"
+    back on every run until some paper had needed each of them.
     """
     from bibr.config import Settings
 
     if label == _GEOM_SEGMENTER_LABEL:
         return bool(Settings.REF_GEOM_TAGGER_MODEL_ID)
-    return label in (_FORMULA_SPECIALIST_LABEL, _TABLE_SPECIALIST_LABEL)
+    if label == _GEOM_TAGGER_LABEL:
+        return config.ocr_backend != "text-layer"
+    return label in (_TEXT_SEGMENTER_LABEL, FORMULA_SPECIALIST_LABEL, TABLE_SPECIALIST_LABEL)
 
 
 _SIZE_TEXT = re.compile(r"~([\d.]+)(?:-([\d.]+))?\s*(GB|MB)")
@@ -605,7 +612,7 @@ def _status_size_mb(status: str) -> float | None:
     return amount * 1000 if found.group(3) == "GB" else amount
 
 
-def _download_total(statuses: list[str]) -> str:
+def download_total(statuses: list[str]) -> str:
     """``3 models (about 1.2 GB and 1 of unknown size)`` for the "will download" *statuses*."""
     sizes = [_status_size_mb(status) for status in statuses]
     known = sum(size for size in sizes if size is not None)
@@ -616,23 +623,46 @@ def _download_total(statuses: list[str]) -> str:
     return f"{len(statuses)} {noun} (about {total}{extra})"
 
 
+def model_rows(
+    config: ResolvedRunConfig, files: Sequence[Path], *, on_demand: bool
+) -> list[tuple[str, str, str]]:
+    """``(label, repo_id, cache status)`` of the models a run on *files* loads, nothing fetched.
+
+    With *on_demand* the ones that only some papers need, else the ones every paper needs.
+    """
+    seg, parse = _dry_run_ref_strategies(config)
+    suffixes = {f.suffix.lower() for f in files}
+    specs = _dry_run_model_specs(
+        config, seg, parse, needs_ocr=".pdf" in suffixes, reads_docx=".docx" in suffixes
+    )
+    return [
+        (label, repo_id, _hf_cache_status(repo_id, llm_backend=config.llm_backend))
+        for label, repo_id in specs
+        if _on_demand(label, config) == on_demand
+    ]
+
+
+def is_missing(row: tuple[str, str, str]) -> bool:
+    """Whether a row of :func:`model_rows` is a model still to be fetched."""
+    return row[2].startswith("will download")
+
+
 def _missing_models(
     config: ResolvedRunConfig, files: Sequence[Path], *, on_demand: bool
 ) -> list[tuple[str, str, str]]:
-    seg, parse = _dry_run_ref_strategies(config)
-    suffixes = {f.suffix.lower() for f in files}
     try:
-        specs = _dry_run_model_specs(
-            config, seg, parse, needs_ocr=".pdf" in suffixes, reads_docx=".docx" in suffixes
-        )
-        rows = [
-            (label, repo_id, _hf_cache_status(repo_id, llm_backend=config.llm_backend))
-            for label, repo_id in specs
-            if _on_demand(label) == on_demand
-        ]
+        rows = model_rows(config, files, on_demand=on_demand)
     except Exception:  # noqa: BLE001 — the announcement must not fail the run it announces
         return []
-    return [row for row in rows if row[2].startswith("will download")]
+    return [row for row in rows if is_missing(row)]
+
+
+def _no_model_yet(config: ResolvedRunConfig, files: Sequence[Path]) -> bool:
+    """Whether this computer has none of the models that every paper needs."""
+    try:
+        return all(is_missing(row) for row in model_rows(config, files, on_demand=False))
+    except Exception:  # noqa: BLE001 — as in _missing_models
+        return False
 
 
 def pending_downloads(
@@ -657,7 +687,14 @@ def on_demand_downloads(
 
 def _would_download(statuses: list[str]) -> str:
     """A plan's sentence for the "will download" *statuses*."""
-    return f"Would download {_download_total(statuses)} on the first run; later runs use the cache."
+    from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
+
+    if hub_offline():
+        return (
+            f"{download_total(statuses)} not on this computer, and HF_HUB_OFFLINE is set: "
+            f"nothing can be downloaded. {FETCH_MODELS_HINT}"
+        )
+    return f"Would download {download_total(statuses)} on the first run; later runs use the cache."
 
 
 def download_plan_lines(config: ResolvedRunConfig, files: Sequence[Path]) -> list[str]:
@@ -667,15 +704,20 @@ def download_plan_lines(config: ResolvedRunConfig, files: Sequence[Path]) -> lis
 
 
 def format_download_notice(
-    pending: list[tuple[str, str, str]], on_demand: Sequence[tuple[str, str, str]] = ()
+    pending: list[tuple[str, str, str]],
+    on_demand: Sequence[tuple[str, str, str]] = (),
+    *,
+    first_run: bool = True,
 ) -> list[str]:
     """Rich lines announcing the downloads in *pending*, with the total and each model's size.
 
     The models in *on_demand* get one line below them and no notice of their
     own: online they are fetched if a paper needs them. Offline they count,
-    because then nothing can fetch them.
+    because then nothing can fetch them. Without *first_run* the computer has
+    some of the models already, so what is missing may be new in this version,
+    or no paper has needed it so far.
     """
-    from bibr.utils.hf_cache import hub_offline
+    from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
 
     offline = hub_offline()
     if offline:
@@ -688,26 +730,32 @@ def format_download_notice(
         lines = [
             f"  [yellow]![/yellow] {count} model{'s are' if count != 1 else ' is'} not in the "
             "cache and HF_HUB_OFFLINE is set, so nothing can be downloaded: what needs "
-            f"{'them' if count != 1 else 'it'} runs without or fails. Run once online to "
-            "fetch."
+            f"{'them' if count != 1 else 'it'} runs without or fails. {FETCH_MODELS_HINT}"
+        ]
+    elif not first_run:
+        total = download_total([s for *_, s in pending])
+        lines = [
+            f"  [yellow]↓[/yellow] {total} {'is' if len(pending) == 1 else 'are'} not on this "
+            f"computer yet. bibr downloads {'it' if len(pending) == 1 else 'each'} when a paper "
+            "first needs it."
         ]
     else:
         lines = [
             "  [yellow]↓[/yellow] First run: downloading "
-            f"{_download_total([s for *_, s in pending])}. "
+            f"{download_total([s for *_, s in pending])}. "
             "They are cached, so later runs start without this."
         ]
     for label, repo_id, status in pending:
         lines.append(
-            f"    [dim]{escape(label)}: {escape(repo_id)} {ui.SEP} {_shown_size(status)}[/dim]"
+            f"    [dim]{escape(label)}: {escape(repo_id)} {ui.SEP} {shown_size(status)}[/dim]"
         )
     if on_demand and not offline:
-        rest = ", ".join(f"{escape(label)} {_shown_size(row)}" for label, _, row in on_demand)
+        rest = ", ".join(f"{escape(label)} {shown_size(row)}" for label, _, row in on_demand)
         lines.append(f"    [dim]Later, only if a paper needs them: {rest}[/dim]")
     return lines
 
 
-def _shown_size(status: str) -> str:
+def shown_size(status: str) -> str:
     found = _SIZE_TEXT.search(status)
     return found.group(0) if found else "size unknown"
 
@@ -724,7 +772,8 @@ def announce_downloads(config: ResolvedRunConfig, files: Sequence[Path], console
 
     pending = pending_downloads(config, files)
     on_demand = on_demand_downloads(config, files)
-    for line in format_download_notice(pending, on_demand):
+    first_run = bool(pending) and _no_model_yet(config, files)
+    for line in format_download_notice(pending, on_demand, first_run=first_run):
         console.print(line, soft_wrap=True)
     if pending or on_demand:
         name_download_bars(True)
@@ -856,7 +905,7 @@ def _print_dry_run_plan(
             mark = f"[green]{ui.OK}[/green]"
         elif status.startswith("will download"):
             mark = "[yellow]↓[/yellow]"
-            if _on_demand(label):
+            if _on_demand(label, config):
                 status += " if a paper needs it"
             else:
                 downloads.append(status)

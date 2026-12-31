@@ -445,6 +445,7 @@ def test_first_run_notice_mentions_downloads_when_models_are_uncached(monkeypatc
     monkeypatch.setattr("bibr.utils.hf_cache.hub_offline", lambda: True)
     offline = local_app._build_first_run_notice(pending, warm=False)
     assert "HF_HUB_OFFLINE" in offline
+    assert "bibr models download" in offline
 
 
 def test_progress_says_downloading_and_loading_on_cold_first_run():

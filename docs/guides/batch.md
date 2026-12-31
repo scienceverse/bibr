@@ -504,6 +504,7 @@ table for its own lines:
 ```
 bibr batch report · results/
   papers       412 ok · 9 failed · 421 total (430 attempts)
+  version      0.10.0
   window       2026-09-02T10:00:00+00:00 → 2026-09-03T04:12:31+00:00 (18.21 h)
   throughput   22.6 papers/h
   latency      p50 128.4s · p90 301.0s · max 812.7s (n=412)
@@ -518,6 +519,10 @@ bibr batch report · results/
   number of verdict lines (a resumed run's earlier failures are history, not
   state; `started` lines are not counted). Papers last left `interrupted` are
   counted as such, not as failed (`papers.interrupted` in the JSON).
+- **version** is the bibr that read the papers. A run that you resume after an update
+  keeps the papers the old version has finished, and their results can differ from the
+  new ones. The run says so when it starts, and the report then counts the papers of each
+  version. `--force` reads every paper again.
 - **throughput** is successful papers over the window from the earliest
   `started_at` to the latest `finished_at` — for a directory that holds
   several runs, that window spans all of them.

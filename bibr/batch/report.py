@@ -8,6 +8,7 @@ stage shares, tokens and reference counts use successful attempts.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
@@ -220,6 +221,7 @@ def compute_report(
         if count - expected > 0:
             papers_with_warnings += 1
     top_warnings = sorted(warning_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_WARNINGS]
+    versions = Counter(str(r["bibr_version"]) for r in ok_latest if r.get("bibr_version"))
 
     return {
         "run_id": run_id,
@@ -243,6 +245,8 @@ def compute_report(
             ),
             "attempts": len(rows),
         },
+        # The papers whose latest result is there, by the bibr that read them.
+        "bibr_versions": dict(versions.most_common()),
         "window": {
             "started_at": window_start.isoformat(timespec="seconds") if window_start else None,
             "finished_at": window_end.isoformat(timespec="seconds") if window_end else None,
@@ -352,6 +356,17 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
                 f"{capped} {_papers(capped)} fell back on a model override "
                 f"{MAX_UNSETTLED_FAILURES} times in a row; a resumed run skips them: rerun with "
                 "--retry-failed after fixing the model",
+            )
+        )
+    versions = report.get("bibr_versions") or {}
+    if len(versions) == 1:
+        rows.append(("version", next(iter(versions))))
+    elif versions:
+        rows.append(
+            (
+                "versions",
+                f"{_fmt_counts(versions)}: their results can differ; "
+                "bibr batch --force reads every paper again",
             )
         )
     if window["started_at"]:

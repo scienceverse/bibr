@@ -43,6 +43,7 @@ _COMMAND_ORDER = (
     "batch",
     "setup",
     "doctor",
+    "models",
     "inspect",
     "pack",
     "export-json",

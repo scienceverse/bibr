@@ -16,7 +16,8 @@ can't, it is one.
 ## On your computer
 
 You need no graphics card and no account. A graphics card makes it
-[much faster](#how-long-it-takes).
+[much faster](#how-long-it-takes). After the first scan, it also works
+[without internet](offline.md).
 
 ### 1. Install the program that runs the model
 
