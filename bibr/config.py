@@ -1098,11 +1098,12 @@ class OcrOptions(_BibrSettings):
         "starving the GPU. Aggressive memory mode always keeps window size 1.",
     )
     lazy_crop_render: bool = Field(
-        True,
+        False,
         description="Render pages at LAYOUT_TEXT_LAYER_DPI (default 100 DPI) for layout detection "
-        "and lazily render only OCR-needed regions at high DPI via PDFium clip-rect cropping. "
-        "Eliminates 4x full-page rasterization overhead on born-digital prose pages while "
-        "keeping full resolution on tables, formulas, and scanned pages.",
+        "and draw only the regions that need OCR at high DPI, each from the PDF by itself. "
+        "Saves the full-page image of pages without tables, formulas or scans. Off by default: "
+        "on 420 papers with an RTX 5090 it saved 1 to 2% of the time, and fewer tables kept "
+        "their rows and columns.",
     )
     font_scaled_table_dpi: bool = Field(
         False,

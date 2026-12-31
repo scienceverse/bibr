@@ -1227,10 +1227,10 @@ def test_key_changes_with_image_format_font_scaled_dpi_and_lazy_crop():
     jpeg.ocr.image_format = "jpeg"
     font_scaled = GlobalSettings()
     font_scaled.ocr.font_scaled_table_dpi = True
-    no_lazy = GlobalSettings()
-    no_lazy.ocr.lazy_crop_render = False
+    lazy = GlobalSettings()
+    lazy.ocr.lazy_crop_render = True
 
     k_base = ocr_cache._key(fs, cfg, paddle, base)
     assert ocr_cache._key(fs, cfg, paddle, jpeg) != k_base
     assert ocr_cache._key(fs, cfg, paddle, font_scaled) != k_base
-    assert ocr_cache._key(fs, cfg, paddle, no_lazy) != k_base
+    assert ocr_cache._key(fs, cfg, paddle, lazy) != k_base
