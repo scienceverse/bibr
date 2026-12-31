@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from bibr.exceptions import UpstreamServiceError
 from bibr.layout_utils import LABEL_TASK_MAPPING
+from bibr.ocr.backend import OcrText
 from bibr.ocr.layout import bbox_containment, contained_formula_indices
 from bibr.ocr.normalization import normalize_ocr_output
 from bibr.ocr.otsl import check_otsl_completeness
@@ -27,6 +28,7 @@ from bibr.ocr.profiles import (
 )
 from bibr.ocr.ref_patterns import alnum_key, alnum_text_covered, drop_edge_fragments
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
+from bibr.ocr.runaway import RunawayTrim, split_for_reread, trim_runaway_tail
 from bibr.ocr.types import OcrRegionResult
 from bibr.pipeline.progress import files_detail
 from bibr.processing_warnings import NOT_FINAL_CODES, ProcessingWarning, WarningCode
@@ -857,6 +859,32 @@ async def _ocr_page_regions_impl(
                 return result
             return retried if ocr_corruption_count(retried) < corruption else result
 
+        async def _read_region(cropped, prompt, task_type):
+            # A text answer that repeats itself up to the generation limit is read
+            # again in two halves. They replace it only when both end by themselves;
+            # otherwise the loop is cut off below.
+            result = await _ocr_with_corruption_retry(cropped, prompt)
+            if (
+                task_type != "text"
+                or getattr(result, "finish_reason", None) != "length"
+                or trim_runaway_tail(result) is None
+            ):
+                return result
+            parts: list[str] = []
+            for half in split_for_reread(cropped) or ():
+                try:
+                    part = await ocr_fn(half, prompt)
+                except Exception as e:
+                    logger.warning("[page %d] re-reading a looping region failed: %s", page_idx, e)
+                    return result
+                if getattr(part, "finish_reason", None) == "length" or trim_runaway_tail(part):
+                    return result
+                parts.append(str(part).strip())
+            if not parts:
+                return result
+            logger.info("[page %d] a looping OCR region was read again in two halves", page_idx)
+            return OcrText("\n".join(filter(None, parts)), finish_reason="stop")
+
         _offload_crop = (
             page_img is not None
             and getattr(page_img, "width", 0) * getattr(page_img, "height", 0) >= 1_000_000
@@ -871,7 +899,7 @@ async def _ocr_page_regions_impl(
                 )
                 if cropped is None:
                     cropped = await asyncio.to_thread(_crop, bbox) if _offload_crop else _crop(bbox)
-                return await _ocr_with_corruption_retry(cropped, prompt)
+                return await _read_region(cropped, prompt, task_type)
 
             if isinstance(ocr_sem, _PrioritySemaphore):
                 async with ocr_sem.prioritize(_ocr_task_priority(task_type, bbox)):
@@ -929,6 +957,7 @@ async def _ocr_page_regions_impl(
             styled: str | None = None
             raw_content: str | None = None
             finish_reason: str | None = None
+            runaway: RunawayTrim | None = None
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BaseException) and (
@@ -980,10 +1009,16 @@ async def _ocr_page_regions_impl(
                         if warning_sink is not None:
                             warning_sink(warning)
                 elif provider_finish_reason == "length":
+                    # The loop is not on the page, and a looped DOI or link would be
+                    # exported as one, so only the text before it is kept.
+                    runaway = trim_runaway_tail(result) if task_type == "text" else None
+                    where = f"page {page_idx + 1}, region {orig_idx}, task {task_type}"
                     warning = ProcessingWarning(
                         WarningCode.OCR_OUTPUT_TRUNCATED,
-                        "OCR output truncated at the generation limit "
-                        f"(page {page_idx + 1}, region {orig_idx}, task {task_type})",
+                        "OCR output repeated itself up to the generation limit; "
+                        f"{runaway.removed_chars} repeated characters were removed ({where})"
+                        if runaway is not None
+                        else f"OCR output truncated at the generation limit ({where})",
                     )
                     logger.warning(warning.message)
                     if warning_sink is not None:
@@ -1022,11 +1057,14 @@ async def _ocr_page_regions_impl(
                             proj.vlm_symbol_fallbacks if proj else 0,
                         )
                 if not projected_ok:
-                    normalized = normalize_ocr_output(profile, task_type, result)
+                    normalized = normalize_ocr_output(
+                        profile, task_type, result if runaway is None else runaway.content
+                    )
                     content, styled = normalized.content, normalized.styled
                     raw_content = (
                         result
-                        if region.get("_native_text_rejection_reason") is not None
+                        if runaway is not None
+                        or region.get("_native_text_rejection_reason") is not None
                         else normalized.raw_content
                     )
                     if warning_sink is not None:
