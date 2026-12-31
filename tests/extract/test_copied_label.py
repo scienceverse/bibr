@@ -28,6 +28,8 @@ _ENDE = "Schulgärten werden in vielen Städten genutzt, um Kindern Pflanzenkund
         f"ABSTRACT {_BODY}",
         f"RESUMO: {_BODY}",
         f"Summary: {_BODY}",
+        f"【摘要】 {_BODY}",
+        f"[摘 要] {_BODY}",
     ],
 )
 def test_a_punctuated_or_capital_label_goes(copied):

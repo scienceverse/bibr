@@ -74,7 +74,7 @@ _ABSTRACT_WORDS = (
     r"abstracts?|summary|resumen|res[uú]menes|resumos?|r[ée]sum[ée]s?|zusammenfassung(?:en)?|"
     r"riassunt[oi]|sommario|"
     r"аннотация|анотація|резюме|abstrakt|abstrak|samenvatting|streszczenie|özet|"
-    r"sammanfattning|要旨|摘要|초록"
+    r"sammanfattning|要旨|摘\s?要|초록"
 )
 _ABSTRACT_HEADING_RE = re.compile(rf"^(?:{_ABSTRACT_WORDS})$", re.IGNORECASE)
 # Headings of an abstract in languages the tagger is not asked to know as such.
@@ -1519,15 +1519,16 @@ def _runs_off_input(inp: TaggerInput, words: list[int], text: str) -> int | None
 
 
 _ABSTRACT_LABEL_RE = re.compile(
-    rf"^\W*(?:{_ABSTRACT_WORDS})\b(?P<mark>\s*(?:[:.：–—]|-(?!\w)))?\s*", re.IGNORECASE
+    rf"^\W*(?:{_ABSTRACT_WORDS})\b(?P<mark>\s*(?:[]】］〕]?\s*[:.：–—]|[]】］〕]|-(?!\w)))?\s*",
+    re.IGNORECASE,
 )
 
 
 def _strip_abstract_label(text: str, *, bare: bool = True) -> str:
     """``text`` without the "Abstract" label it opens with.
 
-    A label is punctuated ("Abstract:", "Resumo."), set in capitals
-    ("SUMMARY") or, where it may stand ``bare`` (:func:`_may_open_with_label`),
+    A label is punctuated ("Abstract:", "Resumo."), in brackets ("【摘要】"), set in
+    capitals ("SUMMARY") or, where it may stand ``bare`` (:func:`_may_open_with_label`),
     followed by a capitalised word ("Abstract Background"); an opening word
     in prose ("Summary statistics of ...") stays.
     """

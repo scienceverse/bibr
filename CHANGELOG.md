@@ -291,7 +291,8 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - **Title pages in two languages**, as in most Chinese and many German journals. Title, authors and abstract
   stayed empty in 23 of 101 papers in five languages. bibr now takes the version it can read whole, in
   Standard mode and with `--xl` where the language model is one of bibr's own. It also reads the title page
-  when a supplement or the reports of reviewers stand in the same file.
+  when a supplement or the reports of reviewers stand in the same file. An abstract no longer begins with its
+  own heading where that stands in brackets (`【摘要】`).
 - **Short articles printed with their neighbours.** The PDF of a letter can hold the end of the article
   before and the start of the next. bibr leaves these parts out and says so with
   `NEIGHBOUR_ARTICLES_DROPPED`.
