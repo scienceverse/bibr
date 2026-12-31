@@ -54,6 +54,7 @@ def test_no_hint_sends_a_uv_tool_to_uv_sync(uv_tool, monkeypatch):
     )
     monkeypatch.setattr("shutil.which", lambda name, *a, **k: None)
     monkeypatch.setattr(registry, "paddle_vllm_unavailable_reason", lambda **k: None)
+    monkeypatch.setattr("bibr.local.llm_models.detect_hardware", lambda: ("mlx", 32.0))
     monkeypatch.setattr("bibr.local.vllm_mlx_runtime.vllm_mlx_unavailable_reason", lambda: "gone")
     monkeypatch.setattr(Settings.ml, "runtime", "torch")
     monkeypatch.setattr(Settings, "REF_SEG_STRATEGY", None)
