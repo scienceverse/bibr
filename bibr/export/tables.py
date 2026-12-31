@@ -982,13 +982,26 @@ def _not_an_export(payload: Any) -> str | None:
     return None
 
 
-def _payloads(sources: Iterable[Any]) -> Iterator[tuple[str, Mapping[str, Any] | None, str | None]]:
-    """``(label, payload, skip_reason)`` for each source: a dict, a
+def _one_or_many(sources: Any) -> Iterable[Any]:
+    """*sources*, or a list of one: a path is a file or a folder, never its letters."""
+    if (
+        isinstance(sources, (Mapping, str, os.PathLike))
+        or hasattr(sources, "data")
+        or getattr(sources, "ok", True) is False
+    ):
+        return [sources]
+    many: Iterable[Any] = sources
+    return many
+
+
+def _payloads(sources: Any) -> Iterator[tuple[str, Mapping[str, Any] | None, str | None]]:
+    """``(label, payload, skip_reason)`` for each source, or for the only one: a dict, a
     :class:`bibr.Result`, an :class:`ExportFile`, a path to an export JSON file,
-    a ``.jsonl.zst`` / ``.jsonl`` / ``.bibr`` file, or a directory of tables or shards."""
+    a ``.jsonl.zst`` / ``.jsonl`` / ``.bibr`` file, or a directory of results, tables or
+    shards."""
     from bibr.export.corpus import _BATCH_LOG_JSONL, iter_jsonl_zst
 
-    for source in sources:
+    for source in _one_or_many(sources):
         if isinstance(source, ExportFile):
             reason = _not_an_export(source.data)
             yield str(source.path), None if reason else source.data, reason
@@ -1040,6 +1053,18 @@ def _payloads(sources: Iterable[Any]) -> Iterator[tuple[str, Mapping[str, Any] |
                 except (OSError, ValueError) as exc:
                     yield str(path), None, f"not readable as JSONL: {exc}"
                 continue
+            from bibr.local.cli.tables import export_files
+
+            try:
+                files, _ = export_files([str(path)])
+            except ValueError as exc:  # two corpora in one folder
+                yield str(path), None, str(exc)
+                continue
+            if files:
+                yield from _payloads(files)
+            else:
+                yield str(path), None, "no bibr results in this folder"
+            continue
         if path.suffix.lower() == ".bibr":
             from bibr.export.archive import iter_archive
 
@@ -1110,7 +1135,7 @@ def _table_layout(root: Path) -> Literal["flat", "partitioned"] | None:
 
 
 def write_tables(
-    sources: Iterable[Any],
+    sources: Any,
     out_dir: str | Path,
     *,
     require_exports: bool = False,
@@ -1120,8 +1145,8 @@ def write_tables(
 ) -> TablesReport:
     """Write the exports in *sources* as one Zstd Parquet file per table in *out_dir*.
 
-    *sources* are export dicts, :class:`bibr.Result` objects, :class:`ExportFile`,
-    or paths to ``.json`` / ``.jsonl.zst`` / ``.jsonl`` files. By default
+    *sources* is one export or many: dicts, :class:`bibr.Result` objects, :class:`ExportFile`,
+    or paths to ``.json`` / ``.jsonl.zst`` / ``.jsonl`` files or to folders of them. By default
     (``validate=True``), every export is validated with the lenient 13.x reader;
     trusted freshly exported pipeline dicts can pass ``validate=False`` to avoid
     redundant Pydantic round-tripping at scale.
