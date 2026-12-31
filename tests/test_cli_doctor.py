@@ -597,7 +597,7 @@ def _vulkan_llama_server_on_an_nvidia_card(monkeypatch):
 def test_check_llm_local_backend_llama_cpp_gpu(monkeypatch):
     from bibr.local.cli import _check_llm_local_backend
 
-    # The CUDA build was 3 to 5% faster on an RTX 3090: no reason to ask for it.
+    # The CUDA build was 3 to 5% faster on an RTX 5090: no reason to ask for it.
     _vulkan_llama_server_on_an_nvidia_card(monkeypatch)
     rec = _Recorder()
     _check_llm_local_backend("llama-cpp", "org/model:Q4", rec.ok, rec.fail)

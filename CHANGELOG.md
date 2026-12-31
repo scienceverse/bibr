@@ -466,7 +466,7 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
 - **Scans with llama.cpp**, on computers without a large NVIDIA card. bibr sends one region of a page at
   a time. More of them only waited for each other, ran into the time limit and had to be read twice.
 - **One llama.cpp for every graphics card on Windows.** With an NVIDIA card, bibr warned at each run that
-  the CUDA build is 1.5 to 2 times faster. It is not: on an RTX 3090 it gains 3% with scans and 5% with a
+  the CUDA build is 1.5 to 2 times faster. It is not: on an RTX 5090 it gains 3% with scans and 5% with a
   language model. Without `winget`, bibr names the installer of llama.cpp itself.
 - **Scans with the program `llama`**, which the installer of llama.cpp gives you. Since 17 December it
   starts a service of its own in the background. The service went on after bibr had finished, so bibr read

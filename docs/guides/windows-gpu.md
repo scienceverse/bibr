@@ -66,7 +66,7 @@ Use [one command](scans.md#1-install-the-program-that-runs-the-model). It needs 
 administrator rights. The build that it installs runs on graphics cards through Vulkan, also
 on those from NVIDIA.
 
-You do not need the CUDA build for an NVIDIA card. We compared the two on an RTX 3090: with
+You do not need the CUDA build for an NVIDIA card. We compared the two on an RTX 5090: with
 the CUDA build, bibr read scans 3% faster, and papers with a local language model 5% faster.
 If you have a CUDA build and its `llama-server` is on your `PATH`, bibr uses that one.
 
