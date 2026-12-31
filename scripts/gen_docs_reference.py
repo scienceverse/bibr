@@ -8,7 +8,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 import mkdocs_gen_files  # noqa: E402
-from docs_ref_core import render_cli_md, render_schema_md, render_settings_md  # noqa: E402
+from docs_ref_core import (  # noqa: E402
+    render_cli_md,
+    render_schema_md,
+    render_settings_md,
+    render_whats_new_md,
+)
 
 from bibr.export.schema_artifact import build_export_schema  # noqa: E402
 
@@ -51,3 +56,7 @@ for source, target in root_pages.items():
     with mkdocs_gen_files.open(target, "w") as f:
         f.write(content)
     mkdocs_gen_files.set_edit_path(target, f"../{source}")
+
+with mkdocs_gen_files.open("whats-new.md", "w") as f:
+    f.write(render_whats_new_md((repo_root / "CHANGELOG.md").read_text(encoding="utf-8")))
+mkdocs_gen_files.set_edit_path("whats-new.md", "../CHANGELOG.md")

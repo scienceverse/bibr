@@ -343,3 +343,81 @@ def test_cli_md_groups_chew_options_under_their_argparse_groups(core):
     assert "| `--lite` |" not in run_mode
     assert "| `--fast` |" not in run_mode
     assert "| `--full` |" not in run_mode
+
+
+_CHANGELOG = """# Changelog
+
+All notable changes to this project will be documented in this file.
+
+## [Unreleased]
+
+### Added
+
+- Something nobody has yet.
+
+## [2.1.0] - 2027-01-04
+
+bibr reads papers better. See the [limitations page](LIMITATIONS.md).
+
+**In brief**
+
+- **Tables.** A new model.
+
+**When you upgrade**
+
+- Python 3.11 needs to be 3.11.5 or later.
+
+### Added
+
+- `bibr models` lists the models.
+
+### Fixed: what bibr reads
+
+**Scans (`--ocr` and `--xl`)**
+
+- **Bold words** that begin an entry stay as they are.
+
+## [2.0.0] - 2026-12-25
+
+### Fixed
+
+- An older fix.
+"""
+
+
+def test_whats_new_shows_the_newest_release_alone(core):
+    md = core.render_whats_new_md(_CHANGELOG)
+    assert "# What is new in bibr 2.1.0" in md.splitlines()
+    assert "Released on 4 January 2027." in md
+    assert "A new model." in md
+    assert "nobody has yet" not in md
+    assert "An older fix." not in md
+
+
+def test_whats_new_turns_its_parts_into_headings(core):
+    """The page's table of contents is built from headings, and links lead to them."""
+    lines = core.render_whats_new_md(_CHANGELOG).splitlines()
+    assert "## In brief" in lines
+    assert "## When you upgrade" in lines
+    assert "## Added" in lines
+    assert "## Fixed: what bibr reads" in lines
+    assert "### Scans (`--ocr` and `--xl`)" in lines
+    assert "- **Bold words** that begin an entry stay as they are." in lines
+
+
+def test_whats_new_links_stay_on_the_site(core):
+    md = core.render_whats_new_md(_CHANGELOG)
+    assert "](limitations.md)" in md
+    assert "LIMITATIONS.md" not in md
+    assert "](getting-started/install.md#updating)" in md
+    assert "](https://github.com/scienceverse/bibr/blob/main/CHANGELOG.md)" in md
+
+
+def test_whats_new_reads_the_changelog_of_this_repository(core):
+    changelog = (_CORE_PATH.parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    md = core.render_whats_new_md(changelog)
+    assert md.count("\n# What is new in bibr ") == 1
+    assert "\n## [" not in md
+    # A link to a file of the repository would lead nowhere on the site.
+    local = re.findall(r"\]\((?!https?://|#)([^)]+)\)", md)
+    assert set(local) <= {"limitations.md", "getting-started/install.md#updating"}
