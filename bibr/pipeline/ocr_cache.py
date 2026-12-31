@@ -315,14 +315,10 @@ def _key(
         identity.backend == TEXT_LAYER_BACKEND
         and getattr(effective.ocr, "table_specialist", "off") == "auto"
     ):
-        from bibr.ocr.table_tsr import (
-            TSR_DEFAULT_MODEL_ID,
-            TSR_DEFAULT_REVISION,
-            TSR_NORMALIZER_VERSION,
-        )
+        from bibr.ocr.table_tsr import TSR_NORMALIZER_VERSION
+        from bibr.utils.model_overrides import table_model
 
-        tsr_id = getattr(effective.ocr, "table_specialist_model_id", TSR_DEFAULT_MODEL_ID)
-        tsr_rev = getattr(effective.ocr, "table_specialist_revision", TSR_DEFAULT_REVISION)
+        tsr_id, tsr_rev = table_model(effective)
         parts.append(
             f"table_specialist={effective.ocr.table_specialist}:"
             f"{tsr_id}@{tsr_rev}:{TSR_NORMALIZER_VERSION}"
@@ -351,14 +347,10 @@ def _key(
         if getattr(effective.ocr, "hybrid_text_layer", False) is True:
             parts.append("ocr_hybrid_text_layer=1")
             if getattr(effective.ocr, "table_specialist", "off") == "auto":
-                from bibr.ocr.table_tsr import (
-                    TSR_DEFAULT_MODEL_ID,
-                    TSR_DEFAULT_REVISION,
-                    TSR_NORMALIZER_VERSION,
-                )
+                from bibr.ocr.table_tsr import TSR_NORMALIZER_VERSION
+                from bibr.utils.model_overrides import table_model
 
-                tsr_id = getattr(effective.ocr, "table_specialist_model_id", TSR_DEFAULT_MODEL_ID)
-                tsr_rev = getattr(effective.ocr, "table_specialist_revision", TSR_DEFAULT_REVISION)
+                tsr_id, tsr_rev = table_model(effective)
                 parts.append(
                     f"hybrid_table_specialist={effective.ocr.table_specialist}:"
                     f"{tsr_id}@{tsr_rev}:{TSR_NORMALIZER_VERSION}"

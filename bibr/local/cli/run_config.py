@@ -558,8 +558,14 @@ def _preflight_model_overrides(
     )
     if warn is not None:
         for env, value in outdated_models(settings):
+            replaced = (
+                "This version cannot use it and reads tables with its own. "
+                if env.startswith("OCR_TABLE_SPECIALIST_")
+                else ""
+            )
             warn(
-                f"{env}={value} is the model of an earlier bibr. bibr doctor says where it is set."
+                f"{env}={value} is the model of an earlier bibr. {replaced}"
+                "bibr doctor says where it is set."
             )
         for line in warnings:
             warn(f"Model override: {line}")

@@ -256,8 +256,9 @@ including every `--extra` you used (a sync without `--extra gpu` removes
 An update does not touch your `.env`, your presets or the downloaded models. A new
 release can bring new models, which then download on the next run.
 
-`bibr doctor` says when your settings still name a model of an earlier bibr, and which
-line to remove. `bibr setup` wrote such a line, `WTPSPLIT_MODEL`, before 0.10.0.
+`bibr doctor` says when your settings still name a model of an earlier bibr, or the
+version of one, and which lines to remove. `bibr setup` wrote such a line,
+`WTPSPLIT_MODEL`, before 0.10.0.
 
 If a script still runs the old version after an update, it may start a bibr from another
 installation, for example with `source venv/bin/activate`. `which -a bibr` (Windows:

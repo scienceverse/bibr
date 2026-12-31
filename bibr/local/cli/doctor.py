@@ -831,18 +831,24 @@ def _provider_message(text: str) -> str:
 def _check_model_settings(ok, warn) -> None:
     """Name the models that are not this version's own, and where they are set.
 
-    A name that was the default of an earlier bibr is a warning: an update
-    brings better models, and a settings file from before it keeps the old one.
-    Any other name is the user's choice and is only listed.
+    A name or a commit that was the default of an earlier bibr is a warning: an
+    update brings better models, and a settings file from before it keeps the
+    old one. Any other one is the user's choice and is only listed.
     """
     from bibr.config_cli import format_value, resolve_provenance
     from bibr.config_introspect import iter_setting_docs
-    from bibr.utils.model_overrides import FORMER_DEFAULTS, MODEL_SETTINGS
+    from bibr.utils.model_overrides import (
+        FORMER_DEFAULTS,
+        FORMER_REVISIONS,
+        MODEL_SETTINGS,
+        REVISION_SETTINGS,
+    )
 
     names = {
         "LAYOUT_ONNX_MODEL_ID",
         "OCR_FORMULA_SPECIALIST_MODEL_ID",
         *FORMER_DEFAULTS,
+        *REVISION_SETTINGS,
         *(spec.env for spec in MODEL_SETTINGS),
     }
     chosen: list[str] = []
@@ -856,7 +862,7 @@ def _check_model_settings(ok, warn) -> None:
             continue
         if not found.value:
             chosen.append(f"{doc.env_name} (off)")
-        elif found.value in FORMER_DEFAULTS.get(doc.env_name, ()):
+        elif found.value in FORMER_DEFAULTS.get(doc.env_name, FORMER_REVISIONS):
             outdated = True
             remedy = (
                 f"Remove the line from {found.path}"
@@ -865,7 +871,8 @@ def _check_model_settings(ok, warn) -> None:
             )
             warn(
                 f"{doc.env_name}={found.value} is the model of an earlier bibr",
-                hint=f"{remedy} to use this version's own, {own}",
+                hint=f"{remedy} to use this version's own"
+                + ("" if doc.env_name in REVISION_SETTINGS else f", {own}"),
             )
         else:
             chosen.append(f"{doc.env_name}={format_value(doc, found.value)}")

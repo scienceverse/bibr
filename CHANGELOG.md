@@ -69,7 +69,8 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   also turns the line off.
 - If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old table model, remove the setting.
   bibr cannot use that model any more: it logs a warning and rebuilds tables from the positions
-  of the words alone.
+  of the words alone. If your settings name the old model itself, or its commit in
+  `OCR_TABLE_SPECIALIST_REVISION`, bibr says so and reads tables with the new one.
 - If `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` or `GROQ_BASE_URL` names a
   public host with plain `http://`, bibr no longer sends your key there, and an XL run stops
   before the first paper. The same holds for `REF_LLM_API_KEY`. Use `https://`, or set

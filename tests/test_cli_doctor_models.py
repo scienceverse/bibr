@@ -15,7 +15,12 @@ _MODEL_ENV = (
     "OCR_FORMULA_SPECIALIST_MODEL_ID",
     "OCR_TABLE_SPECIALIST_MODEL_ID",
     *(spec.env for spec in model_overrides.MODEL_SETTINGS),
+    *model_overrides.REVISION_SETTINGS,
 )
+
+# What 0.9.5 and 0.9.6 read tables with.
+_OLD_TABLE_MODEL = "Xenova/table-transformer-structure-recognition-v1.1-all"
+_OLD_TABLE_REVISION = "76c3afa174a0f36bafa9438934f57dcdb6e486a5"
 
 
 @pytest.fixture
@@ -67,6 +72,38 @@ def test_an_old_default_in_the_environment_says_where_it_is(settings_file, monke
     assert ".env" not in hint
 
 
+def test_the_revision_of_an_old_model_is_a_line_to_remove_too(settings_file):
+    """With only the name removed, bibr asked for the new model at the old one's commit."""
+    path = settings_file(
+        f"OCR_TABLE_SPECIALIST_MODEL_ID={_OLD_TABLE_MODEL}\n"
+        f"OCR_TABLE_SPECIALIST_REVISION={_OLD_TABLE_REVISION}\n"
+    )
+
+    fine, warned = _said()
+
+    assert [message for message, _hint in warned] == [
+        f"OCR_TABLE_SPECIALIST_MODEL_ID={_OLD_TABLE_MODEL} is the model of an earlier bibr",
+        f"OCR_TABLE_SPECIALIST_REVISION={_OLD_TABLE_REVISION} is the model of an earlier bibr",
+    ]
+    assert all(hint.startswith(f"Remove the line from {path}") for _message, hint in warned)
+    assert fine == []
+
+
+def test_an_old_revision_left_alone_is_a_warning(settings_file):
+    settings_file(f"OCR_TABLE_SPECIALIST_REVISION={_OLD_TABLE_REVISION}\n")
+
+    fine, warned = _said()
+
+    assert len(warned) == 1
+    assert fine == []
+
+
+def test_a_revision_of_the_users_own_is_named(settings_file):
+    settings_file("NER_PARSER_REVISION=main\n")
+
+    assert _said() == (["Models: bibr's own, except NER_PARSER_REVISION=main"], [])
+
+
 def test_a_model_of_the_users_own_is_named_and_is_no_warning(settings_file):
     settings_file("NER_PARSER_CKPT=lab/our-parser\n")
 
@@ -101,6 +138,16 @@ def test_no_former_default_is_a_default_today():
         assert names, env
         assert env in defaults
         assert defaults[env] not in names
+
+
+def test_no_former_revision_is_a_default_today():
+    from bibr.config_introspect import iter_setting_docs
+
+    defaults = {doc.env_name: doc.default_repr.strip('"') for doc in iter_setting_docs()}
+
+    assert set(model_overrides.REVISION_SETTINGS) <= set(defaults)
+    for env in model_overrides.REVISION_SETTINGS:
+        assert defaults[env] not in model_overrides.FORMER_REVISIONS, env
 
 
 def test_doctor_counts_the_models_that_are_here(monkeypatch):
@@ -172,6 +219,27 @@ def test_a_run_says_that_it_uses_a_model_of_an_earlier_bibr(monkeypatch):
     )
 
 
+def test_a_run_says_that_only_the_revision_is_of_an_earlier_bibr(monkeypatch):
+    old = "1045dc083ac10fc50bba2feedd3d8d3f06fdbad7"
+
+    (note,) = _notes_before_a_run(monkeypatch, NER_PARSER_REVISION=old)
+
+    assert note == (
+        f"NER_PARSER_REVISION={old} is the model of an earlier bibr. "
+        "bibr doctor says where it is set."
+    )
+
+
+def test_an_old_model_and_its_revision_are_one_note(monkeypatch):
+    notes = _notes_before_a_run(
+        monkeypatch,
+        NER_PARSER_CKPT="scienceverse/bibr-parser-v7-mmbert-small",
+        NER_PARSER_REVISION="1045dc083ac10fc50bba2feedd3d8d3f06fdbad7",
+    )
+
+    assert [note.split("=")[0] for note in notes] == ["NER_PARSER_CKPT"]
+
+
 def test_a_run_with_bibrs_own_models_says_nothing(monkeypatch):
     assert _notes_before_a_run(monkeypatch) == []
     assert _notes_before_a_run(monkeypatch, NER_PARSER_CKPT="lab/our-parser") == []
@@ -193,3 +261,78 @@ def test_outdated_models_reads_the_settings_of_every_section():
         ),
         ("ML_FRONT_ROLE_MODEL_ID", "scienceverse/bibr-front-role-v1"),
     ]
+
+
+def _with_table_model(**changed):
+    from bibr.config import snapshot_settings
+
+    settings = snapshot_settings()
+    for name, value in changed.items():
+        setattr(settings.ocr, f"table_specialist_{name}", value)
+    return settings
+
+
+@pytest.mark.parametrize(
+    "left_over",
+    [
+        {"model_id": _OLD_TABLE_MODEL, "revision": _OLD_TABLE_REVISION},
+        {"model_id": _OLD_TABLE_MODEL},
+        {"revision": _OLD_TABLE_REVISION},
+    ],
+    ids=["name and revision", "name", "revision"],
+)
+def test_a_settings_file_of_0_9_reads_tables_with_the_model_of_this_version(left_over):
+    """This version cannot load the table model of 0.9, so every table went without one."""
+    own = model_overrides.table_model(_with_table_model())
+
+    assert own[0] == "scienceverse/bibr-ae3-tl"
+    assert model_overrides.table_model(_with_table_model(**left_over)) == own
+
+
+@pytest.mark.parametrize(
+    "chosen",
+    [
+        {"model_id": "lab/our-tables", "revision": "main"},
+        {"model_id": "/models/tables", "revision": _OLD_TABLE_REVISION},
+        {"revision": "main"},
+    ],
+    ids=["another model", "a copy on disk", "another revision"],
+)
+def test_a_table_model_of_the_users_own_stays(chosen):
+    settings = _with_table_model(**chosen)
+
+    assert model_overrides.table_model(settings) == (
+        settings.ocr.table_specialist_model_id,
+        settings.ocr.table_specialist_revision,
+    )
+
+
+def test_a_run_says_that_it_replaces_the_old_table_model(monkeypatch):
+    settings = _with_table_model(model_id=_OLD_TABLE_MODEL, revision=_OLD_TABLE_REVISION)
+
+    (note,) = _notes_before_a_run(monkeypatch, ocr=settings.ocr)
+
+    assert note == (
+        f"OCR_TABLE_SPECIALIST_MODEL_ID={_OLD_TABLE_MODEL} is the model of an earlier bibr. "
+        "This version cannot use it and reads tables with its own. "
+        "bibr doctor says where it is set."
+    )
+
+
+def test_the_table_reader_is_loaded_with_the_model_of_this_version(monkeypatch):
+    from bibr.pipeline.resources import ResourceManager
+
+    asked: list[tuple[str, str]] = []
+
+    class Reader:
+        loaded = True
+
+        def __init__(self, *, model_id, revision, device):
+            asked.append((model_id, revision))
+
+    monkeypatch.setattr("bibr.ocr.table_tsr.TableRecognizer", Reader)
+    settings = _with_table_model(model_id=_OLD_TABLE_MODEL, revision=_OLD_TABLE_REVISION)
+
+    assert ResourceManager(settings=settings).ensure_table_tsr() is not None
+
+    assert asked == [model_overrides.table_model(_with_table_model())]
