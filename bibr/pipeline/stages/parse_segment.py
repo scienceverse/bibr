@@ -451,9 +451,11 @@ class ParseSegmentStage:
                             front_regions=front_regions,
                         )
                         scanned = _front_page_was_read(fs, first_page)
-                        # With the tagger alone there is no LLM to leave a scan to.
-                        tagger_alone = ctx.settings.ml.front_tagger_mode == "only"
-                        if scanned and not tagger_alone:
+                        # An LLM that is asked in every doubt reads a scan on its own. bibr's
+                        # own models read its title and abstract worse than the tagger, and
+                        # with the tagger alone there is no LLM to leave a scan to.
+                        reads_scans = ctx.settings.ml.front_tagger_mode in ("first", "only")
+                        if scanned and not reads_scans:
                             logger.debug(
                                 "%s: front page went through OCR; the front-matter tagger skips it",
                                 fs.path.name,
