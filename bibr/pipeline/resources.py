@@ -1073,19 +1073,11 @@ class ResourceManager:
             if getattr(self._settings.ocr, "table_specialist", "auto") == "off":
                 self._table_tsr_resolved = True
                 return None
-            from bibr.ocr.table_tsr import (
-                TSR_DEFAULT_MODEL_ID,
-                TSR_DEFAULT_REVISION,
-                TableRecognizer,
-            )
+            from bibr.ocr.table_tsr import TableRecognizer
             from bibr.utils.hf_cache import hub_offline
+            from bibr.utils.model_overrides import table_model
 
-            model_id = getattr(
-                self._settings.ocr, "table_specialist_model_id", TSR_DEFAULT_MODEL_ID
-            )
-            revision = getattr(
-                self._settings.ocr, "table_specialist_revision", TSR_DEFAULT_REVISION
-            )
+            model_id, revision = table_model(self._settings)
             deterministic_miss = hub_offline() or (
                 isinstance(model_id, str)
                 and (Path(model_id).is_absolute() or model_id.startswith((".", "/", "\\")))

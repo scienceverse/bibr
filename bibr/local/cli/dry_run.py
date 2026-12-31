@@ -321,7 +321,7 @@ def _pinned_commit(repo_id: str) -> str | None:
     """The commit the run loads *repo_id* at, or None when its setting names a branch or no pin."""
     from bibr.config import Settings
     from bibr.segmenter_base import resolve_wtpsplit_model
-    from bibr.utils.model_overrides import MODEL_SETTINGS, setting_value
+    from bibr.utils.model_overrides import MODEL_SETTINGS, setting_value, table_model
 
     layout, ocr = Settings.layout, Settings.ocr
     pins = [setting_value(Settings, spec.env) for spec in MODEL_SETTINGS]
@@ -329,7 +329,7 @@ def _pinned_commit(repo_id: str) -> str | None:
         (layout.onnx_model_id, layout.onnx_revision),
         (layout.model_id, layout.model_revision),
         (ocr.formula_specialist_model_id, ocr.formula_specialist_revision),
-        (ocr.table_specialist_model_id, ocr.table_specialist_revision),
+        table_model(Settings),
         (ocr.paddle_model, ocr.paddle_revision),
     ]
     if repo_id == display_wtpsplit_repo_id(Settings.WTPSPLIT_MODEL):
@@ -565,10 +565,12 @@ def _dry_run_model_specs(
             and getattr(Settings.ocr, "table_specialist", "auto") == "auto"
             and getattr(Settings.ocr, "table_specialist_model_id", None)
         ):
+            from bibr.utils.model_overrides import table_model
+
             specs.append(
                 (
                     TABLE_SPECIALIST_LABEL,
-                    _hub_or_local(Settings.ocr.table_specialist_model_id),
+                    _hub_or_local(table_model(Settings)[0]),
                 )
             )
     if config.uses_llm:

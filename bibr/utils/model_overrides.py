@@ -162,6 +162,10 @@ _BY_ENV = {spec.env: spec for spec in MODEL_SETTINGS}
 #: down up to 0.9.6), so ``bibr doctor`` points it out. Add a name here when a default changes.
 FORMER_DEFAULTS: dict[str, frozenset[str]] = {
     "WTPSPLIT_MODEL": frozenset({"sat-6l-sm"}),
+    "LAYOUT_MODEL_ID": frozenset({"PaddlePaddle/PP-DocLayoutV3_safetensors"}),
+    "OCR_PADDLE_MODEL": frozenset({"PaddlePaddle/PaddleOCR-VL-1.6"}),
+    "OCR_PADDLE_MLX_MODEL": frozenset({"olragon/PaddleOCR-VL-1.6-8bit"}),
+    "OCR_PADDLE_RAPID_MLX_MODEL": frozenset({"olragon/PaddleOCR-VL-1.6-8bit"}),
     "OCR_TABLE_SPECIALIST_MODEL_ID": frozenset(
         {"Xenova/table-transformer-structure-recognition-v1.1-all"}
     ),
@@ -182,6 +186,64 @@ FORMER_DEFAULTS: dict[str, frozenset[str]] = {
             "scienceverse/bibr-section-classifier-v6-mmbert-base",
         }
     ),
+}
+
+#: The commits that earlier releases pinned their models to. A settings file can keep one of
+#: them, with the name of the old model or alone. Add the old commit here when a pin changes.
+FORMER_REVISIONS: frozenset[str] = frozenset(
+    {
+        "2bcb16a65f5128fd9e61ac6c503204721cf01ce0",  # layout, ONNX
+        "97d101e6db2642e162a1d05392d1b0231c91033e",  # layout
+        "66317acc4c9fc17bd154591ce650735cd2855f3e",  # PaddleOCR-VL
+        "76c3afa174a0f36bafa9438934f57dcdb6e486a5",  # tables
+        "ee1a83db01ce947e3a5eb87dfde7221328f4b207",  # section classifier
+        "cf7c2d8530f8b596ccb0a4c67c1db82537121100",
+        "d6db9e633be995d15de75aad72d35c078ee8fd6a",
+        "6046171b3198a255acb1f07f81a586a32f399ac4",  # paper classifier
+        "600ef07f7e03a6d20e15da9bb28c6ed5b3eb45d3",
+        "a1d0b7f239953f9ad8dc1971b750e56c00b6267f",
+        "7f01b57e1999d93cb5f17895ed10fdfa27cf6e0b",  # front-role classifier
+        "a1fd66375f44a2db954fd8da66460cd527caca41",
+        "13a0f5c386ea9325e9197d789a93c2c39fdf336a",  # front-matter tagger
+        "b446f943102918b0cca34208296d787fc1e379bc",  # statement tagger
+        "4d1702e2c766d96c8887bd4b30ef56637aa9b32c",  # reference segmenter
+        "b0effede946cda95302efac0b0b1232cf361cf62",  # reference line tagger
+        "3c36a8c88acf57bbe6f76f0effe5cd0f63b883fd",  # reference text segmenter
+        "ff50a83e7f5b73dcf6f8f973a1a6e3847ec429e6",  # reference parser
+        "97b06cc7dd6511bdd53f8855c93a29020231d215",
+        "1045dc083ac10fc50bba2feedd3d8d3f06fdbad7",
+    }
+)
+
+#: Where the settings hold the models that :data:`MODEL_SETTINGS` leaves out.
+_OTHER_MODELS: dict[str, tuple[str, ...]] = {
+    "WTPSPLIT_MODEL": ("WTPSPLIT_MODEL",),
+    "LAYOUT_MODEL_ID": ("layout", "model_id"),
+    "OCR_PADDLE_MODEL": ("ocr", "paddle_model"),
+    "OCR_PADDLE_MLX_MODEL": ("ocr", "paddle_mlx_model"),
+    "OCR_PADDLE_RAPID_MLX_MODEL": ("ocr", "paddle_rapid_mlx_model"),
+    "OCR_TABLE_SPECIALIST_MODEL_ID": ("ocr", "table_specialist_model_id"),
+}
+
+#: The setting that pins each model to a commit, with the setting that names the model.
+REVISION_SETTINGS: dict[str, tuple[tuple[str, ...], str]] = {
+    "LAYOUT_MODEL_REVISION": (("layout", "model_revision"), "LAYOUT_MODEL_ID"),
+    "LAYOUT_ONNX_REVISION": (("layout", "onnx_revision"), "LAYOUT_ONNX_MODEL_ID"),
+    "OCR_PADDLE_REVISION": (("ocr", "paddle_revision"), "OCR_PADDLE_MODEL"),
+    "OCR_FORMULA_SPECIALIST_REVISION": (
+        ("ocr", "formula_specialist_revision"),
+        "OCR_FORMULA_SPECIALIST_MODEL_ID",
+    ),
+    "OCR_TABLE_SPECIALIST_REVISION": (
+        ("ocr", "table_specialist_revision"),
+        "OCR_TABLE_SPECIALIST_MODEL_ID",
+    ),
+    "WTPSPLIT_MODEL_REVISION": (("WTPSPLIT_MODEL_REVISION",), "WTPSPLIT_MODEL"),
+    **{
+        "_".join(spec.revision_attr).upper(): (spec.revision_attr, spec.env)
+        for spec in MODEL_SETTINGS
+        if spec.revision_attr is not None
+    },
 }
 
 _HASH_CHUNK = 1 << 20
@@ -239,16 +301,44 @@ def is_model_override(settings: Any, env: str) -> bool:
 
 
 def outdated_models(settings: Any) -> list[tuple[str, str]]:
-    """``(setting, value)`` for each setting that still names an earlier release's default."""
-    elsewhere = {
-        "WTPSPLIT_MODEL": ("WTPSPLIT_MODEL",),
-        "OCR_TABLE_SPECIALIST_MODEL_ID": ("ocr", "table_specialist_model_id"),
-    }
+    """``(setting, value)`` for each setting that still names an earlier release's default.
+
+    A commit counts only where the model's own name is not outdated already: the two
+    lines belong together and are one thing to say.
+    """
     named = (
-        (env, _text(_read(settings, elsewhere[env] if env in elsewhere else _BY_ENV[env].attr)))
+        (env, _text(_read(settings, _OTHER_MODELS.get(env) or _BY_ENV[env].attr)))
         for env in FORMER_DEFAULTS
     )
-    return [(env, value) for env, value in named if value and value in FORMER_DEFAULTS[env]]
+    found = [(env, value) for env, value in named if value and value in FORMER_DEFAULTS[env]]
+    models = {env for env, _value in found}
+    pinned = (
+        (env, _text(_read(settings, attr)))
+        for env, (attr, model) in REVISION_SETTINGS.items()
+        if model not in models
+    )
+    return found + [(env, value) for env, value in pinned if value in FORMER_REVISIONS]
+
+
+def table_model(settings: Any) -> tuple[str, str]:
+    """``(repo or path, revision)`` of the table model that a run loads.
+
+    Settings from 0.9.x can still name the table model of that time, or only its commit.
+    This version cannot load that model, so it takes its own.
+    """
+    from bibr.config import OcrOptions
+
+    fields = OcrOptions.model_fields
+    own = (
+        fields["table_specialist_model_id"].default,
+        fields["table_specialist_revision"].default,
+    )
+    name = getattr(settings.ocr, "table_specialist_model_id", own[0])
+    revision = getattr(settings.ocr, "table_specialist_revision", own[1])
+    former = name in FORMER_DEFAULTS["OCR_TABLE_SPECIALIST_MODEL_ID"]
+    if former or (name == own[0] and revision in FORMER_REVISIONS):
+        return own
+    return name, revision
 
 
 def model_overrides(settings: Any) -> list[ModelSetting]:
