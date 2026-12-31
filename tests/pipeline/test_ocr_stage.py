@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -627,6 +628,15 @@ def test_check_ocr_success_fails_file_when_all_text_regions_empty():
     assert fs.error is not None
     assert fs.error_code == "ocr_mostly_failed"
     assert "0/10" in fs.error
+
+
+@pytest.mark.parametrize("backend", ["glm", "text-layer"])
+def test_a_page_without_text_is_not_reported_a_second_time(caplog, backend):
+    """The run ends in "✗ scan.pdf: <error>", so a warning with the same words is noise."""
+    fs = _fs_with_regions("scan.pdf", [[{"native_label": "text", "content": ""}]])
+    OcrStage._check_ocr_success(_ctx([fs], config=RunConfig(ocr_backend=backend)))
+    assert fs.error
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 def test_check_ocr_success_passes_when_all_regions_have_content():

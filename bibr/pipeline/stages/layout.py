@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from bibr.ocr.image_utils import MIN_REDUCED_RENDER_DPI
 from bibr.ocr.image_utils import iter_pdf_pages_with_index as _iter_pdf_pages
+from bibr.pipeline.progress import files_detail
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.utils.async_tasks import await_owned
 
@@ -104,7 +105,7 @@ class LayoutStage:
                 logger.warning("OCR preload failed; deferring startup to OCR", exc_info=True)
         ctx.signals.preloading_ocr = preloading_ocr
 
-        ctx.progress.stage_start(self.name)
+        ctx.progress.stage_start(self.name, files_detail(ctx.alive()))
         t0 = time.monotonic()
         if any_needs_ocr:
             try:

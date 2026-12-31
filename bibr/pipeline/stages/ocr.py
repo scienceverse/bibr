@@ -28,6 +28,7 @@ from bibr.ocr.profiles import (
 from bibr.ocr.ref_patterns import alnum_key, alnum_text_covered, drop_edge_fragments
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
 from bibr.ocr.types import OcrRegionResult
+from bibr.pipeline.progress import files_detail
 from bibr.processing_warnings import NOT_FINAL_CODES, ProcessingWarning, WarningCode
 from bibr.utils.redact import describe_error, redact_urls
 from bibr.utils.semaphore import DualSemaphore as _DualSemaphore
@@ -1229,7 +1230,7 @@ class OcrStage:
     produces = ("ocr_regions",)
 
     async def run(self, ctx: PipelineContext) -> None:
-        ctx.progress.stage_start(self.name)
+        ctx.progress.stage_start(self.name, files_detail(ctx.alive()))
         t0 = time.monotonic()
         if not ctx.signals.any_needs_ocr:
             logger.debug("OCR stage: skipped (no files need OCR)")
@@ -1607,7 +1608,8 @@ class OcrStage:
                 "reads that instead (less accurate than an OCR model)"
             )
         fs.set_error(msg, code="scan_needs_ocr", stage="ocr")
-        logger.warning("%s: %s", fs.path.name, msg)
+        # Whoever asked for the paper gets this as its error.
+        logger.info("%s: %s", fs.path.name, msg)
 
     @staticmethod
     def _check_ocr_success(ctx) -> None:
@@ -1647,7 +1649,7 @@ class OcrStage:
                         "the OCR backend likely failed mid-run"
                     )
                     fs.set_error(msg, code="ocr_mostly_failed", stage="ocr")
-                    logger.warning("%s: %s", fs.path.name, msg)
+                    logger.info("%s: %s", fs.path.name, msg)
                     continue
             ocr_needed = 0
             ocr_filled = 0
@@ -1678,7 +1680,7 @@ class OcrStage:
                     "the OCR backend likely failed mid-run"
                 )
                 fs.set_error(msg, code="ocr_mostly_failed", stage="ocr")
-                logger.warning("%s: %s", fs.path.name, msg)
+                logger.info("%s: %s", fs.path.name, msg)
 
     @staticmethod
     def _eligible_files(ctx) -> list:

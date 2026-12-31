@@ -120,6 +120,13 @@ class ResolvedRunConfig:
             stages.remove("enrich")
         return stages
 
+    def stage_labels(self) -> dict[str, str] | None:
+        """Names of steps that differ from the usual ones in this run."""
+        # No OCR model runs on the text-layer route; the step only reads the PDF.
+        if self.ocr_backend == "text-layer":
+            return {"ocr": "Reading the PDF text layer"}
+        return None
+
 
 def resolve_run_config(args) -> ResolvedRunConfig:
     """Derive the pipeline run configuration from parsed ``chew`` args.

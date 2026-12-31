@@ -16,6 +16,7 @@ from bibr.extract.printed_licence import read_printed_licence
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.annotation_links import add_furniture_links
 from bibr.structure.table_links import add_table_links, repair_links_from_targets
+from bibr.utils.current_paper import note_paper
 from bibr.utils.link_targets import LinkTargets
 
 if TYPE_CHECKING:
@@ -368,6 +369,7 @@ class ParseSegmentStage:
             return
 
         async def _process_one(fs):
+            note_paper(fs.path.name)
             try:
                 fs_t0 = time.monotonic()
                 native_parser = getattr(fs, "_native_parser", None)

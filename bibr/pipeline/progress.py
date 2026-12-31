@@ -8,9 +8,9 @@ report stage transitions and per-region OCR progress.  The CLI supplies a
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 # ---------------------------------------------------------------------------
 # Stage definitions — ordered list used for "[N/total] Stage..." display
@@ -43,6 +43,13 @@ def stages_for_files(stages: Iterable[str], files: Iterable[Path]) -> list[str]:
     return [
         stage for stage in stages if stage not in input_stages or extensions & input_stages[stage]
     ]
+
+
+def files_detail(file_states: Sequence[Any]) -> str:
+    """Which papers a step works on: the name of the only one, else how many."""
+    if len(file_states) == 1:
+        return Path(file_states[0].path).name
+    return f"{len(file_states)} files" if file_states else ""
 
 
 def _stage_label(name: str) -> str:
@@ -117,12 +124,22 @@ class RichProgress:
         Stage labels that differ from the defaults for this run (the
         text-layer route reads the PDF's text in the ``ocr`` stage and runs
         no OCR model, so calling it "OCR" would mislead).
+    name_files : bool
+        Whether a step's line names its papers. For a run over several;
+        with one paper the command line has just named it.
     """
 
-    def __init__(self, stages: list[str] | None = None, labels: dict[str, str] | None = None):
+    def __init__(
+        self,
+        stages: list[str] | None = None,
+        labels: dict[str, str] | None = None,
+        *,
+        name_files: bool = False,
+    ):
         from rich.console import Console
 
         self._console = Console(stderr=True)
+        self._name_files = name_files
         self._labels = dict(labels or {})
         self._stages = STAGES if stages is None else stages
         self._stage_index: dict[str, int] = {s: i for i, s in enumerate(self._stages)}
@@ -145,8 +162,12 @@ class RichProgress:
             return
         num = idx + 1
         label = self._labels.get(name) or _stage_label(name)
-        suffix = f"  {detail}" if detail else ""
-        self._console.print(f"  [dim]\\[{num}/{self._total_stages}][/dim] {label}...{suffix}")
+        from rich.markup import escape
+
+        suffix = f" [dim]{escape(detail)}[/dim]" if detail and self._name_files else ""
+        self._console.print(
+            f"  [dim]\\[{num}/{self._total_stages}][/dim] {label}...{suffix}", soft_wrap=True
+        )
         self._stage_start_time = time.monotonic()
 
     def stage_end(self, name: str) -> None:  # noqa: ARG002

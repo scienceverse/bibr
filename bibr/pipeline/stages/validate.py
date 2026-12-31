@@ -8,6 +8,8 @@ import logging
 import time
 from typing import TYPE_CHECKING
 
+from bibr.pipeline.progress import files_detail
+
 if TYPE_CHECKING:
     from bibr.pipeline.context import PipelineContext
 
@@ -21,7 +23,7 @@ class ValidateStage:
     produces = ("pdf_bytes", "file_hash", "content_sha256")
 
     async def run(self, ctx: PipelineContext) -> None:
-        ctx.progress.stage_start(self.name)
+        ctx.progress.stage_start(self.name, files_detail(ctx.alive()))
         t0 = time.monotonic()
         from bibr.exceptions import InputValidationError
         from bibr.input.validate import validate_input_file

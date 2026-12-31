@@ -169,7 +169,7 @@ def test_render_report_is_compact_and_json_roundtrips():
     assert any(line.strip().startswith("papers") and "3 ok · 2 failed" in line for line in lines)
     assert any("1.5 papers/h" in line for line in lines)
     assert any("p50 20.0s · p90 28.0s · max 30.0s" in line for line in lines)
-    assert any("ocr 80% · extract 15% · enrich 5%" in line for line in lines)
+    assert any("reading 80% · extract 15% · enrich 5%" in line for line in lines)
     assert any("4,500 total · 1,500 / paper" in line for line in lines)
     assert any("40 refs · 30 matched (75%)" in line for line in lines)
     assert any(
