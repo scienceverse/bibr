@@ -392,7 +392,9 @@ The `bibr references` command above collects the reference lists from
 `papers-json/` into one BibTeX file with unique cite keys. To read directly
 from the Parquet batch, use `bibr references results/tables/ -o refs.bib`.
 A `.ris` name writes RIS and a `.json` name writes CSL-JSON.
-`bibr references` and `bibr tables` skip `run_info.json` without a warning, as
+`bibr statistics results/ -o statistics.csv` lists every statistic of the batch with
+its sentence in one [spreadsheet](../getting-started/output.md#a-spreadsheet-of-the-statistics).
+`bibr references`, `bibr statistics` and `bibr tables` skip `run_info.json` without a warning, as
 it is bibr's own file, not an export. Given only files that are not exports (a
 PDF instead of its export, say), they write nothing and exit 1. The
 [Python guide](library.md#reference-lists) describes which values are written.

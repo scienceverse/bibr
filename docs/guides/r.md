@@ -90,12 +90,14 @@ Reported comparisons such as `p < .05` are in `stat`. Join them to their
 sentences by `text_id`. Formulas are in `equation`. A standalone display
 formula has no `text_id` and keeps its place in the document through
 `paragraph_id`. Use exact names because R's `$` can silently match the old
-`eq` name to `equation`.
+`eq` name to `equation`. The filter on `kind` leaves out captions and notes, where
+`* p < .05` explains the stars of a table and is no result.
 
 ```r
 if (NROW(paper[["stat"]]) > 0) {
   paper[["stat"]] |>
     inner_join(paper$text, by = "text_id") |>
+    filter(kind %in% c("body", "abstract")) |>
     select(stat_id, verbatim, text)
 }
 if (NROW(paper[["equation"]]) > 0) {

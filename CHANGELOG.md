@@ -132,6 +132,10 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   once; with `--ocr` also the model that reads scans. `HF_HUB_OFFLINE` now works from a settings file too.
   The new page [Work without internet](https://bibr.org/guides/offline/) also has the steps for a computer
   that is never online.
+- **The statistics as a spreadsheet.** `bibr statistics results/ -o statistics.csv` lists every
+  statistic that the text of your papers reports, with its page and sentence, and tells results from the
+  notes under tables. `--p-values` keeps the p-values. Excel, LibreOffice and R open the file. The demo
+  offers it as a download.
 - **The version that read a paper.** `bibr inspect` and `bibr batch report` show it. A batch that goes on
   after an update says how many of its papers the old version has read.
 - **Settings for every folder.** `bibr config set --global` writes `~/.bibr/.env`. `bibr config set` says in
@@ -173,7 +177,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   stops in the middle of a sentence, or when it holds something else. On 272 papers we had not used
   before, these warnings and `VAL_AUTHOR_UNCHECKED` named 92 papers instead of 215; 82 of the 92 had
   such a mistake, before 111 of the 215. `FRONT_TAGGER_FLAGGED` comes when the model for title pages
-  holds its answer for more likely wrong than right, no longer below 90% confidence.
+  holds its answer for more likely wrong than right, no longer below 90% confidence. A publication
+  date that bibr completes from the title page leaves the note `PUBLICATION_DATE_COMPLETED`; it was the
+  warning `VAL_PUBLICATION_DATE_REFINED` in one of five papers.
 - **`bibr batch` publishes every 10 minutes**, not only after 1,000 papers or at the end. A run that is
   killed repeats only the papers since then, as long as the output folder survives.
 - **Faster on a CPU, with less memory.** A process needs 0.6 to 0.8 GB less, because the
@@ -388,6 +394,10 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - **Without internet, or while Hugging Face is down**, `--ocr` and `--xl --llm local` also start on a large
   NVIDIA card, with the models that are on the computer. vLLM asks for them online at each start, and gave up.
 - A run on an NVIDIA card no longer begins with a dozen yellow lines about "ScatterND".
+- **A result with a gap is not called clean.** When a table could not be read, or references seem to be
+  missing, `bibr chew` and `bibr inspect` name the part that may be incomplete. `bibr inspect` also names
+  up to ten authors, not three, and shows the publication date and the first and last reference.
+- Formulas no longer print "Dropping expression with unknown comparator", which looked like a lost p-value.
 - When the disk is full, bibr says once, in one line, that it could not save its optimized copies of the
   models, and where. It printed several lines of C++ for each model.
 - **Scans on a Mac.** Since October, `--ocr` stopped after ten minutes on every Mac where bibr fetches its

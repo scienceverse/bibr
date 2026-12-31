@@ -40,6 +40,7 @@ bibr inspect — sample.json
 Title: The Coefficient of Rodential Efficiency: A Synthetic Benchmark
 Authors: 2 (Ada Vole, Boris Capybarov)
 DOI: —
+Published: —
 Paper type: empirical
 Extracted by: bibr 0.10.0
 
@@ -49,6 +50,8 @@ Tables: 1   Figures: 0   Footnotes: 0   Equations: 0   Stats: 12
 
 References
   Bibliography entries: 10
+  First: Vole, A., & Capybarov, B. (2023). Synthetic coefficients for pipeline testing
+  Last: Marmot, T. Q., Gopher, L. M., & Prairie, D. (2021). A synthetic benchmark corpus for scientific doc…
   In-text citations: 22 linked → 10 of 10 references cited (100%)
   Enrichment: not present
 
@@ -62,7 +65,8 @@ LLM usage
   not present
 ```
 
-The sample contains 12 reported statistics and no display equations.
+Compare the first and the last reference with the paper: a list that was cut
+short shows there. The sample contains 12 reported statistics and no display equations.
 Model versions and settings can change these counts. See
 [Validation and warnings](#validation-and-warnings) for how to read
 the checks and processing notes.
@@ -297,6 +301,10 @@ for stat in paper["stat"][:2]:
     print(stat["verbatim"], "| page", sentence["page_number"], "|", sentence["text"])
 ```
 
+`sentence["kind"]` tells a result in the text (`body` or `abstract`) from a note under
+a table such as `* p < .05` (`footnote` or `caption`). To get all of them in a
+spreadsheet without programming, use [`bibr statistics`](#a-spreadsheet-of-the-statistics).
+
 ```text
 d = 0.82 | page 1 | Using simulated burrowing-agent trajectories across four experimental groups, CRE separates the groups with a reported effect size of d = 0.82.
 M = 0.91 | page 1 | Simulated group A showed the highest mean CRE (M = 0.91, SD = 0.14), followed by group B (M = 0.77, SD = 0.18) and group C (M = 0.69, SD = 0.21).
@@ -347,8 +355,11 @@ against the PDF before you use their numbers.
 Nearly half of the tables it names have a mistake. A table that it does not name can
 have one too, see [Known limitations](../limitations.md).
 
-`extraction.warnings` is a separate list of processing notes. For example,
-a table rebuilt from the PDF's own text can produce this note.
+`extraction.warnings` is a separate list of processing notes. Some say that content
+may be missing, for example a table that could not be read. `bibr chew` and
+`bibr inspect` then say that the tables, references or another part “may be
+incomplete”, and `bibr inspect` marks these notes with `!`. Other notes only record how
+bibr worked. A table rebuilt from the PDF's own text can produce this one.
 
 ```json
 {"code": "TEXT_LAYER_TABLE_REBUILT",
@@ -396,9 +407,10 @@ disposition, and the console says where the result went. Writing a single-paper
 [`.bibr` archive](#archival-containers-bibr) with `-o sample.bibr` follows the same
 protocol using `sample.core.bibr` and `sample.bibr.receipt.json`.
 
-`bibr tables`, `bibr references` and `bibr pack` skip the side files when you point them at a folder.
+`bibr tables`, `bibr references`, `bibr statistics` and `bibr pack` skip the side files when you
+point them at a folder.
 
-## References and tables out of the JSON
+## References, statistics and tables out of the JSON
 
 Use `bibr references` to export the bibliography for a reference manager.
 
@@ -425,6 +437,34 @@ bibr references sample.json -o refs.bib    # or refs.ris, or refs.json (CSL-JSON
 ```
 
 Point it at a folder of results to get one file for all of them.
+
+### A spreadsheet of the statistics
+
+Use `bibr statistics` to list every statistic with its page and its sentence in a CSV file.
+Excel, LibreOffice and R open it. It takes one result or a folder of results.
+
+```bash
+bibr statistics sample.json -o statistics.csv
+bibr statistics results/ -o p-values.csv --p-values    # only the p-values
+```
+
+| Column | What it holds |
+|---|---|
+| `paper_id`, `file`, `doi` | The paper. |
+| `page`, `section` | Where the sentence stands. A caption or a note has no section. |
+| `place` | `body`, `abstract`, `caption` or `footnote`. A note under a table, such as `* p < .05`, is no result: leave out `caption` and `footnote` before you count p-values. |
+| `group` | Statistics with the same number are reported together, such as the *t* and the *p* of one test. |
+| `statistic`, `df`, `comparator`, `value` | The parts, such as `t`, `28`, `=` and `2.10`. |
+| `printed`, `sentence` | The statistic as the paper prints it, and the whole sentence. |
+
+`--p-values` also finds the names that papers give them, such as `P`, `p_FDR` or `P for trend`.
+Numbers that are printed only in a table are not in this file. They are in the table's
+`contents`, and the [web demo](../guides/demo.md#downloads) saves the tables of a paper as CSV files.
+
+If Excel shows everything in one column, it expects a semicolon, as in countries that write
+a decimal comma. Open an empty sheet and choose **Data**, then **From Text/CSV**.
+
+### Tables for pandas, DuckDB or R
 
 Use `bibr tables` to write one Parquet file per table for pandas, Polars,
 DuckDB or R. Each row includes the `paper_id`.
@@ -483,7 +523,8 @@ bibr inspect corpus.bibr --paper-id paper1  # one paper inside the archive
 bibr export-json corpus.bibr -o json/       # reconstruct exact v13 JSON files
 bibr tables corpus.bibr --out tables/       # convert to Parquet tables
 bibr references corpus.bibr -o refs.bib     # export bibliography
+bibr statistics corpus.bibr -o stats.csv    # list the statistics
 ```
 
-`bibr tables` and `bibr references` refuse a folder that holds archives beside JSON or
+`bibr tables`, `bibr references` and `bibr statistics` refuse a folder that holds archives beside JSON or
 JSONL exports, because these are most often the same papers. Pass the files of one kind.
