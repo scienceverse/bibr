@@ -510,7 +510,7 @@ bibr batch report · results/
   version      0.10.0
   window       2026-09-02 10:00:00 → 2026-09-03 04:12:31 (18 h 12 min)
   throughput   22.6 papers/h
-  latency      p50 128.4s · p90 301.0s · max 812.7s (n=412)
+  per paper    half within 128.4s · 9 in 10 within 301.0s · longest 812.7s
   stage share  reading 63% · extract 24% · enrich 8% · parsing 3% · layout 2%
   llm tokens   41,220,118 total · 100,049 / paper
   references   19,870 refs · 17,102 matched (86%) · 48.2 / paper
@@ -525,8 +525,8 @@ bibr batch report · results/
   counted as such, not as failed (`papers.interrupted` in the JSON).
 - **version** is the bibr that read the papers. A run that you resume after an update
   keeps the papers the old version has finished, and their results can differ from the
-  new ones. The run says so when it starts, and the report then counts the papers of each
-  version. `--force` reads every paper again.
+  new ones. The run says so when it starts and in its table at the end, and the report
+  counts the papers of each version. `--force` reads every paper again.
 - **window** runs from the first start to the last end, on the clock of this computer
   (the JSON has UTC). For a directory that holds several runs, it spans all of them, and
   so does **throughput**, the successful papers per hour of the window.

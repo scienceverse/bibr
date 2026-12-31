@@ -367,7 +367,7 @@ bibr worked. A table rebuilt from the PDF's own text can produce this one.
 
 ```json
 {"code": "TEXT_LAYER_TABLE_REBUILT",
- "message": "1 table(s) were rebuilt from text-layer glyph positions, not read by an OCR model"}
+ "message": "1 table(s) were rebuilt from the positions of the words on the page, not read by a table model"}
 ```
 
 See the [warning codes](../reference/schema.md#warning-codes) for their meanings.

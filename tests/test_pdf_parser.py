@@ -898,7 +898,36 @@ class TestTableParsing:
 
         assert contents.tables == []
         assert [w.code for w in contents.processing_warnings] == [WarningCode.OCR_TABLE_DROPPED]
-        assert contents.processing_warnings[0].message.startswith("1 table region(s)")
+        assert contents.processing_warnings[0].message == (
+            "1 table region could not be read as a table and was left out: page 1"
+        )
+
+    def test_a_table_region_that_is_left_out_says_where_and_what(self, mock_wtpsplit):
+        """A running head that the layout model took for a table looked like a lost table."""
+        head = "<table><tr><td>JOURNAL OF TESTS</td><td>Vole et al</td></tr></table>"
+        box = "<table><tr><td>Supplementary Material 1</td></tr></table>"
+        contents = _parse_and_segment([[_region(0, "table", head)], [_region(0, "table", box)]])
+
+        assert contents.tables == []
+        (warning,) = contents.processing_warnings
+        assert warning.code == WarningCode.OCR_TABLE_DROPPED
+        assert warning.message == (
+            "2 table regions could not be read as a table and were left out: "
+            "page 1 (“JOURNAL OF TESTS Vole et al”), page 2 (“Supplementary Material 1”)"
+        )
+
+    def test_long_and_many_regions_that_are_left_out_stay_one_line(self, mock_wtpsplit):
+        row = "<table><tr><td>" + "word " * 40 + "</td></tr></table>"
+        contents = _parse_and_segment([[_region(0, "table", row)] for _ in range(7)])
+
+        message = contents.processing_warnings[0].message
+        assert message.startswith(
+            "7 table regions could not be read as a table and were left out: "
+        )
+        assert message.endswith(" and 2 more")
+        assert message.count("page ") == 5
+        assert "word word…”" in message
+        assert len(message) < 500
 
     def test_valid_tables_emit_no_drop_warning(self, mock_wtpsplit):
         json_result = [[_region(0, "table", "| A |\n|---|\n| 1 |")]]

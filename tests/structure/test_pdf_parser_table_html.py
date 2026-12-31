@@ -174,7 +174,7 @@ class TestHeaderOnlyTables:
         )
         contents = parser.parse()
         assert len(contents.tables) == 0
-        assert parser._dropped_table_count == 1
+        assert len(parser._dropped_tables) == 1
 
     def test_html_header_only_with_th_is_a_table(self):
         contents = _parse(
@@ -203,4 +203,4 @@ class TestHeaderOnlyTables:
         parser = PDFParser([[_region(0, "table", "<table></table>")]])
         contents = parser.parse()
         assert len(contents.tables) == 0
-        assert parser._dropped_table_count == 1
+        assert len(parser._dropped_tables) == 1

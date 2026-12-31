@@ -168,7 +168,26 @@ def test_render_report_is_compact_and_json_roundtrips():
     assert lines[0] == "bibr batch report · x"
     assert any(line.strip().startswith("papers") and "3 ok · 2 failed" in line for line in lines)
     assert any("1.5 papers/h" in line for line in lines)
-    assert any("p50 20.0s · p90 28.0s · max 30.0s" in line for line in lines)
+    assert any(
+        line.split()
+        == [
+            "per",
+            "paper",
+            "half",
+            "within",
+            "20.0s",
+            "·",
+            "9",
+            "in",
+            "10",
+            "within",
+            "28.0s",
+            "·",
+            "longest",
+            "30.0s",
+        ]
+        for line in lines
+    )
     assert any("reading 80% · extract 15% · enrich 5%" in line for line in lines)
     assert any("4,500 total · 1,500 / paper" in line for line in lines)
     assert any("40 refs · 30 matched (75%)" in line for line in lines)
@@ -252,6 +271,36 @@ def test_a_report_says_when_different_versions_read_the_papers():
     (line,) = [x for x in render_report(report).splitlines() if x.strip().startswith("versions")]
     assert "0.9.6 ×2 · 0.10.0 ×1" in line
     assert "bibr batch --force reads every paper again" in line
+
+
+def test_the_table_of_a_resumed_run_says_what_the_old_version_has_read():
+    """Its own papers have one version. The folder that people count over has two."""
+    rows = [
+        _row("a", run_id="r1", bibr_version="0.9.6"),
+        _row("b", run_id="r1", bibr_version="0.9.6"),
+        _row("c", run_id="r2", bibr_version="0.10.0"),
+    ]
+    report = compute_report(rows, run_id="r2")
+
+    assert report["papers"]["total"] == 1
+    assert report["bibr_versions"] == {"0.10.0": 1}
+    assert report["bibr_versions_in_folder"] == {"0.9.6": 2, "0.10.0": 1}
+    (line,) = [x for x in render_report(report).splitlines() if x.strip().startswith("version")]
+    assert " ".join(line.split()) == (
+        "versions 0.9.6 ×2 · 0.10.0 ×1 in this folder: their results can differ; "
+        "bibr batch --force reads every paper again"
+    )
+
+
+def test_a_run_in_a_folder_of_one_version_names_it_once():
+    rows = [
+        _row("a", run_id="r1", bibr_version="0.10.0"),
+        _row("b", run_id="r2", bibr_version="0.10.0"),
+    ]
+    text = render_report(compute_report(rows, run_id="r2"))
+
+    (line,) = [x for x in text.splitlines() if x.strip().startswith("version")]
+    assert line.split() == ["version", "0.10.0"]
 
 
 def test_a_report_of_an_old_ledger_has_no_version_line():
