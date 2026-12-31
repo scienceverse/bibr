@@ -586,6 +586,27 @@ def _rescue_doi_from_url_field(url: str | None) -> str | None:
     return doi
 
 
+# The number of an arXiv paper: "arXiv:2408.04667", "arXiv preprint arXiv:2301.07597",
+# "arxiv.org/abs/2301.07597v2", "10.48550/arXiv.2301.07597", "CoRR abs/1412.6980", and
+# the older "hep-th/9901001".
+_ARXIV_REF_ID_RE = re.compile(
+    r"(?:\barxiv\.org/(?:abs|pdf)/|\b10\.48550/arxiv\.|\barxiv(?:\s+preprint)?\s*(?::|,\s+abs/)?\s*|\bcorr,?\s+abs/)"
+    r"(?P<id>\d{4}\.\d{4,5}(?:v\d+)?|[a-z-]+(?:\.[a-z]{2})?/\d{7}(?:v\d+)?)(?![\w/])",
+    re.IGNORECASE,
+)
+
+
+def _arxiv_id_from_segment(segment: str | None) -> str | None:
+    """The arXiv number that the reference prints, without its label.
+
+    The parser rarely tags it where it stands in a DOI or a link. Two different
+    numbers are two references run together, and give none.
+    """
+    found = [m.group("id") for m in _ARXIV_REF_ID_RE.finditer(segment or "")]
+    papers = {re.sub(r"v\d+$", "", number.lower()) for number in found}
+    return found[0] if len(papers) == 1 else None
+
+
 # An author-date publication year in parentheses ("(2014)", "(2012a)",
 # "(2014, March)"). It marks the end of the leading author block, so the text
 # before it is the printed byline. Vancouver / numbered styles (bare year at the
@@ -1187,6 +1208,7 @@ def _finalize_reference_fields(fields: dict[str, Any], segment: str | None) -> d
     DOI rescue: a clean printed doi:/doi.org token in the ref's own segment
     covers a DOI the parser under-emitted, but never overrides an emitted one;
     failing that, a resolver link the parser filed under ``url`` gives the DOI.
+    A printed arXiv number fills an empty ``arxiv``.
     Also completes a half-emitted page range from the segment, expands compact
     last pages ("782-92" → "792"), backfills a dropped Vancouver year/container
     from the segment, and migrates/infers ``bib_type``.
@@ -1219,6 +1241,7 @@ def _finalize_reference_fields(fields: dict[str, Any], segment: str | None) -> d
         fields["doi"] = rescued_doi
     else:
         fields["doi"] = emitted_doi or rescued_doi or _rescue_doi_from_url_field(fields.get("url"))
+    fields["arxiv"] = fields.get("arxiv") or _arxiv_id_from_segment(segment)
     fields["last_page"] = _expand_compact_last_page(
         fields.get("first_page"), fields.get("last_page")
     )
