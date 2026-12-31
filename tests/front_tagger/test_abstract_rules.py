@@ -665,6 +665,17 @@ def test_a_leading_abstract_label_is_dropped(printed, read):
     assert _abstract(inp, tags, rules=False) == printed
 
 
+@pytest.mark.parametrize(
+    "printed", ["【摘要】 {}", "[摘 要] {}", "［摘\u3000要］{}", "摘要】 {}", "[Abstract] {}"]
+)
+def test_a_leading_abstract_label_in_brackets_is_dropped(printed):
+    # As Chinese journals print it: two characters, often spaced to the width of three.
+    text = "目的 研究河岸芦苇的生长。方法 九年间每月测量一次。结果 水流越慢，芦苇越高。"
+    inp = tagger_input(TITLE, ("abstract", printed.format(text)))
+    tags = _titled(inp, ("ABSTRACT", printed.format(text)))
+    assert _abstract(inp, tags) == text
+
+
 def test_a_term_opening_the_abstract_under_its_heading_is_kept():
     # The heading is printed above; "Abstract Reed Graphs" is the abstract's subject.
     text = f"Abstract Reed Graphs (ARG) are a way to count reeds. {BODY}."
