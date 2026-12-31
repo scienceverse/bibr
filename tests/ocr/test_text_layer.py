@@ -15,6 +15,7 @@ from bibr.ocr.text_layer import read_text_layer
 from bibr.ocr.text_layer_quality import judge_page, lexical_profile
 from bibr.ocr.text_layer_tables import build_table_html
 from bibr.processing_warnings import WarningCode
+from bibr.utils.inline_markup import SUP
 from tests.document._pdfs import FIXTURES, PAGE_H, PAGE_W, SAMPLE_PAPER, PageSpec, build_pdf, text
 
 
@@ -2056,6 +2057,77 @@ def test_table_words_give_only_digits_the_wider_gap(first, second, start, words)
 
     chars = [(first, 555.3, 420.8, 556.5, 427.8), (second, start, 420.8, start + 1.3, 427.8)]
     assert [w.text for w in _words(chars, height=6.54, width=5.98)] == words
+
+
+_BREAK = [("\r", 789.9, 771.3, 789.9, 771.3), ("\n", 789.9, 771.3, 789.9, 771.3)]
+
+
+@pytest.mark.parametrize(
+    ("chars", "height", "text", "markup"),
+    [
+        (
+            [("χ", 384.82, 721.45, 391.4, 728.67), ("²", 391.57, 719.07, 395.44, 722.81)],
+            7.23,
+            "χ²",
+            "χ²",
+        ),
+        (
+            [("χ", 140.77, 377.72, 146.21, 384.62), ("2", 146.73, 373.86, 150.37, 378.52)],
+            6.64,
+            "χ2",
+            "χ<sup>2</sup>",
+        ),
+        (
+            [("R", 115.61, 833.04, 121.31, 839.22), ("2", 122.05, 830.92, 125.97, 835.0)],
+            6.01,
+            "R2",
+            "R<sup>2</sup>",
+        ),
+        (
+            [
+                ("χ", 789.28, 767.01, 795.08, 773.3),
+                *_BREAK,
+                ("2", 794.91, 763.06, 798.83, 767.14),
+                *_BREAK,
+            ],
+            6.12,
+            "χ2",
+            "χ<sup>2</sup>",
+        ),
+    ],
+    ids=["PLOS", "BMC", "Cambridge", "Cambridge, line break"],
+)
+def test_table_words_keep_a_raised_digit_with_its_letter(chars, height, text, markup):
+    """It overlaps a low letter such as χ by less than half, or pdfium breaks the line there."""
+    from bibr.ocr.text_layer_tables import _words
+
+    scripts = {g[1:]: SUP for g in chars if g[0] == "2"}
+
+    words = _words(chars, height=height, width=0.92 * height, script_by_box=scripts)
+
+    assert [w.text for w in words] == [text]
+    assert (words[0].html_text or words[0].text) == markup
+
+
+@pytest.mark.parametrize(
+    ("between", "digit", "style"),
+    [
+        ([(" ", 391.5, 728.7, 391.5, 728.7)], ("2", 391.57, 719.07, 395.44, 722.81), SUP),
+        ([], ("2", 396.0, 719.07, 399.9, 722.81), SUP),
+        (_BREAK, ("2", 391.57, 719.07, 395.44, 722.81), 0),
+        (_BREAK, ("2", 391.57, 710.1, 395.44, 713.9), SUP),
+        (_BREAK, ("2", 391.57, 729.3, 395.44, 733.1), SUP),
+    ],
+    ids=["a space", "a gap", "not raised", "the row above", "the row below"],
+)
+def test_table_words_take_only_a_raised_digit_right_beside_a_letter(between, digit, style):
+    from bibr.ocr.text_layer_tables import _words
+
+    chars = [("χ", 384.82, 721.45, 391.4, 728.67), *between, digit]
+
+    words = _words(chars, height=7.23, width=6.62, script_by_box={digit[1:]: style})
+
+    assert [w.text for w in words] == ["χ", "2"]
 
 
 def test_table_words_keep_a_high_comma_with_its_number():

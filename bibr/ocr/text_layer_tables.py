@@ -107,6 +107,10 @@ _SAME_GLYPH_TOLERANCE = 0.05
 # A glyph that shares at least this share of its height, or of the word's if that is
 # lower, with the word before it is on the word's line, wherever its centre sits.
 _SAME_LINE_OVERLAP = 0.5
+# A raised digit belongs to the letter before it when at most this share of the median
+# glyph width parts them. A space is wider, from about 0.35.
+_RAISED_DIGIT_GAP = 0.25
+_RAISED_DIGITS = frozenset("²³¹⁰⁴⁵⁶⁷⁸⁹")
 # A column separator is at least this share of the median glyph height wide.
 _MIN_COLUMN_GAP = 0.8
 # Height over width of an A4 page, the shape the gaps above were set on.
@@ -183,6 +187,23 @@ def _cell_html(plain_text: str, word_lines: list[list[_Word]]) -> str:
     return transferred if transferred is not None else html.escape(plain_text)
 
 
+def _is_raised_beside(
+    box: tuple[float, float, float, float], word: _Word, height: float, width: float
+) -> bool:
+    """Whether a raised digit at *box* stands at the upper right corner of *word* ("χ²").
+
+    Its foot reaches the top of a low letter only just, so the two share too little of
+    their height for :data:`_SAME_LINE_OVERLAP`.
+    """
+    x0, y0, _, y1 = box
+    return (
+        word.text[-1].isalpha()
+        and abs(x0 - word.x1) <= _RAISED_DIGIT_GAP * width
+        and y0 < word.y0
+        and word.y0 - 0.1 * height <= y1 < word.y1
+    )
+
+
 def _words(
     chars: Sequence[Glyph],
     height: float,
@@ -195,6 +216,8 @@ def _words(
     word_runs: list[list[tuple[str, int]]] | None = [] if script_by_box else None
     current: _Word | None = None
     current_runs: list[tuple[str, int]] | None = None
+    # The word that a line break of the text layer has just ended.
+    broken: _Word | None = None
     last_box: tuple[float, float, float, float] | None = None
     for ch, x0, y0, x1, y1 in chars:
         # PDFium marks line-end hyphens with U+FFFE, which breaks R text matching.
@@ -202,11 +225,28 @@ def _words(
         if "\ufffe" in ch:
             ch = ch.replace("\ufffe", "-")
         if not ch or ch.isspace() or x1 <= x0 or y1 <= y0:
+            broken = (current or broken) if ch in {"\r", "\n"} else None
             current = None
             current_runs = None
             last_box = None
             continue
         box = (x0, y0, x1, y1)
+        script = (
+            script_by_box.get((round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)), 0)
+            if script_by_box
+            else 0
+        )
+        # PDFium breaks the line before a digit that is raised high enough.
+        before = current or broken
+        broken = None
+        raised = (
+            before is not None
+            and (ch in _RAISED_DIGITS or (ch.isdigit() and bool(script & SUP)))
+            and _is_raised_beside(box, before, height, width)
+        )
+        if raised and current is None:
+            current = before
+            current_runs = word_runs[-1] if word_runs else None
         # One glyph that stands for several chars (an "fi" or "ffl" ligature) comes
         # as those chars with the glyph's box each: the second starts where the
         # first did, which is no step back along the line.
@@ -214,7 +254,7 @@ def _words(
             abs(a - b) <= _SAME_GLYPH_TOLERANCE for a, b in zip(box, last_box, strict=True)
         )
         last_box = box
-        if current is not None and not same_glyph:
+        if current is not None and not same_glyph and not raised:
             same_line = abs((y0 + y1) / 2.0 - current.y_centre) <= _ROW_CENTRE_TOLERANCE * height
             if not same_line:
                 overlap = min(y1, current.y1) - max(y0, current.y0)
@@ -244,11 +284,6 @@ def _words(
             if not same_line or gap > limit or gap < -_WORD_GAP * width:
                 current = None
                 current_runs = None
-        script = (
-            script_by_box.get((round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2)), 0)
-            if script_by_box
-            else 0
-        )
         if current is None:
             current = _Word(ch, x0, y0, x1, y1)
             words.append(current)
