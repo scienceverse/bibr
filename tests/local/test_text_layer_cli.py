@@ -420,6 +420,27 @@ def test_doctor_names_what_reading_a_scan_lacks_here(monkeypatch):
     assert "--ocr local" not in message
 
 
+def test_doctor_names_one_page_where_several_programs_could_read_a_scan(monkeypatch):
+    """On a Mac four programs could: what each of them lacks is no answer to what to do."""
+    from bibr.local.cli import _check_ocr_backend
+
+    monkeypatch.setattr(
+        "bibr.ocr.registry.automatic_chain_blockers",
+        lambda *a, **k: ["paddle-mlx-vlm: uv is not on PATH", "glm-llama: llama.cpp is missing"],
+    )
+    monkeypatch.setattr("bibr.ocr.registry.first_startable", lambda candidates: None)
+    rec = _Recorder()
+
+    _check_ocr_backend(rec.ok, rec.warn, rec.fail, text_layer=True)
+
+    kind, message, _ = rec.calls[-1]
+    assert kind == "ok"
+    assert message == (
+        "Scanned PDFs: local OCR is not set up (optional). "
+        "Step by step: https://bibr.org/guides/scans/"
+    )
+
+
 def test_doctor_reports_the_text_layer_for_a_fast_run_that_chose_no_route(monkeypatch):
     """Whatever OCR_BACKEND would resolve to here, a fast run with none set reads the text layer."""
     from bibr.local.cli import _check_ocr_backend

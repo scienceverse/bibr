@@ -42,6 +42,7 @@ from typing import Any
 from bibr.local.cli import _format_validation_line, ui
 from bibr.local.cli.process import (
     _ROUTINE_NOTES,
+    _review_counts,
     incomplete_part,
     incomplete_parts,
     processing_notes,
@@ -498,7 +499,7 @@ def _failed_papers_line(folder: Path) -> str | None:
 
 
 def _print_results(console, folder: Path, total: int, papers: list[dict[str, Any]]) -> None:
-    """The papers of a folder of results: name, title and what may be missing."""
+    """The papers of a folder of results: name, title and what to look at."""
     from rich.markup import escape
 
     console.print(
@@ -512,10 +513,15 @@ def _print_results(console, folder: Path, total: int, papers: list[dict[str, Any
         title = title if isinstance(title, str) and title else "no title"
         if len(title) > _TITLE_WIDTH:
             title = title[: _TITLE_WIDTH - 1].rstrip() + "…"
-        parts = incomplete_parts(paper)
-        gap = f"   ! {', '.join(parts)} may be incomplete" if parts else ""
+        marks = []
+        if parts := incomplete_parts(paper):
+            marks.append(f"! {', '.join(parts)} may be incomplete")
+        if review := _review_counts(paper):
+            marks.append(f"{ui.SEP} {review}")
         console.print(
-            f"  {paper['paper_id']:<{width}}   {title}{gap}", markup=False, soft_wrap=True
+            f"  {paper['paper_id']:<{width}}   {'   '.join([title, *marks])}",
+            markup=False,
+            soft_wrap=True,
         )
     if total > len(papers):
         console.print(f"  … and {total - len(papers)} more", markup=False)

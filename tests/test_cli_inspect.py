@@ -770,6 +770,32 @@ def test_a_paper_with_a_gap_is_marked_in_the_list(tmp_path, capsys):
     assert "tables" in marked[0]
 
 
+def test_a_paper_with_warnings_is_marked_in_the_list(tmp_path, capsys):
+    """``bibr chew`` counts such papers, so the list of the folder says which ones they are."""
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path, as_json=True)
+    issue = {"code": "VAL_AUTHOR_SUSPECT", "severity": "warning", "message": "check"}
+    for name, issues in (("adams-2024", []), ("brown-2025", [issue])):
+        path = results / f"{name}.json"
+        paper = json.loads(path.read_text(encoding="utf-8"))
+        paper["extraction"]["validation"] = {
+            "errors": 0,
+            "warnings": len(issues),
+            "issues": issues,
+        }
+        path.write_text(json.dumps(paper), encoding="utf-8")
+
+    assert run_inspect(str(results)) == 0
+    marked = [line for line in capsys.readouterr().out.splitlines() if "to review" in line]
+
+    assert len(marked) == 1
+    assert "brown-2025" in marked[0]
+    assert marked[0].endswith("1 warning to review (authors)")
+
+
 def test_a_folder_without_results_is_a_one_line_error(tmp_path, capsys):
     from bibr.local.inspect import run_inspect
 

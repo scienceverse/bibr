@@ -150,11 +150,11 @@ def _scan_reading_line(settings, llm_backend: str | None) -> str:
             f"({runtime.backend} can start here)"
         )
     blockers = automatic_chain_blockers(settings, llm_backend=llm_backend)
-    # One reason needs no backend name in front of it.
-    reasons = blockers if len(blockers) > 1 else [blockers[0].partition(": ")[2]]
+    # Where several programs could read a scan, the page says which one to install here.
+    # A run with ``--ocr local`` that cannot start still names what each of them lacks.
+    reason = f"{blockers[0].partition(': ')[2].rstrip('.')}. " if len(blockers) == 1 else ""
     return (
-        "Scanned PDFs: local OCR is not set up (optional). "
-        f"{'; '.join(reason.rstrip('.') for reason in reasons)}. "
+        f"Scanned PDFs: local OCR is not set up (optional). {reason}"
         f"Step by step: {LOCAL_OCR_SETUP_URL}"
     )
 

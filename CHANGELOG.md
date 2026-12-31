@@ -445,9 +445,9 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
 - **A result with a gap is not called clean.** When a table could not be read, or references seem to be
   missing, `bibr chew` and `bibr inspect` name the part that may be incomplete. `bibr inspect` also names
   up to ten authors, not three, and shows the publication date and the first and last reference.
-- **`bibr inspect results/`** lists the papers of a batch, marks those that may lack something and names
-  those that failed. `--paper-id` shows one of them. By default a batch writes tables, and `bibr inspect`
-  could not read them.
+- **`bibr inspect results/`** lists the papers of a batch, marks those that may lack something or have a
+  warning to review, and names those that failed. `--paper-id` shows one of them. By default a batch
+  writes tables, and `bibr inspect` could not read them.
 - **A table that could not be read** is named with its page and its first words, so you see whether it was a
   table at all. bibr said only how many there were.
 - The report of `bibr batch` says in words how long the papers took ("half within 39.2s"; it was `p50`), and
