@@ -1,27 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="bibr">
-  <!-- A drawing, not the 🦫 emoji: systems without that emoji showed an empty box. -->
-  <g fill="#7b4b2a">
-    <circle cx="22" cy="27" r="12"/>
-    <circle cx="78" cy="27" r="12"/>
-  </g>
-  <g fill="#c58a5c">
-    <circle cx="22" cy="27" r="6"/>
-    <circle cx="78" cy="27" r="6"/>
-  </g>
-  <path fill="#99613a" d="M50 12c22 0 38 14 38 36S73 86 50 86 12 70 12 48s16-36 38-36z"/>
-  <g fill="#fff" stroke="#8a5a36" stroke-width="1.5">
-    <rect x="40" y="70" width="10" height="22" rx="2.5"/>
-    <rect x="50" y="70" width="10" height="22" rx="2.5"/>
-  </g>
-  <path fill="#dcae80" d="M50 51c15 0 26 6 26 15s-11 14-26 14-26-5-26-14 11-15 26-15z"/>
-  <path fill="none" stroke="#5b371f" stroke-width="2.5" stroke-linecap="round" d="M50 60v7M37 71c5 4 10 3 13-1 3 4 8 5 13 1"/>
-  <path fill="#33200f" d="M50 48c6 0 10 2 10 6s-5 8-10 8-10-4-10-8 4-6 10-6z"/>
-  <g fill="#33200f">
-    <circle cx="32" cy="42" r="5"/>
-    <circle cx="68" cy="42" r="5"/>
-  </g>
-  <g fill="#fff">
-    <circle cx="33.8" cy="40.2" r="1.6"/>
-    <circle cx="69.8" cy="40.2" r="1.6"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <text y="75" font-size="70">🦫</text>
 </svg>
