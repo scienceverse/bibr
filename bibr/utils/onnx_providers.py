@@ -21,6 +21,7 @@ import re
 import shutil
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import uuid
@@ -286,6 +287,10 @@ def import_onnxruntime(feature: str = "ONNX Runtime inference"):
             "`uv sync` without `--extra gpu` does after a GPU install), since the two "
             f"share the onnxruntime/ directory. {onnxruntime_repair_hint()}"
         )
+    # Sessions set a level of their own. At its default, the general log prints a dozen
+    # lines about "ScatterND" each time the layout model opens on an NVIDIA card.
+    with contextlib.suppress(AttributeError):
+        ort.set_default_logger_severity(3)
     return ort
 
 
@@ -1371,6 +1376,33 @@ def _open_cached_graph(ort, cached: Path, options, providers, *, use_direct_buff
 # in-thread test hooks (test_two_processes_write_at_once) never deadlock.
 _CACHE_BUILD_LOCK = threading.RLock()
 
+_save_failure_said = False
+
+
+def _say_save_failure(exc: Exception, model_path: Path, tmp_dir: Path) -> None:
+    """Say once per process that the optimized copies cannot be saved: every model hits it."""
+    global _save_failure_said
+    logger.debug("ORT graph cache write failed for %s", model_path, exc_info=exc)
+    if _save_failure_said:
+        return
+    _save_failure_said = True
+    reason: Exception = exc
+    if not isinstance(exc, OSError):
+        # ONNX Runtime only says that it failed to write. Its cut file still fills
+        # the disk, so the system refuses the next write too and says why.
+        try:
+            with tempfile.TemporaryFile(dir=tmp_dir) as probe:
+                probe.write(bytes(1 << 20))
+        except OSError as refused:
+            reason = refused
+    text = getattr(reason, "strerror", None) or str(reason)
+    logger.warning(
+        "bibr could not save its optimized copies of the models in %s (about 3 GB): %s. "
+        "It still works, but opening the models takes longer each time.",
+        tmp_dir.parent,
+        textwrap.shorten(text, 160, placeholder=" …"),
+    )
+
 
 def _write_cached_graph(
     ort,
@@ -1433,9 +1465,7 @@ def _write_cached_graph(
         except Exception as exc:  # noqa: BLE001 — a full disk must not fail model load
             with contextlib.suppress(OSError):
                 weights.unlink()
-            logger.warning(
-                "ORT graph cache write failed for %s (%s); opening it uncached", model_path, exc
-            )
+            _say_save_failure(exc, model_path, tmp_dir)
             return None
         finally:
             options.optimized_model_filepath = ""

@@ -34,6 +34,7 @@ _INPUT = np.ones((1, _N), np.float32)
 def cache(monkeypatch, tmp_path) -> Path:
     monkeypatch.delenv("BIBR_ORT_GRAPH_CACHE", raising=False)
     monkeypatch.setenv("BIBR_ORT_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(onnx_providers, "_save_failure_said", False, raising=False)
     return tmp_path / "cache"
 
 
@@ -151,6 +152,10 @@ def test_two_processes_write_at_once(cache, source, monkeypatch, moment, pairs):
     assert len(list(cache.glob("*.onnx"))) == pairs
 
 
+def _warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
 def _full_disk(fd) -> None:
     raise OSError(errno.ENOSPC, "No space left on device")
 
@@ -168,8 +173,65 @@ def test_a_failed_write_leaves_nothing_behind(cache, source, monkeypatch, caplog
     monkeypatch.setattr(os, call, failure)
 
     assert _is_right(_open(source))
-    assert "opening it uncached" in caplog.text
+    assert "It still works" in caplog.text
     assert not list(cache.iterdir())
+
+
+def test_a_full_disk_is_said_once_and_in_one_line(cache, source, monkeypatch, caplog):
+    """Every model hits the same full disk."""
+    monkeypatch.setattr(os, "fsync", _full_disk)
+    second = source.with_name("second.onnx")
+    second.write_bytes(source.read_bytes())
+
+    with caplog.at_level("WARNING", logger="bibr"):
+        assert _is_right(_open(source))
+        assert _is_right(_open(second))
+
+    assert _warnings(caplog) == [
+        f"bibr could not save its optimized copies of the models in {cache} (about 3 GB): "
+        "No space left on device. It still works, but opening the models takes longer each time."
+    ]
+
+
+def test_the_system_says_why_onnx_runtime_could_not_write(cache, source, monkeypatch, caplog):
+    """ONNX Runtime writes the weights itself, and its error names a C++ function, not the disk."""
+    open_session = ort.InferenceSession
+
+    def no_room(path, sess_options=None, **options):
+        if sess_options is not None and sess_options.optimized_model_filepath:
+            raise RuntimeError("[ONNXRuntimeError] : 1 : FAIL : graph.cc:5468 Failed to write")
+        return open_session(path, sess_options=sess_options, **options)
+
+    def over_quota(**_):
+        raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+    monkeypatch.setattr(ort, "InferenceSession", no_room)
+    monkeypatch.setattr(onnx_providers.tempfile, "TemporaryFile", over_quota)
+
+    with caplog.at_level("WARNING", logger="bibr"):
+        assert _is_right(_open(source))
+
+    (said,) = _warnings(caplog)
+    assert "(about 3 GB): Disk quota exceeded. It still works" in said
+
+
+def test_an_error_that_is_not_about_the_disk_is_cut_to_one_line(cache, source, monkeypatch, caplog):
+    open_session = ort.InferenceSession
+
+    def broken(path, sess_options=None, **options):
+        if sess_options is not None and sess_options.optimized_model_filepath:
+            raise RuntimeError("unknown operator\n" + "at graph.cc " * 60)
+        return open_session(path, sess_options=sess_options, **options)
+
+    monkeypatch.setattr(ort, "InferenceSession", broken)
+
+    with caplog.at_level("WARNING", logger="bibr"):
+        assert _is_right(_open(source))
+
+    (said,) = _warnings(caplog)
+    assert "(about 3 GB): unknown operator at graph.cc" in said
+    assert "\n" not in said
+    assert len(said) < 400 + len(str(cache))
 
 
 def test_a_graph_that_never_loads_leaves_nothing_behind(cache, source, monkeypatch):
