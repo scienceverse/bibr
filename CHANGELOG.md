@@ -216,6 +216,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - Reference lists hold fewer invented lines. When a page is scanned a little askew, the box of a reference
   cuts the next line in half, and the OCR model made up the rest: a second entry, or a wrong DOI in front
   of the next one.
+- Where the OCR model repeats itself up to its limit ("10.1038/s0000100000…"), bibr reads the part of the
+  page again in two halves. If that does not help, it keeps the text before the repetition and says so.
+  Before, the rest of a reference list was lost there, and the repetition became a DOI.
 - Surnames end where the paper prints their end: `Marshalld,e` is Marshall. This also holds for
   `--llm` with PDFs.
 
