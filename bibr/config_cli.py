@@ -424,6 +424,11 @@ def _cmd_show(args: argparse.Namespace, console) -> int:
             cells.append(escape(_format_source(prov)))
         table.add_row(*cells)
     console.print(table)
+    if show_all:
+        console.print(
+            "[dim]Most of these take effect only with --xl, --llm, --ocr or --crossref. "
+            "bibr chew paper.pdf --dry-run shows what a run would use.[/dim]"
+        )
     if any(doc.is_secret for doc, _, _ in rows):
         console.print("[dim]Secret values are always redacted.[/dim]")
     return 0

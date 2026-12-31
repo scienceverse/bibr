@@ -196,6 +196,27 @@ def _dry_run_ocr_candidates(config: ResolvedRunConfig):
     )
 
 
+def _dry_run_ocr_lines(config: ResolvedRunConfig) -> list[str]:
+    """Which OCR runs where: one line, and one more for each runtime that ``--ocr local`` tries."""
+
+    def identity(backend: str, model: str, profile: str | None) -> str:
+        return f" {ui.SEP} ".join([backend, model, *([f"profile {profile}"] if profile else [])])
+
+    candidates = _dry_run_ocr_candidates(config)
+    device = _dry_run_device_label(config)
+    if config.ocr_backend != "paddle":
+        model = _dry_run_ocr_model(config)[0]
+        profile = config.ocr_profile or candidates[0].profile
+        return [f"{identity(config.ocr_backend, model, profile)} {ui.SEP} {device}"]
+    return [
+        f"local (the first of these that starts) {ui.SEP} {device}",
+        *(
+            f"{index}. {identity(each.backend, each.model, config.ocr_profile or each.profile)}"
+            for index, each in enumerate(candidates, start=1)
+        ),
+    ]
+
+
 def _dry_run_device_label(config: ResolvedRunConfig) -> str:
     """Device the real run would select — same probe ``bibr doctor`` reports."""
     if config.device:
@@ -852,28 +873,10 @@ def _print_dry_run_plan(
 
     # Model names and paths come from the user: a "[/x]" in one would raise
     # MarkupError.
-    model_label = escape(_dry_run_ocr_model(config)[0])
     ui.section(out, "Plan")
     out.print(ui.kv("mode", escape(_dry_run_mode_label(config))), soft_wrap=True)
-    out.print(
-        ui.kv(
-            "ocr",
-            f"{config.ocr_backend} {ui.SEP} {model_label} {ui.SEP} {_dry_run_device_label(config)}",
-        )
-    )
-    candidates = _dry_run_ocr_candidates(config)
-    if config.ocr_backend == "paddle":
-        out.print("  OCR backend: paddle (automatic)")
-        for index, candidate in enumerate(candidates, start=1):
-            out.print(
-                escape(f"  {index}. {candidate.backend} | {candidate.model} | {candidate.profile}")
-            )
-    else:
-        candidate = candidates[0]
-        out.print(f"  OCR backend: {escape(candidate.backend)}")
-    out.print(f"  OCR model: {model_label}")
-    profile_label = config.ocr_profile or candidates[0].profile or "none (no OCR model)"
-    out.print(f"  OCR profile: {escape(profile_label)}")
+    for index, line in enumerate(_dry_run_ocr_lines(config)):
+        out.print(ui.kv("" if index else "ocr", escape(line)), soft_wrap=True)
     out.print(ui.kv("llm", _dry_run_llm_label(config)))
     from bibr.run_mode import describe_ref_strategies
 

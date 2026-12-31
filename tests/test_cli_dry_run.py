@@ -115,11 +115,11 @@ async def test_dry_run_paddle_automatic_chain_lists_ordered_exact_identities(
     await _run_process(args)
 
     out = capsys.readouterr().out
-    assert "OCR backend: paddle (automatic)" in out
-    assert "1. paddle-rapid-mlx | mlx-community/PaddleOCR-VL-1.8-8bit | paddle" in out
-    assert "2. paddle-mlx-vlm | mlx-community/PaddleOCR-VL-1.8-8bit | paddle" in out
-    assert "3. glm-rapid-mlx | mlx-community/GLM-OCR-8bit | glm" in out
-    assert "4. glm-llama | ggml-org/GLM-OCR-GGUF:Q8_0 | glm" in out
+    assert "local (the first of these that starts)" in out
+    assert "1. paddle-rapid-mlx · mlx-community/PaddleOCR-VL-1.8-8bit · profile paddle" in out
+    assert "2. paddle-mlx-vlm · mlx-community/PaddleOCR-VL-1.8-8bit · profile paddle" in out
+    assert "3. glm-rapid-mlx · mlx-community/GLM-OCR-8bit · profile glm" in out
+    assert "4. glm-llama · ggml-org/GLM-OCR-GGUF:Q8_0 · profile glm" in out
 
 
 async def test_dry_run_url_only_uses_paddle_served_model_and_profile(tmp_path, capsys, monkeypatch):
@@ -136,9 +136,7 @@ async def test_dry_run_url_only_uses_paddle_served_model_and_profile(tmp_path, c
     await _run_process(args)
 
     out = capsys.readouterr().out
-    assert "OCR backend: paddle-http" in out
-    assert "OCR model: paddle-ocr-vl-1.8" in out
-    assert "OCR profile: paddle" in out
+    assert "ocr        paddle-http · paddle-ocr-vl-1.8 · profile paddle" in out
 
 
 async def test_dry_run_lists_first_five_and_more_marker(tmp_path, capsys):

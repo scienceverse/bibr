@@ -28,8 +28,9 @@ bibr chew paper.pdf --standard --no-ocr --no-crossref -o paper.json
 - **`--no-crossref`** disables enrichment even if `CROSSREF_ENRICH=true` is saved.
 - **Offline use.** `bibr models download` fetches all models, so that no paper needs
   the internet later. See [Work without internet](offline.md). The setting
-  `HF_HUB_OFFLINE` controls model downloads only. It leaves OCR, LLM and enrichment
-  choices unchanged.
+  `HF_HUB_OFFLINE` controls model downloads only, also those of the programs that bibr
+  starts for `--ocr local` and `--llm local`. It leaves OCR, LLM and enrichment choices
+  unchanged: `--crossref` still asks Crossref.
 
 Use `bibr config show --sources` to check settings inherited from your shell
 and `.env` files. [Configuration](configuration.md#pick-a-mode) explains how
@@ -133,8 +134,9 @@ builds on:
 
 - **ONNX Runtime**, which runs the local models, by default reports to Microsoft
   which models it opens, how fast they run, its errors and the operating system,
-  with an identifier of the computer. bibr sets `ORT_DISABLE_TELEMETRY=1` before it
-  loads ONNX Runtime. bibr 0.9.6 and earlier did not: set the variable yourself there.
+  with an identifier of the computer. bibr turns this off since version 0.10.0
+  (`bibr --version` shows yours). With an older bibr, set the environment variable
+  `ORT_DISABLE_TELEMETRY=1` yourself, or update.
 - **vLLM** servers that bibr starts (`VLLM_NO_USAGE_STATS`). A vLLM server you run
   yourself keeps vLLM's default.
 - **Gradio**, in the web demo (`GRADIO_ANALYTICS_ENABLED`).

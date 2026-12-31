@@ -57,6 +57,10 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   models first: run `bibr models download` while it is online, or copy them there
   ([Work without internet](https://bibr.org/guides/offline/)).
 - The first run can take up to a minute longer, because bibr writes new optimized model graphs.
+- Numbers change when you read the same papers again, so compare only papers that one version has read.
+  Over 420 open papers in Standard mode, this version finds 3% more citations in the text, 4% more
+  statistics and 9% more figures with their label than 0.9.5. In all, it gives 3 to 4% fewer tables and
+  figures, because their pieces are now joined. `bibr inspect` shows which version read a paper.
 - Papers in the OCR cache are read again once. If you pin `CACHE_VERSION` for `bibr serve`,
   change it.
 - The export stays at schema 13.0. Text IDs can change when you process a paper again. `xref`
@@ -365,7 +369,7 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   and citations that a page break cuts in two. Citations in captions and footnotes are linked, and so
   are the figures and tables they name.
 - **arXiv numbers.** `arxiv` in `bib` holds the number wherever a reference prints it, also in a DOI or a link.
-  It stayed empty in 184 of 185 such references of 420 papers.
+  It stayed empty in 185 of 186 such references of 420 papers.
 - **"et al." stays.** Where a reference shortens its authors, `authors` in `bib` ends in "et al." as printed. bibr
   left it out in one of eight references, and a list of the first three names looked like all of them.
 - **Authors of cited works.** Surnames keep their particles and all their words ("A. Van Doe", "B. Roe Poe").
@@ -418,6 +422,10 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   from the same version.
 - **Without internet, or while Hugging Face is down**, `--ocr` and `--xl --llm local` also start on a large
   NVIDIA card, with the models that are on the computer. vLLM asks for them online at each start, and gave up.
+- **llama.cpp asks nobody for the scan model that you have.** It asked Hugging Face for a newer one at each
+  start, also with `HF_HUB_OFFLINE=true`, and waited five seconds for an answer when there was no internet.
+- A scan shows how many minutes are left. In a container that may use only some of the processors, scans are
+  faster: two pages took 134 seconds, not 176, with 4 processors of a laptop.
 - A run on an NVIDIA card no longer begins with a dozen yellow lines about "ScatterND".
 - bibr says "Starting..." at once. On a slow computer, nothing was to be seen for up to 20 seconds.
 - **A result with a gap is not called clean.** When a table could not be read, or references seem to be
@@ -425,6 +433,13 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   up to ten authors, not three, and shows the publication date and the first and last reference.
 - **`bibr inspect results/`** lists the papers of a batch and marks those that may lack something.
   `--paper-id` shows one of them. By default a batch writes tables, and `bibr inspect` could not read them.
+- **A table that could not be read** is named with its page and its first words, so you see whether it was a
+  table at all. bibr said only how many there were.
+- The report of `bibr batch` says in words how long the papers took ("half within 39.2s"; it was `p50`), and
+  which versions of bibr have read the papers of the folder.
+- `--dry-run` says once which OCR would run. `bibr doctor` shows when downloads are off, and
+  `bibr config show --all` says that most settings take effect only with a flag. For a PDF with a password,
+  bibr says how to save a copy without it.
 - Formulas no longer print "Dropping expression with unknown comparator", which looked like a lost p-value.
 - When the disk is full, bibr says once, in one line, that it could not save its optimized copies of the
   models, and where. It printed several lines of C++ for each model.

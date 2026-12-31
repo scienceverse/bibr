@@ -355,6 +355,8 @@ def test_show_all_includes_defaults(env_chain, monkeypatch, capsys):
     assert exit_code == 0
     assert "CROSSREF_RATE_LIMIT_RPM" in out
     assert "CROSSREF_API_EMAIL" in out
+    # LLM_PROVIDER=google looks as if every paper went to Google.
+    assert "bibr chew paper.pdf --dry-run shows what a run would use" in out
 
 
 def test_show_sources_reports_env_vs_dotenv_vs_default(env_chain, monkeypatch, capsys):
