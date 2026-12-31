@@ -1272,6 +1272,36 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Leave out both reference-check notes and --prefer record source notes",
     )
 
+    # --- statistics subcommand ---
+    statistics_parser = sub.add_parser(
+        "statistics",
+        help="write the statistics of saved exports, with their sentences, as a CSV file",
+        description=(
+            "Write one row for each statistic that the text of a paper reports (p, t, F, a "
+            "confidence interval, ...), with the paper, the page, the section and the "
+            "sentence, as a CSV file for Excel, LibreOffice or R. Numbers that are printed "
+            "only in a table are not in it. "
+            "Pass saved export files, a directory of exports or Parquet tables, "
+            "or a batch directory."
+        ),
+    )
+    statistics_parser.add_argument(
+        "inputs", nargs="+", help="Export files, directories or Parquet tables"
+    )
+    statistics_parser.add_argument(
+        "-o",
+        "--out",
+        "--output",
+        dest="out",
+        default=None,
+        help="Output file, such as statistics.csv (default: standard output)",
+    )
+    statistics_parser.add_argument(
+        "--p-values",
+        action="store_true",
+        help="Only the p-values, whatever the paper calls them (p, P, p-value, p_FDR, P for trend)",
+    )
+
     # --- export-json subcommand ---
     export_json_parser = sub.add_parser(
         "export-json",

@@ -138,6 +138,7 @@ bibr batch papers/ --out corpus/       # resumable Parquet parts in corpus/table
 bibr export-json corpus/ -o exports/   # latest version of each paper as JSON
 bibr tables results/ --out tables/     # JSON results → one Parquet file per table
 bibr references results/ -o refs.bib   # reference lists → BibTeX (.ris, CSL-JSON .json)
+bibr statistics results/ -o stats.csv  # every reported statistic with its sentence → CSV
 ```
 
 For per-paper JSON and one Parquet file per table in the same run, use

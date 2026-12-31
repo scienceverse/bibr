@@ -565,6 +565,10 @@ def _main():
             from bibr.local.cli.references import run_references
 
             sys.exit(run_references(args))
+        elif args.command == "statistics":
+            from bibr.local.cli.statistics_csv import run_statistics
+
+            sys.exit(run_statistics(args))
         elif args.command == "mcp":
             try:
                 from bibr.mcp_server import run_mcp

@@ -245,12 +245,17 @@ reported statistic across the corpus, join on **both** `paper_id` and
 stats = pd.read_parquet("tables/stat.parquet")
 text = pd.read_parquet("tables/text.parquet")
 reported = stats.merge(
-    text[["paper_id", "text_id", "page_number", "text"]],
+    text[["paper_id", "text_id", "kind", "page_number", "text"]],
     on=["paper_id", "text_id"],
     validate="many_to_one",
 )
-print(reported[["paper_id", "verbatim", "page_number", "text"]].head())
+results = reported[reported["kind"].isin(["body", "abstract"])]
+print(results[["paper_id", "verbatim", "page_number", "text"]].head())
 ```
+
+The rows left out come from captions and notes. There, `* p < .05` explains the
+stars of a table and is no result. `bibr statistics results/ -o statistics.csv`
+writes the same list, with its place, as a [spreadsheet](../getting-started/output.md#a-spreadsheet-of-the-statistics).
 
 Each paper needs a unique `paper_id`. For files with the same stem, process
 them in one batch or give each single-file call its own `paper_id=`.
