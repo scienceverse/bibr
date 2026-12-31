@@ -542,8 +542,19 @@ def _failed_paper_reason(folder: Path, paper_id: str) -> str | None:
                 f"{folder} has no export for {paper_id!r} because it failed ({code}). "
                 f"The reasons: {command}"
             )
-    if paper_id in (failures.get("unfinished") or ()):
-        state = "is still in progress" if failures.get("in_progress") else "ended without a verdict"
+    in_progress_names = set(failures.get("in_progress_papers") or ())
+    unfinished_names = set(failures.get("unfinished_papers") or ())
+    if paper_id in in_progress_names:
+        return (
+            f"{folder} has no export for {paper_id!r} (is still in progress). "
+            f"The details: {command}"
+        )
+    if paper_id in unfinished_names or paper_id in (failures.get("unfinished") or ()):
+        state = (
+            "is still in progress"
+            if (not unfinished_names and failures.get("in_progress"))
+            else "ended without a verdict"
+        )
         return f"{folder} has no export for {paper_id!r} ({state}). The details: {command}"
     return None
 

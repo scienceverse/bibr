@@ -91,7 +91,10 @@ def run_references(args: Any) -> int:
     except NoExportsError as exc:
         warn_skipped(console, exc.skipped)
         warn_failed_in_inputs(console, list(args.inputs or []))
-        ui.error(console, "No bibr exports among the inputs; nothing written.")
+        if "no references found" in str(exc):
+            ui.error(console, escape(str(exc)))
+        else:
+            ui.error(console, "No bibr exports among the inputs; nothing written.")
         return 1
     except (OSError, ValueError) as exc:
         ui.error(console, escape(str(exc).splitlines()[0]))

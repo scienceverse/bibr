@@ -524,3 +524,82 @@ def test_export_clis_warn_about_failed_and_unfinished_papers_when_folder_has_no_
             != 0
         )
         assert needle in capsys.readouterr().err
+
+
+def test_retry_failed_actually_refreshes_paper_capped_in_force_pass(tmp_path, monkeypatch):
+    """After 3 kills in a --force pass and a plain resume that recommends --retry-failed,
+    running --retry-failed must actually run and refresh the paper."""
+    import io
+
+    import bibr.batch.runner as runner
+    from bibr.batch.publication import RUN_INFO_FILENAME
+
+    pdf = _pdf(tmp_path / "papers" / "k.pdf", b"k")
+    out = tmp_path / "out"
+    read: list[str] = []
+
+    def chew(paths, _batch_size):
+        read.extend(p.stem for p in paths)
+        return [_fake_result(p.stem) for p in paths]
+
+    def run_one(**opts) -> str:
+        monkeypatch.setattr(runner, "open_chew_many", lambda _local: chew)
+        buf = io.StringIO()
+        run_batch(
+            BatchOptions(
+                inputs=[str(pdf)], out=out, output_format="json", local=LocalOptions(), **opts
+            ),
+            console=Console(file=buf, width=200, no_color=True),
+        )
+        return buf.getvalue()
+
+    run_one()
+    ledger = Ledger(out / LEDGER_FILENAME)
+    ids = [f"rf{n}" for n in range(MAX_UNSETTLED_FAILURES)]
+    for rid in ids:
+        ledger.start(
+            BatchItem(pdf, "k", "k"),
+            context=LedgerContext(
+                run_id=rid, executor="local", bibr_version="0.10.0", build_sha=None
+            ),
+        )
+    info = json.loads((out / RUN_INFO_FILENAME).read_text(encoding="utf-8"))
+    info["force_pass"] = {"run_ids": ids, "paper_ids": ["k"], "completed": False}
+    (out / RUN_INFO_FILENAME).write_text(json.dumps(info), encoding="utf-8")
+
+    # Plain resume skips k, recommends --retry-failed, and keeps force_pass open for retry.
+    read.clear()
+    plain_out = " ".join(run_one().split())
+    assert "1 failed paper skipped" in plain_out
+    assert "--retry-failed" in plain_out
+    assert read == []
+
+    # Explicit --retry-failed runs and refreshes k, clearing process_killed from report.
+    run_one(retry_failed=True)
+    assert read == ["k"]
+    rep = compute_report(ledger.read(started=True), active_lock=False)
+    assert rep["papers"]["ok"] == 1 and rep["papers"]["failed"] == 0
+    assert "nothing to do" in run_one()
+
+
+def test_inspect_paper_reason_distinguishes_dead_unfinished_from_live_in_progress(tmp_path):
+    """In a locked folder with dead paper A and live paper B, inspect distinguishes each."""
+    from bibr.batch.publication import RUN_INFO_FILENAME
+    from bibr.local.inspect import _failed_paper_reason
+
+    out = tmp_path / "mixed-live"
+    out.mkdir()
+    (out / LEDGER_FILENAME).write_text(
+        json.dumps({"paper_id": "a", "status": "started", "run_id": "r_old", "attempt": 1})
+        + "\n"
+        + json.dumps({"paper_id": "b", "status": "started", "run_id": "r_live", "attempt": 1})
+        + "\n",
+        encoding="utf-8",
+    )
+    (out / RUN_INFO_FILENAME).write_text(json.dumps({"run_id": "r_live"}), encoding="utf-8")
+
+    with out_dir_lock(out):
+        reason_a = _failed_paper_reason(out, "a")
+        reason_b = _failed_paper_reason(out, "b")
+    assert reason_a is not None and "ended without a verdict" in reason_a
+    assert reason_b is not None and "is still in progress" in reason_b

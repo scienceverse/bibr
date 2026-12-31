@@ -185,3 +185,53 @@ def test_zero_reference_paper_and_invalid_mapping_do_not_wipe_existing_bibliogra
     opt_out = write_references(no_refs, target, require_exports=False)
     assert (opt_out.papers, opt_out.references) == (1, 0)
     assert target.read_bytes() != original_bytes
+
+
+@pytest.mark.parametrize("suffix", [".bib", ".ris", ".json"])
+def test_cli_references_does_not_overwrite_existing_bibliography_with_empty_output(
+    tmp_path, suffix, capsys
+):
+    """`bibr references` CLI must not wipe an existing bibliography when inputs have 0 refs."""
+    from types import SimpleNamespace
+
+    from bibr.local.cli.references import run_references
+
+    populated = _export("with-refs")
+    no_refs = {**_export_paper_payload(_demo_paper(with_refs=False)), "paper_id": "no-refs"}
+    no_refs_file = tmp_path / "no_refs.json"
+    no_refs_file.write_text(json.dumps(no_refs), encoding="utf-8")
+
+    # Fresh target succeeds cleanly.
+    fresh = tmp_path / f"fresh{suffix}"
+    assert (
+        run_references(
+            SimpleNamespace(
+                inputs=[str(no_refs_file)],
+                out=str(fresh),
+                format=None,
+                prefer="printed",
+                no_check_note=False,
+            )
+        )
+        == 0
+    )
+    assert fresh.exists()
+
+    # Existing populated target is preserved and CLI exits non-zero explaining no references found.
+    target = tmp_path / f"library{suffix}"
+    write_references(populated, target)
+    original_bytes = target.read_bytes()
+    assert (
+        run_references(
+            SimpleNamespace(
+                inputs=[str(no_refs_file)],
+                out=str(target),
+                format=None,
+                prefer="printed",
+                no_check_note=False,
+            )
+        )
+        == 1
+    )
+    assert target.read_bytes() == original_bytes
+    assert "no references found" in capsys.readouterr().err

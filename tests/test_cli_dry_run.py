@@ -72,6 +72,9 @@ def test_display_wtpsplit_repo_id_labels_local_bundle(tmp_path):
 
     display = display_wtpsplit_repo_id(str(tmp_path))
     assert display == f"local bundle: {tmp_path}"
+    # An empty directory has no weights and must not claim to be available locally.
+    assert _hf_cache_status(display).startswith("damaged")
+    (tmp_path / "model.onnx").write_bytes(_valid_onnx_bytes())
     assert _hf_cache_status(display) == "available locally"
 
 
@@ -1530,3 +1533,130 @@ def test_structural_validators_reject_empty_truncated_and_uncontained_artifacts(
         assert path.parent.resolve().is_relative_to(evil_snap.resolve())
     assert outside.read_bytes() == b"precious"
     assert escape_file.read_bytes() == b"secret"
+
+    # 9. Cross-disk leaf symlinks remain valid while corrupt linked targets are caught.
+    other_disk = tmp_path / "other_disk"
+    other_disk.mkdir()
+    linked_st = other_disk / "model.safetensors"
+    linked_st.write_bytes(_valid_safetensors_bytes())
+    cross_snap = tmp_path / "hub" / "models--org--cross" / "snapshots" / ("d" * 40)
+    cross_snap.mkdir(parents=True)
+    link = cross_snap / "model.safetensors"
+    link.symlink_to(linked_st)
+    assert validate_cached_snapshot(cross_snap) == (None, [])
+    linked_st.write_bytes(b"cut")
+    prob, bad = validate_cached_snapshot(cross_snap)
+    assert prob is not None and bad == [link]
+
+    # 10. Validation memo separates suffixes, and safetensors/GGUF validate shapes & dimensions.
+    bad_blob = tmp_path / "bad_blob.bin"
+    bad_blob.write_bytes(b"not-valid-safetensors")
+    st_alias = tmp_path / "bad_blob.safetensors"
+    st_alias.symlink_to(bad_blob)
+    assert validate_cached_file(bad_blob) is None
+    assert validate_cached_file(st_alias) is not None
+
+    # Safetensors F32 shape [4] needs 16 bytes, not 1 byte.
+    bad_shape_hdr = json.dumps(
+        {"a": {"dtype": "F32", "shape": [4], "data_offsets": [0, 1]}}
+    ).encode()
+    p_bad_shape = tmp_path / "bad_shape.safetensors"
+    p_bad_shape.write_bytes(struct.pack("<Q", len(bad_shape_hdr)) + bad_shape_hdr + b"\x00")
+    assert validate_cached_file(p_bad_shape) is not None
+
+    # GGUF zero-dimension tensor and unsupported tensor type are rejected.
+    gguf_zero_dim = (
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+        + struct.pack("<Q", 1)
+        + b"w"
+        + struct.pack("<IQIQ", 1, 0, 0, 0)
+    )
+    p_zdim = tmp_path / "zero_dim.gguf"
+    p_zdim.write_bytes(gguf_zero_dim + b"\x00" * 64)
+    assert validate_cached_file(p_zdim) is not None
+
+    gguf_bad_type = (
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+        + struct.pack("<Q", 1)
+        + b"w"
+        + struct.pack("<IQIQ", 1, 4, 9999, 0)
+    )
+    p_btype = tmp_path / "bad_type.gguf"
+    p_btype.write_bytes(gguf_bad_type + b"\x00" * 64)
+    assert validate_cached_file(p_btype) is not None
+
+
+def test_local_bundle_rapid_mlx_cache_scoping_and_refs_main_authority(
+    fresh_machine, tmp_path, monkeypatch
+):
+    """Cover incomplete local bundles, Rapid-MLX cache isolation from non-Rapid-MLX models,
+    and refs/main pointing to a config-only snapshot while an older commit has weights."""
+    import struct
+
+    from bibr.config import Settings
+    from bibr.local.cli.dry_run import _hf_cache_status
+
+    # 1. Incomplete local bundle dirs (empty, config-only, missing index shard) are damaged.
+    empty_dir = tmp_path / "empty_bundle"
+    empty_dir.mkdir()
+    assert _hf_cache_status(f"local bundle: {empty_dir}").startswith("damaged")
+
+    cfg_only = tmp_path / "cfg_only"
+    cfg_only.mkdir()
+    (cfg_only / "config.json").write_text("{}", encoding="utf-8")
+    assert _hf_cache_status(f"local bundle: {cfg_only}").startswith("damaged")
+
+    missing_shard = tmp_path / "missing_shard"
+    missing_shard.mkdir()
+    (missing_shard / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "model-00001-of-00002.safetensors"}}), encoding="utf-8"
+    )
+    assert _hf_cache_status(f"local bundle: {missing_shard}").startswith("damaged")
+
+    # 2. Rapid-MLX cache overrides never hijack llama-cpp GGUF or ordinary HF models.
+    default_hub = fresh_machine
+    rapid_hub = tmp_path / "rapid_hub"
+    default_hub.mkdir(parents=True, exist_ok=True)
+    rapid_hub.mkdir()
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_hub_cache", str(rapid_hub))
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_home", None)
+
+    # Put valid OCR GGUF ONLY in rapid_hub -> llama-cpp reads default_hub, so NOT cached.
+    ocr_gguf = Settings.ocr.llama_cpp_model
+    gguf_repo, _, _ = ocr_gguf.partition(":")
+    tname = b"w"
+    ghdr = (
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+        + struct.pack("<Q", len(tname))
+        + tname
+        + struct.pack("<IQIQ", 1, 4, 0, 0)
+    )
+    valid_gguf = ghdr + b"\x00" * ((-len(ghdr)) % 32) + b"\x00" * 16
+    r_repo = rapid_hub / f"models--{gguf_repo.replace('/', '--')}"
+    r_snap = r_repo / "snapshots" / ("a" * 40)
+    r_snap.mkdir(parents=True)
+    (r_repo / "refs").mkdir()
+    (r_repo / "refs" / "main").write_text("a" * 40, encoding="utf-8")
+    (r_snap / "GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf)
+    (r_snap / "mmproj-glm.gguf").write_bytes(valid_gguf)
+    assert _hf_cache_status(ocr_gguf, llm_backend="llama-cpp").startswith("will download")
+
+    # Put valid layout model in default_hub while rapid_hub is empty -> still cached!
+    layout_repo = Settings.layout.onnx_model_id
+    layout_rev = Settings.layout.onnx_revision
+    _cache_snapshot(default_hub, layout_repo, layout_rev, "onnx/model.onnx")
+    assert _hf_cache_status(layout_repo) == "cached"
+
+    # 3. Unpinned repo with refs/main pointing to a config-only snapshot must NOT report cached
+    # from an older commit's weights.
+    unpinned_repo = "org/unpinned-model"
+    old_rev = "1" * 40
+    main_rev = "2" * 40
+    _cache_snapshot(default_hub, unpinned_repo, old_rev, "model.safetensors")
+    _cache_snapshot(default_hub, unpinned_repo, main_rev, "config.json", data=b"{}")
+    u_refs = default_hub / f"models--{unpinned_repo.replace('/', '--')}" / "refs"
+    u_refs.mkdir(exist_ok=True)
+    (u_refs / "main").write_text(main_rev, encoding="utf-8")
+    assert _hf_cache_status(unpinned_repo).startswith("will download")
+    _cache_snapshot(default_hub, unpinned_repo, main_rev, "model.safetensors")
+    assert _hf_cache_status(unpinned_repo) == "cached"

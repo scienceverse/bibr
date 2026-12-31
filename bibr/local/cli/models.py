@@ -118,7 +118,9 @@ def _refetch_damaged_files(rows: list[_Row], config: ResolvedRunConfig, console:
             )
             continue
         root, bare_repo, snap, quant = dry_run._resolve_repo_snapshot(
-            repo_id, llm_backend=config.llm_backend
+            repo_id,
+            llm_backend=config.llm_backend,
+            ocr_backend=getattr(config, "ocr_backend", None),
         )
         if snap is None or not snap.is_dir():
             continue

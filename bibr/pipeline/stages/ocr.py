@@ -216,6 +216,10 @@ def _backend_region_count(file_states) -> int:
     return total
 
 
+def _letters(text: str) -> int:
+    return sum(ch.isalnum() for ch in text)
+
+
 async def _no_engine_recognize(_image, _prompt: str) -> str:
     raise RuntimeError("OCR backend invoked although no region needed it; no engine was started")
 
@@ -873,19 +877,15 @@ async def _ocr_page_regions_impl(
             effective_first = cut_first.content if cut_first is not None else clean_first
             cut_retried = trim_runaway_tail(clean_retried)
             effective_retried = cut_retried.content if cut_retried is not None else clean_retried
-            first_alnum = sum(ch.isalnum() for ch in effective_first)
-            retried_alnum = sum(ch.isalnum() for ch in effective_retried)
+            first_alnum = _letters(effective_first)
+            retried_alnum = _letters(effective_retried)
             if first_alnum and (
                 retried_alnum == 0
                 or (
                     retried_alnum < 0.5 * first_alnum
                     and not reread_holds_first(effective_first, effective_retried)
                 )
-                or (
-                    cut_retried is not None
-                    and cut_first is None
-                    and not reread_holds_first(effective_first, effective_retried)
-                )
+                or (cut_retried is not None and cut_first is None)
             ):
                 return result
             return retried
@@ -901,15 +901,16 @@ async def _ocr_page_regions_impl(
             first = trim_runaway_tail(result)
             if first is None:
                 return result
-            has_useful_first = bool(first.content.strip())
             parts: list[str] = []
+            meaningful_halves: list[bool] = []
             for half in split_for_reread(cropped) or ():
                 try:
                     part = await ocr_fn(half, prompt)
-                    part_text = str(part).strip()
+                    part_text = "".join(
+                        ch for ch in str(part) if ch >= " " or ch in "\n\t\r"
+                    ).strip()
                     bad_half = (
-                        (has_useful_first and not part_text)
-                        or getattr(part, "finish_reason", None) == "length"
+                        getattr(part, "finish_reason", None) == "length"
                         or ocr_corruption_count(part) >= OCR_CORRUPTION_MIN_CHARS
                         or trim_runaway_tail(part) is not None
                     )
@@ -918,9 +919,18 @@ async def _ocr_page_regions_impl(
                     return result
                 if bad_half:
                     return result
-                parts.append(part_text)
-            joined = "\n".join(filter(None, parts))
+                has_letters = _letters(part_text) > 0
+                meaningful_halves.append(has_letters)
+                if has_letters:
+                    parts.append(part_text)
+            joined = "\n".join(parts)
             if not joined or not reread_holds_first(first.content, joined):
+                return result
+            # If either half came back blank (or only punctuation/controls), accept
+            # the split reread only when it retains at least as many letters/digits
+            # as the first pass (recovering an early loop on a half-blank crop without
+            # dropping a paragraph that the first pass had already read).
+            if not all(meaningful_halves) and _letters(joined) < _letters(first.content):
                 return result
             logger.info("[page %d] a looping OCR region was read again in two halves", page_idx)
             return OcrText(joined, finish_reason="stop")

@@ -557,6 +557,12 @@ class Ledger:
                 continue
             item_forced = force or pending
             if last is not None and last.get("status") == "ok" and not item_forced:
+                # A paper that hit MAX_UNSETTLED_FAILURES unclosed kills after an
+                # earlier ok is reported as process_killed; --retry-failed must run it.
+                if retry_failed and pid in unfinished and n_unsettled >= MAX_UNSETTLED_FAILURES:
+                    plan.unfinished.add(pid)
+                    plan.to_run.append(item)
+                    continue
                 # A later killed extraction can leave this version intact.
                 # The batch planner also checks the actual published shard.
                 if pid in missing_outputs or not _same_input(last, item):

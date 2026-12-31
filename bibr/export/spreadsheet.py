@@ -39,22 +39,21 @@ UTF8_MARK = "\ufeff"
 # ("+", "-", "＋", "－") before anything other than a plain signed number or conventional
 # table annotation ("-0.12*", "-.25 (0.05)", "-1.2 [-2.0, -0.4]", "--").
 _DIRECT_FORMULA_RE = re.compile(r"\s*[=@\uff1d\uff20].", re.DOTALL)
-_SIGNED_PREFIX_RE = re.compile(r"\s*[+\-\uff0b\uff0d].", re.DOTALL)
-_SAFE_UNSIGNED_NUM = r"(?:\d+(?:[.,]\d+)?|\.\d+)(?:[eE][+\-]?\d+)?%?"
+_SIGNED_STARTERS = frozenset("+-＋－")
+_SAFE_UNSIGNED_NUM = r"(?:\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+\-]?\d+)?%?"
 _SAFE_SIGNED_NUM = rf"[+\-‐‑−–]?\s*{_SAFE_UNSIGNED_NUM}"
+# Bounded quantifiers and a single annotation group keep matching strictly O(n).
 _SAFE_SIGNED_CELL_RE = re.compile(
-    r"^\s*(?:"
-    r"[+\-\s]+"
-    r"|"
-    rf"[+\-]\s*{_SAFE_UNSIGNED_NUM}[*†‡§]*"
+    rf"^[+\-]\s{{0,4}}{_SAFE_UNSIGNED_NUM}"
     r"(?:"
-    rf"\s*±\s*{_SAFE_UNSIGNED_NUM}"
-    rf"|\s*\(\s*{_SAFE_SIGNED_NUM}(?:\s*(?:,|;|to|–|−)\s*{_SAFE_SIGNED_NUM})?\s*\)"
-    rf"|\s*\[\s*{_SAFE_SIGNED_NUM}(?:\s*(?:,|;|to|–|−)\s*{_SAFE_SIGNED_NUM})?\s*\]"
+    rf"\s{{0,4}}±\s{{0,4}}{_SAFE_UNSIGNED_NUM}"
+    rf"|\s{{0,4}}\(\s{{0,4}}{_SAFE_SIGNED_NUM}(?:\s{{0,4}}(?:,|;|to|–|−)\s{{0,4}}{_SAFE_SIGNED_NUM})?\s{{0,4}}\)"
+    rf"|\s{{0,4}}\[\s{{0,4}}{_SAFE_SIGNED_NUM}(?:\s{{0,4}}(?:,|;|to|–|−)\s{{0,4}}{_SAFE_SIGNED_NUM})?\s{{0,4}}\]"
     r")?"
-    r"[*†‡§]*"
-    r")\s*$"
+    r"[*†‡§]{0,4}$"
 )
+#: A longer cell that starts with a sign is prose, not a plain number with notes.
+_MAX_SIGNED_CELL_LEN = 200
 
 # Explicit p-value names: p, P, P., ps, Ps (not uppercase PS), p's, p-value(s),
 # P value(s), p_val(s), and R summary-table Pr(>|t|) / Pr(>F) headers.
@@ -106,13 +105,14 @@ _LEADING_MINUS_RE = re.compile(r"^\s*[-‐‑−–]")
 # Superscript digits/signs mapped to ASCII for numeric normalization in the value column.
 _SUPERSCRIPT_TRANS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
 _MAX_NUMERIC_TOKEN_LEN = 64
-_PLAIN_NUM_CORE = r"(?:[1-9]\d{0,2}(?:,\d{3})+|\d+(?:[.,·⋅∙]\d+)?|\.\d+)"
+_PLAIN_NUM_CORE = r"(?:[1-9]\d{0,2}(?:,\d{3})+|\d+(?:[.,·⋅∙]\d+)?|[.,·⋅∙]\d+)"
 _PLAIN_NUMBER_RE = re.compile(rf"^\s*(?P<sign>[+\-‐‑−–])?\s*(?P<num>{_PLAIN_NUM_CORE})\s*$")
+_SUP_EXP_CORE = r"(?:[⁺⁻+\-‐‑−–]?[⁰¹²³⁴⁵⁶⁷⁸⁹][⁰¹²³⁴⁵⁶⁷⁸⁹0-9]*|[⁺⁻][0-9⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
 _SCI_POW10_RE = re.compile(
     r"^\s*(?P<sign>[+\-‐‑−–])?\s*"
     rf"(?:(?P<coeff>{_PLAIN_NUM_CORE})\s*(?:[×xX*·⋅∙]|\\times|\\cdot)\s*)?"
     r"10(?:\s*(?:\^|\*\*)\s*(?:\{\s*(?P<exp_b>[+\-‐‑−–]?\s*\d+)\s*\}|\(\s*(?P<exp_p>[+\-‐‑−–]?\s*\d+)\s*\)|(?P<exp_c>[+\-‐‑−–]?\s*\d+))"
-    r"|(?P<exp_sup>[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)"
+    rf"|(?P<exp_sup>{_SUP_EXP_CORE})"
     r"|(?P<exp_flat_gap>\s*)(?P<exp_flat>[+\-‐‑−–]\s*\d+))\s*$"
 )
 _SCI_E_RE = re.compile(
@@ -123,15 +123,17 @@ _SCI_E_RE = re.compile(
 _EMBEDDED_NUM_RE = re.compile(
     rf"(?:{_PLAIN_NUM_CORE}\s*(?:[×xX*·⋅∙]|\\times|\\cdot)\s*)?"
     r"10(?:\s*(?:\^|\*\*)\s*(?:\{\s*[+\-‐‑−–]?\s*\d+\s*\}|\(\s*[+\-‐‑−–]?\s*\d+\s*\)|[+\-‐‑−–]?\s*\d+)"
-    r"|[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+"
+    rf"|{_SUP_EXP_CORE}"
     r"|[+\-‐‑−–]\d+)"
     rf"|{_PLAIN_NUM_CORE}\s*[eE]\s*[+\-‐‑−–]?\s*\d+"
     rf"|{_PLAIN_NUM_CORE}"
 )
 _THOUSANDS_MULTI_RE = re.compile(r"^[1-9]\d{0,2}(?:,\d{3}){2,}$")
 _THOUSANDS_SINGLE_RE = re.compile(r"^[1-9]\d{0,2},\d{3}$")
-# "0,05", "0,045" or "3,2": a paper that prints one of these uses decimal commas.
-_DECIMAL_COMMA_RE = re.compile(r"\s*[<>=≤≥]?\s*[+\-‐‑−–]?\s*(?:0\d*,\d+|\d+,(?:\d{1,2}|\d{4,}))\s*")
+# ",05", "0,05", "0,045" or "3,2": a paper that prints one of these uses decimal commas.
+_DECIMAL_COMMA_RE = re.compile(
+    r"(?:[<>=≤≥]\s{0,4})?[+\-‐‑−–]?\s{0,4}(?:,\d+|0\d*,\d+|\d+,(?:\d{1,2}|\d{4,}))"
+)
 _PAIR_DF_RE = re.compile(r"^\s*(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)\s*$")
 _F_STAT_RE = re.compile(r"(?:^|[Δ∆\s'’\-])F[A-Za-z0-9_]*$|^[Δ∆]?\s*F\b")
 
@@ -150,9 +152,14 @@ class StatisticsReport:
 def _is_formula_cell(text: str) -> bool:
     if _DIRECT_FORMULA_RE.match(text):
         return True
-    if not _SIGNED_PREFIX_RE.match(text):
+    stripped = text.strip()
+    if len(stripped) <= 1 or stripped[0] not in _SIGNED_STARTERS:
         return False
-    return _SAFE_SIGNED_CELL_RE.fullmatch(text) is None
+    if len(stripped) > _MAX_SIGNED_CELL_LEN:
+        return True
+    if stripped[0] in "+-" and all(ch in "+- " for ch in stripped):
+        return False
+    return _SAFE_SIGNED_CELL_RE.fullmatch(stripped) is None
 
 
 def csv_cell(value: Any) -> str:
@@ -179,16 +186,29 @@ def printed_statistic(stat: Mapping[str, Any]) -> str:
     return f"{stat.get('lhs') or ''}{df} {stat.get('comp') or ''} {stat.get('rhs') or ''}".strip()
 
 
-def _normalize_decimal(num: str, *, decimal_comma: bool = False) -> str | None:
+def _normalize_decimal(
+    num: str, *, decimal_comma: bool = False, is_mantissa: bool = False
+) -> str | None:
     if "," in num:
         if _THOUSANDS_MULTI_RE.fullmatch(num):
             return num.replace(",", "")
         if _THOUSANDS_SINGLE_RE.fullmatch(num):
+            if is_mantissa:
+                # Scientific mantissas like "1,234 × 10^-5" or "1,234e-2" are decimals
+                # in decimal-comma notation, never thousands-grouped integers.
+                if decimal_comma or len(num.split(",", 1)[0]) == 1:
+                    return num.replace(",", ".")
+                return None
             if decimal_comma:
                 return None  # ambiguous in a decimal-comma paper ("2,117")
             return num.replace(",", "")
         return num.replace(",", ".")
     return re.sub("[·⋅∙]", ".", num)
+
+
+def _has_decimal_comma(value: str) -> bool:
+    text = value.strip()
+    return len(text) <= _MAX_NUMERIC_TOKEN_LEN and _DECIMAL_COMMA_RE.fullmatch(text) is not None
 
 
 def _ascii_sign(sign: str | None) -> str:
@@ -217,7 +237,9 @@ def _parse_numeric_token(
         return (candidate, val) if val == val and abs(val) != float("inf") else None
 
     if match := _SCI_E_RE.fullmatch(text):
-        coeff = _normalize_decimal(match.group("coeff"), decimal_comma=decimal_comma)
+        coeff = _normalize_decimal(
+            match.group("coeff"), decimal_comma=decimal_comma, is_mantissa=True
+        )
         if coeff is None:
             return None
         exp_sign = _ascii_sign(match.group("exp_sign"))
@@ -239,7 +261,9 @@ def _parse_numeric_token(
             if not flat.startswith("−") and not p_value:
                 return None
         if match.group("coeff"):
-            coeff = _normalize_decimal(match.group("coeff"), decimal_comma=decimal_comma)
+            coeff = _normalize_decimal(
+                match.group("coeff"), decimal_comma=decimal_comma, is_mantissa=True
+            )
             if coeff is None:
                 return None
         else:
@@ -303,21 +327,23 @@ def _spreadsheet_df(raw: Any, lhs: Any) -> Any:
     return f"{first}, {second}"
 
 
-def _p_value_in_range(value: str, *, allow_non_numeric: bool = False) -> bool:
+def _p_value_in_range(
+    value: str, *, allow_non_numeric: bool = False, decimal_comma: bool = False
+) -> bool:
     if _LEADING_MINUS_RE.match(value):
         return False
     text = value.strip()
     if text.endswith("%"):
-        parsed_pct = _parse_numeric_token(text[:-1], p_value=True)
+        parsed_pct = _parse_numeric_token(text[:-1], p_value=True, decimal_comma=decimal_comma)
         if parsed_pct is not None:
             return 0.0 <= parsed_pct[1] / 100.0 <= 1.0
-    parsed = _parse_numeric_token(text, p_value=True)
+    parsed = _parse_numeric_token(text, p_value=True, decimal_comma=decimal_comma)
     if parsed is not None:
         return 0.0 <= parsed[1] <= 1.0
     match = _EMBEDDED_NUM_RE.search(text[:256])
     if match is None:
         return allow_non_numeric
-    parsed = _parse_numeric_token(match.group(), p_value=True)
+    parsed = _parse_numeric_token(match.group(), p_value=True, decimal_comma=decimal_comma)
     if parsed is None:
         return allow_non_numeric
     val = parsed[1]
@@ -326,7 +352,7 @@ def _p_value_in_range(value: str, *, allow_non_numeric: bool = False) -> bool:
     return 0.0 <= val <= 1.0
 
 
-def is_p_value(stat: Mapping[str, Any]) -> bool:
+def is_p_value(stat: Mapping[str, Any], *, decimal_comma: bool = False) -> bool:
     """Whether *stat* is a p-value: p, P, ps, p-value, p_FDR, P for trend, ...
 
     Named variants starting with ``p`` or ``P`` count when their value lies in
@@ -336,14 +362,14 @@ def is_p_value(stat: Mapping[str, Any]) -> bool:
     name = str(stat.get("lhs") or "").strip()
     value = str(stat.get("rhs") or "")
     if _P_EXPLICIT_RE.fullmatch(name):
-        return _p_value_in_range(value, allow_non_numeric=True)
+        return _p_value_in_range(value, allow_non_numeric=True, decimal_comma=decimal_comma)
     if not name.startswith(("p", "P")) or _NO_P_NAME_RE.match(name):
         return False
     if _ALL_CAPS_P_SHAPE_RE.fullmatch(name):
         normalized = re.sub(r"[_.\-]", "", name)
         if normalized not in _ALL_CAPS_P_NAMES:
             return False
-    return _p_value_in_range(value)
+    return _p_value_in_range(value, decimal_comma=decimal_comma)
 
 
 def statistics_rows(
@@ -355,9 +381,9 @@ def statistics_rows(
     sentences = {row.get("text_id"): row for row in payload.get("text") or ()}
     headings = {row.get("section_id"): row.get("header") for row in payload.get("section") or ()}
     stats = payload.get("stat") or ()
-    decimal_comma = any(_DECIMAL_COMMA_RE.fullmatch(str(stat.get("rhs") or "")) for stat in stats)
+    decimal_comma = any(_has_decimal_comma(str(stat.get("rhs") or "")) for stat in stats)
     for stat in stats:
-        p_value = is_p_value(stat)
+        p_value = is_p_value(stat, decimal_comma=decimal_comma)
         if p_values_only and not p_value:
             continue
         sentence = sentences.get(stat.get("text_id")) or {}

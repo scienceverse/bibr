@@ -371,47 +371,61 @@ def test_refetch_damaged_files_uses_hf_download_and_respects_cache_revision_and_
 ):
     """Repair re-fetches exact snapshot files via hf_hub_download(force_download=True)
     in the selected cache/revision, never deleting external sentinels or touching
-    unrelated revisions or the default cache when repairing a custom Rapid-MLX cache."""
+    unrelated revisions or the wrong cache."""
     import json
     from pathlib import Path
     from types import SimpleNamespace
 
+    import huggingface_hub.constants
     from rich.console import Console
 
     from bibr.config import Settings
     from bibr.local.cli import models
+    from bibr.local.llm_models import REGISTRY, variant_revision
 
     default_hub = tmp_path / "default_hub"
     custom_hub = tmp_path / "custom_rapid_hub"
     sentinel = tmp_path / "external_sentinel.safetensors"
     sentinel.write_bytes(b"do-not-delete")
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(default_hub))
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_hub_cache", str(custom_hub))
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_home", None)
 
-    # Shared hub/blobs store (huggingface_hub 2.x layout) in custom_hub + untouched revision + default_hub copy.
-    repo = "scienceverse/bibr-front-role-v2"
-    pinned = "4" * 40
+    # 1. Ordinary classifier with shared hub/blobs store repairs in default_hub (not custom_hub).
+    cls_repo = "scienceverse/bibr-front-role-v2"
+    cls_pinned = "4" * 40
     other_rev = "9" * 40
-    store = custom_hub / "blobs" / "11" / ("1" * 64)
-    model_dir = custom_hub / "models--scienceverse--bibr-front-role-v2"
-    snap = model_dir / "snapshots" / pinned
+    store = default_hub / "blobs" / "11" / ("1" * 64)
+    model_dir = default_hub / "models--scienceverse--bibr-front-role-v2"
+    snap = model_dir / "snapshots" / cls_pinned
     other_snap = model_dir / "snapshots" / other_rev
     for folder in (store.parent, model_dir / "blobs", snap, other_snap):
         folder.mkdir(parents=True)
     store.write_bytes(b"PK\x03\x04 cut off")
     (model_dir / "blobs" / "etag").symlink_to(Path("../../blobs/11") / store.name)
     (snap / "front_role.npz").symlink_to("../../blobs/etag")
-    # Evil index pointing to external sentinel + unrelated revision with a damaged file.
     (snap / "model.safetensors.index.json").write_text(
         json.dumps({"weight_map": {"w": str(sentinel)}}), encoding="utf-8"
     )
     (other_snap / "front_role.npz").write_bytes(b"damaged-in-other-rev")
-    # Default cache copy that must stay untouched when custom Rapid-MLX cache is configured.
-    default_snap = default_hub / "models--scienceverse--bibr-front-role-v2" / "snapshots" / pinned
-    default_snap.mkdir(parents=True)
-    (default_snap / "front_role.npz").write_bytes(b"default-cache-bytes")
 
-    monkeypatch.setattr(Settings.rapid_mlx, "hf_hub_cache", str(custom_hub))
-    monkeypatch.setattr(Settings.rapid_mlx, "hf_home", None)
-    monkeypatch.setattr(dry_run, "_pinned_commit", lambda _repo: pinned)
+    # 2. Pinned Rapid-MLX build repairs in custom_hub without touching default_hub.
+    mlx_repo = "scienceverse/bibr-extract-qwen35-4b-mlx-8bit"
+    mlx_variant = next(v for m in REGISTRY for v in m.variants if v.hf_id == mlx_repo)
+    mlx_rev = variant_revision(mlx_variant)
+    assert mlx_rev is not None
+    mlx_snap = custom_hub / f"models--{mlx_repo.replace('/', '--')}" / "snapshots" / mlx_rev
+    mlx_snap.mkdir(parents=True)
+    (mlx_snap / "model.safetensors").write_bytes(b"cut")
+    default_mlx_snap = (
+        default_hub / f"models--{mlx_repo.replace('/', '--')}" / "snapshots" / mlx_rev
+    )
+    default_mlx_snap.mkdir(parents=True)
+    (default_mlx_snap / "model.safetensors").write_bytes(b"default-cache-bytes")
+
+    monkeypatch.setattr(
+        dry_run, "_pinned_commit", lambda repo: cls_pinned if repo == cls_repo else None
+    )
 
     asked: list[tuple[str, str, str, str, bool]] = []
 
@@ -420,21 +434,25 @@ def test_refetch_damaged_files_uses_hf_download_and_respects_cache_revision_and_
         return str(snap / filename)
 
     monkeypatch.setattr("huggingface_hub.hf_hub_download", fake_download)
-    cfg = SimpleNamespace(llm_backend="rapid-mlx")
+    cfg = SimpleNamespace(llm_backend="rapid-mlx", ocr_backend="text-layer")
 
     models._refetch_damaged_files(
-        [("front-role classifier", repo, "damaged (front_role.npz: corrupt)")], cfg, Console()
+        [
+            ("front-role classifier", cls_repo, "damaged (front_role.npz: corrupt)"),
+            ("LLM weights", mlx_repo, "damaged (model.safetensors: truncated)"),
+        ],
+        cfg,
+        Console(),
     )
 
-    # Re-fetched ONLY contained damaged files in the exact pinned revision of custom_hub.
     assert set(asked) == {
-        (repo, "front_role.npz", pinned, str(custom_hub), True),
-        (repo, "model.safetensors.index.json", pinned, str(custom_hub), True),
+        (cls_repo, "front_role.npz", cls_pinned, str(default_hub), True),
+        (cls_repo, "model.safetensors.index.json", cls_pinned, str(default_hub), True),
+        (mlx_repo, "model.safetensors", mlx_rev, str(custom_hub), True),
     }
-    # External sentinel, unrelated revision, and default cache are 100% untouched.
     assert sentinel.read_bytes() == b"do-not-delete"
     assert (other_snap / "front_role.npz").read_bytes() == b"damaged-in-other-rev"
-    assert (default_snap / "front_role.npz").read_bytes() == b"default-cache-bytes"
+    assert (default_mlx_snap / "model.safetensors").read_bytes() == b"default-cache-bytes"
 
 
 def test_offline_models_download_verifies_served_models_via_page_check(monkeypatch, capsys):

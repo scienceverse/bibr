@@ -283,17 +283,42 @@ _GGML_TYPE_INFO: dict[int, tuple[int, int]] = {
     28: (1, 8),  # F64
     29: (256, 56),  # IQ1_M
     30: (1, 2),  # BF16
+    31: (32, 18),  # Q4_0_4_4
+    32: (32, 18),  # Q4_0_4_8
+    33: (32, 18),  # Q4_0_8_8
     34: (256, 54),  # TQ1_0
     35: (256, 66),  # TQ2_0
+    36: (32, 18),  # IQ4_NL_4_4
+    37: (32, 18),  # IQ4_NL_4_8
+    38: (32, 18),  # IQ4_NL_8_8
     39: (32, 17),  # MXFP4
+}
+
+# Standard safetensors element sizes in bytes.
+_SAFETENSORS_DTYPE_BYTES: dict[str, int] = {
+    "BOOL": 1,
+    "U8": 1,
+    "I8": 1,
+    "F8_E5M2": 1,
+    "F8_E4M3": 1,
+    "I16": 2,
+    "U16": 2,
+    "F16": 2,
+    "BF16": 2,
+    "I32": 4,
+    "U32": 4,
+    "F32": 4,
+    "I64": 8,
+    "U64": 8,
+    "F64": 8,
 }
 
 # JSON files larger than this (e.g. 34 MB tokenizer.json) use fast head+tail framing
 # instead of full json.loads on every startup to avoid multi-second CLI latency.
 _LARGE_JSON_BYTES = 2_000_000
 
-# In-process memo: (resolved_path_str, size, mtime_ns) -> validation result.
-_VALIDATION_CACHE: dict[tuple[str, int, int], str | None] = {}
+# In-process memo: (resolved_path_str, suffix, size, mtime_ns) -> validation result.
+_VALIDATION_CACHE: dict[tuple[str, str, int, int], str | None] = {}
 
 
 def _read_varint(handle: Any, pos: int, size: int) -> tuple[int, int] | None:
@@ -442,6 +467,20 @@ def _validate_safetensors_file(path: Path, size: int) -> str | None:
             or offsets[1] < offsets[0]
         ):
             return f"invalid tensor offsets for {key!r}"
+        dtype = value.get("dtype")
+        shape = value.get("shape")
+        if shape is not None:
+            if not isinstance(shape, list) or not all(
+                isinstance(d, int) and not isinstance(d, bool) and d >= 0 for d in shape
+            ):
+                return f"invalid tensor shape for {key!r}"
+            if isinstance(dtype, str) and dtype in _SAFETENSORS_DTYPE_BYTES:
+                expected_nbytes = math.prod(shape) * _SAFETENSORS_DTYPE_BYTES[dtype]
+                if offsets[1] - offsets[0] != expected_nbytes:
+                    return (
+                        f"tensor {key!r} byte length {offsets[1] - offsets[0]} "
+                        f"does not match {dtype}{shape} ({expected_nbytes} bytes)"
+                    )
         if offsets[1] > max_end:
             max_end = offsets[1]
     if tensor_count == 0:
@@ -496,13 +535,15 @@ def _skip_gguf_value(handle: Any, vtype: int, size: int) -> bool:
     return False
 
 
-def _gguf_tensor_bytes(dims: Sequence[int], ggml_type: int) -> int:
+def _gguf_tensor_bytes(dims: Sequence[int], ggml_type: int) -> int | None:
+    if any(d == 0 for d in dims):
+        return None
     n_elements = math.prod(dims) if dims else 0
     if n_elements <= 0:
         return 0
     info = _GGML_TYPE_INFO.get(ggml_type)
     if info is None:
-        return 1
+        return None
     block_elems, block_bytes = info
     return ((n_elements + block_elems - 1) // block_elems) * block_bytes
 
@@ -553,7 +594,12 @@ def _validate_gguf_file(path: Path, size: int) -> str | None:
                     return "truncated GGUF tensor table"
                 dims = struct.unpack(f"<{n_dims}Q", handle.read(n_dims * 8)) if n_dims else ()
                 ggml_type, offset = struct.unpack("<IQ", handle.read(12))
-                tensor_end = offset + _gguf_tensor_bytes(dims, ggml_type)
+                if any(d == 0 for d in dims):
+                    return "invalid GGUF tensor dimension 0"
+                tensor_bytes = _gguf_tensor_bytes(dims, ggml_type)
+                if tensor_bytes is None:
+                    return f"unsupported GGUF tensor type {ggml_type}"
+                tensor_end = offset + tensor_bytes
                 if tensor_end > max_end:
                     max_end = tensor_end
             header_end = handle.tell()
@@ -609,14 +655,14 @@ def validate_cached_file(path: Path) -> str | None:
             return "not a regular file"
         st = path.stat()
         size = st.st_size
-        cache_key = (str(path.resolve()), size, st.st_mtime_ns)
+        suffix = path.suffix.lower()
+        cache_key = (str(path.resolve()), suffix, size, st.st_mtime_ns)
     except OSError as exc:
         return f"unreadable ({exc.strerror or type(exc).__name__})"
     if size == 0:
         return "empty file (0 bytes)"
     if cache_key in _VALIDATION_CACHE:
         return _VALIDATION_CACHE[cache_key]
-    suffix = path.suffix.lower()
     result: str | None = None
     if suffix == ".json":
         result = _validate_json_file(path, size)
@@ -638,9 +684,10 @@ def safe_snapshot_child(snapshot: Path, rel: str | Path) -> Path | None:
     """Return ``snapshot / rel`` only if strictly contained within *snapshot*.
 
     Rejects absolute paths, ``..`` traversal, and symlinked parent directories
-    that escape *snapshot*. Legitimate Hugging Face leaf symlinks pointing into
-    the owning cache's ``blobs/`` store are permitted; symlinks pointing outside
-    the cache root are rejected.
+    that escape *snapshot*. A file that is itself a leaf symlink is allowed
+    wherever its blob lives (for example ``hub/blobs`` linked to another disk
+    or a shared cache); its content is still validated, and repair never
+    unlinks files on disk.
     """
     try:
         rel_path = Path(rel)
@@ -652,17 +699,6 @@ def safe_snapshot_child(snapshot: Path, rel: str | Path) -> Path | None:
         snap_root = snapshot.resolve()
         candidate = snapshot / rel_path
         if not candidate.parent.resolve().is_relative_to(snap_root):
-            return None
-        if candidate.is_symlink():
-            if candidate.exists():
-                cache_root = (
-                    snap_root.parents[2]
-                    if snap_root.parent.name == "snapshots" and len(snap_root.parents) >= 3
-                    else snap_root
-                )
-                if not candidate.resolve().is_relative_to(cache_root):
-                    return None
-        elif candidate.exists() and not candidate.resolve().is_relative_to(snap_root):
             return None
     except OSError:
         return None
@@ -683,7 +719,6 @@ def validate_cached_snapshot(
     """
     if not snapshot.is_dir():
         return "snapshot directory missing", []
-    snap_root = snapshot.resolve()
     damaged: list[Path] = []
     first_problem: str | None = None
 
@@ -750,10 +785,7 @@ def validate_cached_snapshot(
             continue
         safe_entry = safe_snapshot_child(snapshot, rel_entry)
         if safe_entry is None:
-            if entry.parent.resolve().is_relative_to(snap_root):
-                _record_problem(f"{entry.name}: symlink points outside cache", entry)
-            else:
-                _record_problem(f"{entry.name}: uncontained snapshot path")
+            _record_problem(f"{entry.name}: uncontained snapshot path")
             continue
         suffix = entry.suffix.lower()
         if suffix in _WEIGHT_FILE_SUFFIXES:

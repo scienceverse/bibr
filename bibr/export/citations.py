@@ -980,7 +980,7 @@ def write_references(
     if enforce_non_empty and not exports:
         raise NoExportsError(tuple(skipped))
     text, count = render_references(exports, fmt, prefer=prefer, check_note=check_note)
-    if require_exports is None and existing_target and count == 0:
+    if require_exports is not False and existing_target and count == 0:
         raise NoExportsError(
             tuple(skipped),
             message=(

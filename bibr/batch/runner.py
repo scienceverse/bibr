@@ -1801,11 +1801,18 @@ def _execute(
     all_entries = ledger.read(started=True)
     entries = [e for e in all_entries if e.get("status") != "started"]
     if force_pass_state is not None:
-        still_remaining = _remaining_force_ids(
+        # Keep the force pass open while capped papers remain so a subsequent
+        # --retry-failed run still finds and refreshes them instead of falling
+        # back to their pre-pass ok verdict.
+        still_remaining, still_capped = _force_pass_partition(
             force_pass_state["paper_ids"], force_pass_state["run_ids"], all_entries
         )
         force_pass_state["completed"] = (
-            reason == "completed" and not interrupted and fatal is None and not still_remaining
+            reason == "completed"
+            and not interrupted
+            and fatal is None
+            and not still_remaining
+            and not still_capped
         )
         info["force_pass"] = force_pass_state
     write_run_info(options.out, info, append_history=False)

@@ -378,35 +378,51 @@ def _holds_commit(repo: "CachedRepoInfo", commit: str | None) -> bool:
     return bool(_matching_revisions(repo, commit))
 
 
-def _configured_cache_dir(repo_id: str, *, llm_backend: str | None = None) -> str | None:
-    """The configured HF cache directory (custom Rapid-MLX cache when set), or None."""
+def _configured_cache_dir(
+    repo_id: str,
+    *,
+    llm_backend: str | None = None,
+    ocr_backend: str | None = None,
+) -> str | None:
+    """The custom Rapid-MLX HF cache dir when *repo_id* is actually read by Rapid-MLX, else None."""
     from bibr.config import Settings
     from bibr.local.llm_models import REGISTRY, variant_revision
 
-    cache_dir: str | None = None
+    rapid_cache: str | None = None
     if Settings.rapid_mlx.hf_hub_cache:
-        cache_dir = Settings.rapid_mlx.hf_hub_cache
+        rapid_cache = Settings.rapid_mlx.hf_hub_cache
     elif Settings.rapid_mlx.hf_home:
-        cache_dir = str(Path(Settings.rapid_mlx.hf_home) / "hub")
+        rapid_cache = str(Path(Settings.rapid_mlx.hf_home) / "hub")
+    if rapid_cache is None:
+        return None
+    # Rapid-MLX cache overrides apply only to Rapid-MLX subprocesses (MLX LLM
+    # builds on rapid-mlx, and Rapid-MLX OCR), never to layout/segmenter/
+    # classifier models, vllm/vllm-mlx, or llama.cpp GGUF models.
     variant = next((v for m in REGISTRY for v in m.variants if v.hf_id == repo_id), None)
     if (
         variant is not None
         and variant_revision(variant) is not None
-        and (variant.platform != "mlx" or llm_backend != "rapid-mlx")
+        and variant.platform == "mlx"
+        and llm_backend == "rapid-mlx"
     ):
-        return None
-    return cache_dir
+        return rapid_cache
+    if ocr_backend == "paddle-rapid-mlx" and repo_id == Settings.ocr.paddle_mlx_model:
+        return rapid_cache
+    return None
 
 
 def _resolve_repo_snapshot(
-    repo_id: str, *, llm_backend: str | None = None
+    repo_id: str,
+    *,
+    llm_backend: str | None = None,
+    ocr_backend: str | None = None,
 ) -> tuple[Path, str, Path | None, str | None]:
     """Return ``(cache_root, bare_repo, snapshot_dir, quant)`` for the exact revision bibr reads."""
     from bibr.local.llm_models import REGISTRY, variant_revision
 
     aliased = _HF_CACHE_REPO_ALIASES.get(repo_id, repo_id)
     bare_repo, has_quant, quant = aliased.partition(":")
-    cache_dir = _configured_cache_dir(repo_id, llm_backend=llm_backend)
+    cache_dir = _configured_cache_dir(repo_id, llm_backend=llm_backend, ocr_backend=ocr_backend)
     root = hf_cache_root(cache_dir)
     repo_dir = root / f"models--{bare_repo.replace('/', '--')}"
     snapshots_dir = repo_dir / "snapshots"
@@ -502,8 +518,8 @@ def _validate_repo_cache_on_disk(
 
 
 def _validate_local_bundle(bundle_str: str) -> str:
-    """Check that a local bundle path exists and holds no structurally corrupt model files."""
-    from bibr.utils.hf_cache import _WEIGHT_FILE_SUFFIXES, validate_cached_file
+    """Check that a local bundle path exists and holds valid, non-empty model weights."""
+    from bibr.utils.hf_cache import validate_cached_file, validate_cached_snapshot
 
     bundle_path = Path(bundle_str).expanduser()
     if not bundle_path.exists():
@@ -512,31 +528,26 @@ def _validate_local_bundle(bundle_str: str) -> str:
         if problem := validate_cached_file(bundle_path):
             return f"damaged ({bundle_path.name}: {problem})"
         return "available locally"
-    try:
-        entries = sorted(bundle_path.rglob("*"))
-    except OSError as exc:
-        return f"damaged (local bundle unreadable: {exc.strerror or type(exc).__name__})"
-    for entry in entries:
-        if entry.is_dir() and not entry.is_symlink():
-            continue
-        suffix = entry.suffix.lower()
-        if (suffix in _WEIGHT_FILE_SUFFIXES or suffix == ".json") and (
-            problem := validate_cached_file(entry)
-        ):
-            return f"damaged ({entry.name}: {problem})"
+    problem, _damaged = validate_cached_snapshot(bundle_path)
+    if problem is not None:
+        return f"damaged ({problem})"
     return "available locally"
 
 
-def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
+def _hf_cache_status(
+    repo_id: str,
+    *,
+    llm_backend: str | None = None,
+    ocr_backend: str | None = None,
+) -> str:
     """'cached' / 'damaged (...)' / 'will download (~size)' / 'will download (size unknown)' / unknown.
 
     Reads the local Hugging Face cache index (``scan_cache_dir`` — no
     network) when ``huggingface_hub`` is importable and validates cached
     model files structurally so truncated or corrupt weights are never
     reported as ready. A model pinned to a commit counts as cached at that
-    commit only. *llm_backend* is the run's LLM backend: bibr downloads a
-    pinned MLX build into Rapid-MLX's own cache only for Rapid-MLX
-    (vllm-mlx reads the default one).
+    commit only. *llm_backend* / *ocr_backend* scope custom Rapid-MLX cache
+    overrides strictly to Rapid-MLX models.
     """
     if repo_id.startswith("local bundle: "):
         return _validate_local_bundle(repo_id.removeprefix("local bundle: ").strip())
@@ -548,12 +559,8 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
         return "cache state unknown (ml extra not installed)"
     from bibr.config import Settings
 
-    cache_dir = None
-    if Settings.rapid_mlx.hf_hub_cache:
-        cache_dir = Settings.rapid_mlx.hf_hub_cache
-    elif Settings.rapid_mlx.hf_home:
-        cache_dir = str(Path(Settings.rapid_mlx.hf_home) / "hub")
-    pinned = _pinned_build_cache_status(repo_id, cache_dir if llm_backend == "rapid-mlx" else None)
+    cache_dir = _configured_cache_dir(repo_id, llm_backend=llm_backend, ocr_backend=ocr_backend)
+    pinned = _pinned_build_cache_status(repo_id, cache_dir)
     if pinned is not None:
         return pinned
     if has_quant:
@@ -566,15 +573,28 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
         size = _APPROX_MODEL_SIZES.get(bare_repo_id)
         return f"will download (~{size})" if size else "will download (size unknown)"
     commit = _pinned_commit(bare_repo_id)
+    # When an unpinned repo has refs/main pointing at a known commit, require
+    # that active commit rather than substituting an older revision's weights.
+    effective_commit = commit
+    if effective_commit is None:
+        ref_main = (
+            hf_cache_root(cache_dir)
+            / f"models--{bare_repo_id.replace('/', '--')}"
+            / "refs"
+            / "main"
+        )
+        if ref_main.is_file():
+            with contextlib.suppress(OSError):
+                effective_commit = ref_main.read_text(encoding="utf-8").strip() or None
     try:
         cache_info = scan_cache_dir(cache_dir=cache_dir) if cache_dir else scan_cache_dir()
         matched_repos = [
             repo
             for repo in cache_info.repos
-            if repo.repo_id == bare_repo_id and _holds_commit(repo, commit)
+            if repo.repo_id == bare_repo_id and _holds_commit(repo, effective_commit)
         ]
     except Exception:  # noqa: BLE001 — a broken/unreadable cache dir shouldn't crash the preview
-        if damaged := _validate_repo_cache_on_disk(bare_repo_id, commit, cache_dir):
+        if damaged := _validate_repo_cache_on_disk(bare_repo_id, effective_commit, cache_dir):
             return damaged
         if hf_cache_root(cache_dir).exists():
             return "cache state unknown (could not scan HF cache)"
@@ -587,24 +607,8 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
         # scan_cache_dir with SimpleNamespace omit file_path).
         from bibr.utils.hf_cache import validate_cached_file, validate_cached_snapshot
 
-        preferred_commit = commit
-        if preferred_commit is None:
-            ref_main = (
-                hf_cache_root(cache_dir)
-                / f"models--{bare_repo_id.replace('/', '--')}"
-                / "refs"
-                / "main"
-            )
-            if ref_main.is_file():
-                with contextlib.suppress(OSError):
-                    preferred_commit = ref_main.read_text(encoding="utf-8").strip() or None
-
         for repo in matched_repos:
-            revs = _matching_revisions(repo, commit)
-            if preferred_commit is not None:
-                preferred = [r for r in revs if getattr(r, "commit_hash", None) == preferred_commit]
-                if preferred:
-                    revs = preferred
+            revs = _matching_revisions(repo, effective_commit)
             for rev in revs:
                 real_paths = [
                     Path(fp) for f in rev.files if (fp := getattr(f, "file_path", None)) is not None
@@ -623,7 +627,7 @@ def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
                     ) and (problem := validate_cached_file(path)):
                         return f"damaged ({path.name}: {problem})"
                 return "cached"
-    if damaged := _validate_repo_cache_on_disk(bare_repo_id, commit, cache_dir):
+    if damaged := _validate_repo_cache_on_disk(bare_repo_id, effective_commit, cache_dir):
         return damaged
     size = _APPROX_MODEL_SIZES.get(bare_repo_id)
     return f"will download (~{size})" if size else "will download (size unknown)"
@@ -903,7 +907,19 @@ def model_rows(
         config, seg, parse, needs_ocr=".pdf" in suffixes, reads_docx=".docx" in suffixes
     )
     return [
-        (label, repo_id, _hf_cache_status(repo_id, llm_backend=config.llm_backend))
+        (
+            label,
+            repo_id,
+            _hf_cache_status(
+                repo_id,
+                llm_backend=config.llm_backend,
+                **(
+                    {"ocr_backend": config.ocr_backend}
+                    if config.ocr_backend == "paddle-rapid-mlx"
+                    else {}
+                ),
+            ),
+        )
         for label, repo_id in specs
         if _on_demand(label, config) == on_demand
     ]
@@ -1161,7 +1177,15 @@ def _print_dry_run_plan(
         out.print("  [dim]none[/dim]")
     downloads: list[str] = []
     for label, repo_id in specs:
-        status = _hf_cache_status(repo_id, llm_backend=config.llm_backend)
+        status = _hf_cache_status(
+            repo_id,
+            llm_backend=config.llm_backend,
+            **(
+                {"ocr_backend": config.ocr_backend}
+                if config.ocr_backend == "paddle-rapid-mlx"
+                else {}
+            ),
+        )
         if status.startswith("cached") or status == "available locally":
             mark = f"[green]{ui.OK}[/green]"
         elif status.startswith("damaged"):

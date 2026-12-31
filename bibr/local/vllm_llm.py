@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import IO
 
 from bibr.config import snapshot_settings
 from bibr.local.http_runtime import (
@@ -25,6 +26,7 @@ from bibr.local.http_runtime import (
     bearer_headers,
     check_startup_stop,
     guard_managed_server_port,
+    is_uv_offline_cache_miss,
     kill_process_group,
     log_server_start,
     new_server_api_key,
@@ -157,7 +159,7 @@ class VllmLlmServer:
         if mem_fraction is None:
             mem_fraction = self._settings.llm.local_mem_fraction
         self._process: subprocess.Popen | None = None
-        self._stderr_fh = None
+        self._stderr_fh: IO[bytes] | None = None
         self._stderr_log: Path | None = None
         self._sleep_mode = False
         self._sleeping = False
@@ -211,33 +213,54 @@ class VllmLlmServer:
         # once the OS buffer fills (same failure mode as vllm-mlx/sglang).
         from bibr.utils.secure_temp import open_subprocess_log
 
-        self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-llm", self._port)
-
-        log_server_start(logger, "vLLM LLM", cmd, self._stderr_log)
         # /health stays public, so the readiness poll needs no key.
         self.api_key = new_server_api_key()
-        # New session so shutdown() can kill the whole process group — vLLM
-        # spawns worker children that would otherwise survive the launcher and
-        # hold VRAM.
-        # start_new_session means the server never sees the terminal's SIGINT,
-        # and the readiness wait can block for minutes on a first-run weight
-        # download while the wizard invites the user to press Ctrl-C — so
-        # BaseException, not Exception, or the server keeps its VRAM after
-        # bibr exits. Mirrors VllmOcrServer.
-        try:
-            self._process = subprocess.Popen(  # noqa: S603
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=self._stderr_fh,
-                start_new_session=True,
-                env=vllm_server_env(self.api_key, enable_sleep_mode=self._sleep_mode)
+        uses_uv = bool(cmd) and Path(cmd[0]).name == "uv"
+        user_set_uv_offline = "UV_OFFLINE" in os.environ
+
+        def _spawn_and_wait(*, offline_uv: bool) -> None:
+            self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-llm", self._port)
+            log_server_start(logger, "vLLM LLM", cmd, self._stderr_log)
+            env = (
+                vllm_server_env(self.api_key, enable_sleep_mode=self._sleep_mode)
                 if self._sleep_mode
-                else vllm_server_env(self.api_key),
+                else vllm_server_env(self.api_key)
             )
-            self._wait_until_healthy()
-        except BaseException:
-            self.shutdown()
-            raise
+            if offline_uv:
+                env.setdefault("UV_OFFLINE", "1")
+            elif not user_set_uv_offline:
+                env.pop("UV_OFFLINE", None)
+            # New session so shutdown() can kill the whole process group — vLLM
+            # spawns worker children that would otherwise survive the launcher and
+            # hold VRAM.
+            # start_new_session means the server never sees the terminal's SIGINT,
+            # and the readiness wait can block for minutes on a first-run weight
+            # download while the wizard invites the user to press Ctrl-C — so
+            # BaseException, not Exception, or the server keeps its VRAM after
+            # bibr exits. Mirrors VllmOcrServer.
+            try:
+                self._process = subprocess.Popen(  # noqa: S603
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=self._stderr_fh,
+                    start_new_session=True,
+                    env=env,
+                )
+                self._wait_until_healthy()
+            except BaseException:
+                self.shutdown()
+                raise
+
+        if uses_uv and not user_set_uv_offline:
+            try:
+                _spawn_and_wait(offline_uv=True)
+            except RuntimeError as exc:
+                if not is_uv_offline_cache_miss(exc):
+                    raise
+                logger.info("vLLM is not yet in uv's local cache; retrying online to fetch it")
+                _spawn_and_wait(offline_uv=False)
+        else:
+            _spawn_and_wait(offline_uv=False)
         register_server_key(self.base_url, self.api_key)
 
     def _spec_decode_args(

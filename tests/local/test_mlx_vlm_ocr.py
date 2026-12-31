@@ -389,3 +389,46 @@ def test_vllm_server_env_does_not_force_uv_offline_when_only_hf_hub_offline_is_s
     offline_env = vllm_server_env("key")
     assert offline_env["HF_HUB_OFFLINE"] == "1"
     assert offline_env["UV_OFFLINE"] == "1"
+
+
+def test_vllm_uv_launch_tries_offline_first_and_retries_online_even_with_hf_hub_offline(
+    monkeypatch,
+):
+    """vLLM via uv works offline under HF_HUB_OFFLINE=1 AND still upgrades via PyPI when online."""
+    from huggingface_hub import constants
+
+    from bibr.local import vllm_llm as mod
+
+    monkeypatch.delenv("UV_OFFLINE", raising=False)
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(mod, "reuses_running_server", lambda *_a, **_k: False)
+    monkeypatch.setattr(mod, "register_server_key", lambda *_a, **_k: None)
+    monkeypatch.setattr(mod, "kill_process_group", lambda *_a, **_k: None)
+    monkeypatch.setattr(mod.os, "killpg", MagicMock(), raising=False)
+    monkeypatch.setattr(
+        mod.VllmLlmServer,
+        "_resolve_launch_cmd",
+        staticmethod(lambda _m: ["uv", "tool", "run", "vllm"]),
+    )
+
+    seen_envs: list[dict[str, str]] = []
+
+    def fake_popen(_cmd, **kwargs):
+        seen_envs.append(dict(kwargs["env"]))
+        return MagicMock()
+
+    def fake_wait(_self):
+        if len(seen_envs) == 1:
+            raise RuntimeError("vllm was not found in the cache (network connectivity is disabled)")
+
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mod.VllmLlmServer, "_wait_until_healthy", fake_wait)
+
+    srv = mod.VllmLlmServer(model="scienceverse/bibr-extract-qwen35-4b", port=8779)
+    srv._process = None
+
+    assert len(seen_envs) == 2
+    assert seen_envs[0]["HF_HUB_OFFLINE"] == "1"
+    assert seen_envs[0]["UV_OFFLINE"] == "1"
+    assert seen_envs[1]["HF_HUB_OFFLINE"] == "1"
+    assert "UV_OFFLINE" not in seen_envs[1]

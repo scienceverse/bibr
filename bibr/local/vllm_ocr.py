@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import ClassVar
+from typing import IO, ClassVar
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
@@ -24,6 +24,7 @@ from bibr.local.http_runtime import (
     bearer_headers,
     check_startup_stop,
     guard_managed_server_port,
+    is_uv_offline_cache_miss,
     kill_process_group,
     log_server_start,
     new_server_api_key,
@@ -68,7 +69,7 @@ class VllmOcrServer:
         self._served_model = self._settings.ocr.paddle_served_model
         self._port = port if port is not None else self._settings.ocr.paddle_vllm_port
         self._process: subprocess.Popen | None = None
-        self._stderr_fh = None
+        self._stderr_fh: IO[bytes] | None = None
         self._stderr_log: Path | None = None
         self._local_media_dir: Path | None = None
         self._sleep_mode = False
@@ -162,23 +163,45 @@ class VllmOcrServer:
 
         from bibr.utils.secure_temp import open_subprocess_log
 
-        self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-ocr", self._port)
-        log_server_start(logger, "PaddleOCR-VL vLLM", cmd, self._stderr_log)
         self.api_key = new_server_api_key()
-        try:
-            self._process = subprocess.Popen(  # noqa: S603
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=self._stderr_fh,
-                start_new_session=True,
-                env=vllm_server_env(self.api_key, enable_sleep_mode=self._sleep_mode)
+        uses_uv = bool(cmd) and Path(cmd[0]).name == "uv"
+        user_set_uv_offline = "UV_OFFLINE" in os.environ
+
+        def _spawn_and_wait(*, offline_uv: bool) -> None:
+            self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-ocr", self._port)
+            log_server_start(logger, "PaddleOCR-VL vLLM", cmd, self._stderr_log)
+            env = (
+                vllm_server_env(self.api_key, enable_sleep_mode=self._sleep_mode)
                 if self._sleep_mode
-                else vllm_server_env(self.api_key),
+                else vllm_server_env(self.api_key)
             )
-            self._wait_until_ready()
-        except BaseException:
-            self.shutdown()
-            raise
+            if offline_uv:
+                env.setdefault("UV_OFFLINE", "1")
+            elif not user_set_uv_offline:
+                env.pop("UV_OFFLINE", None)
+            try:
+                self._process = subprocess.Popen(  # noqa: S603
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=self._stderr_fh,
+                    start_new_session=True,
+                    env=env,
+                )
+                self._wait_until_ready()
+            except BaseException:
+                self.shutdown()
+                raise
+
+        if uses_uv and not user_set_uv_offline:
+            try:
+                _spawn_and_wait(offline_uv=True)
+            except RuntimeError as exc:
+                if not is_uv_offline_cache_miss(exc):
+                    raise
+                logger.info("vLLM OCR is not yet in uv's local cache; retrying online to fetch it")
+                _spawn_and_wait(offline_uv=False)
+        else:
+            _spawn_and_wait(offline_uv=False)
         register_server_key(self.base_url, self.api_key)
 
     @staticmethod
