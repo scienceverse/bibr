@@ -313,7 +313,8 @@ class LocalArtifactSink:
             "schema_version": "1",
             "source_path": str(fs.path),
             "destination_path": str(self.destination_path(fs)),
-            "disposition": str(disposition),
+            # Decided when the result is written. A paper that failed before has none.
+            "disposition": str(disposition) if fs.artifact_disposition else None,
             "core_sha256": fs.core_sha256,
             "retryable": retryable,
             "events": list(self._events),

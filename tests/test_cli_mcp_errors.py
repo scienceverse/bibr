@@ -8,6 +8,7 @@ A ``ValueError`` escaping the server session itself keeps its traceback.
 import pytest
 
 from bibr.local.cli import main
+from bibr.utils.extras import install_hint
 
 
 def _need_mcp():
@@ -123,5 +124,5 @@ def test_mcp_missing_extra_names_the_tool_install(monkeypatch, capsys):
         main()
     assert exc_info.value.code == 1
     err = capsys.readouterr().err
-    assert "uv tool install 'bibr[mcp]'" in err
+    assert install_hint("mcp") in " ".join(err.split())
     assert "Traceback" not in err

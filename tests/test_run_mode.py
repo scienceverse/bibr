@@ -13,6 +13,7 @@ from bibr.presets import InvalidPresetError, PresetManager
 from bibr.run_mode import (
     STANDARD_SKIPS,
     _log_local_strategy,
+    describe_ref_strategies,
     llm_configured,
     normalize_mode,
     resolve_mode,
@@ -610,3 +611,19 @@ def test_equation_repair_glitches_is_standard_on_and_xl_opt_in(monkeypatch):
     xl_opt_in = GlobalSettings()
     assert xl_opt_in.EQUATION_REPAIR_GLITCHES is True
     assert standard_settings(xl_opt_in).EQUATION_REPAIR_GLITCHES is True
+
+
+@pytest.mark.parametrize(
+    ("seg", "parse", "words"),
+    [
+        ("geom", "ner", "bibr's own models (geom, ner)"),
+        ("llm", "llm-chunked", "the LLM (llm, llm-chunked)"),
+        ("geom", "llm", "split by bibr's own model, read by the LLM (geom, llm)"),
+        ("geom", "ref-llm", "split by bibr's own model, read by the reference LLM (geom, ref-llm)"),
+        ("llm", "ner", "split by the LLM, read by bibr's own model (llm, ner)"),
+        ("geom", "off", "not read (off)"),
+    ],
+)
+def test_what_reads_the_references_is_said_in_words(seg, parse, words):
+    """ "seg=geom, parse=ner" told nobody who does not know the settings anything."""
+    assert describe_ref_strategies(seg, parse) == words

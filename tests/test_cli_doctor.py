@@ -711,7 +711,7 @@ def test_check_ref_strategies_llm_ok(monkeypatch):
 
     rec = _Recorder()
     _check_ref_strategies(rec.ok, rec.fail)
-    assert rec.calls == [("ok", "References: seg=llm, parse=llm", "")]
+    assert rec.calls == [("ok", "References: the LLM (llm, llm)", "")]
 
 
 def test_check_ref_strategies_geom_needs_no_sklearn(monkeypatch):
@@ -727,7 +727,9 @@ def test_check_ref_strategies_geom_needs_no_sklearn(monkeypatch):
 
     rec = _Recorder()
     _check_ref_strategies(rec.ok, rec.fail)
-    assert rec.calls == [("ok", "References: seg=geom, parse=llm", "")]
+    assert rec.calls == [
+        ("ok", "References: split by bibr's own model, read by the LLM (geom, llm)", "")
+    ]
 
 
 def test_check_ref_strategies_ner_without_torch_is_ok_on_onnx(monkeypatch):
@@ -1623,7 +1625,7 @@ def test_doctor_reports_the_reference_strategies_a_standard_run_takes(monkeypatc
     lines = _reference_lines(monkeypatch, REF_SEG_STRATEGY="llm", REF_PARSE_STRATEGY="ref-llm")
 
     assert len(lines) == 1
-    assert "seg=geom, parse=ner" in lines[0]
+    assert "References: bibr's own models (geom, ner)" in lines[0]
 
 
 def test_doctor_names_no_ocr_when_xl_reads_the_text_layer(monkeypatch):

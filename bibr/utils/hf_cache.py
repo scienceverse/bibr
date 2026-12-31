@@ -67,6 +67,33 @@ def hf_hub_download_no_symlink(**kwargs: Any) -> str:
     return path
 
 
+class DropFilter(logging.Filter):
+    """Drop every record whose message contains one of the markers."""
+
+    def __init__(self, *markers: str) -> None:
+        super().__init__()
+        self._markers = markers
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        return not any(marker in message for marker in self._markers)
+
+
+#: How the Hub advises to set a token. The public models download without one.
+TOKEN_ADVICE = "unauthenticated requests"  # noqa: S105
+
+
+def hide_token_advice() -> None:
+    """Keep the Hub's advice to set a token off the screen, and nothing else it says.
+
+    The Hub prints through a handler of its own, so the filter sits on the logger
+    that emits the advice.
+    """
+    hub_logger = logging.getLogger("huggingface_hub.utils._http")
+    if not any(isinstance(installed, DropFilter) for installed in hub_logger.filters):
+        hub_logger.addFilter(DropFilter(TOKEN_ADVICE))
+
+
 def name_download_bars(enabled: bool = True) -> None:
     """Make Hub downloads from here on draw progress bars named after their model.
 

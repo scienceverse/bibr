@@ -89,7 +89,7 @@ async def test_dry_run_prints_all_plan_sections_and_exits_cleanly(tmp_path, caps
     assert str(pdf) in out
     assert re.search(r"^  ocr\s+\S", out, re.MULTILINE)
     assert re.search(r"^  llm\s+\S", out, re.MULTILINE)
-    assert re.search(r"^  refs\s+seg \S+ · parse \S+", out, re.MULTILINE)
+    assert re.search(r"^  refs\s+\S.* \(\w+, [\w-]+\)$", out, re.MULTILINE)
     assert re.search(r"^  memory\s+\S", out, re.MULTILINE)
     assert "Models" in out
     assert "Output" in out
@@ -102,6 +102,7 @@ async def test_dry_run_paddle_automatic_chain_lists_ordered_exact_identities(
     """The preview must reveal automatic candidates without starting any runtime."""
     import platform
     import sys
+    import urllib.request  # noqa: F401 - looks at the platform once, so before it is changed
 
     from bibr.local.cli import _build_parser, _run_process
 
@@ -264,7 +265,7 @@ async def test_dry_run_refs_off_shows_off_strategies(tmp_path, capsys):
     await _run_process(args)
 
     out = capsys.readouterr().out
-    assert re.search(r"^  refs\s+seg \S+ · parse off", out, re.MULTILINE)
+    assert re.search(r"^  refs\s+not read \(off\)$", out, re.MULTILINE)
     # refs=off leaves nothing to enrich, even with --crossref.
     assert re.search(r"^  crossref\s+disabled \(refs=off\)", out, re.MULTILINE)
 
@@ -969,8 +970,7 @@ def test_dry_run_standard_swaps_the_llm_reference_strategies_for_local_ones(
     fresh_machine  # noqa: B018 - the fixture sets up the keyless machine
     out = _plan(["--ocr", "glm-llama", "--standard"], tmp_path, capsys)
 
-    assert not re.search(r"^  refs\s+seg llm", out, re.MULTILINE)
-    assert not re.search(r"parse (llm|llm-chunked|ref-llm)\b", out)
+    assert re.search(r"^  refs\s+bibr's own models \(geom, ner\)$", out, re.MULTILINE)
 
 
 def test_dry_run_xl_names_the_llm_and_does_not_list_the_tagger(

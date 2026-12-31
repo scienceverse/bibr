@@ -18,6 +18,7 @@ import io
 import re
 import shutil
 import sys
+from typing import TextIO
 
 from rich import box
 from rich.console import Console
@@ -66,6 +67,30 @@ def configure_output_streams() -> None:
             reconfigure(errors="backslashreplace")
 
 
+_STARTING = f"{INDENT}Starting..."
+_starting_on: TextIO | None = None
+
+
+def starting() -> None:
+    """Say on a terminal that bibr is starting: its modules load for a while, and for
+    much longer the first time after an installation. :func:`started` takes it away."""
+    global _starting_on
+    if sys.stderr.isatty():
+        _starting_on = sys.stderr
+        _starting_on.write(_STARTING)
+        _starting_on.flush()
+
+
+def started() -> None:
+    """Take the line of :func:`starting` away, before anything else is printed."""
+    global _starting_on
+    if _starting_on is not None:
+        # Spaces, not an escape code, which an old Windows console prints as text.
+        _starting_on.write(f"\r{' ' * len(_STARTING)}\r")
+        _starting_on.flush()
+        _starting_on = None
+
+
 def brand_header(console: Console, title: str, *, subtitle: str | None = None) -> None:
     """Print the brand line used by full-screen commands (doctor, setup, help).
 
@@ -87,17 +112,20 @@ def brand_header(console: Console, title: str, *, subtitle: str | None = None) -
 # line intact and lets the terminal do any visual wrapping.
 def ok(console: Console, msg: str) -> None:
     """One indented green-check status line."""
+    started()
     console.print(f"{INDENT}[green]{OK}[/green] {_markup(console, msg)}", soft_wrap=True)
 
 
 def warn(console: Console, msg: str, *, hint: str = "") -> None:
     """One indented yellow status line, plus an optional dim hint below it."""
+    started()
     console.print(f"{INDENT}[yellow]{WARN}[/yellow] {_markup(console, msg)}", soft_wrap=True)
     _hint(console, hint)
 
 
 def fail(console: Console, msg: str, *, hint: str = "") -> None:
     """One indented red-cross status line, plus an optional dim hint below it."""
+    started()
     console.print(f"{INDENT}[red]{FAIL}[/red] {_markup(console, msg)}", soft_wrap=True)
     _hint(console, hint)
 

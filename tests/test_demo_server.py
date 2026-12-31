@@ -9,6 +9,7 @@ import os
 import pytest
 
 from bibr.demo.server import build_parser
+from bibr.utils.extras import install_hint
 
 
 def test_demo_parser_accepts_refs_strategy():
@@ -98,8 +99,7 @@ def test_missing_gradio_names_the_tool_install(monkeypatch, capsys):
         main()
     assert exc_info.value.code == 1
     err = " ".join(capsys.readouterr().err.split())
-    assert "uv tool install 'bibr[demo]'" in err
-    assert "uv add 'bibr[demo]'" in err
+    assert install_hint("demo") in err
 
 
 def test_create_local_demo_without_gradio_names_the_tool_install(monkeypatch):
@@ -108,8 +108,9 @@ def test_create_local_demo_without_gradio_names_the_tool_install(monkeypatch):
     from bibr.demo import create_local_demo
 
     monkeypatch.setitem(sys.modules, "bibr.demo.local_app", None)
-    with pytest.raises(ImportError, match=r"uv tool install 'bibr\[demo\]'.*uv add 'bibr\[demo\]'"):
+    with pytest.raises(ImportError) as raised:
         create_local_demo()
+    assert install_hint("demo") in str(raised.value)
 
 
 def test_private_gradio_temp_dir_is_created_and_removed_at_exit(monkeypatch):

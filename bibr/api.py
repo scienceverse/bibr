@@ -886,7 +886,9 @@ def _prepare_pipeline(settings: GlobalSettings | None, kwargs: dict[str, Any]) -
     """Freeze both routes before replacing the original preset with its LLM policy."""
     from bibr.config import snapshot_settings
     from bibr.run_mode import resolve_ocr_request
+    from bibr.utils.hf_cache import hide_token_advice
 
+    hide_token_advice()
     mode = _preflight_llm(settings, kwargs)
     if mode == kwargs.get("mode"):
         # The original preset reaches LocalPipeline unchanged. It can

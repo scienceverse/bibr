@@ -433,6 +433,28 @@ def test_receipt_transitions_are_idempotent_monotonic_and_survive_restart(tmp_pa
     assert restarted["retryable"] is True
 
 
+def test_receipt_of_a_failed_paper_claims_no_result(tmp_path):
+    """Nothing was written, so there is no result that could be "promotable"."""
+    from bibr.local.artifacts import LocalArtifactSink
+    from bibr.pipeline.artifacts import ArtifactDisposition, RunState
+    from bibr.pipeline.state import FileState
+
+    def disposition(fs):
+        return json.loads(sink.receipt_path(fs).read_text())["disposition"]
+
+    fs = FileState(path=tmp_path / "scan.pdf")
+    sink = LocalArtifactSink(tmp_path / "scan.json")
+    sink.record(fs, RunState.STARTED)
+    assert disposition(fs) is None
+    sink.record(fs, RunState.FAILED, detail="scan_needs_ocr")
+    assert disposition(fs) is None
+    assert json.loads(sink.receipt_path(fs).read_text())["retryable"] is True
+
+    fs.artifact_disposition = ArtifactDisposition.PROMOTABLE
+    sink.record(fs, RunState.CORE_WRITTEN)
+    assert disposition(fs) == "promotable"
+
+
 def test_blocked_completed_receipt_remains_retryable(tmp_path):
     from bibr.local.artifacts import LocalArtifactSink
     from bibr.pipeline.artifacts import ArtifactDisposition, RunState
