@@ -358,6 +358,26 @@ def test_the_public_version_reads_the_sample_paper_every_day() -> None:
     assert "enable-cache: true" not in text
 
 
+def test_the_public_version_reads_a_scan_on_every_system() -> None:
+    # A new release of a part that bibr does not pin stopped --ocr on every Mac for two
+    # months. The job follows the page, so the page cannot name a command that fails.
+    job = workflow("fresh-install.yml")["jobs"]["scan"]
+    systems = {entry["os"]: entry["install"] for entry in job["strategy"]["matrix"]["include"]}
+    page = (ROOT / "docs" / "guides" / "scans.md").read_text(encoding="utf-8")
+
+    assert set(systems) == {"ubuntu-latest", "macos-15", "windows-latest"}
+    assert job["strategy"]["fail-fast"] == "false"
+    assert systems["ubuntu-latest"] in page
+    assert systems["windows-latest"].startswith("winget install llama.cpp")
+    assert "winget install llama.cpp" in page
+    assert systems["macos-15"] is None
+    assert "On a Mac with an Apple chip (M1 or later) there is nothing to install" in page
+    read = next(step["run"] for step in job["steps"] if step["name"] == "Read a scan twice")
+    # The second start fails when the first one leaves a server behind.
+    assert "for run in first second" in read
+    assert "--ocr paddle" in read
+
+
 def test_release_reads_the_sample_paper_with_the_wheel_before_it_is_uploaded() -> None:
     names = [step["name"] for step in workflow("release.yml")["jobs"]["build-dist"]["steps"]]
     install = names.index("Install wheel into a clean environment")
