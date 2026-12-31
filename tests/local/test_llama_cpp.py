@@ -31,6 +31,48 @@ def _set_field_explicit(settings_section, field_name):
             settings_section.model_fields_set.discard(field_name)
 
 
+_LLAMA_HELP_ALL = (
+    "Usage: llama <command> [options]\n\nAvailable commands:\n"
+    "  serve           HTTP API server\n"
+    "  service         Manage the background server\n"
+)
+_SERVE_CHILD_LINE = "  serve-child     HTTP API server instance started by a router\n"
+
+
+@pytest.mark.parametrize(
+    ("commands", "server"),
+    [
+        (_LLAMA_HELP_ALL + _SERVE_CHILD_LINE, "serve-child"),
+        # Builds before 17 December 2026: ``serve`` is the server itself.
+        (_LLAMA_HELP_ALL, "serve"),
+    ],
+)
+def test_the_unified_program_runs_the_server_without_its_background_service(
+    monkeypatch, commands, server
+):
+    """``llama serve`` of later builds starts a service that keeps bibr's port and key.
+
+    It outlived the run, so the first scan was read and every later one was refused.
+    """
+    from bibr.local import llama_cpp
+
+    program = f"/home/ada/.local/bin/llama-{server}"
+    asked: list[list[str]] = []
+
+    def run(cmd, **_kwargs):
+        asked.append(list(cmd))
+        return types.SimpleNamespace(stdout=commands, stderr="", returncode=0)
+
+    monkeypatch.setattr(
+        llama_cpp.shutil, "which", lambda name, **_: program if name == "llama" else None
+    )
+    monkeypatch.setattr(llama_cpp.subprocess, "run", run)
+
+    assert llama_cpp.find_llama_server() == [program, server]
+    assert llama_cpp.find_llama_server() == [program, server]
+    assert asked == [[program, "help", "all"]]
+
+
 def test_find_llama_server_supports_unified_cli(monkeypatch):
     from bibr.local import llama_cpp
 
@@ -93,10 +135,19 @@ def test_install_hint_is_platform_specific():
     from bibr.local.llama_cpp import install_hint, missing_binary_message
 
     assert "winget" in install_hint(platform_name="win32")
-    assert "GGML_CUDA" in install_hint(platform_name="linux")
     assert "brew" in install_hint(platform_name="darwin")
     assert "winget" in missing_binary_message(platform_name="win32")
-    assert "releases" in missing_binary_message(platform_name="linux")
+    assert "install.sh" in missing_binary_message(platform_name="linux")
+
+
+def test_the_linux_install_hint_is_one_command_to_copy():
+    """llama.cpp's installer picks the build itself, and puts it beside ``bibr`` and ``uv``."""
+    from bibr.local.llama_cpp import install_hint
+
+    hint = install_hint(platform_name="linux")
+
+    assert "curl -LsSf https://llama.app/install.sh | sh" in hint
+    assert "PATH" not in hint
 
 
 def test_common_runtime_args_include_flash_attn_and_kv_quant():

@@ -1350,3 +1350,21 @@ def test_auto_mtp_skips_when_local_config_lacks_mtp_layers(monkeypatch, tmp_path
     )
     assert "--spec-decode" in cmd_yes
     assert cmd_yes[cmd_yes.index("--spec-decode") + 1] == "mtp"
+
+
+@pytest.mark.parametrize(
+    ("uv", "command"),
+    [
+        ("/usr/local/bin/uv", "uv tool install 'rapid-mlx[guided]'"),
+        (None, "pip install 'rapid-mlx[guided]'"),
+    ],
+)
+def test_the_install_command_fits_what_the_computer_has(monkeypatch, uv, command):
+    """macOS has no ``pip`` command, and Homebrew's refuses to install packages."""
+    from bibr.local import rapid_mlx
+    from bibr.ocr import registry
+
+    monkeypatch.setattr(rapid_mlx.shutil, "which", lambda name: uv if name == "uv" else None)
+    assert rapid_mlx.rapid_mlx_install_command() == command
+    monkeypatch.setattr(rapid_mlx, "rapid_mlx_unavailable_reason", lambda: "not found")
+    assert command in registry.local_runtime_unavailable_reason("paddle-rapid-mlx")

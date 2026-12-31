@@ -21,6 +21,8 @@ from __future__ import annotations
 import importlib.util
 import sys
 
+from bibr.utils.extras import install_hint
+
 # extra -> (distribution names, import names), in the order they are reported.
 _EXTRA_SDKS: dict[str, tuple[tuple[str, str], ...]] = {
     "google": (("google-genai", "google.genai"), ("jsonref", "jsonref")),
@@ -52,14 +54,6 @@ def module_installed(name: str) -> bool:
 def missing_packages(extra: str) -> list[str]:
     """The distributions of *extra* that are not installed (empty when all are)."""
     return [dist for dist, module in _EXTRA_SDKS.get(extra, ()) if not module_installed(module)]
-
-
-def install_hint(extra: str) -> str:
-    """How to install *extra* in each kind of environment bibr is run from."""
-    return (
-        f'pip install "bibr[{extra}]" (in a uv project: uv add "bibr[{extra}]"; '
-        f"in a bibr source checkout: uv sync --extra {extra})"
-    )
 
 
 def _reason(setting: str, extra: str) -> str | None:

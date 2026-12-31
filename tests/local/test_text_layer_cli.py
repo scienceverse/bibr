@@ -366,17 +366,59 @@ def test_doctor_passes_the_text_layer_backend(monkeypatch):
     from bibr.local.cli import _check_ocr_backend
 
     monkeypatch.setattr(Settings.ocr, "backend", "text-layer")
+    monkeypatch.setattr("bibr.ocr.registry.automatic_chain_blockers", lambda *a, **k: [])
     rec = _Recorder()
 
     _check_ocr_backend(rec.ok, rec.warn, rec.fail)
 
-    [(kind, message, _)] = rec.calls
+    [(kind, message, _), scans] = rec.calls
     assert kind == "ok"
-    assert "text-layer" in message and "A scanned PDF needs an OCR backend" in message
-    assert (
-        "--ocr anthropic" in message
-        and "https://bibr.org/guides/configuration/#ocr-backends" in message
+    assert "text-layer" in message and "embedded text layer" in message
+    assert scans[0] == "ok" and scans[1].startswith("Scanned PDFs: ")
+
+
+def test_doctor_says_that_a_scan_can_be_read_here(monkeypatch):
+    from bibr.local.cli import _check_ocr_backend
+    from bibr.ocr.registry import OcrBackendCandidate
+
+    monkeypatch.setattr(
+        "bibr.ocr.registry.resolve_backend_candidates",
+        lambda backend, settings, **_: (OcrBackendCandidate("glm-llama", "glm-ocr", "glm"),),
     )
+    monkeypatch.setattr("bibr.local.llama_cpp.find_llama_server", lambda: "/usr/bin/llama-server")
+    rec = _Recorder()
+
+    _check_ocr_backend(rec.ok, rec.warn, rec.fail, text_layer=True)
+
+    kind, message, _ = rec.calls[-1]
+    assert kind == "ok"
+    assert message == (
+        "Scanned PDFs: add --ocr paddle to read them with a local model (glm-llama can start here)"
+    )
+
+
+def test_doctor_names_what_reading_a_scan_lacks_here(monkeypatch):
+    """The refusal of a scan sends people to doctor, which must not send them back."""
+    from bibr.local.cli import _check_ocr_backend
+    from bibr.ocr.registry import OcrBackendCandidate
+
+    monkeypatch.setattr(
+        "bibr.ocr.registry.resolve_backend_candidates",
+        lambda backend, settings, **_: (OcrBackendCandidate("glm-llama", "glm-ocr", "glm"),),
+    )
+    monkeypatch.setattr("bibr.local.llama_cpp.find_llama_server", lambda: None)
+    monkeypatch.setattr("bibr.local.llama_cpp.install_hint", lambda **_: "Install it")
+    rec = _Recorder()
+
+    _check_ocr_backend(rec.ok, rec.warn, rec.fail, text_layer=True)
+
+    # Reading scans is optional, so a machine without it is not a broken setup.
+    kind, message, _ = rec.calls[-1]
+    assert kind == "ok"
+    assert message.startswith("Scanned PDFs: local OCR is not set up (optional). ")
+    assert "llama.cpp is not installed. Install it." in message
+    assert message.endswith("Step by step: https://bibr.org/guides/scans/")
+    assert "--ocr paddle" not in message
 
 
 def test_doctor_reports_the_text_layer_for_a_fast_run_that_chose_no_route(monkeypatch):
@@ -384,17 +426,13 @@ def test_doctor_reports_the_text_layer_for_a_fast_run_that_chose_no_route(monkey
     from bibr.local.cli import _check_ocr_backend
 
     monkeypatch.setattr(Settings.ocr, "backend", "paddle")
-    monkeypatch.setattr(
-        "bibr.ocr.registry.resolve_backend_candidates",
-        lambda *a, **k: pytest.fail("no OCR chain is resolved for the text layer"),
-    )
+    monkeypatch.setattr("bibr.ocr.registry.automatic_chain_blockers", lambda *a, **k: ["x: y"])
     rec = _Recorder()
 
     _check_ocr_backend(rec.ok, rec.warn, rec.fail, text_layer=True)
 
-    [(kind, message, _)] = rec.calls
-    assert kind == "ok"
-    assert "text-layer" in message and "A scanned PDF needs an OCR backend" in message
+    assert [kind for kind, _, _ in rec.calls] == ["ok", "ok"]
+    assert rec.calls[0][1].startswith("OCR backend: text-layer — no OCR model")
 
 
 @pytest.mark.parametrize("fallback", ["off", "auto"])

@@ -28,6 +28,7 @@ from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
     MANAGED_LOCAL_LLM_RATE_LIMIT_RPM,
     LocalHttpError,
+    StartupNotes,
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
@@ -156,6 +157,12 @@ def rapid_mlx_unavailable_reason(
     return None
 
 
+def rapid_mlx_install_command() -> str:
+    """The command that installs Rapid-MLX: with uv when it is here, as macOS has no ``pip``."""
+    installer = "uv tool install" if shutil.which("uv") else "pip install"
+    return f"{installer} 'rapid-mlx[guided]'"
+
+
 class RapidMlxServer:
     """Managed ``rapid-mlx serve`` subprocess.
 
@@ -224,7 +231,7 @@ class RapidMlxServer:
                 "rapid-mlx",
                 "Rapid-MLX is not installed or is not executable "
                 f"({rapid_mlx_unavailable_reason(self._settings.rapid_mlx.executable, settings=self._settings)}). "
-                "Install with: pip install 'rapid-mlx[guided]'",
+                f"Install with: {rapid_mlx_install_command()}",
             )
 
         if no_thinking is None:
@@ -373,6 +380,7 @@ class RapidMlxServer:
         timeout = self._settings.rapid_mlx.startup_timeout
         deadline = time.monotonic() + timeout
         health_url = f"{self.base_url}/health"
+        notes = StartupNotes(logger, "Rapid-MLX", deadline=deadline, timeout=timeout)
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "Rapid-MLX")
             rc = self._process.poll()
@@ -398,6 +406,7 @@ class RapidMlxServer:
                     return
             except LocalHttpError:
                 pass
+            notes.tick()
             pause_startup_poll(2.0, self._stop_event, "Rapid-MLX")
 
         try:

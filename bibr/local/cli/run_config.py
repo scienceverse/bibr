@@ -414,19 +414,20 @@ def _local_llm_backend_blocker(backend: str) -> str | None:
 
         unavailable_reason = vllm_mlx_unavailable_reason()
         if unavailable_reason is not None:
+            from bibr.utils.extras import install_hint as extra_hint
+
             return (
                 "vllm-mlx backend selected but not installed or incomplete "
-                f"({unavailable_reason}). Install with: "
-                "uv sync --extra local-mlx  (or uv pip install vllm-mlx)."
+                f"({unavailable_reason}). Install with: {extra_hint('local-mlx')}."
             )
     if backend == "rapid-mlx":
-        from bibr.local.rapid_mlx import rapid_mlx_unavailable_reason
+        from bibr.local.rapid_mlx import rapid_mlx_install_command, rapid_mlx_unavailable_reason
 
         unavailable_reason = rapid_mlx_unavailable_reason()
         if unavailable_reason is not None:
             return (
                 "rapid-mlx backend selected but the launcher is not available "
-                f"({unavailable_reason}). Install with: pip install 'rapid-mlx[guided]'."
+                f"({unavailable_reason}). Install with: {rapid_mlx_install_command()}."
             )
     return None
 
@@ -655,7 +656,7 @@ def _ocr_runtime_blocker(ocr_backend: str, *, llm_backend: str | None = None) ->
     ``bibr.ocr.registry.automatic_backend_names``).
     """
     from bibr.config import Settings
-    from bibr.ocr.registry import resolve_backend_candidates
+    from bibr.ocr.registry import LOCAL_OCR_SETUP_URL, resolve_backend_candidates
 
     candidates = resolve_backend_candidates(ocr_backend, Settings, llm_backend=llm_backend)
     blockers: list[str] = []
@@ -671,11 +672,13 @@ def _ocr_runtime_blocker(ocr_backend: str, *, llm_backend: str | None = None) ->
         "backend (--ocr gemini|openai|anthropic), or read born-digital PDFs from their "
         "text layer without OCR (--ocr text-layer, or OCR_FALLBACK_TO_TEXT_LAYER=auto)."
     )
+    steps = f"Setup, step by step: {LOCAL_OCR_SETUP_URL}"
     if len(blockers) == 1 and ocr_backend != "paddle":
-        return f"OCR backend cannot start here — {blockers[0]}. {alternatives}"
+        return f"OCR backend cannot start here — {blockers[0]}.\n{steps}\n{alternatives}"
     listed = "\n".join(f"  - {blocker}" for blocker in blockers)
     return (
-        f"No local OCR runtime can start on this machine for PDF input:\n{listed}\n{alternatives}"
+        f"No local OCR runtime can start on this machine for PDF input:\n{listed}\n"
+        f"{steps}\n{alternatives}"
     )
 
 
@@ -700,8 +703,10 @@ def _preflight_opencv() -> tuple[str, str] | None:
     reason = _opencv_unavailable_reason()
     if reason is None:
         return None
+    from bibr.utils.extras import uv_tool_hint
+
     repair = (
-        "uv sync --extra torch"
+        uv_tool_hint("torch") or "uv sync --extra torch"
         if "not installed" in reason
         else "uv pip install --reinstall opencv-python-headless"
     )

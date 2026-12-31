@@ -20,6 +20,7 @@ from typing import ClassVar
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
     LocalHttpError,
+    StartupNotes,
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
@@ -36,6 +37,23 @@ _MLX_VLM_VERSION = "0.6.3"
 # mlx-vlm 0.6.3 accepts any newer mlx-lm, and with mlx-lm 0.32 its server starts
 # but answers every health check with a 500, so no scan was ever read.
 _MLX_LM_REQUIREMENT = "mlx-lm<0.32"
+
+
+def _mlx_vlm_installed() -> bool:
+    try:
+        return importlib.util.find_spec("mlx_vlm.server") is not None
+    except ModuleNotFoundError:
+        return False
+
+
+def mlx_vlm_unavailable_reason() -> str | None:
+    """Why the MLX-VLM server cannot be launched here, or ``None``. Starts nothing."""
+    if shutil.which("mlx_vlm.server") or _mlx_vlm_installed() or shutil.which("uv"):
+        return None
+    return (
+        "mlx-vlm is not installed, and uv, which fetches it, is not on PATH "
+        "(install uv: https://docs.astral.sh/uv/)"
+    )
 
 
 class MlxVlmOcrServer:
@@ -124,11 +142,7 @@ class MlxVlmOcrServer:
         executable = shutil.which("mlx_vlm.server")
         if executable is not None:
             return [executable, "--model", model]
-        try:
-            installed = importlib.util.find_spec("mlx_vlm.server") is not None
-        except ModuleNotFoundError:
-            installed = False
-        if installed:
+        if _mlx_vlm_installed():
             # -P: never import from the user's working directory.
             return [sys.executable, "-P", "-m", "mlx_vlm.server", "--model", model]
         if shutil.which("uv") is not None:
@@ -166,6 +180,12 @@ class MlxVlmOcrServer:
         assert self._process is not None  # noqa: S101
         deadline = time.monotonic() + self._settings.ocr.paddle_mlx_startup_timeout
         health_url = f"{self.base_url}/health"
+        notes = StartupNotes(
+            logger,
+            "PaddleOCR-VL MLX-VLM",
+            deadline=deadline,
+            timeout=self._settings.ocr.paddle_mlx_startup_timeout,
+        )
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "PaddleOCR-VL MLX-VLM")
             if self._process.poll() is not None:
@@ -187,6 +207,7 @@ class MlxVlmOcrServer:
                     return
             except LocalHttpError:
                 pass
+            notes.tick()
             pause_startup_poll(2.0, self._stop_event, "PaddleOCR-VL MLX-VLM")
         raise TimeoutError(
             f"PaddleOCR-VL MLX-VLM server did not become ready within "

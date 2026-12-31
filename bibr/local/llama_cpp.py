@@ -18,6 +18,7 @@ from bibr.exceptions import UpstreamServiceError
 from bibr.local.http_runtime import (
     MANAGED_LOCAL_LLM_RATE_LIMIT_RPM,
     LocalHttpError,
+    StartupNotes,
     check_startup_stop,
     env_with_api_key,
     guard_managed_server_port,
@@ -215,8 +216,21 @@ def find_llama_server() -> list[str] | None:
         return [standalone]
     unified = _which_llama_command("llama")
     if unified:
-        return [unified, "serve"]
+        return [unified, _unified_server_command(unified)]
     return None
+
+
+def _unified_server_command(program: str) -> str:
+    """The command of the unified ``llama`` program that is the server itself.
+
+    Since 17 December 2026 ``llama serve`` hands the model to a background service and
+    starts one when none is running. That service outlives the run, holds the port and
+    accepts only the key of the run that started it. ``serve-child``, which came with it,
+    is what ``serve`` was before.
+    """
+    commands = _probe_run([program, "help"], "all", timeout=30.0).text or ""
+    listed = re.search(r"^\s*serve-child\b", commands, re.MULTILINE)
+    return "serve-child" if listed else "serve"
 
 
 def install_hint(*, platform_name: str | None = None) -> str:
@@ -230,12 +244,7 @@ def install_hint(*, platform_name: str | None = None) -> str:
             f"(Homebrew: `brew install llama.cpp`, or a release binary from {_LLAMA_CPP_RELEASES_URL}) "
             "and ensure `llama-server` is on PATH"
         )
-    # Linux and others: CUDA/Vulkan prebuilt or source build.
-    return (
-        f"Install a CUDA (or Vulkan) build of llama.cpp from {_LLAMA_CPP_RELEASES_URL} "
-        "(extract so `llama-server` is on PATH), or build from source with GGML_CUDA=ON. "
-        "CPU-only builds work but are very slow for OCR/LLM"
-    )
+    return "Install with: curl -LsSf https://llama.app/install.sh | sh  (llama.cpp's own installer)"
 
 
 def missing_binary_message(*, platform_name: str | None = None) -> str:
@@ -698,9 +707,10 @@ def probe_backend_kind(
 #: (the 4B's qwen35 architecture and GLM-OCR need recent builds).
 LLAMA_CPP_MIN_MEASURED_BUILD = 11282
 
-# ``version: 11282 (abc1234)`` in ``--version`` output. llama.cpp reports 0
+# ``version: 11282 (abc1234)`` in ``--version`` output, and in later releases
+# ``version: 1.2.0-dev (build 13844, commit 4a1463166)``. llama.cpp reports 0
 # when it was built without git metadata, which says nothing about the build.
-_BUILD_NUMBER_RE = re.compile(r"^\s*version:\s*(\d+)", re.MULTILINE)
+_BUILD_NUMBER_RE = re.compile(r"^\s*version:\s*(?:\S+ \(build )?(\d+)(?![\d.])", re.MULTILINE)
 
 # A CUDA device in probe output: a ``CUDA0: NVIDIA GeForce ...`` line of
 # ``--list-devices``, or ``ggml_cuda_init: found 1 CUDA devices:`` with at least
@@ -1119,6 +1129,7 @@ class LlamaCppServer:
     def _wait_until_healthy(self, timeout: int) -> None:
         assert self._process is not None  # noqa: S101
         deadline = time.monotonic() + timeout
+        notes = StartupNotes(logger, "llama.cpp", deadline=deadline, timeout=timeout)
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "llama.cpp")
             if self._process.poll() is not None:
@@ -1153,6 +1164,7 @@ class LlamaCppServer:
                     return
             except (LocalHttpError, json.JSONDecodeError):
                 pass
+            notes.tick()
             pause_startup_poll(2, self._stop_event, "llama.cpp")
         raise TimeoutError(f"llama.cpp did not become ready within {timeout}s")
 

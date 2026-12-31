@@ -5,13 +5,19 @@ in ``pyproject.toml`` so old install commands keep working. Messages name the
 canonical extra.
 """
 
+from bibr.utils.extras import uv_tool_hint
+
 TORCH_EXTRA = "torch"
-TORCH_EXTRA_HINT = "pip install 'bibr[torch]' (or uv sync --extra torch)"
+
+
+def torch_extra_hint() -> str:
+    """How to add the 'torch' extra to this installation."""
+    return uv_tool_hint(TORCH_EXTRA) or "pip install 'bibr[torch]' (or uv sync --extra torch)"
 
 
 def ml_import_error(feature: str) -> ImportError:
     """Build the ImportError to raise when a 'torch'-extra dependency is missing."""
-    return ImportError(f"{feature} requires the '{TORCH_EXTRA}' extra: {TORCH_EXTRA_HINT}")
+    return ImportError(f"{feature} requires the '{TORCH_EXTRA}' extra: {torch_extra_hint()}")
 
 
 def onnxruntime_import_error(feature: str) -> ImportError:

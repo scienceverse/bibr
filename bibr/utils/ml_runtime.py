@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from bibr.exceptions import ConfigurationError
-from bibr.utils.ml_extra import TORCH_EXTRA_HINT
+from bibr.utils.ml_extra import torch_extra_hint
 from bibr.utils.transient import is_transient_network_error
 
 logger = logging.getLogger(__name__)
@@ -210,7 +210,7 @@ def resolve_runtime(
             return "torch", None
         raise ConfigurationError(
             f"{label}: ML_RUNTIME=torch but torch is not installed. Install it with "
-            f"{TORCH_EXTRA_HINT}, or set ML_RUNTIME=auto to use an ONNX bundle."
+            f"{torch_extra_hint()}, or set ML_RUNTIME=auto to use an ONNX bundle."
         )
 
     bundle_dir = bundle()
@@ -224,7 +224,7 @@ def resolve_runtime(
         return "torch", None
     raise ConfigurationError(
         f"{label}: no ONNX bundle was found and torch is not installed. Either install the "
-        f"torch extra ({TORCH_EXTRA_HINT}) or {bundle_hint}."
+        f"torch extra ({torch_extra_hint()}) or {bundle_hint}."
     )
 
 
