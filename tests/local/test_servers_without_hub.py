@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import http.server
 import threading
+from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from huggingface_hub import constants
@@ -90,3 +92,115 @@ def test_no_connection_is_no_answer(monkeypatch):
     monkeypatch.setattr(constants, "ENDPOINT", "http://127.0.0.1:9")  # nobody listens there
 
     assert hub_answers() is False
+
+
+# llama.cpp asks the Hub at each start too, waits five seconds for an answer, and then
+# opens the files it has. bibr gives it those files, so that it asks nobody.
+
+_GGUF = "org/reader-GGUF:Q8_0"
+
+
+@pytest.fixture
+def gguf_cache(tmp_path, monkeypatch):
+    """Put files of ``org/reader-GGUF`` into an empty Hugging Face cache."""
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
+    repo = tmp_path / "models--org--reader-GGUF"
+
+    def put(*names: str) -> Path:
+        snapshot = repo / "snapshots" / ("a" * 40)
+        snapshot.mkdir(parents=True, exist_ok=True)
+        (repo / "refs").mkdir(exist_ok=True)
+        (repo / "refs" / "main").write_text("a" * 40)
+        for name in names:
+            (snapshot / name).write_bytes(b"GGUF")
+        return snapshot
+
+    return put
+
+
+@pytest.fixture
+def llama_start(monkeypatch):
+    """Start llama.cpp without a process; returns its command line and its environment."""
+    from bibr.local import llama_cpp
+
+    popen = MagicMock(return_value=MagicMock())
+    monkeypatch.setattr(llama_cpp, "find_llama_server", lambda: ["llama-server"])
+    monkeypatch.setattr(llama_cpp, "supported_flags", lambda _prefix: frozenset())
+    monkeypatch.setattr(llama_cpp, "_warn_cuda_steering_once", lambda _prefix: None)
+    monkeypatch.setattr(llama_cpp.subprocess, "Popen", popen)
+    monkeypatch.setattr(llama_cpp.LlamaCppServer, "_wait_until_healthy", lambda self, _t: None)
+
+    def start(role: str = "ocr", model: str = _GGUF) -> tuple[list[str], dict[str, str]]:
+        server = llama_cpp.LlamaCppServer(model=model, port=8770, role=role)
+        server._process = None
+        server.shutdown()
+        return popen.call_args.args[0], popen.call_args.kwargs["env"]
+
+    return start
+
+
+def test_llama_cpp_opens_the_model_that_is_here(gguf_cache, llama_start):
+    snapshot = gguf_cache("reader-Q8_0.gguf", "mmproj-reader-Q8_0.gguf")
+
+    command, _env = llama_start()
+
+    assert "-hf" not in command
+    assert command[command.index("-m") + 1] == str(snapshot / "reader-Q8_0.gguf")
+    assert command[command.index("--mmproj") + 1] == str(snapshot / "mmproj-reader-Q8_0.gguf")
+    # The server still answers under the name that bibr asks for.
+    assert command[command.index("--alias") + 1] == _GGUF
+
+
+def test_llama_cpp_reads_text_without_a_projector(gguf_cache, llama_start):
+    snapshot = gguf_cache("reader-Q8_0.gguf")
+
+    command, _env = llama_start(role="llm")
+
+    assert command[command.index("-m") + 1] == str(snapshot / "reader-Q8_0.gguf")
+    assert "--mmproj" not in command
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        pytest.param((), id="nothing"),
+        pytest.param(("reader-Q8_0.gguf",), id="no-projector"),
+        pytest.param(("mmproj-reader-Q8_0.gguf",), id="no-model"),
+        pytest.param(("reader-Q4_K_M.gguf", "mmproj-reader-Q8_0.gguf"), id="another-size"),
+        pytest.param(
+            ("reader-Q8_0-00001-of-00002.gguf", "mmproj-reader-Q8_0.gguf"), id="half-of-it"
+        ),
+        pytest.param(
+            ("reader-Q8_0.gguf", "mmproj-reader-Q8_0.gguf", "mmproj-reader-f16.gguf"),
+            id="two-projectors",
+        ),
+    ],
+)
+def test_llama_cpp_fetches_what_is_missing_or_unclear(names, gguf_cache, llama_start):
+    if names:
+        gguf_cache(*names)
+
+    command, env = llama_start()
+
+    assert command[command.index("-hf") + 1] == _GGUF
+    assert "-m" not in command
+    assert "LLAMA_ARG_OFFLINE" not in env
+
+
+def test_a_download_that_was_cut_off_does_not_count(gguf_cache, llama_start):
+    """The cache links to a file that is not there."""
+    snapshot = gguf_cache("mmproj-reader-Q8_0.gguf")
+    try:
+        (snapshot / "reader-Q8_0.gguf").symlink_to(snapshot / "gone")
+    except OSError:
+        pytest.skip("no symbolic links here")
+
+    assert "-hf" in llama_start()[0]
+
+
+def test_llama_cpp_never_asks_the_hub_in_offline_mode(monkeypatch, gguf_cache, llama_start):
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+
+    _command, env = llama_start()
+
+    assert env["LLAMA_ARG_OFFLINE"] == "1"

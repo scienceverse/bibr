@@ -188,6 +188,33 @@ def _fetch_failure_message(
     )
 
 
+def cached_gguf(model: str, *, projector: bool) -> tuple[str, str | None] | None:
+    """The files of *model* (``repo:quant``) in the Hugging Face cache: the model, its projector.
+
+    ``llama-server -hf`` asks the Hub at each start, also for files that are here. None when
+    one is missing (*projector*: the one that reads images counts too), or when several could
+    be meant: llama.cpp then fetches and chooses.
+    """
+    from huggingface_hub import constants
+
+    repo_id, _, quant = model.partition(":")
+    repo = Path(constants.HF_HUB_CACHE) / f"models--{repo_id.replace('/', '--')}"
+    try:
+        commit = (repo / "refs" / "main").read_text(encoding="utf-8").strip()
+        files = [path for path in (repo / "snapshots" / commit).rglob("*.gguf") if path.is_file()]
+    except OSError:
+        return None
+    projectors = [path for path in files if "mmproj" in path.name.lower()]
+    models = [
+        path for path in files if path not in projectors and quant.lower() in path.name.lower()
+    ]
+    if len(models) != 1 or "-of-" in models[0].name:  # "-00001-of-00002": one of several parts
+        return None
+    if not projector:
+        return str(models[0]), None
+    return (str(models[0]), str(projectors[0])) if len(projectors) == 1 else None
+
+
 def local_gguf_file(model: str) -> str | None:
     """*model* when it is the path of an existing ``.gguf`` file, else None.
 

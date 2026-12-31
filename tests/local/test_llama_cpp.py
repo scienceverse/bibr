@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import os
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -1852,3 +1853,65 @@ def test_bad_extra_args_fail_before_the_pinned_download(monkeypatch):
         llama_cpp.LlamaCppServer(
             model=_PINNED_Q8_0, port=8770, role="llm", extra_args="-m /models/other.gguf"
         )
+
+
+@pytest.mark.parametrize(
+    ("allowed", "cores", "expected"),
+    [
+        pytest.param(4, 14, ["4"], id="container"),
+        pytest.param(14, 14, [], id="one-per-core"),
+        pytest.param(20, 14, [], id="no-limit"),
+    ],
+)
+@pytest.mark.parametrize("role", ["ocr", "llm"])
+def test_it_starts_no_more_threads_than_it_may_use(monkeypatch, role, allowed, cores, expected):
+    """llama.cpp counts the cores of the computer and does not see the limit of a container."""
+    from bibr.local import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "available_cpu_count", lambda: allowed)
+    monkeypatch.setattr(llama_cpp, "_core_count", lambda: cores)
+
+    argv = llama_cpp.build_server_argv(
+        ["llama-server"],
+        model="org/m:Q8_0",
+        port=8770,
+        context_size=8192,
+        extra_args="",
+        role=role,
+        available=frozenset(),
+    )
+
+    assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--threads"] == expected
+
+
+@pytest.mark.parametrize("flag", ["-t", "--threads"])
+def test_a_number_of_threads_that_is_set_wins(monkeypatch, flag):
+    from bibr.local import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "available_cpu_count", lambda: 4)
+    monkeypatch.setattr(llama_cpp, "_core_count", lambda: 14)
+
+    argv = llama_cpp.build_server_argv(
+        ["llama-server"],
+        model="org/m:Q8_0",
+        port=8770,
+        context_size=8192,
+        extra_args=f"{flag} 2",
+        role="ocr",
+        available=frozenset(),
+    )
+
+    assert [argv[i + 1] for i, arg in enumerate(argv) if arg in ("-t", "--threads")] == ["2"]
+
+
+def test_two_threads_of_one_core_count_once(tmp_path):
+    from bibr.local import llama_cpp
+
+    for cpu, siblings in enumerate(["0,2", "1,3", "0,2", "1,3"]):
+        topology = tmp_path / f"cpu{cpu}" / "topology"
+        topology.mkdir(parents=True)
+        (topology / "thread_siblings_list").write_text(siblings + "\n")
+    (tmp_path / "cpufreq").mkdir()
+
+    assert llama_cpp._core_count(tmp_path) == 2
+    assert llama_cpp._core_count(tmp_path / "nothing") == (os.cpu_count() or 1)

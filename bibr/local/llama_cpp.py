@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 from bibr.exceptions import UpstreamServiceError
 from bibr.local.http_runtime import (
@@ -30,6 +32,7 @@ from bibr.local.http_runtime import (
     request_bytes,
     unregister_server_key,
 )
+from bibr.utils.onnx_providers import available_cpu_count
 
 if sys.platform == "win32":
     import winreg
@@ -71,6 +74,7 @@ _OPTION_ALIASES: dict[str, frozenset[str]] = {
     "--cache-type-k": frozenset({"--cache-type-k", "-ctk"}),
     "--cache-type-v": frozenset({"--cache-type-v", "-ctv"}),
     "--ctx-size": frozenset({"--ctx-size", "-c"}),
+    "--threads": frozenset({"--threads", "-t"}),
     "--kv-unified": frozenset({"--kv-unified", "-kvu"}),
     "--no-context-shift": frozenset({"--no-context-shift", "--context-shift"}),
     "--spec-type": frozenset({"--spec-type"}),
@@ -351,6 +355,26 @@ def _merge_cli_args(base: list[str], extra: list[str]) -> list[str]:
     return merged
 
 
+def _core_count(folder: Path = Path("/sys/devices/system/cpu")) -> int:
+    """The cores of this computer; two threads that share one count once, where Linux says so."""
+    cores = set()
+    for siblings in folder.glob("cpu[0-9]*/topology/thread_siblings_list"):
+        with contextlib.suppress(OSError):
+            cores.add(siblings.read_text(encoding="ascii").strip())
+    return len(cores) or os.cpu_count() or 1
+
+
+def _thread_args() -> list[str]:
+    """``--threads`` where bibr may use fewer CPUs than the computer has cores, else nothing.
+
+    llama.cpp starts a thread for each fast core and does not see the limit of a container or
+    of a cluster job. Its threads then wait for each other: with 4 CPUs of a laptop, two
+    scanned pages took 176 seconds with the 6 threads of its choice, and 134 with 4.
+    """
+    allowed = available_cpu_count()
+    return ["--threads", str(allowed)] if allowed < _core_count() else []
+
+
 def _role_runtime_args(role: str, available: frozenset[str]) -> list[str]:
     """Runtime flags for *role*, gating optional features on *available*.
 
@@ -362,7 +386,7 @@ def _role_runtime_args(role: str, available: frozenset[str]) -> list[str]:
     """
     if role not in ("ocr", "llm"):
         raise ValueError(f"unknown llama.cpp server role {role!r} (expected 'ocr' or 'llm')")
-    args = list(_COMMON_RUNTIME_ARGS)
+    args = [*_COMMON_RUNTIME_ARGS, *_thread_args()]
     if role == "ocr":
         # Image encode serializes across slots; extra slots only add queueing.
         args += ["--parallel", "1"]
@@ -493,6 +517,7 @@ def build_server_argv(
     role: str = "ocr",
     available: frozenset[str] | None = None,
     model_file: str | None = None,
+    projector_file: str | None = None,
 ) -> list[str]:
     """Assemble the full ``llama-server`` argv including role-based optim defaults.
 
@@ -500,9 +525,10 @@ def build_server_argv(
     supports; ``None`` probes it via ``supported_flags(prefix)``. Pass an
     explicit set (e.g. ``frozenset()``) to keep tests subprocess-free.
     *model_file* is a local GGUF to load with ``-m`` (a pinned registry
-    build bibr downloaded, or a local path); otherwise llama.cpp downloads
-    *model* with ``-hf``, from the repository's ``main``. Either way the
-    server answers under the alias *model*.
+    build bibr downloaded, a local path, or a file of the Hugging Face cache),
+    and *projector_file* the one that goes with it for images; otherwise
+    llama.cpp downloads *model* with ``-hf``, from the repository's ``main``.
+    Either way the server answers under the alias *model*.
     """
     if available is None:
         available = supported_flags(prefix)
@@ -510,6 +536,8 @@ def build_server_argv(
     extra = split_extra_args(extra_args, setting=setting)
     _check_no_identity_override(extra, role=role)
     source = ["-m", model_file] if model_file else ["-hf", model]
+    if projector_file:
+        source += ["--mmproj", projector_file]
     fixed = [
         *prefix,
         *source,
@@ -1013,7 +1041,8 @@ class LlamaCppServer:
         # ``-hf`` downloads a repository's ``main``: a pinned registry build is
         # downloaded at its commit first and loaded from the HF cache. Bad
         # extra args fail before that download, not after it.
-        from bibr.local.hub_pins import fetch_pinned_build, local_gguf_file
+        from bibr.local.hub_pins import cached_gguf, fetch_pinned_build, local_gguf_file
+        from bibr.utils.hf_cache import hub_offline
 
         _check_no_identity_override(
             split_extra_args(
@@ -1025,6 +1054,9 @@ class LlamaCppServer:
         model_file = local_gguf_file(model) or fetch_pinned_build(
             model, stop_event=stop_event, server_label="llama.cpp"
         )
+        projector_file = None
+        if model_file is None and (here := cached_gguf(model, projector=role == "ocr")):
+            model_file, projector_file = here
 
         available = supported_flags(prefix)
         # Build both argvs BEFORE opening the log handle: extra-args parsing
@@ -1038,6 +1070,7 @@ class LlamaCppServer:
             role=role,
             available=available,
             model_file=model_file,
+            projector_file=projector_file,
         )
         # Conservative launch = role defaults minus every probed optional
         # feature flag; used as the single startup-retry fallback.
@@ -1050,6 +1083,7 @@ class LlamaCppServer:
             role=role,
             available=frozenset(),
             model_file=model_file,
+            projector_file=projector_file,
         )
         has_optional_features = cmd != conservative_cmd
 
@@ -1059,10 +1093,13 @@ class LlamaCppServer:
 
         # /health stays public, so the readiness poll needs no key.
         self.api_key = new_server_api_key()
+        env = env_with_api_key("LLAMA_API_KEY", self.api_key)
+        if hub_offline():
+            env["LLAMA_ARG_OFFLINE"] = "1"
         popen_kwargs: dict = {
             "stdout": subprocess.DEVNULL,
             "stderr": self._stderr_fh,
-            "env": env_with_api_key("LLAMA_API_KEY", self.api_key),
+            "env": env,
         }
         if os.name == "nt" and hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
