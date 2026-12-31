@@ -163,7 +163,7 @@ class FieldDecisions:
         if previous is not None:
             # The pipeline decides each field once; a second decision replaces
             # the written value, so the newer receipt is kept.
-            logger.warning(
+            logger.info(
                 "Field %r decided twice (rule %r, then %r)",
                 decision.field,
                 previous.rule,

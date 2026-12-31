@@ -33,7 +33,8 @@ def test_first_sentence_over_limit_is_retained_verbatim(caplog):
         sections_text={1: huge + " trailing."},
     )
 
-    _trim_bloated_abstract(pc)
+    with caplog.at_level("INFO", logger="bibr.structure.implicit_sections"):
+        _trim_bloated_abstract(pc)
 
     abstract_sents = [s for s in pc.sentences if s.section_id == 1]
     assert [sentence.text for sentence in abstract_sents] == [huge, "trailing."]

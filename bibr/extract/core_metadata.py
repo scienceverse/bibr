@@ -94,6 +94,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Codes that say how a field was read, not that one is missing: logged for ``-v``.
+_REMARKS = frozenset({WarningCode.FRONT_TAGGER_FLAGGED, WarningCode.LLM_RESPONSE_REPAIRED})
+
 # Above this incoming author count the list is treated as a model degeneration
 # and trimmed to the leading distinct run. Real bylines in bibr's domain
 # (psych/econ/MDPI) sit well under it; the 40-author consortium gold cases pass.
@@ -3652,7 +3655,8 @@ class CoreMetadataExtractor:
         """Log and persist a metadata-extraction warning onto
         ``PaperContents.processing_warnings`` so it reaches the export instead
         of failing silently."""
-        logger.warning("Metadata extraction warning %s: %s", code, message)
+        level = logging.INFO if code in _REMARKS else logging.WARNING
+        logger.log(level, "%s (%s)", message, code)
         if not hasattr(self.contents, "processing_warnings"):
             self.contents.processing_warnings = []
         self.contents.processing_warnings.append(ProcessingWarning(code, message))
