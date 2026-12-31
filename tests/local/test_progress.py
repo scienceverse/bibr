@@ -13,6 +13,15 @@ from bibr.pipeline.progress import (
 )
 
 
+def _drawn(progress: RichProgress) -> str:
+    """The bar as it stands on the screen."""
+    from rich.console import Console
+
+    screen = Console(file=StringIO(), force_terminal=False, no_color=True, width=100)
+    screen.print(progress._ocr_progress.get_renderable())
+    return screen.file.getvalue()
+
+
 class TestStageLabel:
     def test_known_stages_have_humanized_labels(self):
         assert _stage_label("validate") == "Checking file"
@@ -112,6 +121,29 @@ class TestRichProgress:
         assert rp._ocr_done == 5
         rp.ocr_end()
         assert rp._ocr_progress is None
+
+    @pytest.mark.parametrize(
+        ("seconds_each", "done", "words"),
+        [
+            (15.0, 2, ""),  # two regions say too little
+            (15.0, 20, "about 13 min left"),
+            (15.0, 69, "less than a minute left"),
+            (15.0, 72, ""),
+            (0.2, 40, ""),  # over in a few seconds: no need to say
+        ],
+    )
+    def test_a_long_scan_says_how_long_it_still_takes(self, monkeypatch, seconds_each, done, words):
+        clock = [100.0]
+        monkeypatch.setattr("bibr.pipeline.progress.time.monotonic", lambda: clock[0])
+        rp = self._make()
+        rp.ocr_start(72)
+        for _ in range(done):
+            clock[0] += seconds_each
+            rp.ocr_region_done()
+
+        assert rp._ocr_time_left() == words
+        assert words in _drawn(rp)
+        rp.ocr_end()
 
     def test_ocr_region_done_without_start_is_safe(self):
         rp = self._make()

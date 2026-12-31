@@ -307,9 +307,8 @@ async def test_chew_dry_run_shows_the_text_layer_plan(tmp_path, monkeypatch, cap
 
     captured = capsys.readouterr()
     printed = captured.out + captured.err
-    assert "OCR backend: text-layer" in printed
-    assert "OCR model: pdf-text-layer" in printed
-    assert "none (no OCR model)" in printed
+    assert "ocr        text-layer · pdf-text-layer" in printed
+    assert printed.count("pdf-text-layer") == 1
     assert printed.count("OCR_FALLBACK_TO_TEXT_LAYER=auto") == 1
 
 
