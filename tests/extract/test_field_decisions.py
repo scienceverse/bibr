@@ -503,7 +503,7 @@ def test_a_copy_that_rewrites_a_field_drops_its_stale_receipt():
 
 def test_a_second_decision_is_logged(caplog):
     metadata = _journal_decided()
-    with caplog.at_level("WARNING", logger="bibr.extract.field_decisions"):
+    with caplog.at_level("INFO", logger="bibr.extract.field_decisions"):
         _decide_journal_b(metadata)
     assert "decided twice" in caplog.text
 

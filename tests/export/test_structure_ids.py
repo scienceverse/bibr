@@ -23,6 +23,16 @@ from bibr.paper_contents import (
 from tests.export.conftest import as_parsed, extraction_block
 
 
+def test_a_caption_is_one_line(demo_paper):
+    """The lines of the page are no lines of the caption; its row in ``text`` has none either."""
+    as_parsed(demo_paper)
+    demo_paper.contents.figures[0].caption = "Figure 1. Plot of\r\nall values.\nNote: means."
+    demo_paper.contents.tables[0].caption = None
+    payload = _export_paper_payload(demo_paper)
+    assert payload["figure"][0]["caption"] == "Figure 1. Plot of all values. Note: means."
+    assert payload["table"][0]["caption"] is None
+
+
 def test_captions_and_footnotes_are_not_sections(demo_paper):
     as_parsed(demo_paper)
     payload = _export_paper_payload(demo_paper)

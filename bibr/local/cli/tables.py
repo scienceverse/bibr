@@ -148,6 +148,23 @@ def warn_skipped(console: Any, skipped: Any) -> None:
         ui.warn(console, f"skipped {escape(str(source))}: {escape(str(reason))}")
 
 
+def warn_failed_in_inputs(console: Any, inputs: list[str]) -> None:
+    """Note failed or unfinished batch papers in any input folder with a ledger."""
+    from bibr.local.inspect import _failed_papers_line
+
+    seen: set[Path] = set()
+    for raw in inputs:
+        path = Path(raw)
+        if not path.is_dir():
+            continue
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if failed := _failed_papers_line(path):
+            ui.warn(console, escape(failed.lstrip("! ")))
+
+
 def plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
@@ -186,6 +203,7 @@ def run_tables(args: Any) -> int:
     papers, files = papers_given(files)
     warn_papers(console, papers)
     if not files:
+        warn_failed_in_inputs(console, list(args.inputs or []))
         if papers:
             ui.error(console, "No bibr exports to read; nothing written.")
             return 1
@@ -203,10 +221,12 @@ def run_tables(args: Any) -> int:
         )
     except NoExportsError as exc:
         warn_skipped(console, exc.skipped)
+        warn_failed_in_inputs(console, list(args.inputs or []))
         ui.error(console, "No bibr exports among the inputs; nothing written.")
         return 1
     except (ValueError, OSError) as exc:
         ui.error(console, escape(str(exc).splitlines()[0]))
         return 1
     report_tables(console, report)
+    warn_failed_in_inputs(console, list(args.inputs or []))
     return 0

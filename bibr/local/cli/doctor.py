@@ -8,6 +8,7 @@ import sys
 from bibr.exceptions import ConfigurationError
 from bibr.local.cli import ui
 from bibr.local.cli.run_config import _managed_llm_model
+from bibr.utils.extras import install_hint as extra_hint
 from bibr.utils.redact import redact_url_secrets
 
 
@@ -71,7 +72,8 @@ def _paddle_mlx_vlm_status(model: str) -> tuple[bool, str]:
     from bibr.local.cli.dry_run import _hf_cache_status
 
     launch = "installed mlx-vlm package" if package_available else "uv-managed mlx-vlm runner"
-    return True, f"launch: {launch}; model cache: {_hf_cache_status(model)}"
+    cache_status = _hf_cache_status(model)
+    return not cache_status.startswith("damaged"), f"launch: {launch}; model cache: {cache_status}"
 
 
 def _paddle_vllm_status(model: str) -> tuple[bool, str]:
@@ -90,18 +92,19 @@ def _paddle_vllm_status(model: str) -> tuple[bool, str]:
     from bibr.local.cli.dry_run import _hf_cache_status
 
     launch = "importable vllm package" if package_available else "uv isolated vllm runner"
-    return True, f"launch: {launch}; model cache: {_hf_cache_status(model)}"
+    cache_status = _hf_cache_status(model)
+    return not cache_status.startswith("damaged"), f"launch: {launch}; model cache: {cache_status}"
 
 
 def _check_paddle_rapid_mlx(backend: str, ok, warn, fail) -> None:  # noqa: ARG001
     """Report Rapid-MLX as a candidate until image OCR smoke proves it."""
-    from bibr.local.rapid_mlx import rapid_mlx_unavailable_reason
+    from bibr.local.rapid_mlx import rapid_mlx_install_command, rapid_mlx_unavailable_reason
 
     unavailable_reason = rapid_mlx_unavailable_reason()
     if unavailable_reason is not None:
         fail(
             f"OCR backend: {backend} — Rapid-MLX executable unavailable ({unavailable_reason})",
-            hint="Install with: pip install 'rapid-mlx[guided]'",
+            hint=f"Install with: {rapid_mlx_install_command()}",
         )
         return
     warn(
@@ -128,6 +131,36 @@ def _check_paddle_http(backend: str, url: str | None, ok, warn) -> None:
     ok(f"{label}: {shown})")
 
 
+def _scan_reading_line(settings, llm_backend: str | None) -> str:
+    """Whether local OCR could read a scan on this machine, and if not, what it lacks.
+
+    A run that refuses a scan sends its reader here, so this line must not
+    recommend ``--ocr local`` where that cannot start.
+    """
+    from bibr.ocr.registry import (
+        LOCAL_OCR_SETUP_URL,
+        automatic_chain_blockers,
+        first_startable,
+        resolve_backend_candidates,
+    )
+
+    candidates = resolve_backend_candidates("paddle", settings, llm_backend=llm_backend)
+    runtime = first_startable(candidates)
+    if runtime is not None:
+        return (
+            "Scanned PDFs: add --ocr local to read them with a local model "
+            f"({runtime.backend} can start here)"
+        )
+    blockers = automatic_chain_blockers(settings, llm_backend=llm_backend)
+    # Where several programs could read a scan, the page says which one to install here.
+    # A run with ``--ocr local`` that cannot start still names what each of them lacks.
+    reason = f"{blockers[0].partition(': ')[2].rstrip('.')}. " if len(blockers) == 1 else ""
+    return (
+        f"Scanned PDFs: local OCR is not set up (optional). {reason}"
+        f"Step by step: {LOCAL_OCR_SETUP_URL}"
+    )
+
+
 _VISION_OCR_KEY_HINTS = {
     "gemini": "Set GOOGLE_API_KEY (or LLM_API_KEY) in .env",
     "openai": "Set LLM_API_KEY in .env",
@@ -150,7 +183,7 @@ def _check_ocr_backend(
     """
     import importlib.util
 
-    from bibr.ocr.registry import SCAN_NEEDS_OCR_ROUTES, TEXT_LAYER_BACKEND
+    from bibr.ocr.registry import TEXT_LAYER_BACKEND
 
     try:
         from bibr.config import Settings
@@ -161,10 +194,8 @@ def _check_ocr_backend(
         return
 
     if backend == TEXT_LAYER_BACKEND:
-        ok(
-            "OCR backend: text-layer — no OCR model; born-digital PDFs are read from their "
-            f"embedded text layer. A scanned PDF needs {SCAN_NEEDS_OCR_ROUTES}"
-        )
+        ok("OCR backend: text-layer — bibr reads the text that a PDF holds, without an OCR model")
+        ok(_scan_reading_line(Settings, llm_backend))
         return
     # OCR_FALLBACK_TO_TEXT_LAYER=auto: an automatic chain that cannot start here
     # is not fatal, since chew and batch then read the text layer instead.
@@ -190,7 +221,7 @@ def _check_ocr_backend(
         if blocker is not None:
             fail(
                 f"OCR backend: {backend} — cannot start here: {blocker}",
-                hint="Set OCR_BACKEND=paddle to use the local runtime this machine supports, "
+                hint="Set OCR_BACKEND=local to use the local runtime this machine supports, "
                 "or use an external or cloud OCR backend.",
             )
             return
@@ -338,29 +369,29 @@ def _check_ocr_backend(
         # Disabled outright (bibr.local.ocr.raise_vllm_mlx_ocr_disabled): the
         # vllm-mlx --mllm path emitted corrupted text and leaks memory, so a
         # config that still names it fails here instead of at the first chew.
+        from bibr.local.rapid_mlx import rapid_mlx_install_command
+
         fail(
             f"{label}: the vllm-mlx OCR backend is disabled (it produced corrupted text and "
             "leaks memory on bibr's workload)",
-            hint="Use OCR_BACKEND=paddle (automatic selector) or OCR_BACKEND=glm-rapid-mlx "
-            "(pip install 'rapid-mlx[guided]')",
+            hint="Use OCR_BACKEND=local (automatic selector) or OCR_BACKEND=glm-rapid-mlx "
+            f"({rapid_mlx_install_command()})",
         )
         return
     elif resolved == "glm-rapid-mlx":
-        from bibr.local.rapid_mlx import rapid_mlx_unavailable_reason
+        from bibr.local.rapid_mlx import rapid_mlx_install_command, rapid_mlx_unavailable_reason
 
         unavailable_reason = rapid_mlx_unavailable_reason()
         if unavailable_reason is not None:
             fail(
                 f"{label}: rapid-mlx launcher not available ({unavailable_reason})",
-                hint="Install with: pip install 'rapid-mlx[guided]'",
+                hint=f"Install with: {rapid_mlx_install_command()}",
             )
             return
     elif resolved == "glm-llama":
         from bibr.local.llama_cpp import (
-            cuda_steering_hint,
             find_llama_server,
             install_hint,
-            probe_backend_kind,
             probe_gpu_backend,
         )
 
@@ -385,14 +416,6 @@ def _check_ocr_backend(
             )
         elif gpu is True:
             label = f"{label} (GPU backend detected)"
-            # The Vulkan build works on NVIDIA but a CUDA build is faster for
-            # bibr's prefill-heavy OCR — surface that as a soft warning.
-            steer = cuda_steering_hint(probe_backend_kind(prefix))
-            if steer is not None:
-                soft_warn = (
-                    f"{label}: Vulkan build on an NVIDIA GPU — a CUDA build is faster",
-                    steer,
-                )
         else:
             label = f"{label} (llama.cpp found; GPU backend not verified)"
     elif resolved in ("glm-http", "serve-http"):
@@ -437,7 +460,7 @@ def _check_ocr_backend(
             fail(
                 f"{label}: {opencv_reason}",
                 hint=(
-                    "Install with: uv sync --extra torch"
+                    f"Install with: {extra_hint('torch')}"
                     if "not installed" in opencv_reason
                     else "Reinstall: uv pip install --reinstall opencv-python-headless"
                 ),
@@ -490,16 +513,32 @@ def _check_device(ok, warn, fail) -> None:
         from bibr.utils.onnx_providers import cuda_provider_available
 
         device = "cuda" if cuda_provider_available() else "cpu"
-        ok(f"Device: {device} (ONNX Runtime; torch not installed)")
+        ok(f"Device: {device} (ONNX Runtime)")
     except Exception as e:  # noqa: BLE001
         fail(f"Device: {e}")
 
 
+def _check_uv(ok, *, platform: str = sys.platform) -> None:
+    """Report uv, or what it would be for. A pip install works without it.
+
+    Only the vLLM and MLX-VLM servers come through uv, and their own checks fail when they
+    need it. Neither runs on Windows.
+    """
+    import shutil
+
+    if shutil.which("uv"):
+        ok("uv available")
+    elif platform != "win32":
+        ok("No uv: only the vLLM and MLX-VLM servers need it (https://docs.astral.sh/uv/)")
+
+
 def _check_native(ok, warn) -> None:
-    """Report optional ``bibr-native`` Cython accelerator binding state."""
-    from bibr.utils.native import format_status
+    """Report the state of the optional ``bibr-native`` accelerators, where they are installed."""
+    from bibr.utils.native import NOT_INSTALLED, format_status
 
     level, msg = format_status()
+    if msg == NOT_INSTALLED:
+        return
     if level == "ok":
         ok(msg)
     else:
@@ -591,14 +630,14 @@ def _check_ref_strategies(ok, fail, settings=None) -> None:
     """Doctor check: resolved reference strategies, plus ML deps when needed."""
     import importlib.util
 
-    from bibr.run_mode import resolve_ref_strategies
+    from bibr.run_mode import describe_ref_strategies, resolve_ref_strategies
 
     seg_strategy, parse_strategy = resolve_ref_strategies(settings=settings)
     if parse_strategy == "off":
         # No segmentation or parsing runs at all — no deps to verify.
         ok("References: extraction disabled (parse=off)")
         return
-    label = f"References: seg={seg_strategy}, parse={parse_strategy}"
+    label = f"References: {describe_ref_strategies(seg_strategy, parse_strategy)}"
     from bibr.config import Settings
 
     torch_missing = importlib.util.find_spec("torch") is None
@@ -607,14 +646,14 @@ def _check_ref_strategies(ok, fail, settings=None) -> None:
         # The CRF segmenter has no ONNX export; it is a torch-only opt-in.
         fail(
             f"{label}: the crf segmenter is torch-only",
-            hint="Install with: uv sync --extra torch, or set REF_SEG_STRATEGY=geom",
+            hint=f"Install with: {extra_hint('torch')}, or set REF_SEG_STRATEGY=geom",
         )
         return
     if parse_strategy == "ner" and torch_missing:
         if Settings.ml.runtime == "torch":
             fail(
                 f"{label}: ML_RUNTIME=torch but torch is not installed",
-                hint="Install with: uv sync --extra torch, or set ML_RUNTIME=auto",
+                hint=f"Install with: {extra_hint('torch')}, or set ML_RUNTIME=auto",
             )
             return
         # A core install parses references through the ONNX bundle, which is
@@ -686,10 +725,8 @@ def _check_llm_local_backend(backend: str, model: str, ok, fail) -> None:
         return
     if backend == "llama-cpp":
         from bibr.local.llama_cpp import (
-            cuda_steering_hint,
             find_llama_server,
             install_hint,
-            probe_backend_kind,
             probe_gpu_backend,
         )
 
@@ -706,13 +743,6 @@ def _check_llm_local_backend(backend: str, model: str, ok, fail) -> None:
             )
             return
         if gpu is True:
-            # Vulkan-on-NVIDIA runs but is slower than CUDA for bibr's prefill-
-            # heavy workload; encode the steering hint in the status line (no
-            # warn channel here, same as the CPU-only case above).
-            steer = cuda_steering_hint(probe_backend_kind(prefix))
-            if steer is not None:
-                ok(f"LLM backend: {backend} (Vulkan build on NVIDIA GPU, model={model}) — {steer}")
-                return
             ok(f"LLM backend: {backend} (GPU, managed local server, model={model})")
             return
     ok(f"LLM backend: {backend} (managed local server, model={model})")
@@ -794,17 +824,112 @@ def _provider_message(text: str) -> str:
     return f"{head}: {found['message']}" if head else found["message"]
 
 
+def _check_model_settings(ok, warn) -> None:
+    """Name the models that are not this version's own, and where they are set.
+
+    A name or a commit that was the default of an earlier bibr is a warning: an
+    update brings better models, and a settings file from before it keeps the
+    old one. Any other one is the user's choice and is only listed.
+    """
+    from bibr.config_cli import format_value, resolve_provenance
+    from bibr.config_introspect import iter_setting_docs
+    from bibr.utils.model_overrides import (
+        FORMER_DEFAULTS,
+        FORMER_REVISIONS,
+        MODEL_SETTINGS,
+        REVISION_SETTINGS,
+    )
+
+    names = {
+        "LAYOUT_ONNX_MODEL_ID",
+        "OCR_FORMULA_SPECIALIST_MODEL_ID",
+        *FORMER_DEFAULTS,
+        *REVISION_SETTINGS,
+        *(spec.env for spec in MODEL_SETTINGS),
+    }
+    chosen: list[str] = []
+    outdated = False
+    for doc in iter_setting_docs():
+        if doc.env_name not in names:
+            continue
+        found = resolve_provenance(doc)
+        own = doc.default_repr.strip('"')
+        if found.tier == "default" or found.value == own:
+            continue
+        if not found.value:
+            chosen.append(f"{doc.env_name} (off)")
+        elif found.value in FORMER_DEFAULTS.get(doc.env_name, FORMER_REVISIONS):
+            outdated = True
+            remedy = (
+                f"Remove the line from {found.path}"
+                if found.tier == "dotenv"
+                else "Unset it in your environment"
+            )
+            warn(
+                f"{doc.env_name}={found.value} is the model of an earlier bibr",
+                hint=f"{remedy} to use this version's own"
+                + ("" if doc.env_name in REVISION_SETTINGS else f", {own}"),
+            )
+        else:
+            chosen.append(f"{doc.env_name}={format_value(doc, found.value)}")
+    if chosen:
+        ok(f"Models: bibr's own, except {', '.join(chosen)}")
+    elif not outdated:
+        ok("Models: bibr's own")
+
+
+def _check_models_here(ok, warn) -> None:
+    """Say how many of the models are on this computer, as ``bibr models`` counts them."""
+    from bibr.local.cli import dry_run, models
+    from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
+
+    try:
+        rows = models.setup_rows()
+    except Exception:  # noqa: BLE001 — the checks above judge the settings; this only counts
+        return
+    damaged = [row for row in rows if dry_run.is_damaged(row)]
+    if damaged:
+        names = ", ".join(label for label, *_ in damaged[:5])
+        verb = "is" if len(damaged) == 1 else "are"
+        hint = (
+            "Turn HF_HUB_OFFLINE off and run: bibr models download"
+            if hub_offline()
+            else "Re-fetch with: bibr models download"
+        )
+        warn(f"{len(damaged)} of {len(rows)} models {verb} damaged ({names})", hint=hint)
+        return
+    missing = sum(dry_run.is_missing(row) for row in rows)
+    unknown = sum(dry_run.is_unknown(row) for row in rows)
+    if unknown and not missing:
+        warn(
+            f"{unknown} of {len(rows)} models could not be checked in the Hugging Face cache",
+            hint="Run bibr models to inspect the local cache",
+        )
+        return
+    if not missing:
+        off = "; downloads are off (HF_HUB_OFFLINE)" if hub_offline() else ""
+        ok(f"All {len(rows)} models are on this computer{off}")
+        return
+    count = (
+        f"{missing} of {len(rows)} models {'is' if missing == 1 else 'are'} not on this computer"
+    )
+    if hub_offline():
+        warn(f"{count}, and HF_HUB_OFFLINE is set", hint=FETCH_MODELS_HINT)
+        return
+    ok(
+        f"{count} yet; bibr fetches {'it' if missing == 1 else 'each'} when a paper first needs it "
+        "(bibr models lists them)"
+    )
+
+
 def _check_redis(ok, warn) -> None:
+    """Check a configured Redis. ``bibr serve`` and shared rate limits can use one."""
     from urllib.parse import urlsplit
 
     from bibr.config import Settings
 
     url, password = Settings.redis.url, Settings.redis.password
     if not url:
-        ok(
-            "Redis: not configured "
-            "(optional; for bibr serve and rate limits shared between processes)"
-        )
         return
     try:
         password_in_url = urlsplit(url).password
@@ -890,18 +1015,7 @@ def _run_doctor() -> None:
 
     _check_python(ok, fail)
 
-    import shutil
-
-    if shutil.which("uv"):
-        ok("uv available")
-    else:
-        # A pip install works without uv; only the uv-managed vLLM and MLX-VLM
-        # runners need it, and their checks below fail when they do.
-        warn(
-            "uv not on PATH",
-            hint="Only the uv-managed vLLM and MLX-VLM runners need it. "
-            "Install from https://docs.astral.sh/uv/",
-        )
+    _check_uv(ok)
 
     # --- Configuration -------------------------------------------------------
     ui.section(console, "Configuration")
@@ -1011,6 +1125,12 @@ def _run_doctor() -> None:
             text_layer=standard and not ocr_route_chosen(settings),
         )
 
+    # --- Models ---------------------------------------------------------------
+    if config_ok:
+        ui.section(console, "Models")
+        _check_model_settings(ok, warn)
+        _check_models_here(ok, warn)
+
     # --- Pipeline -------------------------------------------------------------
     ui.section(console, "Pipeline")
     _check_device(ok, warn, fail)
@@ -1024,7 +1144,7 @@ def _run_doctor() -> None:
         _check_reference_model(ok, fail, ref_settings)
 
     # --- Services --------------------------------------------------------------
-    if config_ok:
+    if config_ok and settings.redis.url:
         ui.section(console, "Services")
         _check_redis(ok, warn)
 

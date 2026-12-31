@@ -577,106 +577,74 @@ def test_check_llm_local_backend_llama_cpp():
     ]
 
 
-def test_check_llm_local_backend_llama_cpp_gpu():
+def _vulkan_llama_server_on_an_nvidia_card(monkeypatch):
+    """What ``winget install llama.cpp`` gives on a computer with an NVIDIA card."""
+
+    def run(cmd, **_kwargs):
+        devices = (
+            "Available devices:\n  Vulkan0: NVIDIA GeForce RTX 3090 (24576 MiB, 23800 MiB free)\n"
+        )
+        out = (
+            devices if cmd[-1] == "--list-devices" else "version: 1.2.0 (build 13852, commit 4a146)"
+        )
+        return mock.MagicMock(stdout=out, stderr="", returncode=0)
+
+    monkeypatch.setattr("bibr.local.llama_cpp.find_llama_server", lambda: ["llama-server"])
+    monkeypatch.setattr("bibr.local.llama_cpp.subprocess.run", run)
+    monkeypatch.setattr("bibr.local.llm_models._nvidia_vram_gb", lambda: 24.0)
+
+
+def test_check_llm_local_backend_llama_cpp_gpu(monkeypatch):
     from bibr.local.cli import _check_llm_local_backend
 
+    # The CUDA build was 3 to 5% faster on an RTX 5090: no reason to ask for it.
+    _vulkan_llama_server_on_an_nvidia_card(monkeypatch)
     rec = _Recorder()
-    with (
-        mock.patch("bibr.local.llama_cpp.find_llama_server", return_value=["llama-server"]),
-        mock.patch("bibr.local.llama_cpp.probe_gpu_backend", return_value=True),
-        # A CUDA build needs no steering, so the plain GPU line is reported.
-        mock.patch("bibr.local.llama_cpp.probe_backend_kind", return_value="cuda"),
-    ):
-        _check_llm_local_backend("llama-cpp", "org/model:Q4", rec.ok, rec.fail)
+    _check_llm_local_backend("llama-cpp", "org/model:Q4", rec.ok, rec.fail)
     assert rec.calls == [
         ("ok", "LLM backend: llama-cpp (GPU, managed local server, model=org/model:Q4)", "")
     ]
 
 
-def test_check_llm_local_backend_llama_cpp_vulkan_on_nvidia_steers():
-    """A Vulkan build on an NVIDIA GPU must surface the CUDA steering hint."""
-    from bibr.local.cli import _check_llm_local_backend
-
-    rec = _Recorder()
-    with (
-        mock.patch("bibr.local.llama_cpp.find_llama_server", return_value=["llama-server"]),
-        mock.patch("bibr.local.llama_cpp.probe_gpu_backend", return_value=True),
-        mock.patch("bibr.local.llama_cpp.probe_backend_kind", return_value="vulkan"),
-        mock.patch("bibr.local.llama_cpp.cuda_steering_hint", return_value="STEER-CUDA-LLM"),
-    ):
-        _check_llm_local_backend("llama-cpp", "org/model:Q4", rec.ok, rec.fail)
-    assert rec.calls[0][0] == "ok"
-    assert "STEER-CUDA-LLM" in rec.calls[0][1]
-    assert "org/model:Q4" in rec.calls[0][1]
-
-
-def test_check_ocr_backend_glm_llama_vulkan_on_nvidia_warns(monkeypatch):
-    """The OCR doctor check surfaces the steering hint as a warning line."""
+def test_check_ocr_backend_glm_llama_gpu(monkeypatch):
     import bibr.config
     from bibr.local.cli import _check_ocr_backend
 
     rec = _Recorder()
     monkeypatch.setattr(bibr.config.Settings.ocr, "backend", "glm-llama")
-    # Reach the soft-warn branch (a real broken opencv install must not mask it).
-    # ``doctor`` calls its own module-level helper, so patching the re-export on
-    # ``bibr.local.cli`` (which is what the chew preflight resolves) is a no-op
-    # here — on a torch-free install cv2 is genuinely absent and this test hit
-    # the opencv hard-fail instead of the branch under test.
+    # A missing opencv must not mask the check. ``doctor`` calls its own helper, so
+    # patching the re-export on ``bibr.local.cli`` would do nothing here.
     monkeypatch.setattr("bibr.local.cli.doctor._opencv_unavailable_reason", lambda: None)
-    with (
-        mock.patch("bibr.local.llama_cpp.find_llama_server", return_value=["llama-server"]),
-        mock.patch("bibr.local.llama_cpp.probe_gpu_backend", return_value=True),
-        mock.patch("bibr.local.llama_cpp.probe_backend_kind", return_value="vulkan"),
-        mock.patch("bibr.local.llama_cpp.cuda_steering_hint", return_value="STEER-CUDA-OCR"),
-    ):
-        _check_ocr_backend(rec.ok, rec.warn, rec.fail)
-    assert rec.calls[0][0] == "warn"
-    assert "vulkan" in rec.calls[0][1].lower()
-    assert "STEER-CUDA-OCR" in rec.calls[0][2]
+    _vulkan_llama_server_on_an_nvidia_card(monkeypatch)
+    _check_ocr_backend(rec.ok, rec.warn, rec.fail)
+    kinds = [kind for kind, _msg, _hint in rec.calls]
+    assert kinds and set(kinds) == {"ok"}
+    assert "GPU backend detected" in rec.calls[0][1]
 
 
-def test_preflight_llama_cpp_vulkan_on_nvidia_warns(monkeypatch, caplog):
-    """Chew preflight logs the steering hint for a Vulkan-on-NVIDIA build."""
+def test_preflight_llama_cpp_on_a_gpu_says_nothing(monkeypatch, caplog):
     import logging
 
     from bibr.local.cli import _preflight_local_backend
 
-    monkeypatch.setattr("bibr.local.llama_cpp.find_llama_server", lambda: ["llama-server"])
-    monkeypatch.setattr("bibr.local.llama_cpp.probe_gpu_backend", lambda prefix: True)
-    monkeypatch.setattr("bibr.local.llama_cpp.probe_backend_kind", lambda prefix: "vulkan")
-    monkeypatch.setattr(
-        "bibr.local.llama_cpp.cuda_steering_hint",
-        lambda kind: "STEER-CUDA-PREFLIGHT" if kind == "vulkan" else None,
-    )
+    _vulkan_llama_server_on_an_nvidia_card(monkeypatch)
     with caplog.at_level(logging.WARNING):
-        msg = _preflight_local_backend("llama-cpp")
-
-    assert msg is None  # steering is a soft warning, not a preflight blocker
-    assert any("STEER-CUDA-PREFLIGHT" in r.getMessage() for r in caplog.records)
+        assert _preflight_local_backend("llama-cpp") is None
+    assert not caplog.records
 
 
-def test_preflight_llama_cpp_cpu_only_still_warns_without_steering(monkeypatch, caplog):
-    """CPU-only detection is unchanged; no steering hint is probed/emitted."""
+def test_preflight_llama_cpp_cpu_only_warns(monkeypatch, caplog):
     import logging
 
     from bibr.local.cli import _preflight_local_backend
-
-    steering_calls = {"n": 0}
-
-    def _steering(kind):
-        steering_calls["n"] += 1
-        return None
 
     monkeypatch.setattr("bibr.local.llama_cpp.find_llama_server", lambda: ["llama-server"])
     monkeypatch.setattr("bibr.local.llama_cpp.probe_gpu_backend", lambda prefix: False)
-    monkeypatch.setattr("bibr.local.llama_cpp.cuda_steering_hint", _steering)
     with caplog.at_level(logging.WARNING):
         msg = _preflight_local_backend("llama-cpp")
 
     assert msg is None
     assert any("CPU-only build" in r.getMessage() for r in caplog.records)
-    # CPU-only path must not probe the backend kind for steering.
-    assert steering_calls["n"] == 0
 
 
 def test_check_llm_local_backend_llama_cpp_missing_uses_install_hint():
@@ -711,7 +679,7 @@ def test_check_ref_strategies_llm_ok(monkeypatch):
 
     rec = _Recorder()
     _check_ref_strategies(rec.ok, rec.fail)
-    assert rec.calls == [("ok", "References: seg=llm, parse=llm", "")]
+    assert rec.calls == [("ok", "References: the LLM (llm, llm)", "")]
 
 
 def test_check_ref_strategies_geom_needs_no_sklearn(monkeypatch):
@@ -727,7 +695,9 @@ def test_check_ref_strategies_geom_needs_no_sklearn(monkeypatch):
 
     rec = _Recorder()
     _check_ref_strategies(rec.ok, rec.fail)
-    assert rec.calls == [("ok", "References: seg=geom, parse=llm", "")]
+    assert rec.calls == [
+        ("ok", "References: split by bibr's own model, read by the LLM (geom, llm)", "")
+    ]
 
 
 def test_check_ref_strategies_ner_without_torch_is_ok_on_onnx(monkeypatch):
@@ -1208,7 +1178,34 @@ def test_doctor_without_env_file_is_ok_not_a_warning(monkeypatch):
     assert code == 0
 
 
-def test_doctor_unconfigured_redis_is_ok_not_a_warning(monkeypatch):
+def test_doctor_checks_the_models(monkeypatch):
+    monkeypatch.setattr(
+        "bibr.local.cli.models.setup_rows",
+        lambda: [("a", "org/a", "cached (revision 1234)"), ("b", "org/b", "available locally")],
+    )
+    monkeypatch.setenv("WTPSPLIT_MODEL", "sat-6l-sm")
+
+    lines, code, _fake = _run_doctor_lines(monkeypatch)
+
+    assert "! WTPSPLIT_MODEL=sat-6l-sm is the model of an earlier bibr" in lines
+    assert "✓ All 2 models are on this computer" in lines
+    assert code == 0
+
+
+def test_doctor_says_that_downloads_are_off(monkeypatch):
+    from huggingface_hub import constants
+
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(
+        "bibr.local.cli.models.setup_rows", lambda: [("a", "org/a", "cached (revision 1234)")]
+    )
+
+    lines, _code, _fake = _run_doctor_lines(monkeypatch)
+
+    assert "✓ All 1 models are on this computer; downloads are off (HF_HUB_OFFLINE)" in lines
+
+
+def test_doctor_says_nothing_about_a_redis_that_nobody_configured(monkeypatch):
     """bibr serve and the shared rate limits use Redis; not having it is the normal setup."""
     import bibr.config
 
@@ -1216,10 +1213,8 @@ def test_doctor_unconfigured_redis_is_ok_not_a_warning(monkeypatch):
 
     lines, code, _fake = _run_doctor_lines(monkeypatch)
 
-    assert (
-        "✓ Redis: not configured (optional; for bibr serve and rate limits shared between processes)"
-    ) in lines
-    assert not any(line.startswith("!") and "Redis" in line for line in lines)
+    assert not any("Redis" in line for line in lines)
+    assert "Services" not in lines
     assert code == 0
 
 
@@ -1310,7 +1305,7 @@ def test_llm_ping_runs_with_the_instructor_retry_logger_silenced_then_restores_i
     assert msg == "LLM connection failed: 400 INVALID_ARGUMENT: API key not valid."
 
 
-def test_doctor_without_uv_warns_and_passes(monkeypatch):
+def test_doctor_without_uv_passes_without_a_warning(monkeypatch):
     """``pip install bibr`` is a documented setup; only the uv-managed runners need uv."""
     import shutil
 
@@ -1321,8 +1316,23 @@ def test_doctor_without_uv_warns_and_passes(monkeypatch):
 
     lines, code, _fake = _run_doctor_lines(monkeypatch)
 
-    assert "! uv not on PATH" in lines
+    assert not [line for line in lines if line.startswith("!") and "uv" in line]
     assert code == 0
+
+
+@pytest.mark.parametrize(
+    ("platform", "said"), [("linux", True), ("darwin", True), ("win32", False)]
+)
+def test_doctor_names_uv_only_where_something_could_need_it(monkeypatch, platform, said):
+    """The vLLM and MLX-VLM servers come through uv, and neither runs on Windows."""
+    from bibr.local.cli.doctor import _check_uv
+
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    rec = _Recorder()
+    _check_uv(rec.ok, platform=platform)
+
+    assert bool(rec.calls) is said
+    assert all(call[0] == "ok" and "vLLM" in call[1] for call in rec.calls)
 
 
 # --- OCR: the same verdict as chew's preflight --------------------------------
@@ -1397,7 +1407,7 @@ def test_check_explicit_paddle_vllm_fails_without_a_gpu(monkeypatch):
             "fail",
             "OCR backend: paddle-vllm — cannot start here: no NVIDIA GPU detected "
             "(paddle-vllm needs CUDA)",
-            "Set OCR_BACKEND=paddle to use the local runtime this machine supports, "
+            "Set OCR_BACKEND=local to use the local runtime this machine supports, "
             "or use an external or cloud OCR backend.",
         )
     ]
@@ -1609,7 +1619,8 @@ def test_doctor_reports_the_reference_strategies_a_standard_run_takes(monkeypatc
     lines = _reference_lines(monkeypatch, REF_SEG_STRATEGY="llm", REF_PARSE_STRATEGY="ref-llm")
 
     assert len(lines) == 1
-    assert "seg=geom, parse=ner" in lines[0]
+    assert "References: bibr's own models" in lines[0]
+    assert "geom" not in lines[0]
 
 
 def test_doctor_names_no_ocr_when_xl_reads_the_text_layer(monkeypatch):
@@ -1773,17 +1784,6 @@ def test_check_ref_strategies_crf_place_taken_by_the_text_segmenter_needs_no_tor
         ),
         (
             {
-                "_bibr_pdfium": "absent",
-                "_bibr_crf": "absent",
-                "_bibr_resize": "absent",
-                "_bibr_gbm": "absent",
-                "_bibr_tokenizer": "absent",
-            },
-            "ok",
-            "not installed (optional)",
-        ),
-        (
-            {
                 "_bibr_pdfium": "disabled",
                 "_bibr_crf": "disabled",
                 "_bibr_resize": "disabled",
@@ -1816,3 +1816,18 @@ def test_check_native_reports_all_states(monkeypatch, statuses, expected_level, 
     assert len(rec.calls) == 1
     assert rec.calls[0][0] == expected_level
     assert needle in rec.calls[0][1]
+
+
+def test_check_native_says_nothing_where_the_accelerators_are_not_installed(monkeypatch):
+    """They are not on PyPI: an ordinary installation has none and lacks nothing."""
+    from bibr.local.cli.doctor import _check_native
+    from bibr.utils import native as native_loader
+
+    monkeypatch.setattr(
+        native_loader,
+        "collect_status",
+        lambda: {name: "absent" for name, _module, _api in native_loader.MODULES},
+    )
+    rec = _Recorder()
+    _check_native(rec.ok, rec.warn)
+    assert rec.calls == []

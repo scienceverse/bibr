@@ -26,6 +26,7 @@ text itself, without retraining:
   tagged "Newnham": the tagger reads "M." as the field delimiter), kept the
   colon of a colon-style byline ("…, et al.:"), or a byline tagged as the title
   ("Deppe, U. et al.");
+* a byline that stops before the "et al." closing it;
 * a title that kept the closing quote of a quoted-title style ("…in Sumatra,”"),
   or a short quoted title right after the byline left untagged ("Ardupilot,
   “MissionPlanner,” https://…");
@@ -1232,6 +1233,36 @@ def _rule_author_trailing_colon(fields: dict[str, Any], _text: str) -> bool:
     return True
 
 
+# "et al." right behind the last tagged name, with what separates the two: "Smith J,
+# et al.", "Deppe, U. et al.", "Smith J, & et. al".
+_PRINTED_ET_AL_RE = re.compile(
+    r"\.?\s*(?:[,;]\s*)?(?:(?:&|and)\s+)?(?:\.\s?\.\s?\.|…)?\s*\bet\.?\s*al\b\.?",
+    re.IGNORECASE,
+)
+
+
+def _rule_author_et_al(fields: dict[str, Any], text: str) -> bool:
+    """Keep the "et al." that closes a shortened author list.
+
+    The tagger ends the byline at the last name it reads, so "Smith J, Jones K, et
+    al." came out as if the work had two authors. Fires only when the tagged byline
+    is found in the text and "et al." is the next thing printed after it.
+    """
+    authors = fields.get("authors")
+    if not isinstance(authors, str):
+        return False
+    byline = " ".join(authors.split()).rstrip(" ,;")
+    if not _has_word(byline, 1):
+        return False
+    printed = " ".join(text.split())
+    at = printed.find(byline)
+    match = _PRINTED_ET_AL_RE.match(printed, at + len(byline)) if at >= 0 else None
+    if match is None:
+        return False
+    fields["authors"] = printed[at : match.end()]
+    return True
+
+
 # A hyphenated initial broken at the line end keeps the line break's space:
 # "Falk, L.- S.". Both sides are single initials, so "Adler, K.- Falk, L." stays.
 _INITIAL_HYPHEN_BREAK_RE = re.compile(r"(?<![^\W\d_])([A-ZÀ-ÖØ-Þ]\.-)\s+(?=[A-ZÀ-ÖØ-Þ]\.)")
@@ -1878,6 +1909,7 @@ _RULES: tuple[tuple[str, Callable[[dict[str, Any], str], bool]], ...] = (
     ("author_final_initial", _rule_author_final_initial),
     ("author_list_cut", _rule_author_list_cut),
     ("author_trailing_colon", _rule_author_trailing_colon),
+    ("author_et_al", _rule_author_et_al),
     ("author_initial_hyphen_break", _rule_author_initial_hyphen_break),
     ("title_et_al_byline", _rule_title_et_al_byline),
     ("title_closing_quote", _rule_title_closing_quote),

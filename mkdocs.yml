@@ -68,6 +68,8 @@ nav:
       - Python library: guides/library.md
       - R and Metacheck: guides/r.md
       - Batch runs: guides/batch.md
+      - Scanned PDFs: guides/scans.md
+      - Work without internet: guides/offline.md
       - MCP server: guides/mcp.md
       - Extraction models: guides/extraction-models.md
       - Configuration: guides/configuration.md
@@ -91,7 +93,7 @@ nav:
   - Contributing:
       - Development setup: contributing/setup.md
       - Project history: about/history.md
-  - Changelog: https://github.com/scienceverse/bibr/blob/main/CHANGELOG.md
+  - What's new: whats-new.md
 
 markdown_extensions:
   - admonition

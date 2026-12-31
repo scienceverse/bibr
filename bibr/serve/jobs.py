@@ -601,9 +601,11 @@ def build_job_store(settings) -> JobStore:
         from bibr.serve.jobs_redis import RedisJobStore
     except ModuleNotFoundError as e:
         if e.name and e.name.split(".")[0] == "redis":
+            from bibr.utils.extras import install_hint
+
             raise ConfigurationError(
-                "JOBS_STORE=redis requires the optional 'redis' dependency — install it "
-                "with 'uv sync --extra cache' (source checkout) or pip install 'bibr[cache]'."
+                "JOBS_STORE=redis requires the optional 'redis' dependency. "
+                f"Install it with: {install_hint('cache')}"
             ) from e
         raise
     return RedisJobStore(

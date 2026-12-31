@@ -53,6 +53,7 @@ collection, use [batch processing](batch.md).
 | **BibTeX**, **RIS** | The paper's reference list for a reference manager. These appear when bibr finds references. `bibr references` exports the same formats from saved results. |
 | **Parquet (.zip)** | One Parquet file per table (authors, references, sentences and more), keyed by `paper_id`, as written by `bibr tables`. |
 | **Download these tables as CSV (.zip)** | One CSV file per table printed in the paper. Find this on **Tables & figures**. |
+| **Download these statistics as CSV** | Every statistic in the text with its page and sentence, for a spreadsheet. Find this on **More**. `bibr statistics` writes the same [columns](../getting-started/output.md#a-spreadsheet-of-the-statistics). |
 
 With `FIGURE_IMAGES=true`, the JSON includes figure images. **JSON without
 images** gives you the same file with those images removed.
@@ -103,9 +104,9 @@ If the demo says **This PDF is a scan, so the demo can't read it**, try a
 copy with selectable text. For an image-only PDF, choose optical character
 recognition (OCR). The public Space has no OCR backend.
 
-- **On your computer**, start with `bibr demo --standard --ocr paddle` to
+- **On your computer**, start with `bibr demo --standard --ocr local` to
   add local OCR without LLM checks. Run `bibr doctor` to check your setup.
-  See [Windows and GPU setups](windows-gpu.md).
+  See [Read scanned PDFs](scans.md).
 - **In Colab**, choose an OCR backend in the first cell of the
   [notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
   before running it. Use non-confidential files.

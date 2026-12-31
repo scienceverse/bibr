@@ -69,6 +69,7 @@ class WarningCode(StrEnum):
     FRONT_TAGGER_FLAGGED = "FRONT_TAGGER_FLAGGED"
     FRONT_MATTER_NOT_READ = "FRONT_MATTER_NOT_READ"
     SELF_CITATION_FILLED = "SELF_CITATION_FILLED"
+    PUBLICATION_DATE_COMPLETED = "PUBLICATION_DATE_COMPLETED"
     STATEMENT_LEXICAL_FALLBACK = "STATEMENT_LEXICAL_FALLBACK"
     STATEMENT_TAGGER = "STATEMENT_TAGGER"
     RESEARCH_INTEGRITY_LLM_FAILED = "RESEARCH_INTEGRITY_LLM_FAILED"
@@ -139,7 +140,8 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     "grid; the table may be incomplete.",
     WarningCode.OCR_TABLE_MALFORMED: "The spans of an OCR table could not be resolved; the "
     "table was kept without merged cells.",
-    WarningCode.OCR_TABLE_DROPPED: "Table regions could not be parsed and were dropped.",
+    WarningCode.OCR_TABLE_DROPPED: "Regions that look like tables could not be read as one and "
+    "were left out; the message quotes them, since some are no tables, such as a running head.",
     WarningCode.OCR_CONTROL_CHARS: "OCR output contained control characters; section headers "
     "and references may be unreliable.",
     WarningCode.OCR_NATIVE_TEXT_PUA_FALLBACK: "Embedded PDF text used private-use characters; "
@@ -157,8 +159,8 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     "that is missing, corrupt or misplaced); with no OCR its text regions are empty.",
     WarningCode.TEXT_LAYER_REGION_UNREAD: "Layout regions had no text in the PDF text layer "
     "(text drawn as an image or as vector paths) and, with no OCR, are empty.",
-    WarningCode.TEXT_LAYER_TABLE_REBUILT: "Tables were rebuilt from text-layer glyph positions, "
-    "not read by an OCR model; merged cells and multi-line cells may be split.",
+    WarningCode.TEXT_LAYER_TABLE_REBUILT: "Tables were rebuilt from the positions of the words "
+    "on the page, not read by a table model; merged cells and multi-line cells may be split.",
     WarningCode.TEXT_LAYER_FORMULA_TEXT: "Display formulas were read from the PDF text layer as "
     "plain text, not LaTeX; their formatted text may lose sub- and superscripts.",
     WarningCode.TEXT_LAYER_PRIVATE_USE_DROPPED: "Private-use code points (publisher icons or "
@@ -226,8 +228,10 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     WarningCode.SELF_CITATION_FILLED: "The extraction found no title or no authors, and they "
     "were read from the citation the paper prints on its first page ('To cite this article: "
     "...', SELF_CITATION_METADATA); the message names the fields and the text rows.",
-    WarningCode.STATEMENT_LEXICAL_FALLBACK: "A research-integrity statement was filled by "
-    "lexical anchor matching.",
+    WarningCode.PUBLICATION_DATE_COMPLETED: "The publication date had no day or no month, and "
+    "the title page prints the full date after its label; the message gives both.",
+    WarningCode.STATEMENT_LEXICAL_FALLBACK: "A research-integrity statement was found by its "
+    "wording in the running text, not under a heading of its own; the message names the field.",
     WarningCode.STATEMENT_TAGGER: "A funding, competing interests, ethics or data "
     "availability statement, or an acknowledgments or author contributions section the "
     "paper had none of, was taken from the opt-in statement tagger "
@@ -335,6 +339,38 @@ DESCRIPTIONS: dict[WarningCode, str] = {
     "path, which is not always what a run without the override would do, so this export does "
     "not show the candidate's answer. The run stops after the override raised on several "
     "papers in a row on which it ran.",
+}
+
+
+# Codes that say that content of the paper may be missing from the result, and which.
+# ``bibr chew`` and ``bibr inspect`` say so, as the checks of the validation see only
+# what is there. A code that ordinary papers carry (a logo in a page header is a region
+# without text) does not belong here. Decide for each new code.
+INCOMPLETE_PARTS: dict[str, str] = {
+    WarningCode.OCR_REGION_FAILED: "text",
+    WarningCode.OCR_PAGE_FAILED: "text",
+    WarningCode.OCR_OUTPUT_TRUNCATED: "text",
+    WarningCode.OCR_BACKEND_UNAVAILABLE: "text",
+    WarningCode.TEXT_LAYER_PAGE_UNUSABLE: "text",
+    WarningCode.TEXT_LAYER_READ_ERROR: "text",
+    WarningCode.EPUB_SPINE_MEMBER_SKIPPED: "text",
+    WarningCode.OCR_TABLE_INCOMPLETE: "tables",
+    WarningCode.OCR_TABLE_DROPPED: "tables",
+    WarningCode.DOCX_TABLE_DROPPED: "tables",
+    WarningCode.TABLE_CONTENTS_OMITTED: "tables",
+    WarningCode.DOCX_FIGURES_DROPPED: "figures",
+    WarningCode.FRONT_TAGGER_UNAVAILABLE: "title and authors",
+    WarningCode.FRONT_MATTER_NOT_READ: "title and authors",
+    WarningCode.AUTHORS_EMPTY: "authors",
+    WarningCode.AUTHORS_FABRICATED: "authors",
+    WarningCode.AUTHORS_LLM_FAILED: "authors",
+    WarningCode.AUTHORS_TRUNCATED: "authors",
+    WarningCode.AUTHORS_PARTIAL: "authors",
+    WarningCode.REF_SECTION_NOT_FOUND: "references",
+    WarningCode.REF_SEG_FAILED: "references",
+    WarningCode.REF_PARSE_LOST: "references",
+    WarningCode.REF_EXTRACTION_ERROR: "references",
+    WarningCode.REF_UNDER_EXTRACTION_SUSPECTED: "references",
 }
 
 

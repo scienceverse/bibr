@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Collection, Coroutine, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -48,6 +49,7 @@ from bibr.batch.ledger import (
     Outcome,
     ResumePlan,
     fell_back_on_override,
+    reruns_by_default,
     summarize_export,
     utc_now_iso,
 )
@@ -57,6 +59,7 @@ from bibr.batch.manifest import (
     Discovery,
     assign_paper_ids,
     discover_inputs,
+    sha256_if_readable,
 )
 from bibr.batch.publication import (
     PENDING_FILENAME,
@@ -69,7 +72,7 @@ from bibr.batch.publication import (
     remove_staging,
 )
 from bibr.batch.remote import RemoteAuthError, RemoteExecutor, RemoteOptions, configured_value
-from bibr.batch.report import compute_report, render_report
+from bibr.batch.report import compute_report, name_papers, render_report
 from bibr.utils.model_overrides import find_model_override_error
 from bibr.utils.transient import is_service_outage
 
@@ -92,6 +95,8 @@ class LocalOptions:
     chew_options: dict[str, Any] = field(default_factory=dict)
     batch_size: int = 0
     stages: list[str] | None = None
+    # Steps whose name differs in this run (no OCR model reads a text layer).
+    stage_labels: dict[str, str] | None = None
     summary: list[str] = field(default_factory=list)
     # The plan's lines on the models still to be downloaded; nothing is fetched.
     downloads: Callable[[Sequence[Path]], list[str]] | None = None
@@ -144,6 +149,7 @@ class BatchPlan:
     to_run: list[BatchItem]
     seed: int | None
     recovered: list[dict[str, Any]] = field(default_factory=list)
+    continuing_force_pass: dict[str, Any] | None = None
 
     @property
     def collisions(self) -> list[BatchItem]:
@@ -232,6 +238,146 @@ def out_dir_lock(out_dir: Path) -> Iterator[bool]:
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+def is_out_dir_locked(out_dir: Path) -> bool:
+    """Whether another ``bibr batch`` process currently holds ``<out>/.lock``."""
+    lock_path = out_dir / LOCK_FILENAME
+    if not lock_path.is_file():
+        return False
+    try:
+        with lock_path.open("r+b") as handle:
+            locked = _try_lock(handle)
+            if locked and sys.platform == "win32":
+                import msvcrt
+
+                handle.seek(0)
+                with contextlib.suppress(OSError):
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            return not locked
+    except OSError:
+        return False
+
+
+def _read_run_info(out_dir: Path) -> dict[str, Any]:
+    path = out_dir / RUN_INFO_FILENAME
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _force_pass_partition(
+    paper_ids: Sequence[str],
+    run_ids: Collection[str],
+    entries: Sequence[Mapping[str, Any]],
+) -> tuple[list[str], list[str]]:
+    """Split *paper_ids* into ``(remaining_runnable, capped_killed_after_ok)`` for *run_ids*.
+
+    Papers untouched in *run_ids* remain runnable so their pre-pass ``ok`` gets
+    refreshed once. Papers already attempted in *run_ids* follow the same
+    ``MAX_UNSETTLED_FAILURES`` convergence rules as :meth:`Ledger.plan` for
+    unclosed ``started`` crashes, unsettled failures, and consecutive override
+    fallbacks.
+    """
+    from bibr.batch.ledger import MAX_UNSETTLED_FAILURES, STARTED, is_unsettled_failure
+
+    run_set = set(run_ids)
+    touched: set[str] = set()
+    latest_verdict: dict[str, Mapping[str, Any]] = {}
+    unsettled: dict[str, int] = {}
+    unfinished: set[str] = set()
+    fallbacks: dict[str, int] = {}
+    prior_ok: set[str] = set()
+    for entry in entries:
+        pid = str(entry.get("paper_id"))
+        status = entry.get("status")
+        in_pass = str(entry.get("run_id")) in run_set
+        if not in_pass:
+            if status == "ok":
+                prior_ok.add(pid)
+            continue
+        touched.add(pid)
+        if status == STARTED:
+            if pid in unfinished:
+                unsettled[pid] = unsettled.get(pid, 0) + 1
+            unfinished.add(pid)
+            continue
+        unfinished.discard(pid)
+        latest_verdict[pid] = entry
+        if status == "ok":
+            unsettled.pop(pid, None)
+            fallbacks[pid] = fallbacks.get(pid, 0) + 1 if fell_back_on_override(entry) else 0
+        elif is_unsettled_failure(entry):
+            unsettled[pid] = unsettled.get(pid, 0) + 1
+    for pid in unfinished:
+        unsettled[pid] = unsettled.get(pid, 0) + 1
+
+    remaining: list[str] = []
+    capped_after_ok: list[str] = []
+    for pid in paper_ids:
+        if pid not in touched:
+            remaining.append(pid)
+            continue
+        if pid in unfinished:
+            if unsettled.get(pid, 0) < MAX_UNSETTLED_FAILURES:
+                remaining.append(pid)
+            elif pid in prior_ok:
+                capped_after_ok.append(pid)
+            continue
+        last = latest_verdict.get(pid)
+        if last is None:
+            remaining.append(pid)
+            continue
+        if last.get("status") == "ok":
+            if fell_back_on_override(last) and fallbacks.get(pid, 0) < MAX_UNSETTLED_FAILURES:
+                remaining.append(pid)
+            continue
+        if reruns_by_default(last, unsettled=unsettled.get(pid, 1)):
+            remaining.append(pid)
+    return remaining, capped_after_ok
+
+
+def _remaining_force_ids(
+    paper_ids: Sequence[str],
+    run_ids: Collection[str],
+    entries: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Papers from *paper_ids* that still need a run in *run_ids* under convergence caps."""
+    remaining, _capped = _force_pass_partition(paper_ids, run_ids, entries)
+    return remaining
+
+
+def _pending_force_pass(
+    out_dir: Path, entries: Sequence[Mapping[str, Any]]
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Return ``(force_pass_dict, force_ids_for_plan)`` for an unfinished ``--force`` pass.
+
+    A ``--force`` run writes its target ``paper_ids`` and ``run_ids`` into
+    ``run_info.json`` before starting and marks ``completed=True`` once all
+    planned papers settle (or reach the retry cap without a pre-pass ``ok``;
+    capped refreshes after a prior ``ok`` keep the pass open for ``--retry-failed``). If it is interrupted, hits
+    ``--deadline``, or is killed, a subsequent plain resume (without ``--force``)
+    automatically finishes the remaining papers while respecting the 3-attempt cap
+    on repeated crashes and model-override fallbacks.
+    """
+    info = _read_run_info(out_dir)
+    fp = info.get("force_pass")
+    if not isinstance(fp, dict) or fp.get("completed") is True:
+        return None, []
+    raw_ids = fp.get("paper_ids")
+    raw_runs = fp.get("run_ids")
+    if not isinstance(raw_ids, list) or not isinstance(raw_runs, list):
+        return None, []
+    paper_ids = [str(pid) for pid in raw_ids if isinstance(pid, str) and pid]
+    run_ids = [str(rid) for rid in raw_runs if isinstance(rid, str) and rid]
+    if not paper_ids or not run_ids:
+        return None, []
+    remaining, capped_after_ok = _force_pass_partition(paper_ids, run_ids, entries)
+    if not remaining and not capped_after_ok:
+        return None, []
+    return {"run_ids": run_ids, "paper_ids": paper_ids}, [*remaining, *capped_after_ok]
+
+
 def build_plan(
     options: BatchOptions, ledger: Ledger, *, discovery: Discovery | None = None
 ) -> BatchPlan:
@@ -258,12 +404,18 @@ def build_plan(
         items = [
             dataclasses.replace(item, companion_pdf=companion_map.get(item.path)) for item in items
         ]
+    continuing_force_pass: dict[str, Any] | None = None
+    pending_force_ids: list[str] = []
+    if not options.force:
+        continuing_force_pass, pending_force_ids = _pending_force_pass(options.out, entries)
     resume = ledger.plan(
         items,
         force=options.force,
         retry_failed=options.retry_failed,
         entries=entries,
         missing_outputs=missing,
+        force_ids=pending_force_ids,
+        force_run_ids=continuing_force_pass["run_ids"] if continuing_force_pass else None,
     )
     to_run = list(resume.to_run)
     seed = options.seed
@@ -280,6 +432,7 @@ def build_plan(
         to_run=to_run,
         seed=seed,
         recovered=recovered,
+        continuing_force_pass=continuing_force_pass,
     )
 
 
@@ -379,16 +532,29 @@ def write_batch_tables(
 
     files: list[Path] = []
     source = hashlib.sha256(bibr_version().encode())
+    latest_ok: dict[str, dict[str, Any]] = {}
+    for entry in entries:
+        if entry.get("status") == "ok":
+            latest_ok[str(entry["paper_id"])] = entry
     for paper_id, entry in sorted(ledger.latest(entries).items()):
+        # An interrupted or override-stopped re-run never overwrote the JSON file
+        # of a previously completed paper: keep that paper in tables/.
+        effective = entry
+        if (
+            entry.get("status") != "ok"
+            and entry.get("error_code") in (INTERRUPTED, MODEL_OVERRIDE_FAILED)
+            and paper_id in latest_ok
+        ):
+            effective = latest_ok[paper_id]
         path = out_dir / f"{paper_id}.json"
         try:
             info = path.stat()
         except OSError:
             continue
-        if entry.get("status") != "ok" or not S_ISREG(info.st_mode):
+        if effective.get("status") != "ok" or not S_ISREG(info.st_mode):
             continue
         files.append(path)
-        identity = [paper_id, entry.get("run_id"), entry.get("attempt")]
+        identity = [paper_id, effective.get("run_id"), effective.get("attempt")]
         source.update(json.dumps([*identity, info.st_size, info.st_mtime_ns]).encode())
     if not files:
         return
@@ -462,6 +628,7 @@ class WarmChewMany:
         # Failures are printed on the command line: keep the CLI's --ocr wording.
         self._chewer._library_wording = False
         self._stages = local.stages
+        self._stage_labels = local.stage_labels
         self._companion_pdfs: dict[Path, Path] = {}
         self._started_pdfium_pool = False
 
@@ -491,12 +658,16 @@ class WarmChewMany:
         """Whether :meth:`run_overlapped` may start a chunk before the last one ends."""
         return bool(self._chewer._settings.pipeline.overlap_chunks)
 
-    def _progress(self) -> Any:
+    def _progress(self, paths: Sequence[Path]) -> Any:
         if not self._stages:
             return None
-        from bibr.pipeline.progress import RichProgress
+        from bibr.pipeline.progress import RichProgress, stages_for_files
 
-        return RichProgress(stages=self._stages)
+        return RichProgress(
+            stages=stages_for_files(self._stages, paths),
+            labels=self._stage_labels,
+            name_files=True,
+        )
 
     @staticmethod
     def _accepts_pair_pdf(fn: Any) -> bool:
@@ -517,12 +688,12 @@ class WarmChewMany:
                 lambda: self._chewer._achew_batch_with_companions(
                     list(paths),
                     batch_size=batch_size,
-                    progress=self._progress(),
+                    progress=self._progress(paths),
                     companion_pdfs=self._companion_pdfs,
                 )
             )
             return list(paired)
-        kwargs: dict[str, Any] = {"batch_size": batch_size, "progress": self._progress()}
+        kwargs: dict[str, Any] = {"batch_size": batch_size, "progress": self._progress(paths)}
         if self._accepts_pair_pdf(self._chewer.chew):
             kwargs["pair_pdf"] = False
         result = self._chewer.chew(list(paths), **kwargs)
@@ -545,11 +716,11 @@ class WarmChewMany:
                 paired = await chewer._achew_batch_with_companions(
                     list(paths),
                     batch_size=batch_size,
-                    progress=self._progress(),
+                    progress=self._progress(paths),
                     companion_pdfs=companions,
                 )
                 return list(paired)
-            kwargs: dict[str, Any] = {"batch_size": batch_size, "progress": self._progress()}
+            kwargs: dict[str, Any] = {"batch_size": batch_size, "progress": self._progress(paths)}
             if self._accepts_pair_pdf(chewer.achew):
                 kwargs["pair_pdf"] = False
             result = await chewer.achew(list(paths), **kwargs)
@@ -1136,8 +1307,12 @@ def run_batch(
     stop: Any = None,
 ) -> int:
     """Execute one ``bibr batch`` run end to end; returns the process exit code."""
-    from bibr.local.cli import ui
+    from rich.markup import escape
 
+    from bibr.local.cli import ui
+    from bibr.utils.current_paper import several_papers
+
+    several_papers()
     if console is None:
         from rich.console import Console
 
@@ -1179,8 +1354,6 @@ def run_batch(
         )
 
     def try_plan() -> BatchPlan | None:
-        from rich.markup import escape
-
         try:
             return build_plan(options, ledger, discovery=discovery)
         except (OSError, ValueError) as exc:
@@ -1208,6 +1381,14 @@ def run_batch(
         except OutDirBusy as exc:
             ui.error(console, f"{exc}.", hint="Wait for it to finish, or pass another --out.")
             return EXIT_USAGE
+        except OSError as exc:
+            reason = exc.strerror or type(exc).__name__
+            ui.error(
+                console,
+                f"Cannot write to {escape(str(options.out))}: {escape(reason)}",
+                hint="Pass a folder in which you may save files as --out.",
+            )
+            return EXIT_USAGE
         if before != plan_state() or journal.exists():
             # A previous holder could have published without appending a verdict.
             plan = try_plan()
@@ -1224,8 +1405,6 @@ def run_batch(
                     remove_staging(options.out)
             return _execute(options, plan, ledger, console=console, transport=transport, stop=stop)
         except OSError as exc:
-            from rich.markup import escape
-
             ui.error(console, f"Batch stopped after an I/O error: {escape(str(exc))}")
             return EXIT_FAILURES
 
@@ -1248,6 +1427,8 @@ def _execute(
     stop: Any,
 ) -> int:
     """The run itself, under ``<out>/.lock``: execute, ledger, report."""
+    from rich.markup import escape
+
     from bibr.local.artifacts import atomic_write_json
     from bibr.local.cli import ui
 
@@ -1288,6 +1469,36 @@ def _execute(
         "collisions": {item.paper_id: str(item.path) for item in plan.collisions},
         "settings": redacted_settings_snapshot(),
     }
+    force_pass_state: dict[str, Any] | None = None
+    if options.force and plan.to_run:
+        prior_fp, _ = _pending_force_pass(options.out, ledger.read(started=True))
+        planned_ids = [item.paper_id for item in plan.to_run]
+        if prior_fp is not None and options.limit and options.limit > 0:
+            # A limited --force run carries over remaining papers from an unfinished pass.
+            prior_remaining = _remaining_force_ids(
+                prior_fp["paper_ids"], prior_fp["run_ids"], ledger.read(started=True)
+            )
+            merged_ids = list(dict.fromkeys([*planned_ids, *prior_remaining]))
+            merged_runs = [*prior_fp["run_ids"], run_id]
+            force_pass_state = {
+                "run_ids": merged_runs,
+                "paper_ids": merged_ids,
+                "completed": False,
+            }
+        else:
+            force_pass_state = {
+                "run_ids": [run_id],
+                "paper_ids": planned_ids,
+                "completed": False,
+            }
+        info["force_pass"] = force_pass_state
+    elif plan.continuing_force_pass is not None:
+        force_pass_state = {
+            "run_ids": [*plan.continuing_force_pass["run_ids"], run_id],
+            "paper_ids": list(plan.continuing_force_pass["paper_ids"]),
+            "completed": False,
+        }
+        info["force_pass"] = force_pass_state
     if options.remote is not None:
         info["serve"] = {
             "url": options.remote.serve_url,
@@ -1318,8 +1529,6 @@ def _execute(
     fell_back: list[str] = []
 
     def show_verdict(entry: dict[str, Any]) -> None:
-        from rich.markup import escape
-
         nonlocal n_ok, n_failed, n_not_finished, n_interrupted, done
         paper_id = entry["paper_id"]
         error_code = entry.get("error_code")
@@ -1374,7 +1583,7 @@ def _execute(
             StreamingTablesWriter(
                 options.out / TABLES_DIRNAME,
                 papers_per_shard=options.shard_size,
-                allow_duplicate_ids=options.force,
+                allow_duplicate_ids=options.force or plan.continuing_force_pass is not None,
                 compression_level=pq_level,
             ),
             ledger,
@@ -1455,6 +1664,10 @@ def _execute(
         + (f"{len(capped)} skipped, fell back on a model override {ui.SEP} " if capped else "")
         + f"{options.executor} {ui.SEP} run {run_id}[/dim]"
     )
+    if options.remote is None and (note := _other_versions(plan, ledger, bibr_version())):
+        ui.warn(console, note)
+    for note in _same_file_lines(plan.to_run):
+        ui.warn(console, escape(note))
 
     reason = "completed"
     interrupted = False
@@ -1527,8 +1740,6 @@ def _execute(
                 batch_size = _auto_batch_size(memory_mode)
 
             def on_chunk(index: int, total_chunks: int, chunk: Sequence[BatchItem]) -> None:
-                from rich.markup import escape
-
                 if total_chunks > 1:
                     console.print(f"\n[bold]Chunk {index}/{total_chunks}[/bold]")
                 for item in chunk:
@@ -1588,9 +1799,24 @@ def _execute(
         # --serve, whose models load in the server.
         if overrides := run_records():
             info["model_overrides"] = overrides
+    all_entries = ledger.read(started=True)
+    entries = [e for e in all_entries if e.get("status") != "started"]
+    if force_pass_state is not None:
+        # Keep the force pass open while capped papers remain so a subsequent
+        # --retry-failed run still finds and refreshes them instead of falling
+        # back to their pre-pass ok verdict.
+        still_remaining, still_capped = _force_pass_partition(
+            force_pass_state["paper_ids"], force_pass_state["run_ids"], all_entries
+        )
+        force_pass_state["completed"] = (
+            reason == "completed"
+            and not interrupted
+            and fatal is None
+            and not still_remaining
+            and not still_capped
+        )
+        info["force_pass"] = force_pass_state
     write_run_info(options.out, info, append_history=False)
-
-    entries = ledger.read()
     if options.output_format == "parquet":
         from bibr.export.tables import TablesReport
 
@@ -1602,8 +1828,6 @@ def _execute(
         from bibr.export.corpus import ShardedJsonlZstReport
 
         if isinstance(output_report, ShardedJsonlZstReport) and output_report.papers:
-            from rich.markup import escape
-
             n_shards = len(output_report.shards)
             ui.ok(
                 console,
@@ -1615,8 +1839,6 @@ def _execute(
         from bibr.export.archive import ShardedArchiveReport
 
         if isinstance(output_report, ShardedArchiveReport) and output_report.papers:
-            from rich.markup import escape
-
             n_shards = len(output_report.shards)
             ui.ok(
                 console,
@@ -1626,29 +1848,34 @@ def _execute(
             )
     elif options.tables:
         write_batch_tables(options.out, ledger, entries, console=console)
-    report = compute_report(entries, run_id=run_id)
+    report = compute_report(all_entries, run_id=run_id)
     if options.report_json:
         print(json.dumps(report, indent=2))
     else:
         if total:
             # A run with nothing to do said so above; its own table would be all zeros.
             print(render_report(report, title=f"bibr batch {ui.SEP} run {run_id} ({reason})"))
+        resume_hint = (
+            "re-run without --force to finish the remaining papers "
+            "(--force starts over from the beginning)"
+            if options.force
+            else "re-run the same command to continue"
+        )
         if reason == "deadline":
-            console.print("  [dim]deadline reached — re-run the same command to continue[/dim]")
+            console.print(f"  [dim]deadline reached — {resume_hint}[/dim]")
         elif reason in ("stopped", "interrupted"):
             left = n_interrupted + (total - done)
             console.print(
-                f"  [dim]{left} {_papers(left)} interrupted or not started — "
-                "re-run the same command to continue[/dim]"
+                f"  [dim]{left} {_papers(left)} interrupted or not started — {resume_hint}[/dim]"
                 if left
-                else "  [dim]stopped — re-run the same command to continue[/dim]"
+                else f"  [dim]stopped — {resume_hint}[/dim]"
             )
         elif reason == MODEL_OVERRIDE_FAILED:
             console.print(
                 f"  the run stopped on a model override: {n_not_finished} "
                 f"{'paper' if n_not_finished == 1 else 'papers'} not finished and "
                 f"{total - done} not attempted, none of them through a fault of its PDF; "
-                "fix or unset the setting below and re-run the same command to process them",
+                f"fix or unset the setting below and {resume_hint}",
                 soft_wrap=True,
             )
         if fell_back:
@@ -1656,10 +1883,26 @@ def _execute(
                 console.print(f"  {line}", markup=False, soft_wrap=True)
         if capped:
             console.print(f"  {override_capped_text(capped)}", markup=False, soft_wrap=True)
+        if total and plan.resume.skipped_failed:
+            skipped_names = [item.paper_id for item in plan.resume.skipped_failed]
+            n_skipped = len(skipped_names)
+            console.print(
+                f"  {n_skipped} failed {_papers(n_skipped)} skipped: {name_papers(skipped_names)} "
+                "(--retry-failed runs them again)",
+                markup=False,
+                soft_wrap=True,
+            )
+        if older := _failed_before(plan, all_entries):
+            others = "1 other paper" if len(older) == 1 else f"{len(older)} other papers"
+            command = ui.command("bibr", "batch", "report", str(options.out))
+            console.print(
+                f"  {others} in this folder failed in an earlier run: {name_papers(older)}. "
+                f"The reasons: {command}",
+                markup=False,
+                soft_wrap=True,
+            )
 
     if fatal:
-        from rich.markup import escape
-
         ui.error(console, escape(fatal))
         return EXIT_USAGE
     if interrupted or reason == "stopped":
@@ -1674,6 +1917,52 @@ def _papers(n: int) -> str:
     return "paper" if n == 1 else "papers"
 
 
+def _failed_before(plan: BatchPlan, entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The failed papers of the folder that are not among the inputs of this run."""
+    asked = {item.paper_id for item in plan.items}
+    failures = compute_report(entries)["failures"]["papers"]
+    return [name for names in failures.values() for name in names if name not in asked]
+
+
+def _other_versions(plan: BatchPlan, ledger: Ledger, current: str) -> str | None:
+    """What a resumed run says when another version of bibr read the papers it skips."""
+    latest = ledger.latest()
+    by_version = Counter(
+        str(version)
+        for item in plan.resume.skipped_ok
+        if (version := latest.get(item.paper_id, {}).get("bibr_version")) and version != current
+    )
+    if not by_version:
+        return None
+    n = sum(by_version.values())
+    return (
+        f"{n} of the finished papers {'was' if n == 1 else 'were'} read by bibr "
+        f"{', '.join(sorted(by_version))}, and this is {current}. "
+        "--force reads every paper again."
+    )
+
+
+def _same_file_lines(items: Sequence[BatchItem]) -> list[str]:
+    """One line for each file that this run reads more than once, under several names."""
+    by_size: dict[int, list[BatchItem]] = {}
+    for item in items:
+        with contextlib.suppress(OSError):
+            by_size.setdefault(item.path.stat().st_size, []).append(item)
+    by_content: dict[str, list[str]] = {}
+    for same_size in by_size.values():
+        # Only files of one length can be the same file, so few are read here.
+        for item in same_size if len(same_size) > 1 else ():
+            if sha := item.sha256 or sha256_if_readable(item.path):
+                by_content.setdefault(sha, []).append(item.path.name)
+    count = {2: "twice"}
+    return [
+        f"the same file under {len(names)} names, read "
+        f"{count.get(len(names), f'{len(names)} times')}: {_names(names)}"
+        for names in by_content.values()
+        if len(names) > 1
+    ]
+
+
 def _nothing_to_do(plan: BatchPlan) -> str:
     """What a run with no paper to process prints in place of an empty table."""
     ok = len(plan.resume.skipped_ok)
@@ -1681,7 +1970,10 @@ def _nothing_to_do(plan: BatchPlan) -> str:
     capped = len(plan.resume.override_capped)
     parts = [f"{ok} {_papers(ok)} already ok in the ledger"]
     if failed:
-        parts.append(f"{failed} failed {_papers(failed)} skipped (--retry-failed runs them again)")
+        names = name_papers([item.paper_id for item in plan.resume.skipped_failed])
+        parts.append(
+            f"{failed} failed {_papers(failed)} skipped ({names}; --retry-failed runs them again)"
+        )
     if capped:
         parts.append(f"{capped} skipped after falling back on a model override")
     return "nothing to do: " + "; ".join(parts)

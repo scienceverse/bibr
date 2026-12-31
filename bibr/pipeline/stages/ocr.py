@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from bibr.exceptions import UpstreamServiceError
 from bibr.layout_utils import LABEL_TASK_MAPPING
+from bibr.ocr.backend import OcrText
 from bibr.ocr.layout import bbox_containment, contained_formula_indices
 from bibr.ocr.normalization import normalize_ocr_output
 from bibr.ocr.otsl import check_otsl_completeness
@@ -27,7 +28,14 @@ from bibr.ocr.profiles import (
 )
 from bibr.ocr.ref_patterns import alnum_key, alnum_text_covered, drop_edge_fragments
 from bibr.ocr.registry import CLOUD_VISION_OCR_BACKENDS, TEXT_LAYER_BACKEND
+from bibr.ocr.runaway import (
+    RunawayTrim,
+    reread_holds_first,
+    split_for_reread,
+    trim_runaway_tail,
+)
 from bibr.ocr.types import OcrRegionResult
+from bibr.pipeline.progress import files_detail
 from bibr.processing_warnings import NOT_FINAL_CODES, ProcessingWarning, WarningCode
 from bibr.utils.redact import describe_error, redact_urls
 from bibr.utils.semaphore import DualSemaphore as _DualSemaphore
@@ -206,6 +214,10 @@ def _backend_region_count(file_states) -> int:
                     continue
                 total += 1
     return total
+
+
+def _letters(text: str) -> int:
+    return sum(ch.isalnum() for ch in text)
 
 
 async def _no_engine_recognize(_image, _prompt: str) -> str:
@@ -854,7 +866,84 @@ async def _ocr_page_regions_impl(
             except Exception as e:
                 logger.warning("[page %d] corrupted-region re-OCR failed: %s", page_idx, e)
                 return result
-            return retried if ocr_corruption_count(retried) < corruption else result
+            if ocr_corruption_count(retried) >= corruption:
+                return result
+            clean_first = "".join(ch for ch in str(result) if ch >= " " or ch in "\n\t\r")
+            clean_retried = "".join(ch for ch in str(retried) if ch >= " " or ch in "\n\t\r")
+            # Evaluate usable content after trimming any runaway loop so a clean
+            # retry beats a corrupted loop while a looping retry never replaces
+            # a readable first pass.
+            cut_first = trim_runaway_tail(clean_first)
+            effective_first = cut_first.content if cut_first is not None else clean_first
+            cut_retried = trim_runaway_tail(clean_retried)
+            effective_retried = cut_retried.content if cut_retried is not None else clean_retried
+            first_alnum = _letters(effective_first)
+            retried_alnum = _letters(effective_retried)
+            if first_alnum and (
+                retried_alnum == 0
+                or (
+                    retried_alnum < 0.5 * first_alnum
+                    and not reread_holds_first(effective_first, effective_retried)
+                )
+                # A looping retry loses against a clean non-looping first pass when it
+                # holds less text or would not be trimmed downstream (finish_reason != "length").
+                # A first pass that was mostly control chars still yields to a complete retry.
+                or (
+                    cut_retried is not None
+                    and cut_first is None
+                    and (
+                        retried_alnum < first_alnum
+                        or getattr(retried, "finish_reason", None) != "length"
+                    )
+                )
+            ):
+                return result
+            return retried
+
+        async def _read_region(cropped, prompt, task_type):
+            # A text answer that repeats itself up to the generation limit is read
+            # again in two halves. They replace it only when both end cleanly and
+            # keep what the first answer had already read; otherwise the loop is
+            # cut off below.
+            result = await _ocr_with_corruption_retry(cropped, prompt)
+            if task_type != "text" or getattr(result, "finish_reason", None) != "length":
+                return result
+            first = trim_runaway_tail(result)
+            if first is None:
+                return result
+            parts: list[str] = []
+            meaningful_halves: list[bool] = []
+            for half in split_for_reread(cropped) or ():
+                try:
+                    part = await ocr_fn(half, prompt)
+                    part_text = "".join(
+                        ch for ch in str(part) if ch >= " " or ch in "\n\t\r"
+                    ).strip()
+                    bad_half = (
+                        getattr(part, "finish_reason", None) == "length"
+                        or ocr_corruption_count(part) >= OCR_CORRUPTION_MIN_CHARS
+                        or trim_runaway_tail(part) is not None
+                    )
+                except Exception as e:
+                    logger.warning("[page %d] re-reading a looping region failed: %s", page_idx, e)
+                    return result
+                if bad_half:
+                    return result
+                has_letters = _letters(part_text) > 0
+                meaningful_halves.append(has_letters)
+                if has_letters:
+                    parts.append(part_text)
+            joined = "\n".join(parts)
+            if not joined or not reread_holds_first(first.content, joined):
+                return result
+            # If either half came back blank (or only punctuation/controls), accept
+            # the split reread only when it retains at least as many letters/digits
+            # as the first pass (recovering an early loop on a half-blank crop without
+            # dropping a paragraph that the first pass had already read).
+            if not all(meaningful_halves) and _letters(joined) < _letters(first.content):
+                return result
+            logger.info("[page %d] a looping OCR region was read again in two halves", page_idx)
+            return OcrText(joined, finish_reason="stop")
 
         _offload_crop = (
             page_img is not None
@@ -870,7 +959,7 @@ async def _ocr_page_regions_impl(
                 )
                 if cropped is None:
                     cropped = await asyncio.to_thread(_crop, bbox) if _offload_crop else _crop(bbox)
-                return await _ocr_with_corruption_retry(cropped, prompt)
+                return await _read_region(cropped, prompt, task_type)
 
             if isinstance(ocr_sem, _PrioritySemaphore):
                 async with ocr_sem.prioritize(_ocr_task_priority(task_type, bbox)):
@@ -928,6 +1017,7 @@ async def _ocr_page_regions_impl(
             styled: str | None = None
             raw_content: str | None = None
             finish_reason: str | None = None
+            runaway: RunawayTrim | None = None
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BaseException) and (
@@ -979,10 +1069,16 @@ async def _ocr_page_regions_impl(
                         if warning_sink is not None:
                             warning_sink(warning)
                 elif provider_finish_reason == "length":
+                    # The loop is not on the page, and a looped DOI or link would be
+                    # exported as one, so only the text before it is kept.
+                    runaway = trim_runaway_tail(result) if task_type == "text" else None
+                    where = f"page {page_idx + 1}, region {orig_idx}, task {task_type}"
                     warning = ProcessingWarning(
                         WarningCode.OCR_OUTPUT_TRUNCATED,
-                        "OCR output truncated at the generation limit "
-                        f"(page {page_idx + 1}, region {orig_idx}, task {task_type})",
+                        "OCR output repeated itself up to the generation limit; "
+                        f"{runaway.removed_chars} repeated characters were removed ({where})"
+                        if runaway is not None
+                        else f"OCR output truncated at the generation limit ({where})",
                     )
                     logger.warning(warning.message)
                     if warning_sink is not None:
@@ -1021,11 +1117,14 @@ async def _ocr_page_regions_impl(
                             proj.vlm_symbol_fallbacks if proj else 0,
                         )
                 if not projected_ok:
-                    normalized = normalize_ocr_output(profile, task_type, result)
+                    normalized = normalize_ocr_output(
+                        profile, task_type, result if runaway is None else runaway.content
+                    )
                     content, styled = normalized.content, normalized.styled
                     raw_content = (
                         result
-                        if region.get("_native_text_rejection_reason") is not None
+                        if runaway is not None
+                        or region.get("_native_text_rejection_reason") is not None
                         else normalized.raw_content
                     )
                     if warning_sink is not None:
@@ -1229,7 +1328,7 @@ class OcrStage:
     produces = ("ocr_regions",)
 
     async def run(self, ctx: PipelineContext) -> None:
-        ctx.progress.stage_start(self.name)
+        ctx.progress.stage_start(self.name, files_detail(ctx.alive()))
         t0 = time.monotonic()
         if not ctx.signals.any_needs_ocr:
             logger.debug("OCR stage: skipped (no files need OCR)")
@@ -1607,7 +1706,8 @@ class OcrStage:
                 "reads that instead (less accurate than an OCR model)"
             )
         fs.set_error(msg, code="scan_needs_ocr", stage="ocr")
-        logger.warning("%s: %s", fs.path.name, msg)
+        # Whoever asked for the paper gets this as its error.
+        logger.info("%s: %s", fs.path.name, msg)
 
     @staticmethod
     def _check_ocr_success(ctx) -> None:
@@ -1647,7 +1747,7 @@ class OcrStage:
                         "the OCR backend likely failed mid-run"
                     )
                     fs.set_error(msg, code="ocr_mostly_failed", stage="ocr")
-                    logger.warning("%s: %s", fs.path.name, msg)
+                    logger.info("%s: %s", fs.path.name, msg)
                     continue
             ocr_needed = 0
             ocr_filled = 0
@@ -1678,7 +1778,7 @@ class OcrStage:
                     "the OCR backend likely failed mid-run"
                 )
                 fs.set_error(msg, code="ocr_mostly_failed", stage="ocr")
-                logger.warning("%s: %s", fs.path.name, msg)
+                logger.info("%s: %s", fs.path.name, msg)
 
     @staticmethod
     def _eligible_files(ctx) -> list:

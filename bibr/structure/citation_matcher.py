@@ -28,7 +28,7 @@ from difflib import SequenceMatcher
 
 from bibr.models import PaperReference
 from bibr.paper_contents import CitationCandidate, PaperSentence, PaperXref
-from bibr.utils.text import IN_PRESS_LABEL, collapse_ws, normalize_doi
+from bibr.utils.text import IN_PRESS_LABEL, collapse_ws, normalize_doi, without_et_al
 
 # ---------------------------------------------------------------------------
 # Author family extraction
@@ -165,6 +165,7 @@ def extract_families(authors_str: str | None, *, rules: bool = False) -> list[st
     and a list of "Family Initials" may hold a few parts of another form: a
     study group, an "et al." before the last name.
     """
+    authors_str = without_et_al(authors_str)
     if not authors_str:
         return []
     s = authors_str.strip().rstrip(".")
@@ -399,6 +400,15 @@ class _RefIdx:
     # place (``_whole_name_words``)
     whole_name: tuple[str, ...] = ()
     entry: PaperReference | None = None
+    # Whether the printed author list ends in "et al."
+    shortened: bool = False
+
+    @property
+    def author_count(self) -> int:
+        """How many authors the work has: a list that "et al." closes stands for
+        three or more, and for more than it names."""
+        named = len(self.family_key_sets)
+        return max(named + 1, 3) if self.shortened else named
 
 
 _NON_WORD_RE = re.compile(r"[\W_]+")
@@ -567,9 +577,10 @@ def _build_ref_index(
         is_in_press = bool(getattr(r, "is_in_press", False) or r.year == 0)
         year = None if r.year in (0, None) else r.year
         # A book without authors is cited by its editors.
-        names = r.authors or r.editors
+        listed_authors = without_et_al(r.authors)
+        names = listed_authors or r.editors
         families = tuple(extract_families(names, rules=rules))
-        authors, title = _folded_alnum(r.authors), _folded_alnum(r.title)
+        authors, title = _folded_alnum(listed_authors), _folded_alnum(r.title)
         whole_name = _whole_name_words(names or r.title)
         if families and whole_name != _whole_name_words(" ".join(families)):
             whole_name = ()  # a person's: the initials are not in the citation
@@ -588,6 +599,7 @@ def _build_ref_index(
             authors=names,
             whole_name=whole_name,
             entry=r,
+            shortened=bool(listed_authors) and listed_authors != r.authors,
         )
         refs.append(idx)
         if idx.duplicate_key is not None:
@@ -1442,8 +1454,8 @@ def _score_ref(
     if cand.has_et_al:
         # "et al." supports a multi-author ref, but list length is never
         # disambiguating evidence when first family and year collide.
-        et_al_bonus = min(len(ref_key_sets), 5) if len(ref_key_sets) >= 3 else -2
-    extra = len(ref_key_sets) - matched
+        et_al_bonus = min(ref.author_count, 5) if ref.author_count >= 3 else -2
+    extra = ref.author_count - matched
     return (matched, leading, et_al_bonus, -extra)
 
 
@@ -1461,13 +1473,13 @@ def _tie_key(ref: _RefIdx, cand: _Candidate, reading: _Reading) -> tuple[bool, i
     cited = [reading.cited_keys(family) for family in cand.families]
     listed = ref.family_key_sets
     if cand.has_et_al:
-        count_ok = len(listed) >= 3
+        count_ok = ref.author_count >= 3
     elif len(cited) == 1:
         # A single author is the answer only to a bare "Family (year)": the
         # words after the name may be a way of saying "and the others"
-        count_ok = len(listed) == 1 and cand.bare
+        count_ok = ref.author_count == 1 and cand.bare
     else:
-        count_ok = len(listed) == len(cited)
+        count_ok = ref.author_count == len(cited)
     order_ok = sum(
         1 for keys, author in zip(cited, listed, strict=False) if reading.overlaps(keys, author)
     )
@@ -2055,7 +2067,7 @@ def _match_next_year(cand: _Candidate, refs: list[_RefIdx], cited: set[int]) -> 
         for ref in refs
         if ref.bib_id not in cited
         and ref.year in (cand.year - 1, cand.year + 1)
-        and (len(ref.families) > named if cand.has_et_al else len(ref.families) == named)
+        and (ref.author_count > named if cand.has_et_al else ref.author_count == named)
         and _opens_with(ref, cand.families)
     ]
     return near[0] if len(near) == 1 else None

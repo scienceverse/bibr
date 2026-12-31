@@ -1,8 +1,21 @@
 # Installation
 
-Use the [command-line tool](#install-from-pypi) to run bibr from a terminal,
-or install the library in your Python project. To try the sample before
-installing anything, [open the Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
+Most people need one command. First install
+[uv](https://docs.astral.sh/uv/getting-started/installation/), as its page says, and open a
+new terminal. Then run:
+
+```bash
+uv tool install --python 3.13 bibr
+```
+
+bibr needs about 6 GB of disk space and 8 GB of memory, and no graphics card. Go on with the
+[quickstart](quickstart.md). The rest of this page is for other cases: a
+[Python project](#install-from-pypi), pip or conda, [systems that do not
+work](#systems-that-do-not-work), [extras](#extras), [updating](#updating) and
+[removing bibr](#uninstalling).
+
+To try the sample before installing anything,
+[open the Hugging Face Space](https://huggingface.co/spaces/thesanogoeffect/bibr).
 For Google Drive batches, [open the Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
 Use non-confidential files on hosted services.
 
@@ -10,9 +23,10 @@ Use non-confidential files on hosted services.
 
 | What | Needed? | Notes |
 |---|---|---|
+| A 64-bit system | Yes | Windows 10 or 11, macOS 13 or later, or Linux with glibc 2.28 or later (Debian 10, Ubuntu 20.04, RHEL 8 and newer). See [what does not work](#systems-that-do-not-work). |
 | Python 3.11 (3.11.5 or later), 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11.5–3.14 environment installs the same package. |
-| Disk space | Yes | About 6 GB free on a CPU. For the bundled PDF with an empty cache, `bibr chew --sample --dry-run` estimates about 1.9 GB of models to download, and up to 0.25 GB more when a paper has tables or formulas. The Python packages take about 0.55 GB, and bibr writes optimised copies of the model graphs to `~/.cache/bibr/ort_opt` (about 2.7 GB after the first run, 3 GB later; `BIBR_ORT_CACHE_DIR` moves the folder). NVIDIA and Apple Silicon machines keep other files. |
+| Disk space | Yes | About 6 GB free on a CPU. The models that every PDF needs are about 1.9 GB to download, and those that only some papers need (for tables, formulas and some reference lists) about 0.6 GB more; `bibr models` lists them. The Python packages take about 0.55 GB, and bibr writes optimised copies of the model graphs to `~/.cache/bibr/ort_opt` (about 2.7 GB after the first run, 3 GB later; `BIBR_ORT_CACHE_DIR` moves the folder). NVIDIA and Apple Silicon machines keep other files. |
 | Memory | Yes | 8 GB recommended. In tests, a run on the sample peaked at about 3 GB (4.7 GB on the first run, which writes the graph copies), and a batch of 60 papers ran in 4.7 GB under an 8 GB limit. |
 | An NVIDIA GPU or Apple Silicon | Optional | Standard runs on the CPU and can use CUDA or Metal for acceleration. Local LLM and OCR serving in bibr XL have their own GPU requirements. |
 
@@ -24,10 +38,23 @@ Use non-confidential files on hosted services.
     The Python that comes with macOS is 3.9, and has no `pip` command. Use uv
     there; it brings a Python of its own.
 
+### Systems that do not work
+
+Some packages that bibr needs do not exist for these systems, so the installation stops
+with an error:
+
+- Windows on ARM.
+- Alpine and other Linux systems without glibc. In a container, use an image such as
+  `python:3.13-slim`.
+- macOS 12 with Python 3.13 or later. Use `--python 3.12` in the commands below.
+- Python 3.14 on a Mac with an Intel processor, or on macOS 13. Python 3.13 works there.
+
 ## Install from PyPI
 
 First install [uv](https://docs.astral.sh/uv/getting-started/installation/), with one
-command from its page, and open a new terminal.
+command from its page, and open a new terminal. uv is a small program that installs
+Python programs, together with the Python they need, and keeps them apart from everything
+else on your computer.
 
 **Command-line tool (recommended).** Installs `bibr` in an isolated environment and puts
 the `bibr` command on your `PATH`, so you can run `bibr chew` from any folder:
@@ -38,7 +65,8 @@ bibr doctor
 ```
 
 If your shell says `bibr: command not found`, run `uv tool update-shell` once and open a
-new terminal.
+new terminal. It adds the folder with the `bibr` command to your `PATH`, the list of
+folders in which a terminal looks for programs.
 
 **Python project / library.** If you want to `import bibr` in a Python project:
 
@@ -53,20 +81,29 @@ For an existing uv project, run `uv add bibr` in that project (and run CLI comma
 `uv run bibr ...`). In an existing Python 3.11.5–3.14 environment, `python -m pip install
 bibr` installs the same package; then run `bibr` directly.
 
+**Conda.** Make an environment for bibr. In one you already use, pip can replace its
+numpy and pandas with newer versions, and other programs there may need the old ones.
+
+```bash
+conda create --name bibr python=3.13
+conda activate bibr
+python -m pip install bibr
+```
+
 This installs core bibr: the `bibr` command, the Python library, native DOCX, JATS,
 HTML and ePub parsing, LLM extraction through any OpenAI-compatible endpoint (OpenAI,
 Ollama, a local model server, or Groq with `LLM_PROVIDER=openai` and
 `LLM_BASE_URL=https://api.groq.com/openai/v1`), and bibr's own trained models (layout
 detection, sentence splitting, the section and paper classifiers, the front-matter
 and reference models). None of them needs PyTorch: the neural models run through
-**ONNX Runtime**. Core has no `torch`, no `transformers` and no OpenCV, so it installs
-quickly and stays small in containers.
+**ONNX Runtime**, a small library that only runs trained models. Core has no `torch`, no
+`transformers` and no OpenCV, so it installs quickly and stays small in containers.
 
 The models download from Hugging Face the first time a run needs them, at pinned
-revisions; there is nothing to configure. `bibr chew paper.pdf --dry-run` previews the
-expected models, cache status, and approximate sizes, and marks the ones that are
-downloaded only if a paper needs them. [Local model runtime](../guides/model-runtime.md)
-explains the ONNX and PyTorch runtimes.
+revisions; there is nothing to configure. `bibr models` lists them, with their sizes and
+which ones are on your computer, and `bibr models download` fetches them all at once, for
+example before you [work without internet](../guides/offline.md).
+[Local model runtime](../guides/model-runtime.md) explains the ONNX and PyTorch runtimes.
 
 The Google and Anthropic SDKs are extras: `google` for `LLM_PROVIDER=google`
 (the default cloud provider in XL mode without a `.env`) and the `gemini` OCR backend,
@@ -128,27 +165,44 @@ the llama.cpp route for smaller cards and Windows, are in
 
 ## GPU ONNX Runtime
 
-The `gpu` extra installs `onnxruntime-gpu` next to the core `onnxruntime`
-package. They are separate packages that write the same `onnxruntime/`
-directory, and when one install writes both, as `uv sync --extra gpu` does,
-either build can end up loaded. When the CPU build wins, every ONNX model runs
-on the CPU. After syncing, reinstall the GPU build so its files are written
-last:
+With the `gpu` extra, bibr's own models can run on an NVIDIA card. It takes two steps.
+
+1. Add the extra to your installation:
+
+    === "uv tool"
+
+        ```bash
+        uv tool install --python 3.13 'bibr[gpu]'
+        ```
+
+    === "uv project"
+
+        ```bash
+        uv add 'bibr[gpu]'
+        ```
+
+    === "pip"
+
+        ```bash
+        python -m pip install 'bibr[gpu]'
+        ```
+
+2. Run `bibr doctor`. Its line `ONNX Runtime` should say `GPU build`. If it says that the CPU
+   build is loaded, run the command that it prints below, and check again.
+
+The second step is there because the extra installs `onnxruntime-gpu` next to the core
+package `onnxruntime`. Both write into the same folder `onnxruntime/`, and the one that is
+written last is loaded. The command of `bibr doctor` writes the GPU build again.
+`bibr setup` does this itself when it installs the `gpu` extra. Its recommended plan includes
+the extra on Linux x86_64 with an Ampere or newer NVIDIA card, and leaves it out elsewhere.
+
+From a source checkout, with the version that `uv.lock` pins, the last release of
+`onnxruntime-gpu` on PyPI built for CUDA 12:
 
 ```bash
 uv sync --extra gpu
 uv pip install --reinstall-package onnxruntime-gpu "onnxruntime-gpu[cuda,cudnn]==1.26.0"
 ```
-
-`1.26.0` is the version `uv.lock` pins, the last `onnxruntime-gpu` release on
-PyPI built for CUDA 12. In a project that installed `bibr[gpu]` from PyPI, use
-the version that install chose (`uv pip show onnxruntime-gpu`). For a `uv tool`
-install, add `--python "$(uv tool dir)/bibr/bin/python"` (Windows:
-`.../bibr/Scripts/python.exe`) to both `uv pip` commands, or copy the command that
-`bibr doctor` prints. With pip, the command is `python -m pip install --force-reinstall --no-deps
-"onnxruntime-gpu==<version>"`. `bibr setup` runs this step itself when it
-installs the `gpu` extra. Its recommended plan includes the extra on Linux x86_64
-with an Ampere or newer NVIDIA card, and leaves it out elsewhere.
 
 Leave `onnxruntime` installed too. `uv run` reinstalls it when it is missing,
 and its files would then replace the GPU build's. For the same reason, repeat
@@ -186,8 +240,12 @@ show that inference works.
 
 ## Updating
 
-The [changelog](https://github.com/scienceverse/bibr/blob/main/CHANGELOG.md) says what is
-new, and under "When you upgrade" what to do.
+[What is new](../whats-new.md) lists the changes, and under
+[When you upgrade](../whats-new.md#when-you-upgrade) what to do.
+
+How you update depends on how you installed bibr. If you no longer know: when `uv tool list`
+names bibr, it is a uv tool. When the folder you work in has a file `pyproject.toml` with
+`bibr` in it, it is a uv project. Otherwise it came with pip.
 
 Installed as a uv tool:
 
@@ -225,24 +283,95 @@ Compare the version with the newest one on [PyPI](https://pypi.org/project/bibr/
 Python is too old for it, pip keeps the bibr you have and reports no error. This happens
 with Python 3.11.0 to 3.11.4, for example the 3.11.2 of Debian 12.
 
-An update does not touch your `.env`, your presets or the downloaded models. A new
-release can pin new model revisions, which then download on the next run.
-
 In a source checkout: `git pull`, then the same `uv sync` line you installed with,
 including every `--extra` you used (a sync without `--extra gpu` removes
 `onnxruntime-gpu`).
+
+An update does not touch your `.env`, your presets or the downloaded models. A new
+release can bring new models, which then download on the next run.
+
+`bibr doctor` says when your settings still name a model of an earlier bibr, or the
+version of one, and which lines to remove. `bibr setup` wrote such a line,
+`WTPSPLIT_MODEL`, before 0.10.0.
+
+If a script still runs the old version after an update, it may start a bibr from another
+installation, for example with `source venv/bin/activate`. `which -a bibr` (Windows:
+`where.exe bibr`) lists every bibr on your `PATH`; the first one runs.
+
+### Keep or go back to a version
+
+Results can differ between versions, so read all papers of one study with the same one.
+`bibr inspect` shows which version read a paper, and `bibr batch report` whether one
+folder holds results of several.
+
+| Installed as | Take a fixed version | Return to the newest |
+|---|---|---|
+| uv tool | `uv tool install --python 3.13 'bibr==0.9.6'` | `uv tool install --python 3.13 'bibr@latest'` |
+| uv project | `uv add 'bibr==0.9.6'` | `uv remove bibr`, then `uv add bibr` |
+| pip | `python -m pip install 'bibr==0.9.6'` | `python -m pip install --upgrade bibr` |
+
+Name your extras again: `'bibr[mcp]==0.9.6'`, `'bibr[mcp]@latest'`. A uv tool stays on
+the version you name: `uv tool upgrade bibr` does not move it, only `@latest` does. That
+is what you want for a job that runs every night.
+
+`bibr --version` shows that it worked. uv may say `Ignoring existing environment for
+bibr`: it then only replaces the Python that bibr runs on. Your settings, models and
+results stay as they are.
+
+### Free disk space after an update
+
+The models of earlier versions stay on your disk. bibr deletes its own optimized copies
+after 30 days without use, but not the downloads. Keep them as long as you may go back to the
+earlier version.
+
+1. Run `bibr models` (`bibr models --ocr` if you read scans). It shows the models this
+   version uses, and the folder they are in.
+2. In that folder, delete every other `models--scienceverse--*` folder. Versions before 0.10.0
+   also used `models--segment-any-text--sat-6l-sm` and
+   `models--Xenova--table-transformer-structure-recognition-v1.1-all`. If you need one of
+   them after all, bibr downloads it again.
+
+!!! warning "Do not use `hf cache prune`"
+    It takes models that were downloaded at a fixed revision for unused ones, and that is
+    how bibr downloads its models. All of them would be gone, and the next run would
+    download them again.
 
 ## Uninstalling
 
 Installed as a uv tool, run `uv tool uninstall bibr`. In a uv project, run `uv remove
 bibr` or delete the project folder; with pip, `python -m pip uninstall bibr`. That
-leaves three things behind, each safe to delete:
+removes only the program, about 0.5 GB.
+
+The models, the caches and your settings stay, up to 10 GB. If no other program on this
+computer uses models from Hugging Face, delete them in one go:
+
+=== "Windows (PowerShell)"
+
+    ```powershell
+    Remove-Item -Recurse -Force -ErrorAction Ignore "$HOME\.cache\huggingface", "$HOME\.cache\bibr", "$HOME\.bibr"
+    uv cache clean
+    ```
+
+=== "macOS and Linux"
+
+    ```bash
+    rm -rf ~/.cache/huggingface ~/.cache/bibr ~/.bibr
+    uv cache clean
+    ```
+
+If you installed uv only for bibr, you can
+[remove uv too](https://docs.astral.sh/uv/getting-started/installation/#uninstallation), with
+the Python that it downloaded.
+
+This is what the commands delete. Everything here is safe to delete by hand, too. `~` is your
+user folder, so on Windows `~/.bibr` is `C:\Users\<name>\.bibr`.
 
 | What | Where | Remove with |
 |---|---|---|
-| Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; `bibr chew paper.pdf --dry-run` lists every model it uses. | `hf cache ls` lists the cache and `hf cache rm model/<repo>` removes one repository. In a uv project, run them with `uv run` before you remove bibr; for a `uv tool` install, use `uv tool run --from huggingface-hub hf cache ls`, or delete the folders by hand. Other tools may share this cache. |
+| Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; it also uses `strangelab/pix2text-mfr-1.5-onnx-cache` (formulas) and `facebookAI/xlm-roberta-base` (a tokenizer), and for scans one of `PaddlePaddle/*`, `mlx-community/*` or `ggml-org/*` (1 to 2 GB). Run `bibr models --ocr` before you uninstall to see the list. | `hf cache ls` lists the cache and `hf cache rm model/<repo>` removes one repository. In a uv project, run them with `uv run` before you remove bibr; for a `uv tool` install, use `uv tool run --from huggingface-hub hf cache ls`, or delete the folders by hand. Other tools may share this cache. |
 | Your settings and presets | `~/.bibr/` (a user-wide `.env` and `presets/`), and any `.env` in your project folders | Delete them. |
 | Caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): the models as [optimized for your processor](../guides/model-runtime.md#optimized-model-graphs), about 3 GB, and the OCR and LLM response caches, which exist only if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. |
+| Packages that uv keeps | The folder that `uv cache dir` prints. It can hold 1 to 2 GB, more with a local OCR or language model. | `uv cache clean`. Your other uv tools go on working; uv downloads a package again when it needs it. |
 
 Tools you installed separately for a local LLM or OCR, such as llama.cpp, are not part
 of bibr; uninstall them the way you installed them.

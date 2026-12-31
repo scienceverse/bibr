@@ -72,6 +72,9 @@ def test_display_wtpsplit_repo_id_labels_local_bundle(tmp_path):
 
     display = display_wtpsplit_repo_id(str(tmp_path))
     assert display == f"local bundle: {tmp_path}"
+    # An empty directory has no weights and must not claim to be available locally.
+    assert _hf_cache_status(display).startswith("damaged")
+    (tmp_path / "model.onnx").write_bytes(_valid_onnx_bytes())
     assert _hf_cache_status(display) == "available locally"
 
 
@@ -89,7 +92,7 @@ async def test_dry_run_prints_all_plan_sections_and_exits_cleanly(tmp_path, caps
     assert str(pdf) in out
     assert re.search(r"^  ocr\s+\S", out, re.MULTILINE)
     assert re.search(r"^  llm\s+\S", out, re.MULTILINE)
-    assert re.search(r"^  refs\s+seg \S+ · parse \S+", out, re.MULTILINE)
+    assert re.search(r"^  refs\s+\S.* \(\w+, [\w-]+\)$", out, re.MULTILINE)
     assert re.search(r"^  memory\s+\S", out, re.MULTILINE)
     assert "Models" in out
     assert "Output" in out
@@ -102,6 +105,7 @@ async def test_dry_run_paddle_automatic_chain_lists_ordered_exact_identities(
     """The preview must reveal automatic candidates without starting any runtime."""
     import platform
     import sys
+    import urllib.request  # noqa: F401 - looks at the platform once, so before it is changed
 
     from bibr.local.cli import _build_parser, _run_process
 
@@ -114,11 +118,11 @@ async def test_dry_run_paddle_automatic_chain_lists_ordered_exact_identities(
     await _run_process(args)
 
     out = capsys.readouterr().out
-    assert "OCR backend: paddle (automatic)" in out
-    assert "1. paddle-rapid-mlx | mlx-community/PaddleOCR-VL-1.8-8bit | paddle" in out
-    assert "2. paddle-mlx-vlm | mlx-community/PaddleOCR-VL-1.8-8bit | paddle" in out
-    assert "3. glm-rapid-mlx | mlx-community/GLM-OCR-8bit | glm" in out
-    assert "4. glm-llama | ggml-org/GLM-OCR-GGUF:Q8_0 | glm" in out
+    assert "local (the first of these that starts)" in out
+    assert "1. paddle-rapid-mlx · mlx-community/PaddleOCR-VL-1.8-8bit · profile paddle" in out
+    assert "2. paddle-mlx-vlm · mlx-community/PaddleOCR-VL-1.8-8bit · profile paddle" in out
+    assert "3. glm-rapid-mlx · mlx-community/GLM-OCR-8bit · profile glm" in out
+    assert "4. glm-llama · ggml-org/GLM-OCR-GGUF:Q8_0 · profile glm" in out
 
 
 async def test_dry_run_url_only_uses_paddle_served_model_and_profile(tmp_path, capsys, monkeypatch):
@@ -135,9 +139,7 @@ async def test_dry_run_url_only_uses_paddle_served_model_and_profile(tmp_path, c
     await _run_process(args)
 
     out = capsys.readouterr().out
-    assert "OCR backend: paddle-http" in out
-    assert "OCR model: paddle-ocr-vl-1.8" in out
-    assert "OCR profile: paddle" in out
+    assert "ocr        paddle-http · paddle-ocr-vl-1.8 · profile paddle" in out
 
 
 async def test_dry_run_lists_first_five_and_more_marker(tmp_path, capsys):
@@ -264,7 +266,7 @@ async def test_dry_run_refs_off_shows_off_strategies(tmp_path, capsys):
     await _run_process(args)
 
     out = capsys.readouterr().out
-    assert re.search(r"^  refs\s+seg \S+ · parse off", out, re.MULTILINE)
+    assert re.search(r"^  refs\s+not read \(off\)$", out, re.MULTILINE)
     # refs=off leaves nothing to enrich, even with --crossref.
     assert re.search(r"^  crossref\s+disabled \(refs=off\)", out, re.MULTILINE)
 
@@ -603,6 +605,27 @@ def test_pinned_llama_cpp_build_cache_status_reads_its_commit(monkeypatch):
     ]
 
 
+def _valid_safetensors_bytes() -> bytes:
+    import struct
+
+    header = b'{"w":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}'
+    return struct.pack("<Q", len(header)) + header + b"\x00\x00\x00\x00"
+
+
+def _valid_onnx_bytes() -> bytes:
+    # Minimal protobuf ModelProto: ir_version=7 (field 1) + GraphProto (field 7) with one node.
+    return b"\x08\x07\x3a\x06\x0a\x04\x12\x02op"
+
+
+def _valid_npz_bytes() -> bytes:
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("arr_0.npy", b"\x93NUMPY")
+    return buf.getvalue()
+
+
 def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch, tmp_path):
     import huggingface_hub.constants
 
@@ -620,7 +643,7 @@ def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch,
     # The previous revision's weights (still on main) do not count.
     old = snapshots / "6ab47a4e4e8b1b76c1ab234aec66f360683ff9fc"
     old.mkdir(parents=True)
-    (old / "model-00001-of-00002.safetensors").write_bytes(b"x")
+    (old / "model-00001-of-00002.safetensors").write_bytes(_valid_safetensors_bytes())
     assert _hf_cache_status(model) == will_download
 
     pinned = snapshots / "1c86b805c97b25fa855875853147740f5fcfc3d4"
@@ -630,7 +653,7 @@ def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch,
         json.dumps({"weight_map": {"a": shards[0], "b": shards[1]}})
     )
     # One shard of two is not the model.
-    (pinned / shards[0]).write_bytes(b"x")
+    (pinned / shards[0]).write_bytes(_valid_safetensors_bytes())
     assert _hf_cache_status(model) == will_download
     # A snapshot link whose blob was deleted is not a cached file.
     try:
@@ -641,7 +664,7 @@ def test_pinned_vllm_build_cache_status_needs_weights_at_its_commit(monkeypatch,
         assert _hf_cache_status(model) == will_download
         (pinned / shards[1]).unlink()
 
-    (pinned / shards[1]).write_bytes(b"x")
+    (pinned / shards[1]).write_bytes(_valid_safetensors_bytes())
     assert _hf_cache_status(model) == "cached (revision 1c86b805)"
 
 
@@ -804,6 +827,7 @@ def fresh_machine(tmp_path, monkeypatch):
         "ML_FRONT_ROLE_MODEL_ID",
         "ML_STATEMENT_TAGGER_MODEL_ID",
         "REF_GEOM_TAGGER_MODEL_ID",
+        "REF_TEXT_SEG_MODEL_ID",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr("bibr.config.Settings", GlobalSettings())
@@ -841,11 +865,26 @@ def test_a_fresh_machine_with_no_hub_cache_says_every_model_will_download(fresh_
     assert "0.13 GB" in status
 
 
-def _cache_snapshot(cache, repo_id, revision, filename="onnx/model.onnx"):
+def _cache_snapshot(
+    cache, repo_id, revision, filename="onnx/model.onnx", data: bytes | None = None
+):
     """One downloaded file of *repo_id* at *revision*, as the Hub cache lays it out."""
     path = cache / f"models--{repo_id.replace('/', '--')}" / "snapshots" / revision / filename
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"weights")
+    if data is None:
+        suffix = path.suffix.lower()
+        if suffix == ".onnx":
+            data = _valid_onnx_bytes()
+        elif suffix == ".npz":
+            data = _valid_npz_bytes()
+        elif suffix == ".safetensors":
+            data = _valid_safetensors_bytes()
+        elif suffix == ".json":
+            data = b"{}"
+        else:
+            data = b"weights"
+    path.write_bytes(data)
+    return path
 
 
 @pytest.mark.parametrize(
@@ -968,8 +1007,7 @@ def test_dry_run_standard_swaps_the_llm_reference_strategies_for_local_ones(
     fresh_machine  # noqa: B018 - the fixture sets up the keyless machine
     out = _plan(["--ocr", "glm-llama", "--standard"], tmp_path, capsys)
 
-    assert not re.search(r"^  refs\s+seg llm", out, re.MULTILINE)
-    assert not re.search(r"parse (llm|llm-chunked|ref-llm)\b", out)
+    assert re.search(r"^  refs\s+bibr's own models$", out, re.MULTILINE)
 
 
 def test_dry_run_xl_names_the_llm_and_does_not_list_the_tagger(
@@ -1091,7 +1129,12 @@ def test_the_notice_names_the_models_only_some_papers_need_apart(fresh_machine, 
     assert "First run: downloading 9 models" in text
     last = text.splitlines()[-1]
     assert "only if a paper needs them" in last
-    for label in ("ref segmenter (geom)", "formula specialist", "table specialist"):
+    for label in (
+        "ref segmenter (geom)",
+        "ref segmenter (text, fallback)",
+        "formula specialist",
+        "table specialist",
+    ):
         assert label in last
         assert not [counted for counted in labels if counted.startswith(label)]
 
@@ -1105,6 +1148,7 @@ def test_the_notice_does_not_come_back_for_models_no_paper_has_needed(fresh_mach
     specs = dry_run._dry_run_model_specs(_config(), seg, parse, needs_ocr=True)
     on_demand = {
         Settings.REF_GEOM_SEG_MODEL_ID,
+        Settings.REF_TEXT_SEG_MODEL_ID,
         Settings.ocr.formula_specialist_model_id,
         Settings.ocr.table_specialist_model_id,
     }
@@ -1114,6 +1158,44 @@ def test_the_notice_does_not_come_back_for_models_no_paper_has_needed(fresh_mach
 
     assert labels == []
     assert text == ""
+
+
+def test_only_a_run_with_no_model_yet_is_called_the_first(fresh_machine, monkeypatch):
+    """A paper without references never fetched the reference models, so every later run
+    began with "First run: downloading 2 models"."""
+    from bibr.config import Settings
+    from bibr.local.cli import dry_run
+
+    seg, parse = dry_run._dry_run_ref_strategies(_config())
+    specs = dry_run._dry_run_model_specs(_config(), seg, parse, needs_ocr=True)
+    references = {Settings.REF_GEOM_TAGGER_MODEL_ID, Settings.NER_PARSER_CKPT}
+    cached = {repo_id for _label, repo_id in specs} - references
+
+    labels, text = _announced([Path("paper.pdf")], monkeypatch, cached=cached)
+
+    assert labels == ["ref tagger (geom)", "ref parser (ner)"]
+    assert "First run" not in text
+    assert "2 models (about 180 MB) are not on this computer yet" in text
+    assert "when a paper first needs" in text
+
+
+def test_a_scan_does_not_wait_for_the_model_that_reads_line_geometry(fresh_machine, monkeypatch):
+    """OCR gives no line geometry, so runs on scans announced the line tagger again and again."""
+    from bibr.local.cli import dry_run
+
+    config = _config("--ocr", "glm-llama")
+    monkeypatch.setattr(
+        dry_run,
+        "_hf_cache_status",
+        lambda repo_id, **_kw: (
+            "will download (~3 MB)" if "line-tagger" in repo_id else "cached (revision 1234)"
+        ),
+    )
+
+    assert dry_run.pending_downloads(config, [Path("scan.pdf")]) == []
+    assert [row[0] for row in dry_run.on_demand_downloads(config, [Path("scan.pdf")])] == [
+        "ref tagger (geom)"
+    ]
 
 
 def test_the_geometry_segmenter_counts_when_no_tagger_is_asked_first(fresh_machine, monkeypatch):
@@ -1137,8 +1219,21 @@ def test_offline_the_notice_still_names_every_missing_model(fresh_machine, monke
     dry_run.announce_downloads(_config(), [Path("paper.pdf")], console)
 
     text = console.file.getvalue()
-    assert "12 models are not in the cache" in text
+    assert "13 models are not in the cache" in text
     assert "formula specialist" in text
+    assert "bibr models download" in text
+
+
+def test_an_offline_plan_does_not_promise_a_download(fresh_machine, monkeypatch, tmp_path, capsys):
+    from bibr.utils import hf_cache
+
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: True)
+
+    out = " ".join(_plan([], tmp_path, capsys).split())
+
+    assert "Would download" not in out
+    assert "9 models" in out
+    assert "nothing can be downloaded. Turn it off once and run: bibr models download" in out
 
 
 def test_dry_run_counts_only_the_models_every_paper_needs(fresh_machine, tmp_path, capsys):
@@ -1250,3 +1345,483 @@ def test_announce_downloads_is_silent_on_a_warm_cache(fresh_machine, monkeypatch
 
     assert console.file.getvalue() == ""
     assert named == []
+
+
+def test_damaged_cached_models_are_reported_as_damaged_not_cached(fresh_machine):
+    """Truncated ONNX, safetensors, NPZ, GGUF and missing OCR GGUF projector are never 'cached'."""
+    import struct
+
+    from bibr.config import Settings
+    from bibr.local.cli.dry_run import _hf_cache_status
+
+    # 1. Truncated ONNX model (declared 100-byte graph, truncated to 20 bytes)
+    layout_repo = Settings.layout.onnx_model_id
+    layout_rev = Settings.layout.onnx_revision
+    truncated_onnx = b"\x08\x07\x3a\x64" + b"\x00" * 16
+    _cache_snapshot(fresh_machine, layout_repo, layout_rev, "onnx/model.onnx", data=truncated_onnx)
+    assert _hf_cache_status(layout_repo).startswith("damaged")
+
+    # 2. Zero-byte ONNX file
+    _cache_snapshot(fresh_machine, layout_repo, layout_rev, "onnx/model.onnx", data=b"")
+    assert _hf_cache_status(layout_repo).startswith("damaged")
+
+    # 3. Cut-in-half safetensors shard
+    vllm_model = "scienceverse/bibr-extract-qwen35-4b"
+    vllm_rev = "1c86b805c97b25fa855875853147740f5fcfc3d4"
+    full_st = _valid_safetensors_bytes()
+    _cache_snapshot(fresh_machine, vllm_model, vllm_rev, "model.safetensors", data=full_st[:-2])
+    assert _hf_cache_status(vllm_model).startswith("damaged")
+
+    # 4. Corrupt NPZ (flipped CRC / bad zip)
+    front_repo = Settings.ml.front_role_model_id
+    front_rev = Settings.ml.front_role_revision
+    _cache_snapshot(
+        fresh_machine, front_repo, front_rev, "front_role.npz", data=_valid_npz_bytes()[:-10]
+    )
+    assert _hf_cache_status(front_repo).startswith("damaged")
+
+    # 5. OCR GGUF model: empty folder, model without projector, and truncated GGUF
+    ocr_gguf = Settings.ocr.llama_cpp_model
+    gguf_repo, _, _ = ocr_gguf.partition(":")
+    snap = fresh_machine / f"models--{gguf_repo.replace('/', '--')}" / "snapshots" / ("a" * 40)
+    snap.mkdir(parents=True)
+    refs = snap.parent.parent / "refs"
+    refs.mkdir(exist_ok=True)
+    (refs / "main").write_text("a" * 40, encoding="utf-8")
+    assert _hf_cache_status(ocr_gguf).startswith("will download")
+
+    def _valid_gguf_bytes() -> bytes:
+        tname = b"w"
+        hdr = (
+            struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+            + struct.pack("<Q", len(tname))
+            + tname
+            + struct.pack("<IQIQ", 1, 4, 0, 0)  # 1-D F32 tensor of 4 elems (16 bytes), offset 0
+        )
+        pad = (-len(hdr)) % 32
+        return hdr + b"\x00" * pad + b"\x00" * 16
+
+    # Valid minimal GGUF without projector -> still will download
+    valid_gguf = _valid_gguf_bytes()
+    (snap / "GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf)
+    assert _hf_cache_status(ocr_gguf).startswith("will download")
+
+    # Add valid projector -> cached
+    (snap / "mmproj-GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf)
+    assert _hf_cache_status(ocr_gguf) == "cached"
+
+    # Truncate final tensor to 1 of 16 required weight bytes -> damaged
+    (snap / "GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf[:-15])
+    assert _hf_cache_status(ocr_gguf).startswith("damaged")
+
+    # Zero-tensor GGUF header -> damaged
+    (snap / "GLM-OCR-Q8_0.gguf").write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 0))
+    assert _hf_cache_status(ocr_gguf).startswith("damaged")
+
+
+def test_structural_validators_reject_empty_truncated_and_uncontained_artifacts(tmp_path):
+    """Cover GGUF final-tensor extents, empty safetensors/ONNX, corrupt deflated NPZ,
+    GGUF selection alignment with cached_gguf, missing local bundles, and snapshot containment."""
+    import struct
+    import zipfile
+
+    from bibr.local.cli.dry_run import _hf_cache_status, _validate_gguf_repo_status
+    from bibr.utils.hf_cache import validate_cached_file, validate_cached_snapshot
+
+    # 1. GGUF with 1 F32 tensor (16 bytes) at offset 0, aligned to 64, file size 65 bytes -> damaged.
+    tname = b"w"
+    gguf_hdr = (
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+        + struct.pack("<Q", len(tname))
+        + tname
+        + struct.pack("<IQIQ", 1, 4, 0, 0)
+    )
+    gguf_short = gguf_hdr + b"\x00" * (64 - len(gguf_hdr)) + b"\x01"
+    p_gguf = tmp_path / "short.gguf"
+    p_gguf.write_bytes(gguf_short)
+    assert validate_cached_file(p_gguf) is not None
+
+    # 2. GGUF with 0 tensors -> damaged.
+    p_gguf0 = tmp_path / "empty.gguf"
+    p_gguf0.write_bytes(struct.pack("<4sIQQ", b"GGUF", 3, 0, 0))
+    assert validate_cached_file(p_gguf0) is not None
+
+    # 3. Safetensors with empty JSON header {} -> damaged.
+    p_st = tmp_path / "empty.safetensors"
+    p_st.write_bytes(struct.pack("<Q", 2) + b"{}")
+    assert validate_cached_file(p_st) is not None
+
+    # 4. ONNX with only an empty graph field -> damaged.
+    p_onnx = tmp_path / "empty_graph.onnx"
+    p_onnx.write_bytes(b"\x08\x07\x3a\x00")
+    assert validate_cached_file(p_onnx) is not None
+    p_onnx_named = tmp_path / "empty_named_graph.onnx"
+    p_onnx_named.write_bytes(b"\x08\x07\x3a\x02\x12\x00")
+    assert validate_cached_file(p_onnx_named) is not None
+
+    # 5. NPZ with a corrupted deflated stream returns a damaged string instead of raising zlib.error.
+    p_npz = tmp_path / "bad_deflate.npz"
+    with zipfile.ZipFile(p_npz, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("arr_0.npy", b"A" * 500)
+    raw = bytearray(p_npz.read_bytes())
+    # Corrupt compressed payload bytes inside the local file data (after 30-byte header + 9-byte name).
+    raw[42:52] = b"\xff\x00\xfe\x01\xfd\x02\xfc\x03\xfb\x04"
+    p_npz.write_bytes(bytes(raw))
+    err = validate_cached_file(p_npz)
+    assert err is not None and "corrupt" in err
+
+    # 6. Missing local bundle is not reported as available locally.
+    assert _hf_cache_status("local bundle: /__mock__/missing").startswith("damaged")
+
+    # 7. GGUF readiness matches cached_gguf: absent refs/main, split files, ambiguous projectors -> not cached.
+    cache = tmp_path / "gguf_hub"
+    repo_dir = cache / "models--org--glm-gguf"
+    snap = repo_dir / "snapshots" / ("b" * 40)
+    snap.mkdir(parents=True)
+    valid_gguf = gguf_hdr + b"\x00" * ((-len(gguf_hdr)) % 32) + b"\x00" * 16
+    (snap / "GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf)
+    (snap / "mmproj-glm.gguf").write_bytes(valid_gguf)
+    # Without refs/main -> None (not cached).
+    assert (
+        _validate_gguf_repo_status("org/glm-gguf:Q8_0", str(cache), require_projector=True) is None
+    )
+    (repo_dir / "refs").mkdir()
+    (repo_dir / "refs" / "main").write_text("b" * 40, encoding="utf-8")
+    assert (
+        _validate_gguf_repo_status("org/glm-gguf:Q8_0", str(cache), require_projector=True)
+        == "cached"
+    )
+    # Ambiguous second projector -> None (matches cached_gguf).
+    (snap / "mmproj-glm-f16.gguf").write_bytes(valid_gguf)
+    assert (
+        _validate_gguf_repo_status("org/glm-gguf:Q8_0", str(cache), require_projector=True) is None
+    )
+    (snap / "mmproj-glm-f16.gguf").unlink()
+    # Split GGUF file -> None (matches cached_gguf).
+    (snap / "GLM-OCR-Q8_0.gguf").unlink()
+    (snap / "GLM-OCR-Q8_0-00001-of-00002.gguf").write_bytes(valid_gguf)
+    assert (
+        _validate_gguf_repo_status("org/glm-gguf:Q8_0", str(cache), require_projector=True) is None
+    )
+
+    # 8. Snapshot containment rejects ../, absolute paths, and symlinked parent escapes.
+    outside = tmp_path / "external_sentinel.safetensors"
+    outside.write_bytes(b"precious")
+    evil_snap = tmp_path / "hub" / "models--org--evil" / "snapshots" / ("c" * 40)
+    evil_snap.mkdir(parents=True)
+    escape_dir = tmp_path / "escape_dir"
+    escape_dir.mkdir()
+    escape_file = escape_dir / "secret.safetensors"
+    escape_file.write_bytes(b"secret")
+    (evil_snap / "linked_sub").symlink_to(escape_dir)
+    (evil_snap / "model.safetensors.index.json").write_text(
+        json.dumps(
+            {
+                "weight_map": {
+                    "a": str(outside),
+                    "b": "../../../../../external_sentinel.safetensors",
+                    "c": "linked_sub/secret.safetensors",
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    problem, damaged = validate_cached_snapshot(evil_snap)
+    assert problem is not None and "uncontained" in problem
+    # External sentinels and symlink-parent targets are NEVER returned in damaged_paths.
+    for path in damaged:
+        assert path.parent.resolve().is_relative_to(evil_snap.resolve())
+    assert outside.read_bytes() == b"precious"
+    assert escape_file.read_bytes() == b"secret"
+
+    # 9. Cross-disk leaf symlinks remain valid while corrupt linked targets are caught.
+    other_disk = tmp_path / "other_disk"
+    other_disk.mkdir()
+    linked_st = other_disk / "model.safetensors"
+    linked_st.write_bytes(_valid_safetensors_bytes())
+    cross_snap = tmp_path / "hub" / "models--org--cross" / "snapshots" / ("d" * 40)
+    cross_snap.mkdir(parents=True)
+    link = cross_snap / "model.safetensors"
+    link.symlink_to(linked_st)
+    assert validate_cached_snapshot(cross_snap) == (None, [])
+    linked_st.write_bytes(b"cut")
+    prob, bad = validate_cached_snapshot(cross_snap)
+    assert prob is not None and bad == [link]
+
+    # 10. Validation memo separates suffixes, and safetensors/GGUF validate shapes & dimensions.
+    bad_blob = tmp_path / "bad_blob.bin"
+    bad_blob.write_bytes(b"not-valid-safetensors")
+    st_alias = tmp_path / "bad_blob.safetensors"
+    st_alias.symlink_to(bad_blob)
+    assert validate_cached_file(bad_blob) is None
+    assert validate_cached_file(st_alias) is not None
+
+    # Safetensors F32 shape [4] needs 16 bytes, not 1 byte.
+    bad_shape_hdr = json.dumps(
+        {"a": {"dtype": "F32", "shape": [4], "data_offsets": [0, 1]}}
+    ).encode()
+    p_bad_shape = tmp_path / "bad_shape.safetensors"
+    p_bad_shape.write_bytes(struct.pack("<Q", len(bad_shape_hdr)) + bad_shape_hdr + b"\x00")
+    assert validate_cached_file(p_bad_shape) is not None
+
+    # Structurally broken safetensors headers (missing dtype/shape, unknown dtype, overlap, trailing bytes).
+    for idx, (hdr_obj, data_len) in enumerate(
+        (
+            ({"w": {"data_offsets": [0, 0]}}, 0),
+            ({"w": {"dtype": "F32", "data_offsets": [0, 4]}}, 4),
+            ({"w": {"shape": [1], "data_offsets": [0, 4]}}, 4),
+            ({"w": {"dtype": "XYZ", "shape": [1], "data_offsets": [0, 4]}}, 4),
+            (
+                {
+                    "a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+                    "b": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+                },
+                4,
+            ),
+            ({"w": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}, 5),
+        )
+    ):
+        hdr_bytes = json.dumps(hdr_obj).encode("utf-8")
+        p_st_bad = tmp_path / f"bad_st_{idx}.safetensors"
+        p_st_bad.write_bytes(struct.pack("<Q", len(hdr_bytes)) + hdr_bytes + b"\x00" * data_len)
+        assert validate_cached_file(p_st_bad) is not None, hdr_obj
+
+    # Valid zero-size tensor + valid F32 tensor passes.
+    zero_ok_hdr = json.dumps(
+        {
+            "empty": {"dtype": "F32", "shape": [0], "data_offsets": [0, 0]},
+            "w": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+        }
+    ).encode("utf-8")
+    p_st_ok = tmp_path / "ok_zero_tensor.safetensors"
+    p_st_ok.write_bytes(struct.pack("<Q", len(zero_ok_hdr)) + zero_ok_hdr + b"\x00" * 4)
+    assert validate_cached_file(p_st_ok) is None
+
+    # Valid packed and extended safetensors 0.8 dtypes pass exact bit-width validation.
+    for dtype, nbytes in (
+        ("F8_E4M3FNUZ", 8),
+        ("F8_E5M2FNUZ", 8),
+        ("F8_E8M0", 8),
+        ("C64", 64),
+        ("F4", 4),
+        ("F6_E2M3", 6),
+        ("F6_E3M2", 6),
+    ):
+        hdr_ext = json.dumps(
+            {"w": {"dtype": dtype, "shape": [8], "data_offsets": [0, nbytes]}}
+        ).encode("utf-8")
+        p_ext = tmp_path / f"ok_{dtype.lower()}.safetensors"
+        p_ext.write_bytes(struct.pack("<Q", len(hdr_ext)) + hdr_ext + b"\x00" * nbytes)
+        assert validate_cached_file(p_ext) is None, dtype
+
+    # Newer llama.cpp GGML type (e.g. 40 / 143) with present weight byte passes, while 9999 fails.
+    gguf_new_type = (
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+        + struct.pack("<Q", 1)
+        + b"w"
+        + struct.pack("<IQIQ", 1, 4, 40, 0)
+    )
+    p_ntype = tmp_path / "new_type.gguf"
+    p_ntype.write_bytes(gguf_new_type + b"\x00" * 64)
+    assert validate_cached_file(p_ntype) is None
+
+    # Local bundle with weights inside a linked sub-folder is available locally.
+    linked_target = tmp_path / "real_weights_dir"
+    linked_target.mkdir()
+    (linked_target / "model.onnx").write_bytes(_valid_onnx_bytes())
+    bundle_with_link = tmp_path / "linked_bundle"
+    bundle_with_link.mkdir()
+    (bundle_with_link / "onnx").symlink_to(linked_target)
+    assert _hf_cache_status(f"local bundle: {bundle_with_link}") == "available locally"
+
+    # GGUF zero-dimension tensor and unsupported tensor type are rejected.
+    gguf_zero_dim = (
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+        + struct.pack("<Q", 1)
+        + b"w"
+        + struct.pack("<IQIQ", 1, 0, 0, 0)
+    )
+    p_zdim = tmp_path / "zero_dim.gguf"
+    p_zdim.write_bytes(gguf_zero_dim + b"\x00" * 64)
+    assert validate_cached_file(p_zdim) is not None
+
+    gguf_bad_type = (
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+        + struct.pack("<Q", 1)
+        + b"w"
+        + struct.pack("<IQIQ", 1, 4, 9999, 0)
+    )
+    p_btype = tmp_path / "bad_type.gguf"
+    p_btype.write_bytes(gguf_bad_type + b"\x00" * 64)
+    assert validate_cached_file(p_btype) is not None
+
+
+def test_local_bundle_rapid_mlx_cache_scoping_and_refs_main_authority(
+    fresh_machine, tmp_path, monkeypatch
+):
+    """Cover incomplete local bundles, Rapid-MLX cache isolation from non-Rapid-MLX models,
+    and refs/main pointing to a config-only snapshot while an older commit has weights."""
+    import struct
+
+    from bibr.config import Settings
+    from bibr.local.cli.dry_run import _hf_cache_status
+
+    # 1. Incomplete local bundle dirs (empty, config-only, missing index shard) are damaged.
+    empty_dir = tmp_path / "empty_bundle"
+    empty_dir.mkdir()
+    assert _hf_cache_status(f"local bundle: {empty_dir}").startswith("damaged")
+
+    cfg_only = tmp_path / "cfg_only"
+    cfg_only.mkdir()
+    (cfg_only / "config.json").write_text("{}", encoding="utf-8")
+    assert _hf_cache_status(f"local bundle: {cfg_only}").startswith("damaged")
+
+    missing_shard = tmp_path / "missing_shard"
+    missing_shard.mkdir()
+    (missing_shard / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "model-00001-of-00002.safetensors"}}), encoding="utf-8"
+    )
+    assert _hf_cache_status(f"local bundle: {missing_shard}").startswith("damaged")
+
+    # 2. Rapid-MLX cache overrides never hijack llama-cpp GGUF or ordinary HF models.
+    default_hub = fresh_machine
+    rapid_hub = tmp_path / "rapid_hub"
+    default_hub.mkdir(parents=True, exist_ok=True)
+    rapid_hub.mkdir()
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_hub_cache", str(rapid_hub))
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_home", None)
+
+    # Put valid OCR GGUF ONLY in rapid_hub -> llama-cpp reads default_hub, so NOT cached.
+    ocr_gguf = Settings.ocr.llama_cpp_model
+    gguf_repo, _, _ = ocr_gguf.partition(":")
+    tname = b"w"
+    ghdr = (
+        struct.pack("<4sIQQ", b"GGUF", 3, 1, 0)
+        + struct.pack("<Q", len(tname))
+        + tname
+        + struct.pack("<IQIQ", 1, 4, 0, 0)
+    )
+    valid_gguf = ghdr + b"\x00" * ((-len(ghdr)) % 32) + b"\x00" * 16
+    r_repo = rapid_hub / f"models--{gguf_repo.replace('/', '--')}"
+    r_snap = r_repo / "snapshots" / ("a" * 40)
+    r_snap.mkdir(parents=True)
+    (r_repo / "refs").mkdir()
+    (r_repo / "refs" / "main").write_text("a" * 40, encoding="utf-8")
+    (r_snap / "GLM-OCR-Q8_0.gguf").write_bytes(valid_gguf)
+    (r_snap / "mmproj-glm.gguf").write_bytes(valid_gguf)
+    assert _hf_cache_status(ocr_gguf, llm_backend="llama-cpp").startswith("will download")
+
+    # Put valid layout model in default_hub while rapid_hub is empty -> still cached!
+    layout_repo = Settings.layout.onnx_model_id
+    layout_rev = Settings.layout.onnx_revision
+    _cache_snapshot(default_hub, layout_repo, layout_rev, "onnx/model.onnx")
+    assert _hf_cache_status(layout_repo) == "cached"
+
+    # 3. Unpinned repo with refs/main pointing to a config-only snapshot must NOT report cached
+    # from an older commit's weights.
+    unpinned_repo = "org/unpinned-model"
+    old_rev = "1" * 40
+    main_rev = "2" * 40
+    _cache_snapshot(default_hub, unpinned_repo, old_rev, "model.safetensors")
+    _cache_snapshot(default_hub, unpinned_repo, main_rev, "config.json", data=b"{}")
+    u_refs = default_hub / f"models--{unpinned_repo.replace('/', '--')}" / "refs"
+    u_refs.mkdir(exist_ok=True)
+    (u_refs / "main").write_text(main_rev, encoding="utf-8")
+    assert _hf_cache_status(unpinned_repo).startswith("will download")
+    _cache_snapshot(default_hub, unpinned_repo, main_rev, "model.safetensors")
+    assert _hf_cache_status(unpinned_repo) == "cached"
+
+
+def test_rapid_mlx_cache_scoping_covers_all_rapid_mlx_ocr_and_llm_roles(
+    fresh_machine, tmp_path, monkeypatch
+):
+    """GLM Rapid-MLX, auto Paddle (Rapid-MLX primary), custom --ocr-model, changed
+    paddle_rapid_mlx_model, and Rapid-MLX LLM aliases all inspect & repair Rapid-MLX's
+    cache, while MLX-VLM stays on the default cache."""
+    import platform
+    import sys
+
+    from rich.console import Console
+
+    from bibr.config import Settings
+    from bibr.local.cli import models
+    from bibr.local.cli.dry_run import _HF_CACHE_REPO_ALIASES
+
+    default_hub = fresh_machine
+    rapid_hub = tmp_path / "rapid_hub"
+    default_hub.mkdir(parents=True, exist_ok=True)
+    rapid_hub.mkdir()
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_hub_cache", str(rapid_hub))
+    monkeypatch.setattr(Settings.rapid_mlx, "hf_home", None)
+
+    rev = "a" * 40
+    good_st = _valid_safetensors_bytes()
+    bad_st = good_st[:-2]
+
+    def populate(repo_id: str, *, default_good: bool, rapid_good: bool) -> None:
+        bare = _HF_CACHE_REPO_ALIASES.get(repo_id, repo_id)
+        for hub, good in ((default_hub, default_good), (rapid_hub, rapid_good)):
+            _cache_snapshot(hub, bare, rev, "model.safetensors", data=good_st if good else bad_st)
+            refs = hub / f"models--{bare.replace('/', '--')}" / "refs"
+            refs.mkdir(exist_ok=True)
+            (refs / "main").write_text(rev, encoding="utf-8")
+
+    # 1. --ocr glm-rapid-mlx -> reads rapid_hub
+    populate(Settings.ocr.rapid_mlx_model, default_good=True, rapid_good=False)
+    cfg_glm = models._resolve_config(["--ocr", "glm-rapid-mlx"])
+    ocr_row_glm = next(r for r in sum(models._rows(cfg_glm), []) if r[0] == "OCR weights")
+    assert ocr_row_glm[2].startswith("damaged")
+
+    # 2. --ocr paddle with Rapid-MLX primary on Darwin/arm64 -> reads rapid_hub
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(platform, "machine", lambda: "arm64")
+    populate(Settings.ocr.paddle_rapid_mlx_model, default_good=True, rapid_good=False)
+    cfg_auto = models._resolve_config(["--ocr", "paddle"])
+    ocr_row_auto = next(r for r in sum(models._rows(cfg_auto), []) if r[0] == "OCR weights")
+    assert ocr_row_auto[2].startswith("damaged")
+
+    # 3. --ocr paddle-mlx-vlm -> stays on default_hub (cached even when rapid_hub is damaged)
+    cfg_vlm = models._resolve_config(["--ocr", "paddle-mlx-vlm"])
+    ocr_row_vlm = next(r for r in sum(models._rows(cfg_vlm), []) if r[0] == "OCR weights")
+    assert ocr_row_vlm[2] == "cached"
+
+    # 4. --ocr paddle-rapid-mlx --ocr-model my-org/Paddle_alt -> reads rapid_hub
+    populate("my-org/Paddle_alt", default_good=True, rapid_good=False)
+    cfg_alt = models._resolve_config(
+        ["--ocr", "paddle-rapid-mlx", "--ocr-model", "my-org/Paddle_alt"]
+    )
+    ocr_row_alt = next(r for r in sum(models._rows(cfg_alt), []) if r[0] == "OCR weights")
+    assert ocr_row_alt[2].startswith("damaged")
+
+    # 5. Independently changed paddle_rapid_mlx_model -> reads rapid_hub
+    monkeypatch.setattr(Settings.ocr, "paddle_rapid_mlx_model", "my-org/Paddle_custom_setting")
+    populate("my-org/Paddle_custom_setting", default_good=True, rapid_good=False)
+    cfg_changed = models._resolve_config(["--ocr", "paddle-rapid-mlx"])
+    ocr_row_changed = next(r for r in sum(models._rows(cfg_changed), []) if r[0] == "OCR weights")
+    assert ocr_row_changed[2].startswith("damaged")
+
+    # 6. --xl --llm rapid-mlx with alias (qwen3.5-4b-4bit) -> reads rapid_hub
+    monkeypatch.setattr(Settings.llm, "local_model", "qwen3.5-4b-4bit")
+    populate("qwen3.5-4b-4bit", default_good=True, rapid_good=False)
+    cfg_llm = models._resolve_config(["--xl", "--llm", "rapid-mlx"])
+    llm_row = next(r for r in sum(models._rows(cfg_llm), []) if r[0] == "LLM weights")
+    assert llm_row[2].startswith("damaged")
+
+    # 7. Repair targets rapid_hub (not default_hub) for Rapid-MLX OCR & LLM rows.
+    asked: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(
+        "huggingface_hub.hf_hub_download",
+        lambda repo_id, filename, *, revision, cache_dir, force_download=False: asked.append(
+            (repo_id, filename, cache_dir)
+        ),
+    )
+    models._refetch_damaged_files([ocr_row_alt], cfg_alt, Console())
+    models._refetch_damaged_files([llm_row], cfg_llm, Console())
+    assert asked == [
+        ("my-org/Paddle_alt", "model.safetensors", str(rapid_hub)),
+        (
+            _HF_CACHE_REPO_ALIASES["qwen3.5-4b-4bit"],
+            "model.safetensors",
+            str(rapid_hub),
+        ),
+    ]

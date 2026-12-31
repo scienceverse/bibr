@@ -130,7 +130,7 @@ class _TableHtmlSanitizer(HTMLParser):
                 continue
             cleaned = val.strip()
             if aname in {"colspan", "rowspan"}:
-                if not cleaned.isdigit() or int(cleaned) < 1:
+                if not cleaned.isdecimal() or len(cleaned) > 4 or int(cleaned) < 1:
                     continue
                 cleaned = str(int(cleaned))
             attr_parts.append(f' {aname}="{html.escape(cleaned, quote=True)}"')

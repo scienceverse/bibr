@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from bibr.exceptions import ConfigurationError
-from bibr.utils.ml_extra import TORCH_EXTRA_HINT
+from bibr.utils.ml_extra import torch_extra_hint
 from bibr.utils.transient import is_transient_network_error
 
 logger = logging.getLogger(__name__)
@@ -161,7 +161,7 @@ def find_onnx_bundle(
     except Exception as exc:  # noqa: BLE001 — absence is the expected outcome
         if raise_transient and is_transient_network_error(exc):
             raise
-        from bibr.utils.hf_cache import hub_offline
+        from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
 
         reason = str(exc).splitlines()[0][:200] if str(exc) else ""
         if hub_offline():
@@ -170,13 +170,13 @@ def find_onnx_bundle(
             # would otherwise report its own, unrelated error.
             logger.warning(
                 "The ONNX bundle of the %s (%s@%s) is not complete in the Hub cache and "
-                "HF_HUB_OFFLINE is set, so it cannot be downloaded: %s: %s. Run once "
-                "online, or fetch that revision into the cache.",
+                "HF_HUB_OFFLINE is set, so it cannot be downloaded: %s: %s. %s",
                 label,
                 repo_id,
                 revision or "main",
                 type(exc).__name__,
                 reason,
+                FETCH_MODELS_HINT,
             )
             return None
         logger.info(
@@ -210,7 +210,7 @@ def resolve_runtime(
             return "torch", None
         raise ConfigurationError(
             f"{label}: ML_RUNTIME=torch but torch is not installed. Install it with "
-            f"{TORCH_EXTRA_HINT}, or set ML_RUNTIME=auto to use an ONNX bundle."
+            f"{torch_extra_hint()}, or set ML_RUNTIME=auto to use an ONNX bundle."
         )
 
     bundle_dir = bundle()
@@ -224,7 +224,7 @@ def resolve_runtime(
         return "torch", None
     raise ConfigurationError(
         f"{label}: no ONNX bundle was found and torch is not installed. Either install the "
-        f"torch extra ({TORCH_EXTRA_HINT}) or {bundle_hint}."
+        f"torch extra ({torch_extra_hint()}) or {bundle_hint}."
     )
 
 

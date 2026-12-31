@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -627,6 +628,15 @@ def test_check_ocr_success_fails_file_when_all_text_regions_empty():
     assert fs.error is not None
     assert fs.error_code == "ocr_mostly_failed"
     assert "0/10" in fs.error
+
+
+@pytest.mark.parametrize("backend", ["glm", "text-layer"])
+def test_a_page_without_text_is_not_reported_a_second_time(caplog, backend):
+    """The run ends in "✗ scan.pdf: <error>", so a warning with the same words is noise."""
+    fs = _fs_with_regions("scan.pdf", [[{"native_label": "text", "content": ""}]])
+    OcrStage._check_ocr_success(_ctx([fs], config=RunConfig(ocr_backend=backend)))
+    assert fs.error
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 def test_check_ocr_success_passes_when_all_regions_have_content():
@@ -1663,6 +1673,560 @@ async def test_length_finish_reason_is_retained_and_warned_with_region_context()
             "reasons: finish_reason_length)",
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_text_that_looped_to_the_limit_is_cut_at_the_loop():
+    from PIL import Image
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    warnings: list[ProcessingWarning] = []
+    img = Image.new("RGB", (100, 100), "white")
+    regions = [
+        {"label": "reference_content", "bbox_2d": [0, 0, 500, 500], "task_type": "text"},
+        {"label": "text", "bbox_2d": [0, 500, 500, 900], "task_type": "text"},
+    ]
+    read = "Smith, J. (2020). A study of things. Nature, 4(2), 123-130."
+    looped = read + " https://doi.org/10.1038/s00001" + "0" * 900
+    cut_short = "A long paragraph that the limit cut in the middle of a sent"
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        answer = looped if cropped.size[1] > 45 else cut_short
+        return OcrText(answer, finish_reason="length")
+
+    out = await ocr_page_regions(
+        img,
+        regions,
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+        warning_sink=warnings.append,
+    )
+
+    assert out[0]["content"] == read
+    assert out[0]["_raw_ocr_content"] == looped
+    assert out[0]["_ocr_finish_reason"] == "length"
+    assert out[1]["content"] == cut_short
+    assert warnings == [
+        ProcessingWarning(
+            WarningCode.OCR_OUTPUT_TRUNCATED,
+            "OCR output repeated itself up to the generation limit; "
+            f"{len(looped) - len(read)} repeated characters were removed "
+            "(page 1, region 0, task text)",
+        ),
+        ProcessingWarning(
+            WarningCode.OCR_OUTPUT_TRUNCATED,
+            "OCR output truncated at the generation limit (page 1, region 1, task text)",
+        ),
+    ]
+
+
+def _two_paragraph_page():
+    """A white page with two dark text blocks and a white gap between them."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((20, 20, 380, 170), fill="black")
+    draw.rectangle((20, 230, 380, 380), fill="black")
+    return img
+
+
+@pytest.mark.asyncio
+async def test_a_looping_text_region_is_read_again_in_two_halves():
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    warnings: list[ProcessingWarning] = []
+    regions = [{"label": "reference_content", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}]
+    sizes: list[tuple[int, int]] = []
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        sizes.append(cropped.size)
+        if len(sizes) == 1:
+            return OcrText("1. Doe A. Title" + ". A" * 400, finish_reason="length")
+        if len(sizes) == 2:
+            return OcrText("1. Doe A, Roe B. Title. Journal. 2020.", finish_reason="stop")
+        return OcrText("2. Poe C. Another title. Journal. 2021.", finish_reason="stop")
+
+    out = await ocr_page_regions(
+        _two_paragraph_page(),
+        regions,
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+        warning_sink=warnings.append,
+    )
+
+    assert out[0]["content"] == (
+        "1. Doe A, Roe B. Title. Journal. 2020.\n2. Poe C. Another title. Journal. 2021."
+    )
+    # The cut falls in the white gap between the two blocks.
+    assert [height for _, height in sizes[1:]] == [sizes[1][1], 400 - sizes[1][1]]
+    assert 170 < sizes[1][1] < 230
+    # Nothing is missing, so there is nothing to warn about.
+    assert warnings == []
+
+
+@pytest.mark.asyncio
+async def test_halves_that_loop_again_leave_the_first_answer_cut_at_its_loop():
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    regions = [{"label": "reference_content", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}]
+    calls = 0
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        nonlocal calls
+        calls += 1
+        return OcrText("1. Doe A. Title" + ". A" * 400, finish_reason="length")
+
+    out = await ocr_page_regions(
+        _two_paragraph_page(), regions, 0, "f.pdf", ocr_fn, None, profile=PADDLE_PROFILE
+    )
+
+    assert calls == 2  # the first answer and the top half, which looped too
+    assert out[0]["content"] == "1. Doe A. Title."
+
+
+@pytest.mark.asyncio
+async def test_empty_or_worse_half_rereads_do_not_replace_good_first_text():
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    good = "The first paragraph of the paper has a good reading of its text. " * 3
+    looped = good + "the risk of" + " the risk of" * 80
+    regions = [{"label": "text", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}]
+
+    for second_halves in (
+        [("", "stop"), ("", "stop")],
+        [("", "stop"), ("last line only.", "stop")],
+    ):
+        warnings: list[ProcessingWarning] = []
+        answers = iter([(looped, "length"), *second_halves])
+
+        async def ocr_fn(cropped, prompt, _answers=answers):  # noqa: ARG001
+            text, finish = next(_answers)
+            return OcrText(text, finish_reason=finish)
+
+        out = await ocr_page_regions(
+            _two_paragraph_page(),
+            regions,
+            0,
+            "f.pdf",
+            ocr_fn,
+            None,
+            profile=PADDLE_PROFILE,
+            warning_sink=warnings.append,
+        )
+
+        assert out[0]["content"] == good.rstrip()
+        assert any(w.code == WarningCode.OCR_OUTPUT_TRUNCATED for w in warnings)
+
+
+@pytest.mark.asyncio
+async def test_blank_corruption_retry_does_not_wipe_good_text():
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    good_with_controls = "This paragraph has plenty of readable text\x00\x00and two NUL bytes."
+    regions = [{"label": "text", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}]
+    answers = iter(
+        [OcrText(good_with_controls, finish_reason="stop"), OcrText("", finish_reason="stop")]
+    )
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return next(answers)
+
+    out = await ocr_page_regions(
+        _two_paragraph_page(), regions, 0, "f.pdf", ocr_fn, None, profile=PADDLE_PROFILE
+    )
+
+    assert "plenty of readable text" in out[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_blank_second_half_reread_preserves_second_sentence():
+    """A long matching first half plus a blank second half must not drop the conclusion."""
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    first_sentence = (
+        "The first paragraph contains a long passage explaining how a large cohort of "
+        "children were followed for a full decade, comparing levels of income and quality "
+        "of life across geographic regions and social strata."
+    )
+    second_sentence = "The risk of death was significantly reduced by treatment."
+    looped = f"{first_sentence} {second_sentence}" + " the risk of" * 80
+    regions = [{"label": "text", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}]
+    warnings: list[ProcessingWarning] = []
+    answers = iter(
+        [
+            OcrText(looped, finish_reason="length"),
+            OcrText(first_sentence, finish_reason="stop"),
+            OcrText("", finish_reason="stop"),
+        ]
+    )
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return next(answers)
+
+    out = await ocr_page_regions(
+        _two_paragraph_page(),
+        regions,
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+        warning_sink=warnings.append,
+    )
+
+    assert second_sentence in out[0]["content"]
+    assert any(w.code == WarningCode.OCR_OUTPUT_TRUNCATED for w in warnings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blank_half", ["\x00", ".", "  \x00 .  "])
+async def test_effectively_blank_second_half_preserves_second_sentence(blank_half):
+    """A half with only control chars or punctuation must not drop the second sentence."""
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    first_sentence = (
+        "The first paragraph contains a long passage explaining how a large cohort of "
+        "children were followed for a full decade, comparing levels of income and quality "
+        "of life across geographic regions and social strata."
+    )
+    second_sentence = "The risk of death was significantly reduced by treatment."
+    looped = f"{first_sentence} {second_sentence}" + " the risk of" * 80
+    regions = [{"label": "text", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}]
+    warnings: list[ProcessingWarning] = []
+    answers = iter(
+        [
+            OcrText(looped, finish_reason="length"),
+            OcrText(first_sentence, finish_reason="stop"),
+            OcrText(blank_half, finish_reason="stop"),
+        ]
+    )
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return next(answers)
+
+    out = await ocr_page_regions(
+        _two_paragraph_page(),
+        regions,
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+        warning_sink=warnings.append,
+    )
+
+    assert second_sentence in out[0]["content"]
+    assert any(w.code == WarningCode.OCR_OUTPUT_TRUNCATED for w in warnings)
+
+
+@pytest.mark.asyncio
+async def test_early_loop_on_half_blank_crop_recovers_full_paragraph():
+    """When the first pass looped early and the bottom half is blank paper, keep the full top half."""
+    from PIL import Image, ImageDraw
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    page = Image.new("RGB", (400, 400), "white")
+    ImageDraw.Draw(page).rectangle((20, 20, 380, 170), fill="black")
+    whole = (
+        "The first paragraph explains how a large cohort of children was followed for a full "
+        "decade, comparing levels of income and quality of life across regions."
+    )
+    answers = iter(
+        [
+            OcrText("The first paragraph explains" + " how a" * 200, finish_reason="length"),
+            OcrText(whole, finish_reason="stop"),
+            OcrText("", finish_reason="stop"),
+        ]
+    )
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return next(answers)
+
+    out = await ocr_page_regions(
+        page,
+        [{"label": "text", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}],
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+    )
+
+    assert out[0]["content"] == whole
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_finish", ["length", "stop"])
+async def test_looping_corruption_retry_with_matching_prefix_preserves_first_pass(retry_finish):
+    """Even when a looping retry shares >60% prefix with a non-looping first pass, reject it."""
+    from PIL import Image
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    first_sentence = (
+        "The first paragraph contains a long passage explaining how a large cohort of "
+        "children were followed for a full decade, comparing levels of income and quality "
+        "of life across geographic regions and social strata."
+    )
+    second_sentence = "The risk of death was significantly reduced by treatment."
+    corrupted = f"{first_sentence} {second_sentence}\x00\x00"
+    looping_retry = first_sentence + " the risk of" * 80
+    warnings: list[ProcessingWarning] = []
+    answers = iter(
+        [
+            OcrText(corrupted, finish_reason="stop"),
+            OcrText(looping_retry, finish_reason=retry_finish),
+        ]
+    )
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return next(answers)
+
+    out = await ocr_page_regions(
+        Image.new("RGB", (400, 400), "white"),
+        [{"label": "text", "bbox_2d": [0, 0, 1000, 100], "task_type": "text"}],
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+        warning_sink=warnings.append,
+    )
+
+    assert second_sentence in out[0]["content"]
+    assert "the risk of the risk of" not in out[0]["content"]
+    assert not any(w.code == WarningCode.OCR_OUTPUT_TRUNCATED for w in warnings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "readable", ["The", "The sample was drawn from three cities."], ids=["word", "sentence"]
+)
+async def test_complete_looping_retry_beats_mostly_corrupted_first_pass(readable):
+    """When the first pass lost almost everything to control chars, a complete retry wins."""
+    from PIL import Image, ImageDraw
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    page = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(page)
+    for y in range(20, 390, 24):
+        draw.rectangle((20, y, 380, y + 12), fill="black")
+    top = "The sample was drawn from three cities. We asked 1,200 people and 1,034 answered."
+    bottom = "Those who did not answer were older on average. We weighted all analyses by age."
+    answers = iter(
+        [
+            OcrText(readable + "\x00" * 40, finish_reason="stop"),
+            OcrText(f"{top} {bottom}" + " the risk of" * 120, finish_reason="length"),
+            OcrText(top, finish_reason="stop"),
+            OcrText(bottom, finish_reason="stop"),
+        ]
+    )
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return next(answers)
+
+    out = await ocr_page_regions(
+        page,
+        [{"label": "text", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}],
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+    )
+
+    assert out[0]["content"].split() == f"{top} {bottom}".split()
+
+
+@pytest.mark.asyncio
+async def test_looping_corruption_retry_on_short_crop_preserves_first_pass():
+    """A length-limited looping corruption retry must not replace readable first-pass text."""
+    from PIL import Image
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    good = (
+        "The first paragraph contains a long passage explaining how a large cohort of "
+        "children were followed for a full decade across regions."
+    )
+    corrupted = good + "\x00\x00"
+    regions = [{"label": "text", "bbox_2d": [0, 0, 1000, 100], "task_type": "text"}]
+    warnings: list[ProcessingWarning] = []
+    answers = iter(
+        [
+            OcrText(corrupted, finish_reason="stop"),
+            OcrText("0" * 300, finish_reason="length"),
+        ]
+    )
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return next(answers)
+
+    out = await ocr_page_regions(
+        Image.new("RGB", (400, 400), "white"),
+        regions,
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+        warning_sink=warnings.append,
+    )
+
+    assert good in out[0]["content"]
+    assert not any(w.code == WarningCode.OCR_OUTPUT_TRUNCATED for w in warnings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("task", "broken", "right", "needle"),
+    [
+        (
+            "text",
+            "The risk of bias\x00 was assessed\x00 by" + " the authors by" * 300,
+            "The risk of bias was assessed by two authors, and a third settled disagreements.",
+            "two authors",
+        ),
+        (
+            "table",
+            "<table><tr><td>Group\x00</td><td>N\x00</td></tr>"
+            + "<tr><td>a</td><td>1</td></tr>" * 90,
+            "<table><tr><td>Group</td><td>N</td></tr><tr><td>a</td><td>12</td></tr></table>",
+            "12",
+        ),
+        (
+            "formula",
+            "x\x00 = a\x00 + b" + " + b" * 500,
+            "x = a + b",
+            "x = a + b",
+        ),
+    ],
+)
+async def test_clean_corruption_retry_beats_corrupted_loop(task, broken, right, needle):
+    """When a corrupted first pass also loops, a clean shorter retry must win."""
+    from PIL import Image
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    answers = iter([OcrText(broken, finish_reason="length"), OcrText(right, finish_reason="stop")])
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return next(answers)
+
+    out = await ocr_page_regions(
+        Image.new("RGB", (400, 400), "white"),
+        [{"label": task, "bbox_2d": [0, 0, 1000, 60], "task_type": task}],
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+    )
+
+    assert "\x00" not in out[0]["content"]
+    assert needle in out[0]["content"]
+
+
+def test_oversized_decimal_strings_do_not_crash_otsl_or_ref_llm():
+    import json
+
+    from bibr.clients.ref_llm import FIELDS, validate_record
+    from bibr.ocr.otsl import decode_otsl
+
+    huge = "9" * 4400
+    decoded = decode_otsl(f'<table><tr><td rowspan="{huge}" colspan="٢">x</td></tr></table>')
+    assert "rowspan=" not in decoded.html
+    assert 'colspan="2"' in decoded.html
+
+    rec = dict.fromkeys(FIELDS)
+    rec.update({"title": "Test", "first_page": "1", "last_page": huge})
+    assert validate_record(json.dumps(rec), f"Test 1-{huge}") is not None
+    rec_unicode = dict.fromkeys(FIELDS)
+    rec_unicode.update({"title": "Test", "first_page": "٢٠", "last_page": "١٠"})
+    assert validate_record(json.dumps(rec_unicode), "Test ٢٠-١٠") is None
+
+
+@pytest.mark.asyncio
+async def test_superscript_digits_in_looping_region_do_not_blank_region():
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    sup = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+    text = "Authors: Smith J¹, Jones K², " + " ".join(str(i).translate(sup) for i in range(1, 60))
+    regions = [{"label": "text", "bbox_2d": [0, 0, 1000, 1000], "task_type": "text"}]
+    warnings: list[ProcessingWarning] = []
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return OcrText(text, finish_reason="length")
+
+    out = await ocr_page_regions(
+        _two_paragraph_page(),
+        regions,
+        0,
+        "f.pdf",
+        ocr_fn,
+        None,
+        profile=PADDLE_PROFILE,
+        warning_sink=warnings.append,
+    )
+
+    assert out[0]["content"].startswith("Authors: Smith J")
+    assert not any(w.code == WarningCode.OCR_REGION_FAILED for w in warnings)
+
+
+@pytest.mark.asyncio
+async def test_text_that_looped_but_stopped_by_itself_is_not_cut_here():
+    from PIL import Image
+
+    from bibr.ocr.backend import OcrText
+    from bibr.ocr.profiles import PADDLE_PROFILE
+    from bibr.pipeline.stages.ocr import ocr_page_regions
+
+    img = Image.new("RGB", (100, 100), "white")
+    regions = [{"label": "text", "bbox_2d": [0, 0, 500, 500], "task_type": "text"}]
+    answer = "Scores were 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+
+    async def ocr_fn(cropped, prompt):  # noqa: ARG001
+        return OcrText(answer, finish_reason="stop")
+
+    out = await ocr_page_regions(img, regions, 0, "f.pdf", ocr_fn, None, profile=PADDLE_PROFILE)
+
+    assert out[0]["content"] == answer
 
 
 @pytest.mark.asyncio

@@ -358,10 +358,10 @@ class TreeEnsemble:
 
     def _init_ort_tree_session(self, cache_key: str | None) -> None:
         try:
-            import onnxruntime as ort
-
             from bibr.utils.onnx_graph_opt import _atomic_write, _opt_cache_dir
-            from bibr.utils.onnx_providers import available_cpu_count
+            from bibr.utils.onnx_providers import available_cpu_count, import_onnxruntime
+
+            ort = import_onnxruntime()
 
             wt = self._walk_tables
             src = self._walk_src

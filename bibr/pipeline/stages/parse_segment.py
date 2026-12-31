@@ -16,6 +16,7 @@ from bibr.extract.printed_licence import read_printed_licence
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.structure.annotation_links import add_furniture_links
 from bibr.structure.table_links import add_table_links, repair_links_from_targets
+from bibr.utils.current_paper import note_paper
 from bibr.utils.link_targets import LinkTargets
 
 if TYPE_CHECKING:
@@ -368,6 +369,7 @@ class ParseSegmentStage:
             return
 
         async def _process_one(fs):
+            note_paper(fs.path.name)
             try:
                 fs_t0 = time.monotonic()
                 native_parser = getattr(fs, "_native_parser", None)
@@ -449,9 +451,11 @@ class ParseSegmentStage:
                             front_regions=front_regions,
                         )
                         scanned = _front_page_was_read(fs, first_page)
-                        # With the tagger alone there is no LLM to leave a scan to.
-                        tagger_alone = ctx.settings.ml.front_tagger_mode == "only"
-                        if scanned and not tagger_alone:
+                        # An LLM that is asked in every doubt reads a scan on its own. bibr's
+                        # own models read its title and abstract worse than the tagger, and
+                        # with the tagger alone there is no LLM to leave a scan to.
+                        reads_scans = ctx.settings.ml.front_tagger_mode in ("first", "only")
+                        if scanned and not reads_scans:
                             logger.debug(
                                 "%s: front page went through OCR; the front-matter tagger skips it",
                                 fs.path.name,

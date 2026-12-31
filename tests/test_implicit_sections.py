@@ -1575,7 +1575,7 @@ class TestBoundedPositionalAbstract:
             methods.section_id,
         ]
 
-    def test_bloated_abstract_is_retained_with_source_warning(self, caplog):
+    def test_bloated_abstract_is_retained_and_its_source_noted(self, caplog):
         abstract = PaperSection(1, "Abstract", 1, 0, CanonicalSection.ABSTRACT)
         intro = PaperSection(2, "Introduction", 1, 0, CanonicalSection.INTRODUCTION)
         sentences = [
@@ -1585,7 +1585,8 @@ class TestBoundedPositionalAbstract:
         ]
         contents = _make_contents([abstract, intro], sentences, detected_title=None)
 
-        _trim_bloated_abstract(contents)
+        with caplog.at_level("INFO", logger="bibr.structure.implicit_sections"):
+            _trim_bloated_abstract(contents)
 
         assert [sentence.section_id for sentence in sentences[:2]] == [1, 1]
         assert contents.sections_text[1] == f"{'A' * 1800} {'B' * 1800}"

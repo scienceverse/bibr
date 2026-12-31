@@ -291,8 +291,8 @@ async def test_scanned_pdf_fails_as_needing_ocr(tmp_path, monkeypatch, created_b
     # The page verdicts and the routes that read a scan; llama.cpp is not one of them.
     assert "1 of 1 pages: no text layer (a scanned page)" in message
     assert "--ocr anthropic" in message
-    assert "--ocr paddle" in message and "--ocr-url" in message
-    assert "https://bibr.org/guides/configuration/#ocr-backends" in message
+    assert "--ocr local" in message and "--ocr-url" in message
+    assert "https://bibr.org/guides/scans/" in message
     assert "llama.cpp" not in message
     # The same text layer gives the same empty regions: a resumed batch does not retry.
     assert raised.value.outage is False

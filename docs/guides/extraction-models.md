@@ -71,7 +71,7 @@ extraction include **GPT-6 Luna** (`gpt-6-luna`), **Gemini Helium**
 
 `bibr setup` writes the local plan for your card to `.env`. Without saved
 settings, `--llm local` selects a local language model and reads the PDF's
-own text layer. Use `--llm local --ocr paddle` for the combined plan in
+own text layer. Use `--llm local --ocr local` for the combined plan in
 the table. Setup displays the memory mode without saving it. bibr
 chooses it for each run, so a run with another `--llm` or `--ocr`, or under a
 container's memory limit, gets the mode that fits it. Set
@@ -81,7 +81,7 @@ never does. For the choice of the LLM, a card that reports up to 0.25 GiB under 
 counts as that size (an RTX 5070 reports 12,227 MiB). PaddleOCR-VL needs the full
 8 GB: an RTX 4060 (8,188 MiB) gets GLM-OCR on llama.cpp.
 
-| Card (Ampere or newer) | Default from `bibr setup` | `--llm local --ocr paddle` without setup | Memory mode | Batch run beside a 0.5 GiB desktop |
+| Card (Ampere or newer) | Default from `bibr setup` | `--llm local --ocr local` without setup | Memory mode | Batch run beside a 0.5 GiB desktop |
 |---|---|---|---|---|
 | 20 GB or more | 4B (bf16) on vLLM, PaddleOCR-VL on vLLM | the same | balanced, 8 papers a chunk | 20 GB: 48 of 48 papers, 138 an hour; 24 GB: 100 of 100, 161 an hour |
 | 12–19 GB | 4B W4A16 on vLLM, PaddleOCR-VL on vLLM | the same | balanced, 8 | 12 GB: 100 of 100, 187 an hour; 12 GB beside a 1.5 GiB desktop: 48 of 48, 188 an hour; 16 GB: 48 of 48, 161 an hour |

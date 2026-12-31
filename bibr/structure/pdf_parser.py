@@ -93,6 +93,7 @@ from bibr.structure.parse_headings import (
 )
 from bibr.structure.parse_media import (
     declaration_box_rows,
+    dropped_tables_message,
     table_grid,
     table_html_without_last_rows,
     table_note_rows,
@@ -557,12 +558,10 @@ class PDFParser(HeadingHandlersMixin):
                     "native text and were recovered with OCR",
                 )
             )
-        if self._dropped_table_count:
+        if self._dropped_tables:
             processing_warnings.append(
                 ProcessingWarning(
-                    WarningCode.OCR_TABLE_DROPPED,
-                    f"{self._dropped_table_count} table region(s) could not be parsed and were "
-                    "dropped — table content is missing from the output",
+                    WarningCode.OCR_TABLE_DROPPED, dropped_tables_message(self._dropped_tables)
                 )
             )
 

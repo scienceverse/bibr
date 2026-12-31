@@ -45,6 +45,7 @@ from bibr.local.llm_models import (
     variants_for,
 )
 from bibr.presets import PresetManager
+from bibr.utils.extras import is_uv_tool_env, uv_tool_command
 from bibr.utils.hosts import refuse_plaintext_llm_key
 from bibr.utils.onnx_providers import onnxruntime_gpu_reinstall_command
 
@@ -545,13 +546,7 @@ def _standard_mode_download_summary() -> str | None:
     None when the cache cannot be read.
     """
     try:
-        from bibr.local.cli.dry_run import (
-            _download_total,
-            _dry_run_model_specs,
-            _dry_run_ref_strategies,
-            _hf_cache_status,
-            _on_demand,
-        )
+        from bibr.local.cli.dry_run import download_total, is_missing, model_rows
         from bibr.local.cli.run_config import ResolvedRunConfig
         from bibr.ocr.registry import TEXT_LAYER_BACKEND
 
@@ -562,16 +557,13 @@ def _standard_mode_download_summary() -> str | None:
             mode="standard",
             ocr_requested=False,
         )
-        seg, parse = _dry_run_ref_strategies(config)
-        specs = _dry_run_model_specs(config, seg, parse, needs_ocr=True)
-        statuses = [_hf_cache_status(repo_id) for label, repo_id in specs if not _on_demand(label)]
+        rows = model_rows(config, [Path("paper.pdf")], on_demand=False)
     except Exception:  # noqa: BLE001 — a preview line must never stop setup
         return None
-    pending = [status for status in statuses if status.startswith("will download")]
-    if pending:
-        return f"downloads {_download_total(pending)} on first use, once"
-    if statuses and all(
-        status.startswith("cached") or status == "available locally" for status in statuses
+    if pending := [row for row in rows if is_missing(row)]:
+        return f"downloads {download_total([status for *_, status in pending])} on first use, once"
+    if rows and all(
+        status.startswith("cached") or status == "available locally" for *_, status in rows
     ):
         return "bibr's models are already downloaded"
     return None
@@ -646,7 +638,7 @@ def _quiet_internals() -> Iterator[None]:
 
     The connection test and the test extraction run the real pipeline, which
     logs (a traceback for an OCR backend that cannot start, the Instructor
-    retry lines, "Reference section not found") and warns (torch about an old
+    retry lines, "The reference list is empty") and warns (torch about an old
     driver). The wizard prints one line of its own for each failure instead.
     """
     previous = logging.root.manager.disable
@@ -736,7 +728,6 @@ def _build_recommended_setup(
 
     base_env = {
         "PIPELINE_MODE": "standard" if standard else "xl",
-        "WTPSPLIT_MODEL": "scienceverse/bibr-sat-6l-sm-v31",
         "REF_SEG_STRATEGY": "geom",
         "REF_PARSE_STRATEGY": "ner",
         "CROSSREF_CONSOLIDATE": "off",
@@ -985,6 +976,7 @@ def _setup_env_file() -> Path:
 
 
 _MEMORY_MODE_KEY = "PIPELINE_MEMORY_MODE"
+_SENTENCE_MODEL_KEY = "WTPSPLIT_MODEL"
 
 # The settings that make a standard run use an OCR route instead of the PDF text layer
 # (bibr.ocr.registry.ocr_route_chosen).
@@ -1299,47 +1291,6 @@ def _extras_spec(extras: set[str]) -> str:
     return ",".join(sorted(extras))
 
 
-def _is_uv_tool_env(prefix: Path | None = None) -> bool:
-    """Whether *prefix* (default ``sys.prefix``) is a ``uv tool`` environment."""
-    return ((prefix or Path(sys.prefix)) / "uv-receipt.toml").is_file()
-
-
-def _uv_tool_bibr_requirement(prefix: Path | None = None) -> tuple[set[str], str] | None:
-    """Return ``(existing_extras, version_specifier)`` for a PyPI ``uv tool`` bibr install.
-
-    Returns ``None`` when not running inside a ``uv tool`` environment, when
-    the receipt is unreadable, when ``--with`` added extra tool requirements,
-    or when bibr came from a local path/git/URL source (in which case
-    ``uv pip install --python sys.executable`` avoids clobbering the custom
-    tool install).
-    """
-    receipt_path = (prefix or Path(sys.prefix)) / "uv-receipt.toml"
-    if not receipt_path.is_file():
-        return None
-    try:
-        data = tomllib.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
-        return None
-    tool = data.get("tool")
-    if not isinstance(tool, dict):
-        return None
-    requirements = tool.get("requirements")
-    if not isinstance(requirements, list) or len(requirements) != 1:
-        return None
-    entry = requirements[0]
-    if not isinstance(entry, dict) or entry.get("name") != "bibr":
-        return None
-    if any(key in entry for key in ("directory", "path", "git", "url", "editable")):
-        return None
-    raw_extras = entry.get("extras") or []
-    if not isinstance(raw_extras, list) or not all(isinstance(e, str) for e in raw_extras):
-        return None
-    raw_specifier = entry.get("specifier") or ""
-    if not isinstance(raw_specifier, str):
-        return None
-    return set(raw_extras), raw_specifier
-
-
 def _install_command_for_extras(
     extras: set[str],
     *,
@@ -1363,14 +1314,8 @@ def _install_command_for_extras(
             "Installing extras for this bibr source checkout",
         )
 
-    if uv_bin and (tool_req := _uv_tool_bibr_requirement()) is not None:
-        existing_extras, specifier = tool_req
-        merged_spec = f"bibr[{_extras_spec(existing_extras | extras)}]{specifier}"
-        py_ver = f"{sys.version_info.major}.{sys.version_info.minor}"
-        return (
-            [uv_bin, "tool", "install", "--python", py_ver, merged_spec],
-            "Updating bibr tool with extras",
-        )
+    if uv_bin and (tool_command := uv_tool_command(extras, uv=uv_bin)) is not None:
+        return tool_command, "Updating bibr tool with extras"
 
     if uv_bin and project_name and _runs_in_project_env(cwd):
         return (
@@ -1979,7 +1924,7 @@ class SetupWizard:
             how = f" [cyan]{escape(command)}[/cyan]" if command else " the demo extra"
             lines.append(f"  [dim]bibr demo, the web demo, needs the demo extra:[/dim]{how}")
         if shutil.which("bibr") is None:
-            if _is_uv_tool_env():
+            if is_uv_tool_env():
                 lines.append(
                     "  [dim]bibr is not on PATH yet — run[/dim] [cyan]uv tool update-shell[/cyan]"
                     " [dim]and open a new terminal.[/dim]"
@@ -2788,9 +2733,10 @@ class SetupWizard:
 
         In a file setup wrote (its header is there), an earlier setup's OCR
         route and memory pin are commented out, as standard mode and the per-run
-        memory rule need. In a hand-written file they are the user's own: an
-        OCR route is commented out only when the user says so, and a memory
-        mode stays.
+        memory rule need, and so is the sentence model it wrote down, which kept
+        every later version on that model. In a hand-written file they are the
+        user's own: an OCR route is commented out only when the user says so,
+        and a memory mode and a sentence model stay.
         """
         from rich.markup import escape
 
@@ -2800,6 +2746,7 @@ class SetupWizard:
         by_setup = self._written_by_setup()
         route_keys = _earlier_ocr_route_keys(self.env_vars)
         memory_pin = self._memory_pin_of_an_earlier_setup() if by_setup else ()
+        sentence_model = self._sentence_model_of_an_earlier_setup() if by_setup else ()
         if not by_setup and _MEMORY_MODE_KEY not in self.env_vars:
             try:
                 pinned = parse_env(self.env_path).get(_MEMORY_MODE_KEY)
@@ -2836,7 +2783,7 @@ class SetupWizard:
         commented = _merge_env(
             self.env_path,
             _with_llm_routing(self.env_vars),
-            comment_out=(*route_keys, *memory_pin),
+            comment_out=(*route_keys, *memory_pin, *sentence_model),
         )
         self._env_written = True
         ui.ok(self.console, f"Merged new settings into {escape(str(self.env_path))}")
@@ -2846,6 +2793,13 @@ class SetupWizard:
                 f"[yellow]Commented out {_MEMORY_MODE_KEY}, written by an earlier "
                 "setup: bibr now chooses the memory mode for each run. Uncomment the "
                 "line to hold every run to it.[/yellow]"
+            )
+        if _SENTENCE_MODEL_KEY in commented:
+            commented.remove(_SENTENCE_MODEL_KEY)
+            self.console.print(
+                f"[yellow]Commented out {_SENTENCE_MODEL_KEY}, written by an earlier setup: "
+                "bibr now uses the sentence model that comes with its version. Uncomment the "
+                "line to keep the old one.[/yellow]"
             )
         if commented:
             origin = "an OCR route from an earlier setup" if by_setup else "your OCR route"
@@ -2907,6 +2861,26 @@ class SetupWizard:
             for backend in (None, "local")
         }
         return (_MEMORY_MODE_KEY,) if pinned in setup_values else ()
+
+    def _sentence_model_of_an_earlier_setup(self) -> tuple[str, ...]:
+        """``WTPSPLIT_MODEL`` when the ``.env`` being merged into holds setup's own value.
+
+        Setup used to write its version's default down. Any other model in the
+        file is the user's choice and stays.
+        """
+        from bibr.config import GlobalSettings
+        from bibr.env_utils import parse_env
+        from bibr.utils.model_overrides import FORMER_DEFAULTS
+
+        if _SENTENCE_MODEL_KEY in self.env_vars:
+            return ()
+        try:
+            named = parse_env(self.env_path).get(_SENTENCE_MODEL_KEY)
+        except OSError:
+            return ()
+        own = GlobalSettings.model_fields[_SENTENCE_MODEL_KEY].default
+        written_by_setup = FORMER_DEFAULTS[_SENTENCE_MODEL_KEY] | {own}
+        return (_SENTENCE_MODEL_KEY,) if named in written_by_setup else ()
 
     def _announce_mode_change(self) -> None:
         """Say when saving switches the mode bibr runs in today.

@@ -6,6 +6,7 @@ ones the real run already does via ``resolve_run_config``/``_default_memory_mode
 — none of them construct a pipeline, backend client, or HTTP/HF-hub session.
 """
 
+import contextlib
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -118,11 +119,14 @@ _HF_CACHE_REPO_ALIASES: dict[str, str] = {
 }
 
 _GEOM_SEGMENTER_LABEL = "ref segmenter (geom)"
-_FORMULA_SPECIALIST_LABEL = "formula specialist (Pix2Text MFR 1.5)"
-_TABLE_SPECIALIST_LABEL = "table specialist (AE3-TL)"
+_GEOM_TAGGER_LABEL = "ref tagger (geom)"
+_TEXT_SEGMENTER_LABEL = "ref segmenter (text, fallback)"
+FORMULA_SPECIALIST_LABEL = "formula specialist (Pix2Text MFR 1.5)"
+TABLE_SPECIALIST_LABEL = "table specialist (AE3-TL)"
+
 
 _COMMIT_HASH = re.compile(r"[0-9a-f]{40}")
-_WEIGHT_SUFFIXES = (".onnx", ".npz", ".safetensors", ".bin", ".pt", ".joblib")
+_WEIGHT_SUFFIXES = (".onnx", ".npz", ".safetensors", ".gguf", ".bin", ".pt", ".joblib")
 
 
 def _dry_run_ocr_model(config: ResolvedRunConfig) -> tuple[str, str | None]:
@@ -191,6 +195,27 @@ def _dry_run_ocr_candidates(config: ResolvedRunConfig):
     return resolve_backend_candidates(
         config.ocr_backend, Settings, llm_backend=_run_llm_backend(config)
     )
+
+
+def _dry_run_ocr_lines(config: ResolvedRunConfig) -> list[str]:
+    """Which OCR runs where: one line, and one more for each runtime that ``--ocr local`` tries."""
+
+    def identity(backend: str, model: str, profile: str | None) -> str:
+        return f" {ui.SEP} ".join([backend, model, *([f"profile {profile}"] if profile else [])])
+
+    candidates = _dry_run_ocr_candidates(config)
+    device = _dry_run_device_label(config)
+    if config.ocr_backend != "paddle":
+        model = _dry_run_ocr_model(config)[0]
+        profile = config.ocr_profile or candidates[0].profile
+        return [f"{identity(config.ocr_backend, model, profile)} {ui.SEP} {device}"]
+    return [
+        f"local (the first of these that starts) {ui.SEP} {device}",
+        *(
+            f"{index}. {identity(each.backend, each.model, config.ocr_profile or each.profile)}"
+            for index, each in enumerate(candidates, start=1)
+        ),
+    ]
 
 
 def _dry_run_device_label(config: ResolvedRunConfig) -> str:
@@ -318,7 +343,7 @@ def _pinned_commit(repo_id: str) -> str | None:
     """The commit the run loads *repo_id* at, or None when its setting names a branch or no pin."""
     from bibr.config import Settings
     from bibr.segmenter_base import resolve_wtpsplit_model
-    from bibr.utils.model_overrides import MODEL_SETTINGS, setting_value
+    from bibr.utils.model_overrides import MODEL_SETTINGS, setting_value, table_model
 
     layout, ocr = Settings.layout, Settings.ocr
     pins = [setting_value(Settings, spec.env) for spec in MODEL_SETTINGS]
@@ -326,7 +351,7 @@ def _pinned_commit(repo_id: str) -> str | None:
         (layout.onnx_model_id, layout.onnx_revision),
         (layout.model_id, layout.model_revision),
         (ocr.formula_specialist_model_id, ocr.formula_specialist_revision),
-        (ocr.table_specialist_model_id, ocr.table_specialist_revision),
+        table_model(Settings),
         (ocr.paddle_model, ocr.paddle_revision),
     ]
     if repo_id == display_wtpsplit_repo_id(Settings.WTPSPLIT_MODEL):
@@ -338,70 +363,329 @@ def _pinned_commit(repo_id: str) -> str | None:
     return revision if revision and _COMMIT_HASH.fullmatch(revision) else None
 
 
-def _holds_commit(repo: "CachedRepoInfo", commit: str | None) -> bool:
-    """Whether the cached *repo* has model weights at *commit*; any copy counts without a pin."""
-    if commit is None:
-        return True
-    return any(
-        cached.commit_hash == commit
-        and any(file.file_name.endswith(_WEIGHT_SUFFIXES) for file in cached.files)
+def _matching_revisions(repo: "CachedRepoInfo", commit: str | None) -> list:
+    """Revisions in *repo* matching *commit* (or all revisions if unpinned) that hold weights."""
+    return [
+        cached
         for cached in repo.revisions
+        if (commit is None or cached.commit_hash == commit)
+        and any(file.file_name.endswith(_WEIGHT_SUFFIXES) for file in cached.files)
+    ]
+
+
+def _holds_commit(repo: "CachedRepoInfo", commit: str | None) -> bool:
+    """Whether the cached *repo* has model weights at *commit*."""
+    return bool(_matching_revisions(repo, commit))
+
+
+_RAPID_MLX_OCR_BACKENDS = frozenset({"paddle-rapid-mlx", "glm-rapid-mlx"})
+
+
+def _resolved_ocr_backend(config: ResolvedRunConfig) -> str:
+    """Resolve the concrete primary OCR backend for *config* (e.g. auto ``paddle``)."""
+    backend = config.ocr_backend
+    if backend != "paddle":
+        return backend
+    from bibr.config import Settings
+    from bibr.ocr.registry import resolve_backend_candidates
+
+    candidates = resolve_backend_candidates(backend, Settings, llm_backend=_run_llm_backend(config))
+    return candidates[0].backend if candidates else backend
+
+
+def _configured_cache_dir(
+    repo_id: str,
+    *,
+    llm_backend: str | None = None,
+    ocr_backend: str | None = None,
+) -> str | None:
+    """The custom Rapid-MLX HF cache dir when *repo_id* is actually read by Rapid-MLX, else None."""
+    from bibr.config import Settings
+    from bibr.local.llm_models import REGISTRY
+
+    rapid_cache: str | None = None
+    if Settings.rapid_mlx.hf_hub_cache:
+        rapid_cache = Settings.rapid_mlx.hf_hub_cache
+    elif Settings.rapid_mlx.hf_home:
+        rapid_cache = str(Path(Settings.rapid_mlx.hf_home) / "hub")
+    if rapid_cache is None:
+        return None
+    # Rapid-MLX OCR backends (paddle-rapid-mlx, glm-rapid-mlx, or auto paddle
+    # resolved to Rapid-MLX first) always read Rapid-MLX's cache override,
+    # including custom --ocr-model and independently changed paddle_rapid_mlx_model.
+    if ocr_backend in _RAPID_MLX_OCR_BACKENDS:
+        return rapid_cache
+    # Rapid-MLX LLM models (pinned MLX builds, aliases like qwen3.5-4b-4bit,
+    # custom or unpinned MLX repos) read Rapid-MLX's cache override; never
+    # hijack GGUF (:QUANT) or non-MLX registry variants (vLLM/llama.cpp).
+    if llm_backend == "rapid-mlx":
+        aliased = _HF_CACHE_REPO_ALIASES.get(repo_id, repo_id)
+        if ":" in aliased:
+            return None
+        variant = next((v for m in REGISTRY for v in m.variants if v.hf_id == repo_id), None)
+        if variant is not None and variant.platform != "mlx":
+            return None
+        return rapid_cache
+    return None
+
+
+def _resolve_repo_snapshot(
+    repo_id: str,
+    *,
+    llm_backend: str | None = None,
+    ocr_backend: str | None = None,
+) -> tuple[Path, str, Path | None, str | None]:
+    """Return ``(cache_root, bare_repo, snapshot_dir, quant)`` for the exact revision bibr reads."""
+    from bibr.local.llm_models import REGISTRY, variant_revision
+
+    aliased = _HF_CACHE_REPO_ALIASES.get(repo_id, repo_id)
+    bare_repo, has_quant, quant = aliased.partition(":")
+    cache_dir = _configured_cache_dir(repo_id, llm_backend=llm_backend, ocr_backend=ocr_backend)
+    root = hf_cache_root(cache_dir)
+    repo_dir = root / f"models--{bare_repo.replace('/', '--')}"
+    snapshots_dir = repo_dir / "snapshots"
+    if not snapshots_dir.is_dir():
+        return root, bare_repo, None, quant if has_quant else None
+    variant = next((v for m in REGISTRY for v in m.variants if v.hf_id == repo_id), None)
+    pinned = variant_revision(variant) if variant is not None else _pinned_commit(bare_repo)
+    snap: Path | None = None
+    if pinned is not None:
+        candidate = snapshots_dir / pinned
+        if candidate.is_dir():
+            snap = candidate
+    else:
+        ref_main = repo_dir / "refs" / "main"
+        if ref_main.is_file():
+            try:
+                commit = ref_main.read_text(encoding="utf-8").strip()
+                candidate = snapshots_dir / commit
+                if commit and candidate.is_dir():
+                    snap = candidate
+            except OSError:
+                pass
+    return root, bare_repo, snap, quant if has_quant else None
+
+
+def _validate_gguf_repo_status(
+    repo_id: str, cache_dir: str | None, *, require_projector: bool
+) -> str | None:
+    """Validate a ``repo:QUANT`` GGUF model in the HF cache matching ``hub_pins.cached_gguf``."""
+    from bibr.utils.hf_cache import validate_cached_file
+
+    bare_repo, _, quant = repo_id.partition(":")
+    root = hf_cache_root(cache_dir)
+    repo_dir = root / f"models--{bare_repo.replace('/', '--')}"
+    ref_main = repo_dir / "refs" / "main"
+    if not ref_main.is_file():
+        return None
+    try:
+        commit = ref_main.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    snapshot = repo_dir / "snapshots" / commit
+    if not commit or not snapshot.is_dir():
+        return None
+    entries = [p for p in snapshot.rglob("*.gguf") if p.is_file() or p.is_symlink()]
+    projectors = [p for p in entries if "mmproj" in p.name.lower()]
+    models = [p for p in entries if p not in projectors and quant.lower() in p.name.lower()]
+    # Match hub_pins.cached_gguf: unambiguous single non-split model and (when needed) 1 projector.
+    if len(models) != 1 or "-of-" in models[0].name:
+        return None
+    if require_projector and len(projectors) != 1:
+        return None
+    to_check = [models[0], *(projectors if require_projector else ())]
+    for path in to_check:
+        if problem := validate_cached_file(path):
+            return f"damaged ({path.name}: {problem})"
+    return "cached"
+
+
+def _validate_repo_cache_on_disk(
+    repo_id: str, commit: str | None, cache_dir: str | None
+) -> str | None:
+    """Return ``'damaged (...)'`` if the cached snapshot for *repo_id* has corrupt files."""
+    from bibr.utils.hf_cache import validate_cached_snapshot
+
+    root = hf_cache_root(cache_dir)
+    repo_dir = root / f"models--{repo_id.replace('/', '--')}"
+    snapshots_dir = repo_dir / "snapshots"
+    if not snapshots_dir.is_dir():
+        return None
+    snap: Path | None = None
+    if commit is not None:
+        candidate = snapshots_dir / commit
+        if not candidate.is_dir():
+            return None
+        snap = candidate
+    else:
+        ref_main = repo_dir / "refs" / "main"
+        if ref_main.is_file():
+            try:
+                ref_commit = ref_main.read_text(encoding="utf-8").strip()
+                candidate = snapshots_dir / ref_commit
+                if ref_commit and candidate.is_dir():
+                    snap = candidate
+            except OSError:
+                pass
+    if snap is None:
+        return None
+    problem, damaged = validate_cached_snapshot(snap)
+    if damaged or (problem is not None and problem != "no model weight files in snapshot"):
+        return f"damaged ({problem})"
+    return None
+
+
+def _validate_local_bundle(bundle_str: str) -> str:
+    """Check that a local bundle path exists and holds valid, non-empty model weights."""
+    import os
+
+    from bibr.utils.hf_cache import (
+        _WEIGHT_FILE_SUFFIXES,
+        validate_cached_file,
+        validate_cached_snapshot,
     )
 
+    bundle_path = Path(bundle_str).expanduser()
+    if not bundle_path.exists():
+        return "damaged (local bundle not found)"
+    if bundle_path.is_file():
+        if problem := validate_cached_file(bundle_path):
+            return f"damaged ({bundle_path.name}: {problem})"
+        return "available locally"
+    # Validate standard snapshot layout first (including model.safetensors.index.json).
+    problem, _damaged = validate_cached_snapshot(bundle_path)
+    if problem is None:
+        return "available locally"
+    if problem != "no model weight files in snapshot":
+        return f"damaged ({problem})"
+    # User-owned local bundles may keep weights inside a linked sub-folder;
+    # Path.rglob() does not traverse symlinked directories, so follow them here.
+    weight_count = 0
+    seen_dirs: set[tuple[int, int]] = set()
+    try:
+        for dirpath, dirnames, filenames in os.walk(bundle_path, followlinks=True):
+            st = os.stat(dirpath)
+            key = (st.st_dev, st.st_ino)
+            if key in seen_dirs:
+                dirnames[:] = []
+                continue
+            seen_dirs.add(key)
+            for fname in sorted(filenames):
+                fpath = Path(dirpath) / fname
+                suffix = fpath.suffix.lower()
+                if suffix in _WEIGHT_FILE_SUFFIXES:
+                    weight_count += 1
+                if (suffix in _WEIGHT_FILE_SUFFIXES or suffix == ".json") and (
+                    err := validate_cached_file(fpath)
+                ):
+                    return f"damaged ({fpath.name}: {err})"
+    except OSError as exc:
+        return f"damaged (local bundle unreadable: {exc.strerror or type(exc).__name__})"
+    if weight_count == 0:
+        return f"damaged ({problem})"
+    return "available locally"
 
-def _hf_cache_status(repo_id: str, *, llm_backend: str | None = None) -> str:
-    """'cached' / 'will download (~size)' / 'will download (size unknown)' / cache-unknown.
+
+def _hf_cache_status(
+    repo_id: str,
+    *,
+    llm_backend: str | None = None,
+    ocr_backend: str | None = None,
+) -> str:
+    """'cached' / 'damaged (...)' / 'will download (~size)' / 'will download (size unknown)' / unknown.
 
     Reads the local Hugging Face cache index (``scan_cache_dir`` — no
-    network) when ``huggingface_hub`` is importable; otherwise reports that
-    the cache state can't be determined rather than guessing. A model pinned to
-    a commit counts as cached at that commit only: after an upgrade the version
-    an older bibr used is still there, and the new one is downloaded. *llm_backend*
-    is the run's LLM backend: bibr downloads a pinned MLX build into
-    Rapid-MLX's own cache only for Rapid-MLX (vllm-mlx reads the default one).
+    network) when ``huggingface_hub`` is importable and validates cached
+    model files structurally so truncated or corrupt weights are never
+    reported as ready. A model pinned to a commit counts as cached at that
+    commit only. *llm_backend* / *ocr_backend* scope custom Rapid-MLX cache
+    overrides strictly to Rapid-MLX models.
     """
     if repo_id.startswith("local bundle: "):
-        return "available locally"
-    bare_repo_id = _HF_CACHE_REPO_ALIASES.get(repo_id, repo_id).split(":", 1)[0]
+        return _validate_local_bundle(repo_id.removeprefix("local bundle: ").strip())
+    aliased = _HF_CACHE_REPO_ALIASES.get(repo_id, repo_id)
+    bare_repo_id, has_quant, _quant = aliased.partition(":")
     try:
         from huggingface_hub import scan_cache_dir
     except ImportError:
         return "cache state unknown (ml extra not installed)"
     from bibr.config import Settings
 
-    cache_dir = None
-    if Settings.rapid_mlx.hf_hub_cache:
-        cache_dir = Settings.rapid_mlx.hf_hub_cache
-    elif Settings.rapid_mlx.hf_home:
-        cache_dir = str(Path(Settings.rapid_mlx.hf_home) / "hub")
-    pinned = _pinned_build_cache_status(repo_id, cache_dir if llm_backend == "rapid-mlx" else None)
+    cache_dir = _configured_cache_dir(repo_id, llm_backend=llm_backend, ocr_backend=ocr_backend)
+    pinned = _pinned_build_cache_status(repo_id, cache_dir)
     if pinned is not None:
         return pinned
-    cache_model_dir = (
-        Path(cache_dir) / f"models--{bare_repo_id.replace('/', '--')}" if cache_dir else None
-    )
+    if has_quant:
+        require_projector = repo_id == Settings.ocr.llama_cpp_model
+        gguf_status = _validate_gguf_repo_status(
+            aliased, cache_dir, require_projector=require_projector
+        )
+        if gguf_status is not None:
+            return gguf_status
+        size = _APPROX_MODEL_SIZES.get(bare_repo_id)
+        return f"will download (~{size})" if size else "will download (size unknown)"
     commit = _pinned_commit(bare_repo_id)
+    # When an unpinned repo has refs/main pointing at a known commit, require
+    # that active commit rather than substituting an older revision's weights.
+    effective_commit = commit
+    if effective_commit is None:
+        ref_main = (
+            hf_cache_root(cache_dir)
+            / f"models--{bare_repo_id.replace('/', '--')}"
+            / "refs"
+            / "main"
+        )
+        if ref_main.is_file():
+            with contextlib.suppress(OSError):
+                effective_commit = ref_main.read_text(encoding="utf-8").strip() or None
     try:
         cache_info = scan_cache_dir(cache_dir=cache_dir) if cache_dir else scan_cache_dir()
-        cached_ids = {repo.repo_id for repo in cache_info.repos if _holds_commit(repo, commit)}
+        matched_repos = [
+            repo
+            for repo in cache_info.repos
+            if repo.repo_id == bare_repo_id and _holds_commit(repo, effective_commit)
+        ]
     except Exception:  # noqa: BLE001 — a broken/unreadable cache dir shouldn't crash the preview
-        if cache_model_dir is not None and cache_model_dir.exists():
-            return "cached"
-        if _hf_cache_root(cache_dir).exists():
+        if damaged := _validate_repo_cache_on_disk(bare_repo_id, effective_commit, cache_dir):
+            return damaged
+        if hf_cache_root(cache_dir).exists():
             return "cache state unknown (could not scan HF cache)"
         # A fresh machine has no Hugging Face cache yet (``scan_cache_dir``
         # raises for a missing directory): nothing is cached, so every model is
         # a download, which is the answer the preview exists to give.
-        cached_ids = set()
-    if commit is None and cache_model_dir is not None and cache_model_dir.exists():
-        return "cached"
-    if bare_repo_id in cached_ids:
-        return "cached"
+        matched_repos = []
+    if matched_repos:
+        # Validate real cached files on disk when present (unit tests that mock
+        # scan_cache_dir with SimpleNamespace omit file_path).
+        from bibr.utils.hf_cache import validate_cached_file, validate_cached_snapshot
+
+        for repo in matched_repos:
+            revs = _matching_revisions(repo, effective_commit)
+            for rev in revs:
+                real_paths = [
+                    Path(fp) for f in rev.files if (fp := getattr(f, "file_path", None)) is not None
+                ]
+                if not real_paths:
+                    return "cached"
+                snap_dir = getattr(rev, "snapshot_path", None)
+                if snap_dir is not None and Path(snap_dir).is_dir():
+                    problem, _files = validate_cached_snapshot(Path(snap_dir))
+                    if problem is not None:
+                        return f"damaged ({problem})"
+                    return "cached"
+                for path in real_paths:
+                    if (
+                        path.suffix.lower() in _WEIGHT_SUFFIXES or path.suffix.lower() == ".json"
+                    ) and (problem := validate_cached_file(path)):
+                        return f"damaged ({path.name}: {problem})"
+                return "cached"
+    if damaged := _validate_repo_cache_on_disk(bare_repo_id, effective_commit, cache_dir):
+        return damaged
     size = _APPROX_MODEL_SIZES.get(bare_repo_id)
     return f"will download (~{size})" if size else "will download (size unknown)"
 
 
-def _hf_cache_root(cache_dir: str | None) -> Path:
+def hf_cache_root(cache_dir: str | None) -> Path:
     """The Hugging Face hub cache directory a status check reads."""
     if cache_dir:
         return Path(cache_dir)
@@ -416,12 +700,13 @@ def _pinned_build_cache_status(repo_id: str, cache_dir: str | None) -> str | Non
     Another revision of the same repository (such as its ``main``) does not
     count: the run downloads the pinned one. llama.cpp and MLX builds name
     their files (``hub_files``); a vLLM build counts as cached when the pinned
-    commit's snapshot holds safetensors weights. *cache_dir* (Rapid-MLX's, on
-    a Rapid-MLX run) is read for MLX builds only; vLLM, vllm-mlx and bibr's
+    commit's snapshot holds valid safetensors weights. *cache_dir* (Rapid-MLX's,
+    on a Rapid-MLX run) is read for MLX builds only; vLLM, vllm-mlx and bibr's
     llama.cpp download use the default Hugging Face cache.
     """
-    from bibr.local.hub_pins import pinned_build_cached
+    from bibr.local import hub_pins
     from bibr.local.llm_models import REGISTRY, variant_revision
+    from bibr.utils.hf_cache import validate_cached_file
 
     variant = next((v for m in REGISTRY for v in m.variants if v.hf_id == repo_id), None)
     revision = variant_revision(variant) if variant is not None else None
@@ -429,35 +714,74 @@ def _pinned_build_cache_status(repo_id: str, cache_dir: str | None) -> str | Non
         return None
     if variant.platform != "mlx":
         cache_dir = None
+    bare_repo = repo_id.split(":", 1)[0]
     if variant.hub_files:
-        cached = bool(pinned_build_cached(repo_id, cache_dir=cache_dir))
-    else:
-        cached = _snapshot_has_weights(repo_id.split(":", 1)[0], revision, cache_dir)
-    if cached:
+        found_paths: list[Path] = []
+        for name in variant.hub_files:
+            cached_path = hub_pins._cached_file(bare_repo, name, revision, cache_dir)
+            if cached_path is None:
+                return (
+                    f"will download revision {revision[:8]} (~{variant.approx_download_gb:.1f} GB)"
+                )
+            found_paths.append(Path(cached_path))
+        for path in found_paths:
+            # Validate real cached files on disk (unit tests that stub _cached_file
+            # return fake string paths that do not exist on disk).
+            if (path.exists() or path.is_symlink()) and (problem := validate_cached_file(path)):
+                return f"damaged ({path.name}: {problem})"
         return f"cached (revision {revision[:8]})"
+    state = _snapshot_weights_state(bare_repo, revision, cache_dir)
+    if state == "cached":
+        return f"cached (revision {revision[:8]})"
+    if state is not None:
+        return state
     return f"will download revision {revision[:8]} (~{variant.approx_download_gb:.1f} GB)"
 
 
-def _snapshot_has_weights(repo_id: str, revision: str, cache_dir: str | None) -> bool:
-    """Whether the HF cache holds the safetensors weights of *repo_id* at commit *revision*.
-
-    Every shard its ``model.safetensors.index.json`` names, when it has one;
-    otherwise any safetensors file. A link whose blob is gone does not count.
-    """
+def _snapshot_weights_state(repo_id: str, revision: str, cache_dir: str | None) -> str | None:
+    """``'cached'``, ``'damaged (...)'``, or ``None`` (missing) for safetensors at *revision*."""
     import json
 
     from huggingface_hub import constants
 
+    from bibr.utils.hf_cache import safe_snapshot_child, validate_cached_file
+
     root = Path(cache_dir) if cache_dir else Path(constants.HF_HUB_CACHE)
     snapshot = root / f"models--{repo_id.replace('/', '--')}" / "snapshots" / revision
     try:
-        index = snapshot / "model.safetensors.index.json"
-        if index.exists():
-            shards = set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
-            return bool(shards) and all((snapshot / name).exists() for name in shards)
-        return any(path.exists() for path in snapshot.glob("*.safetensors"))
+        index = safe_snapshot_child(snapshot, "model.safetensors.index.json")
+        if index is not None and (index.exists() or index.is_symlink()):
+            if err := validate_cached_file(index):
+                return f"damaged ({index.name}: {err})"
+            shards = sorted(
+                set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())
+            )
+            if not shards:
+                return None
+            for name in shards:
+                shard_path = safe_snapshot_child(snapshot, name)
+                if shard_path is None:
+                    return f"damaged ({index.name}: uncontained shard path {name!r})"
+                if not shard_path.exists():
+                    return None
+                if err := validate_cached_file(shard_path):
+                    return f"damaged ({name}: {err})"
+            return "cached"
+        files = sorted(snapshot.glob("*.safetensors"))
+        existing = [p for p in files if p.exists()]
+        if not existing:
+            return None
+        for path in existing:
+            if err := validate_cached_file(path):
+                return f"damaged ({path.name}: {err})"
+        return "cached"
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
-        return False
+        return None
+
+
+def _snapshot_has_weights(repo_id: str, revision: str, cache_dir: str | None) -> bool:
+    """Whether the HF cache holds valid safetensors weights of *repo_id* at commit *revision*."""
+    return _snapshot_weights_state(repo_id, revision, cache_dir) == "cached"
 
 
 def _hub_or_local(model_id: str) -> str:
@@ -531,13 +855,14 @@ def _dry_run_model_specs(
         if seg_strategy == "geom" and needs_ocr:
             specs.append((_GEOM_SEGMENTER_LABEL, Settings.REF_GEOM_SEG_MODEL_ID))
             if Settings.REF_GEOM_TAGGER_MODEL_ID:
-                specs.append(
-                    ("ref tagger (geom)", _hub_or_local(Settings.REF_GEOM_TAGGER_MODEL_ID))
-                )
+                specs.append((_GEOM_TAGGER_LABEL, _hub_or_local(Settings.REF_GEOM_TAGGER_MODEL_ID)))
         elif seg_strategy == "crf" and Settings.REF_TEXT_SEG_MODEL_ID:
             specs.append(("ref segmenter (text)", _hub_or_local(Settings.REF_TEXT_SEG_MODEL_ID)))
         elif seg_strategy == "crf":
             specs.append(("ref segmenter (crf)", Settings.NER_SEG_CKPT))
+        # Every other strategy ends with it, when nothing else can split the list.
+        if seg_strategy != "crf" and Settings.REF_TEXT_SEG_MODEL_ID and (needs_ocr or reads_docx):
+            specs.append((_TEXT_SEGMENTER_LABEL, _hub_or_local(Settings.REF_TEXT_SEG_MODEL_ID)))
         if parse_strategy == "ner":
             specs.append(("ref parser (ner)", Settings.NER_PARSER_CKPT))
 
@@ -552,7 +877,7 @@ def _dry_run_model_specs(
         ):
             specs.append(
                 (
-                    _FORMULA_SPECIALIST_LABEL,
+                    FORMULA_SPECIALIST_LABEL,
                     _hub_or_local(Settings.ocr.formula_specialist_model_id),
                 )
             )
@@ -561,10 +886,12 @@ def _dry_run_model_specs(
             and getattr(Settings.ocr, "table_specialist", "auto") == "auto"
             and getattr(Settings.ocr, "table_specialist_model_id", None)
         ):
+            from bibr.utils.model_overrides import table_model
+
             specs.append(
                 (
-                    _TABLE_SPECIALIST_LABEL,
-                    _hub_or_local(Settings.ocr.table_specialist_model_id),
+                    TABLE_SPECIALIST_LABEL,
+                    _hub_or_local(table_model(Settings)[0]),
                 )
             )
     if config.uses_llm:
@@ -578,19 +905,22 @@ def _dry_run_model_specs(
     return specs
 
 
-def _on_demand(label: str) -> bool:
+def _on_demand(label: str, config: ResolvedRunConfig) -> bool:
     """Whether the run loads this model only when a paper calls for it.
 
-    The display-formula and table readers, and the geometry segmenter behind the
-    line tagger that is asked first. Counted among a run's downloads, they
-    brought "First run: downloading 2 models" back on every run until some paper
-    had needed each of them.
+    The display-formula and table readers, the geometry segmenter behind the line
+    tagger that is asked first, the last resort for splitting a reference list, and
+    with OCR the line tagger itself, which reads the lines of the PDF's own text.
+    Counted among a run's downloads, they brought "First run: downloading 2 models"
+    back on every run until some paper had needed each of them.
     """
     from bibr.config import Settings
 
     if label == _GEOM_SEGMENTER_LABEL:
         return bool(Settings.REF_GEOM_TAGGER_MODEL_ID)
-    return label in (_FORMULA_SPECIALIST_LABEL, _TABLE_SPECIALIST_LABEL)
+    if label == _GEOM_TAGGER_LABEL:
+        return config.ocr_backend != "text-layer"
+    return label in (_TEXT_SEGMENTER_LABEL, FORMULA_SPECIALIST_LABEL, TABLE_SPECIALIST_LABEL)
 
 
 _SIZE_TEXT = re.compile(r"~([\d.]+)(?:-([\d.]+))?\s*(GB|MB)")
@@ -605,7 +935,7 @@ def _status_size_mb(status: str) -> float | None:
     return amount * 1000 if found.group(3) == "GB" else amount
 
 
-def _download_total(statuses: list[str]) -> str:
+def download_total(statuses: list[str]) -> str:
     """``3 models (about 1.2 GB and 1 of unknown size)`` for the "will download" *statuses*."""
     sizes = [_status_size_mb(status) for status in statuses]
     known = sum(size for size in sizes if size is not None)
@@ -616,23 +946,68 @@ def _download_total(statuses: list[str]) -> str:
     return f"{len(statuses)} {noun} (about {total}{extra})"
 
 
+def _cache_kwargs_for_row(label: str, config: ResolvedRunConfig) -> dict[str, str | None]:
+    """Backend kwargs scoping custom Rapid-MLX caches strictly to Rapid-MLX OCR/LLM rows."""
+    if label == "LLM weights":
+        return {"llm_backend": config.llm_backend}
+    if label == "OCR weights":
+        resolved_ocr = _resolved_ocr_backend(config)
+        if resolved_ocr in _RAPID_MLX_OCR_BACKENDS:
+            return {"llm_backend": None, "ocr_backend": resolved_ocr}
+        return {"llm_backend": None}
+    return {"llm_backend": None}
+
+
+def model_rows(
+    config: ResolvedRunConfig, files: Sequence[Path], *, on_demand: bool
+) -> list[tuple[str, str, str]]:
+    """``(label, repo_id, cache status)`` of the models a run on *files* loads, nothing fetched.
+
+    With *on_demand* the ones that only some papers need, else the ones every paper needs.
+    """
+    seg, parse = _dry_run_ref_strategies(config)
+    suffixes = {f.suffix.lower() for f in files}
+    specs = _dry_run_model_specs(
+        config, seg, parse, needs_ocr=".pdf" in suffixes, reads_docx=".docx" in suffixes
+    )
+    return [
+        (label, repo_id, _hf_cache_status(repo_id, **_cache_kwargs_for_row(label, config)))
+        for label, repo_id in specs
+        if _on_demand(label, config) == on_demand
+    ]
+
+
+def is_missing(row: tuple[str, str, str]) -> bool:
+    """Whether a row of :func:`model_rows` is a model still to be fetched."""
+    return row[2].startswith("will download")
+
+
+def is_damaged(row: tuple[str, str, str]) -> bool:
+    """Whether a row of :func:`model_rows` has damaged or truncated cached files."""
+    return row[2].startswith("damaged")
+
+
+def is_unknown(row: tuple[str, str, str]) -> bool:
+    """Whether a row of :func:`model_rows` could not have its cache state verified."""
+    return row[2].startswith("cache state unknown")
+
+
 def _missing_models(
     config: ResolvedRunConfig, files: Sequence[Path], *, on_demand: bool
 ) -> list[tuple[str, str, str]]:
-    seg, parse = _dry_run_ref_strategies(config)
-    suffixes = {f.suffix.lower() for f in files}
     try:
-        specs = _dry_run_model_specs(
-            config, seg, parse, needs_ocr=".pdf" in suffixes, reads_docx=".docx" in suffixes
-        )
-        rows = [
-            (label, repo_id, _hf_cache_status(repo_id, llm_backend=config.llm_backend))
-            for label, repo_id in specs
-            if _on_demand(label) == on_demand
-        ]
+        rows = model_rows(config, files, on_demand=on_demand)
     except Exception:  # noqa: BLE001 — the announcement must not fail the run it announces
         return []
-    return [row for row in rows if row[2].startswith("will download")]
+    return [row for row in rows if is_missing(row)]
+
+
+def _no_model_yet(config: ResolvedRunConfig, files: Sequence[Path]) -> bool:
+    """Whether this computer has none of the models that every paper needs."""
+    try:
+        return all(is_missing(row) for row in model_rows(config, files, on_demand=False))
+    except Exception:  # noqa: BLE001 — as in _missing_models
+        return False
 
 
 def pending_downloads(
@@ -657,7 +1032,14 @@ def on_demand_downloads(
 
 def _would_download(statuses: list[str]) -> str:
     """A plan's sentence for the "will download" *statuses*."""
-    return f"Would download {_download_total(statuses)} on the first run; later runs use the cache."
+    from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
+
+    if hub_offline():
+        return (
+            f"{download_total(statuses)} not on this computer, and HF_HUB_OFFLINE is set: "
+            f"nothing can be downloaded. {FETCH_MODELS_HINT}"
+        )
+    return f"Would download {download_total(statuses)} on the first run; later runs use the cache."
 
 
 def download_plan_lines(config: ResolvedRunConfig, files: Sequence[Path]) -> list[str]:
@@ -667,15 +1049,20 @@ def download_plan_lines(config: ResolvedRunConfig, files: Sequence[Path]) -> lis
 
 
 def format_download_notice(
-    pending: list[tuple[str, str, str]], on_demand: Sequence[tuple[str, str, str]] = ()
+    pending: list[tuple[str, str, str]],
+    on_demand: Sequence[tuple[str, str, str]] = (),
+    *,
+    first_run: bool = True,
 ) -> list[str]:
     """Rich lines announcing the downloads in *pending*, with the total and each model's size.
 
     The models in *on_demand* get one line below them and no notice of their
     own: online they are fetched if a paper needs them. Offline they count,
-    because then nothing can fetch them.
+    because then nothing can fetch them. Without *first_run* the computer has
+    some of the models already, so what is missing may be new in this version,
+    or no paper has needed it so far.
     """
-    from bibr.utils.hf_cache import hub_offline
+    from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
 
     offline = hub_offline()
     if offline:
@@ -688,26 +1075,32 @@ def format_download_notice(
         lines = [
             f"  [yellow]![/yellow] {count} model{'s are' if count != 1 else ' is'} not in the "
             "cache and HF_HUB_OFFLINE is set, so nothing can be downloaded: what needs "
-            f"{'them' if count != 1 else 'it'} runs without or fails. Run once online to "
-            "fetch."
+            f"{'them' if count != 1 else 'it'} runs without or fails. {FETCH_MODELS_HINT}"
+        ]
+    elif not first_run:
+        total = download_total([s for *_, s in pending])
+        lines = [
+            f"  [yellow]↓[/yellow] {total} {'is' if len(pending) == 1 else 'are'} not on this "
+            f"computer yet. bibr downloads {'it' if len(pending) == 1 else 'each'} when a paper "
+            "first needs it."
         ]
     else:
         lines = [
             "  [yellow]↓[/yellow] First run: downloading "
-            f"{_download_total([s for *_, s in pending])}. "
+            f"{download_total([s for *_, s in pending])}. "
             "They are cached, so later runs start without this."
         ]
     for label, repo_id, status in pending:
         lines.append(
-            f"    [dim]{escape(label)}: {escape(repo_id)} {ui.SEP} {_shown_size(status)}[/dim]"
+            f"    [dim]{escape(label)}: {escape(repo_id)} {ui.SEP} {shown_size(status)}[/dim]"
         )
     if on_demand and not offline:
-        rest = ", ".join(f"{escape(label)} {_shown_size(row)}" for label, _, row in on_demand)
+        rest = ", ".join(f"{escape(label)} {shown_size(row)}" for label, _, row in on_demand)
         lines.append(f"    [dim]Later, only if a paper needs them: {rest}[/dim]")
     return lines
 
 
-def _shown_size(status: str) -> str:
+def shown_size(status: str) -> str:
     found = _SIZE_TEXT.search(status)
     return found.group(0) if found else "size unknown"
 
@@ -724,7 +1117,8 @@ def announce_downloads(config: ResolvedRunConfig, files: Sequence[Path], console
 
     pending = pending_downloads(config, files)
     on_demand = on_demand_downloads(config, files)
-    for line in format_download_notice(pending, on_demand):
+    first_run = bool(pending) and _no_model_yet(config, files)
+    for line in format_download_notice(pending, on_demand, first_run=first_run):
         console.print(line, soft_wrap=True)
     if pending or on_demand:
         name_download_bars(True)
@@ -801,32 +1195,16 @@ def _print_dry_run_plan(
 
     # Model names and paths come from the user: a "[/x]" in one would raise
     # MarkupError.
-    model_label = escape(_dry_run_ocr_model(config)[0])
     ui.section(out, "Plan")
     out.print(ui.kv("mode", escape(_dry_run_mode_label(config))), soft_wrap=True)
-    out.print(
-        ui.kv(
-            "ocr",
-            f"{config.ocr_backend} {ui.SEP} {model_label} {ui.SEP} {_dry_run_device_label(config)}",
-        )
-    )
-    candidates = _dry_run_ocr_candidates(config)
-    if config.ocr_backend == "paddle":
-        out.print("  OCR backend: paddle (automatic)")
-        for index, candidate in enumerate(candidates, start=1):
-            out.print(
-                escape(f"  {index}. {candidate.backend} | {candidate.model} | {candidate.profile}")
-            )
-    else:
-        candidate = candidates[0]
-        out.print(f"  OCR backend: {escape(candidate.backend)}")
-    out.print(f"  OCR model: {model_label}")
-    profile_label = config.ocr_profile or candidates[0].profile or "none (no OCR model)"
-    out.print(f"  OCR profile: {escape(profile_label)}")
+    for index, line in enumerate(_dry_run_ocr_lines(config)):
+        out.print(ui.kv("" if index else "ocr", escape(line)), soft_wrap=True)
     out.print(ui.kv("llm", _dry_run_llm_label(config)))
+    from bibr.run_mode import describe_ref_strategies
+
     refs_value = "disabled (--no-llm)"
     if not config.no_llm:
-        refs_value = f"seg {seg_strategy} {ui.SEP} parse {parse_strategy}"
+        refs_value = describe_ref_strategies(seg_strategy, parse_strategy)
     out.print(ui.kv("refs", refs_value))
     enrich_lines = _dry_run_enrichment_lines(config, parse_strategy)
     crossref_value = enrich_lines[0].split(": ", 1)[-1]
@@ -851,12 +1229,14 @@ def _print_dry_run_plan(
         out.print("  [dim]none[/dim]")
     downloads: list[str] = []
     for label, repo_id in specs:
-        status = _hf_cache_status(repo_id, llm_backend=config.llm_backend)
+        status = _hf_cache_status(repo_id, **_cache_kwargs_for_row(label, config))
         if status.startswith("cached") or status == "available locally":
             mark = f"[green]{ui.OK}[/green]"
+        elif status.startswith("damaged"):
+            mark = f"[red]{ui.FAIL}[/red]"
         elif status.startswith("will download"):
             mark = "[yellow]↓[/yellow]"
-            if _on_demand(label):
+            if _on_demand(label, config):
                 status += " if a paper needs it"
             else:
                 downloads.append(status)

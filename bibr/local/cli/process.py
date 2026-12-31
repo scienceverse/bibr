@@ -32,7 +32,8 @@ from bibr.local.cli.run_config import (
     apply_text_layer_fallback,
     resolve_run_config,
 )
-from bibr.processing_warnings import WarningCode
+from bibr.processing_warnings import INCOMPLETE_PARTS, WarningCode
+from bibr.utils.current_paper import several_papers
 from bibr.validation import payload_validation
 
 if TYPE_CHECKING:
@@ -134,16 +135,20 @@ def processing_notes(result_json: dict | None, *, routine: bool = True) -> list[
     return [n for n in notes if n.get("code") not in _ROUTINE_NOTES]
 
 
-def _format_validation_line(result_json: dict | None) -> str | None:
-    """One line saying how much of *result_json* is worth checking, and where.
+def incomplete_part(note: dict) -> str | None:
+    """The part of the paper that may be incomplete as a processing *note* says, if any."""
+    code = note.get("code")
+    return INCOMPLETE_PARTS.get(code) if isinstance(code, str) else None
 
-    ``None`` when there's nothing to report: the ``validation`` block is
-    absent or its errors+warnings count is zero, so a clean payload prints
-    nothing extra. Otherwise the counts, the parts of the paper they concern
-    (``authors``, ``references``, ...) and how many processing notes
-    ``extraction.warnings`` holds beyond the ones every run of the mode carries.
-    The codes and full messages are ``bibr inspect``'s job.
-    """
+
+def incomplete_parts(result_json: dict | None) -> list[str]:
+    """The parts of the paper that may be incomplete in *result_json*, each once."""
+    parts = [incomplete_part(note) for note in processing_notes(result_json)]
+    return list(dict.fromkeys(part for part in parts if part))
+
+
+def _review_counts(result_json: dict | None) -> str | None:
+    """The validation's errors and warnings and the parts of the paper they concern."""
     n_errors, n_warnings = _validation_counts(result_json)
     if n_errors + n_warnings <= 0:
         return None
@@ -162,11 +167,29 @@ def _format_validation_line(result_json: dict | None) -> str | None:
     line = f"{' and '.join(counts)} to review"
     if subjects:
         line += f" ({', '.join(subjects[:3])}{', ...' if len(subjects) > 3 else ''})"
-
-    extra = len(processing_notes(result_json, routine=False))
-    if extra > 0:
-        line += f" {ui.SEP} {_plural(extra, 'processing note')}"
     return line
+
+
+def _format_validation_line(result_json: dict | None) -> str | None:
+    """One line saying how much of *result_json* is worth checking, and where.
+
+    ``None`` when there's nothing to report: the ``validation`` block is
+    absent or its errors+warnings count is zero, and no processing note says that
+    content may be missing. Otherwise the counts, the parts of the paper they concern
+    (``authors``, ``references``, ...), the parts that may be incomplete and how many
+    processing notes ``extraction.warnings`` holds beyond the ones every run of the
+    mode carries. The codes and full messages are ``bibr inspect``'s job.
+    """
+    pieces = [_review_counts(result_json)]
+    if parts := incomplete_parts(result_json):
+        *others, last = parts
+        named = f"{', '.join(others)} and {last}" if others else last
+        pieces.append(f"{named} may be incomplete")
+    if not any(pieces):
+        return None
+    if extra := len(processing_notes(result_json, routine=False)):
+        pieces.append(_plural(extra, "processing note"))
+    return f" {ui.SEP} ".join(piece for piece in pieces if piece)
 
 
 def _print_validation_line(console, result_json: dict | None, export_path=None) -> None:
@@ -181,14 +204,18 @@ def _print_validation_line(console, result_json: dict | None, export_path=None) 
     if export_path is not None:
         line += f" {ui.SEP} details: bibr inspect {export_path}"
     n_errors, _ = _validation_counts(result_json)
-    glyph = f"[yellow]{ui.WARN}[/yellow] " if n_errors else ""
+    needs_a_look = n_errors or incomplete_parts(result_json)
+    glyph = f"[yellow]{ui.WARN}[/yellow] " if needs_a_look else ""
     console.print(f"    {glyph}[dim]{escape(line)}[/dim]", soft_wrap=True)
 
 
-def _format_run_summary(config: ResolvedRunConfig) -> str:
-    """The line(s) a run opens with: its mode and OCR route, without building a runtime."""
-    lines = [_format_mode_line(config)]
-    if config.ocr_backend != "text-layer":
+def _format_run_summary(config: ResolvedRunConfig, *, pdfs: bool = True) -> str:
+    """The line(s) a run opens with: its mode and OCR route, without building a runtime.
+
+    Without *pdfs*, as for a Word file, there is nothing to say about OCR.
+    """
+    lines = [_format_mode_line(config, pdfs=pdfs)]
+    if pdfs and config.ocr_backend != "text-layer":
         model = config.ocr_model or config.ocr_summary_model or "resolved at startup"
         profile = config.ocr_profile or "resolved at startup"
         lines.append(
@@ -213,10 +240,10 @@ def _ocr_route(config: ResolvedRunConfig) -> str:
     return str(config.ocr_backend)
 
 
-def _format_mode_line(config: ResolvedRunConfig) -> str:
+def _format_mode_line(config: ResolvedRunConfig, *, pdfs: bool = True) -> str:
     """One line: the run mode, the OCR route and what the mode leaves out."""
     sep = f" [dim]{ui.SEP}[/dim] "
-    route = f"[dim]OCR[/dim] {escape(_ocr_route(config))}"
+    route = f"{sep}[dim]OCR[/dim] {escape(_ocr_route(config))}" if pdfs else ""
     head = f"[dim]mode[/dim] {config.mode_label}"
     if config.no_llm:
         tail = "skips authors, references, equations and Crossref"
@@ -224,11 +251,11 @@ def _format_mode_line(config: ResolvedRunConfig) -> str:
         tail = "local models" if config.ocr_backend == "text-layer" else "local metadata extraction"
     else:
         return (
-            f"  {head}{sep}{route}{sep}[dim]llm[/dim] "
+            f"  {head}{route}{sep}[dim]llm[/dim] "
             f"{escape(str(config.llm_backend))}{sep}[dim]memory[/dim] "
             f"{escape(str(config.memory_mode))}"
         )
-    return f"  {head}{sep}{escape(tail)}{sep}{route}"
+    return f"  {head}{sep}{escape(tail)}{route}"
 
 
 def _print_actual_ocr_summary(console, resources) -> None:
@@ -306,6 +333,12 @@ def _write_stdout_json(json_str: str) -> None:
         print(json_str)
 
 
+_LOCKED_FILE_HINT = (
+    "\n         [dim]Save a copy without the password and try again. For a PDF: open it in "
+    'your browser, print it and choose "Save as PDF"[/dim]'
+)
+
+
 def _hint_for_file_error(fs) -> str:
     """Hint for a failed file, keyed by its structured ``error_code``.
 
@@ -324,7 +357,7 @@ def _hint_for_file_error(fs) -> str:
         formats = ", ".join(file_type.value for file_type in SupportedFileType)
         return f"\n         [dim]bibr accepts {formats} files[/dim]"
     if code == "encrypted_file":
-        return "\n         [dim]Remove the password and try again[/dim]"
+        return _LOCKED_FILE_HINT
     if code in ("ocr_failed", "ocr_mostly_failed"):
         return "\n         [dim]Check your OCR backend with: bibr doctor[/dim]"
     if code == "scan_needs_ocr":
@@ -343,7 +376,7 @@ def _hint_for_file_error(fs) -> str:
         formats = ", ".join(file_type.value for file_type in SupportedFileType)
         return f"\n         [dim]bibr accepts {formats} files[/dim]"
     if "password-protected" in err_lower or "password" in err_lower:
-        return "\n         [dim]Remove the password and try again[/dim]"
+        return _LOCKED_FILE_HINT
     if "ocr backend init failed" in err_lower or "ocr failed" in err_lower:
         return "\n         [dim]Check your OCR backend with: bibr doctor[/dim]"
     if "llm server start failed" in err_lower:
@@ -549,6 +582,7 @@ class ChunkProcessor:
         progress = RichProgress(
             stages=stages_for_files(self.active_stages, (state.path for state in file_states)),
             labels=self.stage_labels,
+            name_files=self.is_batch,
         )
         try:
             await self.pipeline.process_chunk(file_states, progress=progress)
@@ -653,9 +687,11 @@ async def _run_process(args) -> None:
     else:
         files, missing_count = _collect_files(args.input)
 
+    ui.started()
     # The dry-run plan carries the same facts in full.
     if not args.dry_run:
-        console.print(_format_run_summary(config), soft_wrap=True)
+        pdfs = not files or any(path.suffix.lower() == ".pdf" for path in files)
+        console.print(_format_run_summary(config, pdfs=pdfs), soft_wrap=True)
     # Batch mode follows the kind of input, not how many files it matched: a
     # directory holding one paper still writes <dir>/<stem>.json, as it does
     # with two, instead of a file named after the directory.
@@ -962,6 +998,7 @@ async def _run_process(args) -> None:
             soft_wrap=True,
         )
 
+    several_papers(is_batch)
     total_t0 = time.monotonic()
     processed = 0
     errors = missing_count
@@ -979,10 +1016,7 @@ async def _run_process(args) -> None:
         active_stages=active_stages,
         output_path=None if bundle_archive else output_path,
         json_kwargs=json_kwargs,
-        # No OCR model runs on the text-layer route; the stage only reads the PDF.
-        stage_labels=(
-            {"ocr": "Reading the PDF text layer"} if config.ocr_backend == "text-layer" else None
-        ),
+        stage_labels=config.stage_labels(),
         companion_pdfs=companion_pdfs or None,
         output_ext=output_ext,
         archive_options=archive_options,
@@ -1044,7 +1078,7 @@ async def _run_process(args) -> None:
                 n_val_errors, n_val_warnings = _validation_counts(fs.result_json)
                 if n_val_errors > 0:
                     validation_with_errors += 1
-                elif n_val_warnings > 0:
+                elif n_val_warnings > 0 or incomplete_parts(fs.result_json):
                     validation_with_warnings += 1
                 else:
                     validation_clean += 1
@@ -1112,7 +1146,7 @@ async def _run_process(args) -> None:
                 f" in {total_elapsed:.1f}s"
             )
         console.print(
-            f"  [dim]{validation_clean} files clean, {validation_with_warnings} with "
+            f"  [dim]{_plural(validation_clean, 'file')} clean, {validation_with_warnings} with "
             f"warnings, {validation_with_errors} with errors[/dim]"
         )
 

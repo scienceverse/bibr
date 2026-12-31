@@ -20,10 +20,13 @@ from typing import ClassVar, Never
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
     LocalHttpError,
+    StartupNotes,
     check_startup_stop,
     guard_managed_server_port,
+    log_server_start,
     pause_startup_poll,
     request_bytes,
+    use_cached_models_without_hub,
 )
 from bibr.local.ocr_transport import BaseHttpOcrClient
 from bibr.ocr.image_utils import encode_region_for_ocr
@@ -83,14 +86,12 @@ class VllmMlxServer:
         unavailable_reason = vllm_mlx_unavailable_reason()
         if unavailable_reason is not None:
             from bibr.exceptions import UpstreamServiceError
+            from bibr.utils.extras import install_hint
 
             raise UpstreamServiceError(
                 "llm",
                 "vllm-mlx is not installed or is incomplete "
-                f"({unavailable_reason}). Install with one of:\n"
-                "  uv sync --extra local-mlx       # if using uv (recommended)\n"
-                "  uv pip install vllm-mlx         # if using uv pip\n"
-                "  pip install vllm-mlx            # if using plain pip",
+                f"({unavailable_reason}). Install it with: {install_hint('local-mlx')}",
             )
 
         # mlx-lm downloads a repository's ``main`` when given its id: a pinned
@@ -152,14 +153,16 @@ class VllmMlxServer:
 
         self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-mlx", port)
 
-        logger.info("Starting vllm-mlx server: %s", " ".join(cmd))
-        logger.info("vllm-mlx stderr -> %s", self._stderr_log)
+        log_server_start(logger, "vllm-mlx", cmd, self._stderr_log)
+        env = os.environ.copy()
+        use_cached_models_without_hub(env)
         try:
             self._process = subprocess.Popen(  # noqa: S603
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr_fh,
                 start_new_session=(os.name != "nt"),
+                env=env,
             )
         except BaseException:
             self._close_stderr_fh()
@@ -177,6 +180,7 @@ class VllmMlxServer:
         health_url = f"http://127.0.0.1:{self._port}/health"
 
         try:
+            notes = StartupNotes(logger, "vllm-mlx", deadline=deadline, timeout=timeout)
             while time.monotonic() < deadline:
                 check_startup_stop(self._stop_event, "vllm-mlx")
                 # Check process didn't die during startup
@@ -205,6 +209,7 @@ class VllmMlxServer:
                             return
                 except (LocalHttpError, json.JSONDecodeError):
                     pass
+                notes.tick()
                 pause_startup_poll(poll_interval, self._stop_event, "vllm-mlx")
         except BaseException:
             # BaseException, not Exception: the child never sees the
@@ -355,13 +360,14 @@ def raise_vllm_mlx_ocr_disabled(backend_name: str) -> Never:
     while ``/health`` stays green. Use ``glm-rapid-mlx`` (rapid-mlx) instead.
     """
     from bibr.exceptions import UpstreamServiceError
+    from bibr.local.rapid_mlx import rapid_mlx_install_command
 
     raise UpstreamServiceError(
         "ocr",
         f"The {backend_name!r} OCR backend (vllm-mlx --mllm path) is disabled: it has "
         "produced NUL-riddled corrupted text and, independently, leaks ~3.4GB through an "
         "uncapped vision-embedding cache that never gets a hit on bibr's unique-crop-per-"
-        "region workload. Use --ocr glm-rapid-mlx instead: pip install 'rapid-mlx[guided]'",
+        f"region workload. Use --ocr glm-rapid-mlx instead: {rapid_mlx_install_command()}",
     )
 
 
@@ -422,7 +428,7 @@ class LlamaCppOcrClient:
             setattr(effective.ocr, field, 1)
             clamped_fields.append(field)
         if clamped_fields:
-            logger.info(
+            logger.debug(
                 "llama.cpp OCR server has a single slot — clamping %s to 1",
                 " and ".join(clamped_fields),
             )

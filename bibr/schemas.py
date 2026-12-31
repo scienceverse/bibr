@@ -796,6 +796,7 @@ class CoreMetadataLLM(AbstractResponse):
         authors: AuthorsLLM,
         classification: PaperClassificationLLM,
         *,
+        sure_title: str | None = None,
         field_failures: dict[str, str] | None = None,
         front_tagger_parts: frozenset[str] = frozenset(),
     ) -> "CoreMetadataLLM":
@@ -803,10 +804,11 @@ class CoreMetadataLLM(AbstractResponse):
 
         Shared by the LLM fan-out and the front-matter tagger alone, so both
         carry the answers' private notes (an abstract the model found absent,
-        a repair, an author salvage) the same way.
+        a repair, an author salvage) the same way. ``sure_title`` is the tagger's,
+        where the title/keywords answer is the LLM's.
         """
         combined = cls(
-            title=title_kw.title,
+            title=title_kw.title if sure_title is None else sure_title,
             **({"abstract": title_kw.abstract} if "abstract" in title_kw.model_fields_set else {}),
             keywords=title_kw.keywords,
             authors=authors.authors,

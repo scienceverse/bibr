@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -13,15 +14,18 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 from bibr.exceptions import UpstreamServiceError
 from bibr.local.http_runtime import (
     MANAGED_LOCAL_LLM_RATE_LIMIT_RPM,
     LocalHttpError,
+    StartupNotes,
     check_startup_stop,
     env_with_api_key,
     guard_managed_server_port,
     kill_process_group,
+    log_server_start,
     new_server_api_key,
     own_server_key,
     pause_startup_poll,
@@ -29,6 +33,7 @@ from bibr.local.http_runtime import (
     request_bytes,
     unregister_server_key,
 )
+from bibr.utils.onnx_providers import available_cpu_count
 
 if sys.platform == "win32":
     import winreg
@@ -70,6 +75,7 @@ _OPTION_ALIASES: dict[str, frozenset[str]] = {
     "--cache-type-k": frozenset({"--cache-type-k", "-ctk"}),
     "--cache-type-v": frozenset({"--cache-type-v", "-ctv"}),
     "--ctx-size": frozenset({"--ctx-size", "-c"}),
+    "--threads": frozenset({"--threads", "-t"}),
     "--kv-unified": frozenset({"--kv-unified", "-kvu"}),
     "--no-context-shift": frozenset({"--no-context-shift", "--context-shift"}),
     "--spec-type": frozenset({"--spec-type"}),
@@ -215,27 +221,38 @@ def find_llama_server() -> list[str] | None:
         return [standalone]
     unified = _which_llama_command("llama")
     if unified:
-        return [unified, "serve"]
+        return [unified, _unified_server_command(unified)]
     return None
+
+
+def _unified_server_command(program: str) -> str:
+    """The command of the unified ``llama`` program that is the server itself.
+
+    Since 17 December 2026 ``llama serve`` hands the model to a background service and
+    starts one when none is running. That service outlives the run, holds the port and
+    accepts only the key of the run that started it. ``serve-child``, which came with it,
+    is what ``serve`` was before.
+    """
+    commands = _probe_run([program, "help"], "all", timeout=30.0).text or ""
+    listed = re.search(r"^\s*serve-child\b", commands, re.MULTILINE)
+    return "serve-child" if listed else "serve"
 
 
 def install_hint(*, platform_name: str | None = None) -> str:
     """One-line install guidance for the current (or given) platform."""
     plat = platform_name if platform_name is not None else sys.platform
     if plat == "win32" or plat.startswith("win"):
-        return "Install with: winget install llama.cpp  (or a CUDA build from the GitHub releases)"
+        return (
+            "Install with: winget install llama.cpp  (without winget, in PowerShell: "
+            "irm https://llama.app/install.ps1 | iex)"
+        )
     if plat == "darwin":
         return (
             "Install llama.cpp with GPU support "
             f"(Homebrew: `brew install llama.cpp`, or a release binary from {_LLAMA_CPP_RELEASES_URL}) "
             "and ensure `llama-server` is on PATH"
         )
-    # Linux and others: CUDA/Vulkan prebuilt or source build.
-    return (
-        f"Install a CUDA (or Vulkan) build of llama.cpp from {_LLAMA_CPP_RELEASES_URL} "
-        "(extract so `llama-server` is on PATH), or build from source with GGML_CUDA=ON. "
-        "CPU-only builds work but are very slow for OCR/LLM"
-    )
+    return "Install with: curl -LsSf https://llama.app/install.sh | sh  (llama.cpp's own installer)"
 
 
 def missing_binary_message(*, platform_name: str | None = None) -> str:
@@ -342,6 +359,26 @@ def _merge_cli_args(base: list[str], extra: list[str]) -> list[str]:
     return merged
 
 
+def _core_count(folder: Path = Path("/sys/devices/system/cpu")) -> int:
+    """The cores of this computer; two threads that share one count once, where Linux says so."""
+    cores = set()
+    for siblings in folder.glob("cpu[0-9]*/topology/thread_siblings_list"):
+        with contextlib.suppress(OSError):
+            cores.add(siblings.read_text(encoding="ascii").strip())
+    return len(cores) or os.cpu_count() or 1
+
+
+def _thread_args() -> list[str]:
+    """``--threads`` where bibr may use fewer CPUs than the computer has cores, else nothing.
+
+    llama.cpp starts a thread for each fast core and does not see the limit of a container or
+    of a cluster job. Its threads then wait for each other: with 4 CPUs of a laptop, two
+    scanned pages took 176 seconds with the 6 threads of its choice, and 134 with 4.
+    """
+    allowed = available_cpu_count()
+    return ["--threads", str(allowed)] if allowed < _core_count() else []
+
+
 def _role_runtime_args(role: str, available: frozenset[str]) -> list[str]:
     """Runtime flags for *role*, gating optional features on *available*.
 
@@ -353,7 +390,7 @@ def _role_runtime_args(role: str, available: frozenset[str]) -> list[str]:
     """
     if role not in ("ocr", "llm"):
         raise ValueError(f"unknown llama.cpp server role {role!r} (expected 'ocr' or 'llm')")
-    args = list(_COMMON_RUNTIME_ARGS)
+    args = [*_COMMON_RUNTIME_ARGS, *_thread_args()]
     if role == "ocr":
         # Image encode serializes across slots; extra slots only add queueing.
         args += ["--parallel", "1"]
@@ -484,6 +521,7 @@ def build_server_argv(
     role: str = "ocr",
     available: frozenset[str] | None = None,
     model_file: str | None = None,
+    projector_file: str | None = None,
 ) -> list[str]:
     """Assemble the full ``llama-server`` argv including role-based optim defaults.
 
@@ -491,9 +529,10 @@ def build_server_argv(
     supports; ``None`` probes it via ``supported_flags(prefix)``. Pass an
     explicit set (e.g. ``frozenset()``) to keep tests subprocess-free.
     *model_file* is a local GGUF to load with ``-m`` (a pinned registry
-    build bibr downloaded, or a local path); otherwise llama.cpp downloads
-    *model* with ``-hf``, from the repository's ``main``. Either way the
-    server answers under the alias *model*.
+    build bibr downloaded, a local path, or a file of the Hugging Face cache),
+    and *projector_file* the one that goes with it for images; otherwise
+    llama.cpp downloads *model* with ``-hf``, from the repository's ``main``.
+    Either way the server answers under the alias *model*.
     """
     if available is None:
         available = supported_flags(prefix)
@@ -501,6 +540,8 @@ def build_server_argv(
     extra = split_extra_args(extra_args, setting=setting)
     _check_no_identity_override(extra, role=role)
     source = ["-m", model_file] if model_file else ["-hf", model]
+    if projector_file:
+        source += ["--mmproj", projector_file]
     fixed = [
         *prefix,
         *source,
@@ -615,8 +656,7 @@ def _gpu_backend_from_output(probe_args: list[str], combined: str) -> bool | Non
 # Backend kinds in precedence order, each mapped to the markers that identify it
 # in ``--list-devices`` / ``--version`` output. Device *names* (nvidia, geforce,
 # radeon, ...) are deliberately excluded: the Vulkan build lists NVIDIA cards as
-# "Vulkan0: NVIDIA GeForce ...", so a name match would misread Vulkan as CUDA —
-# exactly the case this probe exists to catch.
+# "Vulkan0: NVIDIA GeForce ...", so a name match would misread Vulkan as CUDA.
 _BACKEND_KIND_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cuda", ("ggml_cuda", "cuda")),
     ("hip", ("ggml_hip", "rocm", "hipblas")),
@@ -642,65 +682,16 @@ def _classify_backend_kind(text: str) -> str | None:
     return None
 
 
-# Cache of probe_backend_kind() results keyed by ``tuple(prefix)``, mirroring
-# ``_HELP_CACHE``: every non-Vulkan build re-execs ``--list-devices``/
-# ``--version`` on each ``LlamaCppServer`` construction otherwise, because
-# ``_warn_cuda_steering_once``'s once-flag only latches when a Vulkan+NVIDIA
-# hint actually fires.
-_BACKEND_KIND_CACHE: dict[tuple[str, ...], str | None] = {}
-
-
-def probe_backend_kind(
-    prefix: list[str] | None = None,
-    *,
-    timeout: float = 8.0,
-) -> str | None:
-    """Return the installed llama.cpp build's GPU backend KIND, or None.
-
-    One of ``"cuda"``, ``"hip"``, ``"metal"``, ``"vulkan"``, ``"sycl"`` or
-    ``"cpu"``; ``None`` when the binary is missing, the probe fails, or the
-    output names no backend. Where :func:`probe_gpu_backend` answers only
-    present/absent, this identifies *which* backend so callers can steer
-    Vulkan-on-NVIDIA users to a faster CUDA build. Prefers ``--list-devices``,
-    then falls back to ``--version``. Result is cached per ``tuple(prefix)``.
-    """
-    cmd_prefix = find_llama_server() if prefix is None else prefix
-    if not cmd_prefix:
-        return None
-
-    key = tuple(cmd_prefix)
-    if key in _BACKEND_KIND_CACHE:
-        return _BACKEND_KIND_CACHE[key]
-
-    kind: str | None = None
-    for probe_args in (["--list-devices"], ["--version"]):
-        try:
-            result = subprocess.run(  # noqa: S603
-                [*cmd_prefix, *probe_args],
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            continue
-        combined = f"{result.stdout or ''}\n{result.stderr or ''}"
-        kind = _classify_backend_kind(combined)
-        if kind is not None:
-            break
-    _BACKEND_KIND_CACHE[key] = kind
-    return kind
-
-
 #: The oldest llama.cpp build ``bibr setup`` runs its 10–11 GB llama.cpp pair on
 #: (``cuda_llama_server_for_setup``): every run behind bibr's GGUF tiers used a
 #: CUDA build of b11282, so an older build has not been run with these models
 #: (the 4B's qwen35 architecture and GLM-OCR need recent builds).
 LLAMA_CPP_MIN_MEASURED_BUILD = 11282
 
-# ``version: 11282 (abc1234)`` in ``--version`` output. llama.cpp reports 0
+# ``version: 11282 (abc1234)`` in ``--version`` output, and in later releases
+# ``version: 1.2.0-dev (build 13844, commit 4a1463166)``. llama.cpp reports 0
 # when it was built without git metadata, which says nothing about the build.
-_BUILD_NUMBER_RE = re.compile(r"^\s*version:\s*(\d+)", re.MULTILINE)
+_BUILD_NUMBER_RE = re.compile(r"^\s*version:\s*(?:\S+ \(build )?(\d+)(?![\d.])", re.MULTILINE)
 
 # A CUDA device in probe output: a ``CUDA0: NVIDIA GeForce ...`` line of
 # ``--list-devices``, or ``ggml_cuda_init: found 1 CUDA devices:`` with at least
@@ -788,7 +779,7 @@ def cuda_llama_server_for_setup(*, timeout: float = 8.0) -> tuple[list[str] | No
     qualifies when its device list shows a working GPU backend (as
     :func:`probe_gpu_backend` reads it: a CUDA build on a driver older than
     its CUDA lists no device, and llama.cpp would run on the CPU), that
-    backend is CUDA (as :func:`probe_backend_kind` reads it) and names a CUDA
+    backend is CUDA (as :func:`_classify_backend_kind` reads it) and names a CUDA
     device (``_CUDA_DEVICE_RE``: output that mentions CUDA only in a library
     that failed to load names none), and its build is at least
     ``LLAMA_CPP_MIN_MEASURED_BUILD``. One ``--list-devices`` and one
@@ -810,8 +801,6 @@ def cuda_llama_server_for_setup(*, timeout: float = 8.0) -> tuple[list[str] | No
             gpu = _gpu_backend_from_output(probe_args, run.text)
         if kind is None and run.text is not None:
             kind = _classify_backend_kind(run.text)
-    if kind is not None:
-        _BACKEND_KIND_CACHE.setdefault(tuple(prefix), kind)
     version_run = runs[1][1]
     build = _parse_build_number(version_run.text)
     reason: str | None
@@ -842,53 +831,6 @@ def cuda_llama_server_for_setup(*, timeout: float = 8.0) -> tuple[list[str] | No
     else:
         reason = SETUP_REJECT_NO_BACKEND
     return (prefix, None) if reason is None else (None, reason)
-
-
-def cuda_steering_hint(kind: str | None) -> str | None:
-    """Steer Vulkan-on-NVIDIA users toward a faster CUDA llama.cpp build.
-
-    Returns an actionable message when *kind* is ``"vulkan"`` and an NVIDIA GPU
-    is present (``nvidia-smi`` visible via
-    :func:`bibr.local.llm_models._nvidia_vram_gb`); ``None`` otherwise — no
-    NVIDIA GPU, or a non-Vulkan build where a CUDA swap would not help.
-    """
-    if kind != "vulkan":
-        return None
-    from bibr.local.llm_models import _nvidia_vram_gb
-
-    if _nvidia_vram_gb() is None:
-        return None
-    return (
-        "llama.cpp is the Vulkan build (what `winget install llama.cpp` ships), but an "
-        "NVIDIA GPU is present. A CUDA build is ~1.5-2x faster for bibr's prefill-heavy "
-        "OCR/LLM. Download llama-<ver>-bin-win-cuda-12.4-x64.zip AND "
-        "cudart-llama-bin-win-cuda-12.4-x64.zip from "
-        f"{_LLAMA_CPP_RELEASES_URL}, extract both into one folder, and put it on PATH "
-        "ahead of the winget install. GPUs newer than the GTX 10-series may use the "
-        "cuda-13.x zips instead."
-    )
-
-
-# Fired at most once per process (both server roles share it).
-_cuda_steering_warned = False
-
-
-def _warn_cuda_steering_once(prefix: list[str]) -> None:
-    """Log the Vulkan→CUDA steering hint once per process (log-only, never raises).
-
-    A probe failure must never break a server that already started healthily.
-    """
-    global _cuda_steering_warned
-    if _cuda_steering_warned:
-        return
-    try:
-        hint = cuda_steering_hint(probe_backend_kind(prefix))
-    except Exception:  # noqa: BLE001 - a steering probe must not fail startup
-        return
-    if hint is None:
-        return
-    _cuda_steering_warned = True
-    logger.warning("%s", hint)
 
 
 def log_offload_status(stderr: str) -> None:
@@ -1003,7 +945,8 @@ class LlamaCppServer:
         # ``-hf`` downloads a repository's ``main``: a pinned registry build is
         # downloaded at its commit first and loaded from the HF cache. Bad
         # extra args fail before that download, not after it.
-        from bibr.local.hub_pins import fetch_pinned_build, local_gguf_file
+        from bibr.local.hub_pins import cached_gguf, fetch_pinned_build, local_gguf_file
+        from bibr.utils.hf_cache import hub_offline
 
         _check_no_identity_override(
             split_extra_args(
@@ -1015,6 +958,9 @@ class LlamaCppServer:
         model_file = local_gguf_file(model) or fetch_pinned_build(
             model, stop_event=stop_event, server_label="llama.cpp"
         )
+        projector_file = None
+        if model_file is None and (here := cached_gguf(model, projector=role == "ocr")):
+            model_file, projector_file = here
 
         available = supported_flags(prefix)
         # Build both argvs BEFORE opening the log handle: extra-args parsing
@@ -1028,6 +974,7 @@ class LlamaCppServer:
             role=role,
             available=available,
             model_file=model_file,
+            projector_file=projector_file,
         )
         # Conservative launch = role defaults minus every probed optional
         # feature flag; used as the single startup-retry fallback.
@@ -1040,6 +987,7 @@ class LlamaCppServer:
             role=role,
             available=frozenset(),
             model_file=model_file,
+            projector_file=projector_file,
         )
         has_optional_features = cmd != conservative_cmd
 
@@ -1049,10 +997,13 @@ class LlamaCppServer:
 
         # /health stays public, so the readiness poll needs no key.
         self.api_key = new_server_api_key()
+        env = env_with_api_key("LLAMA_API_KEY", self.api_key)
+        if hub_offline():
+            env["LLAMA_ARG_OFFLINE"] = "1"
         popen_kwargs: dict = {
             "stdout": subprocess.DEVNULL,
             "stderr": self._stderr_fh,
-            "env": env_with_api_key("LLAMA_API_KEY", self.api_key),
+            "env": env,
         }
         if os.name == "nt" and hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -1087,14 +1038,10 @@ class LlamaCppServer:
             raise
         register_server_key(self.base_url, self.api_key)
         self._n_slots = _n_slots_from_argv(launched)
-        # Server is healthy — nudge Vulkan-on-NVIDIA users toward CUDA (log-only,
-        # once per process, both roles). Never blocks or fails startup.
-        _warn_cuda_steering_once(prefix)
 
     def _launch(self, cmd: list[str], popen_kwargs: dict, startup_timeout: int) -> list[str]:
         """Spawn the server and block until healthy; return the launched argv."""
-        logger.info("Starting llama.cpp server: %s", " ".join(cmd))
-        logger.info("llama.cpp stderr -> %s", self._stderr_log)
+        log_server_start(logger, "llama.cpp", cmd, self._stderr_log)
         self._process = subprocess.Popen(cmd, **popen_kwargs)  # noqa: S603
         self._wait_until_healthy(startup_timeout)
         return cmd
@@ -1119,6 +1066,7 @@ class LlamaCppServer:
     def _wait_until_healthy(self, timeout: int) -> None:
         assert self._process is not None  # noqa: S101
         deadline = time.monotonic() + timeout
+        notes = StartupNotes(logger, "llama.cpp", deadline=deadline, timeout=timeout)
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "llama.cpp")
             if self._process.poll() is not None:
@@ -1153,6 +1101,7 @@ class LlamaCppServer:
                     return
             except (LocalHttpError, json.JSONDecodeError):
                 pass
+            notes.tick()
             pause_startup_poll(2, self._stop_event, "llama.cpp")
         raise TimeoutError(f"llama.cpp did not become ready within {timeout}s")
 

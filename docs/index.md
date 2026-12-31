@@ -89,13 +89,23 @@ bibr inspect sample.json
 ```
 
 The [quickstart](getting-started/quickstart.md) shows how to check the results
-and export references. For [scanned PDFs](guides/configuration.md#ocr-backends),
-choose an OCR backend. Check [what leaves your machine](guides/privacy.md)
+and export references. For [scanned PDFs](guides/scans.md),
+add an OCR model. Check [what leaves your machine](guides/privacy.md)
 before using external services.
+
+After the downloads, a full-length article takes about half a minute on a laptop's
+processor. [Batch runs](guides/batch.md) read many at once and can use a graphics card.
 
 **bibr is in alpha.** Check important fields against the paper. Evaluation is
 strongest for English-language social science papers. See
 [known limitations](limitations.md) and [evaluation methods](contributing/evaluation.md).
+
+bibr is free software under the
+[AGPL-3.0-or-later](https://github.com/scienceverse/bibr/blob/main/LICENSE.md). You can use it
+for any purpose, also on a server for other people. If you change bibr and pass your version
+on, or let others use it over a network, offer them its source code. What bibr writes about
+your papers is yours, and the format of its files is in the public domain (CC0), so other
+tools can read them freely.
 
 There are guides for [Python](guides/library.md), [R and Metacheck](guides/r.md),
 [batch runs](guides/batch.md), the [web demo](guides/demo.md) and the

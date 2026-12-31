@@ -20,11 +20,14 @@ from typing import ClassVar
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
     LocalHttpError,
+    StartupNotes,
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
+    log_server_start,
     pause_startup_poll,
     request_bytes,
+    use_cached_models_without_hub,
 )
 from bibr.local.ocr import PaddleHttpOcrClient
 from bibr.ocr.registry import paddle_vllm_gpu_memory_utilization, register
@@ -49,6 +52,7 @@ def _sglang_server_env(pythonpath_prepend: Path | None = None) -> dict[str, str]
             if existing_pp
             else str(pythonpath_prepend)
         )
+    use_cached_models_without_hub(env)
     return env
 
 
@@ -179,8 +183,7 @@ class SglangOcrServer:
         from bibr.utils.secure_temp import open_subprocess_log
 
         self._stderr_log, self._stderr_fh = open_subprocess_log("sglang-ocr", self._port)
-        logger.info("Starting PaddleOCR-VL SGLang server: %s", " ".join(cmd))
-        logger.info("PaddleOCR-VL SGLang stderr -> %s", self._stderr_log)
+        log_server_start(logger, "PaddleOCR-VL SGLang", cmd, self._stderr_log)
         try:
             self._process = subprocess.Popen(  # noqa: S603
                 cmd,
@@ -237,6 +240,7 @@ class SglangOcrServer:
         deadline = time.monotonic() + timeout
         models_url = f"{self.base_url}/v1/models"
 
+        notes = StartupNotes(logger, "PaddleOCR-VL SGLang", deadline=deadline, timeout=timeout)
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "PaddleOCR-VL SGLang")
             if self._process.poll() is not None:
@@ -267,6 +271,7 @@ class SglangOcrServer:
                         return
             except (LocalHttpError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
                 pass
+            notes.tick()
             pause_startup_poll(2.0, self._stop_event, "PaddleOCR-VL SGLang")
 
         try:

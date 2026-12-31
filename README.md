@@ -63,8 +63,8 @@ There is nothing to configure. By default, bibr runs locally with its own models
 no LLM and no API key.
 
 - **First run.** With an empty cache, the sample downloads about 2 GB of models
-  from Hugging Face. `bibr chew paper.pdf --dry-run` previews the expected model
-  downloads, and marks the ones that only some papers need.
+  from Hugging Face. `bibr models` lists them, and `bibr models download` fetches all
+  of them at once, so that you can [work without internet](https://bibr.org/guides/offline/).
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
   and under 10 seconds for the two-page sample.
 - **Disk and memory.** Allow about 6 GB of free disk and 8 GB of memory. Besides the
@@ -72,9 +72,9 @@ no LLM and no API key.
   `~/.cache/bibr/ort_opt`, and the Python packages take about 0.55 GB.
 - **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries
   (and can automatically recover eligible searchable scans that carry an embedded OCR
-  text layer). An image-only scan has none and needs OCR (`--ocr` or `--xl`). For that you need an NVIDIA GPU or
-  Apple Silicon, an OCR server of your own, or a cloud provider's key; a CPU alone is
-  very slow. See [Troubleshooting](https://bibr.org/getting-started/troubleshooting/).
+  text layer). An image-only scan has none and needs OCR (`--ocr` or `--xl`). It can run on
+  your computer after [one more install](https://bibr.org/guides/scans/): a page takes
+  about 8 seconds on a small NVIDIA card and about a minute on a laptop without one.
   Word, JATS, HTML and ePub files need no OCR.
 
 ## What you get
@@ -86,6 +86,7 @@ Title: The Coefficient of Rodential Efficiency: A Synthetic Benchmark
 Authors: 2 (Ada Vole, Boris Capybarov)
 DOI: —
 Paper type: empirical
+Extracted by: bibr 0.10.0
 
 Sections: 7
 Sentences: 33
@@ -137,6 +138,7 @@ bibr batch papers/ --out corpus/       # resumable Parquet parts in corpus/table
 bibr export-json corpus/ -o exports/   # latest version of each paper as JSON
 bibr tables results/ --out tables/     # JSON results → one Parquet file per table
 bibr references results/ -o refs.bib   # reference lists → BibTeX (.ris, CSL-JSON .json)
+bibr statistics results/ -o stats.csv  # statistics in the text, with their sentences → CSV
 ```
 
 For per-paper JSON and one Parquet file per table in the same run, use
@@ -183,11 +185,11 @@ both for **bibr XL**. With the default settings, these commands select each comb
 | Command | PDF reader | Metadata extraction |
 | --- | --- | --- |
 | `bibr chew paper.pdf` | Text layer | Local models |
-| `bibr chew scan.pdf --ocr` | Configured OCR or automatic Paddle | Local models |
+| `bibr chew scan.pdf --ocr` | Configured OCR or a local model | Local models |
 | `bibr chew paper.pdf --llm` | Text layer | With LLM checks |
 | `bibr chew scan.pdf --xl` | Same as `--ocr --llm` | With LLM checks |
 
-You can name a backend, for example `--llm local` or `--ocr paddle`.
+You can name a backend, for example `--llm local` or `--ocr local`.
 A saved `OCR_BACKEND` also applies to LLM runs. Use `--no-ocr` to force the
 text layer. The older `--no-llm` requests structure only (skipping authors and references
 for PDF and DOCX inputs, while keeping preparsed metadata from JATS XML, HTML,
@@ -270,6 +272,8 @@ We are grateful to the open-source projects that bibr builds on:
 ## License
 
 [AGPL-3.0-or-later](https://github.com/scienceverse/bibr/blob/main/LICENSE.md).
+You can use bibr for any purpose, also on a server for other people. If you change bibr and
+pass your version on, or let others use it over a network, offer them its source code.
 The export schema documents in [`docs/schema/`](https://github.com/scienceverse/bibr/tree/main/docs/schema) are dedicated to
 the public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/),
 so other tools can adopt the format freely.

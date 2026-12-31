@@ -99,6 +99,9 @@ def collect_status() -> dict[str, str]:
     return {ext_name: STATUS.get(ext_name, "absent") for ext_name, _, _ in MODULES}
 
 
+NOT_INSTALLED = "Native accelerators: not installed (optional)"
+
+
 def format_status() -> tuple[str, str]:
     """Return ``(level, message)`` where *level* is ``"ok"`` or ``"warn"``."""
     statuses = collect_status()
@@ -109,7 +112,7 @@ def format_status() -> tuple[str, str]:
         suffix = f"bibr-native {ver}" if ver else "bibr-native"
         return "ok", f"Native accelerators: {total}/{total} ({suffix})"
     if values == {"absent"}:
-        return "ok", "Native accelerators: not installed (optional)"
+        return "ok", NOT_INSTALLED
     if values == {"disabled"}:
         return "ok", "Native accelerators: disabled by BIBR_NATIVE"
 

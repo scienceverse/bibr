@@ -699,8 +699,8 @@ class TestGetCutoffIndex:
         ext = _make_extractor(sections, texts, paper_sections=paper_sections)
         assert ext.locator.get_cutoff_index() == 5  # 5 < default cap 250
 
-    def test_late_cutoff_capped_and_warns(self, monkeypatch, caplog):
-        """A found cutoff above the cap returns the cap and logs a warning."""
+    def test_late_cutoff_is_capped_and_noted(self, monkeypatch, caplog):
+        """A found cutoff above the cap returns the cap and says so in the ``-v`` log."""
         from bibr.config import Settings
 
         monkeypatch.setattr(Settings.llm, "core_cutoff_max_sentences", 4)
@@ -712,13 +712,13 @@ class TestGetCutoffIndex:
             PaperSection(1, "Discussion", 2, None, CanonicalSection.DISCUSSION, 1.0),
         ]
         ext = _make_extractor(sections, texts, paper_sections=paper_sections)
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.INFO):
             cutoff = ext.locator.get_cutoff_index()
         assert cutoff == 4
         assert any(
             "DISCUSSION" in r.message and "10" in r.message and "4" in r.message
             for r in caplog.records
-            if r.levelno == logging.WARNING
+            if r.levelno == logging.INFO
         )
 
     def test_no_match_uses_setting(self, monkeypatch):

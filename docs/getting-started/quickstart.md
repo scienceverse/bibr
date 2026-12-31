@@ -33,8 +33,8 @@ For a Python project, use `uv add bibr` and prefix the commands below with
 ## 2. Chew a paper
 
 Start with the included synthetic PDF. On first use, bibr downloads its
-models from Hugging Face. To preview the downloads before you start,
-run `bibr chew --sample --dry-run`.
+models from Hugging Face. To see which ones and how large they are, run
+`bibr models`.
 
 ```bash
 bibr chew --sample -o sample.json
@@ -72,7 +72,15 @@ bibr references sample.json -o refs.bib
 ```
 
 This writes ten entries in BibTeX. Use `refs.ris` for RIS or `refs.json`
-for CSL-JSON.
+for CSL-JSON. Zotero imports all three.
+
+**List the statistics** with their sentences for Excel or LibreOffice.
+
+```bash
+bibr statistics sample.json -o statistics.csv
+```
+
+[A spreadsheet of the statistics](output.md#a-spreadsheet-of-the-statistics) explains the columns.
 
 **Try your own paper.** Replace `paper.pdf` with the path to your file.
 
@@ -96,6 +104,7 @@ The same command reads Word (`.docx`), JATS XML, HTML and ePub files directly.
 | Preview the plan without processing the paper | `bibr chew paper.pdf --dry-run` |
 | See more detail while bibr runs | `bibr chew paper.pdf -v` |
 | Export all reference lists from a folder of results | `bibr references results/ -o refs.bib` |
+| List all p-values from a folder of results in a spreadsheet | `bibr statistics results/ -o p-values.csv --p-values` |
 | Save Parquet tables for pandas, DuckDB or R | `bibr tables results/ --out tables/` |
 | Process a large folder and resume after an interruption | `bibr batch papers/ --out corpus/` |
 | Export the latest paper JSON files from that batch | `bibr export-json corpus/ -o exports/` |

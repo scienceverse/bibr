@@ -489,10 +489,10 @@ class RefLocator:
                     if cap > 0 and cutoff > cap:
                         # A late cutoff means the earlier IMRaD headers were
                         # misclassified: the first-matching type is deep in the
-                        # body. Cap the front-matter slice and surface it — this
+                        # body. Cap the front-matter slice and note it (``-v``) — this
                         # is the observability signal for early-section
                         # classification failure.
-                        logger.warning(
+                        logger.info(
                             "Core-metadata cutoff for %s at iloc %d exceeds cap; "
                             "capping to %d (early section classification likely failed).",
                             section_type.name,

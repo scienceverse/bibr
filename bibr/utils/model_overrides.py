@@ -157,6 +157,95 @@ MODEL_SETTINGS: tuple[ModelSetting, ...] = (
 )
 _BY_ENV = {spec.env: spec for spec in MODEL_SETTINGS}
 
+#: Names that were a model setting's default in an earlier release. A settings file written
+#: then keeps naming that model after an update (``bibr setup`` wrote ``WTPSPLIT_MODEL``
+#: down up to 0.9.6), so ``bibr doctor`` points it out. Add a name here when a default changes.
+FORMER_DEFAULTS: dict[str, frozenset[str]] = {
+    "WTPSPLIT_MODEL": frozenset({"sat-6l-sm"}),
+    "LAYOUT_MODEL_ID": frozenset({"PaddlePaddle/PP-DocLayoutV3_safetensors"}),
+    "OCR_PADDLE_MODEL": frozenset({"PaddlePaddle/PaddleOCR-VL-1.6"}),
+    "OCR_PADDLE_MLX_MODEL": frozenset({"olragon/PaddleOCR-VL-1.6-8bit"}),
+    "OCR_PADDLE_RAPID_MLX_MODEL": frozenset({"olragon/PaddleOCR-VL-1.6-8bit"}),
+    "OCR_TABLE_SPECIALIST_MODEL_ID": frozenset(
+        {"Xenova/table-transformer-structure-recognition-v1.1-all"}
+    ),
+    "NER_PARSER_CKPT": frozenset(
+        {
+            "scienceverse/bibr-parser-v4-5-gold",
+            "scienceverse/bibr-parser-v5-1-ultrabert",
+            "scienceverse/bibr-parser-v7-mmbert-small",
+        }
+    ),
+    "REF_GEOM_TAGGER_MODEL_ID": frozenset({"scienceverse/bibr-ref-line-tagger-v1"}),
+    "REF_TEXT_SEG_MODEL_ID": frozenset({"scienceverse/bibr-ref-text-segmenter-v1"}),
+    "ML_FRONT_ROLE_MODEL_ID": frozenset({"scienceverse/bibr-front-role-v1"}),
+    "ML_STATEMENT_TAGGER_MODEL_ID": frozenset({"scienceverse/bibr-statement-tagger-v1"}),
+    "ML_SECTION_CLASSIFIER_MODEL_ID": frozenset(
+        {
+            "scienceverse/bibr-section-classifier",
+            "scienceverse/bibr-section-classifier-v6-mmbert-base",
+        }
+    ),
+}
+
+#: The commits that earlier releases pinned their models to. A settings file can keep one of
+#: them, with the name of the old model or alone. Add the old commit here when a pin changes.
+FORMER_REVISIONS: frozenset[str] = frozenset(
+    {
+        "2bcb16a65f5128fd9e61ac6c503204721cf01ce0",  # layout, ONNX
+        "97d101e6db2642e162a1d05392d1b0231c91033e",  # layout
+        "66317acc4c9fc17bd154591ce650735cd2855f3e",  # PaddleOCR-VL
+        "76c3afa174a0f36bafa9438934f57dcdb6e486a5",  # tables
+        "ee1a83db01ce947e3a5eb87dfde7221328f4b207",  # section classifier
+        "cf7c2d8530f8b596ccb0a4c67c1db82537121100",
+        "d6db9e633be995d15de75aad72d35c078ee8fd6a",
+        "6046171b3198a255acb1f07f81a586a32f399ac4",  # paper classifier
+        "600ef07f7e03a6d20e15da9bb28c6ed5b3eb45d3",
+        "a1d0b7f239953f9ad8dc1971b750e56c00b6267f",
+        "7f01b57e1999d93cb5f17895ed10fdfa27cf6e0b",  # front-role classifier
+        "a1fd66375f44a2db954fd8da66460cd527caca41",
+        "13a0f5c386ea9325e9197d789a93c2c39fdf336a",  # front-matter tagger
+        "b446f943102918b0cca34208296d787fc1e379bc",  # statement tagger
+        "4d1702e2c766d96c8887bd4b30ef56637aa9b32c",  # reference segmenter
+        "b0effede946cda95302efac0b0b1232cf361cf62",  # reference line tagger
+        "3c36a8c88acf57bbe6f76f0effe5cd0f63b883fd",  # reference text segmenter
+        "ff50a83e7f5b73dcf6f8f973a1a6e3847ec429e6",  # reference parser
+        "97b06cc7dd6511bdd53f8855c93a29020231d215",
+        "1045dc083ac10fc50bba2feedd3d8d3f06fdbad7",
+    }
+)
+
+#: Where the settings hold the models that :data:`MODEL_SETTINGS` leaves out.
+_OTHER_MODELS: dict[str, tuple[str, ...]] = {
+    "WTPSPLIT_MODEL": ("WTPSPLIT_MODEL",),
+    "LAYOUT_MODEL_ID": ("layout", "model_id"),
+    "OCR_PADDLE_MODEL": ("ocr", "paddle_model"),
+    "OCR_PADDLE_MLX_MODEL": ("ocr", "paddle_mlx_model"),
+    "OCR_PADDLE_RAPID_MLX_MODEL": ("ocr", "paddle_rapid_mlx_model"),
+    "OCR_TABLE_SPECIALIST_MODEL_ID": ("ocr", "table_specialist_model_id"),
+}
+
+#: The setting that pins each model to a commit, with the setting that names the model.
+REVISION_SETTINGS: dict[str, tuple[tuple[str, ...], str]] = {
+    "LAYOUT_MODEL_REVISION": (("layout", "model_revision"), "LAYOUT_MODEL_ID"),
+    "LAYOUT_ONNX_REVISION": (("layout", "onnx_revision"), "LAYOUT_ONNX_MODEL_ID"),
+    "OCR_PADDLE_REVISION": (("ocr", "paddle_revision"), "OCR_PADDLE_MODEL"),
+    "OCR_FORMULA_SPECIALIST_REVISION": (
+        ("ocr", "formula_specialist_revision"),
+        "OCR_FORMULA_SPECIALIST_MODEL_ID",
+    ),
+    "OCR_TABLE_SPECIALIST_REVISION": (
+        ("ocr", "table_specialist_revision"),
+        "OCR_TABLE_SPECIALIST_MODEL_ID",
+    ),
+    "WTPSPLIT_MODEL_REVISION": (("WTPSPLIT_MODEL_REVISION",), "WTPSPLIT_MODEL"),
+    **{
+        "_".join(spec.revision_attr).upper(): (spec.revision_attr, spec.env)
+        for spec in MODEL_SETTINGS
+        if spec.revision_attr is not None
+    },
+}
+
 _HASH_CHUNK = 1 << 20
 NOT_USED = "not used in this run"
 
@@ -209,6 +298,47 @@ def is_model_override(settings: Any, env: str) -> bool:
     if spec.revision_attr is None:
         return False
     return revision != (_text(_default(spec.revision_attr)))
+
+
+def outdated_models(settings: Any) -> list[tuple[str, str]]:
+    """``(setting, value)`` for each setting that still names an earlier release's default.
+
+    A commit counts only where the model's own name is not outdated already: the two
+    lines belong together and are one thing to say.
+    """
+    named = (
+        (env, _text(_read(settings, _OTHER_MODELS.get(env) or _BY_ENV[env].attr)))
+        for env in FORMER_DEFAULTS
+    )
+    found = [(env, value) for env, value in named if value and value in FORMER_DEFAULTS[env]]
+    models = {env for env, _value in found}
+    pinned = (
+        (env, _text(_read(settings, attr)))
+        for env, (attr, model) in REVISION_SETTINGS.items()
+        if model not in models
+    )
+    return found + [(env, value) for env, value in pinned if value in FORMER_REVISIONS]
+
+
+def table_model(settings: Any) -> tuple[str, str]:
+    """``(repo or path, revision)`` of the table model that a run loads.
+
+    Settings from 0.9.x can still name the table model of that time, or only its commit.
+    This version cannot load that model, so it takes its own.
+    """
+    from bibr.config import OcrOptions
+
+    fields = OcrOptions.model_fields
+    own = (
+        fields["table_specialist_model_id"].default,
+        fields["table_specialist_revision"].default,
+    )
+    name = getattr(settings.ocr, "table_specialist_model_id", own[0])
+    revision = getattr(settings.ocr, "table_specialist_revision", own[1])
+    former = name in FORMER_DEFAULTS["OCR_TABLE_SPECIALIST_MODEL_ID"]
+    if former or (name == own[0] and revision in FORMER_REVISIONS):
+        return own
+    return name, revision
 
 
 def model_overrides(settings: Any) -> list[ModelSetting]:
@@ -641,7 +771,9 @@ def _check_onnx(spec: ModelSetting, value: str, settings: Any = None) -> None:
         raise ConfigurationError(f"the bundle lacks {', '.join(missing)}")
     if spec.env == "ML_STATEMENT_TAGGER_MODEL_ID":
         from bibr.statement_tagger.runtime import StatementTagger, StatementTaggerError
+        from bibr.utils.onnx_providers import import_onnxruntime
 
+        import_onnxruntime("The statement tagger")
         try:
             StatementTagger(bundle, threads=1)  # reads the manifest, opens the graph, runs it once
         except StatementTaggerError as exc:
@@ -711,14 +843,15 @@ def text_segmenter_conflict(settings: Any) -> str | None:
     )
 
 
-def load_model_override(settings: Any, env: str, *, memory_mode: str | None = None) -> None:
-    """Load the model of ``env`` as the run loads it, probe included.
+def load_model_override(settings: Any, env: str, *, memory_mode: str | None = None) -> object:
+    """Load the model of ``env`` as the run loads it, probe included, and return it.
 
     The reference models, the front-role classifier, the front-matter tagger
     and the statement tagger stay in their loaders' process caches, so the run that follows does not
     load them again; a classifier is loaded on the CPU and released (the
     pipeline places it). Raises what the loader raises: for an override, a
-    :class:`~bibr.exceptions.ModelOverrideError` for any failure.
+    :class:`~bibr.exceptions.ModelOverrideError` for any failure. A shipped model that
+    the run can do without comes back as ``None`` when it cannot be loaded.
     """
     if env in _TORCH_CLASSIFIERS:
         import importlib
@@ -742,35 +875,32 @@ def load_model_override(settings: Any, env: str, *, memory_mode: str | None = No
             if (strict := override_load_error(settings, env, exc)) is not None:
                 raise strict from exc
             raise
-        del model
-        return
+        return model
     if env == "ML_FRONT_ROLE_MODEL_ID":
         from bibr.extract.front_role import load_front_role_classifier
 
-        load_front_role_classifier(settings)
-        return
+        return load_front_role_classifier(settings)
     if env == "ML_FRONT_TAGGER_MODEL_ID":
         from bibr.front_tagger.runtime import load_front_tagger
 
-        load_front_tagger(settings)
-        return
+        return load_front_tagger(settings)
     if env == "ML_STATEMENT_TAGGER_MODEL_ID":
         from bibr.statement_tagger.pipeline import get_statement_tagger
 
-        get_statement_tagger(settings)
-        return
+        return get_statement_tagger(settings)
     from bibr.extract import ref_extractor
 
     if env == "NER_PARSER_CKPT":
-        ref_extractor._get_ner_parser(settings, memory_mode)
-    elif env == "NER_SEG_CKPT":
-        ref_extractor._get_ner_segmenter(settings)
-    elif env == "REF_GEOM_SEG_MODEL_ID":
-        ref_extractor._get_geom_segmenter(settings)
-    elif env == "REF_GEOM_TAGGER_MODEL_ID":
-        ref_extractor._get_geom_tagger(settings)
-    elif env == "REF_TEXT_SEG_MODEL_ID":
-        ref_extractor._get_text_segmenter(settings)
+        return ref_extractor._get_ner_parser(settings, memory_mode)
+    if env == "NER_SEG_CKPT":
+        return ref_extractor._get_ner_segmenter(settings)
+    if env == "REF_GEOM_SEG_MODEL_ID":
+        return ref_extractor._get_geom_segmenter(settings)
+    if env == "REF_GEOM_TAGGER_MODEL_ID":
+        return ref_extractor._get_geom_tagger(settings)
+    if env == "REF_TEXT_SEG_MODEL_ID":
+        return ref_extractor._get_text_segmenter(settings)
+    raise ValueError(f"{env} names no model")
 
 
 def _problem(spec: ModelSetting, value: str, exc: BaseException) -> str:
@@ -984,6 +1114,7 @@ def is_finite_number(value: Any) -> bool:
 
 
 __all__ = [
+    "FORMER_DEFAULTS",
     "MODEL_SETTINGS",
     "NOT_USED",
     "INFERENCE_FAILURE_LIMIT",
@@ -1002,6 +1133,7 @@ __all__ = [
     "note_inference_failure",
     "note_inference_success",
     "onnx_bundle_files",
+    "outdated_models",
     "override_failure_scope",
     "override_load_error",
     "paper_scope",

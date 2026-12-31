@@ -120,6 +120,13 @@ class ResolvedRunConfig:
             stages.remove("enrich")
         return stages
 
+    def stage_labels(self) -> dict[str, str] | None:
+        """Names of steps that differ from the usual ones in this run."""
+        # No OCR model runs on the text-layer route; the step only reads the PDF.
+        if self.ocr_backend == "text-layer":
+            return {"ocr": "Reading the PDF text layer"}
+        return None
+
 
 def resolve_run_config(args) -> ResolvedRunConfig:
     """Derive the pipeline run configuration from parsed ``chew`` args.
@@ -130,7 +137,11 @@ def resolve_run_config(args) -> ResolvedRunConfig:
     ``--ocr-model``/``--ocr-profile``).
     """
     from bibr.config import snapshot_settings
-    from bibr.ocr.registry import TEXT_LAYER_BACKEND, resolve_backend_candidates
+    from bibr.ocr.registry import (
+        TEXT_LAYER_BACKEND,
+        first_startable,
+        resolve_backend_candidates,
+    )
     from bibr.run_mode import resolve_ocr_request, resolve_run_mode
 
     settings = snapshot_settings()
@@ -201,9 +212,10 @@ def resolve_run_config(args) -> ResolvedRunConfig:
 
     chunk_size = args.batch_size if args.batch_size > 0 else _auto_batch_size(memory_mode)
 
-    summary_candidate = resolve_backend_candidates(
-        ocr_backend, settings, llm_backend=server_llm_backend
-    )[0]
+    candidates = resolve_backend_candidates(ocr_backend, settings, llm_backend=server_llm_backend)
+    summary_candidate = candidates[0]
+    if len(candidates) > 1:
+        summary_candidate = first_startable(candidates) or summary_candidate
     return ResolvedRunConfig(
         ocr_backend=ocr_backend,
         memory_mode=memory_mode,
@@ -334,10 +346,8 @@ def _preflight_local_backend(backend: str) -> str | None:
     problem = _local_llm_backend_blocker(backend)
     if problem is None and backend == "llama-cpp":
         from bibr.local.llama_cpp import (
-            cuda_steering_hint,
             find_llama_server,
             install_hint,
-            probe_backend_kind,
             probe_gpu_backend,
         )
 
@@ -346,23 +356,14 @@ def _preflight_local_backend(backend: str) -> str | None:
             return None
         # Soft check only — CPU builds are usable but painfully slow; surface
         # that at doctor time rather than hard-failing preflight (users may be
-        # smoke-testing install order before swapping in a CUDA binary).
-        gpu = probe_gpu_backend(prefix)
-        if gpu is False:
+        # smoke-testing install order before swapping in a GPU build).
+        if probe_gpu_backend(prefix) is False:
             import logging
 
             logging.getLogger(__name__).warning(
                 "llama.cpp appears to be a CPU-only build; OCR/LLM will be very slow. %s",
                 install_hint(),
             )
-        else:
-            # Not CPU-only: the Vulkan build runs but is slower than CUDA on
-            # NVIDIA for bibr's prefill-heavy workload — nudge toward CUDA.
-            steer = cuda_steering_hint(probe_backend_kind(prefix))
-            if steer is not None:
-                import logging
-
-                logging.getLogger(__name__).warning("%s", steer)
     return problem
 
 
@@ -414,19 +415,20 @@ def _local_llm_backend_blocker(backend: str) -> str | None:
 
         unavailable_reason = vllm_mlx_unavailable_reason()
         if unavailable_reason is not None:
+            from bibr.utils.extras import install_hint as extra_hint
+
             return (
                 "vllm-mlx backend selected but not installed or incomplete "
-                f"({unavailable_reason}). Install with: "
-                "uv sync --extra local-mlx  (or uv pip install vllm-mlx)."
+                f"({unavailable_reason}). Install with: {extra_hint('local-mlx')}."
             )
     if backend == "rapid-mlx":
-        from bibr.local.rapid_mlx import rapid_mlx_unavailable_reason
+        from bibr.local.rapid_mlx import rapid_mlx_install_command, rapid_mlx_unavailable_reason
 
         unavailable_reason = rapid_mlx_unavailable_reason()
         if unavailable_reason is not None:
             return (
                 "rapid-mlx backend selected but the launcher is not available "
-                f"({unavailable_reason}). Install with: pip install 'rapid-mlx[guided]'."
+                f"({unavailable_reason}). Install with: {rapid_mlx_install_command()}."
             )
     return None
 
@@ -516,12 +518,13 @@ def _preflight_model_overrides(
     mode, ``--no-llm``, ``--refs`` and ``--ref-seg``), a local path or a Hub
     id, is loaded here as the run loads it, probe included; with every model
     setting at its default nothing is. An override this run never asks is not
-    loaded: ``warn`` receives one line for it, naming the setting and why.
+    loaded: ``warn`` receives one line for it, naming the setting and why. It
+    also receives one for a setting that names the default of an earlier bibr.
     ``load=False`` (a plan) checks the settings and loads and fetches nothing.
     """
     from bibr.config import Settings, snapshot_settings
     from bibr.run_mode import run_settings
-    from bibr.utils.model_overrides import check_model_overrides
+    from bibr.utils.model_overrides import check_model_overrides, outdated_models
 
     try:
         settings = run_settings(
@@ -542,8 +545,18 @@ def _preflight_model_overrides(
         memory_mode=getattr(config, "memory_mode", None),
         no_llm=getattr(config, "no_llm", False) is True,
     )
-    for line in warnings:
-        if warn is not None:
+    if warn is not None:
+        for env, value in outdated_models(settings):
+            replaced = (
+                "This version cannot use it and reads tables with its own. "
+                if env.startswith("OCR_TABLE_SPECIALIST_")
+                else ""
+            )
+            warn(
+                f"{env}={value} is the model of an earlier bibr. {replaced}"
+                "bibr doctor says where it is set."
+            )
+        for line in warnings:
             warn(f"Model override: {line}")
     if not problems:
         return None
@@ -655,7 +668,7 @@ def _ocr_runtime_blocker(ocr_backend: str, *, llm_backend: str | None = None) ->
     ``bibr.ocr.registry.automatic_backend_names``).
     """
     from bibr.config import Settings
-    from bibr.ocr.registry import resolve_backend_candidates
+    from bibr.ocr.registry import LOCAL_OCR_SETUP_URL, resolve_backend_candidates
 
     candidates = resolve_backend_candidates(ocr_backend, Settings, llm_backend=llm_backend)
     blockers: list[str] = []
@@ -671,11 +684,13 @@ def _ocr_runtime_blocker(ocr_backend: str, *, llm_backend: str | None = None) ->
         "backend (--ocr gemini|openai|anthropic), or read born-digital PDFs from their "
         "text layer without OCR (--ocr text-layer, or OCR_FALLBACK_TO_TEXT_LAYER=auto)."
     )
+    steps = f"Setup, step by step: {LOCAL_OCR_SETUP_URL}"
     if len(blockers) == 1 and ocr_backend != "paddle":
-        return f"OCR backend cannot start here — {blockers[0]}. {alternatives}"
+        return f"OCR backend cannot start here — {blockers[0]}.\n{steps}\n{alternatives}"
     listed = "\n".join(f"  - {blocker}" for blocker in blockers)
     return (
-        f"No local OCR runtime can start on this machine for PDF input:\n{listed}\n{alternatives}"
+        f"No local OCR runtime can start on this machine for PDF input:\n{listed}\n"
+        f"{steps}\n{alternatives}"
     )
 
 
@@ -700,8 +715,10 @@ def _preflight_opencv() -> tuple[str, str] | None:
     reason = _opencv_unavailable_reason()
     if reason is None:
         return None
+    from bibr.utils.extras import uv_tool_hint
+
     repair = (
-        "uv sync --extra torch"
+        uv_tool_hint("torch") or "uv sync --extra torch"
         if "not installed" in reason
         else "uv pip install --reinstall opencv-python-headless"
     )

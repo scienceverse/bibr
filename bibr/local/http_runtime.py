@@ -45,6 +45,41 @@ def pause_startup_poll(
     check_startup_stop(stop_event, server_label)
 
 
+#: How often a managed server that is still starting says so.
+_STARTUP_NOTE_S = 60.0
+
+
+class StartupNotes:
+    """Logs once a minute that a managed server is still starting.
+
+    A first start downloads the model, and a small computer needs minutes to load it.
+    Without a line in between, the run looked stuck. The caller passes its own logger,
+    because the terminal shows the INFO lines of the server modules only.
+    """
+
+    def __init__(
+        self, log: logging.Logger, server_label: str, *, deadline: float, timeout: float
+    ) -> None:
+        self._log = log
+        self._label = server_label
+        self._timeout = timeout
+        self._started = self._last = deadline - timeout
+
+    def tick(self) -> None:
+        """Call this on every poll; it logs when the next note is due."""
+        now = time.monotonic()
+        if now - self._last < _STARTUP_NOTE_S:
+            return
+        self._last = now
+        self._log.info(
+            "%s is still starting after %.0f min (bibr waits up to %.0f min). "
+            "The first start also downloads the model.",
+            self._label,
+            (now - self._started) / 60,
+            self._timeout / 60,
+        )
+
+
 # Rate limit applied to a managed local LLM server bibr started itself.
 # ``LLM_RATE_LIMIT_RPM``'s 60 default guards a cloud provider's quota; against
 # our own server there is no external budget to protect, and at roughly 5-8
@@ -68,6 +103,18 @@ def new_server_api_key() -> str:
     user cannot drive the server bibr started.
     """
     return secrets.token_urlsafe(32)
+
+
+#: Not one of the loggers that speak up without ``-v``, as those of the servers do.
+_command_logger = logging.getLogger("bibr.local.server_command")
+
+
+def log_server_start(
+    log: logging.Logger, server: str, command: list[str], log_file: Path | None
+) -> None:
+    """Say that *server* starts, and where its log is; its command line only with ``-v``."""
+    log.info("Starting %s (its log: %s)", server, log_file)
+    _command_logger.info("%s: %s", server, " ".join(command))
 
 
 def env_with_api_key(variable: str, api_key: str) -> dict[str, str]:
@@ -96,6 +143,43 @@ def vllm_sleep_mode_enabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+# Substrings (lowercased) in uv stderr indicating the isolated tool environment
+# or one of its wheels is missing from uv's local cache when UV_OFFLINE=1 is set.
+UV_OFFLINE_CACHE_MISS_MARKERS = (
+    "network was disabled",
+    "network connectivity is disabled",
+    "wasn't found in the cache",
+    "offline mode",
+    "unavailable because the network",
+    "not found in the cache",
+    "no solution found when resolving",
+)
+
+
+def is_uv_offline_cache_miss(exc: BaseException) -> bool:
+    """Whether *exc* indicates ``uv`` could not resolve/fetch a tool while ``UV_OFFLINE=1``."""
+    text = str(exc).lower()
+    return any(marker in text for marker in UV_OFFLINE_CACHE_MISS_MARKERS)
+
+
+def use_cached_models_without_hub(env: dict[str, str]) -> None:
+    """Set offline mode in *env*, a server's environment, when Hugging Face cannot be reached.
+
+    vLLM and SGLang ask it for the files of a model at each start, also when the cache
+    has all of them, and give up without an answer.
+    """
+    from bibr.utils import hf_cache
+
+    if not hf_cache.hub_offline():
+        if hf_cache.hub_answers():
+            return
+        logger.info("Hugging Face does not answer: the server uses the models on this computer")
+        env["HF_HUB_OFFLINE"] = "1"
+        env.setdefault("UV_OFFLINE", "1")
+        return
+    env["HF_HUB_OFFLINE"] = "1"
+
+
 def vllm_server_env(api_key: str, *, enable_sleep_mode: bool = False) -> dict[str, str]:
     """Environment for a managed vLLM server: its key, venv bin on PATH, and usage stats off.
 
@@ -119,6 +203,7 @@ def vllm_server_env(api_key: str, *, enable_sleep_mode: bool = False) -> dict[st
         env["PATH"] = f"{bin_dir}{os.pathsep}{current_path}" if current_path else bin_dir
     if enable_sleep_mode:
         env["VLLM_SERVER_DEV_MODE"] = "1"
+    use_cached_models_without_hub(env)
     return env
 
 

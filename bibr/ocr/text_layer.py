@@ -1814,8 +1814,8 @@ def _finish_read(result: TextLayerRead) -> TextLayerRead:
         result.warnings.append(
             ProcessingWarning(
                 WarningCode.TEXT_LAYER_TABLE_REBUILT,
-                f"{result.tables_rebuilt} table(s) were rebuilt from text-layer glyph "
-                "positions, not read by an OCR model",
+                f"{result.tables_rebuilt} table(s) were rebuilt from the positions of the "
+                "words on the page, not read by a table model",
             )
         )
     if result.formulas_read:

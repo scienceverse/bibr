@@ -27,6 +27,8 @@ import warnings
 from typing import NoReturn
 
 from bibr.exceptions import BibrError, ConfigurationError
+from bibr.utils.current_paper import named
+from bibr.utils.hf_cache import TOKEN_ADVICE, DropFilter, hide_token_advice
 
 # Lazy re-exports: importing ``bibr.local.cli`` (e.g. ``bibr --version`` or
 # ``bibr --help``) no longer pulls ``rich``, ``doctor``, ``dry_run``,
@@ -170,7 +172,7 @@ class _ShowOnceFilter(logging.Filter):
 
 
 #: Messages that are advice repeated by every client of a library, shown once.
-_REPEATED_ADVICE = ("unauthenticated requests",)
+_REPEATED_ADVICE = (TOKEN_ADVICE,)
 
 #: Loggers that stay at INFO without ``-v``: the managed OCR and LLM servers,
 #: whose start-up can take minutes and would otherwise look like a hang.
@@ -210,19 +212,7 @@ class _QuietFormatter(logging.Formatter):
             glyph = ui_mod.SEP
         # The message only: a traceback logged beside it (``exc_info``) is for
         # ``-v``, and the command reports the failure itself in one line.
-        return f"{ui_mod.INDENT}{glyph} {record.getMessage()}"
-
-
-class _DropFilter(logging.Filter):
-    """Drop every record whose message contains one of the markers."""
-
-    def __init__(self, *markers: str) -> None:
-        super().__init__()
-        self._markers = markers
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        message = record.getMessage()
-        return not any(marker in message for marker in self._markers)
+        return f"{ui_mod.INDENT}{glyph} {named(record.getMessage())}"
 
 
 def _configure_logging(verbosity: int) -> None:
@@ -259,10 +249,8 @@ def _configure_logging(verbosity: int) -> None:
         # Hugging Face's advice to set a token is not something a first run
         # needs to act on: anonymous downloads of the public models work.
         for installed in logging.getLogger().handlers:
-            installed.addFilter(_DropFilter(*_REPEATED_ADVICE))
-        # huggingface_hub prints through a handler of its own, which the filter
-        # above never sees; the logger that emits the advice takes one too.
-        logging.getLogger("huggingface_hub.utils._http").addFilter(_DropFilter(*_REPEATED_ADVICE))
+            installed.addFilter(DropFilter(*_REPEATED_ADVICE))
+        hide_token_advice()
         warnings.filterwarnings("ignore", message=".*unauthenticated requests.*")
         # torch prints this from its own import when the installed wheel and the
         # NVIDIA driver disagree; the device bibr then uses is reported by the
@@ -486,6 +474,8 @@ def _main():
     # path (chew catches it inside its own BibrError handler; doctor degrades it
     # into a failed check itself and never re-raises).
     try:
+        if args.command in ("chew", "batch"):
+            _resolve("ui").starting()
         if args.command == "chew":
             try:
                 asyncio.run(_resolve("_run_process")(args))
@@ -523,6 +513,15 @@ def _main():
                 sys.exit(1)
         elif args.command == "doctor":
             _resolve("_run_doctor")()
+        elif args.command == "models":
+            from bibr.local.cli.models import run_models
+
+            try:
+                sys.exit(run_models(args))
+            except KeyboardInterrupt:  # what is here stays; the next try goes on from there
+                _print_error("Interrupted.")
+                signum = _terminating_signal()
+                sys.exit(128 + signum if signum else 130)
         elif args.command == "ref-model":
             from pathlib import Path
 
@@ -556,15 +555,20 @@ def _main():
             from bibr.local.cli.references import run_references
 
             sys.exit(run_references(args))
+        elif args.command == "statistics":
+            from bibr.local.cli.statistics_csv import run_statistics
+
+            sys.exit(run_statistics(args))
         elif args.command == "mcp":
             try:
                 from bibr.mcp_server import run_mcp
             except ModuleNotFoundError as e:
                 if e.name and e.name.split(".")[0] == "mcp":
+                    from bibr.utils.extras import install_hint
+
                     _print_error(
-                        "bibr mcp requires the optional 'mcp' dependency — install it "
-                        "with: uv tool install 'bibr[mcp]' "
-                        "(in a source checkout: uv sync --extra mcp)."
+                        "bibr mcp requires the optional 'mcp' dependency. "
+                        f"Install it with: {install_hint('mcp')}"
                     )
                     sys.exit(1)
                 raise

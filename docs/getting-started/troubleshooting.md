@@ -10,7 +10,7 @@ In a uv project, prefix each command with `uv run`.
 ## A scanned PDF stops with "no usable text layer"
 
 ```text
-  ✗ scan.pdf: no usable text layer: only 0/1 text regions could be read from the PDF text layer (0% < 50% threshold; 1 of 1 pages: no text layer (a scanned page)). This looks like a scanned PDF, or one whose fonts carry no usable text, and needs an OCR backend. Use --ocr paddle for local OCR, --ocr-url for your server or --ocr anthropic to send page images to Anthropic. See https://bibr.org/guides/configuration/#ocr-backends
+  ✗ scan.pdf: no usable text layer: only 0/1 text regions could be read from the PDF text layer (0% < 50% threshold; 1 of 1 pages: no text layer (a scanned page)). This looks like a scanned PDF, or one whose fonts carry no usable text, and needs an OCR backend. Use --ocr local to read it on this computer, --ocr-url for your server or --ocr anthropic to send page images to Anthropic. See https://bibr.org/guides/scans/
          A scanned PDF needs an OCR backend; see which can run here with: bibr doctor
 ```
 
@@ -18,11 +18,12 @@ In a uv project, prefix each command with `uv run`.
 only page images. A PDF with broken font encoding can produce the same error.
 The command exits with status 1.
 
-**Fix.** Try a copy with selectable text or choose an [OCR backend](../guides/configuration.md#ocr-backends).
+**Fix.** Try a copy with selectable text or choose one of these ways.
 
-- **Local OCR.** Run `bibr chew scan.pdf --standard --ocr paddle` to read
+- **Local OCR.** Run `bibr chew scan.pdf --standard --ocr local` to read
   the page images with a local OCR model and extract metadata without LLM
-  checks. See [Windows and GPU setups](../guides/windows-gpu.md).
+  checks. [Read scanned PDFs](../guides/scans.md) shows what to install first, and
+  how long a page takes with and without a graphics card.
 - **Your server.** Point `--ocr-url` at an [OCR server you run](../guides/deployment.md).
 - **Cloud OCR.** For example, install the `anthropic` extra, set
   `ANTHROPIC_API_KEY` and run `bibr chew scan.pdf --ocr anthropic`.
@@ -35,11 +36,23 @@ The command exits with status 1.
 
 Word, JATS, HTML and ePub files never need OCR.
 
+## "File is password-protected"
+
+**Why.** The file opens only with a password, and bibr has no option for one.
+
+**Fix.** Save a copy without the password. This works on your own computer, without internet.
+
+- **PDF.** Open it in your browser and enter the password. Print it, and choose "Save as
+  PDF" in place of a printer. Check that you can still select the text of the copy.
+- **Word.** Open it, then choose File > Info > Protect Document > Encrypt with Password,
+  delete the password and save a copy.
+
 ## "No local OCR runtime can start on this machine"
 
 ```text
   ✗ No local OCR runtime can start on this machine for PDF input:
-  - glm-llama: llama.cpp is not installed. Install a CUDA (or Vulkan) build of llama.cpp from https://github.com/ggml-org/llama.cpp/releases (extract so `llama-server` is on PATH), or build from source with GGML_CUDA=ON. CPU-only builds work but are very slow for OCR/LLM.
+  - glm-llama: llama.cpp is not installed. Install with: curl -LsSf https://llama.app/install.sh | sh  (llama.cpp's own installer).
+Setup, step by step: https://bibr.org/guides/scans/
 Alternatives: point --ocr-url at an external OCR server, use a cloud vision backend (--ocr gemini|openai|anthropic), or read born-digital PDFs from their text layer without OCR (--ocr text-layer, or OCR_FALLBACK_TO_TEXT_LAYER=auto).
 ```
 
@@ -51,9 +64,9 @@ OCR. `--llm` alone leaves the default PDF reader on the text layer.
 
 **Fix.** For a PDF with selectable text, add `--no-ocr`. To keep authors
 and references without LLM checks, use `--standard`. Check
-`bibr config show --sources` for unexpected settings. For scans, see
-[local OCR setup](../guides/windows-gpu.md) or
-[alternative OCR backends](../guides/configuration.md#ocr-backends).
+`bibr config show --sources` for unexpected settings. For scans, follow
+[Read scanned PDFs](../guides/scans.md) or choose another
+[OCR backend](../guides/configuration.md#ocr-backends).
 
 ## A run uses XL mode when you expected standard mode
 
@@ -134,11 +147,26 @@ On a CPU, the first run also writes optimised copies of the model graphs to
 The terminal shows a progress bar during downloads. When you pipe output,
 the same stage can appear to sit still until the download finishes.
 
-**Fix.** Check `bibr chew paper.pdf --dry-run` before you start. It lists
-each model as cached or `will download`, with an estimated size, and says
-which ones are downloaded only if a paper needs them. Local OCR
-and LLM weights can add several GB. The first server startup can also take
-minutes. Later runs reuse the cached models.
+**Fix.** Run `bibr models download` once. It fetches all models with a progress
+bar, and later runs start without a download. `bibr models` lists them, with
+their sizes and which ones are on your computer. Local OCR and LLM weights can
+add several GB. The first server startup can also take minutes.
+
+## "HF_HUB_OFFLINE is set, so nothing can be downloaded"
+
+**Why.** The setting `HF_HUB_OFFLINE` keeps bibr from downloading models, and one
+is missing, for example after an update.
+
+**Fix.** Turn it off once, fetch the models, and turn it on again:
+
+```bash
+bibr config set --global HF_HUB_OFFLINE false
+bibr models download
+bibr config set --global HF_HUB_OFFLINE true
+```
+
+If bibr says that your environment has its own value, unset that variable in your
+shell first. See [Work without internet](../guides/offline.md).
 
 ## "You are sending unauthenticated requests to the HF Hub"
 

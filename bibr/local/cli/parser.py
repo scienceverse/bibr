@@ -214,6 +214,7 @@ def _describe_usage_error(parser: argparse.ArgumentParser, message: str) -> tupl
 
 #: Every ``--ocr`` value. The help text groups them; argparse checks against this.
 OCR_BACKEND_CHOICES = [
+    "local",
     "paddle",
     "paddle-vllm",
     "paddle-sglang",
@@ -231,6 +232,13 @@ OCR_BACKEND_CHOICES = [
 ]
 
 LLM_BACKEND_CHOICES = ["cloud", "local", "vllm", "vllm-mlx", "rapid-mlx", "llama-cpp", "llmster"]
+
+
+def _ocr_backend(name: str) -> str:
+    """Read an ``--ocr`` value; ``local`` is the plain name of the automatic selector."""
+    from bibr.ocr.registry import requested_backend
+
+    return requested_backend(name)
 
 
 def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
@@ -402,15 +410,17 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
         "--ocr",
         nargs="?",
         const="auto",
+        type=_ocr_backend,
         choices=[*OCR_BACKEND_CHOICES, "auto"],
         metavar="BACKEND",
         default=None,
         help=(
-            "Use OCR_BACKEND or paddle. Does not enable the LLM. "
+            "Read page images with OCR: with OCR_BACKEND, or local if none is set. Does "
+            "not enable the LLM. local: a model on this computer; bibr picks PaddleOCR-VL "
+            "or GLM-OCR to suit it ('paddle' means the same). anthropic, "
+            "gemini, openai: a cloud vision model (page images leave this machine). "
             "text-layer: no OCR model, reads born-digital PDFs (and eligible searchable "
-            "scans; image-only scans are refused). paddle: automatic local selector "
-            "(chooses PaddleOCR-VL or GLM-OCR for this hardware/runtime). anthropic, "
-            "gemini, openai: a cloud vision model (page images leave this machine). A "
+            "scans; image-only scans are refused). A "
             "specific runtime: paddle-vllm, paddle-sglang, paddle-rapid-mlx, paddle-mlx-vlm, "
             "paddle-http, glm, glm-llama, glm-rapid-mlx, glm-http."
         ),
@@ -697,7 +707,10 @@ def _build_parser() -> argparse.ArgumentParser:
     batch.add_argument(
         "--force",
         action="store_true",
-        help="Re-run every paper, ignoring the ledger",
+        help=(
+            "Re-run every paper, ignoring the ledger (if interrupted, a plain resume "
+            "finishes the remaining papers of this pass)"
+        ),
     )
     batch.add_argument(
         "--dry-run",
@@ -913,6 +926,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--ocr",
         nargs="?",
         const="auto",
+        type=_ocr_backend,
         choices=[*OCR_BACKEND_CHOICES, "auto"],
         metavar="BACKEND",
         default=None,
@@ -1092,6 +1106,49 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    # --- models subcommand ---
+    models_parser = sub.add_parser(
+        "models",
+        help="list the models bibr uses here, or download them all",
+        description=(
+            "List the models that this setup uses, and which of them are on this computer. "
+            "bibr downloads each one when a paper first needs it. 'bibr models download' "
+            "fetches them all now and opens each one once, so that bibr can then work "
+            "without internet (set HF_HUB_OFFLINE=1). It exits 1 when a model is missing. "
+            "The options are those of 'bibr chew'."
+        ),
+    )
+    models_parser.add_argument(
+        "action",
+        nargs="?",
+        choices=["download"],
+        help="Fetch the models. Without it, the command only lists them",
+    )
+    models_mode = models_parser.add_mutually_exclusive_group()
+    models_mode.add_argument(
+        "--standard", action="store_true", help="The models of standard mode (default)"
+    )
+    models_mode.add_argument(
+        "--xl", action="store_true", help="The models of bibr XL (same as --ocr --llm)"
+    )
+    models_parser.add_argument(
+        "--ocr",
+        nargs="?",
+        const="auto",
+        type=_ocr_backend,
+        choices=[*OCR_BACKEND_CHOICES, "auto"],
+        metavar="BACKEND",
+        help="Also the model that reads scanned PDFs",
+    )
+    models_parser.add_argument(
+        "--llm",
+        nargs="?",
+        const="auto",
+        choices=[*LLM_BACKEND_CHOICES, "auto"],
+        metavar="BACKEND",
+        help="Also the language model, when it runs on this computer (such as --llm local)",
+    )
+
     # --- tables subcommand ---
     tables_parser = sub.add_parser(
         "tables",
@@ -1230,6 +1287,36 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Leave out both reference-check notes and --prefer record source notes",
     )
 
+    # --- statistics subcommand ---
+    statistics_parser = sub.add_parser(
+        "statistics",
+        help="write the statistics of saved exports, with their sentences, as a CSV file",
+        description=(
+            "Write one row for each statistic that the text of a paper reports (p, t, F, a "
+            "confidence interval, ...), with the paper, the page, the section and the "
+            "sentence, as a CSV file for Excel, LibreOffice or R. Not in it: values in words, "
+            "such as 'alpha was .94', and numbers that are only in a table or a formula. "
+            "Pass saved export files, a directory of exports or Parquet tables, "
+            "or a batch directory."
+        ),
+    )
+    statistics_parser.add_argument(
+        "inputs", nargs="+", help="Export files, directories or Parquet tables"
+    )
+    statistics_parser.add_argument(
+        "-o",
+        "--out",
+        "--output",
+        dest="out",
+        default=None,
+        help="Output file, such as statistics.csv (default: standard output)",
+    )
+    statistics_parser.add_argument(
+        "--p-values",
+        action="store_true",
+        help="Only the p-values, whatever the paper calls them (p, P, p-value, p_FDR, P for trend)",
+    )
+
     # --- export-json subcommand ---
     export_json_parser = sub.add_parser(
         "export-json",
@@ -1268,21 +1355,22 @@ def _build_parser() -> argparse.ArgumentParser:
     # --- inspect subcommand ---
     inspect_parser = sub.add_parser(
         "inspect",
-        help="summarize an extraction-output JSON or .bibr archive",
+        help="summarize a result, or list the papers in a folder of results",
         description=(
             "Summarize a bibr JSON export or .bibr archive: title/authors/DOI/paper type, "
             "section/sentence/table/figure/equation counts, reference and enrichment stats, "
-            "validation, LLM token usage, and archive compression stats. On a multi-paper "
-            ".bibr archive, prints the archive index (or pass --paper-id for one paper)."
+            "validation, LLM token usage, and archive compression stats. For a folder that "
+            "'bibr batch' wrote, or an archive of several papers, list the papers; "
+            "--paper-id summarizes one of them."
         ),
     )
     inspect_parser.add_argument(
-        "json_file", help="Path to a bibr extraction-output .json or .bibr file"
+        "json_file", help="A result (.json or .bibr), or the output folder of 'bibr batch'"
     )
     inspect_parser.add_argument(
         "--paper-id",
         default=None,
-        help="Inspect one paper inside a multi-paper .bibr archive",
+        help="Summarize one paper of a folder of results or a .bibr archive",
     )
 
     # --- preset subcommand ---
@@ -1344,12 +1432,13 @@ def _build_parser() -> argparse.ArgumentParser:
     config_sub = config_parser.add_subparsers(dest="config_command")
 
     config_show = config_sub.add_parser(
-        "show", help="Show current settings (non-default only, unless --all)"
+        "show", help="Show the settings you have set (every one with --all)"
     )
     config_show.add_argument(
         "--sources",
         action="store_true",
-        help="Show where each value comes from (env / .env path / default)",
+        help="Show the default of each setting and where its value comes from "
+        "(env / .env path / default)",
     )
     config_show.add_argument(
         "--all", action="store_true", help="Show every setting, including defaults"
@@ -1358,8 +1447,25 @@ def _build_parser() -> argparse.ArgumentParser:
     config_sub.add_parser("path", help="Show the .env file(s) bibr reads and whether they exist")
 
     config_set = config_sub.add_parser("set", help="Write one setting to .env")
+    config_set.add_argument(
+        "--global",
+        dest="global_env",
+        action="store_true",
+        help="Write ~/.bibr/.env, which applies in every folder, instead of this folder's .env",
+    )
     config_set.add_argument("key", help="Setting name (env var), case-insensitive")
     config_set.add_argument("value", help="Value to write")
+
+    config_unset = config_sub.add_parser(
+        "unset", help="Remove one setting from .env, so that its default applies again"
+    )
+    config_unset.add_argument(
+        "--global",
+        dest="global_env",
+        action="store_true",
+        help="Remove it from ~/.bibr/.env, not from this folder's .env",
+    )
+    config_unset.add_argument("key", help="Setting name (env var), case-insensitive")
 
     config_example = config_sub.add_parser("example", help="Print an example .env template")
     config_example.add_argument(

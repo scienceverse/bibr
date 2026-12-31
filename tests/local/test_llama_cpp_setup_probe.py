@@ -45,17 +45,12 @@ _VULKAN_DEVICES = (
 
 @pytest.fixture(autouse=True)
 def _fresh_probe_caches():
-    caches = (
-        llama_cpp._PROBE_RUN_CACHE,
-        llama_cpp._BACKEND_KIND_CACHE,
-    )
-    saved = [dict(cache) for cache in caches]
-    for cache in caches:
-        cache.clear()
+    cache = llama_cpp._PROBE_RUN_CACHE
+    before = dict(cache)
+    cache.clear()
     yield
-    for cache, before in zip(caches, saved, strict=True):
-        cache.clear()
-        cache.update(before)
+    cache.clear()
+    cache.update(before)
 
 
 def _server(monkeypatch, list_devices, version, *, prefix=_SERVER, on="stderr"):
@@ -86,6 +81,14 @@ def _version(build) -> str:
     return f"version: {build} (1a2b3c4)\nbuilt with cc (GCC) 14.2.1 for x86_64-pc-linux-gnu\n"
 
 
+def _numbered_version(build) -> str:
+    """What llama.cpp prints since it has version numbers of its own."""
+    return (
+        f"version: 1.2.0-dev (build {build}, commit 4a1463166)\n"
+        "built with GNU 11.4.0 for Linux x86_64\n"
+    )
+
+
 # --- probe_build_number ------------------------------------------------------
 
 
@@ -94,6 +97,11 @@ def test_the_build_number_comes_from_version(monkeypatch, on):
     calls = _server(monkeypatch, "", "version: 11282 (abc1234)\n", on=on)
     assert llama_cpp.probe_build_number(_SERVER) == 11282
     assert calls == [[*_SERVER, "--version"]]
+
+
+def test_the_build_number_stands_behind_the_version_of_llama_cpp(monkeypatch):
+    _server(monkeypatch, "", _numbered_version(13844))
+    assert llama_cpp.probe_build_number(_SERVER) == 13844
 
 
 def test_the_build_number_follows_backend_log_lines(monkeypatch):
@@ -114,6 +122,10 @@ def test_the_build_number_is_the_line_that_starts_with_version(monkeypatch):
         "garbage\n",
         # llama.cpp built without git metadata reports build 0.
         "version: 0 (unknown)\n",
+        "version: 1.2.0-dev (build 0, commit unknown)\n",
+        # A version of llama.cpp is not its build.
+        "version: 1.2.0-dev\n",
+        "version: 10.2.0 (4a1463166)\n",
         # The CUDA failure text says "version" too, with no number after a colon.
         _CUDA_INIT_FAILED,
         # A "version: N" inside a line is not the build.
@@ -153,6 +165,11 @@ def test_a_unified_llama_binary_reports_its_build_through_serve(monkeypatch):
 
 
 # --- cuda_llama_server_for_setup ---------------------------------------------
+
+
+def test_setup_accepts_a_cuda_build_that_prints_a_version_first(monkeypatch):
+    _server(monkeypatch, _CUDA_DEVICES, _numbered_version(13844))
+    assert llama_cpp.cuda_llama_server_for_setup() == (_SERVER, None)
 
 
 def test_a_cuda_server_of_the_measured_build_qualifies(monkeypatch):
@@ -252,7 +269,6 @@ def test_one_list_devices_and_one_version_run_answer_every_check(monkeypatch):
     assert llama_cpp.cuda_llama_server_for_setup() == (_SERVER, None)
     assert llama_cpp.cuda_llama_server_for_setup() == (_SERVER, None)
     assert llama_cpp.probe_build_number(_SERVER) == 11282
-    assert llama_cpp.probe_backend_kind(_SERVER) == "cuda"
     assert calls == [[*_SERVER, "--list-devices"], [*_SERVER, "--version"]]
 
 
@@ -267,7 +283,7 @@ def test_the_setup_check_agrees_with_the_runtime_probes(monkeypatch):
     """The CUDA-init failure reads as kind "cuda" but no GPU to the runtime's
     own probes, which is why setup asks for both."""
     _server(monkeypatch, _CUDA_INIT_FAILED + "Available devices:\n", _CUDA_INIT_FAILED)
-    assert llama_cpp.probe_backend_kind(_SERVER) == "cuda"
+    assert llama_cpp._classify_backend_kind(_CUDA_INIT_FAILED) == "cuda"
     assert llama_cpp.probe_gpu_backend(_SERVER) is False
 
 

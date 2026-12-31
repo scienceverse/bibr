@@ -172,13 +172,14 @@ def resolve_ocr_request(
     from bibr.ocr.registry import (
         TEXT_LAYER_BACKEND,
         ocr_route_chosen,
+        requested_backend,
         resolve_url_backend,
         url_request,
     )
 
     if ocr is False or ocr == TEXT_LAYER_BACKEND:
         return TEXT_LAYER_BACKEND, requested is not False
-    backend = ocr if isinstance(ocr, str) else None
+    backend = requested_backend(ocr) if isinstance(ocr, str) else None
     configured = settings.ocr.backend if "backend" in settings.ocr.model_fields_set else None
     if requested is None:
         requested = ocr is True or ocr_route_chosen(
@@ -200,6 +201,24 @@ def resolve_ocr_request(
     if preset == "xl" or (preset == "auto" and not llm_requested and llm_configured(settings)):
         return "paddle", False
     return TEXT_LAYER_BACKEND, False
+
+
+def describe_ref_strategies(seg: str, parse: str) -> str:
+    """The two strategies of :func:`resolve_ref_strategies` in words, for people to read."""
+    if parse == "off":
+        return "not read (off)"
+    own = "bibr's own model"
+    if (seg, parse) == ("geom", "ner"):  # the default
+        return f"{own}s"
+    splitter = "the LLM" if seg == "llm" else own
+    reader = {"ref-llm": "the reference LLM"}.get(parse, "the LLM")
+    if parse not in LLM_PARSE_STRATEGIES:
+        reader = own
+    if splitter != reader:
+        who = f"split by {splitter}, read by {reader}"
+    else:
+        who = f"{own}s" if reader == own else reader
+    return f"{who} ({seg}, {parse})"
 
 
 def resolve_ref_strategies(

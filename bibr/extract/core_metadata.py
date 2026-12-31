@@ -94,6 +94,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Codes that say how a field was read, not that one is missing: logged for ``-v``.
+_REMARKS = frozenset({WarningCode.FRONT_TAGGER_FLAGGED, WarningCode.LLM_RESPONSE_REPAIRED})
+
 # Above this incoming author count the list is treated as a model degeneration
 # and trimmed to the leading distinct run. Real bylines in bibr's domain
 # (psych/econ/MDPI) sit well under it; the 40-author consortium gold cases pass.
@@ -3462,13 +3465,11 @@ class CoreMetadataExtractor:
             precision_context = render_block_context(resolution) if resolution is not None else ""
             published = refine_publication_date(llm_metadata.published, precision_context)
             if published != llm_metadata.published:
-                self.validation_issues.append(
-                    ValidationIssue(
-                        code="VAL_PUBLICATION_DATE_REFINED",
-                        severity=IssueSeverity.WARNING,
-                        message="Restored publication-date precision from labelled front matter",
-                        origin_stage="extract",
-                        evidence_ids=("reason:printed_publication_date", f"published:{published}"),
+                self.contents.processing_warnings.append(
+                    ProcessingWarning(
+                        WarningCode.PUBLICATION_DATE_COMPLETED,
+                        f"publication date {llm_metadata.published} completed to {published}, "
+                        "as the title page prints it",
                     )
                 )
 
@@ -3599,10 +3600,11 @@ class CoreMetadataExtractor:
             ledger = metadata._field_decisions
             # The title/keywords call's fields, or the tagger's answer in its place.
             source = "front_tagger" if "title_keywords" in tagger_parts else "llm"
+            title_source = "front_tagger" if "title" in tagger_parts else source
             ledger.propose(
                 FieldCandidate(
                     "title",
-                    source if title == model_title else "title_grounding",
+                    title_source if title == model_title else "title_grounding",
                     title,
                     evidence_ids=tuple(title_evidence),
                     transforms=tuple(title_transforms),
@@ -3654,7 +3656,8 @@ class CoreMetadataExtractor:
         """Log and persist a metadata-extraction warning onto
         ``PaperContents.processing_warnings`` so it reaches the export instead
         of failing silently."""
-        logger.warning("Metadata extraction warning %s: %s", code, message)
+        level = logging.INFO if code in _REMARKS else logging.WARNING
+        logger.log(level, "%s (%s)", message, code)
         if not hasattr(self.contents, "processing_warnings"):
             self.contents.processing_warnings = []
         self.contents.processing_warnings.append(ProcessingWarning(code, message))
@@ -4164,6 +4167,8 @@ class CoreMetadataExtractor:
         title/keywords call. So do the authors when the byline prints a name
         the tagger left out. ``primary`` also gives up a part the tagger is not
         confident of, ``first`` only one it holds for more likely wrong than right.
+        ``first`` also keeps the title where only the abstract is in doubt: one
+        call returns both, and the model's title is no better there.
         """
         ml = self._settings.ml
         result = getattr(self.contents, "front_tagger_result", None)
@@ -4182,11 +4187,12 @@ class CoreMetadataExtractor:
             )
             return None
         title_reasons = result.title_reasons(threshold)
+        keeps_title = mode == "first" and result.doubts_only_the_abstract(threshold)
         byline_reasons = [r for r in result.byline_reasons(threshold) if r not in kept_in_doubt]
         is_sure = result.byline is not None and not byline_reasons
         if is_sure and self._leaves_out_a_name(result.byline, title):
             byline_reasons = ["name_left_out"]
-        if title_reasons and byline_reasons:
+        if title_reasons and byline_reasons and not keeps_title:
             logger.info(
                 "Front-matter tagger not used (hash=%s): %s",
                 self.file_hash,
@@ -4197,11 +4203,12 @@ class CoreMetadataExtractor:
             "Front-matter tagger answer used for %s (hash=%s)%s",
             " and ".join(
                 part
-                for part, reasons in (
-                    ("title/keywords", title_reasons),
-                    ("authors", byline_reasons),
+                for part, is_used in (
+                    ("title/keywords", not title_reasons),
+                    ("title", keeps_title),
+                    ("authors", not byline_reasons),
                 )
-                if not reasons
+                if is_used
             ),
             self.file_hash,
             f"; LLM asked for the rest: {', '.join(title_reasons + byline_reasons)}"
@@ -4212,6 +4219,7 @@ class CoreMetadataExtractor:
             result,
             title_keywords=None if title_reasons else result.title_keywords,
             byline=None if byline_reasons else result.byline,
+            sure_title=title if keeps_title else None,
         )
 
     def _leaves_out_a_name(self, byline: AuthorsLLM, title: str) -> bool:

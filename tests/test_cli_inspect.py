@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 FIXTURES = Path(__file__).parent / "fixtures"
 FULL = FIXTURES / "inspect_full_export.json"
 DEGRADED = FIXTURES / "inspect_degraded_export.json"
@@ -65,19 +67,107 @@ def test_group_author_is_named_by_its_literal():
     assert _authors_line(data) == "1 (The Consortium)"
 
 
-def test_full_export_authors_count_and_first_three(capsys):
+def test_every_author_of_an_ordinary_paper_is_named(capsys):
     from bibr.local.inspect import run_inspect
 
     run_inspect(str(FULL))
     out = capsys.readouterr().out
 
-    assert "Authors: 4" in out
-    assert "Jane Doe" in out
-    assert "John Smith" in out
-    assert "Alice Wong" in out
-    # Only the first 3 are named; the 4th is folded into a "+N more" marker.
-    assert "Bob Lee" not in out
-    assert "+1 more" in out
+    assert "Authors: 4 (Jane Doe, John Smith, Alice Wong, Bob Lee)" in out
+
+
+def test_a_long_path_and_title_stay_on_one_line(tmp_path, capsys):
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    data = json.loads(FULL.read_text())
+    data["metadata"]["title"] = "A long title " * 12
+    path = tmp_path / f"{'long-name-' * 12}.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    run_inspect(str(path))
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == f"bibr inspect — {path}"
+    assert f"Title: {'A long title ' * 12}".rstrip() in [line.rstrip() for line in lines]
+
+
+def test_a_long_author_list_is_cut_after_ten():
+    from bibr.local.inspect import _authors_line
+
+    authors = [{"given": "A.", "family": f"Vole{n}"} for n in range(1, 13)]
+    line = _authors_line({"author": authors})
+    assert line.startswith("12 (A. Vole1, ")
+    assert line.endswith("A. Vole10, … +2 more)")
+
+
+def test_the_publication_date_is_shown(capsys):
+    from bibr.local.inspect import run_inspect
+
+    run_inspect(str(FULL))
+    assert "Published: 2026\n" in capsys.readouterr().out
+
+
+def test_the_first_and_the_last_reference_are_shown(capsys):
+    """Whether a reference list is complete shows at its ends."""
+    from bibr.local.inspect import _reference_ends
+
+    bib = [
+        {"authors": "Vole, A., & Capybarov, B.", "year": 2019, "title": "Burrows"},
+        {"authors": "Lemming, C.", "year": 2020, "title": "Cliffs"},
+        {"authors": None, "year": None, "title": "T" * 200},
+    ]
+    assert _reference_ends({"bib": bib}) == [
+        "  First: Vole, A., & Capybarov, B. (2019). Burrows",
+        f"  Last: {'T' * 99}…",
+    ]
+    assert _reference_ends({"bib": bib[:1]}) == [
+        "  First: Vole, A., & Capybarov, B. (2019). Burrows"
+    ]
+    assert _reference_ends({"bib": []}) == []
+    assert _reference_ends({"bib": ["not a row"]}) == []
+
+
+def _with_notes(tmp_path, notes: list[dict]):
+    import json
+
+    data = json.loads(FULL.read_text())
+    data["extraction"]["validation"] = {"errors": 0, "warnings": 0, "issues": []}
+    data["extraction"]["warnings"] = notes
+    path = tmp_path / "paper.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def test_a_result_that_lost_a_table_is_not_called_clean(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    path = _with_notes(
+        tmp_path,
+        [
+            {"code": "STATEMENT_TAGGER", "message": "funding_statement filled"},
+            {"code": "OCR_TABLE_DROPPED", "message": "1 table region(s) were dropped"},
+            {"code": "REF_UNDER_EXTRACTION_SUSPECTED", "message": "0 references vs 49 citations"},
+        ],
+    )
+    assert run_inspect(str(path)) == 0
+    out = capsys.readouterr().out
+
+    assert "clean" not in out
+    assert "tables and references may be incomplete" in out
+    notes = out.split("Processing notes")[1]
+    # What may be missing comes first and is marked like a warning.
+    assert notes.index("! 1 table region(s)") < notes.index("! 0 references vs 49 citations")
+    assert notes.index("! 0 references vs 49 citations") < notes.index("· funding_statement filled")
+
+
+def test_an_ordinary_note_leaves_a_result_clean(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    path = _with_notes(
+        tmp_path, [{"code": "TEXT_LAYER_REGION_UNREAD", "message": "page 1: 1 region (header)"}]
+    )
+    run_inspect(str(path))
+    assert "clean (0 errors, 0 warnings)" in capsys.readouterr().out
 
 
 def test_full_export_structure_counts(capsys):
@@ -129,7 +219,8 @@ def test_full_export_validation_block(capsys):
     # ``extraction.warnings`` is its own section, each entry with its code.
     assert "Processing notes" in out
     assert (
-        "· funding_statement filled by lexical anchor matching  [STATEMENT_LEXICAL_FALLBACK]" in out
+        "· funding_statement found by its wording, not under a heading  [STATEMENT_LEXICAL_FALLBACK]"
+        in out
     )
 
 
@@ -516,14 +607,203 @@ def test_processing_notes_section_says_none_when_there_are_none(tmp_path, capsys
     assert out.split("Processing notes", 1)[1].split("LLM usage", 1)[0].strip() == "none"
 
 
-def test_inspecting_a_directory_is_a_one_line_error(tmp_path, capsys):
+# --- a folder of results -----------------------------------------------------------
+
+
+def _results_folder(tmp_path, ids=("adams-2024", "brown-2025"), *, as_json=False):
+    """What ``bibr batch --out results`` leaves behind, with one export for each id."""
+    import json
+
+    from bibr.export.tables import write_tables
+
+    results = tmp_path / "results"
+    results.mkdir()
+    papers = []
+    for number, paper_id in enumerate(ids, start=1):
+        paper = json.loads(FULL.read_text(encoding="utf-8"))
+        paper["schema_version"] = _current_schema()
+        paper["paper_id"] = paper_id
+        paper["metadata"]["title"] = f"Study number {number}"
+        papers.append(paper)
+    if as_json:
+        for paper in papers:
+            (results / f"{paper['paper_id']}.json").write_text(json.dumps(paper), encoding="utf-8")
+    else:
+        write_tables(papers, results / "tables")
+    (results / "outcomes.jsonl").write_text("{}\n", encoding="utf-8")
+    (results / "run_info.json").write_text("{}", encoding="utf-8")
+    return results
+
+
+def _current_schema() -> str:
+    from bibr.export.models import _SCHEMA_VERSION
+
+    return _SCHEMA_VERSION
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_folder_of_results_lists_its_papers(tmp_path, capsys, as_json):
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path, as_json=as_json)
+
+    assert run_inspect(str(results)) == 0
+    out = capsys.readouterr().out
+
+    assert "2 papers" in out
+    assert "adams-2024" in out and "Study number 1" in out
+    assert "brown-2025" in out and "Study number 2" in out
+    # The command to go on with, ready to copy.
+    assert f"bibr inspect {results} --paper-id adams-2024" in out.replace("\n", "")
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_one_paper_of_a_folder_of_results(tmp_path, capsys, as_json):
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path, as_json=as_json)
+
+    assert run_inspect(str(results), paper_id="brown-2025") == 0
+    out = capsys.readouterr().out
+
+    assert "Title: Study number 2" in out
+    assert "Study number 1" not in out
+    assert "Processing notes" in out
+
+
+def test_a_folder_with_one_paper_shows_that_paper(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    assert run_inspect(str(_results_folder(tmp_path, ids=("adams-2024",)))) == 0
+    out = capsys.readouterr().out
+
+    assert "Title: Study number 1" in out
+    assert "Processing notes" in out
+
+
+def test_a_paper_that_the_folder_does_not_hold(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path)
+
+    assert run_inspect(str(results), paper_id="clark-2026") == 1
+    captured = capsys.readouterr()
+
+    assert captured.out == ""
+    assert "clark-2026" in captured.err
+    assert f"bibr inspect {results}" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_the_name_of_a_result_that_is_in_the_tables(tmp_path, capsys):
+    """After a batch, ``results/<paper>.json`` is the first thing to try. By default there is none."""
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path)
+
+    assert run_inspect(str(results / "brown-2025.json")) == 1
+    captured = capsys.readouterr()
+
+    assert f"bibr inspect {results} --paper-id brown-2025" in captured.err
+
+
+@pytest.mark.parametrize("ids", [("adams-2024", "brown-2025"), ("adams-2024",)])
+def test_the_papers_that_failed_are_not_forgotten(tmp_path, capsys, ids):
+    """The list holds what was read. Who only looks here would miss the others."""
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path, ids=ids)
+    rows = [{"paper_id": paper_id, "status": "ok"} for paper_id in ids]
+    rows += [
+        {"paper_id": "clark-2026", "status": "failed", "error_code": "encrypted_file"},
+        {"paper_id": "davis-2026", "status": "failed", "error_code": "interrupted"},
+    ]
+    (results / "outcomes.jsonl").write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+    )
+
+    assert run_inspect(str(results)) == 0
+    out = capsys.readouterr().out.replace("\n", " ")
+
+    # An interrupted paper has no verdict yet, and the next run reads it.
+    assert "1 paper failed: clark-2026." in out
+    assert f"bibr batch report {results}" in out
+
+    assert run_inspect(str(results), paper_id="adams-2024") == 0
+    assert "clark-2026" not in capsys.readouterr().out
+
+
+def test_a_long_folder_of_results_shows_the_first_papers(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    ids = tuple(f"paper-{n:02}" for n in range(1, 26))
+
+    assert run_inspect(str(_results_folder(tmp_path, ids=ids))) == 0
+    out = capsys.readouterr().out
+
+    assert "25 papers" in out
+    assert "paper-20" in out
+    assert "paper-21" not in out
+    assert "5 more" in out
+
+
+def test_a_paper_with_a_gap_is_marked_in_the_list(tmp_path, capsys):
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path, as_json=True)
+    path = results / "brown-2025.json"
+    paper = json.loads(path.read_text(encoding="utf-8"))
+    paper["extraction"]["warnings"] = [
+        {"code": "OCR_TABLE_DROPPED", "message": "Table 2 was not read"}
+    ]
+    path.write_text(json.dumps(paper), encoding="utf-8")
+
+    assert run_inspect(str(results)) == 0
+    lines = capsys.readouterr().out.splitlines()
+
+    marked = [line for line in lines if "may be incomplete" in line]
+    assert len(marked) == 1
+    assert "tables" in marked[0]
+
+
+def test_a_paper_with_warnings_is_marked_in_the_list(tmp_path, capsys):
+    """``bibr chew`` counts such papers, so the list of the folder says which ones they are."""
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path, as_json=True)
+    issue = {"code": "VAL_AUTHOR_SUSPECT", "severity": "warning", "message": "check"}
+    for name, issues in (("adams-2024", []), ("brown-2025", [issue])):
+        path = results / f"{name}.json"
+        paper = json.loads(path.read_text(encoding="utf-8"))
+        paper["extraction"]["validation"] = {
+            "errors": 0,
+            "warnings": len(issues),
+            "issues": issues,
+        }
+        path.write_text(json.dumps(paper), encoding="utf-8")
+
+    assert run_inspect(str(results)) == 0
+    marked = [line for line in capsys.readouterr().out.splitlines() if "to review" in line]
+
+    assert len(marked) == 1
+    assert "brown-2025" in marked[0]
+    assert marked[0].endswith("1 warning to review (authors)")
+
+
+def test_a_folder_without_results_is_a_one_line_error(tmp_path, capsys):
     from bibr.local.inspect import run_inspect
 
     assert run_inspect(str(tmp_path)) == 1
     captured = capsys.readouterr()
 
     assert captured.out == ""
-    assert "is a directory; name one export" in captured.err
+    assert "holds no results of bibr" in captured.err
     assert "Traceback" not in captured.err
     assert len(captured.err.strip().splitlines()) == 1
 
@@ -553,3 +833,53 @@ def test_coverage_counts_unresolved_occurrences_separately():
         "bib": [{}, {}],
     }
     assert _citation_coverage(data) == "2 linked, 1 unresolved → 1 of 2 references cited (50%)"
+
+
+# --- who extracted it ------------------------------------------------------------------
+
+
+def _inspected(tmp_path, capsys, **blocks) -> str:
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    path = tmp_path / "paper.json"
+    path.write_text(json.dumps({"schema_version": "14.0", "author": [], **blocks}))
+    assert run_inspect(str(path)) == 0
+    return capsys.readouterr().out
+
+
+def test_inspect_names_the_version_that_extracted_the_paper(tmp_path, capsys):
+    producer = {"name": "bibr", "version": "0.9.6", "build_sha": None}
+
+    out = _inspected(tmp_path, capsys, extraction={"producer": producer})
+
+    assert "Extracted by: bibr 0.9.6\n" in out
+
+
+def test_inspect_names_the_converter_too(tmp_path, capsys):
+    extraction = {
+        "producer": {"name": "grobid", "version": "0.9.1"},
+        "converter": {"name": "metacheck", "version": "0.6.2"},
+    }
+
+    out = _inspected(tmp_path, capsys, extraction=extraction)
+
+    assert "Extracted by: grobid 0.9.1, converted by metacheck 0.6.2\n" in out
+
+
+def test_inspect_reads_the_version_of_older_exports(tmp_path, capsys):
+    assert "bibr 0.8.1" in _inspected(tmp_path, capsys, extraction={"bibr_version": "0.8.1"})
+    assert "Extracted by: —" in _inspected(tmp_path, capsys)
+    assert "Extracted by: —" in _inspected(tmp_path, capsys, extraction={"producer": "bibr"})
+
+
+def test_citations_without_a_reference_list_are_not_called_absent():
+    """The text can cite works by number while the file ends before its list."""
+    from bibr.local.inspect import _citation_coverage
+
+    assert (
+        _citation_coverage({"xref": [], "bib": []}) == "none linked, as there is no reference list"
+    )
+    assert _citation_coverage({"xref": [], "bib": [{"bib_id": 1}]}) == "none linked"
+    assert _citation_coverage({}) == "not present"

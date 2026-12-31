@@ -14,6 +14,7 @@ import logging
 import sys
 import warnings
 from io import StringIO
+from pathlib import Path
 
 import pytest
 from rich.console import Console
@@ -103,6 +104,28 @@ def cli_logging():
     for name, level in saved[2].items():
         logging.getLogger(name).setLevel(level)
     warnings.filters[:] = saved_filters
+
+
+@pytest.mark.parametrize(("verbosity", "shown"), [(0, False), (1, True)])
+def test_the_command_of_a_server_is_shown_only_with_v(cli_logging, monkeypatch, verbosity, shown):
+    """It fills several lines, and says nothing to somebody who reads a scan."""
+    from bibr.local.cli import _configure_logging
+    from bibr.local.http_runtime import log_server_start
+
+    screen = StringIO()
+    monkeypatch.setattr(sys, "stderr", screen)
+    cli_logging()
+    _configure_logging(verbosity)
+
+    log_server_start(
+        logging.getLogger("bibr.local.llama_cpp"),
+        "llama.cpp",
+        ["llama", "serve", "-m", "x.gguf"],
+        Path("llama.log"),
+    )
+
+    assert "Starting llama.cpp (its log: llama.log)" in screen.getvalue()
+    assert ("llama serve -m x.gguf" in screen.getvalue()) is shown
 
 
 class TestShowOnceFilter:
@@ -216,6 +239,24 @@ class TestShowOnceFilter:
         assert "unauthenticated requests" not in err
         assert "a different warning" in err
         assert [str(w.message) for w in seen].count(message) == 0
+
+
+class TestTokenAdviceInTheLibrary:
+    """``bibr.chew()`` downloads public models too, and needs no token either."""
+
+    def test_a_library_run_hides_the_advice_and_nothing_else(self, monkeypatch, caplog):
+        from bibr import api
+
+        hub = logging.getLogger("huggingface_hub.utils._http")
+        monkeypatch.setattr(hub, "filters", [])
+        advice = "You are sending unauthenticated requests to the HF Hub. Set HF_TOKEN."
+        for _ in range(2):
+            api._prepare_pipeline(None, {"mode": "standard"})
+        assert len(hub.filters) == 1
+        with caplog.at_level("WARNING", logger=hub.name):
+            hub.warning(advice)
+            hub.warning("Rate limited. Waiting 60s")
+        assert [r.getMessage() for r in caplog.records] == ["Rate limited. Waiting 60s"]
 
 
 class TestConfigureLogging:
@@ -346,9 +387,9 @@ def test_the_quiet_formatter_drops_a_traceback_and_names_no_logger():
 
 
 def test_the_drop_filter_drops_matching_records_and_passes_the_rest():
-    from bibr.local.cli import _DropFilter
+    from bibr.utils.hf_cache import DropFilter
 
-    flt = _DropFilter("unauthenticated requests", "other marker")
+    flt = DropFilter("unauthenticated requests", "other marker")
 
     assert flt.filter(_record("You are sending unauthenticated requests")) is False
     assert flt.filter(_record("an other marker here")) is False

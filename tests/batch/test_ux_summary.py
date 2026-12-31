@@ -79,6 +79,34 @@ def test_a_resume_with_nothing_to_do_says_so(monkeypatch, corpus, tmp_path, caps
     assert "0 ok · 0 failed · 0 total" not in printed
 
 
+def test_a_good_night_still_mentions_older_failures(monkeypatch, corpus, tmp_path):
+    """A nightly run over new files ends with 0, while a paper of last week has no result."""
+    from bibr.batch.ledger import LEDGER_FILENAME, Ledger
+
+    out = tmp_path / "out"
+    out.mkdir()
+    ledger = Ledger(out / LEDGER_FILENAME)
+    ledger.append(_row("old", status="failed", error_code="encrypted_file"))
+    ledger.append(_row("stopped", status="failed", error_code="interrupted"))
+
+    for _night in range(2):  # the papers are read, then there is nothing to do
+        code, console_text, _ = _run(monkeypatch, corpus, out, _FakeChewMany())
+        assert code == 0
+        assert "1 other paper in this folder failed in an earlier run: old" in console_text
+        assert f"bibr batch report {out}" in console_text
+
+
+def test_a_failure_of_this_run_is_not_an_older_one(monkeypatch, corpus, tmp_path):
+    from bibr.batch.ledger import LEDGER_FILENAME, Ledger
+
+    out = tmp_path / "out"
+    out.mkdir()
+    Ledger(out / LEDGER_FILENAME).append(_row("p1", status="failed", error_code="encrypted_file"))
+
+    _code, console_text, _ = _run(monkeypatch, corpus, out, _FakeChewMany())
+    assert "earlier run" not in console_text
+
+
 def test_an_interrupt_is_not_counted_as_failures(monkeypatch, corpus, tmp_path, capsys):
     out = tmp_path / "out"
     code, console_text, _ = _run(monkeypatch, corpus, out, _FakeChewMany(KeyboardInterrupt()))
@@ -124,11 +152,31 @@ def test_an_unmapped_code_is_shown_as_it_is_and_no_warnings_is_plain():
     report = compute_report([_row("a", warnings={"count": 1, "codes": {"SOME_NEW_CODE": 1}})])
     assert "SOME_NEW_CODE ×1" in render_report(report)
     clean = render_report(compute_report([_row("a", warnings={"count": 0, "codes": {}})]))
-    assert "warnings     0 papers" in clean
+    assert "notes        0 papers" in clean
 
 
 def test_stages_that_round_to_zero_are_left_out():
     rows = [_row("a", stage_times={"parse_segment": 99.8, "ocr": 0.2})]
     text = render_report(compute_report(rows))
-    assert "parse_segment 100%" in text
-    assert "ocr 0%" not in text
+    assert "parsing 100%" in text
+    assert "reading 0%" not in text
+
+
+def test_a_resume_after_an_update_says_who_read_the_finished_papers(
+    monkeypatch, corpus, tmp_path, capsys
+):
+    out = tmp_path / "out"
+    monkeypatch.setattr("bibr.batch.runner.bibr_version", lambda: "0.9.6")
+    first = _run(monkeypatch, corpus, out, _FakeChewMany())[1]
+    again = _run(monkeypatch, corpus, out, _FakeChewMany())[1]
+    (corpus / "p3.pdf").write_bytes(b"%PDF-1.4\np3")
+    monkeypatch.setattr("bibr.batch.runner.bibr_version", lambda: "0.10.0")
+
+    updated = " ".join(_run(monkeypatch, corpus, out, _FakeChewMany())[1].split())
+
+    note = (
+        "2 of the finished papers were read by bibr 0.9.6, and this is 0.10.0. "
+        "--force reads every paper again."
+    )
+    assert note in updated
+    assert "were read by" not in first + again

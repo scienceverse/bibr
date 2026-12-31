@@ -15,15 +15,18 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import ClassVar
+from typing import IO, ClassVar
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
     LocalHttpError,
+    StartupNotes,
     bearer_headers,
     check_startup_stop,
     guard_managed_server_port,
+    is_uv_offline_cache_miss,
     kill_process_group,
+    log_server_start,
     new_server_api_key,
     own_server_key,
     pause_startup_poll,
@@ -35,6 +38,7 @@ from bibr.local.http_runtime import (
 )
 from bibr.local.ocr import PaddleHttpOcrClient
 from bibr.ocr.registry import paddle_vllm_gpu_memory_utilization, register
+from bibr.utils.extras import install_hint
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +69,7 @@ class VllmOcrServer:
         self._served_model = self._settings.ocr.paddle_served_model
         self._port = port if port is not None else self._settings.ocr.paddle_vllm_port
         self._process: subprocess.Popen | None = None
-        self._stderr_fh = None
+        self._stderr_fh: IO[bytes] | None = None
         self._stderr_log: Path | None = None
         self._local_media_dir: Path | None = None
         self._sleep_mode = False
@@ -159,23 +163,52 @@ class VllmOcrServer:
 
         from bibr.utils.secure_temp import open_subprocess_log
 
-        self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-ocr", self._port)
-        logger.info("Starting PaddleOCR-VL vLLM server: %s", " ".join(cmd))
-        logger.info("PaddleOCR-VL vLLM stderr -> %s", self._stderr_log)
         self.api_key = new_server_api_key()
-        try:
-            self._process = subprocess.Popen(  # noqa: S603
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=self._stderr_fh,
-                start_new_session=True,
-                env=vllm_server_env(self.api_key, enable_sleep_mode=self._sleep_mode)
+        uses_uv = bool(cmd) and Path(cmd[0]).name == "uv"
+        user_set_uv_offline = "UV_OFFLINE" in os.environ
+
+        def _spawn_and_wait(*, offline_uv: bool) -> None:
+            self._stderr_log, self._stderr_fh = open_subprocess_log("vllm-ocr", self._port)
+            log_server_start(logger, "PaddleOCR-VL vLLM", cmd, self._stderr_log)
+            env = (
+                vllm_server_env(self.api_key, enable_sleep_mode=self._sleep_mode)
                 if self._sleep_mode
-                else vllm_server_env(self.api_key),
+                else vllm_server_env(self.api_key)
             )
-            self._wait_until_ready()
+            if offline_uv:
+                env.setdefault("UV_OFFLINE", "1")
+            elif not user_set_uv_offline:
+                env.pop("UV_OFFLINE", None)
+            try:
+                self._process = subprocess.Popen(  # noqa: S603
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=self._stderr_fh,
+                    start_new_session=True,
+                    env=env,
+                )
+                self._wait_until_ready()
+            except BaseException:
+                # Preserve _local_media_dir across an offline->online uv retry;
+                # terminal failure cleans it up in the outer handler below.
+                self.shutdown(keep_media_dir=True)
+                raise
+
+        try:
+            if uses_uv and not user_set_uv_offline:
+                try:
+                    _spawn_and_wait(offline_uv=True)
+                except RuntimeError as exc:
+                    if not is_uv_offline_cache_miss(exc):
+                        raise
+                    logger.info(
+                        "vLLM OCR is not yet in uv's local cache; retrying online to fetch it"
+                    )
+                    _spawn_and_wait(offline_uv=False)
+            else:
+                _spawn_and_wait(offline_uv=False)
         except BaseException:
-            self.shutdown()
+            self._cleanup_local_media_dir()
             raise
         register_server_key(self.base_url, self.api_key)
 
@@ -197,7 +230,8 @@ class VllmOcrServer:
                 "vLLM is not installed in this environment; launching PaddleOCR-VL through an "
                 "isolated `uv tool run --from vllm==0.35.0` environment instead. The first run "
                 "downloads several GB and can take minutes before OCR starts. "
-                "On Python 3.11.5 through 3.13, `uv sync --extra vllm` skips this bootstrap."
+                "On Python 3.11.5 through 3.13, the vllm extra skips this bootstrap: %s",
+                install_hint("vllm"),
             )
             cmd = ["uv", "tool", "run"]
             if sys.version_info >= (3, 14):
@@ -299,6 +333,7 @@ class VllmOcrServer:
         deadline = time.monotonic() + timeout
         models_url = f"{self.base_url}/v1/models"
 
+        notes = StartupNotes(logger, "PaddleOCR-VL vLLM", deadline=deadline, timeout=timeout)
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "PaddleOCR-VL vLLM")
             if self._process.poll() is not None:
@@ -332,6 +367,7 @@ class VllmOcrServer:
                         return
             except (LocalHttpError, UnicodeDecodeError, json.JSONDecodeError, AttributeError):
                 pass
+            notes.tick()
             pause_startup_poll(2.0, self._stop_event, "PaddleOCR-VL vLLM")
 
         try:
@@ -364,12 +400,13 @@ class VllmOcrServer:
             self._local_media_dir = None
             shutil.rmtree(media_dir, ignore_errors=True)
 
-    def shutdown(self) -> None:
+    def shutdown(self, *, keep_media_dir: bool = False) -> None:
         """Terminate the owned process group and close its log handle."""
         self._sleeping = False
         if self._process is None:
             self._close_stderr_fh()
-            self._cleanup_local_media_dir()
+            if not keep_media_dir:
+                self._cleanup_local_media_dir()
             return
         process, self._process = self._process, None
         if self.api_key:
@@ -389,7 +426,8 @@ class VllmOcrServer:
                 process.wait(timeout=5)
         finally:
             self._close_stderr_fh()
-            self._cleanup_local_media_dir()
+            if not keep_media_dir:
+                self._cleanup_local_media_dir()
         logger.info("PaddleOCR-VL vLLM server shut down")
 
 

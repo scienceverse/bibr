@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import os
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -29,6 +30,48 @@ def _set_field_explicit(settings_section, field_name):
     finally:
         if not was_explicit:
             settings_section.model_fields_set.discard(field_name)
+
+
+_LLAMA_HELP_ALL = (
+    "Usage: llama <command> [options]\n\nAvailable commands:\n"
+    "  serve           HTTP API server\n"
+    "  service         Manage the background server\n"
+)
+_SERVE_CHILD_LINE = "  serve-child     HTTP API server instance started by a router\n"
+
+
+@pytest.mark.parametrize(
+    ("commands", "server"),
+    [
+        (_LLAMA_HELP_ALL + _SERVE_CHILD_LINE, "serve-child"),
+        # Builds before 17 December 2026: ``serve`` is the server itself.
+        (_LLAMA_HELP_ALL, "serve"),
+    ],
+)
+def test_the_unified_program_runs_the_server_without_its_background_service(
+    monkeypatch, commands, server
+):
+    """``llama serve`` of later builds starts a service that keeps bibr's port and key.
+
+    It outlived the run, so the first scan was read and every later one was refused.
+    """
+    from bibr.local import llama_cpp
+
+    program = f"/home/ada/.local/bin/llama-{server}"
+    asked: list[list[str]] = []
+
+    def run(cmd, **_kwargs):
+        asked.append(list(cmd))
+        return types.SimpleNamespace(stdout=commands, stderr="", returncode=0)
+
+    monkeypatch.setattr(
+        llama_cpp.shutil, "which", lambda name, **_: program if name == "llama" else None
+    )
+    monkeypatch.setattr(llama_cpp.subprocess, "run", run)
+
+    assert llama_cpp.find_llama_server() == [program, server]
+    assert llama_cpp.find_llama_server() == [program, server]
+    assert asked == [[program, "help", "all"]]
 
 
 def test_find_llama_server_supports_unified_cli(monkeypatch):
@@ -93,10 +136,21 @@ def test_install_hint_is_platform_specific():
     from bibr.local.llama_cpp import install_hint, missing_binary_message
 
     assert "winget" in install_hint(platform_name="win32")
-    assert "GGML_CUDA" in install_hint(platform_name="linux")
+    # Many managed computers have no winget. This is what the page on scans says, too.
+    assert "irm https://llama.app/install.ps1 | iex" in install_hint(platform_name="win32")
     assert "brew" in install_hint(platform_name="darwin")
     assert "winget" in missing_binary_message(platform_name="win32")
-    assert "releases" in missing_binary_message(platform_name="linux")
+    assert "install.sh" in missing_binary_message(platform_name="linux")
+
+
+def test_the_linux_install_hint_is_one_command_to_copy():
+    """llama.cpp's installer picks the build itself, and puts it beside ``bibr`` and ``uv``."""
+    from bibr.local.llama_cpp import install_hint
+
+    hint = install_hint(platform_name="linux")
+
+    assert "curl -LsSf https://llama.app/install.sh | sh" in hint
+    assert "PATH" not in hint
 
 
 def test_common_runtime_args_include_flash_attn_and_kv_quant():
@@ -476,248 +530,45 @@ _VULKAN_ON_NVIDIA_DEVICE_TABLE = (
 _CPU_ONLY_DEVICE_TABLE = "Available devices:\n  CPU\n"
 
 
-def _stub_probe_output(monkeypatch, *, stdout="", stderr=""):
+@pytest.mark.parametrize(
+    ("text", "kind"),
+    [
+        (_CUDA_DEVICE_TABLE, "cuda"),
+        (_VULKAN_ON_NVIDIA_DEVICE_TABLE, "vulkan"),
+        (_CPU_ONLY_DEVICE_TABLE, "cpu"),
+        ("version: 1234 (abcdef)\nbuilt with ... for x86_64 (Vulkan)\n", "vulkan"),
+        ("", None),
+        ("   \n  ", None),
+        ("totally unrelated banner text", None),
+    ],
+)
+def test_the_kind_of_a_build_is_read_from_its_output(text, kind):
     from bibr.local import llama_cpp
 
-    def fake_run(cmd, **_kwargs):
-        out = MagicMock()
-        out.stdout = stdout
-        out.stderr = stderr
-        return out
-
-    monkeypatch.setattr(llama_cpp.subprocess, "run", fake_run)
+    assert llama_cpp._classify_backend_kind(text) == kind
 
 
-def test_probe_backend_kind_classifies_cuda(monkeypatch):
+def test_a_server_that_started_is_not_asked_for_its_build(monkeypatch, caplog):
+    """A Vulkan build on an NVIDIA card is as good as any: nothing to look up or to say."""
     from bibr.local import llama_cpp
 
-    llama_cpp._BACKEND_KIND_CACHE.clear()
-    _stub_probe_output(monkeypatch, stdout=_CUDA_DEVICE_TABLE)
-    assert llama_cpp.probe_backend_kind(["llama-server"]) == "cuda"
+    asked = []
 
+    def run(cmd, **_kwargs):
+        asked.append(cmd)
+        return MagicMock(stdout=_VULKAN_ON_NVIDIA_DEVICE_TABLE, stderr="")
 
-def test_probe_backend_kind_classifies_vulkan_on_nvidia(monkeypatch):
-    """The Vulkan build on an NVIDIA card must classify as vulkan, not cuda."""
-    from bibr.local import llama_cpp
-
-    llama_cpp._BACKEND_KIND_CACHE.clear()
-    _stub_probe_output(monkeypatch, stdout=_VULKAN_ON_NVIDIA_DEVICE_TABLE)
-    assert llama_cpp.probe_backend_kind(["llama-server"]) == "vulkan"
-
-
-def test_probe_backend_kind_classifies_cpu_only(monkeypatch):
-    from bibr.local import llama_cpp
-
-    llama_cpp._BACKEND_KIND_CACHE.clear()
-    _stub_probe_output(monkeypatch, stdout=_CPU_ONLY_DEVICE_TABLE)
-    assert llama_cpp.probe_backend_kind(["llama-server"]) == "cpu"
-
-
-@pytest.mark.parametrize("payload", ["", "   \n  ", "totally unrelated banner text"])
-def test_probe_backend_kind_garbage_returns_none(monkeypatch, payload):
-    from bibr.local import llama_cpp
-
-    llama_cpp._BACKEND_KIND_CACHE.clear()
-    _stub_probe_output(monkeypatch, stdout=payload)
-    assert llama_cpp.probe_backend_kind(["llama-server"]) is None
-
-
-def test_probe_backend_kind_missing_binary_returns_none(monkeypatch):
-    from bibr.local import llama_cpp
-
-    llama_cpp._BACKEND_KIND_CACHE.clear()
-    monkeypatch.setattr(llama_cpp, "find_llama_server", lambda: None)
-    assert llama_cpp.probe_backend_kind(None) is None
-    assert llama_cpp.probe_backend_kind([]) is None
-
-
-def test_probe_backend_kind_falls_back_to_version(monkeypatch):
-    """A binary that has no --list-devices still classifies via --version."""
-    from bibr.local import llama_cpp
-
-    llama_cpp._BACKEND_KIND_CACHE.clear()
-
-    def fake_run(cmd, **_kwargs):
-        out = MagicMock()
-        if cmd[-1] == "--list-devices":
-            out.stdout = ""
-            out.stderr = "error: unknown argument: --list-devices"
-        else:  # --version
-            out.stdout = ""
-            out.stderr = "version: 1234 (abcdef)\nbuilt with ... for x86_64 (Vulkan)\n"
-        return out
-
-    monkeypatch.setattr(llama_cpp.subprocess, "run", fake_run)
-    assert llama_cpp.probe_backend_kind(["llama-server"]) == "vulkan"
-
-
-def test_probe_backend_kind_caches_per_prefix(monkeypatch):
-    """Repeated calls with the same prefix must not re-exec the subprocess."""
-    from bibr.local import llama_cpp
-
-    llama_cpp._BACKEND_KIND_CACHE.clear()
-    calls = {"n": 0}
-
-    def fake_run(cmd, **_kwargs):
-        calls["n"] += 1
-        out = MagicMock()
-        out.stdout = _CUDA_DEVICE_TABLE
-        out.stderr = ""
-        return out
-
-    monkeypatch.setattr(llama_cpp.subprocess, "run", fake_run)
-    first = llama_cpp.probe_backend_kind(["llama-server"])
-    second = llama_cpp.probe_backend_kind(["llama-server"])
-    assert first == second == "cuda"
-    assert calls["n"] == 1  # cached, binary exec'd once
-
-
-def test_cuda_steering_hint_vulkan_with_nvidia(monkeypatch):
-    from bibr.local import llama_cpp
-
+    _healthy_stub_server(monkeypatch, available=frozenset(), wait_side_effect=lambda self, t: None)
+    monkeypatch.setattr(llama_cpp.subprocess, "run", run)
     monkeypatch.setattr("bibr.local.llm_models._nvidia_vram_gb", lambda: 24.0)
-    hint = llama_cpp.cuda_steering_hint("vulkan")
-    assert hint is not None
-    assert "Vulkan build" in hint
-    assert "cuda-12.4" in hint
-    assert "cudart-llama-bin-win-cuda-12.4-x64.zip" in hint
-    assert "llama-" in hint and "bin-win-cuda-12.4-x64.zip" in hint
-    assert "github.com/ggml-org/llama.cpp/releases" in hint
-    assert "GTX 10" in hint  # newer cards may use cuda-13.x
-
-
-def test_cuda_steering_hint_vulkan_without_nvidia(monkeypatch):
-    from bibr.local import llama_cpp
-
-    monkeypatch.setattr("bibr.local.llm_models._nvidia_vram_gb", lambda: None)
-    assert llama_cpp.cuda_steering_hint("vulkan") is None
-
-
-def test_cuda_steering_hint_cuda_build_returns_none(monkeypatch):
-    from bibr.local import llama_cpp
-
-    # Even with an NVIDIA GPU, a CUDA build needs no steering.
-    monkeypatch.setattr("bibr.local.llm_models._nvidia_vram_gb", lambda: 24.0)
-    assert llama_cpp.cuda_steering_hint("cuda") is None
-
-
-@pytest.mark.parametrize("kind", [None, "cpu", "metal"])
-def test_cuda_steering_hint_non_vulkan_returns_none(monkeypatch, kind):
-    from bibr.local import llama_cpp
-
-    monkeypatch.setattr("bibr.local.llm_models._nvidia_vram_gb", lambda: 24.0)
-    assert llama_cpp.cuda_steering_hint(kind) is None
-
-
-def test_server_startup_warns_cuda_steering_once(monkeypatch, caplog):
-    from bibr.local import llama_cpp
-
-    monkeypatch.setattr(llama_cpp, "_cuda_steering_warned", False, raising=False)
-    monkeypatch.setattr("bibr.local.llm_models._nvidia_vram_gb", lambda: 24.0)
-    _healthy_stub_server(
-        monkeypatch,
-        available=frozenset(),
-        wait_side_effect=lambda self, t: None,
-        backend_kind="vulkan",
-    )
 
     with caplog.at_level(logging.WARNING):
-        s1 = llama_cpp.LlamaCppServer(model="org/ocr:Q8", port=8771, role="ocr")
-        s2 = llama_cpp.LlamaCppServer(model="org/model:Q4", port=8770, role="llm")
+        server = llama_cpp.LlamaCppServer(model="org/ocr:Q8", port=8771, role="ocr")
 
-    steering = [r for r in caplog.records if "Vulkan build" in r.getMessage()]
-    assert len(steering) == 1  # fires once across both server roles
-    for srv in (s1, s2):
-        srv._process = None
-        srv.shutdown()
-
-
-def test_server_startup_no_steering_warning_for_cuda_build(monkeypatch, caplog):
-    from bibr.local import llama_cpp
-
-    monkeypatch.setattr(llama_cpp, "_cuda_steering_warned", False, raising=False)
-    monkeypatch.setattr("bibr.local.llm_models._nvidia_vram_gb", lambda: 24.0)
-    _healthy_stub_server(
-        monkeypatch,
-        available=frozenset(),
-        wait_side_effect=lambda self, t: None,
-        backend_kind="cuda",
-    )
-
-    with caplog.at_level(logging.WARNING):
-        srv = llama_cpp.LlamaCppServer(model="org/ocr:Q8", port=8771, role="ocr")
-
-    assert not any("Vulkan build" in r.getMessage() for r in caplog.records)
-    srv._process = None
-    srv.shutdown()
-
-
-def test_server_startup_steering_probe_never_breaks_startup(monkeypatch):
-    """A crashing steering probe must not fail server construction."""
-    from bibr.local import llama_cpp
-
-    monkeypatch.setattr(llama_cpp, "_cuda_steering_warned", False, raising=False)
-
-    def boom(*_a, **_k):
-        raise RuntimeError("probe blew up")
-
-    _healthy_stub_server(
-        monkeypatch,
-        available=frozenset(),
-        wait_side_effect=lambda self, t: None,
-    )
-    monkeypatch.setattr(llama_cpp, "probe_backend_kind", boom)
-
-    srv = llama_cpp.LlamaCppServer(model="org/ocr:Q8", port=8771, role="ocr")
-    assert srv is not None
-    srv._process = None
-    srv.shutdown()
-
-
-def test_repeated_server_construction_probes_backend_kind_once(monkeypatch):
-    """``probe_backend_kind`` must not re-exec the binary on every
-    ``LlamaCppServer`` construction: the CUDA-steering warn-once flag only
-    latches when a Vulkan+NVIDIA hint actually fires, so without its own
-    cache a non-Vulkan build re-probes every time. Exercise the real
-    (un-stubbed) ``probe_backend_kind`` across two constructions and count
-    the underlying subprocess calls."""
-    from bibr.local import llama_cpp
-
-    llama_cpp._BACKEND_KIND_CACHE.clear()
-    llama_cpp._HELP_CACHE.clear()
-    monkeypatch.setattr(llama_cpp, "_cuda_steering_warned", False, raising=False)
-
-    probe_calls = {"n": 0}
-
-    def fake_run(cmd, **_kwargs):
-        out = MagicMock()
-        if cmd[-1] == "--help":
-            out.stdout = ""
-            out.stderr = ""
-        else:
-            probe_calls["n"] += 1
-            out.stdout = _CPU_ONLY_DEVICE_TABLE
-            out.stderr = ""
-        return out
-
-    def fake_popen(cmd, **_kwargs):
-        proc = MagicMock()
-        proc.poll.return_value = 0
-        return proc
-
-    monkeypatch.setattr(llama_cpp, "find_llama_server", lambda: ["llama-server"])
-    monkeypatch.setattr(llama_cpp, "os", types.SimpleNamespace(name="posix"))
-    monkeypatch.setattr(llama_cpp.subprocess, "run", fake_run)
-    monkeypatch.setattr(llama_cpp.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(llama_cpp.LlamaCppServer, "_wait_until_healthy", lambda self, t: None)
-
-    s1 = llama_cpp.LlamaCppServer(model="org/ocr:Q8", port=8771, role="ocr")
-    s2 = llama_cpp.LlamaCppServer(model="org/model:Q4", port=8770, role="llm")
-
-    assert probe_calls["n"] == 1  # cached after the first construction
-    for srv in (s1, s2):
-        srv._process = None
-        srv.shutdown()
+    assert not asked
+    assert not caplog.records
+    server._process = None
+    server.shutdown()
 
 
 def test_server_uses_windows_process_group(monkeypatch):
@@ -734,7 +585,6 @@ def test_server_uses_windows_process_group(monkeypatch):
 
     monkeypatch.setattr(llama_cpp, "find_llama_server", lambda: ["llama.exe", "serve"])
     monkeypatch.setattr(llama_cpp, "supported_flags", lambda prefix: frozenset())
-    monkeypatch.setattr(llama_cpp, "probe_backend_kind", lambda *a, **k: "cpu")
     monkeypatch.setattr(llama_cpp, "os", types.SimpleNamespace(name="nt"))
     monkeypatch.setattr(llama_cpp.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
     monkeypatch.setattr(llama_cpp.subprocess, "Popen", fake_popen)
@@ -931,7 +781,7 @@ def test_probe_server_help_caches_per_prefix(monkeypatch):
     assert calls["n"] == 1  # cached, binary exec'd once
 
 
-def _healthy_stub_server(monkeypatch, *, available, wait_side_effect, backend_kind="cpu"):
+def _healthy_stub_server(monkeypatch, *, available, wait_side_effect):
     """Wire LlamaCppServer so it launches without a real subprocess/probe."""
     from bibr.local import llama_cpp
 
@@ -947,9 +797,6 @@ def _healthy_stub_server(monkeypatch, *, available, wait_side_effect, backend_ki
 
     monkeypatch.setattr(llama_cpp, "find_llama_server", lambda: ["llama-server"])
     monkeypatch.setattr(llama_cpp, "supported_flags", lambda prefix: available)
-    # Keep the startup steering probe subprocess-free (default: CPU-ish build,
-    # so no Vulkan-on-NVIDIA warning fires unless a test opts into it).
-    monkeypatch.setattr(llama_cpp, "probe_backend_kind", lambda *a, **k: backend_kind)
     monkeypatch.setattr(llama_cpp, "os", types.SimpleNamespace(name="posix"))
     monkeypatch.setattr(llama_cpp.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(
@@ -1236,15 +1083,16 @@ def test_ocr_client_clamps_concurrency_to_single_slot_at_runtime(monkeypatch, tm
     settings.ocr.max_concurrent_regions = 8
     settings.ocr.concurrent_regions_per_file = 8
 
-    with caplog.at_level(logging.INFO, logger="bibr.local.ocr"):
+    with caplog.at_level(logging.DEBUG, logger="bibr.local.ocr"):
         ocr_mod.LlamaCppOcrClient(settings=settings)
         assert settings.ocr.concurrent_regions_per_file == 1
         assert settings.ocr.max_concurrent_regions == 1
         # Reconstruction is idempotent and must not re-log the clamp.
         ocr_mod.LlamaCppOcrClient(settings=settings)
 
-    info_records = [r for r in caplog.records if r.name == "bibr.local.ocr"]
-    assert len(info_records) == 1
+    # Nothing a reader of the run has to act on, so it stays out of the normal output.
+    records = [r for r in caplog.records if r.name == "bibr.local.ocr"]
+    assert [r.levelno for r in records] == [logging.DEBUG]
 
 
 def test_ocr_client_respects_env_explicit_concurrency(monkeypatch, tmp_path):
@@ -1579,7 +1427,6 @@ def test_ctrl_c_during_startup_shuts_down_server(monkeypatch):
 
     monkeypatch.setattr(llama_cpp, "find_llama_server", lambda: ["llama-server"])
     monkeypatch.setattr(llama_cpp, "supported_flags", lambda prefix: frozenset())
-    monkeypatch.setattr(llama_cpp, "probe_backend_kind", lambda *a, **k: "cpu")
     monkeypatch.setattr(llama_cpp.subprocess, "Popen", fake_popen)
 
     def ki_wait(self, timeout):
@@ -1800,3 +1647,65 @@ def test_bad_extra_args_fail_before_the_pinned_download(monkeypatch):
         llama_cpp.LlamaCppServer(
             model=_PINNED_Q8_0, port=8770, role="llm", extra_args="-m /models/other.gguf"
         )
+
+
+@pytest.mark.parametrize(
+    ("allowed", "cores", "expected"),
+    [
+        pytest.param(4, 14, ["4"], id="container"),
+        pytest.param(14, 14, [], id="one-per-core"),
+        pytest.param(20, 14, [], id="no-limit"),
+    ],
+)
+@pytest.mark.parametrize("role", ["ocr", "llm"])
+def test_it_starts_no_more_threads_than_it_may_use(monkeypatch, role, allowed, cores, expected):
+    """llama.cpp counts the cores of the computer and does not see the limit of a container."""
+    from bibr.local import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "available_cpu_count", lambda: allowed)
+    monkeypatch.setattr(llama_cpp, "_core_count", lambda: cores)
+
+    argv = llama_cpp.build_server_argv(
+        ["llama-server"],
+        model="org/m:Q8_0",
+        port=8770,
+        context_size=8192,
+        extra_args="",
+        role=role,
+        available=frozenset(),
+    )
+
+    assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--threads"] == expected
+
+
+@pytest.mark.parametrize("flag", ["-t", "--threads"])
+def test_a_number_of_threads_that_is_set_wins(monkeypatch, flag):
+    from bibr.local import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "available_cpu_count", lambda: 4)
+    monkeypatch.setattr(llama_cpp, "_core_count", lambda: 14)
+
+    argv = llama_cpp.build_server_argv(
+        ["llama-server"],
+        model="org/m:Q8_0",
+        port=8770,
+        context_size=8192,
+        extra_args=f"{flag} 2",
+        role="ocr",
+        available=frozenset(),
+    )
+
+    assert [argv[i + 1] for i, arg in enumerate(argv) if arg in ("-t", "--threads")] == ["2"]
+
+
+def test_two_threads_of_one_core_count_once(tmp_path):
+    from bibr.local import llama_cpp
+
+    for cpu, siblings in enumerate(["0,2", "1,3", "0,2", "1,3"]):
+        topology = tmp_path / f"cpu{cpu}" / "topology"
+        topology.mkdir(parents=True)
+        (topology / "thread_siblings_list").write_text(siblings + "\n")
+    (tmp_path / "cpufreq").mkdir()
+
+    assert llama_cpp._core_count(tmp_path) == 2
+    assert llama_cpp._core_count(tmp_path / "nothing") == (os.cpu_count() or 1)

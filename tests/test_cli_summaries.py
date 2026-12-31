@@ -186,7 +186,7 @@ def test_processing_warnings_become_a_processing_notes_suffix(tmp_path):
             "warnings": [
                 {
                     "code": "STATEMENT_LEXICAL_FALLBACK",
-                    "message": "funding_statement filled by lexical anchor matching",
+                    "message": "funding_statement found by its wording, not under a heading",
                 }
             ]
         },
@@ -384,7 +384,37 @@ async def test_batch_summary_reports_clean_warning_error_breakdown(tmp_path, mon
     await _run_process(args)
 
     err = capsys.readouterr().err
-    assert "1 files clean, 1 with warnings, 1 with errors" in err
+    assert "1 file clean, 1 with warnings, 1 with errors" in err
+
+
+async def test_a_paper_that_lost_a_table_is_not_counted_as_clean(tmp_path, monkeypatch, capsys):
+    from bibr.local.cli import _build_parser, _run_process
+
+    lost = {"code": "OCR_TABLE_DROPPED", "message": "1 table region(s) were dropped"}
+
+    class _Pipeline(_FakePipeline):
+        async def process_chunk(self, file_states, progress=None):  # noqa: ARG002
+            for fs in file_states:
+                notes = [lost] if fs.path.name == "a.pdf" else []
+                fs.result_json = {
+                    "extraction": {
+                        "validation": {"errors": 0, "warnings": 0, "issues": []},
+                        "warnings": notes,
+                    }
+                }
+
+    _disable_ocr_runtime_preflight(monkeypatch)
+    monkeypatch.setattr("bibr.local.pipeline.LocalPipeline", _Pipeline)
+    (tmp_path / "a.pdf").write_bytes(b"%PDF-1.4\n")
+    (tmp_path / "b.pdf").write_bytes(b"%PDF-1.4\n")
+    await _run_process(
+        _build_parser().parse_args(
+            ["chew", str(tmp_path / "a.pdf"), str(tmp_path / "b.pdf"), "--no-llm"]
+        )
+    )
+
+    err = capsys.readouterr().err
+    assert "1 file clean, 1 with warnings, 0 with errors" in err
 
 
 async def test_batch_summary_all_clean_still_shows_zero_breakdown(tmp_path, monkeypatch, capsys):
@@ -426,6 +456,27 @@ def test_malformed_count_types_treated_as_zero():
     # bool is an int subclass — must not sneak through as a count
     assert _validation_counts({"validation": {"errors": True, "warnings": None}}) == (0, 0)
     assert _validation_counts({"validation": {"errors": -3, "warnings": 2}}) == (0, 2)
+
+
+def test_the_review_line_names_what_may_be_incomplete():
+    from bibr.local.cli import _format_validation_line
+
+    payload = {
+        "extraction": {
+            "validation": {"errors": 0, "warnings": 0, "issues": []},
+            "warnings": [
+                {"code": "OCR_TABLE_DROPPED", "message": "1 table region(s) were dropped"},
+                {"code": ["not", "a", "code"], "message": "?"},
+                {"code": "OCR_TABLE_INCOMPLETE", "message": "OCR table output incomplete"},
+            ],
+        }
+    }
+    assert _format_validation_line(payload) == "tables may be incomplete · 3 processing notes"
+
+    payload["extraction"]["validation"]["warnings"] = 2
+    assert _format_validation_line(payload) == (
+        "2 warnings to review · tables may be incomplete · 3 processing notes"
+    )
 
 
 def test_non_dict_issue_entries_skipped_not_crashed():

@@ -824,9 +824,9 @@ class TestOcrRouteChosen:
 
         for route in (
             "--ocr anthropic",
-            "--ocr paddle",
+            "--ocr local",
             "--ocr-url",
-            "https://bibr.org/guides/configuration/#ocr-backends",
+            "https://bibr.org/guides/scans/",
         ):
             assert route in SCAN_NEEDS_OCR_ROUTES
         assert "llama.cpp" not in SCAN_NEEDS_OCR_ROUTES

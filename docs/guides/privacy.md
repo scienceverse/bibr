@@ -23,13 +23,14 @@ bibr chew paper.pdf --standard --no-ocr --no-crossref -o paper.json
 - **`--standard`** turns off LLM checks for this run. An explicit OCR option
   still applies, and `--standard` alone leaves enrichment settings in effect.
 - **`--no-ocr`** reads the PDF's own text. For an image-only scan, replace this
-  with `--ocr paddle` to use [local OCR](windows-gpu.md). Check that
+  with `--ocr local` to use [local OCR](scans.md#on-your-computer). Check that
   `OCR_CONSENSUS_BACKEND` is unset so no second service receives scanned regions.
 - **`--no-crossref`** disables enrichment even if `CROSSREF_ENRICH=true` is saved.
-- **Offline use.** Download the models first using a non-confidential example that
-  has a table and an equation. bibr downloads the models for these two only when a
-  PDF needs them. Set `HF_HUB_OFFLINE=1` to use the local Hugging Face cache. This
-  controls Hub downloads only. It leaves OCR, LLM and enrichment choices unchanged.
+- **Offline use.** `bibr models download` fetches all models, so that no paper needs
+  the internet later. See [Work without internet](offline.md). The setting
+  `HF_HUB_OFFLINE` controls model downloads only, also those of the programs that bibr
+  starts for `--ocr local` and `--llm local`. It leaves OCR, LLM and enrichment choices
+  unchanged: `--crossref` still asks Crossref.
 
 Use `bibr config show --sources` to check settings inherited from your shell
 and `.env` files. [Configuration](configuration.md#pick-a-mode) explains how
@@ -55,7 +56,7 @@ with cloud OCR.
 | Setup | What is sent | Where |
 |---|---|---|
 | Default local extraction with no OCR service, LLM or enrichment | Nothing from the paper | — |
-| A local OCR or LLM server that bibr starts (`--ocr paddle`, `--llm local`, `--llm vllm`) | OCR receives page images and the LLM receives text | A server on your computer |
+| A local OCR or LLM server that bibr starts (`--ocr local`, `--llm local`, `--llm vllm`) | OCR receives page images and the LLM receives text | A server on your computer |
 | A server you specify (`--ocr-url`, `OCR_BASE_URL` with an HTTP backend, `OCR_VISION_BASE_URL` with `--ocr openai`, or `LLM_BASE_URL` with `LLM_PROVIDER=openai`) | OCR receives page images and the LLM receives text | The server at that address |
 | Dedicated reference parser (`REF_LLM_BASE_URL` and `REF_LLM_MODEL`) | Printed references selected for parsing or review | The configured reference server |
 | A cloud OCR model (`--ocr anthropic`, `gemini` or `openai`, also as `OCR_BACKEND`, `OCR_CONSENSUS_BACKEND` or `OCR_ESCALATION_BACKEND`) | Images of the paper's pages, or parts of them | The OCR provider |
@@ -128,8 +129,23 @@ some lookups.
   bibr finds credentials. A saved cloud `OCR_BACKEND` can send page images
   even with `PIPELINE_MODE=standard`.
 
-bibr has no usage reporting of its own. It turns off the usage statistics of
-the vLLM servers it starts (`VLLM_NO_USAGE_STATS`, unless you set that variable
-yourself). A vLLM server you run yourself keeps vLLM's default.
-The web demo turns off Gradio's analytics (`GRADIO_ANALYTICS_ENABLED`) unless
-you set that variable yourself.
+bibr has no usage reporting of its own, and turns off that of the programs it
+builds on:
+
+- **ONNX Runtime**, which runs the local models, by default reports to Microsoft
+  which models it opens, how fast they run, its errors and the operating system,
+  with an identifier of the computer. On Windows it gives this to Windows, which passes
+  it on only if you allow optional diagnostic data. bibr turns this off since version
+  0.10.0 (`bibr --version` shows yours). With an older bibr, update, or set the environment
+  variable `ORT_DISABLE_TELEMETRY=1` yourself. On Windows, switch off optional diagnostic
+  data in the settings instead. That also covers the one message that ONNX Runtime still
+  gives to Windows when bibr starts: its own version, the processor, the memory and the
+  graphics cards. It says nothing about models or papers.
+- **vLLM** servers that bibr starts (`VLLM_NO_USAGE_STATS`). A vLLM server you run
+  yourself keeps vLLM's default.
+- **Rapid-MLX** servers that bibr starts (`RAPID_MLX_TELEMETRY=0` turns off PostHog
+  usage reports, and `RAPID_MLX_DISABLE_VERSION_CHECK=1` turns off startup version
+  checks). A Rapid-MLX server you run yourself keeps Rapid-MLX's defaults.
+- **Gradio**, in the web demo (`GRADIO_ANALYTICS_ENABLED`).
+
+If you have set one of these variables yourself, bibr leaves it as it is.

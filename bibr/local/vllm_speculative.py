@@ -58,8 +58,9 @@ class SpecDecodeChoice:
     config: SpeculativeConfig | None
     reason: str
 
-    def server_args(self) -> tuple[str, ...]:
-        return () if self.config is None else self.config.server_args()
+    def server_args(self, revision: str | None = None) -> tuple[str, ...]:
+        """The vLLM flags for the model served at *revision*."""
+        return () if self.config is None else self.config.server_args(revision)
 
     def describe(self) -> str:
         if self.config is None:

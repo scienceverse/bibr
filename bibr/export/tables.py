@@ -963,11 +963,14 @@ class NoExportsError(ValueError):
     ``bibr references`` do). ``skipped`` lists each source with the reason.
     """
 
-    def __init__(self, skipped: tuple[tuple[str, str], ...]):
+    def __init__(self, skipped: tuple[tuple[str, str], ...], *, message: str | None = None):
         self.skipped = skipped
-        super().__init__(
-            f"none of the {len(skipped)} inputs is a bibr export" if skipped else "no inputs"
-        )
+        if message is not None:
+            super().__init__(message)
+        else:
+            super().__init__(
+                f"none of the {len(skipped)} inputs is a bibr export" if skipped else "no inputs"
+            )
 
 
 def _not_an_export(payload: Any) -> str | None:
@@ -982,18 +985,38 @@ def _not_an_export(payload: Any) -> str | None:
     return None
 
 
-def _payloads(sources: Iterable[Any]) -> Iterator[tuple[str, Mapping[str, Any] | None, str | None]]:
-    """``(label, payload, skip_reason)`` for each source: a dict, a
+def _one_or_many(sources: Any) -> Iterable[Any]:
+    """*sources*, or a list of one: a path is a file or a folder, never its letters."""
+    if (
+        isinstance(sources, (Mapping, str, os.PathLike))
+        or hasattr(sources, "data")
+        or getattr(sources, "ok", True) is False
+    ):
+        return [sources]
+    many: Iterable[Any] = sources
+    return many
+
+
+def _payloads(sources: Any) -> Iterator[tuple[str, Mapping[str, Any] | None, str | None]]:
+    """``(label, payload, skip_reason)`` for each source, or for the only one: a dict, a
     :class:`bibr.Result`, an :class:`ExportFile`, a path to an export JSON file,
-    a ``.jsonl.zst`` / ``.jsonl`` / ``.bibr`` file, or a directory of tables or shards."""
+    a ``.jsonl.zst`` / ``.jsonl`` / ``.bibr`` file, or a directory of results, tables or
+    shards."""
     from bibr.export.corpus import _BATCH_LOG_JSONL, iter_jsonl_zst
 
-    for source in sources:
+    for source in _one_or_many(sources):
         if isinstance(source, ExportFile):
             reason = _not_an_export(source.data)
             yield str(source.path), None if reason else source.data, reason
             continue
         if isinstance(source, Mapping):
+            has_paper_id = isinstance(source.get("paper_id"), str) and bool(source["paper_id"])
+            has_schema = isinstance(source.get("schema_version"), str) and bool(
+                source["schema_version"]
+            )
+            if not has_paper_id and not has_schema:
+                yield "<dict>", None, "not a bibr export (no paper_id or schema_version)"
+                continue
             yield "<dict>", source, None
             continue
         if getattr(source, "ok", True) is False:  # a ChewFailure slot of a batch
@@ -1032,7 +1055,7 @@ def _payloads(sources: Iterable[Any]) -> Iterator[tuple[str, Mapping[str, Any] |
                 except (OSError, ValueError) as exc:
                     yield str(path), None, f"not readable as .bibr archives: {exc}"
                 continue
-            if jsonl_files(path):
+            if any(p.name not in _BATCH_LOG_JSONL for p in jsonl_files(path)):
                 try:
                     for label, item in iter_latest_jsonl_zst(path):
                         reason = _not_an_export(item)
@@ -1040,6 +1063,20 @@ def _payloads(sources: Iterable[Any]) -> Iterator[tuple[str, Mapping[str, Any] |
                 except (OSError, ValueError) as exc:
                     yield str(path), None, f"not readable as JSONL: {exc}"
                 continue
+            from bibr.local.cli.tables import export_files
+
+            try:
+                files, _ = export_files([str(path)], allow_tables_dir=True)
+            except ValueError as exc:  # two corpora in one folder
+                yield str(path), None, str(exc)
+                continue
+            resolved_dir = path.resolve()
+            files = [f for f in files if f.resolve() != resolved_dir]
+            if files:
+                yield from _payloads(files)
+            else:
+                yield str(path), None, "no bibr results in this folder"
+            continue
         if path.suffix.lower() == ".bibr":
             from bibr.export.archive import iter_archive
 
@@ -1110,19 +1147,23 @@ def _table_layout(root: Path) -> Literal["flat", "partitioned"] | None:
 
 
 def write_tables(
-    sources: Iterable[Any],
+    sources: Any,
     out_dir: str | Path,
     *,
-    require_exports: bool = False,
+    require_exports: bool | None = None,
     validate: bool = True,
     compression: str = DEFAULT_COMPRESSION,
     compression_level: int | None = DEFAULT_COMPRESSION_LEVEL,
 ) -> TablesReport:
     """Write the exports in *sources* as one Zstd Parquet file per table in *out_dir*.
 
-    *sources* are export dicts, :class:`bibr.Result` objects, :class:`ExportFile`,
-    or paths to ``.json`` / ``.jsonl.zst`` / ``.jsonl`` files. By default
-    (``validate=True``), every export is validated with the lenient 13.x reader;
+    *sources* is one export or many: dicts, :class:`bibr.Result` objects, :class:`ExportFile`,
+    or paths to ``.json`` / ``.jsonl.zst`` / ``.jsonl`` / ``.bibr`` files or to folders of them
+    (including ``bibr batch`` output directories). By default (``require_exports=None``), empty
+    inputs raise :class:`NoExportsError` when *out_dir* already holds Parquet tables so existing
+    tables are never overwritten with empty ones, while still allowing fresh empty tables in a
+    new directory; pass ``require_exports=True`` or ``False`` to force either behavior. By
+    default (``validate=True``), every export is validated with the lenient 13.x reader;
     trusted freshly exported pipeline dicts can pass ``validate=False`` to avoid
     redundant Pydantic round-tripping at scale.
     """
@@ -1133,8 +1174,11 @@ def write_tables(
     from bibr.export.models import PaperExportReader
 
     out = Path(out_dir)
-    if _table_layout(out) == "partitioned":
+    layout = _table_layout(out)
+    if layout == "partitioned":
         raise ValueError(f"Cannot write flat tables into partitioned Parquet directory {out}")
+    if require_exports is None:
+        require_exports = layout is not None
     created = not out.exists()
     out.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".bibr-tables-", dir=out))

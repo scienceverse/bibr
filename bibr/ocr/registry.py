@@ -16,7 +16,7 @@ import math
 import os
 import platform
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Never, TypeVar, overload
 
@@ -55,23 +55,28 @@ TEXT_LAYER_MODEL = "pdf-text-layer"
 #: The routes that read a scanned PDF, named wherever the text layer cannot
 #: (the refusal of a scan, ``bibr doctor``).
 SCAN_NEEDS_OCR_ROUTES = (
-    "an OCR backend. Use --ocr paddle for local OCR, --ocr-url for your server "
+    "an OCR backend. Use --ocr local to read it on this computer, --ocr-url for your server "
     "or --ocr anthropic to send page images to Anthropic. "
-    "See https://bibr.org/guides/configuration/#ocr-backends"
+    "See https://bibr.org/guides/scans/"
 )
 
 #: Python callers pass options instead of command-line flags.
 SCAN_NEEDS_OCR_ROUTES_LIBRARY = (
-    'an OCR backend. Use ocr="paddle" for local OCR, ocr_url="..." for your server '
+    'an OCR backend. Use ocr="local" to read it on this computer, ocr_url="..." for your server '
     'or ocr="anthropic" to send page images to Anthropic. '
-    "See https://bibr.org/guides/configuration/#ocr-backends"
+    "See https://bibr.org/guides/scans/"
 )
 
+#: How to install what local OCR lacks, step by step. Named wherever a run or
+#: ``bibr doctor`` finds that no local OCR runtime can start.
+LOCAL_OCR_SETUP_URL = "https://bibr.org/guides/scans/"
+
 #: The OCR backend names a caller can ask for (``bibr.chew(ocr=...)``,
-#: ``bibr chew --ocr``): the automatic ``paddle`` selector, the ``glm`` alias,
-#: the concrete runtimes, the cloud vision backends and the text layer. These
-#: are the names an error lists.
+#: ``bibr chew --ocr``): the automatic ``paddle`` selector under both its names,
+#: the ``glm`` alias, the concrete runtimes, the cloud vision backends and the
+#: text layer. These are the names an error lists.
 OCR_BACKEND_NAMES = (
+    "local",
     "paddle",
     "paddle-vllm",
     "paddle-sglang",
@@ -91,6 +96,16 @@ OCR_BACKEND_NAMES = (
 #: Accepted as well, but not offered: older spellings (``http``, ``glm-local``),
 #: a runtime the CLI does not list (``glm-mlx``) and serve's own client.
 _OTHER_ACCEPTED_OCR_BACKENDS = frozenset({"http", "glm-local", "glm-mlx", "serve-http"})
+
+
+def requested_backend(name: str) -> str:
+    """The backend that *name* asks for: ``local`` is the automatic ``paddle`` selector.
+
+    ``local`` goes with ``--llm local`` and says what people want to know, that
+    the pages stay on their computer. Every entrance (command line, library,
+    settings) translates it here, so the code behind them knows one name.
+    """
+    return "paddle" if name == "local" else name
 
 
 def check_backend_request(name: str | None, *, option: str = "ocr") -> None:
@@ -686,9 +701,11 @@ def local_runtime_unavailable_reason(backend: str) -> str | None:
         if reason is not None:
             return reason
         if importlib.util.find_spec("vllm") is None and shutil.which("uv") is None:
+            from bibr.utils.extras import install_hint
+
             return (
-                "vllm is not installed and uv is unavailable to bootstrap it "
-                "(install with: uv sync --extra vllm)"
+                "vllm is not installed and uv is unavailable to bootstrap it. "
+                f"Install it with: {install_hint('vllm')}"
             )
         return None
     if backend == "paddle-sglang":
@@ -708,18 +725,39 @@ def local_runtime_unavailable_reason(backend: str) -> str | None:
             return missing_binary_message()
         return None
     if backend in {"paddle-rapid-mlx", "glm-rapid-mlx"}:
-        from bibr.local.rapid_mlx import rapid_mlx_unavailable_reason
+        from bibr.local.rapid_mlx import rapid_mlx_install_command, rapid_mlx_unavailable_reason
 
         reason = rapid_mlx_unavailable_reason()
         if reason is not None:
-            return f"rapid-mlx launcher not available ({reason}); pip install 'rapid-mlx[guided]'"
+            return f"rapid-mlx launcher not available ({reason}); {rapid_mlx_install_command()}"
         return None
+    if backend == "paddle-mlx-vlm":
+        from bibr.local.mlx_vlm_ocr import mlx_vlm_unavailable_reason
+
+        return mlx_vlm_unavailable_reason()
     if backend == "glm-mlx":
         return "this backend is disabled (vllm-mlx produced corrupted text); use glm-rapid-mlx"
     from bibr.clients.sdk_extras import missing_ocr_sdk
 
     # A cloud vision backend starts nothing, but its provider SDK is an extra.
     return missing_ocr_sdk(backend)
+
+
+def first_startable(
+    candidates: Sequence[OcrBackendCandidate],
+) -> OcrBackendCandidate | None:
+    """The first of *candidates* whose runtime can start here, without starting it.
+
+    The run takes the first one that starts, so this is the one to name before it does.
+    """
+    return next(
+        (
+            candidate
+            for candidate in candidates
+            if local_runtime_unavailable_reason(candidate.backend) is None
+        ),
+        None,
+    )
 
 
 def automatic_chain_blockers(

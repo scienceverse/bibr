@@ -134,7 +134,8 @@ def reference_section_not_found(error: ValueError, *, from_notes: bool) -> Proce
     outcome = (
         "the references were read from the notes" if from_notes else "the reference list is empty"
     )
-    return ProcessingWarning(WarningCode.REF_SECTION_NOT_FOUND, f"{error}; {outcome}")
+    cause = str(error).rstrip(".")
+    return ProcessingWarning(WarningCode.REF_SECTION_NOT_FOUND, f"{cause}; {outcome}")
 
 
 async def _cancel_and_await(*tasks: asyncio.Task) -> None:
@@ -347,7 +348,7 @@ class MetadataExtractor:
                 from_notes = self.refs.note_citations_for(0)
                 missing_section = e
                 if from_notes is None:
-                    logger.warning(f"Reference section not found: {e}")
+                    logger.warning("The reference list is empty: %s", e)
                     self._record_warning(reference_section_not_found(e, from_notes=False))
                 else:
                     logger.info(f"Reference section not found ({e}); reading the notes")

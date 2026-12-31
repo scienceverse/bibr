@@ -1032,6 +1032,77 @@ class TestNonCitationBracketPrefilter:
         assert "[sic]" not in cite_texts
         assert any(x.xref_id == 1 and x.text_id == 0 for x in result)
 
+    @pytest.mark.parametrize(
+        "label",
+        ["[P8]", "[P12]", "[M5, F2]", "[x1, x2; x3]", "[CO2]", "[PACC5]", "[ P8 ]"],
+    )
+    async def test_a_label_of_a_letter_and_a_number_is_no_question(self, label):
+        """The LLM knows authors, years and titles: for participant 8 it named reference 8."""
+        from unittest.mock import AsyncMock
+
+        from bibr.schemas import CitationMatch
+
+        refs, sources = _numbered_reference_source(12)
+        sections = [
+            PaperSection(section_id=0, header="Root", level=0, parent_section_id=None),
+            PaperSection(section_id=1, header="Results", level=1, parent_section_id=0),
+            PaperSection(
+                section_id=2,
+                header="References",
+                level=1,
+                parent_section_id=0,
+                section_type=CanonicalSection.REFERENCES,
+            ),
+        ]
+        body = [_sent(0, "Many take part in trials [3]."), _sent(1, f"“I would do it.” {label}")]
+        llm = AsyncMock()
+        llm.resolve_citations = AsyncMock(
+            return_value=[CitationMatch(text_id=1, citation_text=label, bib_id=8)]
+        )
+
+        xrefs = await detect_bib_xrefs(
+            sentences=[*body, *sources], sections=sections, references=refs, llm_client=llm
+        )
+
+        llm.resolve_citations.assert_not_called()
+        assert [(x.text_id, x.xref_id) for x in xrefs] == [(0, 3)]
+
+    @pytest.mark.parametrize(
+        ("key", "row"),
+        [
+            ("[Smi19]", "[1] Smith, J. A title. 2019."),
+            ("[ABC+19]", "[1] Smith, J. A title. 2019."),
+            ("[see 36]", "[1] Smith, J. A title. 2019."),
+            ("[Sm1]", "[Sm1] Smith, J. A title. 2019."),
+            ("[S1, S2]", "S1. Smith, J. A title. 2019."),
+        ],
+    )
+    async def test_a_key_that_can_mean_a_reference_is_still_asked(self, key, row):
+        from unittest.mock import AsyncMock
+
+        sections = [
+            PaperSection(section_id=0, header="Root", level=0, parent_section_id=None),
+            PaperSection(section_id=1, header="Intro", level=1, parent_section_id=0),
+            PaperSection(
+                section_id=2,
+                header="References",
+                level=1,
+                parent_section_id=0,
+                section_type=CanonicalSection.REFERENCES,
+            ),
+        ]
+        llm = AsyncMock()
+        llm.resolve_citations = AsyncMock(return_value=[])
+
+        await detect_bib_xrefs(
+            sentences=[_sent(0, f"As shown before {key}."), _sent(7, row, section_id=2)],
+            sections=sections,
+            references=[_ref(1, author="Smith, J.", year=2019, text_id=7)],
+            llm_client=llm,
+        )
+
+        llm.resolve_citations.assert_called_once()
+
 
 # ---------------------------------------------------------------------------
 # strip_citation_superscripts

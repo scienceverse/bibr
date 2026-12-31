@@ -232,26 +232,31 @@ def resolve_table_model_file(
         )
         return None
 
-    from bibr.utils.hf_cache import hf_download_or_cached, hub_offline
+    from bibr.utils.hf_cache import FETCH_MODELS_HINT, hf_download_or_cached, hub_offline
 
+    # Which setting to correct, for a model that is not bibr's own.
+    source = "" if model_id == TSR_DEFAULT_MODEL_ID else ", set by OCR_TABLE_SPECIALIST_MODEL_ID"
     try:
         return Path(hf_download_or_cached(model_id, TSR_MODEL_FILE, revision))
     except Exception as exc:  # noqa: BLE001 — degrade gracefully to text-layer tables
         reason = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
         if hub_offline():
             logger.warning(
-                "Table structure specialist (%s@%s) is not in the Hub cache and "
-                "HF_HUB_OFFLINE is set (%s); falling back to text-layer tables",
+                "Table structure specialist (%s@%s%s) is not in the Hub cache and "
+                "HF_HUB_OFFLINE is set (%s); falling back to text-layer tables. %s",
                 model_id,
                 (revision or "main")[:8],
+                source,
                 reason,
+                FETCH_MODELS_HINT,
             )
         else:
             logger.warning(
-                "Could not download table structure specialist (%s@%s): %s; "
+                "Could not download table structure specialist (%s@%s%s): %s; "
                 "falling back to text-layer tables",
                 model_id,
                 (revision or "main")[:8],
+                source,
                 reason,
             )
         return None

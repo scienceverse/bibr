@@ -117,7 +117,7 @@ async def test_a_scanned_pdf_is_explained_on_the_page(monkeypatch, tmp_path, _de
     assert "scan.pdf" in card
     # The restart option names the flag; bibr's own message (with its flags) does not show.
     assert "bibr demo --ocr anthropic" in card
-    assert "--ocr paddle" not in card
+    assert "--ocr local" not in card
     assert "https://bibr.org/guides/demo/#scanned-pdfs" in card
     assert "https://colab.research.google.com" in card
     tabs = next(c for c in updates if isinstance(c, gr.Tabs))
@@ -193,7 +193,7 @@ async def test_a_file_over_the_limit_is_explained(monkeypatch, tmp_path, _demo_e
 async def test_a_finished_run_fills_the_card_notes_and_downloads(
     monkeypatch, tmp_path, _demo_env, export
 ):
-    export["table"][0]["contents"] = [["Group", "N"], ["A", "12"]]
+    export["table"][0]["contents"] = [["Group", "β"], ["A", "-0.12*"]]
 
     async def done(_path, _progress):
         return export
@@ -219,6 +219,7 @@ async def test_a_finished_run_fills_the_card_notes_and_downloads(
         "RIS",
         "Parquet (.zip)",
         "Download these tables as CSV (.zip)",
+        "Download these statistics as CSV",
     }
     for path in shown.values():
         assert path.is_relative_to(tmp_path / "gradio")  # served in place, deleted by Gradio
@@ -229,10 +230,31 @@ async def test_a_finished_run_fills_the_card_notes_and_downloads(
         assert "bib.parquet" in zf.namelist()
     with zipfile.ZipFile(shown["Download these tables as CSV (.zip)"]) as zf:
         assert zf.namelist() == ["table_1.csv"]
-        assert zf.read("table_1.csv").decode().splitlines() == ["Group,N", "A,12"]
+        # With the mark that makes Excel read it as UTF-8.
+        assert zf.read("table_1.csv").decode() == "\ufeffGroup,β\r\nA,-0.12*\r\n"
+    statistics = shown["Download these statistics as CSV"].read_bytes().decode("utf-8-sig")
+    assert statistics.splitlines()[1].endswith("t,28,=,2.3,t(28) = 2.3,This is sentence four.")
 
     tabs = next(c for c in updates if isinstance(c, gr.Tabs))
     assert updates[tabs].visible is True
+
+
+async def test_a_paper_without_statistics_has_no_statistics_to_download(
+    monkeypatch, tmp_path, _demo_env, export
+):
+    export["stat"] = []
+
+    async def done(_path, _progress):
+        return export
+
+    demo, handler = _demo_with(monkeypatch, done)
+    updates = await _run(handler, _paper(tmp_path))
+    button = next(
+        b
+        for b in updates
+        if isinstance(b, gr.DownloadButton) and b.label == "Download these statistics as CSV"
+    )
+    assert updates[button].visible is False
 
 
 async def test_a_new_upload_clears_the_last_results(monkeypatch, _demo_env):
@@ -445,6 +467,7 @@ def test_first_run_notice_mentions_downloads_when_models_are_uncached(monkeypatc
     monkeypatch.setattr("bibr.utils.hf_cache.hub_offline", lambda: True)
     offline = local_app._build_first_run_notice(pending, warm=False)
     assert "HF_HUB_OFFLINE" in offline
+    assert "bibr models download" in offline
 
 
 def test_progress_says_downloading_and_loading_on_cold_first_run():

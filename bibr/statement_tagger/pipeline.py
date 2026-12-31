@@ -852,7 +852,7 @@ def apply_statement_tagger(
     sections = apply_section_statements(contents, statements, blocks)
     for name in dict.fromkeys([field for field, _ in additions] + sections):
         warning = ProcessingWarning(
-            WarningCode.STATEMENT_TAGGER, f"{name} filled by the statement tagger"
+            WarningCode.STATEMENT_TAGGER, f"{name} found by its content, with a model"
         )
         if warning not in contents.processing_warnings:
             contents.processing_warnings.append(warning)

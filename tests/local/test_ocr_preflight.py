@@ -232,6 +232,19 @@ def test_the_preflight_resolves_the_chain_with_the_runs_llm_backend(
     assert seen == [{"llm_backend": passed}]
 
 
+def test_the_blocker_links_to_the_setup_steps(monkeypatch, linux):
+    """The refusal named llama.cpp but not how to install it, and its reader gave up."""
+    from bibr.local.cli import run_config
+
+    monkeypatch.setattr(linux, "_cuda_vram_gb", lambda: None)
+    monkeypatch.setattr("bibr.local.llama_cpp.find_llama_server", lambda: None)
+
+    for backend in ("paddle", "glm-llama"):
+        blocker = run_config._ocr_runtime_blocker(backend)
+        assert blocker is not None
+        assert "https://bibr.org/guides/scans/" in blocker
+
+
 @pytest.mark.parametrize(
     ("llm_backend", "blocked"),
     [("llama-cpp", True), ("vllm", False), ("cloud", False)],

@@ -68,7 +68,6 @@ def settings(monkeypatch):
 
     monkeypatch.setattr(llama_cpp, "find_llama_server", lambda: ["llama-server"])
     monkeypatch.setattr(llama_cpp, "supported_flags", lambda prefix: frozenset())
-    monkeypatch.setattr(llama_cpp, "probe_backend_kind", lambda *a, **k: "cpu")
     monkeypatch.setattr(rapid_mlx, "_resolve_executable", lambda *a, **k: "/fake/rapid-mlx")
     monkeypatch.setattr(vllm_mlx_runtime, "vllm_mlx_unavailable_reason", lambda: None)
     monkeypatch.setattr(registry, "paddle_vllm_unavailable_reason", lambda **k: None)
@@ -155,6 +154,55 @@ async def test_cancelled_ocr_startup_stops_and_kills_server(backend, preload, se
     assert elapsed < _CANCEL_BOUND_S, f"{backend} startup ignored cancellation for {elapsed:.1f}s"
     assert child.poll() is not None, "the half-started server outlived the cancellation"
     assert rm.ocr is None and rm._ocr_future is None
+
+
+@pytest.mark.parametrize(
+    "backend",
+    [
+        pytest.param("paddle-vllm", marks=_NO_KILLPG_ON_WINDOWS),
+        pytest.param("paddle-mlx-vlm", marks=_NO_KILLPG_ON_WINDOWS),
+        pytest.param("paddle-rapid-mlx", marks=_NO_KILLPG_ON_WINDOWS),
+        "glm-llama",
+    ],
+)
+async def test_every_ocr_server_reports_a_slow_start(
+    backend, monkeypatch, caplog, settings, spawned
+):
+    import bibr.local.http_runtime as http_runtime
+
+    monkeypatch.setattr(http_runtime, "_STARTUP_NOTE_S", 0.1)
+    rm = ResourceManager(ocr_backend=backend, settings=settings)
+    with caplog.at_level("INFO", logger="bibr.local"):
+        task = asyncio.create_task(rm.await_ocr())
+        await _wait_for_child(spawned)
+        deadline = time.monotonic() + 5
+        while "is still starting" not in caplog.text and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        await _cancel_and_time(task)
+
+    assert "is still starting" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "backend",
+    ["vllm", "llama-cpp", pytest.param("rapid-mlx", marks=_NO_KILLPG_ON_WINDOWS), "vllm-mlx"],
+)
+async def test_every_llm_server_reports_a_slow_start(
+    backend, monkeypatch, caplog, settings, spawned
+):
+    import bibr.local.http_runtime as http_runtime
+
+    monkeypatch.setattr(http_runtime, "_STARTUP_NOTE_S", 0.1)
+    rm = ResourceManager(settings=settings)
+    with caplog.at_level("INFO", logger="bibr.local"):
+        task = asyncio.create_task(rm.start_llm_server(backend))
+        await _wait_for_child(spawned)
+        deadline = time.monotonic() + 5
+        while "is still starting" not in caplog.text and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        await _cancel_and_time(task)
+
+    assert "is still starting" in caplog.text
 
 
 async def test_shutdown_stops_an_unclaimed_ocr_preload_startup(settings, spawned):

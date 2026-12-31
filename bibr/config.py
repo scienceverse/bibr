@@ -2,6 +2,7 @@ import contextlib
 import hashlib
 import json
 import os
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -399,12 +400,18 @@ class _BibrSettings(BaseSettings):
             return data
         fields = cls.model_fields
         if cls.__name__ == "GlobalSettings":
-            # Top-level keeps the pre-fix rule exactly: every blank becomes
-            # None (nullable fields disable; plain fields then fail, as
-            # before). See ``empty_str_to_none`` on the old tree.
+            # Top-level keeps the pre-fix rule: every blank becomes None
+            # (nullable fields disable; plain fields then fail, as before),
+            # except HF_HUB_OFFLINE which Hugging Face's own library treats as
+            # unset/off when blank or whitespace.
             for key, value in list(data.items()):
+                if isinstance(value, str) and key.upper() == "HF_HUB_OFFLINE":
+                    value = data[key] = value.strip()
                 if value == "":
-                    data[key] = None
+                    if key.upper() == "HF_HUB_OFFLINE":
+                        del data[key]
+                    else:
+                        data[key] = None
             return data
         for key, value in list(data.items()):
             if value != "":
@@ -982,8 +989,9 @@ class OcrOptions(_BibrSettings):
     request_timeout: int = Field(90, description="OCR request timeout in seconds.")
     backend: str = Field(
         "paddle",
-        description='OCR server backend: "paddle" (default automatic local selector: chooses '
-        'PaddleOCR-VL or GLM-OCR for the current hardware/runtime), "paddle-vllm" (GPU/vLLM), '
+        description='OCR server backend: "local", also called "paddle" (default automatic local '
+        "selector: chooses PaddleOCR-VL or GLM-OCR for the current hardware/runtime), "
+        '"paddle-vllm" (GPU/vLLM), '
         '"paddle-sglang" (GPU/SGLang), '
         '"paddle-rapid-mlx" (Apple Silicon/Rapid-MLX), "paddle-mlx-vlm" '
         '(Apple Silicon/MLX-VLM), or "paddle-http" (external Paddle server); '
@@ -1452,8 +1460,10 @@ class OcrOptions(_BibrSettings):
     @field_validator("backend", mode="before")
     @classmethod
     def _lower_ocr_backend(cls, v):
-        """Normalize the backend name to lowercase (backends match case-insensitively)."""
-        return v.strip().lower() if isinstance(v, str) else v
+        """Normalize the backend name: lowercase, and ``paddle`` for its plain name ``local``."""
+        from bibr.ocr.registry import requested_backend
+
+        return requested_backend(v.strip().lower()) if isinstance(v, str) else v
 
     @model_validator(mode="after")
     def validate_profile(self) -> "OcrOptions":
@@ -3000,6 +3010,12 @@ class GlobalSettings(_BibrSettings):
             raise ValueError("SERVE_LOG_LEVEL must be one of debug, info, warning, error")
         return level
 
+    HF_HUB_OFFLINE: bool = Field(
+        False,
+        description="Use only the models that are already on this computer, and download nothing. "
+        "Fetch them first with bibr models download. The variable belongs to Hugging Face's own "
+        "library; bibr also reads it from its settings files.",
+    )
     WTPSPLIT_MODEL: str = Field(
         "scienceverse/bibr-sat-6l-sm-v31",
         description="WtP-split sentence segmentation model.",
@@ -3890,6 +3906,20 @@ def baseline_problems() -> set[str]:
     return set()
 
 
+def _hand_on_hub_offline(settings: GlobalSettings) -> None:
+    """Put ``HF_HUB_OFFLINE`` from a settings file where the Hub library and child processes look.
+
+    The library reads the environment once, when it is imported, and the servers bibr
+    starts inherit it.
+    """
+    if not settings.HF_HUB_OFFLINE:
+        return
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    constants = sys.modules.get("huggingface_hub.constants")
+    if constants is not None:
+        setattr(constants, "HF_HUB_OFFLINE", True)  # noqa: B010 — a module, typed as one
+
+
 class _SettingsProxy:
     """Lazy, identity-stable stand-in for the global settings singleton.
 
@@ -3926,6 +3956,7 @@ class _SettingsProxy:
                 raise _configuration_error(exc) from exc
             except SettingsError as exc:
                 raise _settings_error(exc) from exc
+            _hand_on_hub_offline(inst)
             object.__setattr__(self, "_instance", inst)
         return inst
 

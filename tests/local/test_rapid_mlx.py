@@ -144,6 +144,74 @@ def test_rapid_mlx_server_passes_external_cache_env(monkeypatch):
     server.shutdown()
 
 
+@pytest.mark.parametrize("multimodal", [False, True], ids=["llm", "ocr"])
+def test_rapid_mlx_disables_telemetry_and_version_check_by_default(monkeypatch, multimodal):
+    """Managed Rapid-MLX launches disable PostHog telemetry and GitHub version checks."""
+    from bibr.config import GlobalSettings
+    from bibr.local import rapid_mlx as mod
+
+    monkeypatch.delenv("RAPID_MLX_TELEMETRY", raising=False)
+    monkeypatch.delenv("RAPID_MLX_DISABLE_VERSION_CHECK", raising=False)
+    captured: dict[str, object] = {}
+
+    def fake_popen(_cmd, **kwargs):
+        captured["env"] = kwargs["env"]
+        proc = MagicMock()
+        proc.poll.return_value = None
+        return proc
+
+    monkeypatch.setattr(mod.shutil, "which", lambda _exe: "/opt/rapid-mlx/bin/rapid-mlx")
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mod, "request_bytes", lambda *_a, **_k: (200, "OK", b"{}"))
+    monkeypatch.setattr(mod.RapidMlxServer, "_warmup_model", lambda self: None)
+
+    server = mod.RapidMlxServer(
+        model="mlx-community/GLM-OCR-8bit" if multimodal else "qwen3.5-4b-4bit",
+        served_model_name="mlx-community/GLM-OCR-8bit" if multimodal else "qwen3.5-4b-4bit",
+        port=8773,
+        multimodal=multimodal,
+        settings=GlobalSettings(),
+    )
+    server.shutdown()
+
+    env = captured["env"]
+    assert env["RAPID_MLX_TELEMETRY"] == "0"
+    assert env["RAPID_MLX_DISABLE_VERSION_CHECK"] == "1"
+
+
+def test_rapid_mlx_respects_explicit_user_telemetry_and_version_check_env(monkeypatch):
+    from bibr.config import GlobalSettings
+    from bibr.local import rapid_mlx as mod
+
+    monkeypatch.setenv("RAPID_MLX_TELEMETRY", "1")
+    monkeypatch.setenv("RAPID_MLX_DISABLE_VERSION_CHECK", "0")
+    captured: dict[str, object] = {}
+
+    def fake_popen(_cmd, **kwargs):
+        captured["env"] = kwargs["env"]
+        proc = MagicMock()
+        proc.poll.return_value = None
+        return proc
+
+    monkeypatch.setattr(mod.shutil, "which", lambda _exe: "/opt/rapid-mlx/bin/rapid-mlx")
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mod, "request_bytes", lambda *_a, **_k: (200, "OK", b"{}"))
+    monkeypatch.setattr(mod.RapidMlxServer, "_warmup_model", lambda self: None)
+
+    server = mod.RapidMlxServer(
+        model="qwen3.5-4b-4bit",
+        served_model_name="qwen3.5-4b-4bit",
+        port=8773,
+        multimodal=False,
+        settings=GlobalSettings(),
+    )
+    server.shutdown()
+
+    env = captured["env"]
+    assert env["RAPID_MLX_TELEMETRY"] == "1"
+    assert env["RAPID_MLX_DISABLE_VERSION_CHECK"] == "0"
+
+
 def test_rapid_mlx_ocr_client_uses_glm_ocr_8bit(monkeypatch):
     from bibr.config import Settings
     from bibr.local import rapid_mlx as mod
@@ -1350,3 +1418,21 @@ def test_auto_mtp_skips_when_local_config_lacks_mtp_layers(monkeypatch, tmp_path
     )
     assert "--spec-decode" in cmd_yes
     assert cmd_yes[cmd_yes.index("--spec-decode") + 1] == "mtp"
+
+
+@pytest.mark.parametrize(
+    ("uv", "command"),
+    [
+        ("/usr/local/bin/uv", "uv tool install 'rapid-mlx[guided]'"),
+        (None, "pip install 'rapid-mlx[guided]'"),
+    ],
+)
+def test_the_install_command_fits_what_the_computer_has(monkeypatch, uv, command):
+    """macOS has no ``pip`` command, and Homebrew's refuses to install packages."""
+    from bibr.local import rapid_mlx
+    from bibr.ocr import registry
+
+    monkeypatch.setattr(rapid_mlx.shutil, "which", lambda name: uv if name == "uv" else None)
+    assert rapid_mlx.rapid_mlx_install_command() == command
+    monkeypatch.setattr(rapid_mlx, "rapid_mlx_unavailable_reason", lambda: "not found")
+    assert command in registry.local_runtime_unavailable_reason("paddle-rapid-mlx")

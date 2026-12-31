@@ -320,7 +320,7 @@ def _state(path, error, code):
     ("error", "code", "hint_fragment"),
     [
         ("Unsupported file format", "unsupported_format", "bibr accepts"),
-        ("File is password-protected", "encrypted_file", "Remove the password"),
+        ("File is password-protected", "encrypted_file", "Save a copy without the password"),
         (
             "OCR backend init failed: No local OCR runtime could start",
             "ocr_failed",
@@ -338,7 +338,7 @@ def _state(path, error, code):
         ),
         # Code-keyed, not message-keyed: the message matches no fallback
         # substring, so only the error_code can produce the hint.
-        ("x", "encrypted_file", "Remove the password"),
+        ("x", "encrypted_file", "Save a copy without the password"),
         # A misleading message must not win over the code: the 'api key'
         # fallback would blame API keys for a local OCR failure.
         ("api key expired for rapid-mlx", "ocr_failed", "Check your OCR backend"),
@@ -400,7 +400,7 @@ async def test_chunk_results_report_hints_through_entry_function(tmp_path, monke
     with pytest.raises(SystemExit):
         await _run_process(args)
     err = capsys.readouterr().err
-    assert "Remove the password" in err
+    assert "Save a copy without the password" in err
     assert "Check your OCR backend" in err
 
 

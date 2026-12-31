@@ -38,7 +38,7 @@ still reused. To fix this, stop that server, move the port
 (`OCR_RAPID_MLX_PORT`, or `OCR_PADDLE_MLX_PORT` for the Paddle backends), or set
 `OCR_RAPID_MLX_RECYCLE_AFTER=0` so that the Rapid-MLX backends reuse the server
 without restarts. Each refusal is logged as a warning that names the port. The
-automatic `paddle` chain reports only which candidates failed, and then tries
+automatic `local` chain reports only which candidates failed, and then tries
 the next one.
 
 Each server writes its stderr to a private log file in the system temp

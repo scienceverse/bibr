@@ -1286,13 +1286,14 @@ def _iter_pack_sources(
     from bibr.export.tables import (
         PAPER_TABLE,
         ExportFile,
+        _one_or_many,
         _table_source_path,
         iter_papers_from_tables,
     )
     from bibr.local.artifacts import chew_export_of
     from bibr.local.cli.tables import _OWN_NON_EXPORT_JSONL, _OWN_NON_EXPORTS, _QUARANTINE_DIR
 
-    for source in sources:
+    for source in _one_or_many(sources):
         if isinstance(source, ExportFile):
             reason = _validate_archive_payload(source.data)
             yield str(source.path), None if reason else source.data, reason, False
@@ -1387,7 +1388,7 @@ def _iter_pack_sources(
             found = sorted(dict.fromkeys(found))
             found_set = set(found)
             filtered = [f for f in found if chew_export_of(f) not in found_set]
-            yield from _iter_pack_sources(filtered)
+            yield from _iter_pack_sources(filtered, out=out)
             continue
 
         if path.suffix.lower() == ARCHIVE_EXTENSION or is_bibr_archive(path):
@@ -1423,21 +1424,24 @@ def _iter_pack_sources(
 
 
 def write_archive(
-    sources: Iterable[Any],
+    sources: Any,
     out_path: str | Path,
     *,
     profile: ArchiveProfile = "full",
     compression_level: int = DEFAULT_ARCHIVE_COMPRESSION_LEVEL,
     drop_table_html: bool = False,
     validate: bool = True,
-    require_exports: bool = False,
+    require_exports: bool | None = None,
     fsync: bool = True,
 ) -> ArchiveReport:
     """Pack one or more bibr exports into a single ``.bibr`` archive file.
 
-    *sources* may contain export dicts, :class:`bibr.Result` objects,
-    ``.json`` / ``.jsonl`` / ``.jsonl.zst`` / ``.bibr`` files, Parquet tables
-    directories, or ``bibr batch`` output directories.
+    *sources* may be one export or many: export dicts, :class:`bibr.Result`
+    objects, ``.json`` / ``.jsonl`` / ``.jsonl.zst`` / ``.bibr`` files, Parquet
+    tables directories, or ``bibr batch`` output directories. By default
+    (``require_exports=None``), empty inputs raise :class:`NoExportsError` when
+    *out_path* already exists so existing archives are never overwritten with
+    empty ones.
 
     When ``validate=True`` (default), every v13.x export is validated against
     :data:`~bibr.export.models.PaperExportReader` **without** mutating or
@@ -1446,6 +1450,9 @@ def write_archive(
     from bibr.export.models import PaperExportReader
     from bibr.export.schema_artifact import SCHEMA_MAJOR
     from bibr.export.tables import NoExportsError
+
+    if require_exports is None:
+        require_exports = Path(out_path).exists()
 
     seen: dict[str, str] = {}
     skipped: list[tuple[str, str]] = []

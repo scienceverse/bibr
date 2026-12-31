@@ -28,10 +28,11 @@ def create_local_demo(*args, **kwargs):
     try:
         from bibr.demo.local_app import create_local_demo as _create
     except ImportError as e:
+        from bibr.utils.extras import install_hint
+
         raise ImportError(
             "The web demo needs Gradio, which is not installed. Add the demo extra: "
-            "uv tool install 'bibr[demo]' if bibr is installed as a tool, or "
-            "uv add 'bibr[demo]' in a uv project."
+            + install_hint("demo")
         ) from e
     return _create(*args, **kwargs)
 

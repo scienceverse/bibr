@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from bibr.exceptions import ConfigurationError
+from bibr.utils.extras import install_hint
 
 
 def test_missing_serve_packages_stop_with_the_install_hint(monkeypatch):
@@ -30,7 +31,9 @@ def test_missing_serve_packages_stop_with_the_install_hint(monkeypatch):
         app_mod.require_serve_extra()
     message = str(excinfo.value)
     assert "missing: fastapi, python-multipart" in message
-    assert "uv tool install 'bibr[serve]'" in message
+    # Each kind of install has its own command; in a uv project it is "uv add".
+    assert install_hint("serve") in message
+    assert 'uv add "bibr[serve]"' in message
 
 
 def test_the_cli_prints_the_hint_and_exits_1(monkeypatch, capsys):

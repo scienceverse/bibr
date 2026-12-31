@@ -141,7 +141,7 @@ def test_an_xl_run_hands_over_its_own_settings_too():
     assert contents.front_tagger_result.title_keywords.title == "Handedness in families"
 
 
-def test_a_scanned_front_page_stays_with_the_llm_when_there_is_one():
+def test_an_llm_asked_in_every_doubt_reads_a_scanned_front_page():
     rm = _rm(_Tagger())
     _, contents, _ = _run(_primary(), rm, pages=_manuscript(), page_kinds={0: "scan"})
     rm.ensure_front_tagger.assert_not_called()
@@ -152,6 +152,15 @@ def test_a_broken_text_layer_stays_with_the_llm_when_there_is_one():
     rm = _rm(_Tagger())
     _run(_primary(), rm, pages=_manuscript(), page_kinds={0: "broken_text_layer"})
     rm.ensure_front_tagger.assert_not_called()
+
+
+def test_where_the_tagger_goes_first_it_reads_the_title_of_a_scan_and_the_llm_the_authors():
+    settings = GlobalSettings(ml={"front_tagger_mode": "first"})
+    _, contents, _ = _run(settings, _rm(_Tagger()), pages=_manuscript(), page_kinds={0: "scan"})
+    result = contents.front_tagger_result
+    assert result.title_keywords.title == "Handedness in families"
+    assert result.title_reasons(0.5) == []
+    assert result.byline_reasons(0.5) == ["scanned_front_page"]
 
 
 def test_with_the_tagger_alone_a_scanned_front_page_is_read_and_noted():

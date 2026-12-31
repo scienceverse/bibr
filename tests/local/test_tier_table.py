@@ -265,13 +265,9 @@ def llama_server(monkeypatch):
     Returns a record of every probe command and of every PATH lookup.
     """
     record = SimpleNamespace(commands=[], lookups=0)
-    caches = (
-        llama_cpp._PROBE_RUN_CACHE,
-        llama_cpp._BACKEND_KIND_CACHE,
-    )
-    saved = [dict(cache) for cache in caches]
-    for cache in caches:
-        cache.clear()
+    cache = llama_cpp._PROBE_RUN_CACHE
+    before = dict(cache)
+    cache.clear()
     monkeypatch.setattr(
         setup_wizard, "_probe_llama_server", lambda: llama_cpp.cuda_llama_server_for_setup()
     )
@@ -295,9 +291,8 @@ def llama_server(monkeypatch):
         return record
 
     yield put
-    for cache, before in zip(caches, saved, strict=True):
-        cache.clear()
-        cache.update(before)
+    cache.clear()
+    cache.update(before)
 
 
 _W10 = (_V, _W4A16, "aggressive", _P, "none")
@@ -441,7 +436,6 @@ def test_one_list_devices_and_one_version_run_answer_setup(card, llama_server):
     _setup_with_server(gb)
     assert record.commands == [[_SERVER, "--list-devices"], [_SERVER, "--version"]]
     # The runtime's own probes of the same server reuse them.
-    assert llama_cpp.probe_backend_kind([_SERVER]) == "cuda"
     assert llama_cpp.probe_build_number([_SERVER]) == 11282
     assert len(record.commands) == 2
 

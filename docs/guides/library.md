@@ -46,7 +46,7 @@ checked = bibr.chew("paper.pdf", llm="local")   # --llm local
 xl = bibr.chew("scan.pdf", ocr=True, llm=True)  # --xl or mode="xl"
 ```
 
-- `ocr=True` selects `OCR_BACKEND` or automatic `paddle` if the setting is
+- `ocr=True` selects `OCR_BACKEND`, or `local` if the setting is
   absent or `text-layer`. An explicit OCR backend, model, profile or server
   also opts into that route. A configured cloud OCR backend can send page
   images to its provider. Use `ocr=False` or `ocr="text-layer"` to force
@@ -118,7 +118,8 @@ keeping each paragraph's sentences in `text_id` order. Inline math stays
 in `result.text`. The `latex` field can contain plain text, including Word
 equations and flattened MathML.
 
-`result.stats` holds reported comparisons such as `t(28) = 2.10`.
+`result.stats` holds the comparisons that sentences print, such as `t(28) = 2.10`. See
+[what is not in it](../getting-started/output.md#what-is-not-in-the-list).
 Setting `equations=False` skips this statistical extraction and still
 exports display equations. The [output guide](../getting-started/output.md#following-the-links)
 shows how to follow a statistic to its sentence and an equation reference
@@ -184,6 +185,10 @@ for path, outcome in zip(paths, results, strict=True):
     print(path, outcome.ok)
 ```
 
+Nothing is printed while a batch runs in Python. To follow a long one, use
+[`bibr batch`](batch.md), which shows each paper, or read the files one by one with a
+[warm session](#warm-sessions) and print after each.
+
 `bibr.chew("papers/")` discovers {{ supported_extensions }} files in sorted
 order, skips subdirectories and uses the same [pairing rules](batch.md#inputs).
 A directory with no supported files raises `ValueError`. An empty list returns an empty
@@ -221,8 +226,9 @@ directories. Batch-specific methods take an explicit sequence of paths.
 
 ## Corpus tables (Parquet)
 
-`bibr.write_tables()` takes an iterable of results, export dictionaries or
-paths to export files and writes a flat directory of Parquet files. Each
+`bibr.write_tables()` takes one paper or many (a result, an export dictionary, the
+path of an export file, a folder of them, or a list of these) and writes a flat
+directory of Parquet files. Each
 table has a fixed set of columns from the schema. `paper.parquet` holds
 one row per paper, and `extraction_*.parquet` files hold processing details.
 The report lists failed batch slots and skipped files, such as a receipt
@@ -235,7 +241,11 @@ import pandas as pd
 report = bibr.write_tables(bibr.chew("papers/"), "tables/")
 papers = pd.read_parquet("tables/paper.parquet")
 refs = pd.read_parquet("tables/bib.parquet")
+papers["year"] = papers["published_date"].str[:4].astype("Int64")
 ```
+
+`published_date` is text, as exact as the paper prints it: `2023`, `2023-05` or
+`2023-05-17`. The last line above takes the year out of it as a number.
 
 Content IDs start at 1 in each paper. To find the sentence containing each
 reported statistic across the corpus, join on **both** `paper_id` and
@@ -245,12 +255,17 @@ reported statistic across the corpus, join on **both** `paper_id` and
 stats = pd.read_parquet("tables/stat.parquet")
 text = pd.read_parquet("tables/text.parquet")
 reported = stats.merge(
-    text[["paper_id", "text_id", "page_number", "text"]],
+    text[["paper_id", "text_id", "kind", "page_number", "text"]],
     on=["paper_id", "text_id"],
     validate="many_to_one",
 )
-print(reported[["paper_id", "verbatim", "page_number", "text"]].head())
+results = reported[reported["kind"].isin(["body", "abstract"])]
+print(results[["paper_id", "verbatim", "page_number", "text"]].head())
 ```
+
+The rows left out come from captions and notes. There, `* p < .05` explains the
+stars of a table and is no result. `bibr statistics results/ -o statistics.csv`
+writes the same list, with its place, as a [spreadsheet](../getting-started/output.md#a-spreadsheet-of-the-statistics).
 
 Each paper needs a unique `paper_id`. For files with the same stem, process
 them in one batch or give each single-file call its own `paper_id=`.
@@ -590,7 +605,7 @@ except FileNotFoundError as e:
     print("no such file:", e.filename)
 except bibr.ProcessingError as e:
     if e.error_code == "scan_needs_ocr":
-        print("This scan needs OCR. Try ocr='paddle' for local OCR.")
+        print("This scan needs OCR. Try ocr='local' to read it on this computer.")
     else:
         print(f"failed at {e.failed_stage}: {e}")
 ```
@@ -603,7 +618,8 @@ example `logging.basicConfig(level=logging.INFO)`.
 
 ## OCR runtime selection and diagnostics
 
-`ocr="paddle"` asks for a local OCR model and lets bibr pick the runtime. It
+`ocr="local"` asks for an OCR model on your computer and lets bibr pick the
+runtime (`ocr="paddle"`, the older name, does the same). It
 is what an XL run uses when no OCR backend is set; a standard run reads the text
 layer instead. It chooses one runtime at startup. Linux x86_64 tries `paddle-vllm`
 when it finds an NVIDIA GPU with at least 8 GB of memory and compute capability 8.0

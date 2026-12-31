@@ -8,7 +8,6 @@ their text layer); ``bibr demo --help`` lists the options.
 import asyncio
 import contextvars
 import copy
-import csv
 import functools
 import io
 import json
@@ -690,17 +689,29 @@ def _write_data_tables_zip(paper_json: dict, folder: str) -> str:
     return path
 
 
+def _write_statistics_file(paper_json: dict, folder: str) -> str | None:
+    """The paper's statistics with their sentences as a CSV file; None when it has none."""
+    from bibr.export.spreadsheet import write_statistics
+
+    if not paper_json.get("stat"):
+        return None
+    path = os.path.join(folder, f"{_slug(paper_json)}-statistics.csv")
+    write_statistics([paper_json], path)
+    return path
+
+
 def _write_tables_csv_zip(paper_json: dict, folder: str) -> str | None:
     """Each table printed in the paper as a CSV file, zipped; None when it has none."""
+    from bibr.export.spreadsheet import UTF8_MARK, write_csv
+
     files: list[tuple[str, str]] = []
     for position, table in enumerate(paper_json.get("table") or [], start=1):
         contents = table.get("contents")
         if not contents or not isinstance(contents, list):
             continue
-        buffer = io.StringIO()
-        writer = csv.writer(buffer)
-        for row in contents:
-            writer.writerow(["" if cell is None else str(cell) for cell in row])
+        buffer = io.StringIO(UTF8_MARK, newline="")
+        buffer.seek(0, io.SEEK_END)
+        write_csv(buffer, contents)
         label = re.sub(r"[^A-Za-z0-9._-]+", "_", str(table.get("label") or position))
         files.append((f"table_{label}.csv", buffer.getvalue()))
     if not files:
@@ -732,6 +743,7 @@ def _write_downloads(paper_json: dict, stripped_json: dict, with_no_images: bool
         "ris": lambda: _write_references_file(paper_json, "ris", folder),
         "data_tables": lambda: _write_data_tables_zip(paper_json, folder),
         "tables_csv": lambda: _write_tables_csv_zip(paper_json, folder),
+        "statistics_csv": lambda: _write_statistics_file(paper_json, folder),
     }
     for kind, write in writers.items():
         try:
@@ -1531,15 +1543,13 @@ def _build_equations_data(result: dict) -> list[list]:
     Statistics reported together (one test's t, p and d) are joined with commas,
     separate groups with semicolons.
     """
+    from bibr.export.spreadsheet import printed_statistic
+
     sentences = {t.get("text_id"): t.get("text") for t in result.get("text", [])}
     by_sentence: dict[Any, dict[Any, list[str]]] = {}
     for e in result.get("eq", []):
-        statistic = e.get("verbatim")
-        if not statistic:
-            df = f"({e['df']})" if e.get("df") else ""
-            statistic = f"{e.get('lhs', '')}{df} {e.get('comp', '')} {e.get('rhs', '')}".strip()
         groups = by_sentence.setdefault(e.get("text_id"), {})
-        groups.setdefault(e.get("grp_id"), []).append(statistic)
+        groups.setdefault(e.get("grp_id"), []).append(printed_statistic(e))
     return [
         ["; ".join(", ".join(group) for group in groups.values()), sentences.get(text_id) or ""]
         for text_id, groups in by_sentence.items()
@@ -1868,17 +1878,17 @@ def _build_first_run_notice(pending: list[tuple[str, str, str]], *, warm: bool =
     if warm:
         return ""
     if pending:
-        from bibr.local.cli.dry_run import _download_total
-        from bibr.utils.hf_cache import hub_offline
+        from bibr.local.cli.dry_run import download_total
+        from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
 
         if hub_offline():
             count = len(pending)
             noun = "model is" if count == 1 else "models are"
             return (
                 f"**First paper notice:** {count} {noun} not in the local cache and "
-                "`HF_HUB_OFFLINE` is set, so nothing can be downloaded. Run once online to fetch."
+                f"`HF_HUB_OFFLINE` is set, so nothing can be downloaded. {FETCH_MODELS_HINT}"
             )
-        total = _download_total([status for *_, status in pending])
+        total = download_total([status for *_, status in pending])
         return (
             f"**First paper takes longer:** the first run downloads {total} from "
             "Hugging Face and loads them into memory. They are cached locally, so "
@@ -2688,6 +2698,14 @@ def create_local_demo(
                 gr.Markdown(
                     "### Statistics\nTest results reported in the text, such as t(28) = 2.10."
                 )
+                with gr.Row():
+                    dl_statistics_csv = gr.DownloadButton(
+                        "Download these statistics as CSV",
+                        size="sm",
+                        visible=False,
+                        scale=0,
+                        min_width=300,
+                    )
                 eq_empty = gr.Markdown(
                     "No statistics were found.", visible=False, elem_classes="bibr-empty"
                 )
@@ -2723,6 +2741,7 @@ def create_local_demo(
             "ris": dl_ris,
             "data_tables": dl_data,
             "tables_csv": dl_tables_csv,
+            "statistics_csv": dl_statistics_csv,
         }
         download_buttons = [b for b in downloads.values() if b is not None]
         result_outputs = [

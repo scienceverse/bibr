@@ -16,6 +16,9 @@ isn't valid UTF-8/JSON, or is JSON but clearly not a bibr export (no root
 ``_looks_like_bibr_export``), exits 1 with a single clear error line and
 never a traceback.
 
+A folder of results, in any format that ``bibr batch`` writes, gives the list of its
+papers, and with ``paper_id`` the report on one of them.
+
 Field names below are read verbatim from the export models
 (``bibr/export/models.py``) — see the symbol cited in each helper (class or
 field name, not a line number: the top-of-file changelog comment in that
@@ -26,6 +29,7 @@ rot silently) rather than re-deriving them here.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -35,9 +39,12 @@ from typing import Any
 # render "?") — exactly the crash-safety this command's degrade contract
 # needs. cli.py is a light import (argparse/json/stdlib + a couple of lazy
 # in-function imports), so importing it here doesn't pull in heavy deps.
-from bibr.local.cli import _format_validation_line
+from bibr.local.cli import _format_validation_line, ui
 from bibr.local.cli.process import (
     _ROUTINE_NOTES,
+    _review_counts,
+    incomplete_part,
+    incomplete_parts,
     processing_notes,
     validation_issues,
     validation_subject,
@@ -86,6 +93,32 @@ def _scalar(block: dict, key: str) -> str:
     return str(val)
 
 
+def _software(block: Any) -> str | None:
+    """``name version`` of a ``ProducerExport``, or None for anything else."""
+    if not isinstance(block, dict) or not block.get("name"):
+        return None
+    return f"{block['name']} {block.get('version') or ''}".strip()
+
+
+def _extracted_by(data: dict) -> str:
+    """Who extracted the paper, and who converted it into this format if another did.
+
+    ``extraction.producer`` and ``extraction.converter`` (``ExtractionExport``);
+    exports before those carry bibr's version alone.
+    """
+    extraction = data.get("extraction")
+    extraction = extraction if isinstance(extraction, dict) else {}
+    producer = _software(extraction.get("producer"))
+    if producer is None:
+        info = data.get("info")
+        version = extraction.get("bibr_version") or (
+            info.get("bibr_version") if isinstance(info, dict) else None
+        )
+        producer = f"bibr {version}" if version else "—"
+    converter = _software(extraction.get("converter"))
+    return f"{producer}, converted by {converter}" if converter else producer
+
+
 def _count_or_dash(data: dict, key: str) -> str:
     """``len(data[key])`` when present as a list, else "—" — distinguishes a
     block that's entirely absent from one that's present-but-empty (a real
@@ -96,9 +129,14 @@ def _count_or_dash(data: dict, key: str) -> str:
     return "—"
 
 
+# Names and characters that a line of the report has room for.
+_AUTHORS_SHOWN = 10
+_REFERENCE_WIDTH = 100
+
+
 def _authors_line(data: dict) -> str:
     """``author`` (``PaperExport.author``, ``models.py::AuthorExport``):
-    count plus the first three as "Given Family", folding any remainder into
+    count plus the names as "Given Family", folding those of a long list into
     a "+N more" marker."""
     authors = data.get("author")
     if not isinstance(authors, list):
@@ -106,7 +144,7 @@ def _authors_line(data: dict) -> str:
     if not authors:
         return "0"
     names = []
-    for a in authors[:3]:
+    for a in authors[:_AUTHORS_SHOWN]:
         if isinstance(a, dict):
             given = (a.get("given") or "").strip()
             family = (a.get("family") or "").strip()
@@ -115,20 +153,37 @@ def _authors_line(data: dict) -> str:
         else:
             full = "?"
         names.append(full)
-    more = len(authors) - 3
+    more = len(authors) - _AUTHORS_SHOWN
     suffix = f", … +{more} more" if more > 0 else ""
     return f"{len(authors)} ({', '.join(names)}{suffix})"
+
+
+def _reference_ends(data: dict) -> list[str]:
+    """The first and the last entry of ``bib``: a list that was cut short shows there."""
+    bib = data.get("bib")
+    rows = [row for row in bib if isinstance(row, dict)] if isinstance(bib, list) else []
+    lines = []
+    for label, row in zip(("First", "Last"), dict.fromkeys((0, len(rows) - 1)), strict=False):
+        if not rows:
+            break
+        entry = rows[row]
+        year = f"({entry['year']})." if entry.get("year") else ""
+        text = " ".join(str(p) for p in (entry.get("authors"), year, entry.get("title")) if p)
+        if len(text) > _REFERENCE_WIDTH:
+            text = f"{text[: _REFERENCE_WIDTH - 1]}…"
+        lines.append(f"  {label}: {text or '—'}")
+    return lines
 
 
 def _citation_coverage(data: dict) -> str:
     """Count linked and unresolved occurrences separately from reference coverage."""
     xref = data.get("xref")
-    if not isinstance(xref, list) or not xref:
+    if not isinstance(xref, list):
         return "not present"
     bib_xrefs = [x for x in xref if isinstance(x, dict) and x.get("xref_type") == "bib"]
     n = len(bib_xrefs)
     if n == 0:
-        return "not present"
+        return "none linked" if data.get("bib") else "none linked, as there is no reference list"
     cited_ids = {x.get("target_id") for x in bib_xrefs if x.get("target_id") is not None}
     missing = sum(x.get("target_id") is None for x in bib_xrefs)
     summary = f"{n - missing} linked"
@@ -232,15 +287,17 @@ def _validation_lines(data: dict) -> list[str]:
 def _processing_note_lines(data: dict) -> list[str]:
     """``extraction.warnings`` (``ExtractionInfo.warnings``): what the run did
     differently from the plain path — a fallback taken, a field recovered, or a
-    legacy routine note."""
+    legacy routine note. Notes about content that may be missing come first, marked
+    like a warning."""
     notes = processing_notes(data)
     if not notes:
         return ["  none"]
     lines: list[str] = []
-    for note in notes:
+    for note in sorted(notes, key=lambda note: incomplete_part(note) is None):
         code = note.get("code")
+        glyph = "!" if incomplete_part(note) else "·"
         tag = "  (routine)" if code in _ROUTINE_NOTES else ""
-        lines.append(f"  · {note.get('message') or '?'}  [{code or '?'}]{tag}")
+        lines.append(f"  {glyph} {note.get('message') or '?'}  [{code or '?'}]{tag}")
     return lines
 
 
@@ -252,14 +309,16 @@ def _print_report(console, data: dict, source: str) -> None:
         legacy_info = data.get("info")
         metadata = legacy_info if isinstance(legacy_info, dict) else {}
 
-    console.print(f"[bold]bibr inspect[/bold] — {escape(source)}\n")
+    console.print(f"[bold]bibr inspect[/bold] — {escape(source)}\n", soft_wrap=True)
 
-    console.print(f"Title: {_scalar(metadata, 'title')}", markup=False)
-    console.print(f"Authors: {_authors_line(data)}", markup=False)
+    console.print(f"Title: {_scalar(metadata, 'title')}", markup=False, soft_wrap=True)
+    console.print(f"Authors: {_authors_line(data)}", markup=False, soft_wrap=True)
     console.print(f"DOI: {_scalar(metadata, 'doi')}", markup=False)
+    console.print(f"Published: {_scalar(metadata, 'published')}", markup=False)
     console.print(f"Paper type: {_scalar(metadata, 'paper_type')}", markup=False)
     if metadata.get("article_type"):
         console.print(f"Article type: {_scalar(metadata, 'article_type')}", markup=False)
+    console.print(f"Extracted by: {_extracted_by(data)}", markup=False)
     console.print()
 
     console.print(f"Sections: {_count_or_dash(data, 'section')}")
@@ -290,6 +349,8 @@ def _print_report(console, data: dict, source: str) -> None:
 
     console.print("[bold]References[/bold]")
     console.print(f"  Bibliography entries: {_count_or_dash(data, 'bib')}", markup=False)
+    for line in _reference_ends(data):
+        console.print(line, markup=False, soft_wrap=True)
     console.print(f"  In-text citations: {_citation_coverage(data)}", markup=False)
     console.print(f"  Enrichment: {_enrichment_state(data)}", markup=False)
     console.print()
@@ -359,9 +420,231 @@ def _print_archive_summary(console, info, source: str) -> None:
         )
 
 
+_PAPERS_LISTED = 20
+_ID_WIDTH = 44
+_TITLE_WIDTH = 68
+
+
+def _exports_in(path: Path) -> Iterator[dict[str, Any]]:
+    """The exports in one file or shard folder of a folder of results. A JSON file of an
+    older bibr counts too, as it does when it is named itself."""
+    from bibr.export.tables import _payloads
+
+    if path.suffix.lower() != ".json":
+        for _label, payload, _reason in _payloads([path]):
+            if payload is not None:
+                yield dict(payload)
+        return
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return
+    if _looks_like_bibr_export(data):
+        yield data if data.get("paper_id") else {**data, "paper_id": path.stem}
+
+
+def _results_in(folder: Path, wanted: str | None = None) -> tuple[int, list[dict[str, Any]]]:
+    """How many results *folder* holds and the first of them, or only the one named *wanted*."""
+    from bibr.export.tables import (
+        PAPER_TABLE,
+        _table_source_path,
+        list_paper_ids_from_tables,
+        read_paper_from_tables,
+    )
+    from bibr.local.cli.tables import export_files
+
+    total = 0
+    first: list[dict[str, Any]] = []
+    files, _missing = export_files([str(folder)], allow_tables_dir=True)
+    for path in files:
+        room = _PAPERS_LISTED - len(first)
+        if path.is_dir() and _table_source_path(path, PAPER_TABLE) is not None:
+            ids = [i for i in list_paper_ids_from_tables(path) if wanted in (None, i)]
+            total += len(ids)
+            first += [read_paper_from_tables(path, i) for i in ids[:room]]
+            continue
+        for paper in _exports_in(path):
+            if wanted not in (None, paper["paper_id"], path.stem):
+                continue
+            total += 1
+            if len(first) < _PAPERS_LISTED:
+                first.append(paper)
+    return total, first
+
+
+def _inspect_command(folder: Path, paper_id: str | None = None) -> str:
+    """The command for *folder*, ready to copy also where a name holds a space."""
+    paper = ["--paper-id", paper_id] if paper_id is not None else []
+    return ui.command("bibr", "inspect", str(folder), *paper)
+
+
+def _folder_ledger_report(folder: Path) -> dict[str, Any] | None:
+    """Batch report for *folder* (including unclosed ``started`` attempts), or None."""
+    from bibr.batch.ledger import LEDGER_FILENAME, Ledger
+    from bibr.batch.report import compute_report
+    from bibr.batch.runner import _read_run_info, is_out_dir_locked
+
+    ledger = Ledger(folder / LEDGER_FILENAME)
+    if not ledger.path.is_file():
+        return None
+    try:
+        locked = is_out_dir_locked(folder)
+        active_run_id = _read_run_info(folder).get("run_id") if locked else None
+        return compute_report(
+            ledger.read(started=True),
+            active_lock=locked,
+            active_run_id=str(active_run_id) if active_run_id else None,
+        )
+    except (OSError, ValueError):
+        return None
+
+
+def _failed_papers_line(folder: Path) -> str | None:
+    """The papers that a batch in *folder* could not read, and where the reasons are."""
+    from bibr.batch.report import name_papers
+
+    report = _folder_ledger_report(folder)
+    if report is None:
+        return None
+    failures = report["failures"]
+    failed_names = [name for group in failures["papers"].values() for name in group]
+    in_progress_names = list(failures.get("in_progress_papers") or ())
+    unfinished_names = list(
+        failures.get("unfinished_papers")
+        or (() if in_progress_names else (failures.get("unfinished") or ()))
+    )
+    parts: list[str] = []
+    if failed_names:
+        count = "1 paper" if len(failed_names) == 1 else f"{len(failed_names)} papers"
+        parts.append(f"{count} failed: {name_papers(failed_names)}")
+    if in_progress_names:
+        count = "1 paper" if len(in_progress_names) == 1 else f"{len(in_progress_names)} papers"
+        parts.append(f"{count} in progress (no result yet): {name_papers(in_progress_names)}")
+    if unfinished_names:
+        count = "1 paper" if len(unfinished_names) == 1 else f"{len(unfinished_names)} papers"
+        parts.append(f"{count} ended without a result: {name_papers(unfinished_names)}")
+    if not parts:
+        return None
+    command = ui.command("bibr", "batch", "report", str(folder))
+    return f"! {'; '.join(parts)}. The reasons: {command}"
+
+
+def _failed_paper_reason(folder: Path, paper_id: str) -> str | None:
+    """Why *paper_id* has no export in *folder* according to its batch ledger, or None."""
+    report = _folder_ledger_report(folder)
+    if report is None:
+        return None
+    failures = report["failures"]
+    command = ui.command("bibr", "batch", "report", str(folder))
+    for code, names in failures["papers"].items():
+        if paper_id in names:
+            return (
+                f"{folder} has no export for {paper_id!r} because it failed ({code}). "
+                f"The reasons: {command}"
+            )
+    in_progress_names = set(failures.get("in_progress_papers") or ())
+    unfinished_names = set(failures.get("unfinished_papers") or ())
+    if paper_id in in_progress_names:
+        return (
+            f"{folder} has no export for {paper_id!r} (is still in progress). "
+            f"The details: {command}"
+        )
+    if paper_id in unfinished_names or paper_id in (failures.get("unfinished") or ()):
+        state = (
+            "is still in progress"
+            if (not unfinished_names and failures.get("in_progress"))
+            else "ended without a verdict"
+        )
+        return f"{folder} has no export for {paper_id!r} ({state}). The details: {command}"
+    return None
+
+
+def _print_results(console, folder: Path, total: int, papers: list[dict[str, Any]]) -> None:
+    """The papers of a folder of results: name, title and what to look at."""
+    from rich.markup import escape
+
+    console.print(
+        f"[bold]bibr inspect[/bold] — {escape(str(folder))} [dim]({total} papers)[/dim]\n",
+        soft_wrap=True,
+    )
+    width = min(max(len(paper["paper_id"]) for paper in papers), _ID_WIDTH)
+    for paper in papers:
+        metadata = paper.get("metadata")
+        title = metadata.get("title") if isinstance(metadata, dict) else None
+        title = title if isinstance(title, str) and title else "no title"
+        if len(title) > _TITLE_WIDTH:
+            title = title[: _TITLE_WIDTH - 1].rstrip() + "…"
+        marks = []
+        if parts := incomplete_parts(paper):
+            marks.append(f"! {', '.join(parts)} may be incomplete")
+        if review := _review_counts(paper):
+            marks.append(f"{ui.SEP} {review}")
+        console.print(
+            f"  {paper['paper_id']:<{width}}   {'   '.join([title, *marks])}",
+            markup=False,
+            soft_wrap=True,
+        )
+    if total > len(papers):
+        console.print(f"  … and {total - len(papers)} more", markup=False)
+    console.print()
+    console.print(
+        f"One paper: {_inspect_command(folder, papers[0]['paper_id'])}",
+        markup=False,
+        soft_wrap=True,
+    )
+
+
+def _inspect_folder(folder: Path, paper_id: str | None) -> int:
+    """The report on a folder of results; the exit code as for one file."""
+    import sys
+
+    from rich.console import Console
+
+    try:
+        total, papers = _results_in(folder, paper_id)
+    except (OSError, KeyError, ValueError) as e:
+        print(f"bibr inspect: {e}", file=sys.stderr)
+        return 1
+    if not papers:
+        if paper_id is None:
+            failed = _failed_papers_line(folder)
+            message = (
+                f"{folder} holds no results of bibr ({failed.lstrip('! ')})"
+                if failed
+                else f"{folder} holds no results of bibr"
+            )
+        else:
+            message = _failed_paper_reason(folder, paper_id) or (
+                f"{folder} holds no paper {paper_id!r}. For the list: {_inspect_command(folder)}"
+            )
+        print(f"bibr inspect: {message}", file=sys.stderr)
+        return 1
+    console = Console(width=120)
+    if total == 1 or paper_id is not None:
+        _print_report(console, papers[0], f"{folder}: {papers[0]['paper_id']}")
+    else:
+        _print_results(console, folder, total, papers)
+    if paper_id is None and (failed := _failed_papers_line(folder)):
+        console.print()
+        console.print(failed, markup=False, soft_wrap=True)
+    return 0
+
+
+def _in_the_tables_instead(path: Path) -> str | None:
+    """The command for a result that was asked for as ``<folder>/<paper>.json`` and is in
+    the tables or shards of that folder."""
+    if not path.parent.is_dir():
+        return None
+    try:
+        found = _results_in(path.parent, path.stem)[0]
+    except (OSError, KeyError, ValueError):
+        return None
+    return _inspect_command(path.parent, path.stem) if found else None
+
+
 def run_inspect(json_file: str, *, paper_id: str | None = None) -> int:
-    """Print the report for *json_file* (JSON or ``.bibr`` archive) to stdout;
-    return the process exit code (0 on success, 1 on a read/parse/shape error).
+    """Print the report for *json_file* (JSON, ``.bibr`` archive or a folder of results) to
+    stdout; return the process exit code (0 on success, 1 on a read/parse/shape error).
     Never raises — every error path is caught and reported as a single clear stderr line."""
     import sys
 
@@ -369,9 +652,11 @@ def run_inspect(json_file: str, *, paper_id: str | None = None) -> int:
 
     path = Path(json_file)
     if path.is_dir():
+        return _inspect_folder(path, paper_id)
+    if not path.exists() and (command := _in_the_tables_instead(path)):
         print(
-            f"bibr inspect: {json_file} is a directory; name one export, "
-            f"for example {path / '<paper>.json'} or {path / '<corpus>.bibr'}",
+            f"bibr inspect: there is no file {json_file}. This batch did not write one file for "
+            f"each paper. Use: {command}",
             file=sys.stderr,
         )
         return 1
@@ -410,7 +695,7 @@ def run_inspect(json_file: str, *, paper_id: str | None = None) -> int:
 
     if paper_id is not None:
         print(
-            "bibr inspect: --paper-id is only valid for .bibr archive files",
+            "bibr inspect: --paper-id is for a folder of results or a .bibr archive",
             file=sys.stderr,
         )
         return 1

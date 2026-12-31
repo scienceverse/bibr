@@ -24,6 +24,7 @@ def run_references(args: Any) -> int:
         export_files,
         papers_given,
         plural,
+        warn_failed_in_inputs,
         warn_papers,
         warn_skipped,
     )
@@ -58,6 +59,7 @@ def run_references(args: Any) -> int:
         resolved_out = Path(out).resolve()
         files = [f for f in files if f.resolve() != resolved_out]
     if not files:
+        warn_failed_in_inputs(console, list(args.inputs or []))
         ui.error(console, "No JSON exports found.", hint=_HINT)
         return 2
     check_note = not args.no_check_note
@@ -88,7 +90,15 @@ def run_references(args: Any) -> int:
             sys.stdout.flush()
     except NoExportsError as exc:
         warn_skipped(console, exc.skipped)
-        ui.error(console, "No bibr exports among the inputs; nothing written.")
+        warn_failed_in_inputs(console, list(args.inputs or []))
+        if "no references found" in str(exc):
+            msg = str(exc).replace(
+                "(delete it first; from Python: require_exports=False)",
+                "(delete it first or write to a new path)",
+            )
+            ui.error(console, escape(msg))
+        else:
+            ui.error(console, "No bibr exports among the inputs; nothing written.")
         return 1
     except (OSError, ValueError) as exc:
         ui.error(console, escape(str(exc).splitlines()[0]))
@@ -100,4 +110,5 @@ def run_references(args: Any) -> int:
         f"{plural(count, 'reference')} from {plural(n_papers, 'paper')} {ui.ARROW} "
         f"{target} ({fmt})",
     )
+    warn_failed_in_inputs(console, list(args.inputs or []))
     return 0

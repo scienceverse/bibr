@@ -548,7 +548,6 @@ def test_llama_cpp_gets_a_per_launch_key_through_the_environment(monkeypatch):
     popen = MagicMock(return_value=MagicMock())
     monkeypatch.setattr(llama_cpp, "find_llama_server", lambda: ["llama-server"])
     monkeypatch.setattr(llama_cpp, "supported_flags", lambda _prefix: frozenset())
-    monkeypatch.setattr(llama_cpp, "_warn_cuda_steering_once", lambda _prefix: None)
     monkeypatch.setattr(llama_cpp.subprocess, "Popen", popen)
     monkeypatch.setattr(llama_cpp.LlamaCppServer, "_wait_until_healthy", lambda self, _t: None)
     monkeypatch.setattr(llama_cpp.os, "killpg", MagicMock(), raising=False)
@@ -657,7 +656,6 @@ def _keyed_runtime(monkeypatch, runtime):
         listener = _KeyedListener("org/m:Q4", "LLAMA_API_KEY")
         monkeypatch.setattr(module, "find_llama_server", lambda: ["llama-server"])
         monkeypatch.setattr(module, "supported_flags", lambda _prefix: frozenset())
-        monkeypatch.setattr(module, "_warn_cuda_steering_once", lambda _prefix: None)
         monkeypatch.setattr(module.LlamaCppServer, "_wait_until_healthy", lambda self, _t: None)
 
         def start():

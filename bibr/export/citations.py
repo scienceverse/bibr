@@ -934,13 +934,6 @@ def render_references(
     return _render_ris(entries), len(entries)
 
 
-def _sources(sources: Any) -> list[Any]:
-    """*sources* as a list: one export (dict, Result, path) or many."""
-    if isinstance(sources, (Mapping, str, os.PathLike)) or hasattr(sources, "data"):
-        return [sources]
-    return list(sources)
-
-
 def write_references(
     sources: Any,
     path: str | os.PathLike[str],
@@ -948,20 +941,22 @@ def write_references(
     format: str | None = None,
     prefer: Prefer = "printed",
     check_note: bool = True,
-    require_exports: bool = False,
+    require_exports: bool | None = None,
 ) -> ReferencesReport:
     """Write the references of *sources* to *path* as CSL-JSON, BibTeX or RIS.
 
     *sources* is one export or many: dicts, :class:`bibr.Result` objects or
-    paths to export JSON files. Files that are not bibr exports of this major
-    version, and the :class:`bibr.ChewFailure` slots of a batch, are skipped
-    and listed in the report. *format* is ``"csl-json"``, ``"bibtex"`` or
-    ``"ris"``; left out, the extension of *path* decides (.json, .bib, .ris).
-    Cite keys are unique across the file. *prefer* and *check_note* are as
-    for :func:`to_csl_json`. The file is replaced whole, or left as it was
-    when writing fails. With ``require_exports=True``, sources that hold no
-    export at all raise :class:`~bibr.export.tables.NoExportsError` and
-    nothing is written.
+    paths to export JSON files or to folders of them (including ``bibr batch``
+    output directories). Files that are not bibr exports of this major version,
+    and the :class:`bibr.ChewFailure` slots of a batch, are skipped and listed
+    in the report. *format* is ``"csl-json"``, ``"bibtex"`` or ``"ris"``; left
+    out, the extension of *path* decides (.json, .bib, .ris). Cite keys are
+    unique across the file. *prefer* and *check_note* are as for
+    :func:`to_csl_json`. The file is replaced whole, or left as it was when
+    writing fails. By default (``require_exports=None``), empty inputs raise
+    :class:`~bibr.export.tables.NoExportsError` when *path* already exists so
+    existing files are never replaced with an empty bibliography; pass
+    ``require_exports=True`` or ``False`` to force either behavior.
     """
     from bibr.export.tables import NoExportsError, _payloads
 
@@ -975,14 +970,31 @@ def write_references(
     _check_prefer(prefer)
     exports: list[Mapping[str, Any]] = []
     skipped: list[tuple[str, str]] = []
-    for label, payload, reason in _payloads(_sources(sources)):
+    for label, payload, reason in _payloads(sources):
         if payload is None:
             skipped.append((label, reason or "skipped"))
         else:
             exports.append(payload)
-    if require_exports and not exports:
+    existing_target = target.exists()
+    enforce_non_empty = existing_target if require_exports is None else require_exports
+    if enforce_non_empty and not exports:
         raise NoExportsError(tuple(skipped))
     text, count = render_references(exports, fmt, prefer=prefer, check_note=check_note)
+    if (
+        require_exports is not False
+        and existing_target
+        and count == 0
+        and target.is_file()
+        and target.read_bytes().strip() not in (b"", text.encode("utf-8").strip())
+    ):
+        raise NoExportsError(
+            tuple(skipped),
+            message=(
+                f"no references found in {len(exports)} export(s); refusing to replace "
+                f"existing {target.name} with an empty bibliography "
+                "(delete it first; from Python: require_exports=False)"
+            ),
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
     # Created like any new file (mode 0o666 less the umask), then moved over the target.
     tmp = target.with_name(f".{target.name}.{secrets.token_hex(6)}.tmp")

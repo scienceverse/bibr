@@ -9,6 +9,7 @@ slower, so ``auto`` leaves it off there. DFlash k=11 is opt-in.
 
 from __future__ import annotations
 
+import json
 import logging
 from unittest.mock import MagicMock, patch
 
@@ -221,6 +222,10 @@ def _mk_server(settings, **kwargs):
     return popen.call_args[0][0]
 
 
+def _drafts(cmd: list[str]) -> dict:
+    return json.loads(cmd[cmd.index("--speculative-config") + 1])
+
+
 class TestServerCommand:
     @pytest.fixture(autouse=True)
     def _card(self, monkeypatch):
@@ -236,7 +241,8 @@ class TestServerCommand:
     def test_resident_sized_start_appends_mtp_after_the_registry_args(self, caplog):
         with caplog.at_level(logging.INFO, logger="bibr.local.vllm_llm"):
             cmd = _mk_server(self._settings(), mem_fraction=0.85, share_from_free_memory=True)
-        assert cmd[-3:] == list(MTP_ARGS)
+        assert cmd[-3::2] == list(MTP_ARGS[::2])
+        assert (_drafts(cmd)["method"], _drafts(cmd)["num_speculative_tokens"]) == ("mtp", 3)
         assert cmd[cmd.index("--max-num-seqs") + 1] == "64"
         assert any(
             "speculative decoding: mtp k=3 (auto: the server stays up for the run and its "
@@ -260,7 +266,24 @@ class TestServerCommand:
         cmd = _mk_server(self._settings(model=W4A16), mem_fraction=0.30)  # 7.07 GiB
         assert "--speculative-config" not in cmd
         cmd = _mk_server(self._settings(model=W4A16), mem_fraction=0.31)  # 7.30 GiB
-        assert cmd[-3:] == list(MTP_ARGS)
+        assert _drafts(cmd)["method"] == "mtp"
+
+    @pytest.mark.parametrize("model", [BF16, W4A16])
+    def test_the_drafting_layers_come_from_the_commit_of_the_model(self, model):
+        """vLLM loads the model again for MTP, and without a commit from the Hub's ``main``.
+
+        That was the first version of the weights: 8.7 GB more to download, drafts that
+        fit worse, and no start without internet.
+        """
+        cmd = _mk_server(self._settings(model=model), mem_fraction=0.85)
+
+        assert _drafts(cmd)["revision"] == cmd[cmd.index("--revision") + 1]
+        assert len(_drafts(cmd)["revision"]) == 40
+
+    def test_a_users_revision_is_the_one_for_both(self):
+        cmd = _mk_server(self._settings(extra="--revision my-branch"), mem_fraction=0.85)
+
+        assert _drafts(cmd)["revision"] == "my-branch"
 
     def test_a_users_share_in_extra_args_is_the_budget(self):
         # 0.40 of the card is 9.42 GiB, under the bf16 4B's 12.0 GiB MTP floor.

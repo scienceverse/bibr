@@ -74,6 +74,33 @@ from bibr.validation import IssueSeverity, ValidationIssue
 
 logger = logging.getLogger(__name__)
 
+_CELL_RE = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]>", re.IGNORECASE | re.DOTALL)
+#: How much of the table regions that are left out one message names.
+_DROPPED_REGIONS_NAMED = 5
+_DROPPED_WORDS_SHOWN = 60
+
+
+def _cell_words(markup: str) -> str:
+    """The words in the cells of a table region, on one line."""
+    cells = " ".join(re.sub(r"<[^>]*>", " ", cell) for cell in _CELL_RE.findall(markup))
+    return " ".join(html_lib.unescape(cells).split())
+
+
+def dropped_tables_message(dropped: Sequence[tuple[int, str]]) -> str:
+    """Say where table regions were left out and quote them: some are no tables at all."""
+    named = []
+    for page, words in dropped[:_DROPPED_REGIONS_NAMED]:
+        if len(words) > _DROPPED_WORDS_SHOWN:
+            words = words[:_DROPPED_WORDS_SHOWN].rsplit(" ", 1)[0] + "…"
+        named.append(f"page {page} (“{words}”)" if words else f"page {page}")
+    count = "1 table region" if len(dropped) == 1 else f"{len(dropped)} table regions"
+    more = len(dropped) - len(named)
+    return (
+        f"{count} could not be read as a table and {'was' if len(dropped) == 1 else 'were'} "
+        f"left out: {', '.join(named)}" + (f" and {more} more" if more else "")
+    )
+
+
 # A markdown cell separator is a pipe that is not backslash-escaped, which is
 # how GFM (and OCR following it) writes a literal "|" inside a cell.
 _UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
@@ -549,7 +576,8 @@ class MediaHandlersMixin(PDFParserState):
         self._running_head_sources: set[int] = set()
         self._table_counter = 1
         self._figure_counter = 1
-        self._dropped_table_count = 0
+        # Table regions left out of the export: the page, and the words of the region.
+        self._dropped_tables: list[tuple[int, str]] = []
         # Caption-matching state: pending captions awaiting a target
         # figure/table region, plus retro-attachment trackers for the last
         # captionless target.
@@ -741,10 +769,8 @@ class MediaHandlersMixin(PDFParserState):
         if df is None or len(df.columns) == 0:
             self._rollback_pending_table_caption_fragment()
             self._expire_pending_table_label_fragment()
-            self._dropped_table_count += 1
-            logger.warning(
-                "Table region on page %d could not be parsed and was dropped", page_number
-            )
+            self._dropped_tables.append((page_number, _cell_words(text)))
+            logger.warning(dropped_tables_message(self._dropped_tables[-1:]))
             return
 
         # Markdown input has no source HTML; render it from the DataFrame.

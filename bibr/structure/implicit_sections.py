@@ -845,7 +845,7 @@ def _trim_bloated_abstract(contents: PaperContents) -> None:
     if total_chars <= _MAX_ABSTRACT_CHARS:
         return
 
-    logger.warning(
+    logger.info(
         "Oversized abstract retained for source review: section_id=%d text_ids=%s chars=%d",
         abs_section.section_id,
         tuple(sentence.text_id for sentence in abs_sents),

@@ -16,6 +16,7 @@ bibr batch manifest.txt --out results/ \
     --serve-url https://bibr.example.org              # remote: a bibr serve job API
 bibr batch manifest.txt --out results/ --dry-run      # the plan, nothing processed
 bibr batch report results/                            # summarise the ledger
+bibr inspect results/                                 # list the papers; --paper-id shows one
 ```
 
 Re-running the **same command** continues where the previous run stopped.
@@ -128,7 +129,14 @@ for sharded output, the committed part. These rules apply to unchanged inputs.
 | `failed` before the paper got a verdict: `error_code` `interrupted`, `model_override_failed`, `http_401` or `http_403` | run | run | run |
 | `failed` during shard publication (`output_write_failed` with `failed_stage` set to `shard`) | run | run | run |
 | `failed` on a crash, service outage or individual export error (`chunk_error`, `upstream_unavailable`, other `output_write_failed`, or `transient_exhausted: true`) | run until the paper has failed this way 3 times, then skip | run | run |
-| `started` with no verdict after it: the run was killed outright (after an `ok`, the `ok` row applies: its export is intact) | as a crash: run (alone) until it happened 3 times, then skip | run | run |
+| `started` with no verdict after it: the run was killed outright (after an `ok`, the `ok` row applies unless an unfinished `--force` pass is continuing) | as a crash: run (alone) until it happened 3 times, then skip | run | run |
+
+An interrupted, deadline-stopped, or killed `--force` run records its pending
+paper list in `run_info.json`. A subsequent plain resume (without `--force`)
+automatically finishes the papers not yet refreshed in that pass instead of
+skipping pre-pass `ok` results, while still enforcing the three-attempt cap on
+repeated crashes and model-override fallbacks. Passing `--force` again starts a
+new forced pass (carrying over remaining papers when combined with `--limit`).
 
 A paper the run was interrupted on (Ctrl-C), whose upload the serve refused
 because of the token, or that was running when the run stopped on a model
@@ -392,7 +400,9 @@ The `bibr references` command above collects the reference lists from
 `papers-json/` into one BibTeX file with unique cite keys. To read directly
 from the Parquet batch, use `bibr references results/tables/ -o refs.bib`.
 A `.ris` name writes RIS and a `.json` name writes CSL-JSON.
-`bibr references` and `bibr tables` skip `run_info.json` without a warning, as
+`bibr statistics results/ -o statistics.csv` lists every statistic of the batch with
+its sentence in one [spreadsheet](../getting-started/output.md#a-spreadsheet-of-the-statistics).
+`bibr references`, `bibr statistics` and `bibr tables` skip `run_info.json` without a warning, as
 it is bibr's own file, not an export. Given only files that are not exports (a
 PDF instead of its export, say), they write nothing and exit 1. The
 [Python guide](library.md#reference-lists) describes which values are written.
@@ -442,8 +452,11 @@ chunk runs: `paper_id`, `stem`, `path`, `sha256`, `bytes`,
 `status: "started"`, `started_at`, `bibr_version`, `build_sha`, `executor`,
 `attempt` and `run_id`. The verdict line (`ok` or `failed`) that follows
 repeats its `attempt`; a `started` line with no verdict after it is a run
-killed mid-paper (see [Resumability](#resumability)). `bibr batch report`, the
-tables and `Ledger.read()` see only verdict lines; when you read
+killed mid-paper (see [Resumability](#resumability)). `Ledger.read()` defaults
+to verdict lines only (pass `started=True` to include `started` lines), while
+`bibr batch report` reads `started` lines too so it distinguishes unfinished
+papers, papers currently in progress in an active run, and papers capped as
+`process_killed` after three unclosed attempts. When you read
 `outcomes.jsonl` yourself, drop the `started` lines first
 (`df[df.status != "started"]`). An older bibr resuming such a ledger treats
 a killed paper as failed: it waits for `--retry-failed`.
@@ -504,35 +517,51 @@ table for its own lines:
 ```
 bibr batch report · results/
   papers       412 ok · 9 failed · 421 total (430 attempts)
-  window       2026-09-02T10:00:00+00:00 → 2026-09-03T04:12:31+00:00 (18.21 h)
+  version      0.10.0
+  window       2026-09-02 10:00:00 → 2026-09-03 04:12:31 (18 h 12 min)
   throughput   22.6 papers/h
-  latency      p50 128.4s · p90 301.0s · max 812.7s (n=412)
-  stage share  ocr 63% · extract 24% · enrich 8% · parse 3% · layout 2%
+  per paper    half within 128.4s · 9 in 10 within 301.0s · longest 812.7s
+  stage share  reading 63% · extract 24% · enrich 8% · parsing 3% · layout 2%
   llm tokens   41,220,118 total · 100,049 / paper
   references   19,870 refs · 17,102 matched (86%) · 48.2 / paper
-  failures     poll_timeout ×5 · http_413 ×3 · scan_needs_ocr ×1 | stage: ocr ×1
-  warnings     140 papers · OCR region failed ×212 · STATEMENT_LEXICAL_FALLBACK ×31
+  failures     scan_needs_ocr ×5: wu2020, li2019, diaz2018, roy2018, kim2017 · encrypted_file ×4: adams2021, novak2021, brown2016, meyer2015
+  gaps         3 papers may lack content · text: smith2019, lopez2021 · references: ito2020
+  notes        140 papers · statement found by its wording ×98 · OCR region failed ×4
 ```
 
 - **papers** counts the *latest* attempt per paper; **attempts** is the
   number of verdict lines (a resumed run's earlier failures are history, not
   state; `started` lines are not counted). Papers last left `interrupted` are
   counted as such, not as failed (`papers.interrupted` in the JSON).
-- **throughput** is successful papers over the window from the earliest
-  `started_at` to the latest `finished_at` — for a directory that holds
-  several runs, that window spans all of them.
+- **version** is the bibr that read the papers. A run that you resume after an update
+  keeps the papers the old version has finished, and their results can differ from the
+  new ones. The run says so when it starts and in its table at the end, and the report
+  counts the papers of each version. `--force` reads every paper again.
+- **window** runs from the first start to the last end, on the clock of this computer
+  (the JSON has UTC). For a directory that holds several runs, it spans all of them, and
+  so does **throughput**, the successful papers per hour of the window.
 - **latency** percentiles are over successful attempts' `duration_s`.
 - **stage share** is each stage's share of the *summed* stage time across
   successful attempts — where the pipeline spends its time, not a per-paper
-  mean. Stages under half a percent (`ocr` on the text-layer route) are left
-  out of the table, not of the JSON.
-- **references** is the corpus match rate (`n_matched / n_refs`).
-- **failures** groups the latest-failed papers by `error_code` and, when the
-  export reported it, by `failed_stage`.
-- **warnings** counts the papers with a warning and lists the ten most
+  mean. `reading` is the text of the page, from an OCR model or from the PDF itself
+  (`ocr` in the JSON), and `parsing` puts it into sections, tables and figures
+  (`parse_segment`). Stages under half a percent are left out of the table, not of the JSON.
+- **llm tokens** is there only when a language model was used.
+- **references** also says how many were matched if the run looked them up in Crossref.
+- **failures** names the papers whose latest attempt failed, by `error_code`, up to five for
+  each code. The JSON has all of them (`failures.papers`). When the run knows the step that
+  failed, it is at the end (`stage`).
+- **same file** is there only when one file was read under several names. Each name counts as
+  a paper, so count those files once in your results (`same_file` in the JSON).
+- **gaps** names the papers that may lack something, and what: text, tables, figures,
+  title and authors, authors, or references. Look at these first:
+  `bibr inspect results/ --paper-id smith2019` says more about one of them. The table names up
+  to five papers for each part, the JSON all of them (`warnings.incomplete`).
+- **notes** counts the papers with a note of any kind and lists the ten most
   frequent ones (`extraction.warnings[].code`), the common codes as short
   phrases ("OCR region failed" for `OCR_REGION_FAILED`) and any other as its
-  code. The JSON keeps the codes. Legacy `LLM_SKIPPED` warnings from older
+  code. Most only say how bibr read something, and need no action. The JSON keeps the
+  codes, under `warnings`. Legacy `LLM_SKIPPED` warnings from older
   fast/lite exports are not counted: the JSON keeps them under
   `warnings.expected`. An export older than 12.0 has prose
   warnings, counted by the text before the first colon

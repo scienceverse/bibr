@@ -15,7 +15,7 @@ Standard mode runs local models and needs no API key.
 Install the R packages once.
 
 ```r
-install.packages(c("jsonlite", "arrow", "dplyr"))
+install.packages(c("jsonlite", "arrow", "dplyr"), repos = "https://cloud.r-project.org")
 ```
 
 ## Run bibr
@@ -90,12 +90,14 @@ Reported comparisons such as `p < .05` are in `stat`. Join them to their
 sentences by `text_id`. Formulas are in `equation`. A standalone display
 formula has no `text_id` and keeps its place in the document through
 `paragraph_id`. Use exact names because R's `$` can silently match the old
-`eq` name to `equation`.
+`eq` name to `equation`. The filter on `kind` leaves out captions and notes, where
+`* p < .05` explains the stars of a table and is no result.
 
 ```r
 if (NROW(paper[["stat"]]) > 0) {
   paper[["stat"]] |>
     inner_join(paper$text, by = "text_id") |>
+    filter(kind %in% c("body", "abstract")) |>
     select(stat_id, verbatim, text)
 }
 if (NROW(paper[["equation"]]) > 0) {
@@ -283,9 +285,23 @@ Point folder readers at a directory containing only paper exports.
 A `bibr chew` output directory also contains `.core.json` files that repeat
 the paper IDs. A JSON batch directory includes `run_info.json`.
 
-Metacheck's HTML reports need [Pandoc](https://pandoc.org/installing.html),
-which comes with RStudio. If `rmarkdown::pandoc_available()` is `FALSE`,
-install it. See the [Metacheck manual](https://www.scienceverse.org/metacheck_book/)
+This writes Metacheck's report on the paper as a web page:
+
+```r
+metacheck::report(paper, output_file = "report.html")
+```
+
+The report needs [Pandoc](https://pandoc.org/installing.html), which comes with RStudio.
+If you use R without RStudio, `rmarkdown::pandoc_available()` may be `FALSE`. Then install
+Pandoc. Without administrator rights, take its zip file for Windows from
+[the Pandoc releases](https://github.com/jgm/pandoc/releases/latest), unpack it, and tell R
+where it is, before you call `report()`:
+
+```r
+Sys.setenv(RSTUDIO_PANDOC = "C:/path/to/pandoc-3.15")  # the folder that holds pandoc.exe
+```
+
+See the [Metacheck manual](https://www.scienceverse.org/metacheck_book/)
 and the [`report()` reference](https://www.scienceverse.org/metacheck/reference/report.html).
 To send papers directly to a bibr server, see
 [`convert_bibr()`](https://www.scienceverse.org/metacheck/reference/convert_bibr.html)

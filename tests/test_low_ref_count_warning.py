@@ -48,7 +48,19 @@ class TestLowReferenceCountWarning:
         warn = _low_reference_count_warning(_body_with_n_distinct_cites(20), n_refs=5)
         assert warn is not None
         assert warn.code == WarningCode.REF_UNDER_EXTRACTION_SUSPECTED
-        assert warn.message.startswith("5 references parsed vs 20 distinct in-text citations")
+        assert warn.message == (
+            "The text cites 20 different works, but only 5 references were read. "
+            "Compare the reference list with the paper."
+        )
+
+    def test_without_any_reference_the_file_itself_may_end_too_early(self):
+        """A scan of the first pages has no list to read: nothing went wrong in bibr."""
+        warn = _low_reference_count_warning(_body_with_n_distinct_cites(20), n_refs=0)
+        assert warn is not None
+        assert warn.message == (
+            "The text cites 20 different works, but no reference list was found. "
+            "Check that the file is complete."
+        )
 
     def test_no_warning_when_counts_align(self):
         assert _low_reference_count_warning(_body_with_n_distinct_cites(20), n_refs=20) is None
@@ -85,7 +97,7 @@ class TestNumberedLowReferenceCountWarning:
         # A numeric-style body cites 1..40 but only 15 references were parsed.
         warn = _low_reference_count_warning("", n_refs=15, cited_numbers=set(range(1, 41)))
         assert warn is not None
-        assert "15 references parsed vs 40 distinct numbered in-text citations" in warn.message
+        assert "cites 40 different works by number, but only 15 references were" in warn.message
 
     def test_no_warning_when_counts_align(self):
         assert _low_reference_count_warning("", n_refs=40, cited_numbers=set(range(1, 41))) is None
@@ -105,4 +117,4 @@ class TestNumberedLowReferenceCountWarning:
             _body_with_n_distinct_cites(30), n_refs=5, cited_numbers=set(range(1, 21))
         )
         assert warn is not None
-        assert "vs 30 distinct in-text citations" in warn.message
+        assert "cites 30 different works, but" in warn.message

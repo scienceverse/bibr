@@ -28,11 +28,14 @@ from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
     MANAGED_LOCAL_LLM_RATE_LIMIT_RPM,
     LocalHttpError,
+    StartupNotes,
     check_startup_stop,
     guard_managed_server_port,
     kill_process_group,
+    log_server_start,
     pause_startup_poll,
     request_bytes,
+    use_cached_models_without_hub,
 )
 from bibr.local.ocr import HttpOcrClient, PaddleHttpOcrClient
 from bibr.local.ocr_transport import BaseHttpOcrClient
@@ -156,6 +159,12 @@ def rapid_mlx_unavailable_reason(
     return None
 
 
+def rapid_mlx_install_command() -> str:
+    """The command that installs Rapid-MLX: with uv when it is here, as macOS has no ``pip``."""
+    installer = "uv tool install" if shutil.which("uv") else "pip install"
+    return f"{installer} 'rapid-mlx[guided]'"
+
+
 class RapidMlxServer:
     """Managed ``rapid-mlx serve`` subprocess.
 
@@ -224,7 +233,7 @@ class RapidMlxServer:
                 "rapid-mlx",
                 "Rapid-MLX is not installed or is not executable "
                 f"({rapid_mlx_unavailable_reason(self._settings.rapid_mlx.executable, settings=self._settings)}). "
-                "Install with: pip install 'rapid-mlx[guided]'",
+                f"Install with: {rapid_mlx_install_command()}",
             )
 
         if no_thinking is None:
@@ -324,8 +333,7 @@ class RapidMlxServer:
         except OSError:
             self._stderr_offset = 0
 
-        logger.info("Starting Rapid-MLX server: %s", " ".join(cmd))
-        logger.info("Rapid-MLX stderr -> %s", self._stderr_log)
+        log_server_start(logger, "Rapid-MLX", cmd, self._stderr_log)
         try:
             self._process = subprocess.Popen(  # noqa: S603
                 cmd,
@@ -360,12 +368,17 @@ class RapidMlxServer:
 
     def _subprocess_env(self) -> dict[str, str]:
         env = os.environ.copy()
+        # Rapid-MLX sends anonymous PostHog telemetry and checks GitHub for
+        # updates on startup unless disabled; honor explicit user overrides.
+        env.setdefault("RAPID_MLX_TELEMETRY", "0")
+        env.setdefault("RAPID_MLX_DISABLE_VERSION_CHECK", "1")
         if self._settings.rapid_mlx.hf_home:
             env["HF_HOME"] = self._settings.rapid_mlx.hf_home
         if self._settings.rapid_mlx.hf_hub_cache:
             env["HF_HUB_CACHE"] = self._settings.rapid_mlx.hf_hub_cache
         if self._settings.rapid_mlx.home:
             env["HOME"] = self._settings.rapid_mlx.home
+        use_cached_models_without_hub(env)
         return env
 
     def _wait_until_healthy(self) -> None:
@@ -373,6 +386,7 @@ class RapidMlxServer:
         timeout = self._settings.rapid_mlx.startup_timeout
         deadline = time.monotonic() + timeout
         health_url = f"{self.base_url}/health"
+        notes = StartupNotes(logger, "Rapid-MLX", deadline=deadline, timeout=timeout)
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "Rapid-MLX")
             rc = self._process.poll()
@@ -398,6 +412,7 @@ class RapidMlxServer:
                     return
             except LocalHttpError:
                 pass
+            notes.tick()
             pause_startup_poll(2.0, self._stop_event, "Rapid-MLX")
 
         try:

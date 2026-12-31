@@ -21,31 +21,15 @@ needs no language model, and in scanned papers. This release compares itself wit
   abstract: letters, manuscripts, Word files, and papers with a title page in two languages.
 - **Citations.** More are found, each place has a row of its own, and fewer go to the wrong
   reference.
-- **Headings** nest as they are printed, and labels of the page are no sections any more.
+- **Headings** nest as they are printed, and a bare label of the page, such as "Research article",
+  is no section any more.
 - **Standard mode** also gives the roles of authors, more funders and grant numbers, and the
   institution in an affiliation.
 - **Warnings** about authors and abstracts come only where bibr has found something wrong.
 - **Long runs** publish their results every 10 minutes, and need less time and memory on a CPU.
 - `--ocr` and `--llm` can be turned on separately. `--xl` still means both.
-
-In the Standard-mode CPU check on 420 open papers (120 development papers and 300 public
-JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23a0`):
-- **300 public JATS papers:** pass rate rises from 99.3% to 100.0% (298 to 300/300),
-  corresponding-author accuracy from 93.4% to 99.0% (+5.5 pts, p = 0.0002, 16 wins / 0 losses),
-  exact affiliations from 88.1% to 93.3% (+5.3 pts), and exact reference counts from 88.3% to
-  97.3% (+9.0 pts).
-- **120 development papers:** pass rate rises from 111 to 112/120 (93.3%), matched-table TEDS
-  from 85.3% to 89.8% (+4.5 pts, p = 0.004, 58 wins / 15 losses), table cell text F1 from 76.7%
-  to 88.1% (+11.3 pts), numeric cell F1 from 79.1% to 90.2% (+11.1 pts), exact author–affiliation
-  pairs from 76.5% to 84.8% (+8.3 pts), strict in-text citation F1 from 71.1% to 77.6% (+6.5 pts),
-  figure-link F1 from 66.8% to 73.3% (+6.5 pts), table-link F1 from 78.6% to 82.2% (+3.6 pts),
-  and body shingle recall from 89.6% to 92.4% (+2.8 pts; body unigram precision moves from 79.5%
-  to 79.2% as newly recovered edge and section lines shift boundaries).
-- **Downstream reader:** table p-values reaching Metacheck/pytacheck rise by 338 across the 420
-  papers (3,482 to 3,820).
-- Against pre-release `main` (`53a62a0e`), all four Standard-mode scorer gates pass (matched-table
-  TEDS 88.1% to 89.8%, directional at p = 0.45). Full results are on the
-  [limitations page](LIMITATIONS.md).
+- **New commands.** `bibr statistics` writes the statistics of all papers into a spreadsheet, and
+  `bibr models download` prepares bibr for work without internet.
 
 **When you upgrade**
 
@@ -54,8 +38,13 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   the kind of paper and statements, and PaddleOCR-VL 1.8 for `--ocr` and `--xl` on an NVIDIA GPU
   with Linux or on Apple Silicon. A Word file, and `--xl` with a language model on your machine,
   also need the model for title pages (0.3 GB). A computer without internet access needs these
-  models first: read a PDF with a table while it is online, or copy them there.
+  models first: run `bibr models download` while it is online, or copy them there
+  ([Work without internet](https://bibr.org/guides/offline/)).
 - The first run can take up to a minute longer, because bibr writes new optimized model graphs.
+- Numbers change when you read the same papers again, so compare only papers that one version has read.
+  Over 420 open papers in Standard mode, this version finds 3% more citations in the text, 4% more
+  statistics and 9% more figures with their label than 0.9.5. In all, it gives 3 to 4% fewer tables and
+  figures, because their pieces are now joined. `bibr inspect` shows which version read a paper.
 - Papers in the OCR cache are read again once. If you pin `CACHE_VERSION` for `bibr serve`,
   change it.
 - The export stays at schema 13.0. Text IDs can change when you process a paper again. `xref`
@@ -64,10 +53,12 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - In Standard mode, `xref` also has rows for citations that bibr finds but cannot link. Their
   `target_id` is null. `EXPORT_UNMATCHED_CITATIONS=false` leaves them out.
 - `bibr setup` of 0.9.x wrote `WTPSPLIT_MODEL=sat-6l-sm` into your `.env`. Remove the line, or bibr
-  keeps dividing sentences with the old model.
+  keeps dividing sentences with the old model. `bibr doctor` names the file; running `bibr setup` again
+  also turns the line off.
 - If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old table model, remove the setting.
   bibr cannot use that model any more: it logs a warning and rebuilds tables from the positions
-  of the words alone.
+  of the words alone. If your settings name the old model itself, or its commit in
+  `OCR_TABLE_SPECIALIST_REVISION`, bibr says so and reads tables with the new one.
 - If `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL` or `GROQ_BASE_URL` names a
   public host with plain `http://`, bibr no longer sends your key there, and an XL run stops
   before the first paper. The same holds for `REF_LLM_API_KEY`. Use `https://`, or set
@@ -78,6 +69,30 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   older versions have to be made again before you replay them. Code that checks for
   `ResponseCache` with `isinstance` should also check for `RedisResponseCache`.
 - The demo needs Gradio 6.34.0 or newer.
+
+**Measured**
+
+Standard mode, on 300 open papers with the publisher's XML and on 120 papers that we used during
+development. The [limitations page](LIMITATIONS.md) has all results, and how we measured.
+
+| Right in bibr's result | Papers | 0.9.6 | 0.10.0 |
+|---|---|---|---|
+| Title, DOI, authors and reference list, all together | 300 | 99.3% | 100.0% |
+| Corresponding author | 300 | 93.4% | 99.0% |
+| Affiliations, word for word | 300 | 88.1% | 93.3% |
+| Number of references | 300 | 88.3% | 97.3% |
+| Title, DOI, authors and reference list, all together | 120 | 92.5% | 93.3% |
+| Authors with their affiliations | 120 | 76.5% | 84.8% |
+| Rows and columns of tables (TEDS) | 120 | 85.3% | 89.8% |
+| Text in table cells (F1) | 120 | 76.7% | 88.1% |
+| Numbers in table cells (F1) | 120 | 79.1% | 90.2% |
+| Citations in the text (F1) | 120 | 71.1% | 77.6% |
+| Mentions of figures (F1) | 120 | 66.8% | 73.3% |
+| Mentions of tables (F1) | 120 | 78.6% | 82.2% |
+| Text of the paper that bibr finds | 120 | 89.6% | 92.4% |
+| Words of bibr that are in the paper | 120 | 79.5% | 79.2% |
+
+From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck. It was 3,482 with 0.9.6.
 
 ### Added
 
@@ -93,6 +108,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - **OCR and language model separately.** `--ocr` reads scanned PDFs, `--llm` asks a language
   model, `--xl` does both. `--no-ocr` reads the text of the PDF even when an OCR backend is
   configured. The Python API takes booleans for `ocr` and `llm`.
+- **`--ocr local`** reads scans with a model on your computer, as `--llm local` does for the
+  language model. bibr picks the model that suits the computer. `--ocr paddle` means the same;
+  so do `ocr="local"` in Python and `OCR_BACKEND=local`.
 - **Opt-in hybrid text-layer reading in OCR runs (`OCR_HYBRID_TEXT_LAYER=true`, default `false`).**
   When enabled alongside `--ocr` or `--xl`, born-digital pages keep native text, headings, captions,
   and accepted AE3-TL tables while routing scans, broken fonts, display formulas, and doubtful tables
@@ -122,6 +140,23 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   Med. 2026, 15, 9498") and the notes of the first and last pages. Standard mode left the volume
   empty in two of three papers; the licence was found in a third of the open-access papers, now in
   nearly all. `SELF_CITATION_METADATA=false` turns the running heads off.
+- **Help with scans.** `bibr doctor` says whether this computer can read scanned PDFs and, if not, what is
+  missing. The new page [Read scanned PDFs](https://bibr.org/guides/scans/) has the steps for Windows,
+  macOS and Linux and shows how long a page takes. You do not need a graphics card.
+- **All models at once, and work without internet.** `bibr models` lists the models your settings use and
+  says which of them are on your computer. `bibr models download` fetches the rest and opens each model
+  once; with `--ocr` also the model that reads scans. `HF_HUB_OFFLINE` now works from a settings file too.
+  The new page [Work without internet](https://bibr.org/guides/offline/) also has the steps for a computer
+  that is never online.
+- **The statistics as a spreadsheet.** `bibr statistics results/ -o statistics.csv` lists every
+  statistic that the text of your papers reports, with its page and sentence, and tells results from the
+  notes under tables. `--p-values` keeps the p-values. Excel, LibreOffice and R open the file. The demo
+  offers it as a download.
+- **The version that read a paper.** `bibr inspect` and `bibr batch report` show it. A batch that goes on
+  after an update says how many of its papers the old version has read.
+- **Settings for every folder, and back.** `bibr config set --global` writes `~/.bibr/.env`. `bibr config set`
+  says in which folder a setting applies, and when another value wins. `bibr config unset` takes a setting
+  out again. `bibr config show --sources` shows the default beside each value.
 - An example export for programs that read bibr's JSON, with the values they should get from it:
   `valid/reader_contract.json` and `expected/reader_contract.json` in
   `tests/fixtures/schema_conformance/`.
@@ -144,8 +179,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - **A language model on your machine is asked less.** `--xl` and `--llm` read title, authors,
   abstract and keywords the way Standard mode does, and ask the language model only for what that
   reading misses or more likely has wrong than right. In our 420 test papers the abstracts were
-  better, the author lists at least as good, and a run took about 20% less time. With a cloud model
-  nothing changes. `ML_FRONT_TAGGER_MODE=off` asks the language model for everything, as before.
+  better, the author lists at least as good, and a run took about 20% less time. On a scan, the language
+  model still reads the authors. With a cloud model nothing changes. `ML_FRONT_TAGGER_MODE=off` asks the
+  language model for everything, as before.
 - **New models.** Sentences are divided better in English (about 60 mistakes where the old model made
   180), headings get the right type more often, and so does the subject field of a paper.
 - **A new model for tables.** Standard mode finds rows and columns with
@@ -159,9 +195,18 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   stops in the middle of a sentence, or when it holds something else. On 272 papers we had not used
   before, these warnings and `VAL_AUTHOR_UNCHECKED` named 92 papers instead of 215; 82 of the 92 had
   such a mistake, before 111 of the 215. `FRONT_TAGGER_FLAGGED` comes when the model for title pages
-  holds its answer for more likely wrong than right, no longer below 90% confidence.
+  holds its answer for more likely wrong than right, no longer below 90% confidence. A publication
+  date that bibr completes from the title page leaves the note `PUBLICATION_DATE_COMPLETED`; it was the
+  warning `VAL_PUBLICATION_DATE_REFINED` in one of five papers.
 - **`bibr batch` publishes every 10 minutes**, not only after 1,000 papers or at the end. A run that is
   killed repeats only the papers since then, as long as the output folder survives.
+- **`bibr batch` names the papers.** Each step says which paper it works on, and each warning which paper it is
+  about. The report at the end has a line `gaps` with the papers that may lack text, tables, authors or
+  references; everything else is under `notes`, because most of it needs no action. It shows when the run
+  started and ended on your clock. It says nothing about a language model or Crossref when the run used none.
+  When the same file is there under two names, bibr says so before it starts.
+- `bibr.write_tables()` and `bibr.write_references()` also take one result, one file or one folder. They read a
+  single name letter by letter, and wrote empty tables without a word.
 - **Faster on a CPU, with less memory.** A process needs 0.6 to 0.8 GB less, because the
   optimized model graphs in `~/.cache/bibr/ort_opt` are mapped instead of copied; graphs that nobody
   has used for 30 days are removed. The layout model runs in 8 bits there
@@ -188,6 +233,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - Reference lists hold fewer invented lines. When a page is scanned a little askew, the box of a reference
   cuts the next line in half, and the OCR model made up the rest: a second entry, or a wrong DOI in front
   of the next one.
+- Where the OCR model repeats itself up to its limit ("10.1038/s0000100000…"), bibr reads the part of the
+  page again in two halves. If that does not help, it keeps the text before the repetition and says so.
+  Before, the rest of a reference list was lost there, and the repetition became a DOI.
 - Surnames end where the paper prints their end: `Marshalld,e` is Marshall. This also holds for
   `--llm` with PDFs.
 
@@ -208,6 +256,7 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - A name in the first column that stands for several rows is repeated in `contents` for each of them.
 - Table cells no longer hold an invalid character (U+FFFE) where a word is divided, which stopped three
   of Metacheck's p-value modules in R.
+- A raised digit stays with its letter: "χ²", "η²" and "R²" were "χ ²" in tables of 35 of 420 papers.
 - Lists of abbreviations and pieces of a figure are no tables.
 
 **Statistics**
@@ -216,6 +265,7 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 
 **Figures**
 
+- `caption` is one line. It kept the line breaks of the page, which split a row in a spreadsheet.
 - Captions are read to their end, also in two columns, with their notes and panels. More figures have
   their caption: in the margin, on the page before or after, in a list of legends at the end of a
   manuscript, or below a label on a line of its own.
@@ -255,9 +305,11 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   or a note under review is no longer part of the title, and words in brackets behind a name ("Ada Kell
   (Norland Nation)") are no author. Line numbers stay out of the text, also on a title page or beside a figure. The last keyword of a list
   is no longer lost.
-- **Title pages in two languages**, as in most Chinese and many German journals. Standard mode left title,
-  authors and abstract empty in 23 of 101 papers in five languages. It now takes the version it can read
-  whole. It also reads the title page when a supplement or the reports of reviewers stand in the same file.
+- **Title pages in two languages**, as in most Chinese and many German journals. Title, authors and abstract
+  stayed empty in 23 of 101 papers in five languages. bibr now takes the version it can read whole, in
+  Standard mode and with `--xl` where the language model is one of bibr's own. It also reads the title page
+  when a supplement or the reports of reviewers stand in the same file. An abstract no longer begins with its
+  own heading where that stands in brackets (`【摘要】`).
 - **Short articles printed with their neighbours.** The PDF of a letter can hold the end of the article
   before and the start of the next. bibr leaves these parts out and says so with
   `NEIGHBOUR_ARTICLES_DROPPED`.
@@ -285,9 +337,10 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - **A label in bold or italics that starts a paragraph is a heading** in Methods and Results ("Participants.
   We asked 40 pupils …"). This holds for common words such as "Participants" or "Procedure", for numbered
   labels, and for the labels in the same type that follow them.
-- **Labels of the page are no sections.** An article type, a badge ("Open Access") or a running head is left
-  out. An author's name or the dates of submission are rows in `text`. This concerned about half of the
-  recent papers.
+- **A bare label of the page is no section.** An article type, a badge ("Open Access") or a running head is
+  left out. An author's name or the dates of submission are rows in `text`. This concerned about half of the
+  recent papers. A box with a text of its own stays a section: "Citation", "Copyright", or "Open Access"
+  above the licence.
 - A box or a margin column no longer cuts the Introduction in two, and an introduction without a heading
   gets its own section.
 - Subsections take the type of the part they lie in. "Case report" is `method`, "Transparency and openness"
@@ -325,6 +378,10 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   (`[25, p. 295]`, `[25, с. 254]`, `[25, S. 12]`, `[1, 5, p. 12]`), organisations by their short form,
   and citations that a page break cuts in two. Citations in captions and footnotes are linked, and so
   are the figures and tables they name.
+- **arXiv numbers.** `arxiv` in `bib` holds the number wherever a reference prints it, also in a DOI or a link.
+  It stayed empty in 185 of 186 such references of 420 papers.
+- **"et al." stays.** Where a reference shortens its authors, `authors` in `bib` ends in "et al." as printed. bibr
+  left it out in one of eight references, and a list of the first three names looked like all of them.
 - **Authors of cited works.** Surnames keep their particles and all their words ("A. Van Doe", "B. Roe Poe").
   Lists with a lost comma, four initials ("Doe ABCD"), Chinese names or one odd entry are split, too: in 474
   papers kept for this test, 6 lists of several authors stay in one piece, 237 before. Organizations such as
@@ -334,6 +391,8 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   references by the same organisation and year fit, it says so and no longer calls the work missing.
 - Powers of ten, values, lists, scales, degrees of freedom, gene names and compound numbers are no
   citations. The marks of affiliations and of the corresponding author no longer point to footnotes.
+- With a language model, a participant number ("[P8]"), a formula ("[CO2]") or a variable in brackets is no
+  citation either, unless the reference list prints such labels. "[P8]" could point to reference 8.
 
 **Words and signs**
 
@@ -341,7 +400,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   BioMed Central, statistics in APA's journals (`p < .001` was `p .001`), Greek letters and minus signs from
   Symbol fonts, "fi" and "ff" in Hindawi, Royal Society of Chemistry and Frontiers papers and in PDFs from
   Microsoft Word, macOS Quartz Calibri `ti`/`ft`/`tt` ligatures mapped to ASCII punctuation (`Popula;on`,
-  `ar*cle`, `Par$cipants`), and accents in papers of Elsevier, ACS and Frontiers.
+  `ar*cle`, `Par$cipants`), and accents in papers of Elsevier, ACS and Frontiers. A decimal point that a
+  font calls a colon is a point (`p < 0:001` is `p < 0.001`), as in one in 80 papers, mostly of Nature
+  Communications, Frontiers and Hindawi.
 - **Lines are complete and stand once.** A line that no text box holds, or that runs through the edge of a
   box, is read whole, with its first and last letters. A line that two boxes hold is read once; it stood
   twice in one paper in five.
@@ -365,14 +426,74 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 
 ### Fixed: running bibr
 
+- **No reports to Microsoft.** ONNX Runtime, the library that runs bibr's models, reports its use to
+  Microsoft by default: models, speed, errors and the operating system. bibr now turns that off. With an
+  earlier bibr on Linux or macOS, set `ORT_DISABLE_TELEMETRY=1` yourself; on Windows, switch off optional
+  diagnostic data in the settings of Windows.
+- **`--xl --llm local` on an NVIDIA card with about 20 GB or more** downloaded the language model twice:
+  the version that bibr uses, and for the faster MTP mode also the first one, 8.7 GB more. Both now come
+  from the same version.
+- **Without internet, or while Hugging Face is down**, `--ocr` and `--xl --llm local` also start on a large
+  NVIDIA card, with the models that are on the computer. vLLM asks for them online at each start, and gave up.
+- **llama.cpp asks nobody for the scan model that you have.** It asked Hugging Face for a newer one at each
+  start, also with `HF_HUB_OFFLINE=true`, and waited five seconds for an answer when there was no internet.
+- A scan shows how many minutes are left. In a container that may use only some of the processors, scans are
+  faster: two pages took 134 seconds, not 176, with 4 processors of a laptop.
+- A run on an NVIDIA card no longer begins with a dozen yellow lines about "ScatterND".
+- When a local server starts, bibr says so in one line. It printed the whole command, which `-v` still shows.
+- bibr says "Starting..." at once. On a slow computer, nothing was to be seen for up to 20 seconds.
+- **A result with a gap is not called clean.** When a table could not be read, or references seem to be
+  missing, `bibr chew` and `bibr inspect` name the part that may be incomplete. `bibr inspect` also names
+  up to ten authors, not three, and shows the publication date and the first and last reference.
+- **`bibr inspect results/`** lists the papers of a batch, marks those that may lack something or have a
+  warning to review, and names those that failed. `--paper-id` shows one of them. By default a batch
+  writes tables, and `bibr inspect` could not read them.
+- **A table that could not be read** is named with its page and its first words, so you see whether it was a
+  table at all. bibr said only how many there were.
+- The report of `bibr batch` says in words how long the papers took ("half within 39.2s"; it was `p50`), and
+  which versions of bibr have read the papers of the folder. It names the papers that failed, and files that
+  were read under two names. A run over new papers says when older ones in the same folder have failed.
+- When a paper cites works but the file ends before its reference list, as a scan of the first pages does,
+  bibr asks whether the file is complete. It blamed the OCR model.
+- `--dry-run` says once which OCR would run. `bibr doctor` shows when downloads are off, and
+  `bibr config show --all` says that most settings take effect only with a flag. For a PDF with a password,
+  bibr says how to save a copy without it.
+- Formulas no longer print "Dropping expression with unknown comparator", which looked like a lost p-value.
+- When the disk is full, bibr says once, in one line, that it could not save its optimized copies of the
+  models, and where. It printed several lines of C++ for each model.
 - **Scans on a Mac.** Since October, `--ocr` stopped after ten minutes on every Mac where bibr fetches its
   scan reader itself: with a new release of one of its parts, the reader never got ready.
 - **Scans with llama.cpp**, on computers without a large NVIDIA card. bibr sends one region of a page at
   a time. More of them only waited for each other, ran into the time limit and had to be read twice.
+- **One llama.cpp for every graphics card on Windows.** With an NVIDIA card, bibr warned at each run that
+  the CUDA build is 1.5 to 2 times faster. It is not: on an RTX 5090 it gains 3% with scans and 5% with a
+  language model. Without `winget`, bibr names the installer of llama.cpp itself.
+- **Scans with the program `llama`**, which the installer of llama.cpp gives you. Since 17 December it
+  starts a service of its own in the background. The service went on after bibr had finished, so bibr read
+  one scan and refused the next. bibr now runs the server alone, and leaves nothing behind.
+- `bibr setup` accepts current CUDA builds of llama.cpp again on Linux cards with 10 or 11 GB. They print
+  their version before their build number, and bibr took them for build 1.
+- While the server for scans or for the language model starts, bibr says once a minute that it is still
+  waiting. The first start downloads a model, and the run looked stuck.
+- On a Mac, the first line of a run with `--ocr` names the program that will read the scan. It named
+  Rapid-MLX even when that was not installed and MLX-VLM did the work.
+- A message about a missing part names the command for your installation, such as
+  `uv tool install --python 3.13 "bibr[torch]"`. It named `uv sync`, which works only in a copy of the
+  source code. For Rapid-MLX on a Mac it named `pip`, which macOS does not have.
 - The first run announces what it downloads: the version of each model that this bibr uses, and not the
   models that only some papers need. "First run: downloading 2 models" came back on every run, and after
-  an update half of the download was missing from the list.
+  an update half of the download was missing from the list. A model of 0.3 GB for reference lists was never
+  on it.
+- **An update brings its models.** `bibr setup` no longer writes the sentence model into your settings, which
+  kept every later version on the old one, and no longer replaces one that you have chosen. `bibr doctor` and
+  each run say when a setting still names a model of an earlier version, and a message about a table or
+  formula model that cannot be loaded names its setting.
 - `bibr batch --dry-run` says what a run would download, and downloads nothing.
+- An output folder that cannot be written is one line, not a Python error. A scan that needs OCR says so once, not
+  twice. The receipt of a paper that failed no longer calls it `promotable`.
+- `bibr doctor` and `--dry-run` say in words what reads the references. It was `seg=geom, parse=ner`.
+  `bibr doctor` no longer lists what you have not set up and do not need, such as Redis, and no longer warns
+  about uv when you installed bibr with pip.
 - Every x86 processor reads a paper the same way. On processors without VNNI (AMD before Zen 4, many Intel
   processors before 2021) sentences were joined, section types changed and years lost. A paper's subject field
   and section types no longer depend on the papers read at the same time.

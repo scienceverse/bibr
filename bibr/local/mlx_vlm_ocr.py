@@ -15,16 +15,20 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import ClassVar
+from typing import IO, ClassVar
 
 from bibr.config import GlobalSettings, snapshot_settings
 from bibr.local.http_runtime import (
     LocalHttpError,
+    StartupNotes,
     check_startup_stop,
     guard_managed_server_port,
+    is_uv_offline_cache_miss,
     kill_process_group,
+    log_server_start,
     pause_startup_poll,
     request_bytes,
+    use_cached_models_without_hub,
 )
 from bibr.local.ocr import PaddleHttpOcrClient
 from bibr.ocr.registry import register
@@ -36,6 +40,27 @@ _MLX_VLM_VERSION = "0.6.3"
 # mlx-vlm 0.6.3 accepts any newer mlx-lm, and with mlx-lm 0.32 its server starts
 # but answers every health check with a 500, so no scan was ever read.
 _MLX_LM_REQUIREMENT = "mlx-lm<0.32"
+
+
+def _is_uv_offline_cache_miss(exc: BaseException) -> bool:
+    return is_uv_offline_cache_miss(exc)
+
+
+def _mlx_vlm_installed() -> bool:
+    try:
+        return importlib.util.find_spec("mlx_vlm.server") is not None
+    except ModuleNotFoundError:
+        return False
+
+
+def mlx_vlm_unavailable_reason() -> str | None:
+    """Why the MLX-VLM server cannot be launched here, or ``None``. Starts nothing."""
+    if shutil.which("mlx_vlm.server") or _mlx_vlm_installed() or shutil.which("uv"):
+        return None
+    return (
+        "mlx-vlm is not installed, and uv, which fetches it, is not on PATH "
+        "(install uv: https://docs.astral.sh/uv/)"
+    )
 
 
 class MlxVlmOcrServer:
@@ -57,7 +82,7 @@ class MlxVlmOcrServer:
         self._model = model or self._settings.ocr.paddle_mlx_model
         self._port = port if port is not None else self._settings.ocr.paddle_mlx_port
         self._process: subprocess.Popen | None = None
-        self._stderr_fh = None
+        self._stderr_fh: IO[bytes] | None = None
         self._stderr_log: Path | None = None
         self._reused = guard_managed_server_port(
             "ocr",
@@ -77,17 +102,58 @@ class MlxVlmOcrServer:
         cmd.extend(["--host", "127.0.0.1", "--port", str(self._port)])
         cmd.extend(shlex.split(self._settings.ocr.paddle_mlx_extra_args or ""))
 
+        uses_uv = bool(cmd) and Path(cmd[0]).name == "uv"
+        from bibr.utils.hf_cache import hub_answers, hub_offline
+
+        user_set_uv_offline = "UV_OFFLINE" in os.environ
+        # Try UV_OFFLINE=1 first when launching via uv: PyPI simple-index
+        # metadata expires after 10 minutes (max-age=600), so without
+        # UV_OFFLINE=1 a warm cache fails revalidation once offline. Fall back
+        # to online uv once if the tool environment (or a wheel after an
+        # interrupted install) is missing from uv's local cache.
+        if uses_uv and not user_set_uv_offline:
+            try:
+                self._spawn_and_wait(cmd, env=self._subprocess_env(offline_uv=True))
+                return
+            except RuntimeError as exc:
+                cache_miss = _is_uv_offline_cache_miss(exc)
+                if hub_offline():
+                    if cache_miss:
+                        raise RuntimeError(
+                            f"{exc}\nHint: uv's offline cache is incomplete. Run once with "
+                            "UV_OFFLINE=0 (and internet) to populate it."
+                        ) from exc
+                    raise
+                if not cache_miss and not (
+                    "exited during startup" in str(exc).lower() and hub_answers()
+                ):
+                    raise
+                logger.info("mlx-vlm is not yet in uv's local cache; retrying online to fetch it")
+        self._spawn_and_wait(cmd, env=self._subprocess_env(offline_uv=False))
+
+    def _subprocess_env(self, *, offline_uv: bool) -> dict[str, str]:
+        from bibr.utils.hf_cache import hub_offline
+
+        env = os.environ.copy()
+        use_cached_models_without_hub(env)
+        if offline_uv:
+            env.setdefault("UV_OFFLINE", "1")
+        elif not hub_offline() and "UV_OFFLINE" not in os.environ:
+            env.pop("UV_OFFLINE", None)
+        return env
+
+    def _spawn_and_wait(self, cmd: list[str], *, env: dict[str, str]) -> None:
         from bibr.utils.secure_temp import open_subprocess_log
 
         self._stderr_log, self._stderr_fh = open_subprocess_log("mlx-vlm-ocr", self._port)
-        logger.info("Starting PaddleOCR-VL MLX-VLM server: %s", " ".join(cmd))
-        logger.info("PaddleOCR-VL MLX-VLM stderr -> %s", self._stderr_log)
+        log_server_start(logger, "PaddleOCR-VL MLX-VLM", cmd, self._stderr_log)
         try:
             self._process = subprocess.Popen(  # noqa: S603
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=self._stderr_fh,
                 start_new_session=True,
+                env=env,
             )
             self._wait_until_ready()
         except BaseException:
@@ -124,11 +190,7 @@ class MlxVlmOcrServer:
         executable = shutil.which("mlx_vlm.server")
         if executable is not None:
             return [executable, "--model", model]
-        try:
-            installed = importlib.util.find_spec("mlx_vlm.server") is not None
-        except ModuleNotFoundError:
-            installed = False
-        if installed:
+        if _mlx_vlm_installed():
             # -P: never import from the user's working directory.
             return [sys.executable, "-P", "-m", "mlx_vlm.server", "--model", model]
         if shutil.which("uv") is not None:
@@ -166,6 +228,12 @@ class MlxVlmOcrServer:
         assert self._process is not None  # noqa: S101
         deadline = time.monotonic() + self._settings.ocr.paddle_mlx_startup_timeout
         health_url = f"{self.base_url}/health"
+        notes = StartupNotes(
+            logger,
+            "PaddleOCR-VL MLX-VLM",
+            deadline=deadline,
+            timeout=self._settings.ocr.paddle_mlx_startup_timeout,
+        )
         while time.monotonic() < deadline:
             check_startup_stop(self._stop_event, "PaddleOCR-VL MLX-VLM")
             if self._process.poll() is not None:
@@ -187,6 +255,7 @@ class MlxVlmOcrServer:
                     return
             except LocalHttpError:
                 pass
+            notes.tick()
             pause_startup_poll(2.0, self._stop_event, "PaddleOCR-VL MLX-VLM")
         raise TimeoutError(
             f"PaddleOCR-VL MLX-VLM server did not become ready within "
