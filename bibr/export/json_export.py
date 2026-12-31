@@ -2030,7 +2030,13 @@ def _export_paper_payload(
     for eq in paper.contents.equations:
         comp = _export_comp(eq.comp)
         if comp is None:
-            logger.warning("Dropping expression with unknown comparator %r from export", eq.comp)
+            if eq.comp:  # without one it is a formula, not a comparison
+                logger.warning(
+                    "Statistic left out, bibr does not know its sign: %s %s %s",
+                    eq.lhs,
+                    eq.comp,
+                    eq.rhs,
+                )
             continue
         remapped_tid = ids.text_id(eq.text_id)
         if remapped_tid is None:

@@ -67,6 +67,17 @@ def test_emission_sites_name_registered_codes():
     assert not unused, f"registered but never emitted: {sorted(unused)}"
 
 
+def test_the_notes_about_missing_content_name_the_part():
+    from bibr.processing_warnings import INCOMPLETE_PARTS
+
+    assert INCOMPLETE_PARTS[WarningCode.OCR_TABLE_DROPPED] == "tables"
+    assert INCOMPLETE_PARTS[WarningCode.REF_UNDER_EXTRACTION_SUSPECTED] == "references"
+    # A logo in the page header leaves this note on every second paper.
+    assert WarningCode.TEXT_LAYER_REGION_UNREAD not in INCOMPLETE_PARTS
+    # bibr put the statement in, so nothing is missing.
+    assert WarningCode.STATEMENT_TAGGER not in INCOMPLETE_PARTS
+
+
 def test_only_a_failure_a_retry_could_cure_keeps_an_export_out_of_the_cache():
     from bibr.processing_warnings import NOT_FINAL_CODES
 

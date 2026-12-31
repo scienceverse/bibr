@@ -821,10 +821,15 @@ def test_comparators_are_normalized_and_unknown_ones_dropped(demo_paper, caplog)
         PaperEquation(text_id=2, grp_id=1, lhs="p", comp="<=", rhs=".05"),
         PaperEquation(text_id=2, grp_id=1, lhs="d", comp="≅", rhs="0.4"),
         PaperEquation(text_id=2, grp_id=1, lhs="r", comp="??", rhs="0.1"),
+        # A formula without a comparison is no statistic, so nothing is lost.
+        PaperEquation(text_id=2, grp_id=1, lhs="P(s|p) \\propto P(p|s)", comp="", rhs=""),
     ]
-    stat = _export_paper_payload(demo_paper)["stat"]
+    with caplog.at_level("WARNING"):
+        stat = _export_paper_payload(demo_paper)["stat"]
     assert [(row["stat_id"], row["comp"]) for row in stat] == [(1, "≤"), (2, "≈")]
-    assert "unknown comparator" in caplog.text
+    assert [record.getMessage() for record in caplog.records] == [
+        "Statistic left out, bibr does not know its sign: r ?? 0.1"
+    ]
 
 
 def test_vocabulary_tokens_are_snake_case(demo_paper):

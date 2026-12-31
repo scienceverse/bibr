@@ -32,7 +32,7 @@ from bibr.local.cli.run_config import (
     apply_text_layer_fallback,
     resolve_run_config,
 )
-from bibr.processing_warnings import WarningCode
+from bibr.processing_warnings import INCOMPLETE_PARTS, WarningCode
 from bibr.validation import payload_validation
 
 if TYPE_CHECKING:
@@ -134,16 +134,20 @@ def processing_notes(result_json: dict | None, *, routine: bool = True) -> list[
     return [n for n in notes if n.get("code") not in _ROUTINE_NOTES]
 
 
-def _format_validation_line(result_json: dict | None) -> str | None:
-    """One line saying how much of *result_json* is worth checking, and where.
+def incomplete_part(note: dict) -> str | None:
+    """The part of the paper that may be incomplete as a processing *note* says, if any."""
+    code = note.get("code")
+    return INCOMPLETE_PARTS.get(code) if isinstance(code, str) else None
 
-    ``None`` when there's nothing to report: the ``validation`` block is
-    absent or its errors+warnings count is zero, so a clean payload prints
-    nothing extra. Otherwise the counts, the parts of the paper they concern
-    (``authors``, ``references``, ...) and how many processing notes
-    ``extraction.warnings`` holds beyond the ones every run of the mode carries.
-    The codes and full messages are ``bibr inspect``'s job.
-    """
+
+def incomplete_parts(result_json: dict | None) -> list[str]:
+    """The parts of the paper that may be incomplete in *result_json*, each once."""
+    parts = [incomplete_part(note) for note in processing_notes(result_json)]
+    return list(dict.fromkeys(part for part in parts if part))
+
+
+def _review_counts(result_json: dict | None) -> str | None:
+    """The validation's errors and warnings and the parts of the paper they concern."""
     n_errors, n_warnings = _validation_counts(result_json)
     if n_errors + n_warnings <= 0:
         return None
@@ -162,11 +166,29 @@ def _format_validation_line(result_json: dict | None) -> str | None:
     line = f"{' and '.join(counts)} to review"
     if subjects:
         line += f" ({', '.join(subjects[:3])}{', ...' if len(subjects) > 3 else ''})"
-
-    extra = len(processing_notes(result_json, routine=False))
-    if extra > 0:
-        line += f" {ui.SEP} {_plural(extra, 'processing note')}"
     return line
+
+
+def _format_validation_line(result_json: dict | None) -> str | None:
+    """One line saying how much of *result_json* is worth checking, and where.
+
+    ``None`` when there's nothing to report: the ``validation`` block is
+    absent or its errors+warnings count is zero, and no processing note says that
+    content may be missing. Otherwise the counts, the parts of the paper they concern
+    (``authors``, ``references``, ...), the parts that may be incomplete and how many
+    processing notes ``extraction.warnings`` holds beyond the ones every run of the
+    mode carries. The codes and full messages are ``bibr inspect``'s job.
+    """
+    pieces = [_review_counts(result_json)]
+    if parts := incomplete_parts(result_json):
+        *others, last = parts
+        named = f"{', '.join(others)} and {last}" if others else last
+        pieces.append(f"{named} may be incomplete")
+    if not any(pieces):
+        return None
+    if extra := len(processing_notes(result_json, routine=False)):
+        pieces.append(_plural(extra, "processing note"))
+    return f" {ui.SEP} ".join(piece for piece in pieces if piece)
 
 
 def _print_validation_line(console, result_json: dict | None, export_path=None) -> None:
@@ -181,7 +203,8 @@ def _print_validation_line(console, result_json: dict | None, export_path=None) 
     if export_path is not None:
         line += f" {ui.SEP} details: bibr inspect {export_path}"
     n_errors, _ = _validation_counts(result_json)
-    glyph = f"[yellow]{ui.WARN}[/yellow] " if n_errors else ""
+    needs_a_look = n_errors or incomplete_parts(result_json)
+    glyph = f"[yellow]{ui.WARN}[/yellow] " if needs_a_look else ""
     console.print(f"    {glyph}[dim]{escape(line)}[/dim]", soft_wrap=True)
 
 
@@ -1044,7 +1067,7 @@ async def _run_process(args) -> None:
                 n_val_errors, n_val_warnings = _validation_counts(fs.result_json)
                 if n_val_errors > 0:
                     validation_with_errors += 1
-                elif n_val_warnings > 0:
+                elif n_val_warnings > 0 or incomplete_parts(fs.result_json):
                     validation_with_warnings += 1
                 else:
                     validation_clean += 1
@@ -1112,7 +1135,7 @@ async def _run_process(args) -> None:
                 f" in {total_elapsed:.1f}s"
             )
         console.print(
-            f"  [dim]{validation_clean} files clean, {validation_with_warnings} with "
+            f"  [dim]{_plural(validation_clean, 'file')} clean, {validation_with_warnings} with "
             f"warnings, {validation_with_errors} with errors[/dim]"
         )
 
