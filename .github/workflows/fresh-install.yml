@@ -3,11 +3,17 @@ name: Fresh install
 # A new version of a dependency can break the public bibr without a change in
 # this repository. tokenizers 1.0.0 did: from the day after bibr 0.9.5 came out,
 # every new install of it failed on every paper. This job follows the README of a
-# new user every day: install bibr from PyPI, read the sample paper.
+# new user every day: install bibr from PyPI, read the sample paper. The second job
+# follows https://bibr.org/guides/scans/ and reads a scan on Linux, macOS and Windows,
+# with programs that others publish and bibr does not pin.
 on:
   schedule:
     - cron: "41 5 * * *"
   workflow_dispatch:
+    inputs:
+      package:
+        description: What the scan job installs, for example a branch as "bibr @ git+https://..."
+        default: bibr
 
 permissions:
   contents: read
@@ -55,3 +61,58 @@ jobs:
         run: |
           "${RUNNER_TEMP}/bibr-public-bin/bibr" chew --sample -o "${RUNNER_TEMP}/sample.json"
           python3 scripts/ci/check_sample_export.py "${RUNNER_TEMP}/sample.json"
+
+  scan:
+    name: Read a scan with the public version (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            install: curl -LsSf https://llama.app/install.sh | sh
+          - os: macos-15
+            install:
+          - os: windows-latest
+            install: >-
+              winget install llama.cpp --accept-source-agreements --accept-package-agreements
+              --disable-interactivity
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install locked uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
+
+      - name: Install bibr
+        env:
+          PACKAGE: ${{ inputs.package || 'bibr' }}
+        run: |
+          uv tool install --python "${PYTHON_VERSION}" "${PACKAGE}"
+          uv tool dir --bin >> "${GITHUB_PATH}"
+
+      - name: Install the program that runs the scan model
+        if: matrix.install
+        run: ${{ matrix.install }}
+
+      - name: See what bibr finds
+        run: |
+          bibr --version
+          bibr doctor
+
+      - name: Read a scan twice
+        run: |
+          for run in first second; do
+            bibr chew tests/fixtures/scanned_sample.pdf --ocr paddle -o "${run}.json"
+            grep -q "This is an image-only page" "${run}.json"
+          done
