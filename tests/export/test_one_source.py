@@ -148,3 +148,40 @@ def test_empty_sources_never_overwrite_existing_tables_references_or_archive(tmp
     assert write_tables([], tables_dir, require_exports=False).papers == 0
     assert write_references([], refs_file, require_exports=False).papers == 0
     assert write_archive([], archive_file, require_exports=False).papers == 0
+
+
+@pytest.mark.parametrize("suffix", [".bib", ".ris", ".json"])
+def test_zero_reference_paper_and_invalid_mapping_do_not_wipe_existing_bibliography(
+    tmp_path, suffix
+):
+    """Default write_references refuses to overwrite an existing bibliography with 0 refs."""
+    from bibr.export.tables import NoExportsError
+
+    populated = _export("with-refs")
+    no_refs = {**_export_paper_payload(_demo_paper(with_refs=False)), "paper_id": "no-refs"}
+    target = tmp_path / f"refs{suffix}"
+
+    # Fresh target with a 0-ref paper still succeeds.
+    fresh = tmp_path / f"fresh{suffix}"
+    fresh_report = write_references(no_refs, fresh)
+    assert (fresh_report.papers, fresh_report.references) == (1, 0)
+    assert fresh.exists()
+
+    # Populated existing target is protected against 0-ref papers and invalid mappings.
+    write_references(populated, target)
+    original_bytes = target.read_bytes()
+    assert len(original_bytes) > 10
+
+    with pytest.raises(NoExportsError, match="no references found"):
+        write_references(no_refs, target)
+    assert target.read_bytes() == original_bytes
+
+    for invalid_mapping in ({}, {"foo": "bar"}):
+        with pytest.raises(NoExportsError):
+            write_references(invalid_mapping, target)
+        assert target.read_bytes() == original_bytes
+
+    # Explicit require_exports=False intentionally replaces the existing file.
+    opt_out = write_references(no_refs, target, require_exports=False)
+    assert (opt_out.papers, opt_out.references) == (1, 0)
+    assert target.read_bytes() != original_bytes

@@ -975,11 +975,20 @@ def write_references(
             skipped.append((label, reason or "skipped"))
         else:
             exports.append(payload)
-    if require_exports is None:
-        require_exports = target.exists()
-    if require_exports and not exports:
+    existing_target = target.exists()
+    enforce_non_empty = existing_target if require_exports is None else require_exports
+    if enforce_non_empty and not exports:
         raise NoExportsError(tuple(skipped))
     text, count = render_references(exports, fmt, prefer=prefer, check_note=check_note)
+    if require_exports is None and existing_target and count == 0:
+        raise NoExportsError(
+            tuple(skipped),
+            message=(
+                f"no references found in {len(exports)} export(s); refusing to replace "
+                f"existing {target.name} with an empty bibliography "
+                "(pass require_exports=False to overwrite)"
+            ),
+        )
     target.parent.mkdir(parents=True, exist_ok=True)
     # Created like any new file (mode 0o666 less the umask), then moved over the target.
     tmp = target.with_name(f".{target.name}.{secrets.token_hex(6)}.tmp")

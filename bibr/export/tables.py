@@ -963,11 +963,14 @@ class NoExportsError(ValueError):
     ``bibr references`` do). ``skipped`` lists each source with the reason.
     """
 
-    def __init__(self, skipped: tuple[tuple[str, str], ...]):
+    def __init__(self, skipped: tuple[tuple[str, str], ...], *, message: str | None = None):
         self.skipped = skipped
-        super().__init__(
-            f"none of the {len(skipped)} inputs is a bibr export" if skipped else "no inputs"
-        )
+        if message is not None:
+            super().__init__(message)
+        else:
+            super().__init__(
+                f"none of the {len(skipped)} inputs is a bibr export" if skipped else "no inputs"
+            )
 
 
 def _not_an_export(payload: Any) -> str | None:
@@ -1007,6 +1010,13 @@ def _payloads(sources: Any) -> Iterator[tuple[str, Mapping[str, Any] | None, str
             yield str(source.path), None if reason else source.data, reason
             continue
         if isinstance(source, Mapping):
+            has_paper_id = isinstance(source.get("paper_id"), str) and bool(source["paper_id"])
+            has_schema = isinstance(source.get("schema_version"), str) and bool(
+                source["schema_version"]
+            )
+            if not has_paper_id and not has_schema:
+                yield "<dict>", None, "not a bibr export (no paper_id or schema_version)"
+                continue
             yield "<dict>", source, None
             continue
         if getattr(source, "ok", True) is False:  # a ChewFailure slot of a batch

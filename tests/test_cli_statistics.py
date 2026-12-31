@@ -187,6 +187,19 @@ def test_p_values_alone(results, tmp_path, capsys):
         ("P for trend", "0.04", True),
         ("Pinteraction", "0.04", True),
         ("P_BH", "0.04", True),
+        ("P.", "0.04", True),
+        ("p's", "0.04", True),
+        ("Pr(>|t|)", "0.002", True),
+        ("pERK", "0.4", False),
+        ("p-tau", "0.5", False),
+        ("p53", "0.6", False),
+        ("P", "1e2", False),
+        ("p", "20e-1", False),
+        ("p", "20 × 10^-1", False),
+        ("p", "0,005 × 10^-2", True),
+        ("p", "0,001", True),
+        ("p", "0,045", True),
+        ("p", "1.2e-5", True),
     ],
 )
 def test_what_counts_as_a_p_value(name, value, is_one):
@@ -285,6 +298,12 @@ def test_a_file_that_is_open_elsewhere_is_one_line(results, tmp_path, monkeypatc
         ("-0.5 + sheet!A1", "'-0.5 + sheet!A1"),
         ("＝1+1", "'＝1+1"),
         ("＋1+cmd", "'＋1+cmd"),
+        ("－1+1", "'－1+1"),
+        ("＠SUM(A1)", "'＠SUM(A1)"),
+        ("+1/-2", "'+1/-2"),
+        ("+1%+2", "'+1%+2"),
+        ("+1--2", "'+1--2"),
+        ("+1&2", "'+1&2"),
         ("-5e-08", "-5e-08"),
         ("-1.2 [-2.0, -0.4]", "-1.2 [-2.0, -0.4]"),
     ],
@@ -294,6 +313,112 @@ def test_text_of_a_paper_never_runs_as_a_formula(cell, written):
     from bibr.export.spreadsheet import csv_cell
 
     assert csv_cell(cell) == written
+
+
+def test_csv_cell_stays_linear_on_long_signed_strings():
+    import time
+
+    from bibr.export.spreadsheet import csv_cell
+
+    huge = "-1 " + "a" * 40_000
+    t0 = time.perf_counter()
+    escaped = csv_cell(huge)
+    elapsed = time.perf_counter() - t0
+    assert escaped == f"'{huge}"
+    assert elapsed < 0.2
+
+
+def test_decimal_commas_ranges_and_scientific_p_values_end_to_end():
+    """End-to-end EquationExtractor -> write_statistics coverage for tricky numeric forms."""
+    from bibr.export.spreadsheet import write_statistics
+    from bibr.extract.equation_extractor import EquationExtractor
+    from bibr.paper_contents import PaperSentence
+
+    cases = [
+        ("p = 0,001", "0.001", True),
+        ("p = 0,045", "0.045", True),
+        ("r = 0,123", "0.123", False),
+        ("n = 10–20", "10–20", False),
+        ("p = 0,005 × 10^-2", "0.005e-2", True),
+        ("P = 1e2", "1e2", False),
+        ("p = 20e-1", "20e-1", False),
+        ("p = 1.2e-5", "1.2e-5", True),
+    ]
+    extractor = EquationExtractor()
+    for text, expected_value, expected_is_p in cases:
+        extracted = extractor.extract_from_sentences(
+            [PaperSentence(1, text, 1, 1)], [], repair_glitches=True
+        )
+        assert len(extracted) == 1, f"failed to extract {text!r}: {extracted!r}"
+        eq = extracted[0]
+        payload = {
+            "paper_id": "probe",
+            "schema_version": "13.0",
+            "text": [{"text_id": 1, "page_number": 1, "kind": "body", "text": text}],
+            "stat": [
+                {
+                    "stat_id": 1,
+                    "text_id": 1,
+                    "grp_id": 1,
+                    "lhs": eq.lhs,
+                    "df": eq.df,
+                    "comp": eq.comp,
+                    "rhs": eq.rhs,
+                    "verbatim": text,
+                }
+            ],
+        }
+        buf_all = io.StringIO(newline="")
+        write_statistics([payload], buf_all, p_values_only=False)
+        rows_all = list(csv.DictReader(io.StringIO(buf_all.getvalue())))
+        assert [r["value"] for r in rows_all] == [expected_value], text
+
+        buf_p = io.StringIO(newline="")
+        write_statistics([payload], buf_p, p_values_only=True)
+        rows_p = list(csv.DictReader(io.StringIO(buf_p.getvalue())))
+        assert (len(rows_p) == 1) is expected_is_p, text
+
+
+def test_decimal_comma_paper_ambiguity_and_ranges():
+    from bibr.export.spreadsheet import statistics_rows
+
+    def values(*stats: tuple[str, str]) -> list[str]:
+        paper = {
+            "paper_id": "x",
+            "stat": [{"lhs": name, "comp": "=", "rhs": v} for name, v in stats],
+        }
+        return [row[10] for row in statistics_rows(paper)]
+
+    assert values(("p", "0,045"), ("p", "0,001"), ("d", "−0,125")) == ["0.045", "0.001", "-0.125"]
+    # A paper with unambiguous decimal commas leaves "2,117" unchanged.
+    assert values(("p", "0,045"), ("t", "2,117")) == ["0.045", "2,117"]
+    # Without decimal commas, thousands separators become plain integers (including multi-group).
+    assert values(("n", "20,000"), ("n", "1,234"), ("n", "1,234,567")) == [
+        "20000",
+        "1234",
+        "1234567",
+    ]
+    # Ranges are never mangled into powers of ten, while true minus / p-value / superscript powers work.
+    assert values(("n", "10–16"), ("n", "10-12"), ("age", "10 – 20")) == [
+        "10–16",
+        "10-12",
+        "10 – 20",
+    ]
+    assert values(("p", "10-5"), ("p", "10–5"), ("μ", "10−7"), ("x", "10⁻⁸")) == [
+        "1e-5",
+        "1e-5",
+        "1e-7",
+        "1e-8",
+    ]
+    # Welch's F and Fchange separate multi-value dfs cleanly.
+    paper_f = {
+        "paper_id": "f",
+        "stat": [
+            {"lhs": "Fchange", "df": "1,234", "comp": "=", "rhs": "3.1"},
+            {"lhs": "Welch's F", "df": "2,123", "comp": "=", "rhs": "4.2"},
+        ],
+    }
+    assert [row[8] for row in statistics_rows(paper_f)] == ["1, 234", "2, 123"]
 
 
 def test_the_command_is_on_the_help_screen():
