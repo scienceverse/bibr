@@ -58,7 +58,12 @@ don't load at ``import bibr`` time.
 """
 
 import logging
+import os
 from typing import TYPE_CHECKING, Any
+
+# ONNX Runtime, which runs the local models, reports its use to Microsoft unless this
+# is set before its first import. Every way into bibr comes through this file.
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 # A library leaves logging to its application (the Python logging HOWTO). Without a
 # handler of its own, a bibr WARNING record in a script or notebook that configured
