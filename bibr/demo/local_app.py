@@ -1868,17 +1868,17 @@ def _build_first_run_notice(pending: list[tuple[str, str, str]], *, warm: bool =
     if warm:
         return ""
     if pending:
-        from bibr.local.cli.dry_run import _download_total
-        from bibr.utils.hf_cache import hub_offline
+        from bibr.local.cli.dry_run import download_total
+        from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
 
         if hub_offline():
             count = len(pending)
             noun = "model is" if count == 1 else "models are"
             return (
                 f"**First paper notice:** {count} {noun} not in the local cache and "
-                "`HF_HUB_OFFLINE` is set, so nothing can be downloaded. Run once online to fetch."
+                f"`HF_HUB_OFFLINE` is set, so nothing can be downloaded. {FETCH_MODELS_HINT}"
             )
-        total = _download_total([status for *_, status in pending])
+        total = download_total([status for *_, status in pending])
         return (
             f"**First paper takes longer:** the first run downloads {total} from "
             "Hugging Face and loads them into memory. They are cached locally, so "

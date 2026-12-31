@@ -86,6 +86,32 @@ def _scalar(block: dict, key: str) -> str:
     return str(val)
 
 
+def _software(block: Any) -> str | None:
+    """``name version`` of a ``ProducerExport``, or None for anything else."""
+    if not isinstance(block, dict) or not block.get("name"):
+        return None
+    return f"{block['name']} {block.get('version') or ''}".strip()
+
+
+def _extracted_by(data: dict) -> str:
+    """Who extracted the paper, and who converted it into this format if another did.
+
+    ``extraction.producer`` and ``extraction.converter`` (``ExtractionExport``);
+    exports before those carry bibr's version alone.
+    """
+    extraction = data.get("extraction")
+    extraction = extraction if isinstance(extraction, dict) else {}
+    producer = _software(extraction.get("producer"))
+    if producer is None:
+        info = data.get("info")
+        version = extraction.get("bibr_version") or (
+            info.get("bibr_version") if isinstance(info, dict) else None
+        )
+        producer = f"bibr {version}" if version else "—"
+    converter = _software(extraction.get("converter"))
+    return f"{producer}, converted by {converter}" if converter else producer
+
+
 def _count_or_dash(data: dict, key: str) -> str:
     """``len(data[key])`` when present as a list, else "—" — distinguishes a
     block that's entirely absent from one that's present-but-empty (a real
@@ -260,6 +286,7 @@ def _print_report(console, data: dict, source: str) -> None:
     console.print(f"Paper type: {_scalar(metadata, 'paper_type')}", markup=False)
     if metadata.get("article_type"):
         console.print(f"Article type: {_scalar(metadata, 'article_type')}", markup=False)
+    console.print(f"Extracted by: {_extracted_by(data)}", markup=False)
     console.print()
 
     console.print(f"Sections: {_count_or_dash(data, 'section')}")

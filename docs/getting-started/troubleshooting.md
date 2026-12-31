@@ -136,11 +136,26 @@ On a CPU, the first run also writes optimised copies of the model graphs to
 The terminal shows a progress bar during downloads. When you pipe output,
 the same stage can appear to sit still until the download finishes.
 
-**Fix.** Check `bibr chew paper.pdf --dry-run` before you start. It lists
-each model as cached or `will download`, with an estimated size, and says
-which ones are downloaded only if a paper needs them. Local OCR
-and LLM weights can add several GB. The first server startup can also take
-minutes. Later runs reuse the cached models.
+**Fix.** Run `bibr models download` once. It fetches all models with a progress
+bar, and later runs start without a download. `bibr models` lists them, with
+their sizes and which ones are on your computer. Local OCR and LLM weights can
+add several GB. The first server startup can also take minutes.
+
+## "HF_HUB_OFFLINE is set, so nothing can be downloaded"
+
+**Why.** The setting `HF_HUB_OFFLINE` keeps bibr from downloading models, and one
+is missing, for example after an update.
+
+**Fix.** Turn it off once, fetch the models, and turn it on again:
+
+```bash
+bibr config set --global HF_HUB_OFFLINE false
+bibr models download
+bibr config set --global HF_HUB_OFFLINE true
+```
+
+If bibr says that your environment has its own value, unset that variable in your
+shell first. See [Work without internet](../guides/offline.md).
 
 ## "You are sending unauthenticated requests to the HF Hub"
 

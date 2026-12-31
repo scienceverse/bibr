@@ -12,7 +12,7 @@ Use non-confidential files on hosted services.
 |---|---|---|
 | Python 3.11 (3.11.5 or later), 3.12, 3.13 or 3.14 | Yes | The default is Python 3.13. The uv commands below fetch it automatically. |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/) | Recommended | The commands on this site use it. Without uv, `python -m pip install bibr` in a Python 3.11.5–3.14 environment installs the same package. |
-| Disk space | Yes | About 6 GB free on a CPU. For the bundled PDF with an empty cache, `bibr chew --sample --dry-run` estimates about 1.9 GB of models to download, and up to 0.25 GB more when a paper has tables or formulas. The Python packages take about 0.55 GB, and bibr writes optimised copies of the model graphs to `~/.cache/bibr/ort_opt` (about 2.7 GB after the first run, 3 GB later; `BIBR_ORT_CACHE_DIR` moves the folder). NVIDIA and Apple Silicon machines keep other files. |
+| Disk space | Yes | About 6 GB free on a CPU. The models that every PDF needs are about 1.9 GB to download, and those that only some papers need (for tables, formulas and some reference lists) about 0.6 GB more; `bibr models` lists them. The Python packages take about 0.55 GB, and bibr writes optimised copies of the model graphs to `~/.cache/bibr/ort_opt` (about 2.7 GB after the first run, 3 GB later; `BIBR_ORT_CACHE_DIR` moves the folder). NVIDIA and Apple Silicon machines keep other files. |
 | Memory | Yes | 8 GB recommended. In tests, a run on the sample peaked at about 3 GB (4.7 GB on the first run, which writes the graph copies), and a batch of 60 papers ran in 4.7 GB under an 8 GB limit. |
 | An NVIDIA GPU or Apple Silicon | Optional | Standard runs on the CPU and can use CUDA or Metal for acceleration. Local LLM and OCR serving in bibr XL have their own GPU requirements. |
 
@@ -63,10 +63,10 @@ and reference models). None of them needs PyTorch: the neural models run through
 quickly and stays small in containers.
 
 The models download from Hugging Face the first time a run needs them, at pinned
-revisions; there is nothing to configure. `bibr chew paper.pdf --dry-run` previews the
-expected models, cache status, and approximate sizes, and marks the ones that are
-downloaded only if a paper needs them. [Local model runtime](../guides/model-runtime.md)
-explains the ONNX and PyTorch runtimes.
+revisions; there is nothing to configure. `bibr models` lists them, with their sizes and
+which ones are on your computer, and `bibr models download` fetches them all at once, for
+example before you [work without internet](../guides/offline.md).
+[Local model runtime](../guides/model-runtime.md) explains the ONNX and PyTorch runtimes.
 
 The Google and Anthropic SDKs are extras: `google` for `LLM_PROVIDER=google`
 (the default cloud provider in XL mode without a `.env`) and the `gemini` OCR backend,
@@ -225,12 +225,50 @@ Compare the version with the newest one on [PyPI](https://pypi.org/project/bibr/
 Python is too old for it, pip keeps the bibr you have and reports no error. This happens
 with Python 3.11.0 to 3.11.4, for example the 3.11.2 of Debian 12.
 
-An update does not touch your `.env`, your presets or the downloaded models. A new
-release can pin new model revisions, which then download on the next run.
-
 In a source checkout: `git pull`, then the same `uv sync` line you installed with,
 including every `--extra` you used (a sync without `--extra gpu` removes
 `onnxruntime-gpu`).
+
+An update does not touch your `.env`, your presets or the downloaded models. A new
+release can bring new models, which then download on the next run.
+
+`bibr doctor` says when your settings still name a model of an earlier bibr, and which
+line to remove. `bibr setup` wrote such a line, `WTPSPLIT_MODEL`, before 0.10.0.
+
+If a script still runs the old version after an update, it may start a bibr from another
+installation, for example with `source venv/bin/activate`. `which -a bibr` (Windows:
+`where.exe bibr`) lists every bibr on your `PATH`; the first one runs.
+
+### Keep or go back to a version
+
+Results can differ between versions, so read all papers of one study with the same one.
+`bibr inspect` shows which version read a paper, and `bibr batch report` whether one
+folder holds results of several.
+
+| Installed as | Take a fixed version | Return to the newest |
+|---|---|---|
+| uv tool | `uv tool install --python 3.13 'bibr==0.9.6'` | `uv tool install --python 3.13 'bibr@latest'` |
+| uv project | `uv add 'bibr==0.9.6'` | `uv remove bibr`, then `uv add bibr` |
+| pip | `python -m pip install 'bibr==0.9.6'` | `python -m pip install --upgrade bibr` |
+
+Name your extras again: `'bibr[mcp]==0.9.6'`, `'bibr[mcp]@latest'`. A uv tool stays on
+the version you name: `uv tool upgrade bibr` does not move it, only `@latest` does. That
+is what you want for a job that runs every night.
+
+### Free disk space after an update
+
+The models of earlier versions stay on your disk. bibr deletes its own optimized copies
+after 30 days without use, but not the downloads.
+
+1. Run `bibr models` (`bibr models --ocr` if you read scans). It shows the models this
+   version uses, and the folder they are in.
+2. In that folder, delete every other `models--scienceverse--*` folder. If you need one of
+   them after all, bibr downloads it again.
+
+!!! warning "Do not use `hf cache prune`"
+    It takes models that were downloaded at a fixed revision for unused ones, and that is
+    how bibr downloads its models. All of them would be gone, and the next run would
+    download them again.
 
 ## Uninstalling
 
@@ -240,7 +278,7 @@ leaves three things behind, each safe to delete:
 
 | What | Where | Remove with |
 |---|---|---|
-| Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; `bibr chew paper.pdf --dry-run` lists every model it uses. | `hf cache ls` lists the cache and `hf cache rm model/<repo>` removes one repository. In a uv project, run them with `uv run` before you remove bibr; for a `uv tool` install, use `uv tool run --from huggingface-hub hf cache ls`, or delete the folders by hand. Other tools may share this cache. |
+| Downloaded models | The Hugging Face cache (`~/.cache/huggingface/hub`, or `$HF_HOME/hub`). bibr's own models are the `scienceverse/*` repositories; it also uses `strangelab/pix2text-mfr-1.5-onnx-cache` (formulas) and `facebookAI/xlm-roberta-base` (a tokenizer). Run `bibr models --ocr` before you uninstall to see the list. | `hf cache ls` lists the cache and `hf cache rm model/<repo>` removes one repository. In a uv project, run them with `uv run` before you remove bibr; for a `uv tool` install, use `uv tool run --from huggingface-hub hf cache ls`, or delete the folders by hand. Other tools may share this cache. |
 | Your settings and presets | `~/.bibr/` (a user-wide `.env` and `presets/`), and any `.env` in your project folders | Delete them. |
 | Caches | `~/.cache/bibr/` (or `$XDG_CACHE_HOME/bibr/`): the models as [optimized for your processor](../guides/model-runtime.md#optimized-model-graphs), about 3 GB, and the OCR and LLM response caches, which exist only if you turned on `CACHE_OCR` or `CACHE_LLM` | Delete the folder. |
 

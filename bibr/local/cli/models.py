@@ -1,0 +1,271 @@
+"""``bibr models``: which models this setup uses, and fetching them before a paper needs them."""
+
+from __future__ import annotations
+
+import argparse
+import tempfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from rich.markup import escape
+
+from bibr.exceptions import BibrError
+from bibr.local.cli import dry_run, ui
+
+if TYPE_CHECKING:
+    from rich.console import Console
+
+    from bibr.local.cli.run_config import ResolvedRunConfig
+
+#: One of each kind of file that has models of its own. Neither is opened.
+_FILES = [Path("paper.pdf"), Path("paper.docx")]
+#: The models that a server loads, which fetches them itself.
+_SERVER_LABELS = ("OCR weights", "LLM weights")
+
+_Row = tuple[str, str, str]
+
+
+def _run_flags(args: argparse.Namespace) -> list[str]:
+    """The options of ``bibr models`` as the same options of ``bibr chew``."""
+    flags = [f"--{name}" for name in ("standard", "xl") if getattr(args, name)]
+    for name in ("ocr", "llm"):
+        value = getattr(args, name)
+        if value is not None:
+            flags += [f"--{name}", value]
+    return flags
+
+
+def _resolve_config(flags: list[str]) -> ResolvedRunConfig:
+    from bibr.local.cli.parser import _build_parser
+    from bibr.local.cli.run_config import resolve_run_config
+
+    return resolve_run_config(_build_parser().parse_args(["chew", "paper.pdf", *flags]))
+
+
+def _rows(config: ResolvedRunConfig) -> tuple[list[_Row], list[_Row]]:
+    """The models that every paper needs, and the ones that only some papers need."""
+    return (
+        dry_run.model_rows(config, _FILES, on_demand=False),
+        dry_run.model_rows(config, _FILES, on_demand=True),
+    )
+
+
+def setup_rows() -> list[_Row]:
+    """``(label, repo_id, cache status)`` of every model that runs with these settings use."""
+    every, some = _rows(_resolve_config([]))
+    return every + some
+
+
+def _print_rows(console: Console, rows: list[_Row], width: int) -> None:
+    for label, repo_id, status in rows:
+        missing = dry_run.is_missing((label, repo_id, status))
+        mark = "[yellow]↓[/yellow]" if missing else f"[green]{ui.OK}[/green]"
+        size = f" {ui.SEP} {dry_run.shown_size(status)}" if missing else ""
+        console.print(
+            f"  {mark} {escape(label):<{width}}  [dim]{escape(repo_id)}{size}[/dim]",
+            soft_wrap=True,
+        )
+
+
+def _missing(rows: list[_Row]) -> list[str]:
+    """The cache status of each model in *rows* that is not on this computer."""
+    return [row[2] for row in rows if dry_run.is_missing(row)]
+
+
+def _print_state(
+    console: Console, rows: list[_Row], *, fetching: bool, page_read: bool = True
+) -> bool:
+    """Say how many models are here and what to do about the rest. True when none is missing."""
+    from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
+
+    missing = _missing(rows)
+    console.print()
+    if missing:
+        verb = "is" if len(missing) == 1 else "are"
+        if hub_offline():
+            hint = f"Nothing can be downloaded: HF_HUB_OFFLINE is set. {FETCH_MODELS_HINT}"
+        else:
+            hint = "bibr fetches each one when a paper first needs it."
+            if not fetching:
+                hint += " To fetch them now: bibr models download"
+        ui.warn(
+            console,
+            f"{len(missing)} of {len(rows)} models {verb} missing "
+            f"({dry_run.download_total(missing).partition('(')[2]}.",
+            hint=hint,
+        )
+        return False
+    if not page_read:
+        ui.warn(
+            console,
+            f"All {len(rows)} models are on this computer, but the sample page could not be read.",
+            hint="The message above says why. A paper would stop at the same place.",
+        )
+        return True
+    ui.ok(console, f"All {len(rows)} models are on this computer.")
+    if not hub_offline():
+        console.print(
+            "    [dim]To work without internet from now on: "
+            "bibr config set --global HF_HUB_OFFLINE true[/dim]",
+            soft_wrap=True,
+        )
+    return True
+
+
+def _loaders(config: ResolvedRunConfig) -> dict[str, Callable[[], object]]:
+    """What opens each model the way a run does, by its label in the plan."""
+    from functools import partial
+
+    from bibr.config import snapshot_settings
+    from bibr.pipeline.resources import ResourceManager
+    from bibr.run_mode import run_settings
+    from bibr.utils import model_overrides
+
+    settings = run_settings(
+        snapshot_settings(),
+        mode=config.mode,
+        llm_backend=config.llm_backend or "cloud",
+        no_llm=config.no_llm,
+    )
+    resources = ResourceManager(settings=settings, ocr_backend="text-layer")
+
+    def layout() -> object:
+        resources.ensure_layout()
+        resources.unload_layout()
+        return True
+
+    def sentences() -> object:
+        resources.ensure_segmenter()
+        resources.unload_segmenter()
+        return True
+
+    settings_of = {
+        "section classifier": "ML_SECTION_CLASSIFIER_MODEL_ID",
+        "paper classifier": "ML_PAPER_CLASSIFIER_MODEL_ID",
+        "front-role classifier": "ML_FRONT_ROLE_MODEL_ID",
+        "front-matter tagger": "ML_FRONT_TAGGER_MODEL_ID",
+        "statement tagger": "ML_STATEMENT_TAGGER_MODEL_ID",
+        "ref segmenter (geom)": "REF_GEOM_SEG_MODEL_ID",
+        "ref tagger (geom)": "REF_GEOM_TAGGER_MODEL_ID",
+        "ref segmenter (text)": "REF_TEXT_SEG_MODEL_ID",
+        "ref segmenter (text, fallback)": "REF_TEXT_SEG_MODEL_ID",
+        "ref segmenter (crf)": "NER_SEG_CKPT",
+        "ref parser (ner)": "NER_PARSER_CKPT",
+    }
+    return {
+        "layout (PP-DocLayout)": layout,
+        "sentence segmenter (wtpsplit)": sentences,
+        dry_run.FORMULA_SPECIALIST_LABEL: lambda: resources.ensure_formula_mfr(),
+        dry_run.TABLE_SPECIALIST_LABEL: lambda: resources.ensure_table_tsr(),
+        **{
+            label: partial(model_overrides.load_model_override, settings, env)
+            for label, env in settings_of.items()
+        },
+    }
+
+
+def _open_models(config: ResolvedRunConfig, rows: list[_Row], console: Console) -> bool:
+    """Open each model once, fetching it if it is not here. Whether all of them opened.
+
+    Also the ones the cache has: an interrupted download can leave a model without its
+    tokenizer, and that shows only when the model is opened.
+    """
+    loaders = _loaders(config)
+    opened = True
+    for label, *_ in rows:
+        if label in _SERVER_LABELS:
+            continue
+        problem = "it could not be opened"
+        try:
+            model = loaders[label]()
+        except Exception as exc:  # noqa: BLE001 — one model must not keep the others away
+            model = None
+            problem = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        if model is None:
+            opened = False
+            ui.fail(console, f"{escape(label)}: {escape(problem)}")
+        else:
+            ui.ok(console, escape(label))
+    return opened
+
+
+def _read_a_page(config: ResolvedRunConfig, labels: list[str], console: Console) -> bool:
+    """Read one page of the sample paper, so that the servers fetch their models. Whether it worked.
+
+    A language model at a provider has nothing to fetch, and is not asked.
+    """
+    import asyncio
+
+    from bibr.local import cli
+    from bibr.local.cli.parser import _build_parser
+
+    flags = ["--ocr", config.ocr_backend] if "OCR weights" in labels else ["--no-ocr"]
+    flags += ["--llm", str(config.llm_backend)] if "LLM weights" in labels else ["--standard"]
+    flags += ["--refs", "off"]  # the page has no reference list, and a run would warn about that
+    console.print()
+    console.print("  Reading one page of the sample paper, which fetches the rest:", soft_wrap=True)
+    with tempfile.TemporaryDirectory(prefix="bibr-models-") as folder:
+        page = str(Path(folder) / "page.json")
+        run = ["chew", "--sample", "--pages", "1", "--no-crossref", "-o", page, *flags]
+        try:
+            asyncio.run(cli._run_process(_build_parser().parse_args(run)))
+        except SystemExit as stopped:
+            return not stopped.code
+        except BibrError as exc:
+            ui.fail(console, escape(str(exc)))
+            return False
+    return True
+
+
+def run_models(args: argparse.Namespace) -> int:
+    """Handle ``bibr models`` and ``bibr models download``. Returns the exit code."""
+    from rich.console import Console
+
+    from bibr.utils.hf_cache import hub_offline, name_download_bars
+
+    console = Console()
+    config = _resolve_config(_run_flags(args))
+    every, some = _rows(config)
+    rows = every + some
+    fetching = args.action == "download"
+
+    ui.brand_header(
+        console,
+        "bibr models",
+        subtitle=f"{config.mode_label} {ui.SEP} {dry_run.hf_cache_root(None)}",
+    )
+    if not fetching:
+        width = max(len(label) for label, *_ in rows)
+        ui.section(console, "Every paper needs these")
+        _print_rows(console, every, width)
+        if some:
+            ui.section(console, "Only some papers need these")
+            _print_rows(console, some, width)
+        _print_state(console, rows, fetching=False)
+        return 0
+
+    if hub_offline():
+        if not _missing(rows):
+            return 0 if _print_state(console, rows, fetching=True) else 1
+        ui.fail(
+            console,
+            "HF_HUB_OFFLINE is set, so nothing can be downloaded.",
+            hint="Turn it off, fetch the models, and turn it on again.",
+        )
+        return 1
+
+    name_download_bars(True)
+    missing = _missing(rows)
+    begin = (
+        f"Fetching {dry_run.download_total(missing)}, and opening"
+        if missing
+        else "Every model is here. Opening"
+    )
+    console.print(f"  {begin} each of the {len(rows)} once.", soft_wrap=True)
+    complete = _open_models(config, rows, console)
+    served = [label for label, *_ in rows if label in _SERVER_LABELS]
+    page_read = _read_a_page(config, served, console) if served else True
+    every, some = _rows(config)
+    here = _print_state(console, every + some, fetching=True, page_read=page_read)
+    return 0 if here and complete and page_read else 1

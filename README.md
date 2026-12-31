@@ -63,8 +63,8 @@ There is nothing to configure. By default, bibr runs locally with its own models
 no LLM and no API key.
 
 - **First run.** With an empty cache, the sample downloads about 2 GB of models
-  from Hugging Face. `bibr chew paper.pdf --dry-run` previews the expected model
-  downloads, and marks the ones that only some papers need.
+  from Hugging Face. `bibr models` lists them, and `bibr models download` fetches all
+  of them at once, so that you can [work without internet](https://bibr.org/guides/offline/).
 - **After that:** in our tests, about half a minute for a full-length paper on a CPU,
   and under 10 seconds for the two-page sample.
 - **Disk and memory.** Allow about 6 GB of free disk and 8 GB of memory. Besides the
@@ -86,6 +86,7 @@ Title: The Coefficient of Rodential Efficiency: A Synthetic Benchmark
 Authors: 2 (Ada Vole, Boris Capybarov)
 DOI: —
 Paper type: empirical
+Extracted by: bibr 0.10.0
 
 Sections: 7
 Sentences: 33

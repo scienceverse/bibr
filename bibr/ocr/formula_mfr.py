@@ -125,8 +125,10 @@ def resolve_mfr_model_files(
         )
         return None
 
-    from bibr.utils.hf_cache import hf_download_or_cached, hub_offline
+    from bibr.utils.hf_cache import FETCH_MODELS_HINT, hf_download_or_cached, hub_offline
 
+    # Which setting to correct, for a model that is not bibr's own.
+    source = "" if model_id == MFR_DEFAULT_MODEL_ID else ", set by OCR_FORMULA_SPECIALIST_MODEL_ID"
     try:
         resolved = tuple(
             Path(hf_download_or_cached(model_id, name, revision)) for name in MFR_MODEL_FILES
@@ -135,18 +137,21 @@ def resolve_mfr_model_files(
         reason = str(exc).splitlines()[0][:200] if str(exc) else type(exc).__name__
         if hub_offline():
             logger.warning(
-                "Display formula specialist (%s@%s) is not in the Hub cache and "
-                "HF_HUB_OFFLINE is set (%s); falling back to text-layer plain formulas",
+                "Display formula specialist (%s@%s%s) is not in the Hub cache and "
+                "HF_HUB_OFFLINE is set (%s); falling back to text-layer plain formulas. %s",
                 model_id,
                 (revision or "main")[:8],
+                source,
                 reason,
+                FETCH_MODELS_HINT,
             )
         else:
             logger.warning(
-                "Could not download display formula specialist (%s@%s): %s; "
+                "Could not download display formula specialist (%s@%s%s): %s; "
                 "falling back to text-layer plain formulas",
                 model_id,
                 (revision or "main")[:8],
+                source,
                 reason,
             )
         return None

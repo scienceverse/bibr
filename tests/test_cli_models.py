@@ -1,0 +1,264 @@
+"""``bibr models``: which models this setup uses, and fetching them before a paper needs them."""
+
+from __future__ import annotations
+
+import sys
+
+import pytest
+
+from bibr.config import GlobalSettings
+from bibr.exceptions import ConfigurationError
+from bibr.local import cli
+from bibr.local.cli import dry_run
+from bibr.pipeline.resources import ResourceManager
+from bibr.utils import hf_cache, model_overrides
+
+# What the suite blanks or changes so that no test downloads a model (tests/conftest.py).
+_SUITE_SETTINGS = (
+    "REF_PARSE_STRATEGY",
+    "REF_SEG_STRATEGY",
+    "ML_PAPER_CLASSIFIER_MODEL_ID",
+    "ML_SECTION_CLASSIFIER_MODEL_ID",
+    "ML_FRONT_ROLE_MODEL_ID",
+    "ML_STATEMENT_TAGGER_MODEL_ID",
+    "REF_GEOM_TAGGER_MODEL_ID",
+    "REF_TEXT_SEG_MODEL_ID",
+    "PIPELINE_MODE",
+)
+
+
+@pytest.fixture()
+def cached(monkeypatch):
+    """A core install without a graphics card: the Hub repositories its cache holds, none yet."""
+    for name in _SUITE_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ML_RUNTIME", "auto")
+    monkeypatch.setattr("bibr.config.Settings", GlobalSettings())
+    repos: set[str] = set()
+    monkeypatch.setattr(
+        dry_run,
+        "_hf_cache_status",
+        lambda repo_id, **_kw: "cached" if repo_id in repos else "will download (~90 MB)",
+    )
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: False)
+    return repos
+
+
+@pytest.fixture()
+def loaders(cached, monkeypatch):
+    """Every loader of the real run, fetching into *cached* and nothing else."""
+    from bibr.config import Settings
+
+    asked: list[str] = []
+
+    def fetch(name: str, repo_id: str | None):
+        asked.append(name)
+        assert repo_id
+        cached.add(repo_id)
+        return object()
+
+    monkeypatch.setattr(
+        model_overrides,
+        "load_model_override",
+        lambda settings, env, **_kw: fetch(env, model_overrides.setting_value(settings, env)[0]),
+    )
+    for method, repo_id in (
+        ("ensure_layout", Settings.layout.onnx_model_id),
+        ("ensure_segmenter", Settings.WTPSPLIT_MODEL),
+        ("ensure_formula_mfr", Settings.ocr.formula_specialist_model_id),
+        ("ensure_table_tsr", Settings.ocr.table_specialist_model_id),
+    ):
+        monkeypatch.setattr(ResourceManager, method, lambda self, m=method, r=repo_id: fetch(m, r))
+    return asked
+
+
+@pytest.fixture()
+def pages_read(monkeypatch):
+    """The ``bibr chew`` runs that a download starts, none of them run."""
+    runs: list = []
+
+    async def run(args):
+        runs.append(args)
+
+    monkeypatch.setattr(cli, "_run_process", run)
+    return runs
+
+
+def _bibr(*argv: str) -> int:
+    sys.argv = ["bibr", *argv]
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    return stopped.value.code or 0
+
+
+@pytest.fixture(autouse=True)
+def _argv(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["bibr"])
+    monkeypatch.setenv("COLUMNS", "200")
+
+
+def test_it_lists_what_is_missing_and_how_to_fetch_it(cached, capsys):
+    cached.add("scienceverse/bibr-layout-onnx")
+
+    assert _bibr("models") == 0
+
+    out = capsys.readouterr().out
+    lines = {
+        line.split("  ")[1].strip(): line for line in out.splitlines() if "scienceverse/" in line
+    }
+    assert "✓" in next(line for name, line in lines.items() if "layout" in name)
+    assert "↓" in next(line for name, line in lines.items() if "ref parser" in name)
+    assert "Only some papers need these" in out
+    assert "12 of 13 models are missing (about 1.1 GB)" in out
+    assert "bibr models download" in out
+
+
+def test_it_says_when_every_model_is_here(cached, monkeypatch, capsys):
+    monkeypatch.setattr(dry_run, "_hf_cache_status", lambda repo_id, **_kw: "cached")
+
+    assert _bibr("models") == 0
+
+    out = capsys.readouterr().out
+    assert "All 13 models are on this computer" in out
+    assert "bibr config set --global HF_HUB_OFFLINE true" in " ".join(out.split())
+    assert "bibr models download" not in out
+
+
+def test_the_list_promises_no_download_in_offline_mode(cached, monkeypatch, capsys):
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: True)
+
+    assert _bibr("models") == 0
+
+    out = capsys.readouterr().out
+    assert "13 of 13 models are missing" in out
+    assert "HF_HUB_OFFLINE is set. Turn it off once and run: bibr models download" in out
+    assert "when a paper first needs it" not in out
+
+
+def test_download_says_first_how_much_it_fetches(cached, loaders, pages_read, capsys):
+    cached.add("scienceverse/bibr-layout-onnx")
+
+    _bibr("models", "download")
+    _bibr("models", "download")
+
+    first, again = capsys.readouterr().out.split("on this computer.", 1)
+    assert "Fetching 12 models (about 1.1 GB), and opening each of the 13 once." in first
+    assert first.index("Fetching") < first.index("✓")
+    assert "Every model is here. Opening each of the 13 once." in again
+
+
+def test_download_loads_every_model_the_way_a_run_does(cached, loaders, pages_read, capsys):
+    assert _bibr("models", "download") == 0
+
+    assert "All 13 models are on this computer" in capsys.readouterr().out
+    assert len(loaders) == len(set(loaders)) == 13
+    # The PDF's own text needs no OCR model, so no page has to be read for one.
+    assert pages_read == []
+
+
+def test_download_opens_the_models_that_are_here_too(cached, loaders, pages_read):
+    """An interrupted download can leave a model in the cache without its tokenizer."""
+    from bibr.config import Settings
+
+    cached.update({Settings.layout.onnx_model_id, Settings.NER_PARSER_CKPT})
+
+    assert _bibr("models", "download") == 0
+
+    assert len(loaders) == 13
+
+
+def test_download_names_the_model_it_could_not_fetch(
+    cached, loaders, pages_read, monkeypatch, capsys
+):
+    fetch = model_overrides.load_model_override
+
+    def broken(settings, env, **kwargs):
+        if env == "NER_PARSER_CKPT":
+            raise ConfigurationError("the Hub did not answer")
+        return fetch(settings, env, **kwargs)
+
+    monkeypatch.setattr(model_overrides, "load_model_override", broken)
+
+    assert _bibr("models", "download") == 1
+
+    out = capsys.readouterr().out
+    assert "ref parser (ner)" in out
+    assert "the Hub did not answer" in out
+    assert "All 13" not in out
+    # The others are here, so the next try has less to fetch.
+    assert "1 of 13 models is missing" in out
+
+
+def test_download_does_not_trust_a_loader_that_only_warned(
+    cached, loaders, pages_read, monkeypatch, capsys
+):
+    """The table reader logs a failed download and returns nothing."""
+    monkeypatch.setattr(ResourceManager, "ensure_table_tsr", lambda self: None)
+
+    assert _bibr("models", "download") == 1
+
+    assert "table specialist" in capsys.readouterr().out.split("1 of 13")[0]
+
+
+def test_download_in_offline_mode_says_so_and_loads_nothing(cached, loaders, monkeypatch, capsys):
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: True)
+
+    assert _bibr("models", "download") == 1
+
+    assert "HF_HUB_OFFLINE" in capsys.readouterr().out
+    assert loaders == []
+
+
+def test_the_model_that_reads_scans_comes_from_reading_one_page(
+    cached, loaders, pages_read, monkeypatch
+):
+    from bibr.config import Settings
+
+    async def run(args):
+        pages_read.append(args)
+        cached.add(Settings.ocr.llama_cpp_model)
+
+    monkeypatch.setattr(cli, "_run_process", run)
+
+    assert _bibr("models", "download", "--ocr", "glm-llama") == 0
+
+    (page,) = pages_read
+    assert (page.sample, page.pages, page.ocr) == (True, "1", "glm-llama")
+    assert page.no_crossref
+    # One page has no reference list, and a warning about that would only worry people.
+    assert page.refs == "off"
+
+
+def test_download_does_not_call_a_reader_ready_that_did_not_start(
+    cached, loaders, pages_read, monkeypatch, capsys
+):
+    """The weights can be here while the program that runs them is missing or has no memory."""
+    from bibr.config import Settings
+
+    async def run(args):
+        cached.add(Settings.ocr.llama_cpp_model)
+        raise SystemExit(1)
+
+    monkeypatch.setattr(cli, "_run_process", run)
+
+    assert _bibr("models", "download", "--ocr", "glm-llama") == 1
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert "All 12 models are on this computer, but the sample page could not be read." in out
+    assert "The message above says why" in out
+    assert "To work without internet from now on" not in out
+
+
+def test_download_never_asks_a_cloud_language_model(cached, loaders, pages_read, monkeypatch):
+    """bibr XL with a cloud model has nothing more to fetch than its OCR model."""
+    _bibr("models", "download", "--xl", "--ocr", "glm-llama")
+
+    (page,) = pages_read
+    assert page.standard
+    assert page.llm is None
+
+
+def test_a_mistyped_action_is_named(capsys):
+    assert _bibr("models", "donwload") == 2
+
+    assert "Did you mean 'download'?" in capsys.readouterr().err

@@ -33,8 +33,8 @@ For a Python project, use `uv add bibr` and prefix the commands below with
 ## 2. Chew a paper
 
 Start with the included synthetic PDF. On first use, bibr downloads its
-models from Hugging Face. To preview the downloads before you start,
-run `bibr chew --sample --dry-run`.
+models from Hugging Face. To see which ones and how large they are, run
+`bibr models`.
 
 ```bash
 bibr chew --sample -o sample.json

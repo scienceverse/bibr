@@ -54,7 +54,8 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   the kind of paper and statements, and PaddleOCR-VL 1.8 for `--ocr` and `--xl` on an NVIDIA GPU
   with Linux or on Apple Silicon. A Word file, and `--xl` with a language model on your machine,
   also need the model for title pages (0.3 GB). A computer without internet access needs these
-  models first: read a PDF with a table while it is online, or copy them there.
+  models first: run `bibr models download` while it is online, or copy them there
+  ([Work without internet](https://bibr.org/guides/offline/)).
 - The first run can take up to a minute longer, because bibr writes new optimized model graphs.
 - Papers in the OCR cache are read again once. If you pin `CACHE_VERSION` for `bibr serve`,
   change it.
@@ -64,7 +65,8 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - In Standard mode, `xref` also has rows for citations that bibr finds but cannot link. Their
   `target_id` is null. `EXPORT_UNMATCHED_CITATIONS=false` leaves them out.
 - `bibr setup` of 0.9.x wrote `WTPSPLIT_MODEL=sat-6l-sm` into your `.env`. Remove the line, or bibr
-  keeps dividing sentences with the old model.
+  keeps dividing sentences with the old model. `bibr doctor` names the file; running `bibr setup` again
+  also turns the line off.
 - If `OCR_TABLE_SPECIALIST_MODEL_ID` points to a copy of the old table model, remove the setting.
   bibr cannot use that model any more: it logs a warning and rebuilds tables from the positions
   of the words alone.
@@ -125,6 +127,15 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - **Help with scans.** `bibr doctor` says whether this computer can read scanned PDFs and, if not, what is
   missing. The new page [Read scanned PDFs](https://bibr.org/guides/scans/) has the steps for Windows,
   macOS and Linux and shows how long a page takes. You do not need a graphics card.
+- **All models at once, and work without internet.** `bibr models` lists the models your settings use and
+  says which of them are on your computer. `bibr models download` fetches the rest and opens each model
+  once; with `--ocr` also the model that reads scans. `HF_HUB_OFFLINE` now works from a settings file too.
+  The new page [Work without internet](https://bibr.org/guides/offline/) also has the steps for a computer
+  that is never online.
+- **The version that read a paper.** `bibr inspect` and `bibr batch report` show it. A batch that goes on
+  after an update says how many of its papers the old version has read.
+- **Settings for every folder.** `bibr config set --global` writes `~/.bibr/.env`. `bibr config set` says in
+  which folder a setting applies, and when another value wins.
 - An example export for programs that read bibr's JSON, with the values they should get from it:
   `valid/reader_contract.json` and `expected/reader_contract.json` in
   `tests/fixtures/schema_conformance/`.
@@ -368,6 +379,17 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 
 ### Fixed: running bibr
 
+- **No reports to Microsoft.** ONNX Runtime, the library that runs bibr's models, reports its use to
+  Microsoft by default, on Linux and macOS too: models, speed, errors and the operating system. bibr now
+  turns that off (`ORT_DISABLE_TELEMETRY=1`). With an earlier bibr, set this variable yourself.
+- **`--xl --llm local` on an NVIDIA card with about 20 GB or more** downloaded the language model twice:
+  the version that bibr uses, and for the faster MTP mode also the first one, 8.7 GB more. Both now come
+  from the same version.
+- **Without internet, or while Hugging Face is down**, `--ocr` and `--xl --llm local` also start on a large
+  NVIDIA card, with the models that are on the computer. vLLM asks for them online at each start, and gave up.
+- A run on an NVIDIA card no longer begins with a dozen yellow lines about "ScatterND".
+- When the disk is full, bibr says once, in one line, that it could not save its optimized copies of the
+  models, and where. It printed several lines of C++ for each model.
 - **Scans on a Mac.** Since October, `--ocr` stopped after ten minutes on every Mac where bibr fetches its
   scan reader itself: with a new release of one of its parts, the reader never got ready.
 - **Scans with llama.cpp**, on computers without a large NVIDIA card. bibr sends one region of a page at
@@ -386,7 +408,12 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   source code. For Rapid-MLX on a Mac it named `pip`, which macOS does not have.
 - The first run announces what it downloads: the version of each model that this bibr uses, and not the
   models that only some papers need. "First run: downloading 2 models" came back on every run, and after
-  an update half of the download was missing from the list.
+  an update half of the download was missing from the list. A model of 0.3 GB for reference lists was never
+  on it.
+- **An update brings its models.** `bibr setup` no longer writes the sentence model into your settings, which
+  kept every later version on the old one, and no longer replaces one that you have chosen. `bibr doctor` and
+  each run say when a setting still names a model of an earlier version, and a message about a table or
+  formula model that cannot be loaded names its setting.
 - `bibr batch --dry-run` says what a run would download, and downloads nothing.
 - Every x86 processor reads a paper the same way. On processors without VNNI (AMD before Zen 4, many Intel
   processors before 2021) sentences were joined, section types changed and years lost. A paper's subject field

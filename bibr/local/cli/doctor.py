@@ -828,6 +828,78 @@ def _provider_message(text: str) -> str:
     return f"{head}: {found['message']}" if head else found["message"]
 
 
+def _check_model_settings(ok, warn) -> None:
+    """Name the models that are not this version's own, and where they are set.
+
+    A name that was the default of an earlier bibr is a warning: an update
+    brings better models, and a settings file from before it keeps the old one.
+    Any other name is the user's choice and is only listed.
+    """
+    from bibr.config_cli import format_value, resolve_provenance
+    from bibr.config_introspect import iter_setting_docs
+    from bibr.utils.model_overrides import FORMER_DEFAULTS, MODEL_SETTINGS
+
+    names = {
+        "LAYOUT_ONNX_MODEL_ID",
+        "OCR_FORMULA_SPECIALIST_MODEL_ID",
+        *FORMER_DEFAULTS,
+        *(spec.env for spec in MODEL_SETTINGS),
+    }
+    chosen: list[str] = []
+    outdated = False
+    for doc in iter_setting_docs():
+        if doc.env_name not in names:
+            continue
+        found = resolve_provenance(doc)
+        own = doc.default_repr.strip('"')
+        if found.tier == "default" or found.value == own:
+            continue
+        if not found.value:
+            chosen.append(f"{doc.env_name} (off)")
+        elif found.value in FORMER_DEFAULTS.get(doc.env_name, ()):
+            outdated = True
+            remedy = (
+                f"Remove the line from {found.path}"
+                if found.tier == "dotenv"
+                else "Unset it in your environment"
+            )
+            warn(
+                f"{doc.env_name}={found.value} is the model of an earlier bibr",
+                hint=f"{remedy} to use this version's own, {own}",
+            )
+        else:
+            chosen.append(f"{doc.env_name}={format_value(doc, found.value)}")
+    if chosen:
+        ok(f"Models: bibr's own, except {', '.join(chosen)}")
+    elif not outdated:
+        ok("Models: bibr's own")
+
+
+def _check_models_here(ok, warn) -> None:
+    """Say how many of the models are on this computer, as ``bibr models`` counts them."""
+    from bibr.local.cli import dry_run, models
+    from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
+
+    try:
+        rows = models.setup_rows()
+    except Exception:  # noqa: BLE001 — the checks above judge the settings; this only counts
+        return
+    missing = sum(dry_run.is_missing(row) for row in rows)
+    if not missing:
+        ok(f"All {len(rows)} models are on this computer")
+        return
+    count = (
+        f"{missing} of {len(rows)} models {'is' if missing == 1 else 'are'} not on this computer"
+    )
+    if hub_offline():
+        warn(f"{count}, and HF_HUB_OFFLINE is set", hint=FETCH_MODELS_HINT)
+        return
+    ok(
+        f"{count} yet; bibr fetches {'it' if missing == 1 else 'each'} when a paper first needs it "
+        "(bibr models lists them)"
+    )
+
+
 def _check_redis(ok, warn) -> None:
     from urllib.parse import urlsplit
 
@@ -1044,6 +1116,12 @@ def _run_doctor() -> None:
             llm_backend="cloud" if standard else llm_backend,
             text_layer=standard and not ocr_route_chosen(settings),
         )
+
+    # --- Models ---------------------------------------------------------------
+    if config_ok:
+        ui.section(console, "Models")
+        _check_model_settings(ok, warn)
+        _check_models_here(ok, warn)
 
     # --- Pipeline -------------------------------------------------------------
     ui.section(console, "Pipeline")

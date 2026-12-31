@@ -522,12 +522,13 @@ def _preflight_model_overrides(
     mode, ``--no-llm``, ``--refs`` and ``--ref-seg``), a local path or a Hub
     id, is loaded here as the run loads it, probe included; with every model
     setting at its default nothing is. An override this run never asks is not
-    loaded: ``warn`` receives one line for it, naming the setting and why.
+    loaded: ``warn`` receives one line for it, naming the setting and why. It
+    also receives one for a setting that names the default of an earlier bibr.
     ``load=False`` (a plan) checks the settings and loads and fetches nothing.
     """
     from bibr.config import Settings, snapshot_settings
     from bibr.run_mode import run_settings
-    from bibr.utils.model_overrides import check_model_overrides
+    from bibr.utils.model_overrides import check_model_overrides, outdated_models
 
     try:
         settings = run_settings(
@@ -548,8 +549,12 @@ def _preflight_model_overrides(
         memory_mode=getattr(config, "memory_mode", None),
         no_llm=getattr(config, "no_llm", False) is True,
     )
-    for line in warnings:
-        if warn is not None:
+    if warn is not None:
+        for env, value in outdated_models(settings):
+            warn(
+                f"{env}={value} is the model of an earlier bibr. bibr doctor says where it is set."
+            )
+        for line in warnings:
             warn(f"Model override: {line}")
     if not problems:
         return None

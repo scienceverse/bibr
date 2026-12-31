@@ -69,6 +69,7 @@ nav:
       - R and Metacheck: guides/r.md
       - Batch runs: guides/batch.md
       - Scanned PDFs: guides/scans.md
+      - Work without internet: guides/offline.md
       - MCP server: guides/mcp.md
       - Extraction models: guides/extraction-models.md
       - Configuration: guides/configuration.md

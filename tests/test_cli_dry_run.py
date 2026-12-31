@@ -804,6 +804,7 @@ def fresh_machine(tmp_path, monkeypatch):
         "ML_FRONT_ROLE_MODEL_ID",
         "ML_STATEMENT_TAGGER_MODEL_ID",
         "REF_GEOM_TAGGER_MODEL_ID",
+        "REF_TEXT_SEG_MODEL_ID",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr("bibr.config.Settings", GlobalSettings())
@@ -1091,7 +1092,12 @@ def test_the_notice_names_the_models_only_some_papers_need_apart(fresh_machine, 
     assert "First run: downloading 9 models" in text
     last = text.splitlines()[-1]
     assert "only if a paper needs them" in last
-    for label in ("ref segmenter (geom)", "formula specialist", "table specialist"):
+    for label in (
+        "ref segmenter (geom)",
+        "ref segmenter (text, fallback)",
+        "formula specialist",
+        "table specialist",
+    ):
         assert label in last
         assert not [counted for counted in labels if counted.startswith(label)]
 
@@ -1105,6 +1111,7 @@ def test_the_notice_does_not_come_back_for_models_no_paper_has_needed(fresh_mach
     specs = dry_run._dry_run_model_specs(_config(), seg, parse, needs_ocr=True)
     on_demand = {
         Settings.REF_GEOM_SEG_MODEL_ID,
+        Settings.REF_TEXT_SEG_MODEL_ID,
         Settings.ocr.formula_specialist_model_id,
         Settings.ocr.table_specialist_model_id,
     }
@@ -1114,6 +1121,44 @@ def test_the_notice_does_not_come_back_for_models_no_paper_has_needed(fresh_mach
 
     assert labels == []
     assert text == ""
+
+
+def test_only_a_run_with_no_model_yet_is_called_the_first(fresh_machine, monkeypatch):
+    """A paper without references never fetched the reference models, so every later run
+    began with "First run: downloading 2 models"."""
+    from bibr.config import Settings
+    from bibr.local.cli import dry_run
+
+    seg, parse = dry_run._dry_run_ref_strategies(_config())
+    specs = dry_run._dry_run_model_specs(_config(), seg, parse, needs_ocr=True)
+    references = {Settings.REF_GEOM_TAGGER_MODEL_ID, Settings.NER_PARSER_CKPT}
+    cached = {repo_id for _label, repo_id in specs} - references
+
+    labels, text = _announced([Path("paper.pdf")], monkeypatch, cached=cached)
+
+    assert labels == ["ref tagger (geom)", "ref parser (ner)"]
+    assert "First run" not in text
+    assert "2 models (about 180 MB) are not on this computer yet" in text
+    assert "when a paper first needs" in text
+
+
+def test_a_scan_does_not_wait_for_the_model_that_reads_line_geometry(fresh_machine, monkeypatch):
+    """OCR gives no line geometry, so runs on scans announced the line tagger again and again."""
+    from bibr.local.cli import dry_run
+
+    config = _config("--ocr", "glm-llama")
+    monkeypatch.setattr(
+        dry_run,
+        "_hf_cache_status",
+        lambda repo_id, **_kw: (
+            "will download (~3 MB)" if "line-tagger" in repo_id else "cached (revision 1234)"
+        ),
+    )
+
+    assert dry_run.pending_downloads(config, [Path("scan.pdf")]) == []
+    assert [row[0] for row in dry_run.on_demand_downloads(config, [Path("scan.pdf")])] == [
+        "ref tagger (geom)"
+    ]
 
 
 def test_the_geometry_segmenter_counts_when_no_tagger_is_asked_first(fresh_machine, monkeypatch):
@@ -1137,8 +1182,21 @@ def test_offline_the_notice_still_names_every_missing_model(fresh_machine, monke
     dry_run.announce_downloads(_config(), [Path("paper.pdf")], console)
 
     text = console.file.getvalue()
-    assert "12 models are not in the cache" in text
+    assert "13 models are not in the cache" in text
     assert "formula specialist" in text
+    assert "bibr models download" in text
+
+
+def test_an_offline_plan_does_not_promise_a_download(fresh_machine, monkeypatch, tmp_path, capsys):
+    from bibr.utils import hf_cache
+
+    monkeypatch.setattr(hf_cache, "hub_offline", lambda: True)
+
+    out = " ".join(_plan([], tmp_path, capsys).split())
+
+    assert "Would download" not in out
+    assert "9 models" in out
+    assert "nothing can be downloaded. Turn it off once and run: bibr models download" in out
 
 
 def test_dry_run_counts_only_the_models_every_paper_needs(fresh_machine, tmp_path, capsys):

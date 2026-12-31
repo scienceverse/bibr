@@ -14,7 +14,9 @@ To see the plan for one paper without processing it, run
 `bibr chew paper.pdf --dry-run`.
 
 bibr reads `~/.bibr/.env`, then `./.env`. Environment variables take precedence
-over both. `bibr config set KEY VALUE` writes one setting to `.env`.
+over both. `bibr config set KEY VALUE` writes one setting to `./.env`, for runs in
+this folder. `bibr config set --global KEY VALUE` writes it to `~/.bibr/.env`, for
+all runs.
 You can also use `bibr setup` to choose a configuration for your machine.
 Command-line flags, a saved preset (`--preset`) or Python arguments can
 override settings for one run. In a uv project or source checkout, prefix

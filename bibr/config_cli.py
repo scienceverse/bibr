@@ -446,6 +446,45 @@ def _cmd_path(console) -> int:
     return 0
 
 
+def _home_env_file() -> Path:
+    """The user-wide settings file, which bibr reads from every folder."""
+    return Path.home() / ".bibr" / ".env"
+
+
+def _scope_line(target: Path) -> str:
+    """Where a setting written to *target* applies, as markup."""
+    from rich.markup import escape
+
+    from bibr.config import ENV_FILE_OVERRIDE_VAR
+
+    if ENV_FILE_OVERRIDE_VAR in os.environ:
+        return f"bibr reads it while {ENV_FILE_OVERRIDE_VAR} names it."
+    if target == _home_env_file():
+        return "It applies wherever you run bibr."
+    return (
+        f"It applies when you run bibr from {escape(str(target.parent))}. For every folder: "
+        "[cyan]bibr config set --global KEY VALUE[/cyan]"
+    )
+
+
+def _print_what_wins(console, doc: SettingDoc, target: Path) -> None:
+    """Say so when the environment or a file read later has a value of its own for *doc*."""
+    from rich.markup import escape
+
+    found = resolve_provenance(doc)
+    if found.tier == "env":
+        ui.warn(
+            console,
+            f"{escape(doc.env_name)} is also set in your environment, and that value wins.",
+        )
+    elif found.path is not None and Path(found.path) != target:
+        shown = escape(format_value(doc, found.value or ""))
+        ui.warn(
+            console,
+            f"{escape(found.path)} sets {escape(doc.env_name)}={shown}, which wins in this folder.",
+        )
+
+
 def _cmd_set(args: argparse.Namespace, console) -> int:
     from rich.markup import escape
 
@@ -476,7 +515,22 @@ def _cmd_set(args: argparse.Namespace, console) -> int:
             hint=f"{dotenv_enable_hint(variable)} before editing configuration.",
         )
         return 2
-    target = next((path for path in paths if path.exists()), paths[0])
+    if getattr(args, "global_env", False):
+        from bibr.config import ENV_FILE_OVERRIDE_VAR
+
+        target = _home_env_file()
+        if target not in paths:
+            ui.error(
+                console,
+                f"--global writes ~/.bibr/.env, which bibr does not read while "
+                f"{ENV_FILE_OVERRIDE_VAR} is set.",
+                hint=f"Unset {ENV_FILE_OVERRIDE_VAR}, or leave out --global to write the file "
+                "it names.",
+            )
+            return 2
+        target.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        target = next((path for path in paths if path.exists()), paths[0])
     # python-dotenv replaces a symlink with a regular file and leaves the real
     # dotfile unchanged; write through the link, like ``write_env_text``.
     set_key(os.path.realpath(target), key, args.value)
@@ -486,6 +540,8 @@ def _cmd_set(args: argparse.Namespace, console) -> int:
         console,
         f"Set [cyan]{escape(key)}[/cyan]={escape(display_value)} in {escape(str(target))}",
     )
+    console.print(f"    [dim]{_scope_line(target)}[/dim]", soft_wrap=True)
+    _print_what_wins(console, doc, target)
     return 0
 
 

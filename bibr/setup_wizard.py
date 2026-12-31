@@ -546,13 +546,7 @@ def _standard_mode_download_summary() -> str | None:
     None when the cache cannot be read.
     """
     try:
-        from bibr.local.cli.dry_run import (
-            _download_total,
-            _dry_run_model_specs,
-            _dry_run_ref_strategies,
-            _hf_cache_status,
-            _on_demand,
-        )
+        from bibr.local.cli.dry_run import download_total, is_missing, model_rows
         from bibr.local.cli.run_config import ResolvedRunConfig
         from bibr.ocr.registry import TEXT_LAYER_BACKEND
 
@@ -563,16 +557,13 @@ def _standard_mode_download_summary() -> str | None:
             mode="standard",
             ocr_requested=False,
         )
-        seg, parse = _dry_run_ref_strategies(config)
-        specs = _dry_run_model_specs(config, seg, parse, needs_ocr=True)
-        statuses = [_hf_cache_status(repo_id) for label, repo_id in specs if not _on_demand(label)]
+        rows = model_rows(config, [Path("paper.pdf")], on_demand=False)
     except Exception:  # noqa: BLE001 — a preview line must never stop setup
         return None
-    pending = [status for status in statuses if status.startswith("will download")]
-    if pending:
-        return f"downloads {_download_total(pending)} on first use, once"
-    if statuses and all(
-        status.startswith("cached") or status == "available locally" for status in statuses
+    if pending := [row for row in rows if is_missing(row)]:
+        return f"downloads {download_total([status for *_, status in pending])} on first use, once"
+    if rows and all(
+        status.startswith("cached") or status == "available locally" for *_, status in rows
     ):
         return "bibr's models are already downloaded"
     return None
@@ -737,7 +728,6 @@ def _build_recommended_setup(
 
     base_env = {
         "PIPELINE_MODE": "standard" if standard else "xl",
-        "WTPSPLIT_MODEL": "scienceverse/bibr-sat-6l-sm-v31",
         "REF_SEG_STRATEGY": "geom",
         "REF_PARSE_STRATEGY": "ner",
         "CROSSREF_CONSOLIDATE": "off",
@@ -986,6 +976,7 @@ def _setup_env_file() -> Path:
 
 
 _MEMORY_MODE_KEY = "PIPELINE_MEMORY_MODE"
+_SENTENCE_MODEL_KEY = "WTPSPLIT_MODEL"
 
 # The settings that make a standard run use an OCR route instead of the PDF text layer
 # (bibr.ocr.registry.ocr_route_chosen).
@@ -2742,9 +2733,10 @@ class SetupWizard:
 
         In a file setup wrote (its header is there), an earlier setup's OCR
         route and memory pin are commented out, as standard mode and the per-run
-        memory rule need. In a hand-written file they are the user's own: an
-        OCR route is commented out only when the user says so, and a memory
-        mode stays.
+        memory rule need, and so is the sentence model it wrote down, which kept
+        every later version on that model. In a hand-written file they are the
+        user's own: an OCR route is commented out only when the user says so,
+        and a memory mode and a sentence model stay.
         """
         from rich.markup import escape
 
@@ -2754,6 +2746,7 @@ class SetupWizard:
         by_setup = self._written_by_setup()
         route_keys = _earlier_ocr_route_keys(self.env_vars)
         memory_pin = self._memory_pin_of_an_earlier_setup() if by_setup else ()
+        sentence_model = self._sentence_model_of_an_earlier_setup() if by_setup else ()
         if not by_setup and _MEMORY_MODE_KEY not in self.env_vars:
             try:
                 pinned = parse_env(self.env_path).get(_MEMORY_MODE_KEY)
@@ -2790,7 +2783,7 @@ class SetupWizard:
         commented = _merge_env(
             self.env_path,
             _with_llm_routing(self.env_vars),
-            comment_out=(*route_keys, *memory_pin),
+            comment_out=(*route_keys, *memory_pin, *sentence_model),
         )
         self._env_written = True
         ui.ok(self.console, f"Merged new settings into {escape(str(self.env_path))}")
@@ -2800,6 +2793,13 @@ class SetupWizard:
                 f"[yellow]Commented out {_MEMORY_MODE_KEY}, written by an earlier "
                 "setup: bibr now chooses the memory mode for each run. Uncomment the "
                 "line to hold every run to it.[/yellow]"
+            )
+        if _SENTENCE_MODEL_KEY in commented:
+            commented.remove(_SENTENCE_MODEL_KEY)
+            self.console.print(
+                f"[yellow]Commented out {_SENTENCE_MODEL_KEY}, written by an earlier setup: "
+                "bibr now uses the sentence model that comes with its version. Uncomment the "
+                "line to keep the old one.[/yellow]"
             )
         if commented:
             origin = "an OCR route from an earlier setup" if by_setup else "your OCR route"
@@ -2861,6 +2861,26 @@ class SetupWizard:
             for backend in (None, "local")
         }
         return (_MEMORY_MODE_KEY,) if pinned in setup_values else ()
+
+    def _sentence_model_of_an_earlier_setup(self) -> tuple[str, ...]:
+        """``WTPSPLIT_MODEL`` when the ``.env`` being merged into holds setup's own value.
+
+        Setup used to write its version's default down. Any other model in the
+        file is the user's choice and stays.
+        """
+        from bibr.config import GlobalSettings
+        from bibr.env_utils import parse_env
+        from bibr.utils.model_overrides import FORMER_DEFAULTS
+
+        if _SENTENCE_MODEL_KEY in self.env_vars:
+            return ()
+        try:
+            named = parse_env(self.env_path).get(_SENTENCE_MODEL_KEY)
+        except OSError:
+            return ()
+        own = GlobalSettings.model_fields[_SENTENCE_MODEL_KEY].default
+        written_by_setup = FORMER_DEFAULTS[_SENTENCE_MODEL_KEY] | {own}
+        return (_SENTENCE_MODEL_KEY,) if named in written_by_setup else ()
 
     def _announce_mode_change(self) -> None:
         """Say when saving switches the mode bibr runs in today.

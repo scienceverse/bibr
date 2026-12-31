@@ -553,3 +553,42 @@ def test_coverage_counts_unresolved_occurrences_separately():
         "bib": [{}, {}],
     }
     assert _citation_coverage(data) == "2 linked, 1 unresolved → 1 of 2 references cited (50%)"
+
+
+# --- who extracted it ------------------------------------------------------------------
+
+
+def _inspected(tmp_path, capsys, **blocks) -> str:
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    path = tmp_path / "paper.json"
+    path.write_text(json.dumps({"schema_version": "14.0", "author": [], **blocks}))
+    assert run_inspect(str(path)) == 0
+    return capsys.readouterr().out
+
+
+def test_inspect_names_the_version_that_extracted_the_paper(tmp_path, capsys):
+    producer = {"name": "bibr", "version": "0.9.6", "build_sha": None}
+
+    out = _inspected(tmp_path, capsys, extraction={"producer": producer})
+
+    assert "Extracted by: bibr 0.9.6\n" in out
+
+
+def test_inspect_names_the_converter_too(tmp_path, capsys):
+    extraction = {
+        "producer": {"name": "grobid", "version": "0.9.1"},
+        "converter": {"name": "metacheck", "version": "0.6.2"},
+    }
+
+    out = _inspected(tmp_path, capsys, extraction=extraction)
+
+    assert "Extracted by: grobid 0.9.1, converted by metacheck 0.6.2\n" in out
+
+
+def test_inspect_reads_the_version_of_older_exports(tmp_path, capsys):
+    assert "bibr 0.8.1" in _inspected(tmp_path, capsys, extraction={"bibr_version": "0.8.1"})
+    assert "Extracted by: —" in _inspected(tmp_path, capsys)
+    assert "Extracted by: —" in _inspected(tmp_path, capsys, extraction={"producer": "bibr"})
