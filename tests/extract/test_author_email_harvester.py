@@ -1890,6 +1890,14 @@ def test_no_space_repair_across_a_title_or_sentence_break():
     assert _repair_wrapped_emails(text) == text
 
 
+def test_wrap_repair_keeps_the_complete_local_part_after_initials():
+    from bibr.extract.author_email_harvester import _repair_wrapped_emails
+
+    initials = "A.B." * 2000
+    text = f"{initials}: a.b+lab@ institute.edu, y-x@lab. ac.uk"
+    assert _repair_wrapped_emails(text) == f"{initials}: a.b+lab@institute.edu, y-x@lab.ac.uk"
+
+
 def test_repairs_soft_hyphen_and_newline_wrapped_emails():
     from bibr.extract.author_email_harvester import AuthorEmailHarvester
 

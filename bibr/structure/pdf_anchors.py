@@ -559,6 +559,35 @@ def _repair_printed(
 _Candidate = tuple[PaperSentence, int, int, str]
 
 
+_MAILTO = re.compile(r"mailto:([\w.+-]+)@((?:[\w-]+\.)+[a-z]{2,})", re.I | re.ASCII)
+_EMAIL_LABEL = re.compile(r"\b(?:correspond(?:ence|ing author)|e-?mail(?: address)?)\s*[:：]", re.I)
+
+
+def _printed_email(row: dict[str, Any], passages: list[_Passage]) -> _Candidate | None:
+    """A PDF mail link must name the address actually printed on its page.
+
+    The annotation often has no glyph label. Require the complete address
+    in a single sentence, tolerating layout spaces around the @ sign. No
+    query parameters, additional recipients or unrelated clickable words.
+    """
+    uri = row.get("uri")
+    if not isinstance(uri, str) or not (mail := _MAILTO.fullmatch(uri)):
+        return None
+    pattern = re.compile(
+        rf"(?<![\w.+@-]){re.escape(mail[1])}\s*@\s*{re.escape(mail[2])}(?![\w@-]|\.\w)",
+        re.I,
+    )
+    found = None
+    for passage in passages:
+        if "@" not in passage.sent.text or passage.overlaps(row) is False:
+            continue
+        for match in pattern.finditer(passage.sent.text):
+            if found:
+                return None
+            found = (passage.sent, match.start(), match.end(), uri)
+    return found
+
+
 def _unambiguous(matches: list[_Candidate]) -> Iterator[_Candidate]:
     """Collapse nested rectangles on one label and reject competing targets."""
     matches.sort(key=lambda m: (m[0].text_id, m[1], -m[2]))
@@ -608,6 +637,10 @@ def add_pdf_anchor_links(contents: PaperContents, metadata: PaperMetadata) -> in
     }
     references = {ref.text_id for ref in metadata.references}
     prose_ids = title_prose_ids(contents.sentences, contents.sections)
+    title_sections = {
+        s.section_id for s in contents.sections if s.section_type == CanonicalSection.TITLE
+    }
+    mail_by_page = {}
     for page, passages in by_page.items():
         by_page[page] = [
             p
@@ -615,11 +648,29 @@ def add_pdf_anchor_links(contents: PaperContents, metadata: PaperMetadata) -> in
             if (p.sent.section_id not in excluded or p.sent.text_id in prose_ids)
             and p.sent.text_id not in references
         ]
+        mail_by_page[page] = [
+            p
+            for p in passages
+            if "@" in p.sent.text
+            and p.sent.text_id not in references
+            and (
+                p.sent.section_id not in excluded
+                or p.sent.text_id in prose_ids
+                or (p.sent.section_id in title_sections and _EMAIL_LABEL.search(p.sent.text))
+            )
+        ]
 
     doi = (metadata.doi or "").casefold()
     matches: list[_Candidate] = []
     for row in contents.pdf_uri_links:
-        if not _anchor(row) or row.get("page") not in by_page:
+        if row.get("page") not in by_page:
+            continue
+        if email := _printed_email(row, mail_by_page[row["page"]]):
+            sent, _, _, mailto = email
+            if not any(item.url == mailto for item in existing.get(sent.text_id, ())):
+                matches.append(email)
+            continue
+        if not _anchor(row):
             continue
         label = _compact(row["anchor"]).strip(".,;:")
         if not any(c.isalnum() for c in label):

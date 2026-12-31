@@ -121,23 +121,7 @@ def _authors_line(data: dict) -> str:
 
 
 def _citation_coverage(data: dict) -> str:
-    """In-text citation coverage: NOT a "matched/total over the xref list"
-    rate — that field-shape looks meaningful (``target_id`` is nullable
-    per ``models.py::XrefExport``) but is empirically vacuous:
-    every code path that ever constructs a ``xref_type == "bib"`` entry
-    (``bibr/structure/citation_linker.py``, ``bibr/structure/
-    citation_matcher.py``) only appends it *after* a match is already found —
-    an unresolved in-text citation candidate is dropped, never stored with a
-    null ``target_id``. So "matched/total" over that list reads ~100% on every
-    real export and carries no signal.
-
-    What genuinely varies per paper: how many of the *references themselves*
-    got cited at least once in the body text. N = count of ``xref`` entries
-    with ``xref_type == "bib"`` (in-text citation occurrences); M = count of
-    distinct non-null ``target_id`` values among those (references cited at
-    least once); K = ``len(bib)`` (total references). Reported as
-    "N linked → M of K references cited (pct%)", where the percentage is
-    only ever attached to the M/K coverage figure, never to N."""
+    """Count linked and unresolved occurrences separately from reference coverage."""
     xref = data.get("xref")
     if not isinstance(xref, list) or not xref:
         return "not present"
@@ -146,13 +130,17 @@ def _citation_coverage(data: dict) -> str:
     if n == 0:
         return "not present"
     cited_ids = {x.get("target_id") for x in bib_xrefs if x.get("target_id") is not None}
+    missing = sum(x.get("target_id") is None for x in bib_xrefs)
+    summary = f"{n - missing} linked"
+    if missing:
+        summary += f", {missing} unresolved"
     m = len(cited_ids)
     bib = data.get("bib")
     k = len(bib) if isinstance(bib, list) else 0
     if k > 0:
         pct = round(100 * m / k)
-        return f"{n} linked → {m} of {k} references cited ({pct}%)"
-    return f"{n} linked → {m} of {k} references cited"
+        return f"{summary} → {m} of {k} references cited ({pct}%)"
+    return f"{summary} → {m} of {k} references cited"
 
 
 def _as_nonneg_int(value: Any) -> int:

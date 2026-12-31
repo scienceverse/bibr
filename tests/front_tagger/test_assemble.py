@@ -2905,6 +2905,136 @@ def test_overlap_title_region_authors_dropped_to_preserve_printed_order():
     assert _given_family(got) == [("Hendy", "Wibowo"), ("Habib", "Adjie")]
 
 
+@pytest.mark.parametrize("above", [False, True])
+def test_complete_cyrillic_byline_overrides_a_wrong_abstract_tag(above):
+    title = "Оценка качества воды в горных реках"
+    authors = "Иванов В.А.¹,²,\nПетрова М.И.²"
+    abstract = "В работе изучены пробы воды."
+    pair = [("doc_title", title), ("text", authors)]
+    spans = [("TITLE", title), ("ABSTRACT", authors.replace("\n", " "))]
+    if above:
+        pair.reverse()
+        spans.reverse()
+    inp = tagger_input(*pair, ("abstract", abstract))
+    tags = label(inp, *spans, ("ABSTRACT", abstract))
+    got = assemble(inp, tags, _ones(inp), rules=True)
+    assert _given_family(got) == [("В.А.", "Иванов"), ("М.И.", "Петрова")]
+    assert got.title_keywords.abstract == abstract
+
+
+def test_untagged_layout_title_needs_an_entire_byline():
+    title = "Оценка качества воды в горных реках"
+    authors = "А.Б. Соколов1, Н.В. Орлова2"
+    for row in (authors, authors + " и другие исследования"):
+        inp = tagger_input(("doc_title", title), ("text", row))
+        tags = label(inp, ("AFFILIATION", row))
+        got = assemble(inp, tags, _ones(inp), rules=True)
+        if row == authors:
+            assert _given_family(got) == [("А.Б.", "Соколов"), ("Н.В.", "Орлова")]
+            assert got.title_keywords.title == title
+        else:
+            assert not _given_family(got)
+            assert not got.title_keywords.title
+
+
+def test_repeated_footer_is_not_a_second_cyrillic_byline():
+    title = "Эффективность методов изучения осадков"
+    inp = tagger_input(
+        ("doc_title", title),
+        ("text", "А.Б. Соколов1,2"),
+        ("text", "Н.В. Орлова2"),
+        ("footer", "А.Б. Соколов, Н.В. Орлова"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", title),
+        ("GIVEN", "А.Б."),
+        ("FAMILY", "Соколов"),
+        ("AUTHOR_MARK", "1,2"),
+        ("GIVEN", "Н.В."),
+        ("FAMILY", "Орлова"),
+        ("AUTHOR_MARK", "2"),
+        ("GIVEN", "А.Б."),
+        ("FAMILY", "Соколов"),
+        ("GIVEN", "Н.В."),
+        ("FAMILY", "Орлова"),
+    )
+    assert _given_family(assemble(inp, tags, _ones(inp), rules=True)) == [
+        ("А.Б.", "Соколов"),
+        ("Н.В.", "Орлова"),
+    ]
+
+
+def test_spaced_japanese_byline_and_mixed_script_names_need_keys():
+    title = "日本語の文章の読みやすさについて"
+    for row in ("山下　花子†・Brown Alice‡", "山下　花子・Brown Alice", "山下花子†・田中太郎‡"):
+        inp = tagger_input(("doc_title", title), ("text", row))
+        tags = label(inp, ("TITLE", title), ("ABSTRACT", row))
+        got = assemble(inp, tags, _ones(inp), rules=True)
+        expected = [("花子", "山下"), ("Alice", "Brown")] if "花子†・Brown" in row else []
+        assert _given_family(got) == expected
+
+
+@pytest.mark.parametrize(
+    ("translated", "reverse"),
+    [("Alice Brown‡", True), ("Alice Brown†", False), ("Carol Brown‡", False)],
+)
+def test_reverse_a_tagged_latin_name_only_if_the_parallel_byline_confirms_it(translated, reverse):
+    title = "文章の長さと読みやすさの関係"
+    inp = tagger_input(
+        ("doc_title", title),
+        ("text", "山下　花子†・Brown Alice‡"),
+        ("abstract", "本文の読みやすさを調べた。"),
+        ("doc_title", "The Relationship Between Text Length and Readability"),
+        ("text", f"Hana Yamashita† and {translated}"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", title),
+        ("FAMILY", "山下"),
+        ("GIVEN", "花子"),
+        ("AUTHOR_MARK", "†"),
+        ("GIVEN", "Brown"),
+        ("FAMILY", "Alice"),
+        ("AUTHOR_MARK", "‡"),
+    )
+    got = assemble(inp, tags, _ones(inp), rules=True)
+    assert _given_family(got) == [
+        ("花子", "山下"),
+        ("Alice", "Brown") if reverse else ("Brown", "Alice"),
+    ]
+
+
+@pytest.mark.parametrize("key", ["††", "‡"])
+def test_first_byline_replaces_the_transliteration_only_with_matching_keys(key):
+    title = "文章の長さと読みやすさの関係"
+    translation = "The Relationship Between Text Length and Readability"
+    inp = tagger_input(
+        ("doc_title", title),
+        ("text", "山下　花子†・田中　太郎††"),
+        ("abstract", "本文の読みやすさを調べた。"),
+        ("doc_title", translation),
+        ("text", f"Hana Yamashita† and Taro Tanaka{key}"),
+    )
+    tags = label(
+        inp,
+        ("TITLE", title),
+        ("TITLE", translation),
+        ("GIVEN", "Hana"),
+        ("FAMILY", "Yamashita"),
+        ("AUTHOR_MARK", "†"),
+        ("GIVEN", "Taro"),
+        ("FAMILY", "Tanaka"),
+        ("AUTHOR_MARK", key),
+    )
+    got = assemble(inp, tags, _ones(inp), rules=True)
+    assert _given_family(got) == (
+        [("花子", "山下"), ("太郎", "田中")]
+        if key == "††"
+        else [("Hana", "Yamashita"), ("Taro", "Tanaka")]
+    )
+
+
 def test_byline_under_title_recovers_cyrillic_initial_authors_across_blocks():
     inp = tagger_input(
         ("doc_title", "АКТУАЛЬНЫЕ СМЫСЛОВЫЕ СОСТОЯНИЯ ПЕДАГОГОВ"),

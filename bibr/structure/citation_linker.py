@@ -4155,11 +4155,15 @@ def _detect_candidates(sentences, sections, references, references_from_notes=Fa
     )
 
 
-# High-precision guards for opt-in unmatched author-year citations (target_id=null).
+# High-precision guards for unmatched author-year citations (target_id=null).
 _UNMATCHED_MIN_REFS = 5
 _UNMATCHED_MIN_ACCEPTED_AY = 3
 _UNMATCHED_MIN_LINKED_SHARE = 0.65
 _UNMATCHED_TITLE_SURNAME_RE = re.compile(r"^[A-ZÀ-Þ][^\W\d_A-Z]")
+_OWN_CITATION_LABEL_RE = re.compile(
+    r"\b(?:citation|cite (?:this )?(?:article|paper) as|how to cite(?: this (?:article|paper))?)\s*:\s*$",
+    re.I,
+)
 # Restrict unmatched target_id=null emission to unmistakable citation forms
 # (parenthetical "Author, 2020" or narrative "Author et al. (2020)" / "A & B (2020)")
 # so single-noun narrative spans ("Germany (2019)", "Python (2020)", "Brexit (2016)",
@@ -4279,6 +4283,7 @@ def _unmatched_author_year_xrefs(
     candidates: Sequence[CitationCandidate],
     references: Sequence[PaperReference],
     native_spans_by_text: Mapping[int, Sequence[tuple[int, int, int]]],
+    texts: Mapping[int, str],
 ) -> list[PaperXref]:
     """Build ``target_id=null`` (``xref_id=0``) bib xrefs for high-precision unmatched citations.
 
@@ -4320,6 +4325,11 @@ def _unmatched_author_year_xrefs(
     seen_spans: set[tuple[int, int, int]] = set()
     for cand in ay_candidates:
         if cand.accepted or cand.rejection_reasons != ("no_reference_match",):
+            continue
+        text = texts.get(cand.text_id, "")
+        if text[cand.start : cand.end] != cand.raw or _OWN_CITATION_LABEL_RE.search(
+            text, max(0, cand.start - 60), cand.start
+        ):
             continue
         span_key = (cand.text_id, cand.start, cand.end)
         if span_key in seen_spans:
@@ -4373,6 +4383,62 @@ def _unmatched_author_year_xrefs(
     denom = len(accepted_ay) + len(emitted) + ambiguous_count
     if denom == 0 or len(accepted_ay) / denom < _UNMATCHED_MIN_LINKED_SHARE:
         return []
+    return emitted
+
+
+def _unmatched_bracket_xrefs(
+    candidates: Sequence[CitationCandidate], texts: Mapping[int, str]
+) -> list[PaperXref]:
+    """Keep a single missing reference number between two cited neighbours.
+
+    Only a gap in an established bracket style qualifies. A number beyond
+    the list, a range, an index or a candidate rejected by any other guard
+    supplies no evidence of a missing work. Native spans are already reserved.
+    """
+    rows: set[int] = set()
+    cited: set[int] = set()
+    for candidate in candidates:
+        if (
+            candidate.accepted
+            and "bracket_marker" in candidate.evidence
+            and (match := NUMERIC_CITE_RE.fullmatch(candidate.raw))
+        ):
+            rows.add(candidate.text_id)
+            cited.update(_expand_numeric_range(match[1]))
+    if len(rows) < _MIN_FALLBACK_STYLE_HITS:
+        return []
+    emitted = []
+    for cand in candidates:
+        if (
+            cand.rejection_reasons != ("unknown_bib_id",)
+            or cand.evidence != ("bracket_marker",)
+            or not (number := re.fullmatch(r"\[\s*([1-9]\d{0,2})\s*\]", cand.raw))
+            or not {int(number[1]) - 1, int(number[1]) + 1} <= cited
+        ):
+            continue
+        text = texts.get(cand.text_id, "")
+        before = text[max(0, cand.start - 40) : cand.start]
+        if (
+            text[cand.start : cand.end] != cand.raw
+            or not before[-1:].isspace()
+            or _has_numeric_context(text, cand.start, cand.end)
+            or _PROCEDURAL_LABEL_BEFORE_RE.search(before)
+            or _EQUATION_LABEL_BEFORE_RE.search(before)
+            or _INTERVAL_CONTEXT_BEFORE_RE.search(before)
+            or _COMPARISON_AFTER_RE.match(text, cand.end)
+        ):
+            continue
+        emitted.append(
+            PaperXref(
+                xref_id=0,
+                xref_type="bib",
+                text_id=cand.text_id,
+                start=cand.start,
+                end=cand.end,
+                contents=_normalize_citation_text(cand.raw),
+                tier="numeric",
+            )
+        )
     return emitted
 
 
@@ -4810,7 +4876,10 @@ async def detect_bib_xrefs_with_receipt(
             candidates = _dedupe_candidates(candidates)
 
     if emit_unmatched_citations:
-        all_xrefs.extend(_unmatched_author_year_xrefs(candidates, references, native_spans_by_text))
+        all_xrefs.extend(
+            _unmatched_author_year_xrefs(candidates, references, native_spans_by_text, texts_by_id)
+        )
+        all_xrefs.extend(_unmatched_bracket_xrefs(candidates, texts_by_id))
 
     if native_candidates:
         candidates = native_candidates + candidates

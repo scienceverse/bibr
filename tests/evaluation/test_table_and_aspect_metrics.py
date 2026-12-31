@@ -382,6 +382,22 @@ class TestAspectMetrics:
         assert res["xref_figure_f1"] == 1.0
         assert res["xref_target_acc"] == 1.0
 
+    def test_xref_normalizes_multilingual_float_labels_on_either_side(self):
+        for kind, word in [
+            ("table", "Tableau"),
+            ("table", "Tabla"),
+            ("table", "Таблица"),
+            ("table", "表"),
+            ("figure", "Figura"),
+            ("figure", "Abb."),
+            ("figure", "Рис."),
+            ("figure", "図"),
+        ]:
+            bare = [{"xref_type": kind, "target": "2", "marker": "2"}]
+            labelled = [{"xref_type": kind, "target": f"{word} ２.", "marker": f"{word} ２"}]
+            for pred, gold in ((bare, labelled), (labelled, bare)):
+                assert score_xrefs(pred, gold)[f"xref_{kind}_f1"] == 1
+
     def test_evaluate_table_exports_supports_table_cells_v1_schema(self, tmp_path):
         gold_dir = tmp_path / "gold"
         pred_dir = tmp_path / "pred"

@@ -8,8 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 from bibr.config import GlobalSettings
-from bibr.extract.front_matter import collect_front_matter_candidates, resolve_front_matter
-from bibr.paper_contents import CanonicalSection, PaperContents, PaperSentence
+from bibr.extract.front_matter import (
+    collect_front_matter_candidates,
+    resolve_front_matter,
+    title_in_body_language,
+)
+from bibr.paper_contents import CanonicalSection, PaperContents, PaperSentence, RegionSummary
 from bibr.pipeline.identity import ExpectedIdentity
 from bibr.run_mode import standard_settings
 
@@ -35,6 +39,56 @@ def _tagged(
         byline=SimpleNamespace(authors=[SimpleNamespace(family=family) for family in authors]),
     )
     return contents
+
+
+def test_two_titles_in_one_box_need_a_line_break_and_an_independent_language():
+    en = "The quality of water in the lakes of Europe"
+    it = "Uno studio sulla qualità delle acque dei laghi italiani"
+    title = f"{en} {it}"
+    intro = (
+        "Lo studio delle acque dei laghi è un tema importante per la ricerca in Italia. "
+        "I metodi utilizzati per la valutazione della qualità delle acque sono numerosi. "
+        "Nella prima parte di questo lavoro si presenta una sintesi dei metodi più utilizzati."
+    )
+    section = _titled_section(1, "Introduzione", section_type=CanonicalSection.INTRODUCTION)
+    contents = _contents([_row(1, intro, y=210, section_id=1)], sections=[section])
+    region = RegionSummary(0, 0, "doc_title", None, content=title)
+    contents.region_summaries = [region]
+    assert title_in_body_language(title, contents) is None
+    region.content = f"{en}\n{it}"
+    assert title_in_body_language(title, contents) == it
+    assert title_in_body_language(en, contents) is None
+    section.section_type = CanonicalSection.ABSTRACT
+    assert title_in_body_language(title, contents) is None
+
+
+@pytest.mark.parametrize("second_key", ["††", "‡"])
+def test_parallel_script_bylines_must_repeat_the_affiliation_pattern(second_key):
+    title = "文章の長さと読みやすさの関係"
+    contents = _contents(
+        [
+            _row(1, title, y=60, label="doc_title"),
+            _row(2, "山下　花子†・田中　太郎††", y=105),
+            _row(3, "文章の読みやすさと長さについて実験を行った。", y=140, label="abstract"),
+            _row(
+                4, "The Relationship Between Text Length and Readability", y=320, label="doc_title"
+            ),
+            _row(5, f"Hana Yamashita† and Taro Tanaka{second_key}", y=360),
+            _row(
+                6,
+                "We studied the influence of sentence length on readability.",
+                y=410,
+                label="abstract",
+            ),
+        ]
+    )
+    _tagged(contents, title=title, authors=("山下", "田中"))
+    resolution, _ = resolve_front_matter(contents, target_required=True, settings=_standard())
+    if second_key == "††":
+        assert resolution.selected_block_id == "front-matter-block-1"
+        assert "parallel_keyed_bylines" in resolution.reason_flags
+    else:
+        assert resolution.selected_block_id is None
 
 
 def test_standard_mode_reads_the_record_the_tagger_answered_from():

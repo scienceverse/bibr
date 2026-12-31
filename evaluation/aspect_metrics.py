@@ -22,6 +22,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from rapidfuzz.distance import Levenshtein
 
+from bibr.structure.float_labels import FIGURE_WORD, TABLE_WORD
 from evaluation.validation_metrics import (
     _greedy_match_pairs,
     _normalize_name,
@@ -36,7 +37,7 @@ from evaluation.validation_metrics import (
 ASPECT_METRICS_VERSION = 2
 ASPECT_FAMILY_VERSIONS: dict[str, int] = {
     "urls": 1,
-    "xref": 2,
+    "xref": 3,
     "statements": 1,
     "equations": 3,
     "affiliations": 1,
@@ -227,10 +228,16 @@ def _span_iou(a_start: int, a_end: int, b_start: int, b_end: int) -> float:
 
 
 _FIG_TAB_PREFIX_RE = re.compile(
-    r"^(?:f\s*i\s*g\s*u\s*r\s*e|f\s*i\s*g|t\s*a\s*b\s*l\s*e|t\s*a\s*b)\.?\s*",
+    rf"^(?:{FIGURE_WORD}|{TABLE_WORD}|f\s*i\s*g(?:\s*u\s*r\s*e)?|t\s*a\s*b(?:\s*l\s*e)?)\.?\s*",
     re.IGNORECASE,
 )
 _PANEL_SUFFIX_RE = re.compile(r"^(\d+)[a-z]$")
+
+
+def _float_label(value: str) -> str:
+    return (
+        _FIG_TAB_PREFIX_RE.sub("", unicodedata.normalize("NFKC", value)).strip().rstrip(".").lower()
+    )
 
 
 def _xref_kind(row: Mapping[str, Any]) -> str:
@@ -294,7 +301,7 @@ def _xref_target(
         elif strict_id_map:
             raw = f"{_UNMATCHED_PRED_BIB_PREFIX}{raw}"
     if kind in ("figure", "table"):
-        norm = _FIG_TAB_PREFIX_RE.sub("", raw).strip().rstrip(".").lower()
+        norm = _float_label(raw)
         m = _PANEL_SUFFIX_RE.match(norm)
         if m:
             norm = m.group(1)
@@ -308,7 +315,7 @@ def _xref_surface(row: Mapping[str, Any], kind: str = "bib") -> str:
         if val is not None and str(val).strip():
             s = str(val).strip().lower()
             if kind in ("figure", "table"):
-                s = _FIG_TAB_PREFIX_RE.sub("", s).strip().rstrip(".")
+                s = _float_label(s)
             return s
     return ""
 

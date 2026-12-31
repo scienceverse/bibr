@@ -101,6 +101,31 @@ async def test_non_locator_brackets_do_not_link(sentence: str) -> None:
     assert [x.xref_id for x in xrefs if x.xref_type == "bib"] == []
 
 
+async def test_only_a_gap_in_an_established_bracket_style_is_retained():
+    sentences, sections = _body(
+        "Earlier studies [1].",
+        "Another study [2].",
+        "A later report [4].",
+        "This agrees with [3].",
+        "CI [3] and item [3].",
+        "Use x[3] = 2.",
+        "Equation [3] and [0, 1].",
+        "The range [3–40] and [2019].",
+        "A finding [5].",
+        "A scale [3] = 1.",
+    )
+    refs = _refs((1, "Allen, A.", 2018), (2, "Baker, B.", 2017), (4, "Davis, D.", 2020))
+    found, _ = await detect_bib_xrefs_with_receipt(
+        sentences, sections, refs, emit_unmatched_citations=True
+    )
+    assert [(x.text_id, x.contents) for x in found if x.xref_id == 0] == [(4, "[3]")]
+    for rows, emit in [(sentences[1:], True), (sentences, False)]:
+        found, _ = await detect_bib_xrefs_with_receipt(
+            rows, sections, refs, emit_unmatched_citations=emit
+        )
+        assert all(x.xref_id for x in found)
+
+
 async def test_unmatched_author_year_xrefs_opt_in_and_default_off() -> None:
     assert GlobalSettings().EXPORT_UNMATCHED_CITATIONS is False
 
@@ -115,12 +140,28 @@ async def test_unmatched_author_year_xrefs_opt_in_and_default_off() -> None:
         (7, "Ambig, B.", 2020),
         # Yearless reference for YearlessAuthor -> must NOT emit null
         (8, "Yearless, Y.", None),
+        # Two identical organisation+year entries -> ambiguous_same_surname_year (must NOT emit null)
+        (9, "North Valley Council [NVC].", 2025),
+        (10, "North Valley Council [NVC].", 2025),
+    )
+    refs.append(
+        PaperReference(
+            bib_id=11,
+            title="National Energy Transition Blueprint. Energy Planning Unit",
+            authors="Energy Planning Unit",
+            year=2021,
+            container="Policy Series",
+            volume="1",
+            first_page="1",
+        )
     )
     sentences, sections = _body(
         "Prior work established this (Alpha, 2018; Beta, 2019; Gamma, 2020; Delta, 2021).",
         "Epsilon (2022) and Alpha (2018) confirmed the replication alongside Beta (2019).",
         "However, Missingone et al. (2021) and (Missingtwo, 2019) are absent from the bibliography.",
-        "Ambiguous (Ambig, 2020) and yearless (Yearless, 2019) must not emit nulls.",
+        "Ambiguous (Ambig, 2020), (North Valley Council [NVC], 2025), title-cited (National Energy Transition Blueprint, 2021), and yearless (Yearless, 2019) must not emit nulls.",
+        "Citation: Norris and Zhang (2021) An example article.",
+        "Ethical approval [Ethical Review (2017) No. 123].",
         "Non-citations like (PISA, 2018), (OECD, 2020), (Table, 2020), (SD=1052.97), Germany (2019), Python (2020), Brexit (2016), and London Olympics (2012) stay out.",
     )
 
@@ -179,6 +220,8 @@ async def test_unmatched_author_year_xrefs_opt_in_and_default_off() -> None:
         row for row in payload["xref"] if row["xref_type"] == "bib" and row["target_id"] is None
     ]
     assert len(null_bib_xrefs) == 2
+    for row in null_bib_xrefs:
+        assert sentences[row["text_id"] - 1].text[row["start"] : row["end"]] == row["contents"]
     assert validate_schema(payload) == []
     assert _check_dangling_ref(payload) == []
 

@@ -528,6 +528,15 @@ _BARE_KNOWN_HOST_RE = re.compile(
     re.IGNORECASE,
 )
 
+# A subdomain under a government or academic institution is usually a
+# specific service. A two-label host by itself can just name the institution.
+_BARE_INSTITUTION_HOST_RE = re.compile(
+    r"(?<![\w@/.:=~%+#&?\-])((?:[a-z][a-z0-9-]{0,60}[a-z0-9]\.){2,5}"
+    r"(?:gov|edu|(?:ac|edu|gov)\.[a-z]{2}))(?![\w/@-])(?!\.\w)",
+    re.I,
+)
+_CJK_ACCESS_DATE_RE = re.compile(r"(?<=/)[(（](?:19|20)\d{2}\s*年")
+
 
 def _is_known_schemeless_host(host: str) -> bool:
     """Whether *host* is one of ``_SCHEMELESS_KNOWN_HOSTS`` (or a subdomain)."""
@@ -1388,6 +1397,15 @@ def _find_links(text: str, bare: bool) -> list[TextLink]:
                         piece, piece_end = wrapped
                         raw_ends.add(piece_end)
                         wrapped_any = True
+                # An access date can be glued to a footnote URL in CJK
+                # typesetting: ".../tool/(2022 年 3 月)". Preserve the slash
+                # and leave parenthesized years in paths and DOIs alone.
+                if "(" in piece or "（" in piece:
+                    offset = match.start() + lo
+                    date = _CJK_ACCESS_DATE_RE.search(text, offset, piece_end + 5)
+                    if date and date.start() < piece_end:
+                        piece_end = date.start()
+                        piece = text[offset:piece_end]
                 url = clean_extracted_url(piece)
                 if url:
                     start = match.start() + lo
@@ -1442,13 +1460,14 @@ def _find_links(text: str, bare: bool) -> list[TextLink]:
             links.append(TextLink(start, end, "https://" + cleaned, printed))
 
     if "." in text:
-        for match in _BARE_KNOWN_HOST_RE.finditer(text):
-            start, printed = match.start(), match.group(1)
-            if overlaps(start, start + len(printed)):
-                continue
-            links.append(
-                TextLink(start, start + len(printed), "https://" + printed.lower(), printed)
-            )
+        for host_pattern in (_BARE_KNOWN_HOST_RE, _BARE_INSTITUTION_HOST_RE):
+            for match in host_pattern.finditer(text):
+                start, printed = match.start(), match.group(1)
+                if overlaps(start, start + len(printed)):
+                    continue
+                links.append(
+                    TextLink(start, start + len(printed), "https://" + printed.lower(), printed)
+                )
 
     if has_dot_and_slash and "10." in text:
         for match in _BARE_DOI_WRAPPED_RE.finditer(text):
