@@ -46,7 +46,7 @@ checked = bibr.chew("paper.pdf", llm="local")   # --llm local
 xl = bibr.chew("scan.pdf", ocr=True, llm=True)  # --xl or mode="xl"
 ```
 
-- `ocr=True` selects `OCR_BACKEND` or automatic `paddle` if the setting is
+- `ocr=True` selects `OCR_BACKEND`, or `local` if the setting is
   absent or `text-layer`. An explicit OCR backend, model, profile or server
   also opts into that route. A configured cloud OCR backend can send page
   images to its provider. Use `ocr=False` or `ocr="text-layer"` to force
@@ -604,7 +604,7 @@ except FileNotFoundError as e:
     print("no such file:", e.filename)
 except bibr.ProcessingError as e:
     if e.error_code == "scan_needs_ocr":
-        print("This scan needs OCR. Try ocr='paddle' for local OCR.")
+        print("This scan needs OCR. Try ocr='local' to read it on this computer.")
     else:
         print(f"failed at {e.failed_stage}: {e}")
 ```
@@ -617,7 +617,8 @@ example `logging.basicConfig(level=logging.INFO)`.
 
 ## OCR runtime selection and diagnostics
 
-`ocr="paddle"` asks for a local OCR model and lets bibr pick the runtime. It
+`ocr="local"` asks for an OCR model on your computer and lets bibr pick the
+runtime (`ocr="paddle"`, the older name, does the same). It
 is what an XL run uses when no OCR backend is set; a standard run reads the text
 layer instead. It chooses one runtime at startup. Linux x86_64 tries `paddle-vllm`
 when it finds an NVIDIA GPU with at least 8 GB of memory and compute capability 8.0

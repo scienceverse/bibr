@@ -983,8 +983,9 @@ class OcrOptions(_BibrSettings):
     request_timeout: int = Field(90, description="OCR request timeout in seconds.")
     backend: str = Field(
         "paddle",
-        description='OCR server backend: "paddle" (default automatic local selector: chooses '
-        'PaddleOCR-VL or GLM-OCR for the current hardware/runtime), "paddle-vllm" (GPU/vLLM), '
+        description='OCR server backend: "local", also called "paddle" (default automatic local '
+        "selector: chooses PaddleOCR-VL or GLM-OCR for the current hardware/runtime), "
+        '"paddle-vllm" (GPU/vLLM), '
         '"paddle-sglang" (GPU/SGLang), '
         '"paddle-rapid-mlx" (Apple Silicon/Rapid-MLX), "paddle-mlx-vlm" '
         '(Apple Silicon/MLX-VLM), or "paddle-http" (external Paddle server); '
@@ -1453,8 +1454,10 @@ class OcrOptions(_BibrSettings):
     @field_validator("backend", mode="before")
     @classmethod
     def _lower_ocr_backend(cls, v):
-        """Normalize the backend name to lowercase (backends match case-insensitively)."""
-        return v.strip().lower() if isinstance(v, str) else v
+        """Normalize the backend name: lowercase, and ``paddle`` for its plain name ``local``."""
+        from bibr.ocr.registry import requested_backend
+
+        return requested_backend(v.strip().lower()) if isinstance(v, str) else v
 
     @model_validator(mode="after")
     def validate_profile(self) -> "OcrOptions":

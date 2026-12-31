@@ -133,7 +133,7 @@ def _scan_reading_line(settings, llm_backend: str | None) -> str:
     """Whether local OCR could read a scan on this machine, and if not, what it lacks.
 
     A run that refuses a scan sends its reader here, so this line must not
-    recommend ``--ocr paddle`` where that cannot start.
+    recommend ``--ocr local`` where that cannot start.
     """
     from bibr.ocr.registry import (
         LOCAL_OCR_SETUP_URL,
@@ -146,7 +146,7 @@ def _scan_reading_line(settings, llm_backend: str | None) -> str:
     runtime = first_startable(candidates)
     if runtime is not None:
         return (
-            "Scanned PDFs: add --ocr paddle to read them with a local model "
+            "Scanned PDFs: add --ocr local to read them with a local model "
             f"({runtime.backend} can start here)"
         )
     blockers = automatic_chain_blockers(settings, llm_backend=llm_backend)
@@ -222,7 +222,7 @@ def _check_ocr_backend(
         if blocker is not None:
             fail(
                 f"OCR backend: {backend} — cannot start here: {blocker}",
-                hint="Set OCR_BACKEND=paddle to use the local runtime this machine supports, "
+                hint="Set OCR_BACKEND=local to use the local runtime this machine supports, "
                 "or use an external or cloud OCR backend.",
             )
             return
@@ -375,7 +375,7 @@ def _check_ocr_backend(
         fail(
             f"{label}: the vllm-mlx OCR backend is disabled (it produced corrupted text and "
             "leaks memory on bibr's workload)",
-            hint="Use OCR_BACKEND=paddle (automatic selector) or OCR_BACKEND=glm-rapid-mlx "
+            hint="Use OCR_BACKEND=local (automatic selector) or OCR_BACKEND=glm-rapid-mlx "
             f"({rapid_mlx_install_command()})",
         )
         return

@@ -824,7 +824,7 @@ class TestOcrRouteChosen:
 
         for route in (
             "--ocr anthropic",
-            "--ocr paddle",
+            "--ocr local",
             "--ocr-url",
             "https://bibr.org/guides/scans/",
         ):

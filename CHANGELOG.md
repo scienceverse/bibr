@@ -96,6 +96,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
 - **OCR and language model separately.** `--ocr` reads scanned PDFs, `--llm` asks a language
   model, `--xl` does both. `--no-ocr` reads the text of the PDF even when an OCR backend is
   configured. The Python API takes booleans for `ocr` and `llm`.
+- **`--ocr local`** reads scans with a model on your computer, as `--llm local` does for the
+  language model. bibr picks the model that suits the computer. `--ocr paddle` means the same;
+  so do `ocr="local"` in Python and `OCR_BACKEND=local`.
 - **Opt-in hybrid text-layer reading in OCR runs (`OCR_HYBRID_TEXT_LAYER=true`, default `false`).**
   When enabled alongside `--ocr` or `--xl`, born-digital pages keep native text, headings, captions,
   and accepted AE3-TL tables while routing scans, broken fonts, display formulas, and doubtful tables

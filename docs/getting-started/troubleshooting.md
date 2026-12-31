@@ -10,7 +10,7 @@ In a uv project, prefix each command with `uv run`.
 ## A scanned PDF stops with "no usable text layer"
 
 ```text
-  ✗ scan.pdf: no usable text layer: only 0/1 text regions could be read from the PDF text layer (0% < 50% threshold; 1 of 1 pages: no text layer (a scanned page)). This looks like a scanned PDF, or one whose fonts carry no usable text, and needs an OCR backend. Use --ocr paddle for local OCR, --ocr-url for your server or --ocr anthropic to send page images to Anthropic. See https://bibr.org/guides/scans/
+  ✗ scan.pdf: no usable text layer: only 0/1 text regions could be read from the PDF text layer (0% < 50% threshold; 1 of 1 pages: no text layer (a scanned page)). This looks like a scanned PDF, or one whose fonts carry no usable text, and needs an OCR backend. Use --ocr local to read it on this computer, --ocr-url for your server or --ocr anthropic to send page images to Anthropic. See https://bibr.org/guides/scans/
          A scanned PDF needs an OCR backend; see which can run here with: bibr doctor
 ```
 
@@ -20,7 +20,7 @@ The command exits with status 1.
 
 **Fix.** Try a copy with selectable text or choose one of these ways.
 
-- **Local OCR.** Run `bibr chew scan.pdf --standard --ocr paddle` to read
+- **Local OCR.** Run `bibr chew scan.pdf --standard --ocr local` to read
   the page images with a local OCR model and extract metadata without LLM
   checks. [Read scanned PDFs](../guides/scans.md) shows what to install first, and
   how long a page takes with and without a graphics card.

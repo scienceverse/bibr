@@ -104,7 +104,7 @@ If the demo says **This PDF is a scan, so the demo can't read it**, try a
 copy with selectable text. For an image-only PDF, choose optical character
 recognition (OCR). The public Space has no OCR backend.
 
-- **On your computer**, start with `bibr demo --standard --ocr paddle` to
+- **On your computer**, start with `bibr demo --standard --ocr local` to
   add local OCR without LLM checks. Run `bibr doctor` to check your setup.
   See [Read scanned PDFs](scans.md).
 - **In Colab**, choose an OCR backend in the first cell of the

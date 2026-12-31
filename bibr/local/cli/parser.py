@@ -214,6 +214,7 @@ def _describe_usage_error(parser: argparse.ArgumentParser, message: str) -> tupl
 
 #: Every ``--ocr`` value. The help text groups them; argparse checks against this.
 OCR_BACKEND_CHOICES = [
+    "local",
     "paddle",
     "paddle-vllm",
     "paddle-sglang",
@@ -231,6 +232,13 @@ OCR_BACKEND_CHOICES = [
 ]
 
 LLM_BACKEND_CHOICES = ["cloud", "local", "vllm", "vllm-mlx", "rapid-mlx", "llama-cpp", "llmster"]
+
+
+def _ocr_backend(name: str) -> str:
+    """Read an ``--ocr`` value; ``local`` is the plain name of the automatic selector."""
+    from bibr.ocr.registry import requested_backend
+
+    return requested_backend(name)
 
 
 def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
@@ -402,15 +410,17 @@ def _add_pipeline_options(parser: argparse.ArgumentParser) -> None:
         "--ocr",
         nargs="?",
         const="auto",
+        type=_ocr_backend,
         choices=[*OCR_BACKEND_CHOICES, "auto"],
         metavar="BACKEND",
         default=None,
         help=(
-            "Use OCR_BACKEND or paddle. Does not enable the LLM. "
+            "Read page images with OCR: with OCR_BACKEND, or local if none is set. Does "
+            "not enable the LLM. local: a model on this computer; bibr picks PaddleOCR-VL "
+            "or GLM-OCR to suit it ('paddle' means the same). anthropic, "
+            "gemini, openai: a cloud vision model (page images leave this machine). "
             "text-layer: no OCR model, reads born-digital PDFs (and eligible searchable "
-            "scans; image-only scans are refused). paddle: automatic local selector "
-            "(chooses PaddleOCR-VL or GLM-OCR for this hardware/runtime). anthropic, "
-            "gemini, openai: a cloud vision model (page images leave this machine). A "
+            "scans; image-only scans are refused). A "
             "specific runtime: paddle-vllm, paddle-sglang, paddle-rapid-mlx, paddle-mlx-vlm, "
             "paddle-http, glm, glm-llama, glm-rapid-mlx, glm-http."
         ),
@@ -913,6 +923,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--ocr",
         nargs="?",
         const="auto",
+        type=_ocr_backend,
         choices=[*OCR_BACKEND_CHOICES, "auto"],
         metavar="BACKEND",
         default=None,
@@ -1121,6 +1132,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--ocr",
         nargs="?",
         const="auto",
+        type=_ocr_backend,
         choices=[*OCR_BACKEND_CHOICES, "auto"],
         metavar="BACKEND",
         help="Also the model that reads scanned PDFs",

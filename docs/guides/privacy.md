@@ -23,7 +23,7 @@ bibr chew paper.pdf --standard --no-ocr --no-crossref -o paper.json
 - **`--standard`** turns off LLM checks for this run. An explicit OCR option
   still applies, and `--standard` alone leaves enrichment settings in effect.
 - **`--no-ocr`** reads the PDF's own text. For an image-only scan, replace this
-  with `--ocr paddle` to use [local OCR](scans.md#on-your-computer). Check that
+  with `--ocr local` to use [local OCR](scans.md#on-your-computer). Check that
   `OCR_CONSENSUS_BACKEND` is unset so no second service receives scanned regions.
 - **`--no-crossref`** disables enrichment even if `CROSSREF_ENRICH=true` is saved.
 - **Offline use.** `bibr models download` fetches all models, so that no paper needs
@@ -55,7 +55,7 @@ with cloud OCR.
 | Setup | What is sent | Where |
 |---|---|---|
 | Default local extraction with no OCR service, LLM or enrichment | Nothing from the paper | — |
-| A local OCR or LLM server that bibr starts (`--ocr paddle`, `--llm local`, `--llm vllm`) | OCR receives page images and the LLM receives text | A server on your computer |
+| A local OCR or LLM server that bibr starts (`--ocr local`, `--llm local`, `--llm vllm`) | OCR receives page images and the LLM receives text | A server on your computer |
 | A server you specify (`--ocr-url`, `OCR_BASE_URL` with an HTTP backend, `OCR_VISION_BASE_URL` with `--ocr openai`, or `LLM_BASE_URL` with `LLM_PROVIDER=openai`) | OCR receives page images and the LLM receives text | The server at that address |
 | Dedicated reference parser (`REF_LLM_BASE_URL` and `REF_LLM_MODEL`) | Printed references selected for parsing or review | The configured reference server |
 | A cloud OCR model (`--ocr anthropic`, `gemini` or `openai`, also as `OCR_BACKEND`, `OCR_CONSENSUS_BACKEND` or `OCR_ESCALATION_BACKEND`) | Images of the paper's pages, or parts of them | The OCR provider |

@@ -113,6 +113,6 @@ jobs:
       - name: Read a scan twice
         run: |
           for run in first second; do
-            bibr chew tests/fixtures/scanned_sample.pdf --ocr paddle -o "${run}.json"
+            bibr chew tests/fixtures/scanned_sample.pdf --ocr local -o "${run}.json"
             grep -q "This is an image-only page" "${run}.json"
           done

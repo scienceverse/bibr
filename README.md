@@ -185,11 +185,11 @@ both for **bibr XL**. With the default settings, these commands select each comb
 | Command | PDF reader | Metadata extraction |
 | --- | --- | --- |
 | `bibr chew paper.pdf` | Text layer | Local models |
-| `bibr chew scan.pdf --ocr` | Configured OCR or automatic Paddle | Local models |
+| `bibr chew scan.pdf --ocr` | Configured OCR or a local model | Local models |
 | `bibr chew paper.pdf --llm` | Text layer | With LLM checks |
 | `bibr chew scan.pdf --xl` | Same as `--ocr --llm` | With LLM checks |
 
-You can name a backend, for example `--llm local` or `--ocr paddle`.
+You can name a backend, for example `--llm local` or `--ocr local`.
 A saved `OCR_BACKEND` also applies to LLM runs. Use `--no-ocr` to force the
 text layer. The older `--no-llm` requests structure only (skipping authors and references
 for PDF and DOCX inputs, while keeping preparsed metadata from JATS XML, HTML,

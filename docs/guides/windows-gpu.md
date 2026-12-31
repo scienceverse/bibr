@@ -7,12 +7,12 @@ without a GPU (see the [quickstart](../getting-started/quickstart.md)).
 
 Use this guide to set up a local model or speed up extraction.
 
-- **Read scans.** `bibr chew scan.pdf --standard --ocr paddle` adds optical
+- **Read scans.** `bibr chew scan.pdf --standard --ocr local` adds optical
   character recognition (OCR), which reads text from page images.
   [Read scanned PDFs](scans.md) has the steps for each system, with or without a
   graphics card.
 - **Check uncertain fields.** `bibr chew paper.pdf --llm local` uses a local
-  language model. Add `--ocr paddle` if you also need local OCR.
+  language model. Add `--ocr local` if you also need local OCR.
 - **Accelerate standard mode.** The `gpu` extra runs bibr's own models
   on an NVIDIA card ([Linux setup](#nvidia-on-linux)).
 
@@ -29,7 +29,7 @@ local plan it picks these runtimes:
 | Linux, NVIDIA GPU (Ampere or newer), 10–11 GB | PaddleOCR-VL on vLLM, or GLM-OCR on llama.cpp when setup finds a suitable CUDA `llama-server` | 4B W4A16 on vLLM, or the 4B GGUF build on llama.cpp in that case |
 | Linux, NVIDIA GPU with 5–9 GB, or older than Ampere with 5 GB or more | GLM-OCR on llama.cpp (`glm-llama`) | 4B GGUF build on llama.cpp |
 | Apple Silicon Mac | PaddleOCR-VL on Rapid-MLX or MLX-VLM, with GLM-OCR fallbacks | 4B 8-bit MLX build on Rapid-MLX, else vllm-mlx (experimental) |
-| No NVIDIA GPU, or one below 5 GB | none in the plan. `--ocr paddle` works with llama.cpp, at [one to three minutes a page](scans.md#how-long-it-takes) | a hosted model (Claude Haiku 5.5) or a server you run |
+| No NVIDIA GPU, or one below 5 GB | none in the plan. `--ocr local` works with llama.cpp, at [one to three minutes a page](scans.md#how-long-it-takes) | a hosted model (Claude Haiku 5.5) or a server you run |
 
 The GGUF build is Q8_0 on cards from 7 GB and Q4_K_M below. "Ampere or newer"
 means compute capability 8.0 or higher (RTX 30-series and later); vLLM serves
@@ -185,7 +185,7 @@ LLM
 OCR
   ✓ OCR backend: text-layer — no OCR model; born-digital PDFs are read from
     their embedded text layer
-  ✓ Scanned PDFs: add --ocr paddle to read them with a local model (glm-llama
+  ✓ Scanned PDFs: add --ocr local to read them with a local model (glm-llama
     can start here)
 Pipeline
   ✓ Device: cpu
@@ -244,7 +244,7 @@ GPU.
 - `--memory aggressive` loads one model at a time, at the cost of speed.
 - Keep OCR local and use a hosted LLM: choose it in `bibr setup --advanced`.
 - [Read scans](scans.md) without any LLM: add an OCR backend to a standard run, for
-  example `bibr chew scan.pdf --standard --ocr paddle` (the automatic local OCR selector).
+  example `bibr chew scan.pdf --standard --ocr local` (the automatic local OCR selector).
 - Point bibr at a GPU server you run: `--ocr-url` for OCR; see
   [Ollama and your own server](configuration.md#ollama-and-your-own-server) for
   an LLM server.
