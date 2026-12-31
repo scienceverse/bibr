@@ -26,10 +26,10 @@ bibr chew paper.pdf --standard --no-ocr --no-crossref -o paper.json
   with `--ocr paddle` to use [local OCR](scans.md#on-your-computer). Check that
   `OCR_CONSENSUS_BACKEND` is unset so no second service receives scanned regions.
 - **`--no-crossref`** disables enrichment even if `CROSSREF_ENRICH=true` is saved.
-- **Offline use.** Download the models first using a non-confidential example that
-  has a table and an equation. bibr downloads the models for these two only when a
-  PDF needs them. Set `HF_HUB_OFFLINE=1` to use the local Hugging Face cache. This
-  controls Hub downloads only. It leaves OCR, LLM and enrichment choices unchanged.
+- **Offline use.** `bibr models download` fetches all models, so that no paper needs
+  the internet later. See [Work without internet](offline.md). The setting
+  `HF_HUB_OFFLINE` controls model downloads only. It leaves OCR, LLM and enrichment
+  choices unchanged.
 
 Use `bibr config show --sources` to check settings inherited from your shell
 and `.env` files. [Configuration](configuration.md#pick-a-mode) explains how
@@ -128,8 +128,15 @@ some lookups.
   bibr finds credentials. A saved cloud `OCR_BACKEND` can send page images
   even with `PIPELINE_MODE=standard`.
 
-bibr has no usage reporting of its own. It turns off the usage statistics of
-the vLLM servers it starts (`VLLM_NO_USAGE_STATS`, unless you set that variable
-yourself). A vLLM server you run yourself keeps vLLM's default.
-The web demo turns off Gradio's analytics (`GRADIO_ANALYTICS_ENABLED`) unless
-you set that variable yourself.
+bibr has no usage reporting of its own, and turns off that of the programs it
+builds on:
+
+- **ONNX Runtime**, which runs the local models, by default reports to Microsoft
+  which models it opens, how fast they run, its errors and the operating system,
+  with an identifier of the computer. bibr sets `ORT_DISABLE_TELEMETRY=1` before it
+  loads ONNX Runtime. bibr 0.9.6 and earlier did not: set the variable yourself there.
+- **vLLM** servers that bibr starts (`VLLM_NO_USAGE_STATS`). A vLLM server you run
+  yourself keeps vLLM's default.
+- **Gradio**, in the web demo (`GRADIO_ANALYTICS_ENABLED`).
+
+If you have set one of these variables yourself, bibr leaves it as it is.
