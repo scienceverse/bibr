@@ -375,7 +375,7 @@ def test_the_public_version_reads_a_scan_on_every_system() -> None:
     read = next(step["run"] for step in job["steps"] if step["name"] == "Read a scan twice")
     # The second start fails when the first one leaves a server behind.
     assert "for run in first second" in read
-    assert "--ocr paddle" in read
+    assert "--ocr local" in read
 
 
 def test_release_reads_the_sample_paper_with_the_wheel_before_it_is_uploaded() -> None:

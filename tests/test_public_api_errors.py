@@ -188,7 +188,7 @@ def test_scan_refusal_uses_the_library_option_names():
     worded = _library_wording(message, "scan_needs_ocr")
     assert "https://bibr.org/guides/scans/" in worded
     assert "--ocr" not in worded
-    assert 'ocr="anthropic"' in worded and 'ocr="paddle"' in worded and "ocr_url=" in worded
+    assert 'ocr="anthropic"' in worded and 'ocr="local"' in worded and "ocr_url=" in worded
     # Other failures are left as they are.
     assert _library_wording(message, "ocr_failed") == message
 

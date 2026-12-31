@@ -117,7 +117,7 @@ async def test_a_scanned_pdf_is_explained_on_the_page(monkeypatch, tmp_path, _de
     assert "scan.pdf" in card
     # The restart option names the flag; bibr's own message (with its flags) does not show.
     assert "bibr demo --ocr anthropic" in card
-    assert "--ocr paddle" not in card
+    assert "--ocr local" not in card
     assert "https://bibr.org/guides/demo/#scanned-pdfs" in card
     assert "https://colab.research.google.com" in card
     tabs = next(c for c in updates if isinstance(c, gr.Tabs))

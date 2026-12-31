@@ -62,7 +62,7 @@ ordinary computers (on a Mac with an Apple chip it is
 Open a new terminal and run `bibr doctor`. Look for this line:
 
 ```text
-✓ Scanned PDFs: add --ocr paddle to read them with a local model (glm-llama can start here)
+✓ Scanned PDFs: add --ocr local to read them with a local model (glm-llama can start here)
 ```
 
 On a Mac with an Apple chip the name in brackets is `paddle-mlx-vlm`. If the line says that
@@ -71,7 +71,7 @@ local OCR is not set up, it also says what is missing.
 ### 3. Read a scan
 
 ```bash
-bibr chew scan.pdf --ocr paddle -o scan.json
+bibr chew scan.pdf --ocr local -o scan.json
 ```
 
 The first scan takes longer, because bibr downloads the model that reads scans (1 to 2 GB).
@@ -81,7 +81,7 @@ For a folder of scans, use [a batch run](batch.md). You can stop it and go on la
 the same command:
 
 ```bash
-bibr batch my-scans --ocr paddle --out results
+bibr batch my-scans --ocr local --out results
 ```
 
 ## How long it takes

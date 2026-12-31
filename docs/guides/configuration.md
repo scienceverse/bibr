@@ -49,16 +49,16 @@ combinations.
 
 **Override saved settings for one run**
 
-- `--ocr` uses the configured OCR backend or the automatic `paddle` selector
+- `--ocr` uses the configured OCR backend, or a model on your computer
   if no backend is set or the setting is `text-layer`. Name a specific
-  backend with `--ocr paddle` or `--ocr anthropic`. Use `--no-ocr` to read
+  backend with `--ocr local` or `--ocr anthropic`. Use `--no-ocr` to read
   selectable text even when OCR is configured.
 - `--llm` requests the configured LLM. It does not by itself start OCR.
   A saved OCR backend or XL preset still applies. Use `--llm --no-ocr`
   to keep the PDF text layer, or `--xl` to request both OCR and LLM checks.
 - `--standard` overrides a saved XL plan and resets the PDF reader to the
   text layer unless you supply an explicit OCR option. For example,
-  `--standard --ocr paddle` reads scans with local OCR and skips LLM checks.
+  `--standard --ocr local` reads scans with local OCR and skips LLM checks.
   `--standard` rejects conflicting LLM flags. Enrichment remains independent.
 - `--no-llm` requests structure only. It skips inline statistics, citation
   linking and enrichment. For PDFs and Word documents it also skips authors. It
@@ -103,15 +103,15 @@ needs, follow [Read scanned PDFs](scans.md).
 | Request or runtime | When it's used |
 |---|---|
 | `text-layer` | Reads embedded text without a GPU or OCR server. Use `--no-ocr` or `--ocr text-layer` to force this for a run. If fewer than half of the text regions are readable, bibr reports `scan_needs_ocr`. See [Known limitations](../limitations.md#the-text-layer-route-cannot-read-image-only-scans). |
-| `paddle` | Automatic selector, the default in XL mode. Linux x86_64 with an NVIDIA GPU that has at least 8 GB of memory and compute capability 8.0 or higher (Ampere or newer): `paddle-vllm`, then `glm-llama`. Other Linux machines, and runs whose LLM uses `llama-cpp`: `glm-llama`. Apple Silicon: `paddle-rapid-mlx`, `paddle-mlx-vlm`, `glm-rapid-mlx`, then `glm-llama`. Windows: `glm-llama`. |
+| `local` | Automatic selector, the default in XL mode. bibr picks the first runtime of the list that can start on your computer. `paddle`, its older name, means the same. Linux x86_64 with an NVIDIA GPU that has at least 8 GB of memory and compute capability 8.0 or higher (Ampere or newer): `paddle-vllm`, then `glm-llama`. Other Linux machines, and runs whose LLM uses `llama-cpp`: `glm-llama`. Apple Silicon: `paddle-rapid-mlx`, `paddle-mlx-vlm`, `glm-rapid-mlx`, then `glm-llama`. Windows: `glm-llama`. |
 | `paddle-vllm` | Explicit managed PaddleOCR-VL-1.8 vLLM runtime on Linux/CUDA. |
 | `paddle-rapid-mlx` / `paddle-mlx-vlm` | Explicit PaddleOCR-VL-1.8 Apple-Silicon runtimes. Both use the quantized `mlx-community/PaddleOCR-VL-1.8-8bit` default. |
 | `paddle-http` | Explicit external Paddle server, addressed by the served alias `paddle-ocr-vl-1.8`. |
-| `glm-rapid-mlx`, `glm-llama`, `glm-http` | Explicit GLM-OCR compatibility choices. They are also the ordered startup fallback candidates for `paddle` where listed above. The older `glm-mlx` (vllm-mlx) backend is disabled and refuses to start; use `glm-rapid-mlx`. |
+| `glm-rapid-mlx`, `glm-llama`, `glm-http` | Explicit GLM-OCR compatibility choices. They are also the ordered startup fallback candidates for `local` where listed above. The older `glm-mlx` (vllm-mlx) backend is disabled and refuses to start; use `glm-rapid-mlx`. |
 | `gemini` / `openai` / `anthropic` | Vision-LLM OCR via a cloud provider — no local GPU needed, useful for a laptop or a low-resource box. Page images leave your machine. |
 
 `OCR_FALLBACK_TO_TEXT_LAYER` decides what happens when no runtime of the
-automatic `paddle` selector can start on the machine (no NVIDIA GPU for vLLM,
+automatic `local` selector can start on the machine (no NVIDIA GPU for vLLM,
 no llama.cpp, no Apple Silicon for MLX; checked without starting one). `off`
 (the default) stops with an error. `auto` warns once, reads born-digital PDFs
 from their text layer as `text-layer` does, and marks each export
@@ -126,7 +126,7 @@ to the configured VLM OCR backend (falling back to the native table with
 `OCR_TEXT_LAYER_FALLBACK` if OCR fails or returns blank). Its OCR cache entries
 are keyed separately from full-page OCR.
 
-The `paddle` selector's fallback between candidates is **startup-only**: a
+The `local` selector's fallback between candidates is **startup-only**: a
 candidate must construct and pass its
 readiness check before it is selected. Once one has started, bibr records its
 identity and does not silently send failed individual OCR requests to GLM.
@@ -163,11 +163,11 @@ TLS, explicitly set `OCR_ALLOW_INSECURE_HTTP=true`; loopback HTTP is allowed.
 
 ### Model and profile overrides
 
-The automatic Paddle-first selector is:
+The automatic selector, which tries PaddleOCR-VL first, is:
 
 ```bash
 # .env
-OCR_BACKEND=paddle
+OCR_BACKEND=local
 ```
 
 Do not combine this automatic selector with global `OCR_MODEL` or
@@ -296,7 +296,7 @@ Silicon when that executable is available, otherwise vllm-mlx; llama.cpp on
 Windows, CUDA cards below 10 GB and CUDA cards older than Ampere (compute
 capability below 8.0); and vLLM on other Linux/CUDA systems with at least
 10 GB (or when VRAM detection is unavailable). To add local OCR as well, use
-`--llm local --ocr paddle`. This combination usually matches the local plan
+`--llm local --ocr local`. This combination usually matches the local plan
 from `bibr setup`, with one exception on 10–11 GB cards (see
 [choosing an extraction model](extraction-models.md#on-10-and-11-gb-cards)).
 Explicit choices are `vllm`, `vllm-mlx`, `rapid-mlx`, `llama-cpp`, and `llmster`.

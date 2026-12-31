@@ -393,7 +393,7 @@ def test_doctor_says_that_a_scan_can_be_read_here(monkeypatch):
     kind, message, _ = rec.calls[-1]
     assert kind == "ok"
     assert message == (
-        "Scanned PDFs: add --ocr paddle to read them with a local model (glm-llama can start here)"
+        "Scanned PDFs: add --ocr local to read them with a local model (glm-llama can start here)"
     )
 
 
@@ -418,7 +418,7 @@ def test_doctor_names_what_reading_a_scan_lacks_here(monkeypatch):
     assert message.startswith("Scanned PDFs: local OCR is not set up (optional). ")
     assert "llama.cpp is not installed. Install it." in message
     assert message.endswith("Step by step: https://bibr.org/guides/scans/")
-    assert "--ocr paddle" not in message
+    assert "--ocr local" not in message
 
 
 def test_doctor_reports_the_text_layer_for_a_fast_run_that_chose_no_route(monkeypatch):

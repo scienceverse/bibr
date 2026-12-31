@@ -172,13 +172,14 @@ def resolve_ocr_request(
     from bibr.ocr.registry import (
         TEXT_LAYER_BACKEND,
         ocr_route_chosen,
+        requested_backend,
         resolve_url_backend,
         url_request,
     )
 
     if ocr is False or ocr == TEXT_LAYER_BACKEND:
         return TEXT_LAYER_BACKEND, requested is not False
-    backend = ocr if isinstance(ocr, str) else None
+    backend = requested_backend(ocr) if isinstance(ocr, str) else None
     configured = settings.ocr.backend if "backend" in settings.ocr.model_fields_set else None
     if requested is None:
         requested = ocr is True or ocr_route_chosen(

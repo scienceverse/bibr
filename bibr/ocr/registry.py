@@ -55,14 +55,14 @@ TEXT_LAYER_MODEL = "pdf-text-layer"
 #: The routes that read a scanned PDF, named wherever the text layer cannot
 #: (the refusal of a scan, ``bibr doctor``).
 SCAN_NEEDS_OCR_ROUTES = (
-    "an OCR backend. Use --ocr paddle for local OCR, --ocr-url for your server "
+    "an OCR backend. Use --ocr local to read it on this computer, --ocr-url for your server "
     "or --ocr anthropic to send page images to Anthropic. "
     "See https://bibr.org/guides/scans/"
 )
 
 #: Python callers pass options instead of command-line flags.
 SCAN_NEEDS_OCR_ROUTES_LIBRARY = (
-    'an OCR backend. Use ocr="paddle" for local OCR, ocr_url="..." for your server '
+    'an OCR backend. Use ocr="local" to read it on this computer, ocr_url="..." for your server '
     'or ocr="anthropic" to send page images to Anthropic. '
     "See https://bibr.org/guides/scans/"
 )
@@ -72,10 +72,11 @@ SCAN_NEEDS_OCR_ROUTES_LIBRARY = (
 LOCAL_OCR_SETUP_URL = "https://bibr.org/guides/scans/"
 
 #: The OCR backend names a caller can ask for (``bibr.chew(ocr=...)``,
-#: ``bibr chew --ocr``): the automatic ``paddle`` selector, the ``glm`` alias,
-#: the concrete runtimes, the cloud vision backends and the text layer. These
-#: are the names an error lists.
+#: ``bibr chew --ocr``): the automatic ``paddle`` selector under both its names,
+#: the ``glm`` alias, the concrete runtimes, the cloud vision backends and the
+#: text layer. These are the names an error lists.
 OCR_BACKEND_NAMES = (
+    "local",
     "paddle",
     "paddle-vllm",
     "paddle-sglang",
@@ -95,6 +96,16 @@ OCR_BACKEND_NAMES = (
 #: Accepted as well, but not offered: older spellings (``http``, ``glm-local``),
 #: a runtime the CLI does not list (``glm-mlx``) and serve's own client.
 _OTHER_ACCEPTED_OCR_BACKENDS = frozenset({"http", "glm-local", "glm-mlx", "serve-http"})
+
+
+def requested_backend(name: str) -> str:
+    """The backend that *name* asks for: ``local`` is the automatic ``paddle`` selector.
+
+    ``local`` goes with ``--llm local`` and says what people want to know, that
+    the pages stay on their computer. Every entrance (command line, library,
+    settings) translates it here, so the code behind them knows one name.
+    """
+    return "paddle" if name == "local" else name
 
 
 def check_backend_request(name: str | None, *, option: str = "ocr") -> None:

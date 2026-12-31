@@ -1413,7 +1413,7 @@ def test_check_explicit_paddle_vllm_fails_without_a_gpu(monkeypatch):
             "fail",
             "OCR backend: paddle-vllm — cannot start here: no NVIDIA GPU detected "
             "(paddle-vllm needs CUDA)",
-            "Set OCR_BACKEND=paddle to use the local runtime this machine supports, "
+            "Set OCR_BACKEND=local to use the local runtime this machine supports, "
             "or use an external or cloud OCR backend.",
         )
     ]
