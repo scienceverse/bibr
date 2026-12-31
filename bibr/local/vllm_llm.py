@@ -255,6 +255,7 @@ class VllmLlmServer:
         reading the share was sized from, else read now.
         """
         from bibr.local import vllm_speculative
+        from bibr.local.llm_models import registry_server_args
         from bibr.local.vllm_share import _last_flag_value
 
         share: float | None = mem_fraction
@@ -281,7 +282,8 @@ class VllmLlmServer:
             sleep_mode=self._sleep_mode,
         )
         logger.info("Managed vLLM LLM speculative decoding: %s", choice.describe())
-        return choice.server_args()
+        served = [*registry_server_args(self._model), *user_args]
+        return choice.server_args(_last_flag_value(served, "--revision"))
 
     def _share_from_free_memory(
         self, cap: float, *, swaps_with_ocr: bool

@@ -131,6 +131,21 @@ def vllm_sleep_mode_enabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+def use_cached_models_without_hub(env: dict[str, str]) -> None:
+    """Set offline mode in *env*, a server's environment, when Hugging Face cannot be reached.
+
+    vLLM and SGLang ask it for the files of a model at each start, also when the cache
+    has all of them, and give up without an answer.
+    """
+    from bibr.utils import hf_cache
+
+    if not hf_cache.hub_offline():
+        if hf_cache.hub_answers():
+            return
+        logger.info("Hugging Face does not answer: the server uses the models on this computer")
+    env["HF_HUB_OFFLINE"] = "1"
+
+
 def vllm_server_env(api_key: str, *, enable_sleep_mode: bool = False) -> dict[str, str]:
     """Environment for a managed vLLM server: its key, venv bin on PATH, and usage stats off.
 
@@ -154,6 +169,7 @@ def vllm_server_env(api_key: str, *, enable_sleep_mode: bool = False) -> dict[st
         env["PATH"] = f"{bin_dir}{os.pathsep}{current_path}" if current_path else bin_dir
     if enable_sleep_mode:
         env["VLLM_SERVER_DEV_MODE"] = "1"
+    use_cached_models_without_hub(env)
     return env
 
 

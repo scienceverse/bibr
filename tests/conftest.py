@@ -257,6 +257,15 @@ def _fake_pinned_download(repo_id, files, revision, cache_dir):
 
 
 @pytest.fixture(autouse=True)
+def _no_question_to_the_hub(monkeypatch):
+    """Before a vLLM or SGLang server starts, bibr asks whether Hugging Face answers.
+
+    It always does here. tests/local/test_servers_without_hub.py patches the answer.
+    """
+    monkeypatch.setattr("bibr.utils.hf_cache.hub_answers", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def _no_pinned_build_downloads(monkeypatch, request):
     """Pinned registry builds resolve to paths in a fake Hugging Face cache.
 

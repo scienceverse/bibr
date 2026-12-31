@@ -37,12 +37,18 @@ class SpeculativeConfig:
     drafter: str | None = None
     drafter_revision: str | None = None
 
-    def server_args(self) -> tuple[str, ...]:
-        """The vLLM flags for this config."""
+    def server_args(self, revision: str | None = None) -> tuple[str, ...]:
+        """The vLLM flags for this config, for a model served at *revision*.
+
+        ``mtp`` drafts with layers of the model itself. vLLM loads them in a second
+        pass that ignores ``--revision`` and takes the repository's ``main``.
+        """
         config: dict[str, object] = {"method": self.method}
         if self.drafter is not None:
             config["model"] = self.drafter
             config["revision"] = self.drafter_revision
+        elif revision is not None:
+            config["revision"] = revision
         config["num_speculative_tokens"] = self.num_speculative_tokens
         return (
             "--speculative-config",

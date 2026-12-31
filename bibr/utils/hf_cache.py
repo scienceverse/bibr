@@ -22,6 +22,9 @@ _name_download_bars = False
 
 _WINDOWS_SYMLINK_PRIVILEGE_ERROR = 1314
 
+#: What to do when ``HF_HUB_OFFLINE`` is set and a model is not on this computer.
+FETCH_MODELS_HINT = "Turn it off once and run: bibr models download"
+
 
 def disable_hf_cache_symlinks_on_windows() -> None:
     """Force copy-based HF Hub cache entries on Windows.
@@ -176,3 +179,19 @@ def hub_offline() -> bool:
     except ImportError:
         return False
     return bool(getattr(constants, "HF_HUB_OFFLINE", False))
+
+
+def hub_answers() -> bool:
+    """Whether the Hub can be reached, through the same proxy as a download.
+
+    An error it sends counts as an answer (a mirror may refuse this request), unless
+    it is a fault of its own.
+    """
+    try:
+        from huggingface_hub import constants
+        from huggingface_hub.utils import get_session
+
+        return bool(get_session().head(constants.ENDPOINT, timeout=5.0).status_code < 500)
+    except Exception as exc:  # noqa: BLE001 — whatever kept the answer away keeps files away too
+        logger.debug("No answer from the Hub: %s", exc)
+        return False
