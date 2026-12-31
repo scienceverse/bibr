@@ -39,11 +39,11 @@ class TestNullProgress:
 
 
 class TestRichProgress:
-    def _make(self, stages=None):
+    def _make(self, stages=None, **options):
         # Direct stderr-bound Console output to a buffer for inspection
         from rich.console import Console
 
-        rp = RichProgress(stages=stages)
+        rp = RichProgress(stages=stages, **options)
         rp._console = Console(file=StringIO(), force_terminal=False, no_color=True)
         return rp
 
@@ -75,12 +75,17 @@ class TestRichProgress:
         assert rp._console.file.getvalue() == ""
 
     def test_stage_start_logs_position(self):
-        rp = self._make(stages=["validate", "ocr"])
-        rp.stage_start("ocr", detail="42 regions")
+        rp = self._make(stages=["validate", "ocr"], name_files=True)
+        rp.stage_start("ocr", detail="paper [1].pdf")
         out = rp._console.file.getvalue()
         assert "[2/2]" in out
         assert "Reading text (OCR)" in out
-        assert "42 regions" in out
+        assert "paper [1].pdf" in out
+
+    def test_a_run_over_one_paper_does_not_repeat_its_name(self):
+        rp = self._make(stages=["validate", "ocr"])
+        rp.stage_start("ocr", detail="paper.pdf")
+        assert "paper.pdf" not in rp._console.file.getvalue()
 
     def test_stage_start_unknown_stage_silent(self):
         rp = self._make(stages=["validate"])

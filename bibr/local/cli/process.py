@@ -33,6 +33,7 @@ from bibr.local.cli.run_config import (
     resolve_run_config,
 )
 from bibr.processing_warnings import INCOMPLETE_PARTS, WarningCode
+from bibr.utils.current_paper import several_papers
 from bibr.validation import payload_validation
 
 if TYPE_CHECKING:
@@ -572,6 +573,7 @@ class ChunkProcessor:
         progress = RichProgress(
             stages=stages_for_files(self.active_stages, (state.path for state in file_states)),
             labels=self.stage_labels,
+            name_files=self.is_batch,
         )
         try:
             await self.pipeline.process_chunk(file_states, progress=progress)
@@ -676,6 +678,7 @@ async def _run_process(args) -> None:
     else:
         files, missing_count = _collect_files(args.input)
 
+    ui.started()
     # The dry-run plan carries the same facts in full.
     if not args.dry_run:
         console.print(_format_run_summary(config), soft_wrap=True)
@@ -985,6 +988,7 @@ async def _run_process(args) -> None:
             soft_wrap=True,
         )
 
+    several_papers(is_batch)
     total_t0 = time.monotonic()
     processed = 0
     errors = missing_count
@@ -1002,10 +1006,7 @@ async def _run_process(args) -> None:
         active_stages=active_stages,
         output_path=None if bundle_archive else output_path,
         json_kwargs=json_kwargs,
-        # No OCR model runs on the text-layer route; the stage only reads the PDF.
-        stage_labels=(
-            {"ocr": "Reading the PDF text layer"} if config.ocr_backend == "text-layer" else None
-        ),
+        stage_labels=config.stage_labels(),
         companion_pdfs=companion_pdfs or None,
         output_ext=output_ext,
         archive_options=archive_options,

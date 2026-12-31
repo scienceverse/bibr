@@ -20,9 +20,14 @@ from bibr.batch.ledger import (
     fell_back_on_override,
 )
 from bibr.pipeline.stages.export import _OVERLAPPED_TIMINGS
-from bibr.processing_warnings import WarningCode
+from bibr.processing_warnings import INCOMPLETE_PARTS, WarningCode
 
 TOP_WARNINGS = 10
+# Papers the table names for each part that may be missing; the JSON has them all.
+NAMED_PAPERS = 5
+
+# Steps whose name in the code says little, or is wrong for a run without an OCR model.
+STAGE_NAMES = {"ocr": "reading", "parse_segment": "parsing"}
 
 # Warning codes that describe the run, not a problem with the paper: older
 # fast/lite exports recorded LLM_SKIPPED on every paper. Kept so reports over
@@ -72,6 +77,9 @@ WARNING_PHRASES = {
     "ROR_MATCHING_TIMEOUT": "ROR timed out",
     "ROR_MATCHING_FAILED": "ROR failed",
     "MODEL_OVERRIDE_INFERENCE_FAILED": "overridden model failed",
+    "PUBLICATION_DATE_COMPLETED": "publication date completed",
+    "STATEMENT_TAGGER": "statement found by its content",
+    "STATEMENT_LEXICAL_FALLBACK": "statement found by its wording",
 }
 
 
@@ -202,6 +210,7 @@ def compute_report(
     warning_counts: dict[str, int] = {}
     expected_counts: dict[str, int] = {}
     papers_with_warnings = 0
+    incomplete: dict[str, list[str]] = {}
     for row in ok_latest:
         warnings = row.get("warnings")
         if not isinstance(warnings, Mapping):
@@ -218,6 +227,10 @@ def compute_report(
                 target[str(key)] = target.get(str(key), 0) + int(n)
                 if str(key) in EXPECTED_WARNINGS:
                     expected += int(n)
+                part = INCOMPLETE_PARTS.get(str(key))
+                name = str(row.get("paper_id"))
+                if part and name not in incomplete.setdefault(part, []):
+                    incomplete[part].append(name)
         if count - expected > 0:
             papers_with_warnings += 1
     top_warnings = sorted(warning_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:TOP_WARNINGS]
@@ -269,6 +282,8 @@ def compute_report(
         "references": {
             "total": total_refs,
             "matched": total_matched,
+            # Whether any run looked the references up; without that, none can match.
+            "looked_up": total_matched > 0 or "enrich" in stage_totals,
             "match_rate": _round(total_matched / total_refs) if total_refs else None,
             "mean_per_paper": _round(total_refs / len(refs)) if refs else None,
         },
@@ -285,6 +300,11 @@ def compute_report(
                 {"warning": key, "count": count}
                 for key, count in sorted(expected_counts.items(), key=lambda kv: (-kv[1], kv[0]))
             ],
+            # Papers that may lack content, by the part (INCOMPLETE_PARTS).
+            "incomplete": {
+                "papers": len({name for names in incomplete.values() for name in names}),
+                "parts": incomplete,
+            },
         },
     }
 
@@ -299,6 +319,31 @@ def _round(value: float | None, digits: int = 3) -> float | None:
 
 def _fmt_seconds(value: float | None) -> str:
     return "—" if value is None else f"{value:.1f}s"
+
+
+def _fmt_length(seconds: float) -> str:
+    """A length of time in the two units that fit it: 43 s, 12 min 30 s, 18 h 12 min, 2 d 3 h."""
+    left = round(seconds)
+    if left < 60:
+        return f"{left} s"
+    for large, big, small, unit in ((3600, 60, 1, "min s"), (86400, 3600, 60, "h min")):
+        if left < large:
+            first, second = unit.split()
+            return f"{left // big} {first} {left % big // small} {second}"
+    return f"{left // 86400} d {left % 86400 // 3600} h"
+
+
+def _fmt_window(started_at: str, finished_at: str) -> str:
+    """When a run started and ended on this computer's clock, and how long that is."""
+    start, end = (datetime.fromisoformat(at).astimezone() for at in (started_at, finished_at))
+    until = f"{end:%H:%M:%S}" if start.date() == end.date() else f"{end:%Y-%m-%d %H:%M:%S}"
+    length = _fmt_length((end - start).total_seconds())
+    return f"{start:%Y-%m-%d %H:%M:%S} → {until} ({length})"
+
+
+def _fmt_names(names: Sequence[str]) -> str:
+    more = len(names) - NAMED_PAPERS
+    return ", ".join(names[:NAMED_PAPERS]) + (f" and {more} more" if more > 0 else "")
 
 
 def _fmt_counts(counts: Mapping[str, int], *, limit: int | None = None) -> str:
@@ -373,7 +418,7 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
         rows.append(
             (
                 "window",
-                f"{window['started_at']} → {window['finished_at']} ({window['hours']:.2f} h)",
+                _fmt_window(window["started_at"], window["finished_at"]),
             )
         )
     tp = report["throughput_per_hour"]
@@ -385,8 +430,12 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
             f"max {_fmt_seconds(latency['max'])} (n={latency['n']})",
         )
     )
-    # Stages under half a percent (a text-layer run's ocr) would print as 0%.
-    shares = {stage: pct for stage, pct in report["stage_shares_pct"].items() if pct >= 0.5}
+    # Stages under half a percent would print as 0%.
+    shares = {
+        STAGE_NAMES.get(stage, stage): pct
+        for stage, pct in report["stage_shares_pct"].items()
+        if pct >= 0.5
+    }
     rows.append(
         (
             "stage share",
@@ -394,20 +443,24 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
         )
     )
     mean_tokens = tokens["mean_per_paper"]
-    rows.append(
-        (
-            "llm tokens",
-            f"{tokens['total']:,} total"
-            + (f" · {mean_tokens:,.0f} / paper" if mean_tokens is not None else ""),
+    if tokens["total"]:
+        rows.append(
+            (
+                "llm tokens",
+                f"{tokens['total']:,} total"
+                + (f" · {mean_tokens:,.0f} / paper" if mean_tokens is not None else ""),
+            )
         )
-    )
     rate = refs["match_rate"]
     mean_refs = refs["mean_per_paper"]
+    matched = ""
+    if refs.get("looked_up", True):
+        share = f" ({rate * 100:.0f}%)" if rate is not None else ""
+        matched = f" · {refs['matched']:,} matched{share}"
     rows.append(
         (
             "references",
-            f"{refs['total']:,} refs · {refs['matched']:,} matched"
-            + (f" ({rate * 100:.0f}%)" if rate is not None else "")
+            f"{refs['total']:,} refs{matched}"
             + (f" · {mean_refs:.1f} / paper" if mean_refs is not None else ""),
         )
     )
@@ -415,10 +468,18 @@ def render_report(report: Mapping[str, Any], *, title: str = "bibr batch report"
     if failures["by_failed_stage"]:
         failure_text += f" | stage: {_fmt_counts(failures['by_failed_stage'])}"
     rows.append(("failures", failure_text))
+    gaps = warnings.get("incomplete") or {"papers": 0, "parts": {}}
+    if gaps["papers"]:
+        missing = " · ".join(
+            f"{part}: {_fmt_names(names)}" for part, names in gaps["parts"].items()
+        )
+        rows.append(
+            ("gaps", f"{gaps['papers']} {_papers(gaps['papers'])} may lack content · {missing}")
+        )
     n_warned = warnings["papers_with_warnings"]
     rows.append(
         (
-            "warnings",
+            "notes",
             f"{n_warned} {_papers(n_warned)}"
             + (
                 " · "

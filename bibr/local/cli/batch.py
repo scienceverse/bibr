@@ -84,6 +84,7 @@ def _local_summary(config: Any) -> list[str]:
         _dry_run_mode_label,
         _dry_run_ref_strategies,
     )
+    from bibr.run_mode import describe_ref_strategies
 
     seg, parse = _dry_run_ref_strategies(config)
     model = config.ocr_model or config.ocr_summary_model or "(resolved at startup)"
@@ -91,7 +92,7 @@ def _local_summary(config: Any) -> list[str]:
         f"mode {_dry_run_mode_label(config)}",
         f"ocr {config.ocr_backend} {ui.SEP} {model}",
         f"llm {_dry_run_llm_label(config)}",
-        f"refs {'disabled (--no-llm)' if config.no_llm else f'seg {seg} {ui.SEP} parse {parse}'}",
+        f"refs {'disabled (--no-llm)' if config.no_llm else describe_ref_strategies(seg, parse)}",
     ]
     enrich = _dry_run_enrichment_lines(config, parse)
     lines.append(f"crossref {enrich[0].split(': ', 1)[-1]}")
@@ -279,6 +280,7 @@ def _local_options(args: Any, console: Any) -> Any:
         chew_options=chew_options_from_config(config),
         batch_size=config.chunk_size,
         stages=config.active_stages(),
+        stage_labels=config.stage_labels(),
         summary=_local_summary(config),
         downloads=lambda files: download_plan_lines(config, files),
         preflight=preflight,
@@ -388,4 +390,5 @@ def _run_batch(args: Any) -> int:
         options.local = _local_options(args, console)
         if options.local is None:
             return 2
+    ui.started()
     return run_batch(options, console=console)

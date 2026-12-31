@@ -10,6 +10,7 @@ from dataclasses import asdict, is_dataclass
 from typing import TYPE_CHECKING
 
 from bibr.processing_warnings import ProcessingWarning, WarningCode
+from bibr.utils.current_paper import note_paper
 
 if TYPE_CHECKING:
     from bibr.paper import Paper
@@ -322,6 +323,7 @@ class ExportStage:
     async def run(self, ctx: PipelineContext) -> None:
         ctx.progress.stage_start(self.name)
         for fs in ctx.alive():
+            note_paper(fs.path.name)
             try:
                 sink = getattr(fs, "artifact_sink", None)
                 core_hash = getattr(fs, "core_sha256", None)
@@ -453,6 +455,7 @@ class ExportStage:
                     except Exception:  # noqa: BLE001 - preserve originating export failure
                         logger.warning("Failed to persist export failure receipt", exc_info=True)
             finally:
+                note_paper(None)
                 fs.free_all()
         ctx.progress.stage_end(self.name)
 

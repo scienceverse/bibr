@@ -124,14 +124,14 @@ def test_an_unmapped_code_is_shown_as_it_is_and_no_warnings_is_plain():
     report = compute_report([_row("a", warnings={"count": 1, "codes": {"SOME_NEW_CODE": 1}})])
     assert "SOME_NEW_CODE ×1" in render_report(report)
     clean = render_report(compute_report([_row("a", warnings={"count": 0, "codes": {}})]))
-    assert "warnings     0 papers" in clean
+    assert "notes        0 papers" in clean
 
 
 def test_stages_that_round_to_zero_are_left_out():
     rows = [_row("a", stage_times={"parse_segment": 99.8, "ocr": 0.2})]
     text = render_report(compute_report(rows))
-    assert "parse_segment 100%" in text
-    assert "ocr 0%" not in text
+    assert "parsing 100%" in text
+    assert "reading 0%" not in text
 
 
 def test_a_resume_after_an_update_says_who_read_the_finished_papers(

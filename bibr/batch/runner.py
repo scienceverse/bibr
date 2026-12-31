@@ -58,6 +58,7 @@ from bibr.batch.manifest import (
     Discovery,
     assign_paper_ids,
     discover_inputs,
+    sha256_if_readable,
 )
 from bibr.batch.publication import (
     PENDING_FILENAME,
@@ -93,6 +94,8 @@ class LocalOptions:
     chew_options: dict[str, Any] = field(default_factory=dict)
     batch_size: int = 0
     stages: list[str] | None = None
+    # Steps whose name differs in this run (no OCR model reads a text layer).
+    stage_labels: dict[str, str] | None = None
     summary: list[str] = field(default_factory=list)
     # The plan's lines on the models still to be downloaded; nothing is fetched.
     downloads: Callable[[Sequence[Path]], list[str]] | None = None
@@ -463,6 +466,7 @@ class WarmChewMany:
         # Failures are printed on the command line: keep the CLI's --ocr wording.
         self._chewer._library_wording = False
         self._stages = local.stages
+        self._stage_labels = local.stage_labels
         self._companion_pdfs: dict[Path, Path] = {}
         self._started_pdfium_pool = False
 
@@ -492,12 +496,16 @@ class WarmChewMany:
         """Whether :meth:`run_overlapped` may start a chunk before the last one ends."""
         return bool(self._chewer._settings.pipeline.overlap_chunks)
 
-    def _progress(self) -> Any:
+    def _progress(self, paths: Sequence[Path]) -> Any:
         if not self._stages:
             return None
-        from bibr.pipeline.progress import RichProgress
+        from bibr.pipeline.progress import RichProgress, stages_for_files
 
-        return RichProgress(stages=self._stages)
+        return RichProgress(
+            stages=stages_for_files(self._stages, paths),
+            labels=self._stage_labels,
+            name_files=True,
+        )
 
     @staticmethod
     def _accepts_pair_pdf(fn: Any) -> bool:
@@ -518,12 +526,12 @@ class WarmChewMany:
                 lambda: self._chewer._achew_batch_with_companions(
                     list(paths),
                     batch_size=batch_size,
-                    progress=self._progress(),
+                    progress=self._progress(paths),
                     companion_pdfs=self._companion_pdfs,
                 )
             )
             return list(paired)
-        kwargs: dict[str, Any] = {"batch_size": batch_size, "progress": self._progress()}
+        kwargs: dict[str, Any] = {"batch_size": batch_size, "progress": self._progress(paths)}
         if self._accepts_pair_pdf(self._chewer.chew):
             kwargs["pair_pdf"] = False
         result = self._chewer.chew(list(paths), **kwargs)
@@ -546,11 +554,11 @@ class WarmChewMany:
                 paired = await chewer._achew_batch_with_companions(
                     list(paths),
                     batch_size=batch_size,
-                    progress=self._progress(),
+                    progress=self._progress(paths),
                     companion_pdfs=companions,
                 )
                 return list(paired)
-            kwargs: dict[str, Any] = {"batch_size": batch_size, "progress": self._progress()}
+            kwargs: dict[str, Any] = {"batch_size": batch_size, "progress": self._progress(paths)}
             if self._accepts_pair_pdf(chewer.achew):
                 kwargs["pair_pdf"] = False
             result = await chewer.achew(list(paths), **kwargs)
@@ -1137,8 +1145,12 @@ def run_batch(
     stop: Any = None,
 ) -> int:
     """Execute one ``bibr batch`` run end to end; returns the process exit code."""
-    from bibr.local.cli import ui
+    from rich.markup import escape
 
+    from bibr.local.cli import ui
+    from bibr.utils.current_paper import several_papers
+
+    several_papers()
     if console is None:
         from rich.console import Console
 
@@ -1180,8 +1192,6 @@ def run_batch(
         )
 
     def try_plan() -> BatchPlan | None:
-        from rich.markup import escape
-
         try:
             return build_plan(options, ledger, discovery=discovery)
         except (OSError, ValueError) as exc:
@@ -1209,6 +1219,14 @@ def run_batch(
         except OutDirBusy as exc:
             ui.error(console, f"{exc}.", hint="Wait for it to finish, or pass another --out.")
             return EXIT_USAGE
+        except OSError as exc:
+            reason = exc.strerror or type(exc).__name__
+            ui.error(
+                console,
+                f"Cannot write to {escape(str(options.out))}: {escape(reason)}",
+                hint="Pass a folder in which you may save files as --out.",
+            )
+            return EXIT_USAGE
         if before != plan_state() or journal.exists():
             # A previous holder could have published without appending a verdict.
             plan = try_plan()
@@ -1225,8 +1243,6 @@ def run_batch(
                     remove_staging(options.out)
             return _execute(options, plan, ledger, console=console, transport=transport, stop=stop)
         except OSError as exc:
-            from rich.markup import escape
-
             ui.error(console, f"Batch stopped after an I/O error: {escape(str(exc))}")
             return EXIT_FAILURES
 
@@ -1249,6 +1265,8 @@ def _execute(
     stop: Any,
 ) -> int:
     """The run itself, under ``<out>/.lock``: execute, ledger, report."""
+    from rich.markup import escape
+
     from bibr.local.artifacts import atomic_write_json
     from bibr.local.cli import ui
 
@@ -1319,8 +1337,6 @@ def _execute(
     fell_back: list[str] = []
 
     def show_verdict(entry: dict[str, Any]) -> None:
-        from rich.markup import escape
-
         nonlocal n_ok, n_failed, n_not_finished, n_interrupted, done
         paper_id = entry["paper_id"]
         error_code = entry.get("error_code")
@@ -1458,6 +1474,8 @@ def _execute(
     )
     if options.remote is None and (note := _other_versions(plan, ledger, bibr_version())):
         ui.warn(console, note)
+    for note in _same_file_lines(plan.to_run):
+        ui.warn(console, escape(note))
 
     reason = "completed"
     interrupted = False
@@ -1530,8 +1548,6 @@ def _execute(
                 batch_size = _auto_batch_size(memory_mode)
 
             def on_chunk(index: int, total_chunks: int, chunk: Sequence[BatchItem]) -> None:
-                from rich.markup import escape
-
                 if total_chunks > 1:
                     console.print(f"\n[bold]Chunk {index}/{total_chunks}[/bold]")
                 for item in chunk:
@@ -1605,8 +1621,6 @@ def _execute(
         from bibr.export.corpus import ShardedJsonlZstReport
 
         if isinstance(output_report, ShardedJsonlZstReport) and output_report.papers:
-            from rich.markup import escape
-
             n_shards = len(output_report.shards)
             ui.ok(
                 console,
@@ -1618,8 +1632,6 @@ def _execute(
         from bibr.export.archive import ShardedArchiveReport
 
         if isinstance(output_report, ShardedArchiveReport) and output_report.papers:
-            from rich.markup import escape
-
             n_shards = len(output_report.shards)
             ui.ok(
                 console,
@@ -1661,8 +1673,6 @@ def _execute(
             console.print(f"  {override_capped_text(capped)}", markup=False, soft_wrap=True)
 
     if fatal:
-        from rich.markup import escape
-
         ui.error(console, escape(fatal))
         return EXIT_USAGE
     if interrupted or reason == "stopped":
@@ -1693,6 +1703,27 @@ def _other_versions(plan: BatchPlan, ledger: Ledger, current: str) -> str | None
         f"{', '.join(sorted(by_version))}, and this is {current}. "
         "--force reads every paper again."
     )
+
+
+def _same_file_lines(items: Sequence[BatchItem]) -> list[str]:
+    """One line for each file that this run reads more than once, under several names."""
+    by_size: dict[int, list[BatchItem]] = {}
+    for item in items:
+        with contextlib.suppress(OSError):
+            by_size.setdefault(item.path.stat().st_size, []).append(item)
+    by_content: dict[str, list[str]] = {}
+    for same_size in by_size.values():
+        # Only files of one length can be the same file, so few are read here.
+        for item in same_size if len(same_size) > 1 else ():
+            if sha := item.sha256 or sha256_if_readable(item.path):
+                by_content.setdefault(sha, []).append(item.path.name)
+    count = {2: "twice"}
+    return [
+        f"the same file under {len(names)} names, read "
+        f"{count.get(len(names), f'{len(names)} times')}: {_names(names)}"
+        for names in by_content.values()
+        if len(names) > 1
+    ]
 
 
 def _nothing_to_do(plan: BatchPlan) -> str:

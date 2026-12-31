@@ -17,6 +17,7 @@ from bibr.clients.skipped import SkippedLlmClient, is_skipped, note_skipped
 from bibr.exceptions import LlmCallError, ModelOverrideError, ProcessingError
 from bibr.field_states import FieldScope
 from bibr.processing_warnings import ProcessingWarning, WarningCode
+from bibr.utils.current_paper import note_paper
 from bibr.utils.semaphore import clamped_semaphore
 from bibr.utils.text import NAME_CHAR_CLS
 
@@ -3086,6 +3087,7 @@ class PostParseStage:
             from bibr.pipeline.stages.parse_segment import paper_key
             from bibr.utils.model_overrides import paper_scope
 
+            note_paper(fs.path.name)
             async with sem:
                 if fs.contents is None:
                     raise RuntimeError("Paper contents missing after parsing")
