@@ -68,6 +68,7 @@ nav:
       - Python library: guides/library.md
       - R and Metacheck: guides/r.md
       - Batch runs: guides/batch.md
+      - Scanned PDFs: guides/scans.md
       - MCP server: guides/mcp.md
       - Extraction models: guides/extraction-models.md
       - Configuration: guides/configuration.md

@@ -10,7 +10,7 @@ In a uv project, prefix each command with `uv run`.
 ## A scanned PDF stops with "no usable text layer"
 
 ```text
-  ✗ scan.pdf: no usable text layer: only 0/1 text regions could be read from the PDF text layer (0% < 50% threshold; 1 of 1 pages: no text layer (a scanned page)). This looks like a scanned PDF, or one whose fonts carry no usable text, and needs an OCR backend. Use --ocr paddle for local OCR, --ocr-url for your server or --ocr anthropic to send page images to Anthropic. See https://bibr.org/guides/configuration/#ocr-backends
+  ✗ scan.pdf: no usable text layer: only 0/1 text regions could be read from the PDF text layer (0% < 50% threshold; 1 of 1 pages: no text layer (a scanned page)). This looks like a scanned PDF, or one whose fonts carry no usable text, and needs an OCR backend. Use --ocr paddle for local OCR, --ocr-url for your server or --ocr anthropic to send page images to Anthropic. See https://bibr.org/guides/scans/
          A scanned PDF needs an OCR backend; see which can run here with: bibr doctor
 ```
 
@@ -18,11 +18,12 @@ In a uv project, prefix each command with `uv run`.
 only page images. A PDF with broken font encoding can produce the same error.
 The command exits with status 1.
 
-**Fix.** Try a copy with selectable text or choose an [OCR backend](../guides/configuration.md#ocr-backends).
+**Fix.** Try a copy with selectable text or choose one of these ways.
 
 - **Local OCR.** Run `bibr chew scan.pdf --standard --ocr paddle` to read
   the page images with a local OCR model and extract metadata without LLM
-  checks. See [Windows and GPU setups](../guides/windows-gpu.md).
+  checks. [Read scanned PDFs](../guides/scans.md) shows what to install first, and
+  how long a page takes with and without a graphics card.
 - **Your server.** Point `--ocr-url` at an [OCR server you run](../guides/deployment.md).
 - **Cloud OCR.** For example, install the `anthropic` extra, set
   `ANTHROPIC_API_KEY` and run `bibr chew scan.pdf --ocr anthropic`.
@@ -39,7 +40,8 @@ Word, JATS, HTML and ePub files never need OCR.
 
 ```text
   ✗ No local OCR runtime can start on this machine for PDF input:
-  - glm-llama: llama.cpp is not installed. Install a CUDA (or Vulkan) build of llama.cpp from https://github.com/ggml-org/llama.cpp/releases (extract so `llama-server` is on PATH), or build from source with GGML_CUDA=ON. CPU-only builds work but are very slow for OCR/LLM.
+  - glm-llama: llama.cpp is not installed. Install with: curl -LsSf https://llama.app/install.sh | sh  (llama.cpp's own installer).
+Setup, step by step: https://bibr.org/guides/scans/
 Alternatives: point --ocr-url at an external OCR server, use a cloud vision backend (--ocr gemini|openai|anthropic), or read born-digital PDFs from their text layer without OCR (--ocr text-layer, or OCR_FALLBACK_TO_TEXT_LAYER=auto).
 ```
 
@@ -51,9 +53,9 @@ OCR. `--llm` alone leaves the default PDF reader on the text layer.
 
 **Fix.** For a PDF with selectable text, add `--no-ocr`. To keep authors
 and references without LLM checks, use `--standard`. Check
-`bibr config show --sources` for unexpected settings. For scans, see
-[local OCR setup](../guides/windows-gpu.md) or
-[alternative OCR backends](../guides/configuration.md#ocr-backends).
+`bibr config show --sources` for unexpected settings. For scans, follow
+[Read scanned PDFs](../guides/scans.md) or choose another
+[OCR backend](../guides/configuration.md#ocr-backends).
 
 ## A run uses XL mode when you expected standard mode
 

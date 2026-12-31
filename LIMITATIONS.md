@@ -319,8 +319,9 @@ and 47 for bibr 0.8.0 with an OCR model and the LLM. Under an 8 GB memory limit,
 a standard batch of 60 papers peaked at 4.7 GB.
 
 On a computer with only a CPU, scanned PDFs, and the automatic OCR that XL mode
-starts, need llama.cpp (which is slow there), your own OCR and model server, or
-cloud processing. Word, JATS, HTML and ePub files need no OCR.
+starts, need llama.cpp (which takes [one to three minutes a page](https://bibr.org/guides/scans/#how-long-it-takes)
+there), your own OCR and model server, or cloud processing. Word, JATS, HTML and ePub
+files need no OCR.
 
 **Found a paper bibr gets wrong?** Please tell us with the
 [wrong-extraction form](https://github.com/scienceverse/bibr/issues/new?template=wrong-extraction.yml).

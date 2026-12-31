@@ -122,6 +122,9 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   Med. 2026, 15, 9498") and the notes of the first and last pages. Standard mode left the volume
   empty in two of three papers; the licence was found in a third of the open-access papers, now in
   nearly all. `SELF_CITATION_METADATA=false` turns the running heads off.
+- **Help with scans.** `bibr doctor` says whether this computer can read scanned PDFs and, if not, what is
+  missing. The new page [Read scanned PDFs](https://bibr.org/guides/scans/) has the steps for Windows,
+  macOS and Linux and shows how long a page takes. You do not need a graphics card.
 - An example export for programs that read bibr's JSON, with the values they should get from it:
   `valid/reader_contract.json` and `expected/reader_contract.json` in
   `tests/fixtures/schema_conformance/`.
@@ -369,6 +372,16 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   scan reader itself: with a new release of one of its parts, the reader never got ready.
 - **Scans with llama.cpp**, on computers without a large NVIDIA card. bibr sends one region of a page at
   a time. More of them only waited for each other, ran into the time limit and had to be read twice.
+- **Scans with the program `llama`**, which the installer of llama.cpp gives you. Since 17 December it
+  starts a service of its own in the background. The service went on after bibr had finished, so bibr read
+  one scan and refused the next. bibr now runs the server alone, and leaves nothing behind.
+- `bibr setup` accepts current CUDA builds of llama.cpp again on Linux cards with 10 or 11 GB. They print
+  their version before their build number, and bibr took them for build 1.
+- While the server for scans or for the language model starts, bibr says once a minute that it is still
+  waiting. The first start downloads a model, and the run looked stuck.
+- A message about a missing part names the command for your installation, such as
+  `uv tool install --python 3.13 "bibr[torch]"`. It named `uv sync`, which works only in a copy of the
+  source code. For Rapid-MLX on a Mac it named `pip`, which macOS does not have.
 - The first run announces what it downloads: the version of each model that this bibr uses, and not the
   models that only some papers need. "First run: downloading 2 models" came back on every run, and after
   an update half of the download was missing from the list.

@@ -94,7 +94,8 @@ Without an OCR setting, bibr reads the PDF's own text layer by default.
 `--xl` and `--ocr` request automatic local OCR unless you choose a backend.
 A saved `OCR_BACKEND`, `OCR_MODEL` or `OCR_PROFILE` also selects an OCR route.
 `OCR_BASE_URL` alone selects none, except in `bibr serve`, where it selects the
-OCR server at that address. `bibr doctor` checks your setup.
+OCR server at that address. `bibr doctor` checks your setup. To install what local OCR
+needs, follow [Read scanned PDFs](scans.md).
 
 | Request or runtime | When it's used |
 |---|---|

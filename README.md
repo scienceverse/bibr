@@ -72,9 +72,9 @@ no LLM and no API key.
   `~/.cache/bibr/ort_opt`, and the Python packages take about 0.55 GB.
 - **Scanned PDF?** Standard mode reads the text layer that a born-digital PDF carries
   (and can automatically recover eligible searchable scans that carry an embedded OCR
-  text layer). An image-only scan has none and needs OCR (`--ocr` or `--xl`). For that you need an NVIDIA GPU or
-  Apple Silicon, an OCR server of your own, or a cloud provider's key; a CPU alone is
-  very slow. See [Troubleshooting](https://bibr.org/getting-started/troubleshooting/).
+  text layer). An image-only scan has none and needs OCR (`--ocr` or `--xl`). It can run on
+  your computer after [one more install](https://bibr.org/guides/scans/): a page takes
+  about 8 seconds on a small NVIDIA card and about a minute on a laptop without one.
   Word, JATS, HTML and ePub files need no OCR.
 
 ## What you get

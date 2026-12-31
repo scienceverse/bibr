@@ -9,16 +9,12 @@ Use this guide to set up a local model or speed up extraction.
 
 - **Read scans.** `bibr chew scan.pdf --standard --ocr paddle` adds optical
   character recognition (OCR), which reads text from page images.
+  [Read scanned PDFs](scans.md) has the steps for each system, with or without a
+  graphics card.
 - **Check uncertain fields.** `bibr chew paper.pdf --llm local` uses a local
   language model. Add `--ocr paddle` if you also need local OCR.
 - **Accelerate standard mode.** The `gpu` extra runs bibr's own models
   on an NVIDIA card ([Linux setup](#nvidia-on-linux)).
-
-If you only have a few scans, `--ocr-url` points at an OCR server you run
-and `--ocr anthropic` sends page images to Anthropic. For non-confidential
-files, you can also choose an OCR backend in the
-[Colab notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb).
-Check [what leaves your machine](privacy.md) before choosing a service.
 
 ## What bibr runs on your hardware
 
@@ -33,7 +29,7 @@ local plan it picks these runtimes:
 | Linux, NVIDIA GPU (Ampere or newer), 10–11 GB | PaddleOCR-VL on vLLM, or GLM-OCR on llama.cpp when setup finds a suitable CUDA `llama-server` | 4B W4A16 on vLLM, or the 4B GGUF build on llama.cpp in that case |
 | Linux, NVIDIA GPU with 5–9 GB, or older than Ampere with 5 GB or more | GLM-OCR on llama.cpp (`glm-llama`) | 4B GGUF build on llama.cpp |
 | Apple Silicon Mac | PaddleOCR-VL on Rapid-MLX or MLX-VLM, with GLM-OCR fallbacks | 4B 8-bit MLX build on Rapid-MLX, else vllm-mlx (experimental) |
-| No NVIDIA GPU, or one below 5 GB | none recommended: cloud OCR or an OCR server you run | a hosted model (Claude Haiku 5.5) or a server you run |
+| No NVIDIA GPU, or one below 5 GB | none in the plan. `--ocr paddle` works with llama.cpp, at [one to three minutes a page](scans.md#how-long-it-takes) | a hosted model (Claude Haiku 5.5) or a server you run |
 
 The GGUF build is Q8_0 on cards from 7 GB and Q4_K_M below. "Ampere or newer"
 means compute capability 8.0 or higher (RTX 30-series and later); vLLM serves
@@ -140,16 +136,24 @@ install them:
 On cards below 10 GB, and on cards older than Ampere, OCR and the LLM run on
 llama.cpp instead, which you install yourself:
 
-1. Install a CUDA (or Vulkan) build of llama.cpp from the
-   [releases](https://github.com/ggml-org/llama.cpp/releases), or build it from
-   source with `GGML_CUDA=ON` (see the
-   [upstream build instructions](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md)).
-   A CPU-only build works but is very slow.
-2. Put `llama-server` on your `PATH`.
+1. Run the installer of llama.cpp:
+
+    ```bash
+    curl -LsSf https://llama.app/install.sh | sh
+    ```
+
+    It picks the CUDA build when your NVIDIA driver works, and puts the program
+    `llama` into `~/.local/bin`. You can also take a CUDA (or Vulkan) build from the
+    [releases](https://github.com/ggml-org/llama.cpp/releases), or build it from
+    source with `GGML_CUDA=ON` (see the
+    [upstream build instructions](https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md)),
+    and put `llama-server` on your `PATH`.
+2. Run `bibr doctor`. It warns when llama.cpp is a build for the CPU only, which is very
+   slow for a language model.
 3. Run `bibr setup`, answer no to keeping standard mode, and accept the local XL plan.
 
 On a 10 or 11 GB card (Ampere or newer), setup runs both models on llama.cpp
-only when it finds a CUDA build of `llama-server` of build 11282 or newer on
+only when it finds a CUDA build of llama.cpp of build 11282 or newer on
 your `PATH`, and says which one it found; otherwise it uses vLLM. After setup
 picked llama.cpp there, run plain `bibr chew`, not `--llm local`: that would
 start vLLM, which cannot serve the GGUF build. See
@@ -180,7 +184,9 @@ LLM
   ✓ LLM: not used in standard mode (no provider or key checked)
 OCR
   ✓ OCR backend: text-layer — no OCR model; born-digital PDFs are read from
-    their embedded text layer. A scanned PDF needs an OCR backend. ...
+    their embedded text layer
+  ✓ Scanned PDFs: add --ocr paddle to read them with a local model (glm-llama
+    can start here)
 Pipeline
   ✓ Device: cpu
   ✓ ONNX Runtime: CPU build 1.31.0
@@ -189,7 +195,7 @@ Pipeline
 After a local setup, the OCR and LLM lines check llama.cpp, vLLM or MLX. For
 llama.cpp, look for these:
 
-- `llama.cpp not installed`: `llama-server` is not on your `PATH`.
+- `llama.cpp not installed`: neither `llama-server` nor `llama` is on your `PATH`.
 - `llama.cpp looks CPU-only (no CUDA/Metal/Vulkan backend)`: replace it with
   a GPU build.
 - `Vulkan build on an NVIDIA GPU — a CUDA build is faster`: the winget build;
@@ -237,8 +243,8 @@ GPU.
   decide whether a model starts.
 - `--memory aggressive` loads one model at a time, at the cost of speed.
 - Keep OCR local and use a hosted LLM: choose it in `bibr setup --advanced`.
-- Read scans without any LLM: add an OCR backend to a standard run, for example
-  `bibr chew scan.pdf --standard --ocr paddle` (the automatic local OCR selector).
+- [Read scans](scans.md) without any LLM: add an OCR backend to a standard run, for
+  example `bibr chew scan.pdf --standard --ocr paddle` (the automatic local OCR selector).
 - Point bibr at a GPU server you run: `--ocr-url` for OCR; see
   [Ollama and your own server](configuration.md#ollama-and-your-own-server) for
   an LLM server.

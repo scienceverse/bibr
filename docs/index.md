@@ -89,8 +89,8 @@ bibr inspect sample.json
 ```
 
 The [quickstart](getting-started/quickstart.md) shows how to check the results
-and export references. For [scanned PDFs](guides/configuration.md#ocr-backends),
-choose an OCR backend. Check [what leaves your machine](guides/privacy.md)
+and export references. For [scanned PDFs](guides/scans.md),
+add an OCR model. Check [what leaves your machine](guides/privacy.md)
 before using external services.
 
 **bibr is in alpha.** Check important fields against the paper. Evaluation is

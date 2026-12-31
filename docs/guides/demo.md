@@ -105,7 +105,7 @@ recognition (OCR). The public Space has no OCR backend.
 
 - **On your computer**, start with `bibr demo --standard --ocr paddle` to
   add local OCR without LLM checks. Run `bibr doctor` to check your setup.
-  See [Windows and GPU setups](windows-gpu.md).
+  See [Read scanned PDFs](scans.md).
 - **In Colab**, choose an OCR backend in the first cell of the
   [notebook](https://colab.research.google.com/github/scienceverse/bibr/blob/main/notebooks/colab_quickstart.ipynb)
   before running it. Use non-confidential files.
