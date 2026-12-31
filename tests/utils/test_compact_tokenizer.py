@@ -505,6 +505,19 @@ def test_compact_bpe_partial_byte_fallback_and_duplicate_merge_parity(tmp_path: 
         tok_dup.close()
 
 
+@pytest.mark.parametrize("kind", ["CompactBPETokenizer", "CompactUnigramTokenizer"])
+def test_a_tokenizer_left_over_at_exit_is_closed_without_a_message(kind, monkeypatch) -> None:
+    """Python clears a module's names at exit, before it deletes the last objects."""
+    from bibr.utils import compact_tokenizer
+
+    closed = []
+    tokenizer = object.__new__(getattr(compact_tokenizer, kind))
+    monkeypatch.setattr(type(tokenizer), "close", lambda self: closed.append(True))
+    monkeypatch.setattr(compact_tokenizer, "contextlib", None)
+    tokenizer.__del__()
+    assert closed == [True]
+
+
 def test_compact_shared_tokenizer_thread_safety(tmp_path: Path, monkeypatch) -> None:
     """Concurrent threads sharing one CompactBPETokenizer with distinct views never race."""
     monkeypatch.setattr(ot, "_PARSED_TOKENIZER_CACHE", ot.OrderedDict())

@@ -873,9 +873,11 @@ def _print_dry_run_plan(
     profile_label = config.ocr_profile or candidates[0].profile or "none (no OCR model)"
     out.print(f"  OCR profile: {escape(profile_label)}")
     out.print(ui.kv("llm", _dry_run_llm_label(config)))
+    from bibr.run_mode import describe_ref_strategies
+
     refs_value = "disabled (--no-llm)"
     if not config.no_llm:
-        refs_value = f"seg {seg_strategy} {ui.SEP} parse {parse_strategy}"
+        refs_value = describe_ref_strategies(seg_strategy, parse_strategy)
     out.print(ui.kv("refs", refs_value))
     enrich_lines = _dry_run_enrichment_lines(config, parse_strategy)
     crossref_value = enrich_lines[0].split(": ", 1)[-1]

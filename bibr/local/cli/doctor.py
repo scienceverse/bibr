@@ -625,14 +625,14 @@ def _check_ref_strategies(ok, fail, settings=None) -> None:
     """Doctor check: resolved reference strategies, plus ML deps when needed."""
     import importlib.util
 
-    from bibr.run_mode import resolve_ref_strategies
+    from bibr.run_mode import describe_ref_strategies, resolve_ref_strategies
 
     seg_strategy, parse_strategy = resolve_ref_strategies(settings=settings)
     if parse_strategy == "off":
         # No segmentation or parsing runs at all — no deps to verify.
         ok("References: extraction disabled (parse=off)")
         return
-    label = f"References: seg={seg_strategy}, parse={parse_strategy}"
+    label = f"References: {describe_ref_strategies(seg_strategy, parse_strategy)}"
     from bibr.config import Settings
 
     torch_missing = importlib.util.find_spec("torch") is None

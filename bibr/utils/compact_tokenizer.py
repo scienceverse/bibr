@@ -1657,8 +1657,11 @@ class CompactUnigramTokenizer:
             self._fh = None
 
     def __del__(self) -> None:
-        with contextlib.suppress(Exception):
+        # Not contextlib.suppress: at exit the module's names are gone before the object.
+        try:  # noqa: SIM105
             self.close()
+        except Exception:  # noqa: BLE001, S110
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -2409,8 +2412,11 @@ class CompactBPETokenizer:
             self._fh = None
 
     def __del__(self) -> None:
-        with contextlib.suppress(Exception):
+        # Not contextlib.suppress: at exit the module's names are gone before the object.
+        try:  # noqa: SIM105
             self.close()
+        except Exception:  # noqa: BLE001, S110
+            pass
 
 
 # ---------------------------------------------------------------------------

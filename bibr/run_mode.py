@@ -202,6 +202,22 @@ def resolve_ocr_request(
     return TEXT_LAYER_BACKEND, False
 
 
+def describe_ref_strategies(seg: str, parse: str) -> str:
+    """The two strategies of :func:`resolve_ref_strategies` in words, for people to read."""
+    if parse == "off":
+        return "not read (off)"
+    own = "bibr's own model"
+    splitter = "the LLM" if seg == "llm" else own
+    reader = {"ref-llm": "the reference LLM"}.get(parse, "the LLM")
+    if parse not in LLM_PARSE_STRATEGIES:
+        reader = own
+    if splitter != reader:
+        who = f"split by {splitter}, read by {reader}"
+    else:
+        who = f"{own}s" if reader == own else reader
+    return f"{who} ({seg}, {parse})"
+
+
 def resolve_ref_strategies(
     seg_override: str | None = None,
     parse_override: str | None = None,

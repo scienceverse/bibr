@@ -597,11 +597,11 @@ def _build_server(upload_stores: list["UploadStore"]) -> BibrServer:
         except ModuleNotFoundError as e:
             if e.name and e.name.split(".")[0] == "mcp":
                 from bibr.exceptions import ConfigurationError
+                from bibr.utils.extras import install_hint
 
                 raise ConfigurationError(
-                    "MCP_ENABLED=true requires the optional 'mcp' dependency — install "
-                    "it with: uv tool install 'bibr[mcp]' "
-                    "(in a source checkout: uv sync --extra mcp)."
+                    "MCP_ENABLED=true requires the optional 'mcp' dependency. "
+                    f"Install it with: {install_hint('mcp')}"
                 ) from e
             raise
         mount_mcp(
@@ -964,11 +964,11 @@ def require_serve_extra() -> None:
     ]
     if missing:
         from bibr.exceptions import ConfigurationError
+        from bibr.utils.extras import install_hint
 
         raise ConfigurationError(
-            f"bibr serve needs the optional 'serve' dependencies (missing: {', '.join(missing)}) "
-            "— install them with: uv tool install 'bibr[serve]' "
-            "(in a source checkout: uv sync --extra serve; with pip: pip install 'bibr[serve]')."
+            f"bibr serve needs the optional 'serve' dependencies (missing: {', '.join(missing)}). "
+            f"Install them with: {install_hint('serve')}"
         )
 
 

@@ -170,14 +170,15 @@ def main():
         gradio.Blocks  # noqa: B018
     except (ImportError, AttributeError):
         from rich.console import Console
+        from rich.markup import escape
 
         from bibr.local.cli import ui
+        from bibr.utils.extras import install_hint
 
         ui.error(
             Console(stderr=True),
             "The web demo needs Gradio, which is not installed.",
-            hint="Add the demo extra: [cyan]uv tool install 'bibr\\[demo]'[/cyan] if bibr is "
-            "installed as a tool, or [cyan]uv add 'bibr\\[demo]'[/cyan] in a uv project.",
+            hint=f"Add the demo extra: {escape(install_hint('demo'))}",
         )
         sys.exit(1)
 

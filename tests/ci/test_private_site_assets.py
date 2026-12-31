@@ -51,7 +51,9 @@ def test_mkdocs_copies_site_policy_assets(tmp_path: Path) -> None:
         ROOT / "docs" / "robots.txt"
     ).read_text(encoding="utf-8")
     assert not (site_dir / "_headers").exists()
-    assert "🦫" in (site_dir / "assets/logo.svg").read_text(encoding="utf-8")
+    # The logo is drawn: an emoji in it is an empty box where no font has that emoji.
+    logo = (site_dir / "assets/logo.svg").read_text(encoding="utf-8")
+    assert "<path" in logo and "<text" not in logo
 
     # A strict build can still succeed when Markdown splits nested HTML.
     # Check that every tab still pairs an excerpt with its actual JSON record.
