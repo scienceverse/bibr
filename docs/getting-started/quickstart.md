@@ -72,7 +72,7 @@ bibr references sample.json -o refs.bib
 ```
 
 This writes ten entries in BibTeX. Use `refs.ris` for RIS or `refs.json`
-for CSL-JSON.
+for CSL-JSON. Zotero imports all three.
 
 **List the statistics** with their sentences for Excel or LibreOffice.
 

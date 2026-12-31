@@ -134,7 +134,8 @@ def reference_section_not_found(error: ValueError, *, from_notes: bool) -> Proce
     outcome = (
         "the references were read from the notes" if from_notes else "the reference list is empty"
     )
-    return ProcessingWarning(WarningCode.REF_SECTION_NOT_FOUND, f"{error}; {outcome}")
+    cause = str(error).rstrip(".")
+    return ProcessingWarning(WarningCode.REF_SECTION_NOT_FOUND, f"{cause}; {outcome}")
 
 
 async def _cancel_and_await(*tasks: asyncio.Task) -> None:

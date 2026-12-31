@@ -40,6 +40,11 @@ UTF8_MARK = "\ufeff"
 _FORMULA_RE = re.compile(r"\s*(?:[=@].|[+\-](?:[\s+\-]*[A-Za-z(@=]|.*\|))", re.DOTALL)
 
 _P_NAME_RE = re.compile(r"p(?:s|[\s._\-‐‑–]*val(?:ue)?s?)?", re.IGNORECASE)
+# Other measures between 0 and 1 whose names start with a "p": PABAK is a kappa, PRE an effect size.
+_NO_P_NAME_RE = re.compile(
+    r"(?:PABAK|P[CP]C|PRE|PEV|PVE|PPV|PIP|PP\d*|PF|PSI|PRS|PGS|PAF)\b|"
+    r"(?i:pearson|pseudo|posterior|partial|power|precision|predict|proportion|probab|percent|preval)"
+)
 _NUMBER_RE = re.compile(r"\d*[.,·]?\d+")
 _NEGATIVE_POWER_RE = re.compile(r"(?:10|\de)\s*[-‐‑−–⁻]", re.IGNORECASE)
 
@@ -83,13 +88,14 @@ def printed_statistic(stat: Mapping[str, Any]) -> str:
 def is_p_value(stat: Mapping[str, Any]) -> bool:
     """Whether *stat* is a p-value: p, P, ps, p-value, p_FDR, P for trend, ...
 
-    Other names that start with a "p" count with a value between 0 and 1: papers name
-    p-values after a gene or a group, and "PHQ ≥ 10" is a questionnaire.
+    Other names that start with a "p" count with a value between 0 and 1, unless they are
+    known to be another measure: papers name p-values after a gene or a group, and
+    "PHQ ≥ 10" is a questionnaire.
     """
     name = str(stat.get("lhs") or "").strip()
     if _P_NAME_RE.fullmatch(name):
         return True
-    if not name.startswith(("p", "P")):
+    if not name.startswith(("p", "P")) or _NO_P_NAME_RE.match(name):
         return False
     value = str(stat.get("rhs") or "")
     if _NEGATIVE_POWER_RE.search(value):

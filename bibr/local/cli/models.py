@@ -73,8 +73,19 @@ def _missing(rows: list[_Row]) -> list[str]:
     return [row[2] for row in rows if dry_run.is_missing(row)]
 
 
+def _without(rows: list[_Row], others: list[_Row]) -> list[_Row]:
+    """The *rows* that are not among the *others*."""
+    known = {row[:2] for row in others}
+    return [row for row in rows if row[:2] not in known]
+
+
 def _print_state(
-    console: Console, rows: list[_Row], *, fetching: bool, page_read: bool = True
+    console: Console,
+    rows: list[_Row],
+    *,
+    fetching: bool,
+    flags: list[str] | None = None,
+    page_read: bool = True,
 ) -> bool:
     """Say how many models are here and what to do about the rest. True when none is missing."""
     from bibr.utils.hf_cache import FETCH_MODELS_HINT, hub_offline
@@ -88,7 +99,8 @@ def _print_state(
         else:
             hint = "bibr fetches each one when a paper first needs it."
             if not fetching:
-                hint += " To fetch them now: bibr models download"
+                command = " ".join(["bibr models download", *(flags or [])])
+                hint += f" To fetch them now: {command}"
         ui.warn(
             console,
             f"{len(missing)} of {len(rows)} models {verb} missing "
@@ -225,9 +237,20 @@ def run_models(args: argparse.Namespace) -> int:
     from bibr.utils.hf_cache import hub_offline, name_download_bars
 
     console = Console()
-    config = _resolve_config(_run_flags(args))
-    every, some = _rows(config)
-    rows = every + some
+    flags = _run_flags(args)
+    config = _resolve_config(flags)
+    # With an option such as --ocr, the models of a run without it count too: most papers of
+    # somebody who also reads scans are none, and those runs use models of their own.
+    usual = config if args.standard else _resolve_config([])
+
+    def models() -> tuple[list[_Row], list[_Row], list[_Row]]:
+        """Those that every paper needs, those that some need, and what the options add."""
+        every, some = _rows(usual)
+        added = _rows(config)
+        return every, some, _without(added[0] + added[1], every + some)
+
+    every, some, more = models()
+    rows = every + some + more
     fetching = args.action == "download"
 
     ui.brand_header(
@@ -242,7 +265,10 @@ def run_models(args: argparse.Namespace) -> int:
         if some:
             ui.section(console, "Only some papers need these")
             _print_rows(console, some, width)
-        _print_state(console, rows, fetching=False)
+        if more:
+            ui.section(console, f"Also with {' '.join(flags)}")
+            _print_rows(console, more, width)
+        _print_state(console, rows, fetching=False, flags=flags)
         return 0
 
     if hub_offline():
@@ -263,9 +289,9 @@ def run_models(args: argparse.Namespace) -> int:
         else "Every model is here. Opening"
     )
     console.print(f"  {begin} each of the {len(rows)} once.", soft_wrap=True)
-    complete = _open_models(config, rows, console)
+    opened = _open_models(usual, every + some, console)
+    complete = _open_models(config, more, console) and opened
     served = [label for label, *_ in rows if label in _SERVER_LABELS]
     page_read = _read_a_page(config, served, console) if served else True
-    every, some = _rows(config)
-    here = _print_state(console, every + some, fetching=True, page_read=page_read)
+    here = _print_state(console, sum(models(), []), fetching=True, page_read=page_read)
     return 0 if here and complete and page_read else 1
