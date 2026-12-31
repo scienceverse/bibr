@@ -412,6 +412,18 @@ def test_doctor_fails_on_a_hollow_module_with_the_repair(monkeypatch):
     assert hint.splitlines() == _REPAIR_HINT_LINES
 
 
+def test_only_errors_of_onnx_runtime_reach_the_terminal(monkeypatch):
+    """Sessions have a level of their own. Its general log printed a dozen yellow lines
+    about "ScatterND" at each start on an NVIDIA card."""
+    ort = pytest.importorskip("onnxruntime")
+    levels = []
+    monkeypatch.setattr(ort, "set_default_logger_severity", levels.append)
+
+    onnx_providers.import_onnxruntime()
+
+    assert levels == [3]
+
+
 def test_missing_onnxruntime_keeps_the_import_error(monkeypatch):
     """Not installed at all is an ImportError naming the feature, not the hollow error."""
     _installed(monkeypatch, cpu=None, gpu=None)
