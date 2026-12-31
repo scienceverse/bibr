@@ -182,6 +182,25 @@ def _looks_like_non_citation_bracket(content: str) -> bool:
     return bool(_NON_CITATION_BRACKET_RE.match(content))
 
 
+# "[P8]", "[CO2]", "[x1, x2]": a participant, a substance, variables. A mathematician can
+# print keys like that ("[Se1] J.-P. Serre ..."). A key with a year ("[Smi19]") is no such label.
+_LETTER_LABEL = r"(?:[A-Za-z]\d{1,3}|[A-Za-z]{2,12}\d)"
+_LETTER_LABELS_RE = re.compile(rf"\s*{_LETTER_LABEL}(?:\s*[,;]\s*{_LETTER_LABEL})*\s*")
+_ROW_LABEL_RE = re.compile(rf"\s*[\[(]?\s*({_LETTER_LABEL})\s*[\]).:]")
+
+
+def _is_label_of_no_reference(content: str, reference_rows: Collection[str]) -> bool:
+    """Whether bracketed *content* is a label such as "P8" that opens no row of the list.
+
+    The LLM is given authors, years and titles, so it can only guess what such a label
+    means: for participant 8 it named reference 8.
+    """
+    if not reference_rows or not _LETTER_LABELS_RE.fullmatch(content):
+        return False
+    printed = {row[1] for row in map(_ROW_LABEL_RE.match, reference_rows) if row}
+    return printed.isdisjoint(re.findall(_LETTER_LABEL, content))
+
+
 # ---------------------------------------------------------------------------
 # Regex patterns
 # ---------------------------------------------------------------------------
@@ -4662,6 +4681,7 @@ async def detect_bib_xrefs_with_receipt(
                 )
             ):
                 ambiguous.append((candidate.text_id, candidate.raw, candidate.start, candidate.end))
+        reference_rows = [row for row in _reference_rows(sentences, references).values() if row]
         for sent in body_sents:
             sent_linked = linked_spans.get(sent.text_id, [])
             sent_native = [(s, e) for s, e, _ in native_spans_by_text.get(sent.text_id, ())]
@@ -4670,6 +4690,8 @@ async def detect_bib_xrefs_with_receipt(
                 if NUMERIC_CITE_RE.fullmatch(f"[{match_text.strip()}]"):
                     continue
                 if _looks_like_non_citation_bracket(match_text):
+                    continue
+                if _is_label_of_no_reference(match_text, reference_rows):
                     continue
                 cite_text = match.group(0)
                 if (
