@@ -20,6 +20,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 FIXTURES = Path(__file__).parent / "fixtures"
 FULL = FIXTURES / "inspect_full_export.json"
 DEGRADED = FIXTURES / "inspect_degraded_export.json"
@@ -604,14 +606,149 @@ def test_processing_notes_section_says_none_when_there_are_none(tmp_path, capsys
     assert out.split("Processing notes", 1)[1].split("LLM usage", 1)[0].strip() == "none"
 
 
-def test_inspecting_a_directory_is_a_one_line_error(tmp_path, capsys):
+# --- a folder of results -----------------------------------------------------------
+
+
+def _results_folder(tmp_path, ids=("adams-2024", "brown-2025"), *, as_json=False):
+    """What ``bibr batch --out results`` leaves behind, with one export for each id."""
+    import json
+
+    from bibr.export.tables import write_tables
+
+    results = tmp_path / "results"
+    results.mkdir()
+    papers = []
+    for number, paper_id in enumerate(ids, start=1):
+        paper = json.loads(FULL.read_text(encoding="utf-8"))
+        paper["schema_version"] = _current_schema()
+        paper["paper_id"] = paper_id
+        paper["metadata"]["title"] = f"Study number {number}"
+        papers.append(paper)
+    if as_json:
+        for paper in papers:
+            (results / f"{paper['paper_id']}.json").write_text(json.dumps(paper), encoding="utf-8")
+    else:
+        write_tables(papers, results / "tables")
+    (results / "outcomes.jsonl").write_text("{}\n", encoding="utf-8")
+    (results / "run_info.json").write_text("{}", encoding="utf-8")
+    return results
+
+
+def _current_schema() -> str:
+    from bibr.export.models import _SCHEMA_VERSION
+
+    return _SCHEMA_VERSION
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_folder_of_results_lists_its_papers(tmp_path, capsys, as_json):
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path, as_json=as_json)
+
+    assert run_inspect(str(results)) == 0
+    out = capsys.readouterr().out
+
+    assert "2 papers" in out
+    assert "adams-2024" in out and "Study number 1" in out
+    assert "brown-2025" in out and "Study number 2" in out
+    # The command to go on with, ready to copy.
+    assert f"bibr inspect {results} --paper-id adams-2024" in out.replace("\n", "")
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_one_paper_of_a_folder_of_results(tmp_path, capsys, as_json):
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path, as_json=as_json)
+
+    assert run_inspect(str(results), paper_id="brown-2025") == 0
+    out = capsys.readouterr().out
+
+    assert "Title: Study number 2" in out
+    assert "Study number 1" not in out
+    assert "Processing notes" in out
+
+
+def test_a_folder_with_one_paper_shows_that_paper(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    assert run_inspect(str(_results_folder(tmp_path, ids=("adams-2024",)))) == 0
+    out = capsys.readouterr().out
+
+    assert "Title: Study number 1" in out
+    assert "Processing notes" in out
+
+
+def test_a_paper_that_the_folder_does_not_hold(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path)
+
+    assert run_inspect(str(results), paper_id="clark-2026") == 1
+    captured = capsys.readouterr()
+
+    assert captured.out == ""
+    assert "clark-2026" in captured.err
+    assert f"bibr inspect {results}" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_the_name_of_a_result_that_is_in_the_tables(tmp_path, capsys):
+    """After a batch, ``results/<paper>.json`` is the first thing to try. By default there is none."""
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path)
+
+    assert run_inspect(str(results / "brown-2025.json")) == 1
+    captured = capsys.readouterr()
+
+    assert f"bibr inspect {results} --paper-id brown-2025" in captured.err
+
+
+def test_a_long_folder_of_results_shows_the_first_papers(tmp_path, capsys):
+    from bibr.local.inspect import run_inspect
+
+    ids = tuple(f"paper-{n:02}" for n in range(1, 26))
+
+    assert run_inspect(str(_results_folder(tmp_path, ids=ids))) == 0
+    out = capsys.readouterr().out
+
+    assert "25 papers" in out
+    assert "paper-20" in out
+    assert "paper-21" not in out
+    assert "5 more" in out
+
+
+def test_a_paper_with_a_gap_is_marked_in_the_list(tmp_path, capsys):
+    import json
+
+    from bibr.local.inspect import run_inspect
+
+    results = _results_folder(tmp_path, as_json=True)
+    path = results / "brown-2025.json"
+    paper = json.loads(path.read_text(encoding="utf-8"))
+    paper["extraction"]["warnings"] = [
+        {"code": "OCR_TABLE_DROPPED", "message": "Table 2 was not read"}
+    ]
+    path.write_text(json.dumps(paper), encoding="utf-8")
+
+    assert run_inspect(str(results)) == 0
+    lines = capsys.readouterr().out.splitlines()
+
+    marked = [line for line in lines if "may be incomplete" in line]
+    assert len(marked) == 1
+    assert "tables" in marked[0]
+
+
+def test_a_folder_without_results_is_a_one_line_error(tmp_path, capsys):
     from bibr.local.inspect import run_inspect
 
     assert run_inspect(str(tmp_path)) == 1
     captured = capsys.readouterr()
 
     assert captured.out == ""
-    assert "is a directory; name one export" in captured.err
+    assert "holds no results of bibr" in captured.err
     assert "Traceback" not in captured.err
     assert len(captured.err.strip().splitlines()) == 1
 
