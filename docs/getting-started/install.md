@@ -210,8 +210,12 @@ show that inference works.
 
 ## Updating
 
-The [changelog](https://github.com/scienceverse/bibr/blob/main/CHANGELOG.md) says what is
-new, and under "When you upgrade" what to do.
+[What is new](../whats-new.md) lists the changes, and under
+[When you upgrade](../whats-new.md#when-you-upgrade) what to do.
+
+How you update depends on how you installed bibr. If you no longer know: when `uv tool list`
+names bibr, it is a uv tool. When the folder you work in has a file `pyproject.toml` with
+`bibr` in it, it is a uv project. Otherwise it came with pip.
 
 Installed as a uv tool:
 
@@ -280,14 +284,21 @@ Name your extras again: `'bibr[mcp]==0.9.6'`, `'bibr[mcp]@latest'`. A uv tool st
 the version you name: `uv tool upgrade bibr` does not move it, only `@latest` does. That
 is what you want for a job that runs every night.
 
+`bibr --version` shows that it worked. uv may say `Ignoring existing environment for
+bibr`: it then only replaces the Python that bibr runs on. Your settings, models and
+results stay as they are.
+
 ### Free disk space after an update
 
 The models of earlier versions stay on your disk. bibr deletes its own optimized copies
-after 30 days without use, but not the downloads.
+after 30 days without use, but not the downloads. Keep them as long as you may go back to the
+earlier version.
 
 1. Run `bibr models` (`bibr models --ocr` if you read scans). It shows the models this
    version uses, and the folder they are in.
-2. In that folder, delete every other `models--scienceverse--*` folder. If you need one of
+2. In that folder, delete every other `models--scienceverse--*` folder. Versions before 0.10.0
+   also used `models--segment-any-text--sat-6l-sm` and
+   `models--Xenova--table-transformer-structure-recognition-v1.1-all`. If you need one of
    them after all, bibr downloads it again.
 
 !!! warning "Do not use `hf cache prune`"

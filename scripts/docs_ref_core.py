@@ -7,6 +7,7 @@ Pure functions over live code — imported by scripts/gen_docs_reference.py at
 from __future__ import annotations
 
 import argparse
+import datetime
 import inspect
 import re
 import typing
@@ -531,3 +532,44 @@ def _field_type_and_choices(annotation: object) -> tuple[str, str]:
     nullable = type(None) in typing.get_args(annotation)
     choices = "One of: " + ", ".join(f"`{v}`" for v in values) + "."
     return ("enum | None" if nullable else "enum"), choices
+
+
+_RELEASE_RE = re.compile(r"^## \[(\d[^\]]*)\] - (\d{4}-\d{2}-\d{2})$", re.MULTILINE)
+_CHANGELOG_URL = "https://github.com/scienceverse/bibr/blob/main/CHANGELOG.md"
+
+
+def render_whats_new_md(changelog: str) -> str:
+    """The newest released section of ``CHANGELOG.md`` as a page of the site."""
+    release = _RELEASE_RE.search(changelog)
+    if release is None:
+        raise ValueError("CHANGELOG.md has no released version.")
+    version, date = release.group(1), datetime.date.fromisoformat(release.group(2))
+    body = changelog[release.end() :]
+    end = re.search(r"^## \[", body, re.MULTILINE)
+    lines = (body[: end.start()] if end else body).strip().splitlines()
+
+    # A bold line of its own is a heading in the changelog, one level below the last one.
+    page: list[str] = []
+    level = "##"
+    for line in lines:
+        if line.startswith("### "):
+            page.append(line[1:])
+            level = "###"
+        elif match := re.fullmatch(r"\*\*(.+)\*\*", line):
+            page.append(f"{level} {match.group(1)}")
+        else:
+            page.append(line)
+
+    return "\n".join(
+        [
+            _HEADER.rstrip("\n"),
+            f"# What is new in bibr {version}",
+            "",
+            f"Released on {date.day} {date:%B %Y}. "
+            "[How to update](getting-started/install.md#updating) · "
+            f"[All versions]({_CHANGELOG_URL})",
+            "",
+            *page,
+            "",
+        ]
+    ).replace("](LIMITATIONS.md)", "](limitations.md)")
