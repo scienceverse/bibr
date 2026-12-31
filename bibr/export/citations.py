@@ -934,13 +934,6 @@ def render_references(
     return _render_ris(entries), len(entries)
 
 
-def _sources(sources: Any) -> list[Any]:
-    """*sources* as a list: one export (dict, Result, path) or many."""
-    if isinstance(sources, (Mapping, str, os.PathLike)) or hasattr(sources, "data"):
-        return [sources]
-    return list(sources)
-
-
 def write_references(
     sources: Any,
     path: str | os.PathLike[str],
@@ -953,7 +946,7 @@ def write_references(
     """Write the references of *sources* to *path* as CSL-JSON, BibTeX or RIS.
 
     *sources* is one export or many: dicts, :class:`bibr.Result` objects or
-    paths to export JSON files. Files that are not bibr exports of this major
+    paths to export JSON files or to folders of them. Files that are not bibr exports of this major
     version, and the :class:`bibr.ChewFailure` slots of a batch, are skipped
     and listed in the report. *format* is ``"csl-json"``, ``"bibtex"`` or
     ``"ris"``; left out, the extension of *path* decides (.json, .bib, .ris).
@@ -975,7 +968,7 @@ def write_references(
     _check_prefer(prefer)
     exports: list[Mapping[str, Any]] = []
     skipped: list[tuple[str, str]] = []
-    for label, payload, reason in _payloads(_sources(sources)):
+    for label, payload, reason in _payloads(sources):
         if payload is None:
             skipped.append((label, reason or "skipped"))
         else:
