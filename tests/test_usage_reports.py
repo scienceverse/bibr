@@ -52,6 +52,47 @@ def test_onnx_runtime_sends_no_reports_to_microsoft(tmp_path):
     assert [str(f.relative_to(tmp_path)) for f in tmp_path.rglob("*onnxruntime*")] == []
 
 
+@pytest.fixture
+def order(monkeypatch):
+    """What comes first: the usage events go off, or a model opens."""
+    ort = pytest.importorskip("onnxruntime")
+    seen: list[str] = []
+    session = ort.InferenceSession
+
+    def opened(*args, **kwargs):
+        seen.append("model")
+        return session(*args, **kwargs)
+
+    monkeypatch.setattr(ort, "InferenceSession", opened)
+    monkeypatch.setattr(ort, "disable_telemetry_events", lambda: seen.append("off"))
+    return seen
+
+
+def test_windows_gets_no_usage_events(order, monkeypatch, tmp_path):
+    """ONNX Runtime's Windows build hands them to Windows, whatever the variable says."""
+    pytest.importorskip("onnx")
+    from bibr.statement_tagger.pipeline import _load
+    from tests.statement_tagger.bundle import write_bundle
+
+    monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "1")
+
+    _load(str(write_bundle(tmp_path / "tagger")), None, device="cpu")
+
+    assert order[0] == "off"
+    assert "model" in order
+
+
+@pytest.mark.parametrize(("value", "switched"), [("1", ["off"]), ("true", ["off"]), ("0", [])])
+def test_the_usage_events_follow_the_variable(order, monkeypatch, value, switched):
+    from bibr.utils.onnx_providers import import_onnxruntime
+
+    monkeypatch.setenv("ORT_DISABLE_TELEMETRY", value)
+
+    import_onnxruntime()
+
+    assert order == switched
+
+
 def test_a_choice_of_your_own_about_these_reports_stays(tmp_path):
     show = "import os, bibr; print(os.environ['ORT_DISABLE_TELEMETRY'])"
 

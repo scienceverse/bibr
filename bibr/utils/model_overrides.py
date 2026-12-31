@@ -771,7 +771,9 @@ def _check_onnx(spec: ModelSetting, value: str, settings: Any = None) -> None:
         raise ConfigurationError(f"the bundle lacks {', '.join(missing)}")
     if spec.env == "ML_STATEMENT_TAGGER_MODEL_ID":
         from bibr.statement_tagger.runtime import StatementTagger, StatementTaggerError
+        from bibr.utils.onnx_providers import import_onnxruntime
 
+        import_onnxruntime("The statement tagger")
         try:
             StatementTagger(bundle, threads=1)  # reads the manifest, opens the graph, runs it once
         except StatementTaggerError as exc:

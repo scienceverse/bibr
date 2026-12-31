@@ -522,7 +522,7 @@ def test_doctor_device_line_on_a_core_install_leaves_build_problems_to_the_onnx_
                 lambda msg, hint="": calls.append(("fail", msg)),
             )
 
-    assert calls == [("ok", "Device: cpu (ONNX Runtime; torch not installed)")] * 2
+    assert calls == [("ok", "Device: cpu (ONNX Runtime)")] * 2
     assert _build_warnings(caplog) == []
 
 

@@ -134,9 +134,13 @@ builds on:
 
 - **ONNX Runtime**, which runs the local models, by default reports to Microsoft
   which models it opens, how fast they run, its errors and the operating system,
-  with an identifier of the computer. bibr turns this off since version 0.10.0
-  (`bibr --version` shows yours). With an older bibr, set the environment variable
-  `ORT_DISABLE_TELEMETRY=1` yourself, or update.
+  with an identifier of the computer. On Windows it gives this to Windows, which passes
+  it on only if you allow optional diagnostic data. bibr turns this off since version
+  0.10.0 (`bibr --version` shows yours). With an older bibr, update, or set the environment
+  variable `ORT_DISABLE_TELEMETRY=1` yourself. On Windows, switch off optional diagnostic
+  data in the settings instead. That also covers the one message that ONNX Runtime still
+  gives to Windows when bibr starts: its own version, the processor, the memory and the
+  graphics cards. It says nothing about models or papers.
 - **vLLM** servers that bibr starts (`VLLM_NO_USAGE_STATS`). A vLLM server you run
   yourself keeps vLLM's default.
 - **Gradio**, in the web demo (`GRADIO_ANALYTICS_ENABLED`).

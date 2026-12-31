@@ -291,7 +291,21 @@ def import_onnxruntime(feature: str = "ONNX Runtime inference"):
     # lines about "ScatterND" each time the layout model opens on an NVIDIA card.
     with contextlib.suppress(AttributeError):
         ort.set_default_logger_severity(3)
+    _stop_usage_events(ort)
     return ort
+
+
+def _stop_usage_events(ort) -> None:
+    """Keep ONNX Runtime from handing its usage events to Windows.
+
+    Windows passes them on to Microsoft if its user allows optional diagnostic data.
+    The builds for other systems read ``ORT_DISABLE_TELEMETRY``, which ``bibr/__init__.py``
+    sets; the one for Windows needs this call before the first model opens.
+    """
+    chosen = os.environ.get("ORT_DISABLE_TELEMETRY", "").strip().lower()
+    if chosen in {"1", "true", "yes", "on", "y"}:
+        with contextlib.suppress(AttributeError):
+            ort.disable_telemetry_events()
 
 
 def _coreml_cache_dir() -> Path:

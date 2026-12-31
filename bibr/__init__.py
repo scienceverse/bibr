@@ -62,7 +62,8 @@ import os
 from typing import TYPE_CHECKING, Any
 
 # ONNX Runtime, which runs the local models, reports its use to Microsoft unless this
-# is set before its first import. Every way into bibr comes through this file.
+# is set before its first import. Every way into bibr comes through this file. Its build
+# for Windows does not read it: see ``_stop_usage_events`` in ``bibr/utils/onnx_providers.py``.
 os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
 
 # A library leaves logging to its application (the Python logging HOWTO). Without a
