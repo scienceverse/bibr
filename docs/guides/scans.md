@@ -53,7 +53,8 @@ You do this once.
     folder that uv uses too.
 
 The program is [llama.cpp](https://github.com/ggml-org/llama.cpp), which runs models on
-ordinary computers. bibr starts and stops it for you.
+ordinary computers (on a Mac with an Apple chip it is
+[MLX-VLM](https://github.com/Blaizzy/mlx-vlm)). bibr starts and stops it for you.
 
 ### 2. Check it
 
@@ -63,7 +64,8 @@ Open a new terminal and run `bibr doctor`. Look for this line:
 ✓ Scanned PDFs: add --ocr paddle to read them with a local model (glm-llama can start here)
 ```
 
-If it says that local OCR is not set up, it also says what is missing.
+On a Mac with an Apple chip the name in brackets is `paddle-mlx-vlm`. If the line says that
+local OCR is not set up, it also says what is missing.
 
 ### 3. Read a scan
 
@@ -71,7 +73,8 @@ If it says that local OCR is not set up, it also says what is missing.
 bibr chew scan.pdf --ocr paddle -o scan.json
 ```
 
-The first scan takes longer, because bibr downloads the model (1 to 2 GB).
+The first scan takes longer, because bibr downloads the model that reads scans (1 to 2 GB).
+If you have never used bibr on this computer, its other models come too, about 4 GB in all.
 
 For a folder of scans, use [a batch run](batch.md). You can stop it and go on later with
 the same command:
@@ -82,15 +85,15 @@ bibr batch my-scans --ocr paddle --out results
 
 ## How long it takes
 
-We read the same scanned article, six pages long, on four computers. The times leave out
-the first download.
+We read the same scanned article, six pages long, on a laptop and on a Mac. The times leave
+out the first download.
 
 | Computer | Time | Per page |
 |---|---|---|
 | Laptop with a small NVIDIA card (RTX A1000, 6 GB) | 50 seconds | 8 seconds |
-| Mac with an Apple chip and 8 GB of memory | 2.5 to 4 minutes | 25 to 40 seconds |
-| The same laptop without its graphics card (20 threads) | 6.5 minutes | 1 minute |
-| Computer with two processor cores | 5 minutes for the first two pages | 2.5 minutes |
+| Mac with an M2 chip and 8 GB of memory | 2.5 minutes | 25 seconds |
+| The laptop without its graphics card, 14 processor cores | 6.5 minutes | 1 minute |
+| The laptop with only two processor cores | 5 minutes for the first two pages | 2.5 minutes |
 
 A page full of small print or tables takes longer than a page of plain text.
 

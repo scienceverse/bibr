@@ -16,7 +16,7 @@ import math
 import os
 import platform
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Never, TypeVar, overload
 
@@ -730,6 +730,23 @@ def local_runtime_unavailable_reason(backend: str) -> str | None:
 
     # A cloud vision backend starts nothing, but its provider SDK is an extra.
     return missing_ocr_sdk(backend)
+
+
+def first_startable(
+    candidates: Sequence[OcrBackendCandidate],
+) -> OcrBackendCandidate | None:
+    """The first of *candidates* whose runtime can start here, without starting it.
+
+    The run takes the first one that starts, so this is the one to name before it does.
+    """
+    return next(
+        (
+            candidate
+            for candidate in candidates
+            if local_runtime_unavailable_reason(candidate.backend) is None
+        ),
+        None,
+    )
 
 
 def automatic_chain_blockers(

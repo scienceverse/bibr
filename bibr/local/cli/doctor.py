@@ -138,21 +138,18 @@ def _scan_reading_line(settings, llm_backend: str | None) -> str:
     from bibr.ocr.registry import (
         LOCAL_OCR_SETUP_URL,
         automatic_chain_blockers,
-        local_runtime_unavailable_reason,
+        first_startable,
         resolve_backend_candidates,
     )
 
-    blockers = automatic_chain_blockers(settings, llm_backend=llm_backend)
-    if not blockers:
-        runtime = next(
-            candidate.backend
-            for candidate in resolve_backend_candidates("paddle", settings, llm_backend=llm_backend)
-            if local_runtime_unavailable_reason(candidate.backend) is None
-        )
+    candidates = resolve_backend_candidates("paddle", settings, llm_backend=llm_backend)
+    runtime = first_startable(candidates)
+    if runtime is not None:
         return (
             "Scanned PDFs: add --ocr paddle to read them with a local model "
-            f"({runtime} can start here)"
+            f"({runtime.backend} can start here)"
         )
+    blockers = automatic_chain_blockers(settings, llm_backend=llm_backend)
     # One reason needs no backend name in front of it.
     reasons = blockers if len(blockers) > 1 else [blockers[0].partition(": ")[2]]
     return (

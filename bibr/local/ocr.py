@@ -424,7 +424,7 @@ class LlamaCppOcrClient:
             setattr(effective.ocr, field, 1)
             clamped_fields.append(field)
         if clamped_fields:
-            logger.info(
+            logger.debug(
                 "llama.cpp OCR server has a single slot — clamping %s to 1",
                 " and ".join(clamped_fields),
             )

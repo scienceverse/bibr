@@ -379,6 +379,8 @@ JATS papers, scorer version 9) against the `0.9.5`/`0.9.6` release code (`af5d23
   their version before their build number, and bibr took them for build 1.
 - While the server for scans or for the language model starts, bibr says once a minute that it is still
   waiting. The first start downloads a model, and the run looked stuck.
+- On a Mac, the first line of a run with `--ocr` names the program that will read the scan. It named
+  Rapid-MLX even when that was not installed and MLX-VLM did the work.
 - A message about a missing part names the command for your installation, such as
   `uv tool install --python 3.13 "bibr[torch]"`. It named `uv sync`, which works only in a copy of the
   source code. For Rapid-MLX on a Mac it named `pip`, which macOS does not have.
