@@ -543,6 +543,101 @@ def test_set_says_when_the_environment_wins(env_chain, monkeypatch, capsys):
     assert "LLM_MODEL is also set in your environment, and that value wins." in out
 
 
+def _unset(capsys, *argv: str) -> tuple[int, str]:
+    from bibr.local.cli.parser import _build_parser
+
+    code = config_cli.run_config_command(_build_parser().parse_args(["config", "unset", *argv]))
+    return code, " ".join(capsys.readouterr().out.split())
+
+
+def test_unset_takes_the_line_out_and_names_the_default(env_chain, monkeypatch, capsys):
+    cwd_env, home_env = env_chain
+    _clean_env(monkeypatch, "PIPELINE_MODE")
+    cwd_env.write_text("# my settings\nPIPELINE_MODE=xl\nLLM_MODEL=mine\n")
+    code, out = _unset(capsys, "pipeline_mode")
+    assert code == 0
+    assert cwd_env.read_text() == "# my settings\nLLM_MODEL=mine\n"
+    assert not home_env.exists()
+    assert f"Removed PIPELINE_MODE from {cwd_env}" in out
+    assert "The default, standard, applies" in out
+
+
+def test_unset_finds_the_file_that_has_the_setting(env_chain, monkeypatch, capsys):
+    cwd_env, home_env = env_chain
+    _clean_env(monkeypatch, "PIPELINE_MODE")
+    cwd_env.write_text("LLM_MODEL=mine\n")
+    home_env.write_text("pipeline_mode=xl\n")
+    code, out = _unset(capsys, "PIPELINE_MODE")
+    assert (code, home_env.read_text(), cwd_env.read_text()) == (0, "", "LLM_MODEL=mine\n")
+    assert str(home_env) in out
+
+
+def test_unset_says_which_value_applies_now(env_chain, monkeypatch, capsys):
+    cwd_env, home_env = env_chain
+    _clean_env(monkeypatch, "LLM_MODEL")
+    cwd_env.write_text("LLM_MODEL=here\n")
+    home_env.write_text("LLM_MODEL=everywhere\n")
+    code, out = _unset(capsys, "LLM_MODEL")
+    assert (code, cwd_env.read_text()) == (0, "")
+    assert home_env.read_text() == "LLM_MODEL=everywhere\n"
+    assert f"{home_env} sets LLM_MODEL=everywhere, which applies now" in out
+
+
+def test_unset_global_leaves_this_folder_alone(env_chain, monkeypatch, capsys):
+    cwd_env, home_env = env_chain
+    _clean_env(monkeypatch, "LLM_MODEL")
+    cwd_env.write_text("LLM_MODEL=here\n")
+    home_env.write_text("LLM_MODEL=everywhere\n")
+    code, _ = _unset(capsys, "--global", "LLM_MODEL")
+    assert (code, cwd_env.read_text(), home_env.read_text()) == (0, "LLM_MODEL=here\n", "")
+
+
+def test_unset_never_shows_a_secret(env_chain, monkeypatch, capsys):
+    cwd_env, home_env = env_chain
+    _clean_env(monkeypatch, "ANTHROPIC_API_KEY")
+    cwd_env.write_text("ANTHROPIC_API_KEY=sk-ant-first-secret-value\n")
+    home_env.write_text("ANTHROPIC_API_KEY=sk-ant-second-secret-value\n")
+    code, out = _unset(capsys, "ANTHROPIC_API_KEY")
+    assert code == 0
+    assert "secret-value" not in out
+
+
+def test_unset_with_nothing_to_remove(env_chain, monkeypatch, capsys):
+    _clean_env(monkeypatch, "LLM_MODEL")
+    code, out = _unset(capsys, "LLM_MODEL")
+    assert code == 0
+    assert "LLM_MODEL is not set in a .env file" in out
+    monkeypatch.setenv("LLM_MODEL", "from-the-shell")
+    code, out = _unset(capsys, "LLM_MODEL")
+    assert code == 0
+    assert "set in your environment" in out
+
+
+def test_unset_removes_a_name_bibr_no_longer_knows(env_chain, capsys):
+    cwd_env, _ = env_chain
+    cwd_env.write_text("OCR_OLD_SWITCH=1\nLLM_MODEL=mine\n")
+    code, out = _unset(capsys, "OCR_OLD_SWITCH")
+    assert (code, cwd_env.read_text()) == (0, "LLM_MODEL=mine\n")
+    assert "bibr has no setting of this name" in out
+
+
+def test_unset_unknown_key_suggests_close_match(env_chain, capsys):
+    code, out = _unset(capsys, "LLM_MODLE")
+    assert code == 2
+    assert "LLM_MODEL" in out
+
+
+def test_show_sources_names_the_default(env_chain, monkeypatch, capsys):
+    cwd_env, _ = env_chain
+    _clean_env(monkeypatch, "PIPELINE_MODE", "OCR_TABLE_SPECIALIST")
+    cwd_env.write_text("PIPELINE_MODE=xl\nOCR_TABLE_SPECIALIST=auto\n")
+    assert config_cli.run_config_command(_args(config_command="show", sources=True)) == 0
+    lines = {line.split()[0]: line.split() for line in capsys.readouterr().out.splitlines() if line}
+    assert "Default" in lines["Key"]
+    assert lines["PIPELINE_MODE"][1:3] == ["xl", "standard"]
+    assert lines["OCR_TABLE_SPECIALIST"][1:3] == ["auto", "same"]
+
+
 def test_set_unknown_key_suggests_close_match(env_chain, capsys):
     exit_code = config_cli.run_config_command(
         _args(config_command="set", key="CROSSREF_API_EMIAL", value="me@example.com")

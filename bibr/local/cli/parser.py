@@ -1416,12 +1416,13 @@ def _build_parser() -> argparse.ArgumentParser:
     config_sub = config_parser.add_subparsers(dest="config_command")
 
     config_show = config_sub.add_parser(
-        "show", help="Show current settings (non-default only, unless --all)"
+        "show", help="Show the settings you have set (every one with --all)"
     )
     config_show.add_argument(
         "--sources",
         action="store_true",
-        help="Show where each value comes from (env / .env path / default)",
+        help="Show the default of each setting and where its value comes from "
+        "(env / .env path / default)",
     )
     config_show.add_argument(
         "--all", action="store_true", help="Show every setting, including defaults"
@@ -1438,6 +1439,17 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     config_set.add_argument("key", help="Setting name (env var), case-insensitive")
     config_set.add_argument("value", help="Value to write")
+
+    config_unset = config_sub.add_parser(
+        "unset", help="Remove one setting from .env, so that its default applies again"
+    )
+    config_unset.add_argument(
+        "--global",
+        dest="global_env",
+        action="store_true",
+        help="Remove it from ~/.bibr/.env, not from this folder's .env",
+    )
+    config_unset.add_argument("key", help="Setting name (env var), case-insensitive")
 
     config_example = config_sub.add_parser("example", help="Print an example .env template")
     config_example.add_argument(
