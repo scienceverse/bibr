@@ -1,7 +1,7 @@
 """Repair for publisher math fonts that give PDFium no usable character.
 
-Both kinds of font below are recognised by their **PDF base font name** (without
-the 6-letter subset tag ``ABCDEF+``), so ordinary text fonts are never altered.
+The first two kinds of font below are recognised by their **PDF base font name**
+(without the 6-letter subset tag ``ABCDEF+``), so ordinary text fonts are never altered.
 
 **Signs on printable codes.** Certain academic PDF typesetters (notably Elsevier /
 Wiley Advent ``AdvP4C4E74``, ``AdvPS586B``, ``AdvP4C4E46`` and Adobe
@@ -24,6 +24,12 @@ report the bare code. Code 2 is also how PDFium marks a line-end hyphen, so
 trace. The PDF's own list of glyph names says which sign each code stands for
 (:func:`_document_signs`).
 
+**Points called colons.** In TeX's italic font the decimal point has the place of ":",
+and the comma that of ";". Where a PDF keeps only the place, ``p > 0.05`` is read as
+``p > 0:05``, also from fonts whose name says nothing. The shape does: a colon is more
+than half as high as the digit behind it, a point or a comma is not
+(:func:`_points_called_colons`).
+
 Prose, inline statistics, tables, and formulas are repaired in one pass.
 """
 
@@ -32,6 +38,7 @@ from __future__ import annotations
 import ctypes
 import io
 import logging
+import math
 import re
 import weakref
 from collections.abc import Callable, Iterator
@@ -627,20 +634,64 @@ def _is_degree_sign(
     return after[:1] in ("C", "F") and not after[1:2].isalnum()
 
 
-def math_font_repairs(textpage: Any, *, enabled: bool | None = None) -> dict[int, int]:
-    """``{char index: code point}`` of the chars that a math font draws as another sign.
+_POINTS = {0x3A: 0x2E, 0x3B: 0x2C}  # ':' -> '.', ';' -> ','
+_COLON_BEFORE_DIGIT_RE = re.compile(r"[:;](?=\d)")
+# Of the height of a digit: a colon has 0.6 or more, a comma 0.45 or less, a point 0.2.
+_MAX_POINT_HEIGHT = 0.5
 
-    *enabled* False says that the page has no such font (:func:`is_math_font`).
+
+def _points_called_colons(textpage: Any) -> dict[int, int]:
+    """The ":" and ";" before a digit that are drawn as one dot or a comma."""
+    import pypdfium2 as pdfium
+
+    raw, handle = pdfium.raw, textpage.raw
+    count = textpage.count_chars()
+    units = (ctypes.c_ushort * (count + 1))()
+    length = raw.FPDFText_GetText(handle, 0, count, units)
+    text = bytes(units)[: 2 * length].decode("utf-16-le", "surrogatepass")
+    get_angle = getattr(raw, "FPDFText_GetCharAngle", lambda *_: 0.0)
+
+    points: dict[int, int] = {}
+    for match in _COLON_BEFORE_DIGIT_RE.finditer(text):
+        # PDFium counts in UTF-16 units.
+        place = len(text[: match.start()].encode("utf-16-le", "surrogatepass")) // 2
+        index = raw.FPDFText_GetCharIndexFromTextIndex(handle, place)
+        if not 0 <= index < count - 1:
+            continue
+        code = raw.FPDFText_GetUnicode(handle, index)
+        if code not in _POINTS:
+            continue
+        sign, digit = textpage.get_charbox(index), textpage.get_charbox(index + 1)
+        # A line that runs up the page has its height in the width of the boxes.
+        upright = abs(math.sin(max(0.0, get_angle(handle, index)))) < 0.7
+        low, high = (1, 3) if upright else (0, 2)
+        if 0 < sign[high] - sign[low] < _MAX_POINT_HEIGHT * (digit[high] - digit[low]):
+            points[index] = _POINTS[code]
+    return points
+
+
+def math_font_repairs(textpage: Any, *, enabled: bool | None = None) -> dict[int, int]:
+    """``{char index: code point}`` of the chars that a font draws as another sign.
+
+    *enabled* False says that the page has no math font (:func:`is_math_font`).
     A page without one costs a look at the text object of each char. Runs under
     ``pdfium_lock``, like every read of a text page.
     """
     import pypdfium2 as pdfium
 
+    if not isinstance(textpage, pdfium.PdfTextPage):
+        return {}
+    signs = {} if enabled is False else _math_font_signs(textpage)
+    return {**_points_called_colons(textpage), **signs}
+
+
+def _math_font_signs(textpage: Any) -> dict[int, int]:
+    """The chars that a math font draws as another sign, by the font's name."""
+    import pypdfium2 as pdfium
+
     from bibr.ocr import _pdfium_bulk
     from bibr.ocr.char_styles import text_obj_addr_fn
 
-    if enabled is False or not isinstance(textpage, pdfium.PdfTextPage):
-        return {}
     raw = pdfium.raw
     get_object = getattr(raw, "FPDFText_GetTextObject", None)
     get_font = getattr(raw, "FPDFTextObj_GetFont", None)
