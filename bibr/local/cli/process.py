@@ -330,6 +330,12 @@ def _write_stdout_json(json_str: str) -> None:
         print(json_str)
 
 
+_PASSWORD_HINT = (
+    "\n         [dim]Save a copy without the password and try again. For a PDF: open it in "
+    'your browser, print it and choose "Save as PDF"[/dim]'
+)
+
+
 def _hint_for_file_error(fs) -> str:
     """Hint for a failed file, keyed by its structured ``error_code``.
 
@@ -348,7 +354,7 @@ def _hint_for_file_error(fs) -> str:
         formats = ", ".join(file_type.value for file_type in SupportedFileType)
         return f"\n         [dim]bibr accepts {formats} files[/dim]"
     if code == "encrypted_file":
-        return "\n         [dim]Remove the password and try again[/dim]"
+        return _PASSWORD_HINT
     if code in ("ocr_failed", "ocr_mostly_failed"):
         return "\n         [dim]Check your OCR backend with: bibr doctor[/dim]"
     if code == "scan_needs_ocr":
@@ -367,7 +373,7 @@ def _hint_for_file_error(fs) -> str:
         formats = ", ".join(file_type.value for file_type in SupportedFileType)
         return f"\n         [dim]bibr accepts {formats} files[/dim]"
     if "password-protected" in err_lower or "password" in err_lower:
-        return "\n         [dim]Remove the password and try again[/dim]"
+        return _PASSWORD_HINT
     if "ocr backend init failed" in err_lower or "ocr failed" in err_lower:
         return "\n         [dim]Check your OCR backend with: bibr doctor[/dim]"
     if "llm server start failed" in err_lower:

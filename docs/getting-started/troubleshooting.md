@@ -36,6 +36,17 @@ The command exits with status 1.
 
 Word, JATS, HTML and ePub files never need OCR.
 
+## "File is password-protected"
+
+**Why.** The file opens only with a password, and bibr has no option for one.
+
+**Fix.** Save a copy without the password. This works on your own computer, without internet.
+
+- **PDF.** Open it in your browser and enter the password. Print it, and choose "Save as
+  PDF" in place of a printer. Check that you can still select the text of the copy.
+- **Word.** Open it, then choose File > Info > Protect Document > Encrypt with Password,
+  delete the password and save a copy.
+
 ## "No local OCR runtime can start on this machine"
 
 ```text

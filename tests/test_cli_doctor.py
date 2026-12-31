@@ -1224,6 +1224,19 @@ def test_doctor_checks_the_models(monkeypatch):
     assert code == 0
 
 
+def test_doctor_says_that_downloads_are_off(monkeypatch):
+    from huggingface_hub import constants
+
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(
+        "bibr.local.cli.models.setup_rows", lambda: [("a", "org/a", "cached (revision 1234)")]
+    )
+
+    lines, _code, _fake = _run_doctor_lines(monkeypatch)
+
+    assert "✓ All 1 models are on this computer; downloads are off (HF_HUB_OFFLINE)" in lines
+
+
 def test_doctor_unconfigured_redis_is_ok_not_a_warning(monkeypatch):
     """bibr serve and the shared rate limits use Redis; not having it is the normal setup."""
     import bibr.config

@@ -96,7 +96,8 @@ out the first download.
 | The laptop without its graphics card, 14 processor cores | 6.5 minutes | 1 minute |
 | The laptop with only two processor cores | 5 minutes for the first two pages | 2.5 minutes |
 
-A page full of small print or tables takes longer than a page of plain text.
+A page full of small print or tables takes longer than a page of plain text. While bibr
+reads, it shows how many minutes are left.
 
 ## Check the result
 

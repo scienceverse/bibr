@@ -893,7 +893,8 @@ def _check_models_here(ok, warn) -> None:
         return
     missing = sum(dry_run.is_missing(row) for row in rows)
     if not missing:
-        ok(f"All {len(rows)} models are on this computer")
+        off = "; downloads are off (HF_HUB_OFFLINE)" if hub_offline() else ""
+        ok(f"All {len(rows)} models are on this computer{off}")
         return
     count = (
         f"{missing} of {len(rows)} models {'is' if missing == 1 else 'are'} not on this computer"
