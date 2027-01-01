@@ -191,7 +191,7 @@ _LATEX_MISC_RE = re.compile(r"\\(?:ast|prime|circ)(?![A-Za-z])")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 # Piece splitters for multi-part/spliced quotes (ellipses, line breaks,
-# quote-stitching, pipes, semicolons, slash separators, section prefixes).
+# quote-stitching, semicolons, slash separators, section prefixes).
 _PIECE_SPLIT_RE = re.compile(
     r"\[\s*(?:\.{2,}|…)\s*\]"
     r"|\(\s*(?:\.{2,}|…)\s*\)"
@@ -199,7 +199,7 @@ _PIECE_SPLIT_RE = re.compile(
     r"|\r?\n+"
     r"|[\"\u201c\u201d]\s*(?:and|;|/|\.|,|vs\.?|\()?\s*[\"\u201c\u201d]"
     r"|(?<=\s)['\u2018\u2019]|['\u2018\u2019](?=[\s;,.]|$)"
-    r"|\s\|\s|\s/\s|;"
+    r"|\s/\s|;"
     r"|\bvs\.?\s+"
     r"|\b(?:Abstract|Introduction|Methods?|Results?|Discussion|Versus|Conclusion|"
     r"Analysis|Measures|Limitations|Table\s+\d+|Figure\s+\d+|Fig\.\s*\d+)\s*[:(]",
@@ -872,6 +872,9 @@ def _build_entries(
 
 def _split_pieces(quote: str, *, min_piece_alnum: int) -> list[str]:
     """Split a spliced/multi-part quote into non-trivial pieces."""
+    # Separate hits for cells in different rows cannot support a quoted row.
+    if "|" in quote:
+        return []
     raw_pieces = [p.strip().strip("\"'“”‘’") for p in _PIECE_SPLIT_RE.split(quote)]
     pieces = [p for p in raw_pieces if _normalize_query_alnum(p)]
     # A short missing fragment (such as a changed number) still counts as

@@ -480,3 +480,12 @@ def test_legacy_provenance_row_addresses_and_truncation():
         locator.locate("p < .001", max_matches=0)
     assert locator.locate("Sleep deprivation reduced accuracy … p = .0007").status == "partly_found"
     assert locator.locate("two conditions. Sleep deprivation").status == "not_found"
+
+
+def test_a_row_cannot_be_assembled_from_other_rows():
+    paper = _sample_export()
+    paper["table"][0]["contents"] = [
+        ["Treatment cohort", "74.500", "8.112"],
+        ["Comparison cohort", "74.501", "8.112"],
+    ]
+    assert locate_quote(paper, "Treatment cohort | 74.501 | 8.112").status == "not_found"
