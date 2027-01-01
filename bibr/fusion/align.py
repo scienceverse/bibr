@@ -8,6 +8,7 @@ viewers and downstream MetaCheck auditing with zero VLM cost.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
@@ -85,12 +86,18 @@ class PdfTokenIndex:
         self._trigrams: dict[tuple[str, str, str], list[int]] = defaultdict(list)
         self._bigrams: dict[tuple[str, str], list[int]] = defaultdict(list)
         self._unigrams: dict[str, list[int]] = defaultdict(list)
+        self._split_words: dict[str, list[str]] = {}
 
         for page in pdf_index.pages:
             for word in page.words:
                 w_idx = len(self.words)
                 self.words.append(word)
                 norm = normalize_for_alignment(word.raw)
+                # PDFium can put a discretionary line break inside a word.
+                # Keep the original token positions for every existing match.
+                if "\ufffe" in norm:
+                    for part in re.findall("[a-z]+(?:\ufffe[a-z]+)+", norm):
+                        self._split_words[part.replace("\ufffe", "")] = part.split("\ufffe")
                 ends_hyphen = norm.endswith("-") and len(norm) > 1
                 sub_tokens = tokenize_for_alignment(word.raw)
                 for k, tok in enumerate(sub_tokens):
@@ -257,6 +264,33 @@ class PdfTokenIndex:
         coverage = matched_q / m
         return coverage, matched_indices
 
+    def _match_split_words(self, query: list[str]) -> list[int] | None:
+        """Recover one exact passage across PDFium breaks after ordinary alignment fails."""
+        if len(query) < 3 or not self._split_words:
+            return None
+        expanded = [piece for word in query for piece in self._split_words.get(word, [word])]
+        if len(expanded) == len(query):
+            return None
+        starts = self._trigrams.get((expanded[0], expanded[1], expanded[2]), [])
+        if len(starts) > _MAX_POSTINGS:
+            return None
+        found = None
+        for start in starts:
+            end = start + len(expanded)
+            tokens = self.tokens[start:end]
+            if [t.token for t in tokens] != expanded:
+                continue
+            # Only a marked break can join two tokens. Ordinary adjacent
+            # words in another passage can have the same expanded spelling.
+            words = self.words[tokens[0].word_idx : tokens[-1].word_idx + 1]
+            raw = " ".join(w.raw for w in words)
+            if tokenize_for_alignment(raw.replace("\ufffe", "")) != query:
+                continue
+            if found is not None:
+                return None
+            found = list(range(start, end))
+        return found
+
     def align_text(
         self,
         text: str,
@@ -317,7 +351,10 @@ class PdfTokenIndex:
                 best_indices = indices
 
         if best_indices is None:
-            return None
+            best_indices = self._match_split_words(query)
+            if best_indices is None:
+                return None
+            best_cov = 1.0
 
         # Choose the dominant page (preferring the starting page on ties so a
         # sentence crossing a page break stays anchored to where it begins).
@@ -406,9 +443,11 @@ def align_jats_to_pdf(
     t_index = token_index or PdfTokenIndex(pdf_index)
     sec_types = {s.section_id: s.section_type for s in contents.sections}
 
-    # Float captions and footnotes can sit far from their JATS logical position,
-    # so only main-flow sections drive the monotonic cursor.
+    # Float captions, footnotes, and abstracts can sit outside the main body
+    # reading flow (e.g. sidebars or omitted in minimal test PDFs), so only
+    # body sections drive the monotonic cursor and body_coverage denominator.
     non_monotonic_types = {
+        CanonicalSection.ABSTRACT,
         CanonicalSection.FIGURE,
         CanonicalSection.TABLE,
         CanonicalSection.FOOTNOTE,
@@ -419,6 +458,7 @@ def align_jats_to_pdf(
     for sent in contents.sentences:
         sec_type = sec_types.get(sent.section_id)
         is_body = sec_type not in (
+            CanonicalSection.ABSTRACT,
             CanonicalSection.FIGURE,
             CanonicalSection.TABLE,
             CanonicalSection.FOOTNOTE,

@@ -15,12 +15,22 @@ from pathlib import Path
 
 from bibr.exceptions import InputValidationError
 from bibr.input.file import InputFile, InputFormat
+from bibr.input.jats_bundle import (
+    inspect_jats_tar_gz_bundle,
+    inspect_jats_xml_bytes,
+    try_inspect_jats_zip_bundle,
+    unwrap_jats_tree,
+)
 from bibr.input.sniff import EXECUTABLE_MIMES, detect_mime_type
 from bibr.input.supported_files import (
+    JATS_ARCHIVE_EXTENSIONS,
+    JATS_XML_EXTENSIONS,
     SUPPORTED_EXTENSIONS,
     UNSUPPORTED_EXTENSIONS,
     SupportedFileType,
     UnsupportedFileType,
+    file_extension_of,
+    file_type_for_extension,
 )
 from bibr.input.zip_limits import only_standard_methods, uncompressed_size_within
 
@@ -44,8 +54,11 @@ _MIME_TO_EXTENSIONS: dict[str, set[str]] = {
     "application/zip": {".docx", ".epub", ".zip"},
     "application/x-zip": {".docx", ".epub", ".zip"},
     "application/x-zip-compressed": {".docx", ".epub", ".zip"},
-    "application/xml": {".xml"},
-    "text/xml": {".xml"},
+    "application/xml": {".xml", ".nxml", ".jats"},
+    "text/xml": {".xml", ".nxml", ".jats"},
+    "application/gzip": {".tar.gz", ".tgz"},
+    "application/x-gzip": {".tar.gz", ".tgz"},
+    "application/x-tar": {".tar.gz", ".tgz"},
     "text/html": {".html", ".htm"},
     "application/xhtml+xml": {".html", ".htm"},
     "application/epub+zip": {".epub"},
@@ -257,61 +270,55 @@ def _xml_localname(el) -> str:
 
 def _inspect_jats_root_with_tree(file_content: bytes) -> tuple[bool, str, int, object | None]:
     """Return ``(is_corrupted, effective_root, article_children, parsed_root)`` for XML input."""
-    from lxml import etree
+    from bibr.input.xml_entities import parse_xml
 
-    parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)
     try:
-        root = etree.fromstring(file_content, parser=parser)
+        root = parse_xml(file_content)
     except Exception:
         return True, "", 0, None
 
-    localname = _xml_localname(root)
-    if localname != "pmc-articleset":
-        return False, localname, 0, root
-    articles = [child for child in root if _xml_localname(child) == "article"]
-    if len(articles) == 1:
-        return False, "article", 1, articles[0]
-    return False, "pmc-articleset", len(articles), None
+    try:
+        doc = unwrap_jats_tree(root)
+    except InputValidationError:
+        localname = _xml_localname(root)
+        if localname == "pmc-articleset":
+            articles = [
+                child
+                for child in root
+                if isinstance(getattr(child, "tag", None), str)
+                and _xml_localname(child) == "article"
+            ]
+            return False, "pmc-articleset", len(articles), None
+        return False, localname, 0, None
+    count = 1 if doc.dialect == "pmc-articleset" else 0
+    return False, _xml_localname(doc.root), count, doc.root
 
 
 def _inspect_jats_root(file_content: bytes) -> tuple[bool, str, int]:
-    """Return ``(is_corrupted, effective_root, article_children)`` for XML input.
-
-    An NCBI E-utilities efetch (db=pmc) response wraps its single article in a
-    ``<pmc-articleset>`` element; that wrapper resolves to the ``article``
-    root so programmatic PMC downloads validate. A set with any other number
-    of ``<article>`` children keeps the ``pmc-articleset`` root and reports
-    the count, so callers reject multi-article sets with a specific message.
-    """
+    """Return ``(is_corrupted, effective_root, article_children)`` for XML input."""
     corrupted, localname, count, _ = _inspect_jats_root_with_tree(file_content)
     return corrupted, localname, count
 
 
 def _check_jats_article(file_content: bytes) -> tuple[bool, bool]:
-    """Inspect XML input for JATS suitability.
+    """Inspect XML input for JATS/BITS suitability via the shared hardened parser."""
+    try:
+        corrupted, doc = inspect_jats_xml_bytes(file_content)
+    except InputValidationError:
+        return False, False
+    return corrupted, (not corrupted and doc is not None)
 
-    Returns ``(is_corrupted, is_jats_article)``:
 
-    * The bytes are parsed with entity resolution disabled and networking off
-      (the blob is user-supplied, so a crafted DOCTYPE must not leak local
-      files via XXE or detonate an entity-expansion bomb).
-    * Unparseable XML → ``(True, False)`` (corrupted).
-    * Parseable XML whose effective root element localname is ``article`` —
-      including a single-article ``<pmc-articleset>`` wrapper — → ``(False,
-      True)`` (a JATS document; namespaced roots are handled by matching the
-      localname). Any other root → ``(False, False)`` — well-formed XML that is
-      not a JATS article.
-    """
-    corrupted, root_localname, _ = _inspect_jats_root(file_content)
-    return corrupted, root_localname == "article"
+_PAIRING_ROOTS = frozenset(
+    {"article", "book", "book-part-wrapper", "book-part", "pmc-articleset", "OAI-PMH"}
+)
 
 
 def is_jats_xml_head(head: bytes, *, complete: bool) -> bool:
     """Check a bounded XML sample before pairing a PDF with its sibling.
 
-    Validate short documents in full. For longer ones the first start event
-    must establish a direct article root. A partial PMC wrapper can't tell us
-    how many articles it contains, so leave the PDF independent.
+    Validate short documents in full. A prefix can only indicate a candidate
+    for full validation. It cannot establish that a wrapper holds one article.
     """
     from lxml import etree
 
@@ -327,6 +334,8 @@ def is_jats_xml_head(head: bytes, *, complete: bool) -> bool:
         parser = etree.XMLPullParser(
             events=("start",),
             encoding=encoding,
+            # Missing standard namespace prefixes are resolved at full parse.
+            recover=True,
             resolve_entities=False,
             no_network=True,
             huge_tree=False,
@@ -336,7 +345,15 @@ def is_jats_xml_head(head: bytes, *, complete: bool) -> bool:
         first = next(parser.read_events(), None)
     except (etree.LxmlError, LookupError, ValueError):
         return False
-    return first is not None and _xml_localname(first[1]) == "article"
+    if first is None:
+        return False
+    el = first[1]
+    if _xml_localname(el) not in _PAIRING_ROOTS:
+        return False
+    nsmap = getattr(el, "nsmap", None) or {}
+    tag = getattr(el, "tag", "") or ""
+    all_ns = [tag] + [v for v in nsmap.values() if isinstance(v, str)]
+    return not any("elsevier.com/xml/" in s.lower() for s in all_ns)
 
 
 def _check_pdf_encryption(file_content: bytes, *, verdict: str | None = None) -> bool:
@@ -402,7 +419,35 @@ def validate_input_file(
     input_file = InputFile(path=file_path)
     input_file.file_hash = file_hash or hashlib.sha256(file_content).hexdigest()[:16]
 
-    extension = input_file.file_extension.lower()
+    extension = file_extension_of(file_path)
+
+    # Narrowly-validated PMC JATS .zip bundle exception before the generic .zip
+    # refusal. Generic .zip, DOCX, ePub, .bibr, and non-JATS XML archives still
+    # fall through to UnsupportedFileType.ZIP.
+    jats_zip_result: tuple[bool, bool, bool, object | None] | None = None
+    if extension == UnsupportedFileType.ZIP:
+        jats_zip_result = try_inspect_jats_zip_bundle(file_content)
+        if jats_zip_result[0]:
+            _, zip_corrupted, zip_encrypted, zip_doc = jats_zip_result
+            detected_mime = detect_mime_type(file_content)
+            input_file.is_supported = detected_mime not in (
+                _STRICT_MISMATCH_MIMES | EXECUTABLE_MIMES
+            )
+            input_file.input_format = InputFormat(
+                file_extension=extension,
+                detected_mime_type=detected_mime,
+                file_type="XML",
+            )
+            input_file.is_corrupted = zip_corrupted
+            input_file.is_encrypted = zip_encrypted
+            if not zip_corrupted and not zip_encrypted and zip_doc is not None:
+                input_file.native_artifact = zip_doc
+            input_file.is_valid = (
+                input_file.is_supported
+                and not input_file.is_corrupted
+                and not input_file.is_encrypted
+            )
+            return input_file
 
     # Fail fast for known-unsupported types
     if extension in UNSUPPORTED_EXTENSIONS:
@@ -418,12 +463,8 @@ def validate_input_file(
     # Detect MIME type from content
     detected_mime = detect_mime_type(file_content)
 
-    # Resolve file type from extension
-    file_type = "UNKNOWN"
-    for ft in SupportedFileType:
-        if ft.value == extension:
-            file_type = ft.name
-            break
+    # Resolve canonical runtime file type from extension
+    file_type = file_type_for_extension(extension)
 
     input_file.input_format = InputFormat(
         file_extension=extension,
@@ -460,30 +501,24 @@ def validate_input_file(
         input_file.is_encrypted = _check_pdf_encryption(file_content, verdict=pdf_verdict)
     elif extension == ".docx":
         input_file.is_corrupted, input_file.is_encrypted = _inspect_docx(file_content)
-    elif extension == ".xml":
-        corrupted, root_localname, article_count, parsed_root = _inspect_jats_root_with_tree(
-            file_content
-        )
-        is_article = root_localname == "article"
+    elif extension in JATS_XML_EXTENSIONS:
+        try:
+            corrupted, jats_doc = inspect_jats_xml_bytes(file_content)
+        except InputValidationError as exc:
+            logger.warning(str(exc))
+            raise
         input_file.is_corrupted = corrupted
-        # Well-formed XML whose root is not <article> is not something bibr can
-        # process; fail fast with a clear message (mirrors the known-unsupported
-        # extension guard above) rather than a generic "unsupported format".
-        if not corrupted and not is_article:
-            if root_localname == "TEI":
-                message = "GROBID XML is not supported; only JATS XML is supported"
-                logger.warning(message)
-                raise InputValidationError(message)
-            if root_localname == "pmc-articleset":
-                message = (
-                    f"PMC articleset contains {article_count} <article> documents; "
-                    "only single-article JATS <article> documents are supported"
-                )
-                logger.warning(message)
-                raise InputValidationError(message)
-            raise InputValidationError("XML input must be a JATS <article> document")
-        if not corrupted and is_article and parsed_root is not None:
-            input_file.native_artifact = parsed_root
+        if not corrupted and jats_doc is not None:
+            input_file.native_artifact = jats_doc
+    elif extension in JATS_ARCHIVE_EXTENSIONS:
+        try:
+            corrupted, jats_doc = inspect_jats_tar_gz_bundle(file_content)
+        except InputValidationError as exc:
+            logger.warning(str(exc))
+            raise
+        input_file.is_corrupted = corrupted
+        if not corrupted and jats_doc is not None:
+            input_file.native_artifact = jats_doc
     elif extension in (".html", ".htm"):
         input_file.is_corrupted, input_file.native_artifact = _check_html_corruption(
             file_content, html_parser=html_parser

@@ -593,6 +593,28 @@ class BibrPipelineAPI:
         except UploadIntegrityError:
             raise HTTPException(status_code=500, detail="Upload handoff failed") from None
 
+        companion_pdf_bytes: bytes | None = None
+        companion_pdf_hash: str | None = None
+        if request.get("companion_upload_id") is not None:
+            comp_desc = {
+                "upload_id": request.get("companion_upload_id"),
+                "filename": request.get("companion_filename") or "companion.pdf",
+                "size": request.get("companion_size"),
+                "sha256": request.get("companion_sha256"),
+            }
+            try:
+                companion_content, companion_pdf_hash = await asyncio.to_thread(
+                    consume_upload_descriptor,
+                    self._upload_root,
+                    comp_desc,
+                    max_size=self._settings.pipeline.max_file_size,
+                )
+            except UploadIntegrityError:
+                raise HTTPException(status_code=500, detail="Upload handoff failed") from None
+            if len(content) + len(companion_content) > self._settings.pipeline.max_file_size:
+                raise HTTPException(status_code=413, detail="Combined upload too large")
+            companion_pdf_bytes = companion_content
+
         # Bound the descriptor filename before it reaches metering/logs (audit
         # L5); 255 matches the common filesystem limit. Task 2 validates
         # descriptor filename shape; this remains a defensive normalization.
@@ -683,6 +705,8 @@ class BibrPipelineAPI:
             "filename": filename,
             "content": content,
             "content_hash": content_hash,
+            "companion_pdf_bytes": companion_pdf_bytes,
+            "companion_pdf_hash": companion_pdf_hash,
             "start_page": start_page,
             "end_page": end_page,
             "include_figures": include_figures,
@@ -757,6 +781,16 @@ class BibrPipelineAPI:
         # SHA-256: 64 bits can be collided on purpose, and the colliding upload
         # would then be answered with the first one's extraction. The extension
         # picks the parser, so the same bytes as .html and .xml are two results.
+        from bibr.input.supported_files import file_extension_of
+
+        companion_pdf_hash: str | None = inputs.get("companion_pdf_hash")
+        if companion_pdf_hash is None and inputs.get("companion_pdf_bytes") is not None:
+            import hashlib
+
+            companion_pdf_hash = (
+                await asyncio.to_thread(hashlib.sha256, inputs["companion_pdf_bytes"])
+            ).hexdigest()
+
         cache_key = self._cache_key(
             digest,
             config.start_page,
@@ -767,11 +801,12 @@ class BibrPipelineAPI:
             refs=config.ref_parse_strategy,
             ref_seg=config.ref_seg_strategy,
             crossref=config.enrichment_enabled(self._settings),
-            input_format=Path(filename).suffix,
+            input_format=file_extension_of(filename),
             include_region_meta=config.include_region_meta,
             include_diagnostics=config.include_diagnostics,
             mode=config.mode,
             ocr_route=getattr(self._pipeline, "ocr_route", None),
+            companion_pdf_hash=companion_pdf_hash,
         )
 
         async def run_pipeline() -> dict:
@@ -1312,6 +1347,8 @@ class BibrPipelineAPI:
         }
         if inputs.get("content_hash") is not None:
             process_kwargs["content_hash"] = inputs["content_hash"]
+        if inputs.get("companion_pdf_bytes") is not None:
+            process_kwargs["companion_pdf_bytes"] = inputs["companion_pdf_bytes"]
 
         async def _gated_run() -> dict:
             async with gate:
@@ -1319,8 +1356,10 @@ class BibrPipelineAPI:
                 # Drop our reference to the raw upload bytes once handed to the
                 # pipeline so free_pre_ocr() can actually reclaim them mid-run.
                 process_kwargs.pop("content", None)
+                process_kwargs.pop("companion_pdf_bytes", None)
                 if inputs.get("_release_content"):
                     inputs.pop("content", None)
+                    inputs.pop("companion_pdf_bytes", None)
                 return await self._pipeline.process_file(filename, **kwargs)
 
         run_start = time.perf_counter()
@@ -1467,6 +1506,7 @@ class BibrPipelineAPI:
         include_diagnostics: bool = False,
         mode: str | None = None,
         ocr_route: str | None = None,
+        companion_pdf_hash: str | None = None,
     ) -> str:
         """Response-cache key: the full SHA-256 of the upload (never the 16-hex
         ``file_hash`` display id) plus every option that changes the export.
@@ -1503,6 +1543,8 @@ class BibrPipelineAPI:
             key += ":textlayer"
         if input_format:
             key += f":fmt:{input_format.lstrip('.').lower()}"
+        if companion_pdf_hash:
+            key += f":cpdf:{companion_pdf_hash}"
         return key
 
     @staticmethod

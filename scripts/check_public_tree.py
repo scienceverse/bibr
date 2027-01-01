@@ -22,6 +22,7 @@ PUBLIC_EVALUATION_FILES = frozenset(
         "evaluation/evaluate.py",
         "evaluation/grobid_run.py",
         "evaluation/grobid_tei.py",
+        "evaluation/jats_import_metrics.py",
         "evaluation/jats_metrics.py",
         "evaluation/jats_statements.py",
         "evaluation/jats_tables.py",

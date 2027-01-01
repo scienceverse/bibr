@@ -121,9 +121,9 @@ def export_files(
 
 def papers_given(files: list[Path]) -> tuple[list[Path], list[Path]]:
     """*files* split into the papers among them (a PDF, a DOCX, ...) and the rest."""
-    from bibr.input.supported_files import SUPPORTED_EXTENSIONS
+    from bibr.input.supported_files import SUPPORTED_EXTENSIONS, file_extension_of
 
-    papers = [f for f in files if f.suffix.lower() in SUPPORTED_EXTENSIONS]
+    papers = [f for f in files if file_extension_of(f) in SUPPORTED_EXTENSIONS]
     return papers, [f for f in files if f not in papers]
 
 

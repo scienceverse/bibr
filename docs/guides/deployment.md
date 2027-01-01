@@ -79,11 +79,12 @@ each upload to the inference worker as a private descriptor; there is no second
 upload API, and the old private dispatch path `POST /_bibr/inference` answers
 `404` like any other unknown path.
 
-The API process accepts exactly one `file` part and the eleven documented option
-fields, each at most once; text fields it does not know are ignored, up to 27
-text parts in all. A duplicate field, a second file, more text parts or any
-option value over 64 bytes is rejected with `400` before descriptor creation.
-Starlette retains at most 1 MiB of the one file in API memory by default before
+The API process accepts exactly one `file` part, an optional `companion_pdf`
+for XML and the eleven documented options, each at most once. It ignores
+unknown text fields, up to 27 text parts in all. A duplicate field, an
+unexpected file, more text parts or any option value over 64 bytes is
+rejected with `400` before descriptor creation.
+Starlette retains at most 1 MiB of each file in API memory by default before
 its multipart spool rolls to disk, then bibr streams it into an owner-only
 directory inside the temporary directory. When a clean-up removes it from under a
 running server, the next upload makes it again (and refuses a folder replaced by
@@ -92,12 +93,12 @@ limits are separate:
 
 | Variable | Default | Applies to |
 |---|---:|---|
-| `PIPELINE_MAX_FILE_SIZE` | 50 MiB | File bytes after multipart parsing |
+| `PIPELINE_MAX_FILE_SIZE` | 50 MiB | Combined file bytes after multipart parsing |
 | `PIPELINE_MULTIPART_OVERHEAD_BYTES` | 1 MiB | Extra headroom for boundaries, headers, and form fields |
 | `PIPELINE_UPLOAD_SPOOL_MEMORY_BYTES` | 1 MiB | Upload bytes retained in API memory before disk spill |
 
 Consequently, the default complete multipart-body envelope is 51 MiB while the
-file itself remains capped at 50 MiB. Increasing envelope headroom does not
+uploaded files together remain capped at 50 MiB. Increasing envelope headroom does not
 increase the accepted file size. With `MCP_ENABLED=true` the envelope grows to
 fit a 50 MiB file in base64 form (about 68 MiB), because `chew_paper` carries
 its upload inside a JSON-RPC body; the file limit is unchanged.

@@ -29,6 +29,10 @@ needs no language model, and in scanned papers. This release compares itself wit
   abstract: letters, manuscripts, Word files, and papers with a title page in two languages.
 - **Citations.** More are found, each place has a row of its own, and fewer go to the wrong
   reference.
+- **Publisher XML.** Read JATS and single-part BITS files (`.xml`, `.nxml`, `.jats`) and
+  single-article PMC bundles. bibr keeps the main abstract, section hierarchy, declared
+  disclosures, powers of ten and licence links. The REST API accepts a companion PDF
+  for page locations with the XML.
 - **Headings** nest as they are printed, and a bare label of the page, such as "Research article",
   is no section any more.
 - **Standard mode** also gives the roles of authors, more funders and grant numbers, and the

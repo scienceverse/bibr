@@ -68,6 +68,7 @@ from bibr.batch.ledger import (
     utc_now_iso,
 )
 from bibr.batch.manifest import BatchItem
+from bibr.input.supported_files import file_extension_of
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +104,11 @@ MIME_TYPES = {
     ".pdf": "application/pdf",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".xml": "application/xml",
+    ".nxml": "application/xml",
+    ".jats": "application/xml",
+    ".tar.gz": "application/gzip",
+    ".tgz": "application/gzip",
+    ".zip": "application/zip",
     ".html": "text/html",
     ".htm": "text/html",
     ".epub": "application/epub+zip",
@@ -616,7 +622,7 @@ class RemoteExecutor:
     async def _post_job(
         self, client: httpx.AsyncClient, item: BatchItem, data: bytes, *, deadline: float | None
     ) -> httpx.Response:
-        mime = MIME_TYPES.get(item.path.suffix.lower(), "application/octet-stream")
+        mime = MIME_TYPES.get(file_extension_of(item.path), "application/octet-stream")
         response = await client.post(
             "/papers/jobs",
             files={"file": (item.path.name, data, mime)},

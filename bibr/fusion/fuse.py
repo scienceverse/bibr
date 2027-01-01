@@ -77,19 +77,50 @@ def fuse_jats_with_pdf(
         report.warnings.append(mismatch)
         return report
 
-    token_index = PdfTokenIndex(pdf_index)
-    report.alignment = align_jats_to_pdf(contents, pdf_index, token_index=token_index)
-    report.floats = fuse_floats_with_pdf(
-        contents,
-        pdf_index,
-        pdf_bytes,
-        token_index=token_index,
-        include_figures=include_figures,
-        figure_dpi=figure_dpi,
-        max_pixels=max_pixels,
-        max_dimension=max_dimension,
-    )
-    audit_warnings = audit_jats_pdf_discrepancies(contents, pdf_index, report.alignment)
+    # Snapshot mutable grounding fields so any downstream fusion failure rolls
+    # back cleanly instead of leaving partial page numbers or cropped figures.
+    saved_page_sizes = dict(contents.page_sizes)
+    saved_sentences = [(s.page_number, s.region_meta) for s in contents.sentences]
+    saved_figures = [(f.page_number, f.image_b64, list(f.parts)) for f in contents.figures]
+    saved_tables = [(t.page_number, t.df, t.tbl_html, list(t.parts)) for t in contents.tables]
+
+    try:
+        token_index = PdfTokenIndex(pdf_index)
+        report.alignment = align_jats_to_pdf(contents, pdf_index, token_index=token_index)
+        report.floats = fuse_floats_with_pdf(
+            contents,
+            pdf_index,
+            pdf_bytes,
+            token_index=token_index,
+            include_figures=include_figures,
+            figure_dpi=figure_dpi,
+            max_pixels=max_pixels,
+            max_dimension=max_dimension,
+        )
+        audit_warnings = audit_jats_pdf_discrepancies(contents, pdf_index, report.alignment)
+    except Exception as exc:  # noqa: BLE001 — roll back and preserve clean JATS parse
+        contents.page_sizes = saved_page_sizes
+        for s, (pno, rmeta) in zip(contents.sentences, saved_sentences, strict=True):
+            s.page_number = pno
+            s.region_meta = rmeta
+        for f, (pno, img, parts) in zip(contents.figures, saved_figures, strict=True):
+            f.page_number = pno
+            f.image_b64 = img
+            f.parts = parts
+        for t, (pno, df, html, table_parts) in zip(contents.tables, saved_tables, strict=True):
+            t.page_number = pno
+            t.df = df
+            t.tbl_html = html
+            t.parts = table_parts
+        logger.warning("JATS+PDF fusion failed mid-run; rolled back: %s", exc, exc_info=True)
+        report.warnings.append(
+            ProcessingWarning(
+                WarningCode.JATS_PDF_FUSION_FAILED,
+                f"JATS+PDF fusion failed ({type(exc).__name__}: {exc}); "
+                "kept JATS extraction without PDF grounding.",
+            )
+        )
+        return report
 
     # Deduplicate while preserving order.
     combined = [*report.floats.warnings, *audit_warnings]

@@ -1939,6 +1939,8 @@ def _fills_the_introduction(contents: PaperContents, section: PaperSection) -> b
 
 def _demote_synthetic_non_imrad_abstract(contents: PaperContents) -> bool:
     """Retype a layout-synthesized Abstract holding cited commentary prose with no empirical study body."""
+    if getattr(contents, "native_xml_authoritative", False):
+        return False
     resolution = getattr(contents, "front_matter_resolution", None)
     if resolution is not None and resolution.selected_block_id is None:
         return False
@@ -2497,6 +2499,8 @@ async def detect_implicit_sections(
         llm_client: Optional pre-existing LlmClient to reuse.
     """
     effective = settings if settings is not None else snapshot_settings()
+    if getattr(contents, "native_xml_authoritative", False):
+        return
     resolution = getattr(contents, "front_matter_resolution", None)
 
     # Oversized spans stay intact; source evidence is logged for review and the

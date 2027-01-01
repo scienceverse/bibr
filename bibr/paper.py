@@ -8,12 +8,12 @@ compatibility and keeps the ``Paper`` class with its processing methods.
 
 import logging
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
 from bibr.input.file import InputFile
+from bibr.input.supported_files import file_stem_of
 from bibr.models import (
     BibAuthor,
     BibType,
@@ -152,6 +152,7 @@ def enforce_imrad_order(
         winner = max(
             indices,
             key=lambda i: (
+                bool(getattr(sections[i], "native_type_authoritative", False)),
                 not by_content or i in populated,
                 _SOURCE_TRUST.get(sections[i].classification_source or "", 0),
                 -i,
@@ -161,6 +162,13 @@ def enforce_imrad_order(
             if i == winner:
                 continue
             section = sections[i]
+            # Multiple explicit JATS <ref-list> sections (e.g. main + appendix
+            # or body + back) are all genuine bibliographies; never turn a
+            # native <ref-list> into body prose.
+            if section.section_type == CanonicalSection.REFERENCES and getattr(
+                section, "native_type_authoritative", False
+            ):
+                continue
             if section.parent_section_id == sections[winner].section_id:
                 # A structured abstract's subheading, nested under it.
                 continue
@@ -233,6 +241,8 @@ def enforce_section_sanity(
     )
     n = len(sections)
     for i, section in enumerate(sections):
+        if getattr(section, "native_type_authoritative", False):
+            continue
         if (
             section.section_type == CanonicalSection.ABSTRACT
             and first_body_idx is not None
@@ -385,7 +395,7 @@ class Paper:
         """
         if self.paper_id:
             return self.paper_id
-        return Path(self.input_file.file_name or "").stem or None
+        return file_stem_of(self.input_file.file_name or "") or None
 
     def export_to_json(
         self,

@@ -292,7 +292,8 @@ class TestReferences:
         assert r1.bib_type == "journal_article"
         r2 = refs[1]
         assert r2.bib_id == 2
-        assert r2.container == "A Big Book"
+        assert r2.title == "A Big Book"
+        assert r2.container is None
         assert r2.publisher == "Book Co"
         assert r2.bib_type == "book"
 
@@ -521,8 +522,7 @@ class TestBodyRefList:
         refs_secs = [s for s in c.sections if s.section_type == CanonicalSection.REFERENCES]
         assert len(refs_secs) == 1
 
-    def test_a_back_ref_list_still_wins(self):
-        """A document with both keeps <back> — the authoritative location."""
+    def test_distinct_body_and_back_references_survive_in_order(self):
         xml = BODY_REFLIST_JATS.replace(
             b"</body>",
             b"</body><back><ref-list>"
@@ -530,7 +530,11 @@ class TestBodyRefList:
             b"</ref-list></back>",
         )
         c = _parse(xml)._contents
-        assert c.native_ref_strings == ["Gamma, G. (2012). Canonical."]
+        assert c.native_ref_strings == [
+            "Alpha, A. (2010). First. Journal A, 1, 1-2.",
+            "Beta, B. (2011). Second. Journal B, 2, 3-4.",
+            "Gamma, G. (2012). Canonical.",
+        ]
 
     def test_europepmc_fixture_yields_its_references(self):
         """The tracked PMC4383902 fixture carries its 17 refs inside <body>."""
@@ -859,7 +863,7 @@ MATHML_NUMBERS = [
         "<mml:msubsup><mml:mi>g</mml:mi> <mml:mn>1</mml:mn> <mml:mn>1</mml:mn></mml:msubsup>",
         "g1 1",
     ),
-    ("<mml:msup><mml:mn>10</mml:mn> <mml:mn>3</mml:mn></mml:msup>", "10 3"),
+    ("<mml:msup><mml:mn>10</mml:mn> <mml:mn>3</mml:mn></mml:msup>", "10³"),
     (
         "<mml:msup><mml:mi>Σ</mml:mi> <mml:mrow><mml:mo>-</mml:mo> <mml:mn>1</mml:mn></mml:mrow>"
         "</mml:msup> <mml:mn>1</mml:mn>",
@@ -1327,10 +1331,9 @@ class TestBlocksInsideParagraph:
             "Figure 2 Plain cap at https://example.org/plain.",
         ]
         urls = [link.url for link in c.links]
-        # The in-paragraph caption keeps its regex link; a sibling float's
-        # caption never had one and still does not.
-        assert "https://example.org/rates" in urls
-        assert "https://example.org/plain" not in urls
+        # Both in-paragraph and sibling float captions keep their explicit
+        # <ext-link> URLs without duplicating the in-paragraph link.
+        assert urls == ["https://example.org/rates", "https://example.org/plain"]
 
     def test_table_foot_fn_paragraphs_are_kept_with_their_links(self):
         xml = (
@@ -2686,6 +2689,21 @@ class TestPublisherJatsDialects:
         assert c.native_partial_references is None
         assert c.native_ref_strings == ["Smith, J. (2020). Untagged title in prose."]
 
+    def test_partial_reference_doi_must_identify_a_single_work(self):
+        xml = b"""<article><back><ref-list>
+        <ref><mixed-citation>One. <pub-id pub-id-type="doi">10.1234/one</pub-id>
+            <pub-id pub-id-type="doi">10.1234/two</pub-id></mixed-citation></ref>
+        <ref><mixed-citation>Two. <pub-id pub-id-type="doi">10.1234/three</pub-id></mixed-citation>
+             <mixed-citation>Additional work.</mixed-citation></ref>
+        <ref><citation-alternatives>
+             <element-citation><article-title>Title</article-title></element-citation>
+             <mixed-citation>Title. <pub-id pub-id-type="doi">10.1234/four</pub-id></mixed-citation>
+        </citation-alternatives></ref>
+        </ref-list></back></article>"""
+        c = _segment(_parse(xml))
+        assert c.native_partial_references[3].doi == "10.1234/four"
+        assert all(not s.native_reference.doi for s in c.sentences if s.native_reference)
+
     @pytest.mark.asyncio
     async def test_hybrid_ref_list_parses_only_unstructured_entries_preserving_bib_ids(self):
         """A bibliography mixing structured <element-citation> and plain-text
@@ -2703,7 +2721,7 @@ class TestPublisherJatsDialects:
   <body><sec><title>Intro</title><p>See <xref ref-type="bibr" rid="r3">3</xref>.</p></sec></body>
   <back><ref-list>
     <ref id="r1"><element-citation><article-title>First Structured</article-title><year>2020</year></element-citation></ref>
-    <ref id="r2"><mixed-citation>King, D. (2021). Plain Unstructured Ref. Press.</mixed-citation></ref>
+    <ref id="r2"><mixed-citation>King, D. (2021). Plain Unstructured Ref. Press. <pub-id pub-id-type="doi">10.1234/king</pub-id></mixed-citation></ref>
     <ref id="r3"><element-citation><article-title>Third Structured</article-title><year>2022</year></element-citation></ref>
   </ref-list></back>
 </article>"""
@@ -2735,7 +2753,7 @@ class TestPublisherJatsDialects:
 
         # Only ref #2 was sent to the parser; refs #1 and #3 came straight from XML
         client.extract_references.assert_awaited_once_with(
-            "1. King, D. (2021). Plain Unstructured Ref. Press.",
+            "1. King, D. (2021). Plain Unstructured Ref. Press. 10.1234/king",
             file_hash="unknown",
             start_index=1,
             expected_count=1,
@@ -2747,6 +2765,7 @@ class TestPublisherJatsDialects:
         ]
         # Native <xref rid="r3"> still aligns with bib_id=3
         assert [(x.xref_id, x.contents) for x in c.native_bib_xrefs] == [(3, "3")]
+        assert [ref.doi for ref in refs] == [None, "10.1234/king", None]
 
     def test_cals_oasis_table_with_namest_nameend_and_morerows(self):
         """Taylor & Francis / IEEE / older Wiley & Elsevier CALS tables."""

@@ -194,7 +194,7 @@ def read_epub_document(epub_bytes: bytes) -> EpubDocument:
         if mimetype != "application/epub+zip":
             raise ValueError("ePub mimetype file is missing or invalid")
 
-        container = parse_xml(_read_zip_member(zf, "META-INF/container.xml"))
+        container = parse_xml(_read_zip_member(zf, "META-INF/container.xml"), jats=False)
         rootfile_path = None
         for el in container.iter():
             if _ln(el) == "rootfile":
@@ -206,7 +206,7 @@ def read_epub_document(epub_bytes: bytes) -> EpubDocument:
         if not rootfile_path:
             raise ValueError("ePub container has no rootfile")
 
-        opf = parse_xml(_read_zip_member(zf, rootfile_path))
+        opf = parse_xml(_read_zip_member(zf, rootfile_path), jats=False)
         base = posixpath.dirname(rootfile_path)
 
         manifest: dict[str, str] = {}

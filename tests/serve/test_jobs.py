@@ -1309,6 +1309,36 @@ class TestCancelRoute:
 
 
 class TestInflightDedupe:
+    def test_companion_pdf_distinguishes_xml_jobs(self, monkeypatch):
+        monkeypatch.setattr(Settings.jobs, "dedupe_inflight", True)
+        _hold_first_job(monkeypatch)
+        tracker = _FakeTracker()
+        client = _client(MemoryJobStore(), tracker=tracker)
+
+        def submit(pdf):
+            files = {"file": ("paper.nxml", b"<article><body/></article>")}
+            if pdf is not None:
+                files["companion_pdf"] = ("paper.pdf", pdf)
+            response = client.post("/papers/jobs", files=files)
+            assert response.status_code == 202
+            return response.json()["job_id"]
+
+        try:
+            with client:
+                first = submit(b"%PDF-1.6 original")
+                _poll_until(client, first, "running")
+                assert submit(b"%PDF-1.6 original") == first
+                assert len(tracker.discarded) == 1
+                discarded = tracker.discarded[0]
+                assert discarded["companion_upload_id"] != discarded["upload_id"]
+                revised = submit(b"%PDF-1.6 revision")
+                assert len({first, revised, submit(None)}) == 3
+                assert client.delete(f"/papers/jobs/{revised}").status_code == 200
+                assert tracker.discarded[-1]["job_id"] == revised
+                assert "companion_upload_id" in tracker.discarded[-1]
+        finally:
+            asyncio.run(client.app.state.upload_store.close())
+
     def test_identical_uploads_run_twice_by_default(self, monkeypatch):
         _hold_first_job(monkeypatch)
         store = MemoryJobStore()

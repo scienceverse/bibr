@@ -1,6 +1,6 @@
 # Known limitations
 
-Last updated: 2026-12-30
+Last updated: 2027-01-01
 
 bibr is alpha software. It already exports rich paper structure, metadata,
 references, cross-references, tables, figures, equations, and provenance fields,
@@ -368,6 +368,14 @@ Less is known about performance on:
   files also skip the core LLM extraction: their metadata comes from the file's
   own markup. The benchmark sets are PDF-only, so field coverage for these inputs
   is less measured.
+
+- JATS and BITS inputs must describe one article or chapter. A publisher can
+  omit identifiers, supply multiple representations of a reference, or use
+  custom tags whose meaning bibr cannot infer. Check complex table spans,
+  formulas, translated abstracts and unlinked citations against the XML.
+  XML alone gives no page locations. A companion PDF can differ in pagination
+  or content. Check each highlighted passage before quoting it, especially
+  when the PDF and XML come from different versions.
 
 - Word files. Standard mode reads the title page with a model that learned from PDF
   pages (numbers in the

@@ -19,9 +19,51 @@ result.references        # list of dicts (alias for the schema's "bib" table)
 result.save("paper.json")
 ```
 
-For a JATS XML file with a companion PDF, supply both paths explicitly
-with `bibr.chew_file("paper.xml", pdf="paper.pdf")`. Automatic pairing
-applies to [batches](#batch).
+## JATS, BITS and article bundles
+
+Use the publisher's XML directly when you have it. bibr reads JATS and
+NLM articles from `.xml`, `.nxml` or `.jats` files. It also reads one
+BITS book part, a single-article `pmc-articleset`, or a live OAI-PMH
+`GetRecord` containing one such document. Multi-article sets, multi-part
+books, OAI-PMH lists, GROBID TEI and Elsevier ScienceDirect XML are unsupported.
+
+```bash
+bibr chew paper.nxml -o paper.json
+bibr chew paper.jats --pdf paper.pdf --region-meta -o paired.json
+bibr chew article.tar.gz --figure-images -o article.json
+```
+
+```python
+import bibr
+
+article = bibr.chew_file("paper.nxml")
+paired = bibr.chew_file("paper.jats", pdf="paper.pdf", include_region_meta=True)
+print(paired.data["source"]["input_format"])  # jats
+```
+
+The XML supplies the text, one main abstract when present, section parents,
+publisher metadata, tables and references. bibr keeps display formulas in
+`equation`. Look up `text_id` and the character range `[start, end)` in
+the same export to check a citation or statistic against its sentence.
+IDs can change when a paper is reprocessed. A PDF of the same article can
+add page numbers, boxes and figure crops. Check `extraction.warnings` for
+mismatches and use only the locations bibr supplies. Automatic sibling
+pairing applies to [batches](#batch).
+
+For a PMC bundle, supply a `.tar.gz`, `.tgz` or explicitly named `.zip`
+containing one JATS or BITS document. A same-stem PDF, or a sole PDF that
+the XML does not list as a supplement, is used automatically. An explicit
+PDF takes precedence. Directory discovery skips ZIP files and skips
+declared sibling supplements. Name a supplement explicitly to read it separately.
+
+The XML reader never downloads a DTD, image or linked supplement. With
+`figure_images=True`, a local XML file can include raster images from its
+directory. Serve and MCP requests only use images inside the uploaded or
+requested file. Standalone XML is limited to 32 MiB. Bundles are limited to
+1,000 entries and 128 MiB compressed and expanded, with further limits on
+compression ratio, PDFs and images. Nested archives, unsafe paths and
+archive links are refused. For fully offline operation, see
+[Work without internet](offline.md).
 
 ## Standard mode and bibr XL
 

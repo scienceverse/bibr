@@ -370,6 +370,17 @@ def _render_figure_crops(
                         bitmap.close()
                     pw, ph = img.size
                     for fig, bbox in items:
+                        # Preserve high-resolution native XML/bundle figure images
+                        # instead of overwriting them with a rasterized PDF crop.
+                        if fig.image_b64 is not None:
+                            fig.parts = [
+                                PaperFigurePart(
+                                    page_number=page_num,
+                                    bbox=bbox,
+                                    image_b64=fig.image_b64,
+                                )
+                            ]
+                            continue
                         px0 = max(0, min(pw - 1, int(round(bbox[0] / 1000.0 * pw))))
                         py0 = max(0, min(ph - 1, int(round(bbox[1] / 1000.0 * ph))))
                         px1 = max(px0 + 1, min(pw, int(round(bbox[2] / 1000.0 * pw))))

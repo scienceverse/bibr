@@ -26,6 +26,12 @@ class ValidateStage:
         ctx.progress.stage_start(self.name, files_detail(ctx.alive()))
         t0 = time.monotonic()
         from bibr.exceptions import InputValidationError
+        from bibr.input.jats_bundle import MAX_ARCHIVE_COMPRESSED_BYTES, MAX_XML_BYTES
+        from bibr.input.supported_files import (
+            JATS_ARCHIVE_EXTENSIONS,
+            JATS_XML_EXTENSIONS,
+            file_extension_of,
+        )
         from bibr.input.validate import validate_input_file
         from bibr.ocr.font_tables import repaired_font_tables
         from bibr.structure.html_table import resolved_html_parser
@@ -43,7 +49,27 @@ class ValidateStage:
                 def _validate(path=path, loaded_content=loaded_content, loaded_hash=loaded_hash):
                     # Bytes may be pre-populated by the caller (e.g. serve API)
                     # to avoid a tmp-file roundtrip. Fall back to disk read.
-                    content = loaded_content if loaded_content is not None else path.read_bytes()
+                    ext = file_extension_of(path)
+                    if loaded_content is not None:
+                        content = loaded_content
+                    elif (
+                        ext in JATS_XML_EXTENSIONS
+                        or ext in JATS_ARCHIVE_EXTENSIONS
+                        or ext == ".zip"
+                    ):
+                        limit = (
+                            MAX_XML_BYTES
+                            if ext in JATS_XML_EXTENSIONS
+                            else MAX_ARCHIVE_COMPRESSED_BYTES
+                        )
+                        with path.open("rb") as stream:
+                            content = stream.read(limit + 1)
+                        if len(content) > limit:
+                            raise InputValidationError(
+                                f"XML input or bundle exceeds {limit // 2**20} MiB"
+                            )
+                    else:
+                        content = path.read_bytes()
                     # A caller-provided hash is trustworthy only when it
                     # accompanies those exact preloaded bytes (serve/upload
                     # path). Manifest disk paths are reopened here, so hash

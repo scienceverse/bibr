@@ -90,6 +90,10 @@ def test_supported_formats_named_in_prose():
         ".pdf": ["PDF"],
         ".docx": ["DOCX"],
         ".xml": ["XML", "JATS"],
+        ".nxml": ["XML", "JATS"],
+        ".jats": ["XML", "JATS"],
+        ".tar.gz": ["XML", "JATS"],
+        ".tgz": ["XML", "JATS"],
         ".html": ["HTML"],
         ".htm": ["HTML"],  # subsumed by "HTML" in prose
         ".epub": ["ePub", "EPUB", "epub"],
@@ -323,7 +327,7 @@ def test_rest_reference_names_every_upload_option_and_limit():
 
     rest = _read("docs/reference/rest-api.md")
     fields = _table_col_codes(rest, "| Field | Type | Required | Description |", col=0)
-    assert fields == {"file", *_FORM_OPTION_NAMES}
+    assert fields == {"file", "companion_pdf", *_FORM_OPTION_NAMES}
     for page in (rest, _read("docs/guides/deployment.md")):
         limits = re.findall(r"(\d+)\s+text\s+parts", page)
         assert limits == [str(_MAX_FORM_FIELDS)]
