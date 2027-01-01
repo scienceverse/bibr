@@ -1045,6 +1045,8 @@ class PaperTable:
     _in_paragraph: bool = field(default=False)
     # Number of printed header rows (``<thead>`` rows) flattened into contents[0].
     header_rows: int | None = field(default=None, kw_only=True)
+    # Additional leading <th> rows in a JATS frame without a <thead>.
+    _header_rows_in_data: int = field(default=0, kw_only=True, repr=False)
     parts: list[PaperTablePart] = field(default_factory=list)
     # Printed label without the word ("3", "3.1", "S2", "IV"), from the
     # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
@@ -1064,12 +1066,15 @@ class PaperTable:
         header-only frame (columns, no rows) yields just ``[headers_row]``;
         only a column-less frame yields ``[]``.
         """
-        from bibr.ocr.table_headers import flatten_dataframe_columns
+        from bibr.ocr.table_headers import flatten_dataframe_columns, flatten_header_levels
 
         if len(self.df.columns) == 0:
             return []
         headers = flatten_dataframe_columns(self.df.columns)
         data = [[str(v) for v in row] for row in self.df.values.tolist()]
+        if extra := self._header_rows_in_data:
+            headers = flatten_header_levels([headers, *data[:extra]])
+            data = data[extra:]
         return [headers] + data
 
 

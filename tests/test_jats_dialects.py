@@ -1049,6 +1049,26 @@ def test_table_rules_do_not_inflate_header_or_body_rows():
     assert table["contents"] == [["Label", "Value"], ["First", "42"], ["Second", ""]]
 
 
+def test_implicit_multirow_header_preserves_frame_and_exports_logical_columns():
+    xml = b"""<article><body><table-wrap><table>
+        <tr><th rowspan="2">Group</th><th colspan="2">Score</th></tr>
+        <tr><th>Before</th><th>After</th></tr>
+        <tr><td>First</td><td>12</td><td>24</td></tr>
+        </table></table-wrap></body></article>"""
+    frame = JatsParser(xml).parse().tables[0].df
+    assert list(frame.columns) == ["Group", "Score", "Score"]
+    assert frame.values.tolist() == [["Group", "Before", "After"], ["First", "12", "24"]]
+    paper = _run_full_export("headers.xml", xml)
+    table = paper["table"][0]
+    assert table["header_rows"] == 2
+    assert table["contents"] == [
+        ["Group", "Score / Before", "Score / After"],
+        ["First", "12", "24"],
+    ]
+    assert table["html"].split("</thead>")[0].count("<tr>") == 2
+    assert score_import_paper(xml, paper)["archive"]["exact_roundtrip"]
+
+
 def test_header_rule_is_independent_of_rowspans_in_the_body():
     xml = b"""<article><body><table-wrap><table>
         <tr><th colspan="2"><hr/></th></tr>

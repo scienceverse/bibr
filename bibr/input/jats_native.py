@@ -4087,7 +4087,7 @@ class JatsParser:
         self._remember_caption_style(table_wrap, caption)
         table_els = self._select_table_elements(table_wrap)
         cell_links: list[tuple[str, str]] = []
-        df, html, header_rows = self._tables_to_df_and_html(
+        df, html, header_rows, header_rows_in_data = self._tables_to_df_and_html(
             table_els, self._table_budget, cell_links_out=cell_links
         )
         if df is not None:
@@ -4129,6 +4129,7 @@ class JatsParser:
             ],
             label=self._float_label(table_wrap, caption, "table"),
             header_rows=header_rows,
+            _header_rows_in_data=header_rows_in_data,
             _in_paragraph=in_paragraph,
         )
         self.tables.append(record)
@@ -4194,7 +4195,7 @@ class JatsParser:
     def _tables_to_df(
         cls, table_els: list, budget: TableBudget | None = None
     ) -> pd.DataFrame | None:
-        df, _html, _hrows = cls._tables_to_df_and_html(table_els, budget)
+        df, *_ = cls._tables_to_df_and_html(table_els, budget)
         return df
 
     @classmethod
@@ -4204,8 +4205,8 @@ class JatsParser:
         budget: TableBudget | None = None,
         *,
         cell_links_out: list[tuple[str, str]] | None = None,
-    ) -> tuple[pd.DataFrame | None, str, int | None]:
-        """Combine every ``<table>``/``<tgroup>`` of a wrap into ``(DataFrame, html, header_rows)``.
+    ) -> tuple[pd.DataFrame | None, str, int | None, int]:
+        """Return the frame, HTML, printed header depth and header rows left in the frame body.
 
         Emits compact canonical HTML matching ``archive_codec.py`` variant 0
         (single header row) or variant 2 (headerless) when the table has no
@@ -4230,7 +4231,7 @@ class JatsParser:
             )
         ]
         if not tables:
-            return None, "", None
+            return None, "", None, 0
 
         def refuse(reason: str) -> None:
             budget.refused += 1
@@ -4276,7 +4277,7 @@ class JatsParser:
                     )
                 cals_mode = bool(all_trs)
             if not all_trs:
-                return None, "", None
+                return None, "", None, 0
 
             owners: dict[object, _XmlElement | None] = {}
             for tr in all_trs:
@@ -4427,10 +4428,10 @@ class JatsParser:
                 row = cells(tr, row_els)
                 if row is None:
                     refuse("pads its rows far past its cells")
-                    return None, "", None
+                    return None, "", None, 0
                 if not size.add(row):
                     refuse("text passes the table size limits")
-                    return None, "", None
+                    return None, "", None, 0
                 grid[tr] = row
 
             header_tr_set = set(header_trs)
@@ -4461,30 +4462,33 @@ class JatsParser:
                         continue
                     data.append(row)
                     body_trs.append(tr)
-                header_rows_list = non_empty_headers
+                header_rows_list = raw_headers if thead is None else non_empty_headers
 
             width = max(
                 [*[len(h) for h in header_rows_list], *[len(r) for r in data]],
                 default=0,
             )
             if width == 0:
-                return None, "", None
+                return None, "", None, 0
             rows = len(data) + len(header_rows_list)
             total_cells = sum(map(len, header_rows_list)) + sum(map(len, data))
             if width > max_table_width(rows, total_cells, width):
                 refuse("pads its rows far past its cells")
-                return None, "", None
+                return None, "", None, 0
             if not budget.charge(size, rows * width):
                 refuse("cells pass the document's table cell limit")
-                return None, "", None
+                return None, "", None, 0
             padded_headers = [h + [""] * (width - len(h)) for h in header_rows_list]
             data = [r + [""] * (width - len(r)) for r in data]
-            columns: pd.Index | list[str]
-            if len(padded_headers) == 1:
-                columns = padded_headers[0]
+            # With no <thead>, the public frame has always used just the first
+            # row as columns. Keep the remaining <th> rows in the frame while
+            # exporting the complete, flattened header and the full HTML.
+            header_rows_in_data = 0
+            if thead is None or len(padded_headers) == 1:
+                header_rows_in_data = len(padded_headers) - 1
+                df = pd.DataFrame([*padded_headers[1:], *data], columns=padded_headers[0])
             else:
-                columns = pd.MultiIndex.from_arrays(padded_headers)
-            df = pd.DataFrame(data, columns=columns)
+                df = pd.DataFrame(data, columns=pd.MultiIndex.from_arrays(padded_headers))
 
             # Build table HTML: compact canonical variant 0/2 for simple single-header
             # or headerless tables (exact-match dedup in .bibr), rich HTML with
@@ -4523,9 +4527,9 @@ class JatsParser:
                     tbl_html = f"<table><tbody>{body_html}</tbody></table>"
                     hrows = 0
 
-            return df, tbl_html, hrows
+            return df, tbl_html, hrows, header_rows_in_data
         except Exception:  # noqa: BLE001 — any malformed table degrades to skip
-            return None, "", None
+            return None, "", None, 0
 
     def _resolve_fig_image_b64(self, fig) -> str | None:
         """Resolve a ``<fig>``'s ``<graphic>`` href against bundle or local-folder raster assets."""
