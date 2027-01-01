@@ -473,6 +473,13 @@ With `--regions` (`include_regions=true` in the API),
   A letter a font draws that way inside a word is missing from the text, so a name
   or term can be misspelt; the warning's count of glyphs next to a letter or digit
   shows where to look.
+- Some PDFs draw a sign or a Greek letter with a symbol font that reports another
+  character, such as `,` for `<`, `7` for `±` or `m` for `μ`. bibr corrects the
+  fonts it knows, among them those of PLOS papers up to 2015. With an unknown one
+  the wrong character stays in the text, and no warning says so. Compared with the
+  publisher's XML, signs or units were wrong in 27 of 326 open papers from 2003 to
+  2014, 19 of 301 from 2015 to 2019 and 6 of 279 from 2020 on (PLOS not counted).
+  Check such values in older papers against the PDF.
 - A scan needs a real OCR route. A page with no usable text layer (a scan, or
   text in a broken font encoding) stays unread (`TEXT_LAYER_PAGE_UNUSABLE`,
   `read_as: unread`), and the rest of the file is still read. A file with fewer

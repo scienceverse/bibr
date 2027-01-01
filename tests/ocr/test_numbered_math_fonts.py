@@ -589,6 +589,71 @@ def test_the_fonts_of_frontiers_and_other_journals(font, printed, signs):
 
 
 @pytest.mark.parametrize(
+    ("font", "printed", "signs"),
+    [
+        ("ABCDEF+AdvP7DA6", "#$,.259?abm", "≤≥<>−=′·αβμ"),
+        ("AdvP3D3256", "6", "±"),
+        # The same code as in the two fonts above, and another sign.
+        ("AdvPi1", "+68Dabm{", "±×°Δαβμ†"),
+        ("AdvP7DB7", ",<", "∼≈"),
+        ("AdvP697C", "+ams", "+αμσ"),
+        ("AdvP44E6F4", "u", "°"),
+        ("AdvP3EAA99", "Dabcdegklmpwxy", "Δαβγδεηκλμπφχψ"),
+        ("AdvP43A417", "abc", "αβγ"),
+        ("AdvP43B38B", "Dgx", "Δηχ"),
+        ("AdvP7CAC", "HR", "®→"),
+        ("AdvP7CA8", "N", "•"),
+        ("AdvP40798", '"1¡', "¶§±"),
+        # A code that no paper confirmed keeps its character.
+        ("AdvP3D3256", "5", "5"),
+        ("AdvPi1", "4", "4"),
+        # Advent's fonts of text.
+        ("AdvP40319B", "6,m", "6,m"),
+    ],
+)
+def test_the_fonts_of_older_plos_papers(font, printed, signs):
+    assert "".join(chr(repair_legacy_math_code(font, ord(ch))) for ch in printed) == signs
+
+
+def test_an_older_plos_paper_keeps_its_statistics_and_units():
+    """Each sign stood for a digit, a comma or a letter: "467±58" was read as "467658"."""
+
+    def font(name: str, code: int) -> bytes:
+        return (
+            b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+%s /FirstChar %d "
+            b"/LastChar %d /Widths [600] >>" % (name.encode(), code, code)
+        )
+
+    line: _Line = [
+        "467",
+        (0, b"36"),
+        "58 and 10 ",
+        (1, b"6d"),
+        "g, r = ",
+        (2, b"32"),
+        "0.06, P ",
+        (2, b"2c"),
+        " 0.03, a 2",
+        (3, b"36"),
+        "2 ANOVA at 4",
+        (4, b"75"),
+        "C",
+    ]
+    fonts = [
+        font("AdvP3D3256", 0x36),
+        font("AdvP697C", 0x6D),
+        font("AdvP7DA6", 0x2C),
+        font("AdvPi1", 0x36),
+        font("AdvP44E6F4", 0x75),
+    ]
+
+    text, chars = _read(_pdf([line], fonts))
+
+    assert text == "467±58 and 10 μg, r = −0.06, P < 0.03, a 2×2 ANOVA at 4°C"
+    assert chars == text
+
+
+@pytest.mark.parametrize(
     ("name", "glyphs", "expected"),
     [
         ("GKBGHN+MTMI", ["epsilon", "Delta1"], "at t + Δt"),

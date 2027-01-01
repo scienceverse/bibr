@@ -161,17 +161,54 @@ _ADVPSMP13_MAP: dict[int, int] = {
     0x0044: 0x0394,  # 'D' -> 'Δ'
     0x002F: 0x03D5,  # '/' -> 'ϕ'
 }
-_ADVP7DA6_MAP: dict[int, int] = {
-    0x0061: 0x03B1,  # 'a' -> 'α'
-    0x0068: 0x03B7,  # 'h' -> 'η'
-    0x0072: 0x03C1,  # 'r' -> 'ρ'
-}
 _ADVP6658_MAP: dict[int, int] = {
     0x006E: 0x25A0,  # 'n' -> '■', the mark that ends an article
 }
 _ADVP7DED_MAP: dict[int, int] = {
     0x0032: 0x2212,  # '2' -> '−'
 }
+
+# PLOS's journals up to 2015 set each sign in a font of its own, and the PDF reports the bare
+# code: "467±58" was read as "467658", "P < 0.03" as "P , 0.03" and "10 µg" as "10 mg". The
+# codes were compared with the publisher's XML in 1,102 papers, 196 of them from PLOS. Each
+# stood for its sign at least five times and in two papers, and never for another one.
+# AdvP7DA6 is MathematicalPi-One: 13 of its codes were seen, all in place.
+_ADVP3D3256_MAP: dict[int, int] = {
+    0x0036: 0x00B1,  # '6' -> '±'
+}
+_ADVPI1_MAP: dict[int, int] = {
+    0x002B: 0x00B1,  # '+' -> '±'
+    0x0036: 0x00D7,  # '6' -> '×', not the '±' of MathematicalPi-One
+    0x0038: 0x00B0,  # '8' -> '°'
+    0x0044: 0x0394,  # 'D' -> 'Δ'
+    0x0061: 0x03B1,  # 'a' -> 'α'
+    0x0062: 0x03B2,  # 'b' -> 'β'
+    0x006D: 0x03BC,  # 'm' -> 'μ'
+    0x007B: 0x2020,  # '{' -> '†'
+}
+_ADVP7DB7_MAP: dict[int, int] = {
+    0x002C: 0x223C,  # ',' -> '∼'
+    0x003C: 0x2248,  # '<' -> '≈'
+}
+_ADVP44E6F4_MAP: dict[int, int] = {
+    0x0075: 0x00B0,  # 'u' -> '°'
+}
+_ADVP7CAC_MAP: dict[int, int] = {
+    0x0048: 0x00AE,  # 'H' -> '®'
+    0x0052: 0x2192,  # 'R' -> '→'
+}
+_ADVP7CA8_MAP: dict[int, int] = {
+    0x004E: 0x2022,  # 'N' -> '•'
+}
+_ADVP40798_MAP: dict[int, int] = {
+    0x0022: 0x00B6,  # '"' -> '¶'
+    0x0031: 0x00A7,  # '1' -> '§'
+    0x00A1: 0x00B1,  # '¡' -> '±'
+}
+# Their Greek letters, upright, italic and bold. Not the order of MathematicalPi-One.
+_ADVENT_GREEK_MAP: dict[int, int] = dict(
+    zip(map(ord, "Dabcdegklmpwxy"), map(ord, "Δαβγδεηκλμπφχψ"), strict=True)
+)
 
 # The Royal Society of Chemistry's Greek letters and signs, and one of the Journal of
 # Chiropractic Education's: only the codes that were compared with a printed page.
@@ -257,14 +294,25 @@ LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
     "advot3f84ef53": _SYMBOL_MAP,
     "advot463cc31e": _MATH_PI_MAP,
     "advot8817665d": _ADVOT8817665D_MAP,
+    "advp3d3256": _ADVP3D3256_MAP,
+    "advp3eaa99": _ADVENT_GREEK_MAP,
+    "advp40798": _ADVP40798_MAP,
+    "advp43a417": _ADVENT_GREEK_MAP,
+    "advp43b38b": _ADVENT_GREEK_MAP,
+    "advp44e6f4": _ADVP44E6F4_MAP,
     "advp4c4e74": _ADVP4C4E74_MAP,
     "advp4c4e46": _ADVP4C4E46_MAP,
     "advp4c4e51": _TEX_ITALIC_MAP,
     "advp4c4e59": _TEX_ROMAN_MAP,
     "advp6658": _ADVP6658_MAP,
-    "advp7da6": _ADVP7DA6_MAP,
+    "advp697c": _SYMBOL_MAP,
+    "advp7ca8": _ADVP7CA8_MAP,
+    "advp7cac": _ADVP7CAC_MAP,
+    "advp7da6": _MATH_PI_ONE_MAP,
+    "advp7db7": _ADVP7DB7_MAP,
     "advp7ded": _ADVP7DED_MAP,
     "advp80675": _MATH_PI_MAP,
+    "advpi1": _ADVPI1_MAP,
     "advps3ea34c": _ADVPS3EA34C_MAP,
     "advps3f4c13": _ADVPS3F4C13_MAP,
     "advps40c6fb": _ADVPS40C6FB_MAP,
