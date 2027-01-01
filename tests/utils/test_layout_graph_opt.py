@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from bibr.utils import onnx_graph_opt
 from bibr.utils._layout_v4_calib import (
     PINNED_LAYOUT_V4_BYTES,
     PINNED_LAYOUT_V4_FINGERPRINTS,
@@ -579,6 +580,47 @@ def test_layout_v4_calib_pin_gating() -> None:
     assert get_pinned_layout_v4_qdq_ranges(any_fp, PINNED_LAYOUT_V4_BYTES + 1) is None
 
 
+@pytest.mark.parametrize("stored_as_blob", [True, False])
+@pytest.mark.parametrize(("env", "int8"), [(None, False), ("1", True)])
+def test_layout_precision_does_not_depend_on_how_the_model_is_stored(
+    stored_as_blob: bool, env: str | None, int8: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The HuggingFace cache and a plain ``model.onnx`` hold the same file."""
+    monkeypatch.delenv("BIBR_CPU_INT8", raising=False)
+    monkeypatch.delenv("BIBR_LAYOUT_CPU_INT8", raising=False)
+    if env is not None:
+        monkeypatch.setenv("BIBR_LAYOUT_CPU_INT8", env)
+    quantized: list[int] = []
+    monkeypatch.setattr(
+        onnx_graph_opt,
+        "quantize_layout_qdq_cpu",
+        lambda _graph, ranges, **_kw: quantized.append(len(ranges)) or 62,
+    )
+    fingerprints = [
+        fp for fp in PINNED_LAYOUT_V4_FINGERPRINTS if fp.startswith("blob:") == stored_as_blob
+    ]
+    assert len(fingerprints) == 1
+    model = _OnnxModel(
+        ir_version=8,
+        opsets=[("", 17)],
+        graph=_OnnxGraph(
+            name="layout",
+            nodes=[_OnnxNode("Relu", ["x"], ["y"], name="r")],
+            initializers=[],
+            inputs=[_make_tensor_value_info("x", _DT_FLOAT, [1, 3, 8, 8])],
+            outputs=[_make_tensor_value_info("y", _DT_FLOAT, [1, 3, 8, 8])],
+        ),
+    )
+    onnx_graph_opt._optimize_model_inplace(
+        model,
+        kind="layout",
+        target_device="cpu",
+        model_fingerprint=fingerprints[0],
+        model_size_bytes=PINNED_LAYOUT_V4_BYTES,
+    )
+    assert quantized == ([104] if int8 else [])
+
+
 def test_layout_cpu_int8_env_cache_tags_and_lossless_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -587,12 +629,13 @@ def test_layout_cpu_int8_env_cache_tags_and_lossless_path(
     monkeypatch.setenv("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "1")
     monkeypatch.delenv("BIBR_CPU_INT8", raising=False)
     monkeypatch.delenv("BIBR_LAYOUT_CPU_INT8", raising=False)
-    assert layout_cpu_int8_enabled() is True
+    assert layout_cpu_int8_enabled() is False
 
     monkeypatch.setenv("BIBR_LAYOUT_CPU_INT8", "0")
     assert layout_cpu_int8_enabled() is False
 
     monkeypatch.setenv("BIBR_LAYOUT_CPU_INT8", "1")
+    assert layout_cpu_int8_enabled() is True
     monkeypatch.setenv("BIBR_CPU_INT8", "0")
     assert layout_cpu_int8_enabled() is False
 

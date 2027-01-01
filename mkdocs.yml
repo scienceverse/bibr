@@ -66,6 +66,7 @@ nav:
       - Troubleshooting: getting-started/troubleshooting.md
   - Guides:
       - Python library: guides/library.md
+      - Trace a quote to a paper: guides/evidence.md
       - R and Metacheck: guides/r.md
       - Batch runs: guides/batch.md
       - Scanned PDFs: guides/scans.md

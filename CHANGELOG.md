@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `bibr serve` recovers from a graphics card fault that breaks its process, such as `CUDA failure 700`.
+  The server stayed up after one, said it was ready, and refused every later paper with `layout_failed`
+  until someone restarted it. Its worker now ends at the first such fault, so the server starts a new one
+  (`PIPELINE_RESTART_WORKERS=true`) or stops for its supervisor to restart. The papers in flight get a `503`,
+  which `bibr batch --serve-url` sends again.
+
 ## [0.10.0] - 2027-01-04
 
 bibr reads papers better in every mode. The largest steps are in Standard mode, which
@@ -34,6 +42,9 @@ needs no language model, and in scanned papers. This release compares itself wit
 - `--ocr` and `--llm` can be turned on separately. `--xl` still means both.
 - **New commands.** `bibr statistics` writes the statistics of all papers into a spreadsheet, and
   `bibr models download` prepares bibr for work without internet.
+- **Trace quotes to a paper.** `bibr view` shows passages with their IDs and extraction
+  warnings. `bibr locate` finds quotes in saved exports, and `bibr crop` shows the
+  matching region and page of the original PDF. All three also work in Python.
 
 **When you upgrade**
 
@@ -213,8 +224,9 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
   single name letter by letter, and wrote empty tables without a word.
 - **Faster on a CPU, with less memory.** A process needs 0.6 to 0.8 GB less, because the
   optimized model graphs in `~/.cache/bibr/ort_opt` are mapped instead of copied; graphs that nobody
-  has used for 30 days are removed. The layout model runs in 8 bits there
-  (`BIBR_LAYOUT_CPU_INT8=0` turns that off). The optional package `bibr-native` speeds up some steps.
+  has used for 30 days are removed. The optional package `bibr-native` speeds up some steps.
+  `BIBR_LAYOUT_CPU_INT8=1` runs the layout model in 8 bits, which is faster but moves some regions. It
+  is off by default.
 - Long-lived processes (a warm `Chewer`, the demo, the MCP server, `bibr serve`) give freed memory back
   to the system. `PIPELINE_HEAP_TRIM=off` and `PIPELINE_MALLOC_ARENAS=0` turn this off.
 - On Apple Silicon, `bibr[metal]` uses MLX for the models of Standard mode. On a CPU, `bibr[openvino]`
