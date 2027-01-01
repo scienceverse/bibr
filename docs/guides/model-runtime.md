@@ -719,6 +719,10 @@ references. Their floating-point kernels give other last digits, and rounding
 to INT8 magnifies the difference. Compare two versions of bibr on the same
 machine.
 
+The layout model stays in full precision. `BIBR_LAYOUT_CPU_INT8=1` runs part
+of it in INT8 on a CPU. That is faster, but moves some regions, which can
+change text and tables. Compare representative extractions before you use it.
+
 ## Optimized model graphs
 
 bibr optimizes each model once for the processor it runs on and keeps the

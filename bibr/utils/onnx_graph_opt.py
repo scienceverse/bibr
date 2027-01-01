@@ -46,14 +46,14 @@ CPU EP (``CPUExecutionProvider``):
     sensitive heads/layers) for ModernBERT & SaT encoders. Table/formula
     models (``AE3-TL``, ``MFR Encoder``) remain FP32 on CPU to guarantee zero
     coordinate/LaTeX regression.
-  - **PP-DocLayoutV4 lossless graph rewrites + selective QDQ INT8**: prunes
-    unused ``warp_params``, hoists ``enc_bbox_head`` after ``TopK(300)``, fuses
-    parallel ``RepVggBlock`` Conv branches, folds embedder zero-pads and affine
-    BN scales, and (for the pinned V4 fingerprint, controlled via
-    ``BIBR_LAYOUT_CPU_INT8``) applies pure-NumPy selective QDQ INT8 to 62
-    verified standard backbone/neck Convs while keeping ``embedder``,
-    ``stages.3``, depthwise Convs, ``pan_blocks.0``, ``aifi``, ``decoder``, and
-    all heads strictly FP32.
+  - **PP-DocLayoutV4 lossless graph rewrites**: prunes unused ``warp_params``,
+    hoists ``enc_bbox_head`` after ``TopK(300)``, fuses parallel
+    ``RepVggBlock`` Conv branches, and folds embedder zero-pads and affine BN
+    scales. The weights stay FP32. ``BIBR_LAYOUT_CPU_INT8=1`` opts in to
+    selective QDQ INT8 for the pinned V4 fingerprint: 62 standard backbone/neck
+    Convs, while ``embedder``, ``stages.3``, depthwise Convs, ``pan_blocks.0``,
+    ``aifi``, ``decoder``, and all heads stay FP32. It is faster, but moves
+    some regions.
   - **SaT FP16 → FP32 upcast** (preserving FP16 ``attention_mask`` input for
     ``wtpsplit_lite``) + dynamic INT8 for ~2.5x CPU speedup.
 
@@ -148,11 +148,24 @@ def cpu_int8_enabled() -> bool:
 
 
 def layout_cpu_int8_enabled() -> bool:
-    """True when selective CPU INT8 QDQ is enabled for pinned PP-DocLayoutV4."""
+    """True only when ``BIBR_LAYOUT_CPU_INT8`` opts in to INT8 for pinned PP-DocLayoutV4.
+
+    Off by default: INT8 moves regions on some pages, and by another amount on
+    processors with AVX-512 than on those without.
+    """
     if not cpu_int8_enabled():
         return False
-    raw = os.environ.get("BIBR_LAYOUT_CPU_INT8", "1").strip().lower()
-    return raw not in {"0", "false", "no", "off"}
+    raw = os.environ.get("BIBR_LAYOUT_CPU_INT8", "0").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _layout_int8_tag(enabled: bool) -> str:
+    """Cache-key part for the layout precision.
+
+    ``qdq2`` retires graphs cached as INT8 while the pinned HuggingFace blob was not
+    recognised: those hold FP32 weights.
+    """
+    return "|lint8=1|qdq2" if enabled else "|lint8=0"
 
 
 _MATMUL_NBITS_U8_SUPPORT: dict[str, bool] = {}
@@ -4826,7 +4839,7 @@ def cpu_opt_cache_tag(
     use_layout_int8 = is_layout and layout_cpu_int8_enabled()
     tag = f"{_OPT_SCHEMA_VERSION}|int8={int(use_int8)}|{canon}"
     if is_layout:
-        tag += f"|lint8={int(use_layout_int8)}"
+        tag += _layout_int8_tag(use_layout_int8)
     elif use_int8 and canon in ("section_cls", "paper_cls"):
         tag += f"|wonb8={int(wo_matmul_nbits_enabled())}"
     if (use_int8 or use_layout_int8) and exact_int8:
@@ -4994,7 +5007,7 @@ def get_optimized_model_path(
         f"fp16={int(use_fp16)}|int8={int(use_int8)}|{low}"
     )
     if is_layout and target_device == "cpu":
-        cache_key += f"|lint8={int(use_layout_int8)}"
+        cache_key += _layout_int8_tag(use_layout_int8)
     elif target_device == "cpu" and use_int8 and ("section" in low or "paper" in low):
         cache_key += f"|wonb8={int(wo_matmul_nbits_enabled())}"
     exact_int8 = (use_int8 or use_layout_int8) and cpu_clips_int8_sums(import_onnxruntime())
