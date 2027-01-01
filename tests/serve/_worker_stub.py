@@ -12,6 +12,8 @@ import time
 
 from fastapi import HTTPException
 
+from bibr.utils.gpu_fault import GpuContextLostError
+
 #: Upload bytes larger than this are refused by the stub's descriptor read.
 STUB_MAX_SIZE = 1024 * 1024
 
@@ -56,6 +58,8 @@ class StubBehaviour:
         if inputs["name"] == "slow.pdf":
             # Holds the request in flight without blocking the worker's loop.
             await asyncio.sleep(3.0)
+        if inputs["name"] == "gpu_lost.pdf":
+            raise GpuContextLostError("the CUDA context of this process is lost")
         return inputs
 
     async def encode_response(self, output: dict):

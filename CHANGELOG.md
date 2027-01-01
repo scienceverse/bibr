@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `bibr serve` recovers from a graphics card fault that breaks its process, such as `CUDA failure 700`.
+  The server stayed up after one, said it was ready, and refused every later paper with `layout_failed`
+  until someone restarted it. Its worker now ends at the first such fault, so the server starts a new one
+  (`PIPELINE_RESTART_WORKERS=true`) or stops for its supervisor to restart. The papers in flight get a `503`,
+  which `bibr batch --serve-url` sends again.
+
 ## [0.10.0] - 2027-01-04
 
 bibr reads papers better in every mode. The largest steps are in Standard mode, which

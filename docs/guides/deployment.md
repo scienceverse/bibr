@@ -129,6 +129,15 @@ stay `queued` until it is ready; after 10 minutes without one they fail with a
 process-local. Redis-backed job status/results can survive an instance restart,
 but do not replay a lost upload.
 
+Some graphics card faults, such as `CUDA failure 700: an illegal memory access`,
+make every later CUDA call of the same process fail. The worker ends itself at
+the first one (exit status 76), so the paper that met it gets the same `503` and
+the next ones are read by a fresh worker. With `PIPELINE_RESTART_WORKERS=false`
+this needs a supervisor that starts the server again when it exits, such as
+Docker's `restart: unless-stopped` or systemd's `Restart=on-failure`. Docker does
+not restart a container for being `unhealthy`. `/ready` does not read a paper: to
+know that papers are read, send a small one at regular times and alert on failure.
+
 The worker boundary (status and detail of a worker error, the generic `500`,
 the `504` for a request that waited past `PIPELINE_TIMEOUT` for the worker, the
 death and restart paths) is covered by real spawned-process tests

@@ -580,30 +580,44 @@ class _ArenaShrinkingSession:
         finally:
             self._local.defer = depth
 
+    @contextlib.contextmanager
+    def _noting_faults(self):
+        """Note a CUDA fault that ends this process's use of the card (``gpu_fault``)."""
+        try:
+            yield
+        except Exception as exc:
+            from bibr.utils.gpu_fault import note_gpu_fault
+
+            note_gpu_fault(exc)
+            raise
+
     def run(self, output_names, input_feed, run_options=None):
-        if run_options is not None:
-            return self._session.run(output_names, input_feed, run_options)
-        if not self._should_shrink():
-            return self._session.run(output_names, input_feed)
-        return self._session.run(output_names, input_feed, self._run_options)
+        with self._noting_faults():
+            if run_options is not None:
+                return self._session.run(output_names, input_feed, run_options)
+            if not self._should_shrink():
+                return self._session.run(output_names, input_feed)
+            return self._session.run(output_names, input_feed, self._run_options)
 
     def run_with_ort_values(self, output_names, input_dict_ort_values, run_options=None):
-        if run_options is not None:
+        with self._noting_faults():
+            if run_options is not None:
+                return self._session.run_with_ort_values(
+                    output_names, input_dict_ort_values, run_options
+                )
+            if not self._should_shrink():
+                return self._session.run_with_ort_values(output_names, input_dict_ort_values)
             return self._session.run_with_ort_values(
-                output_names, input_dict_ort_values, run_options
+                output_names, input_dict_ort_values, self._run_options
             )
-        if not self._should_shrink():
-            return self._session.run_with_ort_values(output_names, input_dict_ort_values)
-        return self._session.run_with_ort_values(
-            output_names, input_dict_ort_values, self._run_options
-        )
 
     def run_with_iobinding(self, iobinding, run_options=None):
-        if run_options is not None:
-            return self._session.run_with_iobinding(iobinding, run_options)
-        if not self._should_shrink():
-            return self._session.run_with_iobinding(iobinding)
-        return self._session.run_with_iobinding(iobinding, self._run_options)
+        with self._noting_faults():
+            if run_options is not None:
+                return self._session.run_with_iobinding(iobinding, run_options)
+            if not self._should_shrink():
+                return self._session.run_with_iobinding(iobinding)
+            return self._session.run_with_iobinding(iobinding, self._run_options)
 
     def __getattr__(self, name: str):
         return getattr(self._session, name)

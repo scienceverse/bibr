@@ -26,6 +26,7 @@ from bibr.serve.final_results import is_final_result as _is_final_result
 from bibr.serve.ingress import UploadIntegrityError, consume_upload_descriptor
 from bibr.serve.jobs import _sanitize_request_id
 from bibr.serve.logsetup import configure_worker_logging
+from bibr.utils.gpu_fault import GpuContextLostError, gpu_fault, note_gpu_fault
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -1337,6 +1338,7 @@ class BibrPipelineAPI:
             raise
         except Exception as e:
             failure = self._translate_error(filename, e)
+            gpu_lost = note_gpu_fault(e) or gpu_fault()
             safe_diagnostics = e.safe_diagnostics if isinstance(e, ProcessingError) else None
             _emit_extract_metric(
                 file_hash=file_hash,
@@ -1352,7 +1354,16 @@ class BibrPipelineAPI:
                 request_id=inputs.get("request_id"),
                 job_id=inputs.get("job_id"),
             )
+            if gpu_lost:
+                # Not the paper's fault, and every later paper would fail the
+                # same way: the worker ends instead of answering.
+                raise GpuContextLostError("the CUDA context of this process is lost") from e
             return failure
+
+        if gpu_fault():
+            # A model bibr can do without failed on the card and the paper went
+            # on without it. That result is worse than a fresh process gives.
+            raise GpuContextLostError("the CUDA context of this process is lost")
 
         run_duration_ms = int((time.perf_counter() - run_start) * 1000)
         encoded_json: bytes | None = None
