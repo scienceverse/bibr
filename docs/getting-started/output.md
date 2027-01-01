@@ -465,7 +465,11 @@ bibr statistics results/ -o p-values.csv --p-values    # only the p-values
 | `statistic`, `df`, `comparator`, `value` | The parts, such as `t`, `28`, `=` and `2.10`. `value` normalizes typographic minus signs, decimal commas, mid-dot decimals and powers of ten into spreadsheet numbers, and compact degree-of-freedom pairs such as `F(1,24)` get a space (`1, 24`) so spreadsheets do not coerce them into a single number. |
 | `printed`, `sentence` | The statistic as the paper originally prints it, and the whole sentence. |
 
-`--p-values` also finds the names that papers give them, such as `P`, `p_FDR` or `p-value`.
+`--p-values` also finds the names that papers give them in Standard and XL modes, such as
+`P`, `ps`, `p's`, `p_FDR`, `p-value`, `P for trend`, `P for interaction`, `Pinteraction` or
+`Pmeta`, with their printed labels, comparators, scientific notation and decimal commas
+preserved, while excluding non-p-value measures such as `PR`, `PNFI`, `PCFI`, `PGFI`, `PAR`
+and `pH`.
 
 #### What is not in the list
 

@@ -113,14 +113,47 @@ _STAT_WITH_DF = re.compile(
 # χ² as OCR prints it inside $...$: "\chi^2", "\chi^{2}"
 _LATEX_CHI_SQUARE = r"(?:\\chi|X)\s*\^\s*(?:2|\{\s*2\s*\})"
 
-# Named / adjusted p-values kept under their own printed name (never silently
-# collapsed to bare "p"): pFWE, pFDR, p_adj, p adj, p-adj, p Bonferroni, etc.
-_ADJUSTED_P_NAMES = (
-    r"[pP](?:_|\s?[-‐‑–]\s?|\s)?"
-    r"(?:FWE|fwe|FDR|fdr|adj(?:usted)?|Adj|Bonf(?:erroni)?|bonf(?:erroni)?|Holm|holm"
-    r"|Mantel|mantel|corr(?:ected)?|BH|BY|uncorr(?:ected)?|exact|perm"
-    r"|one[-‐‑–\s]?sided|two[-‐‑–\s]?sided|one[-‐‑–\s]?tailed|two[-‐‑–\s]?tailed)"
+# Named / adjusted / plural p-values kept under their own printed name (never
+# silently collapsed to bare "p"):
+# - "P for trend = 0.03", "P for interaction = 0.02", "P-value for trend < .001",
+#   "Pfor trend = 0.569", "P for heterogeneity = 0.41"
+# - "pFWE", "pFWER", "pFDR", "p_adj", "p Bonferroni", "Pinteraction", "Pmeta",
+#   "Ptrend", "Phet", "Pdiff", "Pclose", "pHWE", "P_int" (not lowercase "pint")
+# - "p-value(s)", "p value(s)", "p_value(s)", "p_val(s)", "Pval"
+# - "ps < .001", "Ps ≤ .01", "p's > .10", "p’s < .05" (not uppercase "PS")
+_P_SEP = r"(?:_|\s?[-‐‑–]\s?|\s)"
+_P_FOR_SEP = r"(?:\s?[-‐‑–]\s?|_|\s+)"
+_P_VAL_WORD = r"(?:val(?:ue)?s?|Val(?:ue)?s?|VAL(?:UE)?S?)"
+_P_VALUE_NAME = rf"[pP](?:\s?[-‐‑–]\s?|[_.]|\s)?{_P_VAL_WORD}"
+_P_FOR_QUALIFIER = (
+    r"(?i:(?:(?:linear|quadratic|cubic|non[-‐‑–]?linear|overall)\s+)?trend"
+    r"|interactions?|heterogeneity|homogeneity|differences?"
+    r"|non[-‐‑–]?linearity|linearity|effect\s+modification|overall|comparison)"
 )
+_FOR_P_NAMES = (
+    rf"(?:{_P_VALUE_NAME}|[pP])"
+    r"(?:\s?[-‐‑–]\s?|_|\s*)(?i:for)"
+    rf"{_P_FOR_SEP}{_P_FOR_QUALIFIER}"
+)
+_ADJUSTED_P_NAMES = (
+    rf"(?:[pP]{_P_SEP}?"
+    r"(?:FWER?|fwer?|FDR|fdr|adj(?:usted)?|Adj(?:usted)?|ADJ(?:USTED)?"
+    r"|Bonf(?:erroni)?|bonf(?:erroni)?|BONF(?:ERRONI)?|Holm|holm|HOLM"
+    r"|Mantel|mantel|MANTEL|corr(?:ected)?|Corr(?:ected)?|CORR(?:ECTED)?"
+    r"|BH|BY|uncorr(?:ected)?|Uncorr(?:ected)?|UNCORR(?:ECTED)?"
+    r"|exact|Exact|EXACT|perm(?:utation|uted)?|Perm(?:utation|uted)?|PERM(?:UTATION|UTED)?"
+    r"|interaction|Interaction|INTERACTION|meta|Meta|META|trend|Trend|TREND"
+    r"|het(?:erogeneity)?|Het(?:erogeneity)?|HET(?:EROGENEITY)?"
+    r"|diff(?:erence)?|Diff(?:erence)?|DIFF(?:ERENCE)?"
+    r"|close|Close|CLOSE|HWE|hwe"
+    r"|nominal|Nominal|NOMINAL|combined|Combined|COMBINED|pooled|Pooled|POOLED"
+    r"|overall|Overall|OVERALL|empirical|Empirical|non[-‐‑–]?linear(?:ity)?"
+    r"|one[-‐‑–\s]?sided|two[-‐‑–\s]?sided|one[-‐‑–\s]?tailed|two[-‐‑–\s]?tailed"
+    r"|One[-‐‑–\s]?sided|Two[-‐‑–\s]?sided|One[-‐‑–\s]?tailed|Two[-‐‑–\s]?tailed)"
+    rf"|p{_P_SEP}(?:int|Int|INT|unc|Unc|UNC)"
+    rf"|P{_P_SEP}?(?:int|Int|INT|unc|Unc|UNC))"
+)
+_PLURAL_P_NAMES = r"[pP]['’]?s"
 
 # Confidence interval LHS spellings (used both with explicit comparators and
 # with comparator-less APA 7 bracketed intervals like "95% CI [1.1, 1.9]").
@@ -143,10 +176,13 @@ _STAT_SIMPLE_NAMES = (
     r"|aOR|aHR|aRR|IRR|OR|RR|HR"  # adjusted & unadjusted odds/risk/hazard/rate ratios
     r"|AIC|BIC|VIF"  # model fit
     r"|Mdn|SD|SE"  # descriptives (before single-letter)
-    # Named / adjusted p-values kept under their own printed name
+    # Named / adjusted / plural p-values kept under their own printed name
+    rf"|{_FOR_P_NAMES}"
     rf"|{_ADJUSTED_P_NAMES}"
-    # A p-value by its full name: "P-value = 2.3 × 10−5", "p value < .05"
-    r"|[pP](?:\s?[-‐‑–]\s?|\s)?values?"
+    # A p-value by its full name: "P-value = 2.3 × 10−5", "p value < .05", "p_val = 0.01"
+    rf"|{_P_VALUE_NAME}"
+    # Plural p-values: "all ps < .001", "all p's > .10"
+    rf"|{_PLURAL_P_NAMES}"
     # Spearman's r_s, and Cohen's d_z and d_av with the subscript flattened
     # as an HTML or PDF text layer prints it: "r s = .42", "d z = 0.30". A
     # tight "dz" is an integral's differential as often as a d_z.
@@ -243,6 +279,7 @@ _NUMBER = (
     # APA prints ("p = .03, .04") put a space after the comma. A count takes
     # no decimal comma at all (_count_value).
     r"|\d+,\d+(?!\d|,[\d.…−–‐‑-])"
+    r"|,\d+(?!\d|,[\d.…−–‐‑-])"
     r"|\d+\{,\}\d+"  # decimal comma in OCR LaTeX: "0{,}05"
     # Mid-dot decimal. PDF fonts map the raised decimal in "p=0·008" to
     # a middle dot, dot operator or bullet operator. Keep the printed glyph.
@@ -475,6 +512,10 @@ _CUT_POWER_RE = re.compile(
     r"\s*(?:×\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^\u2212]|[–‐‑-](?!(?:[A-Za-z]{2}|[msgh](?=\s+[A-Za-z])))|[A-Za-z](?![A-Za-z])|[,;.)\]]|$))"
     r"|[xX·⋅∙]\s*[−–‐‑-]?\s*10(?=\s*(?:[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ^\u2212]|[–‐‑-](?!(?:[A-Za-z]{2}|[msgh](?=\s+[A-Za-z]))))))"
 )
+# Picoseconds ("10 ps = 0.01 ns", "1 ps = 10−12 s") are units, not plural p-values.
+_PICOSECOND_VALUE_PREFIX_RE = re.compile(r"\d\s+$")
+_PLURAL_P_COUNT_LEAD_RE = re.compile(r"\b(?:all|both|other|remaining)\s+\d+\s+$", re.IGNORECASE)
+_TIME_UNIT_AFTER_RE = re.compile(r"\s*(?:[fpnµμmc]?s|Hz|THz|GHz)\b")
 
 
 def _misread(
@@ -490,6 +531,14 @@ def _misread(
         return True
     if _UNBRACED_LATEX_PREFIX_RE.search(text, max(0, start - 24), start):
         return True
+    if lhs == "ps":
+        if _TIME_UNIT_AFTER_RE.match(text, end):
+            return True
+        prefix = text[max(0, start - 20) : start]
+        if _PICOSECOND_VALUE_PREFIX_RE.search(prefix) and not _PLURAL_P_COUNT_LEAD_RE.search(
+            prefix
+        ):
+            return True
     if len(lhs) == 1 and lhs.isascii() and lhs.islower():
         owner = _GREEK_SUBSCRIPT_OWNER_RE if lhs == "p" else _SUBSCRIPT_OWNER_RE
         if owner.search(text, max(0, start - 4), start):
