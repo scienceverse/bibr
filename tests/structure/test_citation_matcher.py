@@ -69,6 +69,16 @@ def test_lost_author_delimiters_need_et_al_and_a_unique_first_surname():
     assert not resolve_citations_by_rules(cites[:1], refs)[0][2]
 
 
+def test_undated_whole_name_with_only_unrelated_undated_references():
+    refs = [_ref(1, "Coastal Survey", 2021), _ref(2, "Northern Institute", None)]
+    cites = [
+        (1, "(Coastal Survey, n.d.)"),
+        (2, "(Coastal Survey, 2021)"),
+        (3, "(Northern Institute, n.d.)"),
+    ]
+    assert [r[2] for r in resolve_citations_by_rules(cites, refs)] == [(), (1,), (2,)]
+
+
 class TestExtractFamilies:
     def test_apa_single(self):
         assert extract_families("Smith, J.") == ["Smith"]
