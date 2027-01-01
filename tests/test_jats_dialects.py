@@ -966,6 +966,20 @@ def test_disclosures_and_footnote_targets_are_distinct():
     assert score["tree"]["parent_right"] == score["tree"]["asked"] == 3
 
 
+def test_declared_disclosures_keep_all_authors_in_metadata():
+    xml = b"""<article><body><p>Results.</p></body><back><fn-group>
+        <fn fn-type="COI-statement"><p>One author received consulting fees.</p>
+        <p>Another author received travel support.</p>
+        <p>The other authors declare no competing interests.</p></fn>
+        <fn fn-type="other"><p>Editorial correspondence.</p></fn>
+        </fn-group></back></article>"""
+    paper = _run_full_export("notes.xml", xml)
+    assert paper["metadata"]["coi_statement"] == (
+        "One author received consulting fees. Another author received travel support. "
+        "The other authors declare no competing interests."
+    )
+
+
 def test_split_mathml_powers_decimal_exponents_and_citation_markers():
     xml = """<article><body><p>We used <mml:math><mml:mn>1</mml:mn>
         <mml:msup><mml:mn>0</mml:mn><mml:mrow><mml:mo>−</mml:mo><mml:mn>12</mml:mn></mml:mrow></mml:msup>

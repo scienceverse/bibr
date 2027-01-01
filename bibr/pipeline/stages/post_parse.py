@@ -2856,6 +2856,26 @@ async def post_parse(
             integrity_resolution = await asyncio.to_thread(
                 add_plain_statements, contents, integrity_resolution
             )
+            # A publisher can give each author a separate disclosure. Selecting
+            # only the sentences with a declaration cue drops the other authors.
+            if (
+                getattr(contents, "native_xml_authoritative", False)
+                and not paper_metadata.coi_statement
+            ):
+                from bibr.paper_contents import CanonicalSection
+
+                declared_coi = {
+                    s.section_id
+                    for s in contents.sections
+                    if s.native_type_authoritative and s.section_type == CanonicalSection.COI
+                }
+                if declared_coi:
+                    paper_metadata.coi_statement = (
+                        " ".join(
+                            row.text for row in contents.sentences if row.section_id in declared_coi
+                        ).strip()
+                        or None
+                    )
             apply_integrity_resolution(contents, paper_metadata, integrity_resolution)
             # The shadow comparison (legacy copy vs bounded selection) is a
             # development signal, not a problem with the paper: keep it out of
