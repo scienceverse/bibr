@@ -52,7 +52,6 @@ _LIGATURE_MAP = str.maketrans(
         "\ufb05": "st",
         "\ufb06": "st",
         "\u00ad": "",  # soft hyphen
-        "\ufffe": "",  # PDFium line-break hyphen marker
         "\u2010": "-",
         "\u2011": "-",
         "\u2012": "-",

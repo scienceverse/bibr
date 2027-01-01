@@ -397,6 +397,28 @@ class TestCompanionPdfPairing:
 # ---------------------------------------------------------------------------
 
 
+def test_pdfium_word_break_fallback_preserves_positions_and_requires_one_exact_match():
+    from bibr.fusion.align import PdfTokenIndex
+    from bibr.fusion.pdf_index import PdfFusionIndex, PdfFusionPage, PdfFusionWord
+
+    def index(words):
+        page = PdfFusionPage(page=1, width_pts=600, height_pts=800, rotation=0)
+        page.words = [
+            PdfFusionWord(raw, 1, 0, (i * 10, 0, i * 10 + 9, 10), 12) for i, raw in enumerate(words)
+        ]
+        return PdfTokenIndex(PdfFusionIndex([page], {1: (600, 800)}))
+
+    words = ["The", "experi\ufffemental", "result"]
+    query = "The experimental result"
+    tokens = index(words + ["Location", "still", "matches"])
+    hit = tokens.align_text(query)
+    assert hit is not None and hit.coverage == 1
+    assert (hit.token_start, hit.token_end, hit.bbox) == (0, 3, [0, 0, 29, 10])
+    assert tokens.align_text("Location still matches").token_start == 4
+    assert index(words + words).align_text(query) is None
+    assert index(["The", "experi", "mental", "result"]).align_text(query) is None
+
+
 class TestJatsPdfMultimodalFusion:
     def test_grounds_sentences_crops_figures_and_recovers_image_only_table(self):
         contents = _parse_jats(SAMPLE_JATS)
