@@ -428,6 +428,10 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
   `ar*cle`, `Par$cipants`), and accents in papers of Elsevier, ACS and Frontiers. A decimal point that a
   font calls a colon is a point (`p < 0:001` is `p < 0.001`), as in one in 80 papers, mostly of Nature
   Communications, Frontiers and Hindawi.
+- **Signs, Greek letters and units in older PLOS papers** (2008 to early 2015) are read as printed. Their
+  PDFs report each sign as another character, and bibr passed it on without a warning: `467±58` was
+  `467658`, `P < 0.03` was `P , 0.03`, `r = −0.06` was `r = 20.06`, and `10 μg` was `10 mg`. Please read
+  such papers again if you use their numbers.
 - **Lines are complete and stand once.** A line that no text box holds, or that runs through the edge of a
   box, is read whole, with its first and last letters. A line that two boxes hold is read once; it stood
   twice in one paper in five.
