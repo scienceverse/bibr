@@ -1049,6 +1049,27 @@ def test_table_rules_do_not_inflate_header_or_body_rows():
     assert table["contents"] == [["Label", "Value"], ["First", "42"], ["Second", ""]]
 
 
+def test_header_rule_is_independent_of_rowspans_in_the_body():
+    xml = b"""<article><body><table-wrap><table>
+        <tr><th colspan="2"><hr/></th></tr>
+        <tr><th>Label</th><th>Value</th></tr>
+        <tr><td rowspan="3">First</td><td>12</td></tr>
+        <tr><td><hr/></td></tr>
+        <tr><td>24</td></tr>
+        <tr><td colspan="2"><hr/></td></tr>
+        <tr><td>Second</td><td>36</td></tr>
+        </table></table-wrap></body></article>"""
+    table = _run_full_export("rules.jats", xml)["table"][0]
+    assert table["header_rows"] == 1
+    assert table["contents"] == [
+        ["Label", "Value"],
+        ["First", "12"],
+        ["First", ""],
+        ["First", "24"],
+        ["Second", "36"],
+    ]
+
+
 def test_bundle_graphic_requires_exact_filename_or_unique_stem():
     png = _tiny_png_bytes()
     assets = {"figure.png": png, "figure.jpg": b"other"}

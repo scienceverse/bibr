@@ -4244,19 +4244,23 @@ class JatsParser:
                 # row containing one spanning cell with an <hr/>. These aren't
                 # header or data rows. Preserve physical rows when a rowspan
                 # depends on them, including blank cells in ordinary rows.
-                if not any(_attr(c, "rowspan") not in (None, "", "1") for tr in trs for c in tr):
-                    trs = [
-                        tr
-                        for tr in trs
-                        if not (
-                            len(tr) == 1
-                            and _ln(tr[0]) in ("th", "td")
-                            and len(tr[0]) == 1
-                            and _ln(tr[0][0]) == "hr"
-                            and not _text(tr)
-                        )
-                    ]
-                all_trs.extend(trs)
+                span_end = 0
+                for index, tr in enumerate(trs):
+                    for cell in tr:
+                        if raw_span := cell.get("rowspan"):
+                            span = _span(raw_span, _MAX_ROWSPAN)
+                            if span > 1:
+                                span_end = max(span_end, index + span)
+                    if (
+                        index >= span_end
+                        and len(tr) == 1
+                        and _ln(tr[0]) in ("th", "td")
+                        and len(tr[0]) == 1
+                        and _ln(tr[0][0]) == "hr"
+                        and not _text(tr)
+                    ):
+                        continue
+                    all_trs.append(tr)
             cals_mode = False
             if not all_trs:
                 # OASIS / CALS table model (<tgroup><thead/tbody><row><entry>),
