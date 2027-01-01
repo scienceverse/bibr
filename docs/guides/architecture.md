@@ -36,11 +36,13 @@ them can take as long as the operation itself.
 
 ### 1. Validate (`bibr/input/validate.py`)
 
-Checks MIME type, file corruption, and encryption. Refuses unsupported formats (`.exe`, `.zip`, `.tex`, legacy `.doc`). Supports {{ supported_extensions }} — `.xml` as JATS.
+Checks MIME type, file corruption and encryption for {{ supported_extensions }}.
+Explicitly named ZIPs must pass the [article bundle checks](library.md#jats-bits-and-article-bundles).
+Generic ZIP, executable, TeX and legacy Word files are refused.
 
 ### 2. Input (`bibr/ocr/`, `bibr/input/docx_native.py`)
 
-- DOCX and JATS XML files are parsed natively (python-docx, and a JATS `<article>` parser respectively) to extract headings and text structure, skipping OCR entirely
+- DOCX and JATS/BITS XML files are parsed natively, skipping OCR. The XML parser reads the validated tree once and keeps its declared section parents and types. Optional PDF alignment adds locations to matching passages.
 - HTML (`.html`/`.htm`) and ePub (`.epub`) files are also parsed natively — `HtmlHandlingStage` (`bibr/pipeline/stages/html.py`), backed by `bibr/input/html_native.py` and `bibr/input/epub_native.py` — skipping OCR the same way as DOCX/JATS
 - PP-DocLayoutV4 detects PDF regions (headings, body text, tables, formulas, figures, and more); regions then flow through native-text inspection and recognition
 - A standard run that names no OCR route reads PDFs with the text-layer backend and starts no OCR model (see below). In XL mode (or when an OCR route is chosen), `OCR_BACKEND=paddle` selects one Paddle-first OCR runtime transactionally at startup; explicit `paddle-*`, `glm-*`, and cloud backends remain available through `OcrOptions`
