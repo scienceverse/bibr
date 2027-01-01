@@ -1,6 +1,6 @@
 # Known limitations
 
-Last updated: 2026-12-30
+Last updated: 2027-01-01
 
 bibr is alpha software. It already exports rich paper structure, metadata,
 references, cross-references, tables, figures, equations, and provenance fields,
@@ -523,12 +523,31 @@ Known caveats:
   least one citation was missing or wrong.
 - Standard mode doesn't link a citation that fits two entries equally well, for example
   "Smith, 2020" where the list has 2020a and 2020b by the same authors.
-- bibr leaves out a citation that it cannot link to an entry of the reference list. A
-  work that is cited but missing from the list therefore never shows up in `xref`, and
-  a check for such gaps, as in Metacheck, finds nothing.
+- In Standard mode, selected unmatched author–year citations and bracket gaps are
+  exported in `xref` with `target_id: null` (`EXPORT_UNMATCHED_CITATIONS` defaults to
+  on in Standard mode and off with `--llm` / `--xl`). Unmatched citations outside those
+  cases (and in `--llm` / `--xl` unless enabled) are still omitted, so an empty set of
+  null-target `xref` rows does not prove that every in-text citation appears in the
+  reference list.
 - `xref.target_id` values should be treated as best-effort links. Downstream systems
   should tolerate missing links and verify important links against the source
   text or PDF.
+
+## Tracing evidence
+
+`bibr locate` searches extracted text. A match says where a passage occurs.
+It cannot establish that the paper supports a claim. Check multiple hits,
+fragments and sign or punctuation differences by hand. Normalization can
+hide distinctions, and an export can already have lost a minus sign or
+superscript. `bibr view` preserves validated subscript and superscript
+markup where available. Tables can still have misplaced cells or missing
+notes. The view's checks cover only the links and warnings in the export.
+
+Keep the original export with its source hash and producer build. IDs can
+change across runs. `bibr crop` requires the original PDF and a matching
+hash in a PDF export. XML has no verified PDF geometry. A table spanning
+pages has one merged grid, so inspect all pieces to find a particular row.
+Text regions are approximate and the crop can fall back to the full page.
 
 ## Equation fidelity
 

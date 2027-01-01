@@ -30,6 +30,9 @@ needs no language model, and in scanned papers. This release compares itself wit
 - `--ocr` and `--llm` can be turned on separately. `--xl` still means both.
 - **New commands.** `bibr statistics` writes the statistics of all papers into a spreadsheet, and
   `bibr models download` prepares bibr for work without internet.
+- **Trace quotes to a paper.** `bibr view` shows passages with their IDs and extraction
+  warnings. `bibr locate` finds quotes in saved exports, and `bibr crop` shows the
+  matching region and page of the original PDF. All three also work in Python.
 
 **When you upgrade**
 
