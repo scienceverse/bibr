@@ -100,9 +100,12 @@ _CHI_SQUARE = r"(?:χ|X)\s?[²2]"
 
 # Test statistics with parenthesized/bracketed df: t(df), t[df], F(df1, df2),
 # χ²(df), X²(df, N=n), r(df) (APA correlation), H(df) (Kruskal-Wallis), plus
-# unparenthesized compact F degrees of freedom (F1,97, F 1, 97).
+# unparenthesized compact F degrees of freedom (F1,97, F 1, 97) and Unicode
+# subscript degrees of freedom (t₃₁, χ²₁, F₁,₉₇).
 _DF_STAT_NAMES = r"(?:F|t|r|H|" + _CHI_SQUARE + r")"
 _COMPACT_F_WITH_DF = r"F\s?\d+(?:\.\d+)?\s*,\s*\d+(?:\.\d+)?"
+_SUBSCRIPT_DF = r"[₀₁₂₃₄₅₆₇₈₉]+(?:\.[₀₁₂₃₄₅₆₇₈₉]+)?"
+_SUBSCRIPT_DF_PAIR = _SUBSCRIPT_DF + r"(?:\s*,\s*" + _SUBSCRIPT_DF + r")?"
 _STAT_WITH_DF = re.compile(
     r"(?:"
     + _DF_STAT_NAMES
@@ -343,25 +346,42 @@ _BARE_INT_PAIR_BRACKET_RE = re.compile(r"^\[\s*\d+\s*,\s*\d+\s*\]$")
 # Complete component pattern: lhs comp rhs (or APA 7 bracketed CI)
 # ---------------------------------------------------------------------------
 
-_COMPONENT_RE = re.compile(
-    # A name starts neither inside another nor as a superscript: "l^b \geq 0"
-    # holds no statistic b. A caret after a space is a footnote mark, as in
-    # "*p < .05, ^p < .01".
-    r"(?<![" + _NAME_CHARS + r"])(?<![A-Za-z0-9})]\^)"
-    r"(?:"
-    r"(?P<lhs>" + _LHS_PATTERN + r")"
-    r"(?![A-Za-z0-9_])"
-    r"\s*"
-    r"(?P<comp>" + _ANY_COMP_PATTERN + r")"
-    r"\s*"
-    r"(?P<rhs>" + _RHS_PATTERN + r")"
-    r"|"
-    r"(?P<ci_lhs>" + _CI_LHS_PATTERN + r")"
-    r"(?![A-Za-z0-9_])"
-    r"\s*:?\s*"
-    r"(?P<ci_rhs>" + _BRACKET_CI_RHS_PATTERN + r")"
-    r")",
-    re.UNICODE,
+
+def _component_pattern(lhs: str) -> re.Pattern[str]:
+    return re.compile(
+        # A name starts neither inside another nor as a superscript: "l^b \geq 0"
+        # holds no statistic b. A caret after a space is a footnote mark, as in
+        # "*p < .05, ^p < .01".
+        r"(?<![" + _NAME_CHARS + r"])(?<![A-Za-z0-9})]\^)"
+        r"(?:"
+        r"(?P<lhs>" + lhs + r")"
+        r"(?![A-Za-z0-9_])"
+        r"\s*"
+        r"(?P<comp>" + _ANY_COMP_PATTERN + r")"
+        r"\s*"
+        r"(?P<rhs>" + _RHS_PATTERN + r")"
+        r"|"
+        r"(?P<ci_lhs>" + _CI_LHS_PATTERN + r")"
+        r"(?![A-Za-z0-9_])"
+        r"\s*:?\s*"
+        r"(?P<ci_rhs>" + _BRACKET_CI_RHS_PATTERN + r")"
+        r")",
+        re.UNICODE,
+    )
+
+
+_COMPONENT_RE = _component_pattern(_LHS_PATTERN)
+# Native XML keeps subscript degrees of freedom and Bayes factor indices in
+# sentence text. The broad fallback only accepts ASCII digits in names.
+_XML_COMPONENT_RE = _component_pattern(
+    r"(?:BF[₀-₉]+|"
+    + _DELTA
+    + _DF_STAT_NAMES
+    + r"\s*"
+    + _SUBSCRIPT_DF_PAIR
+    + r"|"
+    + _LHS_PATTERN
+    + r")"
 )
 
 # ---------------------------------------------------------------------------
@@ -1034,7 +1054,8 @@ class EquationExtractor:
         equations = extractor.extract_from_sentences(sentences, sections)
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, native_xml: bool = False) -> None:
+        self._component_re = _XML_COMPONENT_RE if native_xml else _COMPONENT_RE
         self._grp_counter = 0
         # Error code of each LLM fallback batch that failed in the last
         # ``extract_with_llm_fallback`` call, and how many batches it sent.
@@ -1346,7 +1367,7 @@ class EquationExtractor:
             # 1,2,…,K)" is a list. Two in one part are both printed counts:
             # "(n = 3 for soil and n = 4 for litter)".
             group_equations: list[PaperEquation] = []
-            for m in _COMPONENT_RE.finditer(text, paren_start + 1, paren_end - 1):
+            for m in self._component_re.finditer(text, paren_start + 1, paren_end - 1):
                 if parens.in_df_argument(m.start(), m.end()):
                     continue  # "N = 100" of "($\chi^{2}(1, N = 100) = 3.84$)"
                 component = _structured_component(text, m, cut_power=repair)
@@ -1391,7 +1412,7 @@ class EquationExtractor:
         """
         results: list[tuple[Span, PaperEquation]] = []
 
-        for m in _COMPONENT_RE.finditer(text):
+        for m in self._component_re.finditer(text):
             if _is_taken(taken, m.start(), m.end()) or parens.in_df_argument(m.start(), m.end()):
                 continue
             component = _structured_component(text, m, cut_power=repair)
@@ -1911,11 +1932,18 @@ _FUNCTION_ARGUMENT_RE = re.compile(r"[A-Za-zα-ω](?:\s*,\s*[A-Za-zα-ω])*")
 _MOD_ARGUMENT_RE = re.compile(r"\bmod\b", re.IGNORECASE)
 
 
+_SUB_TO_ASCII = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+_SUBSCRIPT_DF_RE = re.compile(
+    r"^(?P<name>" + _DELTA + _DF_STAT_NAMES + r")\s*(?P<df>" + _SUBSCRIPT_DF_PAIR + r")$"
+)
+
+
 def _split_lhs_df(lhs: str) -> tuple[str, str]:
     """Split a statistic LHS into ``(name, degrees_of_freedom)``.
 
     ``"t(28)"`` -> ``("t", "28")``; ``"t[28]"`` -> ``("t", "28")``;
-    ``"F(2, 47)"`` -> ``("F", "2, 47")``; ``"F1,97"`` -> ``("F", "1,97")``.
+    ``"F(2, 47)"`` -> ``("F", "2, 47")``; ``"F1,97"`` -> ``("F", "1,97")``;
+    ``"t₃₁"`` -> ``("t", "31")``; ``"χ²₁"`` -> ``("χ²", "1")``.
     Returns ``(lhs, "")`` when there is no df suffix on the LHS.
     """
     m = _LHS_DF_RE.match(lhs)
@@ -1927,6 +1955,11 @@ def _split_lhs_df(lhs: str) -> tuple[str, str]:
     m = _COMPACT_F_DF_RE.match(lhs)
     if m:
         return m.group("name").strip(), m.group("df").strip()
+    m = _SUBSCRIPT_DF_RE.match(lhs)
+    if m:
+        return m.group("name").strip(), m.group("df").strip().translate(_SUB_TO_ASCII)
+    if lhs.startswith("BF"):
+        return lhs.translate(_SUB_TO_ASCII), ""
     return lhs, ""
 
 

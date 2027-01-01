@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import os
 import re
 import time
 from collections.abc import Callable, Collection
@@ -280,6 +279,8 @@ def _inherit_child_section_types(
             continue
         if section.level == 0 or section.section_type not in inheriting:
             continue
+        if getattr(section, "native_type_authoritative", False):
+            continue
         header = section.header or ""
         if (
             is_exact_front_matter_furniture(header)
@@ -432,6 +433,7 @@ def _gate_non_imrad_section_types(
     review_body: bool,
     title_abstract: str = "",
     paper_title: str | None = None,
+    native_xml: bool = False,
 ) -> None:
     """Retype section guesses that only fit an IMRaD research paper.
 
@@ -495,10 +497,12 @@ def _gate_non_imrad_section_types(
     title_found = title_heading is not None
     retitled: set[int] = set()
     for index, section in enumerate(body):
+        if getattr(section, "native_type_authoritative", False):
+            continue
         if (
             section.section_type == CanonicalSection.TITLE
             and section.classification_source not in _HEADING_TYPE_SOURCES
-            and (has_title or index > 0 or title_found)
+            and (native_xml or has_title or index > 0 or title_found)
             and section is not title_heading
         ):
             section.section_type = CanonicalSection.UNKNOWN
@@ -565,6 +569,7 @@ def _gate_non_imrad_section_types(
             not seen_intro
             or section.section_type not in guessed
             or section.classification_source in _HEADING_TYPE_SOURCES
+            or getattr(section, "native_type_authoritative", False)
         ):
             continue
         if section.section_id not in kept:
@@ -707,6 +712,8 @@ async def _classify_sections(
         detect_study_markers,
     )
 
+    native_xml = bool(getattr(contents, "native_xml_authoritative", False))
+
     # Study-marker detection runs on raw headers BEFORE classification; the
     # regex is the sole authority on scope boundaries.
     markers = detect_study_markers(contents.sections)
@@ -718,7 +725,8 @@ async def _classify_sections(
     classifiable = [
         s
         for s in contents.sections
-        if s.level > 0 and not (contents.detected_title and s.header == contents.detected_title)
+        if s.level > 0
+        and (native_xml or not (contents.detected_title and s.header == contents.detected_title))
     ]
     if classifiable:
         headers = [s.header for s in classifiable]
@@ -765,6 +773,10 @@ async def _classify_sections(
         for section, (canon, score, is_top, source) in zip(
             classifiable, classifications, strict=True
         ):
+            # Keep all headings in the classifier's context, but only apply
+            # predictions to sections whose role isn't already declared.
+            if getattr(section, "native_type_authoritative", False):
+                continue
             section.section_type = canon
             section.classification_score = score
             section.classification_source = source
@@ -779,15 +791,25 @@ async def _classify_sections(
         # Compound markers ("Study 2: Methods"): the post-marker remainder's
         # alias type is deterministic — it overrides the classifier.
         for section in classifiable:
+            if getattr(section, "native_type_authoritative", False):
+                continue
             info = markers.get(section.section_id)
             if info is not None and info.remainder_type is not None:
                 section.section_type = info.remainder_type
                 section.classification_score = 0.95
                 section.classification_source = "exact_alias"
+            # A body heading named "Summary" isn't another front-matter abstract.
+            if native_xml and section.section_type in (
+                CanonicalSection.TITLE,
+                CanonicalSection.ABSTRACT,
+            ):
+                section.section_type = CanonicalSection.UNKNOWN
+                section.classification_score = 0.0
+                section.classification_source = None
 
     # Tag the title section directly — it was excluded from classification
     # because its header text is unique to the paper.
-    if contents.detected_title:
+    if contents.detected_title and not native_xml:
         for section in contents.sections:
             if section.level > 0 and section.header == contents.detected_title:
                 section.section_type = CanonicalSection.TITLE
@@ -798,8 +820,9 @@ async def _classify_sections(
     if layout_hints:
         contents.layout_hints = layout_hints
 
-    # A structured abstract's printed subheadings are the abstract's.
-    structured_abstract = _structured_abstract_labels(contents)
+    # A structured abstract's printed subheadings are the abstract's (PDF/HTML
+    # layout heuristic; JATS already folds structured abstracts flatly).
+    structured_abstract = None if native_xml else _structured_abstract_labels(contents)
     if structured_abstract is not None:
         for section in structured_abstract[1]:
             if section.section_type != CanonicalSection.ABSTRACT:
@@ -808,6 +831,11 @@ async def _classify_sections(
             section.classification_source = "parent_context"
             section.classification_score = max(float(section.classification_score or 0.0), 0.8)
     type_case_reports(contents.sections)
+    if native_xml:
+        # XML parents, including appendices and run-in labels, are explicit.
+        # Layout-based hierarchy repair only applies to the other formats.
+        _inherit_child_section_types(contents.sections)
+        return set()
 
     introduce_below_repeated_title(contents)
 
@@ -934,6 +962,13 @@ async def _normalize_section_structure(
         resume_body_after_floats,
         resume_introduction_after_asides,
     )
+
+    native_xml = bool(getattr(contents, "native_xml_authoritative", False))
+    if native_xml:
+        populated_ids = {s.section_id for s in contents.sentences if s.section_id is not None}
+        enforce_imrad_order(contents.sections, populated_ids)
+        enforce_section_sanity(contents.sections, populated_ids)
+        return
 
     # A box ("Highlights") is no part of the body, whatever its text reads like.
     opening_boxes = []
@@ -1653,7 +1688,11 @@ async def _extract_metadata_and_equations(
     if extract_equations and effective_settings.EQUATION_EXTRACTION:
         from bibr.extract.equation_extractor import EquationExtractor
 
-        eq_extractor = EquationExtractor()
+        eq_extractor = (
+            EquationExtractor(native_xml=True)
+            if getattr(contents, "native_xml_authoritative", False)
+            else EquationExtractor()
+        )
 
         async def _run_equations():
             nonlocal regex_equations
@@ -2065,11 +2104,12 @@ def _finalize_abstract_and_keywords(
             evidence_ids=tuple(selection.evidence_ids),
         )
     else:
+        native_xml = bool(getattr(contents, "native_xml_authoritative", False))
         abstract_section_ids = set()
         for s in contents.sections:
             if s.section_type == CanonicalSection.ABSTRACT:
                 abstract_section_ids.add(s.section_id)
-            elif s.section_type in (CanonicalSection.UNKNOWN, None) and s.header:
+            elif not native_xml and s.section_type in (CanonicalSection.UNKNOWN, None) and s.header:
                 from bibr.utils.text import normalize_text
 
                 if normalize_text(s.header) == "abstract":
@@ -2729,21 +2769,22 @@ async def post_parse(
                         precomputed=precomputed,
                     )
 
-            # Statements printed as end-matter paragraphs under a run-in label get
-            # the section their label names; the fields above are already read.
-            from bibr.structure.statement_sections import section_labelled_statements
+            if not getattr(contents, "native_xml_authoritative", False):
+                # Statements printed as end-matter paragraphs under a run-in label get
+                # the section their label names; the fields above are already read.
+                from bibr.structure.statement_sections import section_labelled_statements
 
-            section_labelled_statements(contents)
+                section_labelled_statements(contents)
 
-            # The title and the authors are known now. They were read from the
-            # headings of the first page, so those could not change before.
-            from bibr.structure.page_labels import unsection_page_labels
+                # The title and the authors are known now. They were read from the
+                # headings of the first page, so those could not change before.
+                from bibr.structure.page_labels import unsection_page_labels
 
-            unsection_page_labels(
-                contents,
-                paper_metadata.title,
-                [(author.given, author.family) for author in paper_metadata.authors],
-            )
+                unsection_page_labels(
+                    contents,
+                    paper_metadata.title,
+                    [(author.given, author.family) for author in paper_metadata.authors],
+                )
 
             if cite_issues:
                 metadata_issues.extend(cite_issues)
@@ -2994,6 +3035,7 @@ def _build_paper(
             )
         ),
         paper_title=getattr(paper_metadata, "title", None),
+        native_xml=bool(getattr(contents, "native_xml_authoritative", False)),
     )
 
     # Populate Section.children from parent_section_id pointers, after all
@@ -3002,15 +3044,16 @@ def _build_paper(
 
     build_section_tree(contents.sections)
 
-    ext_lower = os.path.splitext(file_name)[1].lower()
-    file_type = {
-        ".pdf": "PDF",
-        ".docx": "DOCX",
-        ".xml": "XML",
-        ".html": "HTML",
-        ".htm": "HTML",
-        ".epub": "EPUB",
-    }.get(ext_lower, "UNKNOWN")
+    from bibr.input.supported_files import file_extension_of, file_type_for_extension
+
+    ext_lower = file_extension_of(file_name)
+    file_type = (
+        "XML"
+        if getattr(contents, "native_xml_authoritative", False)
+        else "HTML"
+        if ext_lower == ".htm"
+        else file_type_for_extension(ext_lower)
+    )
 
     # The front-matter readers see the first two pages; many papers print their
     # licence on the last one, or without the version those readers ask for.

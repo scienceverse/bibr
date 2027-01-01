@@ -21,21 +21,28 @@ def _resolve_single_output_path(output_path: Path, paper_path: Path, *, ext: str
     write inside as ``<paper_stem><ext>`` instead of trying to overwrite the
     directory itself.
     """
+    from bibr.input.supported_files import file_stem_of
+
     if output_path.is_dir():
-        return output_path / f"{paper_path.stem}{ext}"
+        return output_path / f"{file_stem_of(paper_path)}{ext}"
     return output_path
 
 
 _PDF_MAGIC = b"%PDF-"
-_DOCX_MAGIC = b"PK\x03\x04"  # ZIP container — DOCX/PPTX/XLSX all share this prefix
+_DOCX_MAGIC = b"PK\x03\x04"  # ZIP container — DOCX/PPTX/XLSX/ePub/PMC ZIP share this prefix
+_GZIP_MAGIC = b"\x1f\x8b"
 
 
 def _zip_payload_suffix(data: bytes) -> str:
-    """Distinguish supported ZIP-based stdin payloads."""
+    """Distinguish supported ZIP-based stdin payloads with bounded member reads."""
     import io
     import zipfile
 
-    from bibr.input.zip_limits import only_standard_methods
+    from bibr.input.zip_limits import (
+        ZipExpansionLimitError,
+        only_standard_methods,
+        read_zip_member_capped,
+    )
 
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
@@ -44,14 +51,22 @@ def _zip_payload_suffix(data: bytes) -> str:
             if not only_standard_methods(zf):
                 return ".docx"
             if "mimetype" in names:
-                mimetype = zf.read("mimetype").decode("utf-8", errors="ignore").strip()
-                if mimetype == "application/epub+zip":
-                    return ".epub"
+                try:
+                    mimetype = (
+                        read_zip_member_capped(zf, "mimetype", max_bytes=64)
+                        .decode("utf-8", errors="ignore")
+                        .strip()
+                    )
+                    if mimetype == "application/epub+zip":
+                        return ".epub"
+                except ZipExpansionLimitError:
+                    return ".docx"
             if "word/document.xml" in names:
                 return ".docx"
-    except zipfile.BadZipFile:
-        pass
-    return ".docx"
+    except (zipfile.BadZipFile, RuntimeError, OSError, EOFError, ValueError):
+        return ".docx"
+    # Validation checks the bundle and gives generic ZIPs an explicit refusal.
+    return ".zip"
 
 
 def _suffix_for_stdin_payload(data: bytes) -> str:
@@ -61,15 +76,42 @@ def _suffix_for_stdin_payload(data: bytes) -> str:
     file extension, so a piped DOCX with ``.pdf`` would mis-route. Sniffing
     the first few bytes is cheap and unambiguous for the supported types.
     """
+    from bibr.input.sniff import (
+        DOCX_MIME,
+        EPUB_MIME,
+        GZIP_MIME,
+        HTML_MIME,
+        PDF_MIME,
+        XHTML_MIME,
+        XML_MIME,
+        sniff_mime_type,
+    )
+
     if data[:5] == _PDF_MAGIC:
         return ".pdf"
     if data[:4] == _DOCX_MAGIC:
         return _zip_payload_suffix(data)
-    head = data.lstrip()[:512]
-    if head.lower().startswith((b"<!doctype html", b"<html")) or b"<body" in head.lower():
-        return ".html"
-    if head.startswith(b"<?xml") or head.startswith(b"<article") or b"<article" in head:
+    if data[:2] == _GZIP_MAGIC:
+        return ".tar.gz"
+    mime = sniff_mime_type(data)
+    if mime == PDF_MIME:
+        return ".pdf"
+    if mime == DOCX_MIME:
+        return ".docx"
+    if mime == EPUB_MIME:
+        return ".epub"
+    if mime == GZIP_MIME:
+        return ".tar.gz"
+    if mime == XML_MIME:
         return ".xml"
+    if mime in (HTML_MIME, XHTML_MIME):
+        return ".html"
+    head = data.lstrip()[:512]
+    head_low = head.lower()
+    if head_low.startswith((b"<?xml", b"<article", b"<book-part", b"<pmc-articleset", b"<oai-pmh")):
+        return ".xml"
+    if head_low.startswith((b"<!doctype html", b"<html")) or b"<body" in head_low:
+        return ".html"
     # Fall back to .pdf so existing behaviour for unknown payloads is unchanged.
     return ".pdf"
 
@@ -84,10 +126,13 @@ def _collect_files(inputs: list[str]) -> tuple[list[Path], int]:
     """
     import atexit
 
+    from bibr.input.jats_bundle import filter_declared_supplements
+    from bibr.input.supported_files import SUPPORTED_EXTENSIONS, file_extension_of
+
     files = []
     missing_paths: list[str] = []
     empty_dirs: list[str] = []
-    supported_exts = {".pdf", ".docx", ".xml", ".html", ".htm", ".epub"}
+    supported_exts = SUPPORTED_EXTENSIONS
     for inp in inputs:
         # stdin support: read bytes into a temp file
         if inp == "-":
@@ -110,8 +155,9 @@ def _collect_files(inputs: list[str]) -> tuple[list[Path], int]:
             dir_files = [
                 child
                 for child in sorted(p.iterdir())
-                if child.suffix.lower() in supported_exts and child.is_file()
+                if file_extension_of(child) in supported_exts and child.is_file()
             ]
+            dir_files = filter_declared_supplements(dir_files)
             if dir_files:
                 files.extend(dir_files)
             else:
@@ -124,10 +170,12 @@ def _collect_files(inputs: list[str]) -> tuple[list[Path], int]:
 
             matches = glob(inp)
             if matches:
-                for m in sorted(matches):
-                    mp = Path(m)
-                    if mp.is_file() and mp.suffix.lower() in supported_exts:
-                        files.append(mp)
+                glob_files = [
+                    Path(m)
+                    for m in sorted(matches)
+                    if Path(m).is_file() and file_extension_of(m) in supported_exts
+                ]
+                files.extend(filter_declared_supplements(glob_files))
             else:
                 missing_paths.append(inp)
 
@@ -153,14 +201,14 @@ def _collect_files(inputs: list[str]) -> tuple[list[Path], int]:
         elif empty_dirs:
             ui.error(
                 console,
-                "No .pdf, .docx, .xml, .html, .htm, or .epub files in: "
+                "No .pdf, .docx, .xml, .nxml, .jats, .tar.gz, .tgz, .html, .htm, or .epub files in: "
                 f"{escape(', '.join(empty_dirs))}",
             )
         else:
             ui.error(
                 console,
                 "No supported files found in the given path.",
-                hint="bibr accepts .pdf, .docx, .xml (JATS), .html/.htm, and .epub files.\n"
+                hint="bibr accepts .pdf, .docx, JATS/BITS (.xml, .nxml, .jats, .tar.gz, .tgz), .html/.htm, and .epub files.\n"
                 "\n"
                 "  bibr chew paper.pdf          # single file\n"
                 "  bibr chew papers/            # directory of files",
@@ -168,9 +216,13 @@ def _collect_files(inputs: list[str]) -> tuple[list[Path], int]:
         sys.exit(1)
 
     # A file named outright is taken whatever its extension, and the pipeline
-    # refuses it at its first stage. When nothing else was named, say so here,
-    # before the run summary and any model download.
-    unsupported = [f for f in files if f.suffix.lower() not in supported_exts]
+    # refuses it at its first stage. Allow explicitly-named .zip bundles to
+    # reach validation (where non-JATS zips are refused cleanly).
+    unsupported = [
+        f
+        for f in files
+        if file_extension_of(f) not in supported_exts and file_extension_of(f) != ".zip"
+    ]
     if unsupported and len(unsupported) == len(files):
         from rich.console import Console
         from rich.markup import escape
@@ -181,7 +233,7 @@ def _collect_files(inputs: list[str]) -> tuple[list[Path], int]:
         ui.error(
             Console(stderr=True),
             f"Unsupported file format: {escape(names)}",
-            hint="bibr accepts .pdf, .docx, .xml (JATS), .html/.htm, and .epub files.",
+            hint="bibr accepts .pdf, .docx, JATS/BITS (.xml, .nxml, .jats, .tar.gz, .tgz), .html/.htm, and .epub files.",
         )
         sys.exit(1)
 
@@ -292,9 +344,12 @@ def _find_stem_collisions(files: list[Path], *, sidecars: bool = False) -> dict[
     filesystems ``x.json`` and ``X.json`` are the same directory entry, so
     ``a/x.pdf`` + ``b/X.PDF`` collide just as surely as an exact-case match.
     """
+    from bibr.input.supported_files import file_stem_of
+
     by_name: dict[str, list[Path]] = {}
     for f in files:
-        names = _batch_output_names(f.stem) if sidecars else (f"{f.stem}.json",)
+        stem = file_stem_of(f)
+        names = _batch_output_names(stem) if sidecars else (f"{stem}.json",)
         for name in names:
             by_name.setdefault(name.casefold(), []).append(f)
     # Files sharing a stem share every sidecar name too: name the export only.

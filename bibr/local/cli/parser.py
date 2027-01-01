@@ -550,7 +550,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--pdf",
         dest="companion_pdf",
         help=(
-            "Companion PDF to fuse with a single JATS .xml input (adds page numbers, "
+            "Companion PDF to fuse with one JATS/BITS file or bundle (adds page numbers, "
             "bounding boxes, cropped figures, image-only table recovery, and XML-vs-PDF "
             "discrepancy checks)"
         ),
@@ -559,7 +559,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-pair-pdf",
         action="store_true",
         help=(
-            "Disable automatic stem-matched pairing of sibling .xml and .pdf files "
+            "Disable automatic pairing of same-stem JATS/BITS XML and PDF files "
             "in directory/batch mode"
         ),
     )
@@ -785,7 +785,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-pair-pdf",
         action="store_true",
         help=(
-            "Disable automatic stem-matched pairing of sibling .xml and .pdf files "
+            "Disable automatic pairing of same-stem JATS/BITS XML and PDF files "
             "for JATS+PDF multimodal fusion"
         ),
     )

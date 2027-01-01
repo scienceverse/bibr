@@ -46,13 +46,12 @@ envelope (`paper_id`, `schema_version`, `source`) and cannot be combined with
 
 This is the only public synchronous extraction ingress. The complete multipart
 body is limited to 51 MiB by default, including boundaries, headers, and form
-fields; the `file` bytes within it are limited to 50 MiB (with `MCP_ENABLED`
+fields. The combined file bytes are limited to 50 MiB (with `MCP_ENABLED`
 the body cap grows to fit a 50 MiB file in base64 form — see the MCP guide).
-At most 1 MiB of the upload remains in API memory before the multipart spool
-rolls to disk.
-Exactly one `file` part is accepted. The eleven optional fields below must each
-appear at most once and are capped at 64 bytes; duplicate parts, a second file,
-a file part under another name or more than 27 text parts in all return `400`.
+Each file spills to disk after 1 MiB by default. Supply exactly one `file`
+and optionally one `companion_pdf` for XML. The eleven optional text fields
+below must each appear at most once and are capped at 64 bytes. Duplicate
+parts, an unexpected file part or more than 27 text parts in all return `400`.
 A text field the route does not know is ignored, and up to 16 of them fit
 alongside every field below. When no part of the body arrives for 60 seconds, or
 an upload does not finish arriving within 10 minutes, the request is answered `408`
@@ -60,7 +59,8 @@ and the connection is closed: send it again.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `file` | file | Yes | Paper file (PDF, DOCX, XML/JATS, HTML, or ePub) |
+| `file` | file | Yes | Paper file (PDF, DOCX, [JATS/BITS XML or bundle](../guides/library.md#jats-bits-and-article-bundles), HTML, or ePub) |
+| `companion_pdf` | file | No | PDF of the same article for a JATS/BITS input. The combined size of both files must fit the upload limit. |
 | `start_page` | int | No | Start page for PDFs (0-indexed, inclusive) |
 | `end_page` | int | No | End page for PDFs (0-indexed, inclusive) |
 | `include_figures` | bool | No | Emit figure images as `data:` URIs (default: `false`) |
@@ -101,6 +101,15 @@ values in minor releases. See [schema compatibility](../guides/architecture.md#s
 
 ```bash
 curl -X POST http://localhost:8000/papers/extract -F "file=@paper.pdf" -o paper.json
+```
+
+Send both files in the same request to add PDF page locations to XML.
+The same multipart fields work on `POST /papers/jobs`.
+
+```bash
+curl -X POST http://localhost:8000/papers/extract \
+  -F "file=@paper.nxml" -F "companion_pdf=@paper.pdf" \
+  -F "include_region_meta=true" -o paired.json
 ```
 
 Form fields go beside the file. `crossref=true` also checks the references

@@ -2388,6 +2388,10 @@ def _match_by_initials(pool: list[_RefIdx], cand: _Candidate) -> _RefIdx | None:
     UNHCR") each need their own initials.
     """
     cited = [_POSSESSIVE_RE.sub("", family) for family in cand.families]
+    if not cited:
+        # An undated candidate can carry only a whole name. If that did not
+        # match, there is no family token to try as an abbreviation.
+        return None
     hits = []
     for ref in pool:
         if len(cited) > 1:

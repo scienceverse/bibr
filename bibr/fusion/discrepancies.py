@@ -24,7 +24,7 @@ import re
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
-from bibr.fusion.pdf_index import PdfFusionIndex, normalize_for_alignment, tokenize_for_alignment
+from bibr.fusion.pdf_index import PdfFusionIndex, tokenize_for_alignment
 from bibr.processing_warnings import ProcessingWarning, WarningCode
 from bibr.utils.text import normalize_doi
 
@@ -47,12 +47,18 @@ _COMP_NORM: dict[str, str] = {
     ">>": "≫",
 }
 
+_SUP_TO_ASCII = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+_UNICODE_TEN_POWER_RE = re.compile(
+    r"(?:(?P<coef>\d+(?:\.\d+)?)\s*[×x*·]\s*)?10(?P<exp>[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^[+-]?\d+)"
+)
+
 # High-precision statistical patterns: (kind, regex with groups 'comp' and 'val').
 _STAT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "p-value",
         re.compile(
-            rf"\bp\s*(?P<comp>{_COMP_PATTERN})\s*(?P<val>0?\.\d+(?:e[-+]?\d+)?)",
+            rf"\bp\s*(?P<comp>{_COMP_PATTERN})\s*"
+            r"(?P<val>(?:\d+(?:\.\d+)?\s*[×x*·]\s*)?10(?:[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^[+-]?\d+)|0?\.\d+(?:e[-+]?\d+)?)",
             re.IGNORECASE,
         ),
     ),
@@ -76,7 +82,10 @@ _STAT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "sample-size",
-        re.compile(rf"(?<![A-Za-z0-9_])N\s*(?P<comp>{_COMP_PATTERN})\s*(?P<val>\d[\d,]*)"),
+        re.compile(
+            rf"(?<![A-Za-z0-9_])N\s*(?P<comp>{_COMP_PATTERN})\s*"
+            r"(?P<val>(?:\d+(?:\.\d+)?\s*[×x*·]\s*)?10(?:[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\^[+-]?\d+)|\d[\d,]*)"
+        ),
     ),
 )
 
@@ -145,6 +154,11 @@ def check_document_compatibility(
 
 def _norm_number(raw: str) -> Decimal | None:
     cleaned = raw.strip().replace(",", "").replace("−", "-")
+    m_pow = _UNICODE_TEN_POWER_RE.fullmatch(cleaned)
+    if m_pow:
+        coef = m_pow.group("coef") or "1"
+        exp = m_pow.group("exp").lstrip("^").translate(_SUP_TO_ASCII)
+        cleaned = f"{coef}e{exp}"
     if cleaned.startswith("."):
         cleaned = "0" + cleaned
     elif cleaned.startswith("-."):
@@ -162,15 +176,11 @@ def _norm_comp(raw: str) -> str:
 
 def _extract_stats(text: str) -> list[tuple[str, str, str, Decimal]]:
     """Extract ``(kind, verbatim_match, normalized_comp, normalized_decimal)`` tuples."""
-    norm = normalize_for_alignment(text)
     found: list[tuple[str, str, str, Decimal]] = []
     for kind, pat in _STAT_PATTERNS:
-        # Match against original (case-preserving for F and N) after dash/ligature normalization.
-        src = (
-            text.replace("\u2212", "-").replace("\u2013", "-")
-            if kind in ("F-stat", "sample-size")
-            else norm
-        )
+        # Preserve Unicode superscripts (which NFKC in normalize_for_alignment
+        # would flatten: 10⁶ -> 106) and case for F / N.
+        src = text.replace("\u2212", "-").replace("\u2013", "-")
         for m in pat.finditer(src):
             val = _norm_number(m.group("val"))
             if val is not None:

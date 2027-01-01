@@ -1,6 +1,8 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from bibr.input.supported_files import raw_file_extension_of
+
 
 @dataclass
 class InputFormat:
@@ -27,4 +29,4 @@ class InputFile:
     def __post_init__(self):
         self.path = Path(self.path)
         self.file_name = self.path.name
-        self.file_extension = self.path.suffix
+        self.file_extension = raw_file_extension_of(self.path)
