@@ -402,6 +402,7 @@ files = [
     "bibr/pipeline/stages/parse_segment.py",
     "bibr/pipeline/stages/export.py",
     "bibr/export/",
+    "bibr/evidence/",
     "evaluation/stats.py",
     "evaluation/table_metrics.py",
     "evaluation/aspect_metrics.py",
