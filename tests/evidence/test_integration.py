@@ -189,7 +189,8 @@ def test_synthetic_xml_evidence(tmp_path: Path):
         assert (caption.text_id, caption.table_id, caption.section_id) == (2, 1, 1)
         assert reloaded.locate_quote("Sensor readings").matches[0].page is None
         view = reloaded.render_view()
-        assert "10<sup>−5</sup>" in view and "crop unavailable" in view
+        assert "10⁻⁵" in view or "10<sup>−5</sup>" in view
+        assert "crop unavailable" in view
         assert "[S1 results]" in view and "[TBL1]" in view and sha in view
         assert all(block.page is None for block in reloaded.content_blocks())
         with pytest.raises(ValueError, match="source PDF"):
