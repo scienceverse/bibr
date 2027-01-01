@@ -371,9 +371,17 @@ def _component_pattern(lhs: str) -> re.Pattern[str]:
 
 
 _COMPONENT_RE = _component_pattern(_LHS_PATTERN)
-# Native XML preserves printed subscript degrees of freedom in sentence text.
+# Native XML keeps subscript degrees of freedom and Bayes factor indices in
+# sentence text. The broad fallback only accepts ASCII digits in names.
 _XML_COMPONENT_RE = _component_pattern(
-    r"(?:" + _DELTA + _DF_STAT_NAMES + r"\s*" + _SUBSCRIPT_DF_PAIR + r"|" + _LHS_PATTERN + r")"
+    r"(?:BF[₀-₉]+|"
+    + _DELTA
+    + _DF_STAT_NAMES
+    + r"\s*"
+    + _SUBSCRIPT_DF_PAIR
+    + r"|"
+    + _LHS_PATTERN
+    + r")"
 )
 
 # ---------------------------------------------------------------------------
@@ -1950,6 +1958,8 @@ def _split_lhs_df(lhs: str) -> tuple[str, str]:
     m = _SUBSCRIPT_DF_RE.match(lhs)
     if m:
         return m.group("name").strip(), m.group("df").strip().translate(_SUB_TO_ASCII)
+    if lhs.startswith("BF"):
+        return lhs.translate(_SUB_TO_ASCII), ""
     return lhs, ""
 
 

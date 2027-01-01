@@ -980,6 +980,35 @@ def test_declared_disclosures_keep_all_authors_in_metadata():
     )
 
 
+def test_subscript_bayes_factors_and_changes_keep_printed_spans():
+    xml = """<article><body><p><inline-formula>
+        <math xmlns="http://www.w3.org/1998/Math/MathML"><mrow>
+        <mi>B</mi><msub><mi>F</mi><mn>10</mn></msub><mo>=</mo><mn>4.2</mn>
+        </mrow></math></inline-formula>, BF₀₁ = 0.24,
+        ΔF<sub>1,102</sub> = 3.14 and ∆F<sub>2,90</sub> = 4.12.</p></body></article>""".encode()
+    paper = _run_full_export("stats.xml", xml)
+    assert [(s["lhs"], s["df"], s["verbatim"]) for s in paper["stat"]] == [
+        ("BF10", None, "BF₁₀=4.2"),
+        ("BF01", None, "BF₀₁ = 0.24"),
+        ("ΔF", "1,102", "ΔF₁,₁₀₂ = 3.14"),
+        ("∆F", "2,90", "∆F₂,₉₀ = 4.12"),
+    ]
+    assert score_import_paper(xml, paper)["counts"]["stat_exact_spans"] == 4
+
+
+def test_non_xml_offsets_still_locate_the_original_spelling():
+    from types import SimpleNamespace
+
+    from bibr.export.spans import SpanLocator, equation_span
+
+    text = "BF₁₀ = 4.2 and BF10 = 4.2"
+    eq = SimpleNamespace(text_id=1, lhs="BF10", df="", comp="=", rhs="4.2")
+    assert equation_span(SpanLocator({1: text}, shared=False), eq) == (
+        text.index("BF10"),
+        len(text),
+    )
+
+
 def test_split_mathml_powers_decimal_exponents_and_citation_markers():
     xml = """<article><body><p>We used <mml:math><mml:mn>1</mml:mn>
         <mml:msup><mml:mn>0</mml:mn><mml:mrow><mml:mo>−</mml:mo><mml:mn>12</mml:mn></mml:mrow></mml:msup>

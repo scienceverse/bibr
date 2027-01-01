@@ -1809,6 +1809,7 @@ def _export_paper_payload(
     xref_locator = SpanLocator(texts, shared=True)
     url_locator = SpanLocator(texts, shared=False)
     eq_locator = SpanLocator(texts, shared=False)
+    native_xml = getattr(paper.contents, "native_xml_authoritative", False)
     exported_links, dropped_links = _sane_export_links(
         _links_outside_reference_entries(
             paper.contents,
@@ -2323,7 +2324,9 @@ def _export_paper_payload(
                 rhs=eq.rhs,
             )
             for position, (eq, comp, remapped_tid) in enumerate(stats, start=1)
-            for span in (equation_span(eq_locator, eq, text_id=remapped_tid),)
+            for span in (
+                equation_span(eq_locator, eq, text_id=remapped_tid, native_xml=native_xml),
+            )
         ],
         metadata_match=metadata_match_data,
         affiliation_match=affiliation_match_data,
