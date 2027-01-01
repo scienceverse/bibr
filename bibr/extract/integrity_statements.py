@@ -2321,6 +2321,19 @@ def resolve_integrity_statements(
     )
 
 
+def _declared_xml_coi(contents: PaperContents) -> str | None:
+    """Keep each author's disclosure, including sentences without a declaration cue."""
+    declared = {
+        s.section_id
+        for s in contents.sections
+        if s.native_type_authoritative and s.section_type == CanonicalSection.COI
+    }
+    if not declared:
+        return None
+    text = " ".join(row.text for row in contents.sentences if row.section_id in declared)
+    return text.strip() or None
+
+
 def apply_integrity_resolution(
     contents: PaperContents,
     metadata: PaperMetadata,
@@ -2336,6 +2349,12 @@ def apply_integrity_resolution(
     native_metadata = contents.preparsed_metadata is not None
     for field in _FIELDS:
         current = getattr(metadata, field)
+        if (
+            field == "coi_statement"
+            and not current
+            and getattr(contents, "native_xml_authoritative", False)
+        ):
+            current = _declared_xml_coi(contents)
         selected = resolution.candidate_indices(field)
         incumbent = (
             FieldCandidate(field, "native" if native_metadata else None, current)
