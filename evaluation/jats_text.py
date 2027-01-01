@@ -163,7 +163,7 @@ _ONE_SPELLING = str.maketrans(
         "⩾": "≥",
     }
 )
-_RAISED_EXPONENT = re.compile("[⁺⁻][⁰¹²³⁴-⁹]+")
+_RAISED_EXPONENT = re.compile(r"(?:[⁺⁻][⁰¹²³⁴-⁹]+|(?<!\d10)(?<!\.10)(?<=10)[⁰¹²³⁴-⁹]+)")
 
 
 def norm(s: str | None) -> str:

@@ -34,6 +34,11 @@ GriTS, ROUGE-L, NED).
   rules are in three small modules: `jats_text.py` (text of the XML, numbers,
   p-values), `jats_statements.py` (headings of statements) and
   `jats_tables.py` (is a number in the right row and column?).
+- `jats_import_metrics.py` checks native imports against an independent XML
+  reading. It reports heading parents and depths, declared roles, disclosure
+  text, abstract selection and row parity, licence links, powers of ten in
+  prose and both table representations, reference DOIs, citation targets and
+  spans. It also checks the 13.0 schema and verifies a full archive round trip.
 - `paper_shares.py`: for each measure in a file of scores, the share of papers
   without any mistake, and those with something missing, something false, or both.
 
@@ -42,6 +47,30 @@ a directory of per-paper predictions. For a Parquet batch, first run
 `bibr export-json batch/ -o predictions/`. Save metrics outside that
 directory. The `prediction_provenance` summary records OCR backends, LLM
 models and field states from each prediction when available.
+
+### Measuring XML imports
+
+Put each source in `raw/ID/jats.xml` or `raw/ID.xml` (also `.nxml` or `.jats`),
+and each JSON export in `predictions/ID.json`. To score just the IDs in a list
+without scanning the directory, use one basename per line in `ids.txt`.
+
+```sh
+python -m evaluation.jats_import_metrics raw predictions import.json --ids ids.txt
+python -m evaluation.jats_metrics raw predictions xml.json --ids ids.txt --xml-only
+```
+
+For paired comparisons, place `paper.pdf` beside each `jats.xml` and omit
+`--xml-only` from the second command. The PDF supplies evidence of printed
+content. Keep the two metric families separate. Use the same scorer revision
+and IDs for both builds. A missing prediction is listed in the import report
+and excluded from its rates. Report missing counts alongside the rates.
+
+Abstract correctness requires one section containing the same rows as the
+metadata and the same normalized letters and digits as the selected source.
+A paper without a main abstract should export none. Heading comparisons use
+printed headings in occurrence order. Power counts compare exponent multisets
+within each paper and representation. A valid citation destination or exact
+text span alone does not establish that the intended work was cited.
 
 ```sh
 uv run python -m evaluation.evaluate \

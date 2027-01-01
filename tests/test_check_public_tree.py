@@ -42,6 +42,7 @@ def test_current_public_scorer_and_explicit_fixtures_are_allowed():
         "evaluation/evaluate.py",
         "evaluation/grobid_run.py",
         "evaluation/grobid_tei.py",
+        "evaluation/jats_import_metrics.py",
         "evaluation/jats_metrics.py",
         "evaluation/jats_statements.py",
         "evaluation/jats_tables.py",
