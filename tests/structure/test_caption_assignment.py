@@ -576,3 +576,208 @@ def test_a_figure_caption_still_reaches_past_a_panel_to_the_one_with_its_number(
     assert assigned["f5"].object_id == "figure:5"
     assert assigned["f3"].object_id == "figure:3"
     assert "explicit_number_match" in assigned["f3"].reasons
+
+
+def test_missing_final_table_body_uses_documents_usual_caption_side_not_closer_wrong_side():
+    """Tables XI and XII establish captions-above-table; on page 3, Table XIV's body
+    disappeared so Table XIV sits 3 units below Table XIII's body while Table XIII sits
+    15 units above it. Table XIII must keep its table and Table XIV must abstain."""
+    captions = [
+        _caption("t11", "Table XI. First", "table", 1, (100, 100, 800, 125), 0),
+        _caption("t12", "Table XII. Second", "table", 2, (100, 100, 800, 125), 2),
+        _caption("t13", "Table XIII. Scores for treatment", "table", 3, (100, 100, 800, 125), 4),
+        _caption("t14", "Table XIV. Scores for controls", "table", 3, (100, 368, 800, 393), 6),
+    ]
+    targets = [
+        _target("table:1", "table", 1, (100, 140, 800, 365), 1),
+        _target("table:2", "table", 2, (100, 140, 800, 365), 3),
+        _target("table:3", "table", 3, (100, 140, 800, 365), 5),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t11"].object_id == "table:1"
+    assert assigned["t12"].object_id == "table:2"
+    assert assigned["t13"].object_id == "table:3"
+    assert assigned["t14"].object_id is None
+
+
+def test_missing_first_table_body_with_captions_below_tables_assigns_usual_side():
+    """Mirror image with captions below tables: Tables XI and XII establish caption_after;
+    on page 3, Table XIII's body above its caption disappeared, leaving Table XIV's body
+    between Table XIII (gap 3 above) and Table XIV (gap 15 below)."""
+    captions = [
+        _caption("t11", "Table XI. First", "table", 1, (100, 380, 800, 405), 1),
+        _caption("t12", "Table XII. Second", "table", 2, (100, 380, 800, 405), 3),
+        _caption("t13", "Table XIII. Scores for treatment", "table", 3, (100, 100, 800, 125), 4),
+        _caption("t14", "Table XIV. Scores for controls", "table", 3, (100, 368, 800, 393), 6),
+    ]
+    targets = [
+        _target("table:1", "table", 1, (100, 140, 800, 365), 0),
+        _target("table:2", "table", 2, (100, 140, 800, 365), 2),
+        _target("table:3", "table", 3, (100, 128, 800, 353), 5),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t11"].object_id == "table:1"
+    assert assigned["t12"].object_id == "table:2"
+    assert assigned["t13"].object_id is None
+    assert assigned["t14"].object_id == "table:3"
+
+
+@pytest.mark.parametrize(
+    "preceding_sides",
+    [
+        [],
+        ["above"],
+        ["above", "below", "above"],
+    ],
+    ids=["no preceding pages", "one preceding page", "mixed preceding sides"],
+)
+def test_opposite_side_table_contention_abstains_without_established_usual_side(preceding_sides):
+    """Without two unanimous preceding captions establishing caption position, two
+    differently numbered captions straddling one table body must both abstain rather
+    than awarding the table to whichever caption sits slightly closer."""
+    captions = []
+    targets = []
+    for idx, side in enumerate(preceding_sides, start=1):
+        cap_box = (100, 100, 800, 125) if side == "above" else (100, 380, 800, 405)
+        tbl_box = (100, 140, 800, 365)
+        captions.append(
+            _caption(f"pre{idx}", f"Table {idx}. Prior", "table", idx, cap_box, 2 * idx)
+        )
+        targets.append(_target(f"table:{idx}", "table", idx, tbl_box, 2 * idx + 1))
+    page = len(preceding_sides) + 1
+    base = 2 * page + 2
+    captions.extend(
+        [
+            _caption(
+                "t13", "Table XIII. Scores for treatment", "table", page, (100, 100, 800, 125), base
+            ),
+            _caption(
+                "t14",
+                "Table XIV. Scores for controls",
+                "table",
+                page,
+                (100, 368, 800, 393),
+                base + 2,
+            ),
+        ]
+    )
+    targets.append(_target(f"table:{page}", "table", page, (100, 140, 800, 365), base + 1))
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t13"].object_id is None
+    assert assigned["t13"].ambiguous is True
+    assert assigned["t14"].object_id is None
+    assert assigned["t14"].ambiguous is True
+
+
+def test_uncaptioned_continuation_with_tight_next_table_caption_follows_usual_side():
+    """An uncaptioned continuation of Table 2 ends just 3 units above Table 3's caption
+    and shares provisional id 3; usual side (caption_before) must still give Table 3 its
+    own body below it rather than stealing the continuation above it."""
+    captions = [
+        _caption("t1", "Table 1. First", "table", 1, (100, 100, 800, 125), 0),
+        _caption("t2", "Table 2. Second", "table", 2, (100, 100, 800, 125), 2),
+        _caption("t3", "Table 3. Third", "table", 3, (100, 368, 800, 393), 5),
+    ]
+    targets = [
+        _target("table:1", "table", 1, (100, 140, 800, 365), 1),
+        _target("table:2", "table", 2, (100, 140, 800, 880), 3),
+        _target("table:3", "table", 3, (100, 64, 800, 365), 4),
+        _target("table:4", "table", 3, (100, 408, 800, 633), 6),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t1"].object_id == "table:1"
+    assert assigned["t2"].object_id == "table:2"
+    assert assigned["t3"].object_id == "table:4"
+
+
+def test_touching_caption_box_with_one_pixel_vertical_overlap_still_counts_as_above():
+    """Layout boxes of captions directly above a table often overlap its top edge by
+    1-2 pixels (recording vertical_overlap instead of caption_before). An earlier
+    orphaned caption must still not jump over a touching caption to claim its table."""
+    captions = [
+        _caption("t6", "Table 6. Missing body", "table", 6, (115, 117, 458, 130), 0),
+        _caption("t7", "Table 7. Surviving table", "table", 6, (117, 509, 487, 521), 1),
+    ]
+    targets = [
+        _target("table:6", "table", 6, (117, 520, 881, 737), 2),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t6"].object_id is None
+    assert assigned["t7"].object_id == "table:6"
+
+
+def test_arabic_numbering_with_missing_first_body_does_not_jump_over_intervening_caption():
+    """When Table 3's body disappears above Table 4 and Table 4's body takes provisional
+    id table:3, Table 3 must not jump over Table 4 to claim table:3 via provisional id."""
+    captions = [
+        _caption("t1", "Table 1. First", "table", 1, (100, 100, 800, 125), 0),
+        _caption("t2", "Table 2. Second", "table", 2, (100, 100, 800, 125), 2),
+        _caption("t3", "Table 3. Scores for treatment", "table", 3, (100, 100, 800, 125), 4),
+        _caption("t4", "Table 4. Scores for controls", "table", 3, (100, 368, 800, 393), 5),
+    ]
+    targets = [
+        _target("table:1", "table", 1, (100, 140, 800, 365), 1),
+        _target("table:2", "table", 2, (100, 140, 800, 365), 3),
+        _target("table:3", "table", 3, (100, 408, 800, 633), 6),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t3"].object_id is None
+    assert assigned["t4"].object_id == "table:3"
+
+
+def test_arabic_captions_below_with_missing_first_body_does_not_let_provisional_id_override_usual_side():
+    """Captions below tables with Arabic numbering: Table 3's body is missing so Table 4's
+    body gets provisional table:3. Usual side (caption_after) must still assign Table 4."""
+    captions = [
+        _caption("t1", "Table 1. First", "table", 1, (100, 380, 800, 405), 1),
+        _caption("t2", "Table 2. Second", "table", 2, (100, 380, 800, 405), 3),
+        _caption("t3", "Table 3. Scores for treatment", "table", 3, (100, 100, 800, 125), 4),
+        _caption("t4", "Table 4. Scores for controls", "table", 3, (100, 368, 800, 393), 6),
+    ]
+    targets = [
+        _target("table:1", "table", 1, (100, 140, 800, 365), 0),
+        _target("table:2", "table", 2, (100, 140, 800, 365), 2),
+        _target("table:3", "table", 3, (100, 128, 800, 353), 5),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t3"].object_id is None
+    assert assigned["t4"].object_id == "table:3"
+
+
+def test_orphan_caption_at_bottom_of_three_table_page_does_not_poison_usual_side():
+    """On a page with Tables XIII, XIV and an orphan Table XV whose body disappeared,
+    Table XIV sits between table:3 and table:4; Table XV must not vote caption_after
+    and steal table:4 from Table XIV."""
+    captions = [
+        _caption("t11", "Table XI. First", "table", 1, (100, 100, 800, 125), 0),
+        _caption("t12", "Table XII. Second", "table", 2, (100, 100, 800, 125), 2),
+        _caption("t13", "Table XIII. Third", "table", 3, (100, 100, 800, 125), 4),
+        _caption("t14", "Table XIV. Fourth", "table", 3, (100, 303, 800, 328), 6),
+        _caption("t15", "Table XV. Fifth", "table", 3, (100, 503, 800, 528), 8),
+    ]
+    targets = [
+        _target("table:1", "table", 1, (100, 140, 800, 365), 1),
+        _target("table:2", "table", 2, (100, 140, 800, 365), 3),
+        _target("table:3", "table", 3, (100, 140, 800, 300), 5),
+        _target("table:4", "table", 3, (100, 343, 800, 500), 7),
+    ]
+
+    assigned = _assigned(captions, targets, same_page_only=True)
+
+    assert assigned["t13"].object_id == "table:3"
+    assert assigned["t14"].object_id == "table:4"
+    assert assigned["t15"].object_id is None

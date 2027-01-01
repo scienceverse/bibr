@@ -20,6 +20,7 @@ from bibr.structure.float_labels import (
     TABLE_WORD,
     FloatKind,
     caption_label,
+    normalize_label,
     reserved_numeric_id,
     roman_value,
 )
@@ -609,6 +610,106 @@ def _resolve_stacked_tables(
 
 
 _CAPTION_SIDES = ("caption_before", "caption_after")
+# Pure-geometry margin required for one opposite-side caption to beat another
+# on a contended target when the document has no established usual side.
+_OPPOSITE_SIDE_GEOM_MARGIN = 0.85
+
+
+def _geometry_score(edge: _ScoredEdge) -> float:
+    """Edge score without provisional-id explicit_number_match/mismatch adjustments."""
+    if "explicit_number_match" in edge.reasons:
+        return round(edge.score - 2.5, 6)
+    if "explicit_number_mismatch" in edge.reasons:
+        return round(edge.score + 1.0, 6)
+    return edge.score
+
+
+def _edge_side(
+    caption: CaptionCandidate, target: CaptionTarget | None, edge: _ScoredEdge
+) -> str | None:
+    """Return 'caption_before' or 'caption_after' for a vertically stacked edge.
+
+    Layout boxes of captions abutting a table frequently graze the float by a
+    pixel or two, recording ``vertical_overlap`` instead of ``caption_before`` /
+    ``caption_after``. Resolve those by vertical midpoint when horizontally
+    aligned (never for side-margin or rotated captions).
+    """
+    for side in _CAPTION_SIDES:
+        if side in edge.reasons:
+            return side
+    if (
+        target is not None
+        and "vertical_overlap" in edge.reasons
+        and "horizontal_overlap" in edge.reasons
+        and caption.bbox is not None
+        and target.bbox is not None
+    ):
+        cap_mid = (caption.bbox[1] + caption.bbox[3]) / 2.0
+        if caption.bbox[1] < target.bbox[1] and cap_mid <= target.bbox[1]:
+            return "caption_before"
+        if caption.bbox[3] > target.bbox[3] and cap_mid >= target.bbox[3]:
+            return "caption_after"
+    return None
+
+
+def _uncontested_usual_sides(
+    captions: tuple[CaptionCandidate, ...],
+    edges: list[dict[int, _ScoredEdge]],
+    ambiguous: set[int],
+    margin: float,
+    targets: tuple[CaptionTarget, ...] | None = None,
+) -> dict[str, str]:
+    """The document's usual caption side per object kind from clear, uncontested captions.
+
+    A paper prints its figure captions all above or all below their figures, and
+    likewise its table captions. Only unambiguous numbered captions whose best
+    target is not contended by another caption (either as that caption's best
+    target or among an ambiguous caption's top tied targets) vote. Require at
+    least two votes and unanimity.
+    """
+    claimants: dict[int, set[int]] = defaultdict(set)
+    best_for: dict[int, tuple[int, _ScoredEdge]] = {}
+    for i, row in enumerate(edges):
+        if not row:
+            continue
+        if i in ambiguous:
+            top = max(edge.score for edge in row.values())
+            for j, edge in row.items():
+                if top - edge.score <= margin:
+                    claimants[j].add(i)
+        else:
+            best_j, best_edge = max(row.items(), key=lambda item: item[1].score)
+            claimants[best_j].add(i)
+            best_for[i] = (best_j, best_edge)
+    sides: dict[str, Counter[str]] = defaultdict(Counter)
+    geom_margin = max(_OPPOSITE_SIDE_GEOM_MARGIN, margin)
+    for i, (best_j, best_edge) in best_for.items():
+        if _caption_printed_label(captions[i]) is None or len(claimants[best_j]) != 1:
+            continue
+        best_target = targets[best_j] if targets is not None else None
+        best_side = _edge_side(captions[i], best_target, best_edge)
+        if best_side is None:
+            continue
+        other_side = "caption_after" if best_side == "caption_before" else "caption_before"
+        best_geom = _geometry_score(best_edge)
+        # A caption geometrically wedged between two opposite-side floats on its page
+        # (even if provisional numbering broke the tie) does not independently establish
+        # the document's usual caption position.
+        if any(
+            _edge_side(captions[i], targets[j] if targets is not None else None, edge) == other_side
+            and "same_page" in edge.reasons
+            and "intervening_object:0" in edge.reasons
+            and abs(best_geom - _geometry_score(edge)) <= geom_margin
+            for j, edge in edges[i].items()
+            if j != best_j
+        ):
+            continue
+        sides[captions[i].object_type][best_side] += 1
+    return {
+        kind: next(iter(votes))
+        for kind, votes in sides.items()
+        if len(votes) == 1 and votes.total() >= 2
+    }
 
 
 def _resolve_by_usual_side(
@@ -616,30 +717,182 @@ def _resolve_by_usual_side(
     edges: list[dict[int, _ScoredEdge]],
     ambiguous: set[int],
     margin: float,
+    usual_sides: dict[str, str] | None = None,
+    targets: tuple[CaptionTarget, ...] | None = None,
 ) -> None:
     """Let a numbered caption between two floats have the one on the paper's usual side.
 
-    A paper prints its figure captions all above or all below their figures, and
-    likewise its table captions. Require two other captions of the kind with a
-    clear float, and none of them on the other side.
+    Also corrects a numbered caption whose opposite-side edge only outscored an
+    adjacent usual-side edge via an unverified provisional-id bonus (for example,
+    a caption sitting right under an uncaptioned continuation table and above its
+    own table).
     """
-    sides: dict[str, Counter[str]] = defaultdict(Counter)
-    for i, caption in enumerate(captions):
-        if i in ambiguous or not edges[i] or _caption_printed_label(caption) is None:
-            continue
-        best = max(edges[i].values(), key=lambda edge: edge.score)
-        sides[caption.object_type].update(side for side in _CAPTION_SIDES if side in best.reasons)
+    resolved_sides = (
+        _uncontested_usual_sides(captions, edges, ambiguous, margin, targets=targets)
+        if usual_sides is None
+        else usual_sides
+    )
     for i in sorted(ambiguous):
-        votes = sides[captions[i].object_type]
-        if len(votes) != 1 or votes.total() < 2:
+        usual_side = resolved_sides.get(captions[i].object_type)
+        if usual_side is None or _caption_printed_label(captions[i]) is None:
             continue
-        if _caption_printed_label(captions[i]) is None:
-            continue
-        usual = {j: edge for j, edge in edges[i].items() if next(iter(votes)) in edge.reasons}
+        usual = {
+            j: edge
+            for j, edge in edges[i].items()
+            if _edge_side(captions[i], targets[j] if targets is not None else None, edge)
+            == usual_side
+        }
         ranked = sorted((edge.score for edge in usual.values()), reverse=True)
         if ranked and (len(ranked) == 1 or ranked[0] - ranked[1] > margin):
             ambiguous.remove(i)
             edges[i] = usual
+    geom_margin = max(_OPPOSITE_SIDE_GEOM_MARGIN, margin)
+    for i, caption in enumerate(captions):
+        if i in ambiguous or len(edges[i]) < 2 or _caption_printed_label(caption) is None:
+            continue
+        usual_side = resolved_sides.get(caption.object_type)
+        if usual_side is None:
+            continue
+        other_side = "caption_after" if usual_side == "caption_before" else "caption_before"
+        best_j, best_edge = max(edges[i].items(), key=lambda item: item[1].score)
+        best_target = targets[best_j] if targets is not None else None
+        if _edge_side(caption, best_target, best_edge) != other_side:
+            continue
+        usual = {
+            j: edge
+            for j, edge in edges[i].items()
+            if _edge_side(caption, targets[j] if targets is not None else None, edge) == usual_side
+            and "same_page" in edge.reasons
+            and "intervening_object:0" in edge.reasons
+        }
+        if not usual:
+            continue
+        best_usual_geom = max(_geometry_score(edge) for edge in usual.values())
+        if _geometry_score(best_edge) - best_usual_geom <= geom_margin:
+            ranked = sorted((edge.score for edge in usual.values()), reverse=True)
+            if len(ranked) == 1 or ranked[0] - ranked[1] > margin:
+                edges[i] = usual
+            else:
+                ambiguous.add(i)
+
+
+def _resolve_target_contention(
+    captions: tuple[CaptionCandidate, ...],
+    targets: tuple[CaptionTarget, ...],
+    edges: list[dict[int, _ScoredEdge]],
+    usual_sides: dict[str, str],
+    ambiguity_margin: float,
+) -> set[int]:
+    """Resolve or abstain when distinct numbered captions contend for one target.
+
+    When a float body disappears on a page, provisional numbering shifts at the
+    gap and cannot tell which contending caption owns the surviving body.
+    1. If the document has an established usual caption side for the kind, drop
+       contending opposite-side edges into the target.
+    2. On the same side of a target, drop a farther caption that would have to
+       jump over an intervening differently-numbered caption in the same column.
+    3. If opposite-side captions still contend without an established usual side,
+       compare pure geometry (without provisional-id bonuses) and abstain on all
+       contending captions unless one side is decisively closer.
+
+    Returns caption indices whose edge sets became empty due to contention.
+    """
+    contention_losers: set[int] = set()
+    geom_margin = max(_OPPOSITE_SIDE_GEOM_MARGIN, ambiguity_margin)
+
+    def _drop(caption_idx: int, target_idx: int) -> None:
+        edges[caption_idx].pop(target_idx, None)
+        if not edges[caption_idx]:
+            contention_losers.add(caption_idx)
+
+    while True:
+        claimants: dict[int, list[int]] = defaultdict(list)
+        for i, row in enumerate(edges):
+            if row:
+                best_j = max(row, key=lambda col: row[col].score)
+                claimants[best_j].append(i)
+
+        changed = False
+        for j, caption_indices in claimants.items():
+            if len(caption_indices) < 2:
+                continue
+            target = targets[j]
+            if target.page_number is None or target.bbox is None:
+                continue
+            numbered: list[tuple[int, str]] = []
+            for i in caption_indices:
+                cap = captions[i]
+                if cap.page_number != target.page_number or cap.bbox is None:
+                    continue
+                label = _caption_printed_label(cap)
+                if label is not None:
+                    numbered.append((i, normalize_label(label)))
+            if len({lbl for _i, lbl in numbered}) < 2:
+                continue
+
+            before = [
+                i
+                for i, _lbl in numbered
+                if _edge_side(captions[i], target, edges[i][j]) == "caption_before"
+            ]
+            after = [
+                i
+                for i, _lbl in numbered
+                if _edge_side(captions[i], target, edges[i][j]) == "caption_after"
+            ]
+
+            usual_side = usual_sides.get(target.object_type)
+            if usual_side is not None and before and after:
+                losers = after if usual_side == "caption_before" else before
+                for i in losers:
+                    _drop(i, j)
+                changed = True
+                continue
+
+            target_y = (target.bbox[1] + target.bbox[3]) / 2.0
+            label_of = dict(numbered)
+            blocked_far: set[int] = set()
+            for group in (before, after):
+                if len({label_of[i] for i in group}) < 2:
+                    continue
+                for far_i in group:
+                    far_box = captions[far_i].bbox
+                    assert far_box is not None
+                    far_y = (far_box[1] + far_box[3]) / 2.0
+                    low, high = (far_y, target_y) if far_y < target_y else (target_y, far_y)
+                    for near_i in group:
+                        if near_i == far_i or label_of[near_i] == label_of[far_i]:
+                            continue
+                        near_box = captions[near_i].bbox
+                        assert near_box is not None
+                        near_y = (near_box[1] + near_box[3]) / 2.0
+                        if low < near_y < high and _horizontal_overlap(far_box, near_box) >= 0.2:
+                            blocked_far.add(far_i)
+                            break
+            if blocked_far:
+                for i in blocked_far:
+                    _drop(i, j)
+                changed = True
+                continue
+
+            if before and after:
+                best_before = max(_geometry_score(edges[i][j]) for i in before)
+                best_after = max(_geometry_score(edges[i][j]) for i in after)
+                if abs(best_before - best_after) <= geom_margin:
+                    for i in caption_indices:
+                        _drop(i, j)
+                elif best_before > best_after:
+                    for i in after:
+                        _drop(i, j)
+                else:
+                    for i in before:
+                        _drop(i, j)
+                changed = True
+
+        if not changed:
+            break
+
+    return contention_losers
 
 
 def _printed_sides(
@@ -737,9 +990,23 @@ def assign_captions(
 
     if forced_ambiguous:
         _resolve_stacked_tables(ordered_captions, ordered_targets, edges, forced_ambiguous)
-        _resolve_by_usual_side(ordered_captions, edges, forced_ambiguous, ambiguity_margin)
-        for index in forced_ambiguous:
-            edges[index] = {}
+    usual_sides = _uncontested_usual_sides(
+        ordered_captions, edges, forced_ambiguous, ambiguity_margin, targets=ordered_targets
+    )
+    if usual_sides:
+        _resolve_by_usual_side(
+            ordered_captions,
+            edges,
+            forced_ambiguous,
+            ambiguity_margin,
+            usual_sides,
+            targets=ordered_targets,
+        )
+    for index in forced_ambiguous:
+        edges[index] = {}
+    contention_losers = _resolve_target_contention(
+        ordered_captions, ordered_targets, edges, usual_sides, ambiguity_margin
+    )
 
     # Exact fast path for assign_captions: empty rows never receive a target
     # regardless of which dummy column Hungarian assigns them, so if every
@@ -779,7 +1046,7 @@ def assign_captions(
                 CaptionAssignment(caption.caption_id, None, 0.0, ("ambiguous",), ambiguous=True)
             )
         elif edge is None or edge.score <= 0:
-            if edges[caption_index]:
+            if edges[caption_index] or caption_index in contention_losers:
                 assignments.append(
                     CaptionAssignment(
                         caption.caption_id,

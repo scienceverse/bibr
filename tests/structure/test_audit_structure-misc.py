@@ -18,9 +18,11 @@ from bibr.structure.caption_matcher import (
     _printed_sides,
     _resolve_by_usual_side,
     _resolve_stacked_tables,
+    _resolve_target_contention,
     _roman_value,
     _score_edge,
     _ScoredEdge,
+    _uncontested_usual_sides,
     assign_captions,
 )
 
@@ -263,9 +265,23 @@ def _reference_assign_captions(captions, targets, *, ambiguity_margin=0.25, same
 
     if forced_ambiguous:
         _resolve_stacked_tables(ordered_captions, ordered_targets, edges, forced_ambiguous)
-        _resolve_by_usual_side(ordered_captions, edges, forced_ambiguous, ambiguity_margin)
-        for index in forced_ambiguous:
-            edges[index] = {}
+    usual_sides = _uncontested_usual_sides(
+        ordered_captions, edges, forced_ambiguous, ambiguity_margin, targets=ordered_targets
+    )
+    if usual_sides:
+        _resolve_by_usual_side(
+            ordered_captions,
+            edges,
+            forced_ambiguous,
+            ambiguity_margin,
+            usual_sides,
+            targets=ordered_targets,
+        )
+    for index in forced_ambiguous:
+        edges[index] = {}
+    contention_losers = _resolve_target_contention(
+        ordered_captions, ordered_targets, edges, usual_sides, ambiguity_margin
+    )
 
     weights = [
         [
@@ -285,7 +301,7 @@ def _reference_assign_captions(captions, targets, *, ambiguity_margin=0.25, same
                 CaptionAssignment(caption.caption_id, None, 0.0, ("ambiguous",), ambiguous=True)
             )
         elif edge is None or edge.score <= 0:
-            if edges[caption_index]:
+            if edges[caption_index] or caption_index in contention_losers:
                 assignments.append(
                     CaptionAssignment(
                         caption.caption_id,

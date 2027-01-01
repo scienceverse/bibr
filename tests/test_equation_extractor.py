@@ -2695,3 +2695,111 @@ class TestScientificNotationHardening:
         middot = equation_pattern("p", None, "=", "6\u00b710")
         assert middot is not None
         assert middot.search("effect p = 6\u00b710-\u00b20 here") is None
+
+
+class TestNamedPValues:
+    """Named and plural p-values extracted in Standard mode with printed labels preserved."""
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("P for trend = 0.03", [("P for trend", "", "=", "0.03")]),
+            ("P for interaction = 0.02", [("P for interaction", "", "=", "0.02")]),
+            ("all ps < .001", [("ps", "", "<", ".001")]),
+            ("Pinteraction = 0.03", [("Pinteraction", "", "=", "0.03")]),
+            ("Pmeta = 3.2 \u00d7 10\u22125", [("Pmeta", "", "=", "3.2 \u00d7 10\u22125")]),
+            (
+                "Risk rose across quartiles (OR = 1.45, 95% CI = [1.10, 1.91], P for trend = 0.03).",
+                [
+                    ("OR", "", "=", "1.45"),
+                    ("95% CI", "", "=", "[1.10, 1.91]"),
+                    ("P for trend", "", "=", "0.03"),
+                ],
+            ),
+            (
+                "Subgroup analyses showed effect modification, P for interaction = 0.02, "
+                "and no heterogeneity (P for heterogeneity = 0.41).",
+                [
+                    ("P for heterogeneity", "", "=", "0.41"),
+                    ("P for interaction", "", "=", "0.02"),
+                ],
+            ),
+            (
+                "All pairwise comparisons remained significant (all ps < .001, all Ps \u2264 .01).",
+                [("ps", "", "<", ".001"), ("Ps", "", "\u2264", ".01")],
+            ),
+            (
+                "Secondary tests were non-significant (all p's > .10; all p\u2019s \u2265 .20).",
+                [("p's", "", ">", ".10"), ("p\u2019s", "", "\u2265", ".20")],
+            ),
+            (
+                "The locus reached meta-analysis significance (OR = 1.18, Pmeta = 3.2 \u00d7 10\u22125, "
+                "Phet = 0.14) with an interaction signal (Pinteraction = 0.03).",
+                [
+                    ("OR", "", "=", "1.18"),
+                    ("Pmeta", "", "=", "3.2 \u00d7 10\u22125"),
+                    ("Phet", "", "=", "0.14"),
+                    ("Pinteraction", "", "=", "0.03"),
+                ],
+            ),
+            (
+                "Linear and nonlinear trends were tested (P for linear trend = 0.002, "
+                "P for nonlinearity = 0.18, P-value for trend < 0.001).",
+                [
+                    ("P for linear trend", "", "=", "0.002"),
+                    ("P for nonlinearity", "", "=", "0.18"),
+                    ("P-value for trend", "", "<", "0.001"),
+                ],
+            ),
+            (
+                "Der Effekt war signifikant (P for trend = 0,03, all ps < 0,001, "
+                "Pmeta = 3,2 \u00d7 10\u22125, Pinteraction \u2264 0,02).",
+                [
+                    ("P for trend", "", "=", "0,03"),
+                    ("ps", "", "<", "0,001"),
+                    ("Pmeta", "", "=", "3,2 \u00d7 10\u22125"),
+                    ("Pinteraction", "", "\u2264", "0,02"),
+                ],
+            ),
+            (
+                "Additional named forms: Pfor trend = 0.569, P-trend < .001, P_int = 0.04, "
+                "Pdiff = 0.02, Pclose = .990, pHWE = 0.04, pFWER < 0.05, p_val = 0.01.",
+                [
+                    ("Pfor trend", "", "=", "0.569"),
+                    ("P-trend", "", "<", ".001"),
+                    ("P_int", "", "=", "0.04"),
+                    ("Pdiff", "", "=", "0.02"),
+                    ("Pclose", "", "=", ".990"),
+                    ("pHWE", "", "=", "0.04"),
+                    ("pFWER", "", "<", "0.05"),
+                    ("p_val", "", "=", "0.01"),
+                ],
+            ),
+        ],
+    )
+    def test_named_and_plural_p_values_extracted(self, text, expected):
+        assert _components(_extract(text)) == expected
+        assert _components(_extract_repaired(text)) == expected
+
+    def test_named_p_values_share_group_with_parenthesized_siblings(self):
+        eqs = _extract(
+            "Dose-response held (HR = 1.32, 95% CI [1.05, 1.66], P for trend = 0.03, "
+            "P for interaction = 0.02)."
+        )
+        assert [eq.lhs for eq in eqs] == ["HR", "95% CI", "P for trend", "P for interaction"]
+        assert len({eq.grp_id for eq in eqs}) == 1
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "Buffer was maintained at pH = 7.4 and acidified to pH = 0.9.",
+            "Dissociation was measured at pKa = 0.5 with pERK = 0.4 and p-tau = 0.5.",
+            "Volume was 1 pint = 0.473 L in the container.",
+            "Pulse duration was 10 ps = 0.01 ns and 1 ps = 10\u221212 s.",
+            "Statistical power = 0.80 with posterior = 0.56 and proportion = 0.25.",
+            "We evaluated P for group = 0.50 in the calibration set.",
+        ],
+    )
+    def test_non_p_value_prose_and_chemical_symbols_not_extracted(self, text):
+        assert _extract(text) == []
+        assert _extract_repaired(text) == []

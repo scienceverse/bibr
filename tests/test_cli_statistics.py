@@ -524,3 +524,111 @@ def test_spreadsheet_normalizes_numbers_and_multi_df_while_keeping_printed(tmp_p
     ]
     for row in rows:
         float(row["value"])
+
+
+def test_named_p_values_extracted_end_to_end_to_p_values_csv():
+    """Actual EquationExtractor -> equation_span -> write_statistics(p_values_only=True)
+    for named and plural p-values in realistic prose and parenthesized results."""
+    from bibr.export.spans import SpanLocator, equation_span
+    from bibr.export.spreadsheet import write_statistics
+    from bibr.extract.equation_extractor import EquationExtractor
+    from bibr.paper_contents import PaperSection, PaperSentence
+
+    sentences = [
+        PaperSentence(
+            1,
+            "Higher intake increased risk across quartiles (OR = 1.45, 95% CI = [1.10, 1.91], "
+            "P for trend = 0.03) and differed by sex (P for interaction = 0.02).",
+            1,
+            1,
+        ),
+        PaperSentence(
+            2,
+            "Across every subgroup comparison, all ps < .001 even after adjustment.",
+            1,
+            2,
+        ),
+        PaperSentence(
+            3,
+            "The meta-analysis locus was significant (Pinteraction = 0.03; "
+            "Pmeta = 3.2 × 10−5; P for heterogeneity = 0.41).",
+            1,
+            3,
+        ),
+        PaperSentence(
+            4,
+            "Bei der Trendanalyse zeigte sich P for trend = 0,03, all ps < 0,001, "
+            "Pmeta = 3,2 × 10−5.",
+            1,
+            4,
+        ),
+        PaperSentence(
+            5,
+            "Fit indices and covariates were acceptable (PR = 0.85, PNFI = 0.72, PCFI = .80, "
+            "PGFI = 0.65, PAR = 0.12, PS = 80, Pst = 0.02, Pr = 0.40) at pH = 7.4 and pH = 0.9.",
+            1,
+            5,
+        ),
+    ]
+    sections = [
+        PaperSection(0, "Root", 0, None),
+        PaperSection(1, "Results", 1, 0),
+    ]
+    extracted = EquationExtractor().extract_from_sentences(
+        sentences, sections, repair_glitches=True
+    )
+    texts = {s.text_id: s.text for s in sentences}
+    locator = SpanLocator(texts, shared=False)
+    stats = []
+    for stat_id, eq in enumerate(extracted, start=1):
+        span = equation_span(locator, eq, text_id=eq.text_id)
+        verbatim = texts[eq.text_id][span[0] : span[1]] if span else None
+        stats.append(
+            {
+                "stat_id": stat_id,
+                "text_id": eq.text_id,
+                "grp_id": eq.grp_id,
+                "lhs": eq.lhs,
+                "df": eq.df or None,
+                "comp": eq.comp,
+                "rhs": eq.rhs,
+                "verbatim": verbatim,
+            }
+        )
+    payload = {
+        "paper_id": "named-p-probe",
+        "schema_version": "13.0",
+        "source": {"file_name": "named-p-probe.pdf"},
+        "metadata": {"doi": "10.1234/named.p"},
+        "section": [{"section_id": 1, "header": "Results"}],
+        "text": [
+            {
+                "text_id": s.text_id,
+                "page_number": 1,
+                "section_id": s.section_id,
+                "kind": "body",
+                "text": s.text,
+            }
+            for s in sentences
+        ],
+        "stat": stats,
+    }
+
+    buf = io.StringIO(newline="")
+    report = write_statistics([payload], buf, p_values_only=True)
+    rows = list(csv.DictReader(io.StringIO(buf.getvalue())))
+
+    assert report.statistics == len(rows)
+    assert [(r["statistic"], r["comparator"], r["value"], r["printed"]) for r in rows] == [
+        ("P for trend", "=", "0.03", "P for trend = 0.03"),
+        ("P for interaction", "=", "0.02", "P for interaction = 0.02"),
+        ("ps", "<", ".001", "ps < .001"),
+        ("Pinteraction", "=", "0.03", "Pinteraction = 0.03"),
+        ("Pmeta", "=", "3.2e-5", "Pmeta = 3.2 × 10−5"),
+        ("P for heterogeneity", "=", "0.41", "P for heterogeneity = 0.41"),
+        ("P for trend", "=", "0.03", "P for trend = 0,03"),
+        ("ps", "<", "0.001", "ps < 0,001"),
+        ("Pmeta", "=", "3.2e-5", "Pmeta = 3,2 × 10−5"),
+    ]
+    # None of the non-p-value measures in sentence 5 may appear in p-values CSV.
+    assert not any(r["sentence"] == sentences[4].text for r in rows)

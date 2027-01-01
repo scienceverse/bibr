@@ -2143,16 +2143,7 @@ class MediaHandlersMixin(PDFParserState):
             and item.caption_id not in self._confirmed_table_caption_owners
         ]
         table_targets = self._table_targets()
-        preliminary: list[CaptionAssignment] = []
-        pages = {item.page_number for item in table_candidates if item.page_number is not None}
-        pages.update(item.page_number for item in table_targets if item.page_number is not None)
-        for page_number in sorted(pages):
-            preliminary.extend(
-                assign_captions(
-                    [item for item in table_candidates if item.page_number == page_number],
-                    [item for item in table_targets if item.page_number == page_number],
-                )
-            )
+        preliminary = list(assign_captions(table_candidates, table_targets, same_page_only=True))
         candidate_by_id = {item.caption_id: item for item in candidates}
         caption_by_object = {
             assignment.object_id: candidate_by_id[assignment.caption_id]
@@ -2941,6 +2932,7 @@ class MediaHandlersMixin(PDFParserState):
             pool: dict[str, PaperFigure] | dict[str, PaperTable] = (
                 figure_by_id if is_fig else table_by_id
             )
+            competing_3a = _competing_cands(idx, cand.object_type, cand.page_number)
             candidates_3a: list[tuple[float, int, str]] = []
             for obj_id in pool:
                 if obj_id in taken:
@@ -2966,19 +2958,33 @@ class MediaHandlersMixin(PDFParserState):
             if candidates_3a and (
                 len(candidates_3a) == 1 or candidates_3a[1][0] - candidates_3a[0][0] > 15.0
             ):
-                best_id = candidates_3a[0][2]
-                pool[best_id].caption = text
-                taken.add(best_id)
-                resolved_idxs.add(idx)
-                if printed_lbl is not None:
-                    owned_labels[cand.object_type].add(printed_lbl)
-                finalized[idx] = CaptionAssignment(
-                    cand.caption_id,
-                    best_id,
-                    0.0,
-                    ("same_page", "recovered_unowned"),
+                best_gap, _, best_id = candidates_3a[0]
+                best_tgt = target_by_id[best_id]
+                best_box = best_tgt.bbox
+                contested_by_other = best_box is not None and any(
+                    other.bbox is not None
+                    and self._caption_printed_label(other) != printed_lbl
+                    and self._assignment_veto_reason(other, best_tgt) is None
+                    and (other_gap := _spatial_gap(other.bbox, best_box)) is not None
+                    and (
+                        "target_contention" in finalized[idx].reasons
+                        or other_gap <= best_gap + 100.0
+                    )
+                    for other in competing_3a
                 )
-                continue
+                if not contested_by_other:
+                    pool[best_id].caption = text
+                    taken.add(best_id)
+                    resolved_idxs.add(idx)
+                    if printed_lbl is not None:
+                        owned_labels[cand.object_type].add(printed_lbl)
+                    finalized[idx] = CaptionAssignment(
+                        cand.caption_id,
+                        best_id,
+                        0.0,
+                        ("same_page", "recovered_unowned"),
+                    )
+                    continue
 
             # 2. For unowned figure captions, promote empty `table` region(s) on the page,
             # reserving any region closer to another unowned explicit figure caption and

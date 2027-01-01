@@ -258,10 +258,19 @@ From the tables of the 420 papers, 3,820 p-values reach Metacheck and Pytacheck.
   of Metacheck's p-value modules in R.
 - A raised digit stays with its letter: "χ²", "η²" and "R²" were "χ ²" in tables of 35 of 420 papers.
 - Lists of abbreviations and pieces of a figure are no tables.
+- **When a table body is missing**, its caption no longer attaches to the neighbouring table on the page.
+  bibr resolves competing captions using the paper's usual caption position (above or below tables) and
+  intervening captions, and leaves a table uncaptioned (`VAL_CAPTION_OWNERSHIP`) rather than assigning
+  the wrong caption when ownership is ambiguous.
 
 **Statistics**
 
 - The power of a test is read as printed: `1 − β = .80` was exported as `β = .80`, an error rate of 80%.
+- **Named and plural p-values in Standard mode.** Expressions such as `P for trend = 0.03`,
+  `P for interaction = 0.02`, `all ps < .001`, `Pinteraction = 0.03` and `Pmeta = 3.2 × 10−5` (including
+  scientific notation and decimal commas) are extracted with their printed labels intact and included in
+  `bibr statistics --p-values`, while non-p-value measures such as `PR`, `PNFI`, `PCFI`, `PGFI`, `PAR`
+  and `pH` stay excluded.
 
 **Figures**
 
