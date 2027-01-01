@@ -559,6 +559,18 @@ def _main():
             from bibr.local.cli.statistics_csv import run_statistics
 
             sys.exit(run_statistics(args))
+        elif args.command == "locate":
+            from bibr.local.cli.evidence import run_locate
+
+            sys.exit(run_locate(args))
+        elif args.command == "crop":
+            from bibr.local.cli.evidence import run_crop
+
+            sys.exit(run_crop(args))
+        elif args.command == "view":
+            from bibr.local.cli.evidence import run_view
+
+            sys.exit(run_view(args))
         elif args.command == "mcp":
             try:
                 from bibr.mcp_server import run_mcp

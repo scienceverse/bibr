@@ -383,6 +383,41 @@ def test_locate_findings_checks_source_sha256_and_missing_paper():
     assert rows[3]["matches"][0]["text_id"] == 1
 
 
+def test_cli_locate_end_to_end(tmp_path: Path):
+    from bibr.local.cli.evidence import run_locate
+    from bibr.local.cli.parser import _build_parser
+
+    paper = _sample_export()
+    export_path = tmp_path / "study_01.json"
+    export_path.write_text(json.dumps(paper), encoding="utf-8")
+
+    findings_path = tmp_path / "findings.jsonl"
+    findings_path.write_text(
+        "\n".join(
+            [
+                json.dumps({"paper_id": "study_01", "quote": "t(98) = 3.42, p < .001"}),
+                json.dumps({"paper_id": "study_01", "quote": "t(98) = 3.42, p > .001"}),
+                json.dumps({"paper_id": "study_01", "quote": "completely invented claim"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    out_path = tmp_path / "located.jsonl"
+
+    parser = _build_parser()
+    args = parser.parse_args(["locate", str(export_path), str(findings_path), "-o", str(out_path)])
+    assert run_locate(args) == 0
+
+    lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+    assert [row["status"] for row in lines] == [
+        "found",
+        "found_punctuation_diff",
+        "not_found",
+    ]
+    assert lines[1]["sign_or_operator_diff"] is True
+
+
 def test_write_located_findings_summary(tmp_path: Path):
     paper = _sample_export()
     out = tmp_path / "out.jsonl"

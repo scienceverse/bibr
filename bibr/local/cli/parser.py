@@ -1317,6 +1317,162 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Only the p-values, whatever the paper calls them (p, P, p-value, p_FDR, P for trend)",
     )
 
+    # --- locate subcommand ---
+    locate_parser = sub.add_parser(
+        "locate",
+        help="locate quoted findings inside saved bibr exports (JSONL)",
+        description=(
+            "Map each quoted finding in a JSONL (or JSON array) file back to its exact "
+            "address in saved bibr exports: text_id, table_id, character offsets, page, "
+            "source_sha256, and bibr version. Uses deterministic matching only — never "
+            "fuzzy similarity — and flags sign, decimal, or operator differences."
+        ),
+    )
+    locate_parser.add_argument(
+        "exports",
+        help="Export file (.json or .bibr), folder of exports, Parquet tables/, or batch directory",
+    )
+    locate_parser.add_argument(
+        "findings",
+        help="Findings file (JSONL or JSON array, or '-' for stdin)",
+    )
+    locate_parser.add_argument(
+        "-o",
+        "--out",
+        "--output",
+        dest="out",
+        default=None,
+        help="Output JSONL file (default: standard output)",
+    )
+    locate_parser.add_argument(
+        "--quote-field",
+        default="quote",
+        help="Key holding the quoted passage in each finding object (default: quote)",
+    )
+    locate_parser.add_argument(
+        "--paper-id-field",
+        default="paper_id",
+        help="Key holding the paper_id in each finding object (default: paper_id)",
+    )
+    locate_parser.add_argument(
+        "--include-reviews",
+        action="store_true",
+        help="Also search published peer-review text (review_text[]); excluded by default",
+    )
+    locate_parser.add_argument(
+        "--max-matches",
+        type=int,
+        default=20,
+        help="Maximum occurrences returned per quote or piece (default: 20)",
+    )
+
+    # --- crop subcommand ---
+    crop_parser = sub.add_parser(
+        "crop",
+        help="render PDF crop(s) and a framed page overview for a table, figure, text, or page",
+        description=(
+            "Render a visual crop from the source PDF for one table, figure, text row, or "
+            "page in a saved bibr export, alongside a framed full-page overview so captions "
+            "and footnotes remain visible. Requires a PDF export and matching source.sha256."
+        ),
+    )
+    crop_parser.add_argument(
+        "export",
+        help="Saved export (.json or .bibr), Parquet tables/ directory, or batch directory",
+    )
+    crop_parser.add_argument("pdf", help="Path to the matching source PDF file")
+    crop_target = crop_parser.add_mutually_exclusive_group(required=True)
+    crop_target.add_argument("--table", type=int, default=None, help="1-based table_id to crop")
+    crop_target.add_argument("--figure", type=int, default=None, help="1-based figure_id to crop")
+    crop_target.add_argument("--text", type=int, default=None, help="1-based text_id to crop")
+    crop_target.add_argument("--page", type=int, default=None, help="1-based PDF page to render")
+    crop_parser.add_argument(
+        "-o",
+        "--out",
+        "--output",
+        dest="out",
+        required=True,
+        help="Output image path (.png/.jpg/.webp) or directory, with crop metadata JSON",
+    )
+    crop_parser.add_argument(
+        "--paper-id",
+        default=None,
+        help="Select one paper_id when export is a multi-paper archive or corpus",
+    )
+    crop_parser.add_argument("--dpi", type=int, default=200, help="Crop DPI (default: 200)")
+    crop_parser.add_argument(
+        "--margin",
+        type=float,
+        default=12.0,
+        help="Padding around the bounding box in PDF points (default: 12)",
+    )
+    crop_parser.add_argument(
+        "--no-overview",
+        action="store_true",
+        help="Skip rendering the framed full-page overview image",
+    )
+    crop_parser.add_argument(
+        "--overview-dpi",
+        type=int,
+        default=120,
+        help="DPI for the framed full-page overview (default: 120)",
+    )
+    # --- view subcommand ---
+    view_parser = sub.add_parser(
+        "view",
+        help="render a compact, ID-anchored text view or content blocks from a saved export",
+        description=(
+            "Render a compact, paragraph-anchored plain-text/Markdown view of a saved bibr "
+            "export, starting with provenance and deterministic omission/doubt checks "
+            "(unmatched citations, uncited references, citation-year mismatches, suspect "
+            "tables, and high-signal extraction caveats). Preserves sub/superscripts from "
+            "formatted text so scientific notation survives. Pass --blocks for JSON content "
+            "blocks."
+        ),
+    )
+    view_parser.add_argument(
+        "export",
+        help="Saved export (.json or .bibr), Parquet tables/ directory, or batch directory",
+    )
+    view_parser.add_argument(
+        "--paper-id",
+        default=None,
+        help="Select one paper_id when export is a multi-paper archive or corpus",
+    )
+    view_parser.add_argument(
+        "--include",
+        action="append",
+        default=None,
+        help=(
+            "Comma-separated section types (abstract, method, results, ...) and/or content "
+            "kinds (body, tables, figures, equations, footnotes, references, statements, "
+            "urls, stats, checks); repeatable"
+        ),
+    )
+    view_parser.add_argument(
+        "--no-checks",
+        action="store_true",
+        help="Omit the leading deterministic omission/doubt checks block",
+    )
+    view_parser.add_argument(
+        "--include-reviews",
+        action="store_true",
+        help="Append published peer-review text (review_text[]); excluded by default",
+    )
+    view_parser.add_argument(
+        "--blocks",
+        action="store_true",
+        help="Emit structured JSON content blocks instead of Markdown text",
+    )
+    view_parser.add_argument(
+        "-o",
+        "--out",
+        "--output",
+        dest="out",
+        default=None,
+        help="Output file (default: standard output)",
+    )
+
     # --- export-json subcommand ---
     export_json_parser = sub.add_parser(
         "export-json",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -347,6 +349,40 @@ def test_formatted_invariant_falls_back_on_corrupted_formatted():
     view = render_view(paper, include=["abstract"], include_checks=False)
     assert "<script>" not in view
     assert "We found p < 10−10 across groups." in view
+
+
+def test_cli_view_markdown_and_blocks(tmp_path: Path):
+    from bibr.local.cli.evidence import run_view
+    from bibr.local.cli.parser import _build_parser
+
+    export_path = tmp_path / "study.json"
+    export_path.write_text(json.dumps(_rich_export()), encoding="utf-8")
+    md_out = tmp_path / "view.md"
+    blocks_out = tmp_path / "blocks.json"
+
+    parser = _build_parser()
+    assert run_view(parser.parse_args(["view", str(export_path), "-o", str(md_out)])) == 0
+    assert "We found p < 10<sup>−10</sup> across groups." in md_out.read_text(encoding="utf-8")
+
+    assert (
+        run_view(
+            parser.parse_args(
+                [
+                    "view",
+                    str(export_path),
+                    "--include",
+                    "results,tables",
+                    "--blocks",
+                    "-o",
+                    str(blocks_out),
+                ]
+            )
+        )
+        == 0
+    )
+    loaded_blocks = json.loads(blocks_out.read_text(encoding="utf-8"))
+    assert loaded_blocks[0]["block_id"] == "header"
+    assert any(b["kind"] == "table" for b in loaded_blocks)
 
 
 def test_block_ids_are_unique_across_sections_and_stable_under_filters():

@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     import pandas as pd
 
     from bibr.config import GlobalSettings
+    from bibr.evidence import ContentBlock, CropResult, LocateResult
     from bibr.exceptions import ModelOverrideError
     from bibr.export import PaperExport
     from bibr.pipeline.progress import ProgressTracker
@@ -474,6 +475,88 @@ class Result:
         from bibr.export.citations import to_ris
 
         return to_ris(self._data, prefer=prefer, check_note=check_note)
+
+    def locate_quote(
+        self,
+        quote: str,
+        *,
+        include_reviews: bool = False,
+        max_matches: int = 20,
+        min_piece_alnum: int = 12,
+    ) -> LocateResult:
+        """Locate *quote* deterministically inside this paper export."""
+        from bibr.evidence.locate import locate_quote
+
+        return locate_quote(
+            self._data,
+            quote,
+            include_reviews=include_reviews,
+            max_matches=max_matches,
+            min_piece_alnum=min_piece_alnum,
+        )
+
+    def render_crop(
+        self,
+        pdf: str | Path | bytes,
+        *,
+        table_id: int | None = None,
+        figure_id: int | None = None,
+        text_id: int | None = None,
+        page: int | None = None,
+        dpi: int = 200,
+        margin_pt: float = 12.0,
+        include_page_overview: bool = True,
+        overview_dpi: int = 120,
+    ) -> CropResult:
+        """Render visual PDF crop(s) and framed page overview(s) for one object."""
+        from bibr.evidence.crop import render_crop
+
+        return render_crop(
+            pdf,
+            self._data,
+            table_id=table_id,
+            figure_id=figure_id,
+            text_id=text_id,
+            page=page,
+            dpi=dpi,
+            margin_pt=margin_pt,
+            include_page_overview=include_page_overview,
+            overview_dpi=overview_dpi,
+        )
+
+    def content_blocks(
+        self,
+        *,
+        include: Sequence[str] | None = None,
+        include_checks: bool = True,
+        include_reviews: bool = False,
+    ) -> list[ContentBlock]:
+        """Return ordered, anchored content blocks for LLM or audit workflows."""
+        from bibr.evidence.view import content_blocks
+
+        return content_blocks(
+            self._data,
+            include=include,
+            include_checks=include_checks,
+            include_reviews=include_reviews,
+        )
+
+    def render_view(
+        self,
+        *,
+        include: Sequence[str] | None = None,
+        include_checks: bool = True,
+        include_reviews: bool = False,
+    ) -> str:
+        """Render a compact, ID-anchored text view of this paper export."""
+        from bibr.evidence.view import render_view
+
+        return render_view(
+            self._data,
+            include=include,
+            include_checks=include_checks,
+            include_reviews=include_reviews,
+        )
 
 
 class BatchResults(list[Result | ChewFailure]):

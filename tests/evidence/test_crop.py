@@ -283,3 +283,22 @@ def test_selector_and_bounds_validation():
         render_crop(_SAMPLE_PDF, export, table_id=99)
     with pytest.raises(ValueError, match="out of range"):
         render_crop(_SAMPLE_PDF, export, page=99)
+
+
+def test_cli_crop_end_to_end(tmp_path: Path):
+    from bibr.local.cli.evidence import run_crop
+    from bibr.local.cli.parser import _build_parser
+
+    export = _export_for_pdf(_SAMPLE_PDF)
+    export_path = tmp_path / "sample.json"
+    export_path.write_text(json.dumps(export), encoding="utf-8")
+    out_dir = tmp_path / "crops"
+
+    parser = _build_parser()
+    args = parser.parse_args(
+        ["crop", str(export_path), str(_SAMPLE_PDF), "--figure", "1", "-o", str(out_dir)]
+    )
+    assert run_crop(args) == 0
+    assert (out_dir / "crop.json").is_file()
+    assert (out_dir / "figure-1-part-1-p1.png").is_file()
+    assert (out_dir / "figure-1-page-1-overview.png").is_file()
