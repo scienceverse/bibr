@@ -278,11 +278,26 @@ class TestCompanionPdfPairing:
         ("document", "pair"),
         [
             ("<article xmlns='urn:jats'><body>{}</body></article>", True),
+            ("<article><body>{}<p></body></article>", False),
+            (
+                "<article><body><p>&alpha; <uri xlink:href='https://example.org'>site</uri>{}</p></body></article>",
+                True,
+            ),
+            ("<book><book-body><book-part><body>{}</body></book-part></book-body></book>", True),
+            (
+                "<book><book-body><book-part><body>{}</body></book-part><book-part/></book-body></book>",
+                False,
+            ),
             ("<?xml version='1.0'?><catalog><article>{}</article></catalog>", False),
             ("<article><body></front>{}</article>", False),
             ("<!-- <article/> {} --><article/>", False),
             ("<article title='{}'/>", False),
-            ("<pmc-articleset><article>{}</article></pmc-articleset>", False),
+            ("<pmc-articleset><article>{}</article></pmc-articleset>", True),
+            ("<pmc-articleset><article>{}</article><article/></pmc-articleset>", False),
+            (
+                "<article xmlns='http://www.elsevier.com/xml/ja/dtd'><body>{}</body></article>",
+                False,
+            ),
         ],
     )
     @pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-32"])
@@ -550,12 +565,15 @@ class TestJatsPdfDiscrepanciesAndSafety:
 
 class TestFusionEndToEnd:
     @pytest.mark.asyncio
-    async def test_pipeline_process_file_fuses_and_exports_valid_v12_schema(self, tmp_path: Path):
+    @pytest.mark.parametrize("suffix", [".xml", ".nxml", ".JATS"])
+    async def test_pipeline_process_file_fuses_and_exports_valid_schema(
+        self, tmp_path: Path, suffix: str
+    ):
         from bibr.config import snapshot_settings
         from bibr.export.models import PaperExport
         from bibr.local.pipeline import LocalPipeline
 
-        xml_path = tmp_path / "study.xml"
+        xml_path = tmp_path / f"study{suffix}"
         pdf_path = tmp_path / "study.pdf"
         xml_path.write_bytes(SAMPLE_JATS)
         pdf_path.write_bytes(_matching_companion_pdf(drift_stats=True))
@@ -582,6 +600,7 @@ class TestFusionEndToEnd:
 
         # Validate the full export after fusion and text ID remapping.
         exported = PaperExport.model_validate(data)
+        assert exported.schema_version == "13.0"
         assert exported.source.input_format == "jats"
         assert exported.extraction.ocr is None
         assert exported.extraction.pages is not None

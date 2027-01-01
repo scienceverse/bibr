@@ -547,7 +547,7 @@ class ParseSegmentStage:
                     if (
                         contents is not None
                         and native_parser is not None
-                        and fs.path.suffix.lower() == ".xml"
+                        and getattr(contents, "native_xml_authoritative", False)
                         and (
                             fs.companion_pdf_path is not None or fs.companion_pdf_bytes is not None
                         )

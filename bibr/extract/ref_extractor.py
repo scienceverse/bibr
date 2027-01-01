@@ -2460,8 +2460,8 @@ class ReferenceExtractor:
         _resolve_repeated_authors(slots)
         # Each XML row is one sentence. Resolve by position even if several
         # entries have the same title or an earlier one was lost.
-        text_ids = {
-            sent.native_reference.position: sent.text_id
+        rows = {
+            sent.native_reference.position: sent
             for sent in self.contents.sentences
             if sent.native_reference is not None
         }
@@ -2469,7 +2469,10 @@ class ReferenceExtractor:
         for pos, entry in enumerate(slots, 1):
             if entry is not None:
                 entry._native_position = pos
-                entry.text_id = text_ids.get(pos)
+                row = rows.get(pos)
+                entry.text_id = row.text_id if row is not None else None
+                if row and row.native_reference and row.native_reference.doi:
+                    entry.doi = row.native_reference.doi
                 entry.bib_id = len(refs) + 1
                 refs.append(entry)
         if len(refs) < len(slots):

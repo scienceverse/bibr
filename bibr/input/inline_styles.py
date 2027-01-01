@@ -16,10 +16,117 @@ the same MathML.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable
 from typing import Any
 
 from bibr.utils.inline_markup import BOLD, ITALIC, SUB, SUP, StyledText
+
+# Shared Unicode power/subscript helpers so JATS _Walker and styled_from_xml
+# agree on the exact characters and never double-raise (e.g. 10<sup>⁻⁵</sup>).
+SUP_POWER_TRANS = str.maketrans("0123456789+-−–‐‑", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁻⁻⁻")
+SUB_DF_TRANS = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
+_POWER_EXP_RE = re.compile(r"[+−–‐‑⁺⁻-]?[0-9⁰¹²³⁴-⁹]{1,3}[∗*]?")
+BASE_TEN_RE = re.compile(r"(?:^|(?<![\d.]))10\s*$")
+CHI_BASE_RE = re.compile(r"(?:^|(?<![A-Za-z0-9_]))[χX]\s*$")
+DF_SUB_TEXT_RE = re.compile(r"^\d+(?:\.\d+)?(?:\s*,\s*\d+(?:\.\d+)?)?$")
+DF_STAT_BEFORE_RE = re.compile(r"(?:^|(?<![A-Za-z0-9_]))(?:[tFrH]|[χX][²2])\s*$")
+DF_COMP_AFTER_RE = re.compile(r"^\s*(?:<=|>=|≤|≥|⩽|⩾|≈|=|<|>)")
+
+
+def _xml_local(tag: Any) -> str:
+    return tag.rsplit("}", 1)[-1].lower() if isinstance(tag, str) else ""
+
+
+def xml_has_xref(el: Any) -> bool:
+    """True when *el* contains any ``<xref>`` descendant."""
+    return any(_xml_local(desc.tag) == "xref" for desc in el.iter() if desc is not el)
+
+
+def xml_tail_after(el: Any) -> str:
+    """Immediate following text after *el* (its tail, or its next sibling's text)."""
+    if el.tail and el.tail.strip():
+        return str(el.tail)
+    parent = el.getparent()
+    if parent is None:
+        return str(el.tail or "")
+    nxt = el.getnext()
+    while nxt is not None:
+        if isinstance(nxt.tag, str):
+            txt = "".join(nxt.itertext())
+            if txt.strip():
+                return txt
+        elif nxt.tail and nxt.tail.strip():
+            return str(nxt.tail)
+        nxt = nxt.getnext()
+    return str(parent.tail or "")
+
+
+def split_ten_prefix(node: Any) -> bool:
+    """Is this the leading digit in a split MathML power such as 1<msup>0 …?"""
+    if _xml_local(node.tag) != "mn" or (node.text or "").strip() != "1":
+        return False
+    sibling = node.getnext()
+    return (
+        sibling is not None
+        and _xml_local(sibling.tag) == "msup"
+        and len(sibling) == 2
+        and "".join(sibling[0].itertext()).strip() == "0"
+        and bool(_POWER_EXP_RE.fullmatch("".join(sibling[1].itertext()).strip()))
+    )
+
+
+def math_power_ten(base: str, exponent: str, preceding_text: str) -> str | None:
+    """Some MathML producers place the leading 1 outside the superscript base."""
+    split = base == "0" and re.search(r"(?<![\d.])1\s*$", preceding_text)
+    if (base == "10" or split) and _POWER_EXP_RE.fullmatch(exponent):
+        return base + exponent.translate(SUP_POWER_TRANS)
+    return None
+
+
+def power_ten_unicode(sup_el: Any, preceding_text: str) -> str | None:
+    """Render a numeric exponent in plain text without re-raising styled digits."""
+    if xml_has_xref(sup_el):
+        return None
+    raw = "".join(sup_el.itertext()).strip()
+    if _POWER_EXP_RE.fullmatch(raw) and any(c in "⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹" for c in raw):
+        return raw.translate(SUP_POWER_TRANS)
+    if not BASE_TEN_RE.search(preceding_text):
+        return None
+    if re.fullmatch(r"[+−–‐‑-]?[0-9]{1,3}\.[0-9]+", raw):
+        # Unicode has no superscript decimal point. Keep the grouping explicit.
+        return "^" + raw
+    if raw in ("-", "−", "+") and re.match("[⁰¹²³⁴-⁹]", sup_el.tail or ""):
+        return raw.translate(SUP_POWER_TRANS)
+    if not _POWER_EXP_RE.fullmatch(raw):
+        return None
+    return raw.translate(SUP_POWER_TRANS)
+
+
+def chi_square_unicode(sup_el: Any, preceding_text: str) -> str | None:
+    """Return ``'²'`` for ``χ<sup>2</sup>`` / ``X<sup>2</sup>`` without xrefs, else ``None``."""
+    if xml_has_xref(sup_el):
+        return None
+    if not CHI_BASE_RE.search(preceding_text):
+        return None
+    if "".join(sup_el.itertext()).strip() == "2":
+        return "²"
+    return None
+
+
+def df_subscript_unicode(sub_el: Any, preceding_text: str) -> str | None:
+    """Return Unicode subscript digits for ``t<sub>31</sub> = ...`` / ``χ<sup>2</sup><sub>1</sub> = ...``."""
+    if xml_has_xref(sub_el):
+        return None
+    if not DF_STAT_BEFORE_RE.search(preceding_text):
+        return None
+    raw = "".join(sub_el.itertext()).strip()
+    if not raw or not DF_SUB_TEXT_RE.fullmatch(raw):
+        return None
+    if not DF_COMP_AFTER_RE.match(xml_tail_after(sub_el)):
+        return None
+    return raw.translate(SUB_DF_TRANS)
+
 
 JATS_STYLES: dict[str, int] = {"italic": ITALIC, "bold": BOLD, "sup": SUP, "sub": SUB}
 HTML_STYLES: dict[str, int] = {
@@ -60,12 +167,16 @@ def _mi_style(variant: object) -> int:
     return style
 
 
+_FN_XREF_TYPES = frozenset({"fn", "table-fn", "corresp", "author-notes"})
+
+
 def styled_from_xml(
     el: Any,
     styles: dict[str, int] = JATS_STYLES,
     *,
     skip: Iterable[str] = (),
     separate: Iterable[str] = (),
+    skip_fn_xrefs: bool = False,
 ) -> str | None:
     """The styled source of an lxml/ElementTree element; None when it holds
     no formatting tag.
@@ -90,7 +201,11 @@ def styled_from_xml(
         if phase == 1:
             if name in separated:
                 builder.add(" ")
-            if node.tail and node is not el:
+            if (
+                node.tail
+                and node is not el
+                and not (styles is JATS_STYLES and node.tail.isspace() and split_ten_prefix(node))
+            ):
                 builder.add(node.tail, style)
             continue
         own = style | styles.get(name, 0)
@@ -98,6 +213,79 @@ def styled_from_xml(
             text = "".join(node.itertext()).strip()
             if len(text) == 1 and text.isalpha():
                 own |= _mi_style(node.get("mathvariant"))
+        # Mirror JATS Unicode power-of-10 / χ² / subscript-df rendering with
+        # SUP/SUB cleared so transfer() never double-raises (10<sup>⁻⁵</sup>).
+        if (
+            node is not el
+            and styles is JATS_STYLES
+            and name in {"sup", "sub", "msup", "msub", "msubsup"}
+        ):
+            prev_plain = "".join(builder._chars[-16:])
+            if name == "sup":
+                if (u_exp := power_ten_unicode(node, prev_plain)) is not None or (
+                    u_exp := chi_square_unicode(node, prev_plain)
+                ) is not None:
+                    builder.add(u_exp, style & ~SUP)
+                    if node.tail:
+                        builder.add(node.tail, style)
+                    continue
+            elif name == "sub":
+                if (u_sub := df_subscript_unicode(node, prev_plain)) is not None:
+                    builder.add(u_sub, style & ~SUB)
+                    if node.tail:
+                        builder.add(node.tail, style)
+                    continue
+            elif name == "msup":
+                kids = [c for c in node if isinstance(c.tag, str)]
+                if len(kids) == 2:
+                    base_txt = "".join(kids[0].itertext()).strip()
+                    exp_txt = "".join(kids[1].itertext()).strip()
+                    if (power := math_power_ten(base_txt, exp_txt, prev_plain)) is not None:
+                        builder.add(power, style & ~SUP)
+                        if node.tail:
+                            builder.add(node.tail, style)
+                        continue
+                    if base_txt in ("χ", "X") and exp_txt == "2":
+                        builder.add(base_txt + "²", style & ~SUP)
+                        if node.tail:
+                            builder.add(node.tail, style)
+                        continue
+            elif name == "msub":
+                kids = [c for c in node if isinstance(c.tag, str)]
+                if len(kids) == 2:
+                    base_txt = "".join(kids[0].itertext()).strip()
+                    sub_txt = "".join(kids[1].itertext()).strip()
+                    if (
+                        DF_STAT_BEFORE_RE.search(base_txt)
+                        and DF_SUB_TEXT_RE.fullmatch(sub_txt)
+                        and DF_COMP_AFTER_RE.match(xml_tail_after(node))
+                    ):
+                        base_style = style | (
+                            ITALIC if len(base_txt) == 1 and base_txt.isalpha() else 0
+                        )
+                        builder.add(base_txt, base_style)
+                        builder.add(sub_txt.translate(SUB_DF_TRANS), style & ~SUB)
+                        if node.tail:
+                            builder.add(node.tail, style)
+                        continue
+            elif name == "msubsup":
+                kids = [c for c in node if isinstance(c.tag, str)]
+                if len(kids) == 3:
+                    base_txt = "".join(kids[0].itertext()).strip()
+                    sub_txt = "".join(kids[1].itertext()).strip()
+                    sup_txt = "".join(kids[2].itertext()).strip()
+                    if (
+                        base_txt in ("χ", "X")
+                        and sup_txt == "2"
+                        and DF_SUB_TEXT_RE.fullmatch(sub_txt)
+                        and DF_COMP_AFTER_RE.match(xml_tail_after(node))
+                    ):
+                        builder.add(
+                            base_txt + "²" + sub_txt.translate(SUB_DF_TRANS), style & ~(SUP | SUB)
+                        )
+                        if node.tail:
+                            builder.add(node.tail, style)
+                        continue
         # The tail is read in the parent's style, after the children.
         stack.append((node, style, 1))
         if name in separated:
@@ -114,7 +302,11 @@ def styled_from_xml(
                     pending.append((_TailOnly(child.tail), own, 1))
                 continue
             child_name = _local(child.tag)
-            if child_name in skipped:
+            if child_name in skipped or (
+                skip_fn_xrefs
+                and child_name == "xref"
+                and (child.get("ref-type") or "").strip().lower() in _FN_XREF_TYPES
+            ):
                 if child.tail:
                     pending.append((_TailOnly(child.tail), own, 1))
                 elem_index += 1

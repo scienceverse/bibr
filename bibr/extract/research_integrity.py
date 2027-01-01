@@ -407,7 +407,10 @@ async def extract_structured_integrity(
         if read_funders and funding_text:
             _apply_funding_rules(metadata, funding_text)
         read_affiliations = affiliation_rules and _apply_affiliation_rules(
-            metadata, unique_affils, affil_author_ids
+            metadata,
+            unique_affils,
+            affil_author_ids,
+            native_xml=getattr(contents, "native_xml_authoritative", False),
         )
         _keep_unparsed(
             metadata,
@@ -498,9 +501,23 @@ async def extract_structured_integrity(
     # Gate funding on the funding statement actually existing: when funding_text
     # is empty (only affiliations/contributions drove the call), NuExtract3 can
     # hallucinate placeholder funding entries — discard them wholesale.
-    # Preserve natively declared funders (e.g. JATS <funding-group>) when LLM
-    # produced nothing.
-    if (parsed_funding and funding_text) or not metadata.funding:
+    # Preserve natively declared funders (e.g. JATS <funding-group>) so XL
+    # extraction enriches rather than overwriting native funding metadata.
+    native_xml = bool(getattr(contents, "native_xml_authoritative", False))
+    if native_xml and metadata.funding:
+        if parsed_funding and funding_text:
+            merged_funding = list(metadata.funding)
+            seen_funders = {f.funder.strip().casefold() for f in merged_funding}
+            for pf in parsed_funding:
+                if pf.funder.strip().casefold() not in seen_funders:
+                    seen_funders.add(pf.funder.strip().casefold())
+                    merged_funding.append(pf)
+            if len(merged_funding) > len(metadata.funding):
+                apply_decision(
+                    metadata,
+                    decide_value("funding", FieldCandidate("funding", "llm", merged_funding)),
+                )
+    elif (parsed_funding and funding_text) or not metadata.funding:
         funding = FieldCandidate(
             "funding",
             "llm",
@@ -523,12 +540,18 @@ async def extract_structured_integrity(
         and not read_roles
     ):
         record_transforms(metadata, "author", "contribution_roles")
-    existing_rors = {affiliation_key(a.text): a.ror for a in metadata.affiliations if a.ror}
+    existing_by_key = {affiliation_key(a.text): a for a in metadata.affiliations}
+    existing_rors = {k: a.ror for k, a in existing_by_key.items() if a.ror}
     built_affils = _build_affiliations(
-        unique_affils, affil_author_ids, result.affiliations, existing_rors=existing_rors
+        unique_affils,
+        affil_author_ids,
+        result.affiliations,
+        existing_rors=existing_rors,
+        existing_by_key=existing_by_key if native_xml else None,
     )
-    # Do not wipe already-extracted affiliations (e.g. from front_tagger) when
-    # an LLM research-integrity call returns no affiliations.
+    # Do not wipe already-extracted affiliations (e.g. from front_tagger or
+    # native JATS structured <aff>) when an LLM research-integrity call returns
+    # empty predictions.
     if built_affils or not metadata.affiliations:
         apply_decision(
             metadata,
@@ -599,7 +622,11 @@ def _apply_funding_rules(metadata: PaperMetadata, funding_text: str) -> None:
 
 
 def _apply_affiliation_rules(
-    metadata: PaperMetadata, unique: list[str], author_ids: list[list[int]]
+    metadata: PaperMetadata,
+    unique: list[str],
+    author_ids: list[list[int]],
+    *,
+    native_xml: bool = False,
 ) -> bool:
     """Decide ``affiliations`` with the parts the local rules read (no LLM).
 
@@ -616,19 +643,50 @@ def _apply_affiliation_rules(
     existing = list(metadata.affiliations)
     if not unique and not existing:
         return False
-    if any(a.institution or a.department or a.city or a.country for a in existing):
+
+    existing_by_key = {affiliation_key(a.text): a for a in existing}
+
+    def _has_parsed_parts(row: Affiliation | None) -> bool:
+        return row is not None and bool(
+            row.institution or row.department or row.city or row.country
+        )
+
+    if not native_xml and any(_has_parsed_parts(a) for a in existing):
+        return False
+    # Keep rows that already carry a structured parse intact, while still
+    # parsing other rows in the same paper that have no parsed parts yet.
+    if (not unique and all(_has_parsed_parts(a) for a in existing)) or (
+        unique and all(_has_parsed_parts(existing_by_key.get(affiliation_key(t))) for t in unique)
+    ):
         return False
 
-    existing_rors = {affiliation_key(a.text): a.ror for a in existing if a.ror}
-    rows = [
-        Affiliation(
-            text=text,
-            author_ids=ids,
-            ror=existing_rors.get(affiliation_key(text)),
-            **parse_affiliation(text),
+    rows: list[Affiliation] = []
+    for text, ids in zip(unique, author_ids, strict=True):
+        akey = affiliation_key(text)
+        prev = existing_by_key.get(akey)
+        if _has_parsed_parts(prev):
+            assert prev is not None
+            rows.append(
+                Affiliation(
+                    text=text,
+                    author_ids=ids,
+                    ror=prev.ror,
+                    institution=prev.institution,
+                    department=prev.department,
+                    city=prev.city,
+                    country=prev.country,
+                )
+            )
+            continue
+        parsed_parts = parse_affiliation(text)
+        rows.append(
+            Affiliation(
+                text=text,
+                author_ids=ids,
+                ror=prev.ror if prev is not None else None,
+                **parsed_parts,
+            )
         )
-        for text, ids in zip(unique, author_ids, strict=True)
-    ]
     seen = {affiliation_key(text) for text in unique}
     # A tagger span can cover several addresses which the byline has
     # since linked separately. Keep it if it contributes any new evidence.
@@ -655,7 +713,9 @@ def _apply_affiliation_rules(
 
     listed = {place(row) for row in rows}
     from_tagger = [
-        Affiliation(
+        a
+        if native_xml and _has_parsed_parts(a)
+        else Affiliation(
             text=a.text, author_ids=list(a.author_ids), ror=a.ror, **parse_affiliation(a.text)
         )
         for a in carried
@@ -709,14 +769,14 @@ def _build_affiliations(
     parsed: list[AffiliationLLM],
     *,
     existing_rors: dict[str, str] | None = None,
+    existing_by_key: dict[str, Affiliation] | None = None,
 ) -> list[Affiliation]:
     """Merge our verbatim affiliation strings with the LLM's structured parse.
 
     Every unique string appears in output order (regardless of LLM emission
     order); an entry with an out-of-range index is dropped and, on a duplicate
-    index, the first entry wins. Strings the LLM omitted are still emitted with
-    all parse fields ``None`` — the verbatim list is ours, the parse is
-    best-effort.
+    index, the first entry wins. Native/existing structured fields are preserved
+    and only missing fields are filled by the LLM.
     """
     by_index: dict[int, AffiliationLLM] = {}
     for candidate in parsed:
@@ -726,15 +786,29 @@ def _build_affiliations(
     affiliations: list[Affiliation] = []
     for position, text in enumerate(unique, start=1):
         entry = by_index.get(position)
+        akey = affiliation_key(text)
+        prev = (existing_by_key or {}).get(akey)
         affiliations.append(
             Affiliation(
                 text=text,
-                institution=_clean_component(entry.institution) if entry else None,
-                department=_clean_component(entry.department) if entry else None,
-                city=_clean_component(entry.city) if entry else None,
-                country=_clean_component(entry.country) if entry else None,
+                institution=(
+                    (prev.institution if prev and prev.institution else None)
+                    or (_clean_component(entry.institution) if entry else None)
+                ),
+                department=(
+                    (prev.department if prev and prev.department else None)
+                    or (_clean_component(entry.department) if entry else None)
+                ),
+                city=(
+                    (prev.city if prev and prev.city else None)
+                    or (_clean_component(entry.city) if entry else None)
+                ),
+                country=(
+                    (prev.country if prev and prev.country else None)
+                    or (_clean_component(entry.country) if entry else None)
+                ),
                 author_ids=author_ids[position - 1],
-                ror=(existing_rors or {}).get(affiliation_key(text)),
+                ror=(existing_rors or {}).get(akey) or (prev.ror if prev else None),
             )
         )
     return affiliations

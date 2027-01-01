@@ -17,7 +17,9 @@ import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 
-from bibr.input.validate import is_jats_xml_head
+from bibr.input.jats_bundle import MAX_XML_BYTES
+from bibr.input.supported_files import JATS_XML_EXTENSIONS, file_extension_of
+from bibr.input.validate import _check_jats_article, is_jats_xml_head
 
 _SNIFF_HEAD_BYTES = 8192
 
@@ -35,16 +37,22 @@ def _parent_key(path: Path) -> Path:
 
 
 def is_jats_xml_path(path: Path) -> bool:
-    """Return True if the first 8 KiB of a ``.xml`` file establish a JATS root."""
-    if path.suffix.lower() != ".xml":
+    """Pair only a complete valid article with a root visible in the bounded prefix."""
+    if file_extension_of(path) not in JATS_XML_EXTENSIONS:
         return False
     try:
+        if not path.is_file() or path.stat().st_size > MAX_XML_BYTES:
+            return False
         with path.open("rb") as handle:
-            # One extra byte distinguishes a complete document from a prefix.
             head = handle.read(_SNIFF_HEAD_BYTES + 1)
+            if len(head) <= _SNIFF_HEAD_BYTES:
+                return is_jats_xml_head(head, complete=True)
+            if not is_jats_xml_head(head[:_SNIFF_HEAD_BYTES], complete=False):
+                return False
+            full = head + handle.read(MAX_XML_BYTES + 1 - len(head))
     except OSError:
         return False
-    return is_jats_xml_head(head[:_SNIFF_HEAD_BYTES], complete=len(head) <= _SNIFF_HEAD_BYTES)
+    return _check_jats_article(full)[1]
 
 
 def pair_companion_pdfs(
@@ -52,7 +60,7 @@ def pair_companion_pdfs(
     *,
     auto_pair: bool = True,
 ) -> tuple[list[Path], dict[Path, Path]]:
-    """Pair same-directory, same-stem JATS ``.xml`` and ``.pdf`` siblings.
+    """Pair same-directory, same-stem JATS/BITS XML and PDF siblings.
 
     Returns ``(primary_files, companion_map)`` where ``primary_files`` preserves
     deterministic input order with paired ``.pdf`` files removed, and
@@ -60,7 +68,7 @@ def pair_companion_pdfs(
 
     When ``auto_pair`` is ``False``, returns ``(list(files), {})`` unchanged.
     Ambiguous names, missing files and uncertain XML roots stay separate.
-    Full validation of large XML files happens later in the pipeline.
+    The XML document must validate in full before its PDF can be consumed.
     """
     file_list = list(files)
     if not auto_pair or len(file_list) < 2:
@@ -69,8 +77,8 @@ def pair_companion_pdfs(
     xml_by_key: dict[tuple[Path, str], list[Path]] = {}
     pdf_by_key: dict[tuple[Path, str], list[Path]] = {}
     for p in file_list:
-        ext = p.suffix.lower()
-        if ext == ".xml":
+        ext = file_extension_of(p)
+        if ext in JATS_XML_EXTENSIONS:
             xml_by_key.setdefault((_parent_key(p), _stem_key(p.stem)), []).append(p)
         elif ext == ".pdf":
             pdf_by_key.setdefault((_parent_key(p), _stem_key(p.stem)), []).append(p)

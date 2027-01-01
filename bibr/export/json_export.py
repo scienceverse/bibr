@@ -139,7 +139,14 @@ _REVIEW_TYPES = frozenset(get_args(ReviewTypeLiteral))
 # Runtime labels spelled differently in the published vocabularies. The
 # vocabulary names the format, not the file extension; bibr reads XML only as
 # JATS (``SupportedFileType.XML``).
-_EXPORT_INPUT_FORMATS = {"xml": "jats", "htm": "html"}
+_EXPORT_INPUT_FORMATS = {
+    "xml": "jats",
+    "nxml": "jats",
+    "jats": "jats",
+    "tar.gz": "jats",
+    "tgz": "jats",
+    "htm": "html",
+}
 _EXPORT_SECTION_TYPES = {
     "open_data": "data_availability",
     "footnote": "endnote",

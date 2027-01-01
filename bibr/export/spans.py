@@ -120,6 +120,11 @@ def equation_pattern(
             df_p = rf"(?:\s*[(\[]\s*{df_inner.pattern}\s*[)\]]|\s*{df_inner.pattern})"
         else:
             df_p = rf"\s*[(\[]\s*{df_inner.pattern}\s*[)\]]"
+        # Native XML preserves subscript degrees of freedom in the sentence
+        # while the structured field contains ordinary decimal digits.
+        if re.fullmatch(r"[0-9.,\s]+", df) and lhs.strip() in {"t", "F", "r", "H", "χ²", "X²"}:
+            subscript = df_inner.pattern.translate(str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉"))
+            df_p = rf"(?:{df_p}|\s*{subscript})"
     tail = _SUP_VALUE_CONTINUES if rhs_tokens[-1][-1] in _UNICODE_SUP_DIGITS else _VALUE_CONTINUES
     return re.compile(rf"{lhs_p}{df_p}\s*{comp_p}\s*{rhs_p}{tail}")
 

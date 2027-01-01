@@ -406,9 +406,11 @@ def align_jats_to_pdf(
     t_index = token_index or PdfTokenIndex(pdf_index)
     sec_types = {s.section_id: s.section_type for s in contents.sections}
 
-    # Float captions and footnotes can sit far from their JATS logical position,
-    # so only main-flow sections drive the monotonic cursor.
+    # Float captions, footnotes, and abstracts can sit outside the main body
+    # reading flow (e.g. sidebars or omitted in minimal test PDFs), so only
+    # body sections drive the monotonic cursor and body_coverage denominator.
     non_monotonic_types = {
+        CanonicalSection.ABSTRACT,
         CanonicalSection.FIGURE,
         CanonicalSection.TABLE,
         CanonicalSection.FOOTNOTE,
@@ -419,6 +421,7 @@ def align_jats_to_pdf(
     for sent in contents.sentences:
         sec_type = sec_types.get(sent.section_id)
         is_body = sec_type not in (
+            CanonicalSection.ABSTRACT,
             CanonicalSection.FIGURE,
             CanonicalSection.TABLE,
             CanonicalSection.FOOTNOTE,

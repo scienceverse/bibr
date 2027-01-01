@@ -879,6 +879,10 @@ class PaperSection:
     footnote_label: str | None = None
     # JATS may print a section number separately from the heading.
     section_label: str | None = None
+    # Transient, never serialized: True when JATS/BITS XML explicitly declared
+    # this section's semantic type (@sec-type, <abstract>, <notes notes-type>,
+    # <ack>, <app>, <ref-list>). Scoped strictly to XML; HTML/ePub stay False.
+    native_type_authoritative: bool = field(default=False, repr=False, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -888,6 +892,7 @@ class NativeReferenceAnchor:
     position: int  # 1-based position across all ref-lists
     list_id: int  # position of the first direct <ref> in this <ref-list>
     label: str  # explicit <label>, empty when omitted
+    doi: str | None = field(default=None, kw_only=True)  # tagged in an otherwise plain citation
 
 
 @dataclass
@@ -1365,6 +1370,9 @@ class PaperContents:
     # PostParse (``DocumentLayer.columns_freed``). Keyword-only so positional
     # callers and the receipt staying last are unaffected; never exported.
     document: DocumentLayer | None = field(default=None, compare=False, repr=False, kw_only=True)
+    # Transient, never serialized: True strictly for JATS/BITS XML inputs so
+    # XML-authoritative section/hierarchy rules never affect HTML, ePub, DOCX, or PDF.
+    native_xml_authoritative: bool = field(default=False, repr=False, kw_only=True)
     # The running heads that print the paper's volume and pages
     # (``bibr.extract.page_head_citation``), used by the identity stage for
     # what the labelled citation line does not give.

@@ -782,6 +782,8 @@ def build_server(
         pipeline. Progress is reported via MCP progress notifications. The
         file must be inside a directory the server was allowed to access.
         """
+        from bibr.pipeline.stages.jats import without_sibling_images
+
         warm = _warm_chewer()
         target = Path(path).expanduser()
         # The pipeline still gets the path as given: a symlinked input keeps
@@ -794,7 +796,7 @@ def build_server(
         tracker = _McpProgress(ctx, asyncio.get_running_loop())
         started = time.monotonic()
         async with chew_lock:  # one paper at a time on the shared pipeline
-            with redirect_stdout(sys.stderr):
+            with redirect_stdout(sys.stderr), without_sibling_images():
                 try:
                     result = await warm.achew_file(target, paper_id=paper_id, progress=tracker)
                 except BibrError as e:

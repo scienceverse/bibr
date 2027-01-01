@@ -262,7 +262,10 @@ async def test_an_unsupported_extension_is_reported_alone_before_any_mode_line(
     assert exc.value.code == 1
     err = capsys.readouterr().err
     assert "Unsupported file format: notes.txt" in err
-    assert "bibr accepts .pdf, .docx, .xml (JATS), .html/.htm, and .epub files." in err
+    assert (
+        "bibr accepts .pdf, .docx, JATS/BITS (.xml, .nxml, .jats, .tar.gz, .tgz), "
+        ".html/.htm, and .epub files."
+    ) in " ".join(err.split())
     assert "mode " not in err
     assert pipeline.built == []
 

@@ -22,6 +22,7 @@ match on the local name so both namespaced and bare documents parse.
 
 from __future__ import annotations
 
+import base64
 import bisect
 import itertools
 import logging
@@ -29,11 +30,32 @@ import re
 from collections import defaultdict
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import replace
+from pathlib import Path
 from typing import Protocol
 
 import pandas as pd
 
-from bibr.input.inline_styles import styled_from_xml
+from bibr.exceptions import InputValidationError
+from bibr.input.inline_styles import (
+    DF_COMP_AFTER_RE,
+    DF_STAT_BEFORE_RE,
+    DF_SUB_TEXT_RE,
+    SUB_DF_TRANS,
+    chi_square_unicode,
+    df_subscript_unicode,
+    math_power_ten,
+    power_ten_unicode,
+    split_ten_prefix,
+    styled_from_xml,
+    xml_tail_after,
+)
+from bibr.input.jats_bundle import (
+    MAX_AGGREGATE_IMAGE_BYTES,
+    ValidatedJatsDocument,
+    load_local_graphic_asset,
+    resolve_asset_from_map,
+    unwrap_jats_tree,
+)
 from bibr.input.mathml_whitespace import FlatText, mspace_separates
 from bibr.input.sentence_offsets import SentenceIndex, printed_links
 from bibr.input.xml_entities import parse_xml, resolve_entity_refs
@@ -191,8 +213,15 @@ _REVIEW_TYPE_MAP: dict[str, str] = {
     "peer_review": "referee_report",
     "peer-review-report": "referee_report",
     "review-comment": "referee_report",
+    "reviewer-comment": "referee_report",
+    "reviewer_comment": "referee_report",
+    "public-review": "referee_report",
+    "public_review": "referee_report",
     "review": "referee_report",
     "reply": "author_response",
+    "author-reply": "author_response",
+    "author_reply": "author_response",
+    "rebuttal": "author_response",
     "author-comment": "author_response",
     "author_comment": "author_response",
     "author-response": "author_response",
@@ -250,6 +279,12 @@ def _locate_xref_span(
     return None
 
 
+class _JatsAuthor(PaperAuthor):
+    """Keep printed suffixes without changing the model-generated author schema."""
+
+    suffix: str | None = None
+
+
 class _XmlElement(Protocol):
     """The read-only subset of the lxml element API used by the text helpers."""
 
@@ -260,6 +295,12 @@ class _XmlElement(Protocol):
     def attrib(self) -> Mapping[str, str]: ...
 
     def __iter__(self) -> Iterator[_XmlElement]: ...
+
+    def iter(self) -> Iterator[_XmlElement]: ...
+
+    def get(self, key: str) -> str | None: ...
+
+    def getparent(self) -> _XmlElement | None: ...
 
 
 def _leading_text(el: _XmlElement) -> str | None:
@@ -426,6 +467,8 @@ def _collect_refs(ref_list) -> list:
     return refs
 
 
+_HTML_SUP_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "0123456789+-")
+_HTML_SUB_DIGITS = str.maketrans("₀₁₂₃₄₅₆₇₈₉₊₋", "0123456789+-")
 _OTHER_CITATION_TAGS = ("element-citation", "nlm-citation", "citation")
 
 # Semantic field groups that prove a <mixed-citation> / <nlm-citation> /
@@ -460,6 +503,52 @@ def _has_structured_citation_fields(el) -> bool:
         elif ln in _STRUCTURED_CIT_LOCATOR_TAGS:
             groups.add("locator")
     return len(groups) >= 2 and ("title" in groups or "source" in groups)
+
+
+def _single_citation_doi(ref) -> str | None:
+    """Keep an explicit DOI even when the title needs parsing from prose."""
+    citations = [
+        c
+        for c in ref
+        if _ln(c) in (*_OTHER_CITATION_TAGS, "mixed-citation", "citation-alternatives")
+    ]
+    if len(citations) != 1:
+        return None
+    values = {
+        doi.casefold(): doi
+        for el in citations[0].iter()
+        if _ln(el) == "pub-id"
+        and (_attr(el, "pub-id-type") or "").strip().lower() == "doi"
+        and (doi := normalize_doi(_text(el)))
+    }
+    return next(iter(values.values())) if len(values) == 1 else None
+
+
+def _structured_citation_els(ref) -> list:
+    """Return all distinct structured citation elements inside *ref*.
+
+    A ``<citation-alternatives>`` wrapper represents ONE work in multiple
+    markups and yields at most one element. Multiple direct sibling
+    ``<element-citation>`` / ``<nlm-citation>`` / structured
+    ``<mixed-citation>`` elements represent distinct cited works inside one
+    ``<ref>`` and are all returned in document order.
+    """
+    results: list = []
+    for child in ref:
+        ln = _ln(child)
+        if ln == "citation-alternatives":
+            chosen = _structured_citation_el(child)
+            if chosen is not None:
+                results.append(chosen)
+        elif ln == "element-citation":
+            results.append(child)
+        elif ln in ("nlm-citation", "mixed-citation", "citation"):
+            if _has_structured_citation_fields(child):
+                results.append(child)
+    if results:
+        return results
+    single = _structured_citation_el(ref)
+    return [single] if single is not None else []
 
 
 def _structured_citation_el(ref):
@@ -595,6 +684,12 @@ _P_BLOCKS = frozenset(
     {
         "fig",
         "table-wrap",
+        "table",
+        "array",
+        "code",
+        "speech",
+        "verse-group",
+        "chem-struct-wrap",
         "disp-formula",
         "disp-formula-group",
         "list",
@@ -686,6 +781,10 @@ _NOTES_TYPE_MAP = {
     "data-access": CanonicalSection.OPEN_DATA,
     "open-data": CanonicalSection.OPEN_DATA,
     "coi-statement": CanonicalSection.COI,
+    "coi": CanonicalSection.COI,
+    "disclosure": CanonicalSection.COI,
+    "disclosures": CanonicalSection.COI,
+    "conflicts-of-interest": CanonicalSection.COI,
     "conflict": CanonicalSection.COI,
     "conflict-of-interest": CanonicalSection.COI,
     "competing-interest": CanonicalSection.COI,
@@ -716,6 +815,10 @@ _NOTES_HEADER_MAP = {
     "data-access": "Data availability",
     "open-data": "Data availability",
     "coi-statement": "Competing interests",
+    "coi": "Competing interests",
+    "disclosure": "Disclosures",
+    "disclosures": "Disclosures",
+    "conflicts-of-interest": "Conflicts of interest",
     "conflict": "Competing interests",
     "conflict-of-interest": "Competing interests",
     "competing-interest": "Competing interests",
@@ -739,10 +842,14 @@ _NOTES_HEADER_MAP = {
 }
 
 
+def _role_key(value: str | None) -> str:
+    return re.sub(r"[\s|_-]+", "-", (value or "").strip().lower())
+
+
 def _notes_header_fallback(notes_type: str | None) -> str:
     if not notes_type:
         return "Notes"
-    key = notes_type.lower()
+    key = _role_key(notes_type)
     if key in _NOTES_HEADER_MAP:
         return _NOTES_HEADER_MAP[key]
     return notes_type.replace("-", " ").replace("_", " ").title() or "Notes"
@@ -880,6 +987,68 @@ _MAX_OPEN_PIECES = 64
 _MAX_OPEN_CHARS = 1024
 
 
+# Elements whose text is never part of running prose (matches inline_styles.py
+# and evaluation/jats_metrics.py).
+_WALKER_DEFAULT_SKIP = frozenset({"alt-text", "long-desc"})
+_HEADING_SKIP = frozenset({"fn"})
+_HEADING_FN_XREF_TYPES = frozenset({"fn", "table-fn", "corresp", "author-notes"})
+
+# Non-main <abstract abstract-type="..."> values (summaries, digests, graphical
+# abstracts) that must never take precedence over the article's main abstract.
+_NON_MAIN_ABSTRACT_TYPES = frozenset(
+    {
+        "graphical",
+        "toc",
+        "teaser",
+        "key-points",
+        "precis",
+        "short",
+        "author-summary",
+        "digest",
+        "editor-summary",
+        "plain-language",
+        "executive-summary",
+        "plain-language-summary",
+        "lay-summary",
+        "highlights",
+        "summary",
+        "significance",
+        "editor",
+        "patient-summary",
+        "web-summary",
+        "synopsis",
+        "capsule",
+        "abstract-summary",
+        "video",
+        "audio",
+        "e-summary",
+    }
+)
+_ABSTRACT_PROSE_SKIP = frozenset({"title", "fig", "table-wrap", "object-id", "disp-formula"})
+
+
+def _base_lang(lang: str | None) -> str:
+    """Normalize BCP-47 / xml:lang tag to its primary language subtag (e.g. 'en-US' -> 'en')."""
+    return (lang or "").strip().lower().replace("_", "-").split("-", 1)[0]
+
+
+def _el_lang(el) -> str:
+    return _base_lang(el.get("{http://www.w3.org/XML/1998/namespace}lang") or el.get("lang"))
+
+
+def _heading_text(el) -> str:
+    """Flatten a title/heading excluding inline footnote bodies and footnote/corresp markers."""
+    if el is None:
+        return ""
+    return collapse_ws(_Walker(_HEADING_SKIP, skip_fn_xrefs=True).run(el)).strip()
+
+
+def _heading_styled(el) -> str | None:
+    if el is None:
+        return None
+    return styled_from_xml(el, skip=_HEADING_SKIP, skip_fn_xrefs=True)
+
+
 class _Walker:
     """One text-flattening pass over an element.
 
@@ -893,11 +1062,22 @@ class _Walker:
     """
 
     def __init__(
-        self, exclude, on_block=None, on_link=None, on_xref=None, boundaries=None, cut=()
+        self,
+        exclude,
+        on_block=None,
+        on_link=None,
+        on_xref=None,
+        boundaries=None,
+        cut=(),
+        *,
+        skip_fn_xrefs: bool = False,
     ) -> None:
         self.reset()
         self.serials = itertools.count()
-        self.exclude = exclude
+        self.exclude = (
+            _WALKER_DEFAULT_SKIP if exclude is None else (set(exclude) | _WALKER_DEFAULT_SKIP)
+        )
+        self.skip_fn_xrefs = skip_fn_xrefs
         # Subtrees read elsewhere: left out like *exclude*, but still a word
         # boundary.
         self.cut = cut
@@ -958,6 +1138,21 @@ class _Walker:
         elif text:
             self._add(text, False, "alternatives", serial)
 
+    def _recent_text(self, limit: int = 16) -> str:
+        """Trailing plain characters accumulated so far (O(1) bounded tail)."""
+        parts = self.flat.parts
+        chunks: list[str] = []
+        total = 0
+        for part in reversed(parts):
+            if not isinstance(part, str) or not part:
+                continue
+            chunks.append(part[-limit:])
+            total += len(part)
+            if total >= limit:
+                break
+        chunks.reverse()
+        return "".join(chunks)[-limit:]
+
     def walk(self, node, in_math: bool, parent: int, top: bool) -> None:
         ln = _ln(node)
         in_math = in_math or ln == "math"
@@ -976,7 +1171,13 @@ class _Walker:
                 pass
             elif child_ln in self.cut:
                 self.flat.separate()
-            elif self.exclude is None or child_ln not in self.exclude:
+            elif (
+                self.skip_fn_xrefs
+                and child_ln == "xref"
+                and (_attr(child, "ref-type") or "").strip().lower() in _HEADING_FN_XREF_TYPES
+            ):
+                pass
+            elif child_ln not in self.exclude:
                 if child_ln in self.boundaries or (
                     child_ln == "mspace" and mspace_separates(child.attrib)
                 ):
@@ -997,6 +1198,69 @@ class _Walker:
                     body = _trim_tex_math(_Walker(None, cut=self.cut).run(child))
                     if body:
                         self._add(body, False, "tex-math", serial)
+                elif child_ln == "sup" and (
+                    (u_exp := power_ten_unicode(child, self._recent_text())) is not None
+                    or (u_exp := chi_square_unicode(child, self._recent_text())) is not None
+                ):
+                    self._add(u_exp, in_math, "sup", serial)
+                elif child_ln == "sub" and (
+                    (u_sub := df_subscript_unicode(child, self._recent_text())) is not None
+                ):
+                    self._add(u_sub, in_math, "sub", serial)
+                elif child_ln == "msup":
+                    kids = [c for c in child if isinstance(c.tag, str)]
+                    if len(kids) == 2:
+                        base_txt = collapse_ws(_Walker(None, cut=self.cut).run(kids[0])).strip()
+                        exp_txt = collapse_ws(_Walker(None, cut=self.cut).run(kids[1])).strip()
+                        if (
+                            power := math_power_ten(base_txt, exp_txt, self._recent_text())
+                        ) is not None:
+                            self._add(power, in_math, "mn", serial)
+                        elif base_txt in ("χ", "X") and exp_txt == "2":
+                            self._add(base_txt + "²", False, "msup", serial)
+                        else:
+                            self.walk(child, in_math, serial, False)
+                    else:
+                        self.walk(child, in_math, serial, False)
+                elif child_ln == "msub":
+                    kids = [c for c in child if isinstance(c.tag, str)]
+                    if len(kids) == 2:
+                        base_txt = collapse_ws(_Walker(None, cut=self.cut).run(kids[0])).strip()
+                        sub_txt = collapse_ws(_Walker(None, cut=self.cut).run(kids[1])).strip()
+                        if (
+                            DF_STAT_BEFORE_RE.search(base_txt)
+                            and DF_SUB_TEXT_RE.fullmatch(sub_txt)
+                            and DF_COMP_AFTER_RE.match(xml_tail_after(child))
+                        ):
+                            self._add(
+                                base_txt + sub_txt.translate(SUB_DF_TRANS), False, "msub", serial
+                            )
+                        else:
+                            self.walk(child, in_math, serial, False)
+                    else:
+                        self.walk(child, in_math, serial, False)
+                elif child_ln == "msubsup":
+                    kids = [c for c in child if isinstance(c.tag, str)]
+                    if len(kids) == 3:
+                        base_txt = collapse_ws(_Walker(None, cut=self.cut).run(kids[0])).strip()
+                        sub_txt = collapse_ws(_Walker(None, cut=self.cut).run(kids[1])).strip()
+                        sup_txt = collapse_ws(_Walker(None, cut=self.cut).run(kids[2])).strip()
+                        if (
+                            base_txt in ("χ", "X")
+                            and sup_txt == "2"
+                            and DF_SUB_TEXT_RE.fullmatch(sub_txt)
+                            and DF_COMP_AFTER_RE.match(xml_tail_after(child))
+                        ):
+                            self._add(
+                                base_txt + "²" + sub_txt.translate(SUB_DF_TRANS),
+                                False,
+                                "msubsup",
+                                serial,
+                            )
+                        else:
+                            self.walk(child, in_math, serial, False)
+                    else:
+                        self.walk(child, in_math, serial, False)
                 else:
                     self.walk(child, in_math, serial, False)
                 if child_ln in _TEXT_BOUNDARY_AFTER:
@@ -1024,7 +1288,7 @@ class _Walker:
                                 xref_text,
                                 _anchor_offset(*pre_xref, _leading_text(child), xref_text),
                             )
-            if child.tail:
+            if child.tail and not (in_math and child.tail.isspace() and split_ten_prefix(child)):
                 self._add(child.tail, in_math, None, serial)
 
 
@@ -1053,42 +1317,43 @@ def _flatten_excluding(el, exclude: set[str]) -> str:
     return _flatten(el, exclude)
 
 
-def _unwrap_article_root(root):
-    """Return the ``<article>`` element for a parsed JATS document.
-
-    An NCBI E-utilities efetch (db=pmc) response wraps its single article in
-    a ``<pmc-articleset>`` element; unwrap that single child so programmatic
-    PMC downloads parse. Multi-article sets and any other root raise
-    ``ValueError`` with a specific message.
-    """
-    if _ln(root) == "article":
-        return root
-    if _ln(root) == "pmc-articleset":
-        articles = [
-            child
-            for child in root
-            if isinstance(getattr(child, "tag", None), str) and _ln(child) == "article"
-        ]
-        if len(articles) == 1:
-            return articles[0]
-        raise ValueError(
-            f"PMC articleset contains {len(articles)} <article> documents; "
-            "only single-article JATS <article> documents are supported"
-        )
-    raise ValueError(f"Expected <article> root, got <{_ln(root)}>")
+def _unwrap_article_root(root) -> tuple[_XmlElement, object | None]:
+    """Return ``(effective_root, parent_book_meta)`` for JATS/BITS/OAI-PMH XML."""
+    try:
+        doc = unwrap_jats_tree(root)
+    except InputValidationError as exc:
+        raise ValueError(str(exc)) from exc
+    return doc.root, doc.book_meta
 
 
 class JatsParser:
-    """Parses JATS-XML bytes directly into a :class:`PaperContents`.
+    """Parses JATS/BITS XML bytes directly into a :class:`PaperContents`.
 
     Sentence segmentation is deferred — call :meth:`apply_segmentation` after
     :meth:`parse` with externally-produced segments, identical to the PDF and
     DOCX parsers.
     """
 
-    def __init__(self, xml_bytes: bytes, *, parsed_root: object | None = None) -> None:
+    def __init__(
+        self,
+        xml_bytes: bytes,
+        *,
+        parsed_root: object | None = None,
+        book_meta: object | None = None,
+        assets: dict[str, bytes] | None = None,
+        local_asset_dir: Path | None = None,
+    ) -> None:
         self.xml_bytes = xml_bytes
-        self._parsed_root = parsed_root
+        if isinstance(parsed_root, ValidatedJatsDocument):
+            self._parsed_root = parsed_root.root
+            self._book_meta = book_meta if book_meta is not None else parsed_root.book_meta
+            self._assets = assets if assets is not None else dict(parsed_root.assets)
+        else:
+            self._parsed_root = parsed_root
+            self._book_meta = book_meta
+            self._assets = dict(assets) if assets else {}
+        self._local_asset_dir = local_asset_dir
+        self._figure_asset_bytes_used = 0
         # page_number is None for XML — pages are a render-time concept.
         self.assembler = DocumentAssembler()
 
@@ -1120,7 +1385,11 @@ class JatsParser:
         self._aff_map: dict[str, str] = {}
         self._aff_ror_map: dict[str, str] = {}
         self._aff_text_ror: dict[str, str] = {}
-        self._corresp_email_map: dict[str, str] = {}
+        self._aff_text_structured: dict[
+            str, tuple[str | None, str | None, str | None, str | None, str | None]
+        ] = {}
+        self._corresp_email_map: dict[str, list[str]] = {}
+        self._unlinked_corresp_emails: list[str] = []
         self.supplements: list[PaperSupplement] = []
         self._supplement_deferred: list[tuple[PaperSupplement, int]] = []
         self.subjects: list[PaperSubject] = []
@@ -1129,7 +1398,8 @@ class JatsParser:
         self._contributor_key_to_id: dict[tuple, int] = {}
         self.reviews: list[PaperReview] = []
         self.review_texts: list[PaperReviewText] = []
-        self._body_ref_lists: list[tuple[object, int]] = []
+        self._body_ref_lists: list[tuple[_XmlElement, int]] = []
+        self._handled_ref_lists: set[object] = set()
         # Anchor targets seen while walking paragraphs: (url, display text,
         # section id, deferred entry index, anchor offset in the entry text),
         # resolved to text_ids in apply_segmentation like the HTML parser's
@@ -1142,14 +1412,18 @@ class JatsParser:
         # materialized once footnote text_ids are created in create_content_sections:
         # (sentence_text_id, start, end, display_text, footnote_index).
         self._resolved_fn_xrefs: list[tuple[int, int | None, int | None, str, int]] = []
-        # Inline <xref>s captured inside figure/table captions and footnotes,
-        # materialized onto their caption/footnote sentences in create_content_sections.
+        # Inline <xref>s and <ext-link>/<uri>s captured inside figure/table
+        # captions and footnotes, materialized in create_content_sections.
         self._fig_caption_xrefs: dict[int, list[tuple[str, tuple[str, ...], str, int]]] = {}
         self._table_caption_xrefs: dict[int, list[tuple[str, tuple[str, ...], str, int]]] = {}
         self._fn_body_xrefs: dict[int, list[tuple[str, tuple[str, ...], str, int]]] = {}
+        self._fig_caption_links: dict[int, list[tuple[str, str, int]]] = {}
+        self._table_caption_links: dict[int, list[tuple[str, str, int]]] = {}
+        self._fn_body_links: dict[int, list[tuple[str, str, int]]] = {}
         # XML @id → internal bibr object ids, populated during parse() so
         # inline <xref rid="..."> links resolve deterministically.
         self._ref_id_to_bib_id: dict[str, int] = {}
+        self._ref_id_to_bib_ids: dict[str, list[int]] = {}
         self._table_id_to_internal: dict[str, int] = {}
         self._fig_id_to_internal: dict[str, int] = {}
         self._fn_id_to_index: dict[str, int] = {}
@@ -1201,28 +1475,45 @@ class JatsParser:
             raise ProcessingError(f"Failed to parse JATS XML: {exc}") from exc
 
         try:
-            root = _unwrap_article_root(root)
+            root, unwrapped_book_meta = _unwrap_article_root(root)
         except ValueError as exc:
             from bibr.exceptions import ProcessingError
 
             raise ProcessingError(str(exc)) from exc
+        if unwrapped_book_meta is not None and self._book_meta is None:
+            self._book_meta = unwrapped_book_meta
+
+        # Extract article/part language BEFORE _parse_front so abstract and
+        # <aff-alternatives> selection are language-aware.
+        self._doc_language: str | None = (
+            root.get("{http://www.w3.org/XML/1998/namespace}lang") or root.get("lang") or None
+        )
 
         front = _first_child(root, "front")
+        book_part_meta = _first_child(root, "book-part-meta")
         body = _first_child(root, "body")
+        if body is None:
+            body = _first_child(root, "named-book-part-body")
         back = _first_child(root, "back")
 
         if front is not None:
             self._metadata = self._parse_front(front)
-            self._metadata.language = (
-                root.get("{http://www.w3.org/XML/1998/namespace}lang") or root.get("lang") or None
-            )
-        article_type = (_attr(root, "article-type") or "").strip() or None
+            self._metadata.language = self._doc_language
+        elif book_part_meta is not None or self._book_meta is not None:
+            self._metadata = self._parse_bits_front(book_part_meta, self._book_meta)
+            self._metadata.language = self._doc_language
+        article_type = (
+            _attr(root, "article-type") or _attr(root, "book-part-type") or ""
+        ).strip() or None
         if article_type:
             self._metadata.article_type = article_type
         if body is not None:
             self._process_container(body, section_id=0, depth=0)
+            self._recover_body_ref_list()
         if front is not None:
             self._parse_front_notes(front)
+        elif book_part_meta is not None:
+            self._parse_front_notes(book_part_meta)
         if back is not None:
             self._parse_back(back)
         # Article-level <floats-group> holds figures/tables outside body/back;
@@ -1234,7 +1525,6 @@ class JatsParser:
         for child in root:
             if _ln(child) in ("sub-article", "response"):
                 self._parse_review_sub_article(child)
-        self._recover_body_ref_list()
         self._finalize_references()
 
         return PaperContents(
@@ -1259,6 +1549,7 @@ class JatsParser:
             contributors=self.contributors,
             reviews=self.reviews,
             review_texts=self.review_texts,
+            native_xml_authoritative=True,
         )
 
     def _make_sentence(
@@ -1326,6 +1617,9 @@ class JatsParser:
         return target[1]
 
     def _infer_xref_type(self, ref_type: str, rid: str) -> str | None:
+        if ref_type == "fn" and self._structural_targets.get(rid, (None,))[0] == "section":
+            # A named disclosure in a footnote group has its own section.
+            return "section"
         if ref_type:
             if ref_type in _IGNORED_XREF_REF_TYPES:
                 return None
@@ -1449,6 +1743,22 @@ class JatsParser:
                 if mapped_type == "bib":
                     # Preserve every tagged span until the citation linker has
                     # suppressed competing numeric guesses at each occurrence.
+                    bib_ids = self._ref_id_to_bib_ids.get(rid)
+                    if bib_ids:
+                        for bid in bib_ids:
+                            bib.append(
+                                PaperXref(
+                                    xref_id=bid,
+                                    xref_type="bib",
+                                    contents=xref_text,
+                                    text_id=sentence.text_id,
+                                    tier="native",
+                                    start=start,
+                                    end=end,
+                                    native_target_id=None,
+                                )
+                            )
+                        continue
                     item_id = self._ref_id_to_bib_id.get(rid)
                 elif mapped_type in ("figure", "table"):
                     floats = (
@@ -1490,6 +1800,48 @@ class JatsParser:
                 else:
                     links.append(xref)
 
+    def _emit_captured_sentence_links(
+        self,
+        sentence: PaperSentence,
+        captured: list[tuple[str, str, int]],
+        *,
+        existing: list[PaperURLLink] | None = None,
+    ) -> None:
+        """Materialize captured ``<ext-link>``/``<uri>`` items onto *sentence*.
+
+        When *existing* already holds an unanchored printed-URL match for the
+        same URL on the same sentence, replace it with the native anchor so
+        offsets and link_text are preserved without duplicating the URL.
+        """
+        existing_by_url: dict[str, PaperURLLink] = {
+            lnk.url: lnk for lnk in (existing or ()) if lnk.text_id == sentence.text_id
+        }
+        seen: set[tuple[str, int | None, int | None]] = set()
+        for url, link_text, local_offset in captured:
+            span = _locate_xref_span(sentence.text, local_offset, link_text) if link_text else None
+            start = span[0] if span is not None else None
+            end = span[1] if span is not None else None
+            key = (url, start, end)
+            if key in seen:
+                continue
+            seen.add(key)
+            if prev := existing_by_url.pop(url, None):
+                prev.link_text = link_text or prev.link_text
+                prev.start = start
+                prev.end = end
+                continue
+            self.links.append(
+                PaperURLLink(
+                    url=url,
+                    section_id=sentence.section_id,
+                    paragraph_id=sentence.paragraph_id,
+                    text_id=sentence.text_id,
+                    link_text=link_text or None,
+                    start=start,
+                    end=end,
+                )
+            )
+
     def create_content_sections(self, contents: PaperContents) -> None:
         """Create dedicated sections for figures, tables, and footnotes (mirrors DOCX)."""
         extra_non_bib: list[PaperXref] = []
@@ -1521,10 +1873,16 @@ class JatsParser:
                     styled_source=self._caption_styles.get(fig.caption),
                 )
                 contents.sentences.append(caption_sent)
+                added_printed: list[PaperURLLink] = []
                 if fig._in_paragraph:
                     # Met inside a <p>: the caption merged into the paragraph
                     # sentence, so its URLs were linked — keep that regex pass.
-                    self.links.extend(printed_links(caption_sent))
+                    added_printed = list(printed_links(caption_sent))
+                    self.links.extend(added_printed)
+                if cap_links := self._fig_caption_links.get(fig.figure_id):
+                    self._emit_captured_sentence_links(
+                        caption_sent, cap_links, existing=added_printed
+                    )
                 if cap_xrefs := self._fig_caption_xrefs.get(fig.figure_id):
                     self._emit_native_xrefs_for_sentence(
                         caption_sent, cap_xrefs, extra_non_bib, extra_bib
@@ -1557,9 +1915,15 @@ class JatsParser:
                     styled_source=self._caption_styles.get(tbl.caption),
                 )
                 contents.sentences.append(caption_sent)
+                added_printed = []
                 if tbl._in_paragraph:
                     # As for figures met inside a <p>.
-                    self.links.extend(printed_links(caption_sent))
+                    added_printed = list(printed_links(caption_sent))
+                    self.links.extend(added_printed)
+                if cap_links := self._table_caption_links.get(tbl.table_id):
+                    self._emit_captured_sentence_links(
+                        caption_sent, cap_links, existing=added_printed
+                    )
                 if cap_xrefs := self._table_caption_xrefs.get(tbl.table_id):
                     self._emit_native_xrefs_for_sentence(
                         caption_sent, cap_xrefs, extra_non_bib, extra_bib
@@ -1595,6 +1959,8 @@ class JatsParser:
                 styled_source=self._footnote_styles.get(fn_text),
             )
             contents.sentences.append(fn_sent)
+            if fn_links := self._fn_body_links.get(fn_idx):
+                self._emit_captured_sentence_links(fn_sent, fn_links)
             if fn_xrefs := self._fn_body_xrefs.get(fn_idx):
                 self._emit_native_xrefs_for_sentence(fn_sent, fn_xrefs, extra_non_bib, extra_bib)
             self._sentence_counter += 1
@@ -1619,6 +1985,377 @@ class JatsParser:
     # ------------------------------------------------------------------
     # Front matter → PaperMetadata
     # ------------------------------------------------------------------
+
+    def _parse_bits_front(self, book_part_meta, book_meta) -> PaperMetadata:
+        """Parse BITS ``<book-part-meta>`` keeping parent ``<book-meta>`` separate.
+
+        Chapter identifiers, title, and authors come strictly from
+        ``<book-part-meta>``; parent ``<book-meta>`` supplies only container
+        metadata (book title -> journal/container, publisher, ISSN, and fallback
+        pub-date/license when absent from the part).
+        """
+        meta = PaperMetadata(doi="", title="")
+
+        if book_meta is not None:
+            btg = _first_child(book_meta, "book-title-group")
+            if btg is not None:
+                meta.journal = _text(_first_child(btg, "book-title")) or None
+            meta.issn = self._issn(book_meta)
+            pub = _first_desc(book_meta, "publisher-name")
+            meta.publisher = _text(pub) or None
+
+        if book_part_meta is None:
+            if book_meta is not None:
+                meta.published = self._pub_date(book_meta)
+                meta.license = self._license(book_meta)
+            return meta
+
+        # Chapter identifiers (distinct from parent <book-id>).
+        for aid in _iter_children(book_part_meta, "book-part-id"):
+            id_type = (_attr(aid, "pub-id-type") or "").lower()
+            value = _text(aid) or None
+            if id_type == "doi" and not meta.doi:
+                meta.doi = value or ""
+            elif id_type == "pmid" and meta.pmid is None:
+                meta.pmid = value
+            elif id_type in ("pmc", "pmcid") and meta.pmcid is None:
+                meta.pmcid = (
+                    value if value is None or value.upper().startswith("PMC") else f"PMC{value}"
+                )
+
+        # Chapter title (+ optional <subtitle>)
+        title_group = _first_child(book_part_meta, "title-group")
+        if title_group is not None:
+            title_el = _first_child(title_group, "title")
+            if title_el is None:
+                title_el = _first_child(title_group, "article-title")
+            subtitle_el = _first_child(title_group, "subtitle")
+            title = _heading_text(title_el) if title_el is not None else ""
+            subtitle = _heading_text(subtitle_el) if subtitle_el is not None else ""
+            if title and subtitle:
+                sep = " " if title[-1] in ":?!—–" else ": "
+                full_title = f"{title}{sep}{subtitle}"
+                meta.title = full_title
+                self._detected_title = full_title
+                t_styled = _heading_styled(title_el)
+                s_styled = _heading_styled(subtitle_el)
+                if t_styled or s_styled:
+                    self._title_styled = join_styled(
+                        [(title, t_styled), (subtitle, s_styled)], separator=sep
+                    )
+            elif title:
+                meta.title = title
+                self._detected_title = title
+                self._title_styled = _heading_styled(title_el)
+
+        # Abstract, subjects, keywords, authors, funding from <book-part-meta>
+        abstract_el = self._select_main_abstract(book_part_meta)
+        if abstract_el is not None:
+            meta.abstract = self._emit_abstract_section(abstract_el)
+        self._parse_subjects(book_part_meta)
+        keywords: list[str] = []
+        for kwd_group in _iter_children(book_part_meta, "kwd-group"):
+            kwd_type = (_attr(kwd_group, "kwd-group-type") or "").strip().lower()
+            if kwd_type in _AUTHOR_KWD_GROUP_TYPES:
+                for kwd in kwd_group.iter():
+                    if _ln(kwd) == "kwd":
+                        kw = _text(kwd)
+                        if kw:
+                            keywords.append(kw)
+        meta.keywords = keywords
+
+        self._aff_map = self._collect_affs(book_part_meta)
+        self._corresp_email_map = self._collect_corresp_emails(book_part_meta)
+        meta.authors = self._parse_authors(book_part_meta)
+        self._collect_non_author_contributors(book_part_meta, aff_map=self._aff_map)
+        funding_entries, funding_stmt = self._parse_funding(book_part_meta)
+        if funding_entries:
+            meta.funding = funding_entries
+        if funding_stmt and not meta.funding_statement:
+            meta.funding_statement = funding_stmt
+
+        meta.first_page = (
+            _text(_first_child(book_part_meta, "fpage"))
+            or _text(_first_child(book_part_meta, "elocation-id"))
+            or None
+        )
+        meta.last_page = _text(_first_child(book_part_meta, "lpage")) or None
+        meta.published = self._pub_date(book_part_meta) or (
+            self._pub_date(book_meta) if book_meta is not None else None
+        )
+        meta.license = self._license(book_part_meta) or (
+            self._license(book_meta) if book_meta is not None else None
+        )
+        return meta
+
+    def _abstract_has_prose(self, el) -> bool:
+        """True when *el* carries non-empty prose outside its direct heading and floats."""
+        return bool(collapse_ws(_flatten_excluding(el, set(_ABSTRACT_PROSE_SKIP))).strip())
+
+    def _select_main_abstract(self, meta_el):
+        """Select ONE non-empty main textual abstract once, language-aware.
+
+        Prefers untyped or ``abstract-type="standard"`` (IOP) ``<abstract>``
+        matching the article's ``xml:lang`` (else English / untyped), excludes
+        non-main summaries/digests/graphical abstracts, and falls back to
+        ``<trans-abstract>`` when no main ``<abstract>`` is present.
+        """
+        doc_lang = _base_lang(getattr(self, "_doc_language", None))
+
+        def _lang_rank(el) -> int:
+            lang = _el_lang(el)
+            if doc_lang and lang == doc_lang:
+                return 0
+            if not lang:
+                return 1
+            if lang == "en":
+                return 2
+            return 3
+
+        abstracts = [
+            el for el in _iter_children(meta_el, "abstract") if self._abstract_has_prose(el)
+        ]
+        primary = [
+            el
+            for el in abstracts
+            if (_attr(el, "abstract-type") or "").strip().lower() in ("", "standard")
+        ]
+        if primary:
+            return min(enumerate(primary), key=lambda item: (_lang_rank(item[1]), item[0]))[1]
+
+        secondary = [
+            el
+            for el in abstracts
+            if (_attr(el, "abstract-type") or "").strip().lower() not in _NON_MAIN_ABSTRACT_TYPES
+        ]
+        if secondary:
+            return min(enumerate(secondary), key=lambda item: (_lang_rank(item[1]), item[0]))[1]
+
+        trans = [
+            el
+            for el in _iter_children(meta_el, "trans-abstract")
+            if self._abstract_has_prose(el)
+            and (_attr(el, "abstract-type") or "").strip().lower() not in _NON_MAIN_ABSTRACT_TYPES
+        ]
+        if trans:
+            return min(enumerate(trans), key=lambda item: (_lang_rank(item[1]), item[0]))[1]
+
+        return None
+
+    def _emit_abstract_section(self, abstract_el) -> str:
+        """Emit ONE flat native ``CanonicalSection.ABSTRACT`` section from *abstract_el*.
+
+        Structured ``<abstract><sec><title>...</title><p>...</p></sec></abstract>``
+        subheadings stay inline once (never child ``PaperSection``s), embedded
+        ``<fig>`` / ``<table-wrap>`` floats register normally without polluting
+        abstract prose, and ``metadata.abstract`` / ``self._abstract_styled``
+        are built from the exact same emitted paragraph texts.
+        """
+        explicit_title = _heading_text(_first_child(abstract_el, "title"))
+        self._section_counter += 1
+        abs_sid = self._section_counter
+        self._register_target(abstract_el, "section", abs_sid)
+        self.sections.append(
+            PaperSection(
+                section_id=abs_sid,
+                header=explicit_title or "Abstract",
+                level=1,
+                parent_section_id=0,
+                section_type=CanonicalSection.ABSTRACT,
+                classification_score=1.0,
+                classification_source="exact_alias",
+                outline_level_authoritative=True,
+                native_type_authoritative=True,
+                header_is_synthetic=not bool(explicit_title),
+            )
+        )
+
+        abstract_parts: list[tuple[str, str | None]] = []
+        pending_prefix: list[tuple[str, str | None]] = []
+
+        def _prepend_prefix(
+            txt: str,
+            styled: str | None,
+            links: list[tuple[str, str, int]],
+            xrefs: list[tuple[str, tuple[str, ...], str, int]],
+        ) -> tuple[
+            str,
+            str | None,
+            list[tuple[str, str, int]],
+            list[tuple[str, tuple[str, ...], str, int]],
+        ]:
+            if not pending_prefix:
+                return txt, styled, links, xrefs
+            prefix_parts = list(pending_prefix)
+            pending_prefix.clear()
+            prefix_chunks: list[tuple[str, str | None]] = []
+            for p_txt, p_styled in prefix_parts:
+                sep = " " if p_txt[-1:] in ":?!.—–" else ": "
+                prefix_chunks.append((p_txt + sep, (p_styled + sep) if p_styled else None))
+            prefix_str = "".join(t for t, _ in prefix_chunks)
+            shift = len(prefix_str)
+            combined_txt = prefix_str + txt
+            if styled or any(s for _, s in prefix_chunks):
+                combined_styled = join_styled(
+                    [*prefix_chunks, (txt, styled)],
+                    separator="",
+                )
+            else:
+                combined_styled = None
+            shifted_links = [(u, lt, off + shift) for u, lt, off in links]
+            shifted_xrefs = [(rt, rids, xt, off + shift) for rt, rids, xt, off in xrefs]
+            return combined_txt, combined_styled, shifted_links, shifted_xrefs
+
+        def _emit_abstract_p(p_el) -> None:
+            links: list[tuple[str, str, int]] = []
+            xrefs: list[tuple[str, tuple[str, ...], str, int]] = []
+            styled = styled_from_xml(p_el, skip=_P_BLOCKS)
+            styled_collapsed: tuple[str, list[int]] | None = None
+            styled_cursor = 0
+            has_blocks = any(desc is not p_el and _ln(desc) in _P_BLOCKS for desc in p_el.iter())
+
+            def _chunk_styled(txt: str) -> str | None:
+                nonlocal styled_collapsed, styled_cursor
+                if styled is None:
+                    return None
+                if not has_blocks:
+                    return styled
+                if styled_collapsed is None:
+                    styled_collapsed = _collapse_inline_styled(styled)
+                c_plain, c_bits = styled_collapsed
+                pos = c_plain.find(txt, styled_cursor)
+                if pos < 0:
+                    return None
+                styled_cursor = pos + len(txt)
+                chunk_bits = c_bits[pos : pos + len(txt)]
+                if not any(chunk_bits):
+                    return None
+                return render_inline(txt, chunk_bits)
+
+            def flush() -> None:
+                txt = collapse_ws(walker.flat.join()).strip()
+                walker.reset()
+                seg_links = list(links)
+                links.clear()
+                seg_xrefs = list(xrefs)
+                xrefs.clear()
+                if not txt:
+                    return
+                chunk_s = _chunk_styled(txt)
+                txt, chunk_s, seg_links, seg_xrefs = _prepend_prefix(
+                    txt, chunk_s, seg_links, seg_xrefs
+                )
+                entry_idx = self.assembler.append(txt, None, abs_sid, True, False, styled=chunk_s)
+                abstract_parts.append((txt, chunk_s))
+                for url, link_text, offset in seg_links:
+                    self._pending_url_links.append((url, link_text, abs_sid, entry_idx, offset))
+                for ref_type, rids, xref_text, offset in seg_xrefs:
+                    self._pending_xrefs.append((ref_type, rids, xref_text, entry_idx, offset))
+
+            def on_block(child) -> bool:
+                child_ln = _ln(child)
+                if child_ln not in _P_BLOCKS:
+                    return False
+                flush()
+                if child_ln == "fig":
+                    self._handle_fig(child, abs_sid, in_paragraph=True)
+                elif child_ln == "table-wrap":
+                    self._handle_table_wrap(child, abs_sid, in_paragraph=True)
+                elif child_ln == "disp-formula":
+                    self._handle_formula(child, abs_sid)
+                else:
+                    _walk_abstract_node(child)
+                return True
+
+            walker = _Walker(
+                None,
+                on_block=on_block,
+                on_link=lambda u, lt, off: links.append((u, lt, off)),
+                on_xref=lambda rt, rids, xt, off: xrefs.append((rt, rids, xt, off)),
+            )
+            walker.run(p_el)
+            flush()
+
+        def _walk_abstract_node(container) -> None:
+            for child in container:
+                ln = _ln(child)
+                if not ln or ln in ("title", "label", "object-id"):
+                    continue
+                if ln == "p":
+                    _emit_abstract_p(child)
+                elif ln == "sec":
+                    sec_title_el = _first_child(child, "title")
+                    sec_title = _heading_text(sec_title_el) if sec_title_el is not None else ""
+                    if sec_title:
+                        pending_prefix.append((sec_title, _heading_styled(sec_title_el)))
+                    _walk_abstract_node(child)
+                    if pending_prefix:
+                        # A <sec> with only a title and no <p> still emits its text.
+                        leftover = list(pending_prefix)
+                        pending_prefix.clear()
+                        for l_txt, l_styled in leftover:
+                            self.assembler.append(
+                                l_txt, None, abs_sid, True, False, styled=l_styled
+                            )
+                            abstract_parts.append((l_txt, l_styled))
+                elif ln == "fig":
+                    self._handle_fig(child, abs_sid)
+                elif ln == "table-wrap":
+                    self._handle_table_wrap(child, abs_sid)
+                elif ln == "disp-formula":
+                    self._handle_formula(child, abs_sid)
+                elif ln in (
+                    "list",
+                    "list-item",
+                    "disp-quote",
+                    "boxed-text",
+                    "statement",
+                    "def-list",
+                    "def-item",
+                ):
+                    _walk_abstract_node(child)
+                elif ln in ("attrib", "term", "def", "preformat"):
+                    txt = _text(child)
+                    if txt:
+                        s_txt = styled_from_xml(child)
+                        txt, s_txt, _, _ = _prepend_prefix(txt, s_txt, [], [])
+                        self.assembler.append(txt, None, abs_sid, True, False, styled=s_txt)
+                        abstract_parts.append((txt, s_txt))
+
+        _walk_abstract_node(abstract_el)
+
+        # Fallback for an <abstract> with direct text and no <p>/<sec> children.
+        if not abstract_parts:
+            links: list[tuple[str, str, int]] = []
+            xrefs: list[tuple[str, tuple[str, ...], str, int]] = []
+            txt = collapse_ws(
+                _Walker(
+                    set(_ABSTRACT_PROSE_SKIP),
+                    on_link=lambda u, lt, off: links.append((u, lt, off)),
+                    on_xref=lambda rt, rids, xt, off: xrefs.append((rt, rids, xt, off)),
+                ).run(abstract_el)
+            ).strip()
+            if txt:
+                s_txt = styled_from_xml(
+                    abstract_el, skip=_ABSTRACT_PROSE_SKIP, separate={"p", "sec"}
+                )
+                entry_idx = self.assembler.append(txt, None, abs_sid, True, False, styled=s_txt)
+                abstract_parts.append((txt, s_txt))
+                for url, link_text, offset in links:
+                    self._pending_url_links.append((url, link_text, abs_sid, entry_idx, offset))
+                for ref_type, rids, xref_text, offset in xrefs:
+                    self._pending_xrefs.append((ref_type, rids, xref_text, entry_idx, offset))
+
+        if not abstract_parts:
+            # Remove empty abstract section if nothing was emitted.
+            self.sections.pop()
+            self._section_counter -= 1
+            return ""
+
+        plain = " ".join(txt for txt, _ in abstract_parts)
+        if any(s for _, s in abstract_parts):
+            self._abstract_styled = join_styled(abstract_parts, separator=" ")
+        return plain
 
     def _parse_front(self, front) -> PaperMetadata:
         journal_meta = _first_desc(front, "journal-meta")
@@ -1654,20 +2391,20 @@ class JatsParser:
             found = _first_child(el, name)
             return found if found is not None else _first_desc(el, name)
 
-        # Title (+ optional <subtitle>)
+        # Title (+ optional <subtitle>), excluding inline footnote bodies/markers
         title_group = _first_child_or_desc(article_meta, "title-group")
         if title_group is not None:
             title_el = _first_child_or_desc(title_group, "article-title")
             subtitle_el = _first_child(title_group, "subtitle")
-            title = _text(title_el)
-            subtitle = _text(subtitle_el) if subtitle_el is not None else ""
+            title = _heading_text(title_el)
+            subtitle = _heading_text(subtitle_el) if subtitle_el is not None else ""
             if title and subtitle:
                 sep = " " if title[-1] in ":?!—–" else ": "
                 full_title = f"{title}{sep}{subtitle}"
                 meta.title = full_title
                 self._detected_title = full_title
-                t_styled = styled_from_xml(title_el)
-                s_styled = styled_from_xml(subtitle_el)
+                t_styled = _heading_styled(title_el)
+                s_styled = _heading_styled(subtitle_el)
                 if t_styled or s_styled:
                     self._title_styled = join_styled(
                         [(title, t_styled), (subtitle, s_styled)], separator=sep
@@ -1675,34 +2412,13 @@ class JatsParser:
             elif title:
                 meta.title = title
                 self._detected_title = title
-                self._title_styled = styled_from_xml(title_el)
+                self._title_styled = _heading_styled(title_el)
 
-        # Abstract: prefer the main textual <abstract> over graphical/toc/teaser
-        # abstracts (common in Elsevier/MDPI/PMC JATS where graphical precedes text).
-        _NON_TEXT_ABSTRACT_TYPES = frozenset(
-            {"graphical", "toc", "teaser", "key-points", "precis", "short"}
-        )
-        all_abstracts = list(_iter_children(article_meta, "abstract"))
-        if not all_abstracts:
-            first_desc_abs = _first_desc(article_meta, "abstract")
-            if first_desc_abs is not None:
-                all_abstracts = [first_desc_abs]
-        abstract_el = None
-        for cand in all_abstracts:
-            atype = (_attr(cand, "abstract-type") or "").strip().lower()
-            if (
-                atype not in _NON_TEXT_ABSTRACT_TYPES
-                and collapse_ws(_flatten_excluding(cand, {"title"})).strip()
-            ):
-                abstract_el = cand
-                break
-        if abstract_el is None and all_abstracts:
-            abstract_el = all_abstracts[0]
+        # Abstract: select one non-empty main textual abstract once (language-aware)
+        # and emit it as a real flat CanonicalSection.ABSTRACT section before body.
+        abstract_el = self._select_main_abstract(article_meta)
         if abstract_el is not None:
-            meta.abstract = collapse_ws(_flatten_excluding(abstract_el, {"title"})).strip()
-            self._abstract_styled = styled_from_xml(
-                abstract_el, skip={"title"}, separate={"p", "sec"}
-            )
+            meta.abstract = self._emit_abstract_section(abstract_el)
 
         # Keywords and classified subjects
         self._parse_subjects(article_meta)
@@ -1731,18 +2447,36 @@ class JatsParser:
         self._corresp_email_map = self._collect_corresp_emails(article_meta)
         meta.authors = self._parse_authors(article_meta)
         self._collect_non_author_contributors(article_meta, aff_map=self._aff_map)
-        if self._aff_text_ror:
+        if self._aff_text_ror or self._aff_text_structured:
             from bibr.extract.research_integrity import affiliation_key, collect_affiliations
 
             unique_affs, aff_author_ids = collect_affiliations(meta.authors)
             ror_by_key = {
                 affiliation_key(text): ror for text, ror in self._aff_text_ror.items() if ror
             }
-            meta.affiliations = [
-                Affiliation(text=text, author_ids=ids, ror=ror)
-                for text, ids in zip(unique_affs, aff_author_ids, strict=True)
-                if (ror := ror_by_key.get(affiliation_key(text)))
-            ]
+            built_affs: list[Affiliation] = []
+            for text, ids in zip(unique_affs, aff_author_ids, strict=True):
+                akey = affiliation_key(text)
+                parts = self._aff_text_structured.get(akey)
+                ror = ror_by_key.get(akey) or (parts[4] if parts else None)
+                inst = parts[0] if parts else None
+                dept = parts[1] if parts else None
+                city = parts[2] if parts else None
+                country = parts[3] if parts else None
+                if any((ror, inst, dept, city, country)):
+                    built_affs.append(
+                        Affiliation(
+                            text=text,
+                            institution=inst,
+                            department=dept,
+                            city=city,
+                            country=country,
+                            author_ids=ids,
+                            ror=ror,
+                        )
+                    )
+            if built_affs:
+                meta.affiliations = built_affs
         # Structured funding from <funding-group>
         funding_entries, funding_stmt = self._parse_funding(article_meta)
         if funding_entries:
@@ -1750,15 +2484,22 @@ class JatsParser:
         if funding_stmt and not meta.funding_statement:
             meta.funding_statement = funding_stmt
 
-        # Bibliographic self-identity
-        meta.volume = _text(_first_child_or_desc(article_meta, "volume")) or None
-        meta.issue = _text(_first_child_or_desc(article_meta, "issue")) or None
+        # Bibliographic self-identity: use direct children of <article-meta> so
+        # <product> and <related-article> never overwrite the article's own
+        # volume, issue, or page numbers.
+        meta.volume = _text(_first_child(article_meta, "volume")) or None
+        meta.issue = _text(_first_child(article_meta, "issue")) or None
         meta.first_page = (
-            _text(_first_child_or_desc(article_meta, "fpage"))
-            or _text(_first_child_or_desc(article_meta, "elocation-id"))
+            _text(_first_child(article_meta, "fpage"))
+            or _text(_first_child(article_meta, "elocation-id"))
             or None
         )
-        meta.last_page = _text(_first_child_or_desc(article_meta, "lpage")) or None
+        meta.last_page = _text(_first_child(article_meta, "lpage")) or None
+        if not meta.first_page and (pr_el := _first_child(article_meta, "page-range")) is not None:
+            pr_first, pr_last = self._parse_page_range(_text(pr_el))
+            meta.first_page = pr_first
+            if not meta.last_page:
+                meta.last_page = pr_last
         meta.published = self._pub_date(article_meta)
         meta.license = self._license(article_meta)
 
@@ -1779,69 +2520,212 @@ class JatsParser:
         return electronic
 
     def _pub_date(self, article_meta) -> str | None:
-        """Format the preferred publication date as YYYY[-MM[-DD]]."""
+        """Format the preferred publication date as YYYY[-MM[-DD]].
+
+        Ranks electronic publication (``epub`` / ``date-type="pub"`` +
+        ``publication-format="electronic"``) ahead of ``epub-ppub``, ``ppub``,
+        and ``collection``, demoting ``pmc-release``. Supports ``iso-8601-date``,
+        named months, ``<string-date>``, and enforces calendar bounds (1..12 / 1..31).
+        """
         dates = list(_iter_children(article_meta, "pub-date"))
         if not dates:
             return None
-        chosen = None
-        for d in dates:
-            kind = (_attr(d, "pub-type") or _attr(d, "date-type") or "").lower()
-            if kind in ("epub", "pub"):
-                chosen = d
-                break
-        if chosen is None:
-            chosen = dates[0]
-        year = _text(_first_child(chosen, "year"))
-        if not year:
+
+        def _date_rank(d) -> int:
+            ptype = (_attr(d, "pub-type") or "").strip().lower()
+            dtype = (_attr(d, "date-type") or "").strip().lower()
+            pfmt = (_attr(d, "publication-format") or "").strip().lower()
+            if ptype == "epub" or (dtype == "pub" and pfmt == "electronic"):
+                return 0
+            if ptype == "epub-ppub" or dtype == "pub":
+                return 1
+            if ptype == "ppub" or pfmt == "print":
+                return 2
+            if ptype in ("pmc-release", "ecorrection") or dtype == "pmc-release":
+                return 5
+            if ptype == "collection" or dtype == "collection":
+                return 3
+            return 4
+
+        def _format_one(d) -> str | None:
+            iso = (_attr(d, "iso-8601-date") or "").strip()
+            if iso and (m_iso := re.match(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$", iso)):
+                y_s, m_s, d_s = m_iso.group(1), m_iso.group(2), m_iso.group(3)
+                mm_v = int(m_s) if m_s and 1 <= int(m_s) <= 12 else None
+                dd_v = int(d_s) if d_s and 1 <= int(d_s) <= 31 else None
+                if mm_v and dd_v:
+                    return f"{y_s}-{mm_v:02d}-{dd_v:02d}"
+                if mm_v:
+                    return f"{y_s}-{mm_v:02d}"
+                return y_s
+            raw_year = _text(_first_child(d, "year"))
+            m_yr = re.search(r"\b((?:1[5-9]|20)\d{2})\b", raw_year) if raw_year else None
+            if m_yr:
+                year = m_yr.group(1)
+                mm = _parse_month_num(_text(_first_child(d, "month")))
+                dd = _parse_day_num(_text(_first_child(d, "day")))
+                if mm is not None and dd is not None:
+                    return f"{year}-{mm:02d}-{dd:02d}"
+                if mm is not None:
+                    return f"{year}-{mm:02d}"
+                return year
+            sdate = _text(_first_child(d, "string-date"))
+            if sdate and (m_sd := re.search(r"\b((?:1[5-9]|20)\d{2})\b", sdate)):
+                year = m_sd.group(1)
+                mm = None
+                for tok in re.findall(r"[A-Za-z]+", sdate):
+                    if (parsed_m := _parse_month_num(tok)) is not None:
+                        mm = parsed_m
+                        break
+                if mm is not None:
+                    return f"{year}-{mm:02d}"
+                return year
             return None
-        month = _text(_first_child(chosen, "month"))
-        day = _text(_first_child(chosen, "day"))
 
-        def _num(s: str) -> str | None:
-            try:
-                return f"{int(s):02d}"
-            except (ValueError, TypeError):
-                return None
-
-        mm = _num(month) if month else None
-        dd = _num(day) if day else None
-        if mm and dd:
-            return f"{year}-{mm}-{dd}"
-        if mm:
-            return f"{year}-{mm}"
-        return year
+        ranked = sorted(enumerate(dates), key=lambda item: (_date_rank(item[1]), item[0]))
+        for _idx, d in ranked:
+            if formatted := _format_one(d):
+                return formatted
+        return None
 
     def _license(self, article_meta) -> str | None:
-        """License href (preferred) or the license-p text."""
+        """License URI (``@xlink:href`` or ``<ali:license_ref>``) or ``<license-p>`` text."""
         permissions = _first_desc(article_meta, "permissions")
         scope = permissions if permissions is not None else article_meta
         lic = _first_desc(scope, "license")
+        if lic is not None:
+            href = (_attr(lic, "href") or "").strip()
+            if href:
+                return href
+            for el in lic.iter():
+                if _ln(el) == "license_ref":
+                    ref_val = _text(el).strip()
+                    if ref_val:
+                        return ref_val
+        # Some JATS deposits place <ali:license_ref> directly under <permissions>.
+        for el in scope.iter():
+            if _ln(el) == "license_ref":
+                ref_val = _text(el).strip()
+                if ref_val:
+                    return ref_val
         if lic is None:
             return None
-        href = _attr(lic, "href")
-        if href:
-            return href
         lic_p = _first_desc(lic, "license-p")
         text = _text(lic_p) if lic_p is not None else _text(lic)
         return text or None
 
-    def _collect_affs(self, scope) -> dict[str, str]:
-        """Map every ``<aff>`` id to its flattened text (label excluded),
-        and record any declared ROR IDs from ``<institution-id>``."""
-        affs: dict[str, str] = {}
-        for aff in scope.iter():
-            if _ln(aff) != "aff":
+    @staticmethod
+    def _parse_aff_structured(
+        aff,
+    ) -> tuple[str | None, str | None, str | None, str | None]:
+        """Extract native ``(institution, department, city, country)`` from structured ``<aff>`` tags."""
+        city = _text(_first_desc(aff, "city")) or None
+        country = _text(_first_desc(aff, "country")) or None
+        inst_els: list[tuple[str, str]] = []
+        for el in aff.iter():
+            if _ln(el) != "institution":
                 continue
-            text = self._aff_text(aff)
-            aid = _attr(aff, "id")
-            if aid:
-                affs[aid] = text
-            ror = self._aff_ror(aff)
-            if ror:
-                if aid:
-                    self._aff_ror_map[aid] = ror
-                if text and text not in self._aff_text_ror:
-                    self._aff_text_ror[text] = ror
+            val = collapse_ws(_flatten_excluding(el, {"institution-id"})).strip(" ,;")
+            if not val:
+                continue
+            ctype = (_attr(el, "content-type") or "").strip().lower()
+            inst_els.append((ctype, val))
+        institution: str | None = None
+        department: str | None = None
+        _DEPT_HINTS = (
+            "dept",
+            "department",
+            "division",
+            "school",
+            "faculty",
+            "center",
+            "centre",
+            "lab",
+            "unit",
+            "section",
+            "program",
+        )
+        for ctype, val in inst_els:
+            if any(h in ctype for h in _DEPT_HINTS):
+                if department is None:
+                    department = val
+            elif (
+                ctype in ("org-name", "university", "institution", "org", "orgname")
+                and institution is None
+            ):
+                institution = val
+        unassigned = [val for ctype, val in inst_els if val not in (institution, department)]
+        if unassigned:
+            if institution is None and department is None and len(unassigned) >= 2:
+                first_low = unassigned[0].lower()
+                if any(h in first_low for h in _DEPT_HINTS):
+                    department = unassigned[0]
+                    institution = unassigned[1]
+                else:
+                    institution = unassigned[0]
+            elif institution is None:
+                institution = unassigned[0]
+            elif department is None and len(unassigned) >= 1:
+                first_low = unassigned[0].lower()
+                if any(h in first_low for h in _DEPT_HINTS):
+                    department = unassigned[0]
+        return institution, department, city, country
+
+    def _register_aff_entry(
+        self, aff, affs: dict[str, str], *, alias_ids: tuple[str, ...] = ()
+    ) -> str:
+        text = self._aff_text(aff)
+        ids = [i for i in (_attr(aff, "id"), *alias_ids) if i]
+        for aid in ids:
+            affs[aid] = text
+        ror = self._aff_ror(aff)
+        if ror:
+            for aid in ids:
+                self._aff_ror_map[aid] = ror
+            if text and text not in self._aff_text_ror:
+                self._aff_text_ror[text] = ror
+        inst, dept, city, country = self._parse_aff_structured(aff)
+        if text and any((inst, dept, city, country, ror)):
+            from bibr.extract.research_integrity import affiliation_key
+
+            self._aff_text_structured.setdefault(
+                affiliation_key(text), (inst, dept, city, country, ror)
+            )
+        return text
+
+    def _collect_affs(self, scope) -> dict[str, str]:
+        """Map every ``<aff>`` and ``<aff-alternatives>`` id to its text, ROR, and structured parts."""
+        affs: dict[str, str] = {}
+        doc_lang = _base_lang(getattr(self, "_doc_language", None))
+        handled_affs: set[object] = set()
+
+        def _lang_rank(el) -> int:
+            lang = _el_lang(el)
+            if doc_lang and lang == doc_lang:
+                return 0
+            if not lang:
+                return 1
+            if lang == "en":
+                return 2
+            return 3
+
+        for alt in scope.iter():
+            if _ln(alt) != "aff-alternatives":
+                continue
+            alt_id = _attr(alt, "id")
+            children = [c for c in alt if _ln(c) == "aff" and self._aff_text(c)]
+            if not children:
+                continue
+            chosen = min(enumerate(children), key=lambda item: (_lang_rank(item[1]), item[0]))[1]
+            inner_ids = tuple(cid for c in children if (cid := _attr(c, "id")))
+            alias_ids = tuple(dict.fromkeys([*(i for i in (alt_id,) if i), *inner_ids]))
+            self._register_aff_entry(chosen, affs, alias_ids=alias_ids)
+            handled_affs.update(children)
+
+        for aff in scope.iter():
+            if _ln(aff) != "aff" or aff in handled_affs:
+                continue
+            self._register_aff_entry(aff, affs)
         return affs
 
     @staticmethod
@@ -1898,15 +2782,19 @@ class JatsParser:
             walk_group(sg, "heading")
 
     @staticmethod
-    def _parse_funding(article_meta) -> tuple[list[FundingEntry], str | None]:
-        """Parse ``<funding-group>`` into ``FundingEntry`` rows and optional statement."""
+    def _parse_funding(scope) -> tuple[list[FundingEntry], str | None]:
+        """Parse all ``<funding-group>`` elements under *scope* into ``FundingEntry`` rows and statement."""
         entries: list[FundingEntry] = []
-        statement: str | None = None
-        for fg in _iter_children(article_meta, "funding-group"):
-            if statement is None:
-                stmt_el = _first_child(fg, "funding-statement")
-                if stmt_el is not None:
-                    statement = _text(stmt_el) or None
+        statements: list[str] = []
+        seen_stmts: set[str] = set()
+        for fg in scope.iter():
+            if _ln(fg) != "funding-group":
+                continue
+            for stmt_el in _iter_children(fg, "funding-statement"):
+                st = _text(stmt_el)
+                if st and st not in seen_stmts:
+                    seen_stmts.add(st)
+                    statements.append(st)
             for ag in _iter_children(fg, "award-group"):
                 award_ids = [aid for el in _iter_children(ag, "award-id") if (aid := _text(el))]
                 sources = list(_iter_children(ag, "funding-source"))
@@ -1914,27 +2802,46 @@ class JatsParser:
                     continue
                 for src in sources:
                     funder_doi: str | None = None
-                    for iid in src.iter():
-                        if _ln(iid) != "institution-id":
-                            continue
-                        id_type = (_attr(iid, "institution-id-type") or "").strip().lower()
-                        raw = _text(iid)
-                        if not raw:
-                            continue
-                        if (
-                            id_type
-                            in (
-                                "fundref",
-                                "funder_id",
-                                "doi",
-                                "crossref",
-                                "open-funder-registry",
-                            )
-                            or "10.13039/" in raw
-                        ) and (doi := normalize_doi(raw)):
-                            funder_doi = doi
-                            break
-                    funder_name = collapse_ws(_flatten_excluding(src, {"institution-id"})).strip()
+                    for desc in src.iter():
+                        dln = _ln(desc)
+                        if dln == "institution-id":
+                            id_type = (_attr(desc, "institution-id-type") or "").strip().lower()
+                            raw = _text(desc)
+                            if not raw:
+                                continue
+                            if (
+                                id_type
+                                in (
+                                    "fundref",
+                                    "funder_id",
+                                    "doi",
+                                    "crossref",
+                                    "open-funder-registry",
+                                )
+                                or "10.13039/" in raw
+                            ) and (doi := normalize_doi(raw)):
+                                funder_doi = doi
+                                break
+                        elif dln == "named-content":
+                            ctype = (_attr(desc, "content-type") or "").strip().lower()
+                            if "funder-id" in ctype or "funder-identifier" in ctype:
+                                raw = _text(desc)
+                                if raw and (doi := normalize_doi(raw)):
+                                    funder_doi = doi
+                                    break
+                    # Exclude <named-content content-type="funder-identifier"> from funder name.
+                    funder_name = ""
+                    for nc in src.iter():
+                        if _ln(nc) == "named-content" and "funder-name" in (
+                            (_attr(nc, "content-type") or "").strip().lower()
+                        ):
+                            funder_name = _text(nc)
+                            if funder_name:
+                                break
+                    if not funder_name:
+                        funder_name = collapse_ws(
+                            _flatten_excluding(src, {"institution-id"})
+                        ).strip()
                     if not funder_name:
                         continue
                     entries.append(
@@ -1944,7 +2851,30 @@ class JatsParser:
                             funder_doi=funder_doi,
                         )
                     )
+        statement = " ".join(statements) or None
         return entries, statement
+
+    @staticmethod
+    def _select_name_el(contrib):
+        """Return ``(name_el, string_name_el)`` supporting ``<name-alternatives>``."""
+        name_el = _first_child(contrib, "name")
+        string_name_el = _first_child(contrib, "string-name")
+        if name_el is not None or string_name_el is not None:
+            return name_el, string_name_el
+        name_alts = _first_child(contrib, "name-alternatives")
+        if name_alts is not None:
+            names = [c for c in name_alts if _ln(c) in ("name", "string-name")]
+            if names:
+                # Prefer Latin-script variant (standard ASCII/Latin surname) when multiple scripts exist.
+                def _script_rank(el) -> int:
+                    txt = _text(el)
+                    return 0 if any("A" <= ch <= "z" for ch in txt) else 1
+
+                chosen = min(enumerate(names), key=lambda item: (_script_rank(item[1]), item[0]))[1]
+                if _ln(chosen) == "name":
+                    return chosen, None
+                return None, chosen
+        return None, None
 
     def _register_contributor(
         self,
@@ -1955,8 +2885,7 @@ class JatsParser:
     ) -> int | None:
         """Parse one non-author ``<contrib>`` into ``self.contributors`` (deduped)."""
         contrib_type = (_attr(contrib, "contrib-type") or "").strip()
-        name_el = _first_child(contrib, "name")
-        string_name_el = _first_child(contrib, "string-name")
+        name_el, string_name_el = self._select_name_el(contrib)
         collab = _first_child(contrib, "collab")
 
         given: str | None = None
@@ -2045,6 +2974,20 @@ class JatsParser:
         )
         return cid
 
+    @staticmethod
+    def _group_contrib_type(group) -> str:
+        """Infer inherited contributor role from ``<contrib-group content-type='...'>``."""
+        raw = (_attr(group, "content-type") or "").strip().lower()
+        if not raw:
+            return ""
+        if "editor" in raw:
+            return "editor"
+        if "review" in raw or "referee" in raw:
+            return "reviewer"
+        if "author" in raw:
+            return "author"
+        return raw
+
     def _collect_non_author_contributors(
         self,
         scope,
@@ -2057,20 +3000,21 @@ class JatsParser:
         cids: list[int] = []
         for child in scope:
             ln = _ln(child)
-            contribs = (
-                list(_iter_children(child, "contrib"))
-                if ln == "contrib-group"
-                else [child]
-                if ln == "contrib"
-                else []
-            )
-            for contrib in contribs:
-                ctype = (_attr(contrib, "contrib-type") or "author").strip().lower()
+            if ln == "contrib-group":
+                group_role = self._group_contrib_type(child)
+                contribs = [(c, group_role) for c in _iter_children(child, "contrib")]
+            elif ln == "contrib":
+                contribs = [(child, "")]
+            else:
+                contribs = []
+            for contrib, group_role in contribs:
+                ctype = (_attr(contrib, "contrib-type") or group_role or "author").strip().lower()
                 if not include_authors and ctype == "author":
                     continue
-                cid = self._register_contributor(
-                    contrib, aff_map=aff_map, default_role=default_role
+                eff_role = default_role or (
+                    group_role.replace("-", " ").replace("_", " ").title() if group_role else None
                 )
+                cid = self._register_contributor(contrib, aff_map=aff_map, default_role=eff_role)
                 if cid is not None and cid not in cids:
                     cids.append(cid)
         return cids
@@ -2209,53 +3153,93 @@ class JatsParser:
         review_id = len(self.reviews) + 1
         body = _first_child(el, "body")
         para_id = 0
+
+        def _walk_review_body(node) -> None:
+            nonlocal para_id
+            for ch in node:
+                cln = _ln(ch)
+                if not cln or cln in ("sub-article", "response"):
+                    continue
+                if cln == "sec":
+                    sec_title = _heading_text(_first_child(ch, "title"))
+                    if sec_title:
+                        para_id += 1
+                        self.review_texts.append(
+                            PaperReviewText(
+                                review_text_id=len(self.review_texts) + 1,
+                                review_id=review_id,
+                                paragraph_id=para_id,
+                                text=sec_title,
+                            )
+                        )
+                    _walk_review_body(ch)
+                elif cln == "p":
+                    txt = _text(ch)
+                    if txt:
+                        para_id += 1
+                        self.review_texts.append(
+                            PaperReviewText(
+                                review_text_id=len(self.review_texts) + 1,
+                                review_id=review_id,
+                                paragraph_id=para_id,
+                                text=txt,
+                            )
+                        )
+                else:
+                    _walk_review_body(ch)
+
         if body is not None:
-            for desc in body.iter():
-                if _ln(desc) != "p":
-                    continue
-                txt = _text(desc)
-                if not txt:
-                    continue
-                para_id += 1
-                self.review_texts.append(
-                    PaperReviewText(
-                        review_text_id=len(self.review_texts) + 1,
-                        review_id=review_id,
-                        paragraph_id=para_id,
-                        text=txt,
-                    )
+            _walk_review_body(body)
+
+        if para_id > 0 or title or doi or url or contributor_ids:
+            self.reviews.append(
+                PaperReview(
+                    review_id=review_id,
+                    review_type=review_type,
+                    title=title or None,
+                    round=round_num,
+                    date=date,
+                    doi=doi,
+                    url=url,
+                    contributor_ids=contributor_ids,
                 )
-
-        if para_id == 0 and not title and not doi and not url and not contributor_ids:
-            return
-        self.reviews.append(
-            PaperReview(
-                review_id=review_id,
-                review_type=review_type,
-                title=title or None,
-                round=round_num,
-                date=date,
-                doi=doi,
-                url=url,
-                contributor_ids=contributor_ids,
             )
-        )
+        # Recurse into nested <sub-article>/<response> (e.g. an author response
+        # nested inside a decision letter) without duplicating paragraphs.
+        for child in el:
+            if _ln(child) in ("sub-article", "response"):
+                self._parse_review_sub_article(child)
+        if body is not None:
+            for child in body:
+                if _ln(child) in ("sub-article", "response"):
+                    self._parse_review_sub_article(child)
 
-    @staticmethod
-    def _collect_corresp_emails(scope) -> dict[str, str]:
+    def _collect_corresp_emails(self, scope) -> dict[str, list[str]]:
         """Map ``<corresp id="...">`` (and correspondence ``<author-notes><fn id="...">``)
-        to its first ``<email>`` text."""
-        emails: dict[str, str] = {}
+        to all ``<email>`` addresses, and record unlinked ``<corresp>`` emails."""
+        emails: dict[str, list[str]] = {}
+        self._unlinked_corresp_emails = []
+
+        def _extract_emails(node) -> list[str]:
+            found: list[str] = []
+            for d in node.iter():
+                if _ln(d) == "email":
+                    addr = _text(d).strip()
+                    if addr and "@" in addr and addr not in found:
+                        found.append(addr)
+            return found
+
         for el in scope.iter():
             ln = _ln(el)
             if ln == "corresp":
                 cid = _attr(el, "id")
-                if not cid:
-                    continue
-                email_el = _first_desc(el, "email")
-                addr = _text(email_el) if email_el is not None else ""
-                if addr and "@" in addr:
-                    emails[cid] = addr
+                addrs = _extract_emails(el)
+                if cid and addrs:
+                    emails[cid] = addrs
+                elif addrs:
+                    for a in addrs:
+                        if a not in self._unlinked_corresp_emails:
+                            self._unlinked_corresp_emails.append(a)
             elif ln == "author-notes":
                 for fn in _iter_children(el, "fn"):
                     cid = _attr(fn, "id")
@@ -2265,10 +3249,9 @@ class JatsParser:
                     text_low = _text(fn).lower()
                     if fn_type != "corresp" and "correspond" not in text_low:
                         continue
-                    email_el = _first_desc(fn, "email")
-                    addr = _text(email_el) if email_el is not None else ""
-                    if addr and "@" in addr:
-                        emails[cid] = addr
+                    addrs = _extract_emails(fn)
+                    if addrs:
+                        emails[cid] = addrs
         return emails
 
     def _parse_front_notes(self, front) -> None:
@@ -2276,34 +3259,40 @@ class JatsParser:
 
         PLOS, Frontiers, eLife, BMC and Wiley routinely place competing-interest,
         author-contribution, funding, ethics, and data-availability statements
-        inside ``<article-meta><author-notes><fn fn-type="...">`` or
-        ``<article-meta><notes notes-type="...">``. Only types mapped in
+        inside ``<front><notes>``, ``<article-meta><author-notes><fn fn-type="...">``,
+        or ``<article-meta><notes notes-type="...">``. Only types mapped in
         :data:`_NOTES_TYPE_MAP` are promoted so publication-history notes
         (``notes-type="article-notes"``) and correspondence notes stay out of
         the document sections.
         """
-        article_meta = _first_desc(front, "article-meta")
-        if article_meta is None:
-            return
-        for child in article_meta:
-            ln = _ln(child)
-            if ln == "notes":
-                notes_type = (_attr(child, "notes-type") or "").strip().lower()
-                if sec_type := _NOTES_TYPE_MAP.get(notes_type):
-                    self._handle_back_section(
-                        child,
-                        sec_type,
-                        header_fallback=_notes_header_fallback(notes_type),
-                    )
-            elif ln == "author-notes":
-                for fn in _iter_children(child, "fn"):
-                    fn_type = (_attr(fn, "fn-type") or "").strip().lower()
-                    if sec_type := _NOTES_TYPE_MAP.get(fn_type):
+        scopes = []
+        if _ln(front) == "front":
+            scopes.append(front)
+            article_meta = _first_desc(front, "article-meta")
+            if article_meta is not None:
+                scopes.append(article_meta)
+        else:
+            scopes.append(front)
+        for scope in scopes:
+            for child in scope:
+                ln = _ln(child)
+                if ln == "notes":
+                    notes_type = _role_key(_attr(child, "notes-type"))
+                    if sec_type := _NOTES_TYPE_MAP.get(notes_type):
                         self._handle_back_section(
-                            fn,
+                            child,
                             sec_type,
-                            header_fallback=_notes_header_fallback(fn_type),
+                            header_fallback=_notes_header_fallback(notes_type),
                         )
+                elif ln == "author-notes":
+                    for fn in _iter_children(child, "fn"):
+                        fn_type = _role_key(_attr(fn, "fn-type"))
+                        if sec_type := _NOTES_TYPE_MAP.get(fn_type):
+                            self._handle_back_section(
+                                fn,
+                                sec_type,
+                                header_fallback=_notes_header_fallback(fn_type),
+                            )
 
     def _aff_text(self, aff) -> str:
         """Flattened ``<aff>`` text, including id-less ones, without its label and registry IDs.
@@ -2314,11 +3303,16 @@ class JatsParser:
         skip = {"label", "institution-id"}
         if (aff.text or "").strip() or any((child.tail or "").strip() for child in aff):
             return collapse_ws(_flatten_excluding(aff, skip)).strip()
-        fields = [
-            (_ln(child), collapse_ws(_flatten_excluding(child, skip)).strip(" ,;"))
-            for child in aff
-            if _ln(child) and _ln(child) not in skip
-        ]
+        fields: list[tuple[str, str]] = []
+        for child in aff:
+            cln = _ln(child)
+            if not cln or cln in skip:
+                continue
+            if cln == "institution-wrap":
+                val = self._aff_text(child).strip(" ,;")
+            else:
+                val = collapse_ws(_flatten_excluding(child, skip)).strip(" ,;")
+            fields.append((cln, val))
         return ", ".join(x for name, x in fields if x and (name != "ext-link" or " " in x))
 
     def _parse_authors(self, article_meta) -> list[PaperAuthor]:
@@ -2353,17 +3347,35 @@ class JatsParser:
             {"name", "string-name", "email", "contrib-id", "aff", "xref", "role"}
         )
 
+        def _match_corresp_email(addrs: list[str], given: str, family: str) -> str:
+            if len(addrs) == 1:
+                return addrs[0]
+            fam_low = re.sub(r"[^a-z]", "", family.lower())
+            giv_low = re.sub(r"[^a-z]", "", given.lower())
+            if fam_low:
+                for addr in addrs:
+                    local = re.sub(r"[^a-z]", "", addr.split("@", 1)[0].lower())
+                    if fam_low in local:
+                        return addr
+            if giv_low:
+                for addr in addrs:
+                    local = re.sub(r"[^a-z]", "", addr.split("@", 1)[0].lower())
+                    if giv_low in local:
+                        return addr
+            return addrs[0]
+
         def handle_contrib(
             contrib,
             group_fallback: list[str],
+            group_role: str = "",
         ) -> None:
             nonlocal idx
-            if (_attr(contrib, "contrib-type") or "author") != "author":
+            ctype = (_attr(contrib, "contrib-type") or group_role or "author").strip().lower()
+            if ctype != "author":
                 return
             # Single pruned-descendant pass collecting all author fields at once
             # instead of five separate tree walks per <contrib>.
-            name_el = None
-            string_name_el = None
+            name_el, string_name_el = self._select_name_el(contrib)
             email_el = None
             orcid = None
             aff_els: list = []
@@ -2372,10 +3384,10 @@ class JatsParser:
             for desc in _iter_contrib_descs(contrib, _CONTRIB_FIELDS):
                 dln = _ln(desc)
                 if dln == "name":
-                    if name_el is None:
+                    if name_el is None and string_name_el is None:
                         name_el = desc
                 elif dln == "string-name":
-                    if string_name_el is None:
+                    if name_el is None and string_name_el is None:
                         string_name_el = desc
                 elif dln == "email":
                     if email_el is None:
@@ -2395,6 +3407,7 @@ class JatsParser:
 
             name = name_el if name_el is not None else string_name_el
             given = family = ""
+            suffix: str | None = None
             roles: list[str] = []
             is_group = False
             collab = None
@@ -2402,6 +3415,7 @@ class JatsParser:
                 if _ln(name) == "string-name":
                     sn_given = _text(_first_child(name, "given-names"))
                     sn_surname = _text(_first_child(name, "surname"))
+                    suffix = _text(_first_child(name, "suffix")) or None
                     if sn_surname or sn_given:
                         given = sn_given
                         family = sn_surname
@@ -2410,6 +3424,7 @@ class JatsParser:
                 else:
                     given = _text(_first_child(name, "given-names"))
                     family = _text(_first_child(name, "surname"))
+                    suffix = _text(_first_child(name, "suffix")) or None
             else:
                 # A consortium/working-group byline carries <collab> instead of
                 # a personal name: one unsplit name, marked as an organization
@@ -2446,6 +3461,7 @@ class JatsParser:
                 if text and text not in seen_affs:
                     seen_affs.add(text)
                     aff_texts.append(text)
+            had_explicit_aff_xref = False
             for xref in xref_els:
                 ref_type = (_attr(xref, "ref-type") or "").lower()
                 if ref_type == "corresp":
@@ -2453,32 +3469,36 @@ class JatsParser:
                     if not email:
                         for rid in dict.fromkeys((_attr(xref, "rid") or "").split()):
                             if found := self._corresp_email_map.get(rid):
-                                email = found
+                                email = _match_corresp_email(found, given, family)
                                 break
                 elif ref_type in ("author-notes", "fn"):
                     for rid in dict.fromkeys((_attr(xref, "rid") or "").split()):
                         if found := self._corresp_email_map.get(rid):
                             corresponding = True
                             if not email:
-                                email = found
+                                email = _match_corresp_email(found, given, family)
                             break
                 elif ref_type == "aff":
+                    rids = tuple(dict.fromkeys((_attr(xref, "rid") or "").split()))
+                    if rids:
+                        had_explicit_aff_xref = True
                     # @rid is IDREFS: one author may cite several affs.
-                    for rid in dict.fromkeys((_attr(xref, "rid") or "").split()):
+                    for rid in rids:
                         linked = self._aff_map.get(rid)
                         if linked and linked not in seen_affs:
                             seen_affs.add(linked)
                             aff_texts.append(linked)
-            if not aff_texts and not is_group:
+            if not aff_texts and not is_group and not had_explicit_aff_xref:
                 aff_texts = group_fallback or meta_fallback
 
             affiliation = "; ".join(t for t in aff_texts if t)
             authors.append(
-                PaperAuthor(
+                _JatsAuthor(
                     author_id=idx,
                     given=given,
                     family=family,
                     affiliation=affiliation,
+                    suffix=suffix,
                     email=email,
                     corresponding=corresponding,
                     orcid=orcid,
@@ -2495,8 +3515,9 @@ class JatsParser:
 
         def handle_group(group) -> None:
             fallback = _shared_affiliations(group)
+            group_role = self._group_contrib_type(group)
             for contrib in _iter_children(group, "contrib"):
-                handle_contrib(contrib, fallback)
+                handle_contrib(contrib, fallback, group_role=group_role)
 
         for child in article_meta:
             ln = _ln(child)
@@ -2504,6 +3525,13 @@ class JatsParser:
                 handle_group(child)
             elif ln == "contrib":
                 handle_contrib(child, [])
+        # Unlinked <corresp> fallback: when a sole corresponding author has no
+        # email and <author-notes> carries an unlinked <corresp><email>, bind it.
+        if self._unlinked_corresp_emails:
+            corresp_without_email = [a for a in authors if a.corresponding and not a.email]
+            if len(corresp_without_email) == 1:
+                a = corresp_without_email[0]
+                a.email = _match_corresp_email(self._unlinked_corresp_emails, a.given, a.family)
         return authors
 
     # ------------------------------------------------------------------
@@ -2551,10 +3579,59 @@ class JatsParser:
             self._handle_paragraph(child, section_id, depth)
         elif ln == "disp-formula":
             self._handle_formula(child, section_id)
-        elif ln == "table-wrap":
+        elif ln in ("table-wrap", "array", "table"):
             self._handle_table_wrap(child, section_id, in_paragraph)
         elif ln == "fig":
             self._handle_fig(child, section_id, in_paragraph)
+        elif ln == "ack":
+            self._handle_sec(
+                child,
+                depth + 1,
+                section_id,
+                section_type=CanonicalSection.ACKNOWLEDGMENT,
+                header_fallback="Acknowledgments",
+            )
+        elif ln == "notes":
+            notes_type = _role_key(_attr(child, "notes-type"))
+            self._handle_sec(
+                child,
+                depth + 1,
+                section_id,
+                section_type=_NOTES_TYPE_MAP.get(notes_type, CanonicalSection.UNKNOWN),
+                header_fallback=_notes_header_fallback(_attr(child, "notes-type")),
+            )
+        elif ln == "code":
+            txt = _text(child)
+            if txt:
+                self.assembler.append(
+                    txt, None, section_id, False, False, styled=styled_from_xml(child)
+                )
+        elif ln == "speech":
+            speaker = _text(_first_child(child, "speaker"))
+            before_sp = len(self.assembler)
+            self._process_container(child, section_id, depth, in_paragraph=in_paragraph)
+            if speaker and len(self.assembler) > before_sp:
+                first_e = self.assembler.entries[before_sp]
+                self.assembler.entries[before_sp] = replace(
+                    first_e, text=f"{speaker}: {first_e.text}"
+                )
+            elif speaker:
+                self.assembler.append(speaker, None, section_id, True, False)
+        elif ln == "verse-group":
+            self._emit_wrapper_heading(child, section_id)
+            lines = [txt for vl in child.iter() if _ln(vl) == "verse-line" and (txt := _text(vl))]
+            if lines:
+                self.assembler.append(
+                    "\n".join(lines), None, section_id, False, False, styled=styled_from_xml(child)
+                )
+        elif ln == "chem-struct-wrap":
+            self._emit_wrapper_heading(child, section_id)
+            before_cs = len(self.assembler)
+            self._process_container(child, section_id, depth, in_paragraph=in_paragraph)
+            if len(self.assembler) == before_cs:
+                txt = collapse_ws(_flatten_excluding(child, {"label", "title"})).strip()
+                if txt:
+                    self.assembler.append(txt, None, section_id, True, False)
         elif ln in (
             "list",
             "list-item",
@@ -2588,20 +3665,34 @@ class JatsParser:
                 ref_start = caption_start if end_entry > caption_start else wrapper_start
                 self._record_supplement(child, ref_start, end_entry)
         elif ln in ("attrib", "term", "def", "preformat"):
-            txt = _text(child)
+            links: list[tuple[str, str, int]] = []
+            xrefs: list[tuple[str, tuple[str, ...], str, int]] = []
+            txt = collapse_ws(
+                _Walker(
+                    None,
+                    on_link=lambda u, lt, off: links.append((u, lt, off)),
+                    on_xref=lambda rt, rids, xt, off: xrefs.append((rt, rids, xt, off)),
+                ).run(child)
+            ).strip()
             if txt:
-                self.assembler.append(
-                    txt, None, section_id, True, False, styled=styled_from_xml(child)
+                entry_idx = self.assembler.append(
+                    txt,
+                    None,
+                    section_id,
+                    ln != "preformat",
+                    False,
+                    styled=styled_from_xml(child),
                 )
+                for url, link_text, offset in links:
+                    self._pending_url_links.append((url, link_text, section_id, entry_idx, offset))
+                for ref_type, rids, xref_text, offset in xrefs:
+                    self._pending_xrefs.append((ref_type, rids, xref_text, entry_idx, offset))
         elif ln == "fn-group":
             # Notes printed under a heading of their own ("Footnotes")
             # are footnotes, like a back-matter <fn-group>.
             self._collect_footnotes(child)
         elif ln == "ref-list":
-            # EuropePMC's fullTextXML puts the bibliography in <body> as a
-            # <sec sec-type="ref-list"> instead of in <back>. Record it and
-            # let parse() decide — <back> is walked after the body, and a
-            # ref-list there is the authoritative one.
+            # Recover body bibliographies before ingesting back-matter lists.
             self._body_ref_lists.append((child, section_id))
         elif ln in ("title", "label"):
             pass  # handled by the parent sec/fig/table-wrap
@@ -2609,13 +3700,19 @@ class JatsParser:
             logger.debug("JATS: ignoring <%s> in <%s>", ln, _ln(child.getparent()))
 
     def _collect_footnotes(self, fn_group) -> None:
-        """Keep each <fn>'s text, and its printed <label> apart, for the footnote rows."""
+        """Keep each <fn>'s text, links, xrefs, and printed <label> apart, for the footnote rows."""
         for fn in _iter_children(fn_group, "fn"):
-            captured: list[tuple[str, tuple[str, ...], str, int]] = []
+            fn_type = _role_key(_attr(fn, "fn-type"))
+            if sec_type := _NOTES_TYPE_MAP.get(fn_type):
+                self._handle_back_section(fn, sec_type, _notes_header_fallback(fn_type))
+                continue
+            captured_xrefs: list[tuple[str, tuple[str, ...], str, int]] = []
+            captured_links: list[tuple[str, str, int]] = []
             fn_text = collapse_ws(
                 _Walker(
                     None,
-                    on_xref=lambda rt, rids, txt, off, buf=captured: buf.append(
+                    on_link=lambda u, lt, off, buf=captured_links: buf.append((u, lt, off)),
+                    on_xref=lambda rt, rids, txt, off, buf=captured_xrefs: buf.append(
                         (rt, rids, txt, off)
                     ),
                 ).run(fn)
@@ -2625,8 +3722,10 @@ class JatsParser:
                 label = _text(label_el) if label_el is not None else ""
                 fn_idx = len(self._footnotes)
                 self._footnotes.append((fn_text, label or None))
-                if captured:
-                    self._fn_body_xrefs[fn_idx] = captured
+                if captured_xrefs:
+                    self._fn_body_xrefs[fn_idx] = captured_xrefs
+                if captured_links:
+                    self._fn_body_links[fn_idx] = captured_links
                 if fn_id := (_attr(fn, "id") or "").strip():
                     self._fn_id_to_index.setdefault(fn_id, fn_idx)
                 if styled := styled_from_xml(fn):
@@ -2644,71 +3743,78 @@ class JatsParser:
         self._section_counter += 1
         sid = self._section_counter
         self._register_target(sec, "section", sid)
+        resolved_type = self._map_sec_type(sec) if section_type is None else section_type
+        is_native_typed = resolved_type != CanonicalSection.UNKNOWN
         self.sections.append(
             PaperSection(
                 section_id=sid,
-                header=_text(_first_child(sec, "title")) or header_fallback,
+                header=_heading_text(_first_child(sec, "title")) or header_fallback,
                 section_label=_text(_first_child(sec, "label")) or None,
-                level=depth,
+                level=min(depth, 6),
                 parent_section_id=parent_id,
-                section_type=self._map_sec_type(sec) if section_type is None else section_type,
+                section_type=resolved_type,
+                classification_score=1.0 if is_native_typed else 0.0,
+                classification_source="exact_alias" if is_native_typed else None,
+                outline_level_authoritative=True,
+                native_type_authoritative=is_native_typed,
             )
         )
+        before_entries = len(self.assembler)
         self._process_container(sec, sid, depth)
+        # Direct-text <fn fn-type="..."> / <notes> with no <p> children:
+        # emit the element's non-title/non-label text so statements are not empty.
+        if len(self.assembler) == before_entries and _ln(sec) in ("fn", "notes", "ack"):
+            links: list[tuple[str, str, int]] = []
+            xrefs: list[tuple[str, tuple[str, ...], str, int]] = []
+            direct_txt = collapse_ws(
+                _Walker(
+                    {"title", "label"},
+                    on_link=lambda u, lt, off: links.append((u, lt, off)),
+                    on_xref=lambda rt, rids, xt, off: xrefs.append((rt, rids, xt, off)),
+                ).run(sec)
+            ).strip()
+            if direct_txt:
+                entry_idx = self.assembler.append(
+                    direct_txt,
+                    None,
+                    sid,
+                    True,
+                    False,
+                    styled=styled_from_xml(sec, skip={"title", "label"}),
+                )
+                for url, link_text, offset in links:
+                    self._pending_url_links.append((url, link_text, sid, entry_idx, offset))
+                for ref_type, rids, xref_text, offset in xrefs:
+                    self._pending_xrefs.append((ref_type, rids, xref_text, entry_idx, offset))
         return sid
 
     @staticmethod
     def _map_sec_type(sec) -> CanonicalSection:
-        """Map a slam-dunk ``@sec-type`` to a canonical section; else UNKNOWN.
+        """Map an unambiguous ``@sec-type`` to a canonical section.
 
-        Only unambiguous IMRaD+ types are set — the shared section classifier
-        (which keys on header text) handles everything else and will re-type
-        these anyway; setting them is a defensive no-cost hint.
+        Recognized roles survive classification. The classifier still receives
+        every heading for context when it labels untyped sections.
         """
-        st = " ".join(
-            (_attr(sec, "sec-type") or "")
-            .lower()
-            .replace("|", " ")
-            .replace("-", " ")
-            .replace("_", " ")
-            .split()
-        )
+        st = _role_key(_attr(sec, "sec-type"))
         mapping = {
             "intro": CanonicalSection.INTRODUCTION,
             "introduction": CanonicalSection.INTRODUCTION,
             "background": CanonicalSection.INTRODUCTION,
             "methods": CanonicalSection.METHODS,
             "methodology": CanonicalSection.METHODS,
-            "materials methods": CanonicalSection.METHODS,
-            "materials and methods": CanonicalSection.METHODS,
-            "patients and methods": CanonicalSection.METHODS,
+            "materials-methods": CanonicalSection.METHODS,
+            "materials-and-methods": CanonicalSection.METHODS,
+            "patients-and-methods": CanonicalSection.METHODS,
             "subjects": CanonicalSection.METHODS,
             "results": CanonicalSection.RESULTS,
             "findings": CanonicalSection.RESULTS,
-            "results discussion": CanonicalSection.RESULTS,
-            "results and discussion": CanonicalSection.RESULTS,
+            "results-discussion": CanonicalSection.RESULTS,
+            "results-and-discussion": CanonicalSection.RESULTS,
             "discussion": CanonicalSection.DISCUSSION,
             "conclusion": CanonicalSection.DISCUSSION,
             "conclusions": CanonicalSection.DISCUSSION,
-            "data availability": CanonicalSection.OPEN_DATA,
-            "data access": CanonicalSection.OPEN_DATA,
-            "coi statement": CanonicalSection.COI,
-            "conflict of interest": CanonicalSection.COI,
-            "competing interest": CanonicalSection.COI,
-            "competing interests": CanonicalSection.COI,
-            "ethics": CanonicalSection.ETHICS,
-            "ethics statement": CanonicalSection.ETHICS,
-            "ethical approval": CanonicalSection.ETHICS,
-            "funding": CanonicalSection.FUNDING,
-            "funding statement": CanonicalSection.FUNDING,
-            "financial disclosure": CanonicalSection.FUNDING,
-            "author contributions": CanonicalSection.AUTHOR_CONTRIBUTIONS,
-            "acknowledgments": CanonicalSection.ACKNOWLEDGMENT,
-            "acknowledgements": CanonicalSection.ACKNOWLEDGMENT,
-            "supplementary material": CanonicalSection.ENDNOTE,
-            "supporting information": CanonicalSection.ENDNOTE,
         }
-        return mapping.get(st, CanonicalSection.UNKNOWN)
+        return mapping.get(st) or _NOTES_TYPE_MAP.get(st, CanonicalSection.UNKNOWN)
 
     def _handle_paragraph(self, p, section_id: int, depth: int = 0) -> None:
         # A <p> may hold block children — PMC nests display equations in
@@ -2797,18 +3903,199 @@ class JatsParser:
             )
         self._register_target(formula, "equation", entry)
 
+    @staticmethod
+    def _select_table_elements(table_wrap) -> list:
+        """Select table elements from *table_wrap*, picking at most ONE per ``<alternatives>``."""
+        wrap_ln = _ln(table_wrap)
+        if wrap_ln in ("table", "tgroup"):
+            if wrap_ln == "table" and not any(_ln(d) == "tr" for d in table_wrap.iter()):
+                tgroups = [d for d in table_wrap.iter() if _ln(d) == "tgroup"]
+                if tgroups:
+                    return tgroups
+            return [table_wrap]
+        if wrap_ln == "array" and any(
+            _ln(c) in ("thead", "tbody", "tfoot", "tr") for c in table_wrap
+        ):
+            return [table_wrap]
+
+        selected: list = []
+
+        def _pick_from_alternatives(alt) -> object | None:
+            # Prefer XHTML <table> with <tr> over CALS <tgroup> with <row> over first table/tgroup.
+            tables: list[_XmlElement] = [c for c in alt.iter() if _ln(c) == "table"]
+            for t in tables:
+                if any(_ln(d) == "tr" for d in t.iter()):
+                    return t
+            tgroups: list[_XmlElement] = [c for c in alt.iter() if _ln(c) == "tgroup"]
+            for tg in tgroups:
+                if any(_ln(d) == "row" for d in tg.iter()):
+                    return tg
+            if tables:
+                return tables[0]
+            if tgroups:
+                return tgroups[0]
+            return None
+
+        def _walk(node) -> None:
+            for child in node:
+                ln = _ln(child)
+                if not ln or ln == "table-wrap-foot":
+                    continue
+                if ln == "alternatives":
+                    chosen = _pick_from_alternatives(child)
+                    if chosen is not None:
+                        selected.append(chosen)
+                elif ln == "table":
+                    if any(_ln(d) == "tr" for d in child.iter()):
+                        selected.append(child)
+                    else:
+                        tgroups = [d for d in child.iter() if _ln(d) == "tgroup"]
+                        if tgroups:
+                            selected.extend(tgroups)
+                        else:
+                            selected.append(child)
+                elif ln == "tgroup":
+                    selected.append(child)
+                else:
+                    _walk(child)
+
+        _walk(table_wrap)
+        return selected
+
+    @staticmethod
+    def _cell_inline_html(cell, cut_tags: tuple[str, ...], plain_text: str) -> tuple[str, bool]:
+        """Render a JATS table cell as safe inline HTML (``<i>``, ``<b>``, ``<sup>``, ``<sub>``).
+
+        Returns ``(html_fragment, has_inline_markup)``. Fast-paths plain cells
+        (escaping *plain_text* without re-walking nested tables/alternatives) and
+        leaves ASCII digits inside ``<sup>``/``<sub>`` (never double-raising).
+        """
+        from html import escape as html_escape
+
+        _INLINE_MAP = {
+            "italic": "i",
+            "i": "i",
+            "em": "i",
+            "bold": "b",
+            "b": "b",
+            "strong": "b",
+            "sup": "sup",
+            "sub": "sub",
+        }
+        _INLINE_CHECK = frozenset((*_INLINE_MAP, "msup", "msub"))
+
+        def _has_inline_desc(node) -> bool:
+            stack = list(node)
+            while stack:
+                ch = stack.pop()
+                cln = _ln(ch)
+                if not cln or cln in cut_tags or cln in _WALKER_DEFAULT_SKIP:
+                    continue
+                if cln in ("annotation", "annotation-xml", "tex-math"):
+                    continue
+                if cln in _INLINE_CHECK:
+                    return True
+                stack.extend(ch)
+            return False
+
+        if not _has_inline_desc(cell):
+            return html_escape(plain_text, quote=False), False
+
+        has_inline = False
+        parts: list[str] = []
+
+        def _script_value(node, tag: str) -> None:
+            # The HTML element supplies the vertical shift. Translating only
+            # inside it preserves bare Unicode exponents elsewhere in the cell.
+            start = len(parts)
+            _walk(node)
+            trans = _HTML_SUP_DIGITS if tag == "sup" else _HTML_SUB_DIGITS
+            for idx in range(start, len(parts)):
+                parts[idx] = parts[idx].translate(trans)
+
+        def _walk(node) -> None:
+            nonlocal has_inline
+            if node.text:
+                parts.append(html_escape(node.text, quote=False))
+            for ch in node:
+                cln = _ln(ch)
+                if not cln:
+                    if ch.tail:
+                        parts.append(html_escape(ch.tail, quote=False))
+                    continue
+                if (
+                    cln in cut_tags
+                    or cln in _WALKER_DEFAULT_SKIP
+                    or cln in ("annotation", "annotation-xml", "tex-math")
+                ):
+                    if cln in cut_tags:
+                        parts.append(" ")
+                    if ch.tail:
+                        parts.append(html_escape(ch.tail, quote=False))
+                    continue
+                if cln in _TEXT_BOUNDARY:
+                    parts.append(" ")
+                if cln == "alternatives":
+                    chosen, alt_txt = _choose_alternative(ch, cut_tags)
+                    if chosen is not None:
+                        _walk(chosen)
+                    elif alt_txt:
+                        parts.append(html_escape(alt_txt, quote=False))
+                elif cln == "msup":
+                    kids = [k for k in ch if isinstance(k.tag, str)]
+                    if len(kids) == 2:
+                        has_inline = True
+                        _walk(kids[0])
+                        parts.append("<sup>")
+                        _script_value(kids[1], "sup")
+                        parts.append("</sup>")
+                    else:
+                        _walk(ch)
+                elif cln == "msub":
+                    kids = [k for k in ch if isinstance(k.tag, str)]
+                    if len(kids) == 2:
+                        has_inline = True
+                        _walk(kids[0])
+                        parts.append("<sub>")
+                        _script_value(kids[1], "sub")
+                        parts.append("</sub>")
+                    else:
+                        _walk(ch)
+                elif (tag := _INLINE_MAP.get(cln)) is not None:
+                    inner_before = len(parts)
+                    parts.append(f"<{tag}>")
+                    if tag in ("sup", "sub"):
+                        _script_value(ch, tag)
+                    else:
+                        _walk(ch)
+                    if len(parts) > inner_before + 1:
+                        has_inline = True
+                        parts.append(f"</{tag}>")
+                    else:
+                        parts.pop()
+                else:
+                    _walk(ch)
+                if ch.tail:
+                    parts.append(html_escape(ch.tail, quote=False))
+
+        _walk(cell)
+        raw_html = re.sub(r"\s+", " ", "".join(parts)).strip()
+        return raw_html, has_inline
+
     def _handle_table_wrap(self, table_wrap, section_id: int, in_paragraph: bool = False) -> None:
         caption = self._caption_text(table_wrap)
         self._remember_caption_style(table_wrap, caption)
-        table_els = [el for el in table_wrap.iter() if _ln(el) == "table"]
-        if not table_els:
-            table_els = [el for el in table_wrap.iter() if _ln(el) == "tgroup"]
-        df = self._tables_to_df(table_els, self._table_budget)
+        table_els = self._select_table_elements(table_wrap)
+        cell_links: list[tuple[str, str]] = []
+        df, html, header_rows = self._tables_to_df_and_html(
+            table_els, self._table_budget, cell_links_out=cell_links
+        )
         if df is not None:
-            try:
-                html = frame_html(df)
-            except Exception:  # noqa: BLE001 — degrade gracefully, never crash
-                html = ""
+            if not html:
+                try:
+                    html = frame_html(df)
+                except Exception:  # noqa: BLE001 — degrade gracefully, never crash
+                    html = ""
         elif caption:
             # No cell grid: a table printed as an image (<graphic> only), or
             # one over the table limits. A table-wrap is a table whatever it
@@ -2817,12 +4104,14 @@ class JatsParser:
             # image-only <table>.
             df = pd.DataFrame()
             html = ""
+            header_rows = None
         else:
             logger.warning("JATS table-wrap produced no parseable table; skipping")
             return
-        from bibr.ocr.table_headers import count_html_header_rows
+        if header_rows is None and len(df.columns) > 0:
+            from bibr.ocr.table_headers import count_html_header_rows
 
-        header_rows = count_html_header_rows(html, df) if len(df.columns) > 0 else None
+            header_rows = count_html_header_rows(html, df)
         record = PaperTable(
             table_id=self._table_counter,
             df=df,
@@ -2843,6 +4132,23 @@ class JatsParser:
             _in_paragraph=in_paragraph,
         )
         self.tables.append(record)
+        # Materialize <ext-link>/<uri> captured inside table cells.
+        seen_cell_links: set[tuple[str, str | None]] = set()
+        for url, link_text in cell_links:
+            key = (url, link_text or None)
+            if key in seen_cell_links:
+                continue
+            seen_cell_links.add(key)
+            self.links.append(
+                PaperURLLink(
+                    url=url,
+                    section_id=section_id,
+                    table_id=record.table_id,
+                    link_text=link_text or None,
+                )
+            )
+        if cap_links := self._caption_links(table_wrap):
+            self._table_caption_links[record.table_id] = cap_links
         if cap_xrefs := self._caption_xrefs(table_wrap):
             self._table_caption_xrefs[record.table_id] = cap_xrefs
         if wrap_id := (_attr(table_wrap, "id") or "").strip():
@@ -2851,33 +4157,67 @@ class JatsParser:
             if tbl_id := (_attr(tbl_el, "id") or "").strip():
                 self._table_id_to_internal.setdefault(tbl_id, record.table_id)
         self._table_counter += 1
-        # Table footnotes print under the table; keep their paragraphs rather
-        # than dropping them with the grid.
+        # Table footnotes print under the table; keep their paragraphs (and
+        # direct-text <fn>s without <p>) rather than dropping them with the grid.
         foot = _first_child(table_wrap, "table-wrap-foot")
         if foot is not None:
+            before_foot = len(self.assembler)
             self._process_container(foot, section_id, 0)
+            if len(self.assembler) == before_foot:
+                for fn in _iter_children(foot, "fn"):
+                    links: list[tuple[str, str, int]] = []
+                    xrefs: list[tuple[str, tuple[str, ...], str, int]] = []
+                    txt = collapse_ws(
+                        _Walker(
+                            {"label"},
+                            on_link=lambda u, lt, off, _links=links: _links.append((u, lt, off)),
+                            on_xref=lambda rt, rids, xt, off, _xrefs=xrefs: _xrefs.append(
+                                (rt, rids, xt, off)
+                            ),
+                        ).run(fn)
+                    ).strip()
+                    if txt:
+                        entry_idx = self.assembler.append(
+                            txt,
+                            None,
+                            section_id,
+                            True,
+                            False,
+                            styled=styled_from_xml(fn, skip={"label"}),
+                        )
+                        for url, lt, off in links:
+                            self._pending_url_links.append((url, lt, section_id, entry_idx, off))
+                        for rt, rids, xt, off in xrefs:
+                            self._pending_xrefs.append((rt, rids, xt, entry_idx, off))
 
-    @staticmethod
-    def _tables_to_df(table_els: list, budget: TableBudget | None = None) -> pd.DataFrame | None:
-        """Combine every ``<table>`` of a wrap into one DataFrame.
+    @classmethod
+    def _tables_to_df(
+        cls, table_els: list, budget: TableBudget | None = None
+    ) -> pd.DataFrame | None:
+        df, _html, _hrows = cls._tables_to_df_and_html(table_els, budget)
+        return df
 
-        A wrap split across several <table>s (multi-page print) keeps only the
-        first grid's rows when read singly; concatenating every row keeps the
-        printed tokens. The first table's header stays the header — later
-        headers join as data rows so no cell text is lost.
+    @classmethod
+    def _tables_to_df_and_html(
+        cls,
+        table_els: list,
+        budget: TableBudget | None = None,
+        *,
+        cell_links_out: list[tuple[str, str]] | None = None,
+    ) -> tuple[pd.DataFrame | None, str, int | None]:
+        """Combine every ``<table>``/``<tgroup>`` of a wrap into ``(DataFrame, html, header_rows)``.
 
-        Rows are padded to the widest within the HTML table limits
-        (:func:`~bibr.structure.html_table.max_table_width`), and the table is
-        charged to *budget* (by default, a budget of its own) at its rendered
-        size. A table past either is not read: ``None``, counted in
-        ``budget.refused``.
+        Emits compact canonical HTML matching ``archive_codec.py`` variant 0
+        (single header row) or variant 2 (headerless) when the table has no
+        spans or inline tags, enabling lossless ``.bibr`` table-HTML dedup,
+        and preserves ``colspan``/``rowspan`` and inline ``<sup>``/``<sub>``/
+        ``<i>``/``<b>`` for richer tables.
         """
         if budget is None:
             budget = TableBudget()
         tables = [el for el in table_els if el is not None]
         # A <table>/<tgroup> nested in another is read with it: reading it again
-        # repeated its rows once for each table around it. Only table ancestors
-        # are looked at, so the walk up stays in lxml.
+        # repeated its rows once for each table around it.
         listed = set(tables)
         tables = [
             el
@@ -2890,7 +4230,7 @@ class JatsParser:
             )
         ]
         if not tables:
-            return None
+            return None, "", None
 
         def refuse(reason: str) -> None:
             budget.refused += 1
@@ -2899,19 +4239,41 @@ class JatsParser:
         try:
             all_trs: list = []
             for table_el in tables:
-                all_trs.extend([tr for tr in table_el.iter() if _ln(tr) == "tr"])
+                trs = [tr for tr in table_el.iter() if _ln(tr) == "tr"]
+                # Some publishers draw horizontal rules as an otherwise empty
+                # row containing one spanning cell with an <hr/>. These aren't
+                # header or data rows. Preserve physical rows when a rowspan
+                # depends on them, including blank cells in ordinary rows.
+                if not any(_attr(c, "rowspan") not in (None, "", "1") for tr in trs for c in tr):
+                    trs = [
+                        tr
+                        for tr in trs
+                        if not (
+                            len(tr) == 1
+                            and _ln(tr[0]) in ("th", "td")
+                            and len(tr[0]) == 1
+                            and _ln(tr[0][0]) == "hr"
+                            and not _text(tr)
+                        )
+                    ]
+                all_trs.extend(trs)
             cals_mode = False
             if not all_trs:
                 # OASIS / CALS table model (<tgroup><thead/tbody><row><entry>),
                 # used by Taylor & Francis, IEEE, and older Wiley/Elsevier XML.
                 for table_el in tables:
-                    all_trs.extend([r for r in table_el.iter() if _ln(r) == "row"])
+                    all_trs.extend(
+                        [
+                            r
+                            for r in table_el.iter()
+                            if _ln(r) == "row"
+                            and not any(_ln(a) == "entrytbl" for a in r.iterancestors())
+                        ]
+                    )
                 cals_mode = bool(all_trs)
             if not all_trs:
-                return None
+                return None, "", None
 
-            # The table/tgroup a row belongs to, for the rowspans that run down
-            # it: its parent, or that section's parent (<thead>, <tbody>).
             owners: dict[object, _XmlElement | None] = {}
             for tr in all_trs:
                 parent = tr.getparent()
@@ -2921,25 +4283,34 @@ class JatsParser:
                     owners[tr] = parent.getparent() if parent is not None else tr
 
             colspec_maps: dict[object, dict[str, int]] = {}
+            spanspec_maps: dict[object, dict[str, tuple[str, str]]] = {}
             if cals_mode:
                 for owner in set(owners.values()):
                     if owner is None:
                         continue
                     cmap: dict[str, int] = {}
+                    smap: dict[str, tuple[str, str]] = {}
                     seq = 0
                     for child in owner:
-                        if _ln(child) != "colspec":
-                            continue
-                        seq += 1
-                        cname = (_attr(child, "colname") or "").strip()
-                        raw_num = (_attr(child, "colnum") or "").strip()
-                        cnum = int(raw_num) if raw_num.isdigit() and int(raw_num) > 0 else seq
-                        seq = cnum
-                        if cname:
-                            cmap[cname] = cnum
+                        cln = _ln(child)
+                        if cln == "colspec":
+                            seq += 1
+                            cname = (_attr(child, "colname") or "").strip()
+                            raw_num = (_attr(child, "colnum") or "").strip()
+                            cnum = int(raw_num) if raw_num.isdigit() and int(raw_num) > 0 else seq
+                            seq = cnum
+                            if cname:
+                                cmap[cname] = cnum
+                        elif cln == "spanspec":
+                            sname = (_attr(child, "spanname") or "").strip()
+                            nst = (_attr(child, "namest") or "").strip()
+                            nend = (_attr(child, "nameend") or "").strip()
+                            if sname and nst:
+                                smap[sname] = (nst, nend)
                     colspec_maps[owner] = cmap
+                    spanspec_maps[owner] = smap
 
-            cell_tags = ("entry",) if cals_mode else ("td", "th")
+            cell_tags = ("entry", "entrytbl") if cals_mode else ("td", "th")
             row_cells = [[c for c in tr if _ln(c) in cell_tags] for tr in all_trs]
             max_width = max_table_width(
                 len(all_trs), sum(map(len, row_cells)), max(map(len, row_cells), default=0)
@@ -2951,15 +4322,19 @@ class JatsParser:
                 )
                 if max_colspec > max_width:
                     max_width = min(max_colspec, _MAX_COLSPAN)
-            # The rowspans still open below each table's rows so far.
             spans: dict[object, TableSpans] = defaultdict(lambda: TableSpans(max_width))
             cut_tags = ("table", "tgroup", "row") if cals_mode else ("table", "tr")
 
             def _cals_spans(cell, owner) -> tuple[int, int, int | None]:
                 raw_more = (_attr(cell, "morerows") or "").strip()
                 rowspan = _span(str(int(raw_more) + 1), _MAX_ROWSPAN) if raw_more.isdigit() else 1
+                spanname = (_attr(cell, "spanname") or "").strip()
                 namest = (_attr(cell, "namest") or "").strip()
                 nameend = (_attr(cell, "nameend") or "").strip()
+                if spanname and not namest:
+                    resolved = spanspec_maps.get(owner, {}).get(spanname)
+                    if resolved is not None:
+                        namest, nameend = resolved
                 colname = (_attr(cell, "colname") or "").strip()
                 cmap = colspec_maps.get(owner, {})
                 colspan = 1
@@ -2977,75 +4352,111 @@ class JatsParser:
                         start_col = c_col - 1
                 return rowspan, colspan, start_col
 
+            has_rich_markup = False
+            row_rich_cells: dict[object, list[tuple[str, int, int]]] = {}
+
             def cells(tr, row_els) -> list[str] | None:
+                nonlocal has_rich_markup
                 owner = owners[tr]
+                rich_row: list[tuple[str, int, int]] = []
 
                 def read_cell(c) -> tuple[str, int, int, int | None]:
-                    # Nested tables and rows are read separately. Stop at
-                    # their boundaries to avoid walking their text twice.
-                    text = collapse_ws(_Walker(None, cut=cut_tags).run(c)).strip()
+                    nonlocal has_rich_markup
+                    link_cb = (
+                        (lambda url, lt, _off: cell_links_out.append((url, lt)))
+                        if cell_links_out is not None
+                        else None
+                    )
+                    text = collapse_ws(_Walker(None, on_link=link_cb, cut=cut_tags).run(c)).strip()
                     if cals_mode:
                         rowspan, colspan, start_col = _cals_spans(c, owner)
                     else:
                         rowspan = _span(c.get("rowspan"), _MAX_ROWSPAN)
                         colspan = _span(c.get("colspan"), _MAX_COLSPAN)
                         start_col = None
+                    if rowspan > 1 or colspan > 1:
+                        has_rich_markup = True
+                    cell_html, cell_inline = cls._cell_inline_html(c, cut_tags, text)
+                    if cell_inline:
+                        has_rich_markup = True
+                    rich_row.append((cell_html, rowspan, colspan))
                     return text, rowspan, colspan, start_col
 
-                return spans[owner].expand_row(row_els, read_cell)
+                expanded = spans[owner].expand_row(row_els, read_cell)
+                row_rich_cells[tr] = rich_row
+                return expanded
 
             row_tag = "row" if cals_mode else "tr"
             thead = _first_desc(tables[0], "thead")
+            first_owner = owners.get(all_trs[0])
             header_trs: list = []
+            has_explicit_header = False
             if thead is not None:
-                first_owner = owners.get(all_trs[0])
                 header_trs = [
                     tr
                     for tr in thead.iter()
                     if _ln(tr) == row_tag and owners.get(tr) is first_owner
                 ]
+                has_explicit_header = bool(header_trs)
+            if not header_trs and not cals_mode:
+                # Detect leading <th>-only header rows when <thead> is omitted.
+                leading_th: list = []
+                for tr, r_cells in zip(all_trs, row_cells, strict=True):
+                    if owners.get(tr) is not first_owner:
+                        break
+                    if r_cells and all(_ln(c) == "th" for c in r_cells):
+                        leading_th.append(tr)
+                    else:
+                        break
+                if leading_th and len(leading_th) <= 4 and len(leading_th) < len(all_trs):
+                    header_trs = leading_th
+                    has_explicit_header = True
             if not header_trs:
                 header_trs = [all_trs[0]]
             # Guard against pathological XMLs placing the entire table inside <thead>.
             if len(header_trs) > 6 or (len(header_trs) == len(all_trs) and len(header_trs) > 4):
                 header_trs = [header_trs[0]]
 
-            # The table is measured as to_html renders it, row by row.
             size = budget.size()
             grid: dict = {}
             for tr, row_els in zip(all_trs, row_cells, strict=True):
                 row = cells(tr, row_els)
                 if row is None:
                     refuse("pads its rows far past its cells")
-                    return None
+                    return None, "", None
                 if not size.add(row):
                     refuse("text passes the table size limits")
-                    return None
+                    return None, "", None
                 grid[tr] = row
 
             header_tr_set = set(header_trs)
             raw_headers = [grid[tr] for tr in header_trs]
             first_owner = owners.get(header_trs[0])
+            body_trs: list = []
             if len(raw_headers) == 1:
                 header = raw_headers[0]
-                # Later tables repeat the header print; a repeated header row adds
-                # no tokens beyond the header itself, so drop exact repeats while
-                # keeping any differing header as a data row.
-                data: list[list[str]] = [
-                    row
-                    for tr, row in grid.items()
-                    if tr not in header_tr_set and not (header and row == header)
-                ]
+                # Only drop repeated header rows on continuation tables (different
+                # owner), never deleting a genuine body row inside the same table.
+                data: list[list[str]] = []
+                for tr, row in grid.items():
+                    if tr in header_tr_set:
+                        continue
+                    if owners.get(tr) is not first_owner and header and row == header:
+                        continue
+                    data.append(row)
+                    body_trs.append(tr)
                 header_rows_list = [header]
             else:
                 non_empty_headers = [r for r in raw_headers if any(r)] or [raw_headers[0]]
                 header_row_tuples = {tuple(r) for r in non_empty_headers}
-                data = [
-                    row
-                    for tr, row in grid.items()
-                    if tr not in header_tr_set
-                    and not (owners.get(tr) is not first_owner and tuple(row) in header_row_tuples)
-                ]
+                data = []
+                for tr, row in grid.items():
+                    if tr in header_tr_set:
+                        continue
+                    if owners.get(tr) is not first_owner and tuple(row) in header_row_tuples:
+                        continue
+                    data.append(row)
+                    body_trs.append(tr)
                 header_rows_list = non_empty_headers
 
             width = max(
@@ -3053,16 +4464,15 @@ class JatsParser:
                 default=0,
             )
             if width == 0:
-                return None
-            # One wide row padding many short ones, as HTML tables are bounded.
+                return None, "", None
             rows = len(data) + len(header_rows_list)
             total_cells = sum(map(len, header_rows_list)) + sum(map(len, data))
             if width > max_table_width(rows, total_cells, width):
                 refuse("pads its rows far past its cells")
-                return None
+                return None, "", None
             if not budget.charge(size, rows * width):
                 refuse("cells pass the document's table cell limit")
-                return None
+                return None, "", None
             padded_headers = [h + [""] * (width - len(h)) for h in header_rows_list]
             data = [r + [""] * (width - len(r)) for r in data]
             columns: pd.Index | list[str]
@@ -3070,31 +4480,98 @@ class JatsParser:
                 columns = padded_headers[0]
             else:
                 columns = pd.MultiIndex.from_arrays(padded_headers)
-            return pd.DataFrame(data, columns=columns)
+            df = pd.DataFrame(data, columns=columns)
+
+            # Build table HTML: compact canonical variant 0/2 for simple single-header
+            # or headerless tables (exact-match dedup in .bibr), rich HTML with
+            # spans & inline tags otherwise.
+            if not has_rich_markup and len(padded_headers) == 1 and len(tables) == 1:
+                from bibr.export.archive_codec import render_canonical_table_html
+
+                contents_rows = [padded_headers[0], *data]
+                variant = 0 if has_explicit_header else 2
+                tbl_html = render_canonical_table_html(contents_rows, variant)
+                hrows = 1 if has_explicit_header else 0
+            else:
+
+                def _render_rich_tr(tr_el, tag: str) -> str:
+                    cells_html = []
+                    for c_html, rspan, cspan in row_rich_cells.get(tr_el, ()):
+                        attrs = ""
+                        if cspan > 1:
+                            attrs += f' colspan="{cspan}"'
+                        if rspan > 1:
+                            attrs += f' rowspan="{rspan}"'
+                        cells_html.append(f"<{tag}{attrs}>{c_html}</{tag}>")
+                    return "<tr>" + "".join(cells_html) + "</tr>"
+
+                if has_explicit_header:
+                    head_html = "".join(_render_rich_tr(tr, "th") for tr in header_trs)
+                    body_html = "".join(_render_rich_tr(tr, "td") for tr in body_trs)
+                    tbl_html = (
+                        f"<table><thead>{head_html}</thead><tbody>{body_html}</tbody></table>"
+                    )
+                    hrows = len(header_trs)
+                else:
+                    body_html = "".join(
+                        _render_rich_tr(tr, "td") for tr in (*header_trs, *body_trs)
+                    )
+                    tbl_html = f"<table><tbody>{body_html}</tbody></table>"
+                    hrows = 0
+
+            return df, tbl_html, hrows
         except Exception:  # noqa: BLE001 — any malformed table degrades to skip
+            return None, "", None
+
+    def _resolve_fig_image_b64(self, fig) -> str | None:
+        """Resolve a ``<fig>``'s ``<graphic>`` href against bundle or local-folder raster assets."""
+        if not self._assets and self._local_asset_dir is None:
             return None
+        remaining = MAX_AGGREGATE_IMAGE_BYTES - self._figure_asset_bytes_used
+        if remaining <= 0:
+            return None
+        hrefs: list[str] = []
+        for desc in fig.iter():
+            if isinstance(getattr(desc, "tag", None), str) and _ln(desc) == "graphic":
+                href = (_attr(desc, "href") or "").strip()
+                if href:
+                    hrefs.append(href)
+        for href in hrefs:
+            raw: bytes | None = None
+            if self._assets:
+                raw = resolve_asset_from_map(self._assets, href)
+            if raw is None and self._local_asset_dir is not None:
+                raw = load_local_graphic_asset(
+                    self._local_asset_dir, href, remaining_budget=remaining
+                )
+            if raw is not None and len(raw) <= remaining:
+                self._figure_asset_bytes_used += len(raw)
+                return base64.b64encode(raw).decode("ascii")
+        return None
 
     def _handle_fig(self, fig, section_id: int, in_paragraph: bool = False) -> None:
         caption = self._caption_text(fig)
         self._remember_caption_style(fig, caption)
-        # <graphic> hrefs are unresolvable in a bare XML file — image stays None.
+        image_b64 = self._resolve_fig_image_b64(fig)
         record = PaperFigure(
             figure_id=self._figure_counter,
             section_id=section_id,
-            image_b64=None,
+            image_b64=image_b64,
             caption=caption or None,
             page_number=None,
             parts=[
                 PaperFigurePart(
                     page_number=None,
                     bbox=None,
-                    image_b64=None,
+                    image_b64=image_b64,
                 )
             ],
             label=self._float_label(fig, caption, "figure"),
             _in_paragraph=in_paragraph,
         )
         self.figures.append(record)
+        if cap_links := self._caption_links(fig):
+            self._fig_caption_links[record.figure_id] = cap_links
         if cap_xrefs := self._caption_xrefs(fig):
             self._fig_caption_xrefs[record.figure_id] = cap_xrefs
         if fig_id := (_attr(fig, "id") or "").strip():
@@ -3108,6 +4585,25 @@ class JatsParser:
         caption_el = _first_child(el, "caption")
         caption = _text(caption_el) if caption_el is not None else ""
         return " ".join(x for x in (label, caption) if x)
+
+    @staticmethod
+    def _caption_links(el) -> list[tuple[str, str, int]]:
+        """Capture inline ``<ext-link>``/``<uri>`` inside a float's ``<caption>`` with caption-local offsets."""
+        caption_el = _first_child(el, "caption")
+        if caption_el is None:
+            return []
+        label = _text(_first_child(el, "label"))
+        captured: list[tuple[str, str, int]] = []
+        caption = collapse_ws(
+            _Walker(
+                None,
+                on_link=lambda u, lt, off: captured.append((u, lt, off)),
+            ).run(caption_el)
+        ).strip()
+        if not caption or not captured:
+            return []
+        shift = len(label) + 1 if label else 0
+        return [(u, lt, off + shift) for u, lt, off in captured]
 
     @staticmethod
     def _caption_xrefs(el) -> list[tuple[str, tuple[str, ...], str, int]]:
@@ -3157,6 +4653,21 @@ class JatsParser:
     # ------------------------------------------------------------------
 
     def _parse_back(self, back) -> None:
+        # Also pick up <funding-group> placed in <back> or <ack> (common in
+        # Springer, Nature, and BMJ JATS deposits).
+        back_funding, back_funding_stmt = self._parse_funding(back)
+        if back_funding:
+            seen_funders = {
+                (f.funder.strip().casefold(), tuple(f.award_ids)) for f in self._metadata.funding
+            }
+            for fe in back_funding:
+                key = (fe.funder.strip().casefold(), tuple(fe.award_ids))
+                if key not in seen_funders:
+                    seen_funders.add(key)
+                    self._metadata.funding.append(fe)
+        if back_funding_stmt and not self._metadata.funding_statement:
+            self._metadata.funding_statement = back_funding_stmt
+
         ref_lists = list(_iter_children(back, "ref-list"))
         ref_lists_handled = bool(ref_lists)
         for child in back:
@@ -3187,30 +4698,30 @@ class JatsParser:
             elif ln == "fn-group":
                 self._collect_footnotes(child)
             elif ln == "notes":
-                notes_type = (_attr(child, "notes-type") or "").lower()
+                notes_type = _role_key(_attr(child, "notes-type"))
                 self._handle_back_section(
                     child,
                     _NOTES_TYPE_MAP.get(notes_type, CanonicalSection.UNKNOWN),
                     header_fallback=_notes_header_fallback(_attr(child, "notes-type")),
                 )
-            elif ln == "app-group":
-                apps = [app for app in child if _ln(app) == "app"]
+            elif ln in ("app-group", "app"):
+                apps = [child] if ln == "app" else [app for app in child if _ln(app) == "app"]
                 if apps:
                     for app in apps:
-                        self._handle_back_section(
+                        app_sid = self._handle_back_section(
                             app,
                             CanonicalSection.APPENDIX,
                             header_fallback=_attr(app, "id") or "Appendix",
                         )
                         for nested_list in _topmost_ref_lists(app):
-                            self._handle_ref_list(nested_list)
+                            self._handle_ref_list(nested_list, parent_section_id=app_sid, level=2)
                             ref_lists_handled = True
                 else:
-                    self._handle_back_section(
+                    app_sid = self._handle_back_section(
                         child, CanonicalSection.APPENDIX, header_fallback="Appendix"
                     )
                     for nested_list in _topmost_ref_lists(child):
-                        self._handle_ref_list(nested_list)
+                        self._handle_ref_list(nested_list, parent_section_id=app_sid, level=2)
                         ref_lists_handled = True
             elif ln == "glossary":
                 self._handle_back_section(
@@ -3232,11 +4743,11 @@ class JatsParser:
             if nested is not None:
                 self._handle_ref_list(nested)
 
-    def _handle_back_section(
-        self, el, section_type: CanonicalSection, header_fallback: str
-    ) -> None:
+    def _handle_back_section(self, el, section_type: CanonicalSection, header_fallback: str) -> int:
         """Emit one back-matter section (notes/app/glossary/bio) from its <title>."""
-        self._handle_sec(el, 1, 0, section_type=section_type, header_fallback=header_fallback)
+        return self._handle_sec(
+            el, 1, 0, section_type=section_type, header_fallback=header_fallback
+        )
 
     @staticmethod
     def _sec_is_reflist_wrapper(sec) -> bool:
@@ -3265,26 +4776,31 @@ class JatsParser:
             if section.section_id != section_id:
                 continue
             section.section_type = CanonicalSection.REFERENCES
+            section.classification_score = 1.0
+            section.classification_source = "exact_alias"
+            section.native_type_authoritative = True
             if not section.header:
-                section.header = _text(_first_child(ref_list, "title")) or "References"
+                section.header = _heading_text(_first_child(ref_list, "title")) or "References"
             return
 
     def _recover_body_ref_list(self) -> None:
-        """Ingest a ``<ref-list>`` found in ``<body>`` when ``<back>`` had none.
-
-        Runs only when the document has otherwise yielded no references, so a
-        well-formed ``<back>`` ref-list always wins and no document that parses
-        correctly today changes. Without it a body-located bibliography is
-        dropped in silence — ``_process_container`` has nowhere to put it.
-        """
-        if self._ref_rows or self._ref_structured:
-            return
+        """Ingest body bibliographies before the back matter, in document order."""
         if not self._body_ref_lists:
             return
+        by_id = {s.section_id: s for s in self.sections}
         for ref_list, section_id in self._body_ref_lists:
-            # The enclosing <sec> is the references heading the producer already
-            # emitted; reuse it rather than appending a second, competing one.
-            self._handle_ref_list(ref_list, section_id=section_id or None)
+            if ref_list in self._handled_ref_lists:
+                continue
+            parent_el = ref_list.getparent()
+            if section_id and parent_el is not None and _ln(parent_el) == "sec":
+                if self._sec_is_reflist_wrapper(parent_el):
+                    self._handle_ref_list(ref_list, section_id=section_id)
+                else:
+                    parent_sec = by_id.get(section_id)
+                    lvl = min((parent_sec.level if parent_sec else 1) + 1, 6)
+                    self._handle_ref_list(ref_list, parent_section_id=section_id, level=lvl)
+            else:
+                self._handle_ref_list(ref_list, section_id=None)
 
     def _collect_refs(self, ref_list) -> list:
         """Direct ``<ref>`` children plus those of nested ``<ref-list>``s, in order."""
@@ -3301,18 +4817,32 @@ class JatsParser:
                 dict(self._ref_structured_by_pos) if self._ref_structured_by_pos else None
             )
 
-    def _handle_ref_list(self, ref_list, section_id: int | None = None) -> None:
+    def _handle_ref_list(
+        self,
+        ref_list,
+        section_id: int | None = None,
+        *,
+        parent_section_id: int = 0,
+        level: int = 1,
+    ) -> None:
+        if ref_list in self._handled_ref_lists:
+            return
+        self._handled_ref_lists.add(ref_list)
         if section_id is None:
             self._section_counter += 1
             ref_sid = self._section_counter
-            header = _text(_first_child(ref_list, "title")) or "References"
+            header = _heading_text(_first_child(ref_list, "title")) or "References"
             self.sections.append(
                 PaperSection(
                     section_id=ref_sid,
                     header=header,
-                    level=1,
-                    parent_section_id=0,
+                    level=min(level, 6),
+                    parent_section_id=parent_section_id,
                     section_type=CanonicalSection.REFERENCES,
+                    classification_score=1.0,
+                    classification_source="exact_alias",
+                    outline_level_authoritative=True,
+                    native_type_authoritative=True,
                 )
             )
         else:
@@ -3324,16 +4854,48 @@ class JatsParser:
         # contribute their refs and rows to the enclosing list's section.
         list_ids: dict[object, int] = {}
         for ref in self._collect_refs(ref_list):
-            pos = self._ref_next_id
-            self._ref_next_id += 1
-            if ref_id := (_attr(ref, "id") or "").strip():
-                self._ref_id_to_bib_id.setdefault(ref_id, pos)
-            structured_el = _structured_citation_el(ref)
-            ordered_text = _ref_ordered_text(ref)
+            ref_id = (_attr(ref, "id") or "").strip()
+            structured_els = _structured_citation_els(ref)
             label_el = _first_child(ref, "label")
             label_text = _text(label_el) if label_el is not None else ""
+            if len(structured_els) > 1:
+                # Multiple distinct structured citations inside one <ref>
+                # (outside <citation-alternatives>): emit each work so none is lost.
+                for idx_c, structured_el in enumerate(structured_els):
+                    pos = self._ref_next_id
+                    self._ref_next_id += 1
+                    if ref_id:
+                        self._ref_id_to_bib_id.setdefault(ref_id, pos)
+                        self._ref_id_to_bib_ids.setdefault(ref_id, []).append(pos)
+                    structured = self._build_reference(structured_el, pos)
+                    row = _citation_text(structured_el) or _text(structured_el)
+                    if idx_c == 0 and label_text:
+                        row = f"{label_text} {row}".strip() if row else label_text
+                    text = row or _text(ref)
+                    self._ref_structured.append(structured)
+                    self._ref_structured_by_pos[pos] = structured
+                    index = self.assembler.append(
+                        text, None, ref_sid, needs_segmentation=False, is_formula=False
+                    )
+                    list_id = list_ids.setdefault(ref.getparent(), pos)
+                    self._ref_anchors[index] = NativeReferenceAnchor(
+                        pos, list_id, label_text if idx_c == 0 else ""
+                    )
+                    self._ref_rows.append(text)
+                continue
+
+            pos = self._ref_next_id
+            self._ref_next_id += 1
+            if ref_id:
+                self._ref_id_to_bib_id.setdefault(ref_id, pos)
+                self._ref_id_to_bib_ids.setdefault(ref_id, []).append(pos)
+            structured_el = structured_els[0] if structured_els else None
+            ordered_text = _ref_ordered_text(ref)
+            tagged_doi = _single_citation_doi(ref)
             if structured_el is not None:
                 structured = self._build_reference(structured_el, pos)
+                if tagged_doi and not structured.doi:
+                    structured.doi = tagged_doi
                 row = ordered_text or _citation_text(structured_el)
                 if label_text:
                     row = f"{label_text} {row}".strip() if row else label_text
@@ -3355,14 +4917,39 @@ class JatsParser:
                 text, None, ref_sid, needs_segmentation=False, is_formula=False
             )
             list_id = list_ids.setdefault(ref.getparent(), pos)
-            self._ref_anchors[index] = NativeReferenceAnchor(pos, list_id, label_text)
+            self._ref_anchors[index] = NativeReferenceAnchor(
+                pos, list_id, label_text, doi=tagged_doi if structured_el is None else None
+            )
             self._ref_rows.append(text)
+
+    @staticmethod
+    def _parse_page_range(raw: str) -> tuple[str | None, str | None]:
+        """Split a ``<page-range>`` string (e.g. ``'120-135'``) into ``(fpage, lpage)``."""
+        text = raw.strip()
+        if not text:
+            return None, None
+        m = re.match(r"^([A-Za-z]?\d+[A-Za-z]?)\s*[-–—‐‑]\s*([A-Za-z]?\d+[A-Za-z]?)\b", text)
+        if m:
+            return m.group(1), m.group(2)
+        first = text.split(",", 1)[0].strip()
+        return (first or None), None
 
     def _build_reference(self, ec, pos: int) -> PaperReference:
         authors = self._person_names(ec, "author")
         editors = self._person_names(ec, "editor")
 
-        year_el = _first_desc(ec, "year")
+        def _first_non_access(tag_name: str):
+            return next(
+                (
+                    el
+                    for el in ec.iter()
+                    if _ln(el) == tag_name
+                    and not any(_ln(a) == "date-in-citation" for a in el.iterancestors())
+                ),
+                None,
+            )
+
+        year_el = _first_non_access("year")
         year_text = _text(year_el)
         year: int | None = None
         year_suffix: str | None = None
@@ -3385,7 +4972,7 @@ class JatsParser:
             if len(iso_year) > 4 and re.match(r"^\d{4}-\d{2}(?:-\d{2})?$", iso_year):
                 date = iso_year
         if date is None:
-            date_el = _first_desc(ec, "date")
+            date_el = _first_non_access("date")
             if date_el is not None:
                 iso_date_attr = (_attr(date_el, "iso-8601-date") or "").strip()
                 if re.match(r"^\d{4}-\d{2}(?:-\d{2})?$", iso_date_attr):
@@ -3393,24 +4980,8 @@ class JatsParser:
                     if year is None:
                         year = int(iso_date_attr[:4])
         if date is None and year is not None:
-            month_el = next(
-                (
-                    el
-                    for el in ec.iter()
-                    if _ln(el) == "month"
-                    and not any(_ln(a) == "date-in-citation" for a in el.iterancestors())
-                ),
-                None,
-            )
-            day_el = next(
-                (
-                    el
-                    for el in ec.iter()
-                    if _ln(el) == "day"
-                    and not any(_ln(a) == "date-in-citation" for a in el.iterancestors())
-                ),
-                None,
-            )
+            month_el = _first_non_access("month")
+            day_el = _first_non_access("day")
             mm = _parse_month_num(_text(month_el)) if month_el is not None else None
             dd = _parse_day_num(_text(day_el)) if day_el is not None else None
             if mm is not None and dd is not None:
@@ -3422,8 +4993,10 @@ class JatsParser:
             _text(_first_desc(ec, "article-title"))
             or _text(_first_desc(ec, "chapter-title"))
             or _text(_first_desc(ec, "data-title"))
+            or _text(_first_desc(ec, "part-title"))
+            or _text(_first_desc(ec, "trans-title"))
         )
-        container = _text(_first_desc(ec, "source")) or None
+        container = _text(_first_desc(ec, "source")) or _text(_first_desc(ec, "conf-name")) or None
 
         from bibr.utils.text import normalize_doi
 
@@ -3451,10 +5024,15 @@ class JatsParser:
             arxiv = eloc_text
 
         url = None
-        ext = _first_desc(ec, "ext-link")
-        if ext is not None:
+        for ext in ec.iter():
+            if _ln(ext) != "ext-link":
+                continue
+            ext_type = (_attr(ext, "ext-link-type") or "").strip().lower()
             raw_href = _attr(ext, "href") or _text(ext) or ""
-            url = _normalize_ext_href(ext, raw_href)
+            if ext_type == "doi" and doi is None and raw_href:
+                doi = normalize_doi(raw_href) or raw_href.strip()
+            if url is None and raw_href:
+                url = _normalize_ext_href(ext, raw_href)
         if url is None:
             uri = _first_desc(ec, "uri")
             if uri is not None:
@@ -3506,14 +5084,34 @@ class JatsParser:
 
         pub_type = _attr(ec, "publication-type")
         bib_type: str | None = None
+        pub_key = ""
         if pub_type:
-            key = pub_type.lower().strip()
-            bib_type = _JATS_PUB_TYPE.get(key) or migrate_bib_type(key)
+            pub_key = pub_type.lower().strip()
+            bib_type = _JATS_PUB_TYPE.get(pub_key) or migrate_bib_type(pub_key)
+
+        # In JATS, standalone works (books, theses, reports, datasets, software,
+        # standards) place their title in <source> with no <article-title>.
+        # Promote <source> -> title ONLY for unambiguous standalone types
+        # (never for web/webpage/other where <source> is a site/container name).
+        _STANDALONE_PUB_TYPES = frozenset(
+            {"book", "thesis", "dissertation", "report", "software", "data", "database", "standard"}
+        )
+        if not title and container and pub_key in _STANDALONE_PUB_TYPES:
+            title = container
+            container = None
+
+        first_page = _text(_first_desc(ec, "fpage")) or eloc_text or None
+        last_page = _text(_first_desc(ec, "lpage")) or None
+        if not first_page and (pr_el := _first_desc(ec, "page-range")) is not None:
+            pr_first, pr_last = self._parse_page_range(_text(pr_el))
+            first_page = pr_first
+            if not last_page:
+                last_page = pr_last
 
         return PaperReference(
             bib_id=pos,
             title=title or "",
-            first_page=_text(_first_desc(ec, "fpage")) or eloc_text or None,
+            first_page=first_page,
             volume=_text(_first_desc(ec, "volume")) or None,
             authors=authors or None,
             year=year,
@@ -3521,7 +5119,7 @@ class JatsParser:
             container=container,
             doi=doi,
             bib_type=bib_type,
-            last_page=_text(_first_desc(ec, "lpage")) or None,
+            last_page=last_page,
             issue=_text(_first_desc(ec, "issue")) or None,
             editors=editors or None,
             publisher=_text(_first_desc(ec, "publisher-name")) or None,
@@ -3539,44 +5137,53 @@ class JatsParser:
 
     @staticmethod
     def _person_names(ec, group_type: str) -> str:
-        """Join a person-group's names as 'Family, G.; Family, G.'."""
-        target = None
+        """Join all matching person-groups' names as 'Family, G.; Family, G.'."""
+        accepted_types = {"author", "allauthors"} if group_type == "author" else {group_type}
+        targets = []
         for group in ec.iter():
             if _ln(group) != "person-group":
                 continue
-            gtype = (_attr(group, "person-group-type") or "author").lower()
-            if gtype == group_type:
-                target = group
-                break
+            gtype = (_attr(group, "person-group-type") or "author").strip().lower()
+            if gtype in accepted_types:
+                targets.append(group)
         # Authors may appear without an explicit person-group wrapper — but
         # only fall back to the whole citation when NO person-group exists at
         # all, else an editor group's names would be swept up as authors.
-        if target is None and group_type == "author":
+        if not targets and group_type == "author":
             has_any_group = any(_ln(el) == "person-group" for el in ec.iter())
             if not has_any_group:
-                target = ec
-        if target is None:
+                targets = [ec]
+        if not targets:
             return ""
 
         names: list[str] = []
-        for name in target.iter():
-            ln = _ln(name)
-            if ln == "name":
-                surname = _text(_first_child(name, "surname"))
-                given = _text(_first_child(name, "given-names"))
-                if surname:
-                    names.append(f"{surname}, {given}" if given else surname)
-            elif ln == "string-name":
-                surname = _text(_first_child(name, "surname"))
-                given = _text(_first_child(name, "given-names"))
-                if surname:
-                    names.append(f"{surname}, {given}" if given else surname)
-                else:
+        for target in targets:
+            for name in target.iter():
+                ln = _ln(name)
+                if ln == "name":
+                    surname = _text(_first_child(name, "surname"))
+                    given = _text(_first_child(name, "given-names"))
+                    suffix = _text(_first_child(name, "suffix"))
+                    if surname:
+                        full = f"{surname}, {given}" if given else surname
+                        if suffix:
+                            full = f"{full} {suffix}"
+                        names.append(full)
+                elif ln == "string-name":
+                    surname = _text(_first_child(name, "surname"))
+                    given = _text(_first_child(name, "given-names"))
+                    suffix = _text(_first_child(name, "suffix"))
+                    if surname:
+                        full = f"{surname}, {given}" if given else surname
+                        if suffix:
+                            full = f"{full} {suffix}"
+                        names.append(full)
+                    else:
+                        value = _text(name)
+                        if value:
+                            names.append(value)
+                elif ln == "collab":
                     value = _text(name)
                     if value:
                         names.append(value)
-            elif ln == "collab":
-                value = _text(name)
-                if value:
-                    names.append(value)
         return "; ".join(names)
