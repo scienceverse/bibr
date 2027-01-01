@@ -970,6 +970,7 @@ def test_split_mathml_powers_decimal_exponents_and_citation_markers():
     xml = """<article><body><p>We used <mml:math><mml:mn>1</mml:mn>
         <mml:msup><mml:mn>0</mml:mn><mml:mrow><mml:mo>−</mml:mo><mml:mn>12</mml:mn></mml:mrow></mml:msup>
         </mml:math>, 10<sup>2.5</sup>, 10<sup>-</sup>²⁰ and 10<sup>3∗</sup>.
+        Also 10<sup>-</sup>¹<sup>07</sup> and 10<sup>+</sup>²<sup>0</sup>.
         See 10<sup><xref ref-type="fn" rid="f">1</xref></sup>.</p></body>
         <back><fn-group><fn id="f"><p>A note.</p></fn></fn-group></back></article>""".encode()
     paper = _run_full_export("power.xml", xml)
@@ -977,6 +978,8 @@ def test_split_mathml_powers_decimal_exponents_and_citation_markers():
     assert "10⁻¹²" in body
     assert "10^2.5" in body
     assert "10⁻²⁰" in body
+    assert "10⁻¹⁰⁷" in body
+    assert "10⁺²⁰" in body
     assert "10³∗" in body
     assert "10¹" not in body
     assert paper["xref"][0]["contents"] == "1"

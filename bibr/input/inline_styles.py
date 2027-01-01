@@ -91,6 +91,12 @@ def power_ten_unicode(sup_el: Any, preceding_text: str) -> str | None:
     raw = "".join(sup_el.itertext()).strip()
     if _POWER_EXP_RE.fullmatch(raw) and any(c in "⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹" for c in raw):
         return raw.translate(SUP_POWER_TRANS)
+    # A publisher can mix a raised Unicode digit with separately styled
+    # digits, e.g. 10<sup>-</sup>¹<sup>07</sup>. Keep the full exponent
+    # raised in plain text and avoid a second shift in formatted text.
+    prefix = re.search(r"(?<![\d.])10[⁺⁻]([⁰¹²³⁴-⁹]{1,2})$", preceding_text)
+    if prefix and re.fullmatch(r"[0-9]{1,2}", raw) and len(prefix[1]) + len(raw) <= 3:
+        return raw.translate(SUP_POWER_TRANS)
     if not BASE_TEN_RE.search(preceding_text):
         return None
     if re.fullmatch(r"[+−–‐‑-]?[0-9]{1,3}\.[0-9]+", raw):
