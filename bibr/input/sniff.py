@@ -41,6 +41,7 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 EPUB_MIME = "application/epub+zip"
 ZIP_MIME = "application/zip"
 XML_MIME = "text/xml"
+GZIP_MIME = "application/gzip"
 HTML_MIME = "text/html"
 XHTML_MIME = "application/xhtml+xml"
 WINDOWS_EXECUTABLE_MIME = "application/x-msdownload"
@@ -60,6 +61,7 @@ _PDF_VERSIONED_HEADER = re.compile(rb"%PDF-\d\.\d")
 _PDF_HEADER_SEARCH_END = 1024 + len(b"%PDF-1.7")
 
 _ZIP_SIGNATURES = (b"PK\x03\x04", b"PK\x05\x06")
+_GZIP_SIGNATURE = b"\x1f\x8b"
 _ZIP_LOCAL_HEADER_BYTES = 30
 _EPUB_MIMETYPE = b"application/epub+zip"
 _DOCX_MAIN_PART = "word/document.xml"
@@ -122,6 +124,8 @@ def sniff_mime_type(content: bytes) -> str | None:
         return PDF_MIME
     if content.startswith(_ZIP_SIGNATURES):
         return _sniff_zip(content)
+    if content.startswith(_GZIP_SIGNATURE):
+        return GZIP_MIME
     if content.startswith(_MZ_SIGNATURE):
         return WINDOWS_EXECUTABLE_MIME
     if content.startswith(_ELF_SIGNATURE):
@@ -234,8 +238,15 @@ def _sniff_markup(content: bytes) -> str | None:
     names = {name.rsplit(":", 1)[-1].lower() for name in (doctype, root) if name}
     if "html" in names:
         return XHTML_MIME if xml_declared else HTML_MIME
-    if xml_declared or doctype is not None or "article" in names:
-        # "article" is the JATS root, which bibr accepts without a prolog.
+    if (
+        xml_declared
+        or doctype is not None
+        or bool(
+            names
+            & {"article", "book-part-wrapper", "book-part", "book", "pmc-articleset", "oai-pmh"}
+        )
+    ):
+        # JATS/BITS roots and wrappers that bibr accepts without a prolog.
         return XML_MIME
     if root is not None and root.lower() in _HTML_LEADING_TAGS:
         return HTML_MIME

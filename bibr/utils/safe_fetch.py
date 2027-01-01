@@ -56,7 +56,7 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from bibr.input.supported_files import SUPPORTED_EXTENSIONS
+from bibr.input.supported_files import SUPPORTED_EXTENSIONS, file_extension_of
 
 logger = logging.getLogger(__name__)
 
@@ -275,7 +275,7 @@ def _pick_filename(headers: httpx.Headers, final_url: str, content_type: str | N
         candidate = _safe_file_name(PurePosixPath(urlsplit(final_url).path).name)
     candidate = candidate[:200] or "download"
 
-    if PurePosixPath(candidate).suffix.lower() in SUPPORTED_EXTENSIONS:
+    if file_extension_of(candidate) in SUPPORTED_EXTENSIONS:
         return candidate
     mime = (content_type or "").split(";")[0].strip().lower()
     return candidate + _MIME_TO_EXTENSION.get(mime, ".pdf")

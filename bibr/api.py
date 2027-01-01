@@ -696,13 +696,19 @@ def _collect_batch(path: Any) -> list[Path] | None:
     p = Path(path)
     if not p.is_dir():
         return None
-    from bibr.input.supported_files import SUPPORTED_EXTENSIONS, SupportedFileType
+    from bibr.input.jats_bundle import filter_declared_supplements
+    from bibr.input.supported_files import (
+        SUPPORTED_EXTENSIONS,
+        SupportedFileType,
+        file_extension_of,
+    )
 
     files = [
         child
         for child in sorted(p.iterdir())
-        if child.is_file() and child.suffix.lower() in SUPPORTED_EXTENSIONS
+        if child.is_file() and file_extension_of(child) in SUPPORTED_EXTENSIONS
     ]
+    files = filter_declared_supplements(files)
     if not files:
         formats = "/".join(file_type.value for file_type in SupportedFileType)
         raise ValueError(f"no supported files ({formats}) in directory: {p}")
@@ -775,9 +781,12 @@ def _validate_single(single: str | Path, pdf: str | Path | None) -> Path | None:
         raise InputFileNotFoundError(single)
     if pdf is None:
         return None
-    if Path(single).suffix.lower() != ".xml":
+    from bibr.input.supported_files import file_extension_of, is_jats_extension
+
+    if not (is_jats_extension(single) or file_extension_of(single) == ".zip"):
         raise ValueError(
-            f"pdf companion can only be paired with a JATS .xml input, got {Path(single).name!r}"
+            f"pdf companion can only be paired with a JATS .xml/.nxml/.jats input, "
+            f"got {Path(single).name!r}"
         )
     pdf_path = Path(pdf)
     if not pdf_path.exists():

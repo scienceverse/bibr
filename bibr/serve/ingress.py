@@ -138,6 +138,11 @@ MULTIPART_OPENAPI_EXTRA = {
                     "additionalProperties": False,
                     "properties": {
                         "file": {"type": "string", "format": "binary"},
+                        "companion_pdf": {
+                            "type": "string",
+                            "format": "binary",
+                            "description": "Optional PDF of the same article for JATS or BITS XML. Both files share the upload limit.",
+                        },
                         "start_page": {"type": "string"},
                         "end_page": {"type": "string"},
                         "include_figures": {"type": "string"},
@@ -230,15 +235,25 @@ class StoredUpload:
     filename: str
     size: int
     sha256_hex: str
+    companion_upload_id: str | None = None
+    companion_filename: str | None = None
+    companion_size: int | None = None
+    companion_sha256_hex: str | None = None
 
     def to_descriptor(self, fields: Mapping[str, object]) -> dict[str, object]:
-        return {
+        desc: dict[str, object] = {
             "upload_id": self.upload_id,
             "filename": self.filename,
             "size": self.size,
             "sha256": self.sha256_hex,
             **{key: value for key, value in fields.items() if value is not None},
         }
+        if self.companion_upload_id is not None:
+            desc["companion_upload_id"] = self.companion_upload_id
+            desc["companion_filename"] = self.companion_filename or "companion.pdf"
+            desc["companion_size"] = self.companion_size
+            desc["companion_sha256"] = self.companion_sha256_hex
+        return desc
 
 
 def _write_and_hash(handle: Any, digest: Any, chunk: bytes) -> None:
@@ -634,8 +649,8 @@ def _check_mode(options: Mapping[str, str]) -> None:
 
 
 @asynccontextmanager
-async def parse_multipart_request(request: Request):
-    """Yield one bounded upload/options pair and always release Starlette's spool."""
+async def parse_multipart_request(request: Request, *, allow_companion_pdf: bool = False):
+    """Yield bounded upload/options (plus optional companion PDF when enabled) and release spools."""
     from python_multipart.exceptions import MultipartParseError
     from starlette.formparsers import MultiPartException, MultiPartParser
 
@@ -646,7 +661,7 @@ async def parse_multipart_request(request: Request):
     parser = MultiPartParser(
         request.headers,
         request.stream(),
-        max_files=1,
+        max_files=2 if allow_companion_pdf else 1,
         max_fields=_MAX_FORM_FIELDS,
         max_part_size=FORM_OPTION_MAX_BYTES,
     )
@@ -660,13 +675,17 @@ async def parse_multipart_request(request: Request):
                 raise InvalidMultipartError("Invalid multipart body") from None
 
             upload: UploadFile | None = None
+            companion_pdf: UploadFile | None = None
             raw_options: dict[str, str] = {}
             for name, value in form.multi_items():
                 if isinstance(value, UploadFile):
-                    if name != "file" or upload is not None:
-                        raise InvalidMultipartError("Unexpected multipart file")
-                    upload = value
-                    continue
+                    if name == "file" and upload is None:
+                        upload = value
+                        continue
+                    if allow_companion_pdf and name == "companion_pdf" and companion_pdf is None:
+                        companion_pdf = value
+                        continue
+                    raise InvalidMultipartError("Unexpected multipart file")
                 if name not in _FORM_OPTION_NAMES:
                     # FastAPI's prior Form(None) dependency dropped unrecognized
                     # text fields, and clients may depend on that (the Platform
@@ -682,8 +701,27 @@ async def parse_multipart_request(request: Request):
 
             if upload is None:
                 raise EmptyUploadError("empty filename")
+            if companion_pdf is not None:
+                from bibr.input.supported_files import file_extension_of, is_jats_extension
+
+                primary_name = upload.filename or ""
+                comp_name = companion_pdf.filename or ""
+                if not (
+                    is_jats_extension(primary_name) or file_extension_of(primary_name) == ".zip"
+                ):
+                    raise InvalidMultipartError(
+                        "companion_pdf can only be paired with a JATS XML input"
+                    )
+                if file_extension_of(comp_name) != ".pdf":
+                    raise InvalidMultipartError("companion_pdf must have a .pdf filename")
+                if b"%PDF-" not in await companion_pdf.read(1024):
+                    raise InvalidMultipartError("companion_pdf must contain a PDF")
+                await companion_pdf.seek(0)
             options = _validate_upload_options(raw_options)
-            yield upload, options
+            if allow_companion_pdf:
+                yield upload, companion_pdf, options
+            else:
+                yield upload, options
         finally:
             try:
                 if form is not None:
@@ -701,17 +739,52 @@ async def parse_multipart_request(request: Request):
         raise
 
 
+async def persist_upload_pair(
+    store: UploadStore,
+    upload: UploadFile,
+    companion_pdf: UploadFile | None = None,
+) -> StoredUpload:
+    """Persist primary upload and optional companion PDF under combined size bounds."""
+    stored = await store.persist(upload)
+    if companion_pdf is None:
+        return stored
+    comp_stored: StoredUpload | None = None
+    try:
+        comp_stored = await store.persist(companion_pdf)
+        if stored.size + comp_stored.size > store.max_size:
+            raise UploadTooLargeError("Combined upload exceeds max file size")
+    except BaseException:
+        await store.remove(stored.upload_id)
+        if comp_stored is not None:
+            await store.remove(comp_stored.upload_id)
+        raise
+    return StoredUpload(
+        upload_id=stored.upload_id,
+        filename=stored.filename,
+        size=stored.size,
+        sha256_hex=stored.sha256_hex,
+        companion_upload_id=comp_stored.upload_id,
+        companion_filename=comp_stored.filename,
+        companion_size=comp_stored.size,
+        companion_sha256_hex=comp_stored.sha256_hex,
+    )
+
+
 async def persist_multipart_request(
     request: Request,
     store: UploadStore,
 ) -> tuple[StoredUpload, dict[str, str]]:
-    """Parse and persist one upload, closing its original spool before return."""
+    """Parse and persist one upload (plus optional companion PDF), closing spools before return."""
     from bibr.serve.admission import release_spool_slot
 
     stored: StoredUpload | None = None
     try:
-        async with parse_multipart_request(request) as (upload, options):
-            stored = await store.persist(upload)
+        async with parse_multipart_request(request, allow_companion_pdf=True) as (
+            upload,
+            companion_pdf,
+            options,
+        ):
+            stored = await persist_upload_pair(store, upload, companion_pdf)
         # The body is on disk and Starlette's spool is closed, so this request
         # no longer occupies the resource the admission gate bounds. Hand the
         # slot back before the pipeline runs, or a saturated pipeline would
@@ -721,6 +794,8 @@ async def persist_multipart_request(
     except BaseException:
         if stored is not None:
             await store.remove(stored.upload_id)
+            if stored.companion_upload_id is not None:
+                await store.remove(stored.companion_upload_id)
         raise
 
 
@@ -851,7 +926,7 @@ class InferenceDispatchTracker:
         self._store = store
         self._worker_restarting = worker_restarting
         self._tasks: set[asyncio.Task[Any]] = set()
-        self._owned_uploads: dict[asyncio.Task[Any], str | None] = {}
+        self._owned_uploads: dict[asyncio.Task[Any], tuple[str | None, str | None]] = {}
         self._closed = False
 
     @property
@@ -874,10 +949,12 @@ class InferenceDispatchTracker:
         *,
         admission: UploadAdmission | None = None,
     ) -> Any:
-        # Dispatch may mutate its descriptor. Always release the original upload.
+        # Dispatch may mutate its descriptor. Always release both uploads.
         upload_id = _canonical_upload_id(descriptor.get("upload_id"))
+        companion_upload_id = _canonical_upload_id(descriptor.get("companion_upload_id"))
         if self._closed:
             await self._remove_upload(upload_id)
+            await self._remove_upload(companion_upload_id)
             raise RuntimeError("inference dispatch tracker is closed")
 
         async def _run() -> Any:
@@ -885,10 +962,11 @@ class InferenceDispatchTracker:
                 return await self._dispatch(descriptor)
             finally:
                 await self._remove_upload(upload_id)
+                await self._remove_upload(companion_upload_id)
 
         task = asyncio.create_task(_run(), name="bibr-inference-dispatch")
         self._tasks.add(task)
-        self._owned_uploads[task] = upload_id
+        self._owned_uploads[task] = (upload_id, companion_upload_id)
         release_inflight = admission.detach_inflight() if admission is not None else None
 
         def _release_ownership(done_task: asyncio.Task[Any]) -> None:
@@ -921,8 +999,9 @@ class InferenceDispatchTracker:
         )
 
     async def discard(self, descriptor: Mapping[str, object]) -> None:
-        """Remove an upload descriptor that will never be dispatched."""
+        """Remove an upload descriptor (and any companion PDF) that will never be dispatched."""
         await self._remove_upload(_canonical_upload_id(descriptor.get("upload_id")))
+        await self._remove_upload(_canonical_upload_id(descriptor.get("companion_upload_id")))
 
     async def wait_closed_tasks(self) -> None:
         tasks = tuple(self._tasks)
@@ -934,14 +1013,19 @@ class InferenceDispatchTracker:
             return
         self._closed = True
         tasks = tuple(self._tasks)
-        upload_ids = tuple(self._owned_uploads[task] for task in tasks)
+        owned_ids = [
+            uid
+            for pair in (self._owned_uploads[task] for task in tasks)
+            for uid in pair
+            if uid is not None
+        ]
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        if upload_ids:
+        if owned_ids:
             cleanup_results = await asyncio.gather(
-                *(self._remove_upload(upload_id) for upload_id in upload_ids),
+                *(self._remove_upload(upload_id) for upload_id in owned_ids),
                 return_exceptions=True,
             )
             for result in cleanup_results:

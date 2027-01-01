@@ -77,6 +77,11 @@ no LLM and no API key.
   about 8 seconds on a small NVIDIA card and about a minute on a laptop without one.
   Word, JATS, HTML and ePub files need no OCR.
 
+Have the publisher's XML? Run `bibr chew paper.nxml -o paper.json`.
+Add `--pdf paper.pdf --region-meta` to locate matching sentences on the PDF.
+See [JATS, BITS and article bundles](docs/guides/library.md#jats-bits-and-article-bundles)
+for supported formats and limits.
+
 ## What you get
 
 Running `bibr inspect sample.json` on the bundled sample gives this summary.

@@ -84,7 +84,7 @@ async def test_real_jats_fixture_loads_as_pipeline_input():
         "for innovation"
     )
     assert fs.contents.preparsed_metadata.doi == "10.1093/nar/gku1061"
-    assert len(fs.contents.sections) == 33
+    assert len(fs.contents.sections) == 34  # Root + native ABSTRACT + 32 body/back sections
     assert len(fs.contents.figures) == 3
     # Box 1's inner <sec> inside <boxed-text> is recovered, not dropped.
     assert "The four routes of article deposition into Europe PMC" in [
@@ -101,3 +101,29 @@ async def test_native_parse_failure_sets_error():
     assert fs.error is not None
     assert fs.error_code == "parse_failed"
     assert fs.failed_stage == "jats"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["local", "disabled", "upload", "mcp", "stdin"])
+async def test_sibling_raster_access_requires_local_file_and_opt_in(tmp_path, source):
+    from contextlib import nullcontext
+
+    from bibr.pipeline.stages.jats import without_sibling_images
+
+    directory = tmp_path / ("bibr-stdin-test" if source == "stdin" else "data")
+    directory.mkdir()
+    xml = b'<article><body><fig><label>Figure 1</label><graphic href="plot.png"/></fig></body></article>'
+    path = directory / "paper.nxml"
+    path.write_bytes(xml)
+    state = FileState(path=path, caller_bytes=xml if source == "upload" else None)
+    state.pdf_bytes = xml
+    ctx = _ctx([state])
+    ctx.config = RunConfig(include_figures=source != "disabled")
+    await ValidateStage().run(ctx)
+    with (
+        patch("bibr.input.jats_native.load_local_graphic_asset", return_value=None) as load,
+        without_sibling_images() if source == "mcp" else nullcontext(),
+    ):
+        await JatsHandlingStage().run(ctx)
+    assert state.error is None
+    assert load.call_count == int(source == "local")

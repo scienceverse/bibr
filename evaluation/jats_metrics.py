@@ -51,16 +51,18 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import unicodedata
 from collections import Counter, OrderedDict, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from html.entities import html5 as _HTML5_ENTITIES
+from html.entities import name2codepoint as _HTML4_ENTITIES
 from pathlib import Path
 from typing import Any
 
+from lxml import etree as _lxml_etree
 from lxml import html as lxml_html
 
-from bibr.input.xml_entities import parse_xml
-from evaluation.grobid_tei import TEI_NS, TEI_SUFFIX
 from evaluation.jats_statements import (
     _letter_run_counts,
     after_heading,
@@ -99,7 +101,74 @@ from evaluation.jats_text import (
 )
 from evaluation.paper_shares import count_papers
 
-JATS_METRICS_VERSION = 4
+# Avoid importing the TEI converter here. It depends on the native XML reader.
+TEI_NS = "http://www.tei-c.org/ns/1.0"
+TEI_SUFFIX = ".grobid.tei.xml"
+JATS_METRICS_VERSION = 5
+JATS_XML_ONLY_METRICS_VERSION = 1
+
+# Independent oracle XML parser — intentionally decoupled from bibr.input.xml_entities
+# so a parsing bug in bibr cannot hide on both sides of the benchmark.
+_ORACLE_DTD = "\n".join(
+    f"<!ATTLIST {r} "
+    'xmlns:xlink CDATA "http://www.w3.org/1999/xlink" '
+    'xmlns:mml CDATA "http://www.w3.org/1998/Math/MathML" '
+    'xmlns:ali CDATA "http://www.niso.org/schemas/ali/1.0/" '
+    'xmlns:xsi CDATA "http://www.w3.org/2001/XMLSchema-instance">'
+    for r in ("article", "book", "book-part-wrapper", "book-part", "pmc-articleset", "OAI-PMH")
+)
+
+
+class _OracleDtdResolver(_lxml_etree.Resolver):
+    def resolve(self, _url, _pubid, context):
+        return self.resolve_string(_ORACLE_DTD, context)
+
+
+def parse_oracle_xml(data: bytes) -> Any:
+    """Read the answer key without calling the importer or loading external resources."""
+    parser = _lxml_etree.XMLParser(
+        resolve_entities=False, no_network=True, load_dtd=True, attribute_defaults=True
+    )
+    parser.resolvers.add(_OracleDtdResolver())
+    try:
+        root = _lxml_etree.fromstring(data, parser)
+    except _lxml_etree.XMLSyntaxError as exc:
+        # Some exports omit both the DTD and the namespace declarations it supplied.
+        # Only retry this particular syntax failure. A second DOCTYPE is invalid XML.
+        if not any(
+            err.type_name in {"NS_ERR_UNDEFINED_NAMESPACE", "ERR_UNDECLARED_ENTITY"}
+            for err in parser.error_log
+        ):
+            raise
+        codec = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+        try:
+            source = data.decode(codec)
+        except UnicodeError:
+            raise exc from None
+        source = re.sub(r"^<\?xml\s+.*?\?>", "", source, count=1, flags=re.DOTALL)
+        source = '<!DOCTYPE article SYSTEM "urn:oracle:jats-ns">' + source
+        root = _lxml_etree.fromstring(source.encode(), parser)
+
+    # Replace unresolved nodes using standard character tables only. A declared
+    # entity's value, including any external resource, must never be expanded.
+    for node in list(root.iter(_lxml_etree.Entity)):
+        name = node.name
+        value = _HTML5_ENTITIES.get(name + ";")
+        if value is None and name.startswith("b."):
+            greek = _HTML5_ENTITIES.get(name[2:] + ";", "")
+            if len(greek) == 1:
+                value = unicodedata.normalize("NFKC", greek)
+        if value is None and name in _HTML4_ENTITIES:
+            value = chr(_HTML4_ENTITIES[name])
+        suffix = (value or f"&{name};") + (node.tail or "")
+        previous, parent = node.getprevious(), node.getparent()
+        if previous is None:
+            parent.text = (parent.text or "") + suffix
+        else:
+            previous.tail = (previous.tail or "") + suffix
+        parent.remove(node)
+    return root
+
 
 TEI = f"{{{TEI_NS}}}"
 # Measure -> (section_type of the export, field in the export's metadata, types in the XML)
@@ -238,8 +307,93 @@ def _own_text(element: Any, name: str) -> str:
     return next((text(child) for child in element if local(child) == name), "")
 
 
+def _cals_markup_grid(tgroup: Any) -> Grid | None:
+    """Build a :class:`Grid` from an OASIS/CALS ``<tgroup>`` element."""
+    colspec_map: dict[str, int] = {}
+    spanspec_map: dict[str, tuple[str, str]] = {}
+    seq = 0
+    for child in tgroup:
+        tag = local(child)
+        if tag == "colspec":
+            seq += 1
+            cname = (child.get("colname") or "").strip()
+            raw_num = (child.get("colnum") or "").strip()
+            cnum = span(raw_num) if raw_num else seq
+            seq = cnum
+            if cname:
+                colspec_map[cname] = cnum
+        elif tag == "spanspec":
+            sname = (child.get("spanname") or "").strip()
+            nst = (child.get("namest") or "").strip()
+            nend = (child.get("nameend") or "").strip()
+            if sname and nst:
+                spanspec_map[sname] = (nst, nend)
+    rows_els = [r for r in tgroup.iter("{*}row") if not is_inside(r, frozenset({"entrytbl"}))]
+    if not rows_els:
+        return None
+    head = sum(1 for r in rows_els if local(r.getparent()) == "thead")
+    parsed_rows: list[list[tuple[int, int, str]]] = []
+    for row in rows_els:
+        entries = [c for c in row if local(c) in ("entry", "entrytbl")]
+        row_out: list[tuple[int, int, str]] = []
+        for entry in entries:
+            raw_more = (entry.get("morerows") or "").strip()
+            rspan = span(raw_more) + 1 if raw_more.strip("0") else 1
+            sname = (entry.get("spanname") or "").strip()
+            namest = (entry.get("namest") or "").strip()
+            nameend = (entry.get("nameend") or "").strip()
+            if sname and not namest and sname in spanspec_map:
+                namest, nameend = spanspec_map[sname]
+            cspan = 1
+            if namest and namest in colspec_map:
+                s_col = colspec_map[namest]
+                e_col = colspec_map.get(nameend) if nameend else None
+                if e_col is not None and e_col >= s_col:
+                    cspan = span(str(e_col - s_col + 1))
+            row_out.append((rspan, cspan, text(entry, raised="^")))
+        parsed_rows.append(row_out)
+    return make_grid(parsed_rows, head)
+
+
+def _select_oracle_tables(wrap: Any) -> list[Any]:
+    """Select table/tgroup elements from *wrap*, picking at most ONE per ``<alternatives>``."""
+    selected: list[Any] = []
+
+    def _walk(node: Any) -> None:
+        for child in node:
+            tag = local(child)
+            if not tag or tag == "table-wrap-foot":
+                continue
+            if tag == "alternatives":
+                tables = [
+                    c for c in child.iter("{*}table") if any(local(d) == "tr" for d in c.iter())
+                ]
+                if tables:
+                    selected.append(tables[0])
+                else:
+                    tgroups = [
+                        c
+                        for c in child.iter("{*}tgroup")
+                        if any(local(d) == "row" for d in c.iter())
+                    ]
+                    if tgroups:
+                        selected.append(tgroups[0])
+            elif tag == "table":
+                if any(local(d) == "tr" for d in child.iter()):
+                    selected.append(child)
+                else:
+                    selected.extend(child.iter("{*}tgroup"))
+            elif tag == "tgroup":
+                selected.append(child)
+            else:
+                _walk(child)
+
+    _walk(wrap)
+    return selected
+
+
 def _key_tables(article: Any) -> list[PaperTable]:
-    """The tables. One that is only a picture has no grid."""
+    """The tables (XHTML or CALS, deduplicated across ``<alternatives>``)."""
     tables = []
     for wrap in article.iter("{*}table-wrap"):
         if is_inside(wrap, _OTHER_ARTICLE | {"supplementary-material"}) or is_inside_unprinted(
@@ -247,7 +401,12 @@ def _key_tables(article: Any) -> list[PaperTable]:
         ):
             continue
         table = PaperTable(table_number(_own_text(wrap, "label")))
-        for element in wrap.iter("{*}table"):
+        for element in _select_oracle_tables(wrap):
+            if local(element) == "tgroup":
+                grid = _cals_markup_grid(element)
+                if grid is not None:
+                    table.grids.append(grid)
+                continue
             rows = list(element.iter("{*}tr"))
             head = _header_rows(rows)
             if not head:  # Ubiquity marks header rows by their cells (th) alone
@@ -333,20 +492,35 @@ def _key_statements(article: Any) -> dict[str, list[tuple[str, str]]]:
     return out
 
 
+def _unwrap_oracle_root(root: Any) -> Any:
+    """Return the effective ``<article>`` or BITS ``<book-part>`` root."""
+    tag = local(root)
+    if tag in ("article", "book-part"):
+        return root
+    found = next(root.iter("{*}article"), None)
+    if found is not None:
+        return found
+    found_bp = next(root.iter("{*}book-part"), None)
+    if found_bp is not None:
+        return found_bp
+    return root
+
+
 def read_key(root: Any, page: str) -> Answers:
     """The answers of one paper. *page* is the text of its PDF, to tell what is printed."""
-    article = root if local(root) == "article" else next(root.iter("{*}article"))
+    article = _unwrap_oracle_root(root)
     out = Answers()
     asked: list[Any] = []  # elements of the running text
     free: list[Any] = []  # those whose numbers are not asked for
     for part in article:
-        if local(part) == "front":
+        if local(part) in ("front", "book-part-meta"):
             for abstract in part.iter("{*}abstract", "{*}trans-abstract"):
                 if is_inside_unprinted(abstract):
                     continue
-                main = local(abstract) == "abstract" and not abstract.get("abstract-type")
+                atype = (abstract.get("abstract-type") or "").strip().lower()
+                main = local(abstract) == "abstract" and atype in ("", "standard")
                 (asked if main else free).append(abstract)
-        elif local(part) in ("body", "back", "floats-group"):
+        elif local(part) in ("body", "named-book-part-body", "back", "floats-group"):
             asked.append(part)
     apart = frozenset({"table-wrap", "supplementary-material"})
     free += [
@@ -1115,6 +1289,27 @@ def differences(measure: str, asked: Answers, given: Answers) -> list[str]:
     return [f"lost {x}" for x in lost.elements()] + [f"extra {x}" for x in extra.elements()]
 
 
+def xml_inputs(raw: Path, ids: Path | None, *, flat: bool) -> dict[str, Path]:
+    """With a manifest, look up only its entries, even in a mixed input directory."""
+    if ids is not None:
+        files: dict[str, Path] = {}
+        for name in ids.read_text(encoding="utf-8").split():
+            if name in {".", ".."} or Path(name).name != name or "\\" in name:
+                raise ValueError("Expected one basename per line")
+            candidates = [raw / name / "jats.xml"]
+            if flat:
+                candidates.extend(raw / f"{name}.{ext}" for ext in ("xml", "nxml", "jats"))
+            files[name] = next((p for p in candidates if p.is_file()), candidates[0])
+        return files
+
+    files = {path.parent.name: path for path in sorted(raw.glob("*/jats.xml"))}
+    if flat:
+        for ext in ("*.xml", "*.nxml", "*.jats"):
+            for path in sorted(raw.glob(ext)):
+                files.setdefault(path.stem, path)
+    return files
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("raw", type=Path, help="Folder with <id>/jats.xml and <id>/paper.pdf")
@@ -1123,42 +1318,49 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tei", type=Path, help=f"GROBID's TEI files (<id>{TEI_SUFFIX})")
     parser.add_argument("--ids", type=Path, help="Score only these papers, one id per line")
     parser.add_argument(
+        "--xml-only",
+        action="store_true",
+        help="Score XML imports without requiring paper.pdf (accepts <id>/jats.xml or <id>.{xml,nxml,jats}); "
+        "versioned separately as metric_family='jats_xml_only'.",
+    )
+    parser.add_argument(
         "--show", help="Print what is wrong in this measure, for example cell_named"
     )
     args = parser.parse_args(argv)
 
-    ids = sorted(p.parent.name for p in args.raw.glob("*/jats.xml"))
-    if args.ids:
-        ids = args.ids.read_text(encoding="utf-8").split()
+    xml_by_id = xml_inputs(args.raw, args.ids, flat=args.xml_only)
+    ids = sorted(xml_by_id)
     per_paper, missing = {}, []
     for paper in ids:
-        folder = args.raw / paper
-        asked = read_key(
-            parse_xml((folder / "jats.xml").read_bytes()), pdf_text(folder / "paper.pdf")
-        )
+        xml_path = xml_by_id.get(paper) or (args.raw / paper / "jats.xml")
+        pdf_path = args.raw / paper / "paper.pdf"
+        page_str = "" if args.xml_only else pdf_text(pdf_path)
+        asked = read_key(parse_oracle_xml(xml_path.read_bytes()), page_str)
         files = [args.predictions / f"{paper}.json"]
         if args.tei:
             files.append(args.tei / f"{paper}{TEI_SUFFIX}")
         if all(f.is_file() for f in files):
             export = json.loads(files[0].read_text(encoding="utf-8"))
-            tei = parse_xml(files[1].read_bytes()) if args.tei else None
+            tei = parse_oracle_xml(files[1].read_bytes()) if args.tei else None
         else:
             missing.append(paper)
-            export, tei = {}, parse_xml(b"<TEI/>") if args.tei else None
+            export, tei = {}, parse_oracle_xml(b"<TEI/>") if args.tei else None
         given = read_prediction(export, tei, asked)
         per_paper[paper] = score(asked, given)
         for line in differences(args.show, asked, given) if args.show else []:
             print(f"{paper}: {line}")
 
     summary = summarise(per_paper)
-    report = {
-        "metric_family": "jats",
+    report: dict[str, Any] = {
+        "metric_family": "jats_xml_only" if args.xml_only else "jats",
         "jats_metrics_version": JATS_METRICS_VERSION,
         "missing": missing,
         "recall_only": sorted(RECALL_ONLY),
         "summary": summary,
         "per_paper": per_paper,
     }
+    if args.xml_only:
+        report["jats_xml_only_metrics_version"] = JATS_XML_ONLY_METRICS_VERSION
     args.output.write_text(json.dumps(report, indent=1), encoding="utf-8")
     print(f"{len(ids)} papers, {len(missing)} without a prediction")
     print(f"{'measure':12} {'found':>7} {'right':>7} {'papers':>7} {'no mistake':>11}")

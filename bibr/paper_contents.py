@@ -879,6 +879,10 @@ class PaperSection:
     footnote_label: str | None = None
     # JATS may print a section number separately from the heading.
     section_label: str | None = None
+    # Transient, never serialized: True when JATS/BITS XML explicitly declared
+    # this section's semantic type (@sec-type, <abstract>, <notes notes-type>,
+    # <ack>, <app>, <ref-list>). Scoped strictly to XML; HTML/ePub stay False.
+    native_type_authoritative: bool = field(default=False, repr=False, kw_only=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -888,6 +892,7 @@ class NativeReferenceAnchor:
     position: int  # 1-based position across all ref-lists
     list_id: int  # position of the first direct <ref> in this <ref-list>
     label: str  # explicit <label>, empty when omitted
+    doi: str | None = field(default=None, kw_only=True)  # tagged in an otherwise plain citation
 
 
 @dataclass
@@ -1040,6 +1045,8 @@ class PaperTable:
     _in_paragraph: bool = field(default=False)
     # Number of printed header rows (``<thead>`` rows) flattened into contents[0].
     header_rows: int | None = field(default=None, kw_only=True)
+    # Additional leading <th> rows in a JATS frame without a <thead>.
+    _header_rows_in_data: int = field(default=0, kw_only=True, repr=False)
     parts: list[PaperTablePart] = field(default_factory=list)
     # Printed label without the word ("3", "3.1", "S2", "IV"), from the
     # caption (``bibr.structure.float_labels``); in-text mentions resolve by it.
@@ -1059,12 +1066,15 @@ class PaperTable:
         header-only frame (columns, no rows) yields just ``[headers_row]``;
         only a column-less frame yields ``[]``.
         """
-        from bibr.ocr.table_headers import flatten_dataframe_columns
+        from bibr.ocr.table_headers import flatten_dataframe_columns, flatten_header_levels
 
         if len(self.df.columns) == 0:
             return []
         headers = flatten_dataframe_columns(self.df.columns)
         data = [[str(v) for v in row] for row in self.df.values.tolist()]
+        if extra := self._header_rows_in_data:
+            headers = flatten_header_levels([headers, *data[:extra]])
+            data = data[extra:]
         return [headers] + data
 
 
@@ -1365,6 +1375,9 @@ class PaperContents:
     # PostParse (``DocumentLayer.columns_freed``). Keyword-only so positional
     # callers and the receipt staying last are unaffected; never exported.
     document: DocumentLayer | None = field(default=None, compare=False, repr=False, kw_only=True)
+    # Transient, never serialized: True strictly for JATS/BITS XML inputs so
+    # XML-authoritative section/hierarchy rules never affect HTML, ePub, DOCX, or PDF.
+    native_xml_authoritative: bool = field(default=False, repr=False, kw_only=True)
     # The running heads that print the paper's volume and pages
     # (``bibr.extract.page_head_citation``), used by the identity stage for
     # what the labelled citation line does not give.

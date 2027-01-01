@@ -71,11 +71,18 @@ _COMPARATORS = {
 _VALUE_CONTINUES = r"(?!\d|\.\d|[−–‐‑-]\s*[\d⁰¹²³⁴⁵⁶⁷⁸⁹])"
 _SUP_VALUE_CONTINUES = r"(?!\d|\.\d|[⁰¹²³⁴⁵⁶⁷⁸⁹]|[−–‐‑-]\s*[\d⁰¹²³⁴⁵⁶⁷⁸⁹])"
 _UNICODE_SUP_DIGITS = frozenset("⁰¹²³⁴⁵⁶⁷⁸⁹")
+_TO_SUBSCRIPT = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
 
 
 @functools.lru_cache(maxsize=512)
 def equation_pattern(
-    lhs: str, df: str | None, comp: str, rhs: str, *, fused_lhs: bool = False
+    lhs: str,
+    df: str | None,
+    comp: str,
+    rhs: str,
+    *,
+    fused_lhs: bool = False,
+    native_xml: bool = False,
 ) -> re.Pattern[str] | None:
     """Pattern for one parsed expression as it may be printed, e.g. ``t(28) = 2.10``.
 
@@ -90,6 +97,8 @@ def equation_pattern(
     if not lhs_tokens or not comp.strip() or not rhs_tokens:
         return None
     lhs_p = r"\s+".join(re.escape(token) for token in lhs_tokens)
+    if native_xml and re.fullmatch(r"BF[0-9]+", lhs):
+        lhs_p = rf"(?:{lhs_p}|{lhs.translate(_TO_SUBSCRIPT)})"
     if fused_lhs:
         # Collapse spaces or inline-math underscores that late clean-up removed
         # ("η p 2" -> "ηp2", "$η_p²$" -> "ηp²", "$p_FWE$" -> "pFWE").
@@ -120,6 +129,15 @@ def equation_pattern(
             df_p = rf"(?:\s*[(\[]\s*{df_inner.pattern}\s*[)\]]|\s*{df_inner.pattern})"
         else:
             df_p = rf"\s*[(\[]\s*{df_inner.pattern}\s*[)\]]"
+        # Native XML preserves subscript degrees of freedom in the sentence
+        # while the structured field contains ordinary decimal digits.
+        if (
+            native_xml
+            and re.fullmatch(r"[0-9.,\s]+", df)
+            and re.fullmatch(r"(?:[Δ∆]\s?)?(?:[tFrH]|[χX]\s?[²2])", lhs.strip())
+        ):
+            subscript = df_inner.pattern.translate(_TO_SUBSCRIPT)
+            df_p = rf"(?:{df_p}|\s*{subscript})"
     tail = _SUP_VALUE_CONTINUES if rhs_tokens[-1][-1] in _UNICODE_SUP_DIGITS else _VALUE_CONTINUES
     return re.compile(rf"{lhs_p}{df_p}\s*{comp_p}\s*{rhs_p}{tail}")
 
@@ -321,7 +339,9 @@ def url_span(locator: SpanLocator, link, href: str, *, text_id: int | None = Non
     )
 
 
-def equation_span(locator: SpanLocator, eq, *, text_id: int | None = None) -> Span | None:
+def equation_span(
+    locator: SpanLocator, eq, *, text_id: int | None = None, native_xml: bool = False
+) -> Span | None:
     """Span of one parsed expression located by its printed components.
 
     A name with spaces that is not printed with them is looked for printed
@@ -339,10 +359,12 @@ def equation_span(locator: SpanLocator, eq, *, text_id: int | None = None) -> Sp
     key = "\x1f".join((eq.lhs, eq.df or "", eq.comp, eq.rhs))
 
     def as_parsed():
-        return equation_pattern(eq.lhs, eq.df, eq.comp, eq.rhs)
+        return equation_pattern(eq.lhs, eq.df, eq.comp, eq.rhs, native_xml=native_xml)
 
     def fused():
-        return equation_pattern(eq.lhs, eq.df, eq.comp, eq.rhs, fused_lhs=True)
+        return equation_pattern(
+            eq.lhs, eq.df, eq.comp, eq.rhs, fused_lhs=True, native_xml=native_xml
+        )
 
     collapsible = len(eq.lhs.split()) > 1 or "_" in eq.lhs
     span = locator.locate(tid, key, as_parsed)

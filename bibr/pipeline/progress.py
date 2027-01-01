@@ -32,10 +32,12 @@ STAGES: list[str] = [
 
 def stages_for_files(stages: Iterable[str], files: Iterable[Path]) -> list[str]:
     """Omit input-specific work for formats absent from a chunk."""
-    extensions = {path.suffix.lower() for path in files}
+    from bibr.input.supported_files import JATS_ALL_EXTENSIONS, file_extension_of
+
+    extensions = {file_extension_of(path) for path in files}
     input_stages = {
         "docx": {".docx"},
-        "jats": {".xml"},
+        "jats": set(JATS_ALL_EXTENSIONS) | {".zip"},
         "html": {".html", ".htm", ".epub"},
         "layout": {".pdf"},
         "ocr": {".pdf"},

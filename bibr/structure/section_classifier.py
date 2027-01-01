@@ -409,6 +409,7 @@ def type_case_reports(sections: Iterable[PaperSection]) -> None:
         if (
             text_began
             and section.level > 0
+            and not getattr(section, "native_type_authoritative", False)
             and section.section_type != CanonicalSection.ABSTRACT
             and _CASE_REPORT_RE.fullmatch(header)
         ):

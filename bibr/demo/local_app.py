@@ -29,7 +29,7 @@ from urllib.parse import quote
 
 import gradio as gr
 
-from bibr.input.supported_files import SUPPORTED_EXTENSIONS
+from bibr.input.supported_files import SUPPORTED_EXTENSIONS, file_extension_of, file_stem_of
 from bibr.pipeline.context import MemoryMode, RefParseStrategy
 
 if TYPE_CHECKING:
@@ -366,7 +366,7 @@ async def _process_upload(
     # Use the same in-memory input as the HTTP API. The parser needs the extension
     # but no stage (including a failing OCR stage) needs the user's filename.
     path = Path(file_path)
-    suffix = path.suffix.lower()
+    suffix = file_extension_of(path)
     if suffix not in SUPPORTED_EXTENSIONS:
         raise _ShownError("Unsupported file", f"Choose a {_FORMATS_TEXT} file.")
     try:
@@ -376,7 +376,7 @@ async def _process_upload(
     paper = await pipeline.process_file(f"upload{suffix}", content=content, progress=progress)
     # Restore the normal source and stem-based ID only in this user's export.
     paper["source"]["file_name"] = path.name
-    paper["paper_id"] = path.stem
+    paper["paper_id"] = file_stem_of(path)
     return paper
 
 

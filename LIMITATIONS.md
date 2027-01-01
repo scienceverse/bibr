@@ -369,6 +369,14 @@ Less is known about performance on:
   own markup. The benchmark sets are PDF-only, so field coverage for these inputs
   is less measured.
 
+- JATS and BITS inputs must describe one article or chapter. A publisher can
+  omit identifiers, supply multiple representations of a reference, or use
+  custom tags whose meaning bibr cannot infer. Check complex table spans,
+  formulas, translated abstracts and unlinked citations against the XML.
+  XML alone gives no page locations. A companion PDF can differ in pagination
+  or content. Check each highlighted passage before quoting it, especially
+  when the PDF and XML come from different versions.
+
 - Word files. Standard mode reads the title page with a model that learned from PDF
   pages (numbers in the
   [table above](#reading-the-paper-in-xl-mode-and-earlier-builds)). Check the authors

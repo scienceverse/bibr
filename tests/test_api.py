@@ -1058,7 +1058,9 @@ class _ScriptedPipeline:
                 fs.result_json = data
 
 
-@pytest.mark.parametrize("case", ["missing", "directory", "catalog", "late_corruption"])
+@pytest.mark.parametrize(
+    "case", ["missing", "directory", "catalog", "truncated", "late_corruption"]
+)
 async def test_batch_input_mapping_includes_validation_failures(tmp_path, case):
     from unittest.mock import MagicMock
 
@@ -1069,6 +1071,10 @@ async def test_batch_input_mapping_includes_validation_failures(tmp_path, case):
 
     class ValidatingPipeline(_ScriptedPipeline):
         async def process_chunk(self, file_states, progress=None):
+            if case == "late_corruption":
+                # The XML became unreadable after the two inputs were paired.
+                assert len(file_states) == 1 and file_states[0].companion_pdf_path == pdf
+                xml.write_bytes(b"<article><p>" + b"x" * 9000)
             context = PipelineContext(
                 file_states=file_states,
                 progress=NullProgress(),
@@ -1083,11 +1089,13 @@ async def test_batch_input_mapping_includes_validation_failures(tmp_path, case):
     xml.write_bytes(b"<article/>")
     if case == "directory":
         pdf.mkdir()
-    elif case in {"catalog", "late_corruption"}:
+    elif case in {"catalog", "truncated", "late_corruption"}:
         pdf.write_bytes((Path(__file__).parent / "fixtures/native_text_sample.pdf").read_bytes())
         if case == "catalog":
             xml.write_bytes(b"<?xml version='1.0'?><catalog><article/></catalog>")
-        else:
+        elif case == "truncated":
+            # A malformed tail already present at discovery must not hide a
+            # readable PDF behind the XML validation failure.
             xml.write_bytes(b"<article><p>" + b"x" * 9000)
 
     batch = await _process_batch(ValidatingPipeline(), [pdf, xml], batch_size=2)
@@ -1098,8 +1106,10 @@ async def test_batch_input_mapping_includes_validation_failures(tmp_path, case):
     else:
         pdf_result, xml_result = batch
         assert batch.by_input == ((pdf, pdf_result), (xml, xml_result))
-        assert pdf_result.ok is (case == "catalog")
-        assert xml_result.ok is (case != "catalog")
+        assert pdf_result.ok is (case in {"catalog", "truncated"})
+        assert xml_result.ok is (case not in {"catalog", "truncated"})
+        if case == "truncated":
+            assert xml_result.error_code == "corrupted_file"
 
 
 async def test_retry_keeps_mapping_to_the_final_paired_outcome(tmp_path):

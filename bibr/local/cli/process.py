@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal
 
 from rich.markup import escape
 
+from bibr.input.supported_files import file_stem_of
 from bibr.local.cli import ui
 from bibr.local.cli.dry_run import _dry_run_blockers, _print_dry_run_plan, announce_downloads
 from bibr.local.cli.inputs import (
@@ -482,7 +483,7 @@ def _write_chunk_results(
                 console.print(f"  [green]✓[/green] Done ({total_elapsed:.1f}s)")
                 _print_validation_line(console, fs.result_json)
         elif is_batch:
-            out_file = sink_path or output_path / f"{fs.path.stem}{output_ext}"
+            out_file = sink_path or output_path / f"{file_stem_of(fs.path)}{output_ext}"
             _write_export_file(out_file, fs.result_json)
             console.print(f"  [green]✓ {escape(fs.path.name)}[/green] → {escape(str(out_file))}")
             _print_validation_line(console, fs.result_json, out_file)
@@ -561,7 +562,7 @@ class ChunkProcessor:
                 requested_output = manifest_record.output_path
             elif self.output_path is not None:
                 requested_output = (
-                    self.output_path / f"{fp.stem}{self.output_ext}"
+                    self.output_path / f"{file_stem_of(fp)}{self.output_ext}"
                     if self.is_batch
                     else _resolve_single_output_path(self.output_path, fp, ext=self.output_ext)
                 )
@@ -706,14 +707,16 @@ async def _run_process(args) -> None:
         if is_batch or len(files) != 1:
             ui.error(
                 console,
-                "--pdf is only valid for a single JATS .xml input, not for a directory, "
+                "--pdf is only valid for a single JATS .xml, .nxml, .jats or bundle input, not for a directory, "
                 "glob, manifest, or several inputs.",
             )
             sys.exit(2)
-        if files[0].suffix.lower() != ".xml":
+        from bibr.input.supported_files import file_extension_of, is_jats_extension
+
+        if not (is_jats_extension(files[0]) or file_extension_of(files[0]) == ".zip"):
             ui.error(
                 console,
-                f"--pdf can only be paired with a JATS .xml input, got {escape(files[0].name)}.",
+                f"--pdf can only be paired with a JATS XML input, got {escape(files[0].name)}.",
             )
             sys.exit(2)
         pdf_path = Path(explicit_pdf)

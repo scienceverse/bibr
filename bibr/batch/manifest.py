@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from bibr.input.supported_files import SUPPORTED_EXTENSIONS
+from bibr.input.supported_files import SUPPORTED_EXTENSIONS, file_extension_of, file_stem_of
 
 _HASH_CHUNK = 1024 * 1024
 # File suffixes read as manifests when passed as file arguments. Anything
@@ -83,11 +83,14 @@ class Discovery:
 
 
 def is_supported(path: Path) -> bool:
-    return path.suffix.lower() in SUPPORTED_EXTENSIONS
+    return file_extension_of(path) in SUPPORTED_EXTENSIONS
 
 
 def _walk_directory(directory: Path) -> list[Path]:
-    return sorted(p for p in directory.rglob("*") if p.is_file() and is_supported(p))
+    from bibr.input.jats_bundle import filter_declared_supplements
+
+    found = sorted(p for p in directory.rglob("*") if p.is_file() and is_supported(p))
+    return filter_declared_supplements(found)
 
 
 def parse_manifest_lines(text: str) -> list[str]:
@@ -144,11 +147,13 @@ def _add_files(
     *,
     empty_source: Path | None = None,
 ) -> None:
+    from bibr.input.jats_bundle import is_jats_zip_path
+
     if not paths and empty_source is not None:
         found.empty_dirs.append(empty_source)
         return
     for path in paths:
-        if not is_supported(path):
+        if not is_supported(path) and not is_jats_zip_path(path):
             found.unsupported.append(path)
             continue
         key = path.resolve()
@@ -173,12 +178,10 @@ def discover_inputs(inputs: Sequence[str | Path]) -> Discovery:
             found.directories.append(path)
             _add_files(_walk_directory(path), found, seen, empty_source=path)
         elif path.is_file():
-            if is_supported(path):
-                _add_files([path], found, seen)
-            elif is_manifest_like(path):
+            if is_manifest_like(path):
                 _read_manifest(path, found, seen)
             else:
-                found.unsupported.append(path)
+                _add_files([path], found, seen)
         else:
             found.missing.append(str(raw))
     return found
@@ -322,7 +325,9 @@ def assign_paper_ids(
     for index, path in enumerate(files):
         if index in kept:
             continue
-        if id_key(path.stem) not in recorded_shas and (not sizes or _size(path) not in sizes):
+        if id_key(file_stem_of(path)) not in recorded_shas and (
+            not sizes or _size(path) not in sizes
+        ):
             continue
         shas[index] = sha = sha256_if_readable(path)
         for recorded_id in by_sha.get(sha or "", ()):
@@ -333,7 +338,7 @@ def assign_paper_ids(
 
     by_stem: dict[str, int] = {}
     for path in files:
-        by_stem[id_key(path.stem)] = by_stem.get(id_key(path.stem), 0) + 1
+        by_stem[id_key(file_stem_of(path))] = by_stem.get(id_key(file_stem_of(path)), 0) + 1
 
     def taken(candidate: str, sha: str | None) -> bool:
         key = id_key(candidate)
@@ -343,7 +348,7 @@ def assign_paper_ids(
 
     items: list[BatchItem] = []
     for index, path in enumerate(files):
-        stem = path.stem
+        stem = file_stem_of(path)
         paper_id = kept.get(index)
         if paper_id is None:
             key = id_key(stem)

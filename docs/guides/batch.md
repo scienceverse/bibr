@@ -43,9 +43,15 @@ Any mix of:
 | Input | Behaviour |
 |---|---|
 | a manifest text file (`.txt`, `.lst`, `.list`, `.manifest`, or no extension) | one path per line; blank lines and lines starting with `#` are ignored; relative entries resolve against the manifest's directory; a directory entry is walked recursively |
-| a directory | walked recursively for `.pdf`, `.docx`, `.xml`, `.html`/`.htm`, `.epub`, sorted |
+| a directory | walked recursively for `.pdf`, `.docx`, `.xml`, `.nxml`, `.jats`, `.tar.gz`, `.tgz`, `.html`/`.htm`, `.epub`, sorted |
 | a file | processed as given |
 | any other file | skipped with a warning (a stray binary in a shell glob never aborts the run) |
+
+Local batches pair one same-stem JATS or BITS XML file and PDF in the same
+directory by default. Use `--no-pair-pdf` to read both independently. Remote
+batches submit each file separately. Directory discovery skips declared
+supplements and ZIPs. Name a [single-article ZIP](library.md#jats-bits-and-article-bundles)
+explicitly in the command or manifest.
 
 Missing entries are reported (and counted in the dry run) but never abort the
 run. Each file gets a **`paper_id`** based on its file stem. The same id

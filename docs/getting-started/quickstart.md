@@ -89,7 +89,8 @@ bibr chew paper.pdf -o paper.json
 bibr inspect paper.json
 ```
 
-The same command reads Word (`.docx`), JATS XML, HTML and ePub files directly.
+The same command reads Word (`.docx`), [JATS/BITS XML and article bundles](../guides/library.md#jats-bits-and-article-bundles),
+HTML and ePub files directly.
 [What you get](output.md#files-next-to-the-result) explains the extra
 `.core.json` and `.receipt.json` files.
 
