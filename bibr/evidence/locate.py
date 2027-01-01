@@ -46,6 +46,7 @@ from bibr.evidence._common import (
     positive_int,
     rows_of,
     script_runs,
+    table_page_ranges,
 )
 
 __all__ = [
@@ -322,6 +323,7 @@ class LocateMatch:
     where: WhereKind
     text_id: int | None = None
     end_text_id: int | None = None
+    review_text_id: int | None = None
     start: int | None = None
     end: int | None = None
     page: int | None = None
@@ -343,6 +345,7 @@ class LocateMatch:
             "where": self.where,
             "text_id": self.text_id,
             "end_text_id": self.end_text_id,
+            "review_text_id": self.review_text_id,
             "start": self.start,
             "end": self.end,
             "page": self.page,
@@ -413,7 +416,9 @@ class _IndexedEntry:
     where: WhereKind
     text: str
     text_id: int | None = None
+    review_text_id: int | None = None
     page: int | None = None
+    end_page: int | None = None
     section_id: int | None = None
     table_id: int | None = None
     figure_id: int | None = None
@@ -553,10 +558,11 @@ class _StreamIndex:
             where=first.where,
             text_id=first.text_id,
             end_text_id=last.text_id,
+            review_text_id=first.review_text_id,
             start=start_c if offsets_ok else None,
             end=end_excl if offsets_ok else None,
             page=first.page,
-            end_page=last.page,
+            end_page=last.end_page or last.page,
             section_id=first.section_id,
             table_id=first.table_id,
             figure_id=first.figure_id,
@@ -661,7 +667,6 @@ def _build_entries(
             bib_by_text.setdefault(tid, obj_id)
 
     entries: list[_IndexedEntry] = []
-    section_first_page: dict[int, int] = {}
     has_abstract_text = False
 
     # 1. text[] rows: narrative body/abstract rows bridge contiguously across
@@ -675,10 +680,6 @@ def _build_entries(
         kind = str(row.get("kind") or "body")
         if kind == "abstract":
             has_abstract_text = True
-        sid = positive_int(row.get("section_id"))
-        page = positive_int(row.get("page_number"))
-        if sid is not None and page is not None and sid not in section_first_page:
-            section_first_page[sid] = page
         raw_text_items.append((row, txt, kind))
 
     narrative_kinds = frozenset({"body", "abstract"})
@@ -735,14 +736,16 @@ def _build_entries(
                 where="heading",
                 text=header,
                 section_id=sid,
-                page=section_first_page.get(sid) if sid is not None else None,
+                field_name="header",
             )
         )
 
     # 4. Table cells (and unlinked captions).
+    table_pages = table_page_ranges(data)
     for tbl in rows_of(data, "table"):
         tbl_id = positive_int(tbl.get("table_id"))
         page = positive_int(tbl.get("page_number"))
+        first_page, last_page = table_pages.get(tbl_id or 0, (page, page))
         sid = positive_int(tbl.get("section_id"))
         # Each row has its own offsets in the original cells joined by " | ".
         grid = tbl.get("contents")
@@ -754,7 +757,8 @@ def _build_entries(
                             where="table",
                             text=" | ".join(str(cell) for cell in cells),
                             table_id=tbl_id,
-                            page=page,
+                            page=first_page,
+                            end_page=last_page,
                             section_id=sid,
                             field_name="contents",
                             row_index=row_index,
@@ -766,7 +770,8 @@ def _build_entries(
                     where="table",
                     text=" ".join(_HTML_TAG_RE.sub(" ", tbl["html"]).split()),
                     table_id=tbl_id,
-                    page=page,
+                    page=first_page,
+                    end_page=last_page,
                     section_id=sid,
                     field_name="html",
                     verbatim_offsets=False,
@@ -863,7 +868,7 @@ def _build_entries(
                     _IndexedEntry(
                         where="review",
                         text=rtxt,
-                        text_id=positive_int(rrow.get("review_text_id")),
+                        review_text_id=positive_int(rrow.get("review_text_id")),
                     )
                 )
 
@@ -924,6 +929,10 @@ class PaperLocator:
     ) -> tuple[Literal["found", "found_punctuation_diff", "not_found"], list[LocateMatch], bool]:
         # Try verbatim normalized first, then de-LaTeXed if LaTeX markup was present.
         candidates = [text]
+        # A row copied from the Markdown view includes two border pipes.
+        row = text.strip()
+        if row.startswith("| ") and row.endswith(" |") and row.count("|") >= 3:
+            candidates.append(row[1:-1].strip().replace(r"\|", "|"))
         delatexed = _delatex(text)
         if delatexed != text:
             candidates.append(delatexed)

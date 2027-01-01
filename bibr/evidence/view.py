@@ -39,6 +39,7 @@ from bibr.evidence._common import (
     formatted_with_scripts,
     positive_int,
     rows_of,
+    table_page_ranges,
 )
 
 __all__ = [
@@ -443,12 +444,18 @@ def _escape_md_cell(value: Any) -> str:
 
 
 def _render_table_markdown(
-    tbl: Mapping[str, Any], *, caption: str, suspect_reasons: tuple[str, ...]
+    tbl: Mapping[str, Any],
+    *,
+    page: int | None,
+    end_page: int | None,
+    caption: str,
+    suspect_reasons: tuple[str, ...],
 ) -> str:
     tbl_id = positive_int(tbl.get("table_id"))
-    page = positive_int(tbl.get("page_number"))
     label = f"TBL{tbl_id}" if tbl_id is not None else "TBL"
     loc = f"{label} p.{page}" if page is not None else label
+    if end_page is not None and end_page != page:
+        loc += f"-{end_page}"
     header_line = f"[{loc}]"
     if caption:
         header_line += f" {caption}"
@@ -710,15 +717,12 @@ def content_blocks(
                 hashes = "#" * min(4, level + 1)
                 tag = f"S{sid} {stype}" if stype else f"S{sid}"
                 heading_text = f"{hashes} [{tag}] {header or stype or f'Section {sid}'}"
-                first_page = positive_int(sents[0].get("page_number"))
                 blocks.append(
                     ContentBlock(
                         provenance=prov,
                         block_id=f"S{sid}",
                         kind="heading",
                         text=heading_text,
-                        page=first_page,
-                        end_page=first_page,
                         section_id=sid,
                         section_type=stype or None,
                     )
@@ -788,8 +792,11 @@ def content_blocks(
             )
 
     if want_tables:
+        table_pages = table_page_ranges(data)
         for tbl in rows_of(data, "table"):
             tbl_id = positive_int(tbl.get("table_id"))
+            page = positive_int(tbl.get("page_number"))
+            first_page, last_page = table_pages.get(tbl_id or 0, (page, page))
             caption, caption_ids = caption_for(tbl)
             reasons = checks.suspect_tables.get(tbl_id, ()) if tbl_id is not None else ()
             blocks.append(
@@ -797,10 +804,16 @@ def content_blocks(
                     provenance=prov,
                     block_id=f"TBL{tbl_id}" if tbl_id is not None else "TBL",
                     kind="table",
-                    text=_render_table_markdown(tbl, caption=caption, suspect_reasons=reasons),
+                    text=_render_table_markdown(
+                        tbl,
+                        page=first_page,
+                        end_page=last_page,
+                        caption=caption,
+                        suspect_reasons=reasons,
+                    ),
                     text_ids=caption_ids,
-                    page=positive_int(tbl.get("page_number")),
-                    end_page=positive_int(tbl.get("page_number")),
+                    page=first_page,
+                    end_page=last_page,
                     section_id=positive_int(tbl.get("section_id")),
                     table_id=tbl_id,
                     warnings=reasons,

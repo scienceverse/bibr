@@ -147,6 +147,23 @@ def positive_int(value: Any) -> int | None:
     return value if value > 0 else None
 
 
+def table_page_ranges(data: Mapping[str, Any]) -> dict[int, tuple[int, int]]:
+    """The extent of each merged table. No individual row-to-page map exists."""
+    ranges: dict[int, tuple[int, int]] = {}
+    extraction = data.get("extraction")
+    if not isinstance(extraction, Mapping):
+        return ranges
+    for part in rows_of(extraction, "float_parts"):
+        if part.get("object_type") != "table":
+            continue
+        tid = positive_int(part.get("object_id"))
+        page = positive_int(part.get("page_number"))
+        if tid is not None and page is not None:
+            first, last = ranges.get(tid, (page, page))
+            ranges[tid] = min(first, page), max(last, page)
+    return ranges
+
+
 def script_runs(plain: str, formatted: str | None) -> list[tuple[str, str]]:
     """Return (script tag, text) runs only for balanced, round-tripping markup."""
     fallback = [("", plain)]

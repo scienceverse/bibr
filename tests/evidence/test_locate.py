@@ -489,3 +489,22 @@ def test_a_row_cannot_be_assembled_from_other_rows():
         ["Comparison cohort", "74.501", "8.112"],
     ]
     assert locate_quote(paper, "Treatment cohort | 74.501 | 8.112").status == "not_found"
+
+
+def test_merged_table_rows_show_extent_and_review_ids_stay_separate():
+    from bibr.evidence.view import content_blocks
+
+    paper = _sample_export()
+    paper["extraction"]["float_parts"] = [
+        {"object_type": "table", "object_id": 1, "page_number": page, "part_index": i}
+        for i, page in enumerate([4, 5], 1)
+    ]
+    block = next(b for b in content_blocks(paper) if b.kind == "table")
+    assert block.end_page == 5 and "[TBL1 p.4-5]" in block.text
+    result = locate_quote(paper, block.text.splitlines()[-1])
+    assert result.status == "found"
+    (hit,) = result.matches
+    assert (hit.page, hit.end_page, hit.row_index) == (4, 5, 2)
+    (review,) = locate_quote(paper, "Reviewer 2 believes", include_reviews=True).matches
+    assert review.review_text_id == 1 and review.text_id is None
+    assert locate_quote(paper, "2. Results").matches[0].page is None
