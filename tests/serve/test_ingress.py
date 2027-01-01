@@ -1277,7 +1277,8 @@ def test_extract_route_openapi_retains_multipart_contract():
         assert multipart["required"] == ["file"]
         assert multipart["additionalProperties"] is False
         # The schema documents exactly the fields the parser accepts.
-        assert set(multipart["properties"]) == {"file", *_FORM_OPTION_NAMES}
+        assert set(multipart["properties"]) == {"file", "companion_pdf", *_FORM_OPTION_NAMES}
+        assert multipart["properties"]["companion_pdf"]["format"] == "binary"
         assert "include_region_meta" in multipart["properties"]
         assert multipart["properties"]["file"]["format"] == "binary"
         assert "CROSSREF_ENRICH" in multipart["properties"]["crossref"]["description"]
@@ -1781,3 +1782,79 @@ def _close_sync(tracker, store):
 
     asyncio.run(tracker.close())
     asyncio.run(store.close())
+
+
+def test_extract_companion_pdf_handoff_limits_cleanup_and_cache_keys():
+    """Cover both file descriptors and the request identity without starting a worker."""
+    import asyncio
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from bibr.config import snapshot_settings
+    from bibr.serve.deployments.pipeline import BibrPipelineAPI
+    from bibr.serve.ingress import InferenceDispatchTracker, UploadStore, register_extract_route
+    from bibr.serve.jobs import upload_fingerprint
+
+    xml, pdf = b"<article><body/></article>", b"%PDF-1.6"
+    store = UploadStore.create(
+        max_size=len(xml) + len(pdf), spool_memory_bytes=4, stale_after_seconds=120
+    )
+    api = BibrPipelineAPI.__new__(BibrPipelineAPI)
+    api._settings = snapshot_settings()
+    api._upload_root = store.root
+    received = []
+
+    async def dispatch(descriptor):
+        received.append(await api.decode_request(descriptor))
+        return {"ok": True}
+
+    app = FastAPI()
+    tracker = InferenceDispatchTracker(dispatch=dispatch, store=store)
+    register_extract_route(app, store, tracker)
+    try:
+        with TestClient(app) as client:
+            for primary, companion, body, status in (
+                ("paper.jats", "paper.pdf", pdf, 200),
+                ("paper.nxml", "paper.pdf", pdf + b"!", 413),
+                ("paper.docx", "paper.pdf", pdf, 400),
+                ("paper.xml", "paper.html", pdf, 400),
+                ("paper.xml", "paper.pdf", b"no pdf", 400),
+            ):
+                response = client.post(
+                    "/papers/extract",
+                    files={"file": (primary, xml), "companion_pdf": (companion, body)},
+                )
+                assert response.status_code == status
+                assert not list(store.root.iterdir())
+        assert len(received) == 1
+        decoded = received[0]
+        assert decoded["content"] == xml
+        assert decoded["companion_pdf_bytes"] == pdf
+        digest = hashlib.sha256(pdf).hexdigest()
+        assert decoded["companion_pdf_hash"] == digest
+        content_hash = decoded["content_hash"]
+        digests = (None, digest, "a" * 64)
+        assert (
+            len(
+                {
+                    upload_fingerprint(content_hash, "paper.jats", {}, companion_sha256_hex=key)
+                    for key in digests
+                }
+            )
+            == 3
+        )
+        assert (
+            len(
+                {
+                    api._cache_key(
+                        content_hash, None, None, False, False, None, companion_pdf_hash=key
+                    )
+                    for key in digests
+                }
+            )
+            == 3
+        )
+    finally:
+        asyncio.run(tracker.close())
+        asyncio.run(store.close())

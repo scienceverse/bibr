@@ -82,6 +82,7 @@ from bibr.serve.ingress import (
     UploadTooLargeError,
     bounded_upload_filename,
     parse_multipart_request,
+    persist_upload_pair,
 )
 
 if TYPE_CHECKING:
@@ -652,17 +653,19 @@ def _canonical_option(name: str, value: object) -> str:
     return text.lower()
 
 
-def upload_fingerprint(sha256_hex: str, filename: str, options: Mapping[str, object]) -> str:
-    """What makes two uploads the same request: the file's sha256, name and options.
-
-    The name counts because the export carries it (``source.file_name``): a renamed
-    copy of a file runs again rather than receiving a result named after the first
-    upload. Options compare by meaning (``1``/``yes``/``true``, ``03``/``3``); an
-    option left out is not the same as its default spelled out, so such a pair just
-    runs twice.
-    """
+def upload_fingerprint(
+    sha256_hex: str,
+    filename: str,
+    options: Mapping[str, object],
+    *,
+    companion_sha256_hex: str | None = None,
+) -> str:
+    """What makes two uploads the same request: the file's sha256, name, options,
+    and optional companion PDF sha256."""
     canonical = {name: _canonical_option(name, value) for name, value in options.items()}
-    material = {"filename": filename, "options": canonical}
+    material: dict[str, object] = {"filename": filename, "options": canonical}
+    if companion_sha256_hex is not None:
+        material["companion_sha256"] = companion_sha256_hex
     return sha256_hex + ":" + json.dumps(material, sort_keys=True, separators=(",", ":"))
 
 
@@ -1030,16 +1033,22 @@ def register_job_routes(
                 await tracker.discard(descriptor)
             elif stored is not None:
                 await upload_store.remove(stored.upload_id)
+                if stored.companion_upload_id is not None:
+                    await upload_store.remove(stored.companion_upload_id)
             if job is not None:
                 await store.discard(job.job_id)
 
         try:
-            async with parse_multipart_request(request) as (upload, form_values):
+            async with parse_multipart_request(request, allow_companion_pdf=True) as (
+                upload,
+                companion_pdf,
+                form_values,
+            ):
                 # Preserve the previous capacity ordering: Starlette has parsed
                 # the admitted body, but do not make a second private copy when
                 # the process-local job queue is already full.
                 job = await store.create(filename=bounded_upload_filename(upload.filename))
-                stored = await upload_store.persist(upload)
+                stored = await persist_upload_pair(upload_store, upload, companion_pdf)
             # Upload is on disk; free the admission slot before queueing.
             release_spool_slot(request)
             descriptor = stored.to_descriptor(form_values)
@@ -1054,7 +1063,12 @@ def register_job_routes(
             dispatcher = _job_dispatcher()
             fingerprint: str | None = None
             if Settings.jobs.dedupe_inflight:
-                fingerprint = upload_fingerprint(stored.sha256_hex, job.filename, form_values)
+                fingerprint = upload_fingerprint(
+                    stored.sha256_hex,
+                    job.filename,
+                    form_values,
+                    companion_sha256_hex=stored.companion_sha256_hex,
+                )
                 duplicate_of = await _active_duplicate(dispatcher, fingerprint)
             if duplicate_of is not None:
                 # The same file with the same options is already queued or running
