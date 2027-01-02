@@ -2030,6 +2030,71 @@ def _list_heading(
 _CAPTION_MAX_GAP = 30.0
 
 
+def _separate_table_captions(
+    page: _PageText, regions: list[dict[str, Any]], min_printable_ratio: float
+) -> None:
+    """Keep a labelled line boxed with its table out of both the grid and the table crop."""
+    from bibr.ocr.native_text import _attach_bbox_pdf_pts
+    from bibr.ocr.text_layer_tables import header_below_title, ruling_lines_in_box
+    from bibr.structure.float_labels import is_bare_label, opening_label
+
+    for table in list(regions):
+        box = table.get("bbox_2d")
+        if _region_task(table) != "table" or not box or len(box) < 4 or table.get("content"):
+            continue
+        first = min(
+            (line for line in page.lines if _centre_in(line[1], box)),
+            key=lambda line: line[1][1],
+            default=None,
+        )
+        if not first or not opening_label(first[0], "table") or is_bare_label(first[0], "table"):
+            continue
+        text, line, _size = first
+        if _continues_prose(page, line, regions):
+            continue
+        # Another box may already own the line, or a separately captioned
+        # table may itself list other tables in its first column.
+        if any(
+            other is not table
+            and (bounds := other.get("bbox_2d"))
+            and (
+                _centre_in(line, bounds)
+                or (
+                    other.get("label") in _CAPTION_LABELS
+                    and bounds[0] < box[2]
+                    and bounds[2] > box[0]
+                    and max(box[1] - bounds[3], bounds[1] - box[3]) <= _CAPTION_MAX_GAP
+                    and opening_label(_read_text(page, bounds), "table")
+                )
+            )
+            for other in regions
+        ):
+            continue
+        chars = _collect_table_chars(page.chars, x0=box[0], y0=box[1], x1=box[2], y1=box[3])
+        header = header_below_title(
+            chars, _page_aspect(page), ruling_lines_in_box(page.ruling_lines, box)
+        )
+        if header is None or not 0 < header - line[3] <= _CAPTION_MAX_GAP:
+            continue
+        cut = (line[3] + header) / 2
+        title = [line[0] - 1, line[1] - 1, line[2] + 1, line[3] + 1]
+        if any(
+            ch.strip() and (y0 + y1) / 2 < cut and not _centre_in((x0, y0, x1, y1), title)
+            for ch, x0, y0, x1, y1 in chars
+        ):
+            continue
+        caption: dict[str, Any] = {"label": "figure_title", "task_type": "text", "bbox_2d": title}
+        if (
+            _fill_region(page, caption, min_printable_ratio=min_printable_ratio) != "filled"
+            or caption["content"].split() != text.split()
+        ):
+            continue
+        table["bbox_2d"] = [box[0], cut, box[2], box[3]]
+        if "_bbox_pdf_pts" in table:
+            _attach_bbox_pdf_pts(page.crop_box, [caption, table], page.rotation)
+        regions.insert(next(i for i, region in enumerate(regions) if region is table), caption)
+
+
 def _split_tables_at_captions(page: _PageText, regions: list[dict[str, Any]]) -> None:
     """Part a table's box where a caption beside it names the next table.
 
@@ -2081,6 +2146,23 @@ def _split_tables_at_captions(page: _PageText, regions: list[dict[str, Any]]) ->
 _SENTENCE_END_RE = re.compile(r"[.!?:;][)\]\"'\u201d\u2019]*\s*$")
 
 
+def _continues_prose(
+    page: _PageText, first: Sequence[float], regions: Sequence[dict[str, Any]]
+) -> bool:
+    """A line such as 'Table 2. The' may finish a sentence begun in a text box."""
+    x0, y0, _, y1 = first
+    return any(
+        abs(line[0] - x0) <= _LEFT_EDGE_TOL
+        and 0 <= y0 - line[3] <= 2 * (y1 - y0)
+        and not _SENTENCE_END_RE.search(above)
+        and any(
+            r.get("label") == "text" and r.get("bbox_2d") and _centre_in(line, r["bbox_2d"])
+            for r in regions
+        )
+        for above, line, _line_size in page.lines
+    )
+
+
 def _box_missed_captions(page: _PageText, regions: list[dict[str, Any]]) -> None:
     """Box a printed caption that layout left out, such as one alone in the margin.
 
@@ -2106,15 +2188,9 @@ def _box_missed_captions(page: _PageText, regions: list[dict[str, Any]]) -> None
     for k, (text, first, _size) in enumerate(free):
         if not (opening_label(text, "table") or opening_label(text, "figure")):
             continue
-        x0, y0, x1, y1 = first
-        if any(
-            abs(line[0] - x0) <= _LEFT_EDGE_TOL
-            and 0 <= y0 - line[3] <= 2 * (y1 - y0)
-            and not _SENTENCE_END_RE.search(above)
-            and any(_centre_in(line, r["bbox_2d"]) for r in kept if r.get("label") == "text")
-            for above, line, _line_size in page.lines
-        ):
+        if _continues_prose(page, first, kept):
             continue
+        x0, y0, x1, y1 = first
         for _text, line, _line_size in free[k + 1 :]:
             if abs(line[0] - first[0]) <= _LEFT_EDGE_TOL and 0 <= line[1] - y1 <= 1.5 * (
                 line[3] - line[1]
@@ -2289,6 +2365,7 @@ def _read_page(
 ) -> TextLayerPage:
     if page.char_count and not page.invisible:
         _repair_boxes(page, regions)
+        _separate_table_captions(page, regions, min_printable_ratio)
     committed_formula_grids: list[FormulaGridProposal] = []
     if page.char_count and not page.invisible and may_hold_formula_grid(regions):
         _recover_formula_grids_on_page(

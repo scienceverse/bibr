@@ -4929,7 +4929,11 @@ def write_optimized_model_temp(
 
         resolved = src.resolve()
         size_bytes = resolved.stat().st_size
-        fp = _model_content_fingerprint(src, resolved, size_bytes)
+        fp = _model_content_fingerprint(
+            src, resolved, size_bytes, verify_layout=target_device == "cpu"
+        )
+        if not fp:
+            return src
         model = _load_onnx(resolved)
         kind = _classify_model_kind(model_name, model)
         if kind == "generic":
@@ -4997,7 +5001,9 @@ def get_optimized_model_path(
     if _skip_model_name(low, target_device=target_device):
         return src
 
-    fp = _model_content_fingerprint(src, resolved, st.st_size)
+    fp = _model_content_fingerprint(src, resolved, st.st_size, verify_layout=target_device == "cpu")
+    if not fp:
+        return src
     use_fp16 = target_device == "cuda" and cuda_fp16_enabled()
     use_int8 = target_device == "cpu" and cpu_int8_enabled()
     is_layout = "layout" in low or not low

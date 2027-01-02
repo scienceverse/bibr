@@ -719,9 +719,11 @@ references. Their floating-point kernels give other last digits, and rounding
 to INT8 magnifies the difference. Compare two versions of bibr on the same
 machine.
 
-The layout model stays in full precision. `BIBR_LAYOUT_CPU_INT8=1` runs part
-of it in INT8 on a CPU. That is faster, but moves some regions, which can
-change text and tables. Compare representative extractions before you use it.
+The layout model uses FP32 by default. `BIBR_LAYOUT_CPU_INT8=1` runs part
+of the pinned model in INT8 on a CPU. bibr checks the model's SHA-256 even
+when a cache link points to it. The two settings use separate graph and OCR
+cache entries. INT8 can move regions and change text and tables. Compare
+representative extractions before you use it.
 
 ## Optimized model graphs
 

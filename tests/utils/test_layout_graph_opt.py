@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -9,7 +11,6 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-from bibr.utils import onnx_graph_opt
 from bibr.utils._layout_v4_calib import (
     PINNED_LAYOUT_V4_BYTES,
     PINNED_LAYOUT_V4_FINGERPRINTS,
@@ -580,45 +581,85 @@ def test_layout_v4_calib_pin_gating() -> None:
     assert get_pinned_layout_v4_qdq_ranges(any_fp, PINNED_LAYOUT_V4_BYTES + 1) is None
 
 
-@pytest.mark.parametrize("stored_as_blob", [True, False])
-@pytest.mark.parametrize(("env", "int8"), [(None, False), ("1", True)])
-def test_layout_precision_does_not_depend_on_how_the_model_is_stored(
-    stored_as_blob: bool, env: str | None, int8: bool, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("graph_cache", ["0", "1"])
+def test_layout_precision_follows_the_bytes_across_cache_links(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, graph_cache: str
 ) -> None:
-    """The HuggingFace cache and a plain ``model.onnx`` hold the same file."""
+    """Run a single eligible convolution through both CPU graph build paths."""
+    pytest.importorskip("onnxruntime")
+    from bibr.utils import _layout_v4_calib as calib
+    from bibr.utils.onnx_providers import create_session
+
+    x = "/inner/model/backbone/model/embedder/stem4/activation/Relu_output_0"
+    y = "/inner/model/backbone/model/encoder/stages.0/blocks.0/Concat_output_0"
+    shape = [1, 256, 1, 1]
+
+    def model(weight: float) -> bytes:
+        weights = np.eye(256, dtype=np.float32)[:, :, None, None]
+        # Outside the leading, middle and trailing 64 KiB of the file.
+        weights[70, 70] = weight
+        graph = _OnnxGraph(
+            name="layout",
+            nodes=[_OnnxNode("Conv", [x, "w"], [y], name="/stages.0/Conv")],
+            initializers=[_OnnxInit.from_array("w", weights)],
+            inputs=[_make_tensor_value_info(x, _DT_FLOAT, shape)],
+            outputs=[_make_tensor_value_info(y, _DT_FLOAT, shape)],
+        )
+        return _OnnxModel(opsets=[("", 17)], graph=graph).encode()
+
+    pinned, changed = model(1.0), model(2.0)
+    assert len(pinned) == len(changed)
+    sha = hashlib.sha256(pinned).hexdigest()
+    monkeypatch.setattr(calib, "PINNED_LAYOUT_V4_BYTES", len(pinned))
+    monkeypatch.setattr(calib, "PINNED_LAYOUT_V4_FINGERPRINTS", {f"sha256:{sha}"})
+    monkeypatch.setenv("BIBR_ONNX_GRAPH_OPT_FORCE_SMALL", "1")
+    monkeypatch.setenv("BIBR_ONNX_GRAPH_OPT", "1")
+    monkeypatch.setenv("BIBR_ORT_GRAPH_CACHE", graph_cache)
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("BIBR_ORT_CACHE_DIR", str(cache))
     monkeypatch.delenv("BIBR_CPU_INT8", raising=False)
     monkeypatch.delenv("BIBR_LAYOUT_CPU_INT8", raising=False)
-    if env is not None:
-        monkeypatch.setenv("BIBR_LAYOUT_CPU_INT8", env)
-    quantized: list[int] = []
-    monkeypatch.setattr(
-        onnx_graph_opt,
-        "quantize_layout_qdq_cpu",
-        lambda _graph, ranges, **_kw: quantized.append(len(ranges)) or 62,
-    )
-    fingerprints = [
-        fp for fp in PINNED_LAYOUT_V4_FINGERPRINTS if fp.startswith("blob:") == stored_as_blob
-    ]
-    assert len(fingerprints) == 1
-    model = _OnnxModel(
-        ir_version=8,
-        opsets=[("", 17)],
-        graph=_OnnxGraph(
-            name="layout",
-            nodes=[_OnnxNode("Relu", ["x"], ["y"], name="r")],
-            initializers=[],
-            inputs=[_make_tensor_value_info("x", _DT_FLOAT, [1, 3, 8, 8])],
-            outputs=[_make_tensor_value_info("y", _DT_FLOAT, [1, 3, 8, 8])],
-        ),
-    )
-    onnx_graph_opt._optimize_model_inplace(
-        model,
-        kind="layout",
-        target_device="cpu",
-        model_fingerprint=fingerprints[0],
-        model_size_bytes=PINNED_LAYOUT_V4_BYTES,
-    )
-    assert quantized == ([104] if int8 else [])
+    plain, blob = tmp_path / "model.onnx", tmp_path / ("b" * 64)
+    plain.write_bytes(pinned)
+    blob.write_bytes(pinned)
+    alias = tmp_path / "snapshot.onnx"
+    try:
+        alias.symlink_to(blob)
+    except OSError:  # Windows without permission to create symlinks
+        alias = blob
+
+    def run(path: Path) -> float:
+        session, _ = create_session(
+            path,
+            device="cpu",
+            model_name="layout",
+            cpu_intra_threads=1,
+            allow_openvino=False,
+            allow_mlx=False,
+        )
+        # INT8 clips the input at its calibrated maximum of 9.7216.
+        return float(session.run([y], {x: np.full(shape, 20, np.float32)})[0][0, 70, 0, 0])
+
+    assert run(plain) == run(alias) == 20
+    monkeypatch.setenv("BIBR_LAYOUT_CPU_INT8", "1")
+    assert 9 < run(alias) == run(plain) < 10
+    if graph_cache == "1":
+        assert len(list(cache.glob("*.onnx"))) == 2  # one per precision
+    # Neither a stale warm alias nor a file named after the pin proves identity.
+    for path in (blob, plain):
+        stat = path.stat()
+        path.write_bytes(changed)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert run(alias if path == blob else path) == 40
+    impostor = tmp_path / sha
+    impostor.write_bytes(changed)
+    assert run(impostor) == 40
+
+    # A failed identity check must never pick up the warm quantized graph.
+    blob.write_bytes(pinned)
+    assert 9 < run(alias) < 10
+    monkeypatch.setattr(hashlib, "file_digest", MagicMock(side_effect=OSError))
+    assert run(alias) == 20
 
 
 def test_layout_cpu_int8_env_cache_tags_and_lossless_path(
