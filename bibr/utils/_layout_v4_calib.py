@@ -2,8 +2,8 @@
 
 Used only when ``BIBR_LAYOUT_CPU_INT8=1`` asks for it; the default is FP32.
 
-Keyed strictly by the exact file size and content fingerprints (HuggingFace blob
-SHA and sampled blake2b digest) of the pinned PP-DocLayoutV4 ``model.onnx``. Any
+Keyed strictly by the exact file size and full SHA-256 of the pinned
+PP-DocLayoutV4 ``model.onnx``, regardless of its cache name. Any
 other checkpoint automatically skips QDQ and stays on lossless FP32.
 
 Quantized scope (62 standard group=1 Convs):
@@ -27,15 +27,9 @@ from __future__ import annotations
 #: Exact file size in bytes of the pinned PP-DocLayoutV4 ``model.onnx``.
 PINNED_LAYOUT_V4_BYTES: int = 136_727_994
 
-#: Exact content fingerprints accepted for the pinned PP-DocLayoutV4 ``model.onnx``
-#: (both HuggingFace cache blob SHA and non-blob sampled blake2b digest). They name
-#: the same file, so INT8 must not depend on how an installation stores the model:
-#: the blob SHA is the file's SHA-256, and both change with every new model pin.
+#: Only a digest of the complete file can select these calibration ranges.
 PINNED_LAYOUT_V4_FINGERPRINTS: frozenset[str] = frozenset(
-    {
-        "blob:420f12ecff506603e122a6da4de52fd408031babd6e4a5874b9beda64fa37da7",
-        "12eeefd923f3cd8298e14e47d4f3913e",
-    }
+    {"sha256:420f12ecff506603e122a6da4de52fd408031babd6e4a5874b9beda64fa37da7"}
 )
 
 #: Shared tensor name prefix stripped from :data:`PINNED_LAYOUT_V4_QDQ_RANGES`.

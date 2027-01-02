@@ -1162,6 +1162,30 @@ def test_key_changes_with_the_bibr_version(monkeypatch):
     assert ocr_cache._key(fs, cfg, _identity()) != base
 
 
+@pytest.mark.parametrize("bundle", [False, True])
+def test_cached_regions_keep_layout_precisions_separate(enabled_cache, monkeypatch, bundle):
+    from bibr.ocr.profiles import text_layer_identity
+
+    cfg, identity = RunConfig(ocr_backend="text-layer"), text_layer_identity()
+    load = ocr_cache.load_bundle if bundle else ocr_cache.load
+    for key in ("BIBR_CPU_INT8", "BIBR_LAYOUT_CPU_INT8", "BIBR_ONNX_GRAPH_OPT"):
+        monkeypatch.delenv(key, raising=False)
+    ocr_cache.store(_fs(), cfg, identity, _regions())
+    assert load(_fs(), cfg, identity)
+    monkeypatch.setenv("BIBR_LAYOUT_CPU_INT8", "1")
+    assert not load(_fs(), cfg, identity)
+    other = _fs(file_hash="def456")
+    ocr_cache.store(other, cfg, identity, _regions())
+    assert load(other, cfg, identity)
+    for key in ("BIBR_CPU_INT8", "BIBR_ONNX_GRAPH_OPT"):
+        monkeypatch.setenv(key, "0")
+        assert load(_fs(), cfg, identity)
+        assert not load(other, cfg, identity)
+        monkeypatch.delenv(key)
+    monkeypatch.delenv("BIBR_LAYOUT_CPU_INT8")
+    assert not load(other, cfg, identity)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
 def test_cache_directory_and_entries_are_owner_only(tmp_path, monkeypatch):
     # Entries hold the text of papers that may be unpublished.

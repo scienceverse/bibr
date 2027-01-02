@@ -177,6 +177,7 @@ def _key(
     from bibr.document.model import HIDDEN_TEXT_RULE
     from bibr.ocr.native_text import FURNITURE_ROUTE_RULE
     from bibr.ocr.registry import TEXT_LAYER_BACKEND
+    from bibr.utils.onnx_graph_opt import graph_opt_enabled, layout_cpu_int8_enabled
 
     default_min_success_rate = OcrOptions.model_fields["min_success_rate"].default
 
@@ -284,6 +285,9 @@ def _key(
         # of the two pairs runs, so the two runtimes never share an entry.
         f"layout_onnx_model_id={layout.onnx_model_id}",
         f"layout_onnx_revision={layout.onnx_revision}",
+        # A cache hit skips layout entirely. Older entries did not record
+        # precision and may hold regions from either graph.
+        f"layout_cpu_int8={int(graph_opt_enabled() and layout_cpu_int8_enabled())}",
         f"ml_runtime={effective.ml.runtime}",
         f"ocr_paddle_model={effective.ocr.paddle_model}",
         f"ocr_paddle_revision={effective.ocr.paddle_revision}",

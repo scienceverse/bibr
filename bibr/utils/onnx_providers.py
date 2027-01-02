@@ -1159,12 +1159,24 @@ _MIN_DEFAULT_CACHE_BYTES = 1_048_576
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 
 
-def _model_content_fingerprint(model_path: Path, resolved: Path, size: int) -> str:
-    """Fast content fingerprint for a model file (0-I/O for HF content-addressed blobs).
+def _model_content_fingerprint(
+    model_path: Path, resolved: Path, size: int, *, verify_layout: bool = False
+) -> str:
+    """Content fingerprint shared by the graph caches and layout calibration.
 
-    Avoids serving stale caches when a local checkpoint is overwritten in place
-    with the same byte size and preserved mtime.
+    A cache blob can have an opaque name, even one that looks like a digest.
+    For files eligible for CPU layout calibration, hash all the bytes before
+    cache lookup or return an empty key to skip caching on a read error.
+    The distinct prefix also retires graphs keyed by old aliases.
     """
+    from bibr.utils._layout_v4_calib import PINNED_LAYOUT_V4_BYTES
+
+    if verify_layout and size == PINNED_LAYOUT_V4_BYTES:
+        try:
+            with resolved.open("rb") as fh:
+                return "sha256:" + hashlib.file_digest(fh, "sha256").hexdigest()
+        except OSError:
+            return ""
     name = resolved.name
     if len(name) in (40, 64) and all(ch in _HEX_CHARS for ch in name):
         return f"blob:{name.lower()}"
@@ -1313,7 +1325,11 @@ def _graph_cache_path(
     # Check both unresolved (HF snapshot symlink dir) and resolved (blob dir).
     if _has_external_data(model_path) or (resolved != model_path and _has_external_data(resolved)):
         return None
-    fingerprint = _model_content_fingerprint(model_path, resolved, st.st_size)
+    fingerprint = _model_content_fingerprint(
+        model_path, resolved, st.st_size, verify_layout=not old_format
+    )
+    if not fingerprint:
+        return None
     key = f"{fingerprint}|{st.st_size}|{ort_version}|cpu|{platform.machine()}"
     if old_format:
         key = f"v2|{key}"
