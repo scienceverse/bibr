@@ -52,7 +52,8 @@ Span = tuple[int, int]
 # Comparison operators (order matters: longer patterns first)
 # ---------------------------------------------------------------------------
 
-_COMP_PATTERN = r"(?:≤|≥|⩽|⩾|≈|≠|≪|≫|<=|>=|<<|>>|<|>|=|~)"
+_COMP_CHARS = "=<>~∼≤≥⩽⩾≦≧≈≠≪≫"
+_COMP_PATTERN = r"(?:<=|>=|<<|>>|" + "|".join(_COMP_CHARS) + ")"
 
 # LaTeX relations, as OCR prints them inside $...$ before late clean-up, and
 # the operator _normalize_comp maps each to.
@@ -403,12 +404,11 @@ _LONE_NUMBER_RE = re.compile(r"\s*\d[\d.,]*\s*")
 # Catches stat-like expressions whose names the structured passes do not
 # list (e.g. BF10, ICC, uppercase P, t without df).
 
-_BROAD_OP_CHARS = "=<>~\u2248\u2260\u2264\u2265\u226a\u226b\u2a7d\u2a7e"
 # Group 2 of _BROAD_EQUATION_RE is one or two of these, so a sentence without
 # any cannot match — a necessary condition, not a heuristic. Measured on 86
 # real exports (29,521 sentences) 5.3% carry one, and the broad pass is the
 # most expensive of the four: ~25 ms/paper of the shared serve event loop.
-_BROAD_OP_PRESCAN_RE = re.compile("[" + re.escape(_BROAD_OP_CHARS) + "]")
+_BROAD_OP_PRESCAN_RE = re.compile(f"[{_COMP_CHARS}]")
 
 # "Trivial" LaTeX: bare superscript/subscript of digits and commas (citation
 # markers like ^{6} or ^{18,28}), not real mathematical content.
@@ -434,7 +434,7 @@ _BROAD_EQUATION_RE = re.compile(
     r"(?:\s*\([^)]*\))?"  #   optional parenthesized args
     r")"
     r"\s*"
-    r"([" + _BROAD_OP_CHARS + r"]{1,2})"  # group 2: comp
+    r"([" + _COMP_CHARS + r"]{1,2})"  # group 2: comp
     r"\s*"
     r"("  # group 3: rhs
     r"[−–‐‑-]?10" + _POWER + r"|" + _IMPLICIT_PRODUCT + r"|"  #   power of ten
@@ -983,12 +983,12 @@ def _fold_math_alnum(text: str) -> str:
 
 
 # Necessary condition for the 4 extraction passes on a sentence of running
-# text: passes 1, 2 and 4 require a comparator (ASCII =<>~, Unicode
-# ≤≥⩽⩾≈≠≪≫, or a LaTeX \le/\ge/… command), and pass 3 requires "$". Such a
+# text: passes 1, 2 and 4 require a comparator (a printed sign or a
+# LaTeX \le/\ge/… command), and pass 3 requires "$". Such a
 # sentence failing this skips bytearray allocation, paren grouping, and all
 # 4 regex passes. A display-formula sentence is never skipped: pass 3 records
 # one whole when it holds no relation, and it has no "$" around it.
-_EQ_FAST_PRESCAN_RE = re.compile(r"[$=<>~≤≥⩽⩾≈≠≪≫\\]|\bCI\b")
+_EQ_FAST_PRESCAN_RE = re.compile(rf"[${_COMP_CHARS}\\]|\bCI\b")
 
 _FIVE_FOR_EQUALS_RULE = _stand_in_for("=", _FIVE_FOR_EQUALS_RE)
 _COMMA_FOR_LESS_RULE = _stand_in_for("<", _COMMA_FOR_LESS_RE)
@@ -1907,6 +1907,9 @@ def _normalize_comp(comp: str) -> str:
         ">=": "≥",
         "⩽": "≤",
         "⩾": "≥",
+        "≦": "≤",
+        "≧": "≥",
+        "∼": "~",
         "<<": "≪",
         ">>": "≫",
         **_LATEX_COMPS,

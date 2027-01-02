@@ -11,6 +11,8 @@ code points are printable (e.g., ``¼`` for ``=``, ``5`` for ``=``, ``2`` for ``
 ``ð Þ`` for ``( )``, ``þ`` for ``+``), they pass printability gates and silently
 corrupt tables (``n 5 198``), inline statistics (``d 5 0.9``, ``q ¼ 0.05``), and
 display formulas. A fixed map per font repairs them (:data:`LEGACY_MATH_FONT_MAPS`).
+In older PLOS fonts an explicit character can itself look like a bare code:
+applying the map to a correctly decoded ``=`` would yield ``∇``.
 Adobe's Symbol font has a Greek letter or a sign on every code, and some PDFs report
 only the code: ``a = .025`` for ``α = .025``, or nothing readable for the η in
 ``ηp² = .47``, which then looked like ``p = .47``.
@@ -286,7 +288,23 @@ _SYMBOL_MAP: dict[int, int] = {
     **{code: ord(_SYMBOLS[code]) for code in _BARE_SYMBOLS},
 }
 
+_PLOS_MAPS = {
+    "advp3d3256": _ADVP3D3256_MAP,
+    "advp3eaa99": _ADVENT_GREEK_MAP,
+    "advp40798": _ADVP40798_MAP,
+    "advp43a417": _ADVENT_GREEK_MAP,
+    "advp43b38b": _ADVENT_GREEK_MAP,
+    "advp44e6f4": _ADVP44E6F4_MAP,
+    "advp697c": _SYMBOL_MAP,
+    "advp7ca8": _ADVP7CA8_MAP,
+    "advp7cac": _ADVP7CAC_MAP,
+    "advp7da6": _MATH_PI_ONE_MAP,
+    "advp7db7": _ADVP7DB7_MAP,
+    "advpi1": _ADVPI1_MAP,
+}
+
 LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
+    **_PLOS_MAPS,
     "academicons": _ACADEMICONS_MAP,
     "advmacmthsyn": _ADVP4C4E74_MAP,
     # Frontiers' Symbol font, italic and upright: thirteen letters were compared.
@@ -294,25 +312,13 @@ LEGACY_MATH_FONT_MAPS: dict[str, dict[int, int]] = {
     "advot3f84ef53": _SYMBOL_MAP,
     "advot463cc31e": _MATH_PI_MAP,
     "advot8817665d": _ADVOT8817665D_MAP,
-    "advp3d3256": _ADVP3D3256_MAP,
-    "advp3eaa99": _ADVENT_GREEK_MAP,
-    "advp40798": _ADVP40798_MAP,
-    "advp43a417": _ADVENT_GREEK_MAP,
-    "advp43b38b": _ADVENT_GREEK_MAP,
-    "advp44e6f4": _ADVP44E6F4_MAP,
     "advp4c4e74": _ADVP4C4E74_MAP,
     "advp4c4e46": _ADVP4C4E46_MAP,
     "advp4c4e51": _TEX_ITALIC_MAP,
     "advp4c4e59": _TEX_ROMAN_MAP,
     "advp6658": _ADVP6658_MAP,
-    "advp697c": _SYMBOL_MAP,
-    "advp7ca8": _ADVP7CA8_MAP,
-    "advp7cac": _ADVP7CAC_MAP,
-    "advp7da6": _MATH_PI_ONE_MAP,
-    "advp7db7": _ADVP7DB7_MAP,
     "advp7ded": _ADVP7DED_MAP,
     "advp80675": _MATH_PI_MAP,
-    "advpi1": _ADVPI1_MAP,
     "advps3ea34c": _ADVPS3EA34C_MAP,
     "advps3f4c13": _ADVPS3F4C13_MAP,
     "advps40c6fb": _ADVPS40C6FB_MAP,
@@ -474,9 +480,11 @@ _NAME_ESCAPE_RE = re.compile(rb"#([0-9A-Fa-f]{2})")
 _CODES = range(256)
 _FONTS_WITH_LISTS = ("Type1", "MMType1", "Type3")
 
-# {font name: {code: sign}} for each open document. None: the sign is unknown.
+# {font name: {code: sign}} for numbered glyphs and for characters from /ToUnicode.
+# None means leave the character as read.
 _Signs = dict[str, dict[int, str | None]]
-_DOCUMENT_SIGNS: weakref.WeakKeyDictionary[Any, _Signs] = weakref.WeakKeyDictionary()
+_FontMaps = tuple[dict[int, int], dict[int, str | None], dict[int, str | None]]
+_DOCUMENT_SIGNS: weakref.WeakKeyDictionary[Any, tuple[_Signs, _Signs]] = weakref.WeakKeyDictionary()
 
 
 @dataclass(frozen=True)
@@ -548,6 +556,7 @@ class _SavedObjects:
         self._data = data
         self._starts = _object_starts(data)
         self._read: dict[int, Any] = {}
+        self._places = sorted((start, number) for number, start in self._starts.items())
 
     def resolved(self, value: Any) -> Any:
         """*value*, or the object that it refers to."""
@@ -562,16 +571,61 @@ class _SavedObjects:
             )
         return self._read[value.number]
 
+    def _ranges(self) -> Iterator[tuple[int, int, int]]:
+        for i, (start, number) in enumerate(self._places):
+            end = self._places[i + 1][0] if i + 1 < len(self._places) else len(self._data)
+            yield number, start, end
+
     def with_key(self, key: bytes) -> Iterator[Any]:
         """The objects that have *key* somewhere in their part of the copy."""
-        places = sorted((start, number) for number, start in self._starts.items())
-        ends = [start for start, _number in places[1:]] + [len(self._data)]
-        for (start, number), end in zip(places, ends, strict=True):
+        for number, start, end in self._ranges():
             if self._data.find(key, start, end) >= 0:
                 yield self.resolved(_Reference(number))
 
+    def tables(self, numbers: set[int]) -> Iterator[tuple[int, bytes]]:
+        """Only the objects referenced by /ToUnicode in the fonts of interest."""
+        for number, start, end in self._ranges():
+            if number in numbers:
+                yield number, self._data[start:end]
 
-def _read_document_signs(pdf: Any) -> _Signs:
+
+def _decoded_signs(objects: _SavedObjects, fonts: dict[str, set[int]], numbered: _Signs) -> _Signs:
+    """Protect the characters that the PDF actually supplies for each PLOS font.
+
+    PDFium also reports a printable code without a table entry as a successful
+    decoding. Check the table's outputs, keeping subset tags distinct. If a
+    table gives the unknown character, use the glyph name or the fixed slot
+    only when all entries giving that character agree on the repair.
+    """
+    if not fonts:
+        return {}
+    from bibr.ocr.font_tables import read_unicode_tables
+
+    wanted = {number for numbers in fonts.values() for number in numbers}
+    tables = read_unicode_tables(objects.tables(wanted))
+    decoded: _Signs = {}
+    for base_font, numbers in fonts.items():
+        name = normalize_pdf_font_name(base_font)
+        fixed = _PLOS_MAPS[name]
+        listed = numbered.get(name, {})
+        signs: dict[int, str | None] = {}
+        for number in numbers:
+            for slot, text in tables.get(number, {}).items():
+                for char in text:
+                    code = ord(char)
+                    if char != "\ufffd" and (char.isprintable() or char.isspace()):
+                        if code in fixed:
+                            signs[code] = None
+                        continue
+                    if code in fixed:  # A known private code of the Symbol font.
+                        continue
+                    sign = listed.get(slot, chr(fixed[slot]) if slot in fixed else None)
+                    signs[code] = sign if signs.get(code, sign) == sign else None
+        decoded[base_font] = signs
+    return decoded
+
+
+def _read_document_signs(pdf: Any) -> tuple[_Signs, _Signs]:
     copy = io.BytesIO()
     pdf.save(copy)
     objects = _SavedObjects(copy.getvalue())
@@ -601,6 +655,8 @@ def _read_document_signs(pdf: Any) -> _Signs:
 
     # For each name, the lists of its fonts.
     fonts: dict[str, dict[int, dict[int, str | None]]] = {}
+    tables: dict[str, set[int]] = {}
+    unknown_name = False
     pending = list(objects.with_key(b"/BaseFont"))
     while pending:
         font = pending.pop()
@@ -613,8 +669,12 @@ def _read_document_signs(pdf: Any) -> _Signs:
             continue
         base_font = resolved(font["BaseFont"])
         if not isinstance(base_font, str):
-            return {}  # PDFium also takes a string for the name, so this can be any font
+            unknown_name = True  # PDFium also takes a string, so this can be any font.
+            continue
         name = normalize_pdf_font_name(base_font)
+        table = font.get("ToUnicode")
+        if name in _PLOS_MAPS and isinstance(table, _Reference):
+            tables.setdefault(base_font, set()).add(table.number)
         known = _numbered_glyph_signs(name)
         if known is None:
             continue
@@ -629,21 +689,23 @@ def _read_document_signs(pdf: Any) -> _Signs:
         fonts.setdefault(name, {})[id(listed)] = listed
 
     signs: _Signs = {}
+    if unknown_name:
+        fonts.clear()  # No consensus on glyph names. The explicit mappings still count.
     for name, group in fonts.items():
         signs[name] = {}
         for code in {code for listed in group.values() for code in listed}:
             meanings = {listed.get(code) for listed in group.values()}
             signs[name][code] = meanings.pop() if len(meanings) == 1 else None
-    return signs
+    return signs, _decoded_signs(objects, tables, signs)
 
 
-def _document_signs(pdf: Any) -> _Signs:
-    """The sign of each code in the fonts of *pdf* that number their glyphs, read once.
+def _document_signs(pdf: Any, *, decoded: bool = False) -> _Signs:
+    """The numbered glyphs or explicitly decoded characters of *pdf*, read once.
 
     PDFium has no call for a font's glyph names. The copy it saves holds every
     font dictionary as plain text, though, also where the file itself keeps them
     in compressed object streams, and saving leaves the open document as it is.
-    PDFium reports a font without its subset tag, so the sign of a code is known
+    PDFium can report a font without its subset tag, so the sign of a code is known
     only if every font of that name lists the same one.
     """
     signs = _DOCUMENT_SIGNS.get(pdf)
@@ -652,9 +714,9 @@ def _document_signs(pdf: Any) -> _Signs:
             signs = _read_document_signs(pdf)
         except Exception:  # noqa: BLE001 - without the names the glyphs stay unmapped
             logger.debug("The glyph names of the math fonts cannot be read", exc_info=True)
-            signs = {}
+            signs = {}, {}
         _DOCUMENT_SIGNS[pdf] = signs
-    return signs
+    return signs[1] if decoded else signs[0]
 
 
 def _is_degree_sign(
@@ -761,8 +823,8 @@ def _math_font_signs(textpage: Any) -> dict[int, int]:
             first_char[address] = index
 
     name_buffer = ctypes.create_string_buffer(256)
-    font_maps: dict[int, tuple[dict[int, int], dict[int, str | None]]] = {}
-    object_maps: dict[int, tuple[dict[int, int], dict[int, str | None]]] = {}
+    font_maps: dict[int, _FontMaps] = {}
+    object_maps: dict[int, _FontMaps] = {}
     for address, index in first_char.items():
         font = get_font(get_object(handle, index))
         font_address = ctypes.cast(font, ctypes.c_void_p).value if font else None
@@ -774,10 +836,14 @@ def _math_font_signs(textpage: Any) -> dict[int, int]:
             if 0 < length <= len(name_buffer):
                 name = name_buffer.raw[: length - 1].decode("latin-1")
             numbered: dict[int, str | None] = {}
+            decoded: dict[int, str | None] = {}
+            normalized = normalize_pdf_font_name(name)
             if _numbered_glyph_signs(name) is not None:
                 signs = _document_signs(textpage.page.pdf)
-                numbered = signs.get(normalize_pdf_font_name(name), {})
-            font_maps[font_address] = (font_repair_map(name) or {}, numbered)
+                numbered = signs.get(normalized, {})
+            if normalized in _PLOS_MAPS:
+                decoded = _document_signs(textpage.page.pdf, decoded=True).get(name, {})
+            font_maps[font_address] = (font_repair_map(name) or {}, numbered, decoded)
         if any(font_maps[font_address]):
             object_maps[address] = font_maps[font_address]
     if not object_maps:
@@ -787,14 +853,16 @@ def _math_font_signs(textpage: Any) -> dict[int, int]:
     for index, address in enumerate(objects):
         if address not in object_maps:
             continue
-        fixed, numbered = object_maps[address]
+        fixed, numbered, decoded = object_maps[address]
         code = raw.FPDFText_GetUnicode(handle, index)
-        # Only a char with a map error is a bare code; any other has its character.
-        if code in numbered and raw.FPDFText_HasUnicodeMapError(handle, index) == 1:
-            sign = numbered[code]
-            if sign is not None:
-                repairs[index] = ord(sign)
-        elif code in fixed and (
+        if code in numbered or code in decoded:
+            source = numbered if raw.FPDFText_HasUnicodeMapError(handle, index) == 1 else decoded
+            if code in source:
+                sign = source[code]
+                if sign is not None:
+                    repairs[index] = ord(sign)
+                continue
+        if code in fixed and (
             code not in _RINGS
             or _is_degree_sign(
                 lambda place: raw.FPDFText_GetUnicode(handle, place),

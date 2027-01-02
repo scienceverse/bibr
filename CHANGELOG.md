@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- PDFs with older PLOS symbol fonts keep correctly decoded signs, letters and digits.
+  A second conversion could turn `=` into `∇` or `mg` into `μg`. Statistics retain the
+  printed `∼`, `≦` and `≧` in their source text, and quote matching flags missing or
+  reversed signs, including `∓`.
 - `bibr serve` recovers from a graphics card fault that breaks its process, such as `CUDA failure 700`.
   The server stayed up after one, said it was ready, and refused every later paper with `layout_failed`
   until someone restarted it. Its worker now ends at the first such fault, so the server starts a new one

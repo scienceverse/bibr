@@ -328,6 +328,34 @@ def _read_table(table: bytes, clock: _Clock) -> tuple[dict[int, str], int]:
     return characters, digits
 
 
+def read_unicode_tables(objects: Iterator[tuple[int, bytes]]) -> dict[int, dict[int, str]]:
+    """Read selected /ToUnicode objects from PDFium's copy, within one PDF's budget."""
+    clock = _Clock()
+    tables: dict[int, dict[int, str]] = {}
+    try:
+        for number, data in objects:
+            stream = next(_streams(data, clock), None)
+            if stream is None or stream.number != number:
+                continue
+            # PDFium drops a malformed section, keeping the others. Here we
+            # only read the entries. Rewriting a table still requires all of it.
+            table: dict[int, str] = {}
+            text = _COMMENT.sub(b"", stream.text)
+            start = 0
+            for end in re.finditer(rb"endbf(?:char|range)", text):
+                section = text[start : end.start()]
+                start = end.end()
+                try:
+                    characters, _ = _read_table(section, clock)
+                except (ValueError, IndexError):
+                    continue
+                table.update(characters)
+            tables[number] = table
+    except _TooLong:
+        logger.debug("The font tables of this PDF would take too long")
+    return tables
+
+
 def _write_table(characters: dict[int, str], digits: int) -> bytes:
     """A table of *characters*, as short as the format allows without much ado."""
 

@@ -277,7 +277,9 @@ Private-use code points are dropped and counted. The signs that some publishers'
 draw without a character mapping, such as `=`, `<` and `−` in APA's journals,
 are read from the PDF's own glyph names. The bare codes of the Symbol font, and of the
 symbol fonts in older PLOS papers, are read as the signs and Greek letters that they draw
-(`bibr/ocr/math_font_repair.py`). Fonts for formulas
+(`bibr/ocr/math_font_repair.py`). For the PLOS fonts, bibr keeps the characters supplied
+by the PDF's `ToUnicode` table. A missing entry can still need repair even when PDFium
+reports a printable character for it. Fonts for formulas
 often name a styled letter (`𝑝` for `p`), the same letter twice or, in many
 Springer PDFs from 2026, a false one. Fonts of some publishers name only the
 first letter of a joined glyph such as "fi", or a private code. bibr corrects
