@@ -41,6 +41,7 @@ from bibr.layout_utils import (
 )
 from bibr.serve.batching import GpuBatcher
 from bibr.utils.device import _torch_module
+from bibr.utils.gpu_fault import local_cuda, raise_if_gpu_lost
 
 if TYPE_CHECKING:
     from concurrent.futures import Executor
@@ -344,12 +345,14 @@ class LayoutDetector(BaseLayoutDetector):
         torch = _torch_module()
 
         try:
-            model = torch.compile(model, mode="default")
+            with local_cuda(self._device.type):
+                model = torch.compile(model, mode="default")
             # Compiled graphs recompile on new input shapes, so enable fixed-size
             # batch padding (see BaseLayoutDetector._detect_pytorch).
             self._compiled = True
             logger.info("torch.compile(default) applied to layout model")
         except Exception:
+            raise_if_gpu_lost()
             logger.warning("torch.compile not available, using eager mode", exc_info=True)
         return model
 
@@ -359,7 +362,7 @@ class LayoutDetector(BaseLayoutDetector):
         Primes cuDNN autotuning, grows the CUDA caching allocator, and ramps GPU
         clocks out of idle — costs the first real forward would otherwise pay.
         Runs for both the eager and torch.compile paths (compile additionally
-        needs it to trigger Inductor autotuning). Best-effort: never fatal.
+        needs it to trigger Inductor autotuning). Best-effort unless the CUDA context is lost.
         """
         from PIL import Image
 
@@ -370,9 +373,11 @@ class LayoutDetector(BaseLayoutDetector):
                     getattr(getattr(self, "_device", None), "type", None),
                     runtime=self._runtime,
                 )
-                self._model.run([Image.new("RGB", (640, 480))] * batch_size)
+                with local_cuda(self._device.type):
+                    self._model.run([Image.new("RGB", (640, 480))] * batch_size)
                 logger.info("Layout model warmup complete (onnxruntime)")
             except Exception:
+                raise_if_gpu_lost()
                 logger.warning("Layout model warmup failed", exc_info=True)
             return
 
@@ -392,20 +397,22 @@ class LayoutDetector(BaseLayoutDetector):
                 ),
                 return_tensors="pt",
             )
-            inputs = {k: v.to(self._device) for k, v in inputs.items()}
             import contextlib
 
-            autocast_ctx = (
-                torch.autocast(device_type="cuda", dtype=torch.float16)
-                if self._device.type == "cuda"
-                else contextlib.nullcontext()
-            )
-            with torch.inference_mode(), autocast_ctx:
-                self._model(**inputs)
-            if self._device.type == "cuda":
-                torch.cuda.empty_cache()
+            with local_cuda(self._device.type):
+                inputs = {k: v.to(self._device) for k, v in inputs.items()}
+                autocast_ctx = (
+                    torch.autocast(device_type="cuda", dtype=torch.float16)
+                    if self._device.type == "cuda"
+                    else contextlib.nullcontext()
+                )
+                with torch.inference_mode(), autocast_ctx:
+                    self._model(**inputs)
+                if self._device.type == "cuda":
+                    torch.cuda.empty_cache()
             logger.info("Layout model warmup complete (autotuning finished)")
         except Exception:
+            raise_if_gpu_lost()
             logger.warning("Layout model warmup failed", exc_info=True)
 
     async def detect_batch(self, images: list[Image.Image]) -> list[list[dict]]:

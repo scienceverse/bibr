@@ -26,7 +26,7 @@ from bibr.serve.final_results import is_final_result as _is_final_result
 from bibr.serve.ingress import UploadIntegrityError, consume_upload_descriptor
 from bibr.serve.jobs import _sanitize_request_id
 from bibr.serve.logsetup import configure_worker_logging
-from bibr.utils.gpu_fault import GpuContextLostError, gpu_fault, note_gpu_fault
+from bibr.utils.gpu_fault import GpuContextLostError, raise_if_gpu_lost
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -504,6 +504,7 @@ class BibrPipelineAPI:
         classifier_start = self._pipeline._resources.start_classifiers()
         if asyncio.iscoroutine(classifier_start):
             asyncio.run(classifier_start)
+        raise_if_gpu_lost()
         _raise_for_required_classifier_failure(self._pipeline._resources.classifiers.status())
 
         import os
@@ -525,6 +526,7 @@ class BibrPipelineAPI:
                         text_layer_route=(self._pipeline.ocr_route == "text-layer"),
                     )
 
+        raise_if_gpu_lost()
         self._cache: ResponseCache | None = None
         self._cache_inited = False
         self._cache_flights = _KeyedAsyncLockPool()
@@ -760,6 +762,15 @@ class BibrPipelineAPI:
         )
 
     async def predict(self, inputs: dict) -> dict:
+        # A concurrent local inference can fail while this request waits for
+        # a cache hit, a lease or a slot. Check every return, including timeouts.
+        raise_if_gpu_lost()
+        try:
+            return await self._predict(inputs)
+        finally:
+            raise_if_gpu_lost()
+
+    async def _predict(self, inputs: dict) -> dict:
         self._ensure_cache()
         # PIPELINE_TIMEOUT bounds the whole request: the waits for an
         # identical extraction and for an in-flight slot count against it as
@@ -1352,6 +1363,7 @@ class BibrPipelineAPI:
 
         async def _gated_run() -> dict:
             async with gate:
+                raise_if_gpu_lost()
                 kwargs = dict(process_kwargs)
                 # Drop our reference to the raw upload bytes once handed to the
                 # pipeline so free_pre_ocr() can actually reclaim them mid-run.
@@ -1373,11 +1385,10 @@ class BibrPipelineAPI:
             raise
         except asyncio.TimeoutError:  # noqa: UP041  # forward-compat: keep prefixed form
             raise self._timed_out(inputs, file_hash=file_hash, started_at=run_start) from None
-        except HTTPException:
+        except (HTTPException, GpuContextLostError):
             raise
         except Exception as e:
             failure = self._translate_error(filename, e)
-            gpu_lost = note_gpu_fault(e) or gpu_fault()
             safe_diagnostics = e.safe_diagnostics if isinstance(e, ProcessingError) else None
             _emit_extract_metric(
                 file_hash=file_hash,
@@ -1393,16 +1404,10 @@ class BibrPipelineAPI:
                 request_id=inputs.get("request_id"),
                 job_id=inputs.get("job_id"),
             )
-            if gpu_lost:
-                # Not the paper's fault, and every later paper would fail the
-                # same way: the worker ends instead of answering.
-                raise GpuContextLostError("the CUDA context of this process is lost") from e
             return failure
 
-        if gpu_fault():
-            # A model bibr can do without failed on the card and the paper went
-            # on without it. That result is worse than a fresh process gives.
-            raise GpuContextLostError("the CUDA context of this process is lost")
+        # An optional model may have failed and left a partial result.
+        raise_if_gpu_lost()
 
         run_duration_ms = int((time.perf_counter() - run_start) * 1000)
         encoded_json: bytes | None = None
@@ -1421,6 +1426,7 @@ class BibrPipelineAPI:
             # Serialize + Zstd-3 compress ONCE off-loop: store BZ1 envelope in
             # cache AND reuse exact zstd bytes over worker IPC + HTTP response.
             encoded_json, encoded_zstd, envelope = await asyncio.to_thread(_encode_and_compress)
+            raise_if_gpu_lost()
             await self._bounded_cache_call(self._cache.set(cache_key, envelope), what="set")
         elif self._cache:
             logger.info("[%s] not caching a result shaped by a failure", filename)

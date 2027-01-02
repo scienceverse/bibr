@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from bibr.utils.gpu_fault import local_cuda
 from bibr.utils.ml_extra import ml_import_error
 
 try:
@@ -173,7 +174,8 @@ class PaperClassifierModel:
             )
         state = load_file(str(model_dir / "model.safetensors"))
         self.model.load_state_dict(state)
-        self.model.to(self.device).eval()
+        with local_cuda(self.device):
+            self.model.to(self.device).eval()
 
     @classmethod
     def from_pretrained(
@@ -204,18 +206,22 @@ class PaperClassifierModel:
             truncation=True,
             max_length=self.max_length,
             return_tensors="pt",
-        ).to(self.device)
-        model_inputs = {
-            "input_ids": enc["input_ids"],
-            "attention_mask": enc["attention_mask"],
-        }
-        with torch.no_grad():
+        )
+        with local_cuda(self.device), torch.no_grad():
+            enc = enc.to(self.device)
+            model_inputs = {
+                "input_ids": enc["input_ids"],
+                "attention_mask": enc["attention_mask"],
+            }
             out = self.model(**model_inputs)
+            l1 = out["l1_logits"].detach().cpu().numpy()
+            l2 = out["l2_logits"].detach().cpu().numpy()
+            paper_type = out["paper_type_logits"].detach().cpu().numpy()
 
         return decode_paper_logits(
-            out["l1_logits"].detach().cpu().numpy(),
-            out["l2_logits"].detach().cpu().numpy(),
-            out["paper_type_logits"].detach().cpu().numpy(),
+            l1,
+            l2,
+            paper_type,
             l1_classes=self.l1_classes,
             l2_classes=self.l2_classes,
             paper_type_classes=self.paper_type_classes,

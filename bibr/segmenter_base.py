@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from bibr.config import GlobalSettings, snapshot_settings
+from bibr.utils.gpu_fault import local_cuda, raise_if_gpu_lost
 from bibr.utils.ml_runtime import is_hub_repo_id
 from bibr.utils.wide_stops import cut_behind_wide_stops
 
@@ -648,18 +649,19 @@ def _open_sat_with_cache(
     is_real_sat = isinstance(sat_cls, type) and getattr(sat_cls, "__module__", "").startswith(
         "wtpsplit_lite"
     )
-    if not (onnx_path.is_file() and cfg_path.is_file()):
-        return sat_cls(sat_target, **model_kwargs)
-    if selected_device(providers) != "cpu":
-        if is_real_sat:
-            import onnxruntime as ort
+    device = selected_device(providers)
+    if not (onnx_path.is_file() and cfg_path.is_file()) or (device == "cuda" and not is_real_sat):
+        with local_cuda(device):
+            return sat_cls(sat_target, **model_kwargs)
+    if device == "cuda":
+        import onnxruntime as ort
 
-            ort_kwargs = model_kwargs.get("ort_kwargs") or {}
+        ort_kwargs = model_kwargs.get("ort_kwargs") or {}
+        with local_cuda():
             session = ort.InferenceSession(str(onnx_path), providers=providers, **ort_kwargs)
-            return _wrap_sat_custom_session(
-                sat_cls, sat_target, target_dir, model_kwargs, providers, session
-            )
-        return sat_cls(sat_target, **model_kwargs)
+        return _wrap_sat_custom_session(
+            sat_cls, sat_target, target_dir, model_kwargs, providers, session
+        )
 
     # Native Apple Silicon MLX Metal GPU / optional OpenVINO CPU backends for
     # wtpsplit-sat come first, then ONNX Runtime. Skipped when ``sat_cls`` is a
@@ -942,11 +944,13 @@ class BaseSentenceSegmenter:
         if self.model is None:
             return
         try:
-            self.model.split(
-                ["This is a warmup sentence. It has two parts."], **self._split_kwargs()
-            )
+            with local_cuda(self._device):
+                self.model.split(
+                    ["This is a warmup sentence. It has two parts."], **self._split_kwargs()
+                )
             logger.info("SentenceSegmenter warmup complete")
         except Exception as e:
+            raise_if_gpu_lost()
             logger.warning("SentenceSegmenter warmup failed: %s", e)
 
     def _sub_batch_size(self) -> int:

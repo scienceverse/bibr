@@ -25,6 +25,7 @@ import logging
 import re
 from pathlib import Path
 
+from bibr.utils.gpu_fault import local_cuda
 from bibr.utils.ml_extra import ml_import_error
 
 try:
@@ -126,17 +127,30 @@ class RefParser:
         self.tokenizer = AutoTokenizer.from_pretrained(
             encoder_name, revision=encoder_revision, trust_remote_code=trust
         )
-        self.model = FeatureGatedEncoderCRF(
+        model = FeatureGatedEncoderCRF(
             encoder_name=encoder_name,
             num_tags=len(BIO_TAGS),
             dropout=0.0,
             bio_tags=BIO_TAGS,
             revision=encoder_revision,
             trust_remote_code=trust,
-        ).to(device)
-        state = torch.load(local_path, map_location=device, weights_only=True)
-        self.model.load_state_dict(state)
-        self.model.eval()
+        )
+        with local_cuda(device):
+            self.model = model.to(device)
+            state = torch.load(local_path, map_location=device, weights_only=True)
+            self.model.load_state_dict(state)
+            self.model.eval()
+
+    def _predict(self, enc) -> list[list[int]]:
+        # Zeros (not None): preserve the learned feature_proj.bias residual.
+        with local_cuda(self.device):
+            input_ids = enc["input_ids"].to(self.device)
+            attn = enc["attention_mask"].to(self.device)
+            token_features = torch.zeros(
+                (input_ids.shape[0], input_ids.shape[1], self.model.feature_dim),
+                device=self.device,
+            )
+            return self.model.predict(input_ids, attn, token_features=token_features)
 
     def parse(self, ref_text: str) -> dict[str, str | int]:
         """Parse one reference. Returns a dict with PaperReference field names.
@@ -155,18 +169,9 @@ class RefParser:
             return_tensors="pt",
             add_special_tokens=False,
         )
-        input_ids = enc["input_ids"].to(self.device)
-        attn = enc["attention_mask"].to(self.device)
         offsets = enc["offset_mapping"][0].tolist()
         self.last_truncated_count = count_truncated([ref_text], [offsets], self.max_seq_len)
-        # Zeros (not None): the checkpoint's feature_proj.weight is ~0, so the
-        # values are inert, but the residual re-applies the learned
-        # feature_proj.bias to match the training forward path. None would drop
-        # the bias and suppress low-margin tags.
-        token_features = torch.zeros(
-            (1, input_ids.shape[1], self.model.feature_dim), device=self.device
-        )
-        preds = self.model.predict(input_ids, attn, token_features=token_features)[0]
+        preds = self._predict(enc)[0]
         return self._decode(preds, offsets, ref_text)
 
     def parse_batch(self, ref_texts: list[str], batch_size: int = 32) -> list[dict[str, str | int]]:
@@ -195,14 +200,8 @@ class RefParser:
                 return_tensors="pt",
                 add_special_tokens=False,
             )
-            input_ids = enc["input_ids"].to(self.device)
-            attn = enc["attention_mask"].to(self.device)
             offsets = enc["offset_mapping"].tolist()  # (B, L, 2), right-padded
-            token_features = torch.zeros(
-                (input_ids.shape[0], input_ids.shape[1], self.model.feature_dim),
-                device=self.device,
-            )
-            preds = self.model.predict(input_ids, attn, token_features=token_features)
+            preds = self._predict(enc)
             # CRF decode trims each row to its mask length; align offsets.
             row_offsets = [
                 row[: len(row_preds)] for row, row_preds in zip(offsets, preds, strict=True)
