@@ -89,7 +89,8 @@ WhereKind = Literal[
 # tables, captions, equations, footnotes, or sections.
 _BARRIER = "\ue000"
 
-# Quote and dash/minus glyph variants folded to ASCII in strict normalization.
+# Fold equivalent glyphs in both the search index and the math signature.
+# The two characters of "<=" both point back to the original "≦".
 _PUNCT_FOLD = str.maketrans(
     {
         "\u2018": "'",
@@ -105,8 +106,13 @@ _PUNCT_FOLD = str.maketrans(
         "\u2014": "-",
         "\u2015": "-",
         "\u2212": "-",
-        "\u2a7d": "≤",
-        "\u2a7e": "≥",
+        "≤": "<=",
+        "⩽": "<=",
+        "≦": "<=",
+        "≥": ">=",
+        "⩾": ">=",
+        "≧": ">=",
+        "∼": "~",
         "\u00a0": " ",
         "\u2009": " ",
         "\u202f": " ",
@@ -153,16 +159,19 @@ _GREEK_LATEX: dict[str, str] = {
 }
 
 _OP_LATEX: dict[str, str] = {
+    "leqq": "≦",
     "leqslant": "≤",
     "leq": "≤",
     "le": "≤",
     "geqslant": "≥",
+    "geqq": "≧",
     "geq": "≥",
     "ge": "≥",
     "neq": "≠",
     "ne": "≠",
     "approx": "≈",
     "pm": "±",
+    "mp": "∓",
     "times": "×",
     "cdot": "·",
     "sim": "~",
@@ -209,7 +218,7 @@ _PIECE_SPLIT_RE = re.compile(
 
 # Characters that carry mathematical/statistical meaning when comparing
 # a ``found_punctuation_diff`` quote against its matched source text.
-_MATH_OP_CHARS = frozenset("+-<>=≤≥≠≈±≪≫~%^_×÷*/")
+_MATH_OP_CHARS = frozenset("+-<>=≠≈±∓≪≫~%^_×÷*/")
 
 
 def _delatex(text: str) -> str:
@@ -436,6 +445,14 @@ class _IndexedEntry:
     verbatim_offsets: bool = True
 
 
+# A quote ending at the coefficient of "1.5 × 10⁻⁵" changes the value, even
+# when its comparator is an equivalent spelling of the printed one.
+_NUMBER_SUFFIX = re.compile(
+    r"\s*(?:[%^⁻⁺]|[eE]\s*(?:[+−-]\s*)?\d|[×xX·⋅*]\s*10\s*[\d⁰¹²³⁴⁵⁶⁷⁸⁹^⁺⁻+−-])"
+)
+_FLAT_EXPONENT = re.compile(r"\s*[+−-]\s*\d")
+
+
 def _breaks_number_boundary(first_text: str, start_c: int, last_text: str, end_excl: int) -> bool:
     """Reject matches that slice through the middle of a numeric literal.
 
@@ -454,7 +471,9 @@ def _breaks_number_boundary(first_text: str, start_c: int, last_text: str, end_e
         nxt = last_text[end_excl]
         if nxt.isdigit():
             return True
-        if nxt in "^⁻⁺%" or re.match(r"[eE][+−-]?\d", last_text[end_excl : end_excl + 3]):
+        if _NUMBER_SUFFIX.match(last_text, end_excl):
+            return True
+        if last_text.endswith("10", 0, end_excl) and _FLAT_EXPONENT.match(last_text, end_excl):
             return True
         if nxt in ".," and end_excl + 1 < len(last_text) and last_text[end_excl + 1].isdigit():
             return True
@@ -472,7 +491,9 @@ def _has_detached_sign(first_text: str, start_c: int) -> bool:
     if not starts_num:
         return False
     prefix = first_text[:start_c].rstrip()
-    if not prefix or _norm_char(prefix[-1]) not in ("-", "+", "±"):
+    if prefix.endswith(("<=", ">=")):
+        return True
+    if not prefix or _norm_char(prefix[-1]) not in ("-", "+", "±", "∓", "~", "<=", ">="):
         return False
     return len(prefix) == 1 or not prefix[-2].isdigit()
 

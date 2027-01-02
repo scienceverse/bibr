@@ -104,6 +104,20 @@ def _export_stats(sentence_text: str) -> tuple[dict, str]:
 
 
 class TestPhase26EquationExtractorAndSpans:
+    @pytest.mark.parametrize(("printed", "comp"), [("∼", "~"), ("≦", "≤"), ("≧", "≥")])
+    @pytest.mark.parametrize("lhs", ["p", "BF10"])
+    def test_comparison_variants_keep_their_printed_span(self, printed, comp, lhs):
+        expression = f"{lhs} {printed} 0.05"
+        payload, text = _export_stats(f"We found {expression}.")
+        (row,) = payload["stat"]
+        assert (row["lhs"], row["comp"], row["rhs"]) == (lhs, comp, "0.05")
+        assert text[row["start"] : row["end"]] == row["verbatim"] == expression
+
+    def test_minus_or_plus_is_not_a_comparison(self):
+        payload, text = _export_stats("We measured 46 ∓ 12 μg.")
+        assert text == "We measured 46 ∓ 12 μg."
+        assert payload["stat"] == []
+
     def test_grouped_aor_ci_without_comparator_and_pfwe(self):
         text = "Treatment reduced risk (aOR = 1.4, 95% CI [1.1, 1.9], pFWE < .05)."
         eqs = _extract(text)

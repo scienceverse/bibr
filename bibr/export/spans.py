@@ -56,8 +56,9 @@ def _gap_flexible(printed: str) -> re.Pattern[str] | None:
 # Printed spellings of each normalized comparator (see
 # ``bibr.extract.equation_extractor._normalize_comp``).
 _COMPARATORS = {
-    "≤": r"(?:≤|<=|⩽)",
-    "≥": r"(?:≥|>=|⩾)",
+    "≤": r"(?:≤|<=|⩽|≦)",
+    "≥": r"(?:≥|>=|⩾|≧)",
+    "~": r"[~∼]",
     "≪": r"(?:≪|<<)",
     "≫": r"(?:≫|>>)",
 }

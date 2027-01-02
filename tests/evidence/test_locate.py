@@ -256,6 +256,35 @@ def test_detached_leading_minus_is_never_exact():
     assert res.sign_or_operator_diff is True
 
 
+@pytest.mark.parametrize(
+    ("printed", "equivalent", "changed"),
+    [
+        ("∼", "~", "≈"),
+        ("∼", r"\sim", "="),
+        ("≦", "≤", "≧"),
+        ("≧", "≥", "≦"),
+        ("≦", r"\leqq", "≥"),
+        ("≧", r"\geqq", "≤"),
+        ("≦", "<=", "<"),
+        ("≧", ">=", ">"),
+        ("∓", r"\mp", "±"),
+    ],
+)
+def test_equivalent_signs_locate_the_printed_text_but_changed_or_missing_ones_differ(
+    printed, equivalent, changed
+):
+    source = f"Result x {printed} 0.05"
+    paper = {"text": [{"text": source}]}
+    same = locate_quote(paper, f"x {equivalent} 0.05")
+    assert same.status == "found" and not same.sign_or_operator_diff
+    (hit,) = same.matches
+    assert source[hit.start : hit.end] == hit.matched_text == f"x {printed} 0.05"
+    for sign in ("", changed):
+        different = locate_quote(paper, f"x {sign} 0.05")
+        assert different.status == "found_punctuation_diff" and different.sign_or_operator_diff
+    assert locate_quote(paper, f"x {equivalent} 0.06").status == "not_found"
+
+
 def test_delatex_and_unicode_exponents_locate_cleanly():
     paper = _sample_export()
     # LaTeX wrapped statistic matches plain text.
@@ -478,6 +507,18 @@ def test_source_and_build_pins_fail_closed_and_ambiguous_hash_requires_id():
         ("rate = 102", "rate = 10²"),
         ("rate = 10−2", "rate = 10^{-2}"),
         ("p < .05", "p > .05"),
+        ("p ≦ 0.052", "p ≤ 0.05"),
+        ("p ≧ 10⁻⁵", "p ≥ 10"),
+        ("p ≦ 10−5", "p ≤ 10"),
+        ("p ∼ 1.5 × 10⁻⁵", "p ~ 1.5"),
+        ("p ≦ 1.5e−5", "p ≤ 1.5"),
+        ("p ≧ 1.5 %", "p ≥ 1.5"),
+        ("p ∼ 10⁻⁵", "p ~ 10⁵"),
+        ("p ∼ 0.05", "p ~ 00.5"),
+        ("r = ∓0.82", "0.82"),
+        ("∼0.05", "0.05"),
+        ("≦0.05", "0.05"),
+        ("≧0.05", "0.05"),
     ],
 )
 def test_numeric_changes_never_match_cleanly(source, quote):

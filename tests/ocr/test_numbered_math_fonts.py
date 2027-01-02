@@ -17,6 +17,7 @@ import pytest
 from bibr.config import GlobalSettings
 from bibr.document import views
 from bibr.document.rebuild import render_budget
+from bibr.evidence import locate_quote
 from bibr.extract.pdf_doi_evidence import _printed_char_records
 from bibr.ocr.math_font_repair import (
     _document_signs,
@@ -34,6 +35,7 @@ from bibr.ocr.pdf_inspection import inspect_pdf
 from bibr.ocr.ref_geometry import _extract_page_chars
 from bibr.ocr.text_layer import _fill_region, _PageText
 from tests.document._pdfs import serialize_pdf
+from tests.ocr.test_font_tables import _table
 
 _SQUARE = b"600 0 60 0 540 480 d1\n60 0 480 480 re f\n"
 _BAR = b"600 0 60 230 540 270 d1\n60 230 480 40 re f\n"
@@ -651,6 +653,115 @@ def test_an_older_plos_paper_keeps_its_statistics_and_units():
 
     assert text == "467±58 and 10 μg, r = −0.06, P < 0.03, a 2×2 ANOVA at 4°C"
     assert chars == text
+
+
+def _plos_font(name: str, table: int | None = None) -> bytes:
+    mapping = b"/ToUnicode %d 0 R" % table if table else b""
+    return (
+        b"<< /Type /Font /Subtype /TrueType /BaseFont /%s /FirstChar 32 /LastChar 126 "
+        b"/Widths [%s] %s >>" % (name.encode(), b"600 " * 95, mapping)
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "codes", "mapped", "bare"),
+    [
+        ("AdvP7DA6", "523argm1", "=⁻⁵P5rm6", "=−×αργμ+"),
+        ("AdvPi1", "+6m8D", "+6m8D", "±×μ°Δ"),
+        ("AdvP7DB7", ",<", ",<", "∼≈"),
+        ("AdvP3D3256", "65", "65", "±5"),
+        ("AdvP40798", '1"', '1"', "§¶"),
+        ("AdvP697C", "ams", "ams", "αμσ"),
+        ("AdvP44E6F4", "ux", "ux", "°x"),
+        ("AdvP3EAA99", "ab", "ab", "αβ"),
+        ("AdvP43A417", "Dx", "Dx", "Δχ"),
+        ("AdvP43B38B", "mp", "mp", "μπ"),
+        ("AdvP7CAC", "HR", "HR", "®→"),
+        ("AdvP7CA8", "Nx", "Nx", "•x"),
+    ],
+)
+def test_plos_repairs_only_codes_without_a_usable_mapping(name, codes, mapped, bare):
+    def read(table: bytes | None) -> tuple[str, str]:
+        font = _plos_font("ABCDEF+" + name, 9 if table else None)
+        line = [(0, codes.encode().hex().encode())]
+        extra = [_stream(table)] if table else []
+        return _read(_pdf([line], [font], extra=extra))
+
+    # The same bytes with and without a table. PDFium reports no map error
+    # even for the missing entries, since the codes are printable.
+    entries = dict(zip(map(ord, codes), mapped, strict=True))
+    assert read(None) == (bare, bare)
+    assert read(_table(entries, 2)) == (mapped, mapped)
+    first = ord(codes[0])
+    partial = mapped[0] + bare[1:]
+    assert read(_table({first: mapped[0]}, 2)) == (partial, partial)
+    assert read(_table({first: "\ufffd"}, 2)) == (bare, bare)
+    broken = _table({first: mapped[0]}, 2).replace(b"1 beginbfchar", b"2 beginbfchar")
+    assert read(broken) == (bare, bare)
+
+
+def test_plos_subsets_keep_their_own_tables():
+    fonts = [_plos_font("ABCDEF+AdvPi1", 10), _plos_font("GHIJKL+AdvPi1")]
+    line = ["10 ", (0, b"6d"), "g and 10 ", (1, b"6d"), "g"]
+    table = b"begincmap 1 beginbfrange <6c> <6e> <006c> endbfrange endcmap"
+    pdf = _pdf([line], fonts, extra=[_stream(table)])
+    assert _read(pdf) == ("10 mg and 10 μg",) * 2
+
+
+def test_plos_map_error_and_decoded_sign_can_report_the_same_character():
+    # 5 maps to "=". The bare "=" with a map error still means ∇.
+    font = _plos_font("AdvP7DA6", 9).replace(
+        b"/Widths", b"/Encoding << /Differences [53 /C53 61 /C61] >> /Widths"
+    )
+    table = _table({53: "=", 50: "\ufffd", 51: "\x00"}, 2)
+    pdf = _pdf([[(0, b"353d3233")]], [font], extra=[_stream(table)])
+    assert _read(pdf) == ("=∇−×",) * 2
+
+
+def test_plos_malformed_section_does_not_invalidate_another_section():
+    # PDFium ignores the section with a wrong count, but keeps the first one.
+    table = _table({53: "="}, 2).replace(
+        b"endcmap", b"2 beginbfchar <32> <0032> endbfchar\nendcmap"
+    )
+    pdf = _pdf([[(0, b"3532")]], [_plos_font("AdvP7DA6", 9)], extra=[_stream(table)])
+    assert _read(pdf) == ("=−",) * 2
+
+
+def test_plos_unknown_character_with_two_possible_repairs_is_not_guessed():
+    table = _table({53: "\ufffd", 54: "\ufffd"}, 2)
+    pdf = _pdf([[(0, b"3536")]], [_plos_font("AdvP7DA6", 9)], extra=[_stream(table)])
+    assert _read(pdf) == ("\ufffd\ufffd",) * 2
+
+
+@pytest.mark.parametrize(("mapping", "expected"), [(None, "α"), ("m", "m"), ("\ufffd", "α")])
+def test_plos_symbol_uses_the_numbered_glyph_before_the_fixed_code(mapping, expected):
+    # Slot 109 is normally μ. This font puts C97 (α) there.
+    font = _math_font("AdvP697C", ["C97"]).replace(b"[2 /", b"[109 /")
+    font = font.replace(b"/FirstChar 2 /LastChar 2", b"/FirstChar 109 /LastChar 109")
+    extra = []
+    if mapping:
+        font = font[:-2] + b"/ToUnicode 9 0 R >>"
+        extra.append(
+            _stream(b"begincmap 1 beginbfchar <6d> <%04x> endbfchar endcmap" % ord(mapping))
+        )
+    assert _read(_pdf([[(0, b"6d")]], [font], extra=extra)) == (expected, expected)
+
+
+def test_plos_mapped_statistics_reach_the_export_with_their_signs_and_powers():
+    from tests.test_phase2_stats_urls_native import _export_stats
+
+    line = ["r ", (0, b"35"), " ", (0, b"32"), "0.06, p ", (0, b"25"), " 10", (0, b"4142")]
+    table = _table({53: "=", 50: "−", 37: "≦", 65: "⁻", 66: "⁵"}, 2)
+    pdf = _pdf([line], [_plos_font("AdvP7DA6", 9)], extra=[_stream(table)])
+    payload, text = _export_stats(_read(pdf)[0])
+    assert text == "r = −0.06, p ≦ 10⁻⁵"
+    assert [(s["verbatim"], s["comp"], s["rhs"]) for s in payload["stat"]] == [
+        ("r = −0.06", "=", "−0.06"),
+        ("p ≦ 10⁻⁵", "≤", "10⁻⁵"),
+    ]
+    assert locate_quote(payload, "r = -0.06, p ≤ 10^-5").status == "found"
+    assert locate_quote(payload, "r = 0.06, p ≤ 10^-5").sign_or_operator_diff
+    assert locate_quote(payload, "r = -0.06, p ≥ 10^-5").sign_or_operator_diff
 
 
 @pytest.mark.parametrize(
