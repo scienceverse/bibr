@@ -301,6 +301,92 @@ async def test_caption_inside_layout_box_links_both_pages_after_reopening(
         assert (hit.table_id, hit.row_index, hit.page, hit.end_page) == (table["table_id"], i, 1, 2)
 
 
+def _grouped_outcomes(rows, top, *, frame="grid"):
+    from tests.document._pdfs import text
+
+    bottom = top - len(rows) * 16 - 6
+    content = text("Readings", 240, top + 17) + _outcomes(rows, top)
+    if frame != "none":
+        edge = top + (44 if frame == "whole" else 27)
+        content += f"0.5 w 64 {bottom} 460 {edge - bottom} re S\n".encode()
+    if frame != "grid":
+        content += f"0.5 w 64 {top + 27} m 524 {top + 27} l S\n".encode()
+    return content + f"0.5 w 64 {top - 4} m 524 {top - 4} l S\n".encode()
+
+
+async def test_caption_above_a_framed_grouped_header_links_the_continuation(tmp_path, monkeypatch):
+    from bibr.api import Result
+    from tests.document._pdfs import PAGE_H, PageSpec, build_pdf, text
+
+    # The label and title are set apart on one line. The first body row
+    # names a group, so numbers begin only after both headings and this row.
+    group = ["North", "", "", ""]
+    pdf = build_pdf(
+        [
+            PageSpec(
+                text("Table 7.", 72, 331)
+                + text("Seasonal observations", 122, 331)
+                + _grouped_outcomes([group, *_OUTCOMES[:12]], 300)
+            ),
+            PageSpec(text("Table 7 (continued)", 72, 711) + _grouped_outcomes(_OUTCOMES[12:], 680)),
+        ]
+    )
+    layout = [
+        [_region(0, "table", "table", (63, 344, 525, 85))],
+        [
+            _region(0, "figure_title", "text", (65, 724, 260, 708)),
+            _region(1, "table", "table", (63, 707, 525, 625)),
+        ],
+    ]
+    result = await _export_tables(tmp_path, monkeypatch, pdf, layout)
+    reopened = Result.load(result.save(tmp_path / "groups.bibr"))
+    assert reopened["table"] == result["table"]
+    (table,) = reopened["table"]
+    (anchor,) = reopened["text"]
+    assert table["caption"] == anchor["text"] == "Table 7. Seasonal observations"
+    assert table["label"] == "7" and table["text_id"] == anchor["text_id"]
+    assert anchor["kind"] == "caption" and anchor["page_number"] == 1
+    (hit,) = reopened.locate_quote(anchor["text"]).matches
+    assert (hit.table_id, hit.text_id, hit.page) == (table["table_id"], anchor["text_id"], 1)
+    assert table["contents"] == [
+        ["Outcome", "Readings / Group A", "Group B", "p-value"],
+        group,
+        *_OUTCOMES,
+    ]
+    parts = reopened["extraction"]["float_parts"]
+    assert [(p["object_id"], p["page_number"]) for p in parts] == [
+        (table["table_id"], 1),
+        (table["table_id"], 2),
+    ]
+    assert PAGE_H - 331 < parts[0]["bbox"][1] <= PAGE_H - 327
+
+
+@pytest.mark.parametrize(
+    ("frame", "x", "rows"),
+    [
+        ("grid", 320, _OUTCOMES[:3]),  # two cells on the first line
+        ("none", 122, _OUTCOMES[:3]),  # horizontal rules only
+        ("whole", 122, _OUTCOMES[:3]),  # the frame encloses the first row
+        ("grid", 122, [_OUTCOMES[0], ["Other", "High", "Low", "Unknown"]]),
+    ],
+)
+async def test_a_spaced_label_alone_cannot_remove_a_first_row(
+    tmp_path, monkeypatch, frame, x, rows
+):
+    from tests.document._pdfs import PageSpec, build_pdf, text
+
+    first = text("Table 7.", 72, 331) + text("Adjusted", x, 331)
+    pdf = build_pdf([PageSpec(first + _grouped_outcomes(rows, 300, frame=frame))])
+    layout = [[_region(0, "table", "table", (63, 344, 525, 245))]]
+    result = await _export_tables(tmp_path, monkeypatch, pdf, layout)
+    (table,) = result["table"]
+    assert table["caption"] is table["label"] is table["text_id"] is None
+    assert not result["text"]
+    assert table["contents"][0][0].startswith("Table 7.")
+    assert "Adjusted" in table["contents"][0][2 if x == 320 else 0]
+    assert table["contents"][-len(rows) :] == rows
+
+
 @pytest.mark.parametrize("page_break", [False, True])
 async def test_adjacent_tables_keep_their_own_printed_captions_and_cells(
     tmp_path, monkeypatch, page_break

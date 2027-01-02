@@ -2035,7 +2035,7 @@ def _separate_table_captions(
 ) -> None:
     """Keep a labelled line boxed with its table out of both the grid and the table crop."""
     from bibr.ocr.native_text import _attach_bbox_pdf_pts
-    from bibr.ocr.text_layer_tables import header_below_title
+    from bibr.ocr.text_layer_tables import header_below_title, ruling_lines_in_box
     from bibr.structure.float_labels import is_bare_label, opening_label
 
     for table in list(regions):
@@ -2071,7 +2071,9 @@ def _separate_table_captions(
         ):
             continue
         chars = _collect_table_chars(page.chars, x0=box[0], y0=box[1], x1=box[2], y1=box[3])
-        header = header_below_title(chars, _page_aspect(page))
+        header = header_below_title(
+            chars, _page_aspect(page), ruling_lines_in_box(page.ruling_lines, box)
+        )
         if header is None or not 0 < header - line[3] <= _CAPTION_MAX_GAP:
             continue
         cut = (line[3] + header) / 2

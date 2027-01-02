@@ -1717,7 +1717,65 @@ def prepare_table_words(
     )
 
 
-def header_below_title(chars: Sequence[Glyph], aspect: float | None) -> float | None:
+def _framed_header_top(
+    lines: list[_Line], phrases: list[list[_Word]], bounds: list[float], rules: Sequence[RulingLine]
+) -> float | None:
+    """A frame can separate a close title from a header spanning several lines."""
+    from bibr.structure.float_labels import is_bare_label
+
+    # A typesetter can space the label apart from its title. Both must
+    # start in the stub column, or they could be two different cells.
+    if len(phrases) != 1 and not (
+        len(phrases) == 2
+        and is_bare_label(" ".join(w.text for w in phrases[0]), "table")
+        and _column(phrases[1][0].x_centre, bounds) == 0
+    ):
+        return None
+
+    left = min(w.x0 for row in lines[1:] for w in row)
+    right = max(w.x1 for row in lines[1:] for w in row)
+    across = [r for r in rules if r.orientation == "h" and r.x0 <= left and r.x1 >= right]
+    bottom = max(w.y1 for w in lines[0])
+    start = min(w.y0 for w in lines[1])
+    edge = next((r for r in across if bottom < r.y0 < start), None)
+    end = min((r.y0 for r in across if r.y0 > start), default=None)
+    if edge is None or end is None:
+        return None
+    # Both sides must begin at this rule. A divider inside an existing
+    # frame does not put its preceding row outside the table.
+    for x in (edge.x0, edge.x1):
+        if not any(
+            r.orientation == "v"
+            and abs(r.x0 - x) <= _RULE_MERGE_GAP
+            and bottom < r.y0 < start
+            and abs(r.y0 - edge.y0) <= _RULE_MERGE_GAP
+            and r.y1 >= end - _RULE_MERGE_GAP
+            for r in rules
+        ):
+            return None
+
+    # A group name can precede the first data row. Require repeated
+    # numeric rows aligned with at least two named columns beyond the stub.
+    named: set[int] = set()
+    matches = 0
+    for row in lines[1:]:
+        cells = _line_cells(row, bounds)
+        if max(w.y1 for w in row) < end:
+            if _is_data_line(cells):
+                return None
+            named.update(cells.keys() - {0})
+        elif (
+            min(w.y0 for w in row) > end and _is_data_line(cells) and len(named & cells.keys()) >= 2
+        ):
+            matches += 1
+            if matches == 2:
+                return edge.y0
+    return None
+
+
+def header_below_title(
+    chars: Sequence[Glyph], aspect: float | None, rules: Sequence[RulingLine] = ()
+) -> float | None:
     """Top of a named header under one isolated line, in upright layout coordinates.
 
     PDF text lines can join several cells into what looks like a sentence. Check
@@ -1727,17 +1785,21 @@ def header_below_title(chars: Sequence[Glyph], aspect: float | None) -> float | 
     if prepared.turn or not prepared.words:
         return None
     lines = _lines(prepared.words, prepared.height)
-    if len(lines) < 3 or len(_phrases(lines[0], prepared.width)) != 1:
+    if len(lines) < 3:
         return None
+    phrases = _phrases(lines[0], prepared.width)
     top = min(w.y0 for w in lines[1])
-    if top - max(w.y1 for w in lines[0]) < prepared.height:
-        return None
     bounds = _column_bounds(lines[1:], prepared.width)
-    header = _line_cells(lines[1], bounds)
-    data = _line_cells(lines[2], bounds)
-    if len(header.keys() & data.keys()) < 2 or _is_data_line(header) or not _is_data_line(data):
-        return None
-    return top
+    if len(phrases) == 1 and top - max(w.y1 for w in lines[0]) >= prepared.height:
+        header = _line_cells(lines[1], bounds)
+        data = _line_cells(lines[2], bounds)
+        if (
+            len(header.keys() & data.keys()) >= 2
+            and not _is_data_line(header)
+            and _is_data_line(data)
+        ):
+            return top
+    return _framed_header_top(lines, phrases, bounds, rules) if rules else None
 
 
 def build_table_structure(
