@@ -626,8 +626,11 @@ class TestSessionCreation:
 
     def test_a_real_fault_while_opening_still_raises(self, monkeypatch):
         from bibr.ner.parser_onnx import OnnxRefParser
+        from bibr.utils import gpu_fault
 
+        monkeypatch.setattr(gpu_fault, "_fault", None)
         opened = _cuda_sessions_fail(monkeypatch, ILLEGAL_ADDRESS)
         with pytest.raises(RuntimeError, match="illegal memory access"):
             OnnxRefParser(core._bundle("ner"), device="cuda")
         assert len(opened) == 1
+        assert gpu_fault.gpu_fault()

@@ -38,6 +38,7 @@ from bibr.layout_utils import (
     _nms,
     _resolve_overlaps_rulebook,
 )
+from bibr.utils.gpu_fault import local_cuda
 
 if TYPE_CHECKING:
     import torch
@@ -318,7 +319,8 @@ class BaseLayoutDetector:
             # only V4, whose converter writes the real list, can be checked.
             _check_label_map(config.id2label, f"{model_id}@{revision}")
         if self._device.type != "cpu":
-            model = model.to(self._device)
+            with local_cuda(self._device.type):
+                model = model.to(self._device)
         if self._device.type == "cuda":
             # Callers may hand us an explicit "cuda" device, bypassing
             # detect_torch_device() — so enable the perf knobs here too.
@@ -440,8 +442,6 @@ class BaseLayoutDetector:
         self, pil_images: list, orig_sizes: list[tuple[int, int]]
     ) -> list[list[dict]]:
         """PyTorch inference path for layout detection."""
-        import torch
-
         real_count = len(pil_images)
         # Pad to a fixed batch size ONLY under torch.compile, so the compiled
         # graph never recompiles for a new batch shape. In the default eager
@@ -456,6 +456,14 @@ class BaseLayoutDetector:
         if processor is None:
             raise RuntimeError("Layout image processor unavailable for PyTorch inference")
         inputs = processor(images=pil_images, return_tensors="pt")
+        with local_cuda(self._device.type):
+            return self._forward_pytorch(inputs, processor, orig_sizes, real_count)
+
+    def _forward_pytorch(
+        self, inputs, processor, orig_sizes: list[tuple[int, int]], real_count: int
+    ) -> list[list[dict]]:
+        import torch
+
         inputs = {k: v.to(self._device) for k, v in inputs.items()}
 
         with (

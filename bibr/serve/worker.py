@@ -50,6 +50,12 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from bibr.utils.gpu_fault import (
+    GpuContextLostError,
+    gpu_fault,
+    raise_if_gpu_lost,
+    set_gpu_fault_handler,
+)
 from bibr.utils.heap import limit_arenas_for_batch, trim_after_chunk
 
 logger = logging.getLogger(__name__)
@@ -446,10 +452,15 @@ def _worker_main(api, device, requests, replies, timeout) -> None:
     limit_arenas_for_batch(getattr(api, "_settings", None))
     try:
         api.setup(device)
+        raise_if_gpu_lost()
     except BaseException as exc:  # noqa: BLE001 - reported to the API process
         logger.exception("Inference worker setup failed")
-        _send_quietly(replies, ("setup_failed", type(exc).__name__))
+        lost = gpu_fault() or isinstance(exc, GpuContextLostError)
+        reason = GpuContextLostError.__name__ if lost else type(exc).__name__
+        _send_quietly(replies, ("setup_failed", reason))
         replies.close()
+        if lost:
+            os._exit(GPU_LOST_EXIT_CODE)
         raise SystemExit(1) from None
     _send_quietly(replies, ("ready", os.getpid()))
     try:
@@ -502,15 +513,14 @@ async def _serve(api, requests, replies, timeout) -> None:
             logger.exception("Inference request %s produced a result that cannot be sent", uid)
             await loop.run_in_executor(ipc_executor, _send_locked_quietly, send, (uid, ("error",)))
 
-    def end_process_without_gpu(uid: str) -> None:
+    def end_process_without_gpu() -> None:
         # Nothing this process does on the card works any more, so it makes way
         # for a new one. The API process answers every waiter, this request's
         # included, with the 503 that clients retry. No clean-up: releasing CUDA
         # objects on a lost context can hang.
         logger.critical(
-            "Inference request %s hit a graphics card fault that only a new process can "
+            "Inference hit a graphics card fault that only a new process can "
             "clear; ending the inference worker (exit code %d)",
-            uid,
             GPU_LOST_EXIT_CODE,
         )
         for handler in (*logging.getLogger().handlers, *logging.getLogger("bibr").handlers):
@@ -522,8 +532,6 @@ async def _serve(api, requests, replies, timeout) -> None:
 
     async def handle(uid: str, descriptor: dict) -> None:
         from fastapi import HTTPException
-
-        from bibr.utils.gpu_fault import GpuContextLostError
 
         try:
             decoded = await _call(api.decode_request, descriptor)
@@ -581,7 +589,7 @@ async def _serve(api, requests, replies, timeout) -> None:
         except HTTPException as exc:
             answer = ("http_error", exc.status_code, exc.detail)
         except GpuContextLostError:
-            end_process_without_gpu(uid)
+            end_process_without_gpu()
             return
         except Exception:  # noqa: BLE001 - never reaches the client as text
             logger.exception("Inference request %s failed", uid)
@@ -603,7 +611,12 @@ async def _serve(api, requests, replies, timeout) -> None:
             completed_since_trim = 0
             await trim_after_chunk(settings)
 
+    def on_gpu_fault() -> None:
+        # A model thread can outlive the request that started it.
+        loop.call_soon_threadsafe(end_process_without_gpu)
+
     threading.Thread(target=receive, name="bibr-inference-requests", daemon=True).start()
+    set_gpu_fault_handler(on_gpu_fault)
     try:
         while True:
             message = await inbox.get()
@@ -628,6 +641,7 @@ async def _serve(api, requests, replies, timeout) -> None:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
     finally:
+        set_gpu_fault_handler(None)
         ipc_executor.shutdown(wait=False)
         replies.close()
 

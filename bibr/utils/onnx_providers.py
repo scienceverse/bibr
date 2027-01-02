@@ -31,6 +31,8 @@ from concurrent.futures import wait as _wait_futures
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
 
+from bibr.utils.gpu_fault import gpu_fault, local_cuda, raise_if_gpu_lost
+
 if TYPE_CHECKING:
     from bibr.config import MlOptions
 
@@ -365,10 +367,12 @@ def _ensure_shared_cuda_arena(ort, device_id: int) -> bool:
                     "max_dead_bytes_per_chunk": 128 * 1024 * 1024,
                 }
             )
-            create_v2("CUDAExecutionProvider", mi, {}, cfg)
+            with local_cuda():
+                create_v2("CUDAExecutionProvider", mi, {}, cfg)
             _REGISTERED_CUDA_ARENAS.add(device_id)
             return True
         except Exception as exc:  # noqa: BLE001 — fail closed to per-session arena
+            raise_if_gpu_lost()
             if "already registered" in str(exc).lower():
                 _REGISTERED_CUDA_ARENAS.add(device_id)
                 return True
@@ -538,7 +542,7 @@ def _cuda_arena_shrink_interval(
 
 
 class _ArenaShrinkingSession:
-    """A CUDA or CPU session whose runs free arena memory they no longer use.
+    """Track CUDA faults on every run and optionally release unused arena memory.
 
     Everything but ``run`` passes through to the wrapped ``InferenceSession``.
     Multi-chunk batch callers may wrap non-final chunks in
@@ -548,8 +552,11 @@ class _ArenaShrinkingSession:
     interval reuse warm arena blocks and shrink once the interval elapses.
     """
 
-    def __init__(self, session, run_options, *, shrink_interval_s: float = 0.0) -> None:
+    def __init__(
+        self, session, run_options, *, device: str = "cpu", shrink_interval_s: float = 0.0
+    ) -> None:
         self._session = session
+        self._device = device
         self._run_options = run_options
         self._shrink_interval_s = max(0.0, float(shrink_interval_s))
         self._last_shrink = 0.0
@@ -557,7 +564,7 @@ class _ArenaShrinkingSession:
         self._local = threading.local()
 
     def _should_shrink(self) -> bool:
-        if getattr(self._local, "defer", 0) > 0:
+        if self._run_options is None or getattr(self._local, "defer", 0) > 0:
             return False
         interval = self._shrink_interval_s
         if interval <= 0.0:
@@ -580,19 +587,8 @@ class _ArenaShrinkingSession:
         finally:
             self._local.defer = depth
 
-    @contextlib.contextmanager
-    def _noting_faults(self):
-        """Note a CUDA fault that ends this process's use of the card (``gpu_fault``)."""
-        try:
-            yield
-        except Exception as exc:
-            from bibr.utils.gpu_fault import note_gpu_fault
-
-            note_gpu_fault(exc)
-            raise
-
     def run(self, output_names, input_feed, run_options=None):
-        with self._noting_faults():
+        with local_cuda(self._device):
             if run_options is not None:
                 return self._session.run(output_names, input_feed, run_options)
             if not self._should_shrink():
@@ -600,7 +596,7 @@ class _ArenaShrinkingSession:
             return self._session.run(output_names, input_feed, self._run_options)
 
     def run_with_ort_values(self, output_names, input_dict_ort_values, run_options=None):
-        with self._noting_faults():
+        with local_cuda(self._device):
             if run_options is not None:
                 return self._session.run_with_ort_values(
                     output_names, input_dict_ort_values, run_options
@@ -612,7 +608,7 @@ class _ArenaShrinkingSession:
             )
 
     def run_with_iobinding(self, iobinding, run_options=None):
-        with self._noting_faults():
+        with local_cuda(self._device):
             if run_options is not None:
                 return self._session.run_with_iobinding(iobinding, run_options)
             if not self._should_shrink():
@@ -655,7 +651,7 @@ def shrink_arena_after_runs(
     if device == "cuda":
         interval = _cuda_arena_shrink_interval(gpu_mem_limit, shared_arena=shared_cuda_arena)
         if interval is None:
-            return session
+            return _ArenaShrinkingSession(session, None, device=device)
         import onnxruntime as ort
 
         cuda_options = session.get_provider_options().get("CUDAExecutionProvider", {})
@@ -663,7 +659,9 @@ def shrink_arena_after_runs(
         run_options.add_run_config_entry(
             _ARENA_SHRINKAGE, f"gpu:{cuda_options.get('device_id', '0')}"
         )
-        return _ArenaShrinkingSession(session, run_options, shrink_interval_s=interval)
+        return _ArenaShrinkingSession(
+            session, run_options, device=device, shrink_interval_s=interval
+        )
     if shrink_cpu_arena:
         import onnxruntime as ort
 
@@ -1561,7 +1559,10 @@ def open_ort_session(
             td = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="bibr-gopt-")))
             eff_path = build_source(td)
         try:
-            return ort.InferenceSession(str(eff_path), sess_options=options, providers=providers)
+            with local_cuda(selected_device(providers)):
+                return ort.InferenceSession(
+                    str(eff_path), sess_options=options, providers=providers
+                )
         except Exception as exc:
             if selected_device(providers) != "cpu" or not cpu_clips_int8_sums(ort):
                 raise
@@ -1795,7 +1796,7 @@ def create_session(
         try:
             return open_ort_session(ort, opt_p, sess_opts, sess_providers, opt_tag=fallback_opt_tag)
         except Exception as opt_exc:
-            if is_session_gpu_oom(opt_exc, sess_providers):
+            if gpu_fault() or is_session_gpu_oom(opt_exc, sess_providers):
                 raise
             if opt_p.name.endswith("_opt.onnx"):
                 with contextlib.suppress(OSError):

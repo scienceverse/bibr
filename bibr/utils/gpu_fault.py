@@ -18,6 +18,10 @@ from __future__ import annotations
 import logging
 import re
 import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+
+from bibr.exceptions import BibrError
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +46,7 @@ TERMINAL_CUDA_ERRORS = frozenset(
 )
 
 #: ONNX Runtime writes ``CUDA failure <code>: <description>``.
-_ORT_CUDA_FAILURE = re.compile(r"\bcuda failure (\d+)\b", re.IGNORECASE)
+_ORT_CUDA_FAILURE = re.compile(r"\bcuda failure ([0-9]{3})\b", re.IGNORECASE)
 
 #: torch writes ``CUDA error: <description>``, without the code.
 _TORCH_CUDA_FAULT = re.compile(
@@ -59,49 +63,78 @@ class GpuContextLostError(RuntimeError):
 
 _fault: str | None = None
 _fault_lock = threading.Lock()
-
-
-def _chain(exc: BaseException) -> list[BaseException]:
-    """*exc* and everything it was raised from or while handling, each once."""
-    found: list[BaseException] = []
-    todo: list[BaseException | None] = [exc]
-    while todo:
-        current = todo.pop()
-        if current is None or any(current is seen for seen in found):
-            continue
-        found.append(current)
-        todo += [current.__cause__, current.__context__]
-    return found
+_on_fault: Callable[[], None] | None = None
 
 
 def is_terminal_gpu_fault(exc: BaseException) -> bool:
-    """Whether *exc*, or an exception beneath it, is a CUDA fault no retry survives."""
-    for link in _chain(exc):
+    """Inspect a local CUDA failure and its explicit causes.
+
+    An implicit exception context may belong to unrelated work that prompted
+    a fallback. Only the local operation can tell us whether the card failed.
+    """
+    seen: set[int] = set()
+    link: BaseException | None = exc
+    while link is not None and id(link) not in seen:
+        seen.add(id(link))
         message = str(link)
         codes = {int(code) for code in _ORT_CUDA_FAILURE.findall(message)}
         if codes & TERMINAL_CUDA_ERRORS or _TORCH_CUDA_FAULT.search(message):
             return True
+        link = link.__cause__
     return False
 
 
 def note_gpu_fault(exc: BaseException) -> bool:
-    """Remember *exc* for :func:`gpu_fault` if it is a terminal fault; say whether it is.
+    """Record a terminal fault at the local CUDA call that raised it.
 
     Callers that go on without a model that failed (the classifiers) hide the
     exception from the request, so the session that raised it notes it here.
     """
     global _fault
-    if not is_terminal_gpu_fault(exc):
+    # Application errors may include document text or a remote service's
+    # diagnostics. A local runtime records its own failure before wrapping.
+    if isinstance(exc, BibrError) or not is_terminal_gpu_fault(exc):
         return False
     with _fault_lock:
-        first = _fault is None
-        if first:
-            _fault = type(exc).__name__
-    if first:
-        logger.error("The graphics card failed in a way this process cannot recover from: %s", exc)
+        if _fault is not None:
+            return True
+        _fault = type(exc).__name__
+        notify = _on_fault
+    logger.error("The graphics card failed in a way this process cannot recover from: %s", exc)
+    if notify is not None:
+        notify()
     return True
 
 
 def gpu_fault() -> bool:
     """Whether a terminal CUDA fault was noted in this process."""
     return _fault is not None
+
+
+def set_gpu_fault_handler(handler: Callable[[], None] | None) -> None:
+    """Notify the inference worker even if the request has already timed out."""
+    global _on_fault
+    with _fault_lock:
+        _on_fault = handler
+        lost = _fault is not None
+    if lost and handler is not None:
+        handler()
+
+
+def raise_if_gpu_lost() -> None:
+    if gpu_fault():
+        raise GpuContextLostError("the CUDA context of this process is lost")
+
+
+@contextmanager
+def local_cuda(device: str | None = "cuda") -> Iterator[None]:
+    """Guard local CUDA calls only, before a caller can retry or hide the error."""
+    if str(device).partition(":")[0] != "cuda":
+        yield
+        return
+    raise_if_gpu_lost()
+    try:
+        yield
+    except Exception as exc:
+        note_gpu_fault(exc)
+        raise

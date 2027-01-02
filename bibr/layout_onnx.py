@@ -55,6 +55,7 @@ from numpy.typing import NDArray
 from PIL import Image
 
 from bibr.exceptions import ConfigurationError
+from bibr.utils.gpu_fault import local_cuda, raise_if_gpu_lost
 from bibr.utils.ml_runtime import ONNX_MODEL, read_onnx_manifest
 from bibr.utils.native import load as _load_native
 from bibr.utils.onnx_providers import available_cpu_count
@@ -1386,6 +1387,7 @@ class OnnxLayoutBackend:
                     _REGISTERED_CUDA_ARENAS,
                     get_ort_providers,
                     import_onnxruntime,
+                    selected_device,
                     shrink_arena_after_runs,
                 )
 
@@ -1405,12 +1407,22 @@ class OnnxLayoutBackend:
                     model_name="layout_preprocess",
                     cuda_device_id=self._gpu_device_id,
                 )
-                raw_pre_sess = ort.InferenceSession(model_bytes, sess_options=opts, providers=provs)
+                if selected_device(provs) != "cuda":
+                    self._gpu_pre_session = False
+                    return False
+                with local_cuda():
+                    raw_pre_sess = ort.InferenceSession(
+                        model_bytes, sess_options=opts, providers=provs
+                    )
+                if selected_device(raw_pre_sess.get_providers()) != "cuda":
+                    self._gpu_pre_session = False
+                    return False
                 preprocessor: _GpuPreprocessor = shrink_arena_after_runs(
                     raw_pre_sess, shared_cuda_arena=use_shared
                 )
                 self._gpu_pre_session = preprocessor
             except Exception:  # noqa: BLE001 — fail closed to CPU preprocess
+                raise_if_gpu_lost()
                 logger.debug("GPU layout preprocessor init failed; using CPU resize", exc_info=True)
                 self._gpu_pre_session = False
             return self._gpu_pre_session
@@ -1444,14 +1456,16 @@ class OnnxLayoutBackend:
             feed_u8 = np.ascontiguousarray(np.concatenate((feed_u8, tail), axis=0))
             padded = True
         gpu_id = self._gpu_device_id
-        pre_io = pre_sess.io_binding()
-        pre_io.bind_cpu_input("img_u8", feed_u8)
-        pre_io.bind_output("pixel_values", device_type="cuda", device_id=gpu_id)
-        pre_sess.run_with_iobinding(pre_io)
-        pv_gpu = pre_io.get_outputs()[0]
+        with local_cuda():
+            pre_io = pre_sess.io_binding()
+            pre_io.bind_cpu_input("img_u8", feed_u8)
+            pre_io.bind_output("pixel_values", device_type="cuda", device_id=gpu_id)
+            pre_sess.run_with_iobinding(pre_io)
+            pv_gpu = pre_io.get_outputs()[0]
 
         return self._detect_gpu_pixels(pv_gpu, actual_b, fixed_batch if padded else 0)
 
+    @local_cuda()
     def _detect_gpu_pixels(
         self, pv_gpu: Any, actual_b: int, fixed_batch: int
     ) -> tuple[np.ndarray, ...]:
@@ -1487,12 +1501,18 @@ class OnnxLayoutBackend:
                 fixed_batch=fixed_batch,
             )
 
+        sizes = [(page.shape[0], page.shape[1]) for page in pages]
+        count = max(len(pages), fixed_batch)
+        pixels = self._resize_gpu_pages(pages, pre, count)
+        outputs = self._detect_gpu_pixels(pixels, len(pages), fixed_batch)
+        return self._decode_v4(outputs, sizes)
+
+    @local_cuda()
+    def _resize_gpu_pages(self, pages: list[np.ndarray], pre: _GpuPreprocessor, count: int):
         import onnxruntime as ort
 
         from bibr.utils.onnx_providers import defer_arena_shrink
 
-        sizes = [(page.shape[0], page.shape[1]) for page in pages]
-        count = max(len(pages), fixed_batch)
         height, width = self.size
         shape = (count, 3, height, width)
         device = self._gpu_device_id
@@ -1518,8 +1538,7 @@ class OnnxLayoutBackend:
             reuse = i + 1 < count and page.shape == pages[min(i + 1, len(pages) - 1)].shape
             with defer_arena_shrink(pre) if reuse else contextlib.nullcontext():
                 pre.run_with_iobinding(io)
-        outputs = self._detect_gpu_pixels(pixels, len(pages), fixed_batch)
-        return self._decode_v4(outputs, sizes)
+        return pixels
 
     def run_u8_batch(
         self,

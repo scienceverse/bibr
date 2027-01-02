@@ -32,6 +32,8 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from bibr.utils.gpu_fault import local_cuda, raise_if_gpu_lost
+
 if TYPE_CHECKING:
     from PIL import Image
 
@@ -454,6 +456,7 @@ class Pix2TextMfrRecognizer:
                 dec_session = pre_session
                 dec_dev = "cuda" if pre_dev == "cuda" and stp_dev == "cuda" else "cpu"
             except Exception as exc:  # noqa: BLE001 — fall back to merged decoder
+                raise_if_gpu_lost()
                 logger.warning(
                     "Split MFR decoder load failed for %s (%s); falling back to merged decoder",
                     loading_path.name if loading_path is not None else "split",
@@ -681,6 +684,7 @@ class Pix2TextMfrRecognizer:
             )
         return preds
 
+    @local_cuda()
     def _decode_chunk_split_cuda(
         self,
         pixel_values: np.ndarray,

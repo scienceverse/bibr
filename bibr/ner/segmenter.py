@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from bibr.utils.gpu_fault import local_cuda
 from bibr.utils.ml_extra import ml_import_error
 
 try:
@@ -51,16 +52,18 @@ class RefSegmenter:
 
         disable_hf_cache_symlinks_on_windows()
         self.tokenizer = AutoTokenizer.from_pretrained(encoder_name)
-        self.model = EncoderCRFModel(
+        model = EncoderCRFModel(
             encoder_name=encoder_name,
             num_tags=len(SEG_TAGS),
             dropout=0.0,
             bio_tags=SEG_TAGS,
-        ).to(device)
+        )
         local_path = resolve_checkpoint(ckpt_path, revision=revision)
-        state = torch.load(local_path, map_location=device, weights_only=True)
-        self.model.load_state_dict(state)
-        self.model.eval()
+        with local_cuda(device):
+            self.model = model.to(device)
+            state = torch.load(local_path, map_location=device, weights_only=True)
+            self.model.load_state_dict(state)
+            self.model.eval()
 
     def segment(self, text: str) -> list[str]:
         if not text or not text.strip():
@@ -93,9 +96,10 @@ class RefSegmenter:
         while start < n:
             end = min(start + self.window, n)
             ids = all_ids[start:end]
-            ids_t = torch.tensor([ids], dtype=torch.long, device=self.device)
-            attn_t = torch.ones_like(ids_t)
-            preds = self.model.predict(ids_t, attn_t)[0]
+            with local_cuda(self.device):
+                ids_t = torch.tensor([ids], dtype=torch.long, device=self.device)
+                attn_t = torch.ones_like(ids_t)
+                preds = self.model.predict(ids_t, attn_t)[0]
             shifted = [0] + list(preds[:-1])
             tags = [SEG_TAGS[p] for p in shifted]
             for i, tag in enumerate(tags):

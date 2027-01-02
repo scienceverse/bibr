@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from bibr.ocr.layout import contained_formula_indices
 from bibr.processing_warnings import ProcessingWarning, WarningCode
+from bibr.utils.gpu_fault import raise_if_gpu_lost
 
 if TYPE_CHECKING:
     from PIL.Image import Image
@@ -132,6 +133,7 @@ class _SpecialistRun:
     errors: int = 0
 
     def error(self, fs: FileState, page_num: int, step: str, exc: Exception) -> None:
+        raise_if_gpu_lost()
         self.incomplete.add(id(fs))
         self.errors += 1
         logger.debug(
@@ -161,6 +163,7 @@ class _SpecialistRun:
                 raise ValueError(f"{len(predictions)} predictions for {len(items)} regions")
             return predictions
         except Exception:  # noqa: BLE001 — retry individually to isolate the failed regions
+            raise_if_gpu_lost()
             logger.debug("%s batch failed, retrying individually", self.name, exc_info=True)
             return None
 

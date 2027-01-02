@@ -26,6 +26,8 @@ import time
 from collections.abc import Callable, Sequence
 from typing import TypeVar
 
+from bibr.utils.gpu_fault import gpu_fault, is_terminal_gpu_fault
+
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -102,7 +104,7 @@ def is_gpu_oom_error(exc: BaseException, *, on_gpu: bool = True) -> bool:
     remembered for that second check. Always False when the run that failed
     was on a CPU session (``on_gpu=False``).
     """
-    if not on_gpu:
+    if not on_gpu or gpu_fault() or is_terminal_gpu_fault(exc):
         return False
     message = str(exc).lower()
     if any(marker in message for marker in _OOM_MARKERS):

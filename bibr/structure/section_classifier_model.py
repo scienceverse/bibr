@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from bibr.utils.gpu_fault import local_cuda
 from bibr.utils.ml_extra import ml_import_error
 
 try:
@@ -102,7 +103,8 @@ class SectionClassifierModel:
         )
         state = load_file(str(model_dir / "model.safetensors"))
         self.model.load_state_dict(state)
-        self.model.to(self.device).eval()
+        with local_cuda(self.device):
+            self.model.to(self.device).eval()
 
     @classmethod
     def from_pretrained(
@@ -132,7 +134,11 @@ class SectionClassifierModel:
             truncation=True,
             max_length=max_length,
             return_tensors="pt",
-        ).to(self.device)
+        )
+        with local_cuda(self.device):
+            return self._predict(enc.to(self.device), len(contexts))
+
+    def _predict(self, enc, count: int) -> list[SectionPrediction]:
         # SectionMiniLMModel.forward only accepts input_ids + attention_mask;
         # BERT-style tokenizers also return token_type_ids which we drop here.
         model_inputs = {
@@ -148,7 +154,7 @@ class SectionClassifierModel:
         if top_probs.dim() == 0:
             top_probs = top_probs.unsqueeze(0)
         results: list[SectionPrediction] = []
-        for i in range(len(contexts)):
+        for i in range(count):
             idx = int(type_probs[i].argmax())
             label = self.label_classes[idx]
             results.append(
