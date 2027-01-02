@@ -195,6 +195,191 @@ async def test_a_numbered_formula_and_a_table_are_read_as_printed(
     assert "TEXT_LAYER_FORMULA_TEXT" in codes and "TEXT_LAYER_TABLE_REBUILT" in codes
 
 
+_OUTCOME_HEADER = ["Outcome", "Group A", "Group B", "p-value"]
+_OUTCOMES = [[f"Item {i}", str(20 + i), str(30 + i), f"0.{i:03d}"] for i in range(1, 16)]
+
+
+def _outcomes(rows, top, pitch=16):
+    from tests.document._pdfs import text
+
+    return b"".join(
+        text(cell, x, top - pitch * i)
+        for i, row in enumerate([_OUTCOME_HEADER, *rows])
+        for x, cell in zip((72, 200, 320, 460), row, strict=True)
+    )
+
+
+async def _export_tables(tmp_path, monkeypatch, pdf, layout):
+    from bibr.api import Result
+    from bibr.export.json_export import validate_export
+
+    class Layout:
+        loaded = True
+        pages = iter(layout)
+
+        async def detect_batch(self, images_list):
+            return [next(self.pages) for _ in images_list]
+
+    monkeypatch.setattr(Settings.ocr, "table_specialist", "off")
+    source = tmp_path / "outcomes.pdf"
+    source.write_bytes(pdf)
+    pipeline, _ = _pipeline(
+        monkeypatch,
+        layout=Layout(),
+        device="cpu",
+        ocr_backend="text-layer",
+        include_regions=True,
+        include_diagnostics=True,
+    )
+    result = await _run(pipeline, source)
+    assert validate_export(result) == []
+    return Result(result)
+
+
+@pytest.mark.parametrize("continued", ["Table 2 (continued)", ""])
+async def test_caption_inside_layout_box_links_both_pages_after_reopening(
+    tmp_path, monkeypatch, continued
+):
+    from bibr.api import Result
+    from tests.document._pdfs import PAGE_H, PageSpec, build_pdf, text
+
+    caption = "Table 2. Outcomes by group"
+    # The border encloses the caption too. Layout returns a single table box.
+    pdf = build_pdf(
+        [
+            PageSpec(
+                text(caption, 72, 362)
+                + _outcomes(_OUTCOMES[:12], 340, 22)
+                + b"0.5 w 64 68 460 308 re S\n"
+            ),
+            PageSpec(
+                text(continued, 72, 722)
+                + _outcomes(_OUTCOMES[12:], 700, 22)
+                + b"0.5 w 64 626 460 88 re S\n"
+            ),
+        ]
+    )
+    titles = [_region(0, "figure_title", "text", (70, 733, 160, 720))] if continued else []
+    layout = [
+        [_region(0, "table", "table", (64, 378, 524, 67))],
+        [*titles, _region(len(titles), "table", "table", (62, 716, 525, 626))],
+    ]
+    result = await _export_tables(tmp_path, monkeypatch, pdf, layout)
+    (table,) = result["table"]
+    assert (table["caption"], table["label"], table["header_rows"]) == (caption, "2", 1)
+    assert table["contents"] == [_OUTCOME_HEADER, *_OUTCOMES]
+    assert caption not in table["html"]
+    (anchor,) = result["text"]
+    assert anchor["kind"] == "caption" and anchor["text"] == caption
+    assert anchor["page_number"] == 1 and anchor["text_id"] == table["text_id"]
+    extraction = result["extraction"]
+    receipt = extraction["diagnostics"]["caption_assignment"]
+    expected = [(caption, 1)]
+    if continued:
+        expected.append((continued, 2))
+    assert [(c["text"], c["page_number"]) for c in receipt["candidates"]] == expected
+    for candidate in receipt["candidates"]:
+        region = extraction["regions"][candidate["source_index"]]
+        assert region["label"] == "figure_title" and region["source"] == "text_layer"
+        assert region["page"] == candidate["page_number"]
+    assert {a["object_id"] for a in receipt["assignments"]} == {f"table:{table['table_id']}"}
+    parts = extraction["float_parts"]
+    assert [(p["object_id"], p["part_index"], p["page_number"]) for p in parts] == [
+        (table["table_id"], 1, 1),
+        (table["table_id"], 2, 2),
+    ]
+    assert PAGE_H - 362 < parts[0]["bbox"][1] < PAGE_H - 340
+
+    reopened = Result.load(result.save(tmp_path / "outcomes.bibr"))
+    assert reopened["table"] == result["table"]
+    assert reopened["extraction"]["float_parts"] == parts
+    (hit,) = reopened.locate_quote(caption).matches
+    assert (hit.table_id, hit.text_id, hit.page) == (table["table_id"], anchor["text_id"], 1)
+    for i, row in enumerate(_OUTCOMES, 1):
+        assert table["html"].count(row[-1]) == 1
+        (hit,) = reopened.locate_quote(" | ".join(row)).matches
+        assert (hit.table_id, hit.row_index, hit.page, hit.end_page) == (table["table_id"], i, 1, 2)
+
+
+@pytest.mark.parametrize("page_break", [False, True])
+async def test_adjacent_tables_keep_their_own_printed_captions_and_cells(
+    tmp_path, monkeypatch, page_break
+):
+    from tests.document._pdfs import PageSpec, build_pdf, text
+
+    first, second = "Table 3. First set", "Table 4. Second set"
+    top, next_top = (130, 700) if page_break else (700, 600)
+    first_rows = text(first, 72, top + 22) + _outcomes(_OUTCOMES[:3], top)
+    second_rows = text(second, 72, next_top + 26) + _outcomes(_OUTCOMES[3:6], next_top)
+    pages = [first_rows, second_rows] if page_break else [first_rows + second_rows]
+    pdf = build_pdf([PageSpec(page) for page in pages])
+    a_box = _region(0, "table", "table", (65, top + 38, 520, top - 54))
+    b_box = _region(
+        0 if page_break else 1, "table", "table", (65, next_top + 38, 520, next_top - 54)
+    )
+    layout = [[a_box], [b_box]] if page_break else [[a_box, b_box]]
+    result = await _export_tables(tmp_path, monkeypatch, pdf, layout)
+    a, b = result["table"]
+    assert [a["contents"], b["contents"]] == [
+        [_OUTCOME_HEADER, *_OUTCOMES[:3]],
+        [_OUTCOME_HEADER, *_OUTCOMES[3:6]],
+    ]
+    assert [(t["caption"], t["text_id"]) for t in (a, b)] == [(first, 1), (second, 2)]
+    assert [r["page_number"] for r in result["text"]] == [1, 2 if page_break else 1]
+
+
+@pytest.mark.parametrize(
+    ("above", "label"),
+    [
+        ("Table 8. Summary of comparisons", "figure_title"),
+        ("The individual rates are shown in", "text"),
+    ],
+)
+async def test_text_above_rules_out_a_second_caption(tmp_path, monkeypatch, above, label):
+    from tests.document._pdfs import PageSpec, build_pdf, text
+
+    first = "Table 3. Rate"
+    pdf = build_pdf(
+        [PageSpec(text(above, 72, 738) + text(first, 72, 722) + _outcomes(_OUTCOMES[:3], 700))]
+    )
+    layout = [
+        [
+            _region(0, label, "text", (65, 751, 520, 736)),
+            _region(1, "table", "table", (65, 734, 520, 646)),
+        ]
+    ]
+    result = await _export_tables(tmp_path, monkeypatch, pdf, layout)
+    (table,) = result["table"]
+    assert table["caption"] == (above if label == "figure_title" else None)
+    assert first in table["contents"][0][0]
+    assert table["contents"][-3:] == _OUTCOMES[:3]
+
+
+@pytest.mark.parametrize("first", ["", "Table 3", "Table 3 shows results", "Table 3. Rate"])
+async def test_uncaptioned_table_keeps_a_real_first_row_without_inventing_a_link(
+    tmp_path, monkeypatch, first
+):
+    from tests.document._pdfs import PageSpec, build_pdf, text
+
+    top = text(first, 72, 722)
+    if first == "Table 3. Rate":
+        top += text("Adjusted", 320, 722)
+    pdf = build_pdf([PageSpec(top + _outcomes(_OUTCOMES[:3], 700))])
+    result = await _export_tables(
+        tmp_path, monkeypatch, pdf, [[_region(0, "table", "table", (65, 738, 520, 646))]]
+    )
+    (table,) = result["table"]
+    assert table["text_id"] is table["caption"] is table["label"] is None
+    assert not result["text"]
+    assert table["contents"][-3:] == _OUTCOMES[:3]
+    if first:
+        assert first in table["contents"][0][0]
+    else:
+        assert table["contents"] == [_OUTCOME_HEADER, *_OUTCOMES[:3]]
+    if first == "Table 3. Rate":
+        assert "Adjusted" in table["contents"][0][2]
+
+
 async def test_formula_specialist_upgrades_numbered_display_formula_to_latex(
     tmp_path, monkeypatch, created_backends
 ):

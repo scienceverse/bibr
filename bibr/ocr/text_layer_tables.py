@@ -1717,6 +1717,29 @@ def prepare_table_words(
     )
 
 
+def header_below_title(chars: Sequence[Glyph], aspect: float | None) -> float | None:
+    """Top of a named header under one isolated line, in upright layout coordinates.
+
+    PDF text lines can join several cells into what looks like a sentence. Check
+    the gaps in the print, then require columns shared by the header and data.
+    """
+    prepared = prepare_table_words(chars, aspect)
+    if prepared.turn or not prepared.words:
+        return None
+    lines = _lines(prepared.words, prepared.height)
+    if len(lines) < 3 or len(_phrases(lines[0], prepared.width)) != 1:
+        return None
+    top = min(w.y0 for w in lines[1])
+    if top - max(w.y1 for w in lines[0]) < prepared.height:
+        return None
+    bounds = _column_bounds(lines[1:], prepared.width)
+    header = _line_cells(lines[1], bounds)
+    data = _line_cells(lines[2], bounds)
+    if len(header.keys() & data.keys()) < 2 or _is_data_line(header) or not _is_data_line(data):
+        return None
+    return top
+
+
 def build_table_structure(
     chars: Sequence[Glyph],
     aspect: float | None = None,
